@@ -1,4 +1,5 @@
 // Deep rendering, role metadata isolation, scratch, ETag, HEAD, and activity checks for server/documents/view.ts.
+import { HOME_OWNER } from "../../../document/model/names.ts";
 import { forgetDecisions, viewAddress } from "../../../server/documents/view.ts";
 import { BUILD_HEADER, CHECK_HEADER } from "../../../server/live.ts";
 import { OWN_ACCOUNT } from "../../../server/pages/index.ts";
@@ -50,7 +51,9 @@ export async function runViewRenderChecks(): Promise<boolean> {
     const plainDoc = (
       await hOauth.dir.add({ id: "vrnd3333", owner: "ada", title: "Plain", slug: "plain-doc", slugSet: true, created: 1, expires: null })
     ).doc;
+    // Shared with everyone, which opens nothing signed out; the default homepage does.
     await hOauth.dir.share({ login: "ada" }, plainDoc.id, "*", "viewer");
+    await hOauth.dir.add({ id: "vrndhome", owner: HOME_OWNER, title: "Home", slug: "home", slugSet: true, created: 1, expires: null });
 
     const adaSess: Session = { login: "Ada", name: "Ada", admin: true };
     const boSess: Session = { login: "bo", name: "Bo", admin: false };
@@ -89,7 +92,7 @@ export async function runViewRenderChecks(): Promise<boolean> {
         !htmlOwner.includes("erga-llm-token") &&
         htmlOwner.includes(`<meta name="erga-base" content="/d/${scratchDoc.id}">`) &&
         htmlOwner.includes('<meta name="erga-share" content="owner">') &&
-        htmlOwner.includes('<meta name="erga-gated" content="1">') &&
+        !htmlOwner.includes("erga-gated") &&
         accJson?.docs === "/documents" &&
         accJson?.settings === "#settings" &&
         accJson?.admin === "/admin" &&
@@ -284,7 +287,7 @@ export async function runViewRenderChecks(): Promise<boolean> {
       "view session omits erga-person and erga-ver (live) while keeping tree"
     );
 
-    // Public quiet view also caches exact decision shape (role="viewer", pages) in edge cache!
+    // The homepage's quiet view, signed out, also caches exact decision shape (role="viewer", pages) in edge cache!
     hOauth.setViewHandler(async () => ({
       role: "viewer",
       ver: "v2",
@@ -294,11 +297,11 @@ export async function runViewRenderChecks(): Promise<boolean> {
       quiet: true,
     }));
     hOauth.activityAdds.length = 0;
-    const rPub = await runPublicView("ada", "plain-doc", "", null, new Request("https://app.example/ada/plain-doc"), hOauth.platform);
+    const rPub = await runPublicView(HOME_OWNER, "home", "", null, new Request("https://app.example/_home"), hOauth.platform);
     await Promise.all(hOauth.bgPromises.splice(0));
-    const htmlPub = await rPub!.text();
+    const htmlPub = rPub ? await rPub.text() : "";
     const cfgPub = viewerCfgOf(htmlPub);
-    const pubEdgeKey = `https://app.example/_erga-cache/view/ada/plain-doc?who=`;
+    const pubEdgeKey = `https://app.example/_erga-cache/view/_home?who=`;
     const pubEdgeBody = hOauth.edgeStore.map.get(pubEdgeKey)
       ? ((await hOauth.edgeStore.map.get(pubEdgeKey)!.clone().json()) as { d: { role: string } })
       : null;
@@ -310,12 +313,47 @@ export async function runViewRenderChecks(): Promise<boolean> {
         htmlPub.includes('data-erga-account="out"') &&
         !htmlPub.includes('id="agent-fab"') &&
         !htmlPub.includes("ergaLayoutEarly") &&
-        cfgPub.iconBase === "/ada/plain-doc/" &&
-        htmlPub.includes("/ada/plain-doc/fav.ico") &&
+        cfgPub.iconBase === "/_home/" &&
+        htmlPub.includes("/_home/fav.ico") &&
         pubEdgeBody?.d.role === "viewer" &&
         hOauth.activityAdds.length === 1 &&
         hOauth.activityAdds[0]![0] === null,
-      "public view emits erga-llm-token, signed-out corner, public iconFiles, no agent, cached viewer role, and null-login view activity"
+      "the homepage's signed-out view emits erga-llm-token, signed-out corner, public iconFiles, no agent, cached viewer role, and null-login view activity"
+    );
+
+    // A share link's reader, signed out: the same page with no token for the Document LLM API, and no decision kept.
+    // With no cookie the document shared with everyone opens for nobody, and is not asked.
+    const vBeforeNobody = hOauth.viewCalls;
+    const rNobody = await runPublicView("ada", "plain-doc", "", null, new Request("https://app.example/ada/plain-doc"), hOauth.platform);
+    check(rNobody === null && hOauth.viewCalls === vBeforeNobody, "signed out, a share with everyone opens nothing");
+    const reader = await hOauth.readerOf(plainDoc.id);
+    hOauth.activityAdds.length = 0;
+    const putsBeforeLink = hOauth.edgeStore.putKeys.length;
+    const rLink = await runPublicView(
+      "ada",
+      "plain-doc",
+      "",
+      null,
+      new Request("https://app.example/ada/plain-doc", reader),
+      hOauth.platform
+    );
+    await Promise.all(hOauth.bgPromises.splice(0));
+    const htmlLink = rLink ? await rLink.text() : "";
+    check(
+      rLink !== null &&
+        rLink.status === 200 &&
+        !htmlLink.includes('name="erga-llm-token"') &&
+        !htmlLink.includes('name="erga-person"') &&
+        !htmlLink.includes("erga-base") &&
+        htmlLink.includes('data-erga-account="out"') &&
+        !htmlLink.includes('id="agent-fab"') &&
+        viewerCfgOf(htmlLink).iconBase === "/ada/plain-doc/" &&
+        htmlLink.includes("/ada/plain-doc/fav.ico") &&
+        hOauth.edgeStore.putKeys.length === putsBeforeLink &&
+        !hOauth.edgeStore.map.has("https://app.example/_erga-cache/view/ada/plain-doc?who=") &&
+        hOauth.activityAdds.length === 1 &&
+        hOauth.activityAdds[0]![0] === null,
+      "a share link's reader gets the signed-out page with no erga-llm-token, public iconFiles, no agent, nothing kept, and null-login view activity"
     );
 
     // 5. ETag (non-undefined real digest) / 304 / HEAD / CHECK_HEADER=build / Sec-Purpose: prefetch vs non-prefetch / activity counts

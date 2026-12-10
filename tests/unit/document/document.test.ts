@@ -119,7 +119,7 @@ test("a document is made from files, read from storage while closed, edited by a
   ).toBe(true);
   expect(await doc.create("ada", "doc12345", {}, "index.html", { expires: null })).toBe(false);
   expect([...storage().data.keys()].sort()).toEqual(
-    ["files/index.html", "files/logo.png", "info", "perms", "versions/00000001", "versions/head"]
+    ["files/index.html", "files/logo.png", "info", "permissions", "versions/00000001", "versions/head"]
       .sort()
       .filter((k) => !k.startsWith("blobs/"))
       .concat([...storage().data.keys()].filter((k) => k.startsWith("blobs/")))

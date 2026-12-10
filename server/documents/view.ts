@@ -445,8 +445,7 @@ async function address(
 }
 
 /**
- * The viewer for someone who isn't signed in, at /<owner>/<slug>[/<page>]: a document shared with anyone with the link,
- * while the server lets users share content publicly (Directory.isPublic), the default homepage (/_home), and a document
+ * The viewer for someone who isn't signed in, at /<owner>/<slug>[/<page>]: the default homepage (/_home), and a document
  * whose share link this browser opened, where a link opens signed out (link-reader.ts, reads). They view it only. Null
  * for any other: they sign in first, as before.
  */
@@ -475,7 +474,7 @@ async function publicView(
     const row = (await (located ?? platform.directory.locate(first, second)))?.doc ?? null;
     if (!row) return null;
     // The default homepage is public.
-    if (row.owner != HOME_OWNER && !(await platform.directory.isPublic(row.id))) {
+    if (row.owner != HOME_OWNER) {
       byLink = await reads(platform, request, row.id);
       if (!byLink) return null;
     }
@@ -585,7 +584,7 @@ async function render(
     (session && !session.agent && !session.view ? `<meta name="erga-person" content="${esc(session.login.toLowerCase())}">` : "") +
     (llmToken ? `<meta name="erga-llm-token" content="${esc(llmToken)}">` : "") +
     (canEdit && session
-      ? `<meta name="erga-base" content="/d/${d.id}">${canShare ? `<meta name="erga-share" content="owner">${gated ? `<meta name="erga-gated" content="1">` : ""}` : ""}${accountMeta(session, admin && !session.agent, feedback, feedbackContext)}`
+      ? `<meta name="erga-base" content="/d/${d.id}">${canShare ? `<meta name="erga-share" content="owner">` : ""}${accountMeta(session, admin && !session.agent, feedback, feedbackContext)}`
       : "");
   const shell = viewerPage({
     title: d.title,

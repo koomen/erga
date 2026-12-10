@@ -10,8 +10,8 @@
 //   /documents/archived             the documents you archived, the same rows (unarchive is an operation too)
 //   /documents/scratch              your scratch documents that still exist, the same rows (save is an operation too)
 //   /admin                     the server's analytics, settings and users, for admins (each change an operation: POST /api/tools/<name>)
-//   /<owner>/<slug>            the viewer on that document (for those it's shared with; for people not signed in, a
-//                              document shared with anyone with the link while the server lets people share publicly): its canonical address;
+//   /<owner>/<slug>            the viewer on that document (for those it's shared with; for people not signed in, the
+//                              default homepage, and a document by its share link where the admins let one open so): its canonical address;
 //                              Clone, and Edit for those who may edit it
 //   /<owner>/<slug>?edit       the editor on it, under Documents (its breadcrumbs): the same page, which
 //                              goes into the editor (the pencil goes there and back without a reload)
@@ -99,7 +99,7 @@ const answered: HttpRoute = Effect.gen(function* () {
   // is the same page with ?edit. Sign in first, then the page, at its canonical address.
   // /api/... and /doc/... under it are the document's host (so no page or folder at its top may be called api or doc).
   if (viewing) {
-    // Not signed in: a document shared publicly opens for them, to view (Directory.isPublic); any other, sign in first.
+    // Not signed in: the default homepage, or a document by its share link, opens to view (viewPublic); any other, sign in first.
     if (!session)
       return (
         (yield* viewPublic(first, second, (rest ?? "").replace(/^\/+|\/+$/g, ""), located)) ?? signInFirst(path + url.search, "document")
@@ -186,7 +186,7 @@ const listDocuments = (view: ListView) =>
     );
     // The browser keeps the list for Back, for this person only: it shows at once, and follows what changed since (its
     // rows are live: server/news/). Any other visit asks the server again.
-    return html(documentsPage(session, docs, Date.now(), hours, view, asks, platform.signIn.mode == "gate"), 200, {
+    return html(documentsPage(session, docs, Date.now(), hours, view, asks), 200, {
       "Cache-Control": "private, no-cache",
       Vary: "Cookie",
     });

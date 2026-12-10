@@ -1,7 +1,8 @@
 // /admin/access, the Access page: who may sign in to this server, and what its users can share. Three sections:
 // Sign-in, one choice (anyone; only the people of one group; only the listed people: ./users.ts), which with single
 // sign-on the provider decides; the admins (./users.ts), who can always sign in; and Sharing: whether users can share
-// with anyone with the link, and whether a share link opens signed out (client/admin/access.ts and users.ts change them).
+// by link, and whether a share link opens signed out (client/admin/access.ts and users.ts change them). Where a group
+// or single sign-on decides who signs in, the Organization name is with it: what a Share dialog calls everyone here.
 
 import {
   type AccessRule,
@@ -16,21 +17,41 @@ import { SIGN_IN_PROVIDERS } from "../../shared/sign-in.ts";
 import { esc } from "../../shared/html.ts";
 import { type LiveRow, type LiveRows, type Platform, type Session, whoOf } from "../platform.ts";
 import { adminPage } from "./layout.ts";
+import { settingRow } from "./settings.ts";
 import { adminsSection, peopleList } from "./users.ts";
 
 /** What the deploy fixes: its control is off, and says why. */
 const fixed = (e: ConfigEntry) => (e.locked ? ` disabled title="Fixed by the deploy"` : "");
 
-/** The switch for sharing by link (share links, and anyone at a document's address): the public_sharing setting. */
-const publicRow = (e: ConfigEntry, gated: boolean) => {
+/** The switch for sharing by link: the public_sharing setting. */
+const publicRow = (e: ConfigEntry) => {
   const on = e.value === true;
-  // (Behind a gate only its people reach a document's address; else the same switch opens it to anyone, signed out too.)
-  const desc = `Allow users to share with unguessable /s/ links${gated ? "" : ", and to let anyone open a document at its address, signed in or not"}; turning this off deletes all existing share links`;
   return `<li class="setting" data-live="setting:public_sharing" data-sort="1">
-    <div class="about"><label class="key" for="public-sharing" title="public_sharing">${esc(e.label!)}</label><p class="desc">${esc(desc)}</p></div>
-    <div class="value"><label class="switch"><input type="checkbox" role="switch" id="public-sharing"${gated ? ' data-gated="1"' : ""}${on ? " checked" : ""}${fixed(e)}><span class="track" aria-hidden="true"></span><span class="state" aria-hidden="true">${on ? "On" : "Off"}</span></label></div>
+    <div class="about"><label class="key" for="public-sharing" title="public_sharing">${esc(e.label!)}</label><p class="desc">${esc(e.description!)}</p></div>
+    <div class="value"><label class="switch"><input type="checkbox" role="switch" id="public-sharing"${on ? " checked" : ""}${fixed(e)}><span class="track" aria-hidden="true"></span><span class="state" aria-hidden="true">${on ? "On" : "Off"}</span></label></div>
   </li>`;
 };
+
+/**
+ * The Organization name (the organization_name setting), with what decides who signs in: under the one group, or with
+ * single sign-on. It saves as it is typed (client/admin/settings.ts), and follows the server in a list of its own.
+ */
+const orgRow = (e: ConfigEntry, gated: boolean) =>
+  settingRow(
+    gated
+      ? {
+          ...e,
+          description: "Optional label for Share dialogs (defaults to “Everyone on this server”)",
+          placeholder: "Everyone on this server",
+        }
+      : e,
+    false,
+    0
+  );
+const orgList = (e: ConfigEntry, gated: boolean) =>
+  `<ol class="rows settings org-name" data-settings data-live-kind="setting" data-live-view="access-org" data-live-order="asc" data-live-at="${Date.now()}">
+${orgRow(e, gated)}
+    </ol>`;
 
 /**
  * The switch for reading by a share link with no sign-in (the signed_out_links setting): off and disabled while users
@@ -79,7 +100,8 @@ const signInRow = (rule: SignInRule, group: AccessRule | undefined) =>
 function groupForm(
   group: AccessRule | undefined,
   suggestions: { workspaces: string[]; orgs: string[] },
-  providers: readonly string[]
+  providers: readonly string[],
+  org: string
 ): string {
   const kinds = RULE_KINDS.filter((k) => providers.some((p) => SIGN_IN_PROVIDERS[p]?.groups?.kind == k));
   if (!kinds.length) return `<p class="note">This server's sign-in has no groups.</p>`;
@@ -99,16 +121,27 @@ function groupForm(
             .join("")}</datalist>`
       )
       .join("\n    ")}
-    <p class="hint" id="rules-hint" role="status"></p>`;
+    <p class="hint" id="rules-hint" role="status"></p>
+    ${org}`;
 }
 
-/** Sign-in: with single sign-on, a line that says so; else the choice, each option with what it needs under it. */
-function signInSection(rule: SignInRule | null, locked: boolean, bodies: Partial<Record<SignInRule, string>>, state: string): string {
+/**
+ * Sign-in: with single sign-on, a line that says so and the Organization name (`org`); else the choice, each option
+ * with what it needs under it.
+ */
+function signInSection(
+  rule: SignInRule | null,
+  locked: boolean,
+  bodies: Partial<Record<SignInRule, string>>,
+  state: string,
+  org: string
+): string {
   const head = `<h3 class="sub-head" id="signin-head">Sign-in</h3>`;
   if (!rule)
     return `<section class="signin" aria-labelledby="signin-head">
     ${head}
     <ol class="rows settings"><li class="setting"><div class="about"><p class="key">Single sign-on</p></div><div class="value"><span class="unit">Managed by SSO</span></div></li></ol>
+    ${org}
   </section>`;
   const option = (r: SignInRule, body = "") =>
     `<div class="choice${r == rule ? " on" : ""}" data-rule="${r}">
@@ -129,12 +162,13 @@ export async function accessPage(platform: Platform, session: Session) {
   const who = whoOf(session),
     { rules, config } = platform.directory;
   const gated = platform.signIn.mode == "gate";
-  const [list, suggestions, rule, sharing, signedOut, people, admins] = await Promise.all([
+  const [list, suggestions, rule, sharing, signedOut, named, people, admins] = await Promise.all([
     rules.list(who),
     rules.suggestions(who),
     gated ? null : config.entry("sign_in"),
     config.entry("public_sharing"),
     config.entry("signed_out_links"),
+    config.entry("organization_name"),
     peopleList(platform, session),
     adminsSection(platform, session),
   ]);
@@ -146,14 +180,15 @@ export async function accessPage(platform: Platform, session: Session) {
   ${signInSection(
     rule ? (rule.value as SignInRule) : null,
     !!rule?.locked,
-    { group: groupForm(list[0], suggestions, platform.directory.providers), people },
-    rule ? signInRow(rule.value as SignInRule, list[0]) : ""
+    { group: groupForm(list[0], suggestions, platform.directory.providers, orgList(named, false)), people },
+    rule ? signInRow(rule.value as SignInRule, list[0]) : "",
+    orgList(named, true)
   )}
   ${admins}
   <section class="everyone" aria-labelledby="public-head">
     <h3 class="sub-head" id="public-head">Sharing</h3>
     <ol class="rows settings" data-live-kind="setting" data-live-view="access" data-live-order="asc" data-live-at="${Date.now()}">
-    ${publicRow(sharing, gated)}
+    ${publicRow(sharing)}
     ${signedOutRow(signedOut, sharing.value === true, gated)}
     </ol>
     <p class="hint" id="public-hint" role="status"></p>
@@ -174,7 +209,7 @@ export const accessRows: LiveRows = async (platform, session, keys) => {
     out[SIGN_IN_KEY] = { html: signInRow(rule.value as SignInRule, list[0]), sort: 0 };
   }
   if ("setting:public_sharing" in out)
-    out["setting:public_sharing"] = { html: publicRow(await config.entry("public_sharing", { fresh: true }), gated), sort: 1 };
+    out["setting:public_sharing"] = { html: publicRow(await config.entry("public_sharing", { fresh: true })), sort: 1 };
   if ("setting:signed_out_links" in out) {
     const sharing = await config.get("public_sharing", { fresh: true });
     out["setting:signed_out_links"] = {
@@ -182,5 +217,17 @@ export const accessRows: LiveRows = async (platform, session, keys) => {
       sort: 2,
     };
   }
+  return out;
+};
+
+/**
+ * The Organization name's row, as it is now, for an open /admin/access (server/news/, which asks the database afresh).
+ * For an admin only, as its page is: the settings' list refuses anyone else.
+ */
+export const accessOrgRows: LiveRows = async (platform, session, keys) => {
+  const out: Record<string, LiveRow> = {};
+  if (!keys.includes("setting:organization_name")) return out;
+  const e = (await platform.directory.config.list(whoOf(session))).find((x) => x.key == "organization_name")!;
+  out["setting:organization_name"] = { html: orgRow(e, platform.signIn.mode == "gate"), sort: 0 };
   return out;
 };

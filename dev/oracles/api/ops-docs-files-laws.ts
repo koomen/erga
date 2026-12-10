@@ -665,7 +665,7 @@ defineOracle({
 // ============================================================================
 //
 // ls and versions take the caller's role from the document's lookup (findWithRole), and ask the directory nothing more.
-// The law: after any shares, changes of role, removals, turns of the public-link switch and changes of an account, they
+// The law: after any shares, changes of role, removals, changes of who can sign in (anyone, or not) and changes of an account, they
 // say what `Directory.may` says when it is asked for each action on its own (the old way), and one with no share gets
 // nothing.
 
@@ -676,8 +676,8 @@ const SHARED_WITH = Schema.Literals(["bob", "cy", "*"]);
 const FlagStepSchema = Schema.Union([
   Schema.Struct({ op: Schema.Literal("share"), to: SHARED_WITH, role: GRANT }),
   Schema.Struct({ op: Schema.Literal("unshare"), to: SHARED_WITH }),
-  // The switch that lets a share with anyone with the link count.
-  Schema.Struct({ op: Schema.Literal("link"), on: Schema.Boolean }),
+  // Who can sign in: the listed people (on), where a share with everyone ("*") counts, or anyone (off), where it doesn't.
+  Schema.Struct({ op: Schema.Literal("org"), on: Schema.Boolean }),
   // The account's own server role (admin, user, or no explicit access: none caps document roles).
   Schema.Struct({ op: Schema.Literal("account"), who: Schema.Literals(["bob", "cy"]), to: Schema.Literals(["admin", "user", "none"]) }),
 ]);
@@ -699,14 +699,14 @@ type FlagsNow = Record<FlagPerson, Flags>;
 
 const RANKS = { viewer: 1, commenter: 2, editor: 3, owner: 4 } as const;
 
-/** The toy: the shares, the switch and the accounts, and from them each person's flags after each step. */
+/** The toy: the shares, who can sign in and the accounts, and from them each person's flags after each step. */
 function modelFlags(plan: FlagsPlan): FlagsNow[] {
   const shares = new Map<string, Grant>();
-  let link = true;
+  let org = true;
   const flagsOf = (person: FlagPerson): Flags => {
     const login = person == "ada" ? "ada" : person == "cy" ? "cy" : "bob";
     const own = shares.get(login);
-    const anyone = link ? shares.get("*") : undefined;
+    const anyone = org ? shares.get("*") : undefined;
     let role: keyof typeof RANKS | null =
       login == "ada" ? "owner" : own && anyone ? (RANKS[own] >= RANKS[anyone] ? own : anyone) : (own ?? anyone ?? null);
     if (person == "bob-token-elsewhere") role = null;
@@ -716,9 +716,9 @@ function modelFlags(plan: FlagsPlan): FlagsNow[] {
   const now = () => Object.fromEntries(FLAG_PEOPLE.map((p) => [p, flagsOf(p)])) as FlagsNow;
   const out = [now()];
   for (const s of plan.steps) {
-    if (s.op == "share" && (s.to != "*" || link)) shares.set(s.to, s.role);
+    if (s.op == "share" && (s.to != "*" || org)) shares.set(s.to, s.role);
     else if (s.op == "unshare") shares.delete(s.to);
-    else if (s.op == "link") link = s.on;
+    else if (s.op == "org") org = s.on;
     out.push(now());
   }
   return out;
@@ -779,7 +779,7 @@ const realFlagsTarget: OracleTarget<FlagsPlan> = {
       for (const step of plan.steps) {
         if (step.op == "share") await s.dir.share({ login: "ada" }, doc.id, step.to, step.role).catch(() => {});
         else if (step.op == "unshare") await s.dir.share({ login: "ada" }, doc.id, step.to, null);
-        else if (step.op == "link") await s.dir.setPublicSharing(admin, step.on);
+        else if (step.op == "org") await s.dir.setSignIn(admin, step.on ? "people" : "anyone");
         else if (step.to == "none") await s.dir.users.add(admin, step.who, { access: false });
         else await s.dir.users.setRole(admin, step.who, step.to);
         await look();
@@ -796,9 +796,9 @@ const FLAG_STATES = [
   "editor",
   "commenter",
   "viewer",
-  "by-the-link-only",
+  "by-everyone-only",
   "unshared-gets-nothing",
-  "link-off-gets-nothing",
+  "anyone-signs-in-everyone-gets-nothing",
   "token-of-another-document-gets-nothing",
   "server-role-never-caps-doc-role",
   "single-file-nobody-edits",
@@ -810,7 +810,7 @@ defineOracle<FlagsPlan, FlagsPlan, FlagsNow[]>({
   law: {
     id: FLAG_LAW,
     statement:
-      "After any shares, changes of role, removals of a share, turns of the public-link switch and changes of an account, ls and versions tell each person what Directory.may answers for each action asked on its own: ls opens for one who may see; canEdit and publishing are for one who may edit (nobody, in a document that is one file from disk); the full access list is for one who may share, the viewers' part for another who may edit; versions are for one who may edit. One with no share, with a share taken away, with only a link that is switched off, or with a token of another document, gets nothing.",
+      "After any shares, changes of role, removals of a share, changes of who can sign in (a share with everyone counts only while not anyone can) and changes of an account, ls and versions tell each person what Directory.may answers for each action asked on its own: ls opens for one who may see; canEdit and publishing are for one who may edit (nobody, in a document that is one file from disk); the full access list is for one who may share, the viewers' part for another who may edit; versions are for one who may edit. One with no share, with a share taken away, with only a link that is switched off, or with a token of another document, gets nothing.",
     authority:
       "server/directory/directory.ts (may, access, decide); server/operations/operation.ts (findWithRole); server/operations/editor.ts (ls, versions)",
   },
@@ -833,16 +833,16 @@ defineOracle<FlagsPlan, FlagsPlan, FlagsNow[]>({
         },
       },
       {
-        name: "the-link-then-its-switch-off",
-        enters: ["by-the-link-only", "link-off-gets-nothing"],
+        name: "everyone-then-anyone-signs-in",
+        enters: ["by-everyone-only", "anyone-signs-in-everyone-gets-nothing"],
         history: {
           single: false,
           steps: [
             { op: "share", to: "*", role: "editor" },
             { op: "share", to: "bob", role: "viewer" },
-            { op: "link", on: false },
+            { op: "org", on: false },
             { op: "share", to: "*", role: "viewer" },
-            { op: "link", on: true },
+            { op: "org", on: true },
             { op: "unshare", to: "*" },
           ],
         },
@@ -887,21 +887,21 @@ defineOracle<FlagsPlan, FlagsPlan, FlagsNow[]>({
         else if (p == "bob-token-elsewhere") seen.add("token-of-another-document-gets-nothing");
         else if (typeof f.ls == "number") {
           if (had && step?.op == "unshare") seen.add("unshared-gets-nothing");
-          if (had && step?.op == "link") seen.add("link-off-gets-nothing");
+          if (had && step?.op == "org") seen.add("anyone-signs-in-everyone-gets-nothing");
         } else if (f.old[1]) seen.add("editor");
         else seen.add("viewer");
       }
     });
     const shares = new Map<string, string>();
     const changed = new Set<string>();
-    let link = true;
+    let org = true;
     for (const s of plan.steps) {
-      if (s.op == "share" && (s.to != "*" || link)) shares.set(s.to, s.role);
+      if (s.op == "share" && (s.to != "*" || org)) shares.set(s.to, s.role);
       else if (s.op == "unshare") shares.delete(s.to);
-      else if (s.op == "link") link = s.on;
+      else if (s.op == "org") org = s.on;
       else if (s.op == "account") changed.add(s.who);
       if ([...shares.values()].includes("commenter")) seen.add("commenter");
-      if (link && shares.has("*") && !(shares.has("bob") && shares.has("cy"))) seen.add("by-the-link-only");
+      if (org && shares.has("*") && !(shares.has("bob") && shares.has("cy"))) seen.add("by-everyone-only");
       for (const who of ["bob", "cy"]) if (changed.has(who) && shares.get(who) == "editor") seen.add("server-role-never-caps-doc-role");
     }
     return seen;

@@ -2,6 +2,8 @@
 // origin framed only by itself, its pages' policy; a document's own HTML keeps its policy; the pages origin names its
 // viewer itself. tests/e2e/security/boundaries.e2e.ts checks each kind of page on a running server.
 import { expect, test } from "bun:test";
+import * as Schema from "effect/Schema";
+import { signed } from "../../../server/signed.ts";
 import { FRAME_POLICY, HSTS, PAGE_POLICY, withSecurity } from "../../../server/security.ts";
 
 const html = (headers: Record<string, string> = {}) =>
@@ -90,16 +92,20 @@ test("parent-fetch strips cookies before forwarding to the document host", async
   expect(seen!.headers.get("cookie")).toBeNull();
 });
 
-test("parent-fetch public file reads verify live isPublic, make 0 docs.view calls, and strip forged browser headers", async () => {
+test("parent-fetch file reads by a share link's reader, signed out, ask if the link is live, make 0 docs.view calls, and strip forged browser headers", async () => {
   const { serveParentFetchFile } = await import("../../../server/documents/pages-origin.ts");
   let seen: Request | null = null;
   let viewCalls = 0;
-  let pub = true;
+  let live = true;
+  // The cookie of a browser that opened the document's share link signed out (server/documents/link-reader.ts).
+  const held = signed("link-reader", Schema.Struct({ doc: Schema.String, hash: Schema.String }), 60);
+  const Cookie = `__Host-erga_link_abcd1234=${await held.seal("s", { doc: "abcd1234", hash: "h" })}`;
   const platform = {
     secret: "s",
     directory: {
       get: async () => ({ id: "abcd1234", owner: "ada", slug: "notes" }),
-      isPublic: async () => pub,
+      signedOutLinks: async () => true,
+      links: { live: async (l: { doc: string; hash: string }) => live && l.doc == "abcd1234" && l.hash == "h" },
     },
     docs: {
       view: async () => {
@@ -121,6 +127,7 @@ test("parent-fetch public file reads verify live isPublic, make 0 docs.view call
         "x-erga-who": '{"login":"ada"}',
         "x-erga-access": "edit",
         "x-erga-shares": "0",
+        Cookie,
       },
     }),
     url,
@@ -135,18 +142,23 @@ test("parent-fetch public file reads verify live isPublic, make 0 docs.view call
   expect(seen!.headers.get("x-erga-access")).toBeNull();
   expect(seen!.headers.get("x-erga-shares")).toBeNull();
 
-  // Private doc with forged x-erga-checked from browser -> 401 before touching DO.
-  pub = false;
+  // The link is no longer the document's, or the browser opened none: a forged x-erga-checked from the browser -> 401
+  // before touching DO.
   seen = null;
-  const denied = await serveParentFetchFile(
-    new Request(url, { headers: { "X-Erga-Parent-Fetch": "1", "Sec-Fetch-Site": "same-origin", "x-erga-checked": "files" } }),
-    url,
-    "abcd1234",
-    "data.txt",
-    null,
-    platform
-  );
-  expect([denied.status, viewCalls, seen]).toEqual([401, 0, null]);
+  for (const cookie of [{ Cookie }, {}] as Record<string, string>[]) {
+    live = !("Cookie" in cookie);
+    const denied = await serveParentFetchFile(
+      new Request(url, {
+        headers: { "X-Erga-Parent-Fetch": "1", "Sec-Fetch-Site": "same-origin", "x-erga-checked": "files", ...cookie },
+      }),
+      url,
+      "abcd1234",
+      "data.txt",
+      null,
+      platform
+    );
+    expect([denied.status, viewCalls, seen]).toEqual([401, 0, null]);
+  }
 });
 
 test("the app's pages run only the scripts the server wrote in: each <script> has this answer's nonce, new at each answer", async () => {

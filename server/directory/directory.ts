@@ -68,6 +68,7 @@ import {
   isPerson,
   LINK,
   NO_LINK_SHARING,
+  NO_ORGANIZATION,
   type NewDoc,
   type News,
   type Permission,
@@ -646,10 +647,12 @@ export class Directory {
     if (!who) return null;
     if (who.onlyDoc != null && who.onlyDoc != doc.id) return null;
     const login = who.login.toLowerCase();
-    // Anyone's permission and the share link's count only while users may share by link (asked only where there is one).
-    const shared = permissions.some((p) => !isPerson(p.login)) && (await this.sharing());
+    // The link's permission counts while users may share by link; everyone's, while not everyone may sign in.
+    const has = (l: string) => permissions.some((p) => p.login == l);
+    const shared = has(LINK) && (await this.sharing());
+    const all = has(ANYONE) && (await this.org());
     const top = (roles: Role[]) => roles.sort((a, b) => RANK[b] - RANK[a])[0] ?? null;
-    const mine = permissions.filter((p) => p.login == login || (shared && p.login == ANYONE)).map((p) => p.role);
+    const mine = permissions.filter((p) => p.login == login || (all && p.login == ANYONE)).map((p) => p.role);
     const own = top(mine);
     // The share link's role, for who holds it: asked only where it would give them more.
     const link = shared ? permissions.filter((p) => p.login == LINK).map((p) => p.role) : [];
@@ -670,7 +673,12 @@ export class Directory {
     return this.sso ? "anyone" : this.config.get("sign_in", opts);
   }
 
-  /** Whether users may share a document with anyone with the link now: else no such share is made, and none made before counts. */
+  /** Whether not everyone may sign in: only then is a share with everyone ("*") made, and only then it counts. */
+  async org(opts?: { fresh?: boolean }): Promise<boolean> {
+    return this.sso || (await this.config.get("sign_in", opts)) != "anyone";
+  }
+
+  /** Whether users may share a document by its share link now: else no link is made, and none made before counts. */
   async sharing(opts?: { fresh?: boolean }): Promise<boolean> {
     return this.config.get("public_sharing", opts);
   }
@@ -835,16 +843,6 @@ export class Directory {
     return (await this.joining(v)).may;
   }
 
-  /**
-   * Whether a document opens for people who aren't signed in: the default homepage always does, and
-   * one shared with anyone with the link does while users may share so (sharing). They view it only.
-   */
-  async isPublic(id: string): Promise<boolean> {
-    if (!(await this.sharing())) return false;
-    const [row] = await this.sql.all<{ n: number }>("SELECT COUNT(*) AS n FROM permissions WHERE doc_id = ?1 AND login = ?2", id, ANYONE);
-    return Number(row?.n ?? 0) > 0;
-  }
-
   /** Whether someone may do something with a document: every such decision comes here (see the top of this file). */
   async may(who: Who | null, action: Action, doc: { id: string; owner: string }): Promise<boolean> {
     return roleMay(await this.access(who, doc), action);
@@ -882,8 +880,9 @@ export class Directory {
     // A person: by username or email, only one who may sign in (sharee.ts). A share made before stays: sign-in checks them anyway.
     const login = await sharee(this, typed, role != null, who, !!o.add);
     if (login == doc.owner) throw new NotAllowed({ message: "The owner's own permission can't be changed." });
-    // (Read fresh: another isolate may have switched it off a moment ago.)
-    if (!isPerson(login) && role != null && !(await this.sharing({ fresh: true }))) throw new NotAllowed({ message: NO_LINK_SHARING });
+    // (Read fresh: another isolate may have changed it.)
+    if (login == LINK && role != null && !(await this.sharing({ fresh: true }))) throw new NotAllowed({ message: NO_LINK_SHARING });
+    if (login == ANYONE && role != null && !(await this.org({ fresh: true }))) throw new NotAllowed({ message: NO_ORGANIZATION });
     // The link itself: there with its role, new with `reset`, gone with it.
     if (login == LINK && role != null) await this.links.make(id, !!o.reset);
     if (role == null)

@@ -52,20 +52,16 @@ export async function runAdminSignInPeopleAccessChecks(): Promise<void> {
     "set_user asks role login"
   );
 
-  assert(
-    askText(setAccessOp, { action: "public", on: true }) == "Turn public sharing on for the whole server",
-    "set_access asks public on"
-  );
+  assert(askText(setAccessOp, { action: "public", on: true }) == "Turn link sharing on for the whole server", "set_access asks public on");
   // Off deletes every share link at one click: the question says so.
   assert(
-    askText(setAccessOp, { action: "public", on: false }) ==
-      "Turn public sharing off for the whole server: this deletes every share link, and a document shared with anyone no longer opens at its address",
+    askText(setAccessOp, { action: "public", on: false }) == "Turn link sharing off for the whole server: this deletes every share link",
     "set_access asks public off, and says that the links go"
   );
   // Back to its default is off wherever the deploy gave no other default: the question says what that deletes.
   assert(
     askText(adminOp("set_setting"), { key: "public_sharing", reset: true }) ==
-      "Put the server's setting public_sharing back to its default: if that turns it off, this deletes every share link, and a document shared with anyone no longer opens at its address",
+      "Put the server's setting public_sharing back to its default: if that turns it off, this deletes every share link",
     `set_setting asks a reset of public_sharing: ${askText(adminOp("set_setting"), { key: "public_sharing", reset: true })}`
   );
   assert(
@@ -77,14 +73,18 @@ export async function runAdminSignInPeopleAccessChecks(): Promise<void> {
     "set_access asks sign_in anyone"
   );
   assert(
-    askText(setAccessOp, { action: "sign_in", rule: "group" }) === "Let only the members of the group sign in to the server",
-    "set_access asks sign_in group"
+    askText(setAccessOp, { action: "sign_in", rule: "group" }) ===
+      "Let only the members of the group sign in to the server: a share with everyone that a document kept while anyone could sign in counts again",
+    "set_access asks sign_in group, and says that kept shares with everyone count again"
   );
   assert(
-    askText(setAccessOp, { action: "sign_in", rule: "people", proceed: true }).startsWith(
-      "Let only the listed people sign in to the server"
-    ) && askText(setAccessOp, { action: "sign_in", rule: "people", proceed: true }).includes("usernames rule"),
-    "set_access asks sign_in people+proceed"
+    askText(setAccessOp, { action: "sign_in", rule: "people", proceed: true }) ===
+      "Let only the listed people sign in to the server: a share with everyone that a document kept while anyone could sign in counts again, and let new users choose their usernames if that stops the usernames rule",
+    "set_access asks sign_in people+proceed, and says that kept shares with everyone count again"
+  );
+  assert(
+    !askText(setAccessOp, { action: "sign_in", rule: "anyone", proceed: true }).includes("counts again"),
+    "letting anyone sign in makes no kept share count"
   );
   assert(askText(setAccessOp, { action: "sign_in", rule: "everyone" }).includes("everyone"), "set_access asks an unknown rule by its name");
   assert(

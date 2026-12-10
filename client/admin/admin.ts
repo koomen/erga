@@ -81,6 +81,7 @@ function mountSection(el: HTMLElement): void {
     adminSettings();
   } else if (section == "access") {
     adminAccess();
+    adminSettings();
     adminUsers({ me: el.dataset.me ?? "" });
   } else if (section == "documents") adminSettings();
   else if (section == "agents") {

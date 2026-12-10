@@ -1,14 +1,17 @@
-// Erga Oracle for Fix #2 Cross-Isolate Caches & Single-DO Public/_home File Reads:
+// Erga Oracle for Fix #2 Cross-Isolate Caches & Single-DO Signed-Out File Reads (/_home, a share link's reader):
 //   - Users.known (hydrated by Identities.find -> Users.rememberRow, evicted on endSessions/role changes)
 //   - Directory.known (maySignIn verdicts evicted on cross-isolate role/access/sessions changes and sign-out)
-//   - Public & /_home parent-fetch file reads (live SQL isPublic check, 0 docs.view calls, 1 docs.fetch call, forged-header stripping)
+//   - Signed-out parent-fetch file reads: /_home, and a document by the cookie of its share link (link-reader.ts: live SQL
+//     check of the switch and the link, 0 docs.view calls, 1 docs.fetch call, forged-header stripping). A share with
+//     everyone ("*") opens nothing signed out; signed in it gives its role.
 //
 // Law: for any interleaving of requests across two independent isolates (A, B) with a role taken away, role demotion,
 // document unsharing/re-sharing, grant revocation, and sign-out, NO request after a change is admitted with the
 // old verdict — except a bearer-grant request inside the documented <10 s Users.known window on an isolate that
 // cached the user before the change and has not since refreshed via Identities.find or local mutation. Every
-// public or /_home file read makes 0 docs.view calls, makes 1 docs.fetch call iff live SQL permits (0 calls and
-// 401 immediately across isolates when unshared), and strips client-supplied internal x-erga-* headers.
+// signed-out file read (/_home, or a share link's reader) makes 0 docs.view calls, makes 1 docs.fetch call iff live
+// SQL permits (0 calls and 401 immediately across isolates when the link goes or its switch is turned off, and
+// always for a share with everyone), and strips client-supplied internal x-erga-* headers.
 
 import { Arbitrary, Schema } from "effect";
 import { Permissions } from "../../../document/api/permissions.ts";
@@ -17,67 +20,24 @@ import { type Proven, withCaller } from "../../../gate/caller.ts";
 import { ASK } from "../../../gate/core.ts";
 import { Directory, type Param, type Sql } from "../../../server/directory/index.ts";
 import { documentRoutes, forgetDecisions } from "../../../server/documents/index.ts";
+import { LINK_DAYS } from "../../../server/documents/link-reader.ts";
 import { runOn, text, toWeb } from "../../../server/http.ts";
 import { actingAdmin, sessionOf, signedOut } from "../../../server/identity/admit.ts";
 import type { Platform } from "../../../server/platform.ts";
+import { signed } from "../../../server/signed.ts";
 import { memory } from "../../../tests/helpers/memory-sql.ts";
 import { MemoryStorage } from "../../../tests/helpers/memory-store.ts";
 import { defineOracle, type Observation, pass, violation } from "../index.ts";
 import { checkIsolateCachesBoundaries } from "./isolate-caches-checks.ts";
+import { type CacheHistory, CacheHistorySchema, type Iso } from "./isolate-caches-plan.ts";
 
 const REMEMBER_MS = 10_000;
 const BASE_NOW = 1_800_000_000_000;
 const DOC_ID = "orcl0001";
 const HOME_DOC_ID = "home0001";
 const ROOT = { login: "root", admin: true } as const;
+const SECRET = "secret-".repeat(6);
 const ADA = { login: "ada" } as const;
-
-type Iso = "A" | "B";
-
-const OpSchema = Schema.Union([
-  Schema.Struct({ t: Schema.Literal("tick"), ms: Schema.Literals([1, 500, 5_000, 10_500]) }),
-  Schema.Struct({ t: Schema.Literal("clearRole"), iso: Schema.Literals(["A", "B"]) }),
-  Schema.Struct({ t: Schema.Literal("setRole"), iso: Schema.Literals(["A", "B"]), role: Schema.Literals(["admin", "user"]) }),
-  Schema.Struct({ t: Schema.Literal("signOut"), iso: Schema.Literals(["A", "B"]), reissue: Schema.Boolean }),
-  Schema.Struct({
-    t: Schema.Literal("share"),
-    iso: Schema.Literals(["A", "B"]),
-    who: Schema.Literals(["alice", "*"]),
-    role: Schema.NullOr(Schema.Literals(["editor", "commenter", "viewer"])),
-  }),
-  Schema.Struct({ t: Schema.Literal("revokeGrant"), iso: Schema.Literals(["A", "B"]) }),
-  Schema.Struct({ t: Schema.Literal("reqCookie"), iso: Schema.Literals(["A", "B"]) }),
-  Schema.Struct({ t: Schema.Literal("reqSso"), iso: Schema.Literals(["A", "B"]) }),
-  Schema.Struct({ t: Schema.Literal("reqUnknownSso"), iso: Schema.Literals(["A", "B"]) }),
-  Schema.Struct({ t: Schema.Literal("deleteUserRow") }),
-  Schema.Struct({
-    t: Schema.Literal("reqPublic"),
-    iso: Schema.Literals(["A", "B"]),
-    target: Schema.Literals(["doc", "home"]),
-    warmView: Schema.Boolean,
-    forgedHeaders: Schema.Boolean,
-  }),
-  Schema.Struct({
-    t: Schema.Literal("reqDocDirect"),
-    iso: Schema.Literals(["A", "B"]),
-    forgedHeaders: Schema.Boolean,
-  }),
-  Schema.Struct({ t: Schema.Literal("reqBearer"), iso: Schema.Literals(["A", "B"]) }),
-]);
-
-const CacheHistorySchema = Schema.Struct({
-  /**
-   * How alice starts. "admin" and "user" (a listed user): only the listed people sign in. "group" and
-   * "listed-outside-group": only the one group's members sign in, and she is its member and not listed, or listed and
-   * not its member.
-   */
-  initRole: Schema.Literals(["admin", "user", "group", "listed-outside-group"]),
-  initDocRole: Schema.NullOr(Schema.Literals(["editor", "commenter", "viewer"])),
-  initPublic: Schema.Boolean,
-  bearerAdminScope: Schema.Boolean,
-  ops: Schema.Array(OpSchema).check(Schema.isMinLength(1), Schema.isMaxLength(16)),
-});
-type CacheHistory = typeof CacheHistorySchema.Type;
 
 interface StepCheck {
   readonly idx: number;
@@ -98,7 +58,12 @@ interface TruthState {
   ended: number;
   cookieIssuedAt: number;
   aliceDocRole: "editor" | "commenter" | "viewer" | null;
+  /** The role of the share with everyone ("*"): for whoever is signed in, never signed out. */
   anyoneDocRole: "editor" | "commenter" | "viewer" | null;
+  /** The document's share link: "opened" is the one the signed-out browser's cookie names, "other" a newer one. */
+  link: "opened" | "other" | null;
+  /** The admins' switch: a share link opens signed out. */
+  signedOutLinks: boolean;
   grantActive: boolean;
   /** Per-isolate snapshot of Users.known for alice (only relevant for the documented <10s bearer-grant window). */
   bearerCache: Record<Iso, { allowed: boolean; admin: boolean; role: "admin" | "user"; access: boolean; ended: number; at: number } | null>;
@@ -110,6 +75,9 @@ interface TruthState {
 function truthAllowed(s: TruthState): boolean {
   return s.exists && (s.role == "admin" || (s.rule == "group" ? s.inGroup : s.access));
 }
+
+/** Signed out, a document's file is read only by the cookie of the link that is still the document's, while the switch is on. */
+const truthReaderReads = (s: TruthState) => s.link == "opened" && s.signedOutLinks;
 
 const DOC_ROLE_RANK = { viewer: 1, commenter: 2, editor: 3 } as const;
 
@@ -141,7 +109,7 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
       },
     };
     // Seed initial DB state through a separate setup Directory so both isolates A and B start genuinely cold.
-    const setupDir = new Directory(rawSql, { admins: ["root"], defaults: { public_sharing: true } });
+    const setupDir = new Directory(rawSql, { admins: ["root"], credentialSecret: "local:secret", defaults: { public_sharing: true } });
     await setupDir.users.add(ROOT, "ada", { role: "admin" });
     if (plan.initRole == "group" || plan.initRole == "listed-outside-group") {
       await setupDir.rules.set(ROOT, { kind: "workspace", value: "example.com" });
@@ -168,12 +136,21 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
         throw new Error(`a share with alice (${plan.initRole}) was ${refused ? "refused" : "made"}`);
       if (refused) initDocRole = null;
     }
-    if (plan.initPublic) await setupDir.share(ADA, doc.id, "*", "viewer");
+    if (plan.initEveryone) await setupDir.share(ADA, doc.id, "*", "viewer");
+    // The browser where nobody is signed in opened the document's share link: its cookie, as POST /s/ gives it
+    // (server/documents/link-reader.ts). Since then the link was reset, or the switch turned off, or neither.
+    await setupDir.config.set(ROOT, "signed_out_links", true);
+    await setupDir.share(ADA, doc.id, "/s", "viewer");
+    const opened = await setupDir.links.find((await setupDir.links.token(doc.id))!);
+    const held = signed("link-reader", Schema.Struct({ doc: Schema.String, hash: Schema.String }), LINK_DAYS * 86_400);
+    const readerCookie = `__Host-erga_link_${DOC_ID}=${await held.seal(SECRET, opened!)}`;
+    if (plan.initReader == "link-reset") await setupDir.share(ADA, doc.id, "/s", "viewer", { reset: true });
+    if (plan.initReader == "switch-off") await setupDir.config.set(ROOT, "signed_out_links", false);
 
     // Two independent Directory instances sharing one SQLite DB (simulates two Worker isolates on one D1).
     const dirs: Record<Iso, Directory> = {
-      A: new Directory(sql, { admins: ["root"], defaults: { public_sharing: true } }),
-      B: new Directory(sql, { admins: ["root"], defaults: { public_sharing: true } }),
+      A: new Directory(sql, { admins: ["root"], credentialSecret: "local:secret", defaults: { public_sharing: true } }),
+      B: new Directory(sql, { admins: ["root"], credentialSecret: "local:secret", defaults: { public_sharing: true } }),
     };
 
     let grantActive = true;
@@ -186,8 +163,16 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
       new Permissions({
         storage: new MemoryStorage(),
         directory: {
-          decide: (who, d, perms) => new Directory(rawSql, { admins: ["root"], defaults: { public_sharing: true } }).decide(who, d, perms),
-          permissions: (docId) => new Directory(rawSql, { admins: ["root"], defaults: { public_sharing: true } }).permissions(docId),
+          decide: (who, d, perms) =>
+            new Directory(rawSql, { admins: ["root"], credentialSecret: "local:secret", defaults: { public_sharing: true } }).decide(
+              who,
+              d,
+              perms
+            ),
+          permissions: (docId) =>
+            new Directory(rawSql, { admins: ["root"], credentialSecret: "local:secret", defaults: { public_sharing: true } }).permissions(
+              docId
+            ),
         },
         info: async () => ({ id, owner }),
         background: (w) => void w.catch(() => {}),
@@ -202,7 +187,7 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
       const dir = dirs[iso];
       const plat = {
         directory: dir,
-        secret: "secret-".repeat(6),
+        secret: SECRET,
         dev: () => false,
         pagesDomain: () => "pages.example",
         signIn: { mode: "sso" },
@@ -251,7 +236,9 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
       ended: 0,
       cookieIssuedAt: now,
       aliceDocRole: initDocRole,
-      anyoneDocRole: plan.initPublic ? "viewer" : null,
+      anyoneDocRole: plan.initEveryone ? "viewer" : null,
+      link: plan.initReader == "link-reset" ? "other" : "opened",
+      signedOutLinks: plan.initReader != "switch-off",
       grantActive: true,
       bearerCache: { A: null, B: null },
       dirKnownAt: { A: null, B: null },
@@ -360,13 +347,24 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
           if (op.who == "alice") {
             if (truth.aliceDocRole && !op.role) observe("reach", "unshared-user");
             truth.aliceDocRole = op.role;
-          } else {
-            const wasPublic = truth.anyoneDocRole != null;
+          } else if (op.who == "*") {
+            const wasEveryone = truth.anyoneDocRole != null;
             truth.anyoneDocRole = op.role;
-            if (wasPublic && truth.anyoneDocRole == null) observe("reach", "unshared-public");
-            if (!wasPublic && truth.anyoneDocRole != null) observe("reach", "reshared-public");
+            if (wasEveryone && truth.anyoneDocRole == null) observe("reach", "unshared-everyone");
+            if (!wasEveryone && truth.anyoneDocRole != null) observe("reach", "reshared-everyone");
+          } else {
+            // The link: turned off it is gone, and the next one is a new link that the browser's cookie does not name.
+            const read = truthReaderReads(truth);
+            truth.link = op.role == null ? null : (truth.link ?? "other");
+            if (read && !truthReaderReads(truth)) observe("reach", "reader-ended");
           }
         }
+      } else if (op.t == "linkSwitch") {
+        const read = truthReaderReads(truth);
+        await setupDir.config.set(ROOT, "signed_out_links", op.on);
+        truth.signedOutLinks = op.on;
+        if (read && !truthReaderReads(truth)) observe("reach", "reader-ended");
+        if (!read && truthReaderReads(truth)) observe("reach", "reader-on-again");
       } else if (op.t == "revokeGrant") {
         grantActive = false;
         truth.grantActive = false;
@@ -399,7 +397,8 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
 
         const wantSession = truth.cookieIssuedAt > truth.ended && truthAllowed(truth);
         const wantAdmin = wantSession && truth.role == "admin";
-        const wantFileStatus = wantSession ? (truthEffectiveDocRole(truth) ? 200 : 403) : truth.anyoneDocRole != null ? 200 : 401;
+        // (With no session the caller is signed out and sends no link's cookie: a share with everyone gives nothing then.)
+        const wantFileStatus = wantSession ? (truthEffectiveDocRole(truth) ? 200 : 403) : 401;
 
         if (Boolean(sess) != wantSession) err = `reqCookie(${op.iso}) session=${Boolean(sess)} expected=${wantSession}`;
         else if (isAdm != wantAdmin) err = `reqCookie(${op.iso}) admin=${isAdm} expected=${wantAdmin}`;
@@ -459,9 +458,10 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
           err = `reqSso(${op.iso}) executed ${readsUsed} SQL reads for warm group user (expected <=1 via Directory.known hit)`;
       } else if (op.t == "reqPublic") {
         const targetId = op.target == "home" ? HOME_DOC_ID : DOC_ID;
+        const mine: Record<string, string> = op.reader ? { cookie: readerCookie } : {};
         if (op.warmView) {
           const viewPath = op.target == "home" ? "/_home" : `/ada/${doc.slug}`;
-          await callDocRoutes(new Request(`https://erga.example${viewPath}`), plats[op.iso]);
+          await callDocRoutes(new Request(`https://erga.example${viewPath}`, { headers: mine }), plats[op.iso]);
         }
         const viewsBefore = viewCalls;
         const fetchesBefore = fetchCalls;
@@ -470,6 +470,7 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
           "X-Erga-Parent-Fetch": "1",
           "Sec-Fetch-Site": "same-origin",
           "Sec-Fetch-Dest": "empty",
+          ...mine,
         };
         if (op.forgedHeaders) {
           headers["x-erga-checked"] = "files";
@@ -477,7 +478,8 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
           headers["x-erga-access"] = "edit";
         }
         const fileRes = await callDocRoutes(new Request(`https://erga.example/d/${targetId}/files/style.css`, { headers }), plats[op.iso]);
-        const wantOk = op.target == "home" || truth.anyoneDocRole != null;
+        // Signed out: the homepage, or the document by its link's cookie. A share with everyone opens nothing.
+        const wantOk = op.target == "home" || (op.reader && truthReaderReads(truth));
         const wantStatus = wantOk ? 200 : 401;
         if (fileRes.status != wantStatus) err = `reqPublic(${op.iso},${op.target}) status=${fileRes.status} expected=${wantStatus}`;
         else if (viewCalls != viewsBefore)
@@ -490,9 +492,12 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
           if (sent.headers.get("x-erga-checked") != "files") err = "reqPublic missing x-erga-checked=files";
           else if (sent.headers.has("x-erga-who") || sent.headers.has("x-erga-access") || sent.headers.has("x-erga-shares"))
             err = "reqPublic leaked forged or legacy internal headers to DO";
+          else if (sent.headers.has("cookie")) err = "reqPublic sent the browser's cookies to the DO";
         }
         if (op.target == "home" && wantOk) observe("reach", "home-single-do");
-        if (op.forgedHeaders && !wantOk) observe("reach", "forged-public-denied");
+        if (op.target == "doc" && wantOk) observe("reach", "reader-single-do");
+        if (op.target == "doc" && !wantOk && truth.anyoneDocRole != null) observe("reach", "everyone-signed-out-denied");
+        if (op.forgedHeaders && !wantOk) observe("reach", "forged-signed-out-denied");
       } else if (op.t == "reqDocDirect") {
         // Signed-in request straight to /d/<id>/doc/<file> (routes.ts forwards to DO for Permissions.authorize to decide).
         // Even with forged x-erga-checked: files, x-erga-who, x-erga-access, x-erga-shares, forwardedAs must strip them
@@ -609,7 +614,7 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
   if (
     plan.initRole === "user" &&
     plan.initDocRole === "viewer" &&
-    !plan.initPublic &&
+    !plan.initEveryone &&
     !plan.bearerAdminScope &&
     plan.ops.length === 10 &&
     plan.ops[0]?.t === "reqSso" &&
@@ -635,7 +640,7 @@ defineOracle<CacheHistory, CacheHistory, null>({
   law: {
     id: "security.isolate-caches.law",
     statement:
-      "Across two independent isolates sharing one database, no cookie, SSO, public file, direct /d/<id>/doc/*, or revoked-grant request after a role taken away, role demotion, unsharing, or sign-out is admitted with the old verdict; only the one sign-in rule that is set admits a user on either isolate (the list under 'people'; the group under 'group', where a listed person outside it is refused and only as an admin comes in); on /d/<id>/doc/* a signed-in person gets the higher of their own document role and '*'s role (viewer, commenter, or editor); forwardedAs strips forged x-erga-checked, x-erga-who, x-erga-access, and x-erga-shares so a signed-in person without a role gets no file; only an active bearer grant may observe a cached Users.known verdict within its documented <10 s window, and never after 10 s (a fresh Users.get read evicts Directory.known so it cannot outlive Users.known).",
+      "Across two independent isolates sharing one database, no cookie, SSO, signed-out file (a share link's reader), direct /d/<id>/doc/*, or revoked-grant request after a role taken away, role demotion, unsharing, or sign-out is admitted with the old verdict; only the one sign-in rule that is set admits a user on either isolate (the list under 'people'; the group under 'group', where a listed person outside it is refused and only as an admin comes in); on /d/<id>/doc/* a signed-in person gets the higher of their own document role and '*'s role (viewer, commenter, or editor); forwardedAs strips forged x-erga-checked, x-erga-who, x-erga-access, and x-erga-shares so a signed-in person without a role gets no file; only an active bearer grant may observe a cached Users.known verdict within its documented <10 s window, and never after 10 s (a fresh Users.get read evicts Directory.known so it cannot outlive Users.known).",
     authority:
       "server/directory/users.ts, server/directory/identities.ts, server/directory/directory.ts, server/documents/pages-origin.ts, server/documents/routes.ts, server/identity/admit.ts",
   },
@@ -651,7 +656,8 @@ defineOracle<CacheHistory, CacheHistory, null>({
         history: {
           initRole: "user",
           initDocRole: "viewer",
-          initPublic: false,
+          initEveryone: false,
+          initReader: "reads",
           bearerAdminScope: false,
           ops: [
             // Warm Isolate A's Users.known.
@@ -678,7 +684,8 @@ defineOracle<CacheHistory, CacheHistory, null>({
         history: {
           initRole: "group",
           initDocRole: "viewer",
-          initPublic: false,
+          initEveryone: false,
+          initReader: "reads",
           bearerAdminScope: false,
           ops: [
             // Cold read on A populates Users.known + Directory.known (via the group).
@@ -704,7 +711,8 @@ defineOracle<CacheHistory, CacheHistory, null>({
         history: {
           initRole: "listed-outside-group",
           initDocRole: "viewer",
-          initPublic: false,
+          initEveryone: false,
+          initReader: "reads",
           bearerAdminScope: true,
           ops: [
             // Listed, and the rule is the group: her place on the list lets her in nowhere.
@@ -730,14 +738,18 @@ defineOracle<CacheHistory, CacheHistory, null>({
         },
       },
       {
-        name: "cross-isolate-demote-unshare-public-reshare-and-bearer-ttl",
+        name: "cross-isolate-demote-unshare-reader-off-on-reset-and-bearer-ttl",
         enters: [
           "demoted",
           "unshared-user",
-          "unshared-public",
-          "reshared-public",
+          "unshared-everyone",
+          "reshared-everyone",
           "home-single-do",
-          "forged-public-denied",
+          "reader-single-do",
+          "everyone-signed-out-denied",
+          "reader-ended",
+          "reader-on-again",
+          "forged-signed-out-denied",
           "bearer-10s-window",
           "ttl-expired",
           "revoked-grant",
@@ -745,22 +757,35 @@ defineOracle<CacheHistory, CacheHistory, null>({
         history: {
           initRole: "admin",
           initDocRole: "editor",
-          initPublic: true,
+          initEveryone: true,
+          initReader: "reads",
           bearerAdminScope: true,
           ops: [
             { t: "reqCookie", iso: "A" },
-            { t: "reqPublic", iso: "A", target: "home", warmView: false, forgedHeaders: true },
-            { t: "reqPublic", iso: "A", target: "doc", warmView: true, forgedHeaders: false },
+            { t: "reqPublic", iso: "A", target: "home", warmView: false, forgedHeaders: true, reader: false },
+            { t: "reqPublic", iso: "A", target: "doc", warmView: true, forgedHeaders: false, reader: true },
+            // Shared with everyone, and no link opened: 401 signed out (0 DO calls, even with forged headers and a warm view).
+            { t: "reqPublic", iso: "A", target: "doc", warmView: true, forgedHeaders: true, reader: false },
             // Demote admin -> user on B; cookie on A sees non-admin immediately.
             { t: "setRole", iso: "B", role: "user" },
             { t: "reqCookie", iso: "A" },
-            // Unshare user + public on B; A sees 401/403 immediately (0 DO calls, even with forged headers), then reshare recovers in 1 DO call (0 docs.view).
+            // Unshare user + everyone on B, and the switch goes off elsewhere; A sees 401/403 immediately (0 DO calls, even
+            // with forged headers). The share with everyone again recovers nothing signed out; the switch on again
+            // recovers the link's reader in 1 DO call (0 docs.view).
             { t: "share", iso: "B", who: "alice", role: null },
             { t: "share", iso: "B", who: "*", role: null },
+            { t: "linkSwitch", on: false },
             { t: "reqCookie", iso: "A" },
-            { t: "reqPublic", iso: "A", target: "doc", warmView: false, forgedHeaders: true },
+            { t: "reqPublic", iso: "A", target: "doc", warmView: false, forgedHeaders: true, reader: true },
             { t: "share", iso: "B", who: "*", role: "viewer" },
-            { t: "reqPublic", iso: "A", target: "doc", warmView: false, forgedHeaders: true },
+            { t: "reqPublic", iso: "A", target: "doc", warmView: false, forgedHeaders: true, reader: true },
+            { t: "linkSwitch", on: true },
+            { t: "reqPublic", iso: "A", target: "doc", warmView: false, forgedHeaders: true, reader: true },
+            // The link turned off on B, then made again: a new link, which the browser's cookie never opens.
+            { t: "share", iso: "B", who: "/s", role: null },
+            { t: "reqPublic", iso: "A", target: "doc", warmView: false, forgedHeaders: false, reader: true },
+            { t: "share", iso: "B", who: "/s", role: "viewer" },
+            { t: "reqPublic", iso: "A", target: "doc", warmView: true, forgedHeaders: true, reader: true },
             // Bearer grant within 10s window on A after her access is taken away on B, then past 10s TTL -> denied; revokeGrant -> 0 ms denied.
             { t: "reqBearer", iso: "A" },
             { t: "clearRole", iso: "B" },
@@ -780,7 +805,8 @@ defineOracle<CacheHistory, CacheHistory, null>({
         history: {
           initRole: "user",
           initDocRole: null,
-          initPublic: false,
+          initEveryone: false,
+          initReader: "reads",
           bearerAdminScope: false,
           ops: [
             // Signed-in person without a role sends forged x-erga-checked: files, x-erga-who, x-erga-access, x-erga-shares to /d/<id>/doc/<file>.
@@ -801,7 +827,8 @@ defineOracle<CacheHistory, CacheHistory, null>({
         history: {
           initRole: "admin",
           initDocRole: null,
-          initPublic: false,
+          initEveryone: false,
+          initReader: "reads",
           bearerAdminScope: false,
           ops: [
             // Shared with "*" as commenter: signed-in person gets commenter role (access=view).
@@ -827,7 +854,8 @@ defineOracle<CacheHistory, CacheHistory, null>({
         history: {
           initRole: "user",
           initDocRole: "viewer",
-          initPublic: false,
+          initEveryone: false,
+          initReader: "reads",
           bearerAdminScope: false,
           ops: [
             // Merger counterexample 1: share on B warms B's Users.known via whyNoShare; clearRole on A -> reqBearer(B) inside <10s is legal, past 10s refused.
@@ -864,10 +892,14 @@ defineOracle<CacheHistory, CacheHistory, null>({
     "role-cleared",
     "demoted",
     "unshared-user",
-    "unshared-public",
-    "reshared-public",
+    "unshared-everyone",
+    "reshared-everyone",
     "home-single-do",
-    "forged-public-denied",
+    "reader-single-do",
+    "everyone-signed-out-denied",
+    "reader-ended",
+    "reader-on-again",
+    "forged-signed-out-denied",
     "forged-doc-direct-norole-denied",
     "forged-doc-direct-viewer-stripped",
     "doc-direct-anyone-editor",

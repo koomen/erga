@@ -199,6 +199,7 @@ test("access: who can sign in is one rule; the one group set, replaced and taken
     signIn: "group",
     publicSharing: false,
     signedOutLinks: false,
+    organization: { name: "acme" },
     before: "people",
   });
   expect(await allowed()).toEqual([true, false, true]);
@@ -207,12 +208,14 @@ test("access: who can sign in is one rule; the one group set, replaced and taken
     signIn: "group",
     publicSharing: true,
     signedOutLinks: false,
+    organization: { name: "acme" },
     before: false,
   });
   expect(await run(root, "set_access", { action: "sign_in", rule: "anyone" })).toEqual({
     signIn: "anyone",
     publicSharing: true,
     signedOutLinks: false,
+    organization: null,
     before: "group",
   });
   expect(await allowed()).toEqual([true, true, true]);
@@ -293,7 +296,7 @@ test("access: who can sign in is one rule; the one group set, replaced and taken
 });
 
 test("sharing: the owner sees and changes who has access; editors change the Document LLM API; the document agent defaults to its document", async () => {
-  // Users can share content publicly here (anyone with the link): the Access page's switch.
+  // Link sharing is on here (the Access page's switch), and the listed people sign in: the server has an organization.
   const dir = fresh({ defaults: LOCAL_DEFAULTS, admins: ["root"] });
   // Bo and Cy may sign in here (a share goes only to someone who may).
   for (const l of ["bo", "cy"]) await dir.users.add({ login: "root", admin: true }, l);
@@ -312,22 +315,35 @@ test("sharing: the owner sees and changes who has access; editors change the Doc
   expect([e.status, /owner/.test(e.message)]).toEqual([403, true]);
   // Bo, an editor, changes the Document LLM API, and doesn't see who has access; Cy, not shared with, may not.
   r = await run({ dir, who: { login: "bo" } }, "share_document", { document: "aaaaaaaa", llm_api: false });
-  expect([r.llmApi.on, r.anyoneWithLink, r.permissions]).toEqual([false, true, undefined]);
+  expect([r.llmApi.on, "anyoneWithLink" in r, r.organization, r.permissions]).toEqual([false, false, undefined, undefined]);
   expect((await failure(run({ dir, who: { login: "cy" } }, "share_document", { document: "aaaaaaaa", llm_api: true }))).status).toBe(403);
   expect((await failure(run(ada, "share_document", { login: "cy", role: "editor" }))).status).toBe(400);
   expect((await failure(run(ada, "share_document", { document: "/ada/none", login: "cy", role: "editor" }))).status).toBe(404);
   expect((await failure(run(ada, "share_document", { document: "plan", login: "cy" }))).status).toBe(400);
   r = await run(ada, "share_document", { document: "aaaaaaaa", login: "bo", role: "none" });
   expect(r.permissions.map((p: { login: string }) => p.login)).toEqual(["ada", "*"]);
-  expect([r.publicSharing, r.anyoneWithLink]).toEqual([true, true]);
-  // Public sharing off: the share with anyone is refused, for a person's page and an agent alike; the one made before
-  // stays, and counts for nothing.
-  await run({ dir, who: { login: "root", admin: true } }, "set_access", { action: "public", on: false });
-  const off = await failure(run(ada, "share_document", { document: "aaaaaaaa", login: "*", role: "editor" }));
-  expect([off.status, /Public sharing is off on this server/.test(off.message)]).toEqual([403, true]);
+  expect([r.publicSharing, r.organization]).toEqual([true, { name: null }]);
+  expect(await dir.access({ login: "cy" }, (await dir.get("aaaaaaaa"))!)).toBe("viewer");
+  // Link sharing off: the share link is refused, for a person's page and an agent alike; the share with everyone on the
+  // server is another thing, and stays as it is.
+  const root = { dir, who: { login: "root", admin: true } };
+  await run(root, "set_access", { action: "public", on: false });
+  const off = await failure(run(ada, "share_document", { document: "aaaaaaaa", login: "/s", role: "viewer" }));
+  expect([off.status, /Link sharing is off on this server/.test(off.message)]).toEqual([403, true]);
+  r = await run(ada, "share_document", { document: "aaaaaaaa", login: "*", role: "editor" });
+  expect([r.publicSharing, r.organization]).toEqual([false, { name: null }]);
+  expect(await dir.access({ login: "cy" }, (await dir.get("aaaaaaaa"))!)).toBe("editor");
+  // Anyone signs in: the server has no organization. The share with everyone is refused; the one made before stays, and
+  // counts for nothing, until a rule names who signs in again.
+  await run(root, "set_access", { action: "sign_in", rule: "anyone" });
+  const open = await failure(run(ada, "share_document", { document: "aaaaaaaa", login: "*", role: "viewer" }));
+  expect([open.status, /lets anyone sign in/.test(open.message)]).toEqual([403, true]);
   r = await run(ada, "share_document", { document: "aaaaaaaa", llm_api: true });
-  expect([r.publicSharing, r.anyoneWithLink]).toEqual([false, false]);
+  expect([r.organization, r.permissions.map((p: { login: string }) => p.login)]).toEqual([null, ["ada", "*"]]);
   expect(await dir.access({ login: "cy" }, (await dir.get("aaaaaaaa"))!)).toBeNull();
+  await run(root, "set_access", { action: "sign_in", rule: "people" });
+  expect(await dir.access({ login: "cy" }, (await dir.get("aaaaaaaa"))!)).toBe("editor");
+  await run(root, "set_access", { action: "sign_in", rule: "anyone" });
   r = await run(ada, "share_document", { document: "aaaaaaaa", login: "*", role: "none" });
   expect(r.permissions.map((p: { login: string }) => p.login)).toEqual(["ada"]);
 });

@@ -9,6 +9,7 @@ import {
   ConfigError,
   type Directory,
   KIND_LABEL,
+  organizationOf,
   type Person,
   ROLE_LABEL,
   roleValue,
@@ -38,10 +39,12 @@ import { type Caller, iso, type Operation, OperationError, pageLimit, said } fro
 
 const OAUTH = Object.keys(PROVIDERS) as Provider[];
 /** What an agent's question says of it. */
-/** What turning public sharing off does besides, in the question an agent's person is asked: one click does it all. */
-const LINKS_GO = ": this deletes every share link, and a document shared with anyone no longer opens at its address";
+/** What turning link sharing off does besides, in the question an agent's person is asked: one click does it all. */
+const LINKS_GO = ": this deletes every share link";
 /** The same for a reset: the default is off, unless the deploy gave another. */
 const LINKS_MAY_GO = `: if that turns it off, ${LINKS_GO.slice(2)}`;
+/** A stricter sign-in rule: where anyone signed in before, a share with "*" was kept and counted for nothing (Directory.org). */
+const KEPT_COUNT = ": a share with everyone that a document kept while anyone could sign in counts again";
 const proceeds = (args: Record<string, unknown>) =>
   args.proceed === true ? ", and let new users choose their usernames if that stops the usernames rule" : "";
 
@@ -253,7 +256,7 @@ export const ADMIN_OPERATIONS: Operation[] = [
         group: rules[0] ? ruleOf(rules[0]) : null,
         suggestions,
         ...everyone,
-        // (How many documents have a share link: what public sharing turned off would delete.)
+        // (How many documents have a share link: what link sharing turned off would delete.)
         shareLinks,
         note: "On the server every person is an admin or a user; each document's own shares decide what they can do on it. signIn is the one rule that lets users in: anyone, group (only the members of group) or people (only the users listed here). Admins can always sign in. users: the admins and the people an admin listed; an account that came in through the group, while anyone signs in, or by single sign-on isn't listed. waiting: added, not signed in yet (use its id as person). bootstrap: the dev server's own admin (DEV_LOGIN), fixed. Tell the user the role labels (Admin, User).",
       };
@@ -310,13 +313,13 @@ export const ADMIN_OPERATIONS: Operation[] = [
   {
     ...ADMIN_TOOL_SPECS.set_access,
     asks: (args) => {
-      if (args.action == "public") return `Turn public sharing ${args.on ? "on" : "off"} for the whole server${args.on ? "" : LINKS_GO}`;
+      if (args.action == "public") return `Turn link sharing ${args.on ? "on" : "off"} for the whole server${args.on ? "" : LINKS_GO}`;
       if (args.action == "signed_out")
         return args.on
           ? "Let people who aren't signed in view each document that has a share link, with the link"
           : "Stop people who aren't signed in from opening share links";
       if (args.action == "sign_in")
-        return `Let ${SIGN_IN_ASKS[args.rule as SignInRule] ?? said(args.rule)} sign in to the server${proceeds(args)}`;
+        return `Let ${SIGN_IN_ASKS[args.rule as SignInRule] ?? said(args.rule)} sign in to the server${args.rule == "group" || args.rule == "people" ? KEPT_COUNT : ""}${proceeds(args)}`;
       if (!args.value) return `Take away the group whose members can sign in${proceeds(args)}`;
       return `Make ${said(args.kind)} ${said(args.value)} the group whose members can sign in${proceeds(args)}`;
     },
@@ -372,12 +375,17 @@ export const ADMIN_OPERATIONS: Operation[] = [
 ];
 
 /**
- * The server's own rules, as people and set_access answer: who can sign in, whether users may share with anyone with
- * the link now, and whether a share link opens for someone who isn't signed in.
+ * The server's own rules, as people and set_access answer: who can sign in, whether users may share by link now,
+ * whether a share link opens for someone who isn't signed in, and the organization a share with everyone is with.
  */
 async function everyoneOf(dir: Directory) {
-  const [signIn, publicSharing, signedOutLinks] = await Promise.all([dir.signIn(), dir.sharing(), dir.signedOutLinks()]);
-  return { signIn, publicSharing, signedOutLinks };
+  const [signIn, publicSharing, signedOutLinks, organization] = await Promise.all([
+    dir.signIn(),
+    dir.sharing(),
+    dir.signedOutLinks(),
+    organizationOf(dir),
+  ]);
+  return { signIn, publicSharing, signedOutLinks, organization };
 }
 
 /** With single sign-on nobody reaches a document before they sign in: reading by a link signed out can't be turned on there. */

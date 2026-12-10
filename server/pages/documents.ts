@@ -83,9 +83,7 @@ export function documentsPage(
   hours: number | null,
   view: ListView = "documents",
   /** The requests for access to the person's documents that wait for an answer (server/directory/requests.ts). */
-  asks: AccessRequest[] = [],
-  /** Behind a sign-in gate (SSO): "anyone with the link" means anyone who can sign in to this server. */
-  gated = false
+  asks: AccessRequest[] = []
 ): string {
   // Each request: who asks, for which document, and the owner's two answers (client/inline/documents.ts: share_document).
   const asking = asks.length
@@ -138,10 +136,10 @@ export function documentsPage(
     <button class="primary">Add</button>
   </form>
   <ul class="people" aria-label="People with access"></ul>
-  <div class="anyone" hidden>
-    <span class="face" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.5 2.6 3.6 5.4 3.6 8.5s-1.1 5.9-3.6 8.5c-2.5-2.6-3.6-5.4-3.6-8.5s1.1-5.9 3.6-8.5Z"/></svg></span>
-    <label class="who" for="share-anyone">Anyone with the address<small>${gated ? "Anyone who can sign in to this server, at the document's address" : "Anyone can view at the document's address, signed in or not"}</small></label>
-    <select id="share-anyone"><option value="none">No access</option><option value="viewer">Can view</option><option value="commenter">Can comment</option><option value="editor">Can edit</option></select>
+  <div class="share-row" hidden>
+    <span class="face" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 20h16M6 20V6a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v14M10 9h1M13 9h1M10 13h1M13 13h1M10 20v-3h4v3"/></svg></span>
+    <label class="who" for="share-org"><span></span><small></small></label>
+    <select id="share-org"><option value="none">No access</option><option value="viewer">Can view</option><option value="commenter">Can comment</option><option value="editor">Can edit</option></select>
   </div>
   <div class="links"></div>
   <p class="hint" id="share-hint" role="status"></p>

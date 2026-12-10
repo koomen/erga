@@ -1,8 +1,9 @@
 // The Access page's script (/admin/access, server/admin/access.ts): Sign-in, one choice (anyone, only the people of one
 // group, only the listed people), with the group's own field under its option; and Sharing: whether users can share
-// by link, and whether a share link opens for someone who isn't signed in. Each saves as it changes, with no Save button (client/common/autosave.ts): the save mark left of the
-// buttons' bar says how far it is; refused, the value stays, with the server's reason under it. A change that would
-// stop the usernames rule that is set (the Sign-in page) asks first (proceeds).
+// by link, and whether a share link opens for someone who isn't signed in. Each saves as it changes, with no Save
+// button (client/common/autosave.ts): the save mark left of the buttons' bar says how far it is; refused, the value
+// stays, with the server's reason under it. A change that would stop the usernames rule that is set (the Sign-in page)
+// asks first (proceeds). The Organization name is a setting's row (./settings.ts).
 
 import type { ToolArgs } from "../../contracts/tools/index";
 import { proceeds, runTool, say } from "../common/admin-post";
@@ -77,10 +78,6 @@ export default function adminAccess(): void {
         if (!(await linksOff())) return;
         publicBox.checked = false;
       }
-      const prompt = publicBox.dataset.gated
-        ? "Let users share via link? Documents already shared with anyone who can sign in, at their address, will open again."
-        : "Let users share via link? Documents already shared with anyone at their address will open again, for people who aren't signed in too.";
-      if (publicBox.checked && auto.saved == "false" && !confirm(prompt)) publicBox.checked = false;
       shown();
       auto.changed(true);
     });

@@ -11,6 +11,7 @@ import { authOps, type AuthStatus, type SignInStatus, type UsernameFacts } from 
 import type { Platform, Session } from "../../../server/platform.ts";
 import { ROOT, server, signIn } from "../../../tests/helpers/app.ts";
 import { memory } from "../../../tests/helpers/memory-sql.ts";
+import { gateOrgName } from "./admin-access-signin-checks.ts";
 import { disposeServer } from "./fixtures.ts";
 
 export const AccessUsersProbeSchema = Schema.Struct({
@@ -338,7 +339,7 @@ export async function checkAccessAndUsers(p: AccessUsersProbe): Promise<CheckRes
             `<section class="users-section admins" aria-labelledby="admins-head">`,
             `data-login="ada" data-live="user:ada"`,
             `Users can share via link`,
-            `id="public-sharing" data-gated="1" checked`,
+            `id="public-sharing" checked`,
           ],
           "gate accessPage"
         ) ??
@@ -349,6 +350,7 @@ export async function checkAccessAndUsers(p: AccessUsersProbe): Promise<CheckRes
             `name="sign-in"`,
             `class="choices"`,
             `signin-state`,
+            `data-gated`,
             `data-live="signin:rule"`,
             `This server's sign-in has no groups.`,
             `data-live-view="people"`,
@@ -373,8 +375,10 @@ export async function checkAccessAndUsers(p: AccessUsersProbe): Promise<CheckRes
       if (rows["setting:sign_in"] !== null) return fail("gate mode accessRows returned non-null setting:sign_in");
       if (rows["rule:workspace:missing.example.com"] !== null) return fail("missing rule returned non-null");
       const pub = rows["setting:public_sharing"];
-      if (!pub || pub.sort != 1 || !pub.html.includes(`data-gated="1"`) || !pub.html.includes("Users can share via link"))
+      if (!pub || pub.sort != 1 || !body.includes(pub.html) || !pub.html.includes("Users can share via link"))
         return fail("gate mode accessRows public_sharing mismatch");
+      const org = await gateOrgName(s.platform, body);
+      if (org) return org;
 
       return ok();
     } finally {

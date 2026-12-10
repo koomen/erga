@@ -1,10 +1,10 @@
 // The Document LLM API: a page calls a model as its visitor (window.ergaLLM, agents/page-llm.ts): who may, and the
 // limits. The owner turns the API on in Document settings, and the page's script gets the model's text. The admin's
-// switch turns the API off for every document, the daily spend limit stops all calls, and the admin's switch for
-// viewers who aren't signed in gives every signed-out visitor "sign_in". Someone signed out may
-// call the model only where the owner lets all viewers; else the call gets "sign_in", and the viewer shows one sign-in
-// dialog, which comes back to the page. A published site's pages have the model too, for a visitor signed out: from its
-// own pages only, with the page's token, up to the visitor's hour. The model is the scripted one: no real model.
+// switch turns the API off for every document, and the daily spend limit stops all calls. Someone signed out, who
+// reads a document by its share link, never calls its model: the call gets "sign_in", and the viewer shows one sign-in
+// dialog, which comes back to the page. A published site's pages have the model for a visitor signed out, where the
+// owner lets all viewers and the admin's switch for viewers who aren't signed in is on: from its own pages only, with
+// the page's token, up to the visitor's hour. The model is the scripted one: no real model.
 //
 // The admin's settings and the day's use are the whole server's, and other files use the server before this one. So
 // the spend limit's step reads the day's use first, and each journey puts the settings back at its end.
@@ -36,12 +36,12 @@ import { clickInPage, clickOn } from "../helpers/press";
 
 const s = await servers.main();
 
-journey("a document's page calls the model: its owner, the admin's limits, then someone signed out", () => {
+journey("a document's page calls the model: its owner, the admin's limits, then someone signed out by its share link", () => {
   /** The document's tab, and the admin's tab on the Agents and models page (the same browser). */
   let page: Page, admin: Page;
   let doc: Awaited<ReturnType<typeof newDoc>>;
   test.afterAll(async () => {
-    for (const key of ["document_llm_api", "document_llm_daily_usd", "document_llm_guests", "document_llm_max_tokens"])
+    for (const key of ["document_llm_api", "document_llm_daily_usd", "document_llm_guests", "document_llm_max_tokens", "signed_out_links"])
       await resetSetting(s, key);
   });
 
@@ -174,41 +174,26 @@ journey("a document's page calls the model: its owner, the admin's limits, then 
     expect(await status(page)).toMatchObject({ on: true });
   });
 
-  test("all viewers: someone signed out may call the model of a document that anyone may open", async () => {
-    await owner(s, "share_document", { document: doc.id, login: "*", role: "viewer" });
-    await signOut(page, s);
-    await page.goto(`${doc.address}#part`); // page load 5: the viewer, signed out
-    expect(await status(page)).toEqual({ on: true, model: "Haiku 5.5", signedIn: false });
-    expect(await ask(page, '@script [{"text": "Hello, guest."}]')).toEqual({ text: "Hello, guest." });
-    expect((await signInState(page)).open).toBeFalsy();
-  });
-
-  test("the admin's switch for viewers who aren't signed in, off: someone signed out gets sign_in, where the owner lets all viewers call the model", async () => {
-    // The admin turns the switch off on the Agents and models page. (Signed in: with no cookie, a browser is the server's own person.)
-    await page.context().clearCookies();
+  test("the admin's switch for viewers who aren't signed in saves as it is clicked; someone signed in is no such viewer", async () => {
     const guests = admin.locator("#set-document_llm_guests");
     expect(await row(admin, "document_llm_guests").locator(".key").innerText()).toBe("Unauthenticated viewers can access Document LLM API");
     expect(await guests.isChecked()).toBe(true);
     await guests.click();
     await expect.poll(() => setting(s, "document_llm_guests")).toBe(false);
-    // Signed in: the model still answers. Signed out: sign_in, and the dialog.
     expect(await ask(page, '@script [{"text": "Hello, Ada."}]')).toEqual({ text: "Hello, Ada." });
-    await signOut(page, s);
-    expect((await ask(page, '@script [{"text": "Hello, guest."}]')).code).toBe("sign_in");
-    await expect.poll(() => signInOpen(page)).toBe(true);
-    await page.keyboard.press("Escape");
-    await expect.poll(() => signInOpen(page)).toBe(false);
-    // On again: a guest may call it again.
-    await page.context().clearCookies();
     await guests.click();
     await expect.poll(() => setting(s, "document_llm_guests")).toBe(true);
-    await signOut(page, s);
-    expect(await ask(page, '@script [{"text": "Hello again, guest."}]')).toEqual({ text: "Hello again, guest." });
     await admin.close();
   });
 
-  test("signed-in viewers only: each call gets sign_in, and the viewer shows one sign-in dialog, which comes back to the page", async () => {
-    await owner(s, "share_document", { document: doc.id, llm_api_who: "signed_in" });
+  test("someone signed out reads the document by its share link: each call of the model gets sign_in, and the viewer shows one sign-in dialog, which comes back to the page", async () => {
+    // (Signed out, a document opens by its share link alone, where the admin lets that: the Access page's switch.)
+    await owner(s, "set_access", { action: "signed_out", on: true });
+    const { link } = await owner<{ link: string }>(s, "share_document", { document: doc.id, login: "/s", role: "viewer" });
+    await signOut(page, s);
+    await page.goto(link); // page load 5: the viewer, signed out
+    await expect.poll(() => new URL(page.url()).pathname).toBe(doc.path);
+    expect(await status(page)).toEqual({ on: false, model: null, signedIn: false });
     const frame = page.frameLocator("#frame");
     // Three calls at once: each gets sign_in, and the viewer (not the page) shows one dialog.
     const codes = await frame
@@ -220,7 +205,7 @@ journey("a document's page calls the model: its owner, the admin's limits, then 
     const open = {
       hosts: 1,
       open: true,
-      choices: [["Continue with GitHub", `/auth/github?next=${encodeURIComponent(`${doc.path}#part`)}`]],
+      choices: [["Continue with GitHub", `/auth/github?next=${encodeURIComponent(doc.path)}`]],
     };
     await expect.poll(() => signInState(page)).toEqual(open);
     // Escape closes it; so do its close button and a click outside it.
@@ -248,7 +233,7 @@ journey("a document's page calls the model: its owner, the admin's limits, then 
     await page.route("**/auth/github*", (route) => route.abort("aborted"));
     const signIn = page.waitForRequest((r) => r.isNavigationRequest() && new URL(r.url()).pathname == "/auth/github");
     await page.locator("erga-sign-in a.provider.github").click();
-    expect(new URL((await signIn).url()).searchParams.get("next")).toBe(`${doc.path}#part`);
+    expect(new URL((await signIn).url()).searchParams.get("next")).toBe(doc.path);
   });
 });
 
@@ -276,22 +261,18 @@ journey("a published site's model, for a visitor signed out", () => {
     await owner(s, "share_document", { document: home, llm_api_who: "signed_in" });
     expect(await call(s, { document: home, token }, ip)).toMatchObject({ status: 401, code: "sign_in" });
     await owner(s, "share_document", { document: home, llm_api_who: "all" });
-    // Another document's model: signed out, only where it is shared with anyone and open to all viewers.
+    // The admin's switch for viewers who aren't signed in, off: sign_in, also where the owner lets all viewers.
+    await owner(s, "set_setting", { key: "document_llm_guests", value: false });
+    expect(await call(s, { document: home, token }, ip)).toMatchObject({ status: 401, code: "sign_in" });
+    await resetSetting(s, "document_llm_guests");
+    // Another document's model: never signed out, also one shared with everyone on the server and open to all viewers.
     const other = await upload(s, { "index.html": "<h1>Other</h1>" });
-    await owner(s, "share_document", { document: other, llm_api: true });
+    await owner(s, "share_document", { document: other, llm_api: true, llm_api_who: "all" });
     await owner(s, "share_document", { document: other, login: "*", role: "viewer" });
     expect(await call(s, { document: other, token }, ip)).toMatchObject({ status: 401, code: "sign_in" });
-    // Open to all viewers: still not with the published page's token, which is for its own document.
-    await owner(s, "share_document", { document: other, llm_api_who: "all" });
-    expect(await call(s, { document: other, token }, ip)).toMatchObject({
-      status: 403,
-      error: "Reload this page to use the Document LLM API.",
-    });
-    // Users can't share publicly: the published site is public all the same, and its visitors still call the model; the
-    // document shared with anyone opens for nobody signed out.
+    // Users can't share by link: the published site is public all the same, and its visitors still call the model.
     await owner(s, "set_setting", { key: "public_sharing", value: false });
     expect(await call(s, { document: home, token }, ip)).toEqual({ status: 200, text: "Hi." });
-    expect(await call(s, { document: other, token }, ip)).toMatchObject({ status: 401, code: "sign_in" });
     await owner(s, "set_setting", { key: "public_sharing", value: true });
     // One answer that used the visitor's whole hour (PAGE_LLM_LIMITS.guest.tokens: 30,000); then "limit".
     const long = { document: home, token, messages: [{ role: "user", content: '@script [{"text": "Long.", "tokens": 30000}]' }] };

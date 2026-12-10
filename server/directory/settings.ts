@@ -133,7 +133,7 @@ export const SETTINGS = {
     label: "Users can share via link",
     description: "Allow users to share with unguessable /s/ links; turning this off deletes all existing share links",
     values:
-      "false: nobody can share a document by its share link or with anyone at its address. Every share link is deleted at each change of this setting (true brings none back); a share with anyone made before doesn't work (it comes back with true). A published document is always public on its domain.",
+      "false: nobody can share a document by its share link. Every share link is deleted at each change of this setting (true brings none back). A share with everyone on this server is no link: it stays. A published document is always public on its domain.",
     default: false,
     parse: boolean,
   }),
@@ -145,6 +145,21 @@ export const SETTINGS = {
     default: false,
     parse: boolean,
     under: "public_sharing",
+  }),
+  organization_name: setting<string>({
+    label: "Organization name",
+    description: "Shown in Share dialogs (defaults to your group name)",
+    values:
+      'Plain text up to 60 characters: a document shared with everyone who can sign in says "Everyone in <name>". Used where single sign-on or a group decides who signs in; "": the group\'s own name, or with single sign-on "Everyone on this server". Where the listed people sign in it is "Everyone on this server"; where anyone may, there is no such share.',
+    placeholder: "example.com",
+    default: "",
+    parse: (v) => {
+      if (v === null) return "";
+      if (typeof v != "string") throw new ConfigError({ message: "must be a string" });
+      const name = v.replace(/\s+/g, " ").trim();
+      if (name.length > 60) throw new ConfigError({ message: "must be 60 characters or fewer" });
+      return name;
+    },
   }),
   document_llm_api: setting<boolean>({
     label: "Enable Document LLM API",

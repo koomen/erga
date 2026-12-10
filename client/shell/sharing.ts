@@ -7,17 +7,14 @@ import { $, type Shell } from "./shell";
 
 export function mountSharing(shell: Shell) {
   const shareBtn = $("btn-share");
-  // Share (#btn-share, the Share card): who may view or edit the document, and anyone with the link. Only its
+  // Share (#btn-share, the Share card): who may view or edit the document, everyone on the server, and anyone with the link. Only its
   // owner may (the app says where, meta erga-share). The button stays for everyone else too, off, and its tip says why
   // (dimmed from the first frame: client/styles/editor.css). The list and its changes are client/common/share-list.ts's,
   // as on My Documents' share dialog.
   const sharing = $("sharing");
-  const sharingAnyone = $("sharing-anyone") as HTMLSelectElement;
+  const org = $("sharing-org") as HTMLSelectElement;
+  const orgRow = org.closest<HTMLElement>(".sharing-org")!;
   const shareAt = !!document.querySelector('meta[name="erga-share"]');
-  if (document.querySelector('meta[name="erga-gated"]')) {
-    const sub = document.querySelector('label[for="sharing-anyone"] + small');
-    if (sub) sub.textContent = "Anyone who can sign in to this server, at the document's address";
-  }
   if (!shareAt) {
     shareBtn.setAttribute("aria-disabled", "true");
     shareBtn.dataset.tip = "Only the owner can share";
@@ -28,8 +25,10 @@ export function mountSharing(shell: Shell) {
     me: () => shell.me.user,
     people: $("sharing-list"),
     add: $("sharing-add") as HTMLFormElement,
-    anyone: sharingAnyone,
-    anyoneSays: sharingAnyone.closest(".sharing-anyone")!.querySelector(".who small")!,
+    orgRow,
+    org,
+    orgName: orgRow.querySelector(".who label")!,
+    orgSays: orgRow.querySelector(".who small")!,
     links: $("sharing-links"),
     status: $("sharing-status"),
     shown: () => !sharing.hidden,
@@ -39,10 +38,6 @@ export function mountSharing(shell: Shell) {
       role: "role",
       remove: { className: "remove", innerHTML: "×" },
       color: colorFor,
-    },
-    link(publicSharing) {
-      // With link sharing off the server shares with nobody by link: the address's row goes (Copy doc link stays).
-      sharingAnyone.closest(".sharing-anyone")!.classList.toggle("no-link", !publicSharing);
     },
   });
   // Who it's shared with: read once the editor is idle, again behind as the pointer or focus comes to Share, and after

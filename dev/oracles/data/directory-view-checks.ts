@@ -2,18 +2,22 @@
 //   - locating() (invalid/d, keptAt TTL < vs <=, rejected locate swallowed)
 //   - keptDecision / keepDecision / forgetDecisions / forgetAddress (memory & edge cache, exact 10s TTL, invalidAt, epoch race guard, subpage matching)
 //   - viewAddress (404s, 403 refused + asked button, raw file PDF vs sandboxed CSP & 404, noPage 404, 302 canonical + search, trailing slash, percent-encoded path)
-//   - viewPublic (HOME_OWNER public when sharing off, public doc caching, raw file x-erga-checked=files, null when private/d/invalid/missing)
+//   - viewPublic (HOME_OWNER public when sharing off; a share with everyone opens nothing signed out; by the share link's
+//     cookie: raw file x-erga-checked=files, canonical 302; null when private/d/invalid/missing)
 //   - render (owner/scratch/gate/commenter/agent/view metas, CHECK_HEADER build 204, If-None-Match exact/weak/list 304, HEAD 200, prefetch activity skip)
 
+import { Schema } from "effect";
 import { DOC_HEADERS } from "../../../contracts/http/index.ts";
 import type { ViewAnswer } from "../../../document/api/view.ts";
 import { HOME_OWNER, HOME_SLUG } from "../../../document/model/names.ts";
 import { Directory } from "../../../server/directory/directory.ts";
+import { LINK } from "../../../server/directory/model.ts";
 import { DECISION_MS, forgetAddress, forgetDecisions, locating, viewAddress, viewPublic } from "../../../server/documents/view.ts";
 import { runOn, toWeb } from "../../../server/http.ts";
 import { BUILD_HEADER, CHECK_HEADER } from "../../../server/live.ts";
 import { OWN_ACCOUNT } from "../../../server/pages/index.ts";
 import type { Platform, Session } from "../../../server/platform.ts";
+import { signed } from "../../../server/signed.ts";
 import { memory } from "../../../tests/helpers/memory-sql.ts";
 
 const ROOT = { login: "root", admin: true } as const;
@@ -33,7 +37,11 @@ export async function checkViewDocumentBoundaries(): Promise<string | null> {
 
   try {
     const sql = memory();
-    const dir = new Directory(sql, { admins: ["root"], defaults: { public_sharing: false, feedback: true, feedback_context: true } });
+    const dir = new Directory(sql, {
+      admins: ["root"],
+      defaults: { public_sharing: false, feedback: true, feedback_context: true },
+      credentialSecret: "k".repeat(40),
+    });
     await dir.users.add(ROOT, "ada", { role: "admin" });
     await dir.users.add(ROOT, "bob", { role: "user" });
     await dir.add({ id: "vw000001", owner: "ada", title: "Alpha", slug: "alpha", slugSet: true, created: 1, scratch: true, expires: 999 });
@@ -411,11 +419,11 @@ export async function checkViewDocumentBoundaries(): Promise<string | null> {
       failures,
       rGateSub.status === 200 &&
         repoCalls > 0 &&
-        gateSubHtml.includes('name="erga-gated" content="1"') &&
+        !gateSubHtml.includes("erga-gated") &&
         gateSubHtml.includes("/ada/alpha/sub/page?edit") &&
         gateSubHtml.includes("data-erga-bridge-install=") &&
         rGateEdit.status === 200 &&
-        gateHtml.includes('name="erga-gated" content="1"') &&
+        !gateHtml.includes("erga-gated") &&
         gateHtml.slice(0, gateHtml.indexOf("<body>")).length > gateSubHtml.slice(0, gateSubHtml.indexOf("<body>")).length,
       "render gate mode, ?edit, subpage link & bridgeInstall"
     );
@@ -553,7 +561,8 @@ export async function checkViewDocumentBoundaries(): Promise<string | null> {
       "render scratch expires=null omits hours"
     );
 
-    // 7. viewPublic: /d/ -> null, bad owner -> null, private doc -> null, HOME_OWNER -> 200 with llm-token, public doc raw file sets x-erga-checked=files & redirect & quiet cache
+    // 7. viewPublic: /d/ -> null, bad owner -> null, private doc -> null, HOME_OWNER -> 200 with llm-token & quiet cache; a
+    // share with everyone -> null; by the share link's cookie, raw file sets x-erga-checked=files & redirect
     assert(failures, (await callViewPub("/d/vw000001", "d", "vw000001")) === null, "viewPublic /d/ -> null");
     assert(failures, (await callViewPub("/bad_owner/a", "bad_owner", "a")) === null, "viewPublic bad owner -> null");
     assert(failures, (await callViewPub("/ada/alpha", "ada", "alpha")) === null, "viewPublic private doc -> null");
@@ -584,23 +593,46 @@ export async function checkViewDocumentBoundaries(): Promise<string | null> {
       "viewPublic HOME_OWNER caches quiet decision, logs null activity, uses public icon path & llm-token"
     );
 
-    // Public doc raw file -> forwards x-erga-checked=files; non-canonical -> 302
+    // A share with everyone on the server opens nothing for someone who isn't signed in, with link sharing on and a link
+    // opening signed out too: the document is not asked, and its file is not fetched.
     await dir.setPublicSharing(ROOT, true);
+    await dir.config.set(ROOT, "signed_out_links", true);
     await dir.share({ login: "ada" }, "vw000001", "*", "viewer");
     nextView = async () => ({ role: "viewer", name: null, ver: "v1", file: null, canonical: "", quiet: false });
     nextFetch = () => new Response("pub-css", { status: 200, headers: { "Content-Type": "text/css" } });
     lastFetchReq = null;
-    const rPubRaw = await callViewPub("/ada/alpha/pub.css", "ada", "alpha", "pub.css");
+    const viewsBeforeEveryone = viewCalls;
+    assert(
+      failures,
+      (await callViewPub("/ada/alpha", "ada", "alpha")) === null &&
+        (await callViewPub("/ada/alpha/pub.css", "ada", "alpha", "pub.css")) === null &&
+        viewCalls === viewsBeforeEveryone &&
+        lastFetchReq === null,
+      "viewPublic: a share with everyone opens nothing signed out"
+    );
+
+    // By the share link this browser opened (its cookie): raw file -> forwards x-erga-checked=files; non-canonical -> 302
+    await dir.share({ login: "ada" }, "vw000001", LINK, "viewer");
+    const held = await dir.links.find((await dir.links.token("vw000001"))!);
+    const sealed = await signed("link-reader", Schema.Struct({ doc: Schema.String, hash: Schema.String }), 60).seal(plat.secret, held!);
+    const byLink = { headers: { cookie: `__Host-erga_link_vw000001=${sealed}` } };
+    const rPubRaw = await callViewPub("/ada/alpha/pub.css", "ada", "alpha", "pub.css", byLink);
     assert(
       failures,
       rPubRaw?.status === 200 && (lastFetchReq as Request | null)?.headers.get(DOC_HEADERS.checked) === "files",
       "viewPublic raw file forwards x-erga-checked=files"
     );
-    nextView = async () => ({ role: "viewer", name: null, ver: "v1", file: "index.html", canonical: "sub", quiet: false });
-    const rPubRedir = await callViewPub("/ada/alpha?k=1", "ada", "alpha");
+    // (A quiet answer: one that a signed-in person's view would keep.)
+    nextView = async () => ({ role: "viewer", name: null, ver: "v1", file: "index.html", canonical: "sub", quiet: true });
+    const rPubRedir = await callViewPub("/ada/alpha?k=1", "ada", "alpha", "", byLink);
     assert(failures, rPubRedir?.status === 302 && rPubRedir.headers.get("location") === "/ada/alpha/sub?k=1", "viewPublic canonical 302");
+    assert(
+      failures,
+      (await callViewPub("/ada/alpha?k=1", "ada", "alpha")) === null,
+      "viewPublic: the link's reader's answer is kept for nobody else"
+    );
     nextView = async () => null;
-    assert(failures, (await callViewPub("/ada/alpha", "ada", "alpha")) === null, "viewPublic null answer -> null");
+    assert(failures, (await callViewPub("/ada/alpha", "ada", "alpha", "", byLink)) === null, "viewPublic null answer -> null");
   } finally {
     Date.now = REAL_DATE_NOW;
     await forgetDecisions();

@@ -73,23 +73,21 @@ export default function docs(c: DocsConfig): void {
   }
   // Sharing: each change is saved as it's made (client/common/share-list.ts); the row follows, as any change does.
   const share = document.getElementById("share") as HTMLDialogElement,
-    anyone = document.getElementById("share-anyone") as HTMLSelectElement;
+    org = document.getElementById("share-org") as HTMLSelectElement;
   let doc: { id: string; title: string; address: string } | null = null;
   const sharing = shareList({
     doc: () => doc?.id ?? "",
     me: () => share.dataset.me,
     people: share.querySelector(".people")!,
     add: share.querySelector<HTMLFormElement>("form.add")!,
-    anyone,
-    anyoneSays: share.querySelector("label[for=share-anyone] small")!,
+    orgRow: org.closest<HTMLElement>(".share-row")!,
+    org,
+    orgName: share.querySelector("label[for=share-org] span")!,
+    orgSays: share.querySelector("label[for=share-org] small")!,
     links: share.querySelector(".links")!,
     status: document.getElementById("share-hint")!,
     shown: () => share.open,
-    look: { row: "", link: "anyone", role: "", remove: { className: "act", innerHTML: c.close } },
-    link(publicSharing) {
-      // With link sharing off the server shares with nobody by link.
-      share.querySelector<HTMLElement>(".anyone")!.hidden = !publicSharing;
-    },
+    look: { row: "", link: "share-row", role: "", remove: { className: "act", innerHTML: c.close } },
   });
   /** A row's Share: the dialog, with who it's shared with. */
   const wireShare = (b: HTMLElement) =>

@@ -2,7 +2,7 @@
 // Imported by `gate-app-doc-laws.ts`.
 // Enforces both negative zero-credential invariants AND positive counterparts across:
 //   - gate/core.ts (via `./zero-frame-gate-checks.ts`)
-//   - server/documents/view.ts (viewer shell HTML/headers/meta, raw files, roles, public views, cache + edge invalidation)
+//   - server/documents/view.ts (viewer shell HTML/headers/meta, raw files, roles, signed-out views, cache + edge invalidation)
 //   - server/documents/routes.ts (deleted /api/key, cross-origin WS refusal, internal endpoint block, /doc/* sandbox, blobs, lists)
 //   - server/documents/pages-origin.ts (origin classification & /d/<id>/files/* parent-fetch security, CSP, redirects, ETag 304)
 
@@ -257,7 +257,7 @@ defineOracle<ZeroCredConfig, ZeroCredConfig, ZeroCredExpected>({
             metaContent(viewHtml, "erga-person") === "ada" &&
             metaContent(viewHtml, "erga-base") === `/d/${docId}` &&
             metaContent(viewHtml, "erga-share") === "owner" &&
-            (isOpen ? metaContent(viewHtml, "erga-gated") === null : metaContent(viewHtml, "erga-gated") === "1") &&
+            metaContent(viewHtml, "erga-gated") === null &&
             metaContent(viewHtml, "erga-llm-token") === null &&
             ownerCfg.iconBase === `/d/${docId}/doc/` &&
             ownerCfg.edit != null &&
@@ -786,39 +786,58 @@ defineOracle<ZeroCredConfig, ZeroCredConfig, ZeroCredExpected>({
           "direct serveParentFetchFile fallback & DO-403 check failed"
         );
 
-        // 6. Public viewing + canonical redirect + immediate revocation & edge/memory cache invalidation
+        // 6. Signed-out viewing (only the default homepage) + a share with everyone + canonical redirect + immediate revocation & edge/memory cache invalidation
         const privAnonView = await appReq(`/ada/${slug}`);
         const privAnonById = await appReq(`/d/${docId}`);
         check(failures, privAnonView.status === 302 && privAnonById.status === 302, "signed-out private doc must redirect to sign-in");
 
+        // Shared with everyone on the server: nobody reads it before they sign in, whatever the link-sharing switch says.
         await h.dir.config.set({ login: "ada", admin: true }, "public_sharing", true);
         await h.dir.share({ login: "ada" }, docId, "*", "viewer");
+        const everyoneAnonView = await appReq(`/ada/${slug}`);
+        const everyoneAnonRaw = await appReq(`/ada/${slug}/style.css`);
+        const everyoneAnonPf = await appReq(`/d/${docId}/files/index.html`, { headers: pfHeaders({ [PAGE_HEADER]: "1" }) });
+        check(
+          failures,
+          everyoneAnonView.status === 302 &&
+            everyoneAnonView.headers.get("location")?.startsWith("/auth/sign-in?") === true &&
+            everyoneAnonView.headers.getSetCookie().length === 0 &&
+            everyoneAnonRaw.status === 302 &&
+            everyoneAnonPf.status === 401 &&
+            !(await everyoneAnonPf.text()).includes("erga-hello") &&
+            everyoneAnonPf.headers.getSetCookie().length === 0,
+          "signed out, a share with everyone must open nothing"
+        );
+
+        // The default homepage is what opens signed out.
+        const homeOrigin = `https://home0001--home.${PAGES_DOMAIN}`;
         const actBeforePub = activityAdds.length;
-        const pubView = await appReq(`/ada/${slug}`);
+        const pubView = await appReq("/_home");
         await flushBg();
         const pubHtml = await pubView.text();
         const pubCfg = viewerConfigOf(pubHtml);
-        const pubByOwnerId = await appReq(`/ada/${docId}`);
-        const pubRaw = await appReq(`/ada/${slug}/style.css`);
-        const pubPf = await appReq(`/d/${docId}/files/index.html`, { headers: pfHeaders({ [PAGE_HEADER]: "1" }) });
+        const pubByOwnerId = await appReq(`/${HOME_OWNER}/home0001`);
+        const pubRaw = await appReq("/_home/style.css");
+        const pubPf = await appReq("/d/home0001/files/index.html", { headers: pfHeaders({ [PAGE_HEADER]: "1" }) });
         const pubPfBody = await pubPf.text();
-        const pubMissing = await appReq(`/ada/${slug}/no-page`);
+        const pubMissing = await appReq("/_home/no-page");
         check(
           failures,
           pubView.status === 200 &&
             activityAdds.length === actBeforePub + 1 &&
             activityAdds[actBeforePub]?.[0] === null &&
-            metaContent(pubHtml, "erga-pages") === `${expectedPagesOrigin}/ada/${slug}/` &&
+            pagesOrigin(HOME_OWNER, "home0001", new URL(`https://${APP_HOST}/_home`), h.platform) === homeOrigin &&
+            metaContent(pubHtml, "erga-pages") === `${homeOrigin}/_home/` &&
             (metaContent(pubHtml, "erga-llm-token")?.length ?? 0) > 0 &&
             metaContent(pubHtml, "erga-person") === null &&
             metaContent(pubHtml, "erga-base") === null &&
             metaContent(pubHtml, "erga-ver") === null &&
-            pubCfg.iconBase === `/ada/${slug}/` &&
+            pubCfg.iconBase === "/_home/" &&
             pubCfg.tree == null &&
             !pubHtml.includes("erga-pass") &&
             pubView.headers.getSetCookie().length === 0 &&
             pubByOwnerId.status === 302 &&
-            pubByOwnerId.headers.get("location") === `/ada/${slug}` &&
+            pubByOwnerId.headers.get("location") === "/_home" &&
             pubRaw.status === 200 &&
             pubRaw.headers.get("content-security-policy") === SANDBOX_APP &&
             pubPf.status === 200 &&
@@ -826,22 +845,32 @@ defineOracle<ZeroCredConfig, ZeroCredConfig, ZeroCredExpected>({
             !pubPfBody.includes('<script type="importmap" data-erga>') &&
             pubPf.headers.getSetCookie().length === 0 &&
             pubMissing.status === 302,
-          "public view & parent-fetch checks failed"
+          "signed-out view & parent-fetch checks failed"
         );
 
         // Edge/memory cache invalidation: forgetAddress + forgetDecisions(id) + forgetDecisions() evict immediately.
-        const pubEdgeKey = `https://${APP_HOST}/_erga-cache/view/ada/${slug}?who=`;
+        const pubEdgeKey = `https://${APP_HOST}/_erga-cache/view/_home?who=`;
         const adaEdgeKey = `https://${APP_HOST}/_erga-cache/view/ada/${slug}?who=${encodeURIComponent(JSON.stringify({ login: "ada", admin: true }))}`;
         const hadPubEdgeBefore = edgeStore.has(pubEdgeKey);
-        await h.dir.share({ login: "ada" }, docId, "*", null);
+        const forgetBob = async () => {
+          await forgetAddress(`/ada/${slug}`, h.platform, { origin: `https://${APP_HOST}`, who: { login: "bob" }, logins: ["bob"] });
+          await forgetDecisions(docId, h.platform, { address: `/ada/${slug}`, who: { login: "ada", admin: true }, logins: ["bob"] });
+        };
+        // Bob's own permission goes: he still reads by everyone's. Then everyone's goes, and he reads nothing.
         await h.dir.share({ login: "ada" }, docId, "bob", null);
-        await forgetAddress(`/ada/${slug}`, h.platform, { origin: `https://${APP_HOST}`, who: { login: "bob" }, logins: ["bob"] });
-        await forgetDecisions(docId, h.platform, { address: `/ada/${slug}`, who: { login: "ada", admin: true }, logins: ["bob"] });
-        const hasPubEdgeAfter = edgeStore.has(pubEdgeKey);
-        const afterUnpubView = await appReq(`/ada/${slug}`);
-        const afterUnpubPf = await appReq(`/d/${docId}/files/index.html`, { headers: pfHeaders() });
+        await forgetBob();
+        const bobByEveryoneView = await appReq(`/ada/${slug}`, { caller: bobAuth });
+        const bobByEveryonePf = await appReq(`/d/${docId}/files/index.html`, { caller: bobAuth, headers: pfHeaders() });
+        await h.dir.share({ login: "ada" }, docId, "*", null);
+        await forgetBob();
         const afterRevokeBobView = await appReq(`/ada/${slug}`, { caller: bobAuth });
         const afterRevokeBobPf = await appReq(`/d/${docId}/files/index.html`, { caller: bobAuth, headers: pfHeaders() });
+        // The homepage goes: its kept decision goes with it, here and at the edge.
+        await h.dir.remove("home0001");
+        await forgetDecisions("home0001", h.platform, { address: "/_home" });
+        const hasPubEdgeAfter = edgeStore.has(pubEdgeKey);
+        const afterUnpubView = await appReq("/_home");
+        const afterUnpubPf = await appReq("/d/home0001/files/index.html", { headers: pfHeaders() });
         await appReq(`/ada/${slug}`, { caller: adaAuth });
         await flushBg();
         const hadAdaEdgeBeforeGlobal = edgeStore.has(adaEdgeKey);
@@ -855,8 +884,10 @@ defineOracle<ZeroCredConfig, ZeroCredConfig, ZeroCredExpected>({
             !hasPubEdgeAfter &&
             hadAdaEdgeBeforeGlobal &&
             !hasAdaEdgeAfterGlobal &&
+            bobByEveryoneView.status === 200 &&
+            bobByEveryonePf.status === 200 &&
             afterUnpubView.status === 302 &&
-            afterUnpubPf.status === 401 &&
+            afterUnpubPf.status === 404 &&
             afterRevokeBobView.status === 403 &&
             afterRevokeBobPf.status === 403 &&
             afterGlobalView.status === 200 &&

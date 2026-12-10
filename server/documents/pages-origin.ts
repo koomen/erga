@@ -3,7 +3,7 @@
 // public parent-fetch loader and /erga-sw.js (zero cookies, zero passes, zero document bytes), and the viewer shell
 // fetches every document file over the first-party app-origin endpoint (`GET|HEAD /d/<id>/files/<rel>`).
 
-import { ANYONE, type DocRow, ID, OWNER, roleMay } from "../directory/index.ts";
+import { type DocRow, ID, OWNER, roleMay } from "../directory/index.ts";
 import type { Role } from "../../document/model/access.ts";
 import { addressOf, HOME_OWNER } from "../../document/model/names.ts";
 import { esc } from "../../shared/html.ts";
@@ -135,13 +135,9 @@ export async function serveParentFetchFile(
     canEdit = !session.agent && roleMay(role, "edit");
     canComment = !canEdit && !session.agent && roleMay(role, "comment");
   } else {
-    const isPublic =
-      doc.owner == HOME_OWNER ||
-      (permissions
-        ? permissions.some((p) => p.login == ANYONE) && (await platform.directory.sharing())
-        : await platform.directory.isPublic(doc.id));
-    // (Or a document whose share link this browser opened, where a link opens signed out: asked each time.)
-    if (!isPublic && !(await reads(platform, request, doc.id))) return plain("Sign in first", 401);
+    // Signed out: the default homepage, or a document whose share link this browser opened, where a link opens signed
+    // out (asked each time).
+    if (doc.owner != HOME_OWNER && !(await reads(platform, request, doc.id))) return plain("Sign in first", 401);
   }
 
   const shell = url.origin;

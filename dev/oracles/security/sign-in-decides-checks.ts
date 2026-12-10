@@ -6,7 +6,7 @@
 import { type Proven } from "../../../gate/caller.ts";
 import { ACCESS_SIGN_OUT, ASK, RESOURCE } from "../../../gate/core.ts";
 import { HOME_OWNER } from "../../../document/model/names.ts";
-import { Directory, NotAllowed, NotFound, roleMay } from "../../../server/directory/index.ts";
+import { Directory, NO_ORGANIZATION, NotAllowed, NotFound, roleMay } from "../../../server/directory/index.ts";
 import { runOn, text, toWeb } from "../../../server/http.ts";
 import { serverApi } from "../../../server/api.ts";
 import { accessAgentLabel, actingAdmin, refusedAgent, sessionOf, signedOut, viewRequest } from "../../../server/identity/admit.ts";
@@ -283,13 +283,27 @@ export async function checkUsersDirectoryAdmitCore(failures: string[]): Promise<
     const accOnlyRight = await dir.access({ login: "bob", onlyDoc: "docsi001" }, docBob);
     const homeAdm = await dir.homeRole({ login: "ada", admin: true }, { owner: HOME_OWNER }, null);
     const homeUser = await dir.homeRole({ login: "bob", admin: true }, { owner: HOME_OWNER }, null);
-    await dir.setPublicSharing(root, true);
+    // A share with everyone on the server ("*"): it counts for someone signed in, only while not anyone signs in (the
+    // one rule), whatever the link-sharing switch says; signed out nobody reads by it. Where anyone signs in it is
+    // refused, and one made before counts nothing and is not deleted: it counts again under `people`.
     await dir.share({ login: "bob" }, "docsi001", "*", "viewer");
-    const pubBeforeOff = await dir.isPublic("docsi001");
-    const adaViaLink = await dir.access({ login: "ada" }, docBob);
+    const adaByEveryone = await dir.access({ login: "ada" }, docBob);
+    const nobodyByEveryone = await dir.access(null, docBob);
+    await dir.setPublicSharing(root, true);
+    const adaLinkSharingOn = await dir.access({ login: "ada" }, docBob);
     await dir.setPublicSharing(root, false);
-    const pubAfterOff = await dir.isPublic("docsi001");
-    const adaAfterOff = await dir.access({ login: "ada" }, docBob);
+    const adaLinkSharingOff = await dir.access({ login: "ada" }, docBob);
+    await dir.setSignIn(root, "anyone");
+    const adaWhereAnyoneSignsIn = await dir.access({ login: "ada" }, docBob);
+    const everyoneRefused = await dir.share({ login: "bob" }, "docsi001", "*", "editor").then(
+      () => false,
+      (e) => e instanceof NotAllowed && e.message == NO_ORGANIZATION
+    );
+    const everyoneKept = (await dir.permissions("docsi001")).some((p) => p.login == "*" && p.role == "viewer");
+    await dir.setSignIn(root, "people");
+    const adaEveryoneAgain = await dir.access({ login: "ada" }, docBob);
+    await dir.share({ login: "bob" }, "docsi001", "*", null);
+    const adaEveryoneGone = await dir.access({ login: "ada" }, docBob);
     check(
       failures,
       mayBeforeGroup === false &&
@@ -345,10 +359,15 @@ export async function checkUsersDirectoryAdmitCore(failures: string[]): Promise<
         !roleMay("viewer", "edit") &&
         homeAdm === "editor" &&
         homeUser === "viewer" &&
-        pubBeforeOff === true &&
-        adaViaLink === "viewer" &&
-        pubAfterOff === false &&
-        adaAfterOff === null &&
+        adaByEveryone === "viewer" &&
+        nobodyByEveryone === null &&
+        adaLinkSharingOn === "viewer" &&
+        adaLinkSharingOff === "viewer" &&
+        adaWhereAnyoneSignsIn === null &&
+        everyoneRefused &&
+        everyoneKept &&
+        adaEveryoneAgain === "viewer" &&
+        adaEveryoneGone === null &&
         permsSeen.some(([id]) => id === "docsi001") &&
         newsSeen.length > 0,
       "core directory boundaries failed"

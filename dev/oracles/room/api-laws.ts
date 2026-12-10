@@ -52,6 +52,9 @@ const PermStepSchema = Schema.Union([
   Schema.Struct({ op: Schema.Literal("queryOwner") }),
   Schema.Struct({ op: Schema.Literal("queryRole"), login: Schema.Literals(["ada", "bo", "cal", "stranger"]) }),
   Schema.Struct({ op: Schema.Literal("forget") }),
+  // What a host kept under the old name of its copy ("perms"), before migration 0010 deleted the shares with everyone
+  // from the database and told no host: nobody has a role by it.
+  Schema.Struct({ op: Schema.Literal("keptBefore"), list: Schema.Array(PermEntrySchema).check(Schema.isMaxLength(4)) }),
 ]);
 
 const PermHistorySchema = Schema.Array(PermStepSchema).check(Schema.isMinLength(1), Schema.isMaxLength(16));
@@ -79,7 +82,7 @@ const realPermTarget: OracleTarget<PermHistory> = {
       get(target, prop, receiver) {
         if (prop === "get") {
           return (key: string | string[]) => {
-            if (key === "perms") permsReads++;
+            if (key === "permissions") permsReads++;
             return target.get(key as never);
           };
         }
@@ -114,10 +117,10 @@ const realPermTarget: OracleTarget<PermHistory> = {
       const s = plan[i]!;
       if (s.op === "setPermissions") {
         const list = dedupPerms(s.list);
-        const beforeList = await rawStorage.get<{ list: PersonRole[]; at: number }>("perms");
+        const beforeList = await rawStorage.get<{ list: PersonRole[]; at: number }>("permissions");
         const at = t0 + s.atOffset;
         await perms.setPermissions(list, at);
-        const afterList = await rawStorage.get<{ list: PersonRole[]; at: number }>("perms");
+        const afterList = await rawStorage.get<{ list: PersonRole[]; at: number }>("permissions");
         if (beforeList && beforeList.at > at && afterList?.at === beforeList.at) observe("reach", "stale-push-ignored");
         observe(`step:${i}`, { op: "setPermissions", permsReads });
       } else if (s.op === "authorizeUser") {
@@ -177,6 +180,10 @@ const realPermTarget: OracleTarget<PermHistory> = {
         perms.forget();
         observe("reach", "cache-forgotten");
         observe(`step:${i}`, { op: "forget" });
+      } else {
+        await rawStorage.put("perms", { list: dedupPerms(s.list), at: Date.now() });
+        observe("reach", "copy-from-before-ignored");
+        observe(`step:${i}`, { op: "keptBefore" });
       }
     }
   },
@@ -234,6 +241,9 @@ const toyPermTarget: OracleTarget<PermHistory> = {
         perms.forget();
         observe("reach", "cache-forgotten");
         observe(`step:${i}`, { op: "forget" });
+      } else {
+        observe("reach", "copy-from-before-ignored");
+        observe(`step:${i}`, { op: "keptBefore" });
       }
     }
   },
@@ -265,6 +275,7 @@ defineOracle<PermHistory, PermHistory, Observation[]>({
     "auth-404",
     "stale-cache-refreshed",
     "cache-forgotten",
+    "copy-from-before-ignored",
   ],
   histories: {
     fixedSeeds: [0, 1],
@@ -331,6 +342,26 @@ defineOracle<PermHistory, PermHistory, Observation[]>({
           { op: "queryRole", login: "ada" },
         ],
       },
+      {
+        // The database has no share with everyone (migration 0010 deleted it, and told no host): the host's copy from
+        // before, which has it, gives Cal nothing, at the first request and after.
+        name: "a-copy-from-before-the-migration-gives-nobody-a-role",
+        enters: ["copy-from-before-ignored", "auth-403"],
+        build: () => [
+          {
+            op: "keptBefore",
+            list: [
+              { login: "ada", role: "owner" },
+              { login: "*", role: "editor" },
+            ],
+          },
+          { op: "queryRole", login: "cal" },
+          { op: "authorizeUser", login: "cal", forgedAccess: "none" },
+          { op: "queryRole", login: "ada" },
+          { op: "forget" },
+          { op: "authorizeUser", login: "cal", forgedAccess: "none" },
+        ],
+      },
     ],
   },
   targets: [realPermTarget, toyPermTarget],
@@ -347,6 +378,13 @@ defineOracle<PermHistory, PermHistory, Observation[]>({
         trace.map((o) =>
           o.checkpoint === "step:0" ? { ...o, value: { op: "authorizePass", status: 200, whoStripped: true, accessStripped: true } } : o
         ),
+    },
+    {
+      // The copy from before the migration has the share with everyone: Cal is no editor by it.
+      name: "catches-a-role-by-the-copy-from-before-the-migration",
+      law: "room.permissions-and-revocation",
+      history: "a-copy-from-before-the-migration-gives-nobody-a-role",
+      corrupt: (trace) => trace.map((o) => (o.checkpoint === "step:1" ? { ...o, value: { ...(o.value as object), role: "editor" } } : o)),
     },
   ],
   determinism: true,

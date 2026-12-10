@@ -157,12 +157,11 @@ export interface SpecAccessWorld {
   readonly group: string | null;
   /** Single sign-on: the organization's sign-in decides who is in, and the rule is not asked. */
   readonly sso: boolean;
-  readonly publicSharing: boolean;
   readonly users: ReadonlyMap<string, SpecUserState>;
   readonly doc: {
     readonly id: string;
     readonly owner: string;
-    readonly shares: ReadonlyMap<string, Exclude<SpecDocRole, "owner">>; // "*" for public link
+    readonly shares: ReadonlyMap<string, Exclude<SpecDocRole, "owner">>; // "*": everyone on the server
   };
 }
 
@@ -200,19 +199,25 @@ export function specUserAllowed(world: SpecAccessWorld, login: string): boolean 
   return specSignInAdmits(world, { isAdmin: u.isAdmin, listed: u.ownAccess, groups: u.groups });
 }
 
-/** Independent document view rule; `/d/<id>/files/*` must match this decision identically. */
+/** Whether the server has an organization: single sign-on, or a rule that names who signs in. */
+export const specOrganization = (world: Pick<SpecAccessWorld, "signIn" | "sso">): boolean => world.sso || world.signIn != "anyone";
+
+/**
+ * Independent document view rule; `/d/<id>/files/*` must match this decision identically.
+ * - Nobody who isn't signed in views a document at its address, whatever it is shared with (a share link's reader is
+ *   another model's: security/security-link-reader).
+ * - A share with "*" is with everyone who can sign in, and counts only while the server has an organization: where
+ *   anyone signs in it is kept and counts for nothing. Link sharing says nothing of it.
+ */
 export function specCanViewDocument(world: SpecAccessWorld, callerLogin: string | null): boolean {
-  const docIsPublic = world.publicSharing && world.doc.shares.has("*");
-  if (callerLogin == null) {
-    return docIsPublic;
-  }
+  if (callerLogin == null) return false;
   if (!specUserAllowed(world, callerLogin)) {
     // A signed-in caller whom the rule that is set does not admit is rejected as signed-in.
     return false;
   }
   if (callerLogin === world.doc.owner) return true;
   if (world.doc.shares.has(callerLogin)) return true;
-  return docIsPublic;
+  return world.doc.shares.has("*") && specOrganization(world);
 }
 
 // ============================================================================

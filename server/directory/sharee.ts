@@ -27,7 +27,7 @@ export async function sharee(dir: Directory, typed: string, giving: boolean, who
   if (!isPerson(t)) return t;
   const email = EMAIL.test(t);
   if (!email && !LOGIN.test(t))
-    throw new NotAllowed({ message: `"${t}" isn't a username or an email address (or "*" for anyone with the link).` });
+    throw new NotAllowed({ message: `"${t}" isn't a username or an email address (or "*" for everyone who can sign in to this server).` });
   const login = email ? await accountOf(dir, t) : t;
   if (!giving) return login ?? t;
   if (await everyone(dir)) return login ?? t;
@@ -65,6 +65,18 @@ async function accountOf(dir: Directory, email: string): Promise<string | null> 
   if (logins.length > 1)
     throw new NotAllowed({ message: `More than one account here has ${email}: share it with one by username (${logins.join(", ")}).` });
   return logins[0] ?? null;
+}
+
+/**
+ * The organization a share with everyone ("*") is with: null on a server where anyone may sign in (no such share
+ * there). `name`: where single sign-on or a group decides who signs in, the admins' name for it (organization_name),
+ * else the group's; else null, "Everyone on this server" (the listed people are no organization with a name).
+ */
+export async function organizationOf(dir: Directory, opts?: { fresh?: boolean }): Promise<{ name: string | null } | null> {
+  if (!(await dir.org(opts))) return null;
+  if (!dir.sso && (await dir.signIn(opts)) != "group") return { name: null };
+  const named = await dir.config.get("organization_name", opts);
+  return { name: named || (dir.sso ? null : ((await dir.rules.all(opts))[0]?.value ?? null)) };
 }
 
 /** Whether everyone may sign in: the rule is anyone (or single sign-on), or local development while the rules are as a server starts. */

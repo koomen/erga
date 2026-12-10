@@ -1,4 +1,5 @@
 // Deep behavioral & security checks for server/documents/view.ts (cache, epochs, edge eviction, raw files, roles, ETag/HEAD/activity).
+import * as Schema from "effect/Schema";
 import type { HttpServerResponse } from "effect/http";
 import { DOC_HEADERS } from "../../../contracts/http/index.ts";
 import { HOME_OWNER } from "../../../document/model/names.ts";
@@ -7,6 +8,7 @@ import { DECISION_MS, forgetAddress, forgetDecisions, locating, viewAddress, vie
 import { type Route, runOn, toWeb } from "../../../server/http.ts";
 import { OWN_ACCOUNT } from "../../../server/pages/index.ts";
 import type { Platform, Session } from "../../../server/platform.ts";
+import { signed } from "../../../server/signed.ts";
 import { memory } from "../../../tests/helpers/memory-sql.ts";
 import type { FixedHistory } from "../index.ts";
 import { runViewRenderChecks } from "./view-render-checks.ts";
@@ -33,7 +35,7 @@ export async function runRoute<E = never>(route: Route<E>, req: Request, platfor
   return toWeb(res);
 }
 
-/** Runs viewPublic which legitimately returns null for non-public docs. */
+/** Runs viewPublic, which gives null where nobody reads signed out. */
 export async function runPublicView(
   first: string,
   second: string,
@@ -95,6 +97,7 @@ export function makeViewHarness(
   const sql = memory();
   const dir = new Directory(sql, {
     admins: ["ada"],
+    credentialSecret: "local:secret",
     defaults: {
       public_sharing: opts.publicSharing ?? true,
       feedback: opts.feedback ?? true,
@@ -189,6 +192,17 @@ export function makeViewHarness(
     },
     get repoCalls() {
       return repoCalls;
+    },
+    /**
+     * A browser where nobody is signed in that opened ada's document `id` by its share link, while a link opens signed
+     * out: the cookie that POST /s/ gives (server/documents/link-reader.ts), for a request.
+     */
+    async readerOf(id: string): Promise<RequestInit> {
+      await dir.config.set({ login: "ada", admin: true }, "signed_out_links", true);
+      await dir.share({ login: "ada" }, id, "/s", "viewer");
+      const link = await dir.links.find((await dir.links.token(id))!);
+      const held = signed("link-reader", Schema.Struct({ doc: Schema.String, hash: Schema.String }), 60);
+      return { headers: { cookie: `__Host-erga_link_${id}=${await held.seal(platform.secret, link!)}` } };
     },
     setViewHandler(fn: typeof viewHandler) {
       viewHandler = fn;
@@ -506,19 +520,34 @@ export async function runViewCheckCase(kind: ViewCheckCase): Promise<boolean> {
       check(h.viewCalls === vBeforeReqAddr + 1, "edge entry invalidated when ONLY reqAddr (/ada/old) addressChanged >= at");
 
       // Non-zero pre-existing epochs (docEpoch > 0, addressEpoch(reqAddr) > 0, addressEpoch(rowAddr) > 0) MUST STILL CACHE subsequent clean requests (both viewAddress and viewPublic)!
+      // (Signed out only the default homepage's decision is kept: asked as /-home/home, its address is /_home.)
       await h.dir.share({ login: "ada" }, aliasId, "*", "viewer");
+      const homeId = `vh01${tag}`;
+      await h.dir.add({ id: homeId, owner: HOME_OWNER, title: "Home", slug: "home", slugSet: true, created: 1, expires: null });
       await forgetDecisions(aliasId, h.platform);
       await forgetAddress(`/ada/${sOld}`, h.platform);
       await forgetAddress(`/ada/${sNew}`, h.platform);
+      await forgetDecisions(homeId, h.platform);
+      await forgetAddress(`/${HOME_OWNER}/home`, h.platform);
+      await forgetAddress("/_home", h.platform);
       fakeNow += 50;
       const vBeforeCleanAddr = h.viewCalls;
       await runRoute(viewAddress(adaSess, "ada", sOld, "", null), new Request(`https://app.example/ada/${sOld}`), h.platform);
       await runRoute(viewAddress(adaSess, "ada", sOld, "", null), new Request(`https://app.example/ada/${sOld}`), h.platform);
       check(h.viewCalls === vBeforeCleanAddr + 1, "viewAddress caches cleanly when doc/reqAddr/rowAddr epochs are already > 0");
       const vBeforeCleanPub = h.viewCalls;
-      await runPublicView("ada", sOld, "", null, new Request(`https://app.example/ada/${sOld}`), h.platform);
-      await runPublicView("ada", sOld, "", null, new Request(`https://app.example/ada/${sOld}`), h.platform);
-      check(h.viewCalls === vBeforeCleanPub + 1, "viewPublic caches cleanly when doc/reqAddr/rowAddr epochs are already > 0");
+      const rHomeClean = await runPublicView(HOME_OWNER, "home", "", null, new Request("https://app.example/_home"), h.platform);
+      await runPublicView(HOME_OWNER, "home", "", null, new Request("https://app.example/_home"), h.platform);
+      check(
+        rHomeClean?.status === 200 && h.viewCalls === vBeforeCleanPub + 1,
+        "viewPublic caches cleanly when doc/reqAddr/rowAddr epochs are already > 0"
+      );
+      check(
+        (await runPublicView("ada", sOld, "", null, new Request(`https://app.example/ada/${sOld}`), h.platform)) === null &&
+          (await runPublicView("ada", sNew, "", null, new Request(`https://app.example/ada/${sNew}`), h.platform)) === null &&
+          h.viewCalls === vBeforeCleanPub + 1,
+        "signed out, a share with everyone opens nothing, at neither address, and asks no document"
+      );
 
       // Independent in-flight races (guarded against early return so mutants never hang!):
       // (a) global forgetDecisions(), (b) per-doc forgetDecisions(id), (c) forgetDecisions(other, {address}), (d) reqAddr forgetAddress, (e) rowAddr forgetAddress
@@ -614,7 +643,9 @@ export async function runViewCheckCase(kind: ViewCheckCase): Promise<boolean> {
       const homeDoc = (
         await h.dir.add({ id: "vhome111", owner: HOME_OWNER, title: "Home", slug: "home", slugSet: true, created: 1, expires: null })
       ).doc;
+      // Shared with everyone: that opens nothing signed out. `reader` is a browser that opened the document's share link.
       await h.dir.share({ login: "ada" }, doc.id, "*", "viewer");
+      const reader = await h.readerOf(doc.id);
       const adaSess: Session = { login: "ada", name: "Ada", admin: true };
       const boSess: Session = { login: "bo", name: "Bo" };
 
@@ -651,12 +682,20 @@ export async function runViewCheckCase(kind: ViewCheckCase): Promise<boolean> {
       );
 
       rawMode = "svg";
+      const vBeforeNobodySvg = h.viewCalls;
+      check(
+        (await runPublicView("ada", "raw-doc", "pic.svg", null, new Request("https://app.example/ada/raw-doc/pic.svg"), h.platform)) ===
+          null &&
+          seenChecked.length === 1 &&
+          h.viewCalls === vBeforeNobodySvg,
+        "signed out with no share link opened: no raw file of a document shared with everyone, and the document is not asked"
+      );
       const rPubSvg = await runPublicView(
         "ada",
         "raw-doc",
         "pic.svg",
         null,
-        new Request("https://app.example/ada/raw-doc/pic.svg"),
+        new Request("https://app.example/ada/raw-doc/pic.svg", reader),
         h.platform
       );
       check(
@@ -832,7 +871,7 @@ export async function runViewCheckCase(kind: ViewCheckCase): Promise<boolean> {
         "/d/<id> without answer.name falls back to directory.get(id)"
       );
 
-      // 3. viewPublic edges: "d" & bad owner skip locate(), located reused, HOME_OWNER bypasses isPublic, quiet=false uncached, redirect has no-store, FILE with non-null file renders HTML
+      // 3. viewPublic edges: "d" & bad owner skip locate(), located reused, HOME_OWNER needs no link, quiet=false uncached, a link's reader never kept, redirect has no-store, FILE with non-null file renders HTML
       h.resetLocateCalls();
       check(
         (await runPublicView("d", doc.id, "", null, new Request(`https://app.example/d/${doc.id}`), h.platform)) === null &&
@@ -843,11 +882,66 @@ export async function runViewCheckCase(kind: ViewCheckCase): Promise<boolean> {
       h.setViewHandler(async () => ({ role: "viewer", ver: "v1", file: "index.html", canonical: "", quiet: false }));
       h.resetLocateCalls();
       const vPubQuietBefore = h.viewCalls;
-      const rPubReuse = await runPublicView("ada", "raw-doc", "", preLoc, new Request("https://app.example/ada/raw-doc/"), h.platform);
-      const rPubReuse2 = await runPublicView("ada", "raw-doc", "", preLoc, new Request("https://app.example/ada/raw-doc/"), h.platform);
+      const rPubReuse = await runPublicView(
+        "ada",
+        "raw-doc",
+        "",
+        preLoc,
+        new Request("https://app.example/ada/raw-doc/", reader),
+        h.platform
+      );
+      const rPubReuse2 = await runPublicView(
+        "ada",
+        "raw-doc",
+        "",
+        preLoc,
+        new Request("https://app.example/ada/raw-doc/", reader),
+        h.platform
+      );
       check(
         rPubReuse !== null && rPubReuse.status === 200 && rPubReuse2 !== null && h.locateCalls === 0 && h.viewCalls === vPubQuietBefore + 2,
-        "viewPublic reuses located, accepts trailing slash, and never caches quiet:false"
+        "viewPublic reuses located and accepts trailing slash for a share link's reader"
+      );
+      // The decision that could be kept signed out is the homepage's: never while the document says quiet:false.
+      const vHomeLoud = h.viewCalls;
+      const rHomeLoud = await runPublicView(HOME_OWNER, "home", "", null, new Request("https://app.example/_home"), h.platform);
+      const rHomeLoud2 = await runPublicView(HOME_OWNER, "home", "", null, new Request("https://app.example/_home"), h.platform);
+      check(
+        rHomeLoud?.status === 200 && rHomeLoud2?.status === 200 && h.viewCalls === vHomeLoud + 2,
+        "viewPublic never caches quiet:false"
+      );
+      // A share link's reader is asked each time, also of a quiet document, and nobody else gets its decision.
+      h.setViewHandler(async () => ({ role: "viewer", ver: "v1", file: "index.html", canonical: "", quiet: true }));
+      const vReaderQuiet = h.viewCalls;
+      const putsReaderQuiet = h.edgeStore.putKeys.length;
+      const rReaderQuiet = await runPublicView(
+        "ada",
+        "raw-doc",
+        "",
+        preLoc,
+        new Request("https://app.example/ada/raw-doc", reader),
+        h.platform
+      );
+      const rReaderQuiet2 = await runPublicView(
+        "ada",
+        "raw-doc",
+        "",
+        preLoc,
+        new Request("https://app.example/ada/raw-doc", reader),
+        h.platform
+      );
+      await Promise.all(h.bgPromises.splice(0));
+      check(
+        rReaderQuiet?.status === 200 &&
+          rReaderQuiet2?.status === 200 &&
+          h.viewCalls === vReaderQuiet + 2 &&
+          h.edgeStore.putKeys.length === putsReaderQuiet,
+        "a share link's reader's decision is never kept, here or at the edge"
+      );
+      check(
+        (await runPublicView("ada", "raw-doc", "", preLoc, new Request("https://app.example/ada/raw-doc"), h.platform)) === null &&
+          h.viewCalls === vReaderQuiet + 2,
+        "after a share link's reader, a browser with no cookie gets nothing and the document is not asked"
       );
       // Public page with wanted matching FILE regex (e.g. pic.svg) where answer.file is non-null MUST render viewer HTML, NOT serveRawFile!
       h.setViewHandler(async () => ({ role: "viewer", ver: "v1", file: "index.html", canonical: "", quiet: false }));
@@ -856,7 +950,7 @@ export async function runViewCheckCase(kind: ViewCheckCase): Promise<boolean> {
         "raw-doc",
         "pic.svg",
         preLoc,
-        new Request("https://app.example/ada/raw-doc"),
+        new Request("https://app.example/ada/raw-doc", reader),
         h.platform
       );
       check(
@@ -869,7 +963,7 @@ export async function runViewCheckCase(kind: ViewCheckCase): Promise<boolean> {
         "raw-doc",
         "sub",
         preLoc,
-        new Request("https://app.example/ada/raw-doc/sub?x=1"),
+        new Request("https://app.example/ada/raw-doc/sub?x=1", reader),
         h.platform
       );
       check(
@@ -881,15 +975,19 @@ export async function runViewCheckCase(kind: ViewCheckCase): Promise<boolean> {
       );
       h.setViewHandler(async () => ({ role: "viewer", ver: "v1", file: "index.html", canonical: "", quiet: false }));
       const rHomePub = await runPublicView(HOME_OWNER, "home", "", null, new Request("https://app.example/_home"), h.platform);
-      check(rHomePub !== null && rHomePub.status === 200, "HOME_OWNER doc opens publicly without public share");
+      check(rHomePub !== null && rHomePub.status === 200, "HOME_OWNER doc opens signed out with no share and no link");
+      // (With the reader's cookie, and the document asked: the null is the answer's, not the missing link's.)
       h.setViewHandler(async () => ({ role: "viewer", ver: null, file: "index.html", canonical: "", quiet: false }));
+      const vVerNull = h.viewCalls;
       check(
-        (await runPublicView("ada", "raw-doc", "", preLoc, new Request("https://app.example/ada/raw-doc"), h.platform)) === null,
+        (await runPublicView("ada", "raw-doc", "", preLoc, new Request("https://app.example/ada/raw-doc", reader), h.platform)) === null &&
+          h.viewCalls === vVerNull + 1,
         "viewPublic returns null when ver is null"
       );
       h.setViewHandler(async () => null);
       check(
-        (await runPublicView("ada", "raw-doc", "", preLoc, new Request("https://app.example/ada/raw-doc"), h.platform)) === null,
+        (await runPublicView("ada", "raw-doc", "", preLoc, new Request("https://app.example/ada/raw-doc", reader), h.platform)) === null &&
+          h.viewCalls === vVerNull + 2,
         "viewPublic returns null when answer is null"
       );
       void homeDoc;

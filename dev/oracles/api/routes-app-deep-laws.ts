@@ -80,7 +80,6 @@ function makeRoutePlatform(
       opts.docExists === false ? null : owner === "ada" && slug === "notes" ? { doc, canonical: true } : null,
     get: async (id: string) => (opts.docExists === false ? null : id === DOC_ID ? doc : null),
     access: async () => (opts.docAccess === undefined ? "owner" : opts.docAccess),
-    isPublic: async () => false,
     users: {
       isAdmin: async () => opts.admin === true,
       actsAsAdmin: async () => opts.admin === true,

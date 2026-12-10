@@ -1,7 +1,10 @@
 // The access-rule oracles of dev/oracles/data/directory-laws.ts, which imports this file:
-//   1. Document viewing, over generated multi-step histories of shares, share revocations, public-link sharing, the one
-//      sign-in rule (anyone, the group, the listed people), the group set, replaced and taken away, and a user taken off
-//      and put on the people's list.
+//   1. Document viewing, over generated multi-step histories of shares, share revocations, a share with everyone on the
+//      server (and link sharing on and off, which says nothing of it), the one sign-in rule (anyone, the group, the
+//      listed people), the group set, replaced and taken away, and a user taken off and put on the people's list.
+//      The share with everyone is the independent access model's rule (../auth-model.ts, specCanViewDocument): read by
+//      someone signed in whom the rule that is set admits, only while not everyone may sign in; never read signed out.
+//      Here: it is refused while anyone may sign in.
 //   2. Only the rule that is set admits: every (rule × group × single sign-on) world, for accounts and first sign-ins.
 
 import { Arbitrary, Schema } from "effect";
@@ -25,8 +28,8 @@ const AccessStepSchema = Schema.Literals([
   "share-bob-viewer",
   "share-bob-editor",
   "unshare-bob",
-  "share-public",
-  "unshare-public",
+  "share-everyone",
+  "unshare-everyone",
   "public-sharing-on",
   "public-sharing-off",
   "sign-in-anyone",
@@ -50,25 +53,29 @@ interface AccessMatrix {
   readonly bob: boolean;
   readonly cyDomain: boolean;
   readonly danAnyone: boolean;
+  /** eve: in cy's Workspace and not listed, with no share of her own: she views only by the share with everyone. */
+  readonly eveEveryone: boolean;
   readonly anon: boolean;
 }
 
 function makeInitialSpecWorld(): {
   signIn: SpecSignInRule;
   group: string | null;
-  publicSharing: boolean;
+  /** The document's share with everyone on the server: made or not, whatever it counts now. */
+  everyone: boolean;
   users: Map<string, SpecUserState>;
   shares: Map<string, "viewer" | "commenter" | "editor">;
 } {
   return {
     signIn: "people",
     group: null,
-    publicSharing: false,
+    everyone: false,
     users: new Map<string, SpecUserState>([
       ["ada", { login: "ada", isAdmin: true, ownAccess: true, groups: [] }],
       ["bob", { login: "bob", isAdmin: false, ownAccess: true, groups: [] }],
       ["cy", { login: "cy", isAdmin: false, ownAccess: false, groups: ["workspace:example.com"] }],
       ["dan", { login: "dan", isAdmin: false, ownAccess: false, groups: [] }],
+      ["eve", { login: "eve", isAdmin: false, ownAccess: false, groups: ["workspace:example.com"] }],
     ]),
     // cy and dan (neither is listed) have document shares from the start, so the sign-in rule alone decides whether they view.
     shares: new Map([
@@ -84,9 +91,8 @@ function evalSpecMatrix(history: AccessHistory): AccessMatrix[] {
     signIn: s.signIn,
     group: s.group,
     sso: false,
-    publicSharing: s.publicSharing,
     users: s.users,
-    doc: { id: "docacc01", owner: "ada", shares: s.shares },
+    doc: { id: "docacc01", owner: "ada", shares: s.everyone ? new Map([...s.shares, ["*", "viewer" as const]]) : s.shares },
   });
   const out: AccessMatrix[] = [];
   for (const step of history.steps) {
@@ -101,17 +107,17 @@ function evalSpecMatrix(history: AccessHistory): AccessMatrix[] {
       case "unshare-bob":
         s.shares.delete("bob");
         break;
-      case "share-public":
-        if (s.publicSharing) s.shares.set("*", "viewer");
+      // "Everyone on this server" is someone only while not everyone may sign in: else the share is refused. Link
+      // sharing says nothing of it. Taking it away is never refused.
+      case "share-everyone":
+        if (s.signIn !== "anyone") s.everyone = true;
         break;
-      case "unshare-public":
-        s.shares.delete("*");
+      case "unshare-everyone":
+        s.everyone = false;
         break;
+      // (Link sharing says nothing of who views at the address.)
       case "public-sharing-on":
-        s.publicSharing = true;
-        break;
       case "public-sharing-off":
-        s.publicSharing = false;
         break;
       case "sign-in-anyone":
         s.signIn = "anyone";
@@ -138,15 +144,16 @@ function evalSpecMatrix(history: AccessHistory): AccessMatrix[] {
         s.users.set("bob", { ...s.users.get("bob")!, ownAccess: true });
         break;
     }
-    // A user whom the rule that is set keeps out has no session: they view as someone who isn't signed in does, so
-    // exactly when the document is public; Directory.access / signed-in viewing itself rejects them.
-    const anonCan = specCanViewDocument(world(), null);
+    // A user whom the rule keeps out has no session: they view as someone who isn't signed in does, and nobody signed
+    // out views a person's document here (it has no share link).
+    const views = (login: string) => specCanViewDocument(world(), login);
     out.push({
-      owner: specCanViewDocument(world(), "ada"),
-      bob: specCanViewDocument(world(), "bob") || anonCan,
-      cyDomain: specCanViewDocument(world(), "cy") || anonCan,
-      danAnyone: specCanViewDocument(world(), "dan") || anonCan,
-      anon: anonCan,
+      owner: views("ada"),
+      bob: views("bob"),
+      cyDomain: views("cy"),
+      danAnyone: views("dan"),
+      eveEveryone: views("eve"),
+      anon: specCanViewDocument(world(), null),
     });
   }
   return out;
@@ -154,13 +161,22 @@ function evalSpecMatrix(history: AccessHistory): AccessMatrix[] {
 
 let drives = 0;
 
+/** A trace whose matrix at `step` says this instead. */
+const corruptStep = (step: number, wrong: Partial<AccessMatrix>) => (trace: readonly Observation[]) =>
+  trace.map((o) => {
+    if (o.checkpoint !== "matrices") return o;
+    const arr = [...(o.value as AccessMatrix[])];
+    arr[step] = { ...arr[step]!, ...wrong };
+    return { ...o, value: arr };
+  });
+
 defineOracle<AccessHistory, AccessHistory, AccessMatrix[]>({
   id: "data.directory.document-view-rules",
   owns: ["server/directory/directory.ts", "server/directory/users.ts", "server/directory/access.ts", "server/documents/view.ts"],
   law: {
     id: "DATA.DIRECTORY.DOCUMENT_VIEW_RULES",
     statement:
-      "Document viewing enforces ownership, explicit shares and unshares, public-link sharing, and the one sign-in rule that is set (anyone; the one group's members only, a listed user outside it not; the listed people only, a member of the group who is not listed not), through the group being replaced and taken away and a user taken off and put on the list, identically to the independent access model.",
+      "Document viewing enforces ownership, explicit shares and unshares, a share with everyone on the server (read only signed in, by whom the rule admits, only while not everyone may sign in: refused while anyone may, kept and counting again after, whatever link sharing says, and never signed out), and the one sign-in rule that is set (anyone; the one group's members only, a listed user outside it not; the listed people only, a member of the group who is not listed not), through the group being replaced and taken away and a user taken off and put on the list, identically to the independent access model.",
     authority: "server/directory/; server/documents/view.ts",
   },
   arbitrary: Arbitrary.schema(AccessHistorySchema),
@@ -174,10 +190,22 @@ defineOracle<AccessHistory, AccessHistory, AccessMatrix[]>({
         build: () => ({ steps: ["share-bob-viewer", "share-bob-editor", "unshare-bob", "share-bob-viewer", "unlist-bob"] }),
       },
       {
-        name: "public-doc-toggle-and-sign-in-people",
-        enters: ["public-sharing-on", "share-public", "public-sharing-off", "sign-in-people"],
+        // Bob (listed, with no share of his own) views by the share with everyone, link sharing off, on and off again;
+        // not while anyone may sign in; again under the list. Nobody signed out views at any step.
+        name: "everyone-share-through-link-sharing-and-sign-in-anyone",
+        enters: ["share-everyone", "public-sharing-on", "public-sharing-off", "sign-in-anyone", "sign-in-people"],
         build: () => ({
-          steps: ["public-sharing-on", "share-public", "public-sharing-off", "public-sharing-on", "sign-in-people"],
+          steps: ["share-everyone", "public-sharing-on", "public-sharing-off", "sign-in-anyone", "sign-in-people"],
+        }),
+      },
+      {
+        // Under the group eve (its member, not listed, no share of her own) views by the share with everyone and bob
+        // (listed, outside it) does not; while anyone may sign in neither does; under the group again she does, until
+        // the share is taken away.
+        name: "everyone-share-under-the-group",
+        enters: ["set-domain-group", "sign-in-group", "share-everyone", "sign-in-anyone", "unshare-everyone"],
+        build: () => ({
+          steps: ["set-domain-group", "sign-in-group", "share-everyone", "sign-in-anyone", "sign-in-group", "unshare-everyone"],
         }),
       },
       {
@@ -196,9 +224,10 @@ defineOracle<AccessHistory, AccessHistory, AccessMatrix[]>({
         build: () => ({ steps: ["set-domain-group", "sign-in-group", "clear-group"] }),
       },
       {
-        name: "public-sharing-with-anyone-signing-in",
-        enters: ["public-sharing-on", "sign-in-anyone", "share-public"],
-        build: () => ({ steps: ["public-sharing-on", "sign-in-anyone", "share-public"] }),
+        // While anyone may sign in a share with everyone is refused, link sharing on: under the list after, bob views nothing.
+        name: "everyone-share-refused-while-anyone-signs-in",
+        enters: ["public-sharing-on", "sign-in-anyone", "share-everyone", "sign-in-people"],
+        build: () => ({ steps: ["public-sharing-on", "sign-in-anyone", "share-everyone", "sign-in-people"] }),
       },
     ],
   },
@@ -207,7 +236,8 @@ defineOracle<AccessHistory, AccessHistory, AccessMatrix[]>({
     "unshare-bob",
     "unlist-bob",
     "public-sharing-on",
-    "share-public",
+    "share-everyone",
+    "unshare-everyone",
     "public-sharing-off",
     "sign-in-anyone",
     "sign-in-group",
@@ -216,7 +246,7 @@ defineOracle<AccessHistory, AccessHistory, AccessMatrix[]>({
     "set-other-group",
     "clear-group",
   ],
-  measured: ["share-bob-editor", "unshare-public", "list-bob"],
+  measured: ["share-bob-editor", "list-bob"],
   reached: (plan) => plan.steps,
   determinism: true,
   model: (plan) => evalSpecMatrix(plan),
@@ -231,6 +261,7 @@ defineOracle<AccessHistory, AccessHistory, AccessMatrix[]>({
         const bob = await h.seedUser("bob", { role: "user" });
         const cy = await h.seedUser("cy", { role: "user", groups: ["workspace:example.com"] });
         const dan = await h.seedUser("dan", { role: "user", groups: [] });
+        const eve = await h.seedUser("eve", { role: "user", groups: ["workspace:example.com"] });
         // Trap: the server keeps who may view an address in memory for the whole process (server/documents/view.ts), and
         // each drive is a server of its own at the same host: a drive that bun's timeout left running beside the next one
         // answered from the other's memory ("bob true" on a history that never shared, under a load of 80, 2026-12-10).
@@ -245,6 +276,8 @@ defineOracle<AccessHistory, AccessHistory, AccessMatrix[]>({
         await h.dir.share(whoAda, "docacc01", "dan", "viewer");
         await h.dir.users.unlist(root, "cy");
         await h.dir.users.unlist(root, "dan");
+        // eve has no share: off the list too, she views only by the share with everyone.
+        await h.dir.users.unlist(root, "eve");
         const viewAs = async (who: { provider: string; sub: string; login: string } | null): Promise<boolean> => {
           const headers: Record<string, string> = {
             accept: "text/html",
@@ -281,10 +314,10 @@ defineOracle<AccessHistory, AccessHistory, AccessMatrix[]>({
             case "unshare-bob":
               await h.dir.share(whoAda, "docacc01", "bob", null);
               break;
-            case "share-public":
+            case "share-everyone":
               await h.dir.share(whoAda, "docacc01", "*", "viewer").catch(() => {});
               break;
-            case "unshare-public":
+            case "unshare-everyone":
               await h.dir.share(whoAda, "docacc01", "*", null);
               break;
             case "public-sharing-on":
@@ -323,15 +356,17 @@ defineOracle<AccessHistory, AccessHistory, AccessMatrix[]>({
             bob: await viewAs({ ...bob, login: "bob" }),
             cyDomain: await viewAs({ ...cy, login: "cy" }),
             danAnyone: await viewAs({ ...dan, login: "dan" }),
+            eveEveryone: await viewAs({ ...eve, login: "eve" }),
             anon: await viewAs(null),
           });
         }
         observe("matrices", matrices);
         if (
-          plan.steps.length === 3 &&
+          plan.steps.length === 4 &&
           plan.steps[0] === "public-sharing-on" &&
           plan.steps[1] === "sign-in-anyone" &&
-          plan.steps[2] === "share-public"
+          plan.steps[2] === "share-everyone" &&
+          plan.steps[3] === "sign-in-people"
         ) {
           const viewErr = await checkViewDocumentBoundaries();
           if (viewErr) throw new Error(`view.ts boundaries: ${viewErr}`);
@@ -366,16 +401,46 @@ defineOracle<AccessHistory, AccessHistory, AccessMatrix[]>({
         }),
     },
     {
-      name: "catches-public-doc-visible-when-public-sharing-off",
+      name: "catches-everyone-share-visible-signed-out-with-link-sharing-on",
       law: "DATA.DIRECTORY.DOCUMENT_VIEW_RULES",
-      history: "public-doc-toggle-and-sign-in-people",
-      corrupt: (trace) =>
-        trace.map((o) => {
-          if (o.checkpoint !== "matrices") return o;
-          const arr = [...(o.value as AccessMatrix[])];
-          arr[2] = { ...arr[2]!, anon: true };
-          return { ...o, value: arr };
-        }),
+      history: "everyone-share-through-link-sharing-and-sign-in-anyone",
+      corrupt: corruptStep(1, { anon: true }),
+    },
+    {
+      name: "catches-everyone-share-lost-when-link-sharing-goes-off",
+      law: "DATA.DIRECTORY.DOCUMENT_VIEW_RULES",
+      history: "everyone-share-through-link-sharing-and-sign-in-anyone",
+      corrupt: corruptStep(2, { bob: false }),
+    },
+    {
+      name: "catches-everyone-share-counting-while-anyone-signs-in",
+      law: "DATA.DIRECTORY.DOCUMENT_VIEW_RULES",
+      history: "everyone-share-through-link-sharing-and-sign-in-anyone",
+      corrupt: corruptStep(3, { bob: true }),
+    },
+    {
+      name: "catches-everyone-share-lost-while-anyone-signed-in",
+      law: "DATA.DIRECTORY.DOCUMENT_VIEW_RULES",
+      history: "everyone-share-through-link-sharing-and-sign-in-anyone",
+      corrupt: corruptStep(4, { bob: false }),
+    },
+    {
+      name: "catches-everyone-share-made-while-anyone-signs-in",
+      law: "DATA.DIRECTORY.DOCUMENT_VIEW_RULES",
+      history: "everyone-share-refused-while-anyone-signs-in",
+      corrupt: corruptStep(3, { bob: true }),
+    },
+    {
+      name: "catches-everyone-share-read-by-a-listed-user-outside-the-group",
+      law: "DATA.DIRECTORY.DOCUMENT_VIEW_RULES",
+      history: "everyone-share-under-the-group",
+      corrupt: corruptStep(2, { bob: true }),
+    },
+    {
+      name: "catches-everyone-share-not-read-by-a-member-of-the-group",
+      law: "DATA.DIRECTORY.DOCUMENT_VIEW_RULES",
+      history: "everyone-share-under-the-group",
+      corrupt: corruptStep(4, { eveEveryone: false }),
     },
     {
       name: "catches-listed-bob-viewing-while-only-the-group-signs-in",

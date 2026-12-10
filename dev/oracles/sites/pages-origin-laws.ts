@@ -8,6 +8,8 @@ import { Arbitrary, Schema } from "effect";
 import { FILE, isPagesSite, pagesHost, pagesOrigin, serveParentFetchFile } from "../../../server/documents/pages-origin.ts";
 import { OWN_ACCOUNT } from "../../../server/pages/index.ts";
 import type { Platform, Session } from "../../../server/platform.ts";
+import { signed } from "../../../server/signed.ts";
+import { HOME_OWNER } from "../../../document/model/names.ts";
 import { PAGE_HEADER } from "../../../shared/offline.ts";
 import { defineOracle, differs, pass, violation } from "../index.ts";
 import "./pages-origin-frames.ts";
@@ -139,7 +141,9 @@ const ParentFetchPlanSchema = Schema.Struct({
     "privateNoAccess403",
     "htmlPageEdit",
     "htmlPageReadOnly",
-    "publicPage",
+    "homePageSignedOut",
+    "linkReaderPage",
+    "linkReaderOff401",
     "assetCss",
     "assetPdfInline",
     "docRedirect302To204",
@@ -179,7 +183,7 @@ defineOracle<ParentFetchPlan, ParentFetchPlan, null>({
   law: {
     id: "parent-fetch-file-security",
     statement:
-      "serveParentFetchFile enforces X-Erga-Parent-Fetch, same-origin Sec-Fetch-Site, non-navigation Sec-Fetch-Dest, rejects Service-Worker: script, enforces directory access/public access, strips Cookie/internal headers before forwarding, sets CSP: sandbox + X-Erga-Frame-CSP + Vary + private Cache-Control + zero Set-Cookie, translates 302 to 204 X-Erga-Redirect, wraps HTML pages with readerPage, and transforms ETags for 304.",
+      "serveParentFetchFile enforces X-Erga-Parent-Fetch, same-origin Sec-Fetch-Site, non-navigation Sec-Fetch-Dest, rejects Service-Worker: script, enforces directory access (signed out: only the default homepage, and a document by the cookie of its share link while a link opens signed out), strips Cookie/internal headers before forwarding, sets CSP: sandbox + X-Erga-Frame-CSP + Vary + private Cache-Control + zero Set-Cookie, translates 302 to 204 X-Erga-Redirect, wraps HTML pages with readerPage, and transforms ETags for 304.",
     authority: "server/documents/pages-origin.ts",
   },
   arbitrary: Arbitrary.schema(ParentFetchPlanSchema),
@@ -198,7 +202,9 @@ defineOracle<ParentFetchPlan, ParentFetchPlan, null>({
       con("private-no-access-403", () => ({ scenario: "privateNoAccess403", shared: false })),
       con("html-page-editor", () => ({ scenario: "htmlPageEdit", shared: false })),
       con("html-page-viewer-shared", () => ({ scenario: "htmlPageReadOnly", shared: true })),
-      con("public-page-single-do", () => ({ scenario: "publicPage", shared: false })),
+      con("home-page-signed-out-single-do", () => ({ scenario: "homePageSignedOut", shared: false })),
+      con("link-reader-page-single-do", () => ({ scenario: "linkReaderPage", shared: false })),
+      con("link-reader-switch-off-401", () => ({ scenario: "linkReaderOff401", shared: false })),
       con("asset-css", () => ({ scenario: "assetCss", shared: false })),
       con("asset-pdf-inline", () => ({ scenario: "assetPdfInline", shared: false })),
       con("doc-302-to-204-redirect", () => ({ scenario: "docRedirect302To204", shared: false })),
@@ -240,13 +246,19 @@ defineOracle<ParentFetchPlan, ParentFetchPlan, null>({
         }
         let forwardedReq: Request | null = null;
         let viewCalls = 0;
-        const docRow = { id: "abcd1234", owner: "ada", slug: "notes", title: "Notes", created: 1, expires: null };
+        // Signed out: the default homepage (its owner is nobody's account), or a document by its share link's cookie.
+        const byLink = p.scenario === "linkReaderPage" || p.scenario === "linkReaderOff401";
+        const signedOut = p.scenario === "privateSignedOut401" || p.scenario === "homePageSignedOut" || byLink;
+        const owner = p.scenario === "homePageSignedOut" ? HOME_OWNER : "ada";
+        const docRow = { id: "abcd1234", owner, slug: "notes", title: "Notes", created: 1, expires: null };
         const plat = {
           pagesDomain: () => "pages.example.com",
+          secret: "pf-secret",
           directory: {
             get: async (id: string) => (id === "abcd1234" ? docRow : null),
             access: async () => (p.scenario === "privateNoAccess403" ? null : p.scenario === "htmlPageReadOnly" ? "viewer" : "owner"),
-            isPublic: async () => p.scenario === "publicPage",
+            signedOutLinks: async () => p.scenario !== "linkReaderOff401",
+            links: { live: async (held: { doc: string }) => held.doc === "abcd1234" },
           },
           docs: {
             view: async () => {
@@ -275,8 +287,7 @@ defineOracle<ParentFetchPlan, ParentFetchPlan, null>({
           },
         } as unknown as Platform;
 
-        const session: Session | null =
-          p.scenario === "privateSignedOut401" || p.scenario === "publicPage" ? null : { login: "ada", name: "Ada" };
+        const session: Session | null = signedOut ? null : { login: "ada", name: "Ada" };
         const id = p.scenario === "badId404" ? "BAD!" : "abcd1234";
         const rel =
           p.scenario === "badRelTraversal403"
@@ -289,8 +300,14 @@ defineOracle<ParentFetchPlan, ParentFetchPlan, null>({
                   ? "sub"
                   : "index.html";
         const method = p.scenario === "postMethod405" ? "POST" : "GET";
+        const link = byLink
+          ? await signed("link-reader", Schema.Struct({ doc: Schema.String, hash: Schema.String }), 60).seal("pf-secret", {
+              doc: "abcd1234",
+              hash: "a".repeat(64),
+            })
+          : null;
         const headers: Record<string, string> = {
-          Cookie: "__Host-erga=secret",
+          Cookie: `__Host-erga=secret${link ? `; __Host-erga_link_abcd1234=${link}` : ""}`,
           "Sec-Fetch-Site": p.scenario === "crossSite403" ? "cross-site" : "same-origin",
           "Sec-Fetch-Dest": p.scenario === "navDest403" ? "iframe" : "empty",
         };
@@ -299,7 +316,8 @@ defineOracle<ParentFetchPlan, ParentFetchPlan, null>({
         if (
           p.scenario === "htmlPageEdit" ||
           p.scenario === "htmlPageReadOnly" ||
-          p.scenario === "publicPage" ||
+          p.scenario === "homePageSignedOut" ||
+          byLink ||
           p.scenario === "missingPage404" ||
           p.scenario === "notModified304"
         ) {
@@ -375,7 +393,7 @@ defineOracle<ParentFetchPlan, ParentFetchPlan, null>({
       return violation("parent-fetch-file-security", "status", `expected 403, got ${o.status}`, { actual: o.status, expected: 403 });
     if (p.scenario === "postMethod405" && o.status !== 405)
       return violation("parent-fetch-file-security", "status", `expected 405, got ${o.status}`, { actual: o.status, expected: 405 });
-    if (p.scenario === "privateSignedOut401" && o.status !== 401)
+    if ((p.scenario === "privateSignedOut401" || p.scenario === "linkReaderOff401") && o.status !== 401)
       return violation("parent-fetch-file-security", "status", `expected 401, got ${o.status}`, { actual: o.status, expected: 401 });
     if (p.scenario === "badId404" && o.status !== 404)
       return violation("parent-fetch-file-security", "status", `expected 404, got ${o.status}`, { actual: o.status, expected: 404 });
@@ -387,10 +405,13 @@ defineOracle<ParentFetchPlan, ParentFetchPlan, null>({
     if (p.scenario === "htmlPageReadOnly" && (o.status !== 200 || !o.hasReader || o.readerEditor))
       return violation("parent-fetch-file-security", "html-viewer", "viewer HTML response violated contract", { actual: o, expected: 200 });
     if (
-      p.scenario === "publicPage" &&
+      (p.scenario === "homePageSignedOut" || p.scenario === "linkReaderPage") &&
       (o.status !== 200 || !o.hasReader || o.readerEditor || o.forwardedChecked !== "files" || o.viewCalls !== 0)
     )
-      return violation("parent-fetch-file-security", "public-page", "public HTML response violated contract", { actual: o, expected: 200 });
+      return violation("parent-fetch-file-security", "signed-out-page", "signed-out HTML response violated contract", {
+        actual: o,
+        expected: 200,
+      });
     if (p.scenario === "assetCss" && (o.status !== 200 || o.hasReader || o.frameCsp !== "frame-ancestors https://app.example.com"))
       return violation("parent-fetch-file-security", "css", "CSS response violated contract", { actual: o, expected: 200 });
     if (p.scenario === "assetPdfInline" && (o.status !== 200 || o.contentDisposition !== "inline"))

@@ -1,6 +1,7 @@
 // Comprehensive boundary checks for server/documents/pages-origin.ts and server/pages/worker.ts,
 // imported by dev/oracles/sites/pages-origin-laws.ts.
 
+import * as Schema from "effect/Schema";
 import * as Base64 from "effect/encoding/Base64";
 import { ANYONE, type DocRow } from "../../../server/directory/index.ts";
 import { FILE, isPagesSite, loadingFile, pagesHost, pagesOrigin, serveParentFetchFile } from "../../../server/documents/pages-origin.ts";
@@ -14,6 +15,7 @@ import {
   serveWorker,
 } from "../../../server/pages/index.ts";
 import type { Platform, Session } from "../../../server/platform.ts";
+import { signed } from "../../../server/signed.ts";
 import { HOME_OWNER } from "../../../document/model/names.ts";
 import type { Role } from "../../../document/model/access.ts";
 import { sha256 } from "../../../shared/bytes.ts";
@@ -86,14 +88,18 @@ export async function checkParentFetchBoundaries(): Promise<string | null> {
   let dirGetCalls = 0;
   let dirAccessCalls = 0;
   let dirDecideCalls = 0;
-  let dirIsPublicCalls = 0;
   let dirSharingCalls = 0;
+  let dirSignedOutCalls = 0;
+  let dirLiveCalls = 0;
+  /** What the files' endpoint asked of the two switches and of the link, signed out: each afresh, the link as the cookie names it. */
+  const asked: { fresh: unknown[]; live: unknown[] } = { fresh: [], live: [] };
   let docFetchCalls = 0;
   const fwdState: { req: Request | null } = { req: null };
   let nextDoc: DocRow | null = docRow;
   let nextRole: Role | null = "owner";
-  let nextPublic = false;
   let nextSharing = false;
+  let nextSignedOut = false;
+  let nextLive = false;
   let nextDoResponse: (req: Request) => Response = () =>
     new Response("<!doctype html><h1>Hi</h1>", {
       status: 200,
@@ -108,6 +114,7 @@ export async function checkParentFetchBoundaries(): Promise<string | null> {
 
   const plat = {
     pagesDomain: () => "pages.example.com",
+    secret: "pf-secret",
     directory: {
       get: async () => {
         dirGetCalls++;
@@ -121,13 +128,21 @@ export async function checkParentFetchBoundaries(): Promise<string | null> {
         dirDecideCalls++;
         return nextRole;
       },
-      isPublic: async () => {
-        dirIsPublicCalls++;
-        return nextPublic;
-      },
       sharing: async () => {
         dirSharingCalls++;
         return nextSharing;
+      },
+      signedOutLinks: async (opts?: { fresh?: boolean }) => {
+        dirSignedOutCalls++;
+        asked.fresh.push(opts?.fresh);
+        return nextSignedOut;
+      },
+      links: {
+        live: async (held: unknown) => {
+          dirLiveCalls++;
+          asked.live.push(held);
+          return nextLive;
+        },
       },
     },
     docs: {
@@ -225,7 +240,7 @@ export async function checkParentFetchBoundaries(): Promise<string | null> {
   );
   if (rNoSec.status !== 200) return fail(`missing sec-fetch headers allowed: got ${rNoSec.status}`);
 
-  // 4. Directory missing doc & loaded fast path (decide vs access, HOME_OWNER, ANYONE + sharing)
+  // 4. Directory missing doc & loaded fast path (decide vs access, HOME_OWNER, signed out: nothing by ANYONE, a share link's reader)
   nextDoc = null;
   const rMissingDoc = await pf("index.html");
   if (assertPlain(rMissingDoc, 404, "missing-doc") || !(await rMissingDoc.text())) return fail("missing-doc");
@@ -251,43 +266,92 @@ export async function checkParentFetchBoundaries(): Promise<string | null> {
   });
   if (rLoadedNoPerm.status !== 200 || dirAccessCalls !== 1 || dirDecideCalls !== 0) return fail("loaded undefined permissions fallback");
 
-  // Signed-out HOME_OWNER is public without calling sharing() or isPublic()
-  dirSharingCalls = dirIsPublicCalls = 0;
+  // Signed-out HOME_OWNER is public without asking the directory anything (no switch, no link)
+  const noneAsked = () => dirSharingCalls === 0 && dirSignedOutCalls === 0 && dirLiveCalls === 0;
+  const forget = () => {
+    dirSharingCalls = dirSignedOutCalls = dirLiveCalls = 0;
+    asked.fresh.length = asked.live.length = 0;
+  };
+  forget();
   const rHome = await pf("style.css", {
     id: "home0000",
     session: null,
     loaded: Promise.resolve({ doc: homeDoc, permissions: [] }),
   });
-  if (rHome.status !== 200 || dirSharingCalls !== 0 || dirIsPublicCalls !== 0) return fail("HOME_OWNER public shortcut");
+  if (rHome.status !== 200 || !noneAsked()) return fail("HOME_OWNER public shortcut");
 
-  // Signed-out loaded ANYONE requires sharing() === true
-  nextSharing = false;
-  dirSharingCalls = 0;
-  const rSharedOff = await pf("style.css", {
-    session: null,
-    loaded: Promise.resolve({ doc: docRow, permissions: [{ login: ANYONE, role: "viewer" }] }),
-  });
-  const eSO = assertPlain(rSharedOff, 401, "loaded-anyone-sharing-off");
-  if (eSO || !(await rSharedOff.text()) || dirSharingCalls !== 1) return eSO ?? fail("loaded-anyone-sharing-off");
+  // Signed out, a share with everyone (ANYONE) opens nothing: it is for people who are signed in. Whatever the
+  // switches say, loaded or not, and with no question to the directory (no cookie of a link: nothing to ask).
+  for (const [sharing, signedOut] of [
+    [false, false],
+    [true, false],
+    [true, true],
+  ]) {
+    nextSharing = sharing;
+    nextSignedOut = signedOut;
+    nextLive = true;
+    for (const loaded of [Promise.resolve({ doc: docRow, permissions: [{ login: ANYONE, role: "viewer" as Role }] }), undefined]) {
+      forget();
+      const rEveryone = await pf("style.css", { session: null, loaded });
+      const eEv = assertPlain(rEveryone, 401, `anyone-signed-out sharing=${sharing} signedOut=${signedOut}`);
+      if (eEv || (await rEveryone.text()) !== "Sign in first" || !noneAsked())
+        return eEv ?? fail(`anyone-signed-out sharing=${sharing} signedOut=${signedOut} loaded=${!!loaded}`);
+    }
+  }
 
-  nextSharing = true;
-  dirSharingCalls = 0;
-  const rSharedOn = await pf("style.css", {
-    session: null,
-    loaded: Promise.resolve({ doc: docRow, permissions: [{ login: ANYONE, role: "viewer" }] }),
-  });
-  if (rSharedOn.status !== 200 || dirSharingCalls !== 1) return fail("loaded-anyone-sharing-on");
-
-  // Signed-out loaded without ANYONE denies without calling sharing()
-  dirSharingCalls = 0;
+  // Signed-out loaded without ANYONE denies, as before
+  forget();
   const rNoAnyone = await pf("style.css", {
     session: null,
     loaded: Promise.resolve({ doc: docRow, permissions: [{ login: "bob", role: "viewer" }] }),
   });
-  if (assertPlain(rNoAnyone, 401, "loaded-no-anyone") || dirSharingCalls !== 0) return fail("loaded-no-anyone");
+  if (assertPlain(rNoAnyone, 401, "loaded-no-anyone") || !noneAsked()) return fail("loaded-no-anyone");
+
+  // Signed out, a share link's reader: the cookie the server made for this document (POST /s/: link-reader.ts), while
+  // a link opens signed out (asked afresh) and the cookie's link is the document's now (asked of the links).
+  const Held = signed("link-reader", Schema.Struct({ doc: Schema.String, hash: Schema.String }), 60);
+  const hash = "a".repeat(64);
+  const cookieOf = async (doc: string, secret = "pf-secret") => `__Host-erga_link_abcd1234=${await Held.seal(secret, { doc, hash })}`;
+  const reader = async (cookie: string) => pf("style.css", { session: null, headers: { cookie } });
+  nextSharing = false;
+  nextSignedOut = nextLive = true;
+  forget();
+  const rReader = await reader(await cookieOf("abcd1234"));
+  if (
+    rReader.status !== 200 ||
+    dirSignedOutCalls !== 1 ||
+    dirLiveCalls !== 1 ||
+    asked.fresh[0] !== true ||
+    JSON.stringify(asked.live[0]) !== JSON.stringify({ doc: "abcd1234", hash }) ||
+    dirSharingCalls !== 0
+  )
+    return fail(`link-reader reads: ${rReader.status} ${JSON.stringify(asked)}`);
+  // The switch off: 401, and the link isn't asked for.
+  nextSignedOut = false;
+  forget();
+  const rReaderOff = await reader(await cookieOf("abcd1234"));
+  if (assertPlain(rReaderOff, 401, "link-reader-switch-off") || dirSignedOutCalls !== 1 || (dirLiveCalls as number) !== 0)
+    return fail("link-reader-switch-off");
+  // The link reset or gone: 401.
+  nextSignedOut = true;
+  nextLive = false;
+  forget();
+  const rReaderGone = await reader(await cookieOf("abcd1234"));
+  if (assertPlain(rReaderGone, 401, "link-reader-link-gone") || dirLiveCalls !== 1) return fail("link-reader-link-gone");
+  // Another document's cookie under this one's name, another server's signature, and no "__Host-": 401, nothing asked.
+  nextLive = true;
+  for (const [label, cookie] of [
+    ["other-doc", await cookieOf("wxyz9876")],
+    ["other-secret", await cookieOf("abcd1234", "another-secret")],
+    ["no-prefix", (await cookieOf("abcd1234")).replace("__Host-", "")],
+  ]) {
+    forget();
+    const r = await reader(cookie);
+    if (assertPlain(r, 401, `link-reader-${label}`) || !noneAsked()) return fail(`link-reader-${label}`);
+  }
+  const readerCookie = await cookieOf("abcd1234");
 
   // Signed-in vs signed-out forwarded headers & cleanUrl query stripping & leading slash strip
-  nextPublic = true;
   await pf("///index.html", {
     query: "?leak=1",
     session: adaSession,
@@ -304,8 +368,9 @@ export async function checkParentFetchBoundaries(): Promise<string | null> {
   )
     return fail("signed-in forwarded headers/url");
 
-  await pf("index.html", { session: null, headers: { [PAGE_HEADER]: "1" } });
-  if (fwdState.req.headers.get("x-erga-checked") !== "files") return fail("signed-out x-erga-checked=files");
+  await pf("index.html", { session: null, headers: { cookie: readerCookie, [PAGE_HEADER]: "1" } });
+  if (fwdState.req.headers.get("x-erga-checked") !== "files" || fwdState.req.headers.has("cookie"))
+    return fail("signed-out x-erga-checked=files, and the link's cookie is not forwarded");
 
   // 5. Role/agent/view flags + ETag suffixes + readerPage editor/worker flags
   const ver = readerVersion();

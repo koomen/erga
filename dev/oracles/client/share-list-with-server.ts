@@ -1,8 +1,8 @@
-// The share list's rows for the link and for anyone, with the real server behind them (client/common/share-list.ts over
+// The share list's rows for the link and for everyone, with the real server behind them (client/common/share-list.ts over
 // share_document and the directory): the cases of the cross-review of 2026-12-10, where a list and a server that were
 // each right alone gave more together than either allows. share-list-access-protocol.ts holds the same rows over a
 // server of its own making; here the list's requests go to the tests' server, so a change of the one that the other
-// does not follow shows. (What an agent's question says of the link and of anyone is held with the operations:
+// does not follow shows. (What an agent's question says of the link and of everyone is held with the operations:
 // dev/oracles/api/ops-share-link-checks.ts, ops-admin-people-checks.ts.) Imported by auth-tools-laws.ts.
 
 import { shareList } from "../../../client/common/share-list.ts";
@@ -71,7 +71,7 @@ const settle = async () => {
   for (let i = 0; i < 40; i++) await new Promise((r) => setTimeout(r, 0));
 };
 
-/** Ada's document with its share link (editor) and a share with anyone (editor); her Share list on a small page, read once; the server behind it. */
+/** Ada's document with its share link (editor) and a share with everyone on the server (editor); her Share list on a small page, read once; the server behind it. */
 async function page() {
   const g = globalThis as Record<string, unknown>;
   const had = { document: g.document, Option: g.Option, location: g.location, fetch: g.fetch, navigator: g.navigator };
@@ -97,7 +97,7 @@ async function page() {
     fetch: (url: string, init: RequestInit) =>
       s.fetch(String(url), { ...init, headers: { ...(init.headers as object), Cookie: ada.cookie, Origin: ROOT } }),
   });
-  const [people, add, anyone, links, status] = [new El("ul"), new El("form"), new El("select"), new El(), new El("p")];
+  const [people, add, org, links, status] = [new El("ul"), new El("form"), new El("select"), new El(), new El("p")];
   add.named.set("who", new El("input"));
   add.named.set("role", Object.assign(new El("select"), { value: "editor" }));
   const list = shareList({
@@ -105,13 +105,14 @@ async function page() {
     me: () => "ada",
     people: people as unknown as HTMLElement,
     add: add as unknown as HTMLFormElement,
-    anyone: anyone as unknown as HTMLSelectElement,
-    anyoneSays: new El("small") as unknown as HTMLElement,
+    orgRow: new El() as unknown as HTMLElement,
+    org: org as unknown as HTMLSelectElement,
+    orgName: new El("span") as unknown as HTMLElement,
+    orgSays: new El("small") as unknown as HTMLElement,
     links: links as unknown as HTMLElement,
     status: status as unknown as HTMLElement,
     shown: () => true,
-    look: { row: "", link: "anyone", role: "", remove: { className: "act", innerHTML: "×" } },
-    link() {},
+    look: { row: "", link: "share-row", role: "", remove: { className: "act", innerHTML: "×" } },
   });
   list.open();
   await list.read();
@@ -120,7 +121,7 @@ async function page() {
     doc,
     list,
     status,
-    anyone,
+    org,
     role: links.find((e) => e.tag == "select")!,
     box: links.find((e) => e.className == "link-box")!,
     confirmOff: links.find((e) => e.tag == "button" && e.textContent == "Confirm no access")!,
@@ -130,8 +131,8 @@ async function page() {
     async now() {
       return {
         link: await s.dir.role(doc.id, "/s"),
-        anyone: await s.dir.role(doc.id, "*"),
-        shows: { link: this.role.value, anyone: anyone.value },
+        everyone: await s.dir.role(doc.id, "*"),
+        shows: { link: this.role.value, everyone: org.value },
       };
     },
     async end() {
@@ -142,24 +143,24 @@ async function page() {
 }
 type Page = Awaited<ReturnType<typeof page>>;
 
-/** A list that is behind: the link and the share with anyone were both turned off elsewhere; she lowers these here, all sent before an answer comes. */
-const behind = (which: ("link" | "anyone")[]) => async (p: Page) => {
+/** A list that is behind: the link and the share with everyone were both turned off elsewhere; she lowers these here, all sent before an answer comes. */
+const behind = (which: ("link" | "everyone")[]) => async (p: Page) => {
   await p.s.dir.share({ login: "ada" }, p.doc.id, "/s", null);
   await p.s.dir.share({ login: "ada" }, p.doc.id, "*", null);
-  await Promise.all(which.map((w) => p.choose(w == "link" ? p.role : p.anyone, "viewer")));
+  await Promise.all(which.map((w) => p.choose(w == "link" ? p.role : p.org, "viewer")));
   await settle();
   return p.now();
 };
-const OFF = { link: null, anyone: null, shows: { link: "none", anyone: "none" } };
+const OFF = { link: null, everyone: null, shows: { link: "none", everyone: "none" } };
 
 /** Each case: what she does on the page, and what is so afterwards. */
 const CASES = {
   // (Before: the server read a role for the link as "make it if there is none", and the list sent the role alone: a
-  // link, or a share with anyone, that was turned off elsewhere was made again as she lowered it.)
+  // link, or a share with everyone, that was turned off elsewhere was made again as she lowered it.)
   "behind-list-lowers-the-link": { run: behind(["link"]), after: OFF },
-  "behind-list-lowers-anyone": { run: behind(["anyone"]), after: OFF },
-  "behind-list-lowers-anyone-and-the-link": { run: behind(["anyone", "link"]), after: OFF },
-  "behind-list-lowers-the-link-and-anyone": { run: behind(["link", "anyone"]), after: OFF },
+  "behind-list-lowers-everyone": { run: behind(["everyone"]), after: OFF },
+  "behind-list-lowers-everyone-and-the-link": { run: behind(["everyone", "link"]), after: OFF },
+  "behind-list-lowers-the-link-and-everyone": { run: behind(["link", "everyone"]), after: OFF },
   // (Before: the page got no link to show, the link's box was hidden with Confirm no access in it, and nothing on the
   // page could turn off a link that still opened.)
   "a-link-the-page-cannot-show-is-turned-off": {
@@ -182,8 +183,8 @@ const CASES = {
     },
     after: {
       link: null,
-      anyone: "editor",
-      shows: { link: "none", anyone: "editor" },
+      everyone: "editor",
+      shows: { link: "none", everyone: "editor" },
       said: "Link invalidated.",
       canConfirm: true,
       opens: false,
@@ -197,7 +198,7 @@ const CASES = {
       await p.list.read();
       return p.now();
     },
-    after: { link: "editor", anyone: "editor", shows: { link: "editor", anyone: "editor" } },
+    after: { link: "editor", everyone: "editor", shows: { link: "editor", everyone: "editor" } },
   },
 } as const;
 type Case = keyof typeof CASES;
@@ -208,7 +209,7 @@ defineOracle<{ name: Case }, { name: Case }, unknown>({
   law: {
     id: "share-list-and-server-agree",
     statement:
-      "With the real server behind the Share list: a list that is behind makes no share again that was turned off elsewhere, the link's or anyone's, alone or both in one moment, and shows both as off afterwards; a link that the page cannot show can still be turned off there, and then opens for nobody; and No access that is not confirmed leaves the link its role, which the menu shows.",
+      "With the real server behind the Share list: a list that is behind makes no share again that was turned off elsewhere, the link's or everyone's, alone or both in one moment, and shows both as off afterwards; a link that the page cannot show can still be turned off there, and then opens for nobody; and No access that is not confirmed leaves the link its role, which the menu shows.",
     authority: "client/common/share-list.ts",
   },
   histories: { fixed: (Object.keys(CASES) as Case[]).map((name) => ({ name, history: { name } })) },

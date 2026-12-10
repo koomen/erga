@@ -1,6 +1,7 @@
 // Frames, parent-fetch & /d/<id>/files/* access oracles, imported by dev/oracles/sites/pages-origin-laws.ts.
 
 import { Arbitrary, Schema } from "effect";
+import { Directory } from "../../../server/directory/directory.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import { APP_HOST, asCaller, makeHttpsApp, PAGES_DOMAIN, PLAN_NOW_MS, PLAN_NOW_S } from "../https-app.ts";
 import { type SpecAccessWorld, type SpecUserState, specCanViewDocument, specPagesOrigin, specShellFetch } from "../auth-model.ts";
@@ -341,8 +342,15 @@ defineOracle<LoaderShell, LoaderShell, LoaderShellObs>({
 const FilesAccessSchema = Schema.Struct({
   bobShared: Schema.Boolean,
   bobRoleCleared: Schema.Boolean,
-  docPublic: Schema.Boolean,
-  publicSharingEnabled: Schema.Boolean,
+  /** The owner shared it with everyone who can sign in ("*"), while only the listed people could. */
+  everyoneShared: Schema.Boolean,
+  /** After that, the admins let anyone sign in: a share with everyone counts nothing there (and is not deleted). */
+  anyoneSignsIn: Schema.Boolean,
+  /**
+   * Whether the browser where nobody is signed in opened the document's share link: "reads" while a link opens signed
+   * out, "switch-off" after the admins turned that off again (the cookie stays in the browser), "none" with no link.
+   */
+  anonLink: Schema.Literals(["none", "reads", "switch-off"]),
 });
 type FilesAccess = typeof FilesAccessSchema.Type;
 
@@ -354,6 +362,11 @@ interface FilesAccessObs {
   readonly anonMatchesSpec: boolean;
 }
 
+/**
+ * Who views the document. Signed in: the owner, a person it is shared with, and, while not everyone may sign in,
+ * everyone it is shared with by "*", each only if the sign-in rule admits them. Signed out: nobody by "*"; only the
+ * browser that opened the share link, while a link opens signed out.
+ */
 function evalFilesAccessSpec(plan: FilesAccess): { bob: boolean; anon: boolean } {
   const users = new Map<string, SpecUserState>([
     ["ada", { login: "ada", isAdmin: true, ownAccess: true, groups: [] }],
@@ -361,19 +374,19 @@ function evalFilesAccessSpec(plan: FilesAccess): { bob: boolean; anon: boolean }
   ]);
   const shares = new Map<string, "viewer" | "commenter" | "editor">();
   if (plan.bobShared) shares.set("bob", "viewer");
-  if (plan.docPublic && plan.publicSharingEnabled) shares.set("*", "viewer");
+  if (plan.everyoneShared) shares.set("*", "viewer");
   const world: SpecAccessWorld = {
-    signIn: "people",
+    signIn: plan.anyoneSignsIn ? "anyone" : "people",
     group: null,
     sso: false,
-    publicSharing: plan.publicSharingEnabled,
     users,
     doc: { id: "docfa001", owner: "ada", shares },
   };
-  const anon = specCanViewDocument(world, null);
-  const bob = specCanViewDocument(world, "bob") || anon;
-  return { bob, anon };
+  return { bob: specCanViewDocument(world, "bob"), anon: plan.anonLink == "reads" };
 }
+
+/** Each run's reader asks from an address of its own: POST /s/ counts its tries by address (link-reader.ts). */
+let readers = 0;
 
 defineOracle<FilesAccess, FilesAccess, FilesAccessObs>({
   id: "sites.frames.files-route-matches-view",
@@ -381,7 +394,7 @@ defineOracle<FilesAccess, FilesAccess, FilesAccessObs>({
   law: {
     id: "SITES.FRAMES.FILES_MATCHES_VIEW",
     statement:
-      "Access to /d/<id>/files/* follows exactly the same rules as viewing the document across shares, share removal, user removal, and public documents.",
+      "Access to /d/<id>/files/* follows exactly the same rules as viewing the document across shares, share removal, user removal, a share with everyone who can sign in (nothing where anyone may sign in, and nothing signed out), and a share link's reader who is not signed in.",
     authority: "server/documents/pages-origin.ts; server/documents/routes.ts; server/documents/view.ts",
   },
   arbitrary: Arbitrary.schema(FilesAccessSchema),
@@ -392,27 +405,40 @@ defineOracle<FilesAccess, FilesAccess, FilesAccessObs>({
       {
         name: "private-shared-bob",
         enters: ["shared-active"],
-        build: () => ({ bobShared: true, bobRoleCleared: false, docPublic: false, publicSharingEnabled: false }),
+        build: () => ({ bobShared: true, bobRoleCleared: false, everyoneShared: false, anyoneSignsIn: false, anonLink: "none" }),
       },
       {
         name: "shared-then-role-cleared-bob",
         enters: ["shared-role-cleared"],
-        build: () => ({ bobShared: true, bobRoleCleared: true, docPublic: false, publicSharingEnabled: false }),
+        build: () => ({ bobShared: true, bobRoleCleared: true, everyoneShared: false, anyoneSignsIn: false, anonLink: "none" }),
       },
       {
-        name: "public-doc-visible-to-anon",
-        enters: ["public-on"],
-        build: () => ({ bobShared: false, bobRoleCleared: false, docPublic: true, publicSharingEnabled: true }),
+        name: "everyone-doc-visible-to-bob-not-to-anon",
+        enters: ["everyone-on"],
+        build: () => ({ bobShared: false, bobRoleCleared: false, everyoneShared: true, anyoneSignsIn: false, anonLink: "none" }),
+      },
+      {
+        name: "everyone-doc-inert-where-anyone-signs-in",
+        enters: ["everyone-inert"],
+        build: () => ({ bobShared: false, bobRoleCleared: false, everyoneShared: true, anyoneSignsIn: true, anonLink: "none" }),
+      },
+      {
+        name: "link-reader-visible-to-anon",
+        enters: ["link-reader"],
+        build: () => ({ bobShared: false, bobRoleCleared: false, everyoneShared: true, anyoneSignsIn: false, anonLink: "reads" }),
+      },
+      {
+        name: "link-reader-out-with-the-switch-off",
+        enters: ["link-reader-off"],
+        build: () => ({ bobShared: false, bobRoleCleared: false, everyoneShared: false, anyoneSignsIn: false, anonLink: "switch-off" }),
       },
     ],
   },
-  states: ["shared-active", "shared-role-cleared", "public-on"],
+  states: ["shared-active", "shared-role-cleared", "everyone-on", "everyone-inert", "link-reader", "link-reader-off"],
   reached: (plan) => [
-    plan.docPublic && plan.publicSharingEnabled
-      ? "public-on"
-      : plan.bobShared && plan.bobRoleCleared
-        ? "shared-role-cleared"
-        : "shared-active",
+    ...(plan.everyoneShared ? [plan.anyoneSignsIn ? "everyone-inert" : "everyone-on"] : []),
+    ...(plan.anonLink == "reads" ? ["link-reader"] : plan.anonLink == "switch-off" ? ["link-reader-off"] : []),
+    ...(plan.bobShared ? [plan.bobRoleCleared ? "shared-role-cleared" : "shared-active"] : []),
   ],
   determinism: true,
   model: () => ({
@@ -442,16 +468,44 @@ defineOracle<FilesAccess, FilesAccess, FilesAccessObs>({
       async drive(plan, observe) {
         const h = makeHttpsApp({ signInMode: "oauth" });
         const root = { login: "root", admin: true };
+        const owns = { login: "ada", admin: true };
         const ada = await h.seedUser("ada", { role: "admin" });
         const bob = await h.seedUser("bob", { role: "user" });
         await h.seedDoc("ada", "docfa001", "shared-doc");
 
-        if (plan.publicSharingEnabled) {
-          await h.dir.config.set(root, "public_sharing", true);
-        }
-        if (plan.bobShared) await h.dir.share({ login: "ada", admin: true }, "docfa001", "bob", "viewer");
-        if (plan.docPublic && plan.publicSharingEnabled) await h.dir.share({ login: "ada", admin: true }, "docfa001", "*", "viewer");
+        if (plan.bobShared) await h.dir.share(owns, "docfa001", "bob", "viewer");
+        // (Made while only the listed people sign in: where anyone may, the server refuses it.)
+        if (plan.everyoneShared) await h.dir.share(owns, "docfa001", "*", "viewer");
         if (plan.bobRoleCleared) await h.dir.users.add(root, "bob", { access: false });
+        // The browser where nobody is signed in opens the share link, as the link's page does: POST /s/ with the token.
+        let anonCookie = "";
+        if (plan.anonLink != "none") {
+          await h.dir.config.set(root, "public_sharing", true);
+          await h.dir.config.set(root, "signed_out_links", true);
+          // (The harness's directory has no key to seal a link with: another isolate of the same database, which has
+          // one, makes the link.)
+          const keyed = new Directory(h.sql, { admins: ["root"], providers: ["github", "google"], credentialSecret: "local:secret" });
+          await keyed.share(owns, "docfa001", "/s", "viewer");
+          const opened = await h.callApp(
+            asCaller(
+              `https://${APP_HOST}/s/`,
+              { kind: "none" },
+              {
+                method: "POST",
+                headers: { origin: `https://${APP_HOST}`, "x-forwarded-for": `files-view-${++readers}` },
+                body: (await keyed.links.token("docfa001"))!,
+              }
+            )
+          );
+          anonCookie = opened.headers
+            .getSetCookie()
+            .map((c) => c.split(";")[0])
+            .join("; ");
+          if (opened.status != 200 || !anonCookie.startsWith("__Host-erga_link_docfa001="))
+            throw new Error(`the share link did not open signed out: ${opened.status} ${anonCookie.split("=")[0]}`);
+          if (plan.anonLink == "switch-off") await h.dir.config.set(root, "signed_out_links", false);
+        }
+        if (plan.anyoneSignsIn) await h.dir.config.set(root, "sign_in", "anyone");
 
         const probe = async (who: { provider: string; sub: string; login: string } | null) => {
           const caller = who
@@ -465,9 +519,10 @@ defineOracle<FilesAccess, FilesAccess, FilesAccessObs>({
                 e: PLAN_NOW_S + 3600,
               }
             : ({ kind: "none" } as const);
+          const cookie: Record<string, string> = who || !anonCookie ? {} : { cookie: anonCookie };
           const viewRes = await h.callApp(
             asCaller(`https://${APP_HOST}/ada/shared-doc`, caller, {
-              headers: { accept: "text/html", "sec-fetch-dest": "document" },
+              headers: { accept: "text/html", "sec-fetch-dest": "document", ...cookie },
             })
           );
           const filesRes = await h.callApp(
@@ -476,6 +531,7 @@ defineOracle<FilesAccess, FilesAccess, FilesAccessObs>({
                 "x-erga-parent-fetch": "1",
                 "sec-fetch-site": "same-origin",
                 "sec-fetch-dest": "empty",
+                ...cookie,
               },
             })
           );
@@ -507,6 +563,23 @@ defineOracle<FilesAccess, FilesAccess, FilesAccessObs>({
       target: "toy",
       corrupt: (trace) =>
         trace.map((o) => (o.checkpoint === "obs" ? { ...o, value: { ...(o.value as FilesAccessObs), bobViewEqualsFiles: false } } : o)),
+    },
+    {
+      // A share with everyone is for people who are signed in: signed out, it opens nothing.
+      name: "catches-a-share-with-everyone-read-signed-out",
+      law: "SITES.FRAMES.FILES_MATCHES_VIEW",
+      history: "everyone-doc-visible-to-bob-not-to-anon",
+      target: "toy",
+      corrupt: (trace) =>
+        trace.map((o) => (o.checkpoint === "obs" ? { ...o, value: { ...(o.value as FilesAccessObs), anonMatchesSpec: false } } : o)),
+    },
+    {
+      name: "catches-a-share-with-everyone-that-counts-where-anyone-signs-in",
+      law: "SITES.FRAMES.FILES_MATCHES_VIEW",
+      history: "everyone-doc-inert-where-anyone-signs-in",
+      target: "toy",
+      corrupt: (trace) =>
+        trace.map((o) => (o.checkpoint === "obs" ? { ...o, value: { ...(o.value as FilesAccessObs), bobMatchesSpec: false } } : o)),
     },
   ],
 });

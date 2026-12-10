@@ -10,10 +10,11 @@ import { Arbitrary, Schema } from "effect";
 import type { Role } from "../../../document/model/access.ts";
 import { KeyBox } from "../../../server/directory/api-keys.ts";
 import { Directory } from "../../../server/directory/directory.ts";
+import { NO_LINK_SHARING, NO_ORGANIZATION } from "../../../server/directory/model.ts";
 import { SETTINGS } from "../../../server/directory/settings.ts";
 import { NotAllowed } from "../../../server/directory/users.ts";
 import { memory } from "../../../tests/helpers/memory-sql.ts";
-import { defineOracle, differs, pass } from "../index.ts";
+import { defineOracle, differs, type Observation, pass } from "../index.ts";
 
 const LAW = "DATA.SHARE_LINK_HOLDERS";
 const IDS = ["doc00001", "doc00002"] as const;
@@ -33,7 +34,7 @@ const Op = Schema.Union([
   }),
   // Someone opens a link: the `link`th made in this history, there now or not; one never made opens nothing.
   Schema.Struct({ t: Schema.Literal("open"), who: Schema.Literals(["alice", "bob", "carol"]), link: Schema.Literals([0, 1, 2, 3]) }),
-  // A person's own share, and anyone's ("*").
+  // A person's own share, and the share with everyone on the server ("*").
   Schema.Struct({
     t: Schema.Literal("share"),
     id: Schema.Literals(IDS),
@@ -42,6 +43,8 @@ const Op = Schema.Union([
   }),
   // The admin's switch: whether users may share by link.
   Schema.Struct({ t: Schema.Literal("sharing"), on: Schema.Boolean }),
+  // The admin's rule of who signs in: anyone, or the listed people. It says nothing of a link.
+  Schema.Struct({ t: Schema.Literal("signIn"), anyone: Schema.Boolean }),
   Schema.Struct({ t: Schema.Literal("remove"), id: Schema.Literals(IDS) }),
   // A document's host stops hearing of changes (it keeps the copy it has), or reads its permissions afresh.
   Schema.Struct({ t: Schema.Literal("host"), id: Schema.Literals(IDS), hears: Schema.Boolean }),
@@ -56,9 +59,15 @@ const Op = Schema.Union([
 const History = Schema.Struct({ ops: Schema.Array(Op).check(Schema.isMaxLength(16)) });
 type History = typeof History.Type;
 
+/** A trace whose step `i` says `value` instead. */
+const says = (i: number, value: unknown) => (trace: readonly Observation[]) =>
+  trace.map((o) => (o.checkpoint == `step:${i}` ? { ...o, value } : o));
+
 /** The model: each document's permissions, its link (`n`: which one) and who holds it, and its host's copy. */
 function model(plan: History): { steps: unknown[]; reached: Set<string> } {
   let sharing = true;
+  // Whether not everyone may sign in: only then is there an "everyone on this server" to share with.
+  let org = true;
   const perms = new Map<string, Copy>(IDS.map((id) => [id, new Map<string, Role>([["alice", "owner"]])]));
   const links = new Map<string, { n: number; holders: Set<string> }>();
   const made: { id: string; n: number }[] = [];
@@ -69,9 +78,9 @@ function model(plan: History): { steps: unknown[]; reached: Set<string> } {
   let deleted = false;
   const push = (id: string) => void (deaf.has(id) || copies.set(id, new Map(perms.get(id) ?? [])));
   const better = (a: Role | null, b: Role | null) => (a && b ? (RANK[a] >= RANK[b] ? a : b) : (a ?? b));
-  /** The role a list of permissions gives: one's own, anyone's, and the link's for who holds it now. */
+  /** The role a list of permissions gives: one's own, everyone's while not everyone may sign in, and the link's for who holds it now. */
   const roleBy = (copy: Copy, who: string, id: string) => {
-    const mine = better(copy.get(who) ?? null, sharing ? (copy.get("*") ?? null) : null);
+    const mine = better(copy.get(who) ?? null, org ? (copy.get("*") ?? null) : null);
     const link = sharing && links.get(id)?.holders.has(who) ? (copy.get("/s") ?? null) : null;
     return { mine, link, role: better(mine, link) };
   };
@@ -116,7 +125,10 @@ function model(plan: History): { steps: unknown[]; reached: Set<string> } {
       steps.push({ opened: link ? m.id : null, told, ...(m ? state(m.id) : {}) });
     } else if (op.t == "share") {
       const p = perms.get(op.id);
-      const ok = !!p && !(op.who == "*" && op.role && !sharing);
+      // A share with everyone is refused while anyone may sign in (taking it away is not), and not by the switch.
+      const refused = op.who == "*" && !!op.role && !org;
+      if (p && refused) reached.add("everyone-refused-while-anyone-signs-in");
+      const ok = !!p && !refused;
       if (ok && op.role) p.set(op.who, op.role);
       else if (ok) p.delete(op.who);
       if (ok) push(op.id);
@@ -133,6 +145,9 @@ function model(plan: History): { steps: unknown[]; reached: Set<string> } {
         }
       }
       steps.push({ sharing, links: links.size, hosts: IDS.map((id) => [...copies.get(id)!.keys()].sort().join()) });
+    } else if (op.t == "signIn") {
+      org = !op.anyone;
+      steps.push({ org });
     } else if (op.t == "remove") {
       perms.delete(op.id);
       links.delete(op.id);
@@ -157,6 +172,11 @@ function model(plan: History): { steps: unknown[]; reached: Set<string> } {
         if ([...links].some(([id, l]) => id != op.id && l.holders.has(op.who))) reached.add("another-documents-link-gives-nothing");
       }
       if (here && !reach && links.get(op.id)?.holders.has(op.who)) reached.add("document-token-holds-no-link");
+      // The share with everyone: its role with the links gone by the switch, and nothing while anyone may sign in.
+      const all = here?.get("*") ?? null;
+      if (at && all && org && !sharing && at.role == all && (here!.get(op.who) ?? null) != all)
+        reached.add("everyone-counts-with-link-sharing-off");
+      if (at && all && !org && (!at.role || RANK[at.role] < RANK[all])) reached.add("everyone-counts-nothing-while-anyone-signs-in");
       // The host's copy still has the link's role, and the person held the link the copy is of, but not the one now.
       const stale = copies.get(op.id);
       if (
@@ -181,7 +201,7 @@ defineOracle<History, History, ReturnType<typeof model>>({
   law: {
     id: LAW,
     statement:
-      "A document's share link gives its role to exactly those who opened the link that is there now, signed in, while the server lets users share by link, and never lowers a role of their own. A reset, turning the link off, the admin's switch and the document's removal each take it from all of them at once, also where the document's host decides with a copy from before; an old link opens nothing. Only the owner makes, changes, resets or turns off the link.",
+      "A document's share link gives its role to exactly those who opened the link that is there now, signed in, while the server lets users share by link, and never lowers a role of their own. A share with everyone on the server is no link: the switch leaves it, and it counts exactly while not everyone may sign in (refused while anyone may, and kept), also by a host's copy. A reset, turning the link off, the admin's switch and the document's removal each take it from all of them at once, also where the document's host decides with a copy from before; an old link opens nothing. Only the owner makes, changes, resets or turns off the link.",
     authority: "server/directory/links.ts & server/directory/directory.ts",
   },
   arbitrary: Arbitrary.schema(History),
@@ -283,7 +303,8 @@ defineOracle<History, History, ReturnType<typeof model>>({
             { t: "open", who: "bob", link: 1 },
             { t: "sharing", on: false },
             { t: "check", who: "bob", id: "doc00002", onlyDoc: null },
-            // While users may not share by link, a share with anyone can still be taken away, and no link is made.
+            // While users may not share by link, the share with everyone stands (Bob views by it) and can be taken
+            // away, and no link is made.
             { t: "share", id: "doc00002", who: "*", role: null },
             { t: "link", id: "doc00001", by: "alice", role: "viewer", reset: false },
             { t: "sharing", on: true },
@@ -293,6 +314,38 @@ defineOracle<History, History, ReturnType<typeof model>>({
             { t: "remove", id: "doc00002" },
             { t: "open", who: "carol", link: 2 },
             { t: "link", id: "doc00002", by: "alice", role: "editor", reset: false },
+          ],
+        }),
+      },
+      {
+        // The switch that deletes the link leaves the share with everyone: Dee reads by it. While anyone may sign in it
+        // gives nothing (also by a host's copy) and a new one is refused; it is kept, and counts again.
+        name: "everyone-follows-who-may-sign-in",
+        enters: [
+          "everyone-counts-with-link-sharing-off",
+          "everyone-counts-nothing-while-anyone-signs-in",
+          "everyone-refused-while-anyone-signs-in",
+          "switch-off-deletes-links",
+        ],
+        build: () => ({
+          ops: [
+            { t: "share", id: "doc00001", who: "*", role: "commenter" },
+            { t: "link", id: "doc00001", by: "alice", role: "editor", reset: false },
+            { t: "sharing", on: false },
+            { t: "check", who: "dee", id: "doc00001", onlyDoc: null },
+            { t: "signIn", anyone: true },
+            { t: "check", who: "dee", id: "doc00001", onlyDoc: null },
+            { t: "share", id: "doc00001", who: "*", role: "editor" },
+            // The host hears no more: its copy has the share with everyone.
+            { t: "host", id: "doc00001", hears: false },
+            { t: "signIn", anyone: false },
+            { t: "check", who: "dee", id: "doc00001", onlyDoc: null },
+            { t: "signIn", anyone: true },
+            { t: "check", who: "dee", id: "doc00001", onlyDoc: null },
+            { t: "share", id: "doc00001", who: "*", role: null },
+            { t: "host", id: "doc00001", hears: true },
+            { t: "signIn", anyone: false },
+            { t: "check", who: "dee", id: "doc00001", onlyDoc: null },
           ],
         }),
       },
@@ -316,6 +369,9 @@ defineOracle<History, History, ReturnType<typeof model>>({
     "switch-off-deletes-links",
     "on-again-brings-none-back",
     "removed-document-link-gone",
+    "everyone-counts-with-link-sharing-off",
+    "everyone-counts-nothing-while-anyone-signs-in",
+    "everyone-refused-while-anyone-signs-in",
   ],
   reached: (plan) => model(plan).reached,
   model: (plan) => model(plan),
@@ -360,7 +416,7 @@ defineOracle<History, History, ReturnType<typeof model>>({
                 ? "no-document"
                 : said == "Only its owner can share a document."
                   ? "not-owner"
-                  : said.startsWith("Public sharing is off on this server")
+                  : said == NO_LINK_SHARING
                     ? "sharing-off"
                     : said;
             const token = await dir.links.token(op.id);
@@ -375,11 +431,13 @@ defineOracle<History, History, ReturnType<typeof model>>({
             const doc = await dir.openLink({ login: op.who }, m?.token ?? "no-such-link");
             observe(`step:${i}`, { opened: doc?.id ?? null, told: told > before, ...(m ? await state(m.id) : {}) });
           } else if (op.t == "share") {
-            const ok = await dir.share({ login: "alice" }, op.id, op.who, op.role).then(
-              () => true,
-              () => false
+            const said = await dir.share({ login: "alice" }, op.id, op.who, op.role).then(
+              () => null,
+              (e: Error) => e.message
             );
-            observe(`step:${i}`, { ok, ...(await state(op.id)) });
+            // (The only refusal of a document that is there: the share with everyone's.)
+            if (said && (await dir.get(op.id)) && said != NO_ORGANIZATION) throw new Error(`a share refused with: ${said}`);
+            observe(`step:${i}`, { ok: !said, ...(await state(op.id)) });
           } else if (op.t == "sharing") {
             await dir.setPublicSharing({ login: "admin", admin: true }, op.on);
             const links = (await Promise.all(IDS.map((id) => dir.links.token(id)))).filter(Boolean).length;
@@ -392,6 +450,9 @@ defineOracle<History, History, ReturnType<typeof model>>({
                 .join()
             );
             observe(`step:${i}`, { sharing: await dir.sharing(), links, hosts });
+          } else if (op.t == "signIn") {
+            await dir.setSignIn({ login: "admin", admin: true }, op.anyone ? "anyone" : "people");
+            observe(`step:${i}`, { org: await dir.org() });
           } else if (op.t == "remove") {
             await dir.remove(op.id);
             now.delete(op.id);
@@ -436,45 +497,74 @@ defineOracle<History, History, ReturnType<typeof model>>({
       name: "rejects-a-role-kept-after-the-reset",
       law: LAW,
       history: "a-reset-and-turning-off-take-the-role-from-every-holder",
-      corrupt: (trace) => trace.map((o) => (o.checkpoint == "step:4" ? { ...o, value: { role: "editor", host: null } } : o)),
+      corrupt: says(4, { role: "editor", host: null }),
     },
     {
       // The host's copy is from before the reset: it gives Bob nothing by the link either.
       name: "rejects-a-deaf-host-that-gives-the-old-links-role",
       law: LAW,
       history: "a-reset-and-turning-off-take-the-role-from-every-holder",
-      corrupt: (trace) => trace.map((o) => (o.checkpoint == "step:4" ? { ...o, value: { role: null, host: "editor" } } : o)),
+      corrupt: says(4, { role: null, host: "editor" }),
     },
     {
       // Dee never opened the link: its permission alone gives her nothing.
       name: "rejects-the-links-role-for-someone-who-never-opened-it",
       law: LAW,
       history: "a-link-gives-its-role-to-who-opened-it",
-      corrupt: (trace) => trace.map((o) => (o.checkpoint == "step:4" ? { ...o, value: { role: "commenter", host: "commenter" } } : o)),
+      corrupt: says(4, { role: "commenter", host: "commenter" }),
     },
     {
       // Bob opened the link and Carol did not: his opening gives her nothing.
       name: "rejects-the-links-role-for-someone-beside-who-opened-it",
       law: LAW,
       history: "a-link-is-held-by-each-person-who-opened-it-and-by-nobody-else",
-      corrupt: (trace) => trace.map((o) => (o.checkpoint == "step:3" ? { ...o, value: { role: "viewer", host: "viewer" } } : o)),
+      corrupt: says(3, { role: "viewer", host: "viewer" }),
     },
     {
       // Bob holds the first document's link: the second's gives him nothing until he opens it.
       name: "rejects-a-role-by-another-documents-link",
       law: LAW,
       history: "a-link-is-held-by-each-person-who-opened-it-and-by-nobody-else",
-      corrupt: (trace) => trace.map((o) => (o.checkpoint == "step:4" ? { ...o, value: { role: "editor", host: "editor" } } : o)),
+      corrupt: says(4, { role: "editor", host: "editor" }),
+    },
+    {
+      name: "rejects-a-share-with-everyone-lost-with-the-admins-switch",
+      law: LAW,
+      history: "everyone-follows-who-may-sign-in",
+      corrupt: says(3, { role: null, host: null }),
+    },
+    {
+      name: "rejects-a-share-with-everyone-that-counts-while-anyone-signs-in",
+      law: LAW,
+      history: "everyone-follows-who-may-sign-in",
+      corrupt: says(5, { role: "commenter", host: "commenter" }),
+    },
+    {
+      name: "rejects-a-share-with-everyone-made-while-anyone-signs-in",
+      law: LAW,
+      history: "everyone-follows-who-may-sign-in",
+      corrupt: says(6, { ok: true, with: ["*", "alice"], holders: [], beside: [], count: 0 }),
+    },
+    {
+      // It was kept while anyone signed in: under the list again Dee reads by it, by the host's copy too.
+      name: "rejects-a-share-with-everyone-lost-while-anyone-signed-in",
+      law: LAW,
+      history: "everyone-follows-who-may-sign-in",
+      corrupt: says(9, { role: null, host: null }),
+    },
+    {
+      // The host's copy has the share with everyone: anyone may sign in now, and it gives nothing.
+      name: "rejects-a-host-that-counts-everyone-while-anyone-signs-in",
+      law: LAW,
+      history: "everyone-follows-who-may-sign-in",
+      corrupt: says(11, { role: null, host: "commenter" }),
     },
     {
       // The admin turned sharing by link off and on again: the link from before opens nothing.
       name: "rejects-a-deleted-link-that-opens-after-the-switch",
       law: LAW,
       history: "the-admins-switch-deletes-every-link",
-      corrupt: (trace) =>
-        trace.map((o) =>
-          o.checkpoint == "step:10" ? { ...o, value: { opened: "doc00001", told: true, with: ["alice"], holders: ["bob"] } } : o
-        ),
+      corrupt: says(10, { opened: "doc00001", told: true, with: ["alice"], holders: ["bob"] }),
     },
   ],
 });
@@ -591,16 +681,25 @@ async function keeping(kind: (typeof KEEPING)[number]): Promise<void> {
       (await rows()).length == 0 && (await dir.role("aaaaaaaa", "/s")) == null && told.includes("aaaaaaaa"),
       "the off deletes the link"
     );
-    // The other isolate reads the setting fresh where it would share by link or with anyone, and where a link opens.
-    for (const login of ["/s", "*"])
-      assert(
-        (await other.share(ADA, "bbbbbbbb", login, "viewer").then(
-          () => null,
-          (e) => e
-        )) instanceof NotAllowed,
-        `after the off, another isolate's share with ${login} is refused`
-      );
-    assert((await rows()).length == 0 && (await other.role("bbbbbbbb", "*")) == null, "and makes nothing");
+    // The other isolate reads the setting fresh where it would share by link, and where a link opens.
+    const refusal = (e: unknown) => (e instanceof NotAllowed ? e.message : `${e}`);
+    assert(
+      (await other.share(ADA, "bbbbbbbb", "/s", "viewer").then(() => null, refusal)) == NO_LINK_SHARING,
+      "after the off, another isolate's share by link is refused"
+    );
+    assert((await rows()).length == 0 && (await other.role("bbbbbbbb", "/s")) == null, "and makes nothing");
+    // The share with everyone is no link: made now, and no switch takes it away. Who may sign in decides it, read fresh
+    // too: an isolate that remembers the listed people makes none once anyone may.
+    await other.share(ADA, "bbbbbbbb", "*", "viewer");
+    assert(await other.org(), "the other isolate remembers that not everyone may sign in");
+    await dir.setSignIn(ADMIN, "anyone");
+    assert(
+      (await other.share(ADA, "bbbbbbbb", "*", "editor").then(() => null, refusal)) == NO_ORGANIZATION &&
+        (await other.share(ADA, "aaaaaaaa", "*", "viewer").then(() => null, refusal)) == NO_ORGANIZATION,
+      "once anyone may sign in, another isolate's share with everyone is refused"
+    );
+    assert((await dir.role("bbbbbbbb", "*")) == "viewer" && (await dir.role("aaaaaaaa", "*")) == null, "and changes nothing");
+    await dir.setSignIn(ADMIN, "people");
     // A link that a write left behind the off all the same (put back by hand, with its holder and its permission):
     // while off it opens nothing and nobody comes to hold it, and the on deletes it as the off does.
     await sql.run("INSERT INTO share_links (doc_id, hash, iv, data) VALUES (?1, ?2, ?3, ?4)", link.doc_id, link.hash, link.iv, link.data);
@@ -615,6 +714,7 @@ async function keeping(kind: (typeof KEEPING)[number]): Promise<void> {
     await dir.setPublicSharing(ADMIN, true);
     assert((await rows()).length == 0 && (await sql.all("SELECT * FROM link_visits")).length == 0, "the on deletes what is left");
     assert((await dir.role("aaaaaaaa", "/s")) == null && told.join() == "aaaaaaaa", "with its permission, and its host hears");
+    assert((await dir.role("bbbbbbbb", "*")) == "viewer", "the on leaves the share with everyone, as the off did");
     assert(
       (await dir.openLink({ login: "bo" }, t)) == null && (await dir.access({ login: "bo" }, doc)) == null,
       "on again brings none back"

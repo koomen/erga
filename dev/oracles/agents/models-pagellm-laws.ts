@@ -514,7 +514,6 @@ defineOracle<PageLlmMatrixCase>({
               session?: { login: string; name: string } | null;
               docFound?: boolean;
               access?: string | null;
-              isPublic?: boolean;
               apiOn?: boolean;
               budget?: number;
               models?: string[];
@@ -560,7 +559,6 @@ defineOracle<PageLlmMatrixCase>({
               directory: {
                 get: async (id: string) => (overrides.docFound === false ? null : { id, owner: "ada", slug: "notes", test: false }),
                 access: async () => (overrides.access === undefined ? "owner" : overrides.access),
-                isPublic: async () => overrides.isPublic ?? false,
                 config: {
                   get: async (k: string) =>
                     k === "document_llm_api"
@@ -603,7 +601,7 @@ defineOracle<PageLlmMatrixCase>({
             const rOff = await callRoute(
               pageLlmApi,
               new Request("https://erga.example/api/llm?document=doc1"),
-              makePlatform({ session: null, isPublic: false })
+              makePlatform({ session: null })
             );
             const ok =
               rOn.status === 200 &&
@@ -683,15 +681,10 @@ defineOracle<PageLlmMatrixCase>({
           if (kind === "guest-full-flow") {
             const tok = await pageToken("test-secret", "doc1", Date.now());
             const startedLogins: string[] = [];
-            /** A server with guests on, behind Cloudflare or another front: each call it starts says who is counted. */
+            const site = { domains: ["docs.example"], liveDocId: "doc1", session: null, guestsOn: true };
+            /** A published site with guests on, behind Cloudflare or another front: each call it starts says who is counted. */
             const tracked = (cloudflare: boolean, logins: string[]) => {
-              const p = makePlatform({
-                session: null,
-                isPublic: true,
-                guestsOn: true,
-                cloudflare,
-                setting: { on: true, model: "haiku", who: "all" },
-              });
+              const p = makePlatform({ ...site, cloudflare, setting: { on: true, model: "haiku", who: "all" } });
               (p.directory.pageLlm as unknown as { start: (a: { login: string }) => Promise<string> }).start = async (a) => {
                 logins.push(a.login);
                 return "call-1";
@@ -705,10 +698,10 @@ defineOracle<PageLlmMatrixCase>({
             const pProxied = tracked(false, proxied);
             const post = (headers: Record<string, string>, token?: string, maxTokens?: number, p = pTracked) =>
               callRoute(
-                pageLlmApi,
-                new Request("https://erga.example/api/llm", {
+                domainLlmApi,
+                new Request("https://docs.example/_erga/api/llm", {
                   method: "POST",
-                  headers: { Origin: "https://erga.example", "Content-Type": "application/json", ...headers },
+                  headers: { Origin: "https://docs.example", "Content-Type": "application/json", ...headers },
                   body: JSON.stringify({
                     document: "doc1",
                     messages: [{ role: "user", content: "hi" }],
@@ -738,13 +731,13 @@ defineOracle<PageLlmMatrixCase>({
               makePlatform({ session: { login: "ada", name: "Ada", agent: { id: "g1", label: "cli" } } as never })
             );
             const rWhoSignedIn = await callRoute(
-              pageLlmApi,
-              new Request("https://erga.example/api/llm", {
+              domainLlmApi,
+              new Request("https://docs.example/_erga/api/llm", {
                 method: "POST",
-                headers: { Origin: "https://erga.example", "Content-Type": "application/json" },
+                headers: { Origin: "https://docs.example", "Content-Type": "application/json" },
                 body: JSON.stringify({ document: "doc1", messages: [{ role: "user", content: "hi" }], token: tok }),
               }),
-              makePlatform({ session: null, isPublic: true, guestsOn: true, setting: { on: true, model: "haiku", who: "signed_in" } })
+              makePlatform({ ...site, setting: { on: true, model: "haiku", who: "signed_in" } })
             );
             const rGuestUnseen = await callRoute(
               pageLlmApi,
@@ -753,7 +746,7 @@ defineOracle<PageLlmMatrixCase>({
                 headers: { Origin: "https://erga.example", "Content-Type": "application/json" },
                 body: JSON.stringify({ document: "doc1", messages: [{ role: "user", content: "hi" }], token: tok }),
               }),
-              makePlatform({ session: null, isPublic: false, guestsOn: true, setting: { on: true, model: "haiku", who: "all" } })
+              makePlatform({ session: null, guestsOn: true, setting: { on: true, model: "haiku", who: "all" } })
             );
             const ok =
               rCrossSite.status === 403 &&
@@ -781,7 +774,7 @@ defineOracle<PageLlmMatrixCase>({
 
           if (kind === "limits-and-budget") {
             const tok = await pageToken("test-secret", "doc1", Date.now());
-            const post = (p: Platform, withTok = false) =>
+            const post = (p: Platform) =>
               callRoute(
                 pageLlmApi,
                 new Request("https://erga.example/api/llm", {
@@ -790,20 +783,25 @@ defineOracle<PageLlmMatrixCase>({
                   body: JSON.stringify({
                     document: "doc1",
                     messages: [{ role: "user", content: "hi" }],
-                    ...(withTok ? { token: tok } : {}),
                   }),
                 }),
                 p
               );
-            const rGuestsCap = await post(
+            const rGuestsCap = await callRoute(
+              domainLlmApi,
+              new Request("https://docs.example/_erga/api/llm", {
+                method: "POST",
+                headers: { Origin: "https://docs.example", "Content-Type": "application/json" },
+                body: JSON.stringify({ document: "doc1", messages: [{ role: "user", content: "hi" }], token: tok }),
+              }),
               makePlatform({
+                domains: ["docs.example"],
+                liveDocId: "doc1",
                 session: null,
-                isPublic: true,
                 guestsOn: true,
                 setting: { on: true, model: "haiku", who: "all" },
                 guestsUsed: { requests: PAGE_LLM_LIMITS.guests.requests, tokens: 0 },
-              }),
-              true
+              })
             );
             const rServerCap = await post(makePlatform({ allUsed: { requests: PAGE_LLM_LIMITS.server.requests, tokens: 0 } }));
             const rSpendCap = await post(makePlatform({ startId: null }));

@@ -141,7 +141,6 @@ export async function runPageLlmDeepCase(kind: PageLlmDeepCase): Promise<boolean
           return id ? { id, owner: "ada", slug: "notes", test: false } : null;
         },
         access: async () => "owner",
-        isPublic: async () => true,
         config: {
           get: async (k: string) => {
             o.onConfigGet?.(k);
@@ -251,11 +250,26 @@ export async function runPageLlmDeepCase(kind: PageLlmDeepCase): Promise<boolean
         }),
         makePlat({ session: null, guestsOn: false, setting: { on: true, model: "haiku", who: "all" } })
       );
-      const rGuestCrossSite = await callRoute(
+      const guestSite = { domains: ["docs.example"], liveDocId: "doc1", session: null, guestsOn: true };
+      const guestAsk = (p: Platform, headers: Record<string, string> = {}) =>
+        callRoute(
+          domainLlmApi,
+          new Request("https://docs.example/_erga/api/llm", {
+            method: "POST",
+            headers: { Origin: "https://docs.example", "Content-Type": "application/json", ...headers },
+            body: JSON.stringify({ document: "doc1", messages: [{ role: "user", content: "hi" }], token: tok }),
+          }),
+          p
+        );
+      const rGuestCrossSite = await guestAsk(makePlat({ ...guestSite, setting: { on: true, model: "haiku", who: "all" } }), {
+        "Sec-Fetch-Site": "cross-site",
+      });
+      // At the server's own address nobody signed out opens a document: no guest there, whatever the settings say.
+      const rGuestHere = await callRoute(
         pageLlmApi,
         new Request("https://erga.example/api/llm", {
           method: "POST",
-          headers: { Origin: "https://erga.example", "Sec-Fetch-Site": "cross-site", "Content-Type": "application/json" },
+          headers: { Origin: "https://erga.example", "Content-Type": "application/json" },
           body: JSON.stringify({ document: "doc1", messages: [{ role: "user", content: "hi" }], token: tok }),
         }),
         makePlat({ session: null, guestsOn: true, setting: { on: true, model: "haiku", who: "all" } })
@@ -274,7 +288,9 @@ export async function runPageLlmDeepCase(kind: PageLlmDeepCase): Promise<boolean
           rGuestSignIn.status === 401 &&
           rGuestSignIn.body?.error === "Sign in to use this document's LLM API." &&
           rGuestCrossSite.status === 403 &&
-          rGuestCrossSite.body?.error === "Forbidden",
+          rGuestCrossSite.body?.error === "Forbidden" &&
+          rGuestHere.status === 401 &&
+          rGuestHere.body?.code === "sign_in",
         "method/origin/domain/guest/Sec-Fetch-Site return exact status, code, and error text"
       );
 
@@ -307,28 +323,24 @@ export async function runPageLlmDeepCase(kind: PageLlmDeepCase): Promise<boolean
       // Signed-in AT visitor.requests MUST 429!
       const rVisitorOver = await postAsk(makePlat({ mineUsed: { requests: PAGE_LLM_LIMITS.visitor.requests, tokens: 0 } }));
       // Guest AT guest.requests (below visitor.requests) MUST 429!
-      const rGuestOver = await postAsk(
+      const rGuestOver = await guestAsk(
         makePlat({
-          session: null,
-          guestsOn: true,
+          ...guestSite,
           setting: { on: true, model: "haiku", who: "all" },
           mineUsed: { requests: PAGE_LLM_LIMITS.guest.requests, tokens: 0 },
-        }),
-        { document: "doc1", messages: [{ role: "user", content: "hi" }], token: tok }
+        })
       );
       // Guest with NO IP header hashes literal "unknown" (not "")
       const seenLogins: string[] = [];
-      await postAsk(
+      await guestAsk(
         makePlat({
-          session: null,
-          guestsOn: true,
+          ...guestSite,
           setting: { on: true, model: "haiku", who: "all" },
           onStart: (a) => {
             seenLogins.push(a.login);
             return "c-ip";
           },
-        }),
-        { document: "doc1", messages: [{ role: "user", content: "hi" }], token: tok }
+        })
       );
       const expectedUnknownIp = `ip:${hex((await sha256("unknown")).slice(0, 8))}`;
 

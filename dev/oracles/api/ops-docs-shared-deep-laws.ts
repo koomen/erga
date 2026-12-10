@@ -98,6 +98,7 @@ function makeDocCaller(
             : true,
     sharing: async () => overrides.sharing ?? true,
     signedOutLinks: async () => false,
+    org: async () => false,
     links: { token: async () => null, holders: async () => [] },
     remove: async (id: string) => overrides.onRemove?.(id),
     share: async (_who: unknown, _id: string, login: string, role: string | null) => overrides.onShare?.(login, role),
@@ -441,7 +442,7 @@ defineOracle<DocsDeepCase>({
             makeFail &&
             createdScratch.page === "index.html" &&
             (createdScratch.expires ?? "").includes("save_document") &&
-            shareAskWildcard.includes("anyone who has the link (viewer)") &&
+            shareAskWildcard == "Share /ada/notes with everyone who can sign in to this server (viewer)" &&
             shareAskNone === null &&
             shareEmpty &&
             shareHalf &&
@@ -454,7 +455,8 @@ defineOracle<DocsDeepCase>({
             viewerNoteOff.llmApi.note !== undefined &&
             acc.notUsers.includes("bob") &&
             acc.requests.length === 1 &&
-            acc.anyoneWithLink === true;
+            acc.organization === null &&
+            !("anyoneWithLink" in acc);
           observe("result", { ok });
           return;
         }

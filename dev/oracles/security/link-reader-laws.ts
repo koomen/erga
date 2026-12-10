@@ -38,8 +38,8 @@ const Op = Schema.Union([
     role: Schema.NullOr(Schema.Literals(["editor", "viewer"])),
     reset: Schema.Boolean,
   }),
-  // The owner's share with anyone at the address.
-  Schema.Struct({ t: Schema.Literal("anyone"), id: Schema.Literals(IDS), on: Schema.Boolean }),
+  // The owner's share with everyone who can sign in to this server ("*"): it opens nothing with no sign-in.
+  Schema.Struct({ t: Schema.Literal("everyone"), id: Schema.Literals(IDS), on: Schema.Boolean }),
   // The admins' switches: users may share by link; a link opens signed out.
   Schema.Struct({ t: Schema.Literal("switch"), which: Schema.Literals(["sharing", "signedOut"]), on: Schema.Boolean }),
   // A browser where nobody is signed in sends a link's token: the `link`th made in this history, there now or not.
@@ -64,7 +64,7 @@ function model(plan: History): { steps: unknown[]; reached: Set<string> } {
     signedOut = false;
   const links = new Map<string, number>();
   const made: { id: string; n: number }[] = [];
-  const anyone = new Set<string>();
+  const everyone = new Set<string>();
   const holders = new Map<string, Set<string>>(IDS.map((id) => [id, new Set()]));
   /** Each browser's cookies: the link it opened for a document, or one of another document under its name ("other"). */
   const jars = new Map<string, Map<string, number | "other">>(BROWSERS.map((b) => [b, new Map()]));
@@ -88,11 +88,11 @@ function model(plan: History): { steps: unknown[]; reached: Set<string> } {
         made.push({ id: op.id, n: made.length });
       }
       steps.push({ ok, link: links.get(op.id) ?? null });
-    } else if (op.t == "anyone") {
-      const ok = !(op.on && !sharing);
-      if (ok && op.on) anyone.add(op.id);
-      else if (ok) anyone.delete(op.id);
-      steps.push({ ok });
+    } else if (op.t == "everyone") {
+      // (No link: made whatever the switches say, on this server where not everyone may sign in.)
+      if (op.on) everyone.add(op.id);
+      else everyone.delete(op.id);
+      steps.push({ ok: true });
     } else if (op.t == "switch") {
       let ok = true;
       if (op.which == "sharing") {
@@ -120,12 +120,12 @@ function model(plan: History): { steps: unknown[]; reached: Set<string> } {
       if (jar!.has(other(op.id)) && jar!.get(other(op.id)) != "other") jar!.set(op.id, "other");
       steps.push({ cookies: jar!.size });
     } else if (op.t == "read") {
-      const open = anyone.has(op.id) && sharing;
       const has = jar!.get(op.id);
       const link = has != null && has === links.get(op.id) && sharing && signedOut;
-      if (link && !open) reached.add("the-link-reads");
+      if (link) reached.add("the-link-reads");
       if (link && ended.has(op.browser + op.id)) reached.add("the-switch-on-again-reads-again");
-      if (!open && !link) {
+      if (!link) {
+        if (everyone.has(op.id)) reached.add("a-share-with-everyone-reads-nothing-signed-out");
         if (has == "other") reached.add("another-documents-cookie-reads-nothing");
         else if (has != null && !links.has(op.id)) reached.add("a-link-turned-off-or-deleted-ends-it");
         else if (has != null && has !== links.get(op.id)) reached.add("a-reset-ends-it");
@@ -137,8 +137,8 @@ function model(plan: History): { steps: unknown[]; reached: Set<string> } {
           if ([...jars.values()].some((j) => j.get(op.id) === links.get(op.id))) reached.add("anothers-reading-opens-nothing");
         }
       }
-      // (The Document LLM API's token is for a public document's visitors: a link's reader gets none.)
-      steps.push({ ok: open || link, ...(op.what == "page" ? { llm: open } : {}) });
+      // (A link's reader gets no token of the Document LLM API.)
+      steps.push({ ok: link, ...(op.what == "page" ? { llm: false } : {}) });
     } else {
       for (const [id, n] of jar!) {
         if (n !== "other" && links.get(id) === n && sharing) {
@@ -243,7 +243,7 @@ defineOracle<History, History, ReturnType<typeof model>>({
   law: {
     id: LAW,
     statement:
-      "With no sign-in, a browser reads a document's page and files exactly while the document is shared with anyone at its address, or the browser opened the share link that is the document's now and the admins let users share by link and let a link open signed out. A reset, a link turned off, and either switch end it at the next request; a cookie reads no other document; one browser's reading opens nothing for another; and the first page after a sign-in makes the account a holder of each link still there, and takes every such cookie.",
+      "With no sign-in, a browser reads a document's page and files exactly while the browser opened the share link that is the document's now and the admins let users share by link and let a link open signed out. A reset, a link turned off, and either switch end it at the next request; a cookie reads no other document; one browser's reading opens nothing for another; and the first page after a sign-in makes the account a holder of each link still there, and takes every such cookie.",
     authority: "server/documents/link-reader.ts & server/documents/view.ts & server/documents/pages-origin.ts",
   },
   arbitrary: Arbitrary.schema(History),
@@ -342,17 +342,17 @@ defineOracle<History, History, ReturnType<typeof model>>({
         }),
       },
       {
-        name: "anyone-at-the-address-reads-as-before",
-        enters: ["the-link-reads"],
+        name: "a-share-with-everyone-on-the-server-opens-nothing-signed-out",
+        enters: ["a-share-with-everyone-reads-nothing-signed-out", "the-link-reads"],
         build: () => ({
           ops: [
-            { t: "anyone", id: "docrd001", on: true },
+            { t: "everyone", id: "docrd001", on: true },
             { t: "read", browser: "b2", id: "docrd001", what: "page" },
             { t: "switch", which: "signedOut", on: true },
             { t: "link", id: "docrd001", role: "viewer", reset: false },
             { t: "open", browser: "b1", link: 0 },
             { t: "read", browser: "b1", id: "docrd001", what: "page" },
-            { t: "anyone", id: "docrd001", on: false },
+            { t: "everyone", id: "docrd001", on: false },
             { t: "read", browser: "b1", id: "docrd001", what: "page" },
             { t: "read", browser: "b2", id: "docrd001", what: "page" },
             { t: "read", browser: "b2", id: "docrd001", what: "file" },
@@ -363,6 +363,7 @@ defineOracle<History, History, ReturnType<typeof model>>({
   },
   states: [
     "the-link-reads",
+    "a-share-with-everyone-reads-nothing-signed-out",
     "no-cookie-reads-nothing",
     "anothers-reading-opens-nothing",
     "another-documents-cookie-reads-nothing",
@@ -397,7 +398,7 @@ defineOracle<History, History, ReturnType<typeof model>>({
               const token = await s.dir.links.token(o.id);
               if (token && !made.some((m) => m.token == token)) made.push({ token, id: o.id });
               observe(`step:${i}`, { ok, link: token ? made.findIndex((m) => m.token == token) : null });
-            } else if (o.t == "anyone") {
+            } else if (o.t == "everyone") {
               const ok = await s.dir.share({ login: "alice" }, o.id, "*", o.on ? "viewer" : null).then(
                 () => true,
                 () => false
@@ -709,7 +710,7 @@ async function checks(kind: (typeof CHECKS)[number]): Promise<void> {
       // Nor the link's own exchange, sent from a browser where someone is signed in.
       const again = await s.fetch("/s/", {
         method: "POST",
-        headers: { Origin: ROOT, "cf-connecting-ip": w.from, Cookie: jar.header(bob.cookie) },
+        headers: { Origin: ROOT, "x-forwarded-for": w.from, Cookie: jar.header(bob.cookie) },
         body: token,
       });
       jar.take(again);

@@ -5,8 +5,10 @@
 // open with no sign-in, the link's page asks them to sign in, and the document's address shows them nothing; while
 // they do, they read the document at its address until the reset. Where that switch is off the check sees the first,
 // then turns it on (ada is the admin; `bun erga live` runs on a test instance only) and sees the second, and turns it
-// off again at the end, whatever happens: a run that is killed before that leaves it on. It changes no other setting:
-// where users may not share by link it is skipped. The link is turned off at the end, whatever happens.
+// off again at the end, whatever happens. A run that is killed before that leaves it on, and leaves the check's mark:
+// a document of ada's at a fixed address (MARK), there from just before the switch goes on until it is off again. The
+// next run finds the mark and turns the switch off first. The check changes no other setting: where users may not
+// share by link it is skipped. The link is turned off at the end, whatever happens.
 // Trap: the link is a secret. A line of the report is read by agents, so no note and no error of this check has the
 // token: checkShareLink takes it out of each, and maskLiveUrl (helpers.ts) out of what a goto says of its address.
 
@@ -20,13 +22,23 @@ const fail = (note: string): FrameCheckOk => ({ ok: false, note });
 const signedOut = (c: FrameCheckDeps, on: boolean) =>
   c.tool<{ signedOutLinks?: boolean }>("set_access", { action: "signed_out", on }).then((r) => r.signedOutLinks === on);
 
+/** The mark that this check turned signed-out reading on: ada's document with this name. */
+const MARK = "live-check-turned-signed-out-reading-on";
+const STILL_ON = "signed-out reading is still on, which this check turned on: turn it off on the Access page";
+
+/** Signed-out reading off again, and then the mark gone: whether it is off. */
+const backOff = async (c: FrameCheckDeps) => {
+  if (!(await signedOut(c, false).catch(() => false))) return false;
+  await c.tool("delete_document", { document: MARK }).catch(() => {});
+  return true;
+};
+
 export async function checkShareLink(c: FrameCheckDeps): Promise<FrameCheckOk> {
   const tokens: string[] = [];
   const turned = { on: false };
   let r = await check(c, tokens, turned).catch((e) => fail(e instanceof Error ? e.message.split("\n")[0].slice(0, 300) : String(e)));
   // The server as the check found it; if not, that is the check's answer.
-  if (turned.on && !(await signedOut(c, false).catch(() => false)))
-    r = fail("signed-out reading is still on, which this check turned on: turn it off on the Access page");
+  if (turned.on && !(await backOff(c))) r = fail(STILL_ON);
   return { ...r, note: tokens.reduce((s, t) => s.replaceAll(t, "<token>"), r.note) };
 }
 
@@ -35,6 +47,12 @@ export async function checkShareLink(c: FrameCheckDeps): Promise<FrameCheckOk> {
  * says whether it turned signed-out reading on, for the caller to turn off.
  */
 async function check(c: FrameCheckDeps, tokens: string[], turned: { on: boolean }): Promise<FrameCheckOk> {
+  // The mark of a run that was killed while the switch was on: off first, so this run finds the server as that one did.
+  const marked = await c.tool("ls", { document: MARK }).then(
+    () => true,
+    () => false
+  );
+  if (marked && !(await backOff(c))) return fail(STILL_ON);
   const everyone = await c.tool<{ publicSharing?: boolean; signedOutLinks?: boolean }>("people", {}).catch(() => ({}) as never);
   if (everyone.publicSharing !== true)
     return { ok: null, note: "users may not share by link on this server, and the check changes no setting" };
@@ -86,6 +104,11 @@ async function check(c: FrameCheckDeps, tokens: string[], turned: { on: boolean 
       );
       if (!asked) return fail(`signed out, the link's page did not ask for a sign-in: ${await c.describeFrames(anon)}`);
       if (await opens()) return fail("signed-out reading is off here, and the document opened for someone who is not signed in");
+      // (Made from a file, the mark never expires: a blank document that nobody edits goes after a day.)
+      await c.tool("create_document", {
+        files: { "index.html": "<h1>The share-link live check turned signed-out reading on</h1>" },
+        slug: MARK,
+      });
       turned.on = true;
       if (!(await signedOut(c, true))) return fail("set_access did not turn signed-out reading on");
     }

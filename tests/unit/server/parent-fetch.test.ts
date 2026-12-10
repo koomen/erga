@@ -42,7 +42,7 @@ const MANIFEST = {
 };
 afterAll(() => useAssets(null));
 
-function makePlatform(opts: { role?: "owner" | "viewer" | null; session?: Session | null; publicDoc?: boolean } = {}) {
+function makePlatform(opts: { role?: "owner" | "viewer" | null; session?: Session | null } = {}) {
   useAssets(MANIFEST);
   const files: Record<string, { body: string | Uint8Array; type: string }> = {
     "/doc/index.html": {
@@ -84,17 +84,13 @@ function makePlatform(opts: { role?: "owner" | "viewer" | null; session?: Sessio
         id == "abcd1234"
           ? {
               doc: docRow,
-              permissions: [
-                ...(opts.role ? [{ login: opts.session?.login ?? "ada", role: opts.role }] : []),
-                ...(opts.publicDoc ? [{ login: "*", role: "viewer" as const }] : []),
-              ],
+              permissions: [...(opts.role ? [{ login: opts.session?.login ?? "ada", role: opts.role }] : [])],
             }
           : null,
       route: async (id: string) => (id == "abcd1234" ? { id: docRow.id, owner: docRow.owner } : null),
       access: async () => opts.role ?? null,
       decide: async () => opts.role ?? null,
-      isPublic: async () => !!opts.publicDoc,
-      sharing: async () => !!opts.publicDoc,
+      sharing: async () => false,
       activity: { add: async () => {} },
     },
     docs: {
@@ -273,7 +269,7 @@ test("GET /d/<id>/files/<path> enforces headers, Vary, auth, sandbox CSP, worker
   // Unshared signed-in user -> 403; signed-out private doc -> 401.
   const unshared = makePlatform({ role: null, session: { login: "bob", name: "Bob" } });
   expect((await run(unshared, "https://erga.example/d/abcd1234/files/index.html", { "X-Erga-Parent-Fetch": "1" })).status).toBe(403);
-  const anon = makePlatform({ role: null, session: null, publicDoc: false });
+  const anon = makePlatform({ role: null, session: null });
   expect((await run(anon, "https://erga.example/d/abcd1234/files/index.html", { "X-Erga-Parent-Fetch": "1" })).status).toBe(401);
 
   // HTML page with X-Erga-Page: 1 wraps with readerPage (worker: true on dedicated origin), Vary, CSP: sandbox, X-Erga-Frame-CSP.

@@ -7,7 +7,17 @@
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { Base64 } from "effect/encoding";
-import { ADMIN_OFF, ANYONE, type DocRow, type Grant, isPerson, LINK, modelOff, type PageLlmWho, shareLogin } from "../directory/index.ts";
+import {
+  ADMIN_OFF,
+  type DocRow,
+  type Grant,
+  isPerson,
+  LINK,
+  modelOff,
+  organizationOf,
+  type PageLlmWho,
+  shareLogin,
+} from "../directory/index.ts";
 import { forgetAddress, forgetDecisions, makeDoc, startingFiles } from "../documents/index.ts";
 import { TEMPLATES, templateById } from "../pages/index.ts";
 import type { FileData } from "../../document/life/document.ts";
@@ -307,15 +317,15 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
   },
   {
     ...DOCUMENT_TOOL_SPECS.share_document,
-    // Only a share with anyone, or letting someone sign in: a person is named, and sees it in their list.
+    // Only a share with everyone or by the link, or letting someone sign in: a person is named, and sees it in their list.
     // Trap: the login is read as the share reads it (shareLogin): "@*", " /s" and "/S" are "*" and "/s" there too.
-    // And the link and anyone are read before add_user, which lets neither sign in: the question names the share made.
+    // And the link and everyone are read before add_user, which lets neither sign in: the question names the share made.
     asks: (args) =>
       resets(args)
         ? `Reset ${named(args.document)}'s share link: the old link stops working`
         : !isPerson(shareLogin(args.login))
           ? args.role != "none"
-            ? `Share ${named(args.document)} with anyone who has ${shareLogin(args.login) == LINK ? "its share link" : "the link"}${typeof args.role == "string" ? ` (${args.role})` : ""}`
+            ? `Share ${named(args.document)} with ${shareLogin(args.login) == LINK ? "anyone who has its share link" : "everyone who can sign in to this server"}${typeof args.role == "string" ? ` (${args.role})` : ""}`
             : null
           : args.add_user === true
             ? `Let ${args.login} sign in to this server, and share ${named(args.document)} with them`
@@ -344,7 +354,7 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
           const now = (await dir.role(doc.id, login)) ?? "none";
           if (now != args.from_role)
             throw new OperationError({
-              message: `Changed elsewhere: ${login == LINK ? "the share link" : "the share with anyone"} is ${now == "none" ? "off" : now} now. Nothing changed.`,
+              message: `Changed elsewhere: ${login == LINK ? "the share link" : "the share with everyone"} is ${now == "none" ? "off" : now} now. Nothing changed.`,
               status: 409,
             });
         }
@@ -463,13 +473,11 @@ const unavailable = (model: ModelChoice, keyed: readonly string[]) =>
     : `The server has no API key that runs ${MODELS[model].label} for the Document LLM API.`;
 
 /**
- * The document's Document LLM API, which anyone who may edit the document may see and change, and whether anyone with
- * the link may open it. `note`: why it doesn't work now, or not for everyone it is on for (the admin's switch, the
- * chosen model, viewers who aren't signed in).
+ * The document's Document LLM API, which anyone who may edit the document may see and change. `note`: why it doesn't
+ * work now, or not for everyone it is on for (the admin's switch, the chosen model, viewers who aren't signed in).
  */
-export async function viewersOf(caller: Caller, doc: DocRow, reading = caller.dir.permissions(doc.id)) {
-  const { dir } = caller;
-  const [permissions, llm, server] = await Promise.all([reading, dir.pageLlm.setting(doc.id), llmApiNow(caller)]);
+export async function viewersOf(caller: Caller, doc: DocRow) {
+  const [llm, server] = await Promise.all([caller.dir.pageLlm.setting(doc.id), llmApiNow(caller)]);
   const model = llm.model && isModelChoice(llm.model) ? llm.model : DEFAULT_PAGE_LLM_MODEL;
   const note = !server.enabled
     ? ADMIN_OFF
@@ -490,8 +498,6 @@ export async function viewersOf(caller: Caller, doc: DocRow, reading = caller.di
       guests: server.guests,
       ...(note ? { note } : {}),
     },
-    // (A share with anyone counts only while the server lets users share publicly.)
-    anyoneWithLink: permissions.some((p) => p.login == ANYONE) && (await dir.sharing()),
   };
 }
 
@@ -500,11 +506,12 @@ export async function accessOf(caller: Caller, doc: DocRow) {
   const { dir } = caller;
   // All of it is asked at the same time; only who of them is no user, and their pictures, wait for the permissions.
   const reading = dir.permissions(doc.id);
-  const [permissions, viewers, publicSharing, signedOutLinks, requests, token] = await Promise.all([
+  const [permissions, viewers, publicSharing, signedOutLinks, organization, requests, token] = await Promise.all([
     reading,
-    viewersOf(caller, doc, reading),
+    viewersOf(caller, doc),
     dir.sharing(),
     dir.signedOutLinks(),
+    organizationOf(dir),
     dir.requests.waiting(doc.owner, doc.id),
     // The share link itself is for the owner's eyes, on the page: no agent's answer has it.
     caller.who.via || !caller.origin ? null : dir.links.token(doc.id),
@@ -523,8 +530,11 @@ export async function accessOf(caller: Caller, doc: DocRow) {
     })),
     notUsers: permissions.filter((_, i) => !allowed[i]).map((p) => p.login),
     avatars,
-    // Whether users may share with anyone with the link: off, the Share dialogs don't offer it, and "*" and "/s" are refused.
+    // Whether users may share by link: off, the Share dialogs don't offer the link, and "/s" is refused.
     publicSharing,
+    // Who a share with "*" is with: everyone who can sign in, by the organization's name (null: "Everyone on this
+    // server"). Null where anyone may sign in: no such share there, the dialogs don't offer it, and "*" is refused.
+    organization,
     // Whether the share link opens the document, to view only, for someone who isn't signed in (the admins' switch).
     signedOutLinks,
     ...(token ? { link: `${caller.origin}/s/#${token}` } : {}),

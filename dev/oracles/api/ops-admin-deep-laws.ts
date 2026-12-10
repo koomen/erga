@@ -96,6 +96,7 @@ function makeAdminCaller(
     signIn: async () => currentSignIn,
     sharing: async () => currentPublic,
     signedOutLinks: async () => false,
+    org: async () => false,
     links: { count: async () => 3 },
     ownsSignIn,
     setSignIn: async (_who: unknown, rule: "anyone" | "group" | "people") => {
@@ -812,11 +813,14 @@ defineOracle<AdminDeepCase>({
           uMissingArg,
           uBadAct,
           aAsks:
-            aAskPub.includes("public sharing on") &&
-            aAskPubOff.includes("public sharing off") &&
+            aAskPub.includes("link sharing on") &&
+            aAskPubOff.includes("link sharing off") &&
             aAskAnyone === "Let anyone sign in to the server" &&
-            aAskGroupRule === "Let only the members of the group sign in to the server" &&
-            aAskPeople.startsWith("Let only the listed people sign in to the server") &&
+            aAskGroupRule ===
+              "Let only the members of the group sign in to the server: a share with everyone that a document kept while anyone could sign in counts again" &&
+            aAskPeople.startsWith(
+              "Let only the listed people sign in to the server: a share with everyone that a document kept while anyone could sign in counts again"
+            ) &&
             aAskPeople.includes("usernames rule") &&
             aAskGroup === "Make workspace example.com the group whose members can sign in" &&
             aAskNoGroup === "Take away the group whose members can sign in",

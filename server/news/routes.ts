@@ -10,6 +10,7 @@ import { HttpApiBuilder } from "effect/http-api";
 import { NewsRowsApi, routeFor, STREAM, type RouteRow } from "../../contracts/http/index.ts";
 import { NotAllowed } from "../directory/index.ts";
 import {
+  accessOrgRows,
   accessRows,
   adminDocumentsRows,
   adminSitesRows,
@@ -38,6 +39,7 @@ const VIEWS: Record<string, LiveRows> = {
   people: peopleRows,
   admins: adminsRows,
   access: accessRows,
+  "access-org": accessOrgRows,
   agents: agentsRows,
   "agents-embedded": agentsEmbeddedRows,
   "agents-service": agentsServiceRows,

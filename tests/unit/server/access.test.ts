@@ -62,8 +62,6 @@ const groupLog = async (dir: Directory) =>
     .flatMap((v) => v.changes)
     .filter((c) => c.key == "access")
     .map((c) => `${c.access?.event} ${c.access?.kind}:${c.access?.value}`);
-/** A server whose users share with anyone with the link: public sharing is on. */
-const sharing = async (dir: Directory) => (await dir.setPublicSharing(ADMIN, true), dir);
 
 test("who may sign in: admins always; a user only by the one rule that is set: anyone, the group's members, or the listed people", async () => {
   const dir = fresh();
@@ -337,6 +335,7 @@ test("the tools, as an admin's agent has them: set_access sets the rule, sets th
     signIn: "group",
     publicSharing: false,
     signedOutLinks: false,
+    organization: { name: "acme" },
     before: "people",
   });
   expect(await state()).toEqual(["group", "github_org:acme", true, false]);
@@ -618,51 +617,50 @@ test("Add user: GitHub's rate limit is said as such; with the sign-in app, a pas
   }
 });
 
-test("public sharing: off by default, and independent of who can sign in; on, the link opens for people signed in and signed out", async () => {
+test("link sharing is off by default; a share with everyone on the server needs none, opens for people who signed in only, and counts only while a rule names who signs in", async () => {
   const dir = fresh();
   await dir.users.add(ADMIN, "ada");
   await dir.users.add(ADMIN, "cy");
   await dir.add({ id: "aaaaaaaa", owner: "ada", title: "Plan", created: 1, expires: null });
   const doc = (await dir.get("aaaaaaaa"))!;
-  const link = () => dir.share({ login: "ada" }, "aaaaaaaa", "*", "viewer");
+  const everyone = () => dir.share({ login: "ada" }, "aaaaaaaa", "*", "viewer");
+  const has = async (login: string) => (await dir.permissions("aaaaaaaa")).some((p) => p.login == login);
   expect(await dir.sharing()).toBe(false);
-  // Off: the share is refused, for the owner and so for their agent (one operation).
-  await expect(link()).rejects.toThrow("Public sharing is off on this server");
-  expect((await dir.permissions("aaaaaaaa")).some((p) => p.login == "*")).toBe(false);
-  // Can turn public sharing on even while only the listed people sign in.
-  await dir.setPublicSharing(ADMIN, true);
-  await link();
-  expect(await dir.isPublic("aaaaaaaa")).toBe(true);
-  expect(await dir.access({ login: "cy" }, doc)).toBe("viewer");
-  expect(await dir.access(null, doc)).toBe(null);
-  // Off again: the share stays, and opens the document for nobody, signed in or not; no new one is made.
-  await dir.setPublicSharing(ADMIN, false);
-  expect((await dir.permissions("aaaaaaaa")).some((p) => p.login == "*")).toBe(true);
-  expect(await dir.isPublic("aaaaaaaa")).toBe(false);
+  // Link sharing off: the share link is refused, for the owner and so for their agent (one operation).
+  await expect(dir.share({ login: "ada" }, "aaaaaaaa", "/s", "viewer")).rejects.toThrow("Link sharing is off on this server");
+  expect(await has("/s")).toBe(false);
+  // The share with everyone is made all the same, and link sharing on or off changes nothing for it.
+  await everyone();
+  for (const on of [false, true, false]) {
+    await dir.setPublicSharing(ADMIN, on);
+    expect([await dir.org(), await dir.access({ login: "cy" }, doc), await dir.access(null, doc)]).toEqual([true, "viewer", null]);
+  }
+  // Anyone signs in: the server has no organization. The share stays, and opens the document for nobody; no new one is made.
+  await dir.setSignIn(ADMIN, "anyone");
+  expect([await dir.org(), await has("*")]).toEqual([false, true]);
   expect(await dir.access({ login: "cy" }, doc)).toBe(null);
   expect(await dir.decide({ login: "cy" }, doc, [{ login: "*", role: "viewer" }])).toBe(null);
   expect(await dir.access({ login: "ada" }, doc)).toBe("owner");
-  await expect(link()).rejects.toThrow("Public sharing is off");
-  // On again: it works as before, and no change of who can sign in turns it off.
-  await dir.setPublicSharing(ADMIN, true);
-  for (const rule of ["anyone", "group", "people"] as const) await dir.setSignIn(ADMIN, rule);
-  expect(await dir.sharing()).toBe(true);
-  expect(await dir.isPublic("aaaaaaaa")).toBe(true);
-  expect(await dir.access({ login: "cy" }, doc)).toBe("viewer");
+  await expect(everyone()).rejects.toThrow("This server lets anyone sign in");
+  // A rule that names who signs in: it counts again, as before.
+  for (const rule of ["group", "people"] as const) {
+    await dir.setSignIn(ADMIN, rule);
+    expect([await dir.org(), await dir.access({ login: "cy" }, doc), await dir.access(null, doc)]).toEqual([true, "viewer", null]);
+  }
   // Stopping the share is always allowed.
+  await dir.setSignIn(ADMIN, "anyone");
   await dir.share({ login: "ada" }, "aaaaaaaa", "*", null);
-  expect((await dir.permissions("aaaaaaaa")).some((p) => p.login == "*")).toBe(false);
-  // Only admins turn it on or off.
+  expect(await has("*")).toBe(false);
+  // Only admins turn link sharing on or off.
   await expect(dir.setPublicSharing({ login: "ada" }, true)).rejects.toThrow("Only an admin");
 });
 
-test("public sharing: anyone with the link as an editor gives any signed-in user editor access", async () => {
-  const dir = await sharing(fresh());
+test("a share with everyone on the server as an editor gives every signed-in user editor access", async () => {
+  const dir = fresh();
   await dir.users.add(ADMIN, "ada");
   await dir.add({ id: "bbbbbbbb", owner: "ada", title: "Notes", created: 1, expires: null });
   await dir.share({ login: "ada" }, "bbbbbbbb", "*", "editor");
   await dir.identities.createAccount("dee", google("g-dee", "dee@example.com"));
-  await dir.setSignIn(ADMIN, "anyone");
   expect(await dir.access({ login: "dee" }, (await dir.get("bbbbbbbb"))!)).toBe("editor");
 });
 

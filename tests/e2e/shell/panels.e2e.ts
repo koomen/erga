@@ -156,7 +156,7 @@ journey("the panels and the bars over a page", () => {
     const labels = (sel: string) =>
       ed.eval<string[]>(`[...document.querySelector(${JSON.stringify(sel)}).options].map((o) => o.textContent)`);
     expect(await labels("#sharing-add select[name=role]")).toEqual(["Can edit", "Can comment", "Can view"]);
-    expect(await labels("#sharing-anyone")).toEqual(["No access", "Can view", "Can comment", "Can edit"]);
+    expect(await labels("#sharing-org")).toEqual(["No access", "Can view", "Can comment", "Can edit"]);
     expect(await labels("#sharing-links select")).toEqual(["No access", "Can view", "Can comment", "Can edit"]);
     await clickOn("#sharing-add input[name=who]");
     await page.keyboard.type("Ada");

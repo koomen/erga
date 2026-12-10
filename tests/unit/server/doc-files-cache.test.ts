@@ -11,6 +11,7 @@ import { documentRoutes, forgetDecisions } from "../../../server/documents/index
 import { respond } from "../../../server/http.ts";
 import type { Platform, Session } from "../../../server/platform.ts";
 import { DOC_FILES_CACHE, docFileCacheKey, SIGNED_OUT, VER_HEADER } from "../../../shared/offline.ts";
+import { linkReader } from "../../helpers/link-reader";
 import { memory } from "../../helpers/memory-sql";
 
 async function waitFor(ok: () => boolean | Promise<boolean>) {
@@ -400,12 +401,11 @@ test("parentFetchWorker forwards bypass=true on cache: no-store/reload/no-cache 
 });
 
 test("server/documents/view.ts emits meta erga-person only for a person's own browser session (no signed-out, view-link, or agent)", async () => {
-  const dir = new Directory(memory(), { admins: ["root"], defaults: { public_sharing: true } });
+  const dir = new Directory(memory(), { admins: ["root"], defaults: { public_sharing: true }, credentialSecret: "a-secret" });
   const root = { login: "root", admin: true };
   for (const login of ["ada", "bo"]) await dir.users.add(root, login);
   const { doc } = await dir.add({ id: "epmeta01", owner: "ada", title: "Meta Check", created: 1, expires: null });
   await dir.share({ login: "ada" }, doc.id, "bo", "viewer");
-  await dir.share({ login: "ada" }, doc.id, "*", "viewer");
 
   let activeSession: Session | null = null;
   const platform = {
@@ -415,6 +415,7 @@ test("server/documents/view.ts emits meta erga-person only for a person's own br
     dev: () => false,
     pagesDomain: () => "pages.example",
     signIn: { mode: "oauth" },
+    deploy: { cloudflare: false },
     edge: { cache: null, background: (work: Promise<unknown>) => void work.catch(() => {}) },
     docs: {
       view: async () => ({
@@ -429,20 +430,23 @@ test("server/documents/view.ts emits meta erga-person only for a person's own br
     },
   } as unknown as Platform;
 
-  const renderFor = async (session: Session | null) => {
+  const renderFor = async (session: Session | null, headers: Record<string, string> = {}) => {
     activeSession = session;
     forgetDecisions(doc.id);
-    const res = await respond(documentRoutes, new Request(`https://erga.example/ada/${doc.slug}`), platform);
+    const res = await respond(documentRoutes, new Request(`https://erga.example/ada/${doc.slug}`, { headers }), platform);
     expect(res.status).toBe(200);
     return res.text();
   };
+
+  // A browser that opened the document's share link while nobody was signed in.
+  const Cookie = await linkReader(platform, "https://erga.example", doc.id, "ada", "root");
 
   // 1. Signed-in browser person -> emits lowercased <meta name="erga-person">
   const personHtml = await renderFor({ login: "Bo", name: "Bo" });
   expect(personHtml).toContain('<meta name="erga-person" content="bo">');
 
-  // 2. Signed-out / public visitor -> NEVER emits erga-person
-  const publicHtml = await renderFor(null);
+  // 2. Signed out, by the document's share link -> NEVER emits erga-person
+  const publicHtml = await renderFor(null, { Cookie });
   expect(publicHtml).not.toContain('meta name="erga-person"');
 
   // 3. View-link / server browser session (session.view) -> NEVER emits erga-person

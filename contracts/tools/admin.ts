@@ -143,6 +143,7 @@ const EveryoneSchema = Schema.Struct({
   signIn: SIGN_IN_RULE,
   publicSharing: Schema.Boolean,
   signedOutLinks: Schema.Boolean,
+  organization: Schema.NullOr(Schema.Struct({ name: Schema.NullOr(Schema.String) })),
 });
 
 const AnalyticsPersonSchema = Schema.Struct({
@@ -310,7 +311,7 @@ export const ADMIN_TOOL_SPECS = {
     label: "Read the users and who can sign in",
     activity: "reading the users and who can sign in",
     admin: true,
-    description: "Who can sign in (anyone, one group's members, or the listed people), the admins, and whether public sharing is on.",
+    description: "Who can sign in (anyone, one group's members, or the listed people), the admins, and whether users can share by link.",
     parameters: Schema.Struct({}),
     result: Schema.Struct({
       users: Schema.Array(Schema.Union([UserEntrySchema, PersonEntrySchema])),
@@ -409,7 +410,7 @@ export const ADMIN_TOOL_SPECS = {
       on: Schema.optionalKey(
         Schema.Boolean.annotate({
           description:
-            "public: true lets users share a document with anyone with the link; false stops such shares. signed_out: true lets someone who isn't signed in view a document by its share link",
+            "public: true lets users share a document by its share link; false deletes every share link. signed_out: true lets someone who isn't signed in view a document by its share link",
         })
       ),
       proceed: PROCEED,

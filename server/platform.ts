@@ -69,7 +69,7 @@ export interface Listed {
   path?: string;
   /** What the person whose list it is may do with it: their own document, or one shared with them. */
   role: Role;
-  /** How many it's shared with besides its owner (anyone with the link counts as one). */
+  /** How many it's shared with besides its owner (everyone on the server counts as one, and so does the share link). */
   shared?: number;
   /** How many pages it has; null or missing if not counted yet. */
   pages?: number | null;

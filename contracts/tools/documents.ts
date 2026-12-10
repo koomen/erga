@@ -200,7 +200,7 @@ export const DOCUMENT_TOOL_SPECS = {
       document: DOCUMENT,
       login: Schema.optionalKey(
         str(
-          'A username or an email address; "*" for anyone with the address (signed out, they view it); or "/s" for the share link, whose role everyone who opens it signed in has (the link shows in the owner\'s Share dialog). "*" and "/s": only while the server lets users share publicly (ls: access.publicSharing). An email of nobody here yet who may sign in waits under the address until their first sign-in.'
+          'A username or an email address; "*" for everyone who can sign in to this server (they open it at its address, signed in; refused where anyone may sign in: ls: access.organization is null there); or "/s" for the share link, whose role everyone who opens it signed in has (the link shows in the owner\'s Share dialog; only while the server lets users share by link: ls: access.publicSharing). An email of nobody here yet who may sign in waits under the address until their first sign-in.'
         )
       ),
       add_user: bool(

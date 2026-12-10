@@ -7,8 +7,13 @@ import { DOC_HEADERS } from "../../contracts/http/document.ts";
 import { accessOf, askerFrom, type Asker, type PersonRole, type Role } from "../model/access.ts";
 import type { Storage } from "../store/storage.ts";
 
-/** Where the copy of the permissions is kept in the document's storage. */
-const PERMS = "perms";
+/**
+ * Where the copy of the permissions is kept in the document's storage.
+ * Trap: a migration that deletes or changes permissions pushes nothing here, so a host would decide with its copy from
+ * before (up to PERMISSIONS_FRESH_MS, and one request more). Give the copy a new name in the same commit: each host
+ * then has none, and reads the database. ("perms" was its name before migration 0010 deleted the shares with everyone.)
+ */
+const PERMS = "permissions";
 
 /** How long a document trusts its copy of its permissions before it reads them again (in the background): changes are pushed, so this only covers one that didn't arrive. */
 const PERMISSIONS_FRESH_MS = 5 * 60_000;

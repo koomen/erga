@@ -20,6 +20,13 @@
 //     the stylesheet's and the script's names and how the script loads, the lede, and `data-section` of a page with no
 //     section (each of the nine pages has one). Not held: these laws say who gets an admin page, and that the sidebar
 //     links each page under its name and marks it, not how its bars look.
+//
+// Survivors: 138 of the 143 faults that gaps.ts plants in server/admin/access.ts are caught.
+//   - The Organization name's row made with `never` true (1): only a number's control reads it (settingRow), and the
+//     name is text.
+//   - The newline between two options, two datalists or two choices (3): whitespace between elements.
+//   - `config.entry("signed_out_links", { fresh: true })` not fresh (1): the line before it reads public_sharing fresh,
+//     which brings this isolate's memory of every setting up to date.
 
 import { Arbitrary, Schema } from "effect";
 import { defineOracle, differs, type OracleTarget, pass } from "../index.ts";

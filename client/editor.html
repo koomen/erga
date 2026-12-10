@@ -48,10 +48,10 @@
         <button type="submit">Add</button>
       </form>
       <ul id="sharing-list" class="sharing-list" aria-label="People with access"></ul>
-      <div class="share-grid sharing-anyone no-link">
-        <span class="face anyone"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.5 2.6 3.6 5.4 3.6 8.5s-1.1 5.9-3.6 8.5c-2.5-2.6-3.6-5.4-3.6-8.5s1.1-5.9 3.6-8.5Z"/></svg></span>
-        <span class="who"><label for="sharing-anyone">Anyone with the address</label><small>Anyone can view at the document's address, signed in or not</small></span>
-        <select id="sharing-anyone" class="role"><option value="none">No access</option><option value="viewer">Can view</option><option value="commenter">Can comment</option><option value="editor">Can edit</option></select>
+      <div class="share-grid sharing-org" hidden>
+        <span class="face org"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16M6 20V6a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v14M10 9h1M13 9h1M10 13h1M13 13h1M10 20v-3h4v3"/></svg></span>
+        <span class="who"><label for="sharing-org"></label><small></small></span>
+        <select id="sharing-org" class="role"><option value="none">No access</option><option value="viewer">Can view</option><option value="commenter">Can comment</option><option value="editor">Can edit</option></select>
       </div>
       <div id="sharing-links"></div>
       <div class="sharing-foot"><button type="button" id="sharing-copy" class="text-btn">Copy doc link</button></div>

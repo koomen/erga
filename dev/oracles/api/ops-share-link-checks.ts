@@ -37,7 +37,7 @@ export async function runShareLinkChecks(): Promise<void> {
       "the link's permission"
     );
     same(made.result.notUsers, [], "the link is not someone who can't sign in");
-    assert(made.result.anyoneWithLink === false, "the link is no share with anyone");
+    assert(!("anyoneWithLink" in made.result), "the answer has no word of anyone with the link");
     assert((await as(ada, "ls", { document: "plan" })).result.access.link == first, "ls answers the link to its owner's page");
     /** How many share links the server has, as an admin reads it (people). */
     const links = async () =>
@@ -101,6 +101,22 @@ export async function runShareLinkChecks(): Promise<void> {
     assert((await as(cy, "ls", { document: ` /s/#${token} ` })).result?.address == "/ada/plan", "as an address");
     assert((await as(cy, "ls", { document: `/s#${token}` })).result?.address == "/ada/plan", "with no slash");
     same(await s.dir.links.holders(doc.id), ["bob", "cy"], "who holds the link");
+    // (A link that is still stored while users may not share by link gives its holder nothing: the switch counts as
+    // the database has it, also before the links are deleted with it.)
+    const sharingStored = async (on: boolean) => {
+      await s.sql.run(
+        `INSERT OR REPLACE INTO server_config (key, value, updated, updated_by) VALUES ('public_sharing', '${on}', 1, 'ada')`
+      );
+      s.dir.config.forget();
+    };
+    await sharingStored(false);
+    same(
+      [await s.dir.access({ login: "bob" }, doc), await s.dir.access({ login: "ada" }, doc)],
+      [null, "owner"],
+      "a stored link counts nothing while link sharing is off"
+    );
+    await sharingStored(true);
+    assert((await s.dir.access({ login: "bob" }, doc)) == "viewer", "and counts again with it");
     assert((await as(bob, "share_document", { document: first, llm_api: true })).status == 403, "a viewer by the link edits nothing");
 
     // 4. A link that is none: the same words whatever was wrong, with no token in them. Another document's page with
@@ -190,7 +206,8 @@ export async function runShareLinkChecks(): Promise<void> {
     same(await said(first), wrong, "the old link opens nothing");
     assert((await page(cy)) == 200, "cy's own share stays");
 
-    // 6. Turned off: no link to read; and where the server lets nobody share by link, the link is refused as "*" is.
+    // 6. Turned off: no link to read; and where the server lets nobody share by link, the link is refused. A share
+    // with everyone is no link: made all the same.
     await as(bob, "ls", { document: await link() });
     assert((await page(bob)) == 200, "bob holds the new link");
     const off = await as(ada, "share_document", { document: "plan", login: "/s", role: "none" });
@@ -203,20 +220,25 @@ export async function runShareLinkChecks(): Promise<void> {
     const [byLink, byStar] = await Promise.all(
       ["/s", "*"].map((login) => as(ada, "share_document", { document: "plan", login, role: "viewer" }))
     );
-    assert(byLink.status == 403 && byLink.error == byStar.error && byLink.error!.startsWith("Public sharing is off"), "refused while off");
+    assert(byLink.status == 403 && byLink.error!.startsWith("Link sharing is off on this server"), `refused while off: ${byLink.error}`);
+    assert(byStar.status == 200 && (await s.dir.role(doc.id, "*")) == "viewer" && (await links()) == 0, "everyone: made, and no link");
+    await s.dir.share({ login: "ada" }, doc.id, "*", null);
 
     // 7. An agent asks its person before it shares by the link, and not before it turns the link off.
     const asks = (args: Record<string, unknown>) => op("share_document").asks!({ document: "/ada/plan", ...args });
     assert(asks({ login: "/s", role: "editor" }) == "Share /ada/plan with anyone who has its share link (editor)", "asks for the link");
     assert(asks({ login: "/s", role: "none" }) === null, "turning it off asks nothing");
-    assert(asks({ login: "*", role: "viewer" }) == "Share /ada/plan with anyone who has the link (viewer)", "asks for anyone");
+    assert(
+      asks({ login: "*", role: "viewer" }) == "Share /ada/plan with everyone who can sign in to this server (viewer)",
+      "asks for everyone"
+    );
     for (const more of [{ role: "editor" }, { role: "none" }, {}])
       assert(
         asks({ login: " /S", reset_link: true, ...more }) == "Reset /ada/plan's share link: the old link stops working",
         "a reset asks"
       );
     assert(asks({ login: "cy", role: "viewer", reset_link: true }) === null, "reset_link with a person asks nothing");
-    // In every spelling that the share reads as the link or as anyone: each one makes the share, so each one asks.
+    // In every spelling that the share reads as the link or as everyone: each one makes the share, so each one asks.
     await s.dir.setPublicSharing({ login: "tester", admin: true }, true);
     for (const [login, read] of [
       [" /s", "/s"],
@@ -228,13 +250,20 @@ export async function runShareLinkChecks(): Promise<void> {
     ]) {
       await runOperation(op("share_document"), { document: "plan", login, role: "editor" }, { ...agent, who: { login: "ada" } });
       assert((await s.dir.role(doc.id, read)) == "editor", `"${login}" shares as ${read}`);
-      assert(asks({ login, role: "editor" })?.startsWith("Share /ada/plan with anyone who has "), `"${login}" asks first`);
+      assert(
+        asks({ login, role: "editor" }) ==
+          `Share /ada/plan with ${read == "/s" ? "anyone who has its share link" : "everyone who can sign in to this server"} (editor)`,
+        `"${login}" asks first`
+      );
       assert(asks({ login, role: "none" }) === null, `"${login}" off asks nothing`);
       await s.dir.share({ login: "ada" }, doc.id, read, null);
     }
-    // Where the login is the link or anyone, the question names that, also with add_user (which lets no "*" sign in).
+    // Where the login is the link or everyone, the question names that, also with add_user (which lets no "*" sign in).
     for (const add_user of [true, false]) {
-      assert(asks({ login: "*", role: "editor", add_user }) == "Share /ada/plan with anyone who has the link (editor)", "anyone, add_user");
+      assert(
+        asks({ login: "*", role: "editor", add_user }) == "Share /ada/plan with everyone who can sign in to this server (editor)",
+        "everyone, add_user"
+      );
       assert(
         asks({ login: " /S", role: "viewer", add_user }) == "Share /ada/plan with anyone who has its share link (viewer)",
         "the link, with add_user"
@@ -249,7 +278,7 @@ export async function runShareLinkChecks(): Promise<void> {
       "a person with add_user asks as before"
     );
 
-    // 8. A list that is behind changes nothing: a change of the link's role, or of anyone's, that names the role the
+    // 8. A list that is behind changes nothing: a change of the link's role, or of everyone's, that names the role the
     // list shows (from_role) is refused where the share has another role now, or is off; so a share that was turned
     // off elsewhere is not made again by a lower role chosen in a list from before.
     const roles = async () => [await s.dir.role(doc.id, "/s"), await s.dir.role(doc.id, "*"), await links()];
@@ -262,8 +291,8 @@ export async function runShareLinkChecks(): Promise<void> {
     for (const [login, what] of [
       ["/s", "the share link"],
       [" /S", "the share link"],
-      ["*", "the share with anyone"],
-      ["@*", "the share with anyone"],
+      ["*", "the share with everyone"],
+      ["@*", "the share with everyone"],
     ]) {
       const behind = await share({ login, role: "viewer", from_role: "editor" });
       assert(
@@ -274,7 +303,7 @@ export async function runShareLinkChecks(): Promise<void> {
     same(await roles(), [null, null, 0], "and makes no share again");
     // The list that shows none makes one; one that shows none where there is one changes nothing.
     assert((await share({ login: "/s", role: "viewer", from_role: "none" })).status == 200, "from none makes the link");
-    assert((await share({ login: "*", role: "viewer", from_role: "none" })).status == 200, "from none shares with anyone");
+    assert((await share({ login: "*", role: "viewer", from_role: "none" })).status == 200, "from none shares with everyone");
     const made8 = await link();
     const twice = await share({ login: "/s", role: "editor", from_role: "none" });
     assert(
@@ -285,7 +314,7 @@ export async function runShareLinkChecks(): Promise<void> {
     same(await roles(), ["viewer", "viewer", 1], "nothing changed");
     // The role it has: the change goes through, and the link stays the same link.
     assert((await share({ login: "/s", role: "commenter", from_role: "viewer" })).status == 200, "from the role it has");
-    assert((await share({ login: "*", role: "none", from_role: "viewer" })).status == 200, "anyone off, from the role it has");
+    assert((await share({ login: "*", role: "none", from_role: "viewer" })).status == 200, "everyone off, from the role it has");
     same([...(await roles()), (await link()) == made8], ["commenter", null, 1, true], "changed");
     // A reset from a list that is behind is refused the same way; a person's share takes no from_role.
     const stale = await share({ login: "/s", reset_link: true, from_role: "editor" });
@@ -303,7 +332,7 @@ export async function runShareLinkChecks(): Promise<void> {
     // 9. Reading by a link signed out is the admins' switch: people and the owner's ls answer it, only an admin
     // sets it, only while users may share by link, and each switch of that turns it off.
     const admin: Caller = { dir: s.dir, who: { login: "tester", admin: true }, platform: s.platform };
-    type Everyone = { publicSharing: boolean; signedOutLinks: boolean; before?: boolean };
+    type Everyone = { publicSharing: boolean; signedOutLinks: boolean; organization: { name: string | null } | null; before?: boolean };
     const access = (args: Record<string, unknown>, by = admin) =>
       runOperation(op("set_access"), args, by).then(
         (r) => r as Everyone,
@@ -319,19 +348,19 @@ export async function runShareLinkChecks(): Promise<void> {
     same(await access({ action: "signed_out", on: 1 }), "400: signed_out needs on: true or false.", "on is true or false");
     same(
       await access({ action: "signed_out", on: true }),
-      { signIn: "people", publicSharing: true, signedOutLinks: true, before: false },
+      { signIn: "people", publicSharing: true, signedOutLinks: true, organization: { name: null }, before: false },
       "on"
     );
     same(await now(), [true, true, "true"], "people and ls answer it");
     same(
       await access({ action: "signed_out", on: false }),
-      { signIn: "people", publicSharing: true, signedOutLinks: false, before: true },
+      { signIn: "people", publicSharing: true, signedOutLinks: false, organization: { name: null }, before: true },
       "off"
     );
     await access({ action: "signed_out", on: true });
     same(
       await access({ action: "public", on: false }),
-      { signIn: "people", publicSharing: false, signedOutLinks: false, before: true },
+      { signIn: "people", publicSharing: false, signedOutLinks: false, organization: { name: null }, before: true },
       "off with it"
     );
     same(await now(), [false, false, null], "the off of sharing by link turns it off");
@@ -352,7 +381,8 @@ export async function runShareLinkChecks(): Promise<void> {
       "an agent asks its admin in these words"
     );
     // With single sign-on nobody opens a document before they sign in: it can't be turned on, by either tool.
-    const sso = new Directory(memory(), { admins: ["ada"], providers: [SSO], defaults: { public_sharing: true } });
+    const ssoSql = memory();
+    const sso = new Directory(ssoSql, { admins: ["ada"], providers: [SSO], defaults: { public_sharing: true } });
     const there: Caller = { dir: sso, who: { login: "ada", admin: true } };
     const no = "With single sign-on, nobody opens a document before they sign in. Nothing changed.";
     same(await access({ action: "signed_out", on: true }, there), `409: ${no}`, "single sign-on refuses it");
@@ -369,9 +399,164 @@ export async function runShareLinkChecks(): Promise<void> {
     assert(feedback == "true", `single sign-on sets another setting: ${feedback}`);
     same(
       await access({ action: "signed_out", on: false }, there),
-      { signIn: "anyone", publicSharing: true, signedOutLinks: false, before: false },
+      { signIn: "anyone", publicSharing: true, signedOutLinks: false, organization: { name: null }, before: false },
       "off is no change there"
     );
+    // (Single sign-on is an organization with no name of its own, until the admins give it one.)
+    await runOperation(op("set_setting"), { key: "organization_name", value: "Example Org" }, there);
+    same(
+      ((await runOperation(op("people"), {}, there)) as { organization: unknown }).organization,
+      { name: "Example Org" },
+      "single sign-on: the admins' name for it"
+    );
+    // (Also where the rule that was set before single sign-on let anyone in: the provider decides now.)
+    await ssoSql.run(`INSERT OR REPLACE INTO server_config (key, value, updated, updated_by) VALUES ('sign_in', '"anyone"', 1, 'ada')`);
+    sso.config.forget();
+    same(
+      [await sso.config.get("sign_in"), ((await runOperation(op("people"), {}, there)) as { organization: unknown }).organization],
+      ["anyone", { name: "Example Org" }],
+      "single sign-on is an organization whatever the rule set before it says"
+    );
+    // (Nor does a group that was set before single sign-on name it.)
+    await ssoSql.run(`INSERT INTO access_rules (kind, value, created) VALUES ('workspace', 'old.example.com', 1)`);
+    sso.rules.forget();
+    await runOperation(op("set_setting"), { key: "organization_name", reset: true }, there);
+    same(
+      [
+        (await sso.rules.all()).map((r) => r.value),
+        ((await runOperation(op("people"), {}, there)) as { organization: unknown }).organization,
+      ],
+      [["old.example.com"], { name: null }],
+      "single sign-on with no name: everyone on this server, whatever group was set before it"
+    );
+
+    // 10. A share with everyone ("*") is with everyone who can sign in to this server: signed in, at the document's
+    // address, with its role; never signed out; whatever link sharing says. Where anyone may sign in there is no
+    // such share: refused, and one made before counts nothing until not everyone may sign in again.
+    const out = async () => (await s.fetch("/ada/plan", { headers: { Cookie: "erga_signed_out=1" }, redirect: "manual" })).status;
+    const org = async () => [
+      ((await runOperation(op("people"), {}, admin)) as Everyone).organization,
+      // (Asked as the operation: under a group ada, no member of it, has no session to ask with.)
+      ((await runOperation(op("ls"), { document: doc.id }, { ...admin, who: { login: "ada" } })) as { access: Everyone }).access
+        .organization,
+    ];
+    const rule = (r: string) => runOperation(op("set_access"), { action: "sign_in", rule: r, proceed: true }, admin);
+    await s.dir.share({ login: "ada" }, doc.id, "/s", null);
+    await s.dir.share({ login: "ada" }, doc.id, "cy", null);
+    assert((await page(cy)) == 403 && (await out()) == 302, "before: not cy's, and nobody's signed out");
+    const all = await share({ login: "*", role: "editor" });
+    assert(all.status == 200 && !("link" in all.result), `shared with everyone: ${all.status} ${all.error}`);
+    const cys = await s.fetch("/ada/plan", { headers: { Cookie: cy.cookie } });
+    assert(cys.status == 200 && (await cys.text()).includes('name="erga-base"'), "cy, signed in, opens it with the role (editor)");
+    assert((await out()) == 302, "signed out it opens for nobody");
+    assert(
+      (await s.fetch(`/d/${doc.id}/files/index.html`, { headers: { Cookie: "erga_signed_out=1", "x-erga-parent-fetch": "1" } })).status ==
+        401,
+      "nor its files"
+    );
+    same(await org(), [{ name: null }, { name: null }], "the listed people: everyone on this server");
+    // Link sharing off: the share stays and counts (it is no link).
+    await s.dir.setPublicSharing({ login: "tester", admin: true }, false);
+    assert((await page(cy)) == 200 && (await s.dir.role(doc.id, "*")) == "editor", "link sharing off changes nothing of it");
+    await s.dir.setPublicSharing({ login: "tester", admin: true }, true);
+    // Anyone may sign in: the share counts nothing, is not deleted, and none is made; the answers say there is none.
+    await rule("anyone");
+    assert((await page(cy)) == 403 && (await s.dir.role(doc.id, "*")) == "editor", "anyone signs in: it counts nothing, and stays");
+    same(await org(), [null, null], "no organization where anyone signs in");
+    const open = await share({ login: "*", role: "viewer" });
+    assert(
+      open.status == 403 &&
+        open.error ==
+          "This server lets anyone sign in, so a document can't be shared with everyone on it. Share it with people by their login, or by its share link." &&
+        (await s.dir.role(doc.id, "*")) == "editor",
+      `refused where anyone signs in: ${open.status} ${open.error}`
+    );
+    // A group decides: it counts again, and the organization has the group's name, or the admins' own for it.
+    await runOperation(op("set_access"), { action: "group", kind: "workspace", value: "example.org", proceed: true }, admin);
+    await rule("group");
+    assert((await s.dir.role(doc.id, "*")) == "editor", "the share is as it was");
+    same(await org(), [{ name: "example.org" }, { name: "example.org" }], "a group: its own name");
+    await runOperation(op("set_setting"), { key: "organization_name", value: "  Example   Org " }, admin);
+    same(await org(), [{ name: "Example Org" }, { name: "Example Org" }], "the admins' name for it");
+    const long = await runOperation(op("set_setting"), { key: "organization_name", value: "x".repeat(61) }, admin).then(
+      () => null,
+      (e: Error) => e.message
+    );
+    assert(long?.includes("60 characters"), `a name of 61 characters: ${long}`);
+    const notText = await s.dir.config.set(admin.who, "organization_name", 5).then(
+      () => null,
+      (e: Error) => e.message
+    );
+    assert(notText?.includes("must be a string"), `a name that is no text: ${notText}`);
+    assert((await s.dir.config.set(admin.who, "organization_name", null)).value === "", "null is no name");
+    await runOperation(op("set_setting"), { key: "organization_name", value: "Example Org" }, admin);
+    // (Asked as the operation: under a group ada, no member of it, has no session to ask with.)
+    const odd = await runOperation(
+      op("share_document"),
+      { document: doc.id, login: "a b", role: "viewer" },
+      { ...admin, who: { login: "ada" } }
+    ).then(
+      () => null,
+      (e: Error) => e.message
+    );
+    assert(
+      odd == `"a b" isn't a username or an email address (or "*" for everyone who can sign in to this server).`,
+      `a login that is none: ${odd}`
+    );
+    await rule("people");
+    same(await org(), [{ name: null }, { name: null }], "the listed people: everyone on this server, whatever the name");
+    // (cy came in while the server let everyone in, as a new local server does; now cy is one of the listed people.)
+    await s.dir.users.setRole({ login: "tester", admin: true }, "cy", "user");
+    const counts = await page(await signIn(s, "cy"));
+    assert(counts == 200, `and the share counts again: ${counts}`);
+    await rule("group");
+    same(await org(), [{ name: "Example Org" }, { name: "Example Org" }], "a group again: the name is kept");
+    await runOperation(op("set_setting"), { key: "organization_name", reset: true }, admin);
+    same(await org(), [{ name: "example.org" }, { name: "example.org" }], "no name: the group's own again");
+    await runOperation(op("set_access"), { action: "group", proceed: true }, admin);
+    same(await org(), [{ name: null }, { name: null }], "no group yet: everyone on this server");
+    // (What an agent reads of the two settings says so.)
+    const says = async (key: string) => (await s.dir.config.entry(key)).values ?? "";
+    assert(
+      (await says("public_sharing")).includes("A share with everyone on this server is no link: it stays.") &&
+        (await says("organization_name")).includes('says "Everyone in <name>"'),
+      "the settings' own words for an agent"
+    );
+    // Another isolate, with its own memory of the settings, which is a moment behind: anyone may sign in now, and link
+    // sharing is off. It refuses a share with everyone, and a link, by what the database says, not by what it remembers.
+    const isolate = async () => {
+      const dir = new Directory(s.sql, {
+        admins: ["tester"],
+        local: true,
+        defaults: { public_sharing: true },
+        credentialSecret: "a-secret",
+      });
+      assert((await dir.org()) && (await dir.sharing()), "the other isolate knows an organization, and link sharing");
+      return dir;
+    };
+    // (One isolate for each share: a fresh read of one setting brings its memory of the others up to date.)
+    const behind = [await isolate(), await isolate()];
+    await rule("anyone");
+    await runOperation(op("set_setting"), { key: "public_sharing", value: false }, admin);
+    for (const dir of behind) assert((await dir.org()) && (await dir.sharing()), "its memory is behind");
+    const shares = (dir: Directory, login: string) =>
+      dir.share({ login: "ada" }, doc.id, login, "viewer").then(
+        () => "made",
+        (e: Error) => e.message
+      );
+    same(
+      [await shares(behind[0], "*"), await shares(behind[1], "/s")],
+      [
+        "This server lets anyone sign in, so a document can't be shared with everyone on it. Share it with people by their login, or by its share link.",
+        "Link sharing is off on this server: a document has no share link. Share it with people by their login. An admin can turn link sharing on, on the Access page.",
+      ],
+      "an isolate that is behind refuses both by the database"
+    );
+    await runOperation(op("set_setting"), { key: "public_sharing", value: true }, admin);
+    // Where anyone may sign in, taking the share away is still fine.
+    await rule("anyone");
+    await runOperation(op("share_document"), { document: doc.id, login: "*", role: "none" }, { ...admin, who: { login: "ada" } });
+    assert((await s.dir.role(doc.id, "*")) == null, "taken away where anyone signs in");
   } finally {
     await disposeServer(s);
   }

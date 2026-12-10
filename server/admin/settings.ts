@@ -32,6 +32,7 @@ export const OWN = [
   "sign_in",
   "public_sharing",
   "signed_out_links",
+  "organization_name",
   "usernames",
   "agent_keys",
   "agent_models_off",

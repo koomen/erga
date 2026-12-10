@@ -1,6 +1,6 @@
 // How many times a document's view asks the database (server/documents/view.ts): a reader's options come with the
-// document's row, a view kept a moment ago asks nothing (a public document's too), and the session and the row are
-// asked for at the same time.
+// document's row, a view kept a moment ago asks nothing (but a share link's reader, signed out: asked each time), and
+// the session and the row are asked for at the same time.
 
 import { expect, test } from "bun:test";
 import { Directory, type Param, type Sql } from "../../../server/directory/index.ts";
@@ -10,6 +10,7 @@ import { signInCookiesFor } from "../../../server/identity/caller.ts";
 import { gated, sessionOf } from "../../../server/identity/index.ts";
 import { OPERATIONS, runOperation } from "../../../server/operations/index.ts";
 import type { Platform, Session } from "../../../server/platform.ts";
+import { linkReader } from "../../helpers/link-reader";
 import { memory } from "../../helpers/memory-sql";
 
 /** A server with a quiet document of ada's (`id`, its own address in each test: the views kept are the module's), which bo views; its database counts its reads. */
@@ -17,7 +18,7 @@ async function server(id: string) {
   const sql = memory();
   const seen = { reads: 0, queries: [] as string[] };
   const counted: Sql = { ...sql, all: <T>(q: string, ...p: Param[]) => (seen.reads++, seen.queries.push(q), sql.all<T>(q, ...p)) };
-  const dir = new Directory(counted, { admins: ["root"], defaults: { public_sharing: true } });
+  const dir = new Directory(counted, { admins: ["root"], defaults: { public_sharing: true }, credentialSecret: "a-secret" });
   const root = { login: "root", admin: true };
   for (const login of ["ada", "bo"]) await dir.users.add(root, login);
   const { doc } = await dir.add({ id, owner: "ada", title: `Plan ${id}`, created: 1, expires: null });
@@ -33,6 +34,7 @@ async function server(id: string) {
     dev: () => false,
     pagesDomain: () => "erga-pages.test",
     signIn: { mode: "oauth" },
+    deploy: { cloudflare: false },
     edge: { cache: null, background: (work: Promise<unknown>) => void work.catch(() => {}) },
     docs: {
       // The document's host decides on its own copy of the permissions: no question to the database.
@@ -54,6 +56,7 @@ async function server(id: string) {
     doc,
     view,
     root,
+    platform,
     sessionIs: (f: typeof session) => {
       session = f;
     },
@@ -72,18 +75,23 @@ test("a reader's view asks for the document one time, and a second view a moment
   expect([(await view(`/ada/${doc.slug}?user=bo`)).status, seen.reads]).toEqual([200, 0]);
 });
 
-test("a public document's view is kept a moment: the second one asks nothing, until its sharing changes", async () => {
-  const { seen, dir, doc, view, root } = await server("viewtwo2");
-  expect((await view(`/ada/${doc.slug}`)).status).toBe(302);
+test("signed out, a share with everyone opens nothing; a share link's reader is asked each time, and no view of theirs is kept", async () => {
+  const { seen, dir, doc, view, root, platform } = await server("viewtwo2");
+  const at = `/ada/${doc.slug}`;
+  expect((await view(at)).status).toBe(302);
   await dir.share({ login: "ada" }, doc.id, "*", "viewer");
   forgetDecisions(doc.id);
-  expect((await view(`/ada/${doc.slug}`)).status).toBe(200);
+  expect((await view(at)).status).toBe(302);
+  const Cookie = await linkReader(platform, "https://erga.test", doc.id, "ada", "root");
+  const read = () => respond(documentRoutes, new Request(`https://erga.test${at}`, { headers: { Cookie } }), platform);
+  expect((await read()).status).toBe(200);
   seen.reads = 0;
-  expect([(await view(`/ada/${doc.slug}`)).status, seen.reads]).toEqual([200, 0]);
-  // The server stops public sharing: this isolate forgets every view it kept for people signed out.
+  expect([(await read()).status, seen.reads > 0]).toEqual([200, true]);
+  // Nothing was kept for nobody: with no cookie the address still asks for a sign-in.
+  expect((await view(at)).status).toBe(302);
+  // The server stops link sharing: the reader is out at the next request.
   await dir.config.set(root, "public_sharing", false);
-  forgetDecisions();
-  expect((await view(`/ada/${doc.slug}`)).status).toBe(302);
+  expect((await read()).status).toBe(302);
 });
 
 test("the session and the document's row are asked for at the same time", async () => {
@@ -98,7 +106,7 @@ test("the session and the document's row are asked for at the same time", async 
 
 test("deleting and recreating a document at the same slug evicts both isolate memory and edge cache", async () => {
   const sql = memory();
-  const dir = new Directory(sql, { admins: ["root"], defaults: { public_sharing: true } });
+  const dir = new Directory(sql, { admins: ["root"], defaults: { public_sharing: true }, credentialSecret: "a-secret" });
   await dir.users.add({ login: "root", admin: true }, "ada", { role: "admin" });
   const edgeStore = new Map<string, Response>();
   const bg: Promise<unknown>[] = [];
@@ -190,11 +198,11 @@ test("deleting and recreating a document at the same slug evicts both isolate me
   expect(await r3.text()).toContain(`meta name="erga-doc" content="${third.id}"`);
 });
 
-test("parent-fetch /d/<id>/files/* loads doc+permissions in 1 query overlapped with sessionOf and reuses public share counter", async () => {
+test("parent-fetch /d/<id>/files/* loads doc+permissions in 1 query overlapped with sessionOf; a share link's reader, signed out, asks no view", async () => {
   const sql = memory();
   const seen = { reads: 0, queries: [] as string[] };
   const counted: Sql = { ...sql, all: <T>(q: string, ...p: Param[]) => (seen.reads++, seen.queries.push(q), sql.all<T>(q, ...p)) };
-  const dir = new Directory(counted, { admins: ["root"], defaults: { public_sharing: true } });
+  const dir = new Directory(counted, { admins: ["root"], defaults: { public_sharing: true }, credentialSecret: "a-secret" });
   const root = { login: "root", admin: true };
   await dir.users.add(root, "ada", { role: "user" });
   await dir.users.add(root, "bo", { role: "user" });
@@ -202,7 +210,6 @@ test("parent-fetch /d/<id>/files/* loads doc+permissions in 1 query overlapped w
   await dir.share({ login: "ada" }, doc.id, "bo", "viewer");
   await dir.share({ login: "ada" }, doc.id, "*", "viewer");
   await dir.users.signedIn("bo");
-  await dir.sharing();
 
   let viewCalls = 0;
   let fetchCalls = 0;
@@ -214,6 +221,7 @@ test("parent-fetch /d/<id>/files/* loads doc+permissions in 1 query overlapped w
     dev: () => false,
     pagesDomain: () => "erga-pages.test",
     signIn: { mode: "oauth" },
+    deploy: { cloudflare: false },
     edge: { cache: null, background: (work: Promise<unknown>) => void work.catch(() => {}) },
     docs: {
       view: async () => {
@@ -227,11 +235,11 @@ test("parent-fetch /d/<id>/files/* loads doc+permissions in 1 query overlapped w
     },
   } as unknown as Platform;
 
-  const pfReq = (rel: string) =>
+  const pfReq = (rel: string, cookie: Record<string, string> = {}) =>
     respond(
       documentRoutes,
       new Request(`https://erga.test/d/${doc.id}/files/${rel}`, {
-        headers: { "X-Erga-Parent-Fetch": "1", "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Dest": "empty" },
+        headers: { "X-Erga-Parent-Fetch": "1", "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Dest": "empty", ...cookie },
       }),
       platform
     );
@@ -246,19 +254,21 @@ test("parent-fetch /d/<id>/files/* loads doc+permissions in 1 query overlapped w
   const signedRes = await pfReq("style.css");
   expect([signedRes.status, seen.reads]).toEqual([200, 1]);
 
-  // 2. Public file reads on a cold isolate make 0 docs.view calls, 1 docs.fetch call, and 1 DB query each.
+  // 2. Signed out, the share with everyone opens no file (401 without calling the document). A share link's reader's
+  //    file reads make 0 docs.view calls and 1 docs.fetch call each.
   sessionImpl = async () => null;
+  expect([(await pfReq("style.css")).status, viewCalls, fetchCalls]).toEqual([401, 0, 1]);
+  const reader = { Cookie: await linkReader(platform, "https://erga.test", doc.id, "ada", "root") };
   for (const rel of ["index.html", "style.css", "logo.png"]) {
-    seen.reads = 0;
     const prevFetch = fetchCalls;
-    const r = await pfReq(rel);
-    expect([r.status, viewCalls, fetchCalls, seen.reads]).toEqual([200, 0, prevFetch + 1, 1]);
+    const r = await pfReq(rel, reader);
+    expect([r.status, viewCalls, fetchCalls]).toEqual([200, 0, prevFetch + 1]);
   }
 
-  // 3. Revoking public share cuts off public file access immediately (401 without calling DO).
-  await dir.share({ login: "ada" }, doc.id, "*", null);
+  // 3. The link turned off cuts the reader's file access off immediately (401 without calling the document).
+  await dir.share({ login: "ada" }, doc.id, "/s", null);
   const prevFetch = fetchCalls;
-  const revoked = await pfReq("style.css");
+  const revoked = await pfReq("style.css", reader);
   expect([revoked.status, viewCalls, fetchCalls]).toEqual([401, 0, prevFetch]);
 });
 
@@ -384,12 +394,12 @@ test("SSO gated() asks the database once for a request (1 identities.find, in se
   expect([back.status, await back.text()]).toEqual([200, "bob"]);
 });
 
-test("cross-isolate sign-out, role demotion, a role taken away, and public unsharing take effect immediately on another isolate with warm caches", async () => {
+test("cross-isolate sign-out, role demotion, a role taken away, and a share link turned off take effect immediately on another isolate with warm caches", async () => {
   const sql = memory();
   const root = { login: "root", admin: true };
   // Separate Directory instances simulate two independent Worker isolates sharing one D1 database.
-  const isoA = new Directory(sql, { admins: ["root"], defaults: { public_sharing: true } });
-  const isoB = new Directory(sql, { admins: ["root"], defaults: { public_sharing: true } });
+  const isoA = new Directory(sql, { admins: ["root"], defaults: { public_sharing: true }, credentialSecret: "a-secret" });
+  const isoB = new Directory(sql, { admins: ["root"], defaults: { public_sharing: true }, credentialSecret: "a-secret" });
 
   await isoA.users.add(root, "ada", { role: "admin" });
   await isoA.users.add(root, "bob", { role: "admin" });
@@ -399,7 +409,6 @@ test("cross-isolate sign-out, role demotion, a role taken away, and public unsha
   );
   const { doc } = await isoA.add({ id: "xiso0001", owner: "ada", title: "Shared", created: 1, expires: null });
   await isoA.share({ login: "ada" }, doc.id, "bob", "editor");
-  await isoA.share({ login: "ada" }, doc.id, "*", "viewer");
 
   // Warm Isolate B's caches: Users.known.
   await isoB.identities.find("sso", "sub-bob");
@@ -414,6 +423,7 @@ test("cross-isolate sign-out, role demotion, a role taken away, and public unsha
     dev: () => false,
     pagesDomain: () => "erga-pages.test",
     signIn: { mode: "oauth" },
+    deploy: { cloudflare: false },
     edge: { cache: null, background: (w: Promise<unknown>) => void w.catch(() => {}) },
     docs: {
       view: async () => {
@@ -427,16 +437,18 @@ test("cross-isolate sign-out, role demotion, a role taken away, and public unsha
     },
   } as unknown as Platform;
 
+  // A browser that opened the document's share link signed out (on Isolate B).
+  const Cookie = await linkReader(platB, "https://erga.test", doc.id, "ada", "root");
   const pfB = () =>
     respond(
       documentRoutes,
       new Request(`https://erga.test/d/${doc.id}/files/style.css`, {
-        headers: { "X-Erga-Parent-Fetch": "1", "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Dest": "empty" },
+        headers: { "X-Erga-Parent-Fetch": "1", "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Dest": "empty", Cookie },
       }),
       platB
     );
 
-  // Cold Isolate B public file read makes 0 docs.view calls and 1 docs.fetch call.
+  // The link reader's file read on Isolate B makes 0 docs.view calls and 1 docs.fetch call.
   expect((await pfB()).status).toBe(200);
   expect([viewCalls, fetchCalls]).toEqual([0, 1]);
 
@@ -456,8 +468,8 @@ test("cross-isolate sign-out, role demotion, a role taken away, and public unsha
   expect(await isoB.users.allowed("bob")).toBe(false);
   expect(await isoB.users.signedIn("bob")).toBeNull();
 
-  // 3. Direct cross-isolate unshare on Isolate A -> Isolate B refuses 401 immediately with 0 DO calls.
-  await isoA.share({ login: "ada" }, doc.id, "*", null);
+  // 3. The share link turned off on Isolate A -> Isolate B refuses 401 immediately with 0 DO calls.
+  await isoA.share({ login: "ada" }, doc.id, "/s", null);
   const vBeforeDirect = viewCalls;
   const fBeforeDirect = fetchCalls;
   expect([(await pfB()).status, viewCalls, fetchCalls]).toEqual([401, vBeforeDirect, fBeforeDirect]);

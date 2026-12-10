@@ -255,7 +255,7 @@ export async function runAdminSetSettingAndUsernamesChecks(): Promise<void> {
   // Turning public sharing off deletes every share link at one click: the question says so (and only that one).
   assert(
     askText(setOp, { key: "public_sharing", value: false }) ==
-      "Set the server's setting public_sharing to false: this deletes every share link, and a document shared with anyone no longer opens at its address",
+      "Set the server's setting public_sharing to false: this deletes every share link",
     "set_setting says that the links go"
   );
   assert(askText(setOp, { key: "public_sharing", value: true }) == "Set the server's setting public_sharing to true", "not for on");

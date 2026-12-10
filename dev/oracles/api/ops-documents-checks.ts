@@ -305,10 +305,13 @@ export async function runDocumentsCreateSaveShareWriteChecks(): Promise<void> {
     "share asks add_user"
   );
   assert(
-    askText(shareOp, { document: "d1", login: "*", role: "viewer" }) === "Share d1 with anyone who has the link (viewer)",
+    askText(shareOp, { document: "d1", login: "*", role: "viewer" }) === "Share d1 with everyone who can sign in to this server (viewer)",
     "share asks * role"
   );
-  assert(askText(shareOp, { document: "d1", login: "*" }) === "Share d1 with anyone who has the link", "share asks * without role");
+  assert(
+    askText(shareOp, { document: "d1", login: "*" }) === "Share d1 with everyone who can sign in to this server",
+    "share asks * without role"
+  );
   assert(askText(shareOp, { document: "d1", login: "*", role: "none" }) === null, "share asks * none -> null");
   assert(askText(shareOp, { document: "d1", login: "bob", role: "viewer" }) === null, "share asks person -> null");
 
@@ -640,10 +643,13 @@ export async function runDocumentsCreateSaveShareWriteChecks(): Promise<void> {
       "invalid stored model falls back to default & !on omits note even with missingCfg"
     );
 
-    // Before sharing with "*", anyoneWithLink is false even when publicSharing is on!
+    // Who a share with "*" would be with is answered with or without one: everyone on this server (no name is set).
     await s.dir.setPublicSharing(ada.who, true);
     const accBeforeStar = await accessOf(ada, doc);
-    assert(accBeforeStar.anyoneWithLink === false, "anyoneWithLink false without * share");
+    assert(
+      JSON.stringify(accBeforeStar.organization) === '{"name":null}' && !("anyoneWithLink" in accBeforeStar),
+      `organization without * share: ${JSON.stringify(accBeforeStar.organization)}`
+    );
 
     // Share with "*", email (loginsOf), add_user true/false, role none -> null; verify forgetDecisions cache keys!
     await s.dir.identities.link("dan", {
@@ -708,7 +714,7 @@ export async function runDocumentsCreateSaveShareWriteChecks(): Promise<void> {
     assert(shareCalls.at(-1)!.role === null, "share role none passes null");
 
     const acc = await accessOf(ada, doc);
-    assert(acc.anyoneWithLink === true, "anyoneWithLink true when * shared & publicSharing on");
+    assert(JSON.stringify(acc.organization) === '{"name":null}', "organization with * shared");
     const pStar = acc.permissions.find((p) => p.login === ANYONE)!;
     assert(pStar.grantedBy === "ada" && pStar.grantedVia === "mcp", "accessOf grantedBy & grantedVia");
     assert(!acc.notUsers.includes(ANYONE), "ANYONE never in notUsers");

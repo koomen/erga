@@ -63,7 +63,7 @@ function about(name: string, args: unknown): string | null {
     return `${a.action} ${whom}${role}`;
   }
   if (name == "set_access") {
-    if (a.action == "public") return `public sharing ${a.on ? "on" : "off"}`;
+    if (a.action == "public") return `link sharing ${a.on ? "on" : "off"}`;
     if (a.action == "signed_out") return `signed-out reading by share links ${a.on ? "on" : "off"}`;
     if (a.action == "sign_in") return `sign-in: ${a.rule}`;
     return `group ${a.kind} ${a.value}`;

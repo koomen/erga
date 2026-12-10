@@ -10,7 +10,7 @@ import { person, server } from "../../helpers/app";
 
 afterAll(() => useAssets(null));
 
-test("raw files, inline PDFs (without sandbox), favicons via /d/<id>/doc/, pass-free public og:image on the app host, and zero frame cookies", async () => {
+test("raw files, inline PDFs (without sandbox), favicons via /d/<id>/doc/, a share link's reader's og:image on the app host, and zero frame cookies", async () => {
   const s = server();
   const p = await person(s);
   const id = await p.make();
@@ -65,18 +65,27 @@ test("raw files, inline PDFs (without sandbox), favicons via /d/<id>/doc/, pass-
   expect(anon.status).toBe(302);
   expect(anon.headers.get("location")).toStartWith("/auth/sign-in");
 
-  // Once shared publicly, og:image and PDF open without sign-in on pass-free public paths, and viewer favicon uses public path.
-  await s.dir.config.set({ login: "tester", admin: true }, "public_sharing", true);
+  // A share with everyone on the server opens nothing signed out. By the document's share link, in a browser that
+  // opened it signed out, og:image and PDF open without sign-in on pass-free paths, and viewer favicon uses that path.
   expect((await p.tool("share_document", { document: id, login: "*", role: "viewer" })).ok).toBe(true);
-  const pubImg = await s.fetch(`${p.origin}${address}/cover.png`, { headers: { Cookie: "erga_signed_out=1" } });
+  expect((await s.fetch(`${p.origin}${address}/cover.png`, { headers: { Cookie: "erga_signed_out=1" } })).status).toBe(302);
+  for (const key of ["public_sharing", "signed_out_links"]) await s.dir.config.set({ login: "tester", admin: true }, key, true);
+  expect((await p.tool("share_document", { document: id, login: "/s", role: "viewer" })).ok).toBe(true);
+  const opened = await s.fetch(`${p.origin}/s/`, {
+    method: "POST",
+    headers: { Origin: p.origin, Cookie: "erga_signed_out=1" },
+    body: (await s.dir.links.token(id))!,
+  });
+  const Cookie = ["erga_signed_out=1", ...opened.headers.getSetCookie().map((c) => c.split(";")[0])].join("; ");
+  const pubImg = await s.fetch(`${p.origin}${address}/cover.png`, { headers: { Cookie } });
   expect([pubImg.status, await pubImg.text()]).toEqual([200, "COVER"]);
-  const pubPdf = await s.fetch(`${p.origin}${address}/paper.pdf`, { headers: { Cookie: "erga_signed_out=1" } });
+  const pubPdf = await s.fetch(`${p.origin}${address}/paper.pdf`, { headers: { Cookie } });
   expect([pubPdf.status, pubPdf.headers.get("content-disposition"), pubPdf.headers.get("content-security-policy")]).toEqual([
     200,
     "inline",
     "default-src 'none'; frame-ancestors 'self'",
   ]);
-  const pubViewer = await (await s.fetch(`${p.origin}${address}`, { headers: { Cookie: "erga_signed_out=1" } })).text();
+  const pubViewer = await (await s.fetch(`${p.origin}${address}`, { headers: { Cookie } })).text();
   expect(pubViewer).toContain(`<link rel="icon" href="${address}/fav.png">`);
   expect(pubViewer).toContain(`<meta property="og:image" content="${p.origin}${address}/cover.png">`);
 

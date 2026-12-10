@@ -143,7 +143,17 @@ export async function runDocRoutesCase(kind: DocRoutesCase): Promise<boolean> {
       );
       const rListOauth = await runDocRoutes(new Request(`${ROOT}/documents`), asSession(s.platform, ADA_SESSION));
       const htmlOauth = await rListOauth.text();
-      check(rListOauth.status === 200 && htmlGate !== htmlOauth, "/documents renders gate vs oauth mode distinctly");
+      // The Share dialog's row for everyone on the server is the same behind a gate and not: there, hidden and with no
+      // words, until the server's answer says whether it has an organization and by what name (ls: access.organization).
+      const orgRow = `<div class="share-row" hidden>`;
+      const orgWords = `<label class="who" for="share-org"><span></span><small></small></label>`;
+      check(
+        rListOauth.status === 200 &&
+          [htmlGate, htmlOauth].every(
+            (h) => h.includes(orgRow) && h.includes(orgWords) && !/Anyone (with the address|who can sign in)/.test(h)
+          ),
+        "/documents has the organization's row hidden and wordless, behind a gate and not"
+      );
       const rListArch = await runDocRoutes(new Request(`${ROOT}/documents/archived`), asSession(pTracked, ADA_SESSION));
       const rListScr = await runDocRoutes(new Request(`${ROOT}/documents/scratch`), asSession(pTracked, ADA_SESSION));
       check(
@@ -199,11 +209,20 @@ export async function runDocRoutesCase(kind: DocRoutesCase): Promise<boolean> {
     check(rBadDIdApi.status === 404 && (await rBadDIdApi.text()) === "No such document", "bad /d/<id>/api/doc returns 404 text");
     check(rMissSlugApi.status === 404 && (await rMissSlugApi.text()) === "No such document", "missing /<owner>/<slug>/api/doc returns 404");
 
-    // 2. Viewing: signed-out public opens (200), signed-out private redirects with why=document, signed-in /ada/my-doc opens (200)
+    // 2. Viewing: a document shared with everyone on the server opens for nobody signed out (sign-in, why=document) and
+    // for bob signed in (200); signed-out private redirects with why=document, signed-in /ada/my-doc opens (200)
     const rPubOut = await runDocRoutes(new Request(`${ROOT}/ada/pub-doc`, { headers: signedOut() }), s.platform);
+    const rPubBob = await runDocRoutes(
+      new Request(`${ROOT}/ada/pub-doc`),
+      asSession(s.platform, { ...ADA_SESSION, login: "bob", admin: false })
+    );
     const rPrivOut = await runDocRoutes(new Request(`${ROOT}/ada/my-doc`, { headers: signedOut() }), s.platform);
     const rPrivIn = await runDocRoutes(new Request(`${ROOT}/ada/my-doc`), pAda);
-    check(rPubOut.status === 200, "signed-out public doc opens 200");
+    check(
+      rPubOut.status === 302 && /\/auth\/sign-in.*document/.test(rPubOut.headers.get("location") ?? ""),
+      "signed out, a doc shared with everyone asks for the sign-in"
+    );
+    check(rPubBob.status === 200, "signed in, bob opens the doc shared with everyone 200");
     check(
       rPrivOut.status === 302 &&
         (rPrivOut.headers.get("location") ?? "").includes("/auth/sign-in") &&

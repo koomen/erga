@@ -1,9 +1,12 @@
-// Who a document is shared with, as a list a person changes: the people and their roles, "Anyone with the address"
-// ("*") and "Anyone with the link" (the share link, "/s": its role, its address to copy, and Reset link, which makes a
-// new one), both only while the server lets users share by link (the page hides them else, and the server refuses the
-// share), and the form that adds someone. Each change is saved as it's made (the operation share_document, as an agent's is; ls
-// reads the list), and shows before the server answers. Two pages have it, each with its own elements and look: the
-// documents list's Share dialog (client/inline/documents.ts) and the editor's Share card (client/shell/sharing.ts).
+// Who a document is shared with, as a list a person changes: the people and their roles; the organization's row ("*":
+// everyone who can sign in to this server, by the organization's name where it has one), only on a server that has an
+// organization (one that lets anyone sign in has none, and refuses the share; one kept from before shows there, only
+// to take it away: it counts again when sign-in is restricted); "Anyone with the link" (the share link,
+// "/s": its role, its address to copy, and Reset link, which makes a new one), only while the server lets users share
+// by link; and the form that adds someone. The two rows are independent: each has its own switch of the server's.
+// Each change is saved as it's made (the operation share_document, as an agent's is; ls reads the list), and shows
+// before the server answers. Two pages have it, each with its own elements and look: the documents list's Share dialog
+// (client/inline/documents.ts) and the editor's Share card (client/shell/sharing.ts).
 
 import type { ToolArgs, ToolResult } from "../../contracts/tools/index";
 import { safeAvatar } from "../../shared/avatars";
@@ -17,19 +20,22 @@ export interface ShareList {
   doc(): string;
   /** Who looks at it: their row says "you". */
   me(): string | undefined;
-  /** The people's list, the form that adds one (its fields: `who`, `role`), the address's menu and the line under its name, where the share link's row goes, and the status line. */
+  /**
+   * The people's list, the form that adds one (its fields: `who`, `role`), the organization's row (hidden where the
+   * server has none), its menu, its name and the line under it, where the share link's row goes, and the status line.
+   */
   people: HTMLElement;
   add: HTMLFormElement;
-  anyone: HTMLSelectElement;
-  anyoneSays: HTMLElement;
+  orgRow: HTMLElement;
+  org: HTMLSelectElement;
+  orgName: HTMLElement;
+  orgSays: HTMLElement;
   links: HTMLElement;
   status: HTMLElement;
   /** Whether the person sees the list now: an answer that comes while they don't is kept, not drawn. */
   shown(): boolean;
   /** The page's look: the classes of a row, of the share link's row and of its role menu, its Remove button, and a face's colour (none: the style's). */
   look: { row: string; link: string; role: string; remove: { className: string; innerHTML: string }; color?(login: string): string };
-  /** After each draw: whether the server lets users share by link. The page shows the address's menu only then. */
-  link(publicSharing: boolean): void;
 }
 
 const ROLES = [
@@ -50,17 +56,14 @@ const linkSays = (role: string, signedOut: boolean) =>
         ? "Linkholders can view without signing in"
         : `Signed-out visitors can view; sign in to ${role == "editor" ? "edit" : "comment"}`;
 
-/** What the address's row says under its name, by its role: signed out, people only view (server/directory/directory.ts). */
-const anyoneSays = (role: string, signedOut: boolean) => {
-  const can = role == "editor" ? "edit" : role == "commenter" ? "comment" : "view";
-  return role == "none"
+/** The organization's row's name: by the organization's name, where the server has one (server/directory/sharee.ts). */
+const orgName = (name?: string | null) => (name ? `Everyone in ${name}` : "Everyone on this server");
+/** What it says under its name, by its role. Signed in only: signed out, it opens for nobody (server/directory/directory.ts). */
+const KEPT = "Not in use while anyone can sign in. It counts again when sign-in is restricted.";
+const orgSays = (role: string) =>
+  role == "none"
     ? "Off"
-    : !signedOut
-      ? `Anyone who can sign in to this server can ${can}, at the document's address`
-      : role == "viewer"
-        ? "Anyone can view at the document's address, signed in or not"
-        : `Anyone can view at the document's address; signed in, they can ${can}`;
-};
+    : `Everyone who can sign in to this server can ${role == "editor" ? "edit" : role == "commenter" ? "comment" : "view"}, at the document's address`;
 
 export function shareList(o: ShareList) {
   /** The last answer, and the document it is of: another document's list starts with none. */
@@ -92,7 +95,7 @@ export function shareList(o: ShareList) {
   const linkName = el("span", { className: "who", textContent: "Anyone with the link" });
   linkName.append(linkSub);
   const linkRole = el("select", { className: o.look.role }, "Share link access");
-  // (As the address's menu: from the least.)
+  // (As the organization's menu: from the least.)
   for (const [v, t] of [["none", "No access"], ...[...ROLES].reverse()]) linkRole.append(new Option(t, v));
   linkRow.append(linkFace, linkName, linkRole);
   const linkBox = el("div", { className: "link-box" });
@@ -105,9 +108,9 @@ export function shareList(o: ShareList) {
   linkBox.append(linkUrl, copy, reset, confirmReset, confirmOff);
   const linksOff = el("p", { className: "link-off", textContent: "Share links are turned off by an admin." });
   o.links.append(linkRow, linkBox, linksOff);
-  /** Until an answer says how it is, none of them shows. */
+  /** Until an answer says how it is, none of them shows, nor the organization's row. */
   const linkUnknown = () => {
-    linkRow.hidden = linkBox.hidden = linksOff.hidden = true;
+    o.orgRow.hidden = linkRow.hidden = linkBox.hidden = linksOff.hidden = true;
   };
   linkUnknown();
   /**
@@ -144,7 +147,7 @@ export function shareList(o: ShareList) {
   let drawn: Shared | null = null;
   function draw(shared: Shared) {
     drawn = shared;
-    const { permissions = [], notUsers, avatars, publicSharing, link } = shared;
+    const { permissions = [], notUsers, avatars, publicSharing, organization, link } = shared;
     o.people.replaceChildren();
     const pending = new Set(notUsers ?? []);
     let all = "none",
@@ -191,10 +194,16 @@ export function shareList(o: ShareList) {
       }
       o.people.append(li);
     }
-    o.anyone.value = all;
+    // The organization's row: there where the server has one, whatever it says of links. Where anyone signs in it has
+    // none, and a share with everyone made before is kept: its row is there to take it away, and offers nothing else.
+    const keptAll = !organization && all != "none";
+    o.orgRow.hidden = !organization && !keptAll;
+    o.orgName.textContent = orgName(organization?.name);
+    for (const role of o.org.children as HTMLCollectionOf<HTMLOptionElement>)
+      role.hidden = role.disabled = keptAll && role.value != "none" && role.value != all;
+    o.org.value = all;
+    o.orgSays.textContent = keptAll ? KEPT : orgSays(all);
     const signedOut = shared.signedOutLinks === true;
-    o.anyoneSays.textContent = anyoneSays(all, signedOut);
-    o.link(!!publicSharing);
     linkRow.hidden = !publicSharing;
     linksOff.hidden = !!publicSharing;
     // (Until No access is confirmed, the menu has the role the link has.)
@@ -221,7 +230,7 @@ export function shareList(o: ShareList) {
       email = login.includes("@") ? login.toLowerCase() : null;
     // (Its confirm goes as it is pressed, before the list is drawn.)
     asked = null;
-    // (A share with anyone, or the link, names the role the list shows, its changes on their way with it: a list that
+    // (A share with everyone, or the link, names the role the list shows, its changes on their way with it: a list that
     // is behind changes nothing the server has otherwise, and is read again. The server makes one where there is none.)
     const from =
       before && drawn && (login == "*" || login == "/s") ? (drawn.permissions?.find((p) => p.login == login)?.role ?? "none") : undefined;
@@ -296,7 +305,7 @@ export function shareList(o: ShareList) {
     const login = who.value.trim().replace(/^@/, "");
     if (login && (await change(login, (o.add.elements.namedItem("role") as HTMLSelectElement).value))) added();
   });
-  o.anyone.addEventListener("change", () => change("*", o.anyone.value));
+  o.org.addEventListener("change", () => change("*", o.org.value));
   /** The share link's role now, as the list has it. */
   const linkNow = () => last()?.permissions?.find((p) => p.login == "/s")?.role ?? "none";
   linkRole.addEventListener("change", () => {

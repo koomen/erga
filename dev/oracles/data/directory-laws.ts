@@ -8,6 +8,7 @@ import { Arbitrary, Schema } from "effect";
 import { HOME_OWNER, HOME_SLUG } from "../../../document/model/names.ts";
 import { groupOf, ruleValue, SIGN_IN_KEY } from "../../../server/directory/access.ts";
 import { Directory, roleMay } from "../../../server/directory/directory.ts";
+import { NO_ORGANIZATION } from "../../../server/directory/model.ts";
 import { NotAllowed } from "../../../server/directory/users.ts";
 import type { Param, Sql, Statement } from "../../../server/directory/index.ts";
 import { memory } from "../../../tests/helpers/memory-sql.ts";
@@ -23,6 +24,7 @@ import {
   normalizeRuleVal,
   modelDirectory,
   dirReaches,
+  STRANGER,
   VIA,
 } from "./directory-history.ts";
 
@@ -36,7 +38,7 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
   law: {
     id: "DATA.DIRECTORY_ACCESS_CONSISTENCY",
     statement:
-      "Directory slug allocation/history, sharing permissions (by username, or by an email: its account's, or waiting under the address for the first sign-in that verifies it, only where it may join), admission by the one sign-in rule that is set (anyone; the one group's members only; the listed people only), the one group replaced by the next, first sign-ins by that rule (an invited admin always), public-sharing gating independent of it, uncapped user document roles, and onlyDoc isolation match the persistence specification.",
+      "Directory slug allocation/history, sharing permissions (by username, or by an email: its account's, or waiting under the address for the first sign-in that verifies it, only where it may join), admission by the one sign-in rule that is set (anyone; the one group's members only; the listed people only), the one group replaced by the next, first sign-ins by that rule (an invited admin always), a share with everyone on the server that counts only for someone signed in and only while not everyone may sign in (refused while anyone may; kept, and counting again after; whatever link sharing says), uncapped user document roles, and onlyDoc isolation match the persistence specification.",
     authority: "server/directory/access.ts & server/directory/directory.ts",
   },
   arbitrary: Arbitrary.schema(DirHistorySchema),
@@ -49,7 +51,9 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
     "slug-collision",
     "slug-history-redirect",
     "reserved-rejected",
-    "public-link-gated",
+    "everyone-gated-by-sign-in",
+    "everyone-counts-again",
+    "everyone-refused-while-anyone-signs-in",
     "group-rule-admission",
     "user-keeps-doc-role",
     "only-doc-isolated",
@@ -161,7 +165,10 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
               why = whyOf(e instanceof Error ? e.message : String(e)) + (e instanceof NotAllowed && e.offer ? "-offer" : "");
             }
             const logins = (await dir.permissions(op.id)).map((p) => p.login).sort();
-            observe(`step:${i}`, { ok: why === null, why, isPublic: await dir.isPublic(op.id), with: logins });
+            // What the share with everyone gives someone signed in who has nothing of their own here.
+            const shared = await dir.get(op.id);
+            const everyone = shared ? await dir.access({ login: STRANGER }, shared) : null;
+            observe(`step:${i}`, { ok: why === null, why, everyone, with: logins });
           } else if (op.t === "invite") {
             // (Every other one by the admin's agent: the account an invite lists keeps who added it, and how.)
             await dir.people.add(i % 2 ? { ...admin, via: VIA } : admin, { provider: "google", handle: op.who, subject: null }, op.role);
@@ -395,7 +402,7 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
           if (!waitGh.person || waitGh.person.subject !== "gh-newdev") throw new Error("addUser github waiting person failed");
           const joined = await colDir.joining({ provider: "github", subject: "gh-newdev", handle: "newdev", name: "New", emails: [] });
           if (!joined.may || joined.person?.id !== waitGh.person.id) throw new Error("joining() did not match waiting person");
-          if (plan.ops.length === 14 && plan.ops[0]?.t === "add" && plan.ops[12]?.t === "signIn" && plan.ops[13]?.t === "group") {
+          if (plan.ops.length === 14 && plan.ops[0]?.t === "add" && plan.ops[12]?.t === "signIn" && plan.ops[13]?.t === "check") {
             const dirErr = await checkDirectoryAndAccessBoundaries();
             if (dirErr) throw new Error(`directory-access boundaries: ${dirErr}`);
           }
@@ -432,7 +439,7 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
     {
       name: "rejects-corrupted-user-doc-role",
       law: "DATA.DIRECTORY_ACCESS_CONSISTENCY",
-      history: "public-sharing-group-rules-and-uncapped-roles",
+      history: "everyone-share-group-rules-and-uncapped-roles",
       corrupt(trace) {
         return trace.map((o) => (o.checkpoint === "step:2" ? { ...o, value: { role: "viewer", carolMay: false, bobMay: true } } : o));
       },
@@ -441,10 +448,10 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
       // Bob is listed, and in no group: while the group's members sign in, he does not.
       name: "rejects-a-listed-user-admitted-under-the-group",
       law: "DATA.DIRECTORY_ACCESS_CONSISTENCY",
-      history: "public-sharing-group-rules-and-uncapped-roles",
+      history: "everyone-share-group-rules-and-uncapped-roles",
       corrupt(trace) {
         return trace.map((o) =>
-          o.checkpoint === "step:8" ? { ...o, value: { signIn: "group", sharing: false, carolMay: true, bobMay: true } } : o
+          o.checkpoint === "step:8" ? { ...o, value: { signIn: "group", sharing: true, carolMay: true, bobMay: true } } : o
         );
       },
     },
@@ -452,11 +459,40 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
       // Carol's Workspace is the group, and she is not listed: while the listed people sign in, she does not.
       name: "rejects-a-group-member-admitted-under-the-list",
       law: "DATA.DIRECTORY_ACCESS_CONSISTENCY",
-      history: "public-sharing-group-rules-and-uncapped-roles",
+      history: "everyone-share-group-rules-and-uncapped-roles",
       corrupt(trace) {
         return trace.map((o) =>
           o.checkpoint === "step:7" ? { ...o, value: { groups: ["workspace:example.com"], carolMay: true, bobMay: true } } : o
         );
+      },
+    },
+    {
+      // Anyone may sign in: the share with everyone made before gives Bob nothing.
+      name: "rejects-a-share-with-everyone-that-counts-while-anyone-signs-in",
+      law: "DATA.DIRECTORY_ACCESS_CONSISTENCY",
+      history: "everyone-share-while-anyone-signs-in",
+      corrupt(trace) {
+        return trace.map((o) => (o.checkpoint === "step:7" ? { ...o, value: { role: "editor", carolMay: true, bobMay: true } } : o));
+      },
+    },
+    {
+      // And there the owner makes none: the refusal, and nobody reads by it.
+      name: "rejects-a-share-with-everyone-made-while-anyone-signs-in",
+      law: "DATA.DIRECTORY_ACCESS_CONSISTENCY",
+      history: "everyone-share-while-anyone-signs-in",
+      corrupt(trace) {
+        return trace.map((o) =>
+          o.checkpoint === "step:2" ? { ...o, value: { ok: true, why: null, everyone: null, with: ["*", "alice"] } } : o
+        );
+      },
+    },
+    {
+      // Under the list again the share made before counts: someone signed in reads by it.
+      name: "rejects-a-share-with-everyone-lost-while-anyone-signed-in",
+      law: "DATA.DIRECTORY_ACCESS_CONSISTENCY",
+      history: "everyone-share-while-anyone-signs-in",
+      corrupt(trace) {
+        return trace.map((o) => (o.checkpoint === "step:10" ? { ...o, value: { role: null, carolMay: false, bobMay: false } } : o));
       },
     },
     {
@@ -495,7 +531,7 @@ function tenantStates(plan: TenantScenario): Set<string> {
     "cross-tenant-denied",
     "admin-non-bypass",
     "slug-history-isolated",
-    "public-sharing-gated",
+    "everyone-gated-by-sign-in",
     "delete-no-resurrection",
     "batch-fault-atomic",
     plan.failBatchOnRename ? "fault-injected" : "fault-clean",
@@ -508,7 +544,7 @@ defineOracle<TenantScenario, TenantScenario, Record<string, boolean>>({
   law: {
     id: "DATA.DIRECTORY.MULTI_TENANT_ISOLATION",
     statement:
-      "Owners are strictly isolated across slugs, slug history, and permissions; server admins gain zero access to private documents by being admins; onlyDoc tokens never cross document boundaries; public '*' shares are ignored when public_sharing is off; deleted documents never resurrect; failed SQL batches roll back atomically.",
+      "Owners are strictly isolated across slugs, slug history, and permissions; server admins gain zero access to private documents by being admins; onlyDoc tokens never cross document boundaries; a share with everyone ('*') counts only while not everyone may sign in (whatever public_sharing says), is refused while anyone may, and is kept through it; deleted documents never resurrect; failed SQL batches roll back atomically.",
     authority: "server/directory/directory.ts; server/directory/access.ts",
   },
   arbitrary: Arbitrary.schema(TenantScenarioSchema),
@@ -522,7 +558,7 @@ defineOracle<TenantScenario, TenantScenario, Record<string, boolean>>({
           "cross-tenant-denied",
           "admin-non-bypass",
           "slug-history-isolated",
-          "public-sharing-gated",
+          "everyone-gated-by-sign-in",
           "delete-no-resurrection",
           "batch-fault-atomic",
           "fault-injected",
@@ -535,7 +571,7 @@ defineOracle<TenantScenario, TenantScenario, Record<string, boolean>>({
           "cross-tenant-denied",
           "admin-non-bypass",
           "slug-history-isolated",
-          "public-sharing-gated",
+          "everyone-gated-by-sign-in",
           "delete-no-resurrection",
           "batch-fault-atomic",
           "fault-clean",
@@ -548,7 +584,7 @@ defineOracle<TenantScenario, TenantScenario, Record<string, boolean>>({
     "cross-tenant-denied",
     "admin-non-bypass",
     "slug-history-isolated",
-    "public-sharing-gated",
+    "everyone-gated-by-sign-in",
     "delete-no-resurrection",
     "batch-fault-atomic",
     "fault-injected",
@@ -561,7 +597,7 @@ defineOracle<TenantScenario, TenantScenario, Record<string, boolean>>({
     adminGetsZeroPrivateAccess: true,
     onlyDocIsolated: true,
     slugsIsolatedAcrossTenants: true,
-    publicSharingStrictlyGated: true,
+    everyoneGatedBySignIn: true,
     batchFailureRollsBackCleanly: true,
     deleteRemovesAllTraces: true,
   }),
@@ -646,20 +682,43 @@ defineOracle<TenantScenario, TenantScenario, Record<string, boolean>>({
         const slugsIsolatedAcrossTenants =
           aliceHistory?.doc.id === a1.id && aliceHistory.via === "history" && bobUnchanged?.doc.id === b1.id && bobUnchanged.via === "slug";
 
-        // 5. Public '*' share strictly gated by public_sharing (independent of the sign-in rule)
-        await dir.config.set({ login: "ada", admin: true }, "public_sharing", true);
+        // 5. A share with everyone ('*') is gated by the sign-in rule alone (independent of public_sharing): made and
+        //    counting while the listed people or a group's members sign in; refused, and counting nothing, while anyone
+        //    may; kept through it, and never read by nobody (signed out).
+        const root = { login: "ada", admin: true };
+        const everyone = async () => ({
+          bob: await dir.access({ login: "bob" }, a1),
+          nobody: await dir.access(null, a1),
+          kept: (await dir.permissions(a1.id)).find((p) => p.login === "*")?.role ?? null,
+        });
         await dir.share({ login: "alice" }, a1.id, "*", plan.publicRole);
-        const whileOn = await dir.access({ login: "bob" }, a1);
-        await dir.config.set({ login: "ada", admin: true }, "public_sharing", false);
-        const whileSharingOff = await dir.access({ login: "bob" }, a1);
-        await dir.config.set({ login: "ada", admin: true }, "public_sharing", true);
-        const whileEachRule: unknown[] = [];
-        for (const rule of ["group", "anyone", "people"] as const) {
-          await dir.config.set({ login: "ada", admin: true }, "sign_in", rule);
-          whileEachRule.push(await dir.access({ login: "bob" }, a1));
+        const role = plan.publicRole;
+        const counts = JSON.stringify({ bob: role, nobody: null, kept: role });
+        const inert = JSON.stringify({ bob: null, nobody: null, kept: role });
+        const whileEach: string[] = [];
+        for (const sharing of [false, true, false]) {
+          await dir.config.set(root, "public_sharing", sharing);
+          whileEach.push(JSON.stringify(await everyone()));
         }
-        const publicSharingStrictlyGated =
-          whileOn === plan.publicRole && whileSharingOff === null && whileEachRule.every((role) => role === plan.publicRole);
+        const independentOfLinks = whileEach.every((seen) => seen === counts);
+        const byRule: string[] = [];
+        for (const rule of ["group", "anyone", "people"] as const) {
+          await dir.config.set(root, "sign_in", rule);
+          byRule.push(JSON.stringify(await everyone()));
+        }
+        await dir.config.set(root, "sign_in", "anyone");
+        let refused = "";
+        await dir.share({ login: "alice" }, a2.id, "*", role).catch((e) => (refused = e instanceof Error ? e.message : String(e)));
+        const noneMade = !(await dir.permissions(a2.id)).some((p) => p.login === "*") && (await dir.access({ login: "bob" }, a2)) === null;
+        await dir.config.set(root, "sign_in", "people");
+        const everyoneGatedBySignIn =
+          independentOfLinks &&
+          byRule[0] === counts &&
+          byRule[1] === inert &&
+          byRule[2] === counts &&
+          refused === NO_ORGANIZATION &&
+          noneMade &&
+          (await dir.access({ login: "bob" }, a2)) === null;
 
         // 6. Delete removes document, slug history, and permissions — zero resurrection
         await dir.remove(a1.id);
@@ -675,7 +734,7 @@ defineOracle<TenantScenario, TenantScenario, Record<string, boolean>>({
           adminGetsZeroPrivateAccess,
           onlyDocIsolated,
           slugsIsolatedAcrossTenants,
-          publicSharingStrictlyGated,
+          everyoneGatedBySignIn,
           batchFailureRollsBackCleanly,
           deleteRemovesAllTraces,
         });
@@ -697,12 +756,12 @@ defineOracle<TenantScenario, TenantScenario, Record<string, boolean>>({
         ),
     },
     {
-      name: "catches-public-share-bypass-when-disabled",
+      name: "catches-everyone-share-bypass-while-anyone-signs-in",
       law: "DATA.DIRECTORY.MULTI_TENANT_ISOLATION",
       history: "tenant-isolation-clean-rename-and-delete",
       corrupt: (trace) =>
         trace.map((o) =>
-          o.checkpoint === "checks" ? { ...o, value: { ...(o.value as Record<string, boolean>), publicSharingStrictlyGated: false } } : o
+          o.checkpoint === "checks" ? { ...o, value: { ...(o.value as Record<string, boolean>), everyoneGatedBySignIn: false } } : o
         ),
     },
   ],

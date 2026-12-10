@@ -67,7 +67,7 @@ export async function firstSignIn(root: string, login: string, email: string): P
   return cookie;
 }
 
-/** Shares a document as its owner `as` (none: DEV_LOGIN) with someone ("*": anyone with the link); "none" stops it. */
+/** Shares a document as its owner `as` (none: DEV_LOGIN) with someone ("*": everyone who can sign in); "none" stops it. */
 export const share = (root: string, id: string, who: string, role: "editor" | "commenter" | "viewer" | "none", as?: string) =>
   runTool<{ permissions: { login: string; role: string }[] }>(root, "share_document", { document: id, login: who, role }, { user: as });
 

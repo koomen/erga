@@ -1,5 +1,6 @@
 // Oracle for client/common/share-list.ts (`client.share-list.optimistic-and-doc-switch`): optimistic edits, rollback
-// on refusal, concurrent-save re-read, lsAtMount dedup, safeAvatar/DOM badges/publicSharing, and a cache that one
+// on refusal, concurrent-save re-read, lsAtMount dedup, safeAvatar/DOM badges, the organization's row (there where the
+// server has an organization, whatever it says of links, by its name), and a cache that one
 // document's list never writes over another's, a share by email that waits for a first sign-in, and the server's offer
 // to add someone who can't sign in. It holds the fix of that cache.
 // Imported by dev/oracles/client/auth-tools-laws.ts.
@@ -179,13 +180,16 @@ function makeShareHarness(initialDoc: string) {
   roleSel.value = "editor";
   add.elementsMap.set("who", who);
   add.elementsMap.set("role", roleSel);
-  const anyone = new MiniEl("select");
-  const anyoneSays = new MiniEl("small");
+  const orgRow = new MiniEl("div");
+  const org = new MiniEl("select");
+  // (Its menu, as the pages' markup has it.)
+  for (const v of ["none", "viewer", "commenter", "editor"]) org.append(new MiniOption(v, v));
+  const orgName = new MiniEl("span");
+  const orgSays = new MiniEl("small");
   const links = new MiniEl("div");
   const status = new MiniEl("div");
   let currentDoc = initialDoc;
   let isShown = true;
-  const linkLog: boolean[] = [];
 
   const origDoc = globalThis.document;
   const origOpt = globalThis.Option;
@@ -201,11 +205,16 @@ function makeShareHarness(initialDoc: string) {
     add,
     who,
     roleSel,
-    anyone,
-    anyoneSays,
+    orgRow,
+    org,
+    orgName,
+    orgSays,
+    /** The organization's row as a person sees it: whether it is there, its name, its menu's role, and its line. */
+    orgSeen: () => [!orgRow.hidden, orgName.textContent, org.value, orgSays.textContent],
+    /** The roles its menu lets a person choose now. */
+    orgMenu: () => org.children.filter((c) => !c.disabled && !c.hidden).map((c) => c.value),
     links,
     status,
-    linkLog,
     setDoc: (d: string) => {
       currentDoc = d;
     },
@@ -218,8 +227,10 @@ function makeShareHarness(initialDoc: string) {
         me: () => "alice",
         people: people as unknown as HTMLElement,
         add: add as unknown as HTMLFormElement,
-        anyone: anyone as unknown as HTMLSelectElement,
-        anyoneSays: anyoneSays as unknown as HTMLElement,
+        orgRow: orgRow as unknown as HTMLElement,
+        org: org as unknown as HTMLSelectElement,
+        orgName: orgName as unknown as HTMLElement,
+        orgSays: orgSays as unknown as HTMLElement,
         links: links as unknown as HTMLElement,
         status: status as unknown as HTMLElement,
         shown: () => isShown,
@@ -230,7 +241,6 @@ function makeShareHarness(initialDoc: string) {
           remove: { className: "rm", innerHTML: "×" },
           ...(color ? { color } : {}),
         },
-        link: (pub) => linkLog.push(pub),
       });
     },
     restore() {
@@ -259,6 +269,7 @@ async function runShareScenario(scenario: ShareScenario): Promise<string[]> {
         notUsers: ["carol"],
         avatars: { alice: "https://avatars.githubusercontent.com/u/42?s=64", bob: "https://cdn.example.com/evil.png" },
         publicSharing: true,
+        organization: { name: "example.com" },
       };
       globalThis.fetch = (async (url: string, init?: RequestInit) => {
         const body = JSON.parse(String(init?.body ?? "{}"));
@@ -274,6 +285,8 @@ async function runShareScenario(scenario: ShareScenario): Promise<string[]> {
         [h.status.textContent, h.status.classList.contains("error"), h.add.resets, h.who.focused],
         ["Loading…", false, 1, 1]
       );
+      // (Until an answer says whether the server has an organization, its row is not there.)
+      checkEq(bad, "org-row-waits-for-an-answer", h.orgRow.hidden, true);
 
       // First read shares lsAtMount (1 fetch); second read calls runTool("ls") directly
       const mountP = lsAtMount(docId);
@@ -283,8 +296,13 @@ async function runShareScenario(scenario: ShareScenario): Promise<string[]> {
       await list.read();
       checkEq(bad, "second-read-calls-ls-directly", [calls.length, calls[1]?.path], [2, "/api/tools/ls"]);
       checkEq(bad, "loading-cleared-after-read", h.status.textContent, "");
-      checkEq(bad, "wildcard-sets-anyone-not-row", [h.anyone.value, h.people.children.length], ["viewer", 3]);
-      checkEq(bad, "public-sharing-link-callback", h.linkLog, [true, true]);
+      checkEq(bad, "wildcard-sets-org-not-row", [h.org.value, h.people.children.length], ["viewer", 3]);
+      checkEq(bad, "org-row-by-its-name", h.orgSeen(), [
+        true,
+        "Everyone in example.com",
+        "viewer",
+        "Everyone who can sign in to this server can view, at the document's address",
+      ]);
 
       const [aliceRow, bobRow, carolRow] = h.people.children;
       const aliceFace = aliceRow.children[0];
@@ -400,6 +418,7 @@ async function runShareScenario(scenario: ShareScenario): Promise<string[]> {
           { login: "dave", role: "commenter", granted: null },
         ],
         publicSharing: false,
+        organization: { name: null },
       };
       h.who.value = "  @dave  ";
       h.roleSel.value = "commenter";
@@ -414,10 +433,11 @@ async function runShareScenario(scenario: ShareScenario): Promise<string[]> {
       checkEq(
         bad,
         "submit-strips-at-and-clears-input",
-        [calls.at(-1)?.path, calls.at(-1)?.body, h.who.value, h.anyone.value],
+        [calls.at(-1)?.path, calls.at(-1)?.body, h.who.value, h.org.value],
         ["/api/tools/share_document", { document: docId, login: "dave", role: "commenter" }, "", "none"]
       );
-      checkEq(bad, "public-sharing-false-callback", h.linkLog.at(-1), false);
+      // Link sharing off, and an organization with no name: its row stays, by the server's.
+      checkEq(bad, "org-row-with-link-sharing-off", h.orgSeen(), [true, "Everyone on this server", "none", "Off"]);
 
       // Role select change updates bob IN PLACE (index 1)
       const bobSelect = h.people.children[1].children[2];
@@ -444,10 +464,46 @@ async function runShareScenario(scenario: ShareScenario): Promise<string[]> {
       await flushMicro();
       checkEq(bad, "remove-sends-none", calls.at(-1)?.body, { document: docId, login: "bob", role: "none" });
 
-      h.anyone.value = "commenter";
-      h.anyone.emit("change");
+      h.org.value = "commenter";
+      h.org.emit("change");
+      // (It shows at once, before the server answers.)
+      checkEq(bad, "org-change-shows-at-once", h.orgSeen(), [
+        true,
+        "Everyone on this server",
+        "commenter",
+        "Everyone who can sign in to this server can comment, at the document's address",
+      ]);
       await flushMicro();
-      checkEq(bad, "anyone-sends-star", calls.at(-1)?.body, { document: docId, login: "*", role: "commenter", from_role: "none" });
+      checkEq(bad, "org-sends-star", calls.at(-1)?.body, { document: docId, login: "*", role: "commenter", from_role: "none" });
+      checkEq(bad, "org-menu-has-every-role", h.orgMenu(), ["none", "viewer", "commenter", "editor"]);
+      // The server lets anyone sign in now: it has no organization. The share with everyone that was made before is
+      // kept, and counts again when sign-in is restricted: its row says so, and lets its owner take it away, no more.
+      const people = nextShareResp.permissions as object[];
+      nextShareResp = {
+        ...nextShareResp,
+        permissions: [...people, { login: "*", role: "commenter", granted: null }],
+        publicSharing: true,
+        organization: null,
+      };
+      await list.read();
+      checkEq(bad, "no-organization-kept-share-shows", h.orgSeen(), [
+        true,
+        "Everyone on this server",
+        "commenter",
+        "Not in use while anyone can sign in. It counts again when sign-in is restricted.",
+      ]);
+      checkEq(bad, "kept-share-menu-only-takes-it-away", h.orgMenu(), ["none", "commenter"]);
+      // With no such share there is no row, while users share by link.
+      nextShareResp = { ...nextShareResp, permissions: people };
+      h.org.value = "none";
+      h.org.emit("change");
+      await flushMicro();
+      checkEq(bad, "kept-share-taken-away", calls.at(-1)?.body, { document: docId, login: "*", role: "none", from_role: "commenter" });
+      await list.read();
+      checkEq(bad, "no-organization-no-row", [h.orgRow.hidden, h.people.children.length], [true, 4]);
+      nextShareResp = { ...nextShareResp, organization: { name: null } };
+      await list.read();
+      checkEq(bad, "organization-again-row-again", [h.orgRow.hidden, h.orgMenu()], [false, ["none", "viewer", "commenter", "editor"]]);
 
       list.open();
       checkEq(bad, "reopen-uses-cache", [h.status.textContent, h.people.children.length], ["", 4]);
@@ -948,34 +1004,40 @@ async function runShareLink(): Promise<string[]> {
     await flushMicro();
     checkEq(bad, "signed-out-line", [seen().says, h.status.textContent], ["Signed-out visitors can view; sign in to comment", ""]);
 
-    // The address's row names its role.
-    answer = { ...answer, permissions: [...(answer.permissions as object[]), { login: "*", role: "editor", granted: null }] };
-    h.anyone.value = "editor";
-    h.anyone.emit("change");
+    // The organization's row names its role, whatever a link's reader may do signed out.
+    answer = {
+      ...answer,
+      organization: { name: "example.org" },
+      permissions: [...(answer.permissions as object[]), { login: "*", role: "editor", granted: null }],
+    };
+    h.org.value = "editor";
+    h.org.emit("change");
     await settle();
-    checkEq(bad, "address-says-its-role", h.anyoneSays.textContent, "Anyone can view at the document's address; signed in, they can edit");
-    // Each role's line, signed out or behind a sign-in.
+    checkEq(bad, "org-says-its-role", h.orgSeen(), [
+      true,
+      "Everyone in example.org",
+      "editor",
+      "Everyone who can sign in to this server can edit, at the document's address",
+    ]);
+    // Each role's line: the same while links open signed out and while they don't (signed out, it opens for nobody).
     const lines: string[] = [];
-    const withAnyone = (r: string) => [
+    const withEveryone = (r: string) => [
       ...(answer.permissions as { login: string }[]).filter((p) => p.login != "*"),
       ...(r == "none" ? [] : [{ login: "*", role: r, granted: null }]),
     ];
     for (const signedOutLinks of [true, false])
       for (const r of ["none", "viewer", "commenter", "editor"]) {
-        answer = { ...answer, permissions: withAnyone(r), signedOutLinks };
+        answer = { ...answer, permissions: withEveryone(r), signedOutLinks };
         await list.read();
-        lines.push(h.anyoneSays.textContent);
+        lines.push(h.orgSays.textContent);
       }
-    checkEq(bad, "address-says-each-role", lines, [
+    const each = [
       "Off",
-      "Anyone can view at the document's address, signed in or not",
-      "Anyone can view at the document's address; signed in, they can comment",
-      "Anyone can view at the document's address; signed in, they can edit",
-      "Off",
-      "Anyone who can sign in to this server can view, at the document's address",
-      "Anyone who can sign in to this server can comment, at the document's address",
-      "Anyone who can sign in to this server can edit, at the document's address",
-    ]);
+      "Everyone who can sign in to this server can view, at the document's address",
+      "Everyone who can sign in to this server can comment, at the document's address",
+      "Everyone who can sign in to this server can edit, at the document's address",
+    ];
+    checkEq(bad, "org-says-each-role", lines, [...each, ...each]);
 
     // A list that is behind: the link was turned off elsewhere, and the owner lowers its role here. The change names the
     // role the list showed; the server changes nothing, and the list, read again, shows no link.

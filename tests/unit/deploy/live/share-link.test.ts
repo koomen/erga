@@ -5,6 +5,7 @@ import { expect, test } from "bun:test";
 test("share-link is skipped where users may not share by link; else the link is off at the end, signed-out reading is as it was, and no line of it has a token", async () => {
   const { checkShareLink } = await import("../../../../deploy/live/share-link.ts");
   const origin = "https://staging.example.com";
+  const MARK = "live-check-turned-signed-out-reading-on";
   const doc = `${origin}/ada/doc`;
   /** A small server: the document's link, whether Bob holds it, and where his page is. */
   const world = (o: {
@@ -15,7 +16,10 @@ test("share-link is skipped where users may not share by link; else the link is 
     offOpens?: boolean;
     resetKeepsReader?: boolean;
     switchStuck?: "off" | "on";
+    marked?: boolean;
   }) => {
+    /** The check's mark: its document, there while it has the switch on. */
+    let marked = !!o.marked;
     /** The admins' switch: a link opens signed out. */
     let signedOut = !!o.signedOut;
     let made = 0;
@@ -44,6 +48,9 @@ test("share-link is skipped where users may not share by link; else the link is 
       get signedOut() {
         return signedOut;
       },
+      get marked() {
+        return marked;
+      },
     };
     const anonReads = () =>
       (!!o.offOpens && !signedOut) || (signedOut && reader.opened != null && (reader.opened == link || !!o.resetKeepsReader));
@@ -51,6 +58,14 @@ test("share-link is skipped where users may not share by link; else the link is 
       origin,
       waitMs: 10,
       tool: async (name: string, args: Record<string, unknown>) => {
+        const mark = { ls: "marked?", create_document: "mark", delete_document: "unmark" }[name];
+        if (mark) {
+          if (args.document != MARK && args.slug != MARK) throw new Error(`${name} of ${JSON.stringify(args)}`);
+          if (name == "ls" && !marked) throw new Error("Not found");
+          if (name != "ls") calls.push(mark);
+          marked = name == "ls" ? marked : name == "create_document";
+          return {};
+        }
         calls.push(
           name == "people"
             ? name
@@ -105,18 +120,26 @@ test("share-link is skipped where users may not share by link; else the link is 
   expect(good.calls).toEqual([
     "people",
     "share_document:viewer",
+    "mark",
     "signed_out:true",
     "share_document:viewer:reset",
     ...end,
     "signed_out:false",
+    "unmark",
   ]);
-  expect(good.world.signedOut).toBe(false);
+  expect([good.world.signedOut, good.world.marked]).toEqual([false, false]);
+  // A run that was killed while it had the switch on left its mark: the next run turns the switch off first, and
+  // goes on as on a server where it is off. With no mark, a switch that is on is the server's own, and stays.
+  const killed = world({ signedOut: true, marked: true });
+  expect((await checkShareLink(killed.deps)).note).toContain("the link asked for a sign-in; with signed-out reading on for this check");
+  expect(killed.calls.slice(0, 5)).toEqual(["signed_out:false", "unmark", "people", "share_document:viewer", "mark"]);
+  expect([killed.world.signedOut, killed.world.marked]).toEqual([false, false]);
 
   // A reset that leaves Bob in fails, and a link that opens nothing: the page's address has the token, the line has not.
   const kept = world({ resetKeepsBob: true });
   const stays = await checkShareLink(kept.deps);
   expect(stays).toMatchObject({ ok: false, note: expect.stringContaining("Bob still reads the document 0 s after its link was reset") });
-  expect(kept.calls.slice(-4)).toEqual([...end, "signed_out:false"]);
+  expect(kept.calls.slice(-5)).toEqual([...end, "signed_out:false", "unmark"]);
   const dead = world({ linkOpensNothing: true });
   expect(await checkShareLink(dead.deps)).toEqual({
     ok: false,
@@ -131,21 +154,21 @@ test("share-link is skipped where users may not share by link; else the link is 
     ok: true,
     note: "Bob opened it, and was out 0 s after the reset; signed out, the link opened it until the reset",
   });
-  expect([on.calls.some((c) => c.startsWith("signed_out")), on.world.signedOut]).toEqual([false, true]);
+  expect([on.calls.some((c) => c.startsWith("signed_out") || c.includes("mark")), on.world.signedOut]).toEqual([false, true]);
   // A reader who reads on after the reset fails, and the switch is off again all the same.
   const reads = world({ resetKeepsReader: true });
   expect(await checkShareLink(reads.deps)).toEqual({
     ok: false,
     note: "someone who is not signed in still reads the document after its link was reset",
   });
-  expect([reads.calls.at(-1), reads.world.signedOut]).toEqual(["signed_out:false", false]);
+  expect([reads.calls.slice(-2), reads.world.signedOut]).toEqual([["signed_out:false", "unmark"], false]);
   // Off, the document opens for nobody signed out: a failure before the check changes any setting.
   const open = world({ offOpens: true });
   expect(await checkShareLink(open.deps)).toEqual({
     ok: false,
     note: `signed out, the link's page did not ask for a sign-in: ${doc} ["…"]`,
   });
-  expect(open.calls.some((c) => c.startsWith("signed_out"))).toBe(false);
+  expect(open.calls.some((c) => c.startsWith("signed_out") || c.includes("mark"))).toBe(false);
   // The switch that doesn't turn on fails; one that doesn't turn off again is the check's answer, whatever else it saw.
   expect(await checkShareLink(world({ switchStuck: "off" }).deps)).toEqual({
     ok: false,
@@ -156,5 +179,10 @@ test("share-link is skipped where users may not share by link; else the link is 
     ok: false,
     note: "signed-out reading is still on, which this check turned on: turn it off on the Access page",
   });
-  expect(stuck.calls.at(-1)).toBe("signed_out:false");
+  // (Its mark stays, for the next run, whose answer is the same while the switch stays on.)
+  expect([stuck.calls.at(-1), stuck.world.marked]).toEqual(["signed_out:false", true]);
+  expect(await checkShareLink(world({ signedOut: true, marked: true, switchStuck: "on" }).deps)).toEqual({
+    ok: false,
+    note: "signed-out reading is still on, which this check turned on: turn it off on the Access page",
+  });
 });

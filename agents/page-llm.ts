@@ -12,11 +12,11 @@
 // document_llm_max_tokens. All the calls of a day (UTC) together stop at the admin's spend limit (document_llm_daily_usd: "limit"; 0: "off"). The admin's other
 // settings hold here too, whatever the document's setting says: document_llm_api off gives "off"; a model not in
 // document_llm_models gives "off", with words for the document's author; and document_llm_guests off gives every signed-out
-// visitor "sign_in" (on, a published site's visitors may call it also while public sharing is off: its pages are
-// always public; a document shared with anyone opens for nobody signed out then).
+// visitor "sign_in".
 //
-// Where the author lets all viewers call it (llm_api_who "all"), a signed-out visitor may too, on a page anyone may open
-// (the document the Erga domain serves, or a document shared with anyone), from the page only: the request must come
+// Where the author lets all viewers call it (llm_api_who "all"), a signed-out visitor may too, on a published site's
+// page only (the document its domain serves: at the server's own address nobody signed out calls a model, also not
+// with a share link), from the page only: the request must come
 // from this site (Origin, and Sec-Fetch-Site when the browser sends it) and carry the page's token
 // (server/sites/llm-token.ts: `token`, an hour old at most; a published site's pages and the viewer carry one). Such a
 // visitor is counted by their IP address (a hash of it), with the smaller limit `guest`, and all of them together
@@ -74,7 +74,7 @@ async function decide(
   const doc = await dir.get(docId);
   const setting = doc ? await dir.pageLlm.setting(doc.id) : null;
   if (!doc || !setting?.on) return { off: NOT_ON };
-  const seen = live == doc.id || (session ? roleMay(await dir.access(whoOf(session), doc), "open") : await dir.isPublic(doc.id));
+  const seen = live == doc.id || (!!session && roleMay(await dir.access(whoOf(session), doc), "open"));
   if (!seen) return { off: NOT_ON, unseen: true };
   const [enabled, budget, models] = await Promise.all([
     dir.config.get("document_llm_api"),

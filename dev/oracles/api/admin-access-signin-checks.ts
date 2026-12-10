@@ -1,7 +1,7 @@
 // The Access page's Sign-in choice as it is rendered, for dev/oracles/api/admin-pages-laws.ts.
 // Pure helpers — never calls defineOracle().
 
-import { accessPage, accessRows } from "../../../server/admin/access.ts";
+import { accessOrgRows, accessPage, accessRows } from "../../../server/admin/access.ts";
 import { adminsRows, adminsSection, peopleList, peopleRows } from "../../../server/admin/users.ts";
 import { Directory, LOCAL_DEFAULTS, SIGN_IN_KEY } from "../../../server/directory/index.ts";
 import { toWeb } from "../../../server/http.ts";
@@ -45,6 +45,26 @@ async function liveRowsAreThePages(
   return null;
 }
 
+/**
+ * With single sign-on the Organization name is on the Access page (`body`) with it, in its words there, and its live
+ * row is the page's row: null, else what differs.
+ */
+export async function gateOrgName(platform: Platform, body: string): Promise<CheckResult | null> {
+  for (const want of [
+    `<ol class="rows settings org-name" data-settings data-live-kind="setting" data-live-view="access-org"`,
+    `<p class="desc">Optional label for Share dialogs (defaults to “Everyone on this server”)</p>`,
+    `id="set-organization_name" aria-label="Organization name" data-kind="text" placeholder="Everyone on this server"`,
+    // (And no switch for reading signed out: the gate stops everyone who isn't signed in.)
+    `<p class="desc">This server&#39;s SSO gate requires sign-in on every document</p></div>\n    <div class="value"><span class="unit">Blocked by SSO</span></div>`,
+  ])
+    if (!body.includes(want)) return fail(`gate accessPage: missing ${want}`);
+  if (body.includes("defaults to your group name")) return fail("gate accessPage: the Organization name in a group's words");
+  if (body.includes(`id="signed-out-links"`)) return fail("gate accessPage: a switch for reading signed out");
+  const row = (await accessOrgRows(platform, session, ["setting:organization_name"], ROOT))["setting:organization_name"];
+  if (!row || !body.includes(row.html.trim())) return fail("gate mode: the Organization name's live row is not the page's row");
+  return null;
+}
+
 /** A server with these sign-in providers, ada its admin and carol a listed user. `locked`: what the deploy fixes. */
 async function withProviders<T>(
   providers: string[],
@@ -78,11 +98,66 @@ export async function checkSignInChoice(): Promise<CheckResult> {
     // Sharing, on a server with its own sign-in: the setting's own words, and a switch that works.
     if (
       !page.includes(
-        `title="public_sharing">Users can share via link</label><p class="desc">Allow users to share with unguessable /s/ links, and to let anyone open a document at its address, signed in or not; turning this off deletes all existing share links</p>`
+        `title="public_sharing">Users can share via link</label><p class="desc">Allow users to share with unguessable /s/ links; turning this off deletes all existing share links</p>`
       ) ||
       !/<input type="checkbox" role="switch" id="public-sharing"( checked)?><span class="track"/.test(page)
     )
       return fail("the sharing switch says what it does, and is not fixed");
+
+    // The Organization name is with the group that it names, under that option alone; it saves as a setting's row
+    // does, and an open page's row is the row a reload shows, with what was set meanwhile. For an admin only.
+    const named = `<label class="key" for="set-organization_name" title="organization_name">Organization name</label>`;
+    for (const want of [
+      `<ol class="rows settings org-name" data-settings data-live-kind="setting" data-live-view="access-org"`,
+      `data-key="organization_name" data-control="typed" data-live="setting:organization_name" data-sort="0"`,
+      named,
+      `<p class="desc">Shown in Share dialogs (defaults to your group name)</p>`,
+      `id="set-organization_name" aria-label="Organization name" data-kind="text" placeholder="example.com"`,
+    ])
+      if (!group.includes(want)) return fail(`the group's option has the Organization name: ${want}`);
+    if (page.split(named).length != 2) return fail("the Organization name is on the page once, under the group");
+    await s.dir.config.set(admin, "organization_name", "Example <Org>");
+    const orgRows = await accessOrgRows(s.platform, session, ["setting:organization_name", "setting:public_sharing"], ROOT);
+    const orgRow = orgRows["setting:organization_name"];
+    if (Object.keys(orgRows).length != 1 || !orgRow || orgRow.sort != 0 || !orgRow.html.includes(`value="Example &lt;Org&gt;"`))
+      return fail(`the Organization name's live row has what was set, and no other row: ${JSON.stringify(orgRows)}`);
+    if (!choice(await toWeb(await accessPage(s.platform, session)).text(), "group").includes(orgRow.html.trim()))
+      return fail("the Organization name's live row is the page's row");
+    if (Object.keys(await accessOrgRows(s.platform, session, ["setting:public_sharing"], ROOT)).length)
+      return fail("the Organization name's view answers no other setting");
+    const carols = await accessOrgRows(
+      s.platform,
+      { login: "carol", name: "Carol", admin: false },
+      ["setting:organization_name"],
+      ROOT
+    ).then(
+      () => "answered",
+      (e: Error) => e.constructor.name
+    );
+    if (carols != "NotAllowed") return fail(`the Organization name's live row is an admin's only: ${carols}`);
+
+    // The switch for reading signed out shows what is set, and works only while users share by link: off and disabled
+    // else, whatever was set, and it says why. (Its live row, which the page's row is.)
+    const stored = (key: string, on: boolean) =>
+      s.sql.run(`INSERT OR REPLACE INTO server_config (key, value, updated, updated_by) VALUES ('${key}', '${on}', 1, 'ada')`);
+    const says = "View only without signing in; commenting and editing always require sign-in";
+    for (const [sharing, set, attrs, state, desc] of [
+      [true, true, " checked", "On", says],
+      [true, false, "", "Off", says],
+      [false, true, " disabled", "Off", "Disabled while link sharing is off"],
+    ] as const) {
+      await stored("public_sharing", sharing);
+      await stored("signed_out_links", set);
+      const row = (await accessRows(s.platform, session, ["setting:signed_out_links"], ROOT))["setting:signed_out_links"]?.html ?? "";
+      for (const want of [
+        `title="signed_out_links">People who aren&#39;t signed in can open share links</label><p class="desc">${desc}</p>`,
+        `id="signed-out-links"${attrs}><span class="track" aria-hidden="true"></span><span class="state" aria-hidden="true">${state}</span>`,
+      ])
+        if (!row.includes(want)) return fail(`signed-out reading, link sharing ${sharing}, set ${set}: no ${want} in ${row}`);
+      s.dir.config.forget();
+      if (!(await toWeb(await accessPage(s.platform, session)).text()).includes(row))
+        return fail(`signed-out reading, link sharing ${sharing}, set ${set}: the live row is not the page's row`);
+    }
 
     const people = await peopleList(s.platform, session);
     const admins = await adminsSection(s.platform, session);

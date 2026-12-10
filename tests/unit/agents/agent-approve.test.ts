@@ -18,7 +18,7 @@ test("every admin operation that changes the server asks first, and no read does
   }
 });
 
-test("the agent's tools ask for a delete, a share with anyone and a revoke, in words; other calls run at once", async () => {
+test("the agent's tools ask for a delete, a share with everyone and a revoke, in words; other calls run at once", async () => {
   const dir = new Directory(memory(), { admins: ["root"] });
   const root = { dir, who: { login: "root", admin: true } };
   const tools = agentTools(await toolsFor(root, true), root);
@@ -26,24 +26,24 @@ test("the agent's tools ask for a delete, a share with anyone and a revoke, in w
   expect(asks("documents", { op: "delete_document", document: "/root/notes" })).toBe("Delete /root/notes for good");
   expect(asks("documents", { op: "delete_document" })).toBe("Delete the document open on the page for good");
   expect(asks("documents", { op: "share_document", document: "/root/notes", login: "*", role: "viewer" })).toBe(
-    "Share /root/notes with anyone who has the link (viewer)"
+    "Share /root/notes with everyone who can sign in to this server (viewer)"
   );
   expect(asks("documents", { op: "revoke", token: "tok_1" })).toBe("Revoke the token tok_1");
   expect(asks("settings", { op: "set_setting", key: "public_sharing", value: true })).toBe(
     "Set the server's setting public_sharing to true"
   );
-  // Turning public sharing off deletes every share link at one click: the question says so, by either tool.
+  // Turning link sharing off deletes every share link at one click: the question says so, by either tool.
   expect(asks("settings", { op: "set_setting", key: "public_sharing", value: false })).toBe(
-    "Set the server's setting public_sharing to false: this deletes every share link, and a document shared with anyone no longer opens at its address"
+    "Set the server's setting public_sharing to false: this deletes every share link"
   );
   expect(asks("people", { op: "set_access", action: "public", on: false })).toBe(
-    "Turn public sharing off for the whole server: this deletes every share link, and a document shared with anyone no longer opens at its address"
+    "Turn link sharing off for the whole server: this deletes every share link"
   );
-  expect(asks("people", { op: "set_access", action: "public", on: true })).toBe("Turn public sharing on for the whole server");
+  expect(asks("people", { op: "set_access", action: "public", on: true })).toBe("Turn link sharing on for the whole server");
   // The special logins in another spelling ask as they do, and a reset of the share link asks as a reset.
   for (const login of ["@*", " *"])
     expect(asks("documents", { op: "share_document", document: "/root/notes", login, role: "viewer" })).toBe(
-      "Share /root/notes with anyone who has the link (viewer)"
+      "Share /root/notes with everyone who can sign in to this server (viewer)"
     );
   for (const login of ["/s", " /S", "@/s"]) {
     expect(asks("documents", { op: "share_document", document: "/root/notes", login, role: "editor" })).toBe(

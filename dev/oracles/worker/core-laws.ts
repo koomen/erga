@@ -5,15 +5,16 @@
 //   2. `worker.core.d1-directory-and-grants`: sqlOn counting + slow-query logging + batch aggregation,
 //      secretsKey resolution, directoryOf memoization/locks/callbacks/news/fallback, and grantsOf
 //      revocation eviction (`worker/d1.ts`). Through the Worker's own directory: who may get a share where everyone
-//      may sign in (local development only), a public view kept a moment ago that stops when an admin turns public
-//      sharing off, where a new API key is checked, and that a removed document's object is not woken.
+//      may sign in (local development only), a view by a share with everyone on the server, kept a moment ago, that is
+//      asked again when an admin changes link sharing and stops when anyone may sign in (never opened signed out), where
+//      a new API key is checked, and that a removed document's object is not woken.
 //
 // Survivors: all 52 faults that gaps.ts plants in worker/d1.ts are caught.
 
 import { Arbitrary, Schema } from "effect";
 import { SANDBOX_MAIN } from "../../../document/api/page-api.ts";
 import type { Directory } from "../../../server/directory/index.ts";
-import { locating, viewPublic } from "../../../server/documents/view.ts";
+import { locating, viewAddress, viewPublic } from "../../../server/documents/view.ts";
 import { runOn } from "../../../server/http.ts";
 import type { Grants } from "../../../server/identity/index.ts";
 import type { Platform } from "../../../server/platform.ts";
@@ -381,9 +382,15 @@ interface D1Obs {
   hostHeard: string[];
   /** Where a new API key was checked. */
   keyCheckedAt: string[];
-  /** A signed-out view of the public document, five times: its status (null: not served), and how often its object was asked by then. */
-  publicViews: (number | null)[];
+  /**
+   * Bob's view, signed in, of the document shared with everyone on the server (he has no share of his own), five
+   * times: its status, and how often its object was asked by then.
+   */
+  everyoneViews: number[];
   hostAsked: number[];
+  /** The same document for someone who isn't signed in, while users may share by link: null (not served), and its object not asked. */
+  signedOutView: number | null;
+  signedOutAsked: number;
 }
 
 const DEV_ORIGIN = "http://127.0.0.1:4321";
@@ -413,9 +420,12 @@ function modelD1(c: D1Case): D1Obs {
       `root:owner,*:viewer${stranger}`,
     ],
     keyCheckedAt: [local ? `${DEV_ORIGIN}/__providers/openai` : "https://api.openai.com/v1/models"],
-    // Kept after the first; another setting leaves it; open sign-in asks again; public sharing off stops it.
-    publicViews: [200, 200, 200, 200, null],
-    hostAsked: [1, 1, 1, 2, 2],
+    // Kept after the first; another setting leaves it; link sharing off asks again, and the share with everyone is
+    // no link: it stands; anyone may sign in asks again, and stops it.
+    everyoneViews: [200, 200, 200, 200, 403],
+    hostAsked: [1, 1, 1, 2, 3],
+    signedOutView: null,
+    signedOutAsked: 0,
   };
 }
 
@@ -609,8 +619,9 @@ async function runD1(c: D1Case): Promise<D1Obs> {
   await dir.share(root, "doc-d1-1", "bob", null);
   await dir.share(root, "doc-d1-1", "*", "viewer");
 
-  // The document is public now. Someone signed out views it through the page's route; its object says it is quiet, so
-  // the answer is kept for a while. A change of public sharing or of open sign-in ends what was kept, at once.
+  // The document is shared with everyone on the server now. Bob (signed in, with no share of his own) views it through
+  // the page's route; its object decides by the directory's rule and says it is quiet, so the answer is kept for a
+  // while. A change of link sharing or of who may sign in ends what was kept, at once.
   let asked = 0;
   const background: Promise<unknown>[] = [];
   const viewPlatform = {
@@ -622,30 +633,38 @@ async function runD1(c: D1Case): Promise<D1Obs> {
     pagesDomain: () => "pages.example.com",
     directory: dir,
     docs: {
-      view: async () => {
+      view: async (id: string, who: { login: string } | null) => {
         asked++;
-        return { role: "viewer", ver: "v1", file: "index.html", canonical: "", quiet: true };
+        return { role: await dir.access(who, { id, owner: "root" }), ver: "v1", file: "index.html", canonical: "", quiet: true };
       },
     },
     edge: { background: (p: Promise<unknown>) => void background.push(p) },
   } as unknown as Platform;
-  const publicViews: (number | null)[] = [];
+  const url = new URL("https://d1.example.com/root/doc-one");
+  // Nobody reads it signed out, also while users may share by link: the document's object is not asked.
+  const signedOut = await runOn(
+    viewPublic("root", "doc-one", "", locating(viewPlatform, url, "root", "doc-one")),
+    new Request(url),
+    viewPlatform
+  );
+  const signedOutView = signedOut?.status ?? null;
+  const signedOutAsked = asked;
+  const everyoneViews: number[] = [];
   const hostAsked: number[] = [];
-  const viewSignedOut = async () => {
-    const url = new URL("https://d1.example.com/root/doc-one");
+  const viewAsBob = async () => {
     const located = locating(viewPlatform, url, "root", "doc-one");
-    const answer = await runOn(viewPublic("root", "doc-one", "", located), new Request(url), viewPlatform);
-    publicViews.push(answer?.status ?? null);
-    hostAsked.push(asked);
+    const answer = await runOn(viewAddress({ login: "bob", name: "Bob" }, "root", "doc-one", "", located), new Request(url), viewPlatform);
+    everyoneViews.push(answer.status);
+    hostAsked.push(asked - signedOutAsked);
   };
-  await viewSignedOut();
-  await viewSignedOut();
+  await viewAsBob();
+  await viewAsBob();
   await dir.config.set(root, "feedback", !(await dir.config.get("feedback")));
-  await viewSignedOut();
-  await dir.config.set(root, "sign_in", "anyone");
-  await viewSignedOut();
+  await viewAsBob();
   await dir.config.set(root, "public_sharing", false);
-  await viewSignedOut();
+  await viewAsBob();
+  await dir.config.set(root, "sign_in", "anyone");
+  await viewAsBob();
   await Promise.all(background);
 
   // A removed document has nobody's permissions: what was decided about it goes, and its object is not woken for it.
@@ -682,8 +701,10 @@ async function runD1(c: D1Case): Promise<D1Obs> {
     strangerShare,
     hostHeard,
     keyCheckedAt,
-    publicViews,
+    everyoneViews,
     hostAsked,
+    signedOutView,
+    signedOutAsked,
   };
 }
 
@@ -732,7 +753,7 @@ defineOracle({
   law: {
     id: "worker-core-d1-directory-and-grants-invariants",
     statement:
-      "sqlOn counts all/run/batch under tallied('db'), logs slow queries >=500 ms (summing batch duration and taking max attempts >=1, even on throws); secretsKey trims SECRETS_KEY else falls back to local:<SESSION_SECRET> only when both ERGA_LINK_SECRET and DEV_LOGIN are set; directoryOf memoizes per DB, locks SERVER_CONFIG and, over it, sign_in_days to the days of a front's session (SSO), applies DEV_LOGIN bootstrap/local/defaults, pushes non-empty permissions to documentOf and none for a removed document, publishes news to the hub named news, checks trimmed fallback keys, lets a share go to a stranger only in local development, checks a new API key with its provider (the dev stand-in only with DEV_LOGIN), and ends kept public views when public_sharing or anyone_sign_in changes, and for no other setting; grantsOf evicts lowercased AGENTS DO on grant revocation.",
+      "sqlOn counts all/run/batch under tallied('db'), logs slow queries >=500 ms (summing batch duration and taking max attempts >=1, even on throws); secretsKey trims SECRETS_KEY else falls back to local:<SESSION_SECRET> only when both ERGA_LINK_SECRET and DEV_LOGIN are set; directoryOf memoizes per DB, locks SERVER_CONFIG and, over it, sign_in_days to the days of a front's session (SSO), applies DEV_LOGIN bootstrap/local/defaults, pushes non-empty permissions to documentOf and none for a removed document, publishes news to the hub named news, checks trimmed fallback keys, lets a share go to a stranger only in local development, checks a new API key with its provider (the dev stand-in only with DEV_LOGIN), and ends a kept view when public_sharing or sign_in changes, and for no other setting: a view by a share with everyone on the server stands when link sharing goes off and stops once anyone may sign in, and nobody has it signed out; grantsOf evicts lowercased AGENTS DO on grant revocation.",
     authority: "worker/d1.ts",
   },
   arbitrary: Arbitrary.schema(D1CaseSchema),
@@ -763,6 +784,25 @@ defineOracle({
       history: "d1-prod-alb-slow-with-fallback",
       corrupt: (trace) =>
         trace.map((o) => (o.checkpoint == "d1" ? { ...o, value: { ...(o.value as D1Obs), grantsRevokeEvictsOk: false } } : o)),
+    },
+    {
+      // Anyone may sign in now: the view kept from before, by the share with everyone, is served no more.
+      name: "kept-everyone-view-served-once-anyone-signs-in-caught",
+      law: "worker-core-d1-directory-and-grants-invariants",
+      history: "d1-no-secrets-key-no-dev",
+      corrupt: (trace) =>
+        trace.map((o) =>
+          o.checkpoint == "d1"
+            ? { ...o, value: { ...(o.value as D1Obs), everyoneViews: [200, 200, 200, 200, 200], hostAsked: [1, 1, 1, 2, 2] } }
+            : o
+        ),
+    },
+    {
+      name: "everyone-share-served-signed-out-caught",
+      law: "worker-core-d1-directory-and-grants-invariants",
+      history: "d1-no-secrets-key-no-dev",
+      corrupt: (trace) =>
+        trace.map((o) => (o.checkpoint == "d1" ? { ...o, value: { ...(o.value as D1Obs), signedOutView: 200, signedOutAsked: 1 } } : o)),
     },
   ],
 });

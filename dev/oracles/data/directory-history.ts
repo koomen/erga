@@ -15,6 +15,7 @@ import {
   toyJoin,
   toyMayJoin,
   toyMaySignIn,
+  toyOrg,
   toySetGroup,
   toySharing,
   toySignIn,
@@ -148,6 +149,12 @@ const mayNow = (d: ToyDir) => ({ carolMay: toyMaySignIn(d, "carol"), bobMay: toy
 
 const DEE = { login: "dee", email: "dee@example.com", groups: ["workspace:example.com"] };
 
+/**
+ * Someone signed in with no permission of their own on any document (no history shares with them): what a share with
+ * everyone gives them is all they have.
+ */
+export const STRANGER = "zed";
+
 /** How every other invite is made: by the admin's agent. */
 export const VIA = "their admin agent";
 
@@ -190,7 +197,7 @@ export function modelDirectory(plan: DirHistory): { steps: unknown[] } {
       steps.push({
         ok: r === true,
         why: r === true ? null : r,
-        isPublic: toySharing(d) && (d.perms.get(op.id)?.has("*") ?? false),
+        everyone: toyDirRole(d, { login: STRANGER }, op.id),
         with: [...(d.perms.get(op.id)?.keys() ?? [])].sort(),
       });
       if (!waited && d.invited.has(DEE.email)) inviter = { by: op.caller, via: null };
@@ -252,11 +259,14 @@ export function dirReaches(plan: DirHistory): Set<string> {
       const found = toyDirLocate(d, op.owner, op.seg);
       if (found?.via === "history") r.add("slug-history-redirect");
     } else if (op.t === "signIn") {
+      // A share with everyone that someone signed in read by, and reads by no more: anyone may sign in now.
+      const read = () => [...d.docs.keys()].some((id) => toyDirRole(d, { login: STRANGER }, id) !== null);
+      const before = read();
       signInChanged(() => (d.signIn = op.rule));
+      if (before && !read() && !toyOrg(d)) r.add("everyone-gated-by-sign-in");
+      if (!before && read() && [...d.perms.values()].some((pm) => pm.has("*"))) r.add("everyone-counts-again");
     } else if (op.t === "setPublicSharing") {
-      const wasSharing = toySharing(d);
       d.publicSharing = op.on;
-      if (wasSharing && !toySharing(d)) r.add("public-link-gated");
     } else if (op.t === "group") {
       const had = d.group;
       signInChanged(() => toySetGroup(d, op.kind, normalizeRuleVal(op.kind, op.value)));
@@ -275,6 +285,9 @@ export function dirReaches(plan: DirHistory): Set<string> {
       const known = op.target.includes("@") && d.emails.has(op.target.toLowerCase());
       const invitedAdmin = d.invited.get(op.target.toLowerCase()) === "admin";
       const done = toyDirShare(d, { login: op.caller }, op.id, op.target, op.role, op.add === true);
+      // Where anyone may sign in there is no "everyone on this server" to share with: the owner is refused.
+      if (done === "other" && op.target === "*" && op.role && !toyOrg(d) && d.perms.get(op.id)?.get(op.caller) === "owner")
+        r.add("everyone-refused-while-anyone-signs-in");
       if (done === true && op.role && op.target.includes("@")) r.add(known ? "email-to-account" : "email-waits");
       if (done === "ambiguous") r.add("email-ambiguous");
       if (done === true && op.add) r.add("admin-lets-in");
@@ -364,9 +377,9 @@ export const DIR_CONSTRUCTED: { name: string; enters: string[]; build: () => Dir
     }),
   },
   {
-    name: "public-sharing-group-rules-and-uncapped-roles",
+    name: "everyone-share-group-rules-and-uncapped-roles",
     enters: [
-      "public-link-gated",
+      "everyone-gated-by-sign-in",
       "group-rule-admission",
       "user-keeps-doc-role",
       "only-doc-isolated",
@@ -380,9 +393,10 @@ export const DIR_CONSTRUCTED: { name: string; enters: string[]; build: () => Dir
         { t: "add", id: "doc00002", owner: "bob", title: "Beta" },
         { t: "check", who: "bob", onlyDoc: null, id: "doc00002" },
         { t: "check", who: "alice", onlyDoc: "doc00002", id: "doc00001" },
-        { t: "setPublicSharing", on: true },
+        // A share with everyone is no link: made while users may not share by link, and the same after they may.
         { t: "share", caller: "alice", id: "doc00001", target: "*", role: "viewer" },
-        { t: "setPublicSharing", on: false },
+        { t: "check", who: "bob", onlyDoc: null, id: "doc00001" },
+        { t: "setPublicSharing", on: true },
         // Carol's Workspace is the group, and she stays out while the listed people sign in; under the group she
         // is in and Bob (listed, in no group) is out.
         { t: "group", kind: "workspace", value: "example.com" },
@@ -390,8 +404,33 @@ export const DIR_CONSTRUCTED: { name: string; enters: string[]; build: () => Dir
         { t: "share", caller: "alice", id: "doc00001", target: "carol", role: "editor" },
         { t: "check", who: "carol", onlyDoc: null, id: "doc00001" },
         { t: "group", kind: "github_org", value: "acme" },
+        // Anyone may sign in: the share with everyone gives Bob nothing now.
         { t: "signIn", rule: "anyone" },
-        { t: "group", kind: "workspace", value: "example.com" },
+        { t: "check", who: "bob", onlyDoc: null, id: "doc00001" },
+      ],
+    }),
+  },
+  {
+    // Where anyone may sign in a share with everyone is refused (taking one away is not); one made before counts
+    // nothing there and is kept, and counts again under the list and under a group, with the role it has then.
+    name: "everyone-share-while-anyone-signs-in",
+    enters: ["everyone-refused-while-anyone-signs-in", "everyone-gated-by-sign-in", "everyone-counts-again"],
+    build: () => ({
+      ops: [
+        { t: "add", id: "doc00001", owner: "alice", title: "Alpha" },
+        { t: "signIn", rule: "anyone" },
+        { t: "share", caller: "alice", id: "doc00001", target: "*", role: "viewer" },
+        { t: "signIn", rule: "people" },
+        { t: "share", caller: "alice", id: "doc00001", target: "*", role: "editor" },
+        { t: "check", who: "bob", onlyDoc: null, id: "doc00001" },
+        { t: "signIn", rule: "anyone" },
+        { t: "check", who: "bob", onlyDoc: null, id: "doc00001" },
+        { t: "share", caller: "alice", id: "doc00001", target: "*", role: "commenter" },
+        { t: "signIn", rule: "group" },
+        { t: "check", who: "bob", onlyDoc: null, id: "doc00001" },
+        { t: "signIn", rule: "anyone" },
+        { t: "share", caller: "alice", id: "doc00001", target: "*", role: null },
+        { t: "signIn", rule: "people" },
       ],
     }),
   },

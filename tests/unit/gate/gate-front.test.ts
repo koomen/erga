@@ -350,7 +350,7 @@ test("documents on another site: no warm hand-off frame, no accept preconnect, a
   expect(/"worker":(true|false)/.exec(await pf.text())?.[1]).toBe("true");
 });
 
-test("behind a gate, the share dialogs say anyone who can sign in to this server instead of signed in or not", async () => {
+test("behind a gate or not, the Share dialog's row for everyone on the server waits hidden for its answer, and no page says signed in or not", async () => {
   const { s, ask } = await behindGate();
   const admin = { login: "tester", admin: true };
   await s.dir.config.set(admin, "usernames", "email");
@@ -358,26 +358,26 @@ test("behind a gate, the share dialogs say anyone who can sign in to this server
   await s.dir.users.setRole(admin, "ada", "admin");
   const accessHtml = await (await ask("/admin/access", ADA)).text();
   expect(accessHtml).toContain("Users can share via link");
-  expect(accessHtml).toContain('id="public-sharing" data-gated="1"');
-  // Live-updated setting row on /admin/access keeps the gated mark too.
+  // The live-updated setting row on /admin/access.
   const liveAccess = (await (await ask("/api/news/rows?view=access&keys=setting:public_sharing", ADA)).json()) as {
     rows: Record<string, { html: string } | null>;
   };
   expect(liveAccess.rows["setting:public_sharing"]?.html).toContain("Users can share via link");
-  expect(liveAccess.rows["setting:public_sharing"]?.html).toContain('id="public-sharing" data-gated="1"');
   const docsHtml = await (await ask("/documents", ADA)).text();
-  expect(docsHtml).toContain("Anyone who can sign in to this server, at the document's address");
-  // (The address's row; the page's script has the words for a server with no gate too.)
-  expect(/<label class="who" for="share-anyone">[\s\S]*?<\/label>/.exec(docsHtml)?.[0]).not.toContain("signed in or not");
+  // (The organization's row: its name and its line come with ls's answer, client/common/share-list.ts.)
+  const orgRow = /<div class="share-row" hidden>[\s\S]*?<label class="who" for="share-org"><span><\/span><small><\/small><\/label>/;
+  expect(docsHtml).toMatch(orgRow);
+  expect(docsHtml).toContain("Everyone who can sign in to this server can ");
+  expect(docsHtml).not.toContain("signed in or not");
   const docLoc = (await ask("/new", ADA)).headers.get("location")!;
   const editorHtml = await (await ask(docLoc, ADA)).text();
   expect(editorHtml).toContain('<meta name="erga-share" content="owner">');
-  expect(editorHtml).toContain('<meta name="erga-gated" content="1">');
-  // Without a gate (OAuth mode): signed in or not.
+  expect(editorHtml).not.toContain("erga-gated");
+  // Without a gate (OAuth mode): the same row and words.
   const open = app();
   const openAccess = await (await open.fetch("http://127.0.0.1/admin/access")).text();
   expect(openAccess).toContain("Users can share via link");
-  expect(openAccess).not.toContain('data-gated="1"');
   const openDocs = await (await open.fetch("http://127.0.0.1/documents")).text();
-  expect(openDocs).toContain("Anyone can view at the document's address, signed in or not");
+  expect(openDocs).toMatch(orgRow);
+  expect(openDocs).not.toContain("signed in or not");
 });

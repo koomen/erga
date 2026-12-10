@@ -124,6 +124,11 @@ export const makeToyDir = () => ({
 export type ToyDir = ReturnType<typeof makeToyDir>;
 export type ToySignIn = "anyone" | "group" | "people";
 export const toySharing = (d: ToyDir) => d.publicSharing;
+/**
+ * Whether not everyone may sign in (a group, the list or single sign-on decides): only then is a share with everyone
+ * ("*") made, and only then it counts. Whether users may share by link (toySharing) says nothing of it.
+ */
+export const toyOrg = (d: ToyDir) => d.sso || d.signIn !== "anyone";
 /** The rule that is in effect: with single sign-on, anyone the organization admits. */
 export const toySignIn = (d: ToyDir): ToySignIn => (d.sso ? "anyone" : d.signIn);
 /**
@@ -178,7 +183,8 @@ export function toyDirRole(d: ToyDir, who: { login: string; onlyDoc?: string } |
   const pm = d.perms.get(id);
   if (!pm) return null;
   const own = pm.get(who.login) ?? null;
-  const any = toySharing(d) ? (pm.get("*") ?? null) : null;
+  // Everyone's share is for whoever is signed in, while not everyone may sign in; kept, and counting nothing, else.
+  const any = toyOrg(d) ? (pm.get("*") ?? null) : null;
   return own && any ? (ROLE_RANK[own] >= ROLE_RANK[any] ? own : any) : (own ?? any);
 }
 /**
@@ -244,7 +250,10 @@ export function toyJoin(d: ToyDir, login: string, email: string, groups: string[
  * list lets someone else in, so there is no offer); or another refusal.
  */
 export type ShareWhy = "invalid" | "ambiguous" | "no-user" | "no-access" | "no-access-offer" | "other";
-/** A share of a username or an email (its account's, or waiting under the address where it may join), or "*". */
+/**
+ * A share of a username or an email (its account's, or waiting under the address where it may join), or "*": everyone
+ * who can sign in, refused while anyone may (taking one away is never refused).
+ */
 export function toyDirShare(
   d: ToyDir,
   who: { login: string; onlyDoc?: string },
@@ -278,7 +287,7 @@ export function toyDirShare(
     target = login ?? t;
   }
   if (target === doc.owner) return "other";
-  if (target === "*" && role !== null && !toySharing(d)) return "other";
+  if (target === "*" && role !== null && !toyOrg(d)) return "other";
   if (role === null) d.perms.get(id)!.delete(target);
   else d.perms.get(id)!.set(target, role);
   return true;

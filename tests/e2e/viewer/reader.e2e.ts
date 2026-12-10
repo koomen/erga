@@ -509,7 +509,9 @@ journey("a reader opens a document with several pages", () => {
     expect([edit.left.l, edit.left.t, edit.left.b]).toEqual([atRest.left.l, atRest.left.t, atRest.left.b]);
   });
 
-  test("a reader always has Erga's bars, as an editor has; a reader and someone signed out have the buttons that apply to them in the owner's places", async () => {
+  test("a reader always has Erga's bars, as an editor has; a reader and someone signed out have the buttons that apply to them in the owner's places", async ({
+    tab,
+  }) => {
     await page.setViewportSize({ width: 1200, height: 760 });
     const share = (args: object) => runTool(s.root, "share_document", { document: doc.id, ...args });
     expect((await share({ login: "*", role: "viewer" })).ok).toBe(true);
@@ -531,11 +533,14 @@ journey("a reader opens a document with several pages", () => {
     expect(reader.glass).toEqual([GLASS, GLASS]);
     expect(Object.keys(reader.parts)).toEqual(["left", "right", "brand", "new", "full", "agent", "documents", "me"]);
     for (const part of ["brand", "agent", "documents", "me"] as const) expect(reader.parts[part], part).toEqual(owner[part]);
-    // Signed out: the breadcrumbs are Erga › the document; the sign-in circle where the avatar is.
+    // Signed out, by its share link (where the admin lets that): the breadcrumbs are Erga › the document; the sign-in
+    // circle where the avatar is.
     const cookie = `erga_signed_out_${new URL(s.root).port}`;
+    expect((await runTool(s.root, "set_access", { action: "signed_out", on: true })).ok).toBe(true);
+    const link = (await share({ login: "/s", role: "viewer" })).result.link as string;
     await page.context().addCookies([{ name: cookie, value: "1", url: s.root }]);
     try {
-      await page.goto(doc.address);
+      await page.goto(link);
       await expect.poll(async () => (await styled(page))?.h1).toBe("Field guide");
       const out = await bars(page, "view");
       expect(out.glass).toEqual([GLASS, GLASS]);
@@ -546,7 +551,11 @@ journey("a reader opens a document with several pages", () => {
         await page.evaluate(() => [...document.querySelectorAll(".erga-crumbs > :not(.erga-sep)")].map((e) => e.textContent!.trim()))
       ).toEqual(["Erga", "Field guide"]);
     } finally {
-      await page.context().clearCookies({ name: cookie });
+      await page.context().clearCookies();
+      // (The link's page asks ls first, as someone signed in: signed out that is a 401, and then the link opens it.)
+      tab.errors.splice(0, tab.errors.length, ...tab.errors.filter((e) => !/status of 401/.test(e)));
+      expect((await share({ login: "/s", role: "none" })).ok).toBe(true);
+      expect((await runTool(s.root, "set_access", { action: "signed_out", on: false })).ok).toBe(true);
     }
   });
 

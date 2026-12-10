@@ -62,8 +62,9 @@ export interface Who {
   grant?: string;
 }
 /**
- * The login a permission for anyone with the link is under: anyone signed in, and people who aren't signed in too (as
- * viewers). It counts only while the server lets users share publicly (Directory.sharing).
+ * The login a permission for everyone on this server is under: whoever is signed in. It counts only while not
+ * everyone may sign in (Directory.org: a group, a list of people or single sign-on decides), so on a server that lets
+ * anyone sign in it gives nothing. Nobody reads by it signed out.
  */
 export const ANYONE = "*";
 /**
@@ -82,9 +83,12 @@ export const shareLogin = (typed: unknown): string =>
     .replace(/^@/, "");
 /** Whether a permission's login is a person's (a username, or an address that waits), not anyone's or the share link's. */
 export const isPerson = (login: string) => login != ANYONE && login != LINK;
-/** What sharing with anyone with the link answers while the server doesn't let users share publicly (/admin/access). */
+/** What a share link answers while the server doesn't let users share by link (/admin/access). */
 export const NO_LINK_SHARING =
-  "Public sharing is off on this server: a document can't be shared with anyone with the link. Share it with people by their login. An admin can turn public sharing on, on the Access page.";
+  "Link sharing is off on this server: a document has no share link. Share it with people by their login. An admin can turn link sharing on, on the Access page.";
+/** What a share with everyone answers on a server where anyone may sign in. */
+export const NO_ORGANIZATION =
+  "This server lets anyone sign in, so a document can't be shared with everyone on it. Share it with people by their login, or by its share link.";
 
 /** A row some open pages show changed: its key ("doc:<id>"), and who may see it ("admins": every admin). server/news/ carries it. */
 export interface News {
@@ -92,7 +96,7 @@ export interface News {
   to: readonly string[] | "admins";
 }
 
-/** One person's (or anyone's, "*"; or the share link's, "/s") permission on a document. */
+/** One person's (or everyone's who can sign in, "*"; or the share link's, "/s") permission on a document. */
 export interface Permission {
   login: string;
   role: Role;
@@ -151,7 +155,7 @@ export interface NewDoc {
   modified?: number | null;
   expires?: number | null;
   scratch?: boolean;
-  /** A role for anyone who has the link, from the start (local development's documents on disk). */
+  /** A role for everyone on this server, from the start (local development's documents on disk). */
   everyone?: Grant;
   /** How many pages it starts with; left for its object to count as it opens, if not given. */
   pages?: number;

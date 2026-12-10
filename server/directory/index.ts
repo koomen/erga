@@ -21,4 +21,5 @@ export * from "./lists.ts";
 export * from "./requests.ts";
 export * from "./people.ts";
 export * from "./settings.ts";
+export { organizationOf } from "./sharee.ts";
 export * from "./users.ts";

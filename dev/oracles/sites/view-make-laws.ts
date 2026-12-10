@@ -2,6 +2,7 @@
 // Owns: server/documents/view.ts, server/documents/make.ts.
 
 import { Arbitrary, Schema } from "effect";
+import { HOME_OWNER, HOME_SLUG } from "../../../document/model/names.ts";
 import { Directory } from "../../../server/directory/index.ts";
 import { makeDoc, newDoc, scratchDoc, startingFiles, templateFiles } from "../../../server/documents/make.ts";
 import { FILE } from "../../../server/documents/pages-origin.ts";
@@ -10,6 +11,7 @@ import { runOn, toWeb } from "../../../server/http.ts";
 import { BUILD_HEADER, CHECK_HEADER } from "../../../server/live.ts";
 import { OWN_ACCOUNT, TEMPLATES } from "../../../server/pages/index.ts";
 import type { Platform, Session } from "../../../server/platform.ts";
+import { signed } from "../../../server/signed.ts";
 import { memory } from "../../../tests/helpers/memory-sql.ts";
 import { defineOracle, differs, pass, violation } from "../index.ts";
 import { MAKE_CHECK_CASES, type MakeCheckCase, runMakeCheckCase } from "./make-checks.ts";
@@ -61,10 +63,11 @@ const con = <H>(name: string, build: () => H) => ({ name, bases: 1, enters: [] a
 const ViewPlanSchema = Schema.Struct({
   scenario: Schema.Literals([
     "cachedHitEdgeAndPerCallerIsolation",
-    "publicThenForgetAll",
+    "homepageKeptThenForgetAll",
+    "linkReaderNeverKept",
     "inFlightRevocationPerDocAndGlobal",
     "rawPdfInlineVsSvgSandbox",
-    "rawPublicFile",
+    "rawSignedOutFile",
     "canonicalRedirectAndTrailingSlash",
     "refused403WithAskState",
     "missingDocAndMissingPage404",
@@ -95,10 +98,11 @@ defineOracle<ViewPlan, ViewPlan, null>({
     runs: 25,
     constructed: [
       con("cached-hit-edge-and-per-caller", () => ({ scenario: "cachedHitEdgeAndPerCallerIsolation" })),
-      con("public-and-forget-all", () => ({ scenario: "publicThenForgetAll" })),
+      con("homepage-kept-and-forget-all", () => ({ scenario: "homepageKeptThenForgetAll" })),
+      con("link-reader-never-kept", () => ({ scenario: "linkReaderNeverKept" })),
       con("in-flight-revocation-per-doc-and-global", () => ({ scenario: "inFlightRevocationPerDocAndGlobal" })),
       con("raw-pdf-vs-svg", () => ({ scenario: "rawPdfInlineVsSvgSandbox" })),
-      con("raw-public-file", () => ({ scenario: "rawPublicFile" })),
+      con("raw-signed-out-file", () => ({ scenario: "rawSignedOutFile" })),
       con("canonical-redirect-and-slash", () => ({ scenario: "canonicalRedirectAndTrailingSlash" })),
       con("refused-403", () => ({ scenario: "refused403WithAskState" })),
       con("missing-404", () => ({ scenario: "missingDocAndMissingPage404" })),
@@ -117,6 +121,7 @@ defineOracle<ViewPlan, ViewPlan, null>({
         const sql = memory();
         const dir = new Directory(sql, {
           admins: ["ada"],
+          credentialSecret: "local:secret",
           defaults: {
             public_sharing: true,
             feedback: true,
@@ -145,7 +150,7 @@ defineOracle<ViewPlan, ViewPlan, null>({
 
         let viewCalls = 0;
         let roleForBo: "viewer" | "editor" | "commenter" | "owner" | null = "viewer";
-        let allowPublic = false;
+        let answersSignedOut = false;
         let holdView = false;
         let viewEnteredResolve!: () => void;
         let viewEntered = new Promise<void>((r) => {
@@ -204,7 +209,7 @@ defineOracle<ViewPlan, ViewPlan, null>({
                 await gateView;
               }
               if (o.anyone) {
-                if (!allowPublic) return null;
+                if (!answersSignedOut) return null;
                 if (o.page === "cover.png") return { role: "viewer", ver: "v1", file: null, canonical: "", shares: 2, quiet: true };
                 if (o.page === "missing") return { role: "viewer", ver: "v1", file: null, canonical: "", quiet: true };
                 return { role: "viewer", ver: "v1", file: "index.html", canonical: "", shares: 2, quiet: true };
@@ -301,28 +306,90 @@ defineOracle<ViewPlan, ViewPlan, null>({
               ? "ok"
               : `cache/edge failed: calls=${viewCalls} edgeHit=${edgeHitWorked} expIgn=${expiredIgnored} r3=${r3.status} locAfter=${locAfterForget !== null}`,
           };
-        } else if (p.scenario === "publicThenForgetAll") {
+        } else if (p.scenario === "homepageKeptThenForgetAll") {
+          // Signed out, a share with everyone opens nothing, and the document is not asked: only the default homepage's
+          // decision is kept under nobody's key.
           const rById = await runOn(viewPublic("d", docId, "", null), req(`/d/${docId}`), plat);
-          const r0 = await runOn(viewPublic("ada", doc.slug, "", null), req(`/ada/${doc.slug}`), plat);
           await dir.share({ login: "ada" }, docId, "*", "viewer");
-          allowPublic = true;
-          const r1Raw = await runOn(viewPublic("ada", doc.slug, "", null), req(`/ada/${doc.slug}`), plat);
-          const r2Raw = await runOn(viewPublic("ada", doc.slug, "", null), req(`/ada/${doc.slug}`), plat);
+          answersSignedOut = true;
+          const r0 = await runOn(viewPublic("ada", doc.slug, "", null), req(`/ada/${doc.slug}`), plat);
+          const r0Again = await runOn(viewPublic("ada", doc.slug, "", null), req(`/ada/${doc.slug}`), plat);
+          const everyoneAsked = viewCalls;
+          await dir.add({ id: "vhome001", owner: HOME_OWNER, slug: HOME_SLUG, slugSet: true, title: "Home", created: 1, expires: null });
+          const r1Raw = await runOn(viewPublic(HOME_OWNER, HOME_SLUG, "", null), req("/_home"), plat);
+          const r2Raw = await runOn(viewPublic(HOME_OWNER, HOME_SLUG, "", null), req("/_home"), plat);
           const r1 = r1Raw ? toWeb(r1Raw) : null;
           const r2 = r2Raw ? toWeb(r2Raw) : null;
           const html = r1 ? await r1.text() : "";
-          await dir.config.set(adaAdmin, "public_sharing", false);
+          // The homepage is gone: the kept decision still answers until it is forgotten, then the directory does.
+          await dir.remove("vhome001");
+          const r2bRaw = await runOn(viewPublic(HOME_OWNER, HOME_SLUG, "", null), req("/_home"), plat);
+          const keptCalls = viewCalls;
           forgetDecisions();
-          const r3 = await runOn(viewPublic("ada", doc.slug, "", null), req(`/ada/${doc.slug}`), plat);
+          const r3 = await runOn(viewPublic(HOME_OWNER, HOME_SLUG, "", null), req("/_home"), plat);
           const ok =
             rById === null &&
             r0 === null &&
+            r0Again === null &&
+            everyoneAsked === 0 &&
             r1?.status === 200 &&
             r2?.status === 200 &&
-            viewCalls === 1 &&
+            r2bRaw !== null &&
+            keptCalls === 1 &&
             html.includes('name="erga-llm-token"') &&
-            r3 === null;
-          out = { ok, detail: ok ? "ok" : `public/forgetAll failed: r1=${r1?.status} calls=${viewCalls}` };
+            r3 === null &&
+            viewCalls === 1;
+          out = {
+            ok,
+            detail: ok
+              ? "ok"
+              : `homepage/forgetAll failed: r0=${r0 === null} r1=${r1?.status} calls=${viewCalls} everyone=${everyoneAsked}`,
+          };
+        } else if (p.scenario === "linkReaderNeverKept") {
+          // A share link's reader (the cookie POST /s/ gives, link-reader.ts) is asked each time, and its decision is
+          // kept under no key: whoever comes next with no cookie gets nothing, and so does the reader once the switch is off.
+          await dir.config.set(adaAdmin, "signed_out_links", true);
+          await dir.share({ login: "ada" }, docId, "/s", "viewer");
+          const link = await dir.links.find((await dir.links.token(docId))!);
+          const sealed = await signed("link-reader", Schema.Struct({ doc: Schema.String, hash: Schema.String }), 60).seal(
+            plat.secret,
+            link!
+          );
+          const mine = { headers: { cookie: `__Host-erga_link_${docId}=${sealed}` } };
+          answersSignedOut = true;
+          const at = `/ada/${doc.slug}`;
+          const r1Raw = await runOn(viewPublic("ada", doc.slug, "", null), req(at, mine), plat);
+          const r2Raw = await runOn(viewPublic("ada", doc.slug, "", null), req(at, mine), plat);
+          await Promise.all(bg);
+          const readerCalls = viewCalls;
+          const html = r1Raw ? await toWeb(r1Raw).text() : "";
+          const nobody = await runOn(viewPublic("ada", doc.slug, "", null), req(at), plat);
+          const img = await runOn(viewPublic("ada", doc.slug, "cover.png", null), req(`${at}/cover.png`, mine), plat);
+          const imgNobody = await runOn(viewPublic("ada", doc.slug, "cover.png", null), req(`${at}/cover.png`), plat);
+          const callsOn = viewCalls;
+          await dir.config.set(adaAdmin, "signed_out_links", false);
+          const off = await runOn(viewPublic("ada", doc.slug, "", null), req(at, mine), plat);
+          const ok =
+            r1Raw !== null &&
+            toWeb(r1Raw).status === 200 &&
+            r2Raw !== null &&
+            toWeb(r2Raw).status === 200 &&
+            readerCalls === 2 &&
+            edgeMap.size === 0 &&
+            !html.includes('name="erga-llm-token"') &&
+            nobody === null &&
+            img !== null &&
+            toWeb(img).status === 200 &&
+            imgNobody === null &&
+            callsOn === 3 &&
+            off === null &&
+            viewCalls === 3;
+          out = {
+            ok,
+            detail: ok
+              ? "ok"
+              : `link reader kept or refused: calls=${viewCalls} edge=${edgeMap.size} nobody=${nobody === null} off=${off === null}`,
+          };
         } else if (p.scenario === "inFlightRevocationPerDocAndGlobal") {
           // 1. Per-doc forgetDecisions(docId) mid-flight
           holdView = true;
@@ -363,13 +430,20 @@ defineOracle<ViewPlan, ViewPlan, null>({
             FILE.test("paper.pdf") &&
             !FILE.test("index.html");
           out = { ok, detail: ok ? "ok" : "raw file headers mismatch" };
-        } else if (p.scenario === "rawPublicFile") {
+        } else if (p.scenario === "rawSignedOutFile") {
+          // A file of the default homepage, signed out; the same file of a document shared with everyone is nobody's.
           await dir.share({ login: "ada" }, docId, "*", "viewer");
-          allowPublic = true;
-          const imgRaw = await runOn(viewPublic("ada", doc.slug, "cover.png", null), req(`/ada/${doc.slug}/cover.png`), plat);
+          await dir.add({ id: "vhome001", owner: HOME_OWNER, slug: HOME_SLUG, slugSet: true, title: "Home", created: 1, expires: null });
+          answersSignedOut = true;
+          const everyone = await runOn(viewPublic("ada", doc.slug, "cover.png", null), req(`/ada/${doc.slug}/cover.png`), plat);
+          const imgRaw = await runOn(viewPublic(HOME_OWNER, HOME_SLUG, "cover.png", null), req("/_home/cover.png"), plat);
           const img = imgRaw ? toWeb(imgRaw) : null;
-          const ok = img?.status === 200 && (await img.text()) === "PNG" && img.headers.get("content-security-policy") === "sandbox";
-          out = { ok, detail: ok ? "ok" : `raw public file failed: ${img?.status}` };
+          const ok =
+            everyone === null &&
+            img?.status === 200 &&
+            (await img.text()) === "PNG" &&
+            img.headers.get("content-security-policy") === "sandbox";
+          out = { ok, detail: ok ? "ok" : `raw signed-out file failed: ${img?.status} everyone=${everyone === null}` };
         } else if (p.scenario === "canonicalRedirectAndTrailingSlash") {
           const rId = await respond(viewAddress(ada, "d", docId, "", null), req(`/d/${docId}?x=1`), plat);
           const rSlash = await respond(viewAddress(ada, "ada", doc.slug, "", null), req(`/ada/${doc.slug}/`), plat);

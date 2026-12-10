@@ -201,6 +201,15 @@ journey("who may sign in, on a server of its own", () => {
     await until(async () => (await hint())?.includes("isn't a domain"), 5000, "a bad domain refused");
     await group("workspace", "example.org");
     await groupSaved("workspace", "example.org");
+    // The Organization name, under the group: a Share dialog names everyone on the server by the group until it is
+    // typed; it saves by itself.
+    const named = async () =>
+      (await runTool<{ organization: { name: string | null } | null }>(root, "people", {})).result?.organization?.name;
+    expect([await named(), await page.inputValue("#set-organization_name")]).toEqual(["example.org", ""]);
+    await page.click("#set-organization_name");
+    await page.keyboard.type("Example Org");
+    await page.keyboard.press("Tab");
+    await until(async () => (await named()) == "Example Org" && (await markOf(page)) == "saved", 5000, "the Organization name saved");
 
     // A Workspace account of example.org (the group): signs in as a user and makes a new document.
     await signIn(AMY(id));
@@ -232,6 +241,7 @@ journey("who may sign in, on a server of its own", () => {
     // One group: a GitHub organization, typed in its place, is the group now.
     await page.goto(`${root}/admin/access?user=tester`);
     expect(await page.inputValue("form.add-rule input[name=value]")).toBe("example.org");
+    expect(await page.inputValue("#set-organization_name")).toBe("Example Org");
     await group("github_org", "acme");
     await groupSaved("github_org", "acme");
     // A member of acme: signs in as a user (can make documents). GitHub is the one way in here (Google is off), so Erga
@@ -587,8 +597,8 @@ journey("a new person signs in, uses the account corner, signs out and signs in"
       (f.elements.namedItem("role") as HTMLSelectElement).value = "viewer";
       f.requestSubmit();
     }, ada);
-    // Users share by link here: the card offers anyone with the address (with the switch off, only Copy doc link stays).
-    expect(await page.isVisible("#sharing-anyone")).toBe(true);
+    // Not everyone may sign in here: the card has the row for everyone on the server.
+    expect(await page.isVisible("#sharing-org")).toBe(true);
     // Each person shows their own picture, as the header's avatar does: the owner hers; ada, with no account, none.
     // The row shows at once, before the server answers; its answer adds that she can't sign in yet. (The step read the
     // row once, at whichever of the two it found: on GitHub's machine the answer came first, one run in 80.)

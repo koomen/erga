@@ -6,7 +6,15 @@ import { HOME_OWNER, HOME_SLUG, NameError, UNTITLED } from "../../../document/mo
 import { SLUG_MAX } from "../../../document/model/pages.ts";
 import { AccessRules, groupOf, ruleValue, SIGN_IN_KEY } from "../../../server/directory/access.ts";
 import { Directory } from "../../../server/directory/directory.ts";
-import { NO_LINK_SHARING, type News, type Param, type Sql, type Statement } from "../../../server/directory/model.ts";
+import {
+  LINK,
+  NO_LINK_SHARING,
+  NO_ORGANIZATION,
+  type News,
+  type Param,
+  type Sql,
+  type Statement,
+} from "../../../server/directory/model.ts";
 import { NotAllowed, NotFound } from "../../../server/directory/users.ts";
 import { PROVIDERS } from "../../../shared/models.ts";
 import { memory } from "../../../tests/helpers/memory-sql.ts";
@@ -409,19 +417,41 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
     const rt2 = await dir.route("full0001");
     assert(failures, rt1?.owner === "alice" && rt2?.owner === "alice" && sqlReads === 0, "route caches without SQL");
 
-    // openAs with own-only, anyone-only, both (anyone higher), neither
+    // openAs with everyone-only, both (everyone higher), own-only: the share with everyone counts whatever link sharing
+    // says, for someone signed in only, and not while anyone may sign in (kept, and counting again after).
+    const oaAny = await dir.openAs({ login: "bob" }, "alice", "full-doc");
+    assert(failures, oaAny?.role === "viewer", "openAs uses the share with everyone, link sharing off");
+    assert(
+      failures,
+      (await dir.access(null, { id: "full0001", owner: "alice" })) === null,
+      "access gives nobody signed out the share with everyone"
+    );
     const pubOn = await dir.setPublicSharing(ADMIN, true);
     assert(failures, pubOn === true, "setPublicSharing returns true");
-    const oaAny = await dir.openAs({ login: "bob" }, "alice", "full-doc");
-    assert(failures, oaAny?.role === "viewer", "openAs uses anyone permission");
     await dir.share({ login: "alice" }, "full0001", "*", "editor");
     await dir.share({ login: "alice" }, "full0001", "bob", "viewer");
     const oaBoth = await dir.openAs({ login: "bob" }, "alice", "full-doc");
-    assert(failures, oaBoth?.role === "editor", "openAs picks higher of own and anyone");
+    assert(failures, oaBoth?.role === "editor", "openAs picks higher of own and everyone");
+    assert(
+      failures,
+      (await dir.access(null, { id: "full0001", owner: "alice" })) === null,
+      "access: link sharing on opens no share with everyone signed out"
+    );
     const pubOff = await dir.setPublicSharing(ADMIN, false);
     assert(failures, pubOff === false, "setPublicSharing returns false");
+    const oaStill = await dir.openAs({ login: "bob" }, "alice", "full-doc");
+    assert(failures, oaStill?.role === "editor", "openAs keeps the share with everyone when public_sharing goes off");
+    await dir.setSignIn(ADMIN, "anyone");
     const oaOwn = await dir.openAs({ login: "bob" }, "alice", "full-doc");
-    assert(failures, oaOwn?.role === "viewer", "openAs falls back to own when public_sharing off");
+    assert(failures, oaOwn?.role === "viewer", "openAs falls back to own while anyone may sign in");
+    assert(
+      failures,
+      (await dir.permissions("full0001")).some((p) => p.login === "*" && p.role === "editor"),
+      "the share with everyone is kept while anyone may sign in"
+    );
+    await dir.setSignIn(ADMIN, "people");
+    const oaAgain = await dir.openAs({ login: "bob" }, "alice", "full-doc");
+    assert(failures, oaAgain?.role === "editor", "openAs counts the share with everyone again under the list");
 
     // 4. edited(): missing -> null, modified=null skips update, scratch keeps expires, titleSet skips rename, slugSet keeps slug, empty slugify -> "untitled"
     assert(failures, (await dir.edited("no000001", { modified: 1, pageTitle: "X" })) === null, "edited missing -> null");
@@ -819,16 +849,33 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
       NotAllowed,
       "share invalid role"
     );
+    // A share with everyone on the server: refused while anyone may sign in, with link sharing on too; made under the
+    // list with link sharing off (it is no link). The share link is the one that link sharing gates.
+    await dir.setPublicSharing(ADMIN, true);
+    await dir.setSignIn(ADMIN, "anyone");
     await expectError(
       failures,
       () => dir.share({ login: "alice" }, "mini0001", "*", "viewer"),
       NotAllowed,
-      "share * when sharing off",
+      "share * while anyone may sign in",
+      (m) => m === NO_ORGANIZATION
+    );
+    assert(
+      failures,
+      !(await dir.permissions("mini0001")).some((p) => p.login === "*"),
+      "a refused share with everyone makes no permission"
+    );
+    await dir.setSignIn(ADMIN, "people");
+    await dir.setPublicSharing(ADMIN, false);
+    await expectError(
+      failures,
+      () => dir.share({ login: "alice" }, "mini0001", LINK, "viewer"),
+      NotAllowed,
+      "share link when sharing off",
       (m) => m === NO_LINK_SHARING
     );
     // Access request for bob: sharing with * does NOT answer bob's request; sharing with bob DOES answer (granted=true); unsharing bob answers (granted=false)
     await dir.requests.ask("mini0001", "bob");
-    await dir.setPublicSharing(ADMIN, true);
     await dir.share({ login: "alice" }, "mini0001", "*", "viewer");
     assert(failures, (await dir.requests.state("mini0001", "bob")) === "asked", "share * does not answer bob's access request");
 
