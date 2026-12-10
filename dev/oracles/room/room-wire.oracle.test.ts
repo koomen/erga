@@ -28,6 +28,7 @@ import { assets, files } from "../../../document/model/content.ts";
 import { aligned, type Change } from "../../../document/room/minimal.ts";
 import { MemoryStorage } from "../../../tests/helpers/memory-store.ts";
 import { defineOracle, differs, pass, violation, type OracleTarget } from "../index.ts";
+import { checkMinimalAlignmentBoundaries, checkViewAndDocFileBoundaries, checkWireAndAwarenessBoundaries } from "./room-wire-checks.ts";
 
 // ============================================================================
 // 1. Minimal change alignment (`document/room/minimal.ts`)
@@ -153,6 +154,10 @@ const realAlignTarget: OracleTarget<AlignPlan> = {
       nonTagLt[0]!.from === 3 &&
       nonTagLt[0]!.to === 4 &&
       nonTagLt[0]!.insert === "6";
+    if (plan.baseIdx === 0 && plan.hasSecond) {
+      const minErr = checkMinimalAlignmentBoundaries();
+      if (minErr) throw new Error(`minimal boundaries: ${minErr}`);
+    }
     observe("out", { exactResult, nonEmpty, orderedDisjoint, boundariesClean, minimalOk });
   },
 };
@@ -392,6 +397,10 @@ const realWireTarget: OracleTarget<WirePlan> = {
     }
     awDoc1.destroy();
     aw2.destroy();
+    if (!plan.updateFreshFirst && plan.removeAfter) {
+      const wireErr = checkWireAndAwarenessBoundaries();
+      if (wireErr) throw new Error(`wire boundaries: ${wireErr}`);
+    }
 
     observe("out", {
       peekMatchesFirst: peeked === plan.nums[0],
@@ -676,6 +685,11 @@ const realViewTarget: OracleTarget<ViewPlan> = {
         : expectedStatus === 416
           ? res.headers["Content-Range"] === `bytes */${bytes.length}`
           : true);
+
+    if (checkThrottle) {
+      const viewErr = await checkViewAndDocFileBoundaries();
+      if (viewErr) throw new Error(`view boundaries: ${viewErr}`);
+    }
 
     observe("out", {
       mimeMatches: mimeOf(plan.rel) === MIME[ext] && typeOf(plan.rel) === expectedType,
