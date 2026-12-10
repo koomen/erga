@@ -11,7 +11,7 @@ import { agentClosed, expect, journey, servers, test, until, type Page } from ".
 import { joinRoom } from "../helpers/room";
 import { deployHome } from "../helpers/server";
 import { runTool } from "../helpers/tools";
-import { editorUp, firstSignIn, getter, newDoc, sent, share, signedOut, signIn, soon, unique } from "./access";
+import { editorUp, firstSignIn, getter, newDoc, sent, share, signedOut, signedOutCookie, signIn, soon, unique } from "./access";
 import { clickOn } from "../helpers/press";
 import { markOf } from "../helpers/save-mark";
 
@@ -526,6 +526,7 @@ journey("the Access page: users can share publicly, and who can sign in", () => 
     ]);
     expect(await page.$$eval("section.everyone li.setting", (ls) => ls.map((l) => (l as HTMLElement).innerText.split("\n")[0]))).toEqual([
       "Users can share via link",
+      "People who aren't signed in can open share links",
     ]);
     // No line between the page's rows.
     expect(
@@ -638,6 +639,52 @@ journey("the Access page: users can share publicly, and who can sign in", () => 
     await page.keyboard.press("Escape");
     await access();
     await setPublic(true);
+  });
+
+  test("signed-out reading: off, a share link asks someone who is not signed in to sign in; the admin turns it on with the question, and the link opens the document to view; Reset link puts them out", async () => {
+    const made = await runTool<{ link: string }>(root, "share_document", { document: closed.id, login: "/s", role: "editor" });
+    expect(made.status).toBe(200);
+    const out = { name: signedOutCookie(own), value: "1", url: root };
+    const reads = () => page.evaluate(() => (document.getElementById("signed-out-links") as HTMLInputElement).checked);
+    /** The document's own address, asked by this browser with no sign-in on the way. */
+    const direct = async () => (await page.request.get(root + closed.address, { maxRedirects: 0 })).status();
+    // Off, as a server starts: signed out, the link's page offers the sign-in, and the document's address asks for one.
+    expect(await reads()).toBe(false);
+    await page.context().addCookies([out]);
+    await page.goto(made.result!.link);
+    await soon(() => page.isVisible("#open-link-sign-in")).toBe(true);
+    expect(await page.textContent("#open-link")).toBe("Sign in to open this document.");
+    expect(await direct()).toBe(302);
+    // The admin turns it on: the page asks first, and Cancel keeps it off.
+    await page.context().clearCookies({ name: out.name });
+    await access();
+    await page.focus("#signed-out-links");
+    await page.keyboard.press("Space");
+    await soon(offAsked).toContain("Existing link-shared documents will become viewable without signing in.");
+    await page.keyboard.press("Escape");
+    await soon(offAsked).toBe("");
+    expect(await reads()).toBe(false);
+    await page.keyboard.press("Space");
+    await soon(offAsked).toContain("Allow signed-out reading?");
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Enter");
+    await soon(reads).toBe(true);
+    await saved("signed-out reading on");
+    // Signed out, the link opens the document at its own address, to view: no editor, and no agent of the page's.
+    await page.context().addCookies([out]);
+    await page.goto(made.result!.link);
+    await page.waitForURL((u) => u.pathname == closed.address);
+    expect(page.url()).toBe(root + closed.address);
+    await soon(() => page.locator("#frame").count()).toBe(1);
+    expect(await page.locator('meta[name="erga-base"], meta[name="erga-llm-token"]').count()).toBe(0);
+    expect(await direct()).toBe(200);
+    // Reset link: the browser that opened the old link is out at its next request.
+    expect((await runTool(root, "share_document", { document: closed.id, login: "/s", role: "editor", reset_link: true })).status).toBe(
+      200
+    );
+    expect(await direct()).toBe(302);
+    await page.context().clearCookies({ name: out.name });
+    await access();
   });
 
   test("Sign-in's choice changes independently of public sharing", async () => {

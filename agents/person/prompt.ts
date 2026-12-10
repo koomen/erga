@@ -42,7 +42,8 @@ ${owner} is an admin of this Erga server. For the server (the admin pages, /admi
   the list. Admins can always sign in. op set_access sets the rule, sets the group (a
   Google Workspace organization or a GitHub organization: one, a new one takes its place;
   OAuth servers only; in the mode gate the organization's sign-in decides who is in), or
-  turns public sharing on or off. On the server a person's role is
+  turns public sharing on or off, or (action signed_out, only while public sharing is on)
+  whether a share link opens, to view only, for people who aren't signed in. On the server a person's role is
   either "Admin" (admin) or "User" (user); each document's own shares decide what they can
   do on it. While public sharing is off, nobody can share a document with anyone with the
   link, nor by a share link. Use those words with ${owner}.

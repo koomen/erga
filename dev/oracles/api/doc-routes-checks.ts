@@ -75,8 +75,14 @@ export async function runDocRoutesCase(kind: DocRoutesCase): Promise<boolean> {
           part(linkOut).includes('"ls"'),
         "/s/ has its status line, its hidden sign-in back to /s/, and the script that sends the token to ls"
       );
-      const rLinkPost = await runDocRoutes(new Request(`${ROOT}/s/`, { method: "POST" }), pAda);
-      check(rLinkPost.status === 405 && rLinkPost.headers.get("allow") === "GET, HEAD", "POST /s/ 405 Allow: GET, HEAD");
+      // (POST /s/ is the link's page alone, signed out: dev/oracles/security/security-link-reader.oracle.test.ts.)
+      const rLinkPost = await runDocRoutes(new Request(`${ROOT}/s/`, { method: "POST", body: "a-token" }), pAda);
+      check(
+        rLinkPost.status === 403 && (await rLinkPost.text()).includes("Only this site's own pages may do this."),
+        "POST /s/ from no page of this site: 403"
+      );
+      const rLinkPut = await runDocRoutes(new Request(`${ROOT}/s/`, { method: "PUT" }), pAda);
+      check(rLinkPut.status === 405 && rLinkPut.headers.get("allow") === "GET, HEAD, POST", "PUT /s/ 405 Allow: GET, HEAD, POST");
       check((await runDocRoutes(new Request(`${ROOT}/s`), pAda)).status === 404, "/s is no page");
       const eLink = [
         ergaAddress(s.platform, "/s/"),

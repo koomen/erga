@@ -618,7 +618,7 @@ export async function runAdminSignInPeopleAccessChecks(): Promise<void> {
     ]) {
       const gone = await safe(() => runOperation(setAccessOp, retired, adaGo));
       assert(
-        !gone.ok && gone.status === 400 && gone.message === "action: sign_in, group or public.",
+        !gone.ok && gone.status === 400 && gone.message === "action: sign_in, group, public or signed_out.",
         `set_access ${retired.action} is retired`
       );
     }
@@ -629,7 +629,7 @@ export async function runAdminSignInPeopleAccessChecks(): Promise<void> {
     const badPubMsg = await safe(() => runOperation(setAccessOp, { action: "public", on: 1 }, adaGo));
     assert(!badPubMsg.ok && badPubMsg.message === "public needs on: true or false.", "set_access public exact error");
     const badAccAct = await safe(() => runOperation(setAccessOp, { action: "nope" }, adaGo));
-    assert(!badAccAct.ok && badAccAct.message === "action: sign_in, group or public.", "set_access bad action exact error");
+    assert(!badAccAct.ok && badAccAct.message === "action: sign_in, group, public or signed_out.", "set_access bad action exact error");
   } finally {
     await disposeServer(s);
   }

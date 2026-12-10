@@ -49,19 +49,30 @@ import { type Platform, type Session, whoOf } from "../platform.ts";
 import { HOME_OWNER, HOME_SLUG } from "../../document/model/names.ts";
 import { NO_WAIT } from "../../document/api/waits.ts";
 import { newDoc, scratchDoc } from "./make.ts";
+import { adopt, mayTry, openSignedOut, without } from "./link-reader.ts";
 import { loadingFile, serveParentFetchFile } from "./pages-origin.ts";
 import { locating, viewAddress, viewPublic } from "./view.ts";
 import { documentsPage, inlineScript, notFound, OWN_ACCOUNT, page, signInFirst } from "../pages/index.ts";
 import { call, ctx, fromWeb, html, plainJson, text, type Route as HttpRoute } from "../http.ts";
 import { DOC_HEADERS, routeAt, routeFor, type RouteRow } from "../../contracts/http/index.ts";
 
-/** The app's answer to a request, for any path (a page saying so when there's nothing there). */
+/**
+ * The app's answer to a request, for any path (a page saying so when there's nothing there). A browser that opened
+ * share links signed out, now signed in: its account holds them from its first page on, and their cookies go
+ * (link-reader.ts, adopt).
+ */
 export const documentRoutes: HttpRoute = Effect.gen(function* () {
+  const { request, url, platform } = yield* ctx;
+  const held = request.method == "GET" ? yield* call(() => adopt(platform, request)) : [];
+  return without(yield* answered, url, held);
+});
+
+const answered: HttpRoute = Effect.gen(function* () {
   const { request, url, platform } = yield* ctx;
   const path = url.pathname;
   const list = routeAt(PAGES, path);
   if (list) {
-    const allowsPost = list.path == "/new" || list.path == "/scratch";
+    const allowsPost = list.path == "/new" || list.path == "/scratch" || list.path == "/s/";
     if (request.method != "GET" && request.method != "HEAD" && !(allowsPost && request.method == "POST"))
       return text("Method not allowed", 405, { Allow: allowsPost ? "GET, HEAD, POST" : "GET, HEAD" });
     return yield* list.run;
@@ -182,22 +193,46 @@ const listDocuments = (view: ListView) =>
   });
 
 /**
- * A share link's page, /s/#<token>, the same for everyone: the part after "#" reaches no server, so the page's script
- * sends the token (client/inline/open-link.ts) and goes on to the document. Signed out, it offers the sign-in, which
- * comes back here.
+ * POST /s/, from the link's page where nobody is signed in: the token, in the body, opens its document for this
+ * browser to view, where the admins let a link open signed out (link-reader.ts). Only this site's own page asks, at
+ * most a few times a minute; any token that opens nothing gets the one answer, which names no reason.
  */
-const shareLink = Effect.sync(() =>
+const openLink = Effect.gen(function* () {
+  const { request, url, platform } = yield* ctx;
+  const no = (error: string, status: number) => plainJson({ ok: false, error }, status, { "Cache-Control": "no-store" });
+  if (request.headers.get("origin") != url.origin) return no("Only this site's own pages may do this.", 403);
+  if (!mayTry(request)) return no("Too many tries: wait a minute.", 429);
+  const token = (yield* call(() => request.text())).trim();
+  const opened = yield* call(() => openSignedOut(platform, request, token));
+  if (!opened) return no("Sign in to open this document.", 401);
+  return opened.set(plainJson({ ok: true, address: opened.address }, 200, { "Cache-Control": "no-store" }));
+});
+
+/**
+ * A share link's page, /s/#<token>, the same for everyone: the part after "#" reaches no server, so the page's script
+ * sends the token (client/inline/open-link.ts) and goes on to the document. Signed out, it opens the document to view
+ * where the admins let it (POST: openLink); else it offers the sign-in, which comes back here.
+ */
+const shareLink = Effect.flatMap(ctx, ({ request }) => (request.method == "POST" ? openLink : Effect.sync(sharePage)));
+const sharePage = () =>
   page(
     "Share link",
     `<span id="open-link" role="status" data-none="This share link isn't whole. Open it again from where you got it." data-sign-in="Sign in to open this document.">Opening the document…</span></p>
 <p class="ways"><a class="new" id="open-link-sign-in" href="/auth/sign-in?next=%2Fs%2F" hidden>Sign in</a>${inlineScript("open-link")}`,
     200
-  )
-);
+  );
 
 /** The pages of the documents list, a share link's, and a new document. (Each function answers any method.) */
 export const PAGES: readonly RouteRow<HttpRoute>[] = [
   { method: "GET", path: "/s/", run: shareLink, action: "Open a document by its share link", domain: "document", tool: "ls" },
+  {
+    method: "POST",
+    path: "/s/",
+    run: shareLink,
+    action: "Open a document by its share link to view it, signed out",
+    domain: "none",
+    exempt: "someone who isn't signed in: no agent acts for them",
+  },
   // Latest edit first (archive, delete and share are operations: POST /api/tools/<name>).
   {
     method: "GET",

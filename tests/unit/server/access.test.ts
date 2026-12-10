@@ -336,6 +336,7 @@ test("the tools, as an admin's agent has them: set_access sets the rule, sets th
   expect(await run("set_access", { action: "sign_in", rule: "group" })).toEqual({
     signIn: "group",
     publicSharing: false,
+    signedOutLinks: false,
     before: "people",
   });
   expect(await state()).toEqual(["group", "github_org:acme", true, false]);

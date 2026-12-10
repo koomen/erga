@@ -500,10 +500,11 @@ export async function accessOf(caller: Caller, doc: DocRow) {
   const { dir } = caller;
   // All of it is asked at the same time; only who of them is no user, and their pictures, wait for the permissions.
   const reading = dir.permissions(doc.id);
-  const [permissions, viewers, publicSharing, requests, token] = await Promise.all([
+  const [permissions, viewers, publicSharing, signedOutLinks, requests, token] = await Promise.all([
     reading,
     viewersOf(caller, doc, reading),
     dir.sharing(),
+    dir.signedOutLinks(),
     dir.requests.waiting(doc.owner, doc.id),
     // The share link itself is for the owner's eyes, on the page: no agent's answer has it.
     caller.who.via || !caller.origin ? null : dir.links.token(doc.id),
@@ -524,6 +525,8 @@ export async function accessOf(caller: Caller, doc: DocRow) {
     avatars,
     // Whether users may share with anyone with the link: off, the Share dialogs don't offer it, and "*" and "/s" are refused.
     publicSharing,
+    // Whether the share link opens the document, to view only, for someone who isn't signed in (the admins' switch).
+    signedOutLinks,
     ...(token ? { link: `${caller.origin}/s/#${token}` } : {}),
     // Who asked for access and waits for the owner's answer (request_access): share_document answers, "none" declines.
     requests: requests.map((r) => ({ login: r.login, asked: iso(r.asked) })),

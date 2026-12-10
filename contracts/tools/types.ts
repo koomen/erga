@@ -204,6 +204,7 @@ export const AccessSchema = Schema.Struct({
   notUsers: Schema.optionalKey(Schema.Array(Schema.String)),
   avatars: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   publicSharing: Schema.optionalKey(Schema.Boolean),
+  signedOutLinks: Schema.optionalKey(Schema.Boolean),
   link: Schema.optionalKey(Schema.String),
   requests: Schema.optionalKey(Schema.Array(AccessRequestSchema)),
 });

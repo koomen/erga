@@ -3,6 +3,8 @@
 // permission under LINK, at the document's own address (Directory.decide), until its owner resets the link or turns it
 // off, or an admin turns sharing by link off (Directory: the setting public_sharing). The token is kept as its
 // SHA-256, which finds the document, and sealed under the server's key, which shows the owner the link again.
+// Someone who isn't signed in holds nothing here: their browser keeps which link it opened (LinkHeld, in a cookie:
+// server/documents/link-reader.ts), and `live` says whether that is the document's link now.
 //
 // Trap: a token goes in no path, query, log or error: a page sends it in a request's body (client/inline/open-link.ts).
 
@@ -22,6 +24,12 @@ export function linkToken(ref: string, origin?: string): string | null {
   const [, host, path, token = ""] = m;
   if (host && origin && host.toLowerCase() != new URL(origin).host) return "";
   return path == "/s" || path == "/s/" ? token : "";
+}
+
+/** A link someone opened: its document and the link's SHA-256 (no token). A reset or a link turned off makes it stale. */
+export interface LinkHeld {
+  readonly doc: string;
+  readonly hash: string;
 }
 
 export class Links {
@@ -78,13 +86,26 @@ export class Links {
     return r && this.box ? this.box.open(id, r) : null;
   }
 
-  /**
-   * `login` opens the link `token`, and holds it from now: the document, and whether they held it already. Null: no
-   * such link (never made, reset, or turned off). The visit is written only while the link is there, in one statement:
-   * a reset at the same moment leaves no holder of the old link on the new one.
-   */
-  async open(token: string, login: string): Promise<{ id: string; held: boolean } | null> {
+  /** The link `token` opens, if it is some document's link now. No visit is written: whoever asks holds nothing. */
+  async find(token: string): Promise<LinkHeld | null> {
     const hash = await sha256Hex(token);
+    const [r] = await this.sql.all<{ doc_id: string }>("SELECT doc_id FROM share_links WHERE hash = ?1", hash);
+    return r ? { doc: r.doc_id, hash } : null;
+  }
+
+  /** Whether `held` is its document's link now. */
+  async live(held: LinkHeld): Promise<boolean> {
+    return (await this.sql.all("SELECT 1 FROM share_links WHERE doc_id = ?1 AND hash = ?2", held.doc, held.hash)).length > 0;
+  }
+
+  /**
+   * `login` opens a link (its token, or the link a browser opened signed out), and holds it from now: the document,
+   * and whether they held it already. Null: no such link (never made, reset, or turned off). The visit is written
+   * only while the link is there, in one statement: a reset at the same moment leaves no holder of the old link on the
+   * new one.
+   */
+  async open(link: string | LinkHeld, login: string): Promise<{ id: string; held: boolean } | null> {
+    const hash = typeof link == "string" ? await sha256Hex(link) : link.hash;
     const who = login.toLowerCase();
     const [r] = await this.sql.all<{ doc_id: string; held: number }>(
       `SELECT l.doc_id, (SELECT COUNT(*) FROM link_visits v WHERE v.doc_id = l.doc_id AND v.login = ?2) AS held
@@ -92,7 +113,7 @@ export class Links {
       hash,
       who
     );
-    if (!r) return null;
+    if (!r || (typeof link != "string" && r.doc_id != link.doc)) return null;
     await this.sql.run(
       "INSERT OR IGNORE INTO link_visits (doc_id, login, opened) SELECT doc_id, ?2, ?3 FROM share_links WHERE hash = ?1",
       hash,

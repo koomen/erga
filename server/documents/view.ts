@@ -36,6 +36,7 @@ import { type Platform, type Session, whoOf } from "../platform.ts";
 import { pastedTokensOn } from "../identity/index.ts";
 import { bridgeInstallUrl } from "../../shared/bridge-install.ts";
 import { githubRepo } from "../../shared/release-run.ts";
+import { reads } from "./link-reader.ts";
 import { FILE, pagesOrigin } from "./pages-origin.ts";
 import { forwarded } from "./routes.ts";
 import {
@@ -440,13 +441,14 @@ async function address(
   const canonical = `${addressOf(d)}${suffix(d.canonical)}`;
   if (!samePath(url.pathname, canonical) && !samePath(url.pathname, `${canonical}/`))
     return redirect(canonical + url.search, 302, { "Cache-Control": "no-store" });
-  return render(platform, request, session, d);
+  return render(platform, request, session, d, false);
 }
 
 /**
  * The viewer for someone who isn't signed in, at /<owner>/<slug>[/<page>]: a document shared with anyone with the link,
- * while the server lets users share content publicly (Directory.isPublic), and the default homepage (/_home). They view it only. Null for any other: they
- * sign in first, as before.
+ * while the server lets users share content publicly (Directory.isPublic), the default homepage (/_home), and a document
+ * whose share link this browser opened, where a link opens signed out (link-reader.ts, reads). They view it only. Null
+ * for any other: they sign in first, as before.
  */
 export const viewPublic = (first: string, second: string, wanted: string, located: Promise<Located> | null) =>
   Effect.flatMap(ctx, ({ platform, request }) => call(() => publicView(platform, request, first, second, wanted, located)));
@@ -465,12 +467,18 @@ async function publicView(
   const key = decisionKey(url, "");
   const reqAddr = normAddress(`/${first}/${second}`);
   let d = await keptDecision(platform, key, reqAddr);
+  // By its share link: asked each time, and never kept (the key is nobody's: a kept one would open for anyone).
+  let byLink = false;
   if (!d) {
     const stampAll = allEpoch;
     const stampReqAddr = addressEpoch.get(reqAddr) ?? 0;
     const row = (await (located ?? platform.directory.locate(first, second)))?.doc ?? null;
+    if (!row) return null;
     // The default homepage is public.
-    if (!row || (row.owner != HOME_OWNER && !(await platform.directory.isPublic(row.id)))) return null;
+    if (row.owner != HOME_OWNER && !(await platform.directory.isPublic(row.id))) {
+      byLink = await reads(platform, request, row.id);
+      if (!byLink) return null;
+    }
     const rowAddr = normAddress(addressOf(row));
     const stamp: DecisionStamp = {
       all: stampAll,
@@ -496,12 +504,12 @@ async function publicView(
       canonical: answer.canonical ?? "",
       head: answer.head,
     };
-    if (answer.quiet) keepDecision(platform, key, d, stamp);
+    if (answer.quiet && !byLink) keepDecision(platform, key, d, stamp);
   }
   const canonical = `${addressOf(d)}${suffix(d.canonical)}`;
   if (!samePath(url.pathname, canonical) && !samePath(url.pathname, `${canonical}/`))
     return redirect(canonical + url.search, 302, { "Cache-Control": "no-store" });
-  return render(platform, request, null, d);
+  return render(platform, request, null, d, byLink);
 }
 
 /** What the editor's menu on your avatar needs to know that the document doesn't: the links it offers. */
@@ -532,7 +540,8 @@ async function render(
   platform: Platform,
   request: Request,
   session: Session | null,
-  d: Decision
+  d: Decision,
+  byLink: boolean
 ): Promise<HttpServerResponse.HttpServerResponse> {
   const url = new URL(request.url);
   const dir = platform.directory;
@@ -568,8 +577,9 @@ async function render(
   // Everyone signed in who may open it has their agent here.
   const agent = hasAgent(session) && roleMay(d.role, "open");
   // Someone signed out: the page's token, for its model where the owner lets all viewers call it (agents/page-llm.ts).
-  // Made at the start of a half hour, so the page, and its ETag, stay the same for a while.
-  const llmToken = session ? "" : await pageToken(platform.secret, d.id, Math.floor(Date.now() / HALF_HOUR) * HALF_HOUR);
+  // Made at the start of a half hour, so the page, and its ETag, stay the same for a while. None for a share link's
+  // reader: the Document LLM API is for people who signed in, and for a public document's visitors.
+  const llmToken = session || byLink ? "" : await pageToken(platform.secret, d.id, Math.floor(Date.now() / HALF_HOUR) * HALF_HOUR);
   const meta =
     `<meta name="erga-address" content="${esc(address)}"><meta name="erga-page" content="${esc(d.file)}"><meta name="erga-pages" content="${esc(files)}">` +
     (session && !session.agent && !session.view ? `<meta name="erga-person" content="${esc(session.login.toLowerCase())}">` : "") +

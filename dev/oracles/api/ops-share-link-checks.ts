@@ -2,8 +2,11 @@
 // as a tool's `document`), on the tests' server with its gate and hosts: wired into api-ops-docs-files.oracle.test.ts.
 // The link shows a document to whoever opens it, so each answer that has it, and each person it opens for, is checked.
 
+import { Directory } from "../../../server/directory/directory.ts";
 import { OPERATIONS, runOperation, type Caller } from "../../../server/operations/index.ts";
 import { VIA } from "../../../shared/attribution.ts";
+import { SSO } from "../../../shared/sign-in.ts";
+import { memory } from "../../../tests/helpers/memory-sql.ts";
 import { mint, ROOT, runTool, server, signIn, tool } from "../../../tests/helpers/app.ts";
 import { disposeServer } from "./fixtures.ts";
 
@@ -296,6 +299,79 @@ export async function runShareLinkChecks(): Promise<void> {
     const orphan = await share({ login: "/s", reset_link: true });
     assert(orphan.status == 409 && orphan.error!.startsWith("This document has no share link to reset"), "no link, no reset");
     assert((await links()) == 1 && (await s.dir.links.token(doc.id)) == null, "and none is made");
+
+    // 9. Reading by a link signed out is the admins' switch: people and the owner's ls answer it, only an admin
+    // sets it, only while users may share by link, and each switch of that turns it off.
+    const admin: Caller = { dir: s.dir, who: { login: "tester", admin: true }, platform: s.platform };
+    type Everyone = { publicSharing: boolean; signedOutLinks: boolean; before?: boolean };
+    const access = (args: Record<string, unknown>, by = admin) =>
+      runOperation(op("set_access"), args, by).then(
+        (r) => r as Everyone,
+        (e: { status?: number; message: string }) => `${e.status}: ${e.message}`
+      );
+    const now = async () => [
+      ((await runOperation(op("people"), {}, admin)) as Everyone).signedOutLinks,
+      (await as(ada, "ls", { document: "plan" })).result.access.signedOutLinks,
+      await s.dir.config.stored("signed_out_links"),
+    ];
+    same(await now(), [false, false, null], "a server starts with signed-out reading off");
+    assert((await as(ada, "set_access", { action: "signed_out", on: true })).status == 403, "no user turns it on");
+    same(await access({ action: "signed_out", on: 1 }), "400: signed_out needs on: true or false.", "on is true or false");
+    same(
+      await access({ action: "signed_out", on: true }),
+      { signIn: "people", publicSharing: true, signedOutLinks: true, before: false },
+      "on"
+    );
+    same(await now(), [true, true, "true"], "people and ls answer it");
+    same(
+      await access({ action: "signed_out", on: false }),
+      { signIn: "people", publicSharing: true, signedOutLinks: false, before: true },
+      "off"
+    );
+    await access({ action: "signed_out", on: true });
+    same(
+      await access({ action: "public", on: false }),
+      { signIn: "people", publicSharing: false, signedOutLinks: false, before: true },
+      "off with it"
+    );
+    same(await now(), [false, false, null], "the off of sharing by link turns it off");
+    const whileOn = "400: signed_out_links is set only while public_sharing is true.";
+    same(await access({ action: "signed_out", on: true }), whileOn, "not while users may not share by link");
+    const byKey = await runOperation(op("set_setting"), { key: "signed_out_links", value: true }, admin).then(
+      () => null,
+      (e: Error) => e.message
+    );
+    assert(byKey == whileOn.slice(5), `nor by the setting's key: ${byKey}`);
+    await access({ action: "public", on: true });
+    same(await now(), [false, false, null], "on again leaves it off");
+    const words = (args: Record<string, unknown>) => op("set_access").asks!(args);
+    assert(
+      words({ action: "signed_out", on: true }) ==
+        "Let people who aren't signed in view each document that has a share link, with the link" &&
+        words({ action: "signed_out", on: false }) == "Stop people who aren't signed in from opening share links",
+      "an agent asks its admin in these words"
+    );
+    // With single sign-on nobody opens a document before they sign in: it can't be turned on, by either tool.
+    const sso = new Directory(memory(), { admins: ["ada"], providers: [SSO], defaults: { public_sharing: true } });
+    const there: Caller = { dir: sso, who: { login: "ada", admin: true } };
+    const no = "With single sign-on, nobody opens a document before they sign in. Nothing changed.";
+    same(await access({ action: "signed_out", on: true }, there), `409: ${no}`, "single sign-on refuses it");
+    const key = await runOperation(op("set_setting"), { key: "signed_out_links", value: true }, there).then(
+      () => null,
+      (e: Error) => e.message
+    );
+    assert(key == no && (await sso.config.stored("signed_out_links")) == null, `single sign-on refuses the key too: ${key}`);
+    // (Only that key: another setting is set there as anywhere.)
+    const feedback = await runOperation(op("set_setting"), { key: "feedback", value: true }, there).then(
+      () => sso.config.stored("feedback"),
+      (e: Error) => e.message
+    );
+    assert(feedback == "true", `single sign-on sets another setting: ${feedback}`);
+    same(
+      await access({ action: "signed_out", on: false }, there),
+      { signIn: "anyone", publicSharing: true, signedOutLinks: false, before: false },
+      "off is no change there"
+    );
   } finally {
     await disposeServer(s);
   }

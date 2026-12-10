@@ -1,8 +1,10 @@
 // The live check of a document's share link (deploy/live/checks.ts, "share-link"): ada gives a document's link the
 // viewer's role; Bob, whom the document is not shared with, opens the link in his browser and lands on the document
 // at its own address, which opens for him from then on; ada resets the link, and Bob is out within the bound, and the
-// old link's page says it doesn't work. The check changes no setting of the server: where users may not share by
-// link it is skipped. The link is turned off at the end, whatever happens.
+// old link's page says it doesn't work. Someone who isn't signed in opens the link too: where the admins let a link
+// open with no sign-in, they read the document at its address until the reset; else the link's page asks them to sign
+// in, and the document's address shows them nothing. The check changes no setting of the server: where users may not
+// share by link it is skipped. The link is turned off at the end, whatever happens.
 // Trap: the link is a secret. A line of the report is read by agents, so no note and no error of this check has the
 // token: checkShareLink takes it out of each, and maskLiveUrl (helpers.ts) out of what a goto says of its address.
 
@@ -20,11 +22,10 @@ export async function checkShareLink(c: FrameCheckDeps): Promise<FrameCheckOk> {
 
 /** The check; each link it makes has its token in `tokens`, for the caller to take out of what it says. */
 async function check(c: FrameCheckDeps, tokens: string[]): Promise<FrameCheckOk> {
-  const sharing = await c.tool<{ publicSharing?: boolean }>("people", {}).then(
-    (r) => r.publicSharing,
-    () => undefined
-  );
-  if (sharing !== true) return { ok: null, note: "users may not share by link on this server, and the check changes no setting" };
+  const everyone = await c.tool<{ publicSharing?: boolean; signedOutLinks?: boolean }>("people", {}).catch(() => ({}) as never);
+  if (everyone.publicSharing !== true)
+    return { ok: null, note: "users may not share by link on this server, and the check changes no setting" };
+  const reads = everyone.signedOutLinks === true;
   const d = await c.newDoc("share-link");
   /** Ada's page gives the link the viewer's role (`reset`: a new link in its place): the link, as her Share dialog has it. */
   const share = async (reset: boolean) => {
@@ -38,7 +39,7 @@ async function check(c: FrameCheckDeps, tokens: string[]): Promise<FrameCheckOk>
     if (token) tokens.push(token);
     return token ? link : null;
   };
-  const context = await c.fresh();
+  const [context, nobody] = [await c.fresh(), await c.fresh()];
   try {
     const link = await share(false);
     if (!link) return fail("share_document answered ada's page no link");
@@ -59,6 +60,24 @@ async function check(c: FrameCheckDeps, tokens: string[]): Promise<FrameCheckOk>
     if (!(await c.docFrame(page, d.marker)))
       return fail(`after the link, the document's own address did not open for Bob: ${await c.describeFrames(page)}`);
 
+    // Someone who isn't signed in, with the link.
+    const anon = await nobody.newPage();
+    const opens = async () => {
+      await c.gotoPage(anon, c.origin + d.address);
+      return !!(await c.docFrame(anon, d.marker, 3000));
+    };
+    await c.gotoPage(anon, link);
+    if (reads) {
+      if (!(await c.docFrame(anon, d.marker)) || new URL(anon.url()).pathname != d.address)
+        return fail(`signed out, the link did not show the document at its address: ${await c.describeFrames(anon)}`);
+    } else {
+      const asked = await c.until(async () =>
+        (await anon.innerText("#open-link").catch(() => "")).includes("Sign in to open") ? true : null
+      );
+      if (!asked) return fail(`signed out, the link's page did not ask for a sign-in: ${await c.describeFrames(anon)}`);
+      if (await opens()) return fail("signed-out reading is off here, and the document opened for someone who is not signed in");
+    }
+
     const next = await share(true);
     if (!next || next == link) return fail("reset_link made no new link");
     const reset = Date.now();
@@ -69,9 +88,11 @@ async function check(c: FrameCheckDeps, tokens: string[]): Promise<FrameCheckOk>
     await c.gotoPage(page, link);
     const said = await c.until(async () => ((await page.innerText("#open-link").catch(() => "")).includes("doesn't work") ? true : null));
     if (!said) return fail(`the old link's page did not say that it doesn't work: ${await c.describeFrames(page)}`);
-    return { ok: true, note: `Bob opened it, and was out ${took} s after the reset` };
+    if (reads && (await opens())) return fail("someone who is not signed in still reads the document after its link was reset");
+    const signedOut = reads ? "the link opened it until the reset" : "the link asked for a sign-in (signed-out reading is off here)";
+    return { ok: true, note: `Bob opened it, and was out ${took} s after the reset; signed out, ${signedOut}` };
   } finally {
     await c.tool("share_document", { document: d.id, login: "/s", role: "none" }).catch(() => {});
-    await context.close().catch(() => {});
+    await Promise.all([context, nobody].map((x) => x.close().catch(() => {})));
   }
 }

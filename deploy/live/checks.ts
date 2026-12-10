@@ -655,8 +655,10 @@ async function once(
           checkReaderRecheck({ ...frameDeps, remember: (p) => setPending(run.l.host, p, run.dir) })
         ),
       // (After the browsers: Firefox signs Bob out one time, which would end this check's Bob too.)
-      check("share-link", "A share link opens the document for Bob at its own address, and a reset puts him out", () =>
-        checkShareLink(frameDeps)
+      check(
+        "share-link",
+        "A share link opens the document for Bob at its own address, and a reset puts him out; signed out, it opens only where the admins let it",
+        () => checkShareLink(frameDeps)
       ),
       check("share-dialog", "ada's Share dialog makes, copies, resets and ends a document's share link, as the server has it", () =>
         checkShareDialog(frameDeps)

@@ -97,6 +97,7 @@ function makeDocCaller(
             ? (overrides.mayShare ?? true)
             : true,
     sharing: async () => overrides.sharing ?? true,
+    signedOutLinks: async () => false,
     links: { token: async () => null, holders: async () => [] },
     remove: async (id: string) => overrides.onRemove?.(id),
     share: async (_who: unknown, _id: string, login: string, role: string | null) => overrides.onShare?.(login, role),

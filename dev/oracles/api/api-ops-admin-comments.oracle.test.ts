@@ -86,7 +86,7 @@ function modelAdmin(c: AdminCase) {
       };
     case "set_access_lifecycle_and_validation":
       return {
-        badAction: [400, "action: sign_in, group or public."],
+        badAction: [400, "action: sign_in, group, public or signed_out."],
         retiredActions: [400, 400, 400],
         badPublic: 400,
         badRule: [400, 400],

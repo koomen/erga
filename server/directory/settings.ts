@@ -55,6 +55,8 @@ export interface Setting<T = unknown> {
   choices?: string[];
   /** Example value shown in a text field on the admin page. */
   placeholder?: string;
+  /** A true-or-false setting this one counts under: set only while that is true, and back to its default in the write of each change of it. */
+  under?: string;
 }
 
 /** A list of model names (or one text of them), each one of `all`, each one time. */
@@ -128,12 +130,21 @@ export const SETTINGS = {
     choices: [...SIGN_IN_RULES],
   }),
   public_sharing: setting<boolean>({
-    label: "Users can share publicly",
-    description: "Users can make documents accessible to anyone with a link",
+    label: "Users can share via link",
+    description: "Allow users to share with unguessable /s/ links; turning this off deletes all existing share links",
     values:
       "false: nobody can share a document by its share link or with anyone at its address. Every share link is deleted at each change of this setting (true brings none back); a share with anyone made before doesn't work (it comes back with true). A published document is always public on its domain.",
     default: false,
     parse: boolean,
+  }),
+  signed_out_links: setting<boolean>({
+    label: "People who aren't signed in can open share links",
+    description: "View only without signing in; commenting and editing always require sign-in",
+    values:
+      "true: a share link opens its document, to view only, for someone who is not signed in. Set only while public_sharing is true, and false again at each change of public_sharing. Not used with single sign-on, where nobody reads a document before they sign in.",
+    default: false,
+    parse: boolean,
+    under: "public_sharing",
   }),
   document_llm_api: setting<boolean>({
     label: "Enable Document LLM API",
@@ -508,6 +519,11 @@ export class ServerConfig<S extends Settings = typeof SETTINGS> {
     this.also = opts.also ?? (() => []);
   }
 
+  /** The settings that count under `key` (Setting.under): they go back to their defaults with each change of it. */
+  under(key: string): string[] {
+    return Object.keys(this.settings).filter((k) => this.settings[k].under == key);
+  }
+
   /** Tells `changed`; a failure there is logged, never the setter's. */
   private async tell(key: string, by: Actor): Promise<void> {
     try {
@@ -616,6 +632,9 @@ export class ServerConfig<S extends Settings = typeof SETTINGS> {
     } catch (e) {
       throw new ConfigError({ message: `${key} ${(e as Error).message}.` });
     }
+    // (Read afresh. A write that slips in beside that one's off is deleted by its next change, on as well as off.)
+    if (s.under && parsed !== s.default && (await this.get(s.under as keyof S & string, { fresh: true })) !== true)
+      throw new ConfigError({ message: `${key} is set only while ${s.under} is true.` });
     await this.write(key, JSON.stringify(parsed), by.login.toLowerCase(), by.via ?? null, by.grant ?? null);
     this.rows = null;
     this.seen.clear();
@@ -728,12 +747,15 @@ export class ServerConfig<S extends Settings = typeof SETTINGS> {
    * still the one read: of two writes at once (a switch saved twice, two
    * admins), each version says truly what it changed, and none is recorded
    * twice. If another write came in between, it reads again and tries again.
+   * A change of key puts each setting under it (`under`) back to its default in the same batch, and says so in its version.
    */
   private async write(key: string, json: string | null, by: string, via: string | null, grantId: string | null = null): Promise<void> {
     const once = async () => {
       const before = await this.stored(key),
         at = Date.now();
       const change = this.change(key, before, json);
+      const under = change ? this.under(key) : [];
+      const reset = await Promise.all(under.map(async (k) => this.change(k, await this.stored(k), null)));
       const still = "(SELECT value FROM server_config WHERE key = ?1) IS ?2";
       await this.sql.batch([
         ...(change
@@ -744,7 +766,10 @@ export class ServerConfig<S extends Settings = typeof SETTINGS> {
                 before,
                 at,
                 by,
-                JSON.stringify([json == null ? { ...change, reset: true } : change]),
+                JSON.stringify([
+                  json == null ? { ...change, reset: true } : change,
+                  ...reset.flatMap((c) => (c ? [{ ...c, reset: true }] : [])),
+                ]),
                 via,
                 grantId,
               ] as Statement,
@@ -762,6 +787,7 @@ export class ServerConfig<S extends Settings = typeof SETTINGS> {
               by,
               via,
             ],
+        ...under.map((k) => ["DELETE FROM server_config WHERE key = ?1", k] as Statement),
         ...(change ? this.also(key) : []),
       ]);
       if ((await this.stored(key)) !== json) throw new Interleaved();

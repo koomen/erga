@@ -192,7 +192,7 @@ export function shareList(o: ShareList) {
       o.people.append(li);
     }
     o.anyone.value = all;
-    const signedOut = (shared as { signedOutLinks?: boolean }).signedOutLinks === true;
+    const signedOut = shared.signedOutLinks === true;
     o.anyoneSays.textContent = anyoneSays(all, signedOut);
     o.link(!!publicSharing);
     linkRow.hidden = !publicSharing;

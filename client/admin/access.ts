@@ -1,6 +1,6 @@
 // The Access page's script (/admin/access, server/admin/access.ts): Sign-in, one choice (anyone, only the people of one
 // group, only the listed people), with the group's own field under its option; and Sharing: whether users can share
-// publicly. Each saves as it changes, with no Save button (client/common/autosave.ts): the save mark left of the
+// by link, and whether a share link opens for someone who isn't signed in. Each saves as it changes, with no Save button (client/common/autosave.ts): the save mark left of the
 // buttons' bar says how far it is; refused, the value stays, with the server's reason under it. A change that would
 // stop the usernames rule that is set (the Sign-in page) asks first (proceeds).
 
@@ -12,25 +12,36 @@ import { liveList } from "../common/live-rows";
 
 type Rule = NonNullable<ToolArgs<"set_access">["rule"]>;
 
+/** Asks before a switch of Sharing changes (`ok`: its button's words, red where it deletes): true, go on. */
+async function asks(title: string, text: string, ok: string, danger = false): Promise<boolean> {
+  const d = Object.assign(document.createElement("dialog"), { className: "proceed links-off" });
+  d.setAttribute("aria-labelledby", "links-off-title");
+  d.innerHTML = `<h2 id="links-off-title"></h2><p></p><form method="dialog" class="buttons"><button value="" autofocus>Cancel</button><button${danger ? ' class="danger"' : ""} value="ok"></button></form>`;
+  d.querySelector("h2")!.textContent = title;
+  d.querySelector("p")!.textContent = text;
+  d.querySelector("button[value=ok]")!.textContent = ok;
+  document.body.append(d);
+  d.showModal();
+  await new Promise((closed) => d.addEventListener("close", closed, { once: true }));
+  d.remove();
+  return d.returnValue == "ok";
+}
+
 /** Asks before link sharing goes off, which deletes every share link: true, turn it off. */
 async function linksOff(): Promise<boolean> {
   const n = await runTool("people", {}).then(
     (r) => r.shareLinks,
     () => null
   );
-  const d = Object.assign(document.createElement("dialog"), { className: "proceed links-off" });
-  d.setAttribute("aria-labelledby", "links-off-title");
-  d.innerHTML = `<h2 id="links-off-title">Turn off link sharing?</h2><p></p><form method="dialog" class="buttons"><button value="" autofocus>Cancel</button><button class="danger" value="off">Turn off and delete links</button></form>`;
   const again = "If turned back on later, users must create new links and reshare.";
-  d.querySelector("p")!.textContent =
+  return asks(
+    "Turn off link sharing?",
     n === 0
       ? again
-      : `This deletes ${n == null ? "every active share link" : n == 1 ? "the one active share link" : `all ${n} active share links`} immediately. ${again}`;
-  document.body.append(d);
-  d.showModal();
-  await new Promise((closed) => d.addEventListener("close", closed, { once: true }));
-  d.remove();
-  return d.returnValue == "off";
+      : `This deletes ${n == null ? "every active share link" : n == 1 ? "the one active share link" : `all ${n} active share links`} immediately. ${again}`,
+    "Turn off and delete links",
+    true
+  );
 }
 
 export default function adminAccess(): void {
@@ -74,9 +85,40 @@ export default function adminAccess(): void {
       auto.changed(true);
     });
   };
-  for (const li of everyone.querySelectorAll<HTMLElement>(":scope > [data-live]")) wirePublic(li);
+  /** The switch for reading by a share link signed out (no switch with single sign-on; its row comes again with each change of sharing by link). */
+  const wireSignedOut = (li: HTMLElement) => {
+    const box = li.querySelector<HTMLInputElement>("input");
+    if (!box) return;
+    const state = li.querySelector(".state")!;
+    mark.set("access:signed-out", "saved");
+    const auto = autosave({
+      mark,
+      key: "access:signed-out",
+      label: "Signed-out reading",
+      row: li,
+      read: () => String(box.checked),
+      saved: String(box.checked),
+      save: (value) => runTool("set_access", { action: "signed_out", on: value == "true" }),
+      ended(why) {
+        say(publicHint, why ?? "", !!why);
+        box.toggleAttribute("aria-invalid", !!why);
+      },
+    });
+    box.addEventListener("change", async () => {
+      if (box.checked && auto.saved == "false") {
+        box.checked = false;
+        const text = "Existing link-shared documents will become viewable without signing in.";
+        if (!(await asks("Allow signed-out reading?", text, "Turn on"))) return;
+        box.checked = true;
+      }
+      state.textContent = box.checked ? "On" : "Off";
+      auto.changed(true);
+    });
+  };
+  const wire = (li: HTMLElement) => (li.dataset.live == "setting:public_sharing" ? wirePublic : wireSignedOut)(li);
+  for (const li of everyone.querySelectorAll<HTMLElement>(":scope > [data-live]")) wire(li);
   // Changes made elsewhere (another admin, an agent) show here as they're made (client/common/live-rows.ts).
-  liveList(everyone, { wire: wirePublic }, signal);
+  liveList(everyone, { wire }, signal);
 
   // Sign-in: the choice (not there with single sign-on, where the provider decides who is in).
   const choices = document.querySelector<HTMLElement>("section.signin .choices");

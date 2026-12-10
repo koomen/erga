@@ -1,7 +1,7 @@
 // /admin/access, the Access page: who may sign in to this server, and what its users can share. Three sections:
 // Sign-in, one choice (anyone; only the people of one group; only the listed people: ./users.ts), which with single
 // sign-on the provider decides; the admins (./users.ts), who can always sign in; and Sharing: whether users can share
-// with anyone with the link (client/admin/access.ts and users.ts change them).
+// with anyone with the link, and whether a share link opens signed out (client/admin/access.ts and users.ts change them).
 
 import {
   type AccessRule,
@@ -24,12 +24,31 @@ const fixed = (e: ConfigEntry) => (e.locked ? ` disabled title="Fixed by the dep
 /** The switch for sharing by link (share links, and anyone at a document's address): the public_sharing setting. */
 const publicRow = (e: ConfigEntry, gated: boolean) => {
   const on = e.value === true;
-  const label = "Users can share via link";
   // (Behind a gate only its people reach a document's address; else the same switch opens it to anyone, signed out too.)
   const desc = `Allow users to share with unguessable /s/ links${gated ? "" : ", and to let anyone open a document at its address, signed in or not"}; turning this off deletes all existing share links`;
   return `<li class="setting" data-live="setting:public_sharing" data-sort="1">
-    <div class="about"><label class="key" for="public-sharing" title="public_sharing">${esc(label)}</label><p class="desc">${esc(desc)}</p></div>
+    <div class="about"><label class="key" for="public-sharing" title="public_sharing">${esc(e.label!)}</label><p class="desc">${esc(desc)}</p></div>
     <div class="value"><label class="switch"><input type="checkbox" role="switch" id="public-sharing"${gated ? ' data-gated="1"' : ""}${on ? " checked" : ""}${fixed(e)}><span class="track" aria-hidden="true"></span><span class="state" aria-hidden="true">${on ? "On" : "Off"}</span></label></div>
+  </li>`;
+};
+
+/**
+ * The switch for reading by a share link with no sign-in (the signed_out_links setting): off and disabled while users
+ * can't share by link; with single sign-on, where the gate stops everyone who isn't signed in, no switch.
+ */
+const signedOutRow = (e: ConfigEntry, sharing: boolean, gated: boolean) => {
+  const on = sharing && e.value === true;
+  const desc = gated
+    ? "This server's SSO gate requires sign-in on every document"
+    : sharing
+      ? e.description!
+      : "Disabled while link sharing is off";
+  const value = gated
+    ? `<span class="unit">Blocked by SSO</span>`
+    : `<label class="switch"><input type="checkbox" role="switch" id="signed-out-links"${on ? " checked" : ""}${sharing ? fixed(e) : " disabled"}><span class="track" aria-hidden="true"></span><span class="state" aria-hidden="true">${on ? "On" : "Off"}</span></label>`;
+  return `<li class="setting" data-live="setting:signed_out_links" data-sort="2">
+    <div class="about"><label class="key" for="signed-out-links" title="signed_out_links">${esc(e.label!)}</label><p class="desc">${esc(desc)}</p></div>
+    <div class="value">${value}</div>
   </li>`;
 };
 
@@ -110,11 +129,12 @@ export async function accessPage(platform: Platform, session: Session) {
   const who = whoOf(session),
     { rules, config } = platform.directory;
   const gated = platform.signIn.mode == "gate";
-  const [list, suggestions, rule, sharing, people, admins] = await Promise.all([
+  const [list, suggestions, rule, sharing, signedOut, people, admins] = await Promise.all([
     rules.list(who),
     rules.suggestions(who),
     gated ? null : config.entry("sign_in"),
     config.entry("public_sharing"),
+    config.entry("signed_out_links"),
     peopleList(platform, session),
     adminsSection(platform, session),
   ]);
@@ -134,13 +154,14 @@ export async function accessPage(platform: Platform, session: Session) {
     <h3 class="sub-head" id="public-head">Sharing</h3>
     <ol class="rows settings" data-live-kind="setting" data-live-view="access" data-live-order="asc" data-live-at="${Date.now()}">
     ${publicRow(sharing, gated)}
+    ${signedOutRow(signedOut, sharing.value === true, gated)}
     </ol>
     <p class="hint" id="public-hint" role="status"></p>
   </section>`,
   });
 }
 
-/** The rows of /admin/access that `keys` name (the sign-in's state, "setting:public_sharing"), as they are now (server/news/). */
+/** The rows of /admin/access that `keys` name (the sign-in's state, the two switches of Sharing), as they are now (server/news/). */
 export const accessRows: LiveRows = async (platform, session, keys) => {
   const out: Record<string, LiveRow> = Object.fromEntries(keys.map((k) => [k, null]));
   const { rules, config } = platform.directory;
@@ -154,5 +175,12 @@ export const accessRows: LiveRows = async (platform, session, keys) => {
   }
   if ("setting:public_sharing" in out)
     out["setting:public_sharing"] = { html: publicRow(await config.entry("public_sharing", { fresh: true }), gated), sort: 1 };
+  if ("setting:signed_out_links" in out) {
+    const sharing = await config.get("public_sharing", { fresh: true });
+    out["setting:signed_out_links"] = {
+      html: signedOutRow(await config.entry("signed_out_links", { fresh: true }), sharing, gated),
+      sort: 2,
+    };
+  }
   return out;
 };

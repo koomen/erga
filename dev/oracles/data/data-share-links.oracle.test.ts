@@ -487,7 +487,7 @@ function assert(cond: unknown, msg: string): asserts cond {
   if (!cond) throw new Error(`share link: ${msg}`);
 }
 
-const KEEPING = ["sealed", "no-key", "fixed-off", "switched", "one-batch", "owner-and-roles"] as const;
+const KEEPING = ["sealed", "no-key", "fixed-off", "switched", "one-batch", "signed-out", "owner-and-roles"] as const;
 const ADMIN = { login: "admin", admin: true };
 
 async function keeping(kind: (typeof KEEPING)[number]): Promise<void> {
@@ -653,6 +653,93 @@ async function keeping(kind: (typeof KEEPING)[number]): Promise<void> {
     assert((await deaf.setPublicSharing(ADMIN, false)) === false, "a host that can't be told does not fail the switch");
     assert((await rows()).length == 0 && (await sql.all("SELECT * FROM link_visits")).length == 0, "and the links are gone");
     assert((await dir.access({ login: "bo" }, doc)) == null, "and give nothing");
+  } else if (kind == "signed-out") {
+    // Reading by a link with no sign-in is the admins' own switch: off as a server starts, set only while users may
+    // share by link, and off again in the write of each switch of that (so no on of it brings signed-out reading back).
+    const stored = () => dir.config.stored("signed_out_links");
+    const set = (on: boolean, by = ADMIN, d = dir) => d.config.set(by, "signed_out_links", on).then((e) => e.value);
+    const refused = (p: Promise<unknown>) =>
+      p.then(
+        () => null,
+        (e: Error) => e.message
+      );
+    assert(!(await dir.signedOutLinks()) && SETTINGS.signed_out_links.default === false, "a server starts with it off");
+    assert((await refused(set(true, { ...ADA, admin: false }))) != null && (await stored()) == null, "only an admin sets it");
+    assert((await set(true)) === true && (await dir.signedOutLinks()), "an admin turns it on");
+    const other = new Directory(sql, { admins: ["admin"], local: true, defaults: { public_sharing: true }, credentialSecret: "a-secret" });
+    assert(await other.signedOutLinks(), "another isolate reads it");
+    // With single sign-on the gate stops everyone who isn't signed in: it is off, whatever the row says.
+    const sso = new Directory(sql, {
+      admins: ["admin"],
+      providers: ["sso"],
+      defaults: { public_sharing: true },
+      credentialSecret: "a-secret",
+    });
+    assert((await sso.sharing()) && !(await sso.signedOutLinks({ fresh: true })), "single sign-on: off, whatever is stored");
+    // Where the deploy fixes sharing by link off it counts nothing; the lock gone, with no switch between, it is back.
+    const fixed = new Directory(sql, { locked: { public_sharing: false }, credentialSecret: "a-secret" });
+    assert(!(await fixed.signedOutLinks()) && (await stored()) == "true", "fixed off: it counts nothing");
+    // The same value again, or another setting's change, is no switch.
+    await dir.setPublicSharing(ADMIN, true);
+    await dir.config.set(ADMIN, "feedback", false);
+    assert(await dir.signedOutLinks({ fresh: true }), "no switch keeps it");
+    // The off of sharing by link turns it off in the same write, and the version says so.
+    await dir.setPublicSharing(ADMIN, false);
+    assert((await stored()) == null && !(await dir.signedOutLinks()), "the off of sharing by link turns it off");
+    const [version] = (await dir.config.history(ADMIN, { limit: 1 })).versions;
+    assert(
+      JSON.stringify(version.changes) ==
+        '[{"key":"public_sharing","from":true,"to":false},{"key":"signed_out_links","from":true,"to":false,"reset":true}]',
+      `one version says both: ${JSON.stringify(version.changes)}`
+    );
+    assert(!(await other.signedOutLinks({ fresh: true })), "the other isolate, asked afresh, has it off");
+    // While users may not share by link it can't be turned on (off is no change), and nothing is stored.
+    assert(
+      (await refused(set(true))) == "signed_out_links is set only while public_sharing is true." && (await stored()) == null,
+      "off: it can't be turned on"
+    );
+    assert((await set(false)) === false, "off: turning it off is fine");
+    // A row that a write left behind the off all the same counts nothing, and the on deletes it as the off does.
+    await sql.run("INSERT OR REPLACE INTO server_config (key, value, updated, updated_by) VALUES ('signed_out_links', 'true', 1, 'admin')");
+    assert(!(await dir.signedOutLinks({ fresh: true })), "off: a row left behind counts nothing");
+    await dir.setPublicSharing(ADMIN, true);
+    assert((await stored()) == null && !(await dir.signedOutLinks({ fresh: true })), "on again brings it back for nobody");
+    // Sharing by link turned off in another isolate: this one, which remembers it on, asks the database before it sets
+    // the switch; and an off with no row of the switch writes a version of the one change.
+    await other.setPublicSharing(ADMIN, false);
+    assert((await refused(set(true))) == "signed_out_links is set only while public_sharing is true.", "off elsewhere: refused here");
+    const [alone] = (await dir.config.history(ADMIN, { limit: 1 })).versions;
+    assert(
+      JSON.stringify(alone.changes) == '[{"key":"public_sharing","from":true,"to":false}]',
+      `one change: ${JSON.stringify(alone.changes)}`
+    );
+    await other.setPublicSharing(ADMIN, true);
+    // The row goes in the batch that writes the switch: a database that fails its delete fails the switch.
+    await set(true);
+    const failing = Object.assign(Object.create(sql), {
+      batch: async (statements: Parameters<typeof sql.batch>[0]) => {
+        if (statements.some(([q, k]) => q.startsWith("DELETE FROM server_config") && k == "signed_out_links"))
+          throw new Error("the database is down");
+        return sql.batch(statements);
+      },
+    });
+    const down = new Directory(failing, {
+      admins: ["admin"],
+      local: true,
+      defaults: { public_sharing: true },
+      credentialSecret: "a-secret",
+    });
+    assert(
+      (await refused(down.setPublicSharing(ADMIN, false))) == "the database is down" && (await dir.sharing({ fresh: true })),
+      "a failed delete fails the switch"
+    );
+    // The link a browser opened signed out is its document's alone: named with another document it opens nothing, and
+    // nobody holds either by it.
+    await dir.share(ADA, "aaaaaaaa", "/s", "viewer");
+    const held = (await dir.links.find((await dir.links.token("aaaaaaaa"))!))!;
+    assert((await dir.links.open({ ...held, doc: "bbbbbbbb" }, "bo")) == null, "another document's name opens nothing");
+    assert((await dir.links.holders("aaaaaaaa")).length + (await dir.links.holders("bbbbbbbb")).length == 0, "and nobody holds it");
+    assert((await dir.links.open(held, "bo"))?.id == "aaaaaaaa" && (await dir.links.holders("aaaaaaaa")).join() == "bo", "its own opens");
   } else {
     // A role is one of the three; the owner's own permission is not the link's to give; and each refusal makes nothing.
     for (const role of ["owner", "admin", ""])
@@ -685,7 +772,7 @@ defineOracle<(typeof KEEPING)[number]>({
   law: {
     id: "DATA.SHARE_LINK_KEEPING",
     statement:
-      "The database keeps no share link's token: its SHA-256, which finds the document, and the token sealed under the server's key for this use and this document. A server with no key keeps no link and says why; where the deploy fixes sharing by link off, a link made before gives nothing; a refused link makes nothing.",
+      "The database keeps no share link's token: its SHA-256, which finds the document, and the token sealed under the server's key for this use and this document. A server with no key keeps no link and says why; where the deploy fixes sharing by link off, a link made before gives nothing; a refused link makes nothing. Reading by a link signed out is set only while users may share by link, never with single sign-on, and is off again in the write of each switch of sharing by link.",
     authority: "server/directory/links.ts & server/directory/directory.ts",
   },
   histories: { enumerated: KEEPING.map((h) => ({ name: h, history: h })) },

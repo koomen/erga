@@ -131,6 +131,7 @@ export const ADMIN_OPERATIONS: Operation[] = [
       const key = String(args.key ?? "");
       const set = async (value: unknown) => {
         if (key == "usernames") await ruleApplies(platform, value);
+        if (key == "signed_out_links") gateReads(caller, value);
         // (As the setting reads it, so no spelling of a rule goes around its guards.)
         const rule = key == "sign_in" && typeof value == "string" ? value.trim().toLowerCase() : null;
         if (!isSignInRule(rule)) return dir.config.set(who, key, value);
@@ -310,6 +311,10 @@ export const ADMIN_OPERATIONS: Operation[] = [
     ...ADMIN_TOOL_SPECS.set_access,
     asks: (args) => {
       if (args.action == "public") return `Turn public sharing ${args.on ? "on" : "off"} for the whole server${args.on ? "" : LINKS_GO}`;
+      if (args.action == "signed_out")
+        return args.on
+          ? "Let people who aren't signed in view each document that has a share link, with the link"
+          : "Stop people who aren't signed in from opening share links";
       if (args.action == "sign_in")
         return `Let ${SIGN_IN_ASKS[args.rule as SignInRule] ?? said(args.rule)} sign in to the server${proceeds(args)}`;
       if (!args.value) return `Take away the group whose members can sign in${proceeds(args)}`;
@@ -354,15 +359,34 @@ export const ADMIN_OPERATIONS: Operation[] = [
         await dir.setPublicSharing(who, args.on);
         return { ...(await everyoneOf(dir)), before };
       }
-      throw new OperationError({ message: "action: sign_in, group or public.", status: 400 });
+      if (action == "signed_out") {
+        if (typeof args.on != "boolean") throw new OperationError({ message: "signed_out needs on: true or false.", status: 400 });
+        gateReads(caller, args.on);
+        const before = await dir.signedOutLinks();
+        await dir.config.set(who, "signed_out_links", args.on);
+        return { ...(await everyoneOf(dir)), before };
+      }
+      throw new OperationError({ message: "action: sign_in, group, public or signed_out.", status: 400 });
     },
   },
 ];
 
-/** The server's own rules, as people and set_access answer: who can sign in, and whether users may share with anyone with the link now. */
+/**
+ * The server's own rules, as people and set_access answer: who can sign in, whether users may share with anyone with
+ * the link now, and whether a share link opens for someone who isn't signed in.
+ */
 async function everyoneOf(dir: Directory) {
-  const [signIn, publicSharing] = await Promise.all([dir.signIn(), dir.sharing()]);
-  return { signIn, publicSharing };
+  const [signIn, publicSharing, signedOutLinks] = await Promise.all([dir.signIn(), dir.sharing(), dir.signedOutLinks()]);
+  return { signIn, publicSharing, signedOutLinks };
+}
+
+/** With single sign-on nobody reaches a document before they sign in: reading by a link signed out can't be turned on there. */
+function gateReads(caller: Caller, on: unknown): void {
+  if (on === true && caller.dir.sso)
+    throw new OperationError({
+      message: "With single sign-on, nobody opens a document before they sign in. Nothing changed.",
+      status: 409,
+    });
 }
 
 const isSignInRule = (v: unknown): v is SignInRule => (SIGN_IN_RULES as readonly unknown[]).includes(v);

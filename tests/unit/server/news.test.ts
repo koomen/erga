@@ -78,7 +78,8 @@ test("each change on the admin pages sends its row's key to the admins, with the
   await dir.users.unlist(admin, "dee");
   expect(take()).toEqual(["user:dee>admins", `change:${await log()}>admins`]);
   await dir.config.set(admin, "public_sharing", true);
-  expect(take()).toEqual(["setting:public_sharing>admins", `change:${await log()}>admins`]);
+  // (With it, the row of the switch that counts under it: signed-out reading by a share link.)
+  expect(take()).toEqual(["setting:public_sharing>admins", "setting:signed_out_links>admins", `change:${await log()}>admins`]);
   await dir.users.setRole(admin, "dee", "admin");
   expect(take()).toEqual(["user:dee>admins", `change:${await log()}>admins`]);
   // Dee is an admin now: a change to any user sends Dee's row too, which says whether Dee is the last admin.

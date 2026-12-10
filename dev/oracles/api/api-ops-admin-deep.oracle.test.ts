@@ -95,6 +95,7 @@ function makeAdminCaller(
   const dir = {
     signIn: async () => currentSignIn,
     sharing: async () => currentPublic,
+    signedOutLinks: async () => false,
     links: { count: async () => 3 },
     ownsSignIn,
     setSignIn: async (_who: unknown, rule: "anyone" | "group" | "people") => {
@@ -756,7 +757,11 @@ defineOracle<AdminDeepCase>({
           (await expectErr(() => accOp.run({ action: "sign_in", rule: true }, makeAdminCaller()), 400, "rule: anyone, group, people")) &&
           (await expectErr(() => accOp.run({ action: "sign_in" }, makeAdminCaller()), 400, "sign_in needs rule"));
         const aBadPub = await expectErr(() => accOp.run({ action: "public", on: "yes" }, makeAdminCaller()), 400, "on: true or false");
-        const aBadAct = await expectErr(() => accOp.run({ action: "nope" }, makeAdminCaller()), 400, "action: sign_in, group or public");
+        const aBadAct = await expectErr(
+          () => accOp.run({ action: "nope" }, makeAdminCaller()),
+          400,
+          "action: sign_in, group, public or signed_out"
+        );
         // The actions of before (add, remove, anyone) are no actions.
         let retiredRan = false;
         const retiredCaller = () =>

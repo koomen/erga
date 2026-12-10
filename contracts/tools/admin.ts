@@ -142,6 +142,7 @@ const SIGN_IN_RULE = Schema.Literals(["anyone", "group", "people"]);
 const EveryoneSchema = Schema.Struct({
   signIn: SIGN_IN_RULE,
   publicSharing: Schema.Boolean,
+  signedOutLinks: Schema.Boolean,
 });
 
 const AnalyticsPersonSchema = Schema.Struct({
@@ -383,15 +384,15 @@ export const ADMIN_TOOL_SPECS = {
   },
   set_access: {
     name: "set_access",
-    ui: "Access (/admin/access): Sign-in (the choice, and the group), and Sharing: Users can share publicly",
+    ui: "Access (/admin/access): Sign-in (the choice, and the group), and Sharing: Users can share via link, People who aren't signed in can open share links",
     label: "Change who can sign in",
     activity: "changing who can sign in",
     admin: true,
-    description: "Sets who can sign in, sets the one group, or turns public sharing on or off.",
+    description: "Sets who can sign in, sets the one group, or turns sharing by link or its signed-out reading on or off.",
     parameters: Schema.Struct({
-      action: Schema.Literals(["sign_in", "group", "public"]).annotate({
+      action: Schema.Literals(["sign_in", "group", "public", "signed_out"]).annotate({
         description:
-          "sign_in (rule: the one rule that lets users in), group (kind, value: the one group, in place of the group before it; no value: no group), public (on: let users share by link)",
+          "sign_in (rule: the one rule that lets users in), group (kind, value: the one group, in place of the group before it; no value: no group), public (on: let users share by link), signed_out (on: a share link opens, to view only, for someone who isn't signed in; only while public is on, never behind a gate, and off again at each change of public)",
       }),
       rule: Schema.optionalKey(
         SIGN_IN_RULE.annotate({
@@ -407,7 +408,8 @@ export const ADMIN_TOOL_SPECS = {
       value: Schema.optionalKey(Schema.String.annotate({ description: "group: the domain or the organization's login" })),
       on: Schema.optionalKey(
         Schema.Boolean.annotate({
-          description: "public: true lets users share a document with anyone with the link; false stops such shares",
+          description:
+            "public: true lets users share a document with anyone with the link; false stops such shares. signed_out: true lets someone who isn't signed in view a document by its share link",
         })
       ),
       proceed: PROCEED,

@@ -198,6 +198,7 @@ test("access: who can sign in is one rule; the one group set, replaced and taken
   expect(await run(root, "set_access", { action: "sign_in", rule: "group" })).toEqual({
     signIn: "group",
     publicSharing: false,
+    signedOutLinks: false,
     before: "people",
   });
   expect(await allowed()).toEqual([true, false, true]);
@@ -205,11 +206,13 @@ test("access: who can sign in is one rule; the one group set, replaced and taken
   expect(await run(root, "set_access", { action: "public", on: true })).toEqual({
     signIn: "group",
     publicSharing: true,
+    signedOutLinks: false,
     before: false,
   });
   expect(await run(root, "set_access", { action: "sign_in", rule: "anyone" })).toEqual({
     signIn: "anyone",
     publicSharing: true,
+    signedOutLinks: false,
     before: "group",
   });
   expect(await allowed()).toEqual([true, true, true]);
@@ -279,7 +282,7 @@ test("access: who can sign in is one rule; the one group set, replaced and taken
     { action: "change", id: 1 },
   ]) {
     e = await failure(run(root, "set_access", args));
-    expect([e.status, e.message]).toEqual([400, "action: sign_in, group or public."]);
+    expect([e.status, e.message]).toEqual([400, "action: sign_in, group, public or signed_out."]);
   }
   expect((await run(root, "people")).signIn).toBe("group");
   // Without admin power: none of it.

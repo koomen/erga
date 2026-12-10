@@ -1,7 +1,9 @@
 // A share link's page (/s/#<token>: server/documents/routes.ts). A browser sends no server the part after "#": this
 // script sends the token in a request's body (ls, the operation an agent opens a link with too: Directory.openLink), so
-// no address, log or sign-in has it, and goes on to the document's own address. Signed out, the token waits in this tab
-// while the person signs in and comes back here. An error shows in the same place.
+// no address, log or sign-in has it, and goes on to the document's own address. Signed out, the same token in the body
+// of POST /s/ opens the document to view, where the admins let a link open with no sign-in
+// (server/documents/link-reader.ts); else the token waits in this tab while the person signs in and comes back here.
+// An error shows in the same place.
 
 import { asUser, runTool } from "../common/tools";
 
@@ -21,9 +23,17 @@ export default function openLink(): void {
   }
   runTool("ls", { document: `/s/#${token}` }).then(
     (doc) => location.replace(asUser(doc.address)),
-    (e: Error & { status?: number }) => {
-      note.textContent = e.status == 401 ? (note.dataset.signIn ?? "") : e.message;
-      if (e.status != 401) return;
+    async (e: Error & { status?: number }) => {
+      if (e.status != 401) {
+        note.textContent = e.message;
+        return;
+      }
+      // Nobody is signed in: the link may open the document to view all the same.
+      const opened = await fetch("/s/", { method: "POST", body: token })
+        .then((r) => (r.ok ? (r.json() as Promise<{ address: string }>) : null))
+        .catch(() => null);
+      if (opened) return location.replace(opened.address);
+      note.textContent = note.dataset.signIn ?? "";
       sessionStorage.setItem(KEPT, token);
       signIn.hidden = false;
     }

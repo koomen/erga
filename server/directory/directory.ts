@@ -46,7 +46,7 @@ import { type Actor, NotAllowed, NotFound, type User, type UserRole, Users } fro
 
 import { Credentials, PersonKeys, type KeyCheck } from "./api-keys.ts";
 import { PageLlm } from "./page-llm.ts";
-import { Links } from "./links.ts";
+import { type LinkHeld, Links } from "./links.ts";
 import { Deploys } from "./deploys.ts";
 import { Feedback } from "./feedback.ts";
 import { Activity } from "./activity.ts";
@@ -149,7 +149,7 @@ export class Directory {
   /** Local development, where everyone may sign in while the access rules let in accounts one by one (accounts.ts, mayJoin). */
   readonly local: boolean;
   /** Single sign-on: the organization's sign-in decides who is in, so anyone admitted signs in as a user. */
-  private readonly sso: boolean;
+  readonly sso: boolean;
 
   constructor(
     private sql: Sql,
@@ -202,7 +202,7 @@ export class Directory {
         // (Every link went with the write: `also`.) Their permissions go, and their hosts hear.
         if (key == "public_sharing") for (const id of await this.links.unshared()) await this.tell(id, await this.permissions(id));
         await opts.changed?.(key);
-        await this.adminChanged([`setting:${key}`, ...(key == "sign_in" ? [SIGN_IN_KEY] : [])]);
+        await this.adminChanged([key, ...this.config.under(key)].map((k) => `setting:${k}`).concat(key == "sign_in" ? [SIGN_IN_KEY] : []));
       },
       // Sharing by link is switched, on or off: every link goes with it, so no switch brings one back.
       also: (key) => (key == "public_sharing" ? this.links.noneLeft() : []),
@@ -675,6 +675,11 @@ export class Directory {
     return this.config.get("public_sharing", opts);
   }
 
+  /** Whether a share link opens signed out: the admins' switch, while users may share by link; never with single sign-on. */
+  async signedOutLinks(opts?: { fresh?: boolean }): Promise<boolean> {
+    return !this.sso && (await this.sharing(opts)) && this.config.get("signed_out_links", opts);
+  }
+
   /** Refuses with single sign-on: the provider decides who is in, so the server's own rule and its group don't change. */
   ownsSignIn(): void {
     if (this.sso) throw new NotAllowed({ message: "With single sign-on, the organization's sign-in decides who is in." });
@@ -909,7 +914,7 @@ export class Directory {
    * `who` opens a share link (links.ts), and holds it from now: the link's role is theirs at the document's own
    * address. The document; null: no such link, or users may not share by link now (also by the deploy's lock).
    */
-  async openLink(who: Who, token: string): Promise<DocRow | null> {
+  async openLink(who: Who, token: string | LinkHeld): Promise<DocRow | null> {
     const at = (await this.sharing({ fresh: true })) ? await this.links.open(token, who.login) : null;
     if (!at) return null;
     // What was decided about them and this document a moment ago no longer holds.

@@ -8,6 +8,7 @@ import type { Role } from "../../document/model/access.ts";
 import { addressOf, HOME_OWNER } from "../../document/model/names.ts";
 import { esc } from "../../shared/html.ts";
 import { type Platform, type Session, whoOf } from "../platform.ts";
+import { reads } from "./link-reader.ts";
 import { forwarded } from "./routes.ts";
 import { sourceDigest } from "../../shared/page-html.ts";
 import { OWN_ACCOUNT, readerPage, readerVersion } from "../pages/index.ts";
@@ -139,7 +140,8 @@ export async function serveParentFetchFile(
       (permissions
         ? permissions.some((p) => p.login == ANYONE) && (await platform.directory.sharing())
         : await platform.directory.isPublic(doc.id));
-    if (!isPublic) return plain("Sign in first", 401);
+    // (Or a document whose share link this browser opened, where a link opens signed out: asked each time.)
+    if (!isPublic && !(await reads(platform, request, doc.id))) return plain("Sign in first", 401);
   }
 
   const shell = url.origin;
