@@ -29,7 +29,7 @@ import * as R from "../../../contracts/room/yjs.ts";
 import { files } from "../../../document/model/content.ts";
 import { rebaseOnce } from "../../../document/model/merge.ts";
 import { defineOracle, differs, pass } from "../index.ts";
-import { withFakeTimers } from "./room-helpers.ts";
+import { withFakeTimers } from "./room-timers.ts";
 import {
   Timers,
   idle,

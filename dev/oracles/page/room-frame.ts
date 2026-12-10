@@ -61,7 +61,7 @@ import {
 } from "./room-frame-page.ts";
 import { MORE_EXPECTED, MORE_MODES, type MoreMode, playMore } from "./room-frame-more.ts";
 import { playText, TEXT_EXPECTED, TEXT_MODES, type TextMode } from "./room-frame-text.ts";
-import { flushMicrotasks, withFakeTimers } from "./room-helpers.ts";
+import { flushMicrotasks, withFakeTimers } from "./room-timers.ts";
 
 const obsOf = (trace: readonly Observation[], checkpoint: string) => trace.find((o) => o.checkpoint === checkpoint)?.value;
 

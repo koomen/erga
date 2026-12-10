@@ -24,7 +24,7 @@ import type { Author } from "../../../shared/author.ts";
 import { sourceDigest } from "../../../shared/page-html.ts";
 // (Loaded here, ahead of the page: frame.ts imports the text editor's half as the page starts, and waits for it.)
 import "../../../templates/shared/text/ui/text.ts";
-import { flushMicrotasks, type withFakeTimers } from "./room-helpers.ts";
+import { flushMicrotasks, type withFakeTimers } from "./room-timers.ts";
 import { browserInput, SimDocument, type SimElement, type SimEvent, type SimNode, type SimWindow } from "./input-sim.ts";
 
 export const SHELL = "https://app.example.com";

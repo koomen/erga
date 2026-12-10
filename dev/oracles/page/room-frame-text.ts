@@ -9,7 +9,7 @@ import { isMac } from "../../../shared/browser/app-keys.ts";
 import { Awareness } from "../../../contracts/room/yjs.ts";
 import type { Author } from "../../../shared/author.ts";
 import { ADA, BOT, CARRY, encodeAw, loadFrame, makeServerDoc, makeStage, PAGE, remote, textOf, type Timers } from "./room-frame-page.ts";
-import { flushMicrotasks } from "./room-helpers.ts";
+import { flushMicrotasks } from "./room-timers.ts";
 
 const TEXT_HTML = `<!doctype html><html><head></head><body><h1>Title</h1><p id="a">Hello</p><p id="b">World</p></body></html>`;
 const SCRIPT = "<script>1</script>";

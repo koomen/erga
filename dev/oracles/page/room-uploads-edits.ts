@@ -7,7 +7,7 @@ import { Arbitrary, Schema } from "effect";
 import { apiCode, runPageEdit, warm } from "../../../page-runtime/room/page-edits.ts";
 import { imageSize, pathFor } from "../../../page-runtime/room/uploads.ts";
 import { defineOracle, differs, type Observation, pass } from "../index.ts";
-import { flushMicrotasks, saveGlobals, withFakeTimers } from "./room-helpers.ts";
+import { flushMicrotasks, saveGlobals, withFakeTimers } from "./room-timers.ts";
 
 const obsOf = (trace: readonly Observation[], checkpoint: string) => trace.find((o) => o.checkpoint === checkpoint)?.value;
 

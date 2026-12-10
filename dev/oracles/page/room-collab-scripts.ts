@@ -9,7 +9,7 @@ import { MERGE_FELL_BACK, PING, PONG } from "../../../contracts/room/socket.ts";
 import * as R from "../../../contracts/room/yjs.ts";
 import { assets, authors, files, stateVector } from "../../../document/model/content.ts";
 import { type CollabOptions, type EarlySocket } from "../../../page-runtime/room/collab.ts";
-import { flushMicrotasks } from "./room-helpers.ts";
+import { flushMicrotasks } from "./room-timers.ts";
 import {
   Timers,
   idle,

@@ -9,7 +9,7 @@ import * as R from "../../../contracts/room/yjs.ts";
 import { applyChanges, authorOf, files, introduce, roomInfo, stamp } from "../../../document/model/content.ts";
 import { Collab, type CollabOptions } from "../../../page-runtime/room/collab.ts";
 import type { Author } from "../../../shared/author.ts";
-import { flushMicrotasks, saveGlobals, withFakeTimers } from "./room-helpers.ts";
+import { flushMicrotasks, saveGlobals, withFakeTimers } from "./room-timers.ts";
 import { createFakeIndexedDB } from "./room-kept.ts";
 
 export type Timers = Parameters<Parameters<typeof withFakeTimers>[0]>[0];

@@ -55,7 +55,7 @@ import {
   makeFile,
   signShown,
 } from "./room-drop-page.ts";
-import { flushMicrotasks } from "./room-helpers.ts";
+import { flushMicrotasks } from "./room-timers.ts";
 
 const obsOf = (trace: readonly Observation[], checkpoint: string) => trace.find((o) => o.checkpoint === checkpoint)?.value;
 

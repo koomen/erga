@@ -30,7 +30,7 @@ import { mapMarks, paintMarks, playTyping, queuePaint, rangesIn, rgba, setPeers 
 import type { Mirror } from "../../../page-runtime/room/mirror.ts";
 import * as M from "../../../shared/manuscript.ts";
 import { defineOracle, differs, type Observation, pass } from "../index.ts";
-import { saveGlobals } from "./room-helpers.ts";
+import { saveGlobals } from "./room-timers.ts";
 
 const obsOf = (trace: readonly Observation[], checkpoint: string) => trace.find((o) => o.checkpoint === checkpoint)?.value;
 

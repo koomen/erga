@@ -24,7 +24,7 @@ import { claimKept, keepReplica, readKept, textHash } from "../../../page-runtim
 import { COALESCE_DEBOUNCE_MS, COALESCE_MAX_WAIT_MS } from "../../../shared/coalesce.ts";
 import { KEPT_DB, SIGNED_OUT } from "../../../shared/offline.ts";
 import { defineOracle, differs, type Observation, pass } from "../index.ts";
-import { flushMicrotasks, saveGlobals, withFakeTimers } from "./room-helpers.ts";
+import { flushMicrotasks, saveGlobals, withFakeTimers } from "./room-timers.ts";
 
 const obsOf = (trace: readonly Observation[], checkpoint: string) => trace.find((o) => o.checkpoint === checkpoint)?.value;
 

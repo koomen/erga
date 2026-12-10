@@ -26,7 +26,7 @@ import {
   type Timers,
   until,
 } from "./room-frame-page.ts";
-import { flushMicrotasks } from "./room-helpers.ts";
+import { flushMicrotasks } from "./room-timers.ts";
 
 const TEXT_HTML = `<!doctype html><html><head></head><body><h1>Title</h1><p id="a">Hello</p><p id="b">World</p></body></html>`;
 const BOB: Author = { user: "bob", name: "Bob", kind: "person", color: "#111111" };
