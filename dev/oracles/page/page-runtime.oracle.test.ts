@@ -46,6 +46,7 @@ import "./room-kept.ts";
 import "./room-uploads-edits.ts";
 import "./room-drop.ts";
 import "./room-marks.ts";
+import "./room-collab-fixes.ts";
 import "./room-collab.ts";
 import "./room-frame.ts";
 

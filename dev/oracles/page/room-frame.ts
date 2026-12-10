@@ -68,7 +68,8 @@ const EXPECTED: Record<OwnMode, Record<string, unknown>> = {
     zoom: 1.5,
     context: true,
     agentEdit: [true, true],
-    modes: [true, true, true, true],
+    modes: [true, true, true, true, true, true, true],
+    standbyEdits: [false, "the page changed while its edit was made. Try once more.", false, true, true, 1],
     toShellOnly: true,
   },
   "commenter-uploads-and-remove": {
@@ -146,7 +147,13 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
     const told = (type: string) => harness.told(type);
     const fh = () => harness.frame();
     const shown = () => harness.shown();
-    const call: Call = (edit, input) => (harness.win.__ergaCall as Call)(edit, input);
+    /** The page's own edit, as its first script asks for it (page-editing-api.ts): with no editor, it waits for the next. */
+    const call: Call = (edit, input) => {
+      const w = harness.win;
+      if (w.__ergaCall) return (w.__ergaCall as Call)(edit, input);
+      w.__ergaCallQueue ??= [];
+      return new Promise((done) => w.__ergaCallQueue.push([edit, input, done]));
+    };
     /** The viewer's word (edit, if no other), and the room's answer on a new port. */
     const boot = async (room: Y.Doc, epoch: string, mode: Mode = {}) => {
       const port = new FakePort();
@@ -227,15 +234,25 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
         harness.events.some((e) => e.type === "erga-edited" && (e.detail as { remote?: boolean })?.remote === true),
       ];
 
-      // standby -> edit -> view: out of the room, the page's script has no file, also not by the handle's maker it had.
+      // Standby: the editor is off the page and the room is kept. The page's script has no file, and its own edit is
+      // not the stopped editor's: one under way as it stops is refused, one asked for now waits for the next editor.
+      const underWay = call("add", { text: "under way" });
       await word({ mode: "standby" });
-      const modes = [fh()!.page === null && !!fh()!.collab];
+      const modes = [fh()!.page === null && !!fh()!.collab, file("data.txt") === null, harness.win.__ergaCall === undefined];
+      const later = call("add", { text: "later" });
+      await sync(port, room);
+      const standbyEdits = [(await underWay).ok, (await underWay).error, /under way|later/.test(textOf(room))];
+      // Back in the editor: the page and its files are there again, and the edit that waited is made, one time.
       await word({});
-      modes.push(!!fh()!.page && !fh()!.reloading);
+      standbyEdits.push((await later).ok);
+      await sync(port, room);
+      standbyEdits.push(shown() === textOf(room), textOf(room).split("<p>later</p>").length - 1);
+      modes.push(!!fh()!.page && !fh()!.reloading, file("data.txt") !== null);
+      // View: out of the room, the page's script has no file, also not by the handle's maker it had.
       await word("view");
       modes.push(harness.win.ergaFrame === undefined && harness.win.__ergaFile === undefined, file("data.txt") === null);
       const toShellOnly = harness.posted.every((p) => p.origin === SHELL);
-      out = { asked, handle, modKey, zoom, context: told("erga-context").length > 0, agentEdit, modes, toShellOnly };
+      out = { asked, handle, modKey, zoom, context: told("erga-context").length > 0, agentEdit, modes, standbyEdits, toShellOnly };
     } else if (mode === "commenter-uploads-and-remove") {
       // (The picture is on three files: this page, in a folder; a page at the top; and a file that is no page.)
       const room = makeServerDoc("ep-f2", {
@@ -246,6 +263,15 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
       });
       const port = await boot(room, "ep-f2", { comment: true } as Mode);
       const readOnly = fh()!.page!.readOnly;
+      // (How often the page's picture asked for its file, at its address from this page.)
+      let asks = 0;
+      const pic = harness.doc.querySelector("img")!;
+      Object.defineProperty(pic, "src", { get: () => new URL(pic.getAttribute("src")!, harness.win.location.href).href });
+      const setAttribute = pic.setAttribute.bind(pic);
+      pic.setAttribute = (name: string, value: string) => {
+        if (name == "src") asks++;
+        setAttribute(name, value);
+      };
       // (The room says that the comments changed: the page asks the viewer for them again.)
       const lists = told("erga-comment-op").length;
       port.deliver({ type: "text", data: `{"type":"comments"}` });
@@ -258,7 +284,7 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
       });
       say({
         type: "erga-uploads",
-        files: [{ path: "images/pic.png", phase: "sending", sent: 5, size: 10 }],
+        files: [{ path: "images/pic.png", p: 0.5, text: "4 s left" }],
         landed: ["images/other.png"],
       });
       remote(port, room, () => {
@@ -266,7 +292,10 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
         files(room).get("notes/style.css")!.insert(0, "/*v2*/");
       });
       await flushMicrotasks(20);
-      const filesApplied = [harness.applied, fh()!.reloading];
+      const filesApplied: unknown[] = [harness.applied, fh()!.reloading, asks];
+      // (The viewer says that this person's file landed: its picture asks for it again, too.)
+      say({ type: "erga-uploads", files: [], landed: ["images/pic.png"] });
+      filesApplied.push(asks);
 
       // The viewer takes a file's element out of each page that shows it, by the page's own address of it.
       say({ type: "erga-upload-remove", path: "images/pic.png" });
@@ -288,6 +317,7 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
         told("erga-commenting").length,
         told("erga-comment-op").length - lists,
         none.ok,
+        none.error,
         told("erga-alert").length,
       ];
 
@@ -316,7 +346,7 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
       const one = DOC_HTML.replace("</p>", `</p>${img("images/drop.png")}`);
       const placed = [up1.files[0].path, "noPlace" in up1.files[0], up1.point, shown() === one];
       // A second file of that name gets a path of its own; it lands, and the first is still on its way.
-      const sending = { type: "erga-uploads", files: [{ path: "images/drop.png", phase: "sending", sent: 1, size: 9 }] };
+      const sending = { type: "erga-uploads", files: [{ path: "images/drop.png", p: 0.1, text: "9 s left" }] };
       say(sending);
       const up2 = await drop("drop.png", "image/png", 2);
       say(sending);
@@ -387,8 +417,8 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
       for (let i = 0; i < 4; i++) await elapse(300);
       say({ type: "erga-reload-stop" });
       await flushMicrotasks(16);
-      const { kind, source, key } = told("erga-alert").at(-1)?.alert ?? {};
-      const outOfDate = [told("erga-reload").length, fh()!.page!.readOnly, kind, source, key];
+      const { kind, source, key, title, detail } = told("erga-alert").at(-1)?.alert ?? {};
+      const outOfDate = [told("erga-reload").length, fh()!.page!.readOnly, kind, source, key, title, detail];
       // (Out of the editor and back in, the page is still not the text's: it asks to load again.)
       await word({ mode: "standby" });
       await word({});
@@ -526,7 +556,8 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
       // Loaded by the word "standby": the page goes to the room once it has loaded. The room doesn't answer:
       // nobody waits for the editor, so nothing says so.
       const room = makeServerDoc("ep-f7", { [PAGE]: DOC_HTML });
-      const notes = () => harness.html.children.filter((c) => c.localName === "erga-note").length;
+      const noteEls = () => harness.html.children.filter((c) => c.localName === "erga-note");
+      const notes = () => noteEls().length;
       const atPort = async () => {
         await flushMicrotasks(24);
         return port0.onmessage !== null;
@@ -541,7 +572,7 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
       await word({});
       await elapse(1000);
       await elapse(8000);
-      const editWaits = [notes()];
+      const editWaits: unknown[] = [notes(), noteEls()[0]?.shadowRoot?.querySelector(".note")?.textContent];
       await word({ mode: "standby" });
       editWaits.push(notes());
       // The room answers: the editor opens at the next try, at the zoom the page was loaded with.
