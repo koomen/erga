@@ -3,6 +3,15 @@
 //   - bidirectional text/binary sync, '%' filenames (F9), failed binary upload not in merged (F10),
 //     TEXT_MAX growth deleting stale Y.Text (F11), offline adoptDisk merge/keepAside, bulk delete guard
 //   - 4409 epoch reset + transient 503 retry recovery (F12) & deterministic scheduleFrom stop-during-token race (F7b)
+//   - a person's change and an agent's change of one file that cross, a file that one removed and the other changed,
+//     the mount's merge and the host's new start (bridge-sync-crossing.ts)
+//
+// Survivors:
+//   - localIgnored's list (.git, node_modules, .erga, .erga-attachments, .DS_Store; 10 faults): `ignored` refuses each
+//     of them first, as a dotfile or node_modules. The list stays as a second lock.
+//   - rooted() in pollDisk and deleteRemote, and in the queue (3): each holds for the others, since the queue asks
+//     before every piece of work. Seen by probe: a folder replaced by another changes and deletes nothing.
+//   - `if (!changes.empty)` before applyChanges (2) and `if (assets(this.doc).has(rel))` before its delete: no-ops.
 
 import { Arbitrary, Schema } from "effect";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
