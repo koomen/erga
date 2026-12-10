@@ -1,6 +1,7 @@
-// Who a document is shared with, as a list a person changes: the people and their roles, "Anyone with the link" (only
-// while the server lets users share publicly: the page hides it else, and the server refuses the share), and the form
-// that adds someone. Each change is saved as it's made (the operation share_document, as an agent's is; ls
+// Who a document is shared with, as a list a person changes: the people and their roles, "Anyone with the address"
+// ("*") and "Anyone with the link" (the share link, "/s": its role, its address to copy, and Reset link, which makes a
+// new one), both only while the server lets users share by link (the page hides them else, and the server refuses the
+// share), and the form that adds someone. Each change is saved as it's made (the operation share_document, as an agent's is; ls
 // reads the list), and shows before the server answers. Two pages have it, each with its own elements and look: the
 // documents list's Share dialog (client/inline/documents.ts) and the editor's Share card (client/shell/sharing.ts).
 
@@ -16,16 +17,18 @@ export interface ShareList {
   doc(): string;
   /** Who looks at it: their row says "you". */
   me(): string | undefined;
-  /** The people's list, the form that adds one (its fields: `who`, `role`), the link's menu and the status line. */
+  /** The people's list, the form that adds one (its fields: `who`, `role`), the address's menu and the line under its name, where the share link's row goes, and the status line. */
   people: HTMLElement;
   add: HTMLFormElement;
   anyone: HTMLSelectElement;
+  anyoneSays: HTMLElement;
+  links: HTMLElement;
   status: HTMLElement;
   /** Whether the person sees the list now: an answer that comes while they don't is kept, not drawn. */
   shown(): boolean;
-  /** The page's look: the classes of a row and of its role menu, its Remove button, and a face's colour (none: the style's). */
-  look: { row: string; role: string; remove: { className: string; innerHTML: string }; color?(login: string): string };
-  /** After each draw: whether the server lets users share with anyone with the link. The page shows the link's menu only then. */
+  /** The page's look: the classes of a row, of the share link's row and of its role menu, its Remove button, and a face's colour (none: the style's). */
+  look: { row: string; link: string; role: string; remove: { className: string; innerHTML: string }; color?(login: string): string };
+  /** After each draw: whether the server lets users share by link. The page shows the address's menu only then. */
   link(publicSharing: boolean): void;
 }
 
@@ -35,6 +38,29 @@ const ROLES = [
   ["viewer", "Can view"],
 ];
 const LOADING = "Loading…";
+const LINK_ICON =
+  '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.07 0l2.12-2.12a5 5 0 0 0-7.07-7.07L10.7 5.22"/><path d="M14 11a5 5 0 0 0-7.07 0l-2.12 2.12a5 5 0 0 0 7.07 7.07l1.41-1.41"/></svg>';
+/** What the share link's row says under its name: who opens it, by its role. (Signed out: once the server lets them, 2c.) */
+const linkSays = (role: string, signedOut: boolean) =>
+  role == "none"
+    ? "Off"
+    : !signedOut
+      ? "Must sign in to this server · requires the share link"
+      : role == "viewer"
+        ? "Linkholders can view without signing in"
+        : `Signed-out visitors can view; sign in to ${role == "editor" ? "edit" : "comment"}`;
+
+/** What the address's row says under its name, by its role: signed out, people only view (server/directory/directory.ts). */
+const anyoneSays = (role: string, signedOut: boolean) => {
+  const can = role == "editor" ? "edit" : role == "commenter" ? "comment" : "view";
+  return role == "none"
+    ? "Off"
+    : !signedOut
+      ? `Anyone who can sign in to this server can ${can}, at the document's address`
+      : role == "viewer"
+        ? "Anyone can view at the document's address, signed in or not"
+        : `Anyone can view at the document's address; signed in, they can ${can}`;
+};
 
 export function shareList(o: ShareList) {
   /** The last answer, and the document it is of: another document's list starts with none. */
@@ -59,31 +85,72 @@ export function shareList(o: ShareList) {
     if (label) e.setAttribute("aria-label", label);
     return e;
   };
+  // The share link's row, its box (the link, Copy link, Reset link and its confirm) and the note while links are off.
+  const linkRow = el("div", { className: o.look.link });
+  const linkFace = el("span", { className: "face link", innerHTML: LINK_ICON });
+  const linkSub = el("small", {});
+  const linkName = el("span", { className: "who", textContent: "Anyone with the link" });
+  linkName.append(linkSub);
+  const linkRole = el("select", { className: o.look.role }, "Share link access");
+  // (As the address's menu: from the least.)
+  for (const [v, t] of [["none", "No access"], ...[...ROLES].reverse()]) linkRole.append(new Option(t, v));
+  linkRow.append(linkFace, linkName, linkRole);
+  const linkBox = el("div", { className: "link-box" });
+  const linkUrl = el("span", { className: "link-url" });
+  const act = (text: string, more = "") => el("button", { type: "button", className: `link-act${more}`, textContent: text });
+  const copy = act("Copy link"),
+    reset = act("Reset link"),
+    confirmReset = act("Confirm reset", " danger"),
+    confirmOff = act("Confirm no access", " danger");
+  linkBox.append(linkUrl, copy, reset, confirmReset, confirmOff);
+  const linksOff = el("p", { className: "link-off", textContent: "Share links are turned off by an admin." });
+  o.links.append(linkRow, linkBox, linksOff);
+  /** Until an answer says how it is, none of them shows. */
+  const linkUnknown = () => {
+    linkRow.hidden = linkBox.hidden = linksOff.hidden = true;
+  };
+  linkUnknown();
+  /**
+   * A change that ends the link asks once, as its confirm button: Reset link (the old link stops working) and No access
+   * (it stops, and a new one has a new address). Null: none asks.
+   */
+  let asked: "reset" | "off" | null = null;
+  const ask = (a: typeof asked) => {
+    asked = a;
+    confirmReset.hidden = asked != "reset";
+    confirmOff.hidden = asked != "off";
+  };
   /** Who it's shared with (ls's access; the first read with the page's other parts: lsAtMount), or that after a change (share_document). */
   let first = true;
-  const call = (change?: { login: string; role: string; add: boolean }): Promise<Shared> => {
+  const call = (change?: { login: string; role: string; add: boolean; reset: boolean }): Promise<Shared> => {
     if (change)
       return runTool("share_document", {
         document: o.doc(),
         login: change.login,
-        role: change.role as ToolArgs<"share_document">["role"],
+        // (A reset sends no role: the link keeps the one the server has, which an open list may be behind on.)
+        ...(change.reset ? { reset_link: true } : { role: change.role as ToolArgs<"share_document">["role"] }),
         ...(change.add ? { add_user: true } : {}),
       });
     const ls = first ? lsAtMount(o.doc()) : runTool("ls", { document: o.doc() });
     first = false;
     return ls.then((r) => r.access!);
   };
-  function draw({ permissions = [], notUsers, avatars, publicSharing }: Shared) {
+  function draw(shared: Shared) {
+    const { permissions = [], notUsers, avatars, publicSharing, link } = shared;
     o.people.replaceChildren();
     const pending = new Set(notUsers ?? []);
-    let all = "none";
+    let all = "none",
+      byLink = "none";
     for (const p of permissions) {
       if (p.login == "*") {
         all = p.role;
         continue;
       }
-      // The share link's permission (server/directory/links.ts) is no person's row.
-      if (p.login == "/s") continue;
+      // The share link's permission (server/directory/links.ts) has its own row.
+      if (p.login == "/s") {
+        byLink = p.role;
+        continue;
+      }
       const face = el("span", { className: "face", textContent: p.login.slice(0, 1).toUpperCase() });
       face.setAttribute("aria-hidden", "true");
       if (o.look.color) face.style.setProperty("--c", o.look.color(p.login));
@@ -117,17 +184,32 @@ export function shareList(o: ShareList) {
       o.people.append(li);
     }
     o.anyone.value = all;
+    const signedOut = (shared as { signedOutLinks?: boolean }).signedOutLinks === true;
+    o.anyoneSays.textContent = anyoneSays(all, signedOut);
     o.link(!!publicSharing);
+    linkRow.hidden = !publicSharing;
+    linksOff.hidden = !!publicSharing;
+    linkRole.value = asked == "off" ? "none" : byLink;
+    linkFace.classList.toggle("off", byLink == "none");
+    linkSub.textContent = linkSays(byLink, signedOut);
+    linkBox.hidden = !publicSharing || byLink == "none" || !link;
+    linkUrl.textContent = link ?? "";
+    linkUrl.title = link ?? "";
+    ask(asked);
   }
   /**
    * A change of the sharing: the list shows it at once; if the server refuses, the list is as before, and says why. An
    * email shows when the server answers whose it is: its account's username, or the address while it waits. `add`: an
-   * admin lets them sign in first (the server's offer, when they can't).
+   * admin lets them sign in first (the server's offer, when they can't). `reset`: the share link is a new one. `said`: what
+   * the status line says once it's saved. When the last change on its way ends, the list is read again if another
+   * overlapped it (their answers may come back in either order) or the server refused (it may have changed since).
    */
-  async function change(login: string, role: string, add = false): Promise<boolean> {
+  async function change(login: string, role: string, add = false, o2: { reset?: boolean; said?: string } = {}): Promise<boolean> {
     const doc = o.doc(),
       before = last(),
       email = login.includes("@") ? login.toLowerCase() : null;
+    // (Its confirm goes as it is pressed, before the list is drawn.)
+    asked = null;
     if (before && !email) {
       const perms = before.permissions ?? [];
       const others = perms.filter((p) => p.login != login);
@@ -136,20 +218,22 @@ export function shareList(o: ShareList) {
       draw({ ...before, permissions: others });
     }
     tell(before ? "" : "Saving…");
+    if (saving) again = true;
     saving++;
     changes++;
     try {
-      const shared = await call({ login, role, add });
+      const shared = await call({ login, role, add, reset: !!o2.reset });
       if (doc == o.doc()) {
         kept = { doc, shared };
         draw(shared);
         const waits = email && role != "none" && shared.permissions?.some((p) => p.login == email);
-        tell(waits ? `${email} hasn't signed in yet: they'll see it when they first sign in.` : "");
+        tell(waits ? `${email} hasn't signed in yet: they'll see it when they first sign in.` : (o2.said ?? ""));
       }
       return true;
     } catch (e) {
       if (doc != o.doc()) return false;
       if (before) draw(before);
+      again = true;
       const { message, offer } = e as Error & { offer?: string };
       tell(message, true, offer ? { label: offer, take: () => void change(login, role, true).then((ok) => ok && added()) } : undefined);
       return false;
@@ -198,14 +282,51 @@ export function shareList(o: ShareList) {
     if (login && (await change(login, (o.add.elements.namedItem("role") as HTMLSelectElement).value))) added();
   });
   o.anyone.addEventListener("change", () => change("*", o.anyone.value));
+  /** The share link's role now, as the list has it. */
+  const linkNow = () => last()?.permissions?.find((p) => p.login == "/s")?.role ?? "none";
+  linkRole.addEventListener("change", () => {
+    const was = linkNow(),
+      role = linkRole.value;
+    // (The menu shows No access while there is no link: choosing it turns a link off.)
+    if (role == "none") {
+      ask("off");
+      tell("The link stops working for good.");
+    } else void change("/s", role, false, { said: was == "none" ? "Link created." : "" });
+  });
+  copy.addEventListener("click", async () => {
+    const url = last()?.link;
+    if (!url) return;
+    if (
+      !(await navigator.clipboard.writeText(url).then(
+        () => true,
+        () => false
+      ))
+    )
+      return tell(url);
+    tell("Copied.");
+    copy.classList.add("copied");
+    setTimeout(() => copy.classList.remove("copied"), 1400);
+  });
+  // Reset link asks first: the old link stops working.
+  reset.addEventListener("click", () => {
+    if (asked == "off") linkRole.value = linkNow();
+    ask(asked == "reset" ? null : "reset");
+    tell(asked ? "Old links stop working." : "");
+  });
+  confirmReset.addEventListener("click", () => void change("/s", linkNow(), false, { reset: true, said: "Link reset." }));
+  confirmOff.addEventListener("click", () => void change("/s", "none", false, { said: "Link invalidated." }));
   return {
     tell,
     /** The list comes into view: the last answer for its document at once, or "Loading…" until `read` has one. */
     open() {
       const shared = last();
+      ask(null);
       o.add.reset();
       if (shared) draw(shared);
-      else o.people.replaceChildren();
+      else {
+        o.people.replaceChildren();
+        linkUnknown();
+      }
       tell(shared ? "" : LOADING);
       who.focus();
     },

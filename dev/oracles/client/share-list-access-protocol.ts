@@ -14,6 +14,10 @@
 //   - `return false` as undefined (2): callers only ask whether it is true.
 //   - `again` not reset, or set without a change on its way (2): one read more or one read later; the list ends
 //     the same.
+//   - `link ?? ""` (2): without a link its box is hidden, and an element's text set to null is "" too.
+//   - `return tell(url)` as undefined (1): the listener's answer is not read; the call stays.
+//   - `if (asked == "off")` always (1): unless it asks, the menu has the role the list last read already.
+// The share link's lines added after the review of 2026-12-10: 219 of 234 planted faults caught, 3 hang.
 
 import { Schema } from "effect";
 import { shareList } from "../../../client/common/share-list.ts";
@@ -45,6 +49,7 @@ class MiniEl {
   draggable = true;
   referrerPolicy = "";
   disabled = false;
+  hidden = false;
   offsetWidth = 84;
   dataset: Record<string, string | undefined> = {};
   attrs = new Map<string, string>();
@@ -157,6 +162,7 @@ const ShareScenarioSchema = Schema.Literals([
   "concurrencyAndRollback",
   "emailShareAndAdminOffer",
   "docSwitchStaleIsolation",
+  "shareLink",
 ]);
 type ShareScenario = typeof ShareScenarioSchema.Type;
 let shareSeq = 0;
@@ -172,6 +178,8 @@ function makeShareHarness(initialDoc: string) {
   add.elementsMap.set("who", who);
   add.elementsMap.set("role", roleSel);
   const anyone = new MiniEl("select");
+  const anyoneSays = new MiniEl("small");
+  const links = new MiniEl("div");
   const status = new MiniEl("div");
   let currentDoc = initialDoc;
   let isShown = true;
@@ -192,6 +200,8 @@ function makeShareHarness(initialDoc: string) {
     who,
     roleSel,
     anyone,
+    anyoneSays,
+    links,
     status,
     linkLog,
     setDoc: (d: string) => {
@@ -207,9 +217,17 @@ function makeShareHarness(initialDoc: string) {
         people: people as unknown as HTMLElement,
         add: add as unknown as HTMLFormElement,
         anyone: anyone as unknown as HTMLSelectElement,
+        anyoneSays: anyoneSays as unknown as HTMLElement,
+        links: links as unknown as HTMLElement,
         status: status as unknown as HTMLElement,
         shown: () => isShown,
-        look: { row: "share-row", role: "role-sel", remove: { className: "rm", innerHTML: "×" }, ...(color ? { color } : {}) },
+        look: {
+          row: "share-row",
+          link: "link-row",
+          role: "role-sel",
+          remove: { className: "rm", innerHTML: "×" },
+          ...(color ? { color } : {}),
+        },
         link: (pub) => linkLog.push(pub),
       });
     },
@@ -463,6 +481,16 @@ async function runShareScenario(scenario: ShareScenario): Promise<string[]> {
         [h.who.value, h.status.textContent, h.status.children.length],
         ["first-add", "Denied", 0]
       );
+      // A refusal reads the list again (the server may have changed since): it draws, and the status keeps why.
+      checkEq(bad, "refused-change-reads-again", resolvers.length, 1);
+      resolvers.shift()!(
+        Response.json({
+          ok: true,
+          result: { access: { permissions: [{ login: "alice", role: "owner", granted: null }], publicSharing: true } },
+        })
+      );
+      await flushMicro();
+      checkEq(bad, "reread-keeps-why", h.status.textContent, "Denied");
 
       const pRead = list.read();
       resolvers.shift()!(
@@ -754,13 +782,253 @@ async function runShareScenario(scenario: ShareScenario): Promise<string[]> {
   }
 }
 
+/**
+ * The share link ("/s"), its own row under the people: its role from the list, its address in the box while it has a
+ * role, Copy link, Reset link and No access that ask before they end the link, and the note in its place while links
+ * are off; and the address's row, whose line names its role. With the review of 2026-12-10's cases (oracle-layout's
+ * report): a reset sends no role (an open list may be behind on it); Confirm reset goes as it is pressed (a double click
+ * resets once); two changes whose answers come back out of order, and a refusal after an admin turned links off, end
+ * with the list read again (it showed a role the link hadn't, and a deleted link to copy).
+ */
+async function runShareLink(): Promise<string[]> {
+  const bad: string[] = [];
+  const docId = `doc-s-${++shareSeq}`;
+  const h = makeShareHarness(docId);
+  const origNav = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  const copied: string[] = [];
+  Object.defineProperty(globalThis, "navigator", {
+    value: { clipboard: { writeText: async (t: string) => void copied.push(t) } },
+    configurable: true,
+  });
+  try {
+    const owner = { login: "alice", role: "owner", granted: null };
+    const url = (n: number) => `https://app.example.com/s/#token-${n}`;
+    let answer: Record<string, unknown> = { permissions: [owner], publicSharing: true };
+    const calls: Record<string, unknown>[] = [];
+    let refuse = false;
+    /** While set, share_document's answers (as the server had it then) wait here, to be let go in any order. */
+    let held: (() => void)[] | null = null;
+    globalThis.fetch = (async (u: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? "{}"));
+      const sharing = String(u).includes("share_document");
+      if (sharing) calls.push(body);
+      if (refuse && sharing) return Response.json({ ok: false, error: "Users can't share by link on this server." }, { status: 403 });
+      const res = Response.json({ ok: true, result: String(u).includes("/api/tools/ls") ? { access: answer } : answer });
+      if (held && sharing) await new Promise<void>((go) => held!.push(go));
+      return res;
+    }) as typeof fetch;
+    const settle = () => flushMicro(60);
+    const list = h.mount();
+    const [row, box, off] = h.links.children;
+    const [face, name, role] = row.children;
+    const [shownUrl, copy, reset, confirm, confirmOff] = box.children;
+    const seen = () => ({
+      row: !row.hidden,
+      role: role.value,
+      says: name.children[0].textContent,
+      box: !box.hidden,
+      url: shownUrl.textContent,
+      confirm: !confirm.hidden,
+      off: !off.hidden,
+      status: h.status.textContent,
+      faceOff: face.classList.contains("off"),
+    });
+    list.open();
+    await list.read();
+    checkEq(bad, "no-link-yet", seen(), {
+      row: true,
+      role: "none",
+      says: "Off",
+      box: false,
+      url: "",
+      confirm: false,
+      off: false,
+      status: "",
+      faceOff: true,
+    });
+
+    answer = { permissions: [owner, { login: "/s", role: "viewer", granted: null }], publicSharing: true, link: url(1) };
+    role.value = "viewer";
+    role.emit("change");
+    await flushMicro();
+    checkEq(bad, "link-made-sends-s", calls.at(-1), { document: docId, login: "/s", role: "viewer" });
+    checkEq(bad, "link-made", seen(), {
+      row: true,
+      role: "viewer",
+      says: "Must sign in to this server · requires the share link",
+      box: true,
+      url: url(1),
+      confirm: false,
+      off: false,
+      status: "Link created.",
+      faceOff: false,
+    });
+    checkEq(bad, "link-is-no-persons-row", h.people.children.length, 1);
+
+    copy.emit("click");
+    await flushMicro();
+    checkEq(bad, "copy-link", [copied, h.status.textContent, copy.classList.contains("copied")], [[url(1)], "Copied.", true]);
+    // A clipboard that refuses: the link shows in the status line, to copy by hand.
+    const nav = globalThis.navigator as unknown as { clipboard: { writeText(t: string): Promise<void> } };
+    const writes = nav.clipboard.writeText;
+    nav.clipboard.writeText = () => Promise.reject(new Error("denied"));
+    copy.emit("click");
+    await flushMicro();
+    nav.clipboard.writeText = writes;
+    checkEq(bad, "copy-refused-shows-link", h.status.textContent, url(1));
+
+    reset.emit("click");
+    checkEq(bad, "reset-asks-first", [seen().confirm, h.status.textContent, calls.length], [true, "Old links stop working.", 1]);
+    reset.emit("click");
+    checkEq(bad, "reset-again-takes-it-back", [seen().confirm, h.status.textContent], [false, ""]);
+    reset.emit("click");
+    answer = { ...answer, link: url(2) };
+    confirm.emit("click");
+    await flushMicro();
+    checkEq(bad, "confirm-reset-sends-no-role", calls.at(-1), { document: docId, login: "/s", reset_link: true });
+    checkEq(bad, "link-reset", [seen().url, seen().confirm, h.status.textContent], [url(2), false, "Link reset."]);
+
+    // Confirm reset goes as it is pressed: while the reset is on its way there's nothing to press twice.
+    held = [];
+    reset.emit("click");
+    answer = { ...answer, link: url(3) };
+    confirm.emit("click");
+    await settle();
+    checkEq(bad, "confirm-goes-as-pressed", [seen().confirm, calls.filter((c) => c.reset_link).length], [false, 2]);
+    held.splice(0).forEach((go) => go());
+    held = null;
+    await settle();
+    checkEq(bad, "reset-shows-the-live-link", seen().url, url(3));
+
+    // Two changes, their answers back in the other order: the list ends with the server's role.
+    held = [];
+    answer = { ...answer, permissions: [owner, { login: "/s", role: "commenter", granted: null }] };
+    role.value = "commenter";
+    role.emit("change");
+    await settle();
+    answer = { ...answer, permissions: [owner, { login: "/s", role: "viewer", granted: null }] };
+    role.value = "viewer";
+    role.emit("change");
+    await settle();
+    const [first, second] = held.splice(0);
+    held = null;
+    second!();
+    await settle();
+    first!();
+    await settle();
+    checkEq(bad, "out-of-order-answers-read-again", seen().role, "viewer");
+
+    // Refused: the role is as before, and the status says why.
+    refuse = true;
+    role.value = "editor";
+    role.emit("change");
+    await flushMicro();
+    refuse = false;
+    await settle();
+    checkEq(bad, "refused-change-rolls-back", [role.value, h.status.textContent], ["viewer", "Users can't share by link on this server."]);
+
+    // Signed-out readers (2c): the line says what they can do.
+    answer = { ...answer, permissions: [owner, { login: "/s", role: "commenter", granted: null }], signedOutLinks: true };
+    role.value = "commenter";
+    role.emit("change");
+    await flushMicro();
+    checkEq(bad, "signed-out-line", [seen().says, h.status.textContent], ["Signed-out visitors can view; sign in to comment", ""]);
+
+    // The address's row names its role.
+    answer = { ...answer, permissions: [...(answer.permissions as object[]), { login: "*", role: "editor", granted: null }] };
+    h.anyone.value = "editor";
+    h.anyone.emit("change");
+    await settle();
+    checkEq(bad, "address-says-its-role", h.anyoneSays.textContent, "Anyone can view at the document's address; signed in, they can edit");
+    // Each role's line, signed out or behind a sign-in.
+    const lines: string[] = [];
+    const withAnyone = (r: string) => [
+      ...(answer.permissions as { login: string }[]).filter((p) => p.login != "*"),
+      ...(r == "none" ? [] : [{ login: "*", role: r, granted: null }]),
+    ];
+    for (const signedOutLinks of [true, false])
+      for (const r of ["none", "viewer", "commenter", "editor"]) {
+        answer = { ...answer, permissions: withAnyone(r), signedOutLinks };
+        await list.read();
+        lines.push(h.anyoneSays.textContent);
+      }
+    checkEq(bad, "address-says-each-role", lines, [
+      "Off",
+      "Anyone can view at the document's address, signed in or not",
+      "Anyone can view at the document's address; signed in, they can comment",
+      "Anyone can view at the document's address; signed in, they can edit",
+      "Off",
+      "Anyone who can sign in to this server can view, at the document's address",
+      "Anyone who can sign in to this server can comment, at the document's address",
+      "Anyone who can sign in to this server can edit, at the document's address",
+    ]);
+
+    // No access ends the link for good: it asks once, as Reset link does.
+    const sent = calls.length;
+    role.value = "none";
+    role.emit("change");
+    checkEq(
+      bad,
+      "no-access-asks-first",
+      [calls.length - sent, role.value, !confirmOff.hidden, seen().box, h.status.textContent],
+      [0, "none", true, true, "The link stops working for good."]
+    );
+    // A read while it asks: the question stays, and the menu with it.
+    await list.read();
+    checkEq(bad, "the-ask-outlives-a-read", [role.value, !confirmOff.hidden, seen().confirm], ["none", true, false]);
+    reset.emit("click");
+    checkEq(bad, "reset-takes-the-other-ask-back", [role.value, confirmOff.hidden, seen().confirm], ["commenter", true, true]);
+    reset.emit("click");
+    role.value = "none";
+    role.emit("change");
+    answer = { permissions: [owner], publicSharing: true };
+    confirmOff.emit("click");
+    await settle();
+    checkEq(bad, "confirm-no-access-sends-none", calls.at(-1), { document: docId, login: "/s", role: "none" });
+    checkEq(
+      bad,
+      "link-invalidated",
+      [seen().box, seen().says, seen().url, seen().faceOff, confirmOff.hidden, h.status.textContent],
+      [false, "Off", "", true, true, "Link invalidated."]
+    );
+    // The server's address of a link the row has no role for (as a stale answer could have): no box.
+    answer = { ...answer, link: url(8) };
+    await list.read();
+    checkEq(bad, "no-role-no-box", seen().box, false);
+
+    // An admin turned links off: the row goes, and the note says so.
+    answer = { permissions: [owner, { login: "/s", role: "viewer", granted: null }], publicSharing: false, link: url(9) };
+    await list.read();
+    checkEq(bad, "links-off", [seen().row, seen().box, seen().off], [false, false, true]);
+
+    // An admin turns links off while the list shows the link: the next change is refused, and the list, read again,
+    // has no link to copy.
+    answer = { permissions: [owner, { login: "/s", role: "viewer", granted: null }], publicSharing: true, link: url(4) };
+    await list.read();
+    answer = { permissions: [owner], publicSharing: false };
+    refuse = true;
+    role.value = "editor";
+    role.emit("change");
+    await settle();
+    refuse = false;
+    copied.length = 0;
+    copy.emit("click");
+    await settle();
+    checkEq(bad, "refused-after-links-off-reads-again", [seen().box, seen().url, seen().off, copied], [false, "", true, []]);
+    return bad;
+  } finally {
+    if (origNav) Object.defineProperty(globalThis, "navigator", origNav);
+    h.restore();
+  }
+}
+
 defineOracle<{ scenario: ShareScenario }, { scenario: ShareScenario }, null>({
   id: "client.share-list.optimistic-and-doc-switch",
   owns: ["client/common/share-list.ts"],
   law: {
     id: "client.share-list.optimistic-and-doc-switch.law",
     statement:
-      "shareList renders owner/pending/safe-avatar/public-link controls, applies optimistic edits with refusal rollback and overlapping-read re-fetch, and never lets a stale response from a previous document clobber the active document's cache.",
+      "shareList renders owner/pending/safe-avatar/public-link controls and the share link's row (role, address, copy, reset asked first, off note), applies optimistic edits with refusal rollback and overlapping-read re-fetch, and never lets a stale response from a previous document clobber the active document's cache.",
     authority: "client/common/share-list.ts",
   },
   histories: {
@@ -769,10 +1037,17 @@ defineOracle<{ scenario: ShareScenario }, { scenario: ShareScenario }, null>({
       { name: "concurrency-rollback-and-hidden", history: { scenario: "concurrencyAndRollback" } },
       { name: "email-share-and-admin-offer", history: { scenario: "emailShareAndAdminOffer" } },
       { name: "doc-switch-stale-response-isolation", history: { scenario: "docSwitchStaleIsolation" } },
+      { name: "share-link-row", history: { scenario: "shareLink" } },
     ],
   },
   model: () => null,
-  targets: [{ name: "real", kind: "real", drive: async (h, obs) => obs("failures", await runShareScenario(h.scenario)) }],
+  targets: [
+    {
+      name: "real",
+      kind: "real",
+      drive: async (h, obs) => obs("failures", await (h.scenario == "shareLink" ? runShareLink() : runShareScenario(h.scenario))),
+    },
+  ],
   check: (_h, trace) => {
     const f = (trace.find((o: Observation) => o.checkpoint == "failures")?.value as string[] | undefined) ?? ["missing"];
     return f.length

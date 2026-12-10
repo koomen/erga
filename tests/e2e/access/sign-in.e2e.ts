@@ -587,7 +587,7 @@ journey("a new person signs in, uses the account corner, signs out and signs in"
       (f.elements.namedItem("role") as HTMLSelectElement).value = "viewer";
       f.requestSubmit();
     }, ada);
-    // Users share publicly here: the card offers anyone with the link (with the switch off, only Copy link stays).
+    // Users share by link here: the card offers anyone with the address (with the switch off, only Copy doc link stays).
     expect(await page.isVisible("#sharing-anyone")).toBe(true);
     // Each person shows their own picture, as the header's avatar does: the owner hers; ada, with no account, none.
     // The row shows at once, before the server answers; its answer adds that she can't sign in yet. (The step read the

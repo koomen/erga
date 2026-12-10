@@ -8,7 +8,6 @@ import {
   type ConfigEntry,
   RULE_KINDS,
   type RuleKind,
-  SETTINGS,
   SIGN_IN_KEY,
   SIGN_IN_RULES,
   type SignInRule,
@@ -22,13 +21,12 @@ import { adminsSection, peopleList } from "./users.ts";
 /** What the deploy fixes: its control is off, and says why. */
 const fixed = (e: ConfigEntry) => (e.locked ? ` disabled title="Fixed by the deploy"` : "");
 
-/** The switch for sharing with anyone with the link: the public_sharing setting, as the Access page shows it. */
+/** The switch for sharing by link (share links, and anyone at a document's address): the public_sharing setting. */
 const publicRow = (e: ConfigEntry, gated: boolean) => {
   const on = e.value === true;
-  const label = gated ? "Users can share by link" : SETTINGS.public_sharing.label!;
-  const desc = gated
-    ? "Users can make documents accessible to anyone who can sign in to this server, with the link"
-    : SETTINGS.public_sharing.description!;
+  const label = "Users can share via link";
+  // (Behind a gate only its people reach a document's address; else the same switch opens it to anyone, signed out too.)
+  const desc = `Allow users to share with unguessable /s/ links${gated ? "" : ", and to let anyone open a document at its address, signed in or not"}; turning this off deletes all existing share links`;
   return `<li class="setting" data-live="setting:public_sharing" data-sort="1">
     <div class="about"><label class="key" for="public-sharing" title="public_sharing">${esc(label)}</label><p class="desc">${esc(desc)}</p></div>
     <div class="value"><label class="switch"><input type="checkbox" role="switch" id="public-sharing"${gated ? ' data-gated="1"' : ""}${on ? " checked" : ""}${fixed(e)}><span class="track" aria-hidden="true"></span><span class="state" aria-hidden="true">${on ? "On" : "Off"}</span></label></div>

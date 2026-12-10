@@ -78,11 +78,11 @@ export async function checkSignInChoice(): Promise<CheckResult> {
     // Sharing, on a server with its own sign-in: the setting's own words, and a switch that works.
     if (
       !page.includes(
-        `title="public_sharing">Users can share publicly</label><p class="desc">Users can make documents accessible to anyone with a link</p>`
+        `title="public_sharing">Users can share via link</label><p class="desc">Allow users to share with unguessable /s/ links, and to let anyone open a document at its address, signed in or not; turning this off deletes all existing share links</p>`
       ) ||
       !/<input type="checkbox" role="switch" id="public-sharing"( checked)?><span class="track"/.test(page)
     )
-      return fail("the sharing switch says the setting's own words, and is not fixed");
+      return fail("the sharing switch says what it does, and is not fixed");
 
     const people = await peopleList(s.platform, session);
     const admins = await adminsSection(s.platform, session);

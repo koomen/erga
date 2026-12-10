@@ -113,6 +113,10 @@ li.setting.usernames .about { grid-column: 1 / -1; }
 /* The question before a change (client/common/admin-post.ts, proceeds): Erga's dialog (client/inline/app.css). */
 dialog.proceed h2 { margin-bottom: 8px; white-space: normal; }
 dialog.proceed p { margin: 0 0 16px; line-height: 1.5; }
+dialog.proceed button.danger { border-color: #c2410c; background: #c2410c; color: #fff; }
+/* Turn off link sharing? (client/admin/access.ts): as the mock, its words quieter than a question's. */
+dialog.proceed.links-off { width: min(410px, calc(100vw - 32px)); }
+dialog.proceed.links-off p { font-size: 13.5px; line-height: 1.45; color: var(--soft); }
 .keys-mode { min-width: 15em; }
 /* The Sites row: each domain, the document that has it, and whether it is published. */
 ol.rows > li.sites { display: block; }

@@ -337,8 +337,7 @@ export async function checkAccessAndUsers(p: AccessUsersProbe): Promise<CheckRes
             `<li class="setting"><div class="about"><p class="key">Single sign-on</p></div><div class="value"><span class="unit">Managed by SSO</span></div></li>`,
             `<section class="users-section admins" aria-labelledby="admins-head">`,
             `data-login="ada" data-live="user:ada"`,
-            `Users can share by link`,
-            `Users can make documents accessible to anyone who can sign in to this server, with the link`,
+            `Users can share via link`,
             `id="public-sharing" data-gated="1" checked`,
           ],
           "gate accessPage"
@@ -374,7 +373,7 @@ export async function checkAccessAndUsers(p: AccessUsersProbe): Promise<CheckRes
       if (rows["setting:sign_in"] !== null) return fail("gate mode accessRows returned non-null setting:sign_in");
       if (rows["rule:workspace:missing.example.com"] !== null) return fail("missing rule returned non-null");
       const pub = rows["setting:public_sharing"];
-      if (!pub || pub.sort != 1 || !pub.html.includes(`data-gated="1"`) || !pub.html.includes("Users can share by link"))
+      if (!pub || pub.sort != 1 || !pub.html.includes(`data-gated="1"`) || !pub.html.includes("Users can share via link"))
         return fail("gate mode accessRows public_sharing mismatch");
 
       return ok();

@@ -12,6 +12,27 @@ import { liveList } from "../common/live-rows";
 
 type Rule = NonNullable<ToolArgs<"set_access">["rule"]>;
 
+/** Asks before link sharing goes off, which deletes every share link: true, turn it off. */
+async function linksOff(): Promise<boolean> {
+  const n = await runTool("people", {}).then(
+    (r) => r.shareLinks,
+    () => null
+  );
+  const d = Object.assign(document.createElement("dialog"), { className: "proceed links-off" });
+  d.setAttribute("aria-labelledby", "links-off-title");
+  d.innerHTML = `<h2 id="links-off-title">Turn off link sharing?</h2><p></p><form method="dialog" class="buttons"><button value="" autofocus>Cancel</button><button class="danger" value="off">Turn off and delete links</button></form>`;
+  const again = "If turned back on later, users must create new links and reshare.";
+  d.querySelector("p")!.textContent =
+    n === 0
+      ? again
+      : `This deletes ${n == null ? "every active share link" : n == 1 ? "the one active share link" : `all ${n} active share links`} immediately. ${again}`;
+  document.body.append(d);
+  d.showModal();
+  await new Promise((closed) => d.addEventListener("close", closed, { once: true }));
+  d.remove();
+  return d.returnValue == "off";
+}
+
 export default function adminAccess(): void {
   const mark = saveMark();
   const signal = window.ergaView?.signal;
@@ -38,10 +59,16 @@ export default function adminAccess(): void {
         publicBox.toggleAttribute("aria-invalid", !!why);
       },
     });
-    publicBox.addEventListener("change", () => {
+    publicBox.addEventListener("change", async () => {
+      // Off deletes every share link: asked first, in a dialog that says how many (people: shareLinks).
+      if (!publicBox.checked && auto.saved == "true") {
+        publicBox.checked = true;
+        if (!(await linksOff())) return;
+        publicBox.checked = false;
+      }
       const prompt = publicBox.dataset.gated
-        ? "Let users share by link? Documents already shared with anyone who can sign in to this server, with the link will open again."
-        : "Let users share content publicly? Documents already shared with anyone with the link will open again, for people who aren't signed in too.";
+        ? "Let users share via link? Documents already shared with anyone who can sign in, at their address, will open again."
+        : "Let users share via link? Documents already shared with anyone at their address will open again, for people who aren't signed in too.";
       if (publicBox.checked && auto.saved == "false" && !confirm(prompt)) publicBox.checked = false;
       shown();
       auto.changed(true);
