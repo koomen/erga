@@ -138,11 +138,10 @@ test("setup's OIDC_PROVIDER is an issuer beside GitHub and Google, with the labe
         where: "aws",
         aws: { profile: "erga", region: "us-west-2", stack: "staging-aws-example-com", privateMcp: "mcp.staging-aws.example.com" },
       },
-      "aws.pages.example.net",
-      { principals: ["111122223333"] }
+      "aws.pages.example.net"
     )
   ).toBe(
-    `bun erga setup staging-aws.example.com --host aws --profile erga --deploys cloud --auto-deploy commits --sign-in sso --issuer ${issuer.url} --client erga-live --pages aws.pages.example.net --private-mcp mcp.staging-aws.example.com --private-principal 111122223333`
+    `Apply deploy/hosts/aws/terraform/ for staging-aws.example.com (pages=aws.pages.example.net, issuer=${issuer.url}, client=erga-live (private_agent host=mcp.staging-aws.example.com)), export erga_bootstrap, then: bun erga register staging-aws.example.com --host aws --profile erga --terraform erga-bootstrap.json --bootstrap`
   );
   expect(CHECKS).toContain("private-agent");
   expect(CHECKS).toContain("cross-site");
@@ -562,7 +561,8 @@ test("ALB live setup flags, edge refusal sweep, and direct-to-EC2 anti-spoofing 
     },
     "aws.pages.example.net"
   );
-  expect(cmd).toContain("--host aws --profile erga --deploys cloud --auto-deploy commits --sign-in sso");
+  expect(cmd).toContain("deploy/hosts/aws/terraform/");
+  expect(cmd).toContain("bun erga register staging-alb.example.com --host aws --profile erga --terraform erga-bootstrap.json --bootstrap");
 
   const okAlbNet = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input));

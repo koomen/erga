@@ -7,10 +7,10 @@ import { join } from "node:path";
 import { Arbitrary, Schema } from "effect";
 import {
   auditDir,
+  canonicalAlbFor,
   canonicalAlbFromAws,
-  canonicalAlbFromTemplate,
+  canonicalFirewallFor,
   canonicalFirewallFromAws,
-  canonicalFirewallFromTemplate,
   compareAuditBundle,
   readAuditManifest,
   readDeployedEdgeCode,
@@ -26,14 +26,11 @@ import { FUNCTION_MAX, refused } from "../../../gate/build.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import { DOMAINS, getShape, makeLiveInfraFromShape, OIDC } from "./aws-audit-world.ts";
 import "./aws-cloudfront-functions.ts";
-import "./aws-template-edge.ts";
-import "./aws-setup-plan.ts";
-import "./aws-setup-apply.ts";
 
 const con = <H>(name: string, enters: readonly string[], build: () => H) => ({ name, bases: 1, enters, build });
 
 const AuditPlan = Schema.Struct({
-  front: Schema.Literals(["cloudfront", "alb", "alb-priv"]),
+  front: Schema.Literals(["alb", "alb-priv"]),
   tamper: Schema.Literals([
     "none",
     "live-cf-1byte",
@@ -43,7 +40,6 @@ const AuditPlan = Schema.Struct({
     "live-fw-missing",
     "live-alb-rule-drift",
     "live-alb-missing",
-    "live-stack-missing",
     "live-missing-cf",
     "live-missing-cf-sw",
     "live-missing-ec2",
@@ -64,7 +60,7 @@ type AuditPlan = typeof AuditPlan.Type;
 interface AuditOutcome {
   deterministic: boolean;
   edgeValid: boolean;
-  manifestFront: "cloudfront" | "alb";
+  manifestFront: "alb";
   manifestHost: string;
   hasPrivateConf: boolean;
   unitIds: string[];
@@ -76,19 +72,12 @@ interface AuditOutcome {
 }
 
 function toyAudit(p: AuditPlan): AuditOutcome {
-  const isAlb = p.front == "alb" || p.front == "alb-priv";
   const hasPrivateConf = p.front == "alb-priv";
-  const unitIds = [
-    ...(isAlb ? ["AlbListeners"] : []),
-    "Firewall",
-    "GatePages",
-    "GatePagesSw",
-    ...(hasPrivateConf ? ["PrivateAgentNginx"] : []),
-  ];
+  const unitIds = ["AlbListeners", "Firewall", "GatePages", "GatePagesSw", ...(hasPrivateConf ? ["PrivateAgentNginx"] : [])];
   const base: AuditOutcome = {
     deterministic: true,
     edgeValid: true,
-    manifestFront: isAlb ? "alb" : "cloudfront",
+    manifestFront: "alb",
     manifestHost: DOMAINS.app,
     hasPrivateConf,
     unitIds,
@@ -99,20 +88,13 @@ function toyAudit(p: AuditPlan): AuditOutcome {
     checked: unitIds.length,
   };
   if (p.tamper == "none") return base;
-  if (p.tamper == "live-cf-1byte" || p.tamper == "live-cf-sw-1byte" || p.tamper == "live-fw-open-cidr")
+  if (p.tamper == "live-cf-1byte" || p.tamper == "live-cf-sw-1byte" || p.tamper == "live-fw-open-cidr" || p.tamper == "live-alb-rule-drift")
     return { ...base, ok: false, diffKind: "drift" };
-  if (
-    p.tamper == "live-missing-cf" ||
-    p.tamper == "live-missing-cf-sw" ||
-    p.tamper == "live-fw-missing" ||
-    p.tamper == "live-stack-missing"
-  )
+  if (p.tamper == "live-missing-cf" || p.tamper == "live-missing-cf-sw" || p.tamper == "live-fw-missing" || p.tamper == "live-alb-missing")
     return { ...base, ok: false, diffKind: "missing" };
-  if (p.tamper == "live-alb-rule-drift") return isAlb ? { ...base, ok: false, diffKind: "drift" } : base;
-  if (p.tamper == "live-alb-missing") return isAlb ? { ...base, ok: false, diffKind: "missing" } : base;
   if (p.tamper == "live-ec2-1byte") return hasPrivateConf ? { ...base, ok: false, diffKind: "drift" } : base;
-  if (p.tamper == "live-missing-ec2" || p.tamper == "live-ec2-no-machine")
-    return hasPrivateConf ? { ...base, ok: false, diffKind: "missing" } : base;
+  if (p.tamper == "live-missing-ec2") return hasPrivateConf ? { ...base, ok: false, diffKind: "missing" } : base;
+  if (p.tamper == "live-ec2-no-machine") return { ...base, ok: false, diffKind: "missing" };
   if (p.tamper == "local-ec2-bad-path") return hasPrivateConf ? { ...base, ok: false, hasLocalError: true, diffKind: "missing" } : base;
   if (p.tamper == "local-missing-manifest" || p.tamper == "local-bad-json") {
     return { ...base, ok: false, hasLocalError: true, checked: 0 };
@@ -135,7 +117,6 @@ defineOracle<AuditPlan, AuditPlan, AuditOutcome>({
     fixedSeeds: [0, 1],
     runs: 50,
     constructed: [
-      con("clean-open-cloudfront", ["clean"], () => ({ front: "cloudfront", tamper: "none" })),
       con("clean-alb", ["clean"], () => ({ front: "alb", tamper: "none" })),
       con("clean-alb-priv", ["clean"], () => ({ front: "alb-priv", tamper: "none" })),
       con("drift-live-cf", ["drift"], () => ({ front: "alb-priv", tamper: "live-cf-1byte" })),
@@ -143,13 +124,12 @@ defineOracle<AuditPlan, AuditPlan, AuditOutcome>({
       con("drift-live-ec2", ["drift"], () => ({ front: "alb-priv", tamper: "live-ec2-1byte" })),
       con("drift-live-fw-cidr", ["drift"], () => ({ front: "alb-priv", tamper: "live-fw-open-cidr" })),
       con("drift-live-alb-rule", ["drift"], () => ({ front: "alb", tamper: "live-alb-rule-drift" })),
-      con("missing-live-cf", ["missing"], () => ({ front: "cloudfront", tamper: "live-missing-cf" })),
-      con("missing-live-cf-sw", ["missing"], () => ({ front: "cloudfront", tamper: "live-missing-cf-sw" })),
+      con("missing-live-cf", ["missing"], () => ({ front: "alb", tamper: "live-missing-cf" })),
+      con("missing-live-cf-sw", ["missing"], () => ({ front: "alb", tamper: "live-missing-cf-sw" })),
       con("missing-live-ec2", ["missing"], () => ({ front: "alb-priv", tamper: "live-missing-ec2" })),
       con("missing-live-ec2-no-machine", ["missing"], () => ({ front: "alb-priv", tamper: "live-ec2-no-machine" })),
-      con("missing-live-fw", ["missing"], () => ({ front: "cloudfront", tamper: "live-fw-missing" })),
+      con("missing-live-fw", ["missing"], () => ({ front: "alb", tamper: "live-fw-missing" })),
       con("missing-live-alb", ["missing"], () => ({ front: "alb", tamper: "live-alb-missing" })),
-      con("missing-live-stack", ["missing"], () => ({ front: "alb", tamper: "live-stack-missing" })),
       con("tamper-local-ec2-path", ["local-error"], () => ({ front: "alb-priv", tamper: "local-ec2-bad-path" })),
       con("tamper-local-file", ["local-error"], () => ({ front: "alb-priv", tamper: "local-file" })),
       con("tamper-local-sums", ["local-error"], () => ({ front: "alb", tamper: "local-sums" })),
@@ -193,95 +173,90 @@ defineOracle<AuditPlan, AuditPlan, AuditOutcome>({
           if (p.tamper == "none") {
             const fwActual = JSON.parse(readFileSync(join(bDir, "Firewall.json"), "utf8"));
             const fwExpected =
-              p.front == "cloudfront"
-                ? [{ protocol: "tcp", from: 8080, to: 8080, source: "pl:pl-1234" }]
-                : p.front == "alb-priv"
-                  ? [
-                      { protocol: "tcp", from: 8080, to: 8080, source: "sg:AlbFirewall" },
-                      { protocol: "tcp", from: 8082, to: 8082, source: "sg:PrivateNlbFirewall" },
-                    ]
-                  : [{ protocol: "tcp", from: 8080, to: 8080, source: "sg:AlbFirewall" }];
+              p.front == "alb-priv"
+                ? [
+                    { protocol: "tcp", from: 8080, to: 8080, source: "sg:AlbFirewall" },
+                    { protocol: "tcp", from: 8082, to: 8082, source: "sg:PrivateNlbFirewall" },
+                  ]
+                : [{ protocol: "tcp", from: 8080, to: 8080, source: "sg:AlbFirewall" }];
             if (JSON.stringify(fwActual) != JSON.stringify(fwExpected)) edgeValid = false;
 
-            if (shape.edge.kind == "alb") {
-              const albActual = JSON.parse(readFileSync(join(bDir, "AlbListeners.json"), "utf8")) as {
-                listeners: { port: number; protocol: string; sslPolicy?: string; rules: any[] }[];
-              };
-              const l80 = albActual.listeners[0];
-              const l443 = albActual.listeners[1];
-              const auth = (onUnauthenticated: string) => ({
-                type: "authenticate-oidc",
-                issuer: OIDC.issuer,
-                authorize: OIDC.authorize,
-                token: OIDC.token,
-                userinfo: OIDC.userinfo,
-                clientId: OIDC.clientId,
-                scope: "openid email profile",
-                cookie: "AWSELBAuthSessionCookie",
-                timeout: 168 * 3600,
-                onUnauthenticated,
-              });
-              const r1 = l443?.rules[0];
-              const r10 = l443?.rules[1];
-              const r20 = l443?.rules[2];
-              const r21 = l443?.rules[3];
-              const r22 = l443?.rules[4];
-              const r30 = l443?.rules[5];
-              const rDef = l443?.rules[6];
-              const albShapeOk =
-                albActual.listeners.length == 2 &&
-                l80?.port == 80 &&
-                l80?.protocol == "HTTP" &&
-                l80?.sslPolicy === undefined &&
-                JSON.stringify(l80?.rules) ==
-                  JSON.stringify([
-                    {
-                      priority: "default",
-                      conditions: [],
-                      actions: [{ type: "redirect", protocol: "HTTPS", port: "443", statusCode: "HTTP_301" }],
-                    },
-                  ]) &&
-                l443?.port == 443 &&
-                l443?.protocol == "HTTPS" &&
-                l443?.sslPolicy == "ELBSecurityPolicy-TLS13-1-2-Res-2021-06" &&
-                l443?.rules.map((r) => r.priority).join(",") == "1,10,20,21,22,30,default" &&
-                JSON.stringify(r1?.conditions) == JSON.stringify([{ field: "http-header", name: "X-Forwarded-Host", values: ["?*"] }]) &&
-                JSON.stringify(r1?.actions) ==
-                  JSON.stringify([{ type: "fixed-response", statusCode: "400", contentType: "text/plain", messageBody: "Bad request" }]) &&
-                JSON.stringify(r10?.conditions) ==
-                  JSON.stringify([
-                    { field: "host-header", values: [DOMAINS.app] },
-                    { field: "http-request-method", values: ["GET", "HEAD"] },
-                    { field: "path-pattern", values: ["/auth/signed-out"] },
-                  ]) &&
-                r10?.actions[0]?.statusCode == "200" &&
-                r10?.actions[0]?.contentType == "text/html" &&
-                String(r10?.actions[0]?.messageBody).includes("You signed out") &&
-                JSON.stringify(r20?.conditions) ==
-                  JSON.stringify([
-                    { field: "host-header", values: [DOMAINS.app] },
-                    { field: "path-pattern", values: ["/api/*", "/d/*/files/*", "/llms.txt", "/mcp*"] },
-                  ]) &&
-                JSON.stringify(r20?.actions) == JSON.stringify([auth("deny"), { type: "forward", target: "TargetGroup" }]) &&
-                JSON.stringify(r21?.conditions) ==
-                  JSON.stringify([
-                    { field: "host-header", values: [DOMAINS.app] },
-                    { field: "http-header", name: "Upgrade", values: ["websocket"] },
-                  ]) &&
-                JSON.stringify(r22?.conditions) ==
-                  JSON.stringify([
-                    { field: "host-header", values: [DOMAINS.app] },
-                    { field: "http-request-method", values: ["DELETE", "PATCH", "POST", "PUT"] },
-                  ]) &&
-                JSON.stringify(r30?.actions) == JSON.stringify([auth("authenticate"), { type: "forward", target: "TargetGroup" }]) &&
-                JSON.stringify(rDef?.actions) ==
-                  JSON.stringify([{ type: "fixed-response", statusCode: "404", contentType: "text/plain", messageBody: "Not found" }]);
-              if (!albShapeOk) edgeValid = false;
-            }
+            const albActual = JSON.parse(readFileSync(join(bDir, "AlbListeners.json"), "utf8")) as {
+              listeners: { port: number; protocol: string; sslPolicy?: string; rules: any[] }[];
+            };
+            const l80 = albActual.listeners[0];
+            const l443 = albActual.listeners[1];
+            const auth = (onUnauthenticated: string) => ({
+              type: "authenticate-oidc",
+              issuer: OIDC.issuer,
+              authorize: OIDC.authorize,
+              token: OIDC.token,
+              userinfo: OIDC.userinfo,
+              clientId: OIDC.clientId,
+              scope: "openid email profile",
+              cookie: "AWSELBAuthSessionCookie",
+              timeout: 168 * 3600,
+              onUnauthenticated,
+            });
+            const r1 = l443?.rules[0];
+            const r10 = l443?.rules[1];
+            const r20 = l443?.rules[2];
+            const r21 = l443?.rules[3];
+            const r22 = l443?.rules[4];
+            const r30 = l443?.rules[5];
+            const rDef = l443?.rules[6];
+            const albShapeOk =
+              albActual.listeners.length == 2 &&
+              l80?.port == 80 &&
+              l80?.protocol == "HTTP" &&
+              l80?.sslPolicy === undefined &&
+              JSON.stringify(l80?.rules) ==
+                JSON.stringify([
+                  {
+                    priority: "default",
+                    conditions: [],
+                    actions: [{ type: "redirect", protocol: "HTTPS", port: "443", statusCode: "HTTP_301" }],
+                  },
+                ]) &&
+              l443?.port == 443 &&
+              l443?.protocol == "HTTPS" &&
+              l443?.sslPolicy == "ELBSecurityPolicy-TLS13-1-2-Res-2021-06" &&
+              l443?.rules.map((r) => r.priority).join(",") == "1,10,20,21,22,30,default" &&
+              JSON.stringify(r1?.conditions) == JSON.stringify([{ field: "http-header", name: "X-Forwarded-Host", values: ["?*"] }]) &&
+              JSON.stringify(r1?.actions) ==
+                JSON.stringify([{ type: "fixed-response", statusCode: "400", contentType: "text/plain", messageBody: "Bad request" }]) &&
+              JSON.stringify(r10?.conditions) ==
+                JSON.stringify([
+                  { field: "host-header", values: [DOMAINS.app] },
+                  { field: "http-request-method", values: ["GET", "HEAD"] },
+                  { field: "path-pattern", values: ["/auth/signed-out"] },
+                ]) &&
+              r10?.actions[0]?.statusCode == "200" &&
+              r10?.actions[0]?.contentType == "text/html" &&
+              String(r10?.actions[0]?.messageBody).includes("You signed out") &&
+              JSON.stringify(r20?.conditions) ==
+                JSON.stringify([
+                  { field: "host-header", values: [DOMAINS.app] },
+                  { field: "path-pattern", values: ["/api/*", "/d/*/files/*", "/llms.txt", "/mcp*"] },
+                ]) &&
+              JSON.stringify(r20?.actions) == JSON.stringify([auth("deny"), { type: "forward", target: "TargetGroup" }]) &&
+              JSON.stringify(r21?.conditions) ==
+                JSON.stringify([
+                  { field: "host-header", values: [DOMAINS.app] },
+                  { field: "http-header", name: "Upgrade", values: ["websocket"] },
+                ]) &&
+              JSON.stringify(r22?.conditions) ==
+                JSON.stringify([
+                  { field: "host-header", values: [DOMAINS.app] },
+                  { field: "http-request-method", values: ["DELETE", "PATCH", "POST", "PUT"] },
+                ]) &&
+              JSON.stringify(r30?.actions) == JSON.stringify([auth("authenticate"), { type: "forward", target: "TargetGroup" }]) &&
+              JSON.stringify(rDef?.actions) ==
+                JSON.stringify([{ type: "fixed-response", statusCode: "404", contentType: "text/plain", messageBody: "Not found" }]);
+            if (!albShapeOk) edgeValid = false;
 
-            // Exercise direct canonicalizer edge branches (IPv6 CIDR, unknown SG, weighted TG, custom redirect host/path/query, extra OIDC param, unknown condition/action, default rule order, non-Listener CFN resource, readDeployedEdgeCode stack-need & non-NotFound rethrow).
+            // Exercise direct canonicalizer edge branches (IPv6 CIDR, unknown SG, weighted TG, custom redirect host/path/query, extra OIDC param, unknown condition/action, default rule order, readDeployedEdgeCode gating & non-NotFound rethrow).
             const p2l = new Map<string, string>();
-            const fwEmpty = canonicalFirewallFromTemplate({ Firewall: { Properties: {} } });
             const fwWithCidr = canonicalFirewallFromAws(
               [
                 { IpProtocol: "tcp", FromPort: 8080, ToPort: 8080, Ipv6Ranges: [{ CidrIpv6: "::/0" }] },
@@ -291,58 +266,10 @@ defineOracle<AuditPlan, AuditPlan, AuditOutcome>({
               ],
               p2l
             );
-            const fwFromTmpl = canonicalFirewallFromTemplate({
-              Firewall: {
-                Properties: {
-                  SecurityGroupIngress: [
-                    { IpProtocol: "tcp", FromPort: 22, ToPort: 22, CidrIp: "0.0.0.0/0" },
-                    { IpProtocol: "tcp", FromPort: 8080, ToPort: 8080, CidrIpv6: "::/0" },
-                    { IpProtocol: "tcp", FromPort: 443, ToPort: 443, SourceSecurityGroupId: "sg-rogue" },
-                    { IpProtocol: "-1" },
-                  ],
-                },
-              },
-            });
-            const albNonListener = JSON.parse(
-              canonicalAlbFromTemplate({
-                NotAListener: {
-                  Type: "AWS::Other::Resource",
-                  Properties: { LoadBalancerArn: { Ref: "Alb" }, Port: 99, Protocol: "HTTP", DefaultActions: [] },
-                },
-                L: {
-                  Type: "AWS::ElasticLoadBalancingV2::Listener",
-                  Properties: {
-                    LoadBalancerArn: { Ref: "Alb" },
-                    Port: 443,
-                    Protocol: "HTTPS",
-                    DefaultActions: [
-                      { Type: "fixed-response", FixedResponseConfig: { StatusCode: "404", ContentType: "text/plain", MessageBody: "x" } },
-                    ],
-                  },
-                },
-                R10: {
-                  Type: "AWS::ElasticLoadBalancingV2::ListenerRule",
-                  Properties: {
-                    ListenerArn: { Ref: "L" },
-                    Priority: 10,
-                    Conditions: [],
-                    Actions: [{ Type: "forward", ForwardConfig: { TargetGroups: [{ TargetGroupArn: "tg-w", Weight: 2 }] } }],
-                  },
-                },
-                R2: {
-                  Type: "AWS::ElasticLoadBalancingV2::ListenerRule",
-                  Properties: {
-                    ListenerArn: { Ref: "L" },
-                    Priority: 2,
-                    Conditions: [],
-                    Actions: [
-                      { Type: "forward", TargetGroupArn: "tg-a" },
-                      { Type: "authenticate-cognito", Order: 1 },
-                    ],
-                  },
-                },
-              })
-            ) as { listeners: any[] };
+            const fwForPlain = canonicalFirewallFor(false);
+            const fwForPriv = canonicalFirewallFor(true);
+            const albForOk =
+              canonicalAlbFor({ app: DOMAINS.app, oidc: OIDC, sessionHours: 168 }) == readFileSync(join(bDir, "AlbListeners.json"), "utf8");
             const albCustom = JSON.parse(
               canonicalAlbFromAws(
                 [
@@ -459,15 +386,11 @@ defineOracle<AuditPlan, AuditPlan, AuditOutcome>({
               )
             ) as { listeners: any[] };
             const customOk =
-              fwEmpty == "[]\n" &&
-              fwWithCidr == fwFromTmpl &&
+              albForOk &&
+              JSON.parse(fwForPlain).length == 1 &&
+              JSON.parse(fwForPriv).length == 2 &&
               JSON.parse(fwWithCidr).length == 4 &&
               fwWithCidr.includes("sg:sg-rogue") &&
-              albNonListener.listeners.length == 1 &&
-              albNonListener.listeners[0]?.rules.map((r: any) => r.priority).join(",") == "2,10,default" &&
-              albNonListener.listeners[0]?.rules[0]?.actions[0]?.type == "forward" &&
-              JSON.stringify(albNonListener.listeners[0]?.rules[1]?.actions[0]?.targets) ==
-                JSON.stringify([{ target: "tg-w", weight: 2 }]) &&
               albCustom.listeners.length == 3 &&
               albCustom.listeners[0]?.port == 80 &&
               albCustom.listeners[0]?.protocol == "HTTP" &&
@@ -494,11 +417,11 @@ defineOracle<AuditPlan, AuditPlan, AuditOutcome>({
               !Object.hasOwn(albCustom.listeners[2]?.rules[2]?.actions[0] ?? {}, "extraParams");
             if (!customOk) edgeValid = false;
 
-            // Exercise readDeployedEdgeCode stack-lookup gating, empty AWS fields, and non-NotFound error propagation.
-            let cfnCalledOnCfOnly = false;
+            // Exercise readDeployedEdgeCode gating, empty AWS fields, and non-NotFound error propagation.
+            let mainCalledOnCfOnly = false;
             await readDeployedEdgeCode(
               (async () => {
-                cfnCalledOnCfOnly = true;
+                mainCalledOnCfOnly = true;
                 return {};
               }) as Aws,
               (async (...args: string[]) => {
@@ -507,66 +430,67 @@ defineOracle<AuditPlan, AuditPlan, AuditOutcome>({
               }) as Aws,
               { ...m1, units: m1.units.filter((u) => u.kind == "cloudfront-function") }
             );
-            if (cfnCalledOnCfOnly) edgeValid = false;
+            if (mainCalledOnCfOnly) edgeValid = false;
 
-            const albUnit = m1.units.find((u) => u.kind == "alb-listeners");
-            if (albUnit) {
-              const albOnlyLive = await readDeployedEdgeCode(
-                (async (...args: string[]) => {
-                  if (args[0] == "cloudformation") return { StackResources: [{ LogicalResourceId: "Alb", PhysicalResourceId: "arn:alb" }] };
-                  if (args[1] == "describe-listeners") return { Listeners: [{ ListenerArn: "arn:l", Port: 443, Protocol: "HTTPS" }] };
-                  if (args[1] == "describe-rules") return {};
-                  throw new Error(`unexpected ${args.join(" ")}`);
-                }) as Aws,
-                (async () => ({})) as Aws,
-                { ...m1, units: [albUnit] }
-              );
-              const parsedAlbOnly = JSON.parse(albOnlyLive[albUnit.logicalId] ?? "null") as { listeners?: any[] } | null;
-              if (!parsedAlbOnly || parsedAlbOnly.listeners?.length != 1 || parsedAlbOnly.listeners[0]?.rules.length != 0)
-                edgeValid = false;
-            }
-            const fwUnit = m1.units.find((u) => u.kind == "ec2-firewall");
-            if (fwUnit) {
-              const fwEmptyLive = await readDeployedEdgeCode(
-                (async (...args: string[]) => {
-                  if (args[0] == "cloudformation")
-                    return { StackResources: [{ LogicalResourceId: "Firewall", PhysicalResourceId: "sg-1" }] };
-                  if (args[1] == "describe-security-groups") return { SecurityGroups: [{}] };
-                  throw new Error(`unexpected ${args.join(" ")}`);
-                }) as Aws,
-                (async () => ({})) as Aws,
-                { ...m1, units: [fwUnit] }
-              );
-              if (fwEmptyLive[fwUnit.logicalId] != "[]\n") edgeValid = false;
-              const rejectsOnDenied = async (failAt: "cfn" | "ec2" | "elbv2") => {
-                const units = failAt == "elbv2" && albUnit ? [albUnit] : [fwUnit];
-                try {
-                  await readDeployedEdgeCode(
-                    (async (...args: string[]) => {
-                      if (args[0] == "cloudformation") {
-                        if (failAt == "cfn") throw new Error("AccessDeniedException");
-                        return {
-                          StackResources: [
-                            { LogicalResourceId: "Firewall", PhysicalResourceId: "sg-1" },
-                            { LogicalResourceId: "Alb", PhysicalResourceId: "arn:alb" },
-                          ],
-                        };
-                      }
-                      if (args[0] == "ec2" && failAt == "ec2") throw new Error("AccessDeniedException");
-                      if (args[0] == "elbv2" && failAt == "elbv2") throw new Error("AccessDeniedException");
-                      return {};
-                    }) as Aws,
-                    (async () => ({})) as Aws,
-                    { ...m1, units }
-                  );
-                  return false;
-                } catch {
-                  return true;
-                }
-              };
-              if (!(await rejectsOnDenied("cfn")) || !(await rejectsOnDenied("ec2")) || (albUnit && !(await rejectsOnDenied("elbv2"))))
-                edgeValid = false;
-            }
+            const albUnit = m1.units.find((u) => u.kind == "alb-listeners")!;
+            const albOnlyLive = await readDeployedEdgeCode(
+              (async (...args: string[]) => {
+                if (args[0] == "elbv2" && args[1] == "describe-load-balancers")
+                  return { LoadBalancers: [{ LoadBalancerArn: "arn:alb", SecurityGroups: ["sg-alb"] }] };
+                if (args[0] == "elbv2" && args[1] == "describe-target-groups") return { TargetGroups: [{ TargetGroupArn: "arn:tg" }] };
+                if (args[1] == "describe-listeners") return { Listeners: [{ ListenerArn: "arn:l", Port: 443, Protocol: "HTTPS" }] };
+                if (args[1] == "describe-rules") return {};
+                throw new Error(`unexpected ${args.join(" ")}`);
+              }) as Aws,
+              (async () => ({})) as Aws,
+              { ...m1, units: [albUnit] },
+              undefined,
+              "arn:alb"
+            );
+            const parsedAlbOnly = JSON.parse(albOnlyLive[albUnit.logicalId] ?? "null") as { listeners?: any[] } | null;
+            if (!parsedAlbOnly || parsedAlbOnly.listeners?.length != 1 || parsedAlbOnly.listeners[0]?.rules.length != 0) edgeValid = false;
+
+            const fwUnit = m1.units.find((u) => u.kind == "ec2-firewall")!;
+            const fwEmptyLive = await readDeployedEdgeCode(
+              (async (...args: string[]) => {
+                if (args[0] == "ec2" && args[1] == "describe-instances")
+                  return { Reservations: [{ Instances: [{ SecurityGroups: [{ GroupId: "sg-1" }] }] }] };
+                if (args[0] == "elbv2" && args[1] == "describe-load-balancers") return { LoadBalancers: [] };
+                if (args[0] == "ec2" && args[1] == "describe-security-groups") return { SecurityGroups: [{}] };
+                throw new Error(`unexpected ${args.join(" ")}`);
+              }) as Aws,
+              (async () => ({})) as Aws,
+              { ...m1, units: [fwUnit] },
+              "i-0123456789abcdef0"
+            );
+            if (fwEmptyLive[fwUnit.logicalId] != "[]\n") edgeValid = false;
+            const rejectsOnDenied = async (failAt: "ec2" | "elbv2") => {
+              const units = failAt == "elbv2" ? [albUnit] : [fwUnit];
+              try {
+                await readDeployedEdgeCode(
+                  (async (...args: string[]) => {
+                    if (args[0] == "ec2" && args[1] == "describe-instances")
+                      return { Reservations: [{ Instances: [{ SecurityGroups: [{ GroupId: "sg-1" }] }] }] };
+                    if (args[0] == "elbv2" && args[1] == "describe-load-balancers")
+                      return { LoadBalancers: [{ LoadBalancerArn: "arn:alb", SecurityGroups: ["sg-alb"] }] };
+                    if (args[0] == "elbv2" && args[1] == "describe-target-groups") return { TargetGroups: [{ TargetGroupArn: "arn:tg" }] };
+                    if (args[0] == "ec2" && args[1] == "describe-security-groups" && failAt == "ec2")
+                      throw new Error("AccessDeniedException");
+                    if (args[0] == "elbv2" && args[1] == "describe-listeners" && failAt == "elbv2")
+                      throw new Error("AccessDeniedException");
+                    return { SecurityGroups: [] };
+                  }) as Aws,
+                  (async () => ({})) as Aws,
+                  { ...m1, units },
+                  "i-0123456789abcdef0",
+                  "arn:alb"
+                );
+                return false;
+              } catch {
+                return true;
+              }
+            };
+            if (!(await rejectsOnDenied("ec2")) || !(await rejectsOnDenied("elbv2"))) edgeValid = false;
           }
 
           const liveByLogical: Record<string, string | null> = {};
@@ -649,13 +573,11 @@ defineOracle<AuditPlan, AuditPlan, AuditOutcome>({
                 const out = ec2Code == null ? "MISSING\n" : `${Buffer.from(ec2Code, "utf8").toString("base64")}\n`;
                 return { Status: "Success", StandardOutputContent: out, StandardErrorContent: "" };
               }
-              if (args[0] == "cloudformation" && args[1] == "describe-stack-resources") {
-                if (args[2] != "--stack-name" || args[3] != shape.stack)
-                  throw new Error(`unexpected stack-resources args ${args.join(" ")}`);
-                if (p.tamper == "live-stack-missing") throw new Error("ValidationError: Stack does not exist");
-                return { StackResources: liveInfra.stackResources };
+              if (args[0] == "ec2" && args[1] == "describe-instances") {
+                return { Reservations: [{ Instances: [{ SecurityGroups: [{ GroupId: "sg-fw-1111" }] }] }] };
               }
               if (args[0] == "ec2" && args[1] == "describe-security-groups") {
+                if (args.includes("--filters")) return { SecurityGroups: p.front == "alb-priv" ? [{ GroupId: "sg-nlb-3333" }] : [] };
                 if (args[2] != "--group-ids" || args[3] != "sg-fw-1111") throw new Error(`unexpected sg args ${args.join(" ")}`);
                 if (p.tamper == "live-fw-missing") throw new Error("InvalidGroup.NotFound");
                 const perms =
@@ -663,6 +585,12 @@ defineOracle<AuditPlan, AuditPlan, AuditOutcome>({
                     ? [...liveInfra.ipPermissions, { IpProtocol: "tcp", FromPort: 22, ToPort: 22, IpRanges: [{ CidrIp: "0.0.0.0/0" }] }]
                     : liveInfra.ipPermissions;
                 return { SecurityGroups: [{ IpPermissions: perms }] };
+              }
+              if (args[0] == "elbv2" && args[1] == "describe-load-balancers") {
+                return { LoadBalancers: [{ LoadBalancerArn: liveInfra.physByLogical.get("Alb"), SecurityGroups: ["sg-alb-2222"] }] };
+              }
+              if (args[0] == "elbv2" && args[1] == "describe-target-groups") {
+                return { TargetGroups: [{ TargetGroupArn: liveInfra.physByLogical.get("TargetGroup") }] };
               }
               if (args[0] == "elbv2" && args[1] == "describe-listeners") {
                 if (args[2] != "--load-balancer-arn" || args[3] != liveInfra.physByLogical.get("Alb"))
@@ -693,7 +621,7 @@ defineOracle<AuditPlan, AuditPlan, AuditOutcome>({
 
             const machine = p.tamper == "live-ec2-no-machine" ? undefined : "i-0123456789abcdef0";
             const manifest = readAuditManifest(dir, shape.stack)!;
-            const live = await readDeployedEdgeCode(mainAws, edgeAws, manifest, machine);
+            const live = await readDeployedEdgeCode(mainAws, edgeAws, manifest, machine, liveInfra.physByLogical.get("Alb"));
             result = compareAuditBundle(bDir, live);
             facts = bundleFacts(result, manifest, live);
             if (p.tamper == "none") {

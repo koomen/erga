@@ -2,9 +2,9 @@
 // the prerequisites it needs (prereqs.ts), what it costs, and the record of its runs. Pure: the command does the IO.
 // It is no part of `bun run test`: a run deploys to real accounts, takes minutes, and can cost money.
 //
-//   a unit      a setting of the plan (1 to 6: `bun deploy/verify/main.ts <n>`), or celld (Erga's own deploy on AWS, with one
-//               journey: `bun deploy/verify/celld.ts`; setting 6 is the same deploy, with the gate's checks). Each
-//               deploys with the code that a real instance's deploy runs (deploy/pipeline/, deploy/hosts/aws/)
+//   a unit      a setting of the plan (1 to 4: `bun deploy/verify/main.ts <n>`), or deploys (Cloudflare deploy
+//               scenarios: `bun deploy/verify/deploys.ts`). Each deploys with the code that a real instance's deploy
+//               runs (deploy/pipeline/)
 //   needs       the prerequisites that block it; wants: those that make a check fail, and block nothing
 //   a record    .erga/verify/runs/<id>.json in the main clone: one run of one unit, written as it goes: its steps
 //               (deploy, check, remove) with their time, the rows of its checks, and what it left in the accounts.
@@ -17,14 +17,14 @@
 //               What a kept unit has in the accounts is kept, not left (leftOf). Each hour of it has a price (`keep`)
 
 import type { Id, Prereq } from "./prereqs.ts";
-import { awsHost, type Row, settingsOf } from "./run.ts";
+import { type Row, settingsOf } from "./run.ts";
 
 export interface Unit {
-  /** "1" to "6", or "celld". */
+  /** "1" to "4", or "deploys". */
   id: string;
   name: string;
   title: string;
-  where: "cloudflare" | "aws";
+  where: "cloudflare";
   needs: Id[];
   wants: Id[];
   /** What a run costs, said before it starts. */
@@ -36,68 +36,37 @@ export interface Unit {
 const CLOUDFLARE: Id[] = ["config", "token", "wrangler", "cloudflare", "zones", "workers-dev", "browsers"];
 /** Cloudflare, OAuth: deploys Erga directly through the API, with no test issuer Worker. */
 const CLOUDFLARE_OAUTH: Id[] = ["config", "token", "cloudflare", "zones", "browsers"];
-/** Erga's own deploy on AWS. */
-const CELLD: Id[] = ["config", "aws", "aws-own", "aws-zones", "browsers"];
-/** ALB SSO in front of Erga on AWS: its test issuer is a Worker. */
-const AWS: Id[] = [...CELLD, "token", "wrangler", "cloudflare", "workers-dev"];
 const TITLES: Record<string, string> = {
   "cf-oauth": "Cloudflare, OAuth, content on another site",
   "cf-sso": "Cloudflare, SSO, content on another site",
   "cf-sso-same": "Cloudflare, SSO, content on the same site",
   "cf-access": "Cloudflare, Access, content on another site",
-  "aws-sso": "AWS, SSO: ALB native OIDC, content on another site",
-  "aws-oauth": "AWS, OAuth: the gate inside celld",
 };
 const COST = {
   cloudflare:
     "Cloudflare: some Workers, one D1 database and one R2 bucket, for about 15 minutes. Expected cost: $0 (the plan's included use).",
   access:
     "Cloudflare: two Workers, one D1 database, one R2 bucket, and in the Zero Trust team two Access applications and one identity provider, for about 15 minutes. Expected cost: $0 (the plan's included use).",
-  aws: "AWS: two EC2 machines, an Application Load Balancer, one origin-less CloudFront distribution for documents' pages, two certificates, a bucket, a secret and a KMS key, for about 60 minutes. Cloudflare: one Worker (the test issuer). Expected cost: under $0.50.",
-  celld:
-    "AWS: two EC2 machines, two CloudFront distributions with a VPC origin, two certificates, a bucket and a KMS key, for about 45 minutes. Expected cost: under $0.50.",
 };
 
-/**
- * What a kept unit costs for each hour: AWS's list prices in us-east-1 (on demand, 2026-11), as the templates make it
- * (deploy/hosts/aws/template.ts: a t4g.small machine with 16 GB, and a t4g.micro NAT machine, not a NAT gateway).
- */
 const KEEP = {
   cloudflare: "$0 for each hour: Workers, D1, R2 and Custom Domains have no price by the hour (the plan's included use).",
-  aws: "About $0.045 for each hour ($1.10 a day): the machine $0.017, the NAT machine $0.008 and its public address $0.005, the web ACL with its two rules $0.010, the disks, the KMS key and a secret $0.005. No NAT gateway. CloudFront, the certificates and the DNS records cost nothing by the hour.",
 };
 
 /** The units, in the plan's order. (Their hosts are not read here: the zones are placeholders.) */
 export const units = (): Unit[] => [
-  ...settingsOf({ shell: "shell.invalid", content: "content.invalid" }, { shell: "shell.invalid", content: "content.invalid" }).map(
+  ...settingsOf({ shell: "shell.invalid", content: "content.invalid" }).map(
     (s): Unit => ({
       id: String(s.n),
       name: s.name,
       title: TITLES[s.name],
       where: s.where,
-      needs:
-        s.where == "cloudflare"
-          ? s.who == "oauth"
-            ? CLOUDFLARE_OAUTH
-            : [...CLOUDFLARE, ...(s.who == "access" ? (["access"] as Id[]) : [])]
-          : s.who == "oauth"
-            ? CELLD
-            : AWS,
-      wants: s.where == "aws" ? [] : ["analytics"],
-      cost: s.who == "access" ? COST.access : s.where == "cloudflare" ? COST.cloudflare : s.who == "oauth" ? COST.celld : COST.aws,
-      keep: KEEP[s.where],
+      needs: s.who == "oauth" ? CLOUDFLARE_OAUTH : [...CLOUDFLARE, ...(s.who == "access" ? (["access"] as Id[]) : [])],
+      wants: ["analytics"],
+      cost: s.who == "access" ? COST.access : COST.cloudflare,
+      keep: KEEP.cloudflare,
     })
   ),
-  {
-    id: "celld",
-    name: "aws-celld",
-    title: "AWS, Erga on celld: the deploy, one journey, and deploys from a machine and from the deployer",
-    where: "aws",
-    needs: CELLD,
-    wants: [],
-    cost: COST.celld,
-    keep: KEEP.aws,
-  },
   {
     id: "deploys",
     name: "cf-deploys",
@@ -111,10 +80,10 @@ export const units = (): Unit[] => [
 ];
 
 /** A unit's hosts on this machine's zones: the app's, and the documents' domain. */
-export function hostsOf(id: string, cf: { shell: string; content: string }, aws: { shell: string; content: string }): string[] {
+export function hostsOf(id: string, cf: { shell: string; content: string }): string[] {
   if (id == "deploys") return [`s7.${cf.shell}`, `*.c7.${cf.content}`];
-  const s = settingsOf(cf, aws).find((x) => String(x.n) == id);
-  return s ? [s.shell, `*.${s.content}`] : [awsHost(id, aws.shell), `*.${aws.content}`];
+  const s = settingsOf(cf).find((x) => String(x.n) == id);
+  return s ? [s.shell, `*.${s.content}`] : [];
 }
 
 /**
@@ -223,7 +192,7 @@ export function matrix(rows: Row[]): { columns: string[]; checks: { check: strin
 
 /** A resource that the suite made and that is still in an account. */
 export interface Left {
-  /** "Worker", "D1 database", "R2 bucket", "Access application", "Access identity provider", "CloudFormation stack". */
+  /** "Worker", "D1 database", "R2 bucket", "Access application", "Access identity provider". */
   kind: string;
   name: string;
   /** The unit whose `remove` removes it; null: no setting made it (another tool's, with the suite's prefix). */
@@ -232,11 +201,10 @@ export interface Left {
 
 /**
  * The unit that made a resource, from its name: erga-verify-<n>, erga-verify-<kind>-<n>, erga-verify-<n>-files,
- * erga-verify-<n>-open (an Access application); on AWS a stack's name is its app's host
- * (erga-verify-<unit>-<the zone's name>, and with -certs the us-east-1 stack).
+ * erga-verify-<n>-open (an Access application), or erga-verify-deploys.
  */
 export const unitOfName = (name: string): string | null =>
-  /^erga-verify-(?:(?:gate|stub|idp)-)?([1-6]|celld|deploys)(?:-[a-z0-9-]+)?$/.exec(name)?.[1] ?? null;
+  /^erga-verify-(?:(?:gate|stub|idp)-)?([1-4]|deploys)(?:-[a-z0-9-]+)?$/.exec(name)?.[1] ?? null;
 
 /** The state file: the last look at the prerequisites and at the accounts. */
 export interface State {
@@ -258,18 +226,6 @@ export type KeptUnits = Record<string, Kept>;
 
 /** What a run left in the accounts: what is there and is no kept unit's. */
 export const leftOf = (left: Left[], kept: KeptUnits): Left[] => left.filter((l) => !l.unit || !kept[l.unit]);
-
-/**
- * The units on AWS that have something in the accounts (kept, or left) and are in the way of `u`: the units on AWS
- * share the documents' zone (its wildcard name, and CloudFront's alias for it), so one at a time is there.
- */
-export function inTheWay(u: Unit, left: Left[], kept: KeptUnits): string[] {
-  if (u.where != "aws") return [];
-  const there = new Set([...Object.keys(kept), ...left.flatMap((l) => l.unit ?? [])]);
-  return units()
-    .filter((x) => x.where == "aws" && x.id != u.id && there.has(x.id))
-    .map((x) => x.id);
-}
 
 /** What a command of `bun erga verify` does, from its words: or why it does nothing, and what to run then. */
 export type Command =
@@ -327,12 +283,6 @@ export function commandOf(
         why: `Setting ${u.id} (${u.title}) can't run. It is blocked by: ${r.by.map((p) => `${p.title} (${p.todo})`).join("; ")}`,
         next: "bun erga verify",
       };
-    const others = mode == "update" ? [] : inTheWay(u, left, o.kept);
-    if (others.length)
-      return {
-        why: `Setting ${u.id} (${u.title}) can't run while setting ${others.join(", ")} is in the AWS account: the settings on AWS share the documents' zone.`,
-        next: `bun erga verify remove ${others.join(" ")}`,
-      };
     return null;
   };
   const targets: Unit[] = [];
@@ -355,9 +305,6 @@ export function commandOf(
       `An earlier run of ${whose.join(", ")} left ${lying.map((l) => l.name).join(", ")} in the accounts, or a run is on now from another folder.`,
       `bun erga verify remove ${whose.join(" ")}`
     );
-  const onAws = targets.filter((u) => u.where == "aws");
-  if (mode == "keep" && onAws.length > 1)
-    return fail(`Only one setting on AWS is kept at a time (${onAws.map((u) => u.id).join(", ")} share the documents' zone): name one.`);
   return { at: mode, targets, notes };
 }
 

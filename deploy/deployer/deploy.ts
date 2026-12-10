@@ -2,7 +2,7 @@
 // (Cloudflare: cloudflare.ts; AWS: aws.ts). A machine runs it with a person's own login (`bun erga deploy`); on AWS,
 // the deployer in the cloud account runs the same code with its narrow credential. (The deployer on Cloudflare has its
 // own small code: worker.ts.) The instance's shape (its account,
-// database, addresses, secrets) is there before: setup makes it (deploy/pipeline/, deploy/hosts/aws/setup.ts).
+// database, addresses, secrets) is there before: setup makes it (deploy/pipeline/, deploy/hosts/aws/terraform/).
 //
 // It is the thin owner of the job's state machine (job.ts): it does each effect through the ports, and gives the answer
 // back as an event. The ports: the cloud's API (Cloudflare's client, or AWS's four calls), who says that the commit is

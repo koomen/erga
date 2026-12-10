@@ -41,7 +41,7 @@ export async function sqlOf(e: Entry, o: Reach): Promise<Sql> {
 /** The names of the secrets that the instance's platform holds: the Worker's secret bindings, or the stack's parameters. */
 export async function heldSecrets(e: Entry, o: Reach): Promise<string[]> {
   if (isAws(e)) {
-    const { paramPath } = await import("../hosts/aws/template");
+    const { paramPath } = await import("../hosts/aws/machine");
     const found = await (await awsOf(e, o))<{ Parameters: { Name: string }[] }>(
       "ssm",
       "get-parameters-by-path",

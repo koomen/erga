@@ -8,6 +8,7 @@ import { gzipSync } from "node:zlib";
 import { expect, test } from "bun:test";
 import {
   auditDir,
+  type AwsAuditShape,
   compareAuditBundle,
   parseAlbIdleTimeout,
   parseMachineRelease,
@@ -16,8 +17,8 @@ import {
   writeEvidence,
 } from "../../../deploy/hosts/aws/audit.ts";
 import { UNREAD } from "../../../deploy/audit.ts";
+import { albIdpSecretName } from "../../../deploy/hosts/aws/machine.ts";
 import { judge, type Observed } from "../../../deploy/hosts/aws/posture.ts";
-import { albIdpSecretName, type AwsShape } from "../../../deploy/hosts/aws/template.ts";
 import { buildPagesFunctions } from "../../../gate/build.ts";
 
 const domains = { app: "erga.example.com", appZone: "Z1", pages: "pages.example.net", pagesZone: "Z2" };
@@ -35,12 +36,14 @@ test("writeAuditBundle writes verbatim GatePages.js, GatePagesSw.js and private 
   const dir = mkdtempSync(join(tmpdir(), "erga-audit-unit-"));
   try {
     const { pages: pagesFunction, sw: pagesSwFunction } = await buildPagesFunctions({ shell: domains.app, https: true }, false, () => {});
-    const albPrivShape: AwsShape = {
+    const albPrivShape: AwsAuditShape = {
       stack: "erga-test",
-      egress: { kind: "nat-instance" },
-      domains,
-      edge: { kind: "alb", oidc, sessionHours: 168, pagesFunction, pagesSwFunction },
-      privateAgent: { host: "mcp.erga.example.com", zone: "Z1", principals: ["111122223333"] },
+      app: domains.app,
+      oidc,
+      sessionHours: 168,
+      pagesFunction,
+      pagesSwFunction,
+      privateAgentHost: "mcp.erga.example.com",
     };
     const mPriv = writeAuditBundle(dir, albPrivShape, "us-west-2");
     const bDir = auditDir(dir, "erga-test");
@@ -77,20 +80,22 @@ test("writeAuditBundle writes verbatim GatePages.js, GatePagesSw.js and private 
     expect(kinds(missingPriv)).toMatchObject({ GatePages: "missing", GatePagesSw: "missing", PrivateAgentNginx: "missing" });
 
     // Rewriting without privateAgent removes stale erga-private-agent.conf and updates bundleHash.
-    const plainShape: AwsShape = {
+    const plainShape: AwsAuditShape = {
       stack: "erga-test",
-      egress: { kind: "nat-instance" },
-      domains,
-      edge: { kind: "cloudfront", prefixList: "pl-1", pagesFunction, pagesSwFunction },
+      app: domains.app,
+      oidc,
+      sessionHours: 168,
+      pagesFunction,
+      pagesSwFunction,
     };
     const mPlain = writeAuditBundle(dir, plainShape, "us-west-2");
     expect(existsSync(join(bDir, "GatePages.js"))).toBe(true);
     expect(existsSync(join(bDir, "GatePagesSw.js"))).toBe(true);
     expect(existsSync(join(bDir, "Firewall.json"))).toBe(true);
-    expect(existsSync(join(bDir, "AlbListeners.json"))).toBe(false);
+    expect(existsSync(join(bDir, "AlbListeners.json"))).toBe(true);
     expect(existsSync(join(bDir, "erga-private-agent.conf"))).toBe(false);
-    expect(mPlain.front).toBe("cloudfront");
-    expect(mPlain.units.map((u) => u.logicalId)).toEqual(["GatePages", "GatePagesSw", "Firewall"]);
+    expect(mPlain.front).toBe("alb");
+    expect(mPlain.units.map((u) => u.logicalId)).toEqual(["GatePages", "GatePagesSw", "Firewall", "AlbListeners"]);
     expect(mPlain.bundleHash).not.toBe(mPriv.bundleHash);
     expect(readAuditManifest(dir, "erga-test")).toEqual(mPlain);
   } finally {

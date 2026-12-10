@@ -20,8 +20,8 @@ import { type Cloudflare } from "../hosts/cloudflare/deployer/cloudflare-api.ts"
 import { DeployError } from "../deployer/http.ts";
 import { ROOT, sh } from "../root.ts";
 import { dedicatedEnv, type Local, tokenPath } from "./config.ts";
-import { awsGuarded, awsHeld, cloudflare, cloudflareHeld, REGION, tokenNow } from "./dedicated.ts";
-import { awsStrangers, cloudflareStrangers, type Held } from "./safe.ts";
+import { cloudflare, cloudflareHeld, tokenNow } from "./dedicated.ts";
+import { cloudflareStrangers, type Held } from "./safe.ts";
 
 export type Id =
   | "config"
@@ -32,9 +32,6 @@ export type Id =
   | "workers-dev"
   | "analytics"
   | "access"
-  | "aws"
-  | "aws-own"
-  | "aws-zones"
   | "browsers"
   | "safari-version"
   | "safari-automation"
@@ -73,12 +70,8 @@ export interface Facts {
   subdomain: string | null;
   /** Whether the token may edit Access applications; null: not known. */
   access: boolean | null;
-  /** What the accounts hold (dedicated.ts): the suite runs only where all of it is its own. */
+  /** What the account holds (dedicated.ts): the suite runs only where all of it is its own. */
   held: Held;
-  /** Why the AWS CLI did not say the profile's account ("": it did), and the profile's region. */
-  aws: { why: string; region: string };
-  /** By the zone's name: the two Route 53 test zones. null: the account has no such public zone. `delegated`: the internet's name servers for it are Route 53's (null: not read). */
-  awsZones: Record<string, { delegated: boolean | null } | null>;
   /** Playwright's browsers that are installed. */
   browsers: Record<"chromium" | "firefox" | "webkit", boolean>;
   /** Safari: its version, why it takes no automation ("": it does), and whether Technology Preview is installed. */
@@ -101,13 +94,12 @@ export const framesKeepCookies = (safari: string, system: string) => atLeast(saf
 
 /** The settings file, as a person writes it. */
 const EXAMPLE =
-  '{"cloudflare": {"account": "<account ID>", "shell": "<zone>", "content": "<zone on another site>", "team": "<Zero Trust team>"}, "aws": {"profile": "<AWS CLI profile>", "account": "<account ID>", "shell": "<Route 53 zone>", "content": "<Route 53 zone on another site>"}, "refuse": []}';
+  '{"cloudflare": {"account": "<account ID>", "shell": "<zone>", "content": "<zone on another site>", "team": "<Zero Trust team>"}, "refuse": []}';
 
 /** Each prerequisite's state, from the facts. */
 export function decide(f: Facts): Prereq[] {
   const l = f.local;
   const c = l.cloudflare;
-  const a = l.aws;
   const names = [c.shell, c.content].filter(Boolean);
   const zones = names.map((n) => ({ name: n, z: f.zones[n] ?? null }));
   /** A page of Cloudflare's dashboard: it puts the person's own account (and zone) in the address. */
@@ -122,16 +114,6 @@ export function decide(f: Facts): Prereq[] {
   const analyticsRead = zones.length > 0 && zones.every((z) => z.z && z.z.analytics != null);
   const missing = (["chromium", "firefox", "webkit"] as const).filter((b) => !f.browsers[b]);
   const foreign = f.token || !c.account ? [] : cloudflareStrangers(l, f.held.cloudflare);
-  const awsSet = !!a.profile && !!a.account;
-  const awsForeign = awsSet && !f.aws.why ? awsStrangers(l, f.held.aws) : [];
-  const awsZones = [a.shell, a.content].filter(Boolean).map((n) => ({ name: n, z: f.awsZones[n] ?? null }));
-  const awsZoneWrong = awsZones.flatMap(({ name, z }) =>
-    !z
-      ? [`the account has no public Route 53 zone ${name}`]
-      : z.delegated === false
-        ? [`the internet's name servers for ${name} are not that zone's: its NS records are not at its parent zone or registrar yet`]
-        : []
-  );
   const row = (id: Id, title: string, done: boolean, detail: string, todo: string): Prereq => ({
     id,
     title,
@@ -142,11 +124,11 @@ export function decide(f: Facts): Prereq[] {
   return [
     row(
       "config",
-      "The suite's accounts and its own test zones are named",
+      "The suite's account and its own test zones are named",
       !l.problem,
       l.problem ??
-        `Cloudflare ...${c.account.slice(-6)}${c.shared ? " (shared: it holds other work, which the suite never touches)" : ""}: shells under ${c.shell}, other-site content under ${c.content}${c.team ? `, the team ${c.team}` : ""}.${awsSet ? ` AWS ...${a.account.slice(-4)} (profile ${a.profile}): apps under ${a.shell}, pages on ${a.content}.` : " No AWS account is named."}`,
-      `Write .erga/verify.json in the main clone, with a Cloudflare account and an AWS account that the suite alone uses (or, with "shared": true, an account that holds other work, and two zones that hold none): ${EXAMPLE}`
+        `Cloudflare ...${c.account.slice(-6)}${c.shared ? " (shared: it holds other work, which the suite never touches)" : ""}: shells under ${c.shell}, other-site content under ${c.content}${c.team ? `, the team ${c.team}` : ""}.`,
+      `Write .erga/verify.json in the main clone, with a Cloudflare account that the suite alone uses (or, with "shared": true, an account that holds other work, and two zones that hold none): ${EXAMPLE}`
     ),
     row(
       "token",
@@ -239,47 +221,6 @@ export function decide(f: Facts): Prereq[] {
         : `In the account, set up Zero Trust (${dash("access")}): choose the team's name, and put it in .erga/verify.json as "team". The token needs Access: Apps and Policies Edit, and Access: Organizations, Identity Providers, and Groups Edit.`
     ),
     row(
-      "aws",
-      "The AWS CLI reaches the suite's AWS account",
-      awsSet && !f.aws.why && f.held.aws.account == a.account,
-      !awsSet
-        ? "No AWS account and profile are named."
-        : f.aws.why ||
-            (f.held.aws.account == a.account
-              ? `Profile ${a.profile}: account ...${a.account.slice(-4)}${a.shared ? " (shared: it holds other work, which the suite never touches)" : ""}. Its region is ${f.aws.region || "not set"}; the runs' stacks go to ${REGION}.`
-              : `Profile ${a.profile} reaches the account ...${(f.held.aws.account ?? "?").slice(-4)}, not ...${a.account.slice(-4)}.`),
-      awsSet
-        ? `aws sso login --profile ${a.profile} (or: aws login --profile ${a.profile})`
-        : 'Make an AWS account that the suite alone uses, and a profile of the AWS CLI for it with administrator access (aws configure sso). Put "profile" and "account" (its 12 digits) under "aws" in .erga/verify.json. (An account that holds other work: only when its owner allows it, with "shared": true. The suite then touches only stacks named erga-verify-....)'
-    ),
-    row(
-      "aws-own",
-      a.shared ? "The AWS account is the settings' (a shared account)" : "The AWS account holds only the suite's stacks",
-      awsSet && !f.aws.why && !awsForeign.length,
-      !awsSet || f.aws.why
-        ? "Not read: the AWS CLI does not reach the account."
-        : awsForeign.join(" ") ||
-            (a.shared
-              ? "The account holds other work: the suite makes, changes and deletes only stacks named erga-verify-..., and what those stacks hold. Only this machine reaches a run's deploy."
-              : `Each stack in ${REGION} is the suite's.`),
-      a.shared
-        ? `aws sso login --profile ${a.profile}`
-        : "Name an AWS account that the suite alone uses (.erga/verify.json). The suite never runs in an account with other stacks."
-    ),
-    row(
-      "aws-zones",
-      "Two Route 53 zones for the runs on AWS, which the internet finds",
-      awsZones.length == 2 && !f.aws.why && !awsZoneWrong.length,
-      awsZones.length < 2
-        ? "No Route 53 zones are named."
-        : f.aws.why
-          ? "Not read: the AWS CLI does not reach the account."
-          : awsZoneWrong.length
-            ? `${awsZoneWrong.join("; ")}.`
-            : `${a.shell} and ${a.content}: public zones of the account. The certificates' checks and the apps' names go there.`,
-      'In the AWS account, make two public hosted zones in Route 53, on two different sites (two domains, or a name under each Cloudflare test zone). For each, put its four NS records at its registrar or in its parent zone. Put their names under "aws" in .erga/verify.json as "shell" and "content".'
-    ),
-    row(
       "browsers",
       "Playwright's Chromium, Firefox and WebKit",
       !missing.length,
@@ -345,42 +286,7 @@ async function safariAutomation(): Promise<string> {
   }
 }
 
-/** The internet's name servers for a name, asked over HTTPS (never this machine's resolver, which keeps a "no such host"); null: no answer. */
-async function nameServers(name: string): Promise<string[] | null> {
-  try {
-    const r = await fetch(`https://cloudflare-dns.com/dns-query?name=${name}&type=NS`, {
-      headers: { accept: "application/dns-json" },
-      signal: AbortSignal.timeout(10_000),
-    });
-    const j = (await r.json()) as { Answer?: { type: number; data: string }[] };
-    return (j.Answer ?? []).filter((x) => x.type == 2).map((x) => x.data.replace(/\.$/, "").toLowerCase());
-  } catch {
-    return null;
-  }
-}
-
-/** The account's public Route 53 zone of each name, and whether the internet's name servers for it are the zone's. */
-async function route53(l: Local): Promise<Facts["awsZones"]> {
-  const aws = (...args: string[]) => sh(["aws", ...args, "--profile", l.aws.profile, "--output", "json"]);
-  const listed = aws("route53", "list-hosted-zones");
-  const zones = listed.ok
-    ? (JSON.parse(listed.out) as { HostedZones: { Id: string; Name: string; Config: { PrivateZone: boolean } }[] }).HostedZones
-    : [];
-  const one = async (name: string): Promise<Facts["awsZones"][string]> => {
-    const z = zones.find((x) => !x.Config.PrivateZone && x.Name == `${name}.`);
-    if (!z) return null;
-    const got = aws("route53", "get-hosted-zone", "--id", z.Id);
-    const own = got.ok
-      ? (JSON.parse(got.out) as { DelegationSet?: { NameServers?: string[] } }).DelegationSet?.NameServers?.map((n) => n.toLowerCase())
-      : undefined;
-    const seen = await nameServers(name);
-    return { delegated: own && seen ? seen.length > 0 && seen.every((n) => own.includes(n)) : null };
-  };
-  const names = [l.aws.shell, l.aws.content].filter(Boolean);
-  return Object.fromEntries(await Promise.all(names.map(async (n) => [n, await one(n)] as const)));
-}
-
-/** The machine and the accounts, as they are now. `token`: why there is no Cloudflare token for the suite ("": there is one). */
+/** The machine and the account, as they are now. `token`: why there is no Cloudflare token for the suite ("": there is one). */
 export async function probe(local: Local, token: string): Promise<{ facts: Facts; cf: Cloudflare | null }> {
   // (The suite's rule is asked before each call: dedicated.ts, `cloudflare`.)
   const cf = !token && !local.problem ? ((await cloudflare().catch(() => null))?.cf ?? null) : null;
@@ -398,13 +304,10 @@ export async function probe(local: Local, token: string): Promise<{ facts: Facts
     return { id: z.id, account: z.account.id, active: z.status == "active", ssl: ssl?.enabled ?? null, analytics: null };
   };
   const names = [local.cloudflare.shell, local.cloudflare.content].filter(Boolean);
-  const awsSet = !!local.aws.profile;
-  // (Each `aws` command below is asked of the suite's rule first: no command runs without it.)
-  if (awsSet) awsGuarded();
   const held = await cloudflareHeld(local, cf);
   // Only where the zones and the account are the suite's to use, and the settings name a team, is the token asked this.
   const own = !!cf && !!local.cloudflare.team && !cloudflareStrangers(local, held).length;
-  const [zoneList, sites, subdomain, access, wrangler, aws, awsZones, automation] = await Promise.all([
+  const [zoneList, sites, subdomain, access, wrangler, automation] = await Promise.all([
     Promise.all(names.map(async (n) => [n, cf ? await zone(n) : null] as const)),
     cf
       ? cf
@@ -431,16 +334,6 @@ export async function probe(local: Local, token: string): Promise<{ facts: Facts
       });
       return r.ok ? `${r.out}\n${r.err}` : "";
     })(),
-    (async (): Promise<Facts["aws"]> => {
-      if (!awsSet) return { why: "No AWS profile is named.", region: "" };
-      const me = sh(["aws", "sts", "get-caller-identity", "--profile", local.aws.profile, "--output", "json"]);
-      const region = sh(["aws", "configure", "get", "region", "--profile", local.aws.profile]).out;
-      return {
-        why: me.ok ? "" : `Profile ${local.aws.profile}: ${(me.err || me.out).trim().split("\n").at(-1) ?? "the AWS CLI failed"}`,
-        region,
-      };
-    })(),
-    awsSet ? route53(local) : {},
     process.platform == "darwin" ? safariAutomation() : "Safari runs only on a Mac.",
   ]);
   const zones: Record<string, Zone | null> = Object.fromEntries(zoneList);
@@ -461,9 +354,7 @@ export async function probe(local: Local, token: string): Promise<{ facts: Facts
     zones,
     subdomain: subdomain?.subdomain ?? null,
     access,
-    held: { cloudflare: held, aws: awsSet && !aws.why ? awsHeld(local) : { account: null, stacks: null } },
-    aws,
-    awsZones,
+    held: { cloudflare: held },
     browsers: {
       chromium: installed(() => chromium.executablePath()),
       firefox: installed(() => firefox.executablePath()),

@@ -1,8 +1,8 @@
 // The verify suite's settings on this machine: .erga/verify.json in the main clone, which git ignores (as
 // .erga/config.json, the instances). The code names no organization's domain or account: this file does. The zones in
-// it are the suite's own, and hold nothing else. The accounts are the suite's own too (dedicated.ts refuses a run on
-// any other), or they are `shared`: they hold other work, which the suite never touches (safe.ts). No value of the
-// environment changes one of them.
+// it are the suite's own, and hold nothing else. The account is the suite's own too (dedicated.ts refuses a run on any
+// other), or it is `shared`: it holds other work, which the suite never touches (safe.ts). No value of the environment
+// changes one of them.
 //
 //   {
 //     "cloudflare": {
@@ -16,16 +16,6 @@
 //                                            under the two zones
 //       "login": "cf"                        the API token is the cf CLI's login on this machine (bunx cf auth login),
 //                                            not the token's file
-//     },
-//     "aws": {
-//       "profile": "verify",                 the AWS CLI's profile for the dedicated AWS account
-//       "account": "123456789012",           that account's ID
-//       "shell": "aws.verify-shell.example", a public Route 53 zone of that account: the apps are
-//                                            erga-verify-<setting>.<shell>
-//       "content": "aws.verify-pages.example", a public Route 53 zone of that account, on another site: the documents'
-//                                            pages are <label>.<content>
-//       "shared": true                       the account holds other work too: the suite makes, changes and deletes
-//                                            only stacks named erga-verify-..., and what those stacks hold
 //     },
 //     "refuse": ["example.org"]              names that no test zone may be under (safe.ts)
 //   }
@@ -44,7 +34,6 @@ import { zoneProblem } from "./safe.ts";
 
 export interface Local {
   cloudflare: { account: string; shell: string; content: string; team: string; shared: boolean; login: "file" | "cf" };
-  aws: { profile: string; account: string; shell: string; content: string; shared: boolean };
   refuse: string[];
   /** Each host of a registered instance: no test zone holds one. */
   instances: string[];
@@ -79,7 +68,7 @@ export function localOf(text: string | null, instances: string[]): Local {
   }
   const part = (name: string) => (file[name] && typeof file[name] == "object" ? (file[name] as Record<string, unknown>) : {});
   const s = (v: unknown) => (typeof v == "string" ? v.trim() : "");
-  const [cf, aws] = [part("cloudflare"), part("aws")];
+  const cf = part("cloudflare");
   const l: Local = {
     cloudflare: {
       account: s(cf.account).toLowerCase(),
@@ -89,35 +78,22 @@ export function localOf(text: string | null, instances: string[]): Local {
       shared: cf.shared === true,
       login: cf.login == "cf" ? "cf" : "file",
     },
-    aws: {
-      profile: s(aws.profile),
-      account: s(aws.account),
-      shell: s(aws.shell).toLowerCase(),
-      content: s(aws.content).toLowerCase(),
-      shared: aws.shared === true,
-    },
     refuse: Array.isArray(file.refuse) ? file.refuse.map((r) => s(r).toLowerCase()).filter(Boolean) : [],
     instances,
     problem: null,
   };
   const c = l.cloudflare;
-  const a = l.aws;
-  const zones = [c.shell, c.content, a.shell, a.content].filter(Boolean);
+  const zones = [c.shell, c.content].filter(Boolean);
   const oneSite = (x: string, y: string) => !!x && !!y && siteOf(x) == siteOf(y);
   l.problem =
     unread ||
     (!c.account || !c.shell || !c.content ? "The suite's Cloudflare account and its two test zones are not set." : null) ||
     (/^[0-9a-f]{32}$/.test(c.account) ? null : `${c.account} is not a Cloudflare account's ID (32 hex digits).`) ||
-    ([cf.shared, aws.shared].some((v) => v != null && typeof v != "boolean") ? '"shared" is true or false.' : null) ||
+    (cf.shared != null && typeof cf.shared != "boolean" ? '"shared" is true or false.' : null) ||
     (cf.login != null && cf.login != "cf" ? '"login" is "cf" (the cf CLI\'s login), or it is not set (the token\'s file).' : null) ||
     (c.team && !/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(c.team) ? `${c.team} is not a Zero Trust team's name.` : null) ||
-    (a.account && !/^\d{12}$/.test(a.account) ? `${a.account} is not an AWS account's ID (12 digits).` : null) ||
-    (a.profile && !/^[\w.+@-]{1,64}$/.test(a.profile) ? `${a.profile} is not an AWS CLI profile's name.` : null) ||
-    // (The deploy's code names no profile for "default": the CLI then takes whatever the environment has.)
-    (a.profile == "default" ? 'The AWS profile is a profile of its own for the dedicated account, not "default".' : null) ||
     zones.map((z) => zoneProblem(z, l)).find(Boolean) ||
     (oneSite(c.shell, c.content) ? `${c.shell} and ${c.content} are on one site: the content's zone is on another site.` : null) ||
-    (oneSite(a.shell, a.content) ? `${a.shell} and ${a.content} are on one site: the content's zone is on another site.` : null) ||
     null;
   return l;
 }
@@ -143,10 +119,9 @@ export function tokenOf(dir: string, l: Pick<Local, "cloudflare">): { token: str
 }
 
 /**
- * The environment of the suite's commands: wrangler takes the suite's Cloudflare account from it, and the AWS CLI the
- * suite's profile. The token is not in it: each call takes it at its own time (dedicated.ts, tokenNow).
+ * The environment of the suite's commands: wrangler takes the suite's Cloudflare account from it. The token is not in
+ * it: each call takes it at its own time (dedicated.ts, tokenNow).
  */
 export const dedicatedEnv = (l: Local): Record<string, string> => ({
   CLOUDFLARE_ACCOUNT_ID: l.cloudflare.account,
-  ...(l.aws.profile ? { AWS_PROFILE: l.aws.profile } : {}),
 });

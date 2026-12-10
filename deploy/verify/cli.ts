@@ -13,12 +13,12 @@
 //                                        nothing, and asks nothing
 //   bun erga verify remove <unit>|all    removes what a unit's runs left in the accounts, and a kept unit
 //
-// A unit's steps run `bun deploy/verify/main.ts <n> <step>` (celld: `bun deploy/verify/celld.ts <step>`), each in a process of
-// its own, with the suite's accounts in its environment (config.ts, dedicatedEnv): wrangler takes the suite's
-// Cloudflare account, and the AWS CLI the suite's profile, whatever else this machine is signed in to. The Cloudflare
-// token is not in the environment: each step takes the suite's own at each call. A run starts only on zones that hold
-// nothing but the suite's own, in accounts that it may use (dedicated.ts: two prerequisites, and the step `deploy`
-// asks again itself). One run at a time on this machine (the lock .erga/jobs/verify.lock).
+// A unit's steps run `bun deploy/verify/main.ts <n> <step>` (deploys: `bun deploy/verify/deploys.ts <step>`), each in a
+// process of its own, with the suite's account in its environment (config.ts, dedicatedEnv): wrangler takes the suite's
+// Cloudflare account, whatever else this machine is signed in to. The Cloudflare token is not in the environment: each
+// step takes the suite's own at each call. A run starts only on zones that hold nothing but the suite's own, in an
+// account that it may use (dedicated.ts: a prerequisite, and the step `deploy` asks again itself). One run at a time on
+// this machine (the lock .erga/jobs/verify.lock).
 // Trap: nothing here asks the machine's DNS for a test host. It keeps a "no such host" for 30 minutes, and the next
 // run's browsers would get that answer.
 
@@ -30,9 +30,7 @@ import { alive, ownStart } from "../../dev/workflow/pid.ts";
 import { DeployError } from "../deployer/http.ts";
 import { fail, ROOT, say, sh } from "../root.ts";
 import { timeAgo } from "../../shared/time.ts";
-import { guardAws } from "./aws-guard.ts";
 import { dedicatedEnv, hostsOf as instanceHosts, type Local, readLocal, tokenOf } from "./config.ts";
-import { stackNames } from "./dedicated.ts";
 import { decide, probe } from "./prereqs.ts";
 import type { Row } from "./run.ts";
 import {
@@ -115,8 +113,8 @@ export const lastRuns = (runs: RunRecord[]): Record<string, { run: RunRecord; re
   );
 
 /**
- * What the suite made and that is still in the accounts: Cloudflare's Workers, databases, buckets, Access applications
- * and identity providers, and AWS's stacks, by their name.
+ * What the suite made and that is still in the account: Cloudflare's Workers, databases, buckets, Access applications
+ * and identity providers, by their name.
  */
 async function leftovers(p: Awaited<ReturnType<typeof probe>>, local: Local): Promise<Pick<State, "left" | "unread">> {
   const left: Left[] = [];
@@ -148,10 +146,9 @@ async function leftovers(p: Awaited<ReturnType<typeof probe>>, local: Local): Pr
             ),
           ]
         : []),
-      // What a run left in the two test zones: a host's Custom Domain or DNS record. (Not the names that hand a part
-      // of a zone to Route 53: no run makes them.)
+      // What a run left in the two test zones: a host's Custom Domain or DNS record.
       ...Object.entries(p.facts.held.cloudflare.zones).map(async ([zone, z]) => {
-        const records = (z?.records ?? []).filter((r) => !(r.type == "NS" && [local.aws.shell, local.aws.content].includes(r.name)));
+        const records = z?.records ?? [];
         const hosts = [...new Set([...(z?.domains ?? []).map((d) => d.hostname), ...records.map((r) => r.name)])];
         left.push(
           ...hosts.map((name) => ({
@@ -163,11 +160,6 @@ async function leftovers(p: Awaited<ReturnType<typeof probe>>, local: Local): Pr
       }),
     ]);
   } else unread.push("Cloudflare: no token, or no account is named: its resources were not listed.");
-  if (local.aws.profile && !p.facts.aws.why) {
-    const stacks = stackNames(local);
-    if ("names" in stacks) add("CloudFormation stack", stacks.names);
-    else unread.push(`AWS did not list its stacks: ${stacks.why}`);
-  } else unread.push("AWS: no sign-in: its stacks were not listed.");
   return { left: left.sort((a, b) => a.name.localeCompare(b.name)), unread };
 }
 
@@ -233,9 +225,7 @@ function print(dir: string, state: State, runs: RunRecord[], kept: KeptUnits, no
 /** One step of a unit, in a process of its own: its output goes to the terminal and to the log. Its exit code. */
 async function step(u: Unit, name: StepName, o: { env: Record<string, string>; log: string; browsers: string[] }): Promise<number> {
   const cmd =
-    u.id == "celld" || u.id == "deploys"
-      ? [`deploy/verify/${u.id}.ts`, name]
-      : ["deploy/verify/main.ts", u.id, name, "--browsers", o.browsers.join(",")];
+    u.id == "deploys" ? [`deploy/verify/${u.id}.ts`, name] : ["deploy/verify/main.ts", u.id, name, "--browsers", o.browsers.join(",")];
   const line = `\n--- ${name}: bun ${cmd.join(" ")}\n`;
   process.stdout.write(line);
   appendFileSync(o.log, line);
@@ -321,9 +311,6 @@ async function run(
 
 export async function verifyMain(args: string[]) {
   const dir = ergaDir();
-  // Each `aws` command of this command and of its steps is asked of the suite's rule first (aws-guard.ts).
-  const awsOf = readLocal(dir, instanceHosts(readConfig(dir))).aws;
-  if (awsOf.profile) await guardAws(awsOf.profile, [awsOf.shell, awsOf.content]);
   // The options that the command line gave: one that does nothing with the command stops it (suite.ts, commandOf).
   const options = ["--browsers", "--yes"].filter((f) => args.includes(f));
   const opt = (f: string) => {
@@ -370,7 +357,7 @@ export async function verifyMain(args: string[]) {
 
   // A run, a run that keeps its deploy, or an update of what is kept.
   for (const note of cmd.notes) say(`NOTE  ${note}`);
-  const accounts = `the suite's accounts (Cloudflare ...${local.cloudflare.account.slice(-6)}${local.cloudflare.shared ? ", shared: only under its two test zones, and only what is named erga-verify-..." : ""}${local.aws.account ? `; AWS ...${local.aws.account.slice(-4)}` : ""})`;
+  const accounts = `the suite's account (Cloudflare ...${local.cloudflare.account.slice(-6)}${local.cloudflare.shared ? ", shared: only under its two test zones, and only what is named erga-verify-..." : ""})`;
   say(
     cmd.at == "update"
       ? `This deploys this checkout's code again, only where it changed, to what is kept in ${accounts}, and checks it. It makes no infrastructure, and removes nothing:`
@@ -395,7 +382,7 @@ export async function verifyMain(args: string[]) {
   try {
     for (const u of cmd.targets) {
       if (stops) break;
-      const hosts = hostsOf(u.id, local.cloudflare, local.aws);
+      const hosts = hostsOf(u.id, local.cloudflare);
       const { record, result } = await run(dir, u, { mode: cmd.at, hosts, env, browsers, command, stop: () => stops > 0 });
       const seconds = record.steps.reduce((n, s) => n + (s.seconds ?? 0), 0);
       const cells = tally(record.rows).map((t) => `${t.browser} ${t.pass}/${t.pass + t.fail}`);

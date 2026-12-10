@@ -14,7 +14,6 @@ import { recordChecks } from "../../../deploy/verify/record.ts";
 import {
   adaSql,
   ask,
-  awsHost,
   CLIENT,
   cookiesFor,
   type Jar,
@@ -447,7 +446,6 @@ defineOracle({
   },
   states: ["run:oauth", "run:sso", "run:access", "run:until-ok", "run:until-timeout", "run:sh-ok", "run:sh-fail"],
   model: (h: RunHistory) => ({
-    awsHostOk: true,
     settingsOk: true,
     ssoSetting:
       h.who == "oauth"
@@ -482,11 +480,10 @@ defineOracle({
       drive: async (h, observe) => {
         observe("reach", `run:${h.who}`);
 
-        // 1. awsHost + settingsOf
-        const awsHostOk = awsHost("5", "sh.example") == "erga-verify-5.sh.example";
-        const list = settingsOf({ shell: "sh.example", content: "ct.example" }, { shell: "aws-sh.example", content: "aws-ct.example" });
+        // 1. settingsOf
+        const list = settingsOf({ shell: "sh.example", content: "ct.example" });
         const settingsOk =
-          list.length == 6 &&
+          list.length == 4 &&
           list[0]?.n == 1 &&
           list[0].name == "cf-oauth" &&
           list[0].where == "cloudflare" &&
@@ -504,17 +501,7 @@ defineOracle({
           list[3]?.name == "cf-access" &&
           list[3].who == "access" &&
           list[3].shell == "s4.sh.example" &&
-          list[3].content == "c4.ct.example" &&
-          list[4]?.name == "aws-sso" &&
-          list[4].where == "aws" &&
-          list[4].who == "sso" &&
-          list[4].shell == "erga-verify-5.aws-sh.example" &&
-          list[4].content == "aws-ct.example" &&
-          list[5]?.name == "aws-oauth" &&
-          list[5].where == "aws" &&
-          list[5].who == "oauth" &&
-          list[5].shell == "erga-verify-6.aws-sh.example" &&
-          list[5].content == "aws-ct.example";
+          list[3].content == "c4.ct.example";
 
         // 2. ssoSetting
         const ssoOut = ssoSetting({
@@ -800,7 +787,6 @@ defineOracle({
           rs.every((r) => !/<[^>]+>|:\w+/.test(r.path));
 
         observe("run", {
-          awsHostOk,
           settingsOk,
           ssoSetting: ssoOut,
           secretOk,

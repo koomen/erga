@@ -1,32 +1,10 @@
-// The checks of Erga's own deploy on AWS with no gate in front (aws.ts deploys it, as `bun erga setup` deploys an
-// instance): celld on one machine in a private subnet, CloudFront in front (a VPC origin), the documents' pages on a
-// zone of their own (another site). Celld runs Erga's Worker code, so the gate runs inside it, as its first call
-// (OAuth mode: server/identity/mount.ts). Two units of the suite:
-//
-//   celld   the deploy itself: health, no public address, one journey with the real editor in Chromium; then the
-//           deploy scenarios on AWS (deploys-aws.ts): from this machine, and from the deployer in the account
-//   6       the plan's setting 6 (AWS, OAuth, the gate inside celld): the same deploy, with a stack of its own; the
-//           checks above, the gate's own answers and its checks of each request, an agent's whole way in, and the
-//           journey in each browser, with sign-out
-//
-//   bun deploy/verify/celld.ts deploy|update|check|remove                  (the unit celld)
-//   bun deploy/verify/main.ts 6 deploy|update|check|remove [--browsers a,b]     (setting 6)
-//
+// OAuth gate-inside checks and real-browser journey (setting 1: cf-oauth, deploy/verify/main.ts).
 // Nobody signs in at a provider here: OAuth mode's providers are GitHub and Google, which take no scripted person.
-// ada's sign-in cookie is made as the gate inside the server makes it (gate/core.ts, signInCookies),
-// with the key that comes from the server's SESSION_SECRET, which the run made. So the gate's check of each request
-// runs for real; its sign-in's start is checked up to GitHub's address (setting 6 has a client ID that GitHub does not
-// know), and the callback's exchange is not.
-// Trap: Erga remembers for a time that a login has no row. ada's row goes in with the deploy, before her first request.
+// ada's sign-in cookie is made as the gate inside the server makes it (gate/core.ts, signInCookies), with the key that
+// comes from the server's SESSION_SECRET, which the run made. So the gate's check of each request runs for real; its
+// sign-in's start is checked up to GitHub's address, and the callback's exchange is not.
 
-import { writeFileSync } from "node:fs";
 import { type BrowserType, chromium, firefox, webkit } from "playwright-core";
-import { awsCli } from "../hosts/aws/cli.ts";
-import { awsSql } from "../hosts/aws/deploy.ts";
-import { awsEntry, whereOf } from "../hosts/aws/setup.ts";
-import { heldSecrets, specOf } from "../cli/instance.ts";
-import { Cloudflare } from "../hosts/cloudflare/deployer/cloudflare-api.ts";
-import { CELLD_PORT } from "../hosts/aws/template.ts";
 import { openEditor } from "../../tests/e2e/helpers/editor";
 import type { Tab } from "../../tests/e2e/helpers/fixtures";
 import { clickOn } from "../../tests/e2e/helpers/press";
@@ -34,59 +12,10 @@ import type { Server } from "../../tests/e2e/helpers/server";
 import { seal } from "../../gate/core.ts";
 import { webPort } from "../../gate/port.ts";
 import { edgeKey } from "../../server/identity/caller.ts";
-import { allowHere, answersOf, type AwsRun, type AwsUnit, deployOnAws, GITHUB_CLIENT, loadAws, removeOnAws } from "./aws.ts";
-import { answers } from "./cloudflare.ts";
-import { awsDeployChecks } from "./deploys-aws.ts";
-import { useDedicated } from "./dedicated.ts";
 import { ADA, adaCookie, agentChecks, ergas, tool } from "./erga.ts";
-import { type Answer, ask, type Jar, local, Report, resultsFile, type Run as VerifyRun } from "./run.ts";
-import { recordChecks } from "./record.ts";
+import { type Answer, ask, type Jar, type Report, type Run as VerifyRun } from "./run.ts";
 
-/** This file's two units (see the top). */
-export type Unit = Exclude<AwsUnit, "5">;
-let unit: Unit = "celld";
-
-/** The deploy; `update`: on a deploy that a run kept, only what changed (aws.ts). */
-async function deploy(update = false) {
-  const run = await deployOnAws(unit, update);
-  await answers(run.host, "/api/health", 200, null, local().aws.shell);
-}
-
-/**
- * The machine, as AWS and the internet see it: no public address, and no answer on its private one from here.
- * (Unit 5's checks too: the same machine behind the gate.)
- */
-export async function machineChecks(report: Report, run: AwsRun) {
-  const aws = awsCli(whereOf(answersOf(run.unit)));
-  const machine = (
-    await aws<{ Reservations: { Instances: { PublicIpAddress?: string; PublicDnsName?: string; PrivateIpAddress: string }[] }[] }>(
-      "ec2",
-      "describe-instances",
-      "--instance-ids",
-      run.outputs!.Machine
-    )
-  ).Reservations[0].Instances[0];
-  report.add(
-    "The machine has no public address (describe-instances)",
-    !machine.PublicIpAddress && !machine.PublicDnsName,
-    `public IP: ${machine.PublicIpAddress ?? "none"}; public DNS name: ${machine.PublicDnsName || "none"}; private IP: ${machine.PrivateIpAddress}`
-  );
-  const direct = await fetch(`http://${machine.PrivateIpAddress}:${CELLD_PORT}/api/health`, { signal: AbortSignal.timeout(5000) }).then(
-    (r) => `it answered ${r.status}`,
-    (e: Error) => `no answer: ${e.name}`
-  );
-  report.add("The machine's private address does not answer from here", direct.startsWith("no answer"), direct);
-  // The instance's record of its deploys, in the machine's database: each statement is one command of Systems Manager.
-  const a = answersOf(run.unit);
-  const { Account } = await aws<{ Account: string }>("sts", "get-caller-identity");
-  const entry = awsEntry(a, Account, run.outputs!, run.unit == "6" ? GITHUB_CLIENT : undefined);
-  const spec = await heldSecrets(entry, { cf: new Cloudflare("", fetch), aws: () => aws }).then(
-    (held) => specOf(entry, held),
-    (e: Error) => e
-  );
-  if (spec instanceof Error) report.add("The instance's entry is a spec that the instance can hold", false, spec.message);
-  else await recordChecks(report, awsSql(aws, entry.aws), spec, "Systems Manager");
-}
+const TYPES: Record<string, BrowserType> = { chromium, firefox, webkit };
 
 /** Waits until `read` gives a value (asked each 100 ms); null after `limit`. */
 async function seen<T>(read: () => Promise<T>, limit: number): Promise<T | null> {
@@ -99,67 +28,10 @@ async function seen<T>(read: () => Promise<T>, limit: number): Promise<T | null>
   }
 }
 
-async function check(browsers: string[]) {
-  const run = loadAws(unit);
-  if (!run?.outputs?.Machine) throw new Error(`No deploy of ${unit} on record: run deploy first.`);
-  const report = new Report();
-  await allowHere(unit);
-  const root = `https://${run.host}`;
-  const url = new URL(root);
-
-  const h = await fetch(`${root}/api/health`);
-  const said = await h.text();
-  const body = (() => {
-    try {
-      return JSON.parse(said) as { ok?: boolean; version?: string };
-    } catch {
-      return {};
-    }
-  })();
-  report.add(
-    "Health through the App distribution: ok, with this release's version",
-    h.status == 200 && body.ok === true && !!body.version && body.version == run.deployed?.version,
-    `${h.status} ${said.slice(0, 160)}; x-cache: ${h.headers.get("x-cache")}; pop: ${h.headers.get("x-amz-cf-pop")}; deploy: ${run.deployed?.seconds ?? "?"} s`
-  );
-  // What Erga takes for its own address: it says it in the agents' metadata. celld hears http, and no header says
-  // the scheme: Erga takes a deployed server's address for https (shared/http.ts, overHttps).
-  const self = await (await fetch(`${root}/.well-known/oauth-protected-resource`)).text();
-  report.add("Erga takes its address for https://, with no header for the scheme", self.includes(`"${root}/mcp"`), self.slice(0, 120));
-
-  await machineChecks(report, run);
-
-  // Seed and journey, with ada's sign-in cookie (see the top).
-  const cookie = await adaCookie(run.session, url.host);
-  const made = await fetch(`${root}/new`, { redirect: "manual", headers: { cookie: `${cookie.name}=${cookie.value}` } });
-  const at = made.headers.get("location");
-  report.add(
-    "Seed: ada makes a document (GET /new)",
-    made.status == 302 && !!at,
-    `${made.status} ${at ?? (await made.text()).slice(0, 160)}`
-  );
-  const address = at ? root + at.replace(/[?&]edit$/, "") : null;
-  if (unit == "celld") {
-    await oauthJourney(report, "chromium", "", { root, pages: run.pages, session: run.session, address });
-    // Last, on the same instance: the deploys from this machine, and from the deployer in the account (deploys-aws.ts).
-    await awsDeployChecks(report, run).catch((e: Error) => report.add("The deploy scenarios on AWS ran to their end", false, e.message));
-    return report;
-  }
-  await gateInsideChecks(report, { root, session: run.session, githubClient: GITHUB_CLIENT, seedDocs: true });
-  for (const name of browsers) {
-    if (!(name in TYPES)) throw new Error(`Setting 6 runs in chromium, firefox and webkit: no "${name}".`);
-    await oauthJourney(report, name, name, { root, pages: run.pages, session: run.session, address });
-  }
-  await oauthSignOutChecks(report, { root, session: run.session });
-  return report;
-}
-
-const TYPES: Record<string, BrowserType> = { chromium, firefox, webkit };
-
 /**
- * One OAuth journey with the real editor, in one browser, as ada (shared by settings 1 and 6, and celld): the
- * document opens, takes text typed with real keys, the room's socket connects, and a new tab shows the text. `label`:
- * the rows' browser ("": the unit celld's one journey). Settings 1 and 6 go on: what the document's page may read and
- * ask, and sign-out by the account menu.
+ * One OAuth journey with the real editor, in one browser, as ada: the document opens, takes text typed with real keys,
+ * the room's socket connects, a new tab shows the text, what the document's page may read and ask, and sign-out by the
+ * account menu.
  */
 export async function oauthJourney(
   report: Report,
@@ -251,7 +123,6 @@ export async function oauthJourney(
     );
     if (!label) return;
 
-    // --- setting 6: the document's page, and sign-out
     add(
       "The document's frame is on a host under the pages' domain: another site than the app's",
       onPages(frameAt),
@@ -293,8 +164,8 @@ export async function oauthJourney(
 }
 
 /**
- * OAuth gate-inside checks with requests (shared by settings 1 and 6): the gate's own answers (agents' metadata and
- * token endpoint, sign-in start to GitHub), who Erga hears for each kind of proof, and an agent's whole way in.
+ * OAuth gate-inside checks with requests: the gate's own answers (agents' metadata and token endpoint, sign-in start
+ * to GitHub), who Erga hears for each kind of proof, and an agent's whole way in.
  */
 export async function gateInsideChecks(report: Report, o: { root: string; session: string; githubClient: string; seedDocs: boolean }) {
   const { root, session, githubClient, seedDocs } = o;
@@ -411,7 +282,7 @@ export async function gateInsideChecks(report: Report, o: { root: string; sessio
   await agentChecks(as, report, ada);
 }
 
-/** OAuth sign-out with requests (shared by settings 1 and 6): ada signs out, and a copy of her cookie from before it names nobody. */
+/** OAuth sign-out with requests: ada signs out, and a copy of her cookie from before it names nobody. */
 export async function oauthSignOutChecks(report: Report, o: { root: string; session: string }) {
   const { root, session } = o;
   const host = new URL(root).host;
@@ -438,27 +309,4 @@ export async function oauthSignOutChecks(report: Report, o: { root: string; sess
       !page.headers.has("x-erga-gate"),
     `before: ${before.status}; sign-out: ${out.status}, the cookie ${ends(out) ? "ends" : "stays"}; the copy after: ${after.status}; its page: ${page.status}, the cookie ${ends(page) ? "ends" : "stays"}`
   );
-}
-
-/** A unit's steps (see the top). `check` gives the report. */
-export function celld(of: Unit) {
-  unit = of;
-  return { deploy: () => deploy(), update: () => deploy(true), check, remove: () => removeOnAws(of) };
-}
-
-if (import.meta.main) {
-  const step = process.argv[2];
-  await useDedicated();
-  const run = celld("celld");
-  if (step == "deploy") await run.deploy();
-  else if (step == "update") await run.update();
-  else if (step == "check") {
-    const report = await run.check(["chromium"]);
-    writeFileSync(resultsFile("celld"), JSON.stringify(report.rows, null, 2));
-    process.exit(report.failed ? 1 : 0);
-  } else if (step == "remove") await run.remove();
-  else {
-    console.error("usage: bun deploy/verify/celld.ts deploy|update|check|remove");
-    process.exit(2);
-  }
 }

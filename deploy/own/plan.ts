@@ -1,12 +1,11 @@
-// A new Erga instance (`bun erga setup <host> --host ... --deploys ...`): the user's answers, which the agent asked
-// first and gives as the command's options, and what follows from them alone: the instance's names, its entry in
-// .erga/config.json, its plain settings, its database's first rows. Pure: no network, no files. The flow (what the
-// command does next) is deploy/own/flow.ts. How people sign in is no answer: the user sets it up on the new server's
-// setup page (server/identity/setup.ts). Single sign-on alone is the deploy's (--sign-in sso): the gate (gate/).
+// A new Cloudflare Erga instance (`bun erga setup <host> --host cloudflare --deploys ...`): the user's answers, which
+// the agent asked first and gives as the command's options, and what follows from them alone: the instance's names, its
+// entry in .erga/config.json, its plain settings, its database's first rows. Pure: no network, no files. The flow (what
+// the command does next) is deploy/own/flow.ts. AWS instances are provisioned with Terraform
+// (deploy/hosts/aws/terraform/) and registered with `bun erga register <host> --host aws --terraform <file> --bootstrap`.
 
 import { type CloudflareEntry, DEFAULT_BRANCH, DEFAULT_REPO, repoName } from "../cli/config";
 import { type Target, targetFacts } from "../hosts/cloudflare/pipeline";
-import { ALB_EMAIL_CLAIM, ALB_EMAIL_PREFIX, ALB_SIGN_IN_DAYS_MAX, type AlbEmailClaim } from "../../gate/alb.ts";
 import { type AgentMode, CALLBACK } from "../../gate/core.ts";
 import { LOGOUT_PARAM } from "../../gate/sso.ts";
 import {
@@ -20,7 +19,7 @@ import {
 } from "../../shared/agent-service.ts";
 import { validRedirectUri } from "../../shared/oauth-redirects.ts";
 
-export type Where = "cloudflare" | "aws";
+export type Where = "cloudflare";
 /** Who deploys each new release: a deployer in the user's own account, or the user from a machine. */
 export type Deploys = "cloud" | "local";
 
@@ -34,33 +33,22 @@ export interface Answers {
   where: Where | "";
   /** Cloudflare: the account that holds the host's domain: its id, or its name (found; asked only when two accounts hold it). */
   account: string;
-  /** AWS: the AWS CLI's profile (asked only with more than one), its region, custom stack name, and egress. */
-  profile: string;
-  region: string;
-  stack: string;
-  egress: string;
-  /** AWS SSO: optional private AWS PrivateLink agent listener host (--private-mcp) and allowed consumer AWS account IDs (--private-principal). */
-  privateMcp: string;
-  privatePrincipals: string[];
   /** --sign-in sso: the organization's single sign-on, at the gate. "": the OAuth providers that the user sets up on the setup page. */
   signIn: "sso" | "";
   /** sso on Cloudflare, with Cloudflare Access in front: the Zero Trust team's name, and the Access application's audience tag. */
   team: string;
   aud: string;
-  /** sso with an OIDC issuer (AWS; on Cloudflare, in place of Access): the organization's issuer's URL, and Erga's client ID there. */
+  /** sso with an OIDC issuer (on Cloudflare, in place of Access): the organization's issuer's URL, and Erga's client ID there. */
   issuer: string;
   client: string;
   /** --logout-param <name>: query parameter for the return address on the issuer's end_session_endpoint ("": post_logout_redirect_uri). */
   logoutParam: string;
-  /** --email-claim <claim>:<prefix> (AWS SSO): signed claim and required prefix holding the email address. */
-  emailClaim: string;
   /**
-   * --recheck-hours <hours> (where a front holds the session): how long the front's session lasts, which is the
-   * re-check of a sign-in there. The server shows it, locked. With Cloudflare Access, the application's session (1 to
-   * 720; "": the application's own, a day for a new one). On AWS SSO, the load balancer's (1 to 168; "": 168, each run).
+   * --recheck-hours <hours> (Cloudflare Access): how long the Access application's session lasts (1 to 720; "": the
+   * application's own, a day for a new one).
    */
   recheckHours: string;
-  /** --agents: external agents switch ("off", "bridge", or "oauth"; "": default for the cloud/sign-in). */
+  /** --agents: external agents switch ("off", "bridge", or "oauth"; "": default "oauth"). */
   agents: AgentMode | "";
   /** --oauth-redirect <uri> (repeatable): extra allowed OAuth redirect URIs for external agent services. */
   oauthRedirects: string[];
@@ -109,7 +97,7 @@ export interface Keep {
 }
 
 /** The answers that an option gives as text. */
-export type TextAnswer = Exclude<keyof Answers, "remote" | "keep" | "privatePrincipals" | "oauthRedirects" | "trustedRedirects" | "given">;
+export type TextAnswer = Exclude<keyof Answers, "remote" | "keep" | "oauthRedirects" | "trustedRedirects" | "given">;
 
 export const noAnswers = (host: string): Answers => ({
   host,
@@ -117,19 +105,12 @@ export const noAnswers = (host: string): Answers => ({
   branch: DEFAULT_BRANCH,
   where: "",
   account: "",
-  profile: "",
-  region: "",
-  stack: "",
-  egress: "nat-instance",
-  privateMcp: "",
-  privatePrincipals: [],
   signIn: "",
   team: "",
   aud: "",
   issuer: "",
   client: "",
   logoutParam: "",
-  emailClaim: "",
   recheckHours: "",
   agents: "",
   oauthRedirects: [],
@@ -149,14 +130,11 @@ export const noAnswers = (host: string): Answers => ({
 
 export const sso = (a: Pick<Answers, "signIn">) => a.signIn == "sso";
 
-/** AWS SSO runs behind an Application Load Balancer. */
-export const isAlb = (a: Pick<Answers, "where" | "signIn">) => a.where == "aws" && sso(a);
-
-/** Effective external-agents mode for these answers: explicit --agents, else "off" on AWS SSO and "oauth" elsewhere. */
-export const agentsOf = (a: Pick<Answers, "where" | "signIn" | "agents">): AgentMode => a.agents || (isAlb(a) ? "off" : "oauth");
+/** Effective external-agents mode for these answers: explicit --agents, else "oauth". */
+export const agentsOf = (a: Pick<Answers, "agents">): AgentMode => a.agents || "oauth";
 
 /** Single sign-on on Cloudflare with Cloudflare Access in front (--team, --aud); else an OIDC issuer signs people in (--issuer, --client). */
-export const viaAccess = (a: Pick<Answers, "signIn" | "where" | "team" | "aud">) => sso(a) && a.where != "aws" && !!(a.team || a.aud);
+export const viaAccess = (a: Pick<Answers, "signIn" | "team" | "aud">) => sso(a) && !!(a.team || a.aud);
 
 /**
  * Where documents' pages run: always a separate registrable domain from the app ("" when not answered yet).
@@ -179,27 +157,14 @@ export function parseAnswer(key: TextAnswer, raw: string): { value: string } | {
     case "branch":
       return is(/^(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/.test(v), v, `"${v}" isn't a branch's name.`);
     case "where":
-      return is(low == "cloudflare" || low == "aws", low, "where is cloudflare or aws.");
+      if (low == "aws")
+        return {
+          problem:
+            "AWS instances are provisioned with Terraform (deploy/hosts/aws/terraform/) and registered with bun erga register <host> --host aws --terraform <file> --bootstrap.",
+        };
+      return is(low == "cloudflare", low, "where is cloudflare (AWS uses Terraform: deploy/hosts/aws/terraform/).");
     case "account":
       return is(v.length > 0 && v.length <= 200, /^[0-9a-f]{32}$/.test(low) ? low : v, "account is the Cloudflare account's name or id.");
-    case "profile":
-      return is(/^[\w.+@-]{1,64}$/.test(v), v, `"${v}" isn't an AWS CLI profile's name.`);
-    case "region":
-      return is(/^[a-z]{2}(-[a-z]+)+-\d$/.test(low), low, `"${v}" isn't an AWS region like us-east-1.`);
-    case "stack":
-      return is(
-        /^[A-Za-z][A-Za-z0-9-]{0,53}$/.test(v),
-        v,
-        `"${v}" isn't a CloudFormation stack name (letters, digits, dashes, up to 54 chars).`
-      );
-    case "privateMcp":
-      return is(HOST.test(low), low, `"${v}" isn't a hostname like mcp.erga.example.com.`);
-    case "egress":
-      return is(
-        low == "nat-instance" || low == "nat-gateway" || /^vpc-[0-9a-f]+\/subnet-[0-9a-f]+$/.test(low),
-        low,
-        "egress is nat-instance, nat-gateway, or <vpc id>/<private subnet id>."
-      );
     case "signIn":
       return is(low == "sso", low, "--sign-in takes sso only. Without it, you set up GitHub or Google sign-in on the server's setup page.");
     case "deploys":
@@ -226,12 +191,6 @@ export function parseAnswer(key: TextAnswer, raw: string): { value: string } | {
       return is(/^[\w.~-]{1,128}$/.test(v), v, `"${v}" isn't a client ID.`);
     case "logoutParam":
       return is(LOGOUT_PARAM.test(v) && v != "client_id", v, `"${v}" isn't a sign-out query parameter name (e.g. logout_uri).`);
-    case "emailClaim":
-      return is(
-        emailClaimOf({ emailClaim: v }) != null,
-        v,
-        `"${v}" isn't <claim>:<prefix>, like preferred_username:corp| for "corp|ada@example.com".`
-      );
     case "recheckHours":
       return is(
         /^[1-9]\d{0,2}$/.test(v) && Number(v) <= ACCESS_SESSION_HOURS_MAX,
@@ -269,12 +228,6 @@ export function parseRedirectUri(raw: string): { value: string } | { problem: st
     : { problem: `"${raw}" isn't a valid OAuth redirect URI (use https:// or http://localhost, with no # fragment).` };
 }
 
-/** Reads one --private-principal as a 12-digit AWS account ID. */
-export function parsePrincipal(raw: string): { value: string } | { problem: string } {
-  const v = raw.trim();
-  return /^[0-9]{12}$/.test(v) ? { value: v } : { problem: `"${raw}" isn't a 12-digit AWS account ID.` };
-}
-
 /** Reads one --keep as the user gave it: <username>=<address>. */
 export function parseKeep(raw: string): { value: Keep } | { problem: string } {
   const [login, email, ...more] = raw.trim().toLowerCase().split("=");
@@ -291,12 +244,12 @@ export function parseKeep(raw: string): { value: Keep } | { problem: string } {
  */
 export function ssoAnswers(
   setting: string | undefined
-): Partial<Pick<Answers, "signIn" | "team" | "aud" | "issuer" | "client" | "logoutParam" | "emailClaim" | "recheckHours">> {
+): Partial<Pick<Answers, "signIn" | "team" | "aud" | "issuer" | "client" | "logoutParam" | "recheckHours">> {
   try {
     const o = JSON.parse(setting || "null") as {
       access?: { team?: string; aud?: string; hours?: number };
       oidc?: { issuer?: string; client?: string; logoutParam?: string };
-      alb?: { issuer?: string; client?: string; logoutParam?: string; email?: { claim?: string; prefix?: string } };
+      alb?: { issuer?: string; client?: string; logoutParam?: string };
     } | null;
     if (o?.access)
       return {
@@ -312,16 +265,13 @@ export function ssoAnswers(
         client: o.oidc.client ?? "",
         ...(o.oidc.logoutParam ? { logoutParam: o.oidc.logoutParam } : {}),
       };
-    if (o?.alb) {
-      const emailClaim = o.alb.email?.claim && o.alb.email?.prefix ? `${o.alb.email.claim}:${o.alb.email.prefix}` : "";
+    if (o?.alb)
       return {
         signIn: "sso",
         issuer: o.alb.issuer ?? "",
         client: o.alb.client ?? "",
         ...(o.alb.logoutParam ? { logoutParam: o.alb.logoutParam } : {}),
-        ...(emailClaim ? { emailClaim } : {}),
       };
-    }
   } catch {}
   return {};
 }
@@ -363,9 +313,9 @@ export function registrableDomain(rawHost: string): string | null {
 }
 
 /**
- * Why the pages' domain can't be `pages`, or null. `zones`: the account's domains (AWS: its Route 53 zones).
- * Across both Cloudflare and AWS, and both OAuth and SSO, the documents' domain must be a separate registrable
- * domain from the app so untrusted document scripts can never share the app's site.
+ * Why the pages' domain can't be `pages`, or null. `zones`: the Cloudflare account's domains.
+ * The documents' domain must be a separate registrable domain from the app so untrusted document scripts can never
+ * share the app's site.
  */
 export function pagesProblem(a: Answers, zones: string[]): string | null {
   const pages = pagesOf(a);
@@ -376,13 +326,7 @@ export function pagesProblem(a: Answers, zones: string[]): string | null {
   if (!appSite || !pagesSite) return `"${pages}" isn't a valid domain for the documents' pages.`;
   const appZone = zoneOf(a.host, zones);
   const pagesZone = zoneOf(pages, zones);
-  if (a.where != "aws") {
-    if (!zones.includes(pages)) return `${pages} isn't a domain of this Cloudflare account: the pages need a whole domain of their own.`;
-  } else {
-    if (!pagesZone) return `${pages} isn't on a Route 53 zone of this account.`;
-    if (!sso(a) && !zones.includes(pages))
-      return `${pages} isn't a Route 53 zone of this account: the pages need a whole zone of their own.`;
-  }
+  if (!zones.includes(pages)) return `${pages} isn't a domain of this Cloudflare account: the pages need a whole domain of their own.`;
   if (appSite == pagesSite || (appZone != null && appZone == pagesZone))
     return "The documents' pages need a separate registrable domain from the app: a page's script must not share the app's site.";
   return null;
@@ -399,55 +343,18 @@ export const defaultsOf = (a: Pick<Answers, "signIn">) => ({
   delete_docs_after_hours: null,
 });
 
-/** The endpoints of an OIDC issuer, as it publishes them (deploy/hosts/aws/setup.ts, discoverOidc). */
+/** The endpoints of an OIDC issuer, as it publishes them (`deploy/own/facts.ts`, `discoverOidc`). */
 export interface Endpoints {
   authorize: string;
   token: string;
-  /** UserInfo endpoint, required by AWS ALB's native OIDC authentication. */
   userinfo?: string;
   /** The issuer's own sign-out, where it publishes one. */
   end?: string;
 }
 
-/** --email-claim's parts: the signed claim and its required prefix; null when unset or invalid. */
-export function emailClaimOf(a: Pick<Answers, "emailClaim">): AlbEmailClaim | null {
-  const parts = a.emailClaim.split(":");
-  if (parts.length != 2) return null;
-  const [claim, prefix] = parts;
-  return ALB_EMAIL_CLAIM.test(claim) && ALB_EMAIL_PREFIX.test(prefix) ? { claim, prefix } : null;
-}
-
-/** The load balancer's longest session, in hours (AWS's `SessionTimeout` takes no more). */
-export const ALB_SESSION_HOURS_MAX = ALB_SIGN_IN_DAYS_MAX * 24;
-
-/**
- * The load balancer's session, in hours (--recheck-hours; its longest without): the re-check of a sign-in there. Each
- * run of setup gives the stack the same hours (deploy/hosts/aws/setup.ts) and writes them into SSO, of a new entry and
- * of one that exists (syncAwsEntry). The server shows them, locked (server/identity/mode.ts, frontSessionHours).
- */
-export const albHours = (a: Pick<Answers, "recheckHours">): number => Number(a.recheckHours) || ALB_SESSION_HOURS_MAX;
-
-/**
- * Single sign-on setting for Erga (`SSO`, gate/sso.ts): used on Cloudflare and on AWS SSO (ALB, once the stack
- * provides `albSigner`).
- */
-export function ssoSetting(a: Answers, oidc?: Endpoints | null, albSigner?: string): string | null {
+/** Single sign-on setting for Erga on Cloudflare (`SSO`, gate/sso.ts). */
+export function ssoSetting(a: Answers, oidc?: Endpoints | null): string | null {
   if (!sso(a)) return null;
-  if (a.where == "aws") {
-    if (!albSigner) return null;
-    const email = emailClaimOf(a);
-    return JSON.stringify({
-      alb: {
-        signer: albSigner,
-        issuer: a.issuer,
-        client: a.client,
-        ...(oidc?.end ? { end: oidc.end } : {}),
-        ...(a.logoutParam ? { logoutParam: a.logoutParam } : {}),
-        ...(email ? { email } : {}),
-        hours: albHours(a),
-      },
-    });
-  }
   // (With --recheck-hours, Access's session for the application: deploy/hosts/cloudflare/access.ts sets it.)
   if (viaAccess(a))
     return JSON.stringify({ access: { team: a.team, aud: a.aud, ...(a.recheckHours ? { hours: Number(a.recheckHours) } : {}) } });
@@ -481,16 +388,16 @@ export function embeddedAgentConfig(
 
 /**
  * The instance's plain settings: the gate's single sign-on on Cloudflare (SSO), external agents (EXTERNAL_AGENTS when set),
- * extra/trusted OAuth redirect URIs, deploy-locked embedded agent settings (SERVER_CONFIG when set), and the settings' defaults. `github`: the client id of a GitHub app that the deploy itself gives the server.
+ * extra/trusted OAuth redirect URIs, deploy-locked embedded agent settings (SERVER_CONFIG when set), and the settings'
+ * defaults. `github`: the client id of a GitHub app that the deploy itself gives the server.
  */
-export function varsOf(a: Answers, github: string | undefined, oidc?: Endpoints | null, albSigner?: string): Record<string, string> {
-  const setting = ssoSetting(a, oidc, albSigner);
+export function varsOf(a: Answers, github: string | undefined, oidc?: Endpoints | null): Record<string, string> {
+  const setting = ssoSetting(a, oidc);
   const embedded = embeddedAgentConfig(a);
-  const agents = a.agents || (isAlb(a) ? "off" : "");
   return {
     GITHUB_CLIENT_ID: sso(a) ? "" : (github ?? ""),
     ...(setting == null ? {} : { SSO: setting }),
-    ...(agents ? { EXTERNAL_AGENTS: agents } : {}),
+    ...(a.agents ? { EXTERNAL_AGENTS: a.agents } : {}),
     ...(a.oauthRedirects.length ? { OAUTH_REDIRECTS: JSON.stringify(a.oauthRedirects) } : {}),
     ...(a.trustedRedirects.length ? { OAUTH_TRUSTED_REDIRECTS: JSON.stringify(a.trustedRedirects) } : {}),
     ...(Object.keys(embedded).length ? { SERVER_CONFIG: JSON.stringify(embedded) } : {}),
@@ -549,9 +456,6 @@ export function namesOf(
       .replace(/-+$/, "");
   return { worker, database: entry?.database ?? worker, bucket: `${worker}-files` };
 }
-
-/** The stack's name of the instance on AWS (custom --stack if given, else derived from host). */
-export const stackOf = (a: Answers) => a.stack || namesOf(a.host).worker;
 
 export const callbackOf = (host: string, alb = false) => `https://${host}${alb ? "/oauth2/idpresponse" : CALLBACK}`;
 

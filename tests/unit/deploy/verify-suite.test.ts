@@ -6,7 +6,7 @@ import { expect, test } from "bun:test";
 import { dedicatedEnv, localOf } from "../../../deploy/verify/config";
 import { decide, type Facts, framesKeepCookies, type Id, type Zone } from "../../../deploy/verify/prereqs";
 import type { Row } from "../../../deploy/verify/run";
-import { awsStrangers, cloudflareStrangers, type Held, hostProblem, mine, zoneProblem } from "../../../deploy/verify/safe";
+import { cloudflareStrangers, type Held, hostProblem, mine, zoneProblem } from "../../../deploy/verify/safe";
 import {
   headline,
   matrix,
@@ -47,32 +47,21 @@ test("a test zone is under no refused name, and holds no instance", () => {
 });
 
 const CF = { account: "a".repeat(32), shell: "verify-shell.example", content: "verify-pages.example", team: "verify" };
-const AWS = { profile: "verify", account: "123456789012", shell: "aws.verify-shell.example", content: "aws.verify-pages.example" };
-const FILE = JSON.stringify({ cloudflare: CF, aws: AWS, refuse: ["example.org"] });
+const FILE = JSON.stringify({ cloudflare: CF, refuse: ["example.org"] });
 
-test("the settings name the suite's own accounts and zones: from the file only", () => {
-  expect(localOf(FILE, [])).toMatchObject({ cloudflare: CF, aws: AWS, refuse: ["example.org"], problem: null });
+test("the settings name the suite's own account and zones: from the file only", () => {
+  expect(localOf(FILE, [])).toMatchObject({ cloudflare: CF, refuse: ["example.org"], problem: null });
   expect(localOf(null, []).problem).toBe("The suite's Cloudflare account and its two test zones are not set.");
   expect(localOf("{", []).problem).toContain("not JSON");
   // The settings of the suite before it had accounts of its own name nothing that it may use.
-  expect(localOf(JSON.stringify({ shell: "verify.example.com", content: "verify.example.net", awsProfile: "test" }), []).problem).toContain(
-    "not set"
-  );
-  const with_ = (cloudflare: object, aws: object = AWS) =>
-    localOf(JSON.stringify({ cloudflare, aws, refuse: ["example.org"] }), []).problem;
+  expect(localOf(JSON.stringify({ shell: "verify.example.com", content: "verify.example.net" }), []).problem).toContain("not set");
+  const with_ = (cloudflare: object) => localOf(JSON.stringify({ cloudflare, refuse: ["example.org"] }), []).problem;
   expect(with_({ ...CF, account: "my account" })).toContain("not a Cloudflare account's ID");
   expect(with_({ ...CF, content: "pages.verify-shell.example" })).toContain("on one site");
   expect(with_({ ...CF, shell: "verify.example.org" })).toContain("refuse");
-  expect(with_(CF, { ...AWS, account: "1234" })).toContain("not an AWS account's ID");
-  expect(with_(CF, { ...AWS, content: "pages.verify-shell.example" })).toContain("on one site");
-  expect(with_(CF, { ...AWS, shell: "aws.example.org" })).toContain("refuse");
-  // (The deploy's code names no profile for "default": the environment's own keys would then count.)
-  expect(with_(CF, { ...AWS, profile: "default" })).toContain('not "default"');
-  // The AWS account is not needed for the settings on Cloudflare.
-  expect(with_(CF, {})).toBeNull();
   expect(localOf(FILE, ["s1.verify-shell.example"]).problem).toContain("registered instance");
-  // The account's ID and the AWS profile go to each step's commands. The token does not: each call takes it itself.
-  expect(dedicatedEnv(localOf(FILE, []))).toEqual({ CLOUDFLARE_ACCOUNT_ID: CF.account, AWS_PROFILE: "verify" });
+  // The account's ID goes to each step's commands. The token does not: each call takes it itself.
+  expect(dedicatedEnv(localOf(FILE, []))).toEqual({ CLOUDFLARE_ACCOUNT_ID: CF.account });
   // An account is the suite's alone unless the file says that it is shared; the token is the file's unless it says "cf".
   expect(localOf(FILE, []).cloudflare).toMatchObject({ shared: false, login: "file" });
   expect(localOf(JSON.stringify({ cloudflare: { ...CF, shared: true, login: "cf" } }), [])).toMatchObject({
@@ -99,7 +88,6 @@ const held = (): Held => ({
     apps: [],
     providers: [],
   },
-  aws: { account: AWS.account, stacks: [] },
 });
 
 test("a run starts only where the accounts, the zones and the team hold nothing but the suite's own", () => {
@@ -126,15 +114,12 @@ test("a run starts only where the accounts, the zones and the team hold nothing 
       h.providers = ["erga-verify-4"];
     })
   ).toBe("");
-  // The names that hand a part of a zone to Route 53, for the runs on AWS, may stay.
-  expect(cf((h) => (h.zones[CF.shell]!.records = [{ type: "NS", name: AWS.shell }]))).toBe("");
   // Anything else is not the suite's: a record, a route, a Worker, an application, another account, another team.
   expect(cf((h) => (h.zones[CF.shell]!.records = [{ type: "A", name: CF.shell }]))).toContain(
     `The zone ${CF.shell} has DNS records that the suite did not make: A ${CF.shell}`
   );
   expect(cf((h) => (h.zones[CF.shell]!.records = [{ type: "MX", name: `mail.${CF.shell}` }]))).toContain("did not make: MX");
   expect(cf((h) => (h.zones[CF.shell]!.records = [{ type: "A", name: `s8.${CF.shell}` }]))).toContain("did not make");
-  expect(cf((h) => (h.zones[CF.shell]!.records = [{ type: "A", name: AWS.shell }]))).toContain("did not make");
   expect(cf((h) => (h.zones[CF.content]!.routes = [`*.${CF.content}/*`]))).toContain("Workers routes that the suite did not make");
   expect(cf((h) => (h.workers = ["erga-verify-gate-2", "erga", "blog"]))).toContain("Workers that the suite did not make: erga, blog");
   expect(cf((h) => (h.apps = ["Intranet"]))).toContain("Access applications that the suite did not make: Intranet");
@@ -152,18 +137,6 @@ test("a run starts only where the accounts, the zones and the team hold nothing 
   expect(cf((h) => (h.accounts = null))).toContain("were not read");
   expect(cf((h) => (h.apps = null))).toContain("were not read");
   for (const k of ["otherZones", "databases", "buckets", "providers"] as const) expect(cf((h) => (h[k] = null))).toContain("were not read");
-
-  const aws = (h: Held["aws"]) => awsStrangers(l, h).join(" ");
-  expect(aws({ account: AWS.account, stacks: [] })).toBe("");
-  expect(
-    aws({ account: AWS.account, stacks: ["erga-verify-5-aws-verify-shell-example", "erga-verify-5-aws-verify-shell-example-certs"] })
-  ).toBe("");
-  expect(aws({ account: AWS.account, stacks: ["erga-verify-6-x", "erga-example-com", "CDKToolkit"] })).toContain(
-    "2 CloudFormation stacks that the suite did not make (erga-example-com, CDKToolkit)"
-  );
-  expect(aws({ account: "999999999999", stacks: [] })).toContain("not the settings'");
-  expect(aws({ account: null, stacks: null })).toContain("was not read");
-  expect(aws({ account: AWS.account, stacks: null })).toContain("were not read");
 });
 
 test("a shared account: only the two test zones are the suite's, and they hold nothing else", () => {
@@ -226,8 +199,6 @@ const facts = (more: Partial<Facts> = {}): Facts => ({
   subdomain: "team",
   access: true,
   held: held(),
-  aws: { why: "", region: "us-west-2" },
-  awsZones: { [AWS.shell]: { delegated: true }, [AWS.content]: { delegated: true } },
   browsers: { chromium: true, firefox: true, webkit: true },
   safari: { version: "26.2", automation: "", preview: true },
   system: "26.2",
@@ -297,24 +268,7 @@ test("each prerequisite's check says done or not done, and what to do", () => {
       "access"
     )
   ).toContain("not set up");
-  expect(one({ local: localOf(JSON.stringify({ cloudflare: { ...CF, team: "" }, aws: AWS }), []) }, "access")).toContain(
-    "No team is named"
-  );
-  // AWS: the dedicated account, by its ID; only the suite's stacks in it; and its two zones, which the internet finds.
-  expect(one({ aws: { why: "Profile verify: the session has expired.", region: "" } }, "aws")).toContain("aws sso login --profile verify");
-  expect(one({ held: { ...held(), aws: { account: "999999999999", stacks: [] } } }, "aws")).toContain("not ...9012");
-  expect(one({ local: localOf(JSON.stringify({ cloudflare: CF }), []) }, "aws")).toContain("that the suite alone uses");
-  expect(one({ held: { ...held(), aws: { account: AWS.account, stacks: ["erga-prod"] } } }, "aws-own")).toContain(
-    "1 CloudFormation stacks that the suite did not make (erga-prod)"
-  );
-  expect(one({ awsZones: { [AWS.shell]: { delegated: true }, [AWS.content]: null } }, "aws-zones")).toContain(
-    `no public Route 53 zone ${AWS.content}`
-  );
-  expect(one({ awsZones: { [AWS.shell]: { delegated: false }, [AWS.content]: { delegated: true } } }, "aws-zones")).toContain(
-    "four NS records"
-  );
-  // (The name servers were not read: that blocks no run. A certificate's check then waits, as it does for a real instance.)
-  expect(open(facts({ awsZones: { [AWS.shell]: { delegated: null }, [AWS.content]: { delegated: null } } }))).toEqual([]);
+  expect(one({ local: localOf(JSON.stringify({ cloudflare: { ...CF, team: "" } }), []) }, "access")).toContain("No team is named");
   expect(one({ browsers: { chromium: true, firefox: false, webkit: false } }, "browsers")).toContain(
     "bunx playwright-core install firefox webkit"
   );
@@ -335,22 +289,17 @@ test("each prerequisite's check says done or not done, and what to do", () => {
 });
 
 test("a shared account: the prerequisites say what the suite touches there, and what stays blocked", () => {
-  const local = localOf(
-    JSON.stringify({ cloudflare: { ...CF, team: "", shared: true, login: "cf" }, aws: { ...AWS, shared: true }, refuse: ["example.org"] }),
-    []
-  );
+  const local = localOf(JSON.stringify({ cloudflare: { ...CF, team: "", shared: true, login: "cf" }, refuse: ["example.org"] }), []);
   // (The rest of a shared account is not read.)
   const h = held();
   Object.assign(h.cloudflare, { otherZones: null, workers: null, databases: null, buckets: null, team: null, apps: null, providers: null });
-  h.aws.stacks = ["erga-example-com", "CDKToolkit"];
   const f = facts({ local, held: h, access: null });
   const row = (id: Id, of = f) => decide(of).find((p) => p.id == id)!;
-  // Each setting on Cloudflare but the one with Access is ready, and so are those on AWS: the accounts' other work blocks none.
+  // Each setting on Cloudflare but the one with Access is ready: the account's other work blocks none.
   expect(open(f)).toEqual(["access"]);
   expect(row("config").detail).toContain("shared: it holds other work, which the suite never touches");
   expect(row("cloudflare").title).toBe("The two test zones hold only what the suite makes (a shared account)");
   expect(row("cloudflare").detail).toContain("only what is named erga-verify-..., under those two zones");
-  expect(row("aws-own").detail).toContain("only stacks named erga-verify-...");
   // The token is the cf CLI's login: the row says that it reaches more than a run needs, and how to sign in.
   expect(row("token").detail).toContain("the suite's rule is asked before each call");
   expect(row("token", facts({ local, held: h, token: "The cf CLI is not signed in on this machine." })).todo).toBe("bunx cf auth login");
@@ -359,7 +308,7 @@ test("a shared account: the prerequisites say what the suite touches there, and 
   expect(row("access").todo).toContain("Setting 4 needs a dedicated account, with a Zero Trust team of its own");
   const all = units();
   const state = (id: string) => readiness(all.find((u) => u.id == id)!, decide(f)).at;
-  expect(["1", "2", "3", "4", "5", "6", "celld"].map(state)).toEqual(["ready", "ready", "ready", "blocked", "ready", "ready", "ready"]);
+  expect(["1", "2", "3", "4", "deploys"].map(state)).toEqual(["ready", "ready", "ready", "blocked", "ready"]);
   // Something else in a test zone blocks each setting on Cloudflare, in a shared account too.
   h.cloudflare.zones[CF.shell]!.records = [{ type: "A", name: `www.${CF.shell}` }];
   expect(row("cloudflare", facts({ local, held: h, access: null })).todo).toContain("out of the two test zones");
@@ -367,36 +316,22 @@ test("a shared account: the prerequisites say what the suite touches there, and 
 
 test("each setting lists the prerequisites it needs, and says what blocks it", () => {
   const all = units();
-  expect(all.map((u) => u.id)).toEqual(["1", "2", "3", "4", "5", "6", "celld", "deploys"]);
+  expect(all.map((u) => u.id)).toEqual(["1", "2", "3", "4", "deploys"]);
   const by = (f: Partial<Facts>, id: string, browsers: string[] = []) => {
     const r = readiness(all.find((u) => u.id == id)!, decide(facts(f)), browsers);
     return r.at == "ready" ? `ready${r.weak.map((p) => ` weak:${p.id}`).join("")}` : `${r.at}: ${r.by.map((p) => p.id).join(",")}`;
   };
-  const down = { aws: { why: "no", region: "" } };
   expect(by({}, "3")).toBe("ready");
   // Web Analytics blocks no run: a check fails with it.
   expect(by({ zones: { [CF.shell]: zone({ analytics: true }), [CF.content]: zone() } }, "2")).toBe("ready weak:analytics");
   expect(by({ wrangler: "" }, "2")).toBe("blocked: wrangler");
   // Setting 1 (cf-oauth) deploys Erga directly through the API, so it needs no wrangler or workers.dev.
   expect(by({ wrangler: "", subdomain: null }, "1")).toBe("ready");
-  // A Cloudflare account that holds another's work blocks each setting that deploys there: also setting 5, whose
-  // test issuer is a Worker. Erga's own deploy on AWS needs no Cloudflare.
+  // A Cloudflare account that holds another's work blocks each setting.
   const shared: Partial<Facts> = { held: { ...held(), cloudflare: { ...held().cloudflare, workers: ["erga"] } } };
-  for (const id of ["1", "2", "3", "4", "5"]) expect(by(shared, id)).toBe("blocked: cloudflare");
-  for (const id of ["6", "celld"]) expect(by(shared, id)).toBe("ready");
-  // An AWS account that holds another's stacks blocks each setting on AWS, and none on Cloudflare.
-  const sharedAws: Partial<Facts> = { held: { ...held(), aws: { account: AWS.account, stacks: ["erga-prod"] } } };
-  for (const id of ["5", "6", "celld"]) expect(by(sharedAws, id)).toBe("blocked: aws-own");
-  expect(by(sharedAws, "2")).toBe("ready");
-  expect(by(down, "3")).toBe("ready");
-  expect(by(down, "5")).toBe("blocked: aws,aws-own,aws-zones");
-  expect(by({ ...down, browsers: { chromium: false, firefox: true, webkit: true } }, "celld")).toBe(
-    "blocked: aws,aws-own,aws-zones,browsers"
-  );
-  expect(by({ awsZones: {} }, "6")).toBe("blocked: aws-zones");
+  for (const id of ["1", "2", "3", "4", "deploys"]) expect(by(shared, id)).toBe("blocked: cloudflare");
   // Setting 4 needs a token that edits Access.
   expect(by({ access: false }, "4")).toBe("blocked: access");
-  expect(by({}, "6")).toBe("ready");
   // No token: no setting that deploys to Cloudflare.
   expect(by({ token: "no token", wrangler: "" }, "2")).toBe("blocked: token,wrangler,cloudflare");
   // Safari is asked for: its automation counts. Its version does not: an older Safari runs, and must show the gate's
@@ -406,8 +341,7 @@ test("each setting lists the prerequisites it needs, and says what blocks it", (
   expect(by({ safari: { version: "18.6", automation: "off", preview: false } }, "3", ["chromium"])).toBe("ready");
   expect(neededBy("access")).toEqual(["4"]);
   expect(neededBy("analytics")).toEqual(["1", "2", "3", "4"]);
-  expect(neededBy("cloudflare")).toEqual(["1", "2", "3", "4", "5", "deploys"]);
-  expect(neededBy("aws-own")).toEqual(["5", "6", "celld"]);
+  expect(neededBy("cloudflare")).toEqual(["1", "2", "3", "4", "deploys"]);
   expect(neededBy("safari-automation")).toEqual(["safari"]);
   expect(neededBy("safari-version")).toEqual([]);
 });
@@ -465,18 +399,10 @@ test("a run passes only when each step ended well, no row failed and nothing is 
 
 test("a resource's name says which setting removes it", () => {
   expect(
-    [
-      "erga-verify-3",
-      "erga-verify-gate-2",
-      "erga-verify-idp-5",
-      "erga-verify-3-files",
-      "erga-verify-4-open",
-      // On AWS a stack's name is its app's host (deploy/own/plan.ts, stackOf); the us-east-1 stack ends with -certs.
-      "erga-verify-5-aws-verify-shell-example",
-      "erga-verify-6-aws-verify-shell-example-certs",
-      "erga-verify-celld-aws-verify-shell-example",
-    ].map(unitOfName)
-  ).toEqual(["3", "2", "5", "3", "4", "5", "6", "celld"]);
+    ["erga-verify-3", "erga-verify-gate-2", "erga-verify-idp-2", "erga-verify-3-files", "erga-verify-4-open", "erga-verify-deploys"].map(
+      unitOfName
+    )
+  ).toEqual(["3", "2", "2", "3", "4", "deploys"]);
   // Another tool's Worker with the prefix: no setting removes it.
   expect(["erga-verify-safari-1", "erga-verify-9", "erga-verify"].map(unitOfName)).toEqual([null, null, null]);
 });
@@ -491,10 +417,10 @@ const state = (f: Partial<Facts> = {}, more: Partial<State> = {}): State => ({
 
 test("headline summarizes setup, readiness, pass counts, and leftover resources", () => {
   expect(headline(null, {}, {})).toBe("The prerequisites are not checked yet.");
-  expect(headline(state(), { "3": "passed" }, {})).toBe("Setup: 13 of 13 done. Settings: 8 of 8 ready, 1 passed.");
+  expect(headline(state(), { "3": "passed" }, {})).toBe("Setup: 10 of 10 done. Settings: 5 of 5 ready, 1 passed.");
   const s = state(
     { wrangler: "", safari: { version: "18.6", automation: "off", preview: false } },
     { left: [{ kind: "Worker", name: "erga-verify-3", unit: "3" }] }
   );
-  expect(headline(s, {}, {})).toBe("Setup: 11 of 13 done. Settings: 4 of 8 ready, 0 passed. 1 left in the accounts.");
+  expect(headline(s, {}, {})).toBe("Setup: 8 of 10 done. Settings: 2 of 5 ready, 0 passed. 1 left in the accounts.");
 });

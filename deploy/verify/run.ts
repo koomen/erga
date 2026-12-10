@@ -14,7 +14,7 @@ import { hostProblem, under } from "./safe.ts";
 export interface Setting {
   n: number;
   name: string;
-  where: "cloudflare" | "aws";
+  where: "cloudflare";
   who: "oauth" | "sso" | "access";
   /** The shell's host, and the content domain. */
   shell: string;
@@ -35,15 +35,10 @@ export const local = (): Local => {
 /** The two Cloudflare test zones: every host of a Worker is under one of them. */
 export const cloudflareZones = (): string[] => [local().cloudflare.shell, local().cloudflare.content];
 
-/** An app's host on AWS: erga-verify-<unit>.<the shells' zone>. So the stack's name (deploy/own/plan.ts, stackOf) starts with erga-verify-<unit>. */
-export const awsHost = (unit: string, shell: string) => `erga-verify-${unit}.${shell}`;
-
 /**
- * The plan's settings, with their hosts under the test zones. On Cloudflare: s<n>.<shell>, and content under
- * c<n>.<content>. On AWS: the app's host (awsHost), and the documents' pages on the content zone itself, as setup
- * asks of an instance with no gate in front: a whole zone that is not the app's.
+ * The plan's settings, with their hosts under the test zones: s<n>.<shell>, and content under c<n>.<content>.
  */
-export const settingsOf = (cf: { shell: string; content: string }, aws: { shell: string; content: string }): Setting[] => {
+export const settingsOf = (cf: { shell: string; content: string }): Setting[] => {
   const shell = (n: number) => `s${n}.${cf.shell}`;
   const content = (n: number) => `c${n}.${cf.content}`;
   return [
@@ -51,17 +46,15 @@ export const settingsOf = (cf: { shell: string; content: string }, aws: { shell:
     { n: 2, name: "cf-sso", where: "cloudflare", who: "sso", shell: shell(2), content: content(2) },
     { n: 3, name: "cf-sso-same", where: "cloudflare", who: "sso", shell: shell(3), content: `p.${shell(3)}` },
     { n: 4, name: "cf-access", where: "cloudflare", who: "access", shell: shell(4), content: content(4) },
-    { n: 5, name: "aws-sso", where: "aws", who: "sso", shell: awsHost("5", aws.shell), content: aws.content },
-    { n: 6, name: "aws-oauth", where: "aws", who: "oauth", shell: awsHost("6", aws.shell), content: aws.content },
   ];
 };
-export const settings = (): Setting[] => settingsOf(local().cloudflare, local().aws);
+export const settings = (): Setting[] => settingsOf(local().cloudflare);
 
 /** A deployed setting: what the checks need, and what `remove` removes. */
 export interface Run extends Setting {
   /** The edge key. */
   key: string;
-  /** Each part of the deploy, with the hash of what its last deploy deployed (update.ts). On AWS: in the unit's own file (aws.ts). */
+  /** Each part of the deploy, with the hash of what its last deploy deployed (update.ts). */
   parts: Record<string, string>;
   /** The test issuer: its address, its client's secret, and the run's password. */
   idp: { url: string; secret: string; password: string };
@@ -81,8 +74,6 @@ export interface Run extends Setting {
     factory: string;
     docs: { id: string; address: string; host: string }[];
   };
-  /** AWS: the instance's stack (the us-east-1 stack is <stack>-certs). */
-  stack?: string;
 }
 
 export const CLIENT = "erga-verify";

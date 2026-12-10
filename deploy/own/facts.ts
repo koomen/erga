@@ -1,7 +1,7 @@
 // What `bun erga setup` observes before each step of the flow (deploy/own/flow.ts, Seen): the login, the user's
-// account, and the server as its platform shows it (never a request to the server). The dry run's checks are these. It looks at what the answers so far name, and no further. AWS's side
-// is deploy/hosts/aws/setup.ts. Under ERGA_DEPLOY_MOCK=1, the account and the servers are a mock Cloudflare's
-// (tests/mocks/mock-cloudflare.ts): nothing real.
+// Cloudflare account, and the server as Cloudflare shows it (never a request to the server). The dry run's checks are
+// these. It looks at what the answers so far name, and no further. Under ERGA_DEPLOY_MOCK=1, the account and the
+// servers are a mock Cloudflare's (tests/mocks/mock-cloudflare.ts): nothing real.
 
 import { type Entry, entryOf, isAws, readConfig } from "../cli/config";
 import { mocked, netOf } from "../cli/deploy";
@@ -42,19 +42,38 @@ export async function cloudflare(): Promise<Connection | { why: string }> {
 type SignIn = NonNullable<Seen["live"]>["signIn"];
 
 /**
- * Whether the settings that a release runs with are the sign-in that the answers name: with single sign-on
- * the gate's setting (`oidc`: the issuer's endpoints; `albSigner`: ALB ARN on AWS SSO), and the GitHub app that the
- * instance's entry names, if it names one (`githubId`). A person's own sign-in, on the setup page, proves the rest:
- * setup asks the server nothing.
+ * The sign-in's endpoints, as its issuer publishes them (OpenID Connect discovery): the gate sends each user to them,
+ * so each must be https, and the document must be this issuer's.
  */
-export function signInOf(
-  a: Answers,
-  githubId: string | undefined,
-  vars: Record<string, string>,
-  oidc?: Endpoints | null,
-  albSigner?: string
-): SignIn {
-  const want: Record<string, string> = varsOf(a, githubId, oidc, albSigner);
+export async function discoverOidc(issuer: string, net: Fetch = fetch): Promise<Endpoints & { issuer: string }> {
+  const url = `${issuer}/.well-known/openid-configuration`;
+  const r = await net(url, { signal: AbortSignal.timeout(10_000) }).catch(() => null);
+  const d = r?.ok ? ((await r.json().catch(() => null)) as Record<string, unknown> | null) : null;
+  if (!d) throw new Error(`The sign-in's issuer didn't answer at ${url}${r ? ` (${r.status})` : ""}: is ${issuer} the issuer's URL?`);
+  const https = (key: string) => {
+    const v = d[key];
+    if (typeof v != "string" || !v.startsWith("https://")) throw new Error(`${url} names no https ${key}.`);
+    return v;
+  };
+  if (d.issuer != issuer) throw new Error(`${url} is the document of another issuer (${String(d.issuer)}).`);
+  const end = d.end_session_endpoint;
+  const userinfo = d.userinfo_endpoint;
+  return {
+    issuer,
+    authorize: https("authorization_endpoint"),
+    token: https("token_endpoint"),
+    ...(typeof userinfo == "string" && userinfo.startsWith("https://") ? { userinfo } : {}),
+    ...(typeof end == "string" && end.startsWith("https://") ? { end } : {}),
+  };
+}
+
+/**
+ * Whether the settings that a release runs with are the sign-in that the answers name: with single sign-on
+ * the gate's setting (`oidc`: the issuer's endpoints), and the GitHub app that the instance's entry names, if it names
+ * one (`githubId`). A person's own sign-in, on the setup page, proves the rest: setup asks the server nothing.
+ */
+export function signInOf(a: Answers, githubId: string | undefined, vars: Record<string, string>, oidc?: Endpoints | null): SignIn {
+  const want: Record<string, string> = varsOf(a, githubId, oidc);
   if ((want.SSO ?? "") != (vars.SSO ?? ""))
     return { bad: "the deployed single sign-on (SSO) is not the one that the answers name: deploy again" };
   if ((want.GITHUB_CLIENT_ID ?? "") != (vars.GITHUB_CLIENT_ID ?? ""))
@@ -116,14 +135,13 @@ export async function observe(a: Answers, dir = DIR, connect = cloudflare): Prom
   const entry = entryOf(readConfig(dir), a.host);
   const seen: Seen = { ...nothingSeen, ...entryFacts(entry) };
   if (!a.where) return seen;
-  if (a.where == "aws") return (await import("../hosts/aws/setup")).observeAws(dir, a, seen);
   const c = await connect();
   if ("why" in c) return { ...seen, login: { ok: false, why: c.why } };
   const { cf } = c;
   // Single sign-on with an issuer: its endpoints, which the gate's setting names (the issuer publishes them).
   const issuer = sso(a) && !viaAccess(a) && !!a.issuer;
   if (issuer)
-    seen.oidc = await (await import("../hosts/aws/setup")).discoverOidc(a.issuer, c.net).then(
+    seen.oidc = await discoverOidc(a.issuer, c.net).then(
       ({ authorize, token, end }) => ({ authorize, token, ...(end ? { end } : {}) }),
       (e: Error) => ({ why: e.message })
     );

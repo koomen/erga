@@ -143,7 +143,7 @@ test("canSkipBrowserTests allows only non-runtime files on a passed base", () =>
       [
         "dev/workflow/SKILL.md",
         "deploy/hosts/aws/README.md",
-        "deploy/hosts/aws/setup.ts",
+        "deploy/hosts/aws/terraform.ts",
         "deploy/live/checks.ts",
         "deploy/own/plan.ts",
         "deploy/verify/idp.ts",

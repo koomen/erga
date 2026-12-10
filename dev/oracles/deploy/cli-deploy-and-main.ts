@@ -717,7 +717,7 @@ defineOracle({
               text(rRb0).includes("bun erga rollback") &&
               rReg0.code === 1 &&
               rRegIdle.code === 1 &&
-              text(rRegIdle).includes("--profile and --region go with --host aws only") &&
+              text(rRegIdle).includes("--profile, --region, --terraform and --bootstrap go with --host aws only") &&
               rRegHost.code === 1 &&
               text(rRegHost).includes("cloudflare (the default) or aws") &&
               rTrack0.code === 1 &&

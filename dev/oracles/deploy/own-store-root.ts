@@ -7,8 +7,6 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Arbitrary, Schema } from "effect";
 import { writeConfig } from "../../../deploy/cli/config.ts";
-import { writePlan } from "../../../deploy/hosts/aws/setup.ts";
-import { noAnswers } from "../../../deploy/own/plan.ts";
 import { DIR, loadSecrets, namesAt, putSecret, saveSecrets, SSO_SECRET } from "../../../deploy/own/store.ts";
 import { keepLast } from "../../../deploy/pipeline/keep-last.ts";
 import {
@@ -320,14 +318,6 @@ defineOracle({
                   return (e as Error).message.includes(`Refused to write ${what} inside real .erga`);
                 }
               };
-              const refusedAsync = async (fn: () => Promise<unknown>, what: string) => {
-                try {
-                  await fn();
-                  return false;
-                } catch (e) {
-                  return (e as Error).message.includes(`Refused to write ${what} inside real .erga`);
-                }
-              };
               const dummyRelease = {
                 version: "0123456789ab",
                 built: "2026-12-09T00:00:00Z",
@@ -346,7 +336,6 @@ defineOracle({
                 () => keepLast(dummyRelease, { dir: fakeReal, host: "app.example.com", serving: null }, () => {}),
                 "releases"
               );
-              const rPlan = await refusedAsync(() => writePlan(fakeReal, noAnswers("app.example.com")), "aws plan");
               // Lookalike prefix dir must NOT be blocked
               forbidRealErga(lookalike, "config.json");
               // Unset env var allows writes (normal non-test CLI runs)
@@ -356,7 +345,7 @@ defineOracle({
                 readFileSync(join(fakeReal, "config.json"), "utf8") == cfgSentinel &&
                 readFileSync(join(fakeReal, "secrets.json"), "utf8") == secSentinel &&
                 !existsSync(join(fakeReal, "releases"));
-              return preloadPointsToReal && rDirect && rSub && rCfg && rSec && rPut && rKeep && rPlan && sentinelsIntact;
+              return preloadPointsToReal && rDirect && rSub && rCfg && rSec && rPut && rKeep && sentinelsIntact;
             } finally {
               if (preloaded === undefined) delete process.env.ERGA_NO_REAL_ERGA;
               else process.env.ERGA_NO_REAL_ERGA = preloaded;

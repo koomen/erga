@@ -74,7 +74,7 @@ async function runSetupMain(
 
 const OptionsCaseSchema = Schema.Struct({
   host: Schema.Literals(["app.example.com", "docs.example.org"]),
-  provider: Schema.Literals(["cloudflare", "aws"]),
+  provider: Schema.Literals(["cloudflare"]),
   deploys: Schema.Literals(["cloud", "local"]),
   flag: Schema.Literals(["--dry-run", "--no-tests", "--remote"]),
   extraRepeat: Schema.Boolean,
@@ -101,9 +101,9 @@ defineOracle({
         history: { host: "app.example.com", provider: "cloudflare", deploys: "cloud", flag: "--dry-run", extraRepeat: true },
       },
       {
-        name: "cli-options-aws-local",
+        name: "cli-options-cloudflare-local",
         enters: ["opt:valid-all", "opt:repeatables", "opt:errors", "opt:words"],
-        history: { host: "docs.example.org", provider: "aws", deploys: "local", flag: "--remote", extraRepeat: false },
+        history: { host: "docs.example.org", provider: "cloudflare", deploys: "local", flag: "--remote", extraRepeat: false },
       },
     ],
   },
@@ -114,7 +114,7 @@ defineOracle({
       name: "real",
       kind: "real",
       drive: (h: OptionsCase, observe) => {
-        // 1. Valid options across Cloudflare/AWS + SSO + agent service + flags
+        // 1. Valid options across Cloudflare + SSO + agent service + flags
         const validArgs = [
           "--host",
           h.provider,
@@ -134,8 +134,6 @@ defineOracle({
           "cid-1",
           "--logout-param",
           "logout_uri",
-          "--email-claim",
-          "preferred_username:corp|",
           "--recheck-hours",
           "24",
           "--agents",
@@ -152,9 +150,12 @@ defineOracle({
           "https://agents.example.com/logo.png",
           "--auto-deploy",
           "releases",
-          ...(h.provider == "aws"
-            ? ["--profile", "work", "--egress", "nat-gateway", "--stack", "erga-stack", "--private-mcp", "mcp.example.com"]
-            : ["--account", "0123456789abcdef0123456789abcdef", "--team", "acme", "--aud", "a".repeat(64)]),
+          "--account",
+          "0123456789abcdef0123456789abcdef",
+          "--team",
+          "acme",
+          "--aud",
+          "a".repeat(64),
           h.flag,
         ];
         const parsed = readOptions(h.host, validArgs);
@@ -171,7 +172,6 @@ defineOracle({
           parsed.answers.issuer == "https://idp.example.com" &&
           parsed.answers.client == "cid-1" &&
           parsed.answers.logoutParam == "logout_uri" &&
-          parsed.answers.emailClaim == "preferred_username:corp|" &&
           parsed.answers.recheckHours == "24" &&
           parsed.answers.agents == "oauth" &&
           parsed.answers.embeddedAgent == "service" &&
@@ -182,26 +182,17 @@ defineOracle({
           parsed.answers.auto == "releases" &&
           parsed.answers.given.includes("where") &&
           parsed.answers.given.includes("deploys") &&
-          (h.provider == "aws"
-            ? parsed.answers.profile == "work" &&
-              parsed.answers.egress == "nat-gateway" &&
-              parsed.answers.stack == "erga-stack" &&
-              parsed.answers.privateMcp == "mcp.example.com"
-            : parsed.answers.account == "0123456789abcdef0123456789abcdef" &&
-              parsed.answers.team == "acme" &&
-              parsed.answers.aud == "a".repeat(64));
+          parsed.answers.account == "0123456789abcdef0123456789abcdef" &&
+          parsed.answers.team == "acme" &&
+          parsed.answers.aud == "a".repeat(64);
         if (validOk) observe("reach", "opt:valid-all");
 
-        // 2. Repeatable options: keep preserves list, principal/oauth/trusted deduplicate, invalid rejected
+        // 2. Repeatable options: keep preserves list, oauth/trusted deduplicate, invalid rejected
         const repArgs = [
           "--keep",
           "ada=ada@example.com",
           "--keep",
           "bob=bob@example.com",
-          "--private-principal",
-          "111122223333",
-          "--private-principal",
-          "111122223333",
           "--oauth-redirect",
           "https://client.example.com/cb",
           "--oauth-redirect",
@@ -210,14 +201,12 @@ defineOracle({
           "https://client.example.com/cb",
           "--trusted-redirect",
           "https://client.example.com/cb",
-          ...(h.extraRepeat ? ["--private-principal", "444455556666", "--oauth-redirect", "https://other.example.com/cb"] : []),
+          ...(h.extraRepeat ? ["--oauth-redirect", "https://other.example.com/cb"] : []),
         ];
         const rep = readOptions(h.host, repArgs);
         const badRep = readOptions(h.host, [
           "--keep",
           "not-a-keep",
-          "--private-principal",
-          "bad-id",
           "--oauth-redirect",
           "http://insecure.example.com/cb",
           "--trusted-redirect",
@@ -228,14 +217,12 @@ defineOracle({
           rep.answers.keep.length == 2 &&
           rep.answers.keep[0]!.login == "ada" &&
           rep.answers.keep[1]!.email == "bob@example.com" &&
-          rep.answers.privatePrincipals.length == (h.extraRepeat ? 2 : 1) &&
           rep.answers.oauthRedirects.length == (h.extraRepeat ? 2 : 1) &&
           rep.answers.trustedRedirects.length == 1 &&
-          badRep.problems.length == 4 &&
+          badRep.problems.length == 3 &&
           badRep.problems[0]!.startsWith("--keep:") &&
-          badRep.problems[1]!.startsWith("--private-principal:") &&
-          badRep.problems[2]!.startsWith("--oauth-redirect:") &&
-          badRep.problems[3]!.startsWith("--trusted-redirect:");
+          badRep.problems[1]!.startsWith("--oauth-redirect:") &&
+          badRep.problems[2]!.startsWith("--trusted-redirect:");
         if (repOk) observe("reach", "opt:repeatables");
 
         // 3. Error cases: missing values (end, before option, before repeatable, before flag -> i-- recovery),
@@ -244,7 +231,7 @@ defineOracle({
         const missBeforeOpt = readOptions(h.host, ["--host", "--deploys", "local"]);
         const missBeforeRep = readOptions(h.host, ["--host", "--keep", "ada=ada@example.com"]);
         const missBeforeFlag = readOptions(h.host, ["--host", h.flag]);
-        const dupOpt = readOptions(h.host, ["--host", "cloudflare", "--host", "aws"]);
+        const dupOpt = readOptions(h.host, ["--host", "cloudflare", "--host", "cloudflare"]);
         const dupFlag = readOptions(h.host, [h.flag, h.flag]);
         const unknownAndBad = readOptions(h.host, ["--nope", "--host", "gcp", "constructor", "toString", "extra"]);
         const errOk =
@@ -412,7 +399,7 @@ defineOracle({
             rYesAlone.code === 1 &&
             rYesAlone.text.includes("--yes goes with remove only") &&
             rMissingHost.code === 1 &&
-            rMissingHost.text.includes("The command needs: --host cloudflare or --host aws") &&
+            rMissingHost.text.includes("The command needs: --host cloudflare") &&
             rMissingTwo.code === 1 &&
             rMissingTwo.text.includes("--pages ") &&
             rMissingTwo.text.includes(". --deploys ") &&

@@ -2,7 +2,6 @@
 //   1. `deploy.verify.safe-cloudflare`: differential real-vs-toy law for ours/mine/under/zoneProblem/hostProblem/
 //      runHost, cloudflareStrangers (dedicated vs shared), apiProblem (including bindings & PUT /access/apps/<id>
 //      fail-closed guards), and workerProblem.
-// Imports ./deploy-verify-safe-aws.ts for AWS (`deploy.verify.safe-aws`) and `deploy/verify/only-here.ts` (`deploy.verify.only-here`).
 
 import { Arbitrary, Schema } from "effect";
 import {
@@ -19,17 +18,14 @@ import {
   zoneProblem,
 } from "../../../deploy/verify/safe.ts";
 import { defineOracle, differs, type Observation, pass, violation } from "../index.ts";
-import "./deploy-verify-aws-guard.ts";
 import "./deploy-verify-config-suite.ts";
 import "./deploy-verify-record-run.ts";
-import "./deploy-verify-safe-aws.ts";
 
 const CF_ACC = "a".repeat(32);
 const CF_OTHER_ACC = "b".repeat(32);
 const CF_SHELL = "verify-shell.example";
 const CF_CONTENT = "verify-pages.example";
 const AWS_SHELL = "aws.verify-shell.example";
-const AWS_CONTENT = "aws.verify-pages.example";
 const ZONE_S = "1".repeat(32);
 const ZONE_C = "2".repeat(32);
 const ZONE_OTHER = "3".repeat(32);
@@ -235,7 +231,6 @@ type CfHistory = typeof CfHistorySchema.Type;
 function buildStrangersInput(kind: (typeof StrangersCaseSchema)["Type"]) {
   const l = {
     cloudflare: { account: CF_ACC, shell: CF_SHELL, content: CF_CONTENT, team: "verify", shared: false },
-    aws: { shell: AWS_SHELL, content: AWS_CONTENT },
   };
   const h: Held["cloudflare"] = {
     accounts: [CF_ACC],
@@ -258,12 +253,8 @@ function buildStrangersInput(kind: (typeof StrangersCaseSchema)["Type"]) {
       h.zones[CF_SHELL]!.records = [
         { type: "AAAA", name: `s2.${CF_SHELL}` },
         { type: "AAAA", name: `sub.s7.${CF_SHELL}` },
-        { type: "NS", name: AWS_SHELL },
       ];
-      h.zones[CF_CONTENT]!.records = [
-        { type: "AAAA", name: `c1.${CF_CONTENT}` },
-        { type: "NS", name: AWS_CONTENT },
-      ];
+      h.zones[CF_CONTENT]!.records = [{ type: "AAAA", name: `c1.${CF_CONTENT}` }];
       h.zones[CF_CONTENT]!.routes = [`*.c4.${CF_CONTENT}/*`];
       h.zones[CF_SHELL]!.domains = [{ hostname: `s1.${CF_SHELL}`, service: "erga-verify-1" }];
       h.workers = ["erga-verify-1"];

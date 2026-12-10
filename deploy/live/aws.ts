@@ -13,9 +13,7 @@ import { type AwsEntry, ergaDir } from "../cli/config.ts";
 import { auditInstance } from "../hosts/aws/audit.ts";
 import { awsCli } from "../hosts/aws/cli.ts";
 import { healthOnAws, liveOnAws } from "../hosts/aws/deploy.ts";
-import { onMachine } from "../hosts/aws/machine.ts";
-import { CERT_REGION } from "../hosts/aws/stack.ts";
-import { CELLD_PORT, PRIVATE_AGENT_PORT } from "../hosts/aws/template.ts";
+import { CELLD_PORT, CERT_REGION, onMachine, PRIVATE_AGENT_PORT } from "../hosts/aws/machine.ts";
 import { ssoAnswers } from "../own/plan.ts";
 
 export type LiveResult = { ok: boolean | null; note: string };

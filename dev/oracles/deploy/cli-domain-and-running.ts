@@ -680,14 +680,14 @@ defineOracle({
             noF;
           if (findCfOk) observe("reach", "run:find-cf");
 
-          // AWS findInstance: missing stack refused; valid stack decodes AwsFacts and strips "default" profile
-          let hasStack = false;
+          // AWS findInstance: missing tagged instance refused; valid EC2 tag + S3 bucket decodes AwsFacts and strips "default" profile
+          let hasInstance = false;
           const awsFacts = {
             aws: {
               account: "111122223333",
               region: "us-west-2",
-              stack: "erga-aws-example-com",
-              bucket: "b-1",
+              stack: "aws-example-com",
+              bucket: "aws-example-com-bucket-1",
               machine: "i-1",
               app: "aws.example.com",
               pages: { kind: "domain", domain: "pages.example.com" },
@@ -695,19 +695,12 @@ defineOracle({
             vars: { PUBLIC_ORIGIN: "https://aws.example.com" },
           };
           const fakeAws: Aws = (async (...args: string[]) => {
-            if (args[0] == "cloudformation" && args[1] == "describe-stacks") {
-              if (!hasStack) throw new Error("does not exist");
-              return {
-                Stacks: [
-                  {
-                    StackStatus: "CREATE_COMPLETE",
-                    Outputs: [
-                      { OutputKey: "Machine", OutputValue: "i-1" },
-                      { OutputKey: "Bucket", OutputValue: "b-1" },
-                    ],
-                  },
-                ],
-              };
+            if (args[0] == "ec2" && args[1] == "describe-instances") {
+              if (!hasInstance) return { Reservations: [] };
+              return { Reservations: [{ Instances: [{ InstanceId: "i-1", State: { Name: "running" } }] }] };
+            }
+            if (args[0] == "s3api" && args[1] == "list-buckets") {
+              return { Buckets: hasInstance ? [{ Name: "aws-example-com-bucket-1" }] : [] };
             }
             if (args[0] == "ssm" && args[1] == "get-parameter") return { Parameter: { Value: "aabbcc112233" } };
             if (args[0] == "ssm" && args[1] == "send-command") return { Command: { CommandId: "c1" } };
@@ -716,11 +709,11 @@ defineOracle({
             return {};
           }) as Aws;
 
-          const noStackErr = await throwsAsync(
+          const noInstanceErr = await throwsAsync(
             () => findInstance("aws.example.com", { where: "aws", region: "us-west-2", aws: () => fakeAws }),
-            "AWS has no stack"
+            "AWS has no tagged machine/bucket for"
           );
-          hasStack = true;
+          hasInstance = true;
           const awsFound = await findInstance("aws.example.com", {
             where: "aws",
             region: "us-west-2",
@@ -728,7 +721,7 @@ defineOracle({
             aws: () => fakeAws,
           });
           const findAwsOk =
-            noStackErr &&
+            noInstanceErr &&
             awsFound.version == "aabbcc112233" &&
             ("profile" in awsFound.facts ? awsFound.facts.profile : undefined) == (h.flag ? "prod" : undefined);
           if (findAwsOk) observe("reach", "run:find-aws");

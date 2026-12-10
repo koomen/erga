@@ -84,7 +84,7 @@ const cfErr = (status: number, message: string) =>
 // ================================================================ 1. deploy/own/browser.ts
 
 const BrowserHistorySchema = Schema.Struct({
-  where: Schema.Literals(["aws", "cloudflare"]),
+  where: Schema.Literals(["cloudflare"]),
   putFailsFirst: Schema.Boolean,
 });
 
@@ -103,9 +103,9 @@ defineOracle({
     runs: 6,
     fixed: [
       {
-        name: "browser-aws-put-fails-then-saves",
+        name: "browser-cf-put-fails-then-saves",
         enters: ["br:html-tty", "br:step", "br:oidc-secret"],
-        history: { where: "aws", putFailsFirst: true },
+        history: { where: "cloudflare", putFailsFirst: true },
       },
       {
         name: "browser-cf-immediate-save",
@@ -192,7 +192,7 @@ defineOracle({
             // 5. oidcSecret(): GET form, empty POST validation, optional put failure, valid POST save
             spawned.length = 0;
             const ans = makeCfAnswers({
-              where: h.where as "aws" | "cloudflare",
+              where: "cloudflare",
               signIn: "sso",
               issuer: "https://idp.example.com/<script>",
               client: "cid&1",
@@ -242,7 +242,7 @@ defineOracle({
               !getHtml.includes("<script>") &&
               !getHtml.includes("#b42318") &&
               getHtml.includes('type="password"') &&
-              getHtml.includes(h.where == "aws" ? "AWS Secrets Manager" : "Cloudflare") &&
+              getHtml.includes("Cloudflare") &&
               emptyHtml.includes("Type the client secret.") &&
               (!h.putFailsFirst || failHtml.includes("The secret was not saved: KMS down")) &&
               doneBody.includes("The client secret is saved.");
@@ -265,7 +265,7 @@ defineOracle({
     {
       name: "xss-unescaped-issuer-caught",
       law: "deploy-own-browser-loopback-and-no-store",
-      history: "browser-aws-put-fails-then-saves",
+      history: "browser-cf-put-fails-then-saves",
       corrupt: (trace) => trace.map((o) => (o.checkpoint == "browser" ? { ...o, value: { ok: false } } : o)),
     },
   ],

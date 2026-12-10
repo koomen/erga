@@ -1,12 +1,12 @@
-// `bun erga audit <host>` on AWS: its reads, and the setup bundle it compares with (posture.ts decides).
-//   - The setup bundle (.erga/aws/<stack>-audit/, written by setup): verbatim deployed edge JS (`GatePages`,
-//     `GatePagesSw`), optional private nginx conf, canonical EC2 `Firewall` ingress rules, and (for ALB fronts) canonical
-//     ALB listener rules, plus a `sha256sum -c`-compatible SHA256SUMS and manifest.json with one `bundleHash`;
+// `bun erga audit <host>` on AWS: its reads, and the audit bundle it compares with (posture.ts decides).
+//   - The audit bundle (.erga/aws/<stack>-audit/, written by `bun erga register ... --terraform`): verbatim deployed
+//     edge JS (`GatePages`, `GatePagesSw`), optional private nginx conf, canonical EC2 `Firewall` ingress rules, and
+//     canonical ALB listener rules, plus a `sha256sum -c`-compatible SHA256SUMS and manifest.json with one `bundleHash`;
 //     `compareAuditBundle` checks the bundle's integrity and live AWS state byte for byte.
 //   - `auditInstance`: the whole audit. Reads (only reads) the live edge units, the deploy record, the machine's running
-//     release and plain settings (Systems Manager, machineReleaseScript), Parameter Store names, the stack's load
-//     balancer, the machine's public address, the private host's public DNS, GitHub's build of the running commit, and a
-//     stranger's requests at the front door (deploy/live/front.ts); posture.ts judges each fact.
+//     release and plain settings (Systems Manager, machineReleaseScript), Parameter Store names, the load balancer, the
+//     machine's public address, the private host's public DNS, GitHub's build of the running commit, and a stranger's
+//     requests at the front door (deploy/live/front.ts); posture.ts judges each fact.
 //   - `writeEvidence`: the facts and both sides of each comparison into a folder with SHA256SUMS, for a reviewer.
 
 import { createHash } from "node:crypto";
@@ -16,18 +16,52 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import * as Schema from "effect/Schema";
+import { ALB_COOKIE_PREFIX, ALB_SIGN_IN_DAYS_MAX, SIGNED_OUT_AT, SIGNED_OUT_HTML } from "../../../gate/alb.ts";
 import { type Fact, factsText, fileList, githubBuild, shown, UNREAD, writeEvidenceFiles } from "../../audit";
 import type { AwsEntry } from "../../cli/config";
 import type { Release } from "../../deployer/release-format";
 import { type FrontAnswer, type FrontProbe, frontProbes } from "../../live/front";
 import type { Aws } from "./cli";
 import { gateParam, liveParam } from "./deployer/aws";
-import { KEPT_RELEASE, onMachine, PRIVATE_AGENT_CONF, privateAgentNginxConf, readPrivateAgentNginxScript } from "./machine";
+import {
+  ALB_FIXED_BODY_MAX,
+  awsDir,
+  CELLD_PORT,
+  KEPT_RELEASE,
+  onMachine,
+  PRIVATE_AGENT_CONF,
+  PRIVATE_AGENT_PORT,
+  paramFolder,
+  privateAgentNginxConf,
+  readPrivateAgentNginxScript,
+} from "./machine";
 import { judge, type MachineRelease, type Observed, onAlb, releaseFiles } from "./posture";
-import { templatesDir } from "./stack";
-import { type AwsShape, CELLD_PORT, paramFolder, stackTemplate } from "./template";
 
 const isMinified = (code: string) => code.trim().split("\n").length <= 10;
+
+const ALB_SSL_POLICY = "ELBSecurityPolicy-TLS13-1-2-Res-2021-06";
+
+/** OIDC configuration expected on the ALB's `authenticate-oidc` listener rules. */
+export interface AwsAuditOidc {
+  issuer: string;
+  authorize: string;
+  token: string;
+  userinfo: string;
+  clientId: string;
+  /** Space-delimited OIDC scopes requested by ALB (default: "openid email profile"). */
+  scope?: string;
+}
+
+/** Terraform-derived deployment shape used to emit the local `.erga/aws/<stack>-audit/` bundle. */
+export interface AwsAuditShape {
+  stack: string;
+  app: string;
+  oidc: AwsAuditOidc;
+  sessionHours: number;
+  pagesFunction: string;
+  pagesSwFunction: string;
+  privateAgentHost?: string;
+}
 
 const AuditUnitKind = Schema.Literals(["cloudfront-function", "ec2-file", "ec2-firewall", "alb-listeners"]);
 type AuditUnitKind = typeof AuditUnitKind.Type;
@@ -50,7 +84,7 @@ const AuditManifestSchema = Schema.Struct({
   stack: Schema.String,
   host: Schema.String,
   region: Schema.String,
-  front: Schema.Literals(["cloudfront", "alb"]),
+  front: Schema.Literal("alb"),
   bundleHash: Schema.String,
   units: Schema.Array(AuditUnitSchema),
   files: Schema.Record(Schema.String, Schema.String),
@@ -76,7 +110,7 @@ export interface AuditCheckResult {
   diffs: AuditDiff[];
 }
 
-export const auditDir = (dir: string, stack: string) => join(templatesDir(dir), `${stack}-audit`);
+export const auditDir = (dir: string, stack: string) => join(awsDir(dir), `${stack}-audit`);
 export const manifestPath = (dir: string, stack: string) => join(auditDir(dir, stack), "manifest.json");
 export const sha256Hex = (data: string | Uint8Array) => createHash("sha256").update(data).digest("hex");
 
@@ -87,7 +121,7 @@ export const formatChecksums = (files: Record<string, string>) =>
     .map((name) => `${files[name]}  ${name}`)
     .join("\n")}\n`;
 
-// ------------------------------------------------------------------ canonical Firewall & ALB specs (Q4 live audit)
+// ------------------------------------------------------------------ canonical Firewall & ALB specs (live audit)
 
 interface FirewallAtom {
   protocol: string;
@@ -96,33 +130,17 @@ interface FirewallAtom {
   source: string;
 }
 
-const refName = (v: unknown): string => (v && typeof v == "object" && "Ref" in v ? String((v as { Ref: unknown }).Ref) : String(v));
-
 const sortFirewallAtoms = (atoms: FirewallAtom[]): string => {
   atoms.sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
   return `${JSON.stringify(atoms, null, 2)}\n`;
 };
 
-/** Canonical EC2 `Firewall` ingress JSON derived from a CloudFormation template's `Resources`. */
-export function canonicalFirewallFromTemplate(resources: Record<string, any>): string {
-  const ingress = (resources.Firewall.Properties.SecurityGroupIngress ?? []) as Record<string, any>[];
-  const atoms: FirewallAtom[] = ingress.map((r) => {
-    const source = r.SourceSecurityGroupId
-      ? `sg:${refName(r.SourceSecurityGroupId)}`
-      : r.SourcePrefixListId
-        ? `pl:${String(r.SourcePrefixListId)}`
-        : r.CidrIp
-          ? `cidr:${String(r.CidrIp)}`
-          : r.CidrIpv6
-            ? `cidr6:${String(r.CidrIpv6)}`
-            : "none";
-    return {
-      protocol: String(r.IpProtocol),
-      from: typeof r.FromPort == "number" ? r.FromPort : null,
-      to: typeof r.ToPort == "number" ? r.ToPort : null,
-      source,
-    };
-  });
+/** Canonical EC2 `Firewall` ingress JSON expected for a Terraform-managed AWS ALB SSO deployment. */
+export function canonicalFirewallFor(hasPrivateAgent: boolean): string {
+  const atoms: FirewallAtom[] = [
+    { protocol: "tcp", from: CELLD_PORT, to: CELLD_PORT, source: "sg:AlbFirewall" },
+    ...(hasPrivateAgent ? [{ protocol: "tcp", from: PRIVATE_AGENT_PORT, to: PRIVATE_AGENT_PORT, source: "sg:PrivateNlbFirewall" }] : []),
+  ];
   return sortFirewallAtoms(atoms);
 }
 
@@ -163,7 +181,7 @@ function normalizeAlbCondition(c: Record<string, any>): Record<string, unknown> 
 function normalizeAlbAction(a: Record<string, any>, physicalToLogical?: ReadonlyMap<string, string>): Record<string, unknown> {
   const type = String(a.Type);
   const mapTarget = (v: unknown) => {
-    const raw = refName(v);
+    const raw = String(v);
     return physicalToLogical?.get(raw) ?? raw;
   };
   if (type == "authenticate-oidc") {
@@ -252,32 +270,90 @@ const formatCanonicalAlb = (listeners: CanonicalAlbListener[]): string => {
   return `${JSON.stringify({ listeners }, null, 2)}\n`;
 };
 
-/** Canonical ALB listeners & rules JSON derived from a CloudFormation template's `Resources`. */
-export function canonicalAlbFromTemplate(resources: Record<string, any>): string {
-  const byListener = new Map<string, ReturnType<typeof normalizeAlbRule>[]>();
-  for (const res of Object.values(resources) as { Type: string; Properties: Record<string, any> }[]) {
-    if (res.Type != "AWS::ElasticLoadBalancingV2::ListenerRule") continue;
-    const p = res.Properties;
-    const id = refName(p.ListenerArn);
-    const list = byListener.get(id) ?? [];
-    list.push(normalizeAlbRule(String(p.Priority), p.Conditions, p.Actions));
-    byListener.set(id, list);
-  }
-  const listeners: CanonicalAlbListener[] = [];
-  for (const [id, res] of Object.entries(resources) as [string, { Type: string; Properties: Record<string, any> }][]) {
-    if (res.Type != "AWS::ElasticLoadBalancingV2::Listener") continue;
-    const p = res.Properties;
-    if (refName(p.LoadBalancerArn) != "Alb") continue;
-    const rules = [...(byListener.get(id) ?? []), normalizeAlbRule("default", [], p.DefaultActions)].sort(
-      (a, b) => prioRank(a.priority) - prioRank(b.priority)
-    );
-    listeners.push({
-      port: Number(p.Port),
-      protocol: String(p.Protocol),
-      ...(p.SslPolicy ? { sslPolicy: String(p.SslPolicy) } : {}),
-      rules,
-    });
-  }
+/** Canonical ALB listeners & rules JSON expected for a Terraform-managed AWS ALB SSO deployment (`deploy/hosts/aws/terraform/alb.tf`). */
+export function canonicalAlbFor(o: { app: string; oidc: AwsAuditOidc; sessionHours: number }): string {
+  const most = ALB_SIGN_IN_DAYS_MAX * 24;
+  if (!Number.isInteger(o.sessionHours) || o.sessionHours < 1 || o.sessionHours > most)
+    throw new Error(`ALB session_hours must be an integer from 1 to ${most} (got ${o.sessionHours}).`);
+  if (SIGNED_OUT_HTML.length > ALB_FIXED_BODY_MAX)
+    throw new Error(`SIGNED_OUT_HTML (${SIGNED_OUT_HTML.length} chars) exceeds ALB fixed-response limit (${ALB_FIXED_BODY_MAX}).`);
+  const host = { Field: "host-header", HostHeaderConfig: { Values: [o.app] } };
+  const authForward = (onUnauthenticated: "deny" | "authenticate") => [
+    {
+      Type: "authenticate-oidc",
+      Order: 1,
+      AuthenticateOidcConfig: {
+        Issuer: o.oidc.issuer,
+        AuthorizationEndpoint: o.oidc.authorize,
+        TokenEndpoint: o.oidc.token,
+        UserInfoEndpoint: o.oidc.userinfo,
+        ClientId: o.oidc.clientId,
+        Scope: o.oidc.scope ?? "openid email profile",
+        SessionCookieName: ALB_COOKIE_PREFIX,
+        SessionTimeout: o.sessionHours * 3600,
+        OnUnauthenticatedRequest: onUnauthenticated,
+      },
+    },
+    { Type: "forward", Order: 2, TargetGroupArn: "TargetGroup" },
+  ];
+  const deny = authForward("deny");
+  const auth = authForward("authenticate");
+  const listeners: CanonicalAlbListener[] = [
+    {
+      port: 80,
+      protocol: "HTTP",
+      rules: [
+        normalizeAlbRule("default", [], [{ Type: "redirect", RedirectConfig: { Protocol: "HTTPS", Port: "443", StatusCode: "HTTP_301" } }]),
+      ],
+    },
+    {
+      port: 443,
+      protocol: "HTTPS",
+      sslPolicy: ALB_SSL_POLICY,
+      rules: [
+        normalizeAlbRule(
+          "1",
+          [{ Field: "http-header", HttpHeaderConfig: { HttpHeaderName: "X-Forwarded-Host", Values: ["?*"] } }],
+          [{ Type: "fixed-response", FixedResponseConfig: { StatusCode: "400", ContentType: "text/plain", MessageBody: "Bad request" } }]
+        ),
+        normalizeAlbRule(
+          "10",
+          [
+            host,
+            { Field: "path-pattern", PathPatternConfig: { Values: [SIGNED_OUT_AT] } },
+            { Field: "http-request-method", HttpRequestMethodConfig: { Values: ["GET", "HEAD"] } },
+          ],
+          [
+            {
+              Type: "fixed-response",
+              FixedResponseConfig: { StatusCode: "200", ContentType: "text/html", MessageBody: SIGNED_OUT_HTML },
+            },
+          ]
+        ),
+        normalizeAlbRule(
+          "20",
+          [host, { Field: "path-pattern", PathPatternConfig: { Values: ["/api/*", "/mcp*", "/llms.txt", "/d/*/files/*"] } }],
+          deny
+        ),
+        normalizeAlbRule(
+          "21",
+          [host, { Field: "http-header", HttpHeaderConfig: { HttpHeaderName: "Upgrade", Values: ["websocket"] } }],
+          deny
+        ),
+        normalizeAlbRule(
+          "22",
+          [host, { Field: "http-request-method", HttpRequestMethodConfig: { Values: ["POST", "PUT", "PATCH", "DELETE"] } }],
+          deny
+        ),
+        normalizeAlbRule("30", [host], auth),
+        normalizeAlbRule(
+          "default",
+          [],
+          [{ Type: "fixed-response", FixedResponseConfig: { StatusCode: "404", ContentType: "text/plain", MessageBody: "Not found" } }]
+        ),
+      ],
+    },
+  ];
   return formatCanonicalAlb(listeners);
 }
 
@@ -306,7 +382,7 @@ export function canonicalAlbFromAws(
  * Writes the per-deployment audit bundle for `shape` into `.erga/aws/<stack>-audit/`.
  * Every deployed CloudFront Function is written verbatim alongside `SHA256SUMS` and `manifest.json`.
  */
-export function writeAuditBundle(dir: string, shape: AwsShape, region: string): AuditManifest {
+export function writeAuditBundle(dir: string, shape: AwsAuditShape, region: string): AuditManifest {
   const outDir = auditDir(dir, shape.stack);
   const units: AuditUnit[] = [];
   const contents: Record<string, string> = {};
@@ -330,7 +406,7 @@ export function writeAuditBundle(dir: string, shape: AwsShape, region: string): 
     });
   };
 
-  addUnit("GatePages.js", shape.edge.pagesFunction, {
+  addUnit("GatePages.js", shape.pagesFunction, {
     kind: "cloudfront-function",
     logicalId: "GatePages",
     name: `${shape.stack}-pages`,
@@ -338,7 +414,7 @@ export function writeAuditBundle(dir: string, shape: AwsShape, region: string): 
     region,
   });
 
-  addUnit("GatePagesSw.js", shape.edge.pagesSwFunction, {
+  addUnit("GatePagesSw.js", shape.pagesSwFunction, {
     kind: "cloudfront-function",
     logicalId: "GatePagesSw",
     name: `${shape.stack}-pages-sw`,
@@ -346,8 +422,8 @@ export function writeAuditBundle(dir: string, shape: AwsShape, region: string): 
     region,
   });
 
-  if (shape.privateAgent) {
-    addUnit("erga-private-agent.conf", privateAgentNginxConf(shape.privateAgent.host), {
+  if (shape.privateAgentHost) {
+    addUnit("erga-private-agent.conf", privateAgentNginxConf(shape.privateAgentHost), {
       kind: "ec2-file",
       logicalId: "PrivateAgentNginx",
       name: PRIVATE_AGENT_CONF,
@@ -356,8 +432,7 @@ export function writeAuditBundle(dir: string, shape: AwsShape, region: string): 
     });
   }
 
-  const resources = (stackTemplate(shape) as { Resources: Record<string, any> }).Resources;
-  addUnit("Firewall.json", canonicalFirewallFromTemplate(resources), {
+  addUnit("Firewall.json", canonicalFirewallFor(!!shape.privateAgentHost), {
     kind: "ec2-firewall",
     logicalId: "Firewall",
     name: "Firewall",
@@ -365,15 +440,13 @@ export function writeAuditBundle(dir: string, shape: AwsShape, region: string): 
     region,
   });
 
-  if (shape.edge.kind == "alb") {
-    addUnit("AlbListeners.json", canonicalAlbFromTemplate(resources), {
-      kind: "alb-listeners",
-      logicalId: "AlbListeners",
-      name: "Alb",
-      stack: shape.stack,
-      region,
-    });
-  }
+  addUnit("AlbListeners.json", canonicalAlbFor({ app: shape.app, oidc: shape.oidc, sessionHours: shape.sessionHours }), {
+    kind: "alb-listeners",
+    logicalId: "AlbListeners",
+    name: "Alb",
+    stack: shape.stack,
+    region,
+  });
 
   const files: Record<string, string> = {};
   for (const name of Object.keys(contents).sort()) files[name] = sha256Hex(contents[name]);
@@ -383,9 +456,9 @@ export function writeAuditBundle(dir: string, shape: AwsShape, region: string): 
   const manifest: AuditManifest = {
     version: 1,
     stack: shape.stack,
-    host: shape.domains.app,
+    host: shape.app,
     region,
-    front: shape.edge.kind == "alb" ? "alb" : "cloudfront",
+    front: "alb",
     bundleHash,
     units,
     files,
@@ -494,31 +567,81 @@ export function compareAuditBundle(bundleDir: string, liveCode: Record<string, s
   };
 }
 
+/** Resolves logical IDs (Firewall, Alb, AlbFirewall, TargetGroup, PrivateNlbFirewall) directly from EC2, ELBv2, and resource tags. */
+async function resolveAwsResources(
+  mainAws: Aws,
+  stack: string,
+  machine?: string,
+  albArnHint?: string
+): Promise<{ logicalToPhysical: Map<string, string>; physicalToLogical: Map<string, string> }> {
+  const logicalToPhysical = new Map<string, string>();
+  const physicalToLogical = new Map<string, string>();
+  const add = (logical: string, physical?: string | null) => {
+    if (!physical) return;
+    logicalToPhysical.set(logical, physical);
+    physicalToLogical.set(physical, logical);
+  };
+  const [inst, albDesc, tgDesc, privSg] = await Promise.all([
+    machine
+      ? orNull(
+          mainAws<{ Reservations?: { Instances?: { SecurityGroups?: { GroupId: string }[] }[] }[] }>(
+            "ec2",
+            "describe-instances",
+            "--instance-ids",
+            machine
+          )
+        )
+      : Promise.resolve(null),
+    albArnHint
+      ? orNull(
+          mainAws<{ LoadBalancers?: { LoadBalancerArn: string; SecurityGroups?: string[] }[] }>(
+            "elbv2",
+            "describe-load-balancers",
+            "--load-balancer-arns",
+            albArnHint
+          )
+        )
+      : Promise.resolve(null),
+    albArnHint
+      ? orNull(
+          mainAws<{ TargetGroups?: { TargetGroupArn: string }[] }>("elbv2", "describe-target-groups", "--load-balancer-arn", albArnHint)
+        )
+      : Promise.resolve(null),
+    orNull(
+      mainAws<{ SecurityGroups?: { GroupId: string }[] }>(
+        "ec2",
+        "describe-security-groups",
+        "--filters",
+        `Name=tag:erga,Values=${stack}`,
+        `Name=tag:Name,Values=${stack}-private-nlb`
+      )
+    ),
+  ]);
+  add("Firewall", inst?.Reservations?.[0]?.Instances?.[0]?.SecurityGroups?.[0]?.GroupId);
+  const lb = albDesc?.LoadBalancers?.[0];
+  add("Alb", lb?.LoadBalancerArn);
+  add("AlbFirewall", lb?.SecurityGroups?.[0]);
+  add("TargetGroup", tgDesc?.TargetGroups?.[0]?.TargetGroupArn);
+  add("PrivateNlbFirewall", privSg?.SecurityGroups?.[0]?.GroupId);
+  return { logicalToPhysical, physicalToLogical };
+}
+
 /** Fetches live deployed state for every unit in `manifest` (CloudFront LIVE functions, EC2 nginx, Firewall SG, and ALB listeners/rules). */
 export async function readDeployedEdgeCode(
   mainAws: Aws,
   edgeAws: Aws,
   manifest: AuditManifest,
-  machine?: string
+  machine?: string,
+  albArnHint?: string
 ): Promise<Record<string, string | null>> {
   const live: Record<string, string | null> = {};
-  const needsStack = manifest.units.some((u) => u.kind == "ec2-firewall" || u.kind == "alb-listeners");
+  const needsResources = manifest.units.some((u) => u.kind == "ec2-firewall" || u.kind == "alb-listeners");
   const tmp = mkdtempSync(join(tmpdir(), "erga-audit-live-"));
   try {
-    const stackResP = needsStack
-      ? mainAws<{ StackResources?: { LogicalResourceId: string; PhysicalResourceId: string }[] }>(
-          "cloudformation",
-          "describe-stack-resources",
-          "--stack-name",
-          manifest.stack
-        ).catch((e: Error) => {
-          if (/does not exist|ValidationError/i.test(e.message)) return null;
-          throw e;
-        })
-      : Promise.resolve(null);
+    const resourcesP = needsResources ? resolveAwsResources(mainAws, manifest.stack, machine, albArnHint) : Promise.resolve(null);
 
     const directUnits = manifest.units.filter((u) => u.kind == "cloudfront-function" || u.kind == "ec2-file");
-    const stackUnits = manifest.units.filter((u) => u.kind == "ec2-firewall" || u.kind == "alb-listeners");
+    const infraUnits = manifest.units.filter((u) => u.kind == "ec2-firewall" || u.kind == "alb-listeners");
 
     const fetchDirect = Promise.all(
       directUnits.map(async (unit) => {
@@ -543,15 +666,11 @@ export async function readDeployedEdgeCode(
       })
     );
 
-    const fetchStack = stackResP.then(async (stackRes) => {
-      const logicalToPhysical = new Map<string, string>();
-      const physicalToLogical = new Map<string, string>();
-      for (const r of stackRes?.StackResources ?? []) {
-        logicalToPhysical.set(r.LogicalResourceId, r.PhysicalResourceId);
-        physicalToLogical.set(r.PhysicalResourceId, r.LogicalResourceId);
-      }
+    const fetchInfra = resourcesP.then(async (resolved) => {
+      const logicalToPhysical = resolved?.logicalToPhysical ?? new Map<string, string>();
+      const physicalToLogical = resolved?.physicalToLogical ?? new Map<string, string>();
       await Promise.all(
-        stackUnits.map(async (unit) => {
+        infraUnits.map(async (unit) => {
           if (unit.kind == "ec2-firewall") {
             const groupId = logicalToPhysical.get(unit.name!);
             if (!groupId) {
@@ -602,7 +721,7 @@ export async function readDeployedEdgeCode(
       );
     });
 
-    await Promise.all([fetchDirect, fetchStack]);
+    await Promise.all([fetchDirect, fetchInfra]);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
@@ -687,21 +806,31 @@ export function parseAlbIdleTimeout(attrs?: readonly { Key: string; Value: strin
   return raw != null && /^\d+$/.test(raw) ? Number(raw) : null;
 }
 
+const albSignerOf = (entry: AwsEntry): string | undefined => {
+  try {
+    const s = JSON.parse(entry.vars.SSO || "null")?.alb?.signer;
+    return typeof s == "string" && s ? s : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
 /** Reads everything the audit checks for `entry` (only reads: AWS, the machine, GitHub, DNS, the front door). */
 export async function readObserved(entry: AwsEntry, mainAws: Aws, probes: FrontProbe[], outside: AuditOutside): Promise<Observed> {
   const param = (name: string) =>
     orNull(mainAws<{ Parameter: { Value: string } }>("ssm", "get-parameter", "--name", name).then((r) => r?.Parameter.Value ?? null));
   const liveP = param(liveParam(entry.aws.stack));
-  const albArnP = orNull(
-    mainAws<{ StackResources?: { LogicalResourceId: string; PhysicalResourceId: string }[] }>(
-      "cloudformation",
-      "describe-stack-resources",
-      "--stack-name",
-      entry.aws.stack,
-      "--logical-resource-id",
-      "Alb"
-    ).then((r) => r?.StackResources?.[0]?.PhysicalResourceId ?? null)
-  );
+  const signerHint = albSignerOf(entry);
+  const albArnP = signerHint
+    ? orNull(
+        mainAws<{ LoadBalancers?: { LoadBalancerArn: string }[] }>(
+          "elbv2",
+          "describe-load-balancers",
+          "--load-balancer-arns",
+          signerHint
+        ).then((r) => r?.LoadBalancers?.[0]?.LoadBalancerArn ?? null)
+      )
+    : Promise.resolve(null);
   const [live, github, gateInstalled, machine, params, albArn, albIdleTimeoutSeconds, publicIp, privateHostAddresses, front] =
     await Promise.all([
       liveP,
@@ -746,7 +875,7 @@ export async function readObserved(entry: AwsEntry, mainAws: Aws, probes: FrontP
   return { live, gateInstalled, machine, github, params, albArn, albIdleTimeoutSeconds, publicIp, privateHostAddresses, front };
 }
 
-/** The setup bundle's comparison as facts: each unit's sha-256 beside the live one's, and the bundle's own integrity. */
+/** The audit bundle's comparison as facts: each unit's sha-256 beside the live one's, and the bundle's own integrity. */
 export function bundleFacts(res: AuditCheckResult, manifest: AuditManifest | null, live: Record<string, string | null>): Fact[] {
   const facts: Fact[] = [];
   const intact = res.localErrors.length ? res.localErrors.join("; ") : "intact";
@@ -761,7 +890,7 @@ export function bundleFacts(res: AuditCheckResult, manifest: AuditManifest | nul
   return facts;
 }
 
-/** The load balancer's sign-in (its authorization endpoint), from the setup bundle's canonical listener rules. */
+/** The load balancer's sign-in (its authorization endpoint), from the audit bundle's canonical listener rules. */
 export function signInAtOf(bundleDir: string): string | null {
   try {
     const alb = JSON.parse(readFileSync(join(bundleDir, "AlbListeners.json"), "utf8")) as {
@@ -781,7 +910,7 @@ export interface AuditRun {
   liveEdge: Record<string, string | null>;
 }
 
-/** The whole audit of one AWS instance, from its entry and the setup bundle under `dir`: every fact, and whether all hold. */
+/** The whole audit of one AWS instance, from its entry and the audit bundle under `dir`: every fact, and whether all hold. */
 export async function auditInstance(
   entry: AwsEntry,
   dir: string,
@@ -797,7 +926,7 @@ export async function auditInstance(
   const signInAt = signInAtOf(bDir);
   const probes = frontProbes(entry, onAlb(entry), signInAt);
   const [liveEdge, observed] = await Promise.all([
-    manifest ? readDeployedEdgeCode(mainAws, edgeAws, manifest, entry.aws.machine) : Promise.resolve({}),
+    manifest ? readDeployedEdgeCode(mainAws, edgeAws, manifest, entry.aws.machine, albSignerOf(entry)) : Promise.resolve({}),
     readObserved(entry, mainAws, probes, outside),
   ]);
   const facts = judge(entry, observed, bundleFacts(compareAuditBundle(bDir, liveEdge), manifest, liveEdge), signInAt);
@@ -815,14 +944,14 @@ What it proves, at the moment it ran:
 - code: the deploy record, the machine's list of loads and the server's health answer name the same commit, and every
   file the machine loaded (server module, assets, migrations, config) is GitHub's own build of that commit
   (ghcr.io, .github/workflows/release.yml). release-machine.sha256 and release-github.sha256 list both sides.
-- edge: the documents' CloudFront Functions and the private agent's nginx conf are byte for byte the setup bundle
-  (setup/), and the edge build setup installed is the one the running release was built with.
+- edge: the documents' CloudFront Functions and the private agent's nginx conf are byte for byte the audit bundle
+  (setup/), and the edge build Terraform installed is the one the running release was built with.
 - settings: every plain setting the server runs with is what the instance's entry deploys; Parameter Store holds only
   secrets (names and types only here, never values); on company sign-in, external agents are off, the server trusts
-  only this stack's load balancer, and OAuth redirects exist only with the private agent host.
-- network: the machine's firewall and the load balancer's listener rules equal the stack's template; the load
-  balancer's idle timeout stays below celld's 30 s keep-alive; the machine has no public address; the private agent
-  host has no public DNS answer.
+  only this deployment's load balancer, and OAuth redirects exist only with the private agent host.
+- network: the machine's firewall and the load balancer's listener rules equal the Terraform module's canonical spec;
+  the load balancer's idle timeout stays below celld's 30 s keep-alive; the machine has no public address; the private
+  agent host has no public DNS answer.
 - front: requests with no sign-in from the auditor's network: agent and API paths are refused, pages go to the
   organization's sign-in, a forged host header is refused, plain HTTP goes to HTTPS.
 
@@ -833,7 +962,7 @@ What it does not prove:
 - Anything after it ran, or anything AWS's own control plane hides from read-only calls.
 `;
 
-/** Writes the evidence of one audit into `out` (a new folder): the facts, both sides of the release, the live edge units, the setup bundle, SHA256SUMS. */
+/** Writes the evidence of one audit into `out` (a new folder): the facts, both sides of the release, the live edge units, the audit bundle, SHA256SUMS. */
 export function writeEvidence(out: string, entry: AwsEntry, run: AuditRun, bundleDir: string, at: Date): string {
   const files: Record<string, string> = {};
   const settings = (() => {

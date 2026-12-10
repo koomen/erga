@@ -2,8 +2,8 @@
 //   1. `deploy.verify.config`: localOf validation matrix (including non-object JSON like "null"), hostsOf, siteOf,
 //      readLocal, tokenOf (0600 permission & empty checks), and dedicatedEnv.
 //   2. `deploy.verify.suite`: differential real-vs-toy for stepAfter/resultOf (with Arbitrary) plus units, hostsOf,
-//      neededBy, readiness, tally, matrix, unitOfName, leftOf, inTheWay, commandOf, took, and headline.
-//   3. `deploy.verify.prereqs`: SAFARI / framesKeepCookies boundary matrix and decide() across all 15 prerequisites
+//      neededBy, readiness, tally, matrix, unitOfName, leftOf, commandOf, took, and headline.
+//   3. `deploy.verify.prereqs`: SAFARI / framesKeepCookies boundary matrix and decide() across all 12 prerequisites
 //      in dedicated, shared, cf-login, and failing states.
 // Imported by dev/oracles/deploy/deploy-verify-safe.oracle.test.ts.
 
@@ -29,7 +29,6 @@ import {
   commandOf,
   headline,
   hostsOf as suiteHostsOf,
-  inTheWay,
   type KeptUnits,
   type Left,
   leftOf,
@@ -75,14 +74,6 @@ function makeBaseJson(over: Record<string, unknown> = {}): string {
       shared: false,
       ...(over.cloudflare as Record<string, unknown> | undefined),
     },
-    aws: {
-      profile: "verify",
-      account: AWS_ACC,
-      shell: "aws.verify-shell.example",
-      content: "aws.verify-pages.example.net",
-      shared: false,
-      ...(over.aws as Record<string, unknown> | undefined),
-    },
     refuse: over.refuse ?? ["Prod.Example.Org"],
   });
 }
@@ -101,13 +92,8 @@ function runConfigScenario(scenario: ConfigScenario): string[] {
     );
 
     // Shared + cf login
-    const okShared = localOf(makeBaseJson({ cloudflare: { shared: true, login: "cf" }, aws: { shared: true } }), []);
-    checkEq(
-      bad,
-      "shared-cf-login-ok",
-      [okShared.problem, okShared.cloudflare.shared, okShared.cloudflare.login, okShared.aws.shared],
-      [null, true, "cf", true]
-    );
+    const okShared = localOf(makeBaseJson({ cloudflare: { shared: true, login: "cf" } }), []);
+    checkEq(bad, "shared-cf-login-ok", [okShared.problem, okShared.cloudflare.shared, okShared.cloudflare.login], [null, true, "cf"]);
 
     // Null text, bad JSON, AND non-object JSON ("null", "[]", "123") MUST NOT crash!
     checkEq(bad, "null-text-missing-cf", localOf(null, []).problem?.includes("not set"), true);
@@ -126,17 +112,10 @@ function runConfigScenario(scenario: ConfigScenario): string[] {
     checkEq(bad, "missing-only-account", localOf(makeBaseJson({ cloudflare: { account: "" } }), []).problem?.includes("not set"), true);
     checkEq(bad, "missing-only-shell", localOf(makeBaseJson({ cloudflare: { shell: "" } }), []).problem?.includes("not set"), true);
     checkEq(bad, "missing-only-content", localOf(makeBaseJson({ cloudflare: { content: "" } }), []).problem?.includes("not set"), true);
-    checkEq(
-      bad,
-      "partial-aws-zones-not-same-site",
-      localOf(makeBaseJson({ aws: { shell: "a.verify-shell.example", content: "" } }), []).problem,
-      null
-    );
 
-    // Account, shared, login, team, AWS account/profile, default profile, zoneProblem, same-site refusals
+    // Account, shared, login, team, zoneProblem, same-site refusals
     checkEq(bad, "bad-cf-account", localOf(makeBaseJson({ cloudflare: { account: "xyz" } }), []).problem?.includes("32 hex"), true);
     checkEq(bad, "non-bool-cf-shared", localOf(makeBaseJson({ cloudflare: { shared: "yes" } }), []).problem, '"shared" is true or false.');
-    checkEq(bad, "non-bool-aws-shared", localOf(makeBaseJson({ aws: { shared: 1 } }), []).problem, '"shared" is true or false.');
     checkEq(bad, "bad-login", localOf(makeBaseJson({ cloudflare: { login: "other" } }), []).problem?.includes('"cf"'), true);
     checkEq(
       bad,
@@ -146,14 +125,6 @@ function runConfigScenario(scenario: ConfigScenario): string[] {
     );
     checkEq(bad, "bad-team-upper", localOf(makeBaseJson({ cloudflare: { team: "Bad" } }), []).problem?.includes("Zero Trust"), true);
     checkEq(bad, "single-char-team-ok", localOf(makeBaseJson({ cloudflare: { team: "a" } }), []).problem, null);
-    checkEq(bad, "bad-aws-account", localOf(makeBaseJson({ aws: { account: "12345" } }), []).problem?.includes("12 digits"), true);
-    checkEq(bad, "bad-aws-profile", localOf(makeBaseJson({ aws: { profile: "bad space" } }), []).problem?.includes("profile"), true);
-    checkEq(
-      bad,
-      "default-aws-profile-refused",
-      localOf(makeBaseJson({ aws: { profile: "default" } }), []).problem?.includes('"default"'),
-      true
-    );
     checkEq(
       bad,
       "refused-zone-blocked",
@@ -165,12 +136,6 @@ function runConfigScenario(scenario: ConfigScenario): string[] {
       bad,
       "cf-same-site-blocked",
       localOf(makeBaseJson({ cloudflare: { shell: "a.verify.example", content: "b.verify.example" } }), []).problem?.includes("one site"),
-      true
-    );
-    checkEq(
-      bad,
-      "aws-same-site-blocked",
-      localOf(makeBaseJson({ aws: { shell: "a.verify.example", content: "b.verify.example" } }), []).problem?.includes("one site"),
       true
     );
     checkEq(bad, "site-of", [siteOf("a.b.example.com"), siteOf("example.com")], ["example.com", "example.com"]);
@@ -186,11 +151,8 @@ function runConfigScenario(scenario: ConfigScenario): string[] {
     const loaded = readLocal(dir, []);
     checkEq(bad, "read-valid-local", loaded.problem, null);
 
-    // dedicatedEnv never leaks token; omits AWS_PROFILE when profile empty
-    const envWithAws = dedicatedEnv(loaded);
-    const noAws = localOf(makeBaseJson({ aws: { profile: "", account: "", shell: "", content: "" } }), []);
-    checkEq(bad, "dedicated-env-with-aws", envWithAws, { CLOUDFLARE_ACCOUNT_ID: ACC, AWS_PROFILE: "verify" });
-    checkEq(bad, "dedicated-env-without-aws", dedicatedEnv(noAws), { CLOUDFLARE_ACCOUNT_ID: ACC });
+    // dedicatedEnv never leaks token
+    checkEq(bad, "dedicated-env", dedicatedEnv(loaded), { CLOUDFLARE_ACCOUNT_ID: ACC });
 
     // tokenOf file checks: missing -> loose perms (0644) refused -> empty refused -> 0600 ok
     const missingTok = tokenOf(dir, loaded);
@@ -277,7 +239,7 @@ defineOracle<{ scenario: ConfigScenario }, { scenario: ConfigScenario }, null>({
   law: {
     id: "deploy.verify.config.law",
     statement:
-      "localOf validates every verify.json field (including non-object JSON without throwing), refuses default AWS profile and same-site or overlapping test zones; tokenOf enforces 0600 permissions; dedicatedEnv omits tokens; hostsOf extracts all instance hosts.",
+      "localOf validates every verify.json field (including non-object JSON without throwing), refuses same-site or overlapping test zones; tokenOf enforces 0600 permissions; dedicatedEnv omits tokens; hostsOf extracts all instance hosts.",
     authority: "deploy/verify/config.ts",
   },
   histories: {
@@ -417,36 +379,6 @@ function runSuiteMatrixChecks(): string[] {
         true,
       ],
       [
-        "5",
-        "aws-sso",
-        "aws",
-        ["config", "aws", "aws-own", "aws-zones", "browsers", "token", "wrangler", "cloudflare", "workers-dev"],
-        [],
-        "AWS: two EC2 machines,",
-        "About $0.045 for",
-        true,
-      ],
-      [
-        "6",
-        "aws-oauth",
-        "aws",
-        ["config", "aws", "aws-own", "aws-zones", "browsers"],
-        [],
-        "AWS: two EC2 machines,",
-        "About $0.045 for",
-        true,
-      ],
-      [
-        "celld",
-        "aws-celld",
-        "aws",
-        ["config", "aws", "aws-own", "aws-zones", "browsers"],
-        [],
-        "AWS: two EC2 machines,",
-        "About $0.045 for",
-        true,
-      ],
-      [
         "deploys",
         "cf-deploys",
         "cloudflare",
@@ -458,7 +390,6 @@ function runSuiteMatrixChecks(): string[] {
       ],
     ]
   );
-  checkEq(bad, "aws-sso-vs-celld-cost-distinct", all[4].cost != all[5].cost && all[5].cost == all[6].cost, true);
   checkEq(
     bad,
     "browsers-and-needs",
@@ -469,14 +400,12 @@ function runSuiteMatrixChecks(): string[] {
     bad,
     "suite-hosts-of",
     [
-      suiteHostsOf("1", { shell: "s.example", content: "c.example.net" }, { shell: "as.example", content: "ac.example.net" }),
-      suiteHostsOf("deploys", { shell: "s.example", content: "c.example.net" }, { shell: "as.example", content: "ac.example.net" }),
-      suiteHostsOf("celld", { shell: "s.example", content: "c.example.net" }, { shell: "as.example", content: "ac.example.net" }),
+      suiteHostsOf("1", { shell: "s.example", content: "c.example.net" }),
+      suiteHostsOf("deploys", { shell: "s.example", content: "c.example.net" }),
     ],
     [
       ["s1.s.example", "*.c1.c.example.net"],
       ["s7.s.example", "*.c7.c.example.net"],
-      ["erga-verify-celld.as.example", "*.ac.example.net"],
     ]
   );
   checkEq(
@@ -486,7 +415,7 @@ function runSuiteMatrixChecks(): string[] {
     [["4"], ["safari"], []]
   );
 
-  // unitOfName, leftOf, inTheWay, tally, matrix, took
+  // unitOfName, leftOf, tally, matrix, took
   checkEq(
     bad,
     "unit-of-name",
@@ -495,18 +424,16 @@ function runSuiteMatrixChecks(): string[] {
       unitOfName("erga-verify-gate-2"),
       unitOfName("erga-verify-stub-3-open"),
       unitOfName("erga-verify-idp-4"),
-      unitOfName("erga-verify-celld-certs"),
       unitOfName("erga-verify-deploys-files"),
       unitOfName("erga-verify-7"),
       unitOfName("other"),
     ],
-    ["1", "2", "3", "4", "celld", "deploys", null, null]
+    ["1", "2", "3", "4", "deploys", null, null]
   );
 
   const leftList: Left[] = [
     { kind: "Worker", name: "erga-verify-1", unit: "1" },
     { kind: "Worker", name: "erga-verify-2", unit: "2" },
-    { kind: "Stack", name: "erga-verify-5-s", unit: "5" },
     { kind: "Worker", name: "erga-verify-orphan", unit: null },
   ];
   const kept1: KeptUnits = { "1": { since: "2026-12-09", hosts: ["s1.example"] } };
@@ -514,15 +441,9 @@ function runSuiteMatrixChecks(): string[] {
     bad,
     "left-of-filters-kept",
     leftOf(leftList, kept1).map((l) => l.name),
-    ["erga-verify-2", "erga-verify-5-s", "erga-verify-orphan"]
+    ["erga-verify-2", "erga-verify-orphan"]
   );
   const u1 = all.find((u) => u.id == "1")!;
-  const u5 = all.find((u) => u.id == "5")!;
-  const u6 = all.find((u) => u.id == "6")!;
-  checkEq(bad, "in-the-way-cf-empty", inTheWay(u1, leftList, kept1), []);
-  checkEq(bad, "in-the-way-aws-self-empty", inTheWay(u5, leftList, kept1), []);
-  checkEq(bad, "in-the-way-aws-other-blocks", inTheWay(u6, leftList, kept1), ["5"]);
-  checkEq(bad, "in-the-way-aws-kept-blocks", inTheWay(u5, [], { celld: { since: "t", hosts: [] } }), ["celld"]);
 
   const rows = [
     { check: "A", ok: true, note: "ok", browser: "chromium" },
@@ -554,9 +475,6 @@ function runSuiteMatrixChecks(): string[] {
     "workers-dev",
     "analytics",
     "access",
-    "aws",
-    "aws-own",
-    "aws-zones",
     "browsers",
     "safari-version",
     "safari-automation",
@@ -596,7 +514,7 @@ function runSuiteMatrixChecks(): string[] {
   });
   checkEq(bad, "cmd-unknown-setting", commandOf(["nope"], false, baseOpts), {
     at: "fail",
-    why: "No setting nope: 1, 2, 3, 4, 5, 6, celld, deploys, or all.",
+    why: "No setting nope: 1, 2, 3, 4, deploys, or all.",
     next: undefined,
   });
   checkEq(bad, "cmd-verb-no-name", commandOf(["remove"], false, baseOpts), {
@@ -641,10 +559,8 @@ function runSuiteMatrixChecks(): string[] {
       allMinusAccess.at == "run" && allMinusAccess.targets.length,
       allMinusAccess.at == "run" && allMinusAccess.notes[0]?.endsWith("It stays out."),
     ],
-    ["run", 7, true]
+    ["run", 4, true]
   );
-  const awsWay = commandOf(["6"], false, { ...baseOpts, kept: { "5": { since: "t", hosts: [] } } });
-  checkEq(bad, "cmd-aws-in-the-way-fails", [awsWay.at, awsWay.at == "fail" && awsWay.next], ["fail", "bun erga verify remove 5"]);
   const leftRef = commandOf(["2"], false, { ...baseOpts, left: leftList });
   checkEq(
     bad,
@@ -652,9 +568,7 @@ function runSuiteMatrixChecks(): string[] {
     [leftRef.at, leftRef.at == "fail" && leftRef.why.includes("erga-verify-2"), leftRef.at == "fail" && leftRef.next],
     ["fail", true, "bun erga verify remove 2"]
   );
-  const multiAws = commandOf(["5", "6"], true, baseOpts);
-  checkEq(bad, "cmd-keep-multi-aws-refuses", [multiAws.at, multiAws.at == "fail" && multiAws.why.includes("5, 6")], ["fail", true]);
-  checkEq(bad, "cmd-keep-one-aws-ok", commandOf(["5"], true, baseOpts).at, "keep");
+  checkEq(bad, "cmd-keep-one-ok", commandOf(["1"], true, baseOpts).at, "keep");
   const updAll = commandOf(["update", "all"], false, { ...baseOpts, kept: kept1 });
   checkEq(
     bad,
@@ -670,7 +584,7 @@ function runSuiteMatrixChecks(): string[] {
     bad,
     "headline-with-kept-and-left",
     headline(st, { "1": "passed", "2": "failed" }, kept1),
-    "Setup: 12 of 13 done. Settings: 7 of 8 ready, 1 passed. Kept: 1. 3 left in the accounts."
+    "Setup: 9 of 10 done. Settings: 4 of 5 ready, 1 passed. Kept: 1. 2 left in the accounts."
   );
   return bad;
 }
@@ -681,7 +595,7 @@ defineOracle<SuiteStepHistory, SuiteStepHistory, ReturnType<typeof runSuiteStep>
   law: {
     id: "deploy.verify.suite.law",
     statement:
-      "stepAfter/resultOf implement exact verify run/keep/update step progression and pass criteria; commandOf enforces option rules, kept/blocked/AWS-contention/leftover refusals, and multi-AWS keep guards; unitOfName, leftOf, inTheWay, tally, matrix, and headline stay exact.",
+      "stepAfter/resultOf implement exact verify run/keep/update step progression and pass criteria; commandOf enforces option rules, kept/blocked/leftover refusals; unitOfName, leftOf, tally, matrix, and headline stay exact.",
     authority: "deploy/verify/suite.ts",
   },
   arbitrary: Arbitrary.schema(SuiteStepHistorySchema),
@@ -798,7 +712,7 @@ const PrereqScenarioSchema = Schema.Literals(["allPassingDedicatedAndShared", "a
 type PrereqScenario = typeof PrereqScenarioSchema.Type;
 
 function makeHappyFacts(shared: boolean, login: "file" | "cf"): Facts {
-  const local = localOf(makeBaseJson({ cloudflare: { shared, ...(login == "cf" ? { login: "cf" } : {}) }, aws: { shared } }), []);
+  const local = localOf(makeBaseJson({ cloudflare: { shared, ...(login == "cf" ? { login: "cf" } : {}) } }), []);
   return {
     local,
     token: "",
@@ -824,12 +738,6 @@ function makeHappyFacts(shared: boolean, login: "file" | "cf"): Facts {
         apps: [],
         providers: [],
       },
-      aws: { account: AWS_ACC, stacks: ["erga-verify-celld"] },
-    },
-    aws: { why: "", region: "us-east-1" },
-    awsZones: {
-      "aws.verify-shell.example": { delegated: true },
-      "aws.verify-pages.example.net": { delegated: true },
     },
     browsers: { chromium: true, firefox: true, webkit: true },
     safari: { version: "26.2", automation: "", preview: true },
@@ -859,7 +767,7 @@ function runPrereqScenario(scenario: PrereqScenario): string[] {
     const dBy = Object.fromEntries(ded.map((p) => [p.id, p])) as Record<Id, Prereq>;
     checkEq(
       bad,
-      "all-15-done-dedicated",
+      "all-12-done-dedicated",
       ded.every((p) => p.done && p.todo == "" && p.title.length > 0 && p.detail.length > 0),
       true
     );
@@ -875,16 +783,13 @@ function runPrereqScenario(scenario: PrereqScenario): string[] {
         dBy["workers-dev"].detail,
         dBy.analytics.detail,
         dBy.access.detail,
-        dBy.aws.detail,
-        dBy["aws-own"].detail,
-        dBy["aws-zones"].detail,
         dBy.browsers.detail,
         dBy["safari-version"].detail,
         dBy["safari-automation"].detail,
         dBy["safari-preview"].detail,
       ],
       [
-        "Cloudflare ...aaaaaa: shells under verify-shell.example, other-site content under verify-pages.example.net, the team verify-team. AWS ...9012 (profile verify): apps under aws.verify-shell.example, pages on aws.verify-pages.example.net.",
+        "Cloudflare ...aaaaaa: shells under verify-shell.example, other-site content under verify-pages.example.net, the team verify-team.",
         "The token is in .erga/verify-cloudflare.token, a file of this user's only.",
         "wrangler is signed in with the token.",
         "The token reaches only ...aaaaaa. Its Workers, the DNS records and routes of verify-shell.example and verify-pages.example.net, and the team verify-team's Access applications are all the suite's.",
@@ -892,9 +797,6 @@ function runPrereqScenario(scenario: PrereqScenario): string[] {
         "The test issuer answers on verify-sub.workers.dev.",
         "No automatic setup on the test zones.",
         "The team verify-team: the token may make Access applications and policies.",
-        "Profile verify: account ...9012. Its region is us-east-1; the runs' stacks go to us-east-1.",
-        "Each stack in us-east-1 is the suite's.",
-        "aws.verify-shell.example and aws.verify-pages.example.net: public zones of the account. The certificates' checks and the apps' names go there.",
         "All three are installed.",
         "Safari 26.2 on macOS 26.2.",
         "safaridriver makes a session.",
@@ -905,7 +807,7 @@ function runPrereqScenario(scenario: PrereqScenario): string[] {
     const sBy = Object.fromEntries(sh.map((p) => [p.id, p])) as Record<Id, Prereq>;
     checkEq(
       bad,
-      "all-15-done-shared-cf",
+      "all-12-done-shared-cf",
       sh.every((p) => p.done && p.todo == ""),
       true
     );
@@ -919,11 +821,8 @@ function runPrereqScenario(scenario: PrereqScenario): string[] {
         sBy.cloudflare.title.includes("(a shared account)"),
         sBy.cloudflare.detail.includes("holds other work"),
         sBy.access.detail.includes("(shared:"),
-        sBy.aws.detail.includes("(shared:"),
-        sBy["aws-own"].title.includes("(a shared account)"),
-        sBy["aws-own"].detail.includes("holds other work"),
       ],
-      [true, "The cf CLI's login, as the suite's Cloudflare API token", true, true, true, true, true, true, true]
+      [true, "The cf CLI's login, as the suite's Cloudflare API token", true, true, true, true]
     );
     return bad;
   }
@@ -949,10 +848,7 @@ function runPrereqScenario(scenario: PrereqScenario): string[] {
         apps: null,
         providers: null,
       },
-      aws: { account: null, stacks: null },
     },
-    aws: { why: "not signed in", region: "" },
-    awsZones: {},
     browsers: { chromium: true, firefox: false, webkit: false },
     safari: { version: "", automation: "no safaridriver", preview: false },
     system: "15.0",
@@ -961,7 +857,7 @@ function runPrereqScenario(scenario: PrereqScenario): string[] {
   const r1By = Object.fromEntries(r1.map((p) => [p.id, p])) as Record<Id, Prereq>;
   checkEq(
     bad,
-    "all-15-failing",
+    "all-12-failing",
     r1.every((p) => !p.done && p.todo.length > 0),
     true
   );
@@ -977,9 +873,6 @@ function runPrereqScenario(scenario: PrereqScenario): string[] {
       r1By.analytics.detail,
       r1By.analytics.todo.includes("each test zone"),
       r1By.access.detail,
-      r1By.aws.detail,
-      r1By["aws-own"].detail,
-      r1By["aws-zones"].detail,
       r1By.browsers.detail,
       r1By.browsers.todo,
       r1By["safari-version"].detail,
@@ -995,9 +888,6 @@ function runPrereqScenario(scenario: PrereqScenario): string[] {
       "Not read: the token sees no zone, or can't read Web Analytics.",
       true,
       "No team is named.",
-      "No AWS account and profile are named.",
-      "Not read: the AWS CLI does not reach the account.",
-      "No Route 53 zones are named.",
       "Not installed: firefox, webkit.",
       "bunx playwright-core install firefox webkit",
       "Safari is not installed.",
@@ -1006,7 +896,7 @@ function runPrereqScenario(scenario: PrereqScenario): string[] {
     ]
   );
 
-  // Partial failure details: inactive zone, SSL off, analytics on, access false, wrong team, foreign worker & stack, wrong AWS account, undelegated Route53, old Safari, wrangler failed
+  // Partial failure details: inactive zone, SSL off, analytics on, access false, wrong team, foreign worker, old Safari, wrangler failed
   const f2 = makeHappyFacts(false, "file");
   f2.wrangler = "Not logged in";
   f2.zones["verify-shell.example"] = { id: "z1", account: ACC, active: false, ssl: false, analytics: true };
@@ -1014,10 +904,6 @@ function runPrereqScenario(scenario: PrereqScenario): string[] {
   f2.access = false;
   f2.held.cloudflare.workers = ["prod-app"];
   f2.held.cloudflare.team = "other-team";
-  f2.held.aws.account = "999999999999";
-  f2.held.aws.stacks = ["prod-stack"];
-  f2.awsZones["aws.verify-shell.example"] = { delegated: false };
-  f2.awsZones["aws.verify-pages.example.net"] = null;
   f2.safari = { version: "26.1", automation: "", preview: false };
   f2.system = "";
   const r2 = decide(f2);
@@ -1036,14 +922,6 @@ function runPrereqScenario(scenario: PrereqScenario): string[] {
   checkEq(bad, "analytics-unread-when-zone-null", [byId.analytics.done, byId.analytics.detail.includes("Not read")], [false, true]);
   checkEq(bad, "access-wrong-team", [byId.access.done, byId.access.detail], [false, "The account's team is other-team, not verify-team."]);
   checkEq(bad, "cloudflare-foreign-worker", [byId.cloudflare.done, byId.cloudflare.detail.includes("prod-app")], [false, true]);
-  checkEq(bad, "aws-wrong-account", [byId.aws.done, byId.aws.detail], [false, "Profile verify reaches the account ...9999, not ...9012."]);
-  checkEq(bad, "aws-foreign-stack", [byId["aws-own"].done, byId["aws-own"].detail.includes("prod-stack")], [false, true]);
-  checkEq(
-    bad,
-    "aws-zones-undelegated-and-missing",
-    [byId["aws-zones"].done, byId["aws-zones"].detail.includes("NS records"), byId["aws-zones"].detail.includes("no public Route 53 zone")],
-    [false, true, true]
-  );
   checkEq(
     bad,
     "old-safari-fails-version",
@@ -1054,11 +932,10 @@ function runPrereqScenario(scenario: PrereqScenario): string[] {
     [false, true]
   );
 
-  // Analytics automatic setup on + access denied / null on matching team + AWS error + shared cf-login todos
+  // Analytics automatic setup on + access denied / null on matching team + shared cf-login todos
   const f3 = makeHappyFacts(false, "file");
   f3.zones["verify-shell.example"]!.analytics = true;
   f3.access = false;
-  f3.aws.why = "SSO expired";
   const r3 = Object.fromEntries(decide(f3).map((p) => [p.id, p])) as Record<Id, Prereq>;
   checkEq(
     bad,
@@ -1067,22 +944,13 @@ function runPrereqScenario(scenario: PrereqScenario): string[] {
     [false, "Automatic setup is on for verify-shell.example: it adds a script to each page, and invariant 4 fails.", true]
   );
   checkEq(bad, "access-false-detected", [r3.access.done, r3.access.detail], [false, "The token may not edit Access."]);
-  checkEq(
-    bad,
-    "aws-zones-not-read-on-aws-why",
-    [r3["aws-zones"].done, r3["aws-zones"].detail],
-    [false, "Not read: the AWS CLI does not reach the account."]
-  );
   f3.access = null;
   const r3Null = Object.fromEntries(decide(f3).map((p) => [p.id, p])) as Record<Id, Prereq>;
   checkEq(bad, "access-null-not-asked", r3Null.access.detail.includes("Not asked"), true);
 
-  // Shared account with no team named, cf login todos, no AWS named
+  // Shared account with no team named, cf login todos
   const f4 = makeHappyFacts(true, "cf");
-  f4.local = localOf(
-    makeBaseJson({ cloudflare: { shared: true, login: "cf", team: "" }, aws: { profile: "", account: "", shell: "", content: "" } }),
-    []
-  );
+  f4.local = localOf(makeBaseJson({ cloudflare: { shared: true, login: "cf", team: "" } }), []);
   f4.token = "no cf login";
   f4.wrangler = "";
   const r4 = Object.fromEntries(decide(f4).map((p) => [p.id, p])) as Record<Id, Prereq>;
@@ -1090,7 +958,6 @@ function runPrereqScenario(scenario: PrereqScenario): string[] {
     bad,
     "shared-no-team-and-cf-todos",
     [
-      r4.config.detail.includes("No AWS account is named."),
       r4.token.todo,
       r4.wrangler.todo,
       r4.cloudflare.todo.includes("Move anything that the suite did not make out of the two test zones"),
@@ -1098,7 +965,6 @@ function runPrereqScenario(scenario: PrereqScenario): string[] {
       r4.access.todo.includes("Setting 4 needs a dedicated account"),
     ],
     [
-      true,
       "bunx cf auth login",
       "bunx cf auth login",
       true,
@@ -1115,7 +981,7 @@ defineOracle<{ scenario: PrereqScenario }, { scenario: PrereqScenario }, null>({
   law: {
     id: "deploy.verify.prereqs.law",
     statement:
-      "framesKeepCookies enforces Safari >= 26.2 AND macOS >= 26.2; decide() accurately classifies all 15 verify prerequisites across dedicated, shared, cf-login, foreign-resource, zone-delegation, analytics, Access, and browser states.",
+      "framesKeepCookies enforces Safari >= 26.2 AND macOS >= 26.2; decide() accurately classifies all 12 verify prerequisites across dedicated, shared, cf-login, foreign-resource, analytics, Access, and browser states.",
     authority: "deploy/verify/prereqs.ts",
   },
   histories: {

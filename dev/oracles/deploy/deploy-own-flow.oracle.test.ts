@@ -49,11 +49,8 @@ const AccountSchema = Schema.Struct({
 });
 
 const FlowScenarioSchema = Schema.Struct({
-  where: Schema.Literals(["", "cloudflare", "aws"]),
+  where: Schema.Literals(["", "cloudflare"]),
   account: Schema.Literals(["", "acc1", "acc2", "Main"]),
-  profile: Schema.Literals(["", "default", "work"]),
-  region: Schema.Literals(["", "us-east-1"]),
-  egress: Schema.Literals(["nat-instance", "nat-gateway", "vpc-01/subnet-02"]),
   signIn: Schema.Literals(["", "sso"]),
   ssoKind: Schema.Literals(["none", "access", "oidc", "both"]),
   team: Schema.Literals(["", "acme"]),
@@ -72,7 +69,6 @@ const FlowScenarioSchema = Schema.Struct({
   givenPages: Schema.Boolean,
   givenAccount: Schema.Boolean,
   givenBranch: Schema.Boolean,
-  givenEgress: Schema.Boolean,
   branch: Schema.Literals(["main", "verify"]),
   keepAda: Schema.Boolean,
   loginState: Schema.Literals(["null", "fail", "ok"]),
@@ -104,7 +100,6 @@ function buildAnswersAndSeen(sc: FlowScenario): { answers: Answers; seen: Seen }
   if (sc.givenPages) given.push("pages");
   if (sc.givenAccount) given.push("account");
   if (sc.givenBranch) given.push("branch");
-  if (sc.givenEgress) given.push("egress");
 
   const useAccess = sc.ssoKind === "access" || sc.ssoKind === "both";
   const useOidc = sc.ssoKind === "oidc" || sc.ssoKind === "both";
@@ -113,9 +108,6 @@ function buildAnswersAndSeen(sc: FlowScenario): { answers: Answers; seen: Seen }
     ...noAnswers("erga.example.com"),
     where: sc.where,
     account: sc.account,
-    profile: sc.profile,
-    region: sc.region,
-    egress: sc.egress,
     branch: sc.branch,
     signIn: sc.signIn,
     team: sc.signIn === "sso" && useAccess ? sc.team : "",
@@ -187,7 +179,6 @@ function buildAnswersAndSeen(sc: FlowScenario): { answers: Answers; seen: Seen }
     choices,
     zones: ["example.com", "example-pages.com", "pages.example.com"],
     account: sc.choicesCount > 0 ? "acc1" : "",
-    region: "us-east-1",
     taken: sc.taken,
     adopt: sc.adopt,
     app: sc.app,
@@ -230,25 +221,19 @@ function buildAnswersAndSeen(sc: FlowScenario): { answers: Answers; seen: Seen }
 
 function classifyMissingLines(lines: readonly string[]): string[] {
   return lines.map((l) => {
-    if (l.startsWith("--host cloudflare or --host aws:")) return "where";
+    if (l.startsWith("--host cloudflare:")) return "where";
     if (l.startsWith("--team <name> (and optionally --aud")) return "sso-choice";
     if (l.startsWith("--team and --aud")) return "sso-both";
     if (l.startsWith("--team <name>:")) return "team";
     if (l.startsWith("For Cloudflare Access:")) return "access-steps";
     if (l.startsWith("--issuer <URL>:")) return "issuer";
     if (l.startsWith("--client <ID>:")) return "client";
-    if (l.startsWith("--recheck-hours on AWS SSO is 1 to ")) return "alb-recheck-hours";
     if (l.startsWith("--recheck-hours")) return "recheck-hours";
     if (l.startsWith("--logout-param")) return "logout-param-access";
-    if (l.startsWith("AWS SSO supports --agents off only")) return "alb-agents";
-    if (l.startsWith("AWS SSO uses Erga's own two-zone network")) return "alb-egress";
     if (l.startsWith("--agent-service-url <origin>:")) return "agent-service-url";
     if (l.includes("with --embedded-agent service only")) return "idle-agent-service";
-    if (l.includes("Route 53 domain")) return "aws-pages";
     if (l.includes("separate domain of the Cloudflare")) return "cf-pages";
     if (l.includes("with --sign-in sso only")) return "idle-sso";
-    if (l.includes("with --host cloudflare only")) return l.startsWith("--keep") ? "idle-keep" : "idle-cf";
-    if (l.includes("with --host aws only")) return "idle-aws";
     if (l.startsWith("--deploys cloud")) return "deploys";
     if (l.startsWith("--auto-deploy goes")) return "auto-local";
     return `other:${l}`;
@@ -344,23 +329,14 @@ function driveFlow(kind: "real" | "toy", sc: FlowScenario, observe: (cp: string,
     const acTxt = accountsText(cur, seen, "bun erga setup erga.example.com");
 
     observe("text_checks", {
-      planMatchesHost:
-        cur.where === "aws"
-          ? pt[0]!.includes("AWS account") && pt.some((l) => l.includes("AWS bills it"))
-          : pt[0]!.includes("Cloudflare account") && pt.some((l) => l.includes("$5 a month")),
-      checksMatch:
-        cur.where === "aws" ? chk[0]!.includes("Signed in to AWS") && chk[1]!.includes("Route 53") : chk[0] === "Signed in to Cloudflare",
+      planMatchesHost: pt[0]!.includes("Cloudflare account") && pt.some((l) => l.includes("$5 a month")),
+      checksMatch: chk[0] === "Signed in to Cloudflare",
       freeLineMatch: seen.live?.version ? chk.length === 2 : chk.length === 3 && chk[2] === "erga.example.com is free",
-      accNameOk:
-        cur.where === "aws"
-          ? accName === (seen.account || seen.choices.find((c) => c.id === cur.profile)?.name || "")
-          : accName === (seen.choices.find((c) => c.id === cur.account)?.name ?? cur.account),
+      accNameOk: accName === (seen.choices.find((c) => c.id === cur.account)?.name ?? cur.account),
       deploysMatch:
-        cur.deploys === "cloud" && cur.where === "aws"
-          ? dtNew.includes("Lambda function") && dtRuns.includes("Lambda function")
-          : cur.deploys === "cloud"
-            ? dtNew.includes("erga-example-com-deployer") && dtRuns.includes("its Deploy page")
-            : dtNew.includes("no deployer"),
+        cur.deploys === "cloud"
+          ? dtNew.includes("erga-example-com-deployer") && dtRuns.includes("its Deploy page")
+          : dtNew.includes("no deployer"),
       autoTextOk: atOff.includes("auto-deploy is off") && atRel.includes("vX.Y.Z") && atCom.includes(`commit of ${cur.branch}`),
       lacksTextOk:
         ltBoth === "no DNS record *.pages.example.com and no route *.pages.example.com/* to the Worker erga-example-com" &&
@@ -375,9 +351,6 @@ function driveFlow(kind: "real" | "toy", sc: FlowScenario, observe: (cp: string,
 const BASE_SC: FlowScenario = {
   where: "cloudflare",
   account: "acc1",
-  profile: "default",
-  region: "us-east-1",
-  egress: "nat-instance",
   signIn: "",
   ssoKind: "access",
   team: "",
@@ -396,7 +369,6 @@ const BASE_SC: FlowScenario = {
   givenPages: false,
   givenAccount: false,
   givenBranch: false,
-  givenEgress: false,
   branch: "main",
   keepAda: false,
   loginState: "ok",
@@ -582,22 +554,22 @@ defineOracle<FlowScenario, FlowScenario>({
         },
       },
       {
-        name: "deployer-install-cloud-aws",
+        name: "deployer-install-cloud-cf",
         enters: ["state:deployer"],
         history: {
           ...BASE_SC,
-          where: "aws",
           admin: true,
           deploys: "cloud",
           auto: "releases",
           deployer: false,
+          bound: false,
           pages: "example-pages.com",
         },
       },
       {
-        name: "stop-when-taken-and-aws-multi-profile",
+        name: "stop-when-taken-and-keep-without-admin",
         enters: ["state:stop"],
-        history: { ...BASE_SC, where: "aws", profile: "", choicesCount: 2, recheckHours: "336", keepAda: true, auto: "commits" },
+        history: { ...BASE_SC, taken: "other-worker", recheckHours: "336", keepAda: true, auto: "commits" },
       },
       {
         name: "autofill-accessAud-and-single-account",
@@ -616,14 +588,10 @@ defineOracle<FlowScenario, FlowScenario>({
         },
       },
       {
-        name: "idle-team-without-sso-and-aws-default-profile",
+        name: "idle-team-without-sso",
         enters: ["state:done"],
         history: {
           ...BASE_SC,
-          where: "aws",
-          profile: "",
-          region: "",
-          choicesCount: 0,
           admin: true,
           givenTeam: true,
           givenAccount: true,
@@ -752,7 +720,6 @@ defineOracle<FlowScenario, FlowScenario>({
 // ============================================================================
 
 const OpenDomainSchema = Schema.Struct({
-  where: Schema.Literals(["cloudflare", "aws"]),
   caseKind: Schema.Literals(["distinct-zone", "same-zone-parent", "unknown-zone"]),
   appSub: Schema.Literals(["app", "erga", "notes"]),
 });
@@ -777,7 +744,7 @@ defineOracle<OpenDomain, OpenDomain, { accepted: boolean }>({
   law: {
     id: "DEPLOY.DOMAIN.SEPARATE_ZONE_OPEN",
     statement:
-      "Open-mode setup (`pagesProblem`) accepts a distinct registrable domain in the account's zones and rejects same-zone or unowned domains on both Cloudflare and AWS.",
+      "Open-mode setup (`pagesProblem`) accepts a distinct registrable domain in the account's zones and rejects same-zone or unowned domains on Cloudflare.",
     authority: "deploy/own/plan.ts",
   },
   arbitrary: Arbitrary.schema(OpenDomainSchema),
@@ -787,23 +754,23 @@ defineOracle<OpenDomain, OpenDomain, { accepted: boolean }>({
     constructed: [
       {
         name: "distinct-zone-cf",
-        enters: ["distinct-zone", "cloudflare"],
-        build: () => ({ where: "cloudflare", caseKind: "distinct-zone", appSub: "app" }),
+        enters: ["distinct-zone"],
+        build: () => ({ caseKind: "distinct-zone", appSub: "app" }),
       },
       {
-        name: "same-zone-aws",
-        enters: ["same-zone-parent", "aws"],
-        build: () => ({ where: "aws", caseKind: "same-zone-parent", appSub: "erga" }),
+        name: "same-zone-cf",
+        enters: ["same-zone-parent"],
+        build: () => ({ caseKind: "same-zone-parent", appSub: "erga" }),
       },
       {
         name: "unknown-zone-cf",
-        enters: ["unknown-zone", "cloudflare"],
-        build: () => ({ where: "cloudflare", caseKind: "unknown-zone", appSub: "notes" }),
+        enters: ["unknown-zone"],
+        build: () => ({ caseKind: "unknown-zone", appSub: "notes" }),
       },
     ],
   },
-  states: ["distinct-zone", "same-zone-parent", "unknown-zone", "cloudflare", "aws"],
-  reached: (plan) => [plan.caseKind, plan.where],
+  states: ["distinct-zone", "same-zone-parent", "unknown-zone"],
+  reached: (plan) => [plan.caseKind],
   determinism: true,
   model: (plan) => {
     const c = domainCaseOf(plan);
@@ -815,7 +782,7 @@ defineOracle<OpenDomain, OpenDomain, { accepted: boolean }>({
       kind: "real",
       drive(plan, observe) {
         const c = domainCaseOf(plan);
-        const a = { ...noAnswers(c.appHost), where: plan.where, signIn: "" as const, pages: c.pages };
+        const a = { ...noAnswers(c.appHost), where: "cloudflare" as const, signIn: "" as const, pages: c.pages };
         const problem = pagesProblem(a, c.zones);
         observe("accepted", problem === null);
       },
@@ -840,7 +807,7 @@ defineOracle<OpenDomain, OpenDomain, { accepted: boolean }>({
     {
       name: "catches-same-zone-accepted",
       law: "DEPLOY.DOMAIN.SEPARATE_ZONE_OPEN",
-      history: "same-zone-aws",
+      history: "same-zone-cf",
       corrupt: (trace) => trace.map((o) => (o.checkpoint === "accepted" ? { ...o, value: true } : o)),
     },
     {
@@ -857,7 +824,6 @@ defineOracle<OpenDomain, OpenDomain, { accepted: boolean }>({
 // ============================================================================
 
 const DomainRuleSchema = Schema.Struct({
-  where: Schema.Literals(["cloudflare", "aws"]),
   signIn: Schema.Literals(["", "sso"]),
   suffixKind: Schema.Literals(["single-label", "multi-label-co-uk", "multi-label-com-au"]),
 });
@@ -889,7 +855,7 @@ defineOracle<DomainRule, DomainRule, DomainRuleObs>({
   law: {
     id: "DEPLOY.DOMAIN.SEPARATE_REGISTRABLE",
     statement:
-      "Setup requires the documents' domain to be a separate registrable domain from the app and rejects every same-site configuration (child pages.<app>, sibling pages.<base>, parent <base>, exact host, multi-label eTLD+1 siblings, and same-site defaults) across both Cloudflare and AWS in both OAuth and SSO modes.",
+      "Setup requires the documents' domain to be a separate registrable domain from the app and rejects every same-site configuration (child pages.<app>, sibling pages.<base>, parent <base>, exact host, multi-label eTLD+1 siblings, and same-site defaults) in both OAuth and SSO modes.",
     authority: "deploy/own/plan.ts",
   },
   arbitrary: Arbitrary.schema(DomainRuleSchema),
@@ -898,24 +864,24 @@ defineOracle<DomainRule, DomainRule, DomainRuleObs>({
     runs: 12,
     constructed: [
       {
-        name: "aws-sso-single-label",
-        enters: ["aws", "sso", "single-label"],
-        build: () => ({ where: "aws", signIn: "sso", suffixKind: "single-label" }),
+        name: "cf-sso-single-label",
+        enters: ["sso", "single-label"],
+        build: () => ({ signIn: "sso", suffixKind: "single-label" }),
       },
       {
-        name: "aws-sso-multi-label-co-uk",
-        enters: ["aws", "sso", "multi-label-co-uk"],
-        build: () => ({ where: "aws", signIn: "sso", suffixKind: "multi-label-co-uk" }),
+        name: "cf-sso-multi-label-co-uk",
+        enters: ["sso", "multi-label-co-uk"],
+        build: () => ({ signIn: "sso", suffixKind: "multi-label-co-uk" }),
       },
       {
         name: "cf-open-multi-label-com-au",
-        enters: ["cloudflare", "open", "multi-label-com-au"],
-        build: () => ({ where: "cloudflare", signIn: "", suffixKind: "multi-label-com-au" }),
+        enters: ["open", "multi-label-com-au"],
+        build: () => ({ signIn: "", suffixKind: "multi-label-com-au" }),
       },
     ],
   },
-  states: ["aws", "cloudflare", "sso", "open", "single-label", "multi-label-co-uk", "multi-label-com-au"],
-  reached: (plan) => [plan.where, plan.signIn || "open", plan.suffixKind],
+  states: ["sso", "open", "single-label", "multi-label-co-uk", "multi-label-com-au"],
+  reached: (plan) => [plan.signIn || "open", plan.suffixKind],
   determinism: true,
   model: () => ({
     childSubdomainRejected: true,
@@ -948,20 +914,15 @@ defineOracle<DomainRule, DomainRule, DomainRuleObs>({
       drive(plan, observe) {
         const d = suffixDomains(plan.suffixKind);
         const zones = [d.base, d.distinct];
-        const baseAns = { ...noAnswers(d.app), where: plan.where, signIn: plan.signIn };
+        const baseAns = { ...noAnswers(d.app), where: "cloudflare" as const, signIn: plan.signIn };
         const checkRejected = (pages: string) => pagesProblem({ ...baseAns, pages }, zones) !== null;
-        const awsSsoDefault = pagesOf({ ...noAnswers(d.app), where: "aws", signIn: "sso", pages: "" });
-        const awsSsoChildRejected =
-          pagesProblem({ ...noAnswers(d.app), where: "aws", signIn: "sso", pages: `pages.${d.app}` }, zones) !== null;
-        const awsSsoSiblingRejected =
-          pagesProblem({ ...noAnswers(d.app), where: "aws", signIn: "sso", pages: `pages.${d.base}` }, zones) !== null;
 
         observe("obs", {
-          childSubdomainRejected: checkRejected(`pages.${d.app}`) && awsSsoChildRejected,
-          siblingSubdomainRejected: checkRejected(`pages.${d.base}`) && awsSsoSiblingRejected,
+          childSubdomainRejected: checkRejected(`pages.${d.app}`),
+          siblingSubdomainRejected: checkRejected(`pages.${d.base}`),
           parentDomainRejected: checkRejected(d.base),
           exactHostRejected: checkRejected(d.app),
-          defaultNotSameSite: awsSsoDefault === "" && pagesOf(baseAns) !== "shared",
+          defaultNotSameSite: pagesOf(baseAns) === "" && pagesOf(baseAns) !== "shared",
           distinctDomainAccepted: pagesProblem({ ...baseAns, pages: d.distinct }, zones) === null,
         } satisfies DomainRuleObs);
       },
@@ -973,7 +934,7 @@ defineOracle<DomainRule, DomainRule, DomainRuleObs>({
     {
       name: "catches-sibling-subdomain-accepted",
       law: "DEPLOY.DOMAIN.SEPARATE_REGISTRABLE",
-      history: "aws-sso-single-label",
+      history: "cf-sso-single-label",
       target: "toy",
       corrupt: (trace) =>
         trace.map((o) =>
@@ -983,7 +944,7 @@ defineOracle<DomainRule, DomainRule, DomainRuleObs>({
     {
       name: "catches-multi-label-etld-sibling-accepted",
       law: "DEPLOY.DOMAIN.SEPARATE_REGISTRABLE",
-      history: "aws-sso-multi-label-co-uk",
+      history: "cf-sso-multi-label-co-uk",
       target: "toy",
       corrupt: (trace) =>
         trace.map((o) => (o.checkpoint === "obs" ? { ...o, value: { ...(o.value as DomainRuleObs), childSubdomainRejected: false } } : o)),

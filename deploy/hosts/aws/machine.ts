@@ -16,7 +16,30 @@ import { GATE_HEADERS, PATTERNS, PRIVATE } from "../../../gate/core.ts";
 import { CHROME_DEVTOOLS } from "./deployer/aws";
 import { DEPLOYER } from "./deployer/aws-cloud";
 import { type Aws, pause } from "./cli";
-import { CELLD_PORT, paramFolder, PRIVATE_AGENT_PORT } from "./template";
+
+/** CloudFront takes ACM certificates and functions only in us-east-1. */
+export const CERT_REGION = "us-east-1";
+/** The port celld answers on, on the machine. Only the ALB reaches it. */
+export const CELLD_PORT = 8080;
+/** The port the private agent listener answers on, on the machine (8081 is celld's loopback internal API). */
+export const PRIVATE_AGENT_PORT = 8082;
+/** Hard-coded HTTP header_read_timeout in celld v0.6.3 (closes idle keep-alive sockets at 30 s). */
+export const CELLD_KEEP_ALIVE_SECONDS = 30;
+/** AWS ALB idle timeout in seconds: kept below CELLD_KEEP_ALIVE_SECONDS with a 5 s margin to avoid keep-alive reuse 502s. */
+export const ALB_IDLE_TIMEOUT_SECONDS = 25;
+/** Maximum characters AWS ALB allows in FixedResponseActionConfig.MessageBody. */
+export const ALB_FIXED_BODY_MAX = 1024;
+/** Where the instance's secrets live in Parameter Store: /erga/<stack>/<NAME>. */
+export const paramPath = (stack: string) => `/erga/${stack}/`;
+/**
+ * The parameters' folder, as the machine asks for it and as its role allows it. Trap: IAM compares the path as it is
+ * given: with a "/" at its end it is another resource, and AWS refuses the machine.
+ */
+export const paramFolder = (stack: string) => paramPath(stack).slice(0, -1);
+/** AWS Secrets Manager secret name holding the OIDC client secret for an ALB front door (in the instance's region). */
+export const albIdpSecretName = (stack: string) => `erga-gate/${stack}/idp-secret`;
+/** Per-instance AWS metadata directory under `.erga/` (audit bundles and evidence). */
+export const awsDir = (dir: string) => join(dir, "aws");
 
 /** celld (Deno, Apache-2.0) for Linux ARM64, at a fixed version. */
 export const CELLD = {
@@ -59,7 +82,7 @@ async function fetched(url: string, sha256: string, log: (l: string) => void): P
 
 /**
  * Puts one file in the bucket, in one request. Trap: `aws s3 cp` sends a large file in parts, and S3 then asks the
- * sender for kms:Decrypt. The key lets the admins encrypt only (template.ts, Key), so S3 refuses a file in parts.
+ * sender for kms:Decrypt. The KMS key lets the admins encrypt only (deploy/hosts/aws/terraform/storage.tf), so S3 refuses a file in parts.
  */
 export const putObject = (aws: Aws, bucket: string, key: string, file: string) =>
   aws("s3api", "put-object", "--bucket", bucket, "--key", key, "--body", file);

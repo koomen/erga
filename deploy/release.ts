@@ -105,7 +105,7 @@ export function gateInputPaths(dir = join(ROOT, "gate"), root?: string): string[
  * The SHA-256 of every source file that goes into the AWS edge build (`gateInputPaths`: `gate/build.ts`,
  * `gate/inputs.json`'s inline entrypoints, and their transitive relative imports). Server-only files under `gate/`
  * (e.g. `core.ts`, `mounts/web.ts`, `alb.ts`, `port.ts`, `access.ts`, `sso.ts`) do not affect this hash. The release
- * carries it, and setup on AWS records the one that it installed (deploy/hosts/aws/setup.ts, putGateHash). The source,
+ * carries it, and Terraform on AWS records the one that it installed (deploy/hosts/aws/terraform/pages.tf). The source,
  * not the build: the same commit gives the same hash on every machine, whatever its Bun.
  * Trap: this file imports nothing from gate/ (gate/build.ts needs Vite): a release's build stays small.
  */

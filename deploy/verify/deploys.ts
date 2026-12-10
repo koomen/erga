@@ -171,7 +171,7 @@ export const print = (line: string) => console.log(`  ${line.slice(0, 300)}`);
  */
 /** Frees the try's lock that the deployer's rows keep (onVerify, `keep`). */
 let freeVerify: () => void = () => {};
-/** Ends the lock that the last try kept (also for the scenarios on AWS: deploys-aws.ts). */
+/** Ends the lock that the last try kept. */
 export const endVerify = () => freeVerify();
 
 /**

@@ -1,10 +1,11 @@
-// The AWS world the audit oracles drive (aws-audit-bundle.oracle.test.ts, aws-audit-posture.oracle.test.ts): one stack
-// shape for each front door, and the live AWS answers that its template gives.
+// The AWS world the audit oracles drive (aws-audit-bundle.oracle.test.ts, aws-audit-posture.oracle.test.ts): one
+// Terraform ALB shape with or without PrivateLink, and the live AWS API payloads matching it.
 
-import { type AwsShape, stackTemplate } from "../../../deploy/hosts/aws/template.ts";
+import { type AwsAuditShape, canonicalAlbFor, canonicalFirewallFor } from "../../../deploy/hosts/aws/audit.ts";
+import { ALB_IDLE_TIMEOUT_SECONDS } from "../../../deploy/hosts/aws/machine.ts";
 import { buildPagesFunctions } from "../../../gate/build.ts";
 
-export type AuditFront = "cloudfront" | "alb" | "alb-priv";
+export type AuditFront = "alb" | "alb-priv";
 
 export const DOMAINS = { app: "erga.example.com", appZone: "Z1", pages: "pages.example.net", pagesZone: "Z2" };
 export const OIDC = {
@@ -13,42 +14,23 @@ export const OIDC = {
   token: "https://idp.example.com/token",
   userinfo: "https://idp.example.com/userinfo",
   clientId: "cid-1",
-  secretId: "arn:aws:secretsmanager:us-west-2:1:secret:x",
 };
 
-const shapeCache = new Map<string, Promise<AwsShape>>();
-export function getShape(front: AuditFront): Promise<AwsShape> {
+const shapeCache = new Map<string, Promise<AwsAuditShape>>();
+export function getShape(front: AuditFront): Promise<AwsAuditShape> {
   let pending = shapeCache.get(front);
   if (!pending) {
-    pending = (async (): Promise<AwsShape> => {
+    pending = (async (): Promise<AwsAuditShape> => {
       const stack = `erga-${front}`;
-      const priv = front == "alb-priv" ? { host: "mcp.erga.example.com", zone: "Z1", principals: ["111122223333"] } : undefined;
       const { pages: pagesFunction, sw: pagesSwFunction } = await buildPagesFunctions({ shell: DOMAINS.app, https: true });
-      if (front == "cloudfront") {
-        return {
-          stack,
-          egress: { kind: "nat-instance" },
-          domains: DOMAINS,
-          edge: {
-            kind: "cloudfront",
-            prefixList: "pl-1234",
-            pagesFunction,
-            pagesSwFunction,
-          },
-        };
-      }
       return {
         stack,
-        egress: { kind: "nat-instance" },
-        domains: DOMAINS,
-        edge: {
-          kind: "alb",
-          oidc: OIDC,
-          sessionHours: 168,
-          pagesFunction,
-          pagesSwFunction,
-        },
-        ...(priv ? { privateAgent: priv } : {}),
+        app: DOMAINS.app,
+        oidc: OIDC,
+        sessionHours: 168,
+        pagesFunction,
+        pagesSwFunction,
+        ...(front == "alb-priv" ? { privateAgentHost: "mcp.erga.example.com" } : {}),
       };
     })();
     shapeCache.set(front, pending);
@@ -56,9 +38,8 @@ export function getShape(front: AuditFront): Promise<AwsShape> {
   return pending;
 }
 
-/** Synthesizes realistic live AWS API payloads (physical IDs, shuffled orders, default redirect fields, ForwardConfig) from a stack template. */
-export function makeLiveInfraFromShape(shape: AwsShape) {
-  const resources = ((stackTemplate(shape) as { Resources?: Record<string, any> }).Resources ?? {}) as Record<string, any>;
+/** Synthesizes realistic live AWS API payloads (physical IDs, shuffled orders, default redirect fields, ForwardConfig) for an audit shape. */
+export function makeLiveInfraFromShape(shape: AwsAuditShape) {
   const physByLogical = new Map<string, string>([
     ["Firewall", "sg-fw-1111"],
     ["AlbFirewall", "sg-alb-2222"],
@@ -68,74 +49,100 @@ export function makeLiveInfraFromShape(shape: AwsShape) {
     ["HttpListener", "arn:aws:elasticloadbalancing:us-west-2:1:listener/app/erga/abc/http80"],
     ["HttpsListener", "arn:aws:elasticloadbalancing:us-west-2:1:listener/app/erga/abc/https443"],
   ]);
-  const stackResources = [...physByLogical.entries()]
-    .filter(([logical]) => logical in resources)
-    .map(([LogicalResourceId, PhysicalResourceId]) => ({ LogicalResourceId, PhysicalResourceId }));
 
-  const fwIngress = (resources.Firewall?.Properties?.SecurityGroupIngress ?? []) as Record<string, any>[];
-  const ipPermissions = fwIngress.map((r) => ({
-    IpProtocol: r.IpProtocol,
-    FromPort: r.FromPort,
-    ToPort: r.ToPort,
-    UserIdGroupPairs: r.SourceSecurityGroupId
-      ? [{ GroupId: physByLogical.get(r.SourceSecurityGroupId.Ref) ?? r.SourceSecurityGroupId.Ref }]
-      : [],
-    PrefixListIds: r.SourcePrefixListId ? [{ PrefixListId: r.SourcePrefixListId }] : [],
-    IpRanges: r.CidrIp ? [{ CidrIp: r.CidrIp }] : [],
-    Ipv6Ranges: r.CidrIpv6 ? [{ CidrIpv6: r.CidrIpv6 }] : [],
-  }));
+  const fwEntries = JSON.parse(canonicalFirewallFor(!!shape.privateAgentHost)) as {
+    protocol: string;
+    from: number | null;
+    to: number | null;
+    source: string;
+  }[];
+  const ipPermissions = fwEntries.map((r) => {
+    const sgLogical = r.source.startsWith("sg:") ? r.source.slice(3) : null;
+    return {
+      IpProtocol: r.protocol,
+      ...(r.from != null ? { FromPort: r.from } : {}),
+      ...(r.to != null ? { ToPort: r.to } : {}),
+      UserIdGroupPairs: sgLogical ? [{ GroupId: physByLogical.get(sgLogical) ?? sgLogical }] : [],
+      PrefixListIds: [],
+      IpRanges: [],
+      Ipv6Ranges: [],
+    };
+  });
 
-  const mapAction = (a: Record<string, any>) => {
-    if (a.Type == "authenticate-oidc") {
-      const { ClientSecret: _, ...rest } = a.AuthenticateOidcConfig;
-      return { Type: a.Type, Order: a.Order, AuthenticateOidcConfig: rest };
-    }
-    if (a.Type == "forward") {
-      const arn = physByLogical.get(a.TargetGroupArn.Ref) ?? a.TargetGroupArn.Ref;
-      return { Type: a.Type, Order: a.Order, TargetGroupArn: arn, ForwardConfig: { TargetGroups: [{ TargetGroupArn: arn, Weight: 1 }] } };
-    }
-    if (a.Type == "redirect") {
+  const albCanonical = JSON.parse(canonicalAlbFor({ app: shape.app, oidc: shape.oidc, sessionHours: shape.sessionHours })) as {
+    listeners: { port: number; protocol: string; sslPolicy?: string; rules: { priority: string; conditions: any[]; actions: any[] }[] }[];
+  };
+
+  const mapCondition = (c: any) => {
+    if (c.field == "host-header") return { Field: "host-header", HostHeaderConfig: { Values: [...c.values].reverse() } };
+    if (c.field == "path-pattern") return { Field: "path-pattern", PathPatternConfig: { Values: [...c.values].reverse() } };
+    if (c.field == "http-request-method")
+      return { Field: "http-request-method", HttpRequestMethodConfig: { Values: [...c.values].reverse() } };
+    return { Field: "http-header", HttpHeaderConfig: { HttpHeaderName: c.name, Values: [...c.values].reverse() } };
+  };
+
+  const mapAction = (a: any, idx: number) => {
+    const order = idx + 1;
+    if (a.type == "authenticate-oidc") {
       return {
-        Type: a.Type,
-        RedirectConfig: { ...a.RedirectConfig, Host: "#{host}", Path: "/#{path}", Query: "#{query}" },
+        Type: "authenticate-oidc",
+        Order: order,
+        AuthenticateOidcConfig: {
+          Issuer: a.issuer,
+          AuthorizationEndpoint: a.authorize,
+          TokenEndpoint: a.token,
+          UserInfoEndpoint: a.userinfo,
+          ClientId: a.clientId,
+          Scope: a.scope,
+          SessionCookieName: a.cookie,
+          SessionTimeout: a.timeout,
+          OnUnauthenticatedRequest: a.onUnauthenticated,
+        },
       };
     }
-    return a;
+    if (a.type == "forward") {
+      const arn = physByLogical.get(a.target) ?? a.target;
+      return { Type: "forward", Order: order, TargetGroupArn: arn, ForwardConfig: { TargetGroups: [{ TargetGroupArn: arn, Weight: 1 }] } };
+    }
+    if (a.type == "redirect") {
+      return {
+        Type: "redirect",
+        Order: order,
+        RedirectConfig: {
+          Protocol: a.protocol,
+          Port: a.port,
+          StatusCode: a.statusCode,
+          Host: "#{host}",
+          Path: "/#{path}",
+          Query: "#{query}",
+        },
+      };
+    }
+    return {
+      Type: "fixed-response",
+      Order: order,
+      FixedResponseConfig: {
+        StatusCode: a.statusCode,
+        ContentType: a.contentType,
+        MessageBody: a.messageBody,
+      },
+    };
   };
 
   const listeners: Record<string, any>[] = [];
   const rulesByArn = new Map<string, Record<string, any>[]>();
-  for (const [id, res] of Object.entries(resources) as [string, { Type?: string; Properties?: Record<string, any> }][]) {
-    if (res?.Type != "AWS::ElasticLoadBalancingV2::Listener") continue;
-    const p = res.Properties ?? {};
-    if (p.LoadBalancerArn?.Ref != "Alb") continue;
-    const arn = physByLogical.get(id)!;
-    listeners.push({ ListenerArn: arn, Port: p.Port, Protocol: p.Protocol, ...(p.SslPolicy ? { SslPolicy: p.SslPolicy } : {}) });
-    const listRules: Record<string, any>[] = [];
-    for (const rRes of Object.values(resources) as { Type?: string; Properties?: Record<string, any> }[]) {
-      if (rRes?.Type != "AWS::ElasticLoadBalancingV2::ListenerRule" || rRes.Properties?.ListenerArn?.Ref != id) continue;
-      // Reverse Conditions, Values, and Actions to prove normalization is order-independent while honoring Action.Order.
-      const conds = [...(rRes.Properties.Conditions ?? [])].reverse().map((c: Record<string, any>) => {
-        if (c.HttpRequestMethodConfig)
-          return { ...c, HttpRequestMethodConfig: { Values: [...c.HttpRequestMethodConfig.Values].reverse() } };
-        if (c.PathPatternConfig) return { ...c, PathPatternConfig: { Values: [...c.PathPatternConfig.Values].reverse() } };
-        return c;
-      });
-      listRules.push({
-        Priority: String(rRes.Properties.Priority),
-        IsDefault: false,
-        Conditions: conds,
-        Actions: [...(rRes.Properties.Actions ?? [])].reverse().map(mapAction),
-      });
-    }
-    listRules.push({
-      Priority: "default",
-      IsDefault: true,
-      Conditions: [],
-      Actions: (p.DefaultActions ?? []).map(mapAction),
-    });
+  for (const l of albCanonical.listeners) {
+    const arn = physByLogical.get(l.port == 80 ? "HttpListener" : "HttpsListener")!;
+    listeners.push({ ListenerArn: arn, Port: l.port, Protocol: l.protocol, ...(l.sslPolicy ? { SslPolicy: l.sslPolicy } : {}) });
+    const listRules = l.rules.map((r) => ({
+      Priority: r.priority,
+      IsDefault: r.priority == "default",
+      // Reverse Conditions and Actions to prove normalization is order-independent while honoring Action.Order.
+      Conditions: [...r.conditions].reverse().map(mapCondition),
+      Actions: r.actions.map(mapAction).reverse(),
+    }));
     rulesByArn.set(arn, listRules);
   }
-  const albAttributes = (resources.Alb?.Properties?.LoadBalancerAttributes ?? []) as { Key: string; Value: string }[];
-  return { stackResources, ipPermissions, listeners, rulesByArn, albAttributes, physByLogical };
+  const albAttributes = [{ Key: "idle_timeout.timeout_seconds", Value: String(ALB_IDLE_TIMEOUT_SECONDS) }];
+  return { ipPermissions, listeners, rulesByArn, albAttributes, physByLogical };
 }

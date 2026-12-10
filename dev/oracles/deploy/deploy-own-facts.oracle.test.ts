@@ -14,7 +14,6 @@ import { DEPLOYER_TAG, deployerName } from "../../../deploy/hosts/cloudflare/dep
 import { addressOf, entryFacts, liveOf, observe as observeFacts, signInOf } from "../../../deploy/own/facts.ts";
 import {
   type Answers,
-  albHours,
   callbackOf,
   defaultsOf,
   namesOf,
@@ -24,7 +23,6 @@ import {
   setupEntry,
   ssoAnswers,
   ssoSetting,
-  stackOf,
   varsOf,
   zoneOf,
 } from "../../../deploy/own/plan.ts";
@@ -41,8 +39,7 @@ const ParseHistorySchema = Schema.Struct({
   recheckHours: Schema.Literals(["1", "24", "720", "721", "0", "-1", "abc"]),
   team: Schema.Literals(["Acme.cloudflareaccess.com", "my-team", "-bad", ""]),
   issuer: Schema.Literals(["https://idp.example.com/", "http://insecure.example.com", "https://idp.example.com/a/b"]),
-  egress: Schema.Literals(["nat-instance", "nat-gateway", "vpc-0123abcd/subnet-4567ef01", "invalid"]),
-  where: Schema.Literals(["cloudflare", "aws"]),
+  where: Schema.Literals(["cloudflare"]),
   ssoMode: Schema.Literals(["none", "access", "oidc"]),
   withOidcEnd: Schema.Boolean,
   pagesVal: Schema.Literals(["example-pages.com", "pages.example.net"]),
@@ -56,7 +53,6 @@ type ParseModel = {
   hoursValid: boolean;
   teamValid: boolean;
   issuerValid: boolean;
-  egressValid: boolean;
 };
 
 defineOracle<ParseHistory, ParseHistory, ParseModel>({
@@ -65,7 +61,7 @@ defineOracle<ParseHistory, ParseHistory, ParseModel>({
   law: {
     id: "plan-parser-contracts",
     statement:
-      "parseAnswer (all 17 keys), parseKeep, zoneOf, ssoAnswers, ssoSetting, varsOf, namesOf, and setupEntry validate inputs strictly, pick longest matching zone, and align with decodeSpec.",
+      "parseAnswer, parseKeep, zoneOf, ssoAnswers, ssoSetting, varsOf, namesOf, and setupEntry validate inputs strictly, pick longest matching zone, and align with decodeSpec.",
     authority: "deploy/own/plan.ts, deploy/deployer/spec.ts",
   },
   arbitrary: Arbitrary.schema(ParseHistorySchema),
@@ -83,7 +79,6 @@ defineOracle<ParseHistory, ParseHistory, ParseModel>({
           recheckHours: "720",
           team: "Acme.cloudflareaccess.com",
           issuer: "https://idp.example.com/",
-          egress: "vpc-0123abcd/subnet-4567ef01",
           where: "cloudflare",
           ssoMode: "access",
           withOidcEnd: false,
@@ -101,8 +96,7 @@ defineOracle<ParseHistory, ParseHistory, ParseModel>({
           recheckHours: "721",
           team: "-bad",
           issuer: "http://insecure.example.com",
-          egress: "invalid",
-          where: "aws",
+          where: "cloudflare",
           ssoMode: "oidc",
           withOidcEnd: true,
           pagesVal: "pages.example.net",
@@ -119,7 +113,6 @@ defineOracle<ParseHistory, ParseHistory, ParseModel>({
           recheckHours: "24",
           team: "my-team",
           issuer: "https://idp.example.com/a/b",
-          egress: "nat-gateway",
           where: "cloudflare",
           ssoMode: "oidc",
           withOidcEnd: true,
@@ -136,7 +129,6 @@ defineOracle<ParseHistory, ParseHistory, ParseModel>({
     hoursValid: h.recheckHours === "1" || h.recheckHours === "24" || h.recheckHours === "720",
     teamValid: h.team === "Acme.cloudflareaccess.com" || h.team === "my-team",
     issuerValid: h.issuer.startsWith("https://"),
-    egressValid: h.egress !== "invalid",
   }),
   targets: [
     {
@@ -168,22 +160,18 @@ defineOracle<ParseHistory, ParseHistory, ParseModel>({
           specAccepted = decoded._tag === "Success";
         }
 
-        // Exercise ALL 17 keys of parseAnswer (valid & invalid)
+        // Exercise all keys of parseAnswer (valid & invalid)
         const all17Ok =
           "value" in parseAnswer("host", "Erga.Example.COM") &&
           !("value" in parseAnswer("host", "not a host")) &&
           "value" in parseAnswer("repo", "github.com/example/erga") &&
           !("value" in parseAnswer("repo", "-bad")) &&
           "value" in parseAnswer("where", "Cloudflare") &&
-          "value" in parseAnswer("where", "AWS") &&
+          !("value" in parseAnswer("where", "AWS")) &&
           !("value" in parseAnswer("where", "gcp")) &&
           "value" in parseAnswer("account", "A".repeat(32)) &&
           "value" in parseAnswer("account", "My Account") &&
           !("value" in parseAnswer("account", "")) &&
-          "value" in parseAnswer("profile", "dev@work") &&
-          !("value" in parseAnswer("profile", "bad space")) &&
-          "value" in parseAnswer("region", "us-west-2") &&
-          !("value" in parseAnswer("region", "mars-1")) &&
           "value" in parseAnswer("signIn", "SSO") &&
           !("value" in parseAnswer("signIn", "github")) &&
           "value" in parseAnswer("deploys", "cloud") &&
@@ -245,7 +233,6 @@ defineOracle<ParseHistory, ParseHistory, ParseModel>({
         const d = parseAnswer("recheckHours", h.recheckHours);
         const t = parseAnswer("team", h.team);
         const iss = parseAnswer("issuer", h.issuer);
-        const eg = parseAnswer("egress", h.egress);
         observe("parsed", {
           branchAccepted: "value" in b,
           specAccepted,
@@ -253,14 +240,10 @@ defineOracle<ParseHistory, ParseHistory, ParseModel>({
           zoneLongest,
           keepAccepted: "value" in k,
           hoursAccepted: "value" in d,
-          // The load balancer's session: the hours that the run names, else its longest (7 days).
-          albHoursOk:
-            albHours({ recheckHours: "" }) === 168 && (!("value" in d) || albHours({ recheckHours: d.value }) === Number(h.recheckHours)),
           teamAccepted: "value" in t,
           issuerAccepted: "value" in iss,
           issuerNoTrailingSlash: "value" in iss ? !iss.value.endsWith("/") : true,
-          egressAccepted: "value" in eg,
-          settingNullCorrect: (h.ssoMode === "none" || h.where === "aws") === (setting === null),
+          settingNullCorrect: (h.ssoMode === "none") === (setting === null),
           ssoRoundtripOk:
             setting === null
               ? Object.keys(backAns).length === 0
@@ -275,7 +258,6 @@ defineOracle<ParseHistory, ParseHistory, ParseModel>({
             nDefault.bucket === "erga-example-com-files" &&
             nCustom.worker === "w-custom" &&
             nCustom.database === "db-custom" &&
-            stackOf(ans) === "erga-example-com" &&
             callbackOf("erga.example.com").startsWith("https://erga.example.com/"),
           entryOk: entry.host === "erga.example.com" && entry.pages.kind === "zone",
         });
@@ -304,11 +286,9 @@ defineOracle<ParseHistory, ParseHistory, ParseModel>({
       !p.entryOk ||
       p.keepAccepted !== expected.keepValid ||
       p.hoursAccepted !== expected.hoursValid ||
-      !p.albHoursOk ||
       p.teamAccepted !== expected.teamValid ||
       p.issuerAccepted !== expected.issuerValid ||
-      !p.issuerNoTrailingSlash ||
-      p.egressAccepted !== expected.egressValid
+      !p.issuerNoTrailingSlash
     ) {
       return violation("plan-parser-contracts", "parsed", "plan parser/helper contract mismatch", { actual: p, expected });
     }

@@ -28,12 +28,12 @@ import * as Effect from "effect/Effect";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type AwsEntry, type CloudflareEntry, ergaDir, entryOf, isAws, readConfig, writeConfig } from "../cli/config.ts";
-import { putOidcSecret } from "../hosts/aws/setup.ts";
-import { albIdpSecretName } from "../hosts/aws/template.ts";
+import { albIdpSecretName } from "../hosts/aws/machine.ts";
+import { putOidcSecret } from "../hosts/aws/terraform.ts";
 import { Cloudflare } from "../hosts/cloudflare/deployer/cloudflare-api.ts";
 import { machineCredential } from "../local-credential.ts";
 import { queryOf } from "../own/first.ts";
-import { callbackOf, noAnswers, stackOf } from "../own/plan.ts";
+import { callbackOf, namesOf } from "../own/plan.ts";
 import { putSecret, SSO_SECRET } from "../own/store.ts";
 import { ROOT } from "../root.ts";
 import { OIDC } from "../../shared/sign-in.ts";
@@ -98,16 +98,11 @@ export const providerSetting = (l: Pick<Live, "issuer" | "client">) =>
   });
 
 /** `bun erga setup`'s command for a members-only test instance with the issuer as its sign-in. */
-export const setupLine = (
-  l: Pick<Live, "host" | "issuer" | "client" | "where" | "aws">,
-  pages: string,
-  o: { principals?: readonly string[] } = {}
-) => {
+export const setupLine = (l: Pick<Live, "host" | "issuer" | "client" | "where" | "aws">, pages: string) => {
   if (l.where == "aws") {
     const profile = l.aws?.profile ? ` --profile ${l.aws.profile}` : "";
-    const priv = l.aws?.privateMcp ? ` --private-mcp ${l.aws.privateMcp}` : "";
-    const principals = (o.principals ?? []).map((p) => ` --private-principal ${p}`).join("");
-    return `bun erga setup ${l.host} --host aws${profile} --deploys cloud --auto-deploy commits --sign-in sso --issuer ${l.issuer.url} --client ${l.client} --pages ${pages}${priv}${principals}`;
+    const priv = l.aws?.privateMcp ? ` (private_agent host=${l.aws.privateMcp})` : "";
+    return `Apply deploy/hosts/aws/terraform/ for ${l.host} (pages=${pages}, issuer=${l.issuer.url}, client=${l.client}${priv}), export erga_bootstrap, then: bun erga register ${l.host} --host aws${profile} --terraform erga-bootstrap.json --bootstrap`;
   }
   return `bun erga setup ${l.host} --host cloudflare --deploys cloud --auto-deploy commits --sign-in sso --issuer ${l.issuer.url} --client ${l.client} --pages ${pages}`;
 };
@@ -220,7 +215,7 @@ export async function setup(host: string, o: SetupOptions, dir = ergaDir(ROOT)):
       ? {
           profile: o.profile ?? existingAws?.profile ?? had?.aws?.profile,
           region: o.region ?? existingAws?.aws.region ?? had?.aws?.region ?? "us-west-2",
-          stack: existingAws?.aws.stack ?? had?.aws?.stack ?? stackOf(noAnswers(host)),
+          stack: existingAws?.aws.stack ?? had?.aws?.stack ?? namesOf(host).worker,
           ...((o.privateMcp ?? existingAws?.aws.privateAgent?.host ?? had?.aws?.privateMcp)
             ? { privateMcp: o.privateMcp ?? existingAws?.aws.privateAgent?.host ?? had?.aws?.privateMcp }
             : {}),
@@ -247,15 +242,12 @@ export async function setup(host: string, o: SetupOptions, dir = ergaDir(ROOT)):
   saveLive(l, dir);
   const lines = [`PASS  The test issuer runs at ${url}, for ${host}: its people sign in there as ada, bob and cy.`];
   if (where == "aws") {
-    const ans = {
-      ...noAnswers(host),
-      where: "aws" as const,
-      signIn: "sso" as const,
-      profile: awsMeta!.profile ?? "default",
-      region: awsMeta!.region,
-      stack: awsMeta!.stack,
-    };
-    await putOidcSecret(ans, l.secret, dir);
+    await putOidcSecret(
+      { profile: awsMeta!.profile && awsMeta!.profile != "default" ? awsMeta!.profile : undefined, region: awsMeta!.region },
+      awsMeta!.stack,
+      l.secret,
+      dir
+    );
     lines.push(`PASS  The client's secret is in AWS Secrets Manager (${awsMeta!.region}) as ${albIdpSecretName(awsMeta!.stack)}.`);
     if (existing) {
       mark(host, true, dir);
@@ -263,7 +255,7 @@ export async function setup(host: string, o: SetupOptions, dir = ergaDir(ROOT)):
     }
     return [
       ...lines,
-      `NEXT  ${setupLine(l, o.pages ?? "<pages domain>", { principals: o.privatePrincipals })}`,
+      `NEXT  ${setupLine(l, o.pages ?? "<pages domain>")}`,
       `NEXT  Then this command again: it marks the new instance's entry as a test instance.`,
     ];
   }

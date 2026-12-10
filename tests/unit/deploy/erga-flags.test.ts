@@ -60,7 +60,7 @@ test("an option's value is never a flag, whatever it starts with, and is no plai
 });
 
 test("each command of bun erga is in the table, but setup, which reads its own options by the same rule", () => {
-  const commands = [...readFileSync(MAIN, "utf8").matchAll(/^    case "([a-z-]*)":/gm)].map((m) => m[1]).filter((c) => !c.startsWith("-"));
+  const commands = [...readFileSync(MAIN, "utf8").matchAll(/^ {4}case "([a-z-]*)":/gm)].map((m) => m[1]).filter((c) => !c.startsWith("-"));
   expect(commands.length).toBeGreaterThan(14);
   expect(commands.filter((c) => !(c in TAKES))).toEqual(["setup"]);
   // And the table names no command that is not there.
@@ -116,7 +116,9 @@ test("setup ignores no argument: an unknown option, one with no value, one two t
   // The next word is an option of its own: it is read, not eaten as the value.
   const next = options("--pages", "--deploys", "local", "--dry-run");
   expect([next.problems, next.answers.deploys]).toEqual([["--pages needs a value."], "local"]);
-  expect(options("--host", "aws", "--dry-run", "--host", "cloudflare").problems).toEqual(["--host is there 2 times: give it one time."]);
+  expect(options("--host", "cloudflare", "--dry-run", "--host", "cloudflare").problems).toEqual([
+    "--host is there 2 times: give it one time.",
+  ]);
   expect(options("--dry-run", "--dry-run").problems).toEqual(["--dry-run is there 2 times: give it one time."]);
   // --keep repeats: each one is an account.
   const keeps = options("--keep", "Ada=Ada@Example.com", "--keep", "bo=bo@example.com");
@@ -150,37 +152,12 @@ test("setup ignores no argument: an unknown option, one with no value, one two t
   expect(
     need("--host", "cloudflare", "--pages", "example-pages.com", "--deploys", "local", "--team", "acme", "--aud", "f".repeat(64))
   ).toEqual(["--team, --aud go with --sign-in sso only: leave them out."]);
-  expect(
-    need("--host", "cloudflare", "--pages", "example-pages.com", "--deploys", "local", "--profile", "work", "--egress", "nat-gateway")
-  ).toEqual(["--profile, --egress go with --host aws only: leave them out."]);
-  expect(need("--host", "aws", "--pages", "example-pages.com", "--deploys", "local", "--account", "Ada")).toEqual([
-    "--account goes with --host cloudflare only: leave it out.",
-  ]);
-  expect(need("--host", "aws", "--pages", "example-pages.com", "--deploys", "local", "--keep", "ada=ada@example.com")).toEqual([
-    "--keep goes with --host cloudflare only: leave it out.",
-  ]);
+  expect(options("--host", "cloudflare", "--profile", "work").problems).toEqual(["--profile isn't an option of bun erga setup."]);
+  expect(options("--host", "cloudflare", "--egress", "nat-gateway").problems).toEqual(["--egress isn't an option of bun erga setup."]);
   expect(need("--host", "cloudflare", "--pages", "example-pages.com", "--deploys", "local", "--auto-deploy", "commits")[0]).toStartWith(
     "--auto-deploy goes with --deploys cloud only"
   );
-  // --logout-param: accepted with OIDC SSO (AWS and Cloudflare), refused without SSO, with Access, or with bad names.
-  expect(
-    need(
-      "--host",
-      "aws",
-      "--pages",
-      "example-pages.com",
-      "--deploys",
-      "local",
-      "--sign-in",
-      "sso",
-      "--issuer",
-      "https://idp.example.com",
-      "--client",
-      "c1",
-      "--logout-param",
-      "logout_uri"
-    )
-  ).toEqual([]);
+  // --logout-param: accepted with OIDC SSO, refused without SSO, with Access, or with bad names.
   const cfSso = options(
     "--host",
     "cloudflare",
@@ -205,7 +182,7 @@ test("setup ignores no argument: an unknown option, one with no value, one two t
   })!;
   expect(JSON.parse(ssoJson).oidc.logoutParam).toBe("logout_uri");
   expect(ssoAnswers(ssoJson)).toMatchObject({ signIn: "sso", issuer: "https://idp.example.com", client: "c1", logoutParam: "logout_uri" });
-  expect(need("--host", "aws", "--pages", "example-pages.com", "--deploys", "local", "--logout-param", "logout_uri")).toEqual([
+  expect(need("--host", "cloudflare", "--pages", "example-pages.com", "--deploys", "local", "--logout-param", "logout_uri")).toEqual([
     "--logout-param goes with --sign-in sso only: leave it out.",
   ]);
   expect(
@@ -275,7 +252,10 @@ test("the command line: --help after a command prints the manual, and an argumen
   expect(run("--port", "http").code).toBe(2);
   expect(run("--port", "http").out).toStartWith("No command --port.\n");
   expect(run("register", "erga.example.com", "--region", "us-east-1")).toEqual(
-    stopped("bun erga register: --profile and --region go with --host aws only: leave them out. Nothing ran.")
+    stopped("bun erga register: --profile, --region, --terraform and --bootstrap go with --host aws only: leave them out. Nothing ran.")
+  );
+  expect(run("register", "erga.example.com", "--host", "aws", "--bootstrap")).toEqual(
+    stopped("bun erga register: --bootstrap goes with --terraform <file> only. Nothing ran.")
   );
   expect(run("deploy", "erga.example.com", "--remove-domain", "a.example.com", "--dry-run", "--no-tests")).toEqual(
     stopped("bun erga deploy: --dry-run only says what --remove-domain does: leave out --no-tests. Nothing ran.")
@@ -297,7 +277,7 @@ test("the command line: --help after a command prints the manual, and an argumen
 test("setup validates --embedded-agent and --agent-service-* options and writes deploy-locked SERVER_CONFIG", () => {
   const ok = readOptions("erga.example.com", [
     "--host",
-    "aws",
+    "cloudflare",
     "--pages",
     "example-pages.com",
     "--deploys",

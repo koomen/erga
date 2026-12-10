@@ -20,7 +20,7 @@ export interface Ended {
 }
 
 /**
- * A test's AWS (tests/helpers/aws-setup.ts): `answer` stands in for the AWS CLI, and no wait takes time. Only a call
+ * A test's AWS: `answer` stands in for the AWS CLI, and no wait takes time. Only a call
  * of this turns it on: nothing in the environment does, so no command runs with it.
  */
 let pretend: ((args: string[]) => Ended) | null = null;
@@ -53,6 +53,12 @@ export function awsCli(where: Where): Aws {
     }
   };
 }
+
+/** What the AWS CLI's configuration says, or "": no AWS call, so it works before the login. */
+export const configured = (key: string, profile: string): string => {
+  const r = awsNow("configure", "get", key, "--profile", profile);
+  return r.exitCode == 0 ? r.stdout.trim() : "";
+};
 
 /** The account the profile reaches, or why not (not logged in, no such profile, no AWS CLI). */
 export async function whoAmI(where: Where): Promise<{ account: string; arn: string } | { why: string }> {

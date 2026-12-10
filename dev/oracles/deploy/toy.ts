@@ -198,8 +198,7 @@ export const TOY_ANSWER_VARS = ["GITHUB_CLIENT_ID", "SSO", "EXTERNAL_AGENTS", "S
 const TOY_SIGN_IN_KEYS: readonly TextAnswer[] = ["signIn", "team", "aud", "issuer", "client"];
 
 export const toySso = (a: Pick<Answers, "signIn">): boolean => a.signIn === "sso";
-export const toyViaAccess = (a: Pick<Answers, "signIn" | "where" | "team" | "aud">): boolean =>
-  toySso(a) && a.where !== "aws" && Boolean(a.team || a.aud);
+export const toyViaAccess = (a: Pick<Answers, "signIn" | "team" | "aud">): boolean => toySso(a) && Boolean(a.team || a.aud);
 
 export const toyPagesOf = (a: Answers): string => a.pages;
 
@@ -252,12 +251,7 @@ export function toyPagesProblem(a: Answers, zones: readonly string[]): string | 
   if (!appSite || !pagesSite) return "invalid-domain";
   const appZone = toyZoneOf(a.host, zones);
   const pagesZone = toyZoneOf(pages, zones);
-  if (a.where !== "aws") {
-    if (!zones.includes(pages)) return "not-a-cf-zone";
-  } else {
-    if (!pagesZone) return "not-on-r53-zone";
-    if (!toySso(a) && !zones.includes(pages)) return "not-an-r53-zone";
-  }
+  if (!zones.includes(pages)) return "not-a-cf-zone";
   if (appSite === pagesSite || (appZone !== null && appZone === pagesZone)) return "same-registrable-domain";
   return null;
 }
@@ -281,7 +275,7 @@ export function toySsoAnswers(
 }
 
 export function toySsoSetting(a: Answers, oidc?: Endpoints | null): string | null {
-  if (!toySso(a) || a.where === "aws") return null;
+  if (!toySso(a)) return null;
   if (toyViaAccess(a))
     return JSON.stringify({ access: { team: a.team, aud: a.aud, ...(a.recheckHours ? { hours: Number(a.recheckHours) } : {}) } });
   const end = oidc?.end ? { end: oidc.end } : {};
@@ -292,7 +286,7 @@ export function toySsoSetting(a: Answers, oidc?: Endpoints | null): string | nul
 
 export function toyVarsOf(a: Answers, github: string | undefined, oidc?: Endpoints | null): Record<string, string> {
   const setting = toySsoSetting(a, oidc);
-  const agents = a.agents || (a.where === "aws" && toySso(a) ? "off" : "");
+  const agents = a.agents;
   return {
     GITHUB_CLIENT_ID: toySso(a) ? "" : (github ?? ""),
     ...(setting == null ? {} : { SSO: setting }),
@@ -397,17 +391,15 @@ export function toyKeepsOf(
 }
 
 export function toyDeployerOf(a: Answers, s: Seen): Extract<State, { at: "deployer" }> | null {
-  const aws = a.where === "aws";
-  const whole = s.deployer && (aws || s.bound);
-  const some = s.deployer || (!aws && s.bound);
+  const whole = s.deployer && s.bound;
+  const some = s.deployer || s.bound;
   if (a.deploys === "cloud" && !whole) return { at: "deployer", do: "install" };
   if (a.deploys === "local" && some) return { at: "deployer", do: "remove" };
   return null;
 }
 
 function toyBlocked(a: Answers, s: Seen): boolean {
-  const aws = a.where === "aws";
-  if (!aws && !s.choices.some((c) => c.id === a.account)) return true;
+  if (!s.choices.some((c) => c.id === a.account)) return true;
   if (!toyZoneOf(a.host, s.zones)) return true;
   if (s.taken) return true;
   if (a.pages !== s.pages && toyPagesProblem(a, s.zones)) return true;
@@ -450,8 +442,6 @@ export function toyFilled(a: Answers, s: Seen): Partial<Answers> {
       if (a[k] !== v) (fill as Record<string, string>)[k] = v;
     }
   }
-  if (a.where === "aws" && !a.profile && s.choices.length <= 1) fill.profile = s.choices[0]?.id ?? "default";
-  if (a.where === "aws" && a.profile && !a.region) fill.region = s.region || "us-east-1";
   return fill;
 }
 
@@ -477,12 +467,9 @@ export function projectState(st: State): ToyStateTag {
 }
 
 export function toyStateOf(a: Answers, s: Seen): ToyStateTag {
-  const aws = a.where === "aws";
-  if (aws && !a.profile) return { at: "stop" };
   if (!s.login?.ok) return { at: "login" };
   if (s.adopt) return { at: "adopt", worker: s.adopt };
   const deployer = toyDeployerOf(a, s);
-  if (s.admin && aws) return deployer ?? { at: "done" };
   if (s.admin) {
     const change = toyChangeOf(a, s);
     if (change.tracks) return { at: "stop" };
@@ -541,37 +528,27 @@ export function toyStateOf(a: Answers, s: Seen): ToyStateTag {
 }
 
 export function toyMissingCodes(a: Answers): string[] {
-  const aws = a.where === "aws";
   const codes: string[] = [];
   if (!a.where) codes.push("where");
   const access = toyViaAccess(a);
-  const issuer = toySso(a) && (aws || Boolean(a.issuer || a.client));
-  if (toySso(a) && !aws && !access && !issuer) codes.push("sso-choice");
+  const issuer = toySso(a) && Boolean(a.issuer || a.client);
+  if (toySso(a) && !access && !issuer) codes.push("sso-choice");
   if (access && issuer) codes.push("sso-both");
   if (access && !issuer && !a.team) codes.push("team");
-  if (toySso(a) && !aws && !issuer && !a.team) codes.push("access-steps");
+  if (toySso(a) && !issuer && !a.team) codes.push("access-steps");
   if (issuer && !access && !a.issuer) codes.push("issuer");
   if (issuer && !access && !a.client) codes.push("client");
-  if (aws && !toyPagesOf(a)) codes.push("aws-pages");
   if (a.where === "cloudflare" && !toyPagesOf(a)) codes.push("cf-pages");
   const given = (k: TextAnswer) => a.given.includes(k);
   if (!toySso(a) && (["team", "aud", "issuer", "client", "logoutParam"] as const).some(given)) codes.push("idle-sso");
   if (toyViaAccess(a) && given("logoutParam")) codes.push("logout-param-access");
-  if (a.recheckHours && !toyViaAccess(a) && !(aws && toySso(a))) codes.push("recheck-hours");
-  if (aws && toySso(a)) {
-    if (a.agents && a.agents !== "off") codes.push("alb-agents");
-    if (a.egress.includes("/")) codes.push("alb-egress");
-    if (Number(a.recheckHours) > 168) codes.push("alb-recheck-hours");
-  }
+  if (a.recheckHours && !toyViaAccess(a)) codes.push("recheck-hours");
   if (a.embeddedAgent === "service" && !a.agentServiceUrl) codes.push("agent-service-url");
   if (
     a.embeddedAgent !== "service" &&
     (["agentServiceKind", "agentServiceUrl", "agentServiceName", "agentServiceLogo"] as const).some(given)
   )
     codes.push("idle-agent-service");
-  if (aws && (["account", "team", "aud"] as const).some(given)) codes.push("idle-cf");
-  if (a.where === "cloudflare" && (["profile", "egress"] as const).some(given)) codes.push("idle-aws");
-  if (a.keep.length > 0 && aws) codes.push("idle-keep");
   if (a.where && !a.deploys) codes.push("deploys");
   if (a.auto && a.deploys === "local") codes.push("auto-local");
   return codes;

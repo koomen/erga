@@ -16,7 +16,7 @@ import * as Effect from "effect/Effect";
 import type { Release } from "../../deployer/release-format.ts";
 import { awsVars } from "./deployer/aws.ts";
 import { celldProject } from "./deployer/celld.ts";
-import { CELLD_KEEP_ALIVE_SECONDS } from "./template-alb.ts";
+import { CELLD_KEEP_ALIVE_SECONDS } from "./machine.ts";
 import type { AwsEntry } from "../../cli/config.ts";
 import { type FrontAnswer, frontFacts, frontProbes } from "../../live/front.ts";
 import { type Fact, fact, fileList, parseJson, shown, SECRET_NAMES, SECRETS_REQUIRED, settingFacts, sha256, UNREAD } from "../../audit.ts";

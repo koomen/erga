@@ -13,7 +13,7 @@
 
 import { Arbitrary, Schema } from "effect";
 import { LIVE_SOCKET_PING_MS, liveSocket } from "../../../client/live/socket.ts";
-import { ALB_IDLE_TIMEOUT_SECONDS } from "../../../deploy/hosts/aws/template-alb.ts";
+import { ALB_IDLE_TIMEOUT_SECONDS } from "../../../deploy/hosts/aws/machine.ts";
 import { mountRoom } from "../../../client/shell/room.ts";
 import type { Shell } from "../../../client/shell/shell.ts";
 import type { Hello } from "../../../contracts/http/document.ts";

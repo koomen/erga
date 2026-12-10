@@ -1,202 +1,19 @@
-// The AWS host of bun erga (deploy/hosts/aws/): the stacks' templates, the instance's entry from the answers, the first rows'
-// SQL. No AWS here: the templates are pure. (The flow's AWS lane: tests/unit/deploy/own.test.ts.)
+// AWS machine scripts and live-release reader (deploy/hosts/aws/machine.ts, deploy/cli/running.ts).
+// Nothing real is touched: fake binaries and a fake AWS CLI function only.
+
 import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { AwsEntry } from "../../../deploy/cli/config";
+import { instanceReader } from "../../../deploy/cli/running";
 import type { Aws } from "../../../deploy/hosts/aws/cli";
 import { liveOnAws } from "../../../deploy/hosts/aws/deploy";
-import { deployScript, factsScript, healthScript, provisionScript, putObject, sqlScript } from "../../../deploy/hosts/aws/machine";
-import { ADMIN_SQL, adminIn, awsEntry, discoverOidc } from "../../../deploy/hosts/aws/setup";
-import { changeSetKind } from "../../../deploy/hosts/aws/stack";
-import { type AwsShape, certificatesTemplate, NAT_USER_DATA, paramPath, stackTemplate } from "../../../deploy/hosts/aws/template";
-import { NO_ORIGIN } from "../../../deploy/hosts/aws/template-pages";
-import { instanceReader } from "../../../deploy/cli/running";
 import { liveParam } from "../../../deploy/hosts/aws/deployer/aws";
-import { signInOf } from "../../../deploy/own/facts";
-import { noAnswers, pagesProblem, varsOf } from "../../../deploy/own/plan";
+import { deployScript, factsScript, healthScript, paramPath, provisionScript, sqlScript } from "../../../deploy/hosts/aws/machine";
 
-const openDomains = { app: "erga.example.com", appZone: "Z1", pages: "pages.example", pagesZone: "Z2" };
-const shape: AwsShape = {
-  stack: "erga",
-  egress: { kind: "nat-instance" },
-  domains: openDomains,
-  edge: { kind: "cloudfront", prefixList: "pl-82a045eb", pagesFunction: "P()", pagesSwFunction: "S()" },
-};
-const resources = (s: AwsShape) => stackTemplate(s).Resources as Record<string, { Type: string; Properties: Record<string, any> }>;
-
-test("the machine is private: CloudFront's prefix list is its only way in, and it has no public address", () => {
-  const r = resources(shape);
-  expect(r.Firewall.Properties.SecurityGroupIngress).toEqual([
-    { IpProtocol: "tcp", FromPort: 8080, ToPort: 8080, SourcePrefixListId: "pl-82a045eb", Description: "CloudFront" },
-  ]);
-  expect(r.Machine.Properties.SubnetId).toEqual({ Ref: "PrivateSubnet" });
-  expect(r.Machine.Properties.NetworkInterfaces).toBeUndefined();
-  expect(r.Machine.Properties.MetadataOptions.HttpTokens).toBe("required");
-  // AppDistribution reaches the machine as a VPC origin and sets X-Forwarded-Host; PagesDistribution is origin-less via GatePages.
-  const appCfg = r.AppDistribution.Properties.DistributionConfig;
-  expect(appCfg.Origins[0].VpcOriginConfig).toMatchObject({ VpcOriginId: { "Fn::GetAtt": ["Origin", "Id"] } });
-  expect(appCfg.DefaultCacheBehavior.FunctionAssociations[0].EventType).toBe("viewer-request");
-  expect(r.Forwarded.Properties.FunctionCode).toContain('r.headers["x-forwarded-host"] = { value: r.headers.host.value }');
-  // (CloudFront refuses a function that writes the scheme, with a 502 for each request: the server needs no header for it.)
-  expect(r.Forwarded.Properties.FunctionCode).not.toContain("x-forwarded-proto");
-  expect(r.PagesDistribution.Properties.DistributionConfig.Origins[0].DomainName).toBe(NO_ORIGIN);
-  expect(r.GatePages.Properties.FunctionCode).toBe("P()");
-  expect(r.GatePagesSw.Properties.FunctionCode).toBe("S()");
-  // The cache key has the host: each document's pages origin has its own files at the same paths.
-  expect(r.CachePolicy.Properties.CachePolicyConfig.ParametersInCacheKeyAndForwardedToOrigin.HeadersConfig.Headers).toEqual(["Host"]);
-  // The bucket outlives the stack: the documents are in it.
-  expect((stackTemplate(shape).Resources as any).Bucket.DeletionPolicy).toBe("Retain");
-});
-
-test("the way out: a NAT machine, a NAT gateway, or the user's VPC with no network of ours", () => {
-  expect(resources(shape).Nat.Type).toBe("AWS::EC2::Instance");
-  expect(resources(shape).PrivateDefault.Properties.InstanceId).toEqual({ Ref: "Nat" });
-  const gw = resources({ ...shape, egress: { kind: "nat-gateway" } });
-  expect(gw.Nat.Type).toBe("AWS::EC2::NatGateway");
-  const own = resources({ ...shape, egress: { kind: "vpc", vpcId: "vpc-1", subnetId: "subnet-2" } });
-  expect(own.Vpc).toBeUndefined();
-  expect(own.Nat).toBeUndefined();
-  expect(own.Machine.Properties.SubnetId).toBe("subnet-2");
-  expect(own.Firewall.Properties.VpcId).toBe("vpc-1");
-});
-
-test("with domains: the certificates in us-east-1's stack, the names in Route 53, a wildcard for the pages", () => {
-  const domains = { app: "erga.example.com", appZone: "Z1", pages: "pages.example", pagesZone: "Z2" };
-  const r = resources({ ...shape, domains });
-  expect(r.PagesDistribution.Properties.DistributionConfig.Aliases).toEqual(["*.pages.example"]);
-  expect(r.AppDistribution.Properties.DistributionConfig.ViewerCertificate.AcmCertificateArn).toEqual({ Ref: "AppCertificate" });
-  expect(r.AppRecordA.Properties).toMatchObject({ HostedZoneId: "Z1", Name: "erga.example.com", Type: "A" });
-  expect(r.PagesRecordAAAA.Properties).toMatchObject({ HostedZoneId: "Z2", Name: "*.pages.example", Type: "AAAA" });
-  const certs = certificatesTemplate("erga", domains).Resources as Record<string, { Properties: Record<string, unknown> }>;
-  expect(certs.PagesCertificate.Properties).toMatchObject({ DomainName: "*.pages.example", ValidationMethod: "DNS" });
-});
-
-const aws = {
-  ...noAnswers("erga.example.com"),
-  where: "aws" as const,
-  profile: "work",
-  region: "eu-west-1",
-};
-
-test("on AWS the entry comes from the stack's outputs, and the pages need a domain that fits the edge", () => {
-  const entry = awsEntry(
-    { ...aws, pages: "example-pages.com" },
-    "123456789012",
-    { AppHost: "erga.example.com", Bucket: "b", Machine: "i-1" },
-    "Iv1.ada"
-  );
-  expect(entry).toMatchObject({
-    host: "erga.example.com",
-    profile: "work",
-    aws: {
-      account: "123456789012",
-      region: "eu-west-1",
-      stack: "erga-example-com",
-      bucket: "b",
-      machine: "i-1",
-      app: "erga.example.com",
-      pages: { kind: "domain", domain: "example-pages.com" },
-    },
-  });
-  expect(entry.vars).toMatchObject({ GITHUB_CLIENT_ID: "Iv1.ada" });
-  // The CLI's default profile is no profile of the entry.
-  expect("profile" in awsEntry({ ...aws, profile: "default" }, "1", {}, undefined)).toBe(false);
-  // Every deployment requires a separate registrable domain for documents' pages (child, sibling, parent, and shared rejected).
-  const zones = ["example.com", "example-pages.com"];
-  expect(pagesProblem({ ...aws, pages: "example-pages.com" }, zones)).toBeNull();
-  expect(pagesProblem({ ...aws, pages: "pages.erga.example.com" }, zones)).toContain("whole zone");
-  expect(pagesProblem({ ...aws, pages: "example.com" }, zones)).toContain("separate registrable domain");
-  expect(pagesProblem({ ...aws, signIn: "sso", pages: "example-pages.com" }, zones)).toBeNull();
-  expect(pagesProblem({ ...aws, signIn: "sso", pages: "aws.example-pages.com" }, zones)).toBeNull();
-  expect(pagesProblem({ ...aws, signIn: "sso", pages: "pages.erga.example.com" }, zones)).toContain("separate registrable domain");
-  expect(pagesProblem({ ...aws, signIn: "sso", pages: "example.com" }, zones)).toContain("separate registrable domain");
-  expect(pagesProblem({ ...aws, signIn: "sso", pages: "pages.other.org" }, zones)).toContain("Route 53");
-});
-
-// ------------------------------------------------------------------ OIDC discovery and deployed sign-in checks
-
-const oidc = {
-  issuer: "https://idp.example.com/pool",
-  authorize: "https://sign-in.example.com/oauth2/authorize",
-  token: "https://sign-in.example.com/oauth2/token",
-  clientId: "client-1",
-};
-const viaSso = {
-  ...aws,
-  host: "erga.example.com",
-  region: "us-west-2",
-  pages: "example-pages.com",
-  signIn: "sso" as const,
-  issuer: "https://idp.example.com/pool",
-  client: "client-1",
-};
-
-test("the sign-in's endpoints come from its issuer; setup's check of the sign-in reads the deployed settings, not the server", async () => {
-  const document = {
-    issuer: oidc.issuer,
-    authorization_endpoint: oidc.authorize,
-    token_endpoint: oidc.token,
-  };
-  const issuer = (d: unknown) =>
-    (async (url: string) =>
-      url == `${oidc.issuer}/.well-known/openid-configuration`
-        ? Response.json(d)
-        : new Response("", { status: 404 })) as unknown as typeof fetch;
-  const { clientId: _, ...endpoints } = oidc;
-  expect(await discoverOidc(oidc.issuer, issuer(document))).toEqual(endpoints);
-  await expect(discoverOidc(oidc.issuer, issuer({ ...document, issuer: "https://other.example.com" }))).rejects.toThrow("another issuer");
-  await expect(discoverOidc(oidc.issuer, issuer({ ...document, token_endpoint: "http://sign-in.example.com/token" }))).rejects.toThrow(
-    "https token_endpoint"
-  );
-  await expect(discoverOidc("https://none.example.com", issuer(document))).rejects.toThrow("didn't answer");
-  // The issuer's own sign-out (end_session_endpoint), where its document names one over https: else none.
-  const end = "https://sign-in.example.com/logout";
-  expect(await discoverOidc(oidc.issuer, issuer({ ...document, end_session_endpoint: end }))).toEqual({ ...endpoints, end });
-  for (const bad of ["http://sign-in.example.com/logout", "", 7])
-    expect(await discoverOidc(oidc.issuer, issuer({ ...document, end_session_endpoint: bad }))).toEqual(endpoints);
-
-  // AWS SSO runs behind ALB: once AlbArn is known, varsOf writes SSO + EXTERNAL_AGENTS=off and signInOf verifies it.
-  const albArn = "arn:aws:elasticloadbalancing:us-west-2:123456789012:loadbalancer/app/erga/0123456789abcdef";
-  const deployed = varsOf(viaSso, undefined, endpoints, albArn);
-  expect(Object.keys(deployed)).toEqual(["GITHUB_CLIENT_ID", "SSO", "EXTERNAL_AGENTS", "SERVER_DEFAULTS"]);
-  expect(signInOf(viaSso, undefined, deployed, endpoints, albArn)).toBe("ok");
-  // An instance whose entry names a GitHub app (one from before the setup page): its client id.
-  const github = { ...aws, pages: "example-pages.com" };
-  expect(signInOf(github, "Iv1.ada", { GITHUB_CLIENT_ID: "Iv1.ada" })).toBe("ok");
-  expect(signInOf(github, "Iv1.ada", { GITHUB_CLIENT_ID: "Iv1.other" })).toEqual({
-    bad: "it signs in with the app Iv1.other, not yours (Iv1.ada): deploy again",
-  });
-});
-
-test("the plan of a new stack can run again: the stack that waits for its first change set is still new", () => {
-  expect(changeSetKind("erga", "us-west-2", null)).toBe("CREATE");
-  // `setup <host> stack` shows the plan, and leaves this status; `stack --yes` plans again, then applies.
-  expect(changeSetKind("erga", "us-west-2", "REVIEW_IN_PROGRESS")).toBe("CREATE");
-  expect(changeSetKind("erga", "us-west-2", "UPDATE_COMPLETE")).toBe("UPDATE");
-  expect(() => changeSetKind("erga", "us-west-2", "UPDATE_IN_PROGRESS")).toThrow("busy");
-  expect(() => changeSetKind("erga", "us-west-2", "ROLLBACK_COMPLETE")).toThrow("delete the stack");
-});
-
-test("an upload to the bucket is one request: the key lets the admins encrypt, and a file in parts needs kms:Decrypt", async () => {
-  const calls: string[][] = [];
-  await putObject((async (...args: string[]) => void calls.push(args)) as Aws, "bucket", "releases/v1.tgz", "/tmp/v1.tgz");
-  expect(calls).toEqual([["s3api", "put-object", "--bucket", "bucket", "--key", "releases/v1.tgz", "--body", "/tmp/v1.tgz"]]);
-  const statements: { Sid: string; Action: string[] }[] = (stackTemplate(shape).Resources as any).Key.Properties.KeyPolicy.Statement;
-  expect(statements.filter((s) => s.Sid.includes("admins")).flatMap((s) => s.Action)).not.toContain("kms:Decrypt");
-});
-
-test("the NAT machine has room for dnf, its script runs at each start, and adds its rule one time", () => {
-  // On a t4g.nano the kernel stopped dnf, also with the swap file: the default is a t4g.micro.
-  expect((stackTemplate(shape).Parameters as any).NatType.Default).toBe("t4g.micro");
-  expect((stackTemplate(shape).Resources as any).Nat.Properties.UserData).toEqual({ "Fn::Base64": NAT_USER_DATA });
-  expect(NAT_USER_DATA).toContain("- [scripts-user, always]");
-  const script = NAT_USER_DATA.slice(NAT_USER_DATA.indexOf("#!/bin/bash"), NAT_USER_DATA.indexOf("--//--"));
-  expect(script.indexOf("swapon /swap")).toBeLessThan(script.indexOf("dnf install"));
-  expect(script).toContain("iptables -t nat -C $rule 2> /dev/null || iptables -t nat -A $rule");
-  // The script is good bash.
-  expect(Bun.spawnSync(["bash", "-n"], { stdin: Buffer.from(script) }).exitCode).toBe(0);
-});
+const ADMIN_SQL = "SELECT 'admin:' || login AS who FROM users WHERE role = 'admin' LIMIT 1";
+const adminIn = (out: string) => /admin:([^\s"'|,]+)/.exec(out)?.[1] ?? null;
 
 test("the machine reads its secrets by the path its role allows; the first release loads the Worker before the migrations", () => {
   const script = deployScript({ bucket: "bucket", region: "us-west-2", stack: "erga", version: "v1" });
@@ -208,7 +25,6 @@ test("the machine reads its secrets by the path its role allows; the first relea
   expect(first.indexOf("  load")).toBeLessThan(first.indexOf("\n  migrate"));
   expect([later.indexOf("\n  migrate"), first.indexOf("  load")].every((i) => i >= 0)).toBe(true);
   expect(script).toContain("aws ssm get-parameters-by-path --path /erga/erga --with-decryption");
-  expect(JSON.stringify((stackTemplate(shape).Resources as any).Role)).toContain(':parameter/erga/erga"');
 });
 
 test("celld has a listener of its own on the loopback, and the machine's setup fails when celld doesn't listen", () => {
@@ -302,13 +118,22 @@ test("what an instance on AWS runs, and its health: the parameter that each depl
     return { Parameter: { Value: live } } as never;
   };
   expect(await liveOnAws(fake, "erga-example-com")).toBeNull();
-  const entry = awsEntry(
-    { ...aws, pages: "example-pages.com" },
-    "123456789012",
-    { AppHost: "erga.example.com", Bucket: "b", Machine: "i-1" },
-    "Iv1.ada"
-  );
-  expect(entry.aws.stack).toBe("erga-example-com");
+  const entry: AwsEntry = {
+    host: "erga.example.com",
+    repo: "github.com/example/erga",
+    branch: "main",
+    profile: "work",
+    aws: {
+      account: "123456789012",
+      region: "eu-west-1",
+      stack: "erga-example-com",
+      bucket: "b",
+      machine: "i-1",
+      app: "erga.example.com",
+      pages: { kind: "domain", domain: "example-pages.com" },
+    },
+    vars: {},
+  };
   const places: string[] = [];
   const ask = instanceReader({ aws: (where) => (places.push(`${where.profile} in ${where.region}`), fake) });
   // Before the first deploy with this code: no record, and the answer says what makes one.

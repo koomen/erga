@@ -59,15 +59,15 @@
 //                                       status compares its branch with; with no option, it prints them
 //   bun erga rollback <host> [--yes]    a registered instance's Worker version from before its last deploy
 //   bun erga register <host> [--repo <repo>] [--branch <branch>] [--upstream <branch> [--upstream-repo <repo>]]
-//                     [--host aws [--profile <name>] [--region <region>]]
+//                     [--host aws [--profile <name>] [--region <region>] [--terraform <file> [--bootstrap]]]
 //                                       adds an instance that runs already to .erga/config.json: its deploy facts and
 //                                       its plain settings, read from its platform with this machine's login
-//                                       (Cloudflare's API; with --host aws, the AWS CLI), and the repository and
-//                                       branch it tracks
-//   bun erga setup <host> --host ... --deploys ... [--repo <repo>] [--branch <branch>] [--dry-run]
-//                                       a new instance, on Cloudflare or AWS, from the user's answers: the checks and
-//                                       the plan (--dry-run), then the build; the user finishes on the new server's
-//                                       setup page, which the command opens (bun erga setup --help)
+//                                       (Cloudflare's API; with --host aws, the AWS CLI or a Terraform output file
+//                                       from deploy/hosts/aws/terraform/), and the repository and branch it tracks
+//   bun erga setup <host> --host cloudflare --deploys ... [--repo <repo>] [--branch <branch>] [--dry-run]
+//                                       a new Cloudflare instance from the user's answers: the checks and the plan
+//                                       (--dry-run), then the build; the user finishes on the new server's setup page
+//                                       (AWS uses Terraform: deploy/hosts/aws/terraform/ + bun erga register --terraform), which the command opens (bun erga setup --help)
 //   bun erga audit <host> [--out <dir>] checks that an instance runs exactly what the code and its entry say: its
 //                                       code against GitHub's build of its commit, its settings, a stranger's requests
 //                                       at its front door, and on AWS its edge and network against the setup bundle
@@ -206,7 +206,7 @@ async function merge(args: string[]) {
       ]);
       const needsSetup =
         mode == "commits" && r.gateHash && installedGate && installedGate != r.gateHash
-          ? `installed gate ${installedGate.slice(0, 8)} != ${r.gateHash.slice(0, 8)}; run bun erga setup ${e.host}`
+          ? `installed gate ${installedGate.slice(0, 8)} != ${r.gateHash.slice(0, 8)}; apply Terraform for ${e.host} and re-register`
           : undefined;
       return { host: e.host, mode, ...(needsSetup ? { needsSetup } : {}) };
     })
@@ -353,11 +353,19 @@ const instanceOf = async (arg: string | undefined, usage: string) => {
 
 async function register(
   arg: string | undefined,
-  o: { repo?: string; branch?: string; where?: string; profile?: string; region?: string } & UpstreamOptions
+  o: {
+    repo?: string;
+    branch?: string;
+    where?: string;
+    profile?: string;
+    region?: string;
+    terraform?: string;
+    bootstrap?: boolean;
+  } & UpstreamOptions
 ) {
   const { host } = await instanceOf(
     arg,
-    "bun erga register <host> [--repo <repo>] [--branch <branch>] [--upstream <branch> [--upstream-repo <repo>]] [--host aws [--profile <name>] [--region <region>]]"
+    "bun erga register <host> [--repo <repo>] [--branch <branch>] [--upstream <branch> [--upstream-repo <repo>]] [--host aws [--profile <name>] [--region <region>] [--terraform <file> [--bootstrap]]]"
   );
   if (o.where && o.where != "aws" && o.where != "cloudflare") fail(`--host ${o.where}: cloudflare (the default) or aws.`);
   const {
@@ -366,6 +374,7 @@ async function register(
     DEFAULT_REPO,
     entryOf,
     ergaDir,
+    isAws,
     readConfig,
     repoName,
     upstreamName,
@@ -373,9 +382,46 @@ async function register(
     withUpstream,
     writeConfig,
   } = await import("./config");
-  const { entryAt } = await import("./running");
   const dir = ergaDir();
   const had = entryOf(readConfig(dir), host);
+  if (o.terraform) {
+    const { awsEntryFromTerraform, bootstrapTerraformMachine, parseTerraformBootstrap, terraformDiff, writeTerraformAuditBundle } =
+      await import("../hosts/aws/terraform");
+    const { auditDir } = await import("../hosts/aws/audit");
+    const b = parseTerraformBootstrap(readFileSync(o.terraform, "utf8"));
+    if (b.app != host) fail(`${o.terraform} is for ${b.app}, not ${host}.`);
+    if (o.region && o.region != b.region) fail(`--region ${o.region} differs from ${o.terraform}'s region ${b.region}.`);
+    const existingAws = had && isAws(had) ? had : null;
+    const built = awsEntryFromTerraform(b, {
+      repo: o.repo ? repoName(o.repo) : undefined,
+      branch: o.branch,
+      profile: o.profile,
+      existing: existingAws,
+    });
+    const made = withUpstream(built, o);
+    const entry = typeof made == "string" ? fail(made) : made;
+    const diff = isAws(entry) ? terraformDiff(existingAws, entry) : { machineChanged: false, oldMachine: null, changed: [] };
+    const manifest = await writeTerraformAuditBundle(dir, b);
+    writeConfig(dir, withEntry(readConfig(dir), entry));
+    pass(
+      `${host} is registered in ${configPath(dir)}: it tracks ${entry.repo} ${entry.branch}${entry.upstream ? `, with the upstream ${upstreamName({ repo: entry.repo, upstream: entry.upstream })}` : ""}.`
+    );
+    say(
+      `      AWS account ${b.account}, ${b.region}, stack ${b.stack}, machine ${b.machine}, audit bundle ${auditDir(dir, b.stack)} (sha256:${manifest.bundleHash.slice(0, 12)}).`
+    );
+    if (diff.changed.length) say(`      Synced Terraform output changes: ${diff.changed.join(", ")}.`);
+    if (o.bootstrap) {
+      if (!isAws(entry)) return fail(`${host} is not an AWS entry.`);
+      await bootstrapTerraformMachine(entry, say, { dir });
+      say(`NEXT  Deploy the release: bun erga deploy ${host}${diff.changed.length ? " --write-spec" : ""}`);
+    } else if (diff.machineChanged) {
+      say(
+        `NEXT  Machine changed (${diff.oldMachine} -> ${b.machine}): run again with --bootstrap to reprovision and sync the deployer, then bun erga deploy ${host} --write-spec`
+      );
+    }
+    return;
+  }
+  const { entryAt } = await import("./running");
   // The platform's own login is the authority: the instance is asked nothing. The instance's spec, when it has one,
   // says what it tracks and what deploys: the entry takes it.
   const {
@@ -562,8 +608,9 @@ export async function main(argv: string[]) {
     case "rollback":
       return rollback(plain[0], flag("--yes"));
     case "register":
-      if (opt("--host") != "aws" && (opt("--profile") || opt("--region")))
-        idle("--profile and --region go with --host aws only: leave them out.");
+      if (opt("--host") != "aws" && (opt("--profile") || opt("--region") || opt("--terraform") || flag("--bootstrap")))
+        idle("--profile, --region, --terraform and --bootstrap go with --host aws only: leave them out.");
+      if (flag("--bootstrap") && !opt("--terraform")) idle("--bootstrap goes with --terraform <file> only.");
       // The platform's or the file's error, in its own words.
       return register(plain[0], {
         repo: opt("--repo"),
@@ -571,6 +618,8 @@ export async function main(argv: string[]) {
         where: opt("--host"),
         profile: opt("--profile"),
         region: opt("--region"),
+        terraform: opt("--terraform"),
+        bootstrap: flag("--bootstrap"),
         ...upstream,
       }).catch((e: Error) => fail(e.message));
     case "track":
@@ -667,13 +716,13 @@ export async function main(argv: string[]) {
         return;
       }
       const { awsCli } = await import("../hosts/aws/cli");
-      const { CERT_REGION, templatesDir } = await import("../hosts/aws/stack");
+      const { awsDir, CERT_REGION } = await import("../hosts/aws/machine");
       const { auditDir, auditInstance, writeEvidence } = await import("../hosts/aws/audit");
       const dir = ergaDir();
       const mainAws = awsCli({ profile: entry.profile, region: entry.aws.region });
       const edgeAws = awsCli({ profile: entry.profile, region: CERT_REGION });
       const run = await auditInstance(entry, dir, mainAws, edgeAws).catch((e: Error) => fail(e.message));
-      const out = opt("--out") ?? join(templatesDir(dir), `${entry.aws.stack}-evidence-${stamp}`);
+      const out = opt("--out") ?? join(awsDir(dir), `${entry.aws.stack}-evidence-${stamp}`);
       report(run.facts, out, writeEvidence(out, entry, run, auditDir(dir, entry.aws.stack), at));
       say(`PASS  ${run.facts.length} facts: ${entry.aws.app} runs ${run.observed.live}, exactly as the code and the entry say.`);
       return;

@@ -1,19 +1,15 @@
 // What a deploy of the verify suite deploys again (deploy/verify/main.ts, the steps `deploy` and `update`). A setting's deploy
-// is a list of parts, in order: a Worker, the Erga release, on AWS the stacks and the machine's programs. Each part
-// has a hash of what it deploys: its built code, its settings and its secrets. A part whose hash is the one of its
-// last deploy stays as it is: `bun erga verify update` redeploys only what changed, on infrastructure that a run kept
-// (`--keep`). A first deploy has no hash on record, so it deploys each part.
+// is a list of parts, in order: a Worker, the Erga release. Each part has a hash of what it deploys: its built code,
+// its settings and its secrets. A part whose hash is the one of its last deploy stays as it is: `bun erga verify update`
+// redeploys only what changed, on infrastructure that a run kept (`--keep`). A first deploy has no hash on record, so
+// it deploys each part.
 //
 //   the hash     of the build's output, never of the sources: a Worker's bundle (bundleHash), the release's files
-//                (releaseHash), on AWS the templates that carry the gate's code. The same code gives the same hash in
-//                each work folder
+//                (releaseHash). The same code gives the same hash in each work folder
 //   the release  is named by its hash (buildRelease): the health report of a new release says a new name, so a check
 //                of the version proves that the new code runs
-//   in place     an update on AWS changes resources in place only (remakes): it never makes the network, the machine,
-//                a distribution or a certificate again
 
 import { resolve } from "node:path";
-import type { Change } from "../hosts/aws/stack.ts";
 import { buildHere } from "../pipeline/build.ts";
 import type { Release } from "../deployer/release-format.ts";
 import { sh } from "./run.ts";
@@ -87,11 +83,3 @@ export async function buildRelease(log: (line: string) => void): Promise<Release
   const built = await buildHere("this checkout", log, true);
   return { ...built, version: releaseHash(built).slice(0, 12) };
 }
-
-/**
- * The changes of a change set that make a resource again: each one that adds, removes or replaces a resource. An
- * update refuses a change set with any (aws.ts). Not the gate's Lambda@Edge version: each build of the Lambda is a
- * new version (deploy/hosts/aws/template.ts), and the old one stays.
- */
-export const remakes = (changes: Change[]): Change[] =>
-  changes.filter((c) => c.type != "AWS::Lambda::Version" && (c.action != "Modify" || !!c.replacement));

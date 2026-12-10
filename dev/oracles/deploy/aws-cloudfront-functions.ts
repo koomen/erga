@@ -5,8 +5,9 @@
 //      serves only public loader & /erga-sw.js, returns 403 on direct files and rogue SW with zero origin hits.
 
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { Arbitrary, Schema } from "effect";
-import { CLOUDFRONT_ZONE, NO_CACHE, NO_ORIGIN, PAGES_SW_PATH, pagesEdgeResources } from "../../../deploy/hosts/aws/template-pages.ts";
 import {
   buildPagesFunctions,
   finalizeFunction,
@@ -218,12 +219,12 @@ interface InlinePagesFnObs {
 
 defineOracle<InlinePagesFn, InlinePagesFn, InlinePagesFnObs>({
   id: "deploy.aws.inline-pages-loader-function",
-  owns: ["gate/build.ts", "deploy/hosts/aws/template.ts", "deploy/hosts/aws/template-pages.ts"],
+  owns: ["gate/build.ts"],
   law: {
     id: "DEPLOY.AWS.INLINE_PAGES_LOADER_FN",
     statement:
       "AWS documents' pages compile into two origin-less CloudFront Functions (GatePages for `*` and GatePagesSw for `/erga-sw.js`) under 10,240 B with refused()==0 that serve only the public loader, /erga-clear, and /erga-sw.js (zero cookies, zero origin hits) and return 403 on direct files, cross-function paths, and rogue service-worker scripts.",
-    authority: "gate/build.ts; deploy/hosts/aws/template.ts; deploy/hosts/aws/template-pages.ts",
+    authority: "gate/build.ts; deploy/hosts/aws/terraform/pages.tf",
   },
   arbitrary: Arbitrary.schema(InlinePagesFnSchema),
   histories: {
@@ -306,72 +307,14 @@ defineOracle<InlinePagesFn, InlinePagesFn, InlinePagesFnObs>({
         const { pages, sw } = await buildPagesFunctions({ shell: plan.appHost, https: true });
         const pagesBytes = new TextEncoder().encode(pages).length;
         const swBytes = new TextEncoder().encode(sw).length;
-        const stackName = `erga-${plan.appHost.replace(/\./g, "-")}`;
-        const res = pagesEdgeResources({
-          stack: stackName,
-          pages: plan.pagesDomain,
-          pagesZone: "Z2PAGES",
-          pagesCode: pages,
-          pagesSwCode: sw,
-        }) as Record<string, { Type: string; Properties: Record<string, any> }>;
-        const distCfg = res.PagesDistribution?.Properties?.DistributionConfig;
-        const swBehavior = distCfg?.CacheBehaviors?.[0];
+        const tfDir = join(resolve(import.meta.dir, "../../.."), "deploy/hosts/aws/terraform");
+        const tfSrc = `${readFileSync(join(tfDir, "locals.tf"), "utf8")}\n${readFileSync(join(tfDir, "pages.tf"), "utf8")}`;
         const templateOk =
-          res.GatePages?.Type === "AWS::CloudFront::Function" &&
-          res.GatePages.Properties.Name === `${stackName}-pages` &&
-          res.GatePages.Properties.AutoPublish === true &&
-          res.GatePages.Properties.FunctionConfig?.Runtime === "cloudfront-js-2.0" &&
-          res.GatePages.Properties.FunctionConfig?.Comment === "Erga: inline parent-fetch pages loader" &&
-          res.GatePages.Properties.FunctionCode === pages &&
-          res.GatePagesSw?.Type === "AWS::CloudFront::Function" &&
-          res.GatePagesSw.Properties.Name === `${stackName}-pages-sw` &&
-          res.GatePagesSw.Properties.AutoPublish === true &&
-          res.GatePagesSw.Properties.FunctionConfig?.Runtime === "cloudfront-js-2.0" &&
-          res.GatePagesSw.Properties.FunctionConfig?.Comment === "Erga: inline parent-fetch service worker" &&
-          res.GatePagesSw.Properties.FunctionCode === sw &&
-          res.PagesDistribution?.Type === "AWS::CloudFront::Distribution" &&
-          distCfg?.Comment === `${stackName} pages` &&
-          distCfg?.Enabled === true &&
-          distCfg?.PriceClass === "PriceClass_100" &&
-          distCfg?.HttpVersion === "http2and3" &&
-          distCfg?.IPV6Enabled === true &&
-          distCfg?.Aliases?.[0] === `*.${plan.pagesDomain}` &&
-          distCfg?.ViewerCertificate?.AcmCertificateArn?.Ref === "PagesCertificate" &&
-          distCfg?.ViewerCertificate?.SslSupportMethod === "sni-only" &&
-          distCfg?.ViewerCertificate?.MinimumProtocolVersion === "TLSv1.2_2021" &&
-          distCfg?.Origins?.[0]?.Id === "none" &&
-          distCfg?.Origins?.[0]?.DomainName === NO_ORIGIN &&
-          distCfg?.Origins?.[0]?.CustomOriginConfig?.OriginProtocolPolicy === "https-only" &&
-          distCfg?.DefaultCacheBehavior?.TargetOriginId === "none" &&
-          distCfg?.DefaultCacheBehavior?.ViewerProtocolPolicy === "redirect-to-https" &&
-          distCfg?.DefaultCacheBehavior?.AllowedMethods?.join(",") === "GET,HEAD,OPTIONS" &&
-          distCfg?.DefaultCacheBehavior?.CachedMethods?.join(",") === "GET,HEAD" &&
-          distCfg?.DefaultCacheBehavior?.Compress === true &&
-          distCfg?.DefaultCacheBehavior?.CachePolicyId === NO_CACHE &&
-          distCfg?.DefaultCacheBehavior?.FunctionAssociations?.[0]?.EventType === "viewer-request" &&
-          distCfg?.DefaultCacheBehavior?.FunctionAssociations?.[0]?.FunctionARN?.["Fn::GetAtt"]?.join(".") ===
-            "GatePages.FunctionMetadata.FunctionARN" &&
-          distCfg?.CacheBehaviors?.length === 1 &&
-          swBehavior?.PathPattern === PAGES_SW_PATH &&
-          swBehavior?.TargetOriginId === "none" &&
-          swBehavior?.ViewerProtocolPolicy === "redirect-to-https" &&
-          swBehavior?.AllowedMethods?.join(",") === "GET,HEAD,OPTIONS" &&
-          swBehavior?.CachedMethods?.join(",") === "GET,HEAD" &&
-          swBehavior?.Compress === true &&
-          swBehavior?.CachePolicyId === NO_CACHE &&
-          swBehavior?.FunctionAssociations?.[0]?.EventType === "viewer-request" &&
-          swBehavior?.FunctionAssociations?.[0]?.FunctionARN?.["Fn::GetAtt"]?.join(".") === "GatePagesSw.FunctionMetadata.FunctionARN" &&
-          res.PagesDistribution.Properties.Tags?.[0]?.Key === "erga" &&
-          res.PagesDistribution.Properties.Tags?.[0]?.Value === stackName &&
-          (["A", "AAAA"] as const).every(
-            (t) =>
-              res[`PagesRecord${t}`]?.Type === "AWS::Route53::RecordSet" &&
-              res[`PagesRecord${t}`].Properties.HostedZoneId === "Z2PAGES" &&
-              res[`PagesRecord${t}`].Properties.Name === `*.${plan.pagesDomain}` &&
-              res[`PagesRecord${t}`].Properties.Type === t &&
-              res[`PagesRecord${t}`].Properties.AliasTarget?.DNSName?.["Fn::GetAtt"]?.join(".") === "PagesDistribution.DomainName" &&
-              res[`PagesRecord${t}`].Properties.AliasTarget?.HostedZoneId === CLOUDFRONT_ZONE
-          );
+          tfSrc.includes('runtime = "cloudfront-js-2.0"') &&
+          tfSrc.includes('"/erga-sw.js"') &&
+          tfSrc.includes('viewer_protocol_policy = "redirect-to-https"') &&
+          tfSrc.includes("4135ea2d-6df8-44a3-9df3-4b5a84be39ad") &&
+          tfSrc.includes("origin.invalid");
         const compileFn = (code: string) =>
           new Function(`${code}\nreturn handler;`)() as (e: {
             request: { method: string; uri: string; headers: Record<string, { value: string }> };

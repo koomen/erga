@@ -78,18 +78,12 @@ export interface Held {
     apps: string[] | null;
     providers: string[] | null;
   };
-  aws: {
-    /** The account that the profile reaches, and its CloudFormation stacks (us-east-1, where the runs' stacks go). */
-    account: string | null;
-    stacks: string[] | null;
-  };
 }
 
 /**
  * Why the Cloudflare account is not the suite's to run in, as lines; none: it is. The token reaches the settings'
  * account only, and the two test zones are that account's. The zones' DNS records, routes and Custom Domains are all
- * the suite's (a run that stopped left them: `bun erga verify remove` takes them away). One kind of record is not a
- * run's and may stay: the NS records that hand a name of a zone to Route 53, for the settings' two AWS zones.
+ * the suite's (a run that stopped left them: `bun erga verify remove` takes them away).
  * A dedicated account: it has no zone but the two, its team is the settings', and its Workers, databases and buckets,
  * and the team's Access applications and identity providers, are all the suite's.
  * A shared account: the rest of it is not the suite's, and is not looked at, but for the team's name.
@@ -97,7 +91,6 @@ export interface Held {
 export function cloudflareStrangers(
   l: {
     cloudflare: { account: string; shell: string; content: string; team: string; shared: boolean };
-    aws: { shell: string; content: string };
   },
   h: Held["cloudflare"]
 ): string[] {
@@ -116,8 +109,7 @@ export function cloudflareStrangers(
       continue;
     }
     if (z.account != c.account) out.push(`The zone ${name} is in another account than ...${c.account.slice(-6)}.`);
-    const delegated = (r: { type: string; name: string }) => r.type == "NS" && (r.name == l.aws.shell || r.name == l.aws.content);
-    const records = z.records.filter((r) => !runHost(r.name, c) && !delegated(r)).map((r) => `${r.type} ${r.name}`);
+    const records = z.records.filter((r) => !runHost(r.name, c)).map((r) => `${r.type} ${r.name}`);
     if (records.length) out.push(`The zone ${name} has DNS records that the suite did not make: ${some(records)}.`);
     const routes = z.routes.filter((r) => !runHost(r.replace(/\/.*$/, "").replace(/^\*\./, ""), c));
     if (routes.length) out.push(`The zone ${name} has Workers routes that the suite did not make: ${some(routes)}.`);
@@ -351,158 +343,4 @@ export function workerProblem(config: Record<string, unknown>, c: { shell: strin
   for (const d of (fields(config.durable_objects).bindings ?? []) as unknown[])
     if (fields(d).script_name != null) return no("it would bind another Worker's class");
   return null;
-}
-
-/**
- * Why the AWS account is not the suite's to run in, as lines; none: it is the settings' account. A dedicated account:
- * each stack in it is the suite's. A shared account: its other stacks are not the suite's, and are not looked at.
- */
-export function awsStrangers(l: { aws: { account: string; shared: boolean } }, h: Held["aws"]): string[] {
-  const out: string[] = [];
-  if (!h.account) out.push("The AWS profile's account was not read.");
-  else if (h.account != l.aws.account)
-    out.push(`The AWS profile reaches the account ...${h.account.slice(-4)}, not the settings' (...${l.aws.account.slice(-4)}).`);
-  if (l.aws.shared) return out;
-  if (!h.stacks) out.push("The account's CloudFormation stacks were not read.");
-  else if (h.stacks.some((s) => !ours(s))) {
-    const other = h.stacks.filter((s) => !ours(s));
-    out.push(
-      `The AWS account has ${other.length} CloudFormation stacks that the suite did not make (${other.slice(0, 4).join(", ")}${other.length > 4 ? ", ..." : ""}): it is not the suite's own.`
-    );
-  }
-  return out;
-}
-
-/** What a call of the AWS CLI may name (`awsProblem`). */
-export interface AwsScope {
-  /** The settings' profile: no call names another. */
-  profile: string;
-  /** The two Route 53 test zones, by ID. */
-  zones: string[];
-  /** Each resource's ID and each output of the stacks that have the suite's name, as CloudFormation says them. */
-  ids: string[];
-}
-
-/** A parameter of a stack of the suite's: /erga/<stack>/..., /erga-gate/<stack>/..., /erga-live/<stack>. */
-const parameter = (name: string) => {
-  const m = /^\/(?:erga|erga-gate|erga-live)\/([^/]+)(?:\/[\w.-]*)?$/.exec(name);
-  return !!m && ours(m[1]);
-};
-
-/** A Secrets Manager secret for a stack's OIDC client secret: erga-gate/<stack>/idp-secret. */
-const idpSecret = (name: string | null) => {
-  const m = /^erga-gate\/([^/]+)\/idp-secret$/.exec(name ?? "");
-  return !!m && ours(m[1]);
-};
-
-/**
- * Why the suite does not run a command of the AWS CLI, or null: it names only the suite's own. `args`: the command's
- * words after `aws`. A stack, a bucket, a function and a parameter count by the suite's name; a machine, a key and a
- * secret by an ID that a stack of the suite's has (or the suite's OIDC client secret name). The account's names are
- * listed (its stacks, its zones); nothing else of a thing that is not the suite's is read, changed or deleted. What
- * the rule does not know, it refuses.
- */
-export function awsProblem(args: string[], s: AwsScope): string | null {
-  const words = [...args];
-  const given: Record<string, string> = {};
-  // (The CLI's own options, which each call has: the profile, the region, the form of the answer.)
-  for (const name of ["--profile", "--region", "--output"]) {
-    const at = words.indexOf(name);
-    if (at >= 0) given[name] = words.splice(at, 2)[1] ?? "";
-  }
-  const [service = "", op = "", ...rest] = words;
-  const no = (why: string) => `The verify suite does not run aws ${service} ${op}: ${why}. Nothing ran.`;
-  if (words.some((w) => ["--profile", "--region", "--output", "--endpoint-url"].includes(w) || /^--(profile|region|endpoint-url)=/.test(w)))
-    return no("an option of the CLI is there two times, or in a form that the rule does not read");
-  if ("--profile" in given && given["--profile"] != s.profile) return no(`the profile ${given["--profile"]} is not the settings'`);
-  /** Whether an option appears in any form (`--name` or `--name=...`). */
-  const hasOpt = (name: string) => rest.some((w) => w == name || w.startsWith(`${name}=`));
-  /** An option's value (`--name <value>`). Null: absent, `=` form, or repeated. */
-  const opt = (name: string) => {
-    const at = rest.indexOf(name);
-    return at >= 0 && rest.filter((w) => w == name || w.startsWith(`${name}=`)).length == 1 ? (rest[at + 1] ?? null) : null;
-  };
-  const named = (v: string | null) => (v != null && ours(v) ? null : no(`${v ?? "no name"} is not a name of the suite's`));
-  const own = (v: string | null) => (v != null && s.ids.includes(v) ? null : no(`${v ?? "no ID"} is not of a stack of the suite's`));
-  /** Every value of a multi-value option (such as `--instance-ids a b`) must belong to a stack of the suite's. */
-  const ownAll = (name: string) => {
-    if (opt(name) == null) return own(null);
-    for (let i = rest.indexOf(name) + 1; i < rest.length && !rest[i]!.startsWith("-"); i++) {
-      const problem = own(rest[i]!);
-      if (problem) return problem;
-    }
-    return null;
-  };
-  const param = (v: string | null) =>
-    v != null && parameter(v) ? null : no(`${v ?? "no name"} is not a parameter of a stack of the suite's`);
-  const filter = (v: string | null, key: string) =>
-    v?.startsWith(`${key}=`) && !v.includes(",", key.length) ? v.slice(key.length + 1) : null;
-  switch (`${service} ${op}`) {
-    case "sts get-caller-identity":
-    case "configure get":
-    case "route53 list-hosted-zones":
-    case "cloudformation list-stacks":
-      return null;
-    case "route53 get-hosted-zone":
-      return s.zones.includes((opt("--id") ?? "").replace("/hostedzone/", "")) ? null : no("the zone is not a test zone");
-    case "ec2 describe-managed-prefix-lists":
-      // (AWS's own list of CloudFront's addresses.)
-      return opt("--filters") == "Name=prefix-list-name,Values=com.amazonaws.global.cloudfront.origin-facing"
-        ? null
-        : no("it is not AWS's own list");
-    case "ec2 describe-instances":
-      return ownAll("--instance-ids");
-    case "ssm send-command":
-      return opt("--document-name") == "AWS-RunShellScript"
-        ? ownAll("--instance-ids")
-        : no("it is not a shell script on the suite's machine");
-    case "ssm get-command-invocation":
-      return own(opt("--instance-id"));
-    case "ssm describe-instance-information":
-      return own(filter(opt("--filters"), "Key=InstanceIds,Values"));
-    case "ssm put-parameter":
-      if (hasOpt("--key-id") && !ours((opt("--key-id") ?? "").replace(/^alias\/erga-/, "")))
-        return no("the key is not of a stack of the suite's");
-      return param(opt("--name"));
-    case "ssm get-parameter":
-    case "ssm delete-parameter":
-      return param(opt("--name"));
-    case "ssm get-parameters-by-path":
-      return param(opt("--path"));
-    case "ssm describe-parameters":
-      return param(filter(opt("--parameter-filters"), "Key=Name,Values"));
-    case "s3api put-object":
-    case "s3api head-object":
-      return named(opt("--bucket"));
-    case "s3 rb":
-      return rest[0]?.startsWith("s3://") ? named(rest[0].slice(5)) : no("it names no bucket");
-    case "cloudfront describe-function":
-      return named(opt("--name"));
-    // An instance's deployer, a Lambda function with its stack's name (deploy/hosts/aws/deployer.ts): whether it is there,
-    // the wait for it, its code, and one run of it. No other command of Lambda.
-    case "lambda get-function-configuration":
-    case "lambda update-function-code":
-    case "lambda invoke":
-      return named(opt("--function-name"));
-    case "lambda wait":
-      return ["function-active-v2", "function-updated-v2"].includes(rest[0] ?? "")
-        ? named(opt("--function-name"))
-        : no("it is not the wait for a function of the suite's");
-    case "secretsmanager create-secret":
-      return idpSecret(opt("--name")) ? null : no(`${opt("--name") ?? "no name"} is not a secret of a stack of the suite's`);
-    case "secretsmanager describe-secret":
-    case "secretsmanager put-secret-value":
-    case "secretsmanager restore-secret":
-    case "secretsmanager delete-secret":
-      return idpSecret(opt("--secret-id")) ? null : no(`${opt("--secret-id") ?? "no secret"} is not a secret of a stack of the suite's`);
-    case "secretsmanager get-secret-value":
-      return own(opt("--secret-id"));
-    case "kms describe-key":
-      return own(opt("--key-id"));
-    case "resourcegroupstaggingapi get-resources":
-      return named(filter(opt("--tag-filters"), "Key=erga,Values"));
-  }
-  // A stack: each command of CloudFormation, for a stack with the suite's name.
-  if (service == "cloudformation") return named(opt("--stack-name"));
-  return no("the suite's rule does not know this command");
 }

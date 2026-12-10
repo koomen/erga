@@ -1,0 +1,105 @@
+# Erga on AWS (Terraform Module)
+
+Public, organization-agnostic Terraform module for deploying an AWS ALB SSO Erga instance. It creates the full AWS
+infrastructure (VPC, NAT gateway or NAT instance, KMS key, private S3 bucket with deny-non-machine policy, private
+ARM64 EC2 machine with IMDSv2 and SSM, internet-facing ALB with 6 declarative OIDC rules, origin-less CloudFront
+`PagesDistribution` with inline `GatePages`/`GatePagesSw` functions, optional AWS PrivateLink agent listener, and
+optional in-account Lambda auto-deployer) so organizations can audit, tag, and apply every AWS resource through their
+own Terraform repository.
+
+## Usage
+
+Pin the module to a specific commit SHA in your infrastructure repository:
+
+```hcl
+provider "aws" {
+  region = "us-west-2"
+  default_tags {
+    tags = {
+      environment = "production"
+      application = "erga"
+    }
+  }
+}
+
+provider "aws" {
+  alias  = "us_east_1"
+  region = "us-east-1"
+  default_tags {
+    tags = {
+      environment = "production"
+      application = "erga"
+    }
+  }
+}
+
+module "erga" {
+  source = "github.com/koomen/erga//deploy/hosts/aws/terraform?ref=<commit-sha>"
+
+  providers = {
+    aws           = aws
+    aws.us_east_1 = aws.us_east_1
+  }
+
+  stack         = "erga-example-com"
+  app_host      = "erga.example.com"
+  app_zone_id   = aws_route53_zone.app.zone_id
+  pages_domain  = "erga-pages.example.net"
+  pages_zone_id = aws_route53_zone.pages.zone_id
+
+  oidc = {
+    issuer                 = "https://idp.example.com"
+    authorization_endpoint = "https://idp.example.com/oauth2/authorize"
+    token_endpoint         = "https://idp.example.com/oauth2/token"
+    user_info_endpoint     = "https://idp.example.com/oauth2/userInfo"
+    client_id              = "your-client-id"
+    end_session_endpoint   = "https://idp.example.com/logout"
+    logout_param           = "logout_uri"
+  }
+  oidc_client_secret = data.aws_secretsmanager_secret_version.erga_oidc.secret_string
+
+  # Optional: create the in-account auto-deployer Lambda (1-minute EventBridge schedule + fixed SSM document).
+  enable_deployer = true
+}
+```
+
+## Governing a Terraform-managed deployment with `bun erga`
+
+Terraform owns the AWS infrastructure (including the CloudFront edge functions and `/erga-gate/<stack>/installed`);
+`bun erga` owns machine bootstrap, deployer code upload, app deploys, rollbacks, status, and live audits:
+
+1. Apply Terraform and export the non-secret bootstrap descriptor:
+   ```sh
+   terraform output -json erga_bootstrap > erga-bootstrap.json
+   ```
+2. Register the instance and write its local audit bundle (add `--bootstrap` on a fresh machine — or after Terraform
+   replaces the EC2 instance — to install `celld`, headless Chrome, optional PrivateLink nginx, generate missing
+   `SESSION_SECRET`/`SECRETS_KEY` in Parameter Store, and sync the Lambda deployer code/policy if `enable_deployer = true`):
+   ```sh
+   bun erga register erga.example.com --host aws --profile <profile> --terraform erga-bootstrap.json --bootstrap
+   ```
+3. Deploy releases, inspect status, and run end-to-end audits as usual:
+   ```sh
+   bun erga deploy erga.example.com
+   bun erga status
+   bun erga audit erga.example.com
+   ```
+
+## Handling EC2 replacements and Terraform output changes
+
+The module pins `lifecycle { ignore_changes = [ami] }` on the EC2 machine so routine AMI updates never replace the
+instance unexpectedly. When you intentionally replace the EC2 instance or change module outputs, re-export
+`erga-bootstrap.json` and re-run `bun erga register ... --terraform erga-bootstrap.json --bootstrap`. That updates
+`.erga/config.json` from the fresh Terraform outputs, reprovisions the new instance over SSM (preserving existing
+Parameter Store secrets and failing closed if SSM read fails), refreshes `.erga/aws/<stack>-audit/`, and updates the
+deployer Lambda's `ERGA_MACHINE` environment variable and scoped IAM policy to the new instance ARN. Because the
+deployer Lambda has `lifecycle { ignore_changes = [filename, source_code_hash] }`, subsequent `terraform plan` runs
+report zero drift after code uploads.
+
+## Keeping generated artifacts in sync
+
+`deploy/hosts/aws/terraform/generated/` holds `pages-inline.json` (compiled `GatePages`/`GatePagesSw` snippets and
+`gate_hash`), `deployer-document.json` (fixed SSM document for the optional deployer), and `deployer-stub.zip`, all
+verified by `tests/unit/deploy/aws-terraform.test.ts`. When `gate/` or the deployer document changes, regenerate them
+with `bun deploy/hosts/aws/terraform-sync.ts`. Callers bump `?ref=<commit-sha>` in their Terraform repo to roll out
+edge changes through their normal plan/review/apply process.

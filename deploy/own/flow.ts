@@ -49,22 +49,17 @@ import { ACCESS_OPEN, allowedRedirect } from "../../gate/core.ts";
 import { parseRedirectList } from "../../shared/oauth-redirects.ts";
 import type { AutoMode } from "../deployer/tags";
 import {
-  ALB_SESSION_HOURS_MAX,
   ANSWER_VARS,
   type Answers,
   agentsOf,
-  albHours,
   defaultsOf,
-  emailClaimOf,
   type Endpoints,
-  isAlb,
   type Keep,
   namesOf,
   pagesOf,
   pagesProblem,
   sso,
   ssoAnswers,
-  stackOf,
   type TextAnswer,
   varsOf,
   viaAccess,
@@ -83,25 +78,22 @@ export interface Account {
   keeps: string | null;
 }
 
-/** What the command observed (facts.ts; deploy/hosts/aws/setup.ts on AWS). */
+/** What the command observed (facts.ts). */
 export interface Seen {
-  /** The login of the host's CLI (cf, or aws with the profile): null before the first look. */
+  /** The Cloudflare CLI login (cf): null before the first look. */
   login: { ok: true } | { ok: false; why: string } | null;
-  /** Cloudflare: each account that holds the host's domain. AWS: each profile of the AWS CLI (name: its account, if the profile says). */
+  /** Cloudflare: each account that holds the host's domain. */
   choices: { id: string; name: string }[];
-  /** The chosen account's domains (AWS: its Route 53 zones), and on AWS the account's id and the profile's region. */
+  /** The chosen Cloudflare account's domains, and its account id. */
   zones: string[];
   account: string;
-  region: string;
   /** Cloudflare: the account's workers.dev subdomain. */
   subdomain: string | null;
   /** Why the address can't be this instance's (a DNS record, another Worker), or null. */
   taken: string | null;
   /** Cloudflare: the Worker of an Erga that runs at the address, which this clone has no entry for; else null. */
   adopt: string | null;
-  /** AWS: the stack's status and outputs, and each resource of the template on disk ("Name (Type)"). */
-  stack: { status: string | null; outputs: Record<string, string>; resources: string[] } | null;
-  /** The app step's secret is there: (single sign-on with an issuer) the client's: on AWS in Secrets Manager. */
+  /** The app step's secret is there: (single sign-on with an issuer) the client's. */
   app: boolean;
   /** Single sign-on on Cloudflare with an issuer: its endpoints, as it publishes them; or why they are not known. Null: not asked. */
   oidc: Endpoints | { why: string } | null;
@@ -120,7 +112,7 @@ export interface Seen {
   vars: Record<string, string> | null;
   /** The client id of the GitHub app that the instance's entry names (an instance from before the setup page), or "". */
   github: string;
-  /** The account has the instance's deployer, which deploys each new release by itself: on Cloudflare a Worker, on AWS a Lambda function. */
+  /** The account has the instance's deployer Worker, which deploys each new release by itself. */
   deployer: boolean;
   /** Cloudflare: the instance's Worker binds its deployer (DEPLOYER), so the server can hand it the user's token. */
   bound: boolean;
@@ -150,11 +142,9 @@ export const nothingSeen: Seen = {
   choices: [],
   zones: [],
   account: "",
-  region: "",
   subdomain: null,
   taken: null,
   adopt: null,
-  stack: null,
   app: false,
   oidc: null,
   live: null,
@@ -215,16 +205,11 @@ export const OPTION_NAMES: Record<TextAnswer, string> = {
   repo: "--repo",
   branch: "--branch",
   account: "--account",
-  profile: "--profile",
-  region: "(the profile's region)",
-  stack: "--stack",
-  privateMcp: "--private-mcp",
   team: "--team",
   aud: "--aud",
   issuer: "--issuer",
   client: "--client",
   logoutParam: "--logout-param",
-  emailClaim: "--email-claim",
   recheckHours: "--recheck-hours",
   agents: "--agents",
   embeddedAgent: "--embedded-agent",
@@ -233,7 +218,6 @@ export const OPTION_NAMES: Record<TextAnswer, string> = {
   agentServiceName: "--agent-service-name",
   agentServiceLogo: "--agent-service-logo",
   pages: "--pages",
-  egress: "--egress",
   deploys: "--deploys",
   auto: "--auto-deploy",
 };
@@ -248,29 +232,25 @@ export const accessSteps = (host: string) =>
 
 /** Each option that the answers still need, with what it is for. */
 export function missing(a: Answers): string[] {
-  const aws = a.where == "aws";
   const need: string[] = [];
-  if (!a.where) need.push("--host cloudflare or --host aws: where Erga runs.");
+  if (!a.where) need.push("--host cloudflare: where Erga runs (AWS uses Terraform: deploy/hosts/aws/terraform/).");
   // Single sign-on on Cloudflare: Cloudflare Access in front (--team, optional --aud), or an issuer.
   const access = viaAccess(a),
-    issuer = sso(a) && (aws || !!(a.issuer || a.client));
-  if (sso(a) && !aws && !access && !issuer)
+    issuer = sso(a) && !!(a.issuer || a.client);
+  if (sso(a) && !access && !issuer)
     need.push(
       "--team <name> (and optionally --aud <tag>): Cloudflare Access in front of Erga; or --issuer <URL> and --client <ID>: the organization's own sign-in (OpenID Connect)."
     );
   if (access && issuer)
     need.push("--team and --aud (Cloudflare Access), or --issuer and --client (the organization's own sign-in): not both.");
   if (access && !issuer && !a.team) need.push("--team <name>: the Cloudflare Zero Trust team, the part before .cloudflareaccess.com.");
-  if (sso(a) && !aws && !issuer && !a.team) need.push(`For Cloudflare Access: ${accessSteps(a.host)}`);
+  if (sso(a) && !issuer && !a.team) need.push(`For Cloudflare Access: ${accessSteps(a.host)}`);
   if (issuer && !access && !a.issuer) need.push("--issuer <URL>: the issuer URL of the organization's sign-in (OpenID Connect).");
   if (issuer && !access && !a.client) need.push("--client <ID>: Erga's client ID at the organization's sign-in.");
-  if (a.privateMcp && !(sso(a) && aws)) need.push("--private-mcp is only for --sign-in sso on AWS: leave it out.");
-  if (a.privatePrincipals.length && !a.privateMcp) need.push("--private-principal goes with --private-mcp only: leave it out.");
   for (const uri of a.trustedRedirects) {
     if (!allowedRedirect(uri, { https: true, shell: a.host, agents: agentsOf(a), redirects: a.oauthRedirects }))
       need.push(`--trusted-redirect ${uri} must also be an allowed redirect URI: pass --oauth-redirect ${uri} too.`);
   }
-  if (aws && !pagesOf(a)) need.push("--pages <domain>: a second Route 53 domain of the account, for the documents' pages.");
   if (a.where == "cloudflare" && !pagesOf(a))
     need.push("--pages <domain>: a separate domain of the Cloudflare account, for the documents' pages.");
   // An option that does nothing with the other answers stops the command: it is never left out silently.
@@ -283,26 +263,14 @@ export function missing(a: Answers): string[] {
   if (!sso(a)) idle(["team", "aud", "issuer", "client", "logoutParam"], "with --sign-in sso only");
   if (viaAccess(a) && given("logoutParam"))
     need.push("--logout-param goes with an OIDC issuer (--issuer, --client), not Cloudflare Access: leave it out.");
-  if ((a.emailClaim || given("emailClaim")) && !isAlb(a))
-    need.push("--email-claim is only for --sign-in sso on AWS (--host aws --sign-in sso): leave it out.");
-  if (a.recheckHours && !viaAccess(a) && !isAlb(a))
+  if (a.recheckHours && !viaAccess(a))
     need.push(
-      "--recheck-hours is only where a front holds the session (Cloudflare Access: --sign-in sso --team; AWS SSO): leave it out. Elsewhere an admin sets the re-check on the server's Sign-in page."
+      "--recheck-hours is only where Cloudflare Access holds the session (--sign-in sso --team): leave it out. Elsewhere an admin sets the re-check on the server's Sign-in page."
     );
-  if (isAlb(a)) {
-    if (a.agents && a.agents != "off")
-      need.push("AWS SSO supports --agents off only (private agents via --private-mcp still work with --agents off).");
-    if (a.egress.includes("/")) need.push("AWS SSO uses Erga's own two-zone network (--egress nat-instance or nat-gateway).");
-    if (Number(a.recheckHours) > ALB_SESSION_HOURS_MAX)
-      need.push(`--recheck-hours on AWS SSO is 1 to ${ALB_SESSION_HOURS_MAX}: the load balancer's session lasts no longer.`);
-  }
   if (a.embeddedAgent == "service" && !a.agentServiceUrl)
     need.push("--agent-service-url <origin>: base address of the external agent service (required with --embedded-agent service).");
   if (a.embeddedAgent != "service")
     idle(["agentServiceKind", "agentServiceUrl", "agentServiceName", "agentServiceLogo"], "with --embedded-agent service only");
-  if (aws) idle(["account", "team", "aud"], "with --host cloudflare only");
-  if (a.where == "cloudflare") idle(["profile", "stack", "egress", "privateMcp"], "with --host aws only");
-  if (a.keep.length && aws) need.push("--keep goes with --host cloudflare only: leave it out.");
   if (a.where && !a.deploys)
     need.push("--deploys cloud or --deploys local: who deploys each new release: a deployer in your account, or you with bun erga deploy.");
   if (a.auto && a.deploys == "local")
@@ -313,10 +281,10 @@ export function missing(a: Answers): string[] {
 }
 
 /** The options of the sign-in: a run that gives one of them gives the sign-in whole. */
-const SIGN_IN_KEYS: TextAnswer[] = ["signIn", "team", "aud", "issuer", "client", "logoutParam", "emailClaim", "recheckHours"];
+const SIGN_IN_KEYS: TextAnswer[] = ["signIn", "team", "aud", "issuer", "client", "logoutParam", "recheckHours"];
 const signInGiven = (a: Answers) => SIGN_IN_KEYS.some((k) => a.given.includes(k));
 
-/** What the code can find, so the user need not say it: the one account or profile that fits, the profile's region. */
+/** What the code can find, so the user need not say it: the one Cloudflare account that fits. */
 function filled(a: Answers, s: Seen): Partial<Answers> {
   const fill: Partial<Answers> = {};
   const adminEntry = a.where == "cloudflare" && s.admin && !!s.vars;
@@ -343,8 +311,6 @@ function filled(a: Answers, s: Seen): Partial<Answers> {
     if (!a.oauthRedirects.length && savedRedirects.length) fill.oauthRedirects = savedRedirects;
     if (!a.trustedRedirects.length && savedTrusted.length) fill.trustedRedirects = savedTrusted;
   }
-  if (a.where == "aws" && !a.profile && s.choices.length <= 1) fill.profile = s.choices[0]?.id ?? "default";
-  if (a.where == "aws" && a.profile && !a.region) fill.region = s.region || "us-east-1";
   return fill;
 }
 
@@ -428,10 +394,9 @@ export function changeOf(a: Answers, s: Seen): { vars: string[]; pages: { from: 
 
 /** Why the account can't take the instance as the answers name it, or null: the account, the address, the pages' domain, the issuer. */
 function blocked(a: Answers, s: Seen): State | null {
-  const aws = a.where == "aws";
   const domain = a.host.split(".").slice(-2).join(".");
   const another = "or choose another address";
-  if (!aws && !s.choices.some((c) => c.id == a.account))
+  if (!s.choices.some((c) => c.id == a.account))
     return {
       at: "stop",
       why:
@@ -444,20 +409,11 @@ function blocked(a: Answers, s: Seen): State | null {
   if (!zoneOf(a.host, s.zones))
     return {
       at: "stop",
-      why: `${a.host} isn't on a ${aws ? "Route 53 hosted zone of this AWS account" : "domain of this Cloudflare account"} (${s.zones.join(", ") || "it has none"}). Add ${domain} there, ${another}.`,
+      why: `${a.host} isn't on a domain of this Cloudflare account (${s.zones.join(", ") || "it has none"}). Add ${domain} there, ${another}.`,
     };
   if (s.taken) return { at: "stop", why: `${a.host} is in use: ${s.taken}. Free it, ${another}.` };
   const pages = a.pages != s.pages ? pagesProblem(a, s.zones) : null;
   if (pages) return { at: "stop", why: `${pages} Give another --pages.` };
-  if (a.privateMcp) {
-    if (!zoneOf(a.privateMcp, s.zones))
-      return {
-        at: "stop",
-        why: `${a.privateMcp} isn't on a Route 53 hosted zone of this AWS account (${s.zones.join(", ") || "it has none"}). Give another --private-mcp.`,
-      };
-    if (a.privateMcp == a.host || a.privateMcp == pagesOf(a))
-      return { at: "stop", why: `--private-mcp (${a.privateMcp}) must be a different host than the app and pages domains.` };
-  }
   // (An instance with an admin, and no option of the sign-in in the run: its issuer is no answer of this run.)
   if (s.oidc && "why" in s.oidc && !(s.admin && !signInGiven(a))) return { at: "stop", why: `${s.oidc.why} Give another --issuer.` };
   return null;
@@ -506,9 +462,8 @@ function behind(s: Seen): { sso: boolean; pages: boolean } {
  * its database). On Cloudflare the deployer is whole when the instance's Worker binds it too.
  */
 export function deployerOf(a: Answers, s: Seen): Extract<State, { at: "deployer" }> | null {
-  const aws = a.where == "aws";
-  const whole = s.deployer && (aws || s.bound);
-  const some = s.deployer || (!aws && s.bound);
+  const whole = s.deployer && s.bound;
+  const some = s.deployer || s.bound;
   return a.deploys == "cloud" && !whole
     ? { at: "deployer", do: "install" }
     : a.deploys == "local" && some
@@ -518,14 +473,9 @@ export function deployerOf(a: Answers, s: Seen): Extract<State, { at: "deployer"
 
 /** The first step that is still open. */
 export function stateOf(a: Answers, s: Seen): State {
-  const aws = a.where == "aws";
-  if (aws && !a.profile)
-    return { at: "stop", why: `Several AWS profiles: ${s.choices.map((c) => c.id).join(", ")}. Add --profile with one of them.` };
   if (!s.login?.ok) return { at: "login", ...(s.login ? { why: s.login.why } : {}) };
   if (s.adopt) return { at: "adopt", worker: s.adopt };
   const deployer = deployerOf(a, s);
-  // On AWS, each run brings the stacks of an instance that is done to the answers' template (cli.ts, done).
-  if (s.admin && aws) return deployer ?? { at: "done" };
   if (s.admin) return withAdmin(a, s, deployer);
   const stop = blocked(a, s);
   if (stop) return stop;
@@ -623,12 +573,7 @@ function withAdmin(a: Answers, s: Seen, deployer: State | null): State {
  */
 export function changedVars(a: Answers, s: Seen): string[] {
   if (!s.vars) return [];
-  const want: Record<string, string> = varsOf(
-    a,
-    s.github || undefined,
-    s.oidc && "authorize" in s.oidc ? s.oidc : null,
-    s.stack?.outputs.AlbArn
-  );
+  const want: Record<string, string> = varsOf(a, s.github || undefined, s.oidc && "authorize" in s.oidc ? s.oidc : null);
   const had = s.vars;
   return ANSWER_VARS.filter((k) => (want[k] ?? "") != (had[k] ?? ""));
 }
@@ -646,18 +591,14 @@ export function step(a: Answers, s: Seen): { answers: Answers; state: State; loo
   };
 }
 
-/** The name of the account that Erga goes into, for the user. */
-export const accountName = (a: Answers, s: Seen) =>
-  a.where == "aws"
-    ? s.account || s.choices.find((c) => c.id == a.profile)?.name || ""
-    : (s.choices.find((c) => c.id == a.account)?.name ?? a.account);
+/** The name of the Cloudflare account that Erga goes into, for the user. */
+export const accountName = (a: Answers, s: Seen) => s.choices.find((c) => c.id == a.account)?.name ?? a.account;
 
 /** What the dry run checked, each as a line that passed. An address that this instance has already is not "free": the plan says that it runs. */
 export function checksOf(a: Answers, s: Seen): string[] {
-  const aws = a.where == "aws";
   return [
-    aws ? `Signed in to AWS: account ${s.account}, region ${a.region}` : "Signed in to Cloudflare",
-    aws ? `Route 53 holds ${zoneOf(a.host, s.zones)}` : `The account ${accountName(a, s)} holds ${zoneOf(a.host, s.zones)}`,
+    "Signed in to Cloudflare",
+    `The account ${accountName(a, s)} holds ${zoneOf(a.host, s.zones)}`,
     ...(s.live?.version ? [] : [`${a.host} is free`]),
   ];
 }
@@ -688,11 +629,9 @@ export const autoText = (mode: AutoMode, branch: string) =>
  * the server's page where the user pastes it, when not a new server's setup page. `runs`: the instance runs already.
  */
 export const deploysText = (a: Answers, worker = namesOf(a.host).worker, where = "its setup page", runs = false) =>
-  a.deploys == "cloud" && a.where == "aws"
-    ? `• a deployer (the Lambda function ${stackOf(a)}-deployer, in a stack of its own) in your AWS account: ${autoPlan(a, runs)}. It holds no token: its role may only put a release in the instance's bucket, and run the instance's fixed script on its machine`
-    : a.deploys == "cloud"
-      ? `• a deployer (the Worker ${worker}-deployer) in your account: ${autoPlan(a, runs)}. It needs a token for two Workers only (${worker} and ${worker}-deployer), which you make on Cloudflare and paste on the server: on ${where}`
-      : `• no deployer: no credential stays in the cloud, and you deploy each new release with bun erga deploy ${a.host}`;
+  a.deploys == "cloud"
+    ? `• a deployer (the Worker ${worker}-deployer) in your account: ${autoPlan(a, runs)}. It needs a token for two Workers only (${worker} and ${worker}-deployer), which you make on Cloudflare and paste on the server: on ${where}`
+    : `• no deployer: no credential stays in the cloud, and you deploy each new release with bun erga deploy ${a.host}`;
 
 /** How the gate's single sign-on reads, in a line of a plan. */
 const ssoText = (a: Answers) =>
@@ -772,35 +711,15 @@ export function moveText(a: Answers, s: Seen, o: { worker: string; again: string
 export function planText(a: Answers, s: Seen): string[] {
   const secret = `you type its client secret ${a.remote ? "in your terminal" : "on a page that opens"}`;
   const opens = `its setup page opens ${a.remote ? "from a link on your terminal" : "in your browser"}`;
-  const email = emailClaimOf(a);
   const signIn = !sso(a)
     ? `• no sign-in yet: when the server runs, ${opens}. You set up GitHub or Google sign-in there, and you sign in: you become the admin`
     : `${
-        isAlb(a)
-          ? `• your organization's sign-in, at AWS ALB in front of Erga (${secret}; the load balancer's session lasts ${albHours(a)} hours, and a sign-in is checked again then${email ? `; email from ${email.claim} after "${email.prefix}"` : ""})`
-          : viaAccess(a)
-            ? `• your organization's sign-in, with Cloudflare Access in front of ${a.host} (the team ${a.team}${a.recheckHours ? `; Access's session lasts ${a.recheckHours} hours, and a sign-in is checked again then` : ""}): Erga takes only a request with Access's proof for your application. Setup enables Managed OAuth on ${a.host} and configures the Bypass application for ${ACCESS_OPEN.join(", ")} automatically while keeping your identity providers and allow policies`
-            : `• your organization's sign-in, at ${a.issuer} (${secret}): Erga's gate, inside its Worker, lets in only who signs in there. Nothing else is in front of the Worker`
+        viaAccess(a)
+          ? `• your organization's sign-in, with Cloudflare Access in front of ${a.host} (the team ${a.team}${a.recheckHours ? `; Access's session lasts ${a.recheckHours} hours, and a sign-in is checked again then` : ""}): Erga takes only a request with Access's proof for your application. Setup enables Managed OAuth on ${a.host} and configures the Bypass application for ${ACCESS_OPEN.join(", ")} automatically while keeping your identity providers and allow policies`
+          : `• your organization's sign-in, at ${a.issuer} (${secret}): Erga's gate, inside its Worker, lets in only who signs in there. Nothing else is in front of the Worker`
       }. When the server runs, ${opens}: you sign in with your organization's sign-in, and you become the admin`;
   const tracks = `• it tracks ${a.branch} of ${a.repo}: a deploy gives it that branch's newest commit`;
-  const agentsLine = a.agents || isAlb(a) ? [`• external agents: ${agentsOf(a)}`] : [];
-  if (a.where == "aws")
-    return [
-      `I will make Erga at ${a.host}, in your AWS account ${accountName(a, s)} (profile ${a.profile}, region ${a.region}), as one CloudFormation stack:`,
-      a.egress.includes("/")
-        ? "• your own network"
-        : `• a new network${isAlb(a) ? " (2 availability zones)" : ""}, with a ${a.egress == "nat-gateway" ? "NAT gateway" : "small NAT machine"}`,
-      "• one machine (t4g.small), with no public address",
-      isAlb(a)
-        ? "• an S3 bucket, an Application Load Balancer, 1 origin-less CloudFront distribution for documents' pages, and the certificates"
-        : "• an S3 bucket, 2 CloudFront distributions and the certificates",
-      `• the documents' pages on ${pagesOf(a)}`,
-      signIn,
-      ...agentsLine,
-      tracks,
-      deploysText(a),
-      "AWS bills it by use.",
-    ];
+  const agentsLine = a.agents ? [`• external agents: ${agentsOf(a)}`] : [];
   const n = namesOf(a.host);
   return [
     `I will make Erga at ${a.host}, in the Cloudflare account ${accountName(a, s)}:`,

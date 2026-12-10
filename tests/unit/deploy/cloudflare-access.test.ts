@@ -228,9 +228,9 @@ test("--recheck-hours is an answer of the sign-in with Cloudflare Access: the se
   expect(planText(eight, built).join("\n")).toContain(
     "(the team acme; Access's session lasts 8 hours, and a sign-in is checked again then)"
   );
-  // Only a front that holds the session has it: an issuer's sign-in on Cloudflare, and no single sign-on, say why.
+  // Only Cloudflare Access holds the session: an issuer's sign-in on Cloudflare, and no single sign-on, say why.
   const only =
-    "--recheck-hours is only where a front holds the session (Cloudflare Access: --sign-in sso --team; AWS SSO): leave it out. Elsewhere an admin sets the re-check on the server's Sign-in page.";
+    "--recheck-hours is only where Cloudflare Access holds the session (--sign-in sso --team): leave it out. Elsewhere an admin sets the re-check on the server's Sign-in page.";
   expect(missing({ ...eight, team: "", aud: "", issuer: "https://idp.example.com", client: "c" })).toEqual([only]);
   expect(missing({ ...eight, signIn: "", team: "", aud: "", given: ["recheckHours"] })).toEqual([only]);
 });

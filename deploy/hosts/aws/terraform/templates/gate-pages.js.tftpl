@@ -1,0 +1,45 @@
+var LOADER_HTML = ${loader_html_sq};
+var CLEAR_HTML = ${clear_html_sq};
+function respond(statusCode, subtype, cacheControl, body, extraHeaders) {
+  var headers = {
+    'content-type': { value: 'text/' + subtype + ';charset=utf-8' },
+    'cache-control': { value: cacheControl },
+    'x-content-type-options': { value: 'nosniff' },
+    vary: { value: ${pages_vary_sq} }
+  };
+  var response = { statusCode: statusCode, headers: headers };
+  if (extraHeaders) {
+    for (var name in extraHeaders) headers[name] = { value: extraHeaders[name] };
+  }
+  if (body) response.body = { encoding: 'text', data: body };
+  return response;
+}
+var FORBIDDEN = respond(403, 'plain', 'no-store', 'Forbidden');
+function handler(event) {
+  var request = event.request;
+  var uri = request.uri;
+  var method = request.method;
+  var headers = request.headers;
+  var serviceWorker = headers['service-worker'];
+  var fetchMode = headers['sec-fetch-mode'];
+  var fetchDest = headers['sec-fetch-dest'];
+  if (uri == '/erga-sw.js') return FORBIDDEN;
+  if (serviceWorker && /^script$/i.test(serviceWorker.value.trim())) return FORBIDDEN;
+  if (uri == '/erga-clear' && method == 'GET') {
+    return respond(200, 'html', 'no-store', CLEAR_HTML, {
+      'content-security-policy': ${clear_csp_json},
+      'referrer-policy': 'no-referrer'
+    });
+  }
+  var isNavigation =
+    uri == '/erga-loader' ||
+    (fetchMode && fetchMode.value == 'navigate') ||
+    (fetchDest && /^(iframe|frame|document)$/.test(fetchDest.value));
+  if (method == 'GET' && isNavigation) {
+    return respond(200, 'html', 'public,no-cache', LOADER_HTML, {
+      'content-security-policy': ${loader_csp_json},
+      'referrer-policy': 'no-referrer'
+    });
+  }
+  return FORBIDDEN;
+}

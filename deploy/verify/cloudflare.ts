@@ -224,7 +224,7 @@ const shellAnswers = (run: Run) => (run.access ? answers(run.shell, "/api/health
 
 export async function deployCloudflare(s: Setting): Promise<Run> {
   // Only on zones of the suite's own, in an account that it may use: asked here, before anything is made.
-  await assertDedicated({ cloudflare: true, aws: false });
+  await assertDedicated();
   // A Worker that runs keeps its secrets' meaning: a second deploy of the run sends the same ones.
   const had = loadRun(s.n)?.erga;
   const key = () => randomBytes(32).toString("hex");
@@ -274,7 +274,7 @@ export async function deployCloudflare(s: Setting): Promise<Run> {
  * top). The run's values, its hosts and its seed stay. The parts it deployed.
  */
 export async function updateCloudflare(s: Setting): Promise<string[]> {
-  await assertDedicated({ cloudflare: true, aws: false });
+  await assertDedicated();
   const run = loadRun(s.n);
   if (!run) throw new Error(`Setting ${s.n} is not deployed: bun erga verify ${s.n} --keep deploys it, and keeps it.`);
   if (run.shell != s.shell || run.content != s.content)

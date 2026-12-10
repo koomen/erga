@@ -316,8 +316,7 @@ const shellOpen = (method: string, path: string, includeHealth: boolean) => incl
 export async function ergaChecks(run: Run, report: Report): Promise<void> {
   const shell = `https://${run.shell}`;
   const [first, , shared] = run.erga.docs;
-  // (On Cloudflare: the account's own records of the Worker. On AWS the machine's checks are aws.ts's and celld.ts's.)
-  const cloud = run.where == "cloudflare" ? await account() : null;
+  const cloud = await account();
   const ada = await person(run, "ada");
   const whoami = (jar: Jar, headers: Record<string, string> = {}) =>
     ask(`${shell}/api/tools/whoami`, { jar, body: "{}", headers: { ...JSON_TYPE, origin: shell, ...headers } });

@@ -6,7 +6,6 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Change } from "../../../deploy/hosts/aws/stack";
 import type { Release } from "../../../deploy/deployer/release-format";
 import { readKept, writeKept } from "../../../deploy/verify/cli";
 import { issuerPart } from "../../../deploy/verify/cloudflare";
@@ -16,7 +15,6 @@ import {
   commandOf,
   headline,
   hostsOf,
-  inTheWay,
   type Kept,
   type Left,
   leftOf,
@@ -26,7 +24,7 @@ import {
   stepAfter,
   units,
 } from "../../../deploy/verify/suite";
-import { bundleHash, hashOf, type Part, redeploy, releaseHash, remakes } from "../../../deploy/verify/update";
+import { bundleHash, hashOf, type Part, redeploy, releaseHash } from "../../../deploy/verify/update";
 
 test("a deploy deploys again only the parts whose hash changed, and records each at once", async () => {
   const code: Record<string, string> = { idp: "a", erga: "b", gate: "c" };
@@ -148,30 +146,6 @@ test("a part's hash is of its build's output: the same code gives the same hash"
   expect(releaseHash(release({ migrations: { "0001.sql": "CREATE TABLE a (b)", "0002.sql": "CREATE TABLE c (d)" } }))).not.toBe(h);
 });
 
-test("an update on AWS changes resources in place only: it makes no network, machine, distribution or certificate again", () => {
-  const change = (type: string, action = "Modify", replacement?: string): Change => ({ action, resource: "X", type, replacement });
-  // The gate's code, new: its functions and its Lambda change in place, the Lambda gets a new version (the old one
-  // stays), and a distribution takes the new version.
-  expect(
-    remakes([
-      change("AWS::CloudFront::Function"),
-      change("AWS::Lambda::Function"),
-      change("AWS::Lambda::Version", "Add"),
-      change("AWS::Lambda::Version", "Remove"),
-      change("AWS::CloudFront::Distribution"),
-    ])
-  ).toEqual([]);
-  // A resource that AWS would make again, or may make again; a new one; one that goes.
-  const no = [
-    change("AWS::EC2::Instance", "Modify", "True"),
-    change("AWS::CloudFront::Distribution", "Modify", "Conditional"),
-    change("AWS::EC2::VPC", "Add"),
-    change("AWS::CertificateManager::Certificate", "Remove"),
-    change("AWS::CloudFront::KeyValueStore", "Modify", "True"),
-  ];
-  expect(remakes([change("AWS::CloudFront::Function"), ...no])).toEqual(no);
-});
-
 test("a run removes always; with --keep only a deploy that failed is removed; an update removes nothing", () => {
   const walk = (mode: Mode, codes: Record<string, number>, stopAfter = "") => {
     const done: { step: RunRecord["steps"][number]["step"]; code: number }[] = [];
@@ -276,45 +250,36 @@ test("a run that keeps its deploy passes with its two steps: deploy or update, a
   ).toBe("passed");
 });
 
-const KEPT: Kept = { since: "2026-11-05T10:00:00.000Z", hosts: ["erga-verify-5.aws.verify-shell.example", "*.aws.verify-pages.example"] };
-const stacks: Left[] = [
-  { kind: "CloudFormation stack", name: "erga-verify-5-aws-verify-shell-example", unit: "5" },
-  { kind: "CloudFormation stack", name: "erga-verify-5-aws-verify-shell-example-certs", unit: "5" },
-  { kind: "Worker", name: "erga-verify-idp-5", unit: "5" },
+const KEPT: Kept = { since: "2026-11-05T10:00:00.000Z", hosts: ["s3.verify-shell.example", "*.p.s3.verify-shell.example"] };
+const keptWorkers: Left[] = [
+  { kind: "Worker", name: "erga-verify-3", unit: "3" },
+  { kind: "Worker", name: "erga-verify-idp-3", unit: "3" },
 ];
 const worker: Left = { kind: "Worker", name: "erga-verify-gate-2", unit: "2" };
 
 test("what a kept setting has in the accounts is kept, not left", () => {
-  const left = [...stacks, worker, { kind: "Worker", name: "erga-verify-safari-1", unit: null }];
+  const left = [...keptWorkers, worker, { kind: "Worker", name: "erga-verify-safari-1", unit: null }];
   expect(leftOf(left, {})).toEqual(left);
-  expect(leftOf(left, { "5": KEPT }).map((l) => l.name)).toEqual(["erga-verify-gate-2", "erga-verify-safari-1"]);
-  expect(leftOf(left, { "5": KEPT, "2": KEPT }).map((l) => l.name)).toEqual(["erga-verify-safari-1"]);
-  // The settings on AWS share the documents' zone: one that is kept, or left, is in the way of each other one there.
-  const unit = (id: string) => units().find((u) => u.id == id)!;
-  expect(inTheWay(unit("6"), [], { "5": KEPT })).toEqual(["5"]);
-  expect(inTheWay(unit("celld"), stacks, {})).toEqual(["5"]);
-  expect(inTheWay(unit("5"), stacks, { "5": KEPT })).toEqual([]);
-  expect(inTheWay(unit("2"), stacks, { "5": KEPT })).toEqual([]);
-  expect(inTheWay(unit("5"), [worker], { "2": KEPT })).toEqual([]);
+  expect(leftOf(left, { "3": KEPT }).map((l) => l.name)).toEqual(["erga-verify-gate-2", "erga-verify-safari-1"]);
+  expect(leftOf(left, { "3": KEPT, "2": KEPT }).map((l) => l.name)).toEqual(["erga-verify-safari-1"]);
   // A kept setting's hosts, from this machine's zones.
   const cf = { shell: "verify-shell.example", content: "verify-pages.example" };
-  const aws = { shell: "aws.verify-shell.example", content: "aws.verify-pages.example" };
-  expect(hostsOf("2", cf, aws)).toEqual(["s2.verify-shell.example", "*.c2.verify-pages.example"]);
-  expect(hostsOf("5", cf, aws)).toEqual(KEPT.hosts);
-  expect(hostsOf("celld", cf, aws)).toEqual(["erga-verify-celld.aws.verify-shell.example", "*.aws.verify-pages.example"]);
+  expect(hostsOf("2", cf)).toEqual(["s2.verify-shell.example", "*.c2.verify-pages.example"]);
+  expect(hostsOf("3", cf)).toEqual(KEPT.hosts);
+  expect(hostsOf("deploys", cf)).toEqual(["s7.verify-shell.example", "*.c7.verify-pages.example"]);
 });
 
 test("the record of the kept settings: a file in the suite's folder", () => {
   const dir = mkdtempSync(join(tmpdir(), "erga-verify-kept-"));
   try {
     expect(readKept(dir)).toEqual({});
-    writeKept(dir, "5", KEPT);
+    writeKept(dir, "3", KEPT);
     writeKept(dir, "2", { since: "2026-11-05T11:00:00.000Z", hosts: ["s2.verify-shell.example"] });
-    expect(readKept(dir)).toEqual({ "5": KEPT, "2": { since: "2026-11-05T11:00:00.000Z", hosts: ["s2.verify-shell.example"] } });
+    expect(readKept(dir)).toEqual({ "3": KEPT, "2": { since: "2026-11-05T11:00:00.000Z", hosts: ["s2.verify-shell.example"] } });
     // `remove` ends it, and leaves the others.
-    writeKept(dir, "5", null);
+    writeKept(dir, "3", null);
     expect(Object.keys(readKept(dir))).toEqual(["2"]);
-    writeKept(dir, "5", null);
+    writeKept(dir, "3", null);
     expect(Object.keys(readKept(dir))).toEqual(["2"]);
     // A file that is not readable keeps nothing: what is in the accounts then shows as left, with its Remove button.
     writeFileSync(join(dir, "verify/kept.json"), "{");
@@ -340,52 +305,47 @@ test("each command of bun erga verify, from its words: run, --keep, update, remo
     if (c.at == "check") return "check";
     return `${c.at} ${c.targets.map((u) => u.id).join(" ")}${"notes" in c && c.notes.length ? ` (${c.notes.length} out)` : ""}`;
   };
-  const kept = { "5": KEPT };
+  const kept = { "3": KEPT };
   expect(at("")).toBe("check");
   expect(at("check")).toBe("check");
   // A run, by a setting's number or its name; all: each setting.
   expect(at("2 cf-sso-same")).toBe("run 2 3");
-  expect(at("all")).toBe("run 1 2 3 4 5 6 celld deploys");
-  expect(at("7")).toBe("fail: No setting 7: 1, 2, 3, 4, 5, 6, celld, deploys, or all.");
+  expect(at("all")).toBe("run 1 2 3 4 deploys");
+  expect(at("7")).toBe("fail: No setting 7: 1, 2, 3, 4, deploys, or all.");
   expect(at("2", { open: ["wrangler"] })).toContain(
     "fail: Setting 2 (Cloudflare, SSO, content on another site) can't run. It is blocked by: the wrangler"
   );
-  expect(at("all", { open: ["wrangler"] })).toBe("run 1 6 celld deploys (4 out)");
+  expect(at("all", { open: ["wrangler"] })).toBe("run 1 deploys (3 out)");
   expect(at("all", { open: ["config"] })).toBe("fail: No setting is ready. | bun erga verify");
   // What an earlier run left of the setting stops its next run.
   expect(at("2 3", { left: [worker] })).toBe(
     "fail: An earlier run of 2 left erga-verify-gate-2 in the accounts, or a run is on now from another folder. | bun erga verify remove 2"
   );
-  // --keep: the same run, with no remove. Only one setting on AWS at a time.
-  expect(at("2 5", { keep: true })).toBe("keep 2 5");
-  expect(at("5 6", { keep: true })).toContain("fail: Only one setting on AWS is kept at a time (5, 6");
-  expect(at("update 5", { keep: true })).toContain("fail: --keep goes with a run");
+  // --keep: the same run, with no remove.
+  expect(at("2 3", { keep: true })).toBe("keep 2 3");
+  expect(at("update 3", { keep: true })).toContain("fail: --keep goes with a run");
   // A kept setting takes no new run: update or remove. What it has in the accounts does not count as left.
-  expect(at("5", { kept, left: stacks })).toBe(
-    `fail: Setting 5 (AWS, SSO: ALB native OIDC, content on another site) is kept since ${KEPT.since}: update deploys its code again and checks it, remove ends it. | bun erga verify update 5`
+  expect(at("3", { kept, left: keptWorkers })).toBe(
+    `fail: Setting 3 (Cloudflare, SSO, content on the same site) is kept since ${KEPT.since}: update deploys its code again and checks it, remove ends it. | bun erga verify update 3`
   );
-  expect(at("5", { kept, left: stacks, keep: true })).toContain("is kept since");
-  expect(at("2", { kept, left: stacks })).toBe("run 2");
-  // The other settings on AWS wait for it: they share the documents' zone.
-  expect(at("6", { kept, left: stacks })).toContain("can't run while setting 5 is in the AWS account");
-  expect(at("6", { kept, left: stacks })).toContain("| bun erga verify remove 5");
-  expect(at("celld", { left: stacks })).toContain("can't run while setting 5 is in the AWS account");
-  expect(at("all", { kept, left: stacks })).toBe("run 1 2 3 4 deploys (3 out)");
+  expect(at("3", { kept, left: keptWorkers, keep: true })).toContain("is kept since");
+  expect(at("2", { kept, left: keptWorkers })).toBe("run 2");
+  expect(at("all", { kept, left: keptWorkers })).toBe("run 1 2 4 deploys (1 out)");
   // update: only a kept setting; all: each kept one.
-  expect(at("update 5", { kept, left: stacks })).toBe("update 5");
-  expect(at("update aws-sso", { kept, left: stacks })).toBe("update 5");
-  expect(at("update all", { kept: { ...kept, "2": KEPT }, left: stacks })).toBe("update 2 5");
+  expect(at("update 3", { kept, left: keptWorkers })).toBe("update 3");
+  expect(at("update cf-sso-same", { kept, left: keptWorkers })).toBe("update 3");
+  expect(at("update all", { kept: { ...kept, "2": KEPT }, left: keptWorkers })).toBe("update 2 3");
   expect(at("update 2", { kept })).toBe(
     "fail: Setting 2 (Cloudflare, SSO, content on another site) is not kept. | bun erga verify 2 --keep"
   );
   expect(at("update all")).toBe("fail: No setting is kept. | bun erga verify <setting> --keep");
   expect(at("update")).toBe("fail: Name the setting: bun erga verify update <setting>|all.");
-  expect(at("update 5", { kept, open: ["aws"] })).toContain("can't run. It is blocked by: the aws");
+  expect(at("update 3", { kept, open: ["wrangler"] })).toContain("can't run. It is blocked by: the wrangler");
   // remove: a kept setting, or what a run left; it needs no prerequisite.
-  expect(at("remove 5", { kept, open: ["aws"] })).toBe("remove 5");
-  expect(at("remove all")).toBe("remove 1 2 3 4 5 6 celld deploys");
+  expect(at("remove 3", { kept, open: ["wrangler"] })).toBe("remove 3");
+  expect(at("remove all")).toBe("remove 1 2 3 4 deploys");
   expect(at("remove")).toBe("fail: Name the setting: bun erga verify remove <setting>|all.");
   expect(
-    headline({ at: "2026-11-05T11:30:00.000Z", prereqs: prereqs(), left: [...stacks, worker], unread: [] }, {}, { "5": KEPT })
-  ).toContain("Kept: 5. 1 left in the accounts.");
+    headline({ at: "2026-11-05T11:30:00.000Z", prereqs: prereqs(), left: [...keptWorkers, worker], unread: [] }, {}, { "3": KEPT })
+  ).toContain("Kept: 3. 1 left in the accounts.");
 });

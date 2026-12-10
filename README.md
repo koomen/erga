@@ -29,13 +29,18 @@ do not choose for the user.
 1. **Which repository and branch does this Erga deploy from?** The default
    is `koomen/erga` (`main`); a fork of the user's own is the other answer.
    Then clone it, and run `bun install` (Bun is in `~/.bun/bin`).
-2. **Where does Erga run: Cloudflare or AWS?** Sign in if the CLI is not
-   signed in (`bunx cf auth login`, or `aws sso login`). With several
-   Cloudflare accounts or AWS profiles, ask which one.
+2. **Where does Erga run: Cloudflare or AWS?**
+   - **AWS:** Erga on AWS is provisioned with the public Terraform module
+     (`deploy/hosts/aws/terraform/`, see `deploy/hosts/aws/terraform/README.md`)
+     and governed with `bun erga register <address> --host aws --profile <profile>
+     --terraform erga-bootstrap.json --bootstrap`, then `bun erga deploy <address>`.
+     Stop here and follow `deploy/hosts/aws/terraform/README.md`.
+   - **Cloudflare:** Sign in if the CLI is not signed in (`bunx cf auth login`).
+     With several Cloudflare accounts, ask which one.
 3. **At which domain or subdomain does Erga live?** For example
    `erga.example.com`.
-   - The domain is not in Cloudflare or Route 53 yet: offer to add it with
-     the CLI. If the user must buy a domain first, wait for them.
+   - The domain is not in Cloudflare yet: offer to add it with the CLI. If the
+     user must buy a domain first, wait for them.
    - An Erga runs at the address already: setup takes it over as it is,
      with its database and its documents. Offer to deploy it again (`bun
      erga deploy <address>`, after setup), or to replace it with a new one
@@ -48,13 +53,11 @@ do not choose for the user.
    single sign-on?**
    - GitHub or Google: no option. The user sets it up on the setup page.
    - Single sign-on (`--sign-in sso`): only people who pass it reach Erga.
-     - Cloudflare, with Cloudflare Access (`--team <name> --aud <tag>`):
-       the Zero Trust team name, and the Application Audience (AUD) tag of
-       a self-hosted Access application that the user adds for the
-       address. The user adds a second Access application too, for the
-       paths of the address that carry no Access sign-in, with one policy:
-       Bypass, everyone. The dry run lists those paths.
-     - Cloudflare with no Access, or AWS (`--issuer <URL> --client <ID>`):
+     - Cloudflare Access (`--team <name> --aud <tag>`):
+       the Zero Trust team name, and optionally the Application Audience (AUD)
+       tag of an existing self-hosted Access application for the address. Setup
+       configures Managed OAuth and the Bypass application automatically.
+     - OIDC issuer (`--issuer <URL> --client <ID>`):
        the OpenID Connect issuer URL, and Erga's client ID there (its
        callback: `https://<address>/_edge/callback`). The issuer should
        give the `email` claim with `email_verified`: Erga takes a person's
@@ -68,35 +71,29 @@ do not choose for the user.
        user allows `https://<address>/auth/signed-out` for the client there
        as its address after sign-out (post-logout redirect URI): setup
        can't. Without it, a sign-out ends on the issuer's own page.
-5. **Which domain holds the documents' pages?** A second domain, not the
-   app's domain and not a subdomain of it: a document's scripts must not
+5. **Which domain holds the documents' pages?** A second domain on Cloudflare,
+   not the app's domain and not a subdomain of it: a document's scripts must not
    share the app's site or its cookies. Each document gets a subdomain of
    its own there (`--pages <domain>`).
-   - Cloudflare with single sign-on, and AWS without it: ask. They need it.
-   - AWS with single sign-on: do not ask. The pages are at
-     `pages.<address>`, behind the same sign-in.
-   - Cloudflare without single sign-on: a user who is the only author can
-     leave it out. The pages then share one `workers.dev` address.
 6. **Does Erga update by itself when a new release comes out?**
-   - Yes (`--deploys cloud`): a small deployer in the user's own account
-     deploys each new release. On AWS it is a Lambda function with a role of
-     its own. On Cloudflare it is a Worker with a token for two Workers only
-     (the server's and its own), which the user makes and pastes on the
-     setup page. An admin turns the
-     updates off and on later, and gives the deployer another token, on the
-     server's Deploy page. That page also shows the deployer's status: its
-     state, its last look, and the release that its own code is of. For a server that runs already, the command
-     changes no auto-deploy mode by itself. Ask the user for a mode only
-     when they want another one (`--auto-deploy off|releases|commits`).
+   - Yes (`--deploys cloud`): a small deployer Worker in the user's own account
+     deploys each new release with a token for two Workers only (the server's
+     and its own), which the user makes and pastes on the setup page. An admin
+     turns the updates off and on later, and gives the deployer another token,
+     on the server's Deploy page. That page also shows the deployer's status:
+     its state, its last look, and the release that its own code is of. For a
+     server that runs already, the command changes no auto-deploy mode by
+     itself. Ask the user for a mode only when they want another one
+     (`--auto-deploy off|releases|commits`).
    - No (`--deploys local`): no deploy credential stays in the cloud. The
      user runs `bun erga deploy <address>` for each update.
 
 Then run the dry run. It makes nothing, and prints the plan:
 
-    bun erga setup <address> --host cloudflare|aws [--repo <repo>] [--branch <branch>] \
-      [--account <name>] [--profile <name>] [--pages <domain>] --deploys cloud|local \
+    bun erga setup <address> --host cloudflare [--repo <repo>] [--branch <branch>] \
+      [--account <name>] --pages <domain> --deploys cloud|local \
       [--auto-deploy off|releases|commits] \
-      [--sign-in sso --team <name> --aud <tag> | --sign-in sso --issuer <URL> --client <ID>] --dry-run
+      [--sign-in sso --team <name> [--aud <tag>] | --sign-in sso --issuer <URL> --client <ID>] --dry-run
 
 Show the user the plan, and ask if you may go on. On their yes, run the
 same command without `--dry-run`, in the background: the first build takes

@@ -23,7 +23,7 @@ import { look } from "../../../deployer/look";
 export const lambda = (fetch: Fetch, env: Record<string, string | undefined>) => async (): Promise<string> => {
   const need = (name: string) => {
     const value = env[name];
-    if (!value) throw new Error(`The deployer has no ${name}: install it again (bun erga setup).`);
+    if (!value) throw new Error(`The deployer has no ${name}: apply Terraform and run bun erga register --terraform --bootstrap.`);
     return value;
   };
   const aws = new Aws(

@@ -158,28 +158,25 @@ branch, and auto-deploy mode configured via `bun erga track`.
   GitHub for its branches (`git ls-remote`) and leaves out a branch that a
   merge deleted; offline, it lists the clone's branches, with a note.
 - `bun erga verify`: the verify suite, which is no part of `bun run test`. It deploys a fresh Erga behind the gate
-  to real accounts (Cloudflare, AWS), checks it in real browsers, and removes it. A run takes minutes and can cost
-  money: only when Pete asks. With no setting, it deploys nothing: it checks each prerequisite (the logins, the test
-  accounts and zones of its own, the browsers) and says what to do, lists each setting as ready or blocked (by which prerequisite),
-  and lists what a run left in the accounts. `bun erga verify <setting>... | all [--browsers a,b] [--yes]` runs
-  deploy, check and remove for each setting (remove also after a failure), and writes the run's record and log in
-  `.erga/verify/runs/`. It says the cost and asks first. `bun erga verify remove <setting>|all` removes what a run
-  left. The fast way, while you work on the gate or the deploy: `bun erga verify <setting> --keep` runs deploy and
-  check with no remove, so the setting stays in the accounts, kept (an AWS setting costs about $0.045 for each hour
-  then; one AWS setting at a time). `bun erga verify update <setting>|all` deploys this checkout's code again on a
-  kept setting, only the parts whose built code or settings changed, and checks it: it makes no infrastructure, and
-  works from any work folder. `bun erga verify` lists each kept setting, with its hosts and its
-  cost; `remove` ends it. The suite runs only on infrastructure of its own: a Cloudflare account (two test zones, a Zero Trust team)
-  and an AWS account (two Route 53 zones), which `.erga/verify.json` of the main clone names (`deploy/verify/config.ts`;
-  the Cloudflare token is beside it, in `.erga/verify-cloudflare.token`, or it is the cf CLI's login). No code names
-  them. It refuses a zone that holds anything the suite did not make, and an account that does
-  (`deploy/verify/dedicated.ts`), unless the file says that the account is `shared`: then only the two test zones are
-  the suite's, and the account's other work stays as it is. Never point it at a zone that an instance or a person
-  uses, and name a shared account or team only when its owner allows it. A run makes, changes and removes only
-  resources named `erga-verify-...`, on hosts under the test zones: each call of Cloudflare's API and each `aws`
-  command is asked of that rule before it runs, a read too (`deploy/verify/safe.ts`). Each deploy runs the code of a
-  real instance's deploy (`deploy/pipeline/`, `deploy/hosts/aws/`): a run changes no machine or setting, and one thing in
-  a template: on AWS only the run's own machine reaches the deploy (`deploy/verify/only-here.ts`).
+  to a Cloudflare test account, checks it in real browsers, and removes it. A run takes minutes: only when Pete asks.
+  With no setting, it deploys nothing: it checks each prerequisite (the login, the test account and zones of its own,
+  the browsers) and says what to do, lists each setting as ready or blocked (by which prerequisite), and lists what a
+  run left in the account. `bun erga verify <setting>... | all [--browsers a,b] [--yes]` runs deploy, check and remove
+  for each setting (remove also after a failure), and writes the run's record and log in `.erga/verify/runs/`. It says
+  the cost and asks first. `bun erga verify remove <setting>|all` removes what a run left. The fast way, while you work
+  on the gate or the deploy: `bun erga verify <setting> --keep` runs deploy and check with no remove, so the setting
+  stays in the account, kept. `bun erga verify update <setting>|all` deploys this checkout's code again on a kept
+  setting, only the parts whose built code or settings changed, and checks it: it makes no infrastructure, and works
+  from any work folder. `bun erga verify` lists each kept setting, with its hosts and its cost; `remove` ends it. The
+  suite runs only on infrastructure of its own: a Cloudflare account (two test zones, a Zero Trust team), which
+  `.erga/verify.json` of the main clone names (`deploy/verify/config.ts`; the Cloudflare token is beside it, in
+  `.erga/verify-cloudflare.token`, or it is the cf CLI's login). No code names them. It refuses a zone that holds
+  anything the suite did not make, and an account that does (`deploy/verify/dedicated.ts`), unless the file says that
+  the account is `shared`: then only the two test zones are the suite's, and the account's other work stays as it is.
+  Never point it at a zone that an instance or a person uses, and name a shared account or team only when its owner
+  allows it. A run makes, changes and removes only resources named `erga-verify-...`, on hosts under the test zones:
+  each call of Cloudflare's API is asked of that rule before it runs, a read too (`deploy/verify/safe.ts`). Each deploy
+  runs the code of a real instance's deploy (`deploy/pipeline/`).
 - `bun erga live <host> [--browsers a,b] [--only a,b]`: the live checks of a test instance (a registered host whose
   entry in `.erga/config.json` has the mark `live`, by no name), after its deploy: its test people (ada its admin, bob
   and cy) sign in at its test issuer, in Chromium, WebKit and Firefox, headless, and check what Pete checked by hand:
@@ -262,31 +259,43 @@ branch, and auto-deploy mode configured via `bun erga track`.
   with this machine's Cloudflare login (the Worker at the host, and the
   bindings of the version that serves), and what it tracks. When the
   instance holds its spec, the entry takes the spec's values. With
-  `--host aws [--profile <name>] [--region <region>]`: from AWS, with the
-  AWS CLI's login. It asks the instance nothing, and there is no token.
-  Only when Pete asks.
-- `bun erga setup <host> --host ... --deploys ...`: a new instance, from
-  nothing to a registered one, on Cloudflare or AWS. The agent asks the user
-  the README's questions first; `--dry-run` checks the answers and prints the
-  plan; then the command does all the work in the account, and opens the new
-  server's setup page (`/setup`) in the user's browser. The user finishes
-  there: GitHub or Google sign-in, the deployer's token, and their own
-  sign-in, which makes them the admin (`bun erga setup --help`). `--repo <repo>` and
-  `--branch <branch>` say what the instance tracks (the defaults: `github.com/koomen/erga`, `main`): its first deploy
-  takes that branch's head. `--deploys cloud|local` says who deploys each new release: a deployer in the
-  user's own account (setup installs it; `--auto-deploy off|releases|commits` sets what it deploys by itself, and
-  without it an instance that runs keeps its mode and a new one gets releases: on Cloudflare a Worker, with a token that the user
-  makes for the instance's Worker and the deployer's and pastes on the setup page (each deploy then gives the deployer its release's code too); on AWS a Lambda function with a role of its own, and no token), or a machine
-  with `bun erga deploy`. A run again with the other answer changes it. On AWS, a run again with `cloud` also brings
-  the deployer's stack and code to this checkout's. `--sign-in sso` puts the organization's single sign-on in the
-  place of GitHub and Google (Cloudflare Access, or an OIDC issuer): the setup page's link then passes that sign-in
-  first, the page has no GitHub or Google step, and one button makes the user the admin. On an instance that has an
-  admin already, a left-out option changes nothing, and each given option applies or stops the command: `--sign-in
-  sso` moves it to single sign-on, `--pages <domain>` moves the documents' pages off the shared `workers.dev` address,
-  and `--keep <username>=<address>` (it can repeat) says which account each person keeps, by their address at the
-  organization's sign-in. Its accounts and its documents stay. The move of the pages makes the domain's wildcard DNS
-  record and the Worker's route there (a deploy makes neither), and deletes the Worker of the old address only when a
-  page answers on the domain. A run again makes a record or a route that the pages' domain lacks.
+  `--host aws [--profile <name>] [--region <region>] --terraform <file> [--bootstrap]`:
+  registers a Terraform-managed AWS instance from `terraform output -json erga_bootstrap`,
+  writes `.erga/aws/<stack>-audit/`, and with `--bootstrap` provisions the EC2
+  machine over SSM (creating missing secrets fail-closed) and syncs the
+  optional deployer Lambda (`ERGA_MACHINE` and IAM policy). Without
+  `--terraform`, discovers an existing AWS instance by `erga:stack` tags. It
+  asks the instance nothing, and there is no token. Only when Pete asks.
+- `bun erga setup <host> --host cloudflare --deploys ...`: a new Cloudflare
+  instance, from nothing to a registered one (AWS instances use the Terraform
+  module in `deploy/hosts/aws/terraform/` plus `bun erga register --host aws --terraform <file> --bootstrap`).
+  The agent asks the user the README's questions first; `--dry-run` checks the
+  answers and prints the plan; then the command does all the work in the
+  account, and opens the new server's setup page (`/setup`) in the user's
+  browser. The user finishes there: GitHub or Google sign-in, the deployer's
+  token, and their own sign-in, which makes them the admin (`bun erga setup --help`).
+  `--repo <repo>` and `--branch <branch>` say what the instance tracks (the
+  defaults: `github.com/koomen/erga`, `main`): its first deploy takes that
+  branch's head. `--deploys cloud|local` says who deploys each new release: a
+  deployer Worker in the user's own account (setup installs it; `--auto-deploy
+  off|releases|commits` sets what it deploys by itself, and without it an
+  instance that runs keeps its mode and a new one gets releases, with a token
+  that the user makes for the instance's Worker and the deployer's and pastes
+  on the setup page — each deploy then gives the deployer its release's code
+  too), or a machine with `bun erga deploy`. A run again with the other answer
+  changes it. `--sign-in sso` puts the organization's single sign-on in the
+  place of GitHub and Google (Cloudflare Access, or an OIDC issuer): the setup
+  page's link then passes that sign-in first, the page has no GitHub or Google
+  step, and one button makes the user the admin. On an instance that has an
+  admin already, a left-out option changes nothing, and each given option applies
+  or stops the command: `--sign-in sso` moves it to single sign-on, `--pages
+  <domain>` moves the documents' pages off the shared `workers.dev` address, and
+  `--keep <username>=<address>` (it can repeat) says which account each person
+  keeps, by their address at the organization's sign-in. Its accounts and its
+  documents stay. The move of the pages makes the domain's wildcard DNS record
+  and the Worker's route there (a deploy makes neither), and deletes the Worker
+  of the old address only when a page answers on the domain. A run again makes a
+  record or a route that the pages' domain lacks.
 
 ## The rules
 

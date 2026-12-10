@@ -7,43 +7,33 @@
 // the deployer's token, and their own sign-in, which makes them the admin. The agent never makes a token, and never
 // sees a secret or the link. The command never has the deployer's token either: the server hands it to the deployer.
 //
-//   bun erga setup <host> --host cloudflare|aws --deploys cloud|local [<options>] [--dry-run]
+//   bun erga setup <host> --host cloudflare --deploys cloud|local [<options>] [--dry-run]
+//       (AWS instances are provisioned with Terraform: deploy/hosts/aws/terraform/ + bun erga register --terraform)
 //       --repo <repo>          the repository that the instance tracks (default: github.com/koomen/erga)
 //       --branch <branch>      the branch of it that the instance tracks (default: main): its first deploy, and each
 //                              deploy after, takes that branch's head. bun erga track <host> changes both later.
 //       --account <name|id>    Cloudflare: the account, when two hold the domain
-//       --profile <name>       AWS: the AWS CLI's profile, when there are several (the region is the profile's)
 //       --pages <domain>       a second domain of the account, for the documents' pages: each document gets a
-//                              subdomain of its own there. AWS needs it (a Route 53 domain), and so does single
-//                              sign-on on Cloudflare. Cloudflare without it: one shared workers.dev address, which is
-//                              safe for one author.
-//       --deploys cloud|local  who deploys each new release. cloud: a deployer in the user's account, by itself. On
-//                              Cloudflare it is a second Worker, which the command installs with no token: the user
-//                              makes its token (for the instance's Worker and the deployer's) and pastes it on the server (its
-//                              setup page; later, its Deploy page). On AWS it is a Lambda function whose role is its
-//                              credential: no token. local: the user, with bun erga deploy; no credential in the
+//                              subdomain of its own there.
+//       --deploys cloud|local  who deploys each new release. cloud: a deployer Worker in the user's account, installed
+//                              with no token (the user makes its token for the instance's Worker and the deployer's and
+//                              pastes it on the server). local: the user, with bun erga deploy; no credential in the
 //                              cloud. A run again with the other answer installs the deployer, or removes it.
 //       --auto-deploy <mode>   with --deploys cloud: what the deployer deploys by itself: off, releases (each
 //                              tagged release) or commits (each commit). Without it, an instance that runs keeps the
 //                              mode that it has, and a new one gets releases. Setup changes no mode by itself.
 //       --sign-in sso          the organization's single sign-on, at Erga's gate (gate/), in the place of GitHub
-//                              and Google sign-in. On AWS an Application Load Balancer runs OIDC in front of the
-//                              server; on Cloudflare the gate is the first call of Erga's Worker:
-//         --team <name> --aud <tag>        on Cloudflare: Cloudflare Access is in front of the address, and Erga
-//                                          takes only a request with its proof for that application
-//         --issuer <URL> --client <ID>     on AWS, or on Cloudflare in place of Access: the organization's own
-//                                          sign-in (OpenID Connect). The user types the client's secret
+//                              and Google sign-in:
+//         --team <name> --aud <tag>        Cloudflare Access is in front of the address, and Erga takes only a request
+//                                          with its proof for that application
+//         --issuer <URL> --client <ID>     in place of Access: the organization's own sign-in (OpenID Connect). The
+//                                          user types the client's secret
 //         --logout-param <name>            with --issuer: query parameter for the return URL on end_session_endpoint
 //                                          (default: post_logout_redirect_uri; e.g. logout_uri)
-//         --email-claim <claim>:<prefix>   on AWS SSO: signed claim and required prefix holding the email address
-//                                          when the issuer omits email / email_verified (e.g. preferred_username:corp|)
-//         --recheck-hours <hours>          how long the session of the front lasts: the re-check of a sign-in there,
-//                                          which the server shows locked. With --team: Cloudflare Access's, from 1 to
-//                                          720 (default: the application's own, 24 for a new one). On AWS SSO: the
-//                                          load balancer's, from 1 to 168 (default: 168, in each run)
-//       --agents off|bridge|oauth        external agents: off (blocked publicly; --private-mcp still works),
-//                                        bridge (local OAuth, hosted connectors off), or oauth (full MCP OAuth).
-//                                        Default: off on AWS SSO, oauth elsewhere.
+//         --recheck-hours <hours>          with --team: Cloudflare Access's session, from 1 to 720 (default: the
+//                                          application's own, 24 for a new one)
+//       --agents off|bridge|oauth        external agents: off, bridge (local OAuth, hosted connectors off), or oauth
+//                                        (full MCP OAuth, default).
 //       --oauth-redirect <uri>           extra allowed OAuth redirect URI for an external agent service (repeatable)
 //       --trusted-redirect <uri>         deploy-trusted OAuth redirect URI for silent documents-only connect (repeatable; must also be allowed)
 //       --embedded-agent builtin|service sidebar pane agent: builtin (default) or an external agent service
@@ -51,18 +41,13 @@
 //         --agent-service-url <origin>   with --embedded-agent service: base origin of the external agent service
 //         --agent-service-name <name>    with --embedded-agent service: display name in the sidebar pane
 //         --agent-service-logo <url>     with --embedded-agent service: https:// or data:image/... button logo
-//       --keep <username>=<address>      with --sign-in sso on Cloudflare, for an instance that has accounts
-//                                          already (it can repeat): the person with that address at the
-//                                          organization's sign-in keeps that account, with its documents
-//       --egress <way>         AWS: nat-instance (the default), nat-gateway, or <vpc id>/<private subnet id>
-//       --stack <name>         AWS: custom CloudFormation stack name (default: derived from host)
-//       --private-mcp <host>   AWS SSO: optional PrivateLink agent host (internal NLB + ACM cert + VPC endpoint service)
-//       --private-principal <id>  AWS SSO with --private-mcp (repeatable): consumer AWS account ID allowed on the endpoint service
+//       --keep <username>=<address>      with --sign-in sso, for an instance that has accounts already (it can repeat):
+//                                        the person with that address at the organization's sign-in keeps that account,
+//                                        with its documents
 //       --no-tests             the build runs no tests
 //       --remote               the user is at another computer (on by itself over SSH): no browser opens here. The
 //                              setup page's link shows on the user's terminal, and they open it in their own browser.
-//   bun erga setup <host> remove --yes       deletes the server: its Workers, database, bucket and the pages' DNS record (AWS: its stacks
-//                                            and secrets; the bucket stays, with the data)
+//   bun erga setup <host> remove --yes       deletes the Cloudflare server: its Workers, database, bucket and the pages' DNS record
 //
 // No option is ignored: the command applies each one, or it stops and says why, before it makes anything. An option
 // that isn't one, an option two times, and an option that does nothing with the other answers all stop it.
@@ -101,7 +86,6 @@ import {
   makePagesAddress,
   moveDeploy,
   queryOf,
-  secretsFor,
   setDeployer,
   writeKeeps,
 } from "./first";
@@ -120,18 +104,7 @@ import {
   type State,
   step,
 } from "./flow";
-import {
-  type Answers,
-  type Keep,
-  noAnswers,
-  parseAnswer,
-  parseKeep,
-  parsePrincipal,
-  parseRedirectUri,
-  sso,
-  ssoAnswers,
-  type TextAnswer,
-} from "./plan";
+import { type Answers, type Keep, noAnswers, parseAnswer, parseKeep, parseRedirectUri, sso, type TextAnswer } from "./plan";
 import { DIR, loadSecrets, namesAt, putSecret, saveSecrets, SSO_SECRET } from "./store";
 
 /** How long one run waits for the user: under the ten minutes that an agent's command may take. */
@@ -175,14 +148,8 @@ const hasTerminal = () => {
   return tty != null;
 };
 
-/**
- * Keeps the client secret of the organization's sign-in where the gate reads it: on AWS in Secrets Manager; on
- * Cloudflare in .erga/secrets.json, from where the first deploy gives it to the Worker as a secret.
- */
-const putClientSecret = async (a: Answers, secret: string) =>
-  a.where == "aws" ? (await import("../hosts/aws/setup")).putOidcSecret(a, secret) : putSecret(a.host, SSO_SECRET, secret);
-/** Where the client secret goes, as the user reads it. */
-const secretPlace = (a: Answers) => (a.where == "aws" ? "AWS" : "Cloudflare, with the first deploy");
+/** Keeps the client secret of the organization's sign-in in .erga/secrets.json, for the first deploy on Cloudflare. */
+const putClientSecret = async (a: Answers, secret: string) => putSecret(a.host, SSO_SECRET, secret);
 
 /** --remote: the user types the client secret in their terminal. "": done; else a failure. */
 async function oidcInTerminal(a: Answers): Promise<string> {
@@ -195,67 +162,34 @@ async function oidcInTerminal(a: Answers): Promise<string> {
   }
 }
 
-/** The instance's entry on AWS, from the answers and what its stack has now: the deployer's install names these. */
-async function awsEntryOf(a: Answers, seen: Seen) {
-  const { awsEntry } = await import("../hosts/aws/setup");
-  if (!seen.stack?.outputs.Machine) return fail(`The stack of ${a.host} has no machine: setup has not made the instance yet.`);
-  const oidc = seen.oidc && "authorize" in seen.oidc ? seen.oidc : null;
-  return awsEntry(a, seen.account, seen.stack.outputs, seen.github || undefined, oidc);
-}
-
 /** The Cloudflare API and the servers, or a FAIL. */
 const connect = async (): Promise<Connection> => {
   const c = await cloudflare();
   return "why" in c ? fail(c.why, "bunx cf auth login") : c;
 };
 
-/** The host's own login, which the user finishes in the browser. --remote: its link shows on their terminal. */
+/** Cloudflare login, which the user finishes in the browser. --remote: its link shows on their terminal. */
 function login(a: Answers) {
   const tty = a.remote ? openTerminal() : null;
   const out = tty ?? "inherit";
   const where = a.remote ? "Its link shows on the user's terminal" : "A tab opens";
   try {
-    if (a.where == "aws") {
-      say(`WAIT  ${where}: AWS sign-in. The user signs in there. (aws sso login --profile ${a.profile})`);
-      Bun.spawnSync(["aws", "sso", "login", "--profile", a.profile, ...(a.remote ? ["--no-browser"] : [])], {
-        stdio: ["ignore", out, out],
-        timeout: WAIT_MS,
-      });
-    } else {
-      say(`WAIT  ${where}: Cloudflare. The user signs in there, then clicks Allow. (bunx cf auth login)`);
-      Bun.spawnSync(["bunx", "cf", "auth", "login"], { cwd: ROOT, stdio: ["ignore", out, out], timeout: WAIT_MS });
-    }
+    say(`WAIT  ${where}: Cloudflare. The user signs in there, then clicks Allow. (bunx cf auth login)`);
+    Bun.spawnSync(["bunx", "cf", "auth", "login"], { cwd: ROOT, stdio: ["ignore", out, out], timeout: WAIT_MS });
   } finally {
     if (tty != null) closeSync(tty);
   }
 }
 
-/** The build: the stack (AWS), the first deploy with its secrets, and the first rows. The next look sees its health and its sign-in settings. */
+/** The build: the first deploy with its secrets and first rows. The next look sees its health and its sign-in settings. */
 async function build(a: Answers, seen: Seen, o: Run) {
   o.deployed = true;
   const print = (line: string) => say(`  ${line.slice(0, 200)}`);
   const github = seen.github || undefined;
   const started = Date.now();
   try {
-    if (a.where == "aws") {
-      const { applyStacks, firstDeployAws, writePlan } = await import("../hosts/aws/setup");
-      await writePlan(DIR, a);
-      const outputs = await applyStacks(DIR, a, print);
-      await firstDeployAws({
-        dir: DIR,
-        answers: a,
-        account: seen.account,
-        outputs,
-        github,
-        oidc: seen.oidc && "authorize" in seen.oidc ? seen.oidc : null,
-        secrets: secretsFor(DIR, a, seen.held),
-        noTests: o.noTests,
-        print,
-      });
-    } else {
-      const c = await connect();
-      await firstDeploy({ dir: DIR, answers: a, seen, github, net: c.net, token: c.token, noTests: o.noTests, print });
-    }
+    const c = await connect();
+    await firstDeploy({ dir: DIR, answers: a, seen, github, net: c.net, token: c.token, noTests: o.noTests, print });
     pass(`Deployed ${a.host} in ${Math.round((Date.now() - started) / 1000)} s.`);
   } catch (e) {
     fail(
@@ -414,16 +348,6 @@ async function setUp(a: Answers, o: Run): Promise<"done" | "dry" | "wait" | "pag
     }
     if (o.dryRun && state.at == "deployer") {
       for (const c of checksOf(a, seen)) pass(c);
-      if (a.where == "aws") {
-        const { deployerName, deployerResources } = await import("../hosts/aws/deployer");
-        const stack = deployerName(worker);
-        say(
-          state.do == "install"
-            ? `PLAN  ${a.host} runs. I will install its deployer, as the stack ${stack}:\nPLAN  ${deploysText(a, undefined, undefined, true)}\nPLAN  The stack's resources (${deployerResources().length}): ${deployerResources().join(", ")}`
-            : `PLAN  ${a.host} runs. I will remove its deployer (the stack ${stack}: the Lambda function, its role, its schedule and the instance's document):\nPLAN  ${deploysText(a)}`
-        );
-        return "dry";
-      }
       say(
         state.do == "install"
           ? `PLAN  ${a.host} runs. I will install its deployer, with no token, and deploy ${a.host} again, so that its Worker binds the deployer:\nPLAN  ${deploysText(a, worker, seen.admin ? "its Deploy page (/admin/deploy)" : "its setup page", true)}`
@@ -432,12 +356,7 @@ async function setUp(a: Answers, o: Run): Promise<"done" | "dry" | "wait" | "pag
       return "dry";
     }
     if (o.dryRun && (state.at == "app" || state.at == "build" || state.at == "page" || state.at == "terminal")) {
-      let resources: string[] = [];
-      if (a.where == "aws") {
-        await (await import("../hosts/aws/setup")).writePlan(DIR, a, (l) => say(`PLAN  ${l}`));
-        resources = (await look(a)).seen.stack?.resources ?? [];
-      }
-      printPlan(a, seen, resources);
+      printPlan(a, seen, []);
       return "dry";
     }
     switch (state.at) {
@@ -470,13 +389,13 @@ async function setUp(a: Answers, o: Run): Promise<"done" | "dry" | "wait" | "pag
         if (again) return fail("The client secret's step did not finish.", o.again);
         say(
           a.remote
-            ? `WAIT  The user types the client secret of the organization's sign-in in their terminal. It goes to ${secretPlace(a)}, never to you.`
+            ? "WAIT  The user types the client secret of the organization's sign-in in their terminal. It goes to Cloudflare, with the first deploy, never to you."
             : "WAIT  A page opens. The user types the client secret of the organization's sign-in there, and clicks Save."
         );
         const ended = a.remote ? await oidcInTerminal(a) : await oidcSecret(a, (v) => putClientSecret(a, v), WAIT_MS);
         if (ended == null) return "wait";
         if (ended) return fail(ended, o.again);
-        pass(a.where == "aws" ? "AWS has the client secret." : "The client secret is kept for the first deploy.");
+        pass("The client secret is kept for the first deploy.");
         break;
       }
       case "build":
@@ -524,24 +443,6 @@ async function setUp(a: Answers, o: Run): Promise<"done" | "dry" | "wait" | "pag
       }
       case "deployer": {
         if (again) return fail(`${a.host}'s deployer is not ${state.do == "install" ? "there" : "gone"} yet.`, o.again);
-        if (a.where == "aws") {
-          // No token and no step of the user's: the deployer's role is its credential, and this login makes its stack.
-          const { installWithAuto, removeDeployer } = await import("../hosts/aws/deployer");
-          const entry = await awsEntryOf(a, seen);
-          const log = (line: string) => say(`  ${line.slice(0, 200)}`);
-          if (state.do == "remove") {
-            await removeDeployer(
-              (await import("../hosts/aws/cli")).awsCli({ profile: entry.profile, region: entry.aws.region }),
-              entry.aws.stack,
-              log
-            );
-            pass(`The deployer of ${a.host} is removed, with its role: no credential stays in the cloud.`);
-          } else {
-            o.auto = await installWithAuto(DIR, entry, log, a.auto || undefined);
-            pass(`The deployer of ${a.host} is installed: it ${autoText(o.auto, a.branch)}.`);
-          }
-          break;
-        }
         const did = await deployerOnCloudflare(a, seen, o, state.do, worker);
         if (!did) {
           pass(`The deployer of ${a.host} is removed, with the token that it held: no credential stays in the cloud.`);
@@ -575,47 +476,7 @@ async function setUp(a: Answers, o: Run): Promise<"done" | "dry" | "wait" | "pag
         /** A deployer that was there before this run: this run brings it to this code. Its mode stays, unless the user chose one now. */
         const there = seen.deployer && a.deploys == "cloud" && !did.has("deployer");
         const stays = a.auto ? "" : " Auto-deploy stays as it is.";
-        if (a.where == "aws") {
-          // Its stacks, to this code's template: a new rule of the proxy reaches AWS only this way (a deploy doesn't).
-          const aws = await import("../hosts/aws/setup");
-          const cur = entryOf(readConfig(DIR), a.host);
-          if (o.dryRun) {
-            say("PLAN  Its stacks change to this code's template, if it differs (each change shows as it's made).");
-            await aws.writePlan(DIR, a, (l) => say(`PLAN  ${l}`));
-            if (cur && isAws(cur)) {
-              const { changed } = aws.syncAwsEntry(cur, a);
-              if (changed.length)
-                say(`PLAN  Its entry in .erga/config.json updates (${changed.join(", ")}) and deploys ${cur.branch} with --write-spec.`);
-              if (cur.aws.privateAgent) say("PLAN  Private agent nginx config on the machine syncs to the audit bundle if it differs.");
-            }
-          } else {
-            await aws.writePlan(DIR, a);
-            const outputs = await aws.applyStacks(DIR, a, (line) => say(`  ${line.slice(0, 200)}`));
-            if (cur && isAws(cur)) {
-              const oidc = seen.oidc && "authorize" in seen.oidc ? seen.oidc : null;
-              const { entry: updated, changed } = await aws.updateAwsEntry(DIR, cur, a, outputs, {
-                oidc,
-                noTests: o.noTests,
-                print: (line) => say(`  ${line.slice(0, 200)}`),
-              });
-              if (changed.length) {
-                o.deployed = true;
-                pass(`Updated ${a.host} settings (${changed.join(", ")}) and deployed ${updated.branch} with --write-spec.`);
-              }
-            }
-          }
-          // Its deployer too: only a person's login changes the deployer's stack and code. The switch stays as it is.
-          if (there) {
-            if (o.dryRun) say(`PLAN  Its deployer changes to this code's too: its stack, and the function's code.${stays}`);
-            else
-              await (await import("../hosts/aws/deployer")).installDeployer(DIR, await awsEntryOf(a, seen), (line) =>
-                say(`  ${line.slice(0, 200)}`)
-              );
-          }
-        }
-        // On Cloudflare too: the deployer gets this checkout's code (each deploy gives it its release's). It keeps the
-        // token that it holds, its store and its switch: the user makes no new token for a newer deployer.
-        if (a.where != "aws" && there) {
+        if (there) {
           if (o.dryRun) say(`PLAN  Its deployer's code changes to this code's. It keeps the token that it holds.${stays}`);
           else {
             const c = await connect();
@@ -628,10 +489,7 @@ async function setUp(a: Answers, o: Run): Promise<"done" | "dry" | "wait" | "pag
         if (there && a.auto) {
           if (o.dryRun) say(`PLAN  I will set its auto-deploy to ${a.auto}, as you chose.`);
           else {
-            o.auto =
-              a.where == "aws"
-                ? await (await import("../hosts/aws/deployer")).setAuto(await awsEntryOf(a, seen), a.auto)
-                : await autoOnCloudflare((await connect()).cf, { account: a.account, worker }, a.auto);
+            o.auto = await autoOnCloudflare((await connect()).cf, { account: a.account, worker }, a.auto);
             pass(`Auto-deploy of ${a.host} is set, as the user chose: its deployer ${autoText(o.auto, a.branch)}.`);
           }
         }
@@ -671,9 +529,7 @@ async function run(a: Answers, o: Run) {
   const deployed =
     a.deploys != "cloud"
       ? `bun erga deploy ${a.host} gives it that branch's newest commit`
-      : a.where == "aws"
-        ? `its deployer, in their own account, ${does} (an admin changes that on the server's Deploy page)`
-        : `its deployer, in their own account, ${does}, while it holds its token: the user pastes it on ${end == "page" ? "the setup page" : `the server's Deploy page (https://${a.host}/admin/deploy), which also says whether the deployer holds one`}`;
+      : `its deployer, in their own account, ${does}, while it holds its token: the user pastes it on ${end == "page" ? "the setup page" : `the server's Deploy page (https://${a.host}/admin/deploy), which also says whether the deployer holds one`}`;
   // Releases mode takes the repository's newest tag vX.Y.Z as it is (deployer/tags.ts): who may make one deploys.
   const tags =
     a.deploys == "cloud" && o.auto == "releases"
@@ -683,7 +539,7 @@ async function run(a: Answers, o: Run) {
   say(
     end == "done"
       ? `DONE  Tell the user: Erga is live at https://${a.host}, and it has its admin. ${rest}`
-      : `DONE  Tell the user: Erga runs at https://${a.host}. Its setup page is ${a.remote ? "behind the link on their terminal" : "open in their browser"}: they finish there. ${a.signIn == "sso" ? `The link passes their organization's sign-in first. Then the page names them, and one button makes them the admin${a.deploys == "cloud" && a.where != "aws" ? "; before that, they paste the deployer's token there" : ""}.` : `They set up GitHub or Google sign-in${a.deploys == "cloud" && a.where != "aws" ? ", paste the deployer's token" : ""}, then they sign in, and become the admin.`} The link works one time, for 30 minutes: when the page says that it works no more, run the same command again. Never open the page yourself. ${rest}`
+      : `DONE  Tell the user: Erga runs at https://${a.host}. Its setup page is ${a.remote ? "behind the link on their terminal" : "open in their browser"}: they finish there. ${a.signIn == "sso" ? `The link passes their organization's sign-in first. Then the page names them, and one button makes them the admin${a.deploys == "cloud" ? "; before that, they paste the deployer's token there" : ""}.` : `They set up GitHub or Google sign-in${a.deploys == "cloud" ? ", paste the deployer's token" : ""}, then they sign in, and become the admin.`} The link works one time, for 30 minutes: when the page says that it works no more, run the same command again. Never open the page yourself. ${rest}`
   );
   // A repository of the user's own (a fork): Erga's main is the upstream to compare it with. Setup sets none itself.
   if (repoName(repo) != DEFAULT_REPO)
@@ -696,60 +552,15 @@ async function remove(host: string, yes: boolean) {
   const entry = entryOf(readConfig(DIR), host);
   const only = `Only if the user said yes: bun erga setup ${host} remove --yes`;
   if (entry && isAws(entry)) {
-    const { awsCli } = await import("../hosts/aws/cli");
-    const { CERT_REGION, stackState } = await import("../hosts/aws/stack");
-    const { albIdpSecretName, paramPath } = await import("../hosts/aws/template");
-    const name = entry.aws.stack,
-      where = { profile: entry.profile, region: entry.aws.region };
-    if (!yes)
-      fail(
-        `This deletes ${host} on AWS: the stack ${name} (the machine, the addresses, the network, the key), its deployer if it has one, its certificates and its secrets. The bucket stays, with the documents in it.`,
-        only
-      );
-    const aws = awsCli(where);
-    const bucket = (await stackState(aws, name)).outputs.Bucket;
-    // The deployer first: its role names the machine and the bucket of the stack that goes.
-    if (await (await import("../hosts/aws/deployer")).removeDeployer(aws, name, (line) => say(`  ${line}`)))
-      pass(`stack ${name}-deployer deleted`);
-    const edgeWhere = { ...where, region: CERT_REGION };
-    let left = "";
-    for (const [w, s] of [
-      [where, name],
-      [edgeWhere, `${name}-certs`],
-    ] as const) {
-      const cli = awsCli(w);
-      if ((await stackState(cli, s)).status) {
-        await cli("cloudformation", "delete-stack", "--stack-name", s);
-        say(`  ${s}: AWS deletes it (it takes minutes)...`);
-        await cli("cloudformation", "wait", "stack-delete-complete", "--stack-name", s).catch(() => {});
-      }
-      if ((await stackState(cli, s)).status) left = s;
-      else pass(`stack ${s} deleted`);
-      if (left) break;
-    }
-    const params =
-      (await aws<{ Parameters: { Name: string }[] }>("ssm", "get-parameters-by-path", "--path", paramPath(name)).catch(() => null))
-        ?.Parameters ?? [];
-    for (const p of params) await aws("ssm", "delete-parameter", "--name", p.Name);
-    if (params.length) pass(`${params.length} secrets deleted from Parameter Store`);
-    if (ssoAnswers(entry.vars.SSO).signIn == "sso") {
-      await aws("secretsmanager", "delete-secret", "--secret-id", albIdpSecretName(name), "--force-delete-without-recovery").then(
-        () => pass("the sign-in's client secret deleted from Secrets Manager"),
-        () => {}
-      );
-    }
-    if (left) say(`NOTE  The stack ${left} is still there. Run the command again later: it deletes what is left.`);
-    if (bucket)
-      say(
-        `NOTE  The bucket ${bucket} stays, with the documents. Delete it by hand if they are gone for good: aws s3 rb s3://${bucket} --force`
-      );
-  } else {
-    const { removalText, removeOnCloudflare } = await import("./remove");
-    if (!yes) fail(removalText(host, entry), only);
-    const { cf } = await connect();
-    if (!entry) return fail(`${host} has no entry in .erga/config.json.`);
-    await removeOnCloudflare(cf, host, entry, { done: pass, skipped: (what, why) => say(`SKIP  ${what}: ${why}`) });
+    return fail(
+      `${host} is an AWS instance managed by Terraform (deploy/hosts/aws/terraform/). Destroy its infrastructure with \`terraform destroy\`, then remove its entry from .erga/config.json.`
+    );
   }
+  const { removalText, removeOnCloudflare } = await import("./remove");
+  if (!yes) fail(removalText(host, entry ?? null), only);
+  const { cf } = await connect();
+  if (!entry) return fail(`${host} has no entry in .erga/config.json.`);
+  await removeOnCloudflare(cf, host, entry, { done: pass, skipped: (what, why) => say(`SKIP  ${what}: ${why}`) });
   const secrets = loadSecrets();
   delete secrets[host];
   saveSecrets(secrets);
@@ -777,11 +588,10 @@ export function readOptions(host: string, args: string[]): { answers: Answers; p
   const rest: string[] = [];
   const given: TextAnswer[] = [];
   const keep: Keep[] = [];
-  const privatePrincipals: string[] = [];
   const oauthRedirects: string[] = [];
   const trustedRedirects: string[] = [];
   const flags = new Set<string>();
-  const REPEATABLE = new Set(["--keep", "--private-principal", "--oauth-redirect", "--trusted-redirect"]);
+  const REPEATABLE = new Set(["--keep", "--oauth-redirect", "--trusted-redirect"]);
   for (let i = 0; i < args.length; i++) {
     const x = args[i];
     const key = Object.hasOwn(OPTIONS, x) ? OPTIONS[x] : undefined;
@@ -795,10 +605,6 @@ export function readOptions(host: string, args: string[]): { answers: Answers; p
         const r = parseKeep(raw);
         if ("problem" in r) problems.push(`--keep: ${r.problem}`);
         else keep.push(r.value);
-      } else if (x == "--private-principal") {
-        const r = parsePrincipal(raw);
-        if ("problem" in r) problems.push(`--private-principal: ${r.problem}`);
-        else if (!privatePrincipals.includes(r.value)) privatePrincipals.push(r.value);
       } else if (x == "--oauth-redirect") {
         const r = parseRedirectUri(raw);
         if ("problem" in r) problems.push(`--oauth-redirect: ${r.problem}`);
@@ -819,7 +625,7 @@ export function readOptions(host: string, args: string[]): { answers: Answers; p
     else if (flags.has(x)) problems.push(`${x} is there 2 times: give it one time.`);
     else flags.add(x);
   }
-  return { answers: { ...answers, keep, privatePrincipals, oauthRedirects, trustedRedirects, given }, problems, rest };
+  return { answers: { ...answers, keep, oauthRedirects, trustedRedirects, given }, problems, rest };
 }
 
 /**

@@ -59,10 +59,10 @@ const CHANGES = {
   "code-machine-unread": () => ["code.machine-loaded", VERSION, UNREAD],
   "edge-gate-other": () => ["edge.installed-build", H, H],
   "edge-cf-byte": () => ["edge.GatePages", H, H],
-  "settings-agents-oauth": (f: AuditFront) => [f == "cloudfront" ? "settings.EXTERNAL_AGENTS" : "settings.agents-off", "off", "oauth"],
-  "settings-agents-unset": (f: AuditFront) => [f == "cloudfront" ? "settings.EXTERNAL_AGENTS" : "settings.agents-off", "off", "(unset)"],
+  "settings-agents-oauth": () => ["settings.agents-off", "off", "oauth"],
+  "settings-agents-unset": () => ["settings.agents-off", "off", "(unset)"],
   "settings-dev-login": () => ["settings.no-dev-login", "(unset)", "1"],
-  "settings-sso-signer": (f: AuditFront) => (f == "cloudfront" ? null : ["settings.sso-signer", ALB_ARN, EVIL_ARN]),
+  "settings-sso-signer": () => ["settings.sso-signer", ALB_ARN, EVIL_ARN],
   "settings-param-override": () => [
     "settings.parameter-store",
     PARAMS,
@@ -77,30 +77,30 @@ const CHANGES = {
   "settings-redirects-no-host": (f: AuditFront) =>
     f == "alb" ? ["settings.no-oauth-redirects", "(unset)", '["https://agent.example.com/callback"]'] : null,
   "network-fw-open": () => ["network.Firewall", H, H],
-  "network-alb-allow": (f: AuditFront) => (f == "cloudfront" ? null : ["network.AlbListeners", H, H]),
+  "network-alb-allow": () => ["network.AlbListeners", H, H],
   "network-public-ip": () => ["network.machine-public-address", "(none)", "203.0.113.7"],
   "network-machine-unread": () => ["network.machine-public-address", "(none)", UNREAD],
   "network-dns-unread": (f: AuditFront) => (f == "alb-priv" ? ["network.private-host-public-dns", "no public address", UNREAD] : null),
-  "network-alb-unread": (f: AuditFront) => (f == "cloudfront" ? null : ["settings.sso-signer", UNREAD, ALB_ARN]),
-  "network-alb-idle-unread": (f: AuditFront) => (f == "cloudfront" ? null : ["network.alb-idle-timeout", ALB_IDLE, UNREAD]),
-  "network-alb-idle-missing": (f: AuditFront) => (f == "cloudfront" ? null : ["network.alb-idle-timeout", ALB_IDLE, UNREAD]),
-  "network-alb-idle-bad": (f: AuditFront) => (f == "cloudfront" ? null : ["network.alb-idle-timeout", ALB_IDLE, UNREAD]),
-  "network-alb-idle-zero": (f: AuditFront) => (f == "cloudfront" ? null : ["network.alb-idle-timeout", ALB_IDLE, "0s"]),
-  "network-alb-idle-30": (f: AuditFront) => (f == "cloudfront" ? null : ["network.alb-idle-timeout", ALB_IDLE, "30s"]),
-  "network-alb-idle-high": (f: AuditFront) => (f == "cloudfront" ? null : ["network.alb-idle-timeout", ALB_IDLE, "3600s"]),
+  "network-alb-unread": () => ["settings.sso-signer", UNREAD, ALB_ARN],
+  "network-alb-idle-unread": () => ["network.alb-idle-timeout", ALB_IDLE, UNREAD],
+  "network-alb-idle-missing": () => ["network.alb-idle-timeout", ALB_IDLE, UNREAD],
+  "network-alb-idle-bad": () => ["network.alb-idle-timeout", ALB_IDLE, UNREAD],
+  "network-alb-idle-zero": () => ["network.alb-idle-timeout", ALB_IDLE, "0s"],
+  "network-alb-idle-30": () => ["network.alb-idle-timeout", ALB_IDLE, "30s"],
+  "network-alb-idle-high": () => ["network.alb-idle-timeout", ALB_IDLE, "3600s"],
   "network-alb-idle-1": () => null,
   "network-alb-idle-29": () => null,
   "network-private-dns": (f: AuditFront) =>
     f == "alb-priv" ? ["network.private-host-public-dns", "no public address", "198.51.100.9"] : null,
-  "front-mcp-open": (f: AuditFront) => ["front.mcp", f == "cloudfront" ? "404" : "401", "200"],
+  "front-mcp-open": () => ["front.mcp", "401", "200"],
   "front-no-https": () => ["front.http-to-https", HTTPS, "200"],
-  "front-forged-host": (f: AuditFront) => (f == "cloudfront" ? null : ["front.forged-host", "400", `redirect ${OIDC.authorize}`]),
+  "front-forged-host": () => ["front.forged-host", "400", `redirect ${OIDC.authorize}`],
   "front-unreachable": () => ["front.http-to-https", HTTPS, UNREAD],
 } satisfies Record<string, (f: AuditFront) => Shows>;
 type Change = keyof typeof CHANGES;
 
 const Plan = Schema.Struct({
-  front: Schema.Literals(["cloudfront", "alb", "alb-priv"]),
+  front: Schema.Literals(["alb", "alb-priv"]),
   change: Schema.Literals(Object.keys(CHANGES) as [Change, ...Change[]]),
 });
 type Plan = typeof Plan.Type;
@@ -113,7 +113,9 @@ const RESTS_ON: Partial<Record<Change, (id: string) => boolean>> = {
   "code-no-github-build": (id) =>
     ["code.files", "code.server-module", "code.server-config", "edge.installed-build", "settings.ERGA_SITE_RECHECK_MS"].includes(id),
   "code-no-live-record": (id) => ["code.machine-loaded", "code.health-version", "code.github-build", "settings.ERGA_VERSION"].includes(id),
-  "network-alb-unread": (id) => id == "settings.sso-signer" || id == "network.alb-idle-timeout",
+  "network-alb-unread": (id) =>
+    id == "settings.sso-signer" || id == "network.alb-idle-timeout" || id == "network.AlbListeners" || id == "network.Firewall",
+  "network-machine-unread": (id) => id == "network.machine-public-address" || id == "network.Firewall",
   "front-unreachable": (id) => id.startsWith("front."),
 };
 
@@ -140,7 +142,6 @@ function required(front: AuditFront): string[] {
     "front.mcp",
     "front.oauth-metadata",
   ];
-  if (front == "cloudfront") return all;
   const alb = [
     ...all,
     "network.AlbListeners",
@@ -236,21 +237,17 @@ function entryOf(front: AuditFront, stack: string, redirects: boolean): AwsEntry
     vars: {
       EXTERNAL_AGENTS: "off",
       SERVER_DEFAULTS: '{"public_sharing":false}',
-      ...(front == "cloudfront" ? { GITHUB_CLIENT_ID: "gh-1" } : { SSO: sso }),
+      SSO: sso,
       ...(priv || (redirects && front == "alb") ? { OAUTH_REDIRECTS: '["https://agent.example.com/callback"]' } : {}),
     },
   };
 }
 
-/** The front door: the load balancer's rules (or the open server, with external agents off), as a stranger meets them. */
-function frontDoor(front: AuditFront, p: FrontProbe): FrontAnswer {
+/** The front door: the load balancer's rules, as a stranger meets them. */
+function frontDoor(_front: AuditFront, p: FrontProbe): FrontAnswer {
   const url = new URL(p.url);
   if (p.method != "GET" && p.method != "POST") return { status: 405, location: null };
   if (url.protocol == "http:") return { status: 301, location: `https://${url.host}:443${url.pathname}` };
-  if (front == "cloudfront") {
-    if (url.pathname == "/mcp" || url.pathname.startsWith("/.well-known/oauth-")) return { status: 404, location: null };
-    return { status: 200, location: null };
-  }
   if (p.headers?.["x-forwarded-host"]) return { status: 400, location: null };
   if (url.pathname == "/auth/signed-out") return { status: 200, location: null };
   if (/^\/(api\/|mcp|llms\.txt)/.test(url.pathname) || p.method != "GET") return { status: 401, location: null };
@@ -271,7 +268,6 @@ defineOracle<Plan, Plan, Outcome>({
     fixedSeeds: [0, 1],
     runs: 40,
     constructed: [
-      con("clean-cloudfront", ["pass"], () => ({ front: "cloudfront", change: "none" })),
       con("clean-alb", ["pass"], () => ({ front: "alb", change: "none" })),
       con("clean-alb-priv", ["pass"], () => ({ front: "alb-priv", change: "none" })),
       ...(Object.keys(CHANGES) as Change[])
@@ -345,8 +341,8 @@ defineOracle<Plan, Plan, Outcome>({
           ];
 
           const liveEdge: Record<string, string> = {
-            GatePages: shape.edge.pagesFunction + (c == "edge-cf-byte" ? " " : ""),
-            GatePagesSw: shape.edge.pagesSwFunction,
+            GatePages: shape.pagesFunction + (c == "edge-cf-byte" ? " " : ""),
+            GatePagesSw: shape.pagesSwFunction,
           };
           let albAttrsCalled = false;
           const commands = new Map<string, string>();
@@ -384,22 +380,35 @@ defineOracle<Plan, Plan, Outcome>({
                 if (c == "code-machine-unread") return { Status: "Failed", StandardOutputContent: "", StandardErrorContent: "denied" };
                 return { Status: "Success", StandardOutputContent: machineOut, StandardErrorContent: "" };
               }
-              const conf = shape.privateAgent ? privateAgentNginxConf(shape.privateAgent.host) : "";
+              const conf = shape.privateAgentHost ? privateAgentNginxConf(shape.privateAgentHost) : "";
               return { Status: "Success", StandardOutputContent: `${Buffer.from(conf).toString("base64")}\n`, StandardErrorContent: "" };
-            }
-            if (svc == "cloudformation" && op == "describe-stack-resources") {
-              if (args.includes("--logical-resource-id") && c == "network-alb-unread") throw new Error("AccessDenied");
-              if (args.includes("--logical-resource-id"))
-                return { StackResources: p.front == "cloudfront" ? [] : [{ LogicalResourceId: "Alb", PhysicalResourceId: ALB_ARN }] };
-              return { StackResources: infra.stackResources };
             }
             if (svc == "ec2" && op == "describe-instances" && c == "network-machine-unread") throw new Error("UnauthorizedOperation");
             if (svc == "ec2" && op == "describe-instances")
-              return { Reservations: [{ Instances: [c == "network-public-ip" ? { PublicIpAddress: "203.0.113.7" } : {}] }] };
+              return {
+                Reservations: [
+                  {
+                    Instances: [
+                      {
+                        SecurityGroups: [{ GroupId: "sg-fw-1111" }],
+                        ...(c == "network-public-ip" ? { PublicIpAddress: "203.0.113.7" } : {}),
+                      },
+                    ],
+                  },
+                ],
+              };
             if (svc == "ec2" && op == "describe-security-groups") {
+              if (args.includes("--filters")) return { SecurityGroups: p.front == "alb-priv" ? [{ GroupId: "sg-nlb-3333" }] : [] };
               const open =
                 c == "network-fw-open" ? [{ IpProtocol: "tcp", FromPort: 8080, ToPort: 8080, IpRanges: [{ CidrIp: "0.0.0.0/0" }] }] : [];
               return { SecurityGroups: [{ IpPermissions: [...infra.ipPermissions, ...open] }] };
+            }
+            if (svc == "elbv2" && op == "describe-load-balancers") {
+              if (c == "network-alb-unread") throw new Error("AccessDenied");
+              return { LoadBalancers: [{ LoadBalancerArn: ALB_ARN, SecurityGroups: ["sg-alb-2222"] }] };
+            }
+            if (svc == "elbv2" && op == "describe-target-groups") {
+              return { TargetGroups: [{ TargetGroupArn: infra.physByLogical.get("TargetGroup") }] };
             }
             if (svc == "elbv2" && op == "describe-load-balancer-attributes") {
               albAttrsCalled = true;
@@ -463,8 +472,7 @@ defineOracle<Plan, Plan, Outcome>({
             wronglyOk: run.facts.filter((f) => f.ok && RESTS_ON[c]?.(f.id)).map((f) => f.id),
             consistent:
               githubCalled == (c != "code-no-live-record") &&
-              albAttrsCalled == (p.front != "cloudfront" && c != "network-alb-unread") &&
-              (p.front != "cloudfront" || !ids.has("network.alb-idle-timeout")) &&
+              albAttrsCalled == (c != "network-alb-unread") &&
               run.facts.every((f) => f.group == f.id.split(".")[0] && !(f.observed == UNREAD && f.ok)) &&
               run.ok == run.facts.every((f) => f.ok) &&
               run.facts.every((f) => typeof f.expected == "string" && typeof f.observed == "string"),

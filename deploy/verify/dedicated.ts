@@ -1,29 +1,22 @@
 // The verify suite runs only on infrastructure of its own (safe.ts): two Cloudflare test zones in an account that
-// this machine's settings name (config.ts), and an AWS account. A dedicated account holds nothing but what the suite
-// makes (`whole`); a shared one holds other work, which the suite never touches (`shared`). This file does the IO
-// that safe.ts decides on:
+// this machine's settings name (config.ts). A dedicated account holds nothing but what the suite makes (`whole`); a
+// shared one holds other work, which the suite never touches (`shared`). This file does the IO that safe.ts decides on:
 //
 //   the reach    Cloudflare's API as the suite calls it (`cloudflare`): each call is asked of the suite's rule before
 //                it is sent (`guarded`: safe.ts, apiProblem), a read too, and gets the token at its own time
 //                (`tokenNow`)
-//   the look     what the accounts hold (`cloudflareHeld`, `awsHeld`). It only reads. (Each `aws` command is asked
-//                of the suite's rule too: aws-guard.ts)
-//   the stop     `assertDedicated` stops a deploy when the zones or the accounts are not the suite's own
+//   the look     what the account holds (`cloudflareHeld`). It only reads.
+//   the stop     `assertDedicated` stops a deploy when the zones or the account are not the suite's own
 //
-//   bun erga verify      shows it as two prerequisites (prereqs.ts), which block each setting
+//   bun erga verify      shows it as a prerequisite (prereqs.ts), which blocks each setting
 //   the step `deploy`    asks again itself, just before it makes anything (`assertDedicated`): the step also runs
 //                        alone (bun deploy/verify/main.ts <n> deploy), with no prerequisites checked
 
 import { ergaDir, readConfig } from "../cli/config.ts";
 import { API, Cloudflare } from "../hosts/cloudflare/deployer/cloudflare-api.ts";
 import type { Fetch } from "../deployer/http.ts";
-import { sh } from "../root.ts";
-import { guardAws, guarded as awsInFront } from "./aws-guard.ts";
 import { dedicatedEnv, hostsOf, type Local, readLocal, tokenOf } from "./config.ts";
-import { apiProblem, awsStrangers, cloudflareStrangers, type Held, type Scope } from "./safe.ts";
-
-/** The region of the runs' stacks. */
-export const REGION = "us-east-1";
+import { apiProblem, cloudflareStrangers, type Held, type Scope } from "./safe.ts";
 
 /** This machine's settings, read now. */
 const settings = (): Local => {
@@ -242,80 +235,15 @@ export async function cloudflareHeld(l: Local, cf: Cloudflare | null): Promise<H
   };
 }
 
-/** Before an `aws` command of the suite's own: it throws unless the suite's `aws` is in front (aws-guard.ts). */
-export function awsGuarded(): void {
-  if (!awsInFront()) throw new Error("The verify suite's aws is not in front of the AWS CLI in this process: no AWS command runs.");
-}
-
-/** The states of a stack that is there (not: deleted). */
-const THERE = [
-  "CREATE_IN_PROGRESS",
-  "CREATE_FAILED",
-  "CREATE_COMPLETE",
-  "ROLLBACK_IN_PROGRESS",
-  "ROLLBACK_FAILED",
-  "ROLLBACK_COMPLETE",
-  "DELETE_IN_PROGRESS",
-  "DELETE_FAILED",
-  "UPDATE_IN_PROGRESS",
-  "UPDATE_COMPLETE_CLEANUP_IN_PROGRESS",
-  "UPDATE_COMPLETE",
-  "UPDATE_FAILED",
-  "UPDATE_ROLLBACK_IN_PROGRESS",
-  "UPDATE_ROLLBACK_FAILED",
-  "UPDATE_ROLLBACK_COMPLETE_CLEANUP_IN_PROGRESS",
-  "UPDATE_ROLLBACK_COMPLETE",
-  "REVIEW_IN_PROGRESS",
-];
-/** The names of the account's stacks in the runs' region, or why they were not listed. Names only: no stack is read. */
-export function stackNames(l: Local): { names: string[] } | { why: string } {
-  awsGuarded();
-  const r = sh([
-    "aws",
-    "cloudformation",
-    "list-stacks",
-    "--stack-status-filter",
-    ...THERE,
-    "--query",
-    "StackSummaries[].StackName",
-    "--region",
-    REGION,
-    "--profile",
-    l.aws.profile,
-    "--output",
-    "json",
-  ]);
-  return r.ok ? { names: JSON.parse(r.out) as string[] } : { why: r.err.split("\n").at(-1) ?? "the AWS CLI failed" };
-}
-
-/** What the AWS account holds, as the profile sees it: its ID, and its stacks' names. */
-export function awsHeld(l: Local): Held["aws"] {
-  if (!l.aws.profile) return { account: null, stacks: null };
-  awsGuarded();
-  const me = sh(["aws", "sts", "get-caller-identity", "--profile", l.aws.profile, "--output", "json"]);
-  if (!me.ok) return { account: null, stacks: null };
-  const stacks = stackNames(l);
-  return { account: (JSON.parse(me.out) as { Account: string }).Account, stacks: "names" in stacks ? stacks.names : null };
-}
-
 /**
- * Stops unless this machine's settings name infrastructure that the suite may use, and the accounts are that: before
- * a deploy makes anything. `aws`: the run deploys to AWS too.
+ * Stops unless this machine's settings name infrastructure that the suite may use, and the account is that: before a
+ * deploy makes anything.
  */
-export async function assertDedicated(o: { cloudflare: boolean; aws: boolean }): Promise<void> {
+export async function assertDedicated(): Promise<void> {
   const local = settings();
   if (local.problem) throw new Error(local.problem);
-  const problems: string[] = [];
-  if (o.cloudflare) {
-    const mine = await cloudflare().catch((e: Error) => e.message);
-    problems.push(...(typeof mine == "string" ? [mine] : cloudflareStrangers(local, await cloudflareHeld(local, mine.cf))));
-  }
-  if (o.aws)
-    problems.push(
-      ...(!local.aws.profile || !local.aws.account || !local.aws.shell || !local.aws.content
-        ? ["The suite's AWS account, its profile and its two Route 53 zones are not set (.erga/verify.json)."]
-        : awsStrangers(local, awsHeld(local)))
-    );
+  const mine = await cloudflare().catch((e: Error) => e.message);
+  const problems = typeof mine == "string" ? [mine] : cloudflareStrangers(local, await cloudflareHeld(local, mine.cf));
   if (problems.length)
     throw new Error(
       `The verify suite runs only on zones and accounts that are its own to use (.erga/verify.json). Nothing was made.\n${problems.map((p) => `  ${p}`).join("\n")}`
@@ -323,25 +251,14 @@ export async function assertDedicated(o: { cloudflare: boolean; aws: boolean }):
 }
 
 /**
- * A step's process takes the suite's accounts for its own environment (config.ts, dedicatedEnv), and so do the
- * commands it starts: wrangler gets the suite's Cloudflare account, the AWS CLI the suite's profile. No Cloudflare
- * token is in the environment: the suite's own is taken at each call (tokenNow), and nothing of this machine's other
- * sign-ins takes its place. `bun erga verify` gives a step the same values; a step that runs alone reads them here.
+ * A step's process takes the suite's account for its own environment (config.ts, dedicatedEnv), and so do the commands
+ * it starts: wrangler gets the suite's Cloudflare account. No Cloudflare token is in the environment: the suite's own
+ * is taken at each call (tokenNow), and nothing of this machine's other sign-ins takes its place. `bun erga verify`
+ * gives a step the same values; a step that runs alone reads them here.
  */
 export async function useDedicated(): Promise<void> {
   const local = settings();
   if (local.problem) throw new Error(local.problem);
-  // (AWS keys of the environment win over a profile: only the suite's profile counts.)
-  for (const name of [
-    "CLOUDFLARE_API_TOKEN",
-    "CLOUDFLARE_API_KEY",
-    "CLOUDFLARE_EMAIL",
-    "AWS_ACCESS_KEY_ID",
-    "AWS_SECRET_ACCESS_KEY",
-    "AWS_SESSION_TOKEN",
-  ])
-    delete process.env[name];
+  for (const name of ["CLOUDFLARE_API_TOKEN", "CLOUDFLARE_API_KEY", "CLOUDFLARE_EMAIL"]) delete process.env[name];
   Object.assign(process.env, dedicatedEnv(local));
-  // Each `aws` command of this process, and of setup's code in it, is asked of the suite's rule first (aws-guard.ts).
-  if (local.aws.profile) await guardAws(local.aws.profile, [local.aws.shell, local.aws.content]);
 }

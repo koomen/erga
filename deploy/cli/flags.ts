@@ -26,8 +26,8 @@ export const TAKES: Record<string, { flags?: string[]; options?: string[]; many?
   },
   rollback: { flags: ["--yes"], words: 1 },
   register: {
-    flags: ["--no-upstream"],
-    options: ["--repo", "--branch", "--host", "--profile", "--region", "--upstream", "--upstream-repo"],
+    flags: ["--no-upstream", "--bootstrap"],
+    options: ["--repo", "--branch", "--host", "--profile", "--region", "--terraform", "--upstream", "--upstream-repo"],
     words: 1,
   },
   track: {

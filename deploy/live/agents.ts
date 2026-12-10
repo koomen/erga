@@ -9,8 +9,7 @@ import type { Page } from "playwright-core";
 import { parseRedirectList } from "../../shared/oauth-redirects.ts";
 import type { AwsEntry } from "../cli/config.ts";
 import { awsCli } from "../hosts/aws/cli.ts";
-import { onMachine } from "../hosts/aws/machine.ts";
-import { PRIVATE_AGENT_PORT } from "../hosts/aws/template.ts";
+import { onMachine, PRIVATE_AGENT_PORT } from "../hosts/aws/machine.ts";
 
 export type LiveOk = { ok: boolean | null; note: string };
 const pass = (note = ""): LiveOk => ({ ok: true, note });

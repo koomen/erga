@@ -246,19 +246,31 @@ async function workerAt(cf: Cloudflare, host: string): Promise<{ account: string
  */
 export async function findInstance(host: string, o: FindOptions = {}): Promise<Found> {
   if (o.where == "aws") {
-    const { awsCli } = await import("../hosts/aws/cli");
+    const { awsCli, configured } = await import("../hosts/aws/cli");
     const { factsOnAws } = await import("../hosts/aws/deploy");
-    const { configured } = await import("../hosts/aws/setup");
-    const { stackState } = await import("../hosts/aws/stack");
     const { namesOf } = await import("../own/plan");
     const profile = o.profile && o.profile != "default" ? o.profile : undefined;
     const region = o.region || configured("region", o.profile ?? "default") || "us-east-1";
     const stack = namesOf(host).worker;
     const aws = (o.aws ?? awsCli)({ profile, region });
-    const { outputs } = await stackState(aws, stack);
-    if (!outputs.Machine || !outputs.Bucket)
-      throw new Error(`AWS has no stack ${stack} with a machine in ${region}: is ${host} set up there?`);
-    const { version, facts } = await factsOnAws(aws, stack, { bucket: outputs.Bucket, machine: outputs.Machine, region });
+    const [inst, buckets] = await Promise.all([
+      aws<{ Reservations?: { Instances?: { InstanceId: string }[] }[] }>(
+        "ec2",
+        "describe-instances",
+        "--filters",
+        `Name=tag:erga,Values=${stack}`,
+        `Name=tag:Name,Values=${stack}-machine`,
+        "Name=instance-state-name,Values=running,pending,stopped"
+      ).catch(() => null),
+      aws<{ Buckets?: { Name: string }[] }>("s3api", "list-buckets").catch(() => null),
+    ]);
+    const machine = inst?.Reservations?.[0]?.Instances?.[0]?.InstanceId;
+    const prefix = `${stack.toLowerCase()}-bucket-`.slice(0, 37);
+    const matches = (buckets?.Buckets ?? []).map((b) => b.Name).filter((n) => n.startsWith(prefix));
+    const bucket = matches.length == 1 ? matches[0] : undefined;
+    if (!machine || !bucket)
+      throw new Error(`AWS has no tagged machine/bucket for ${stack} in ${region}: pass --terraform <file> from Terraform outputs.`);
+    const { version, facts } = await factsOnAws(aws, stack, { bucket, machine, region });
     return { facts: { ...Schema.decodeUnknownSync(AwsFacts)(facts), ...(profile ? { profile } : {}) }, version };
   }
   const { net, token } = await netOf(o);

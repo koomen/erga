@@ -13,7 +13,7 @@ import { join } from "node:path";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import { type DeployerShape, deployerName, deployerTemplate, roleStatements } from "../../../deploy/hosts/aws/deployer";
+import { type DeployerShape, documentContent, roleStatements } from "../../../deploy/hosts/aws/deployer";
 import { documentScript } from "../../../deploy/hosts/aws/machine";
 import { gateParam, liveParam } from "../../../deploy/hosts/aws/deployer/aws";
 import { Aws, AwsRefusal, sign } from "../../../deploy/hosts/aws/deployer/aws-api";
@@ -43,33 +43,18 @@ beforeAll(prepareRelease, 120_000);
 const ACCOUNT = "123456789012";
 const REGION = "us-west-2";
 const GATE = "a".repeat(64);
+/** The instance's document, by the name that Terraform gives it. */
+const DOCUMENT = "erga-example-deployer-1abcdef0";
 const shape: DeployerShape = {
   stack: "erga-example",
   region: REGION,
+  account: ACCOUNT,
   bucket: "erga-example-bucket-1abc",
   machine: "i-0123456789abcdef0",
   key: `arn:aws:kms:${REGION}:${ACCOUNT}:key/1111-2222`,
+  document: DOCUMENT,
 };
 const MIGRATION = readFileSync(join(ROOT, "server/migrations/0001_erga.sql"), "utf8");
-
-/** The instance's document, by the name that CloudFormation gives it. */
-const DOCUMENT = "erga-example-deployer-Document-1ABCDEFGHIJKL";
-
-/** A template's value as CloudFormation makes it in the test's account: Fn::Sub's names, and the log group's ARN. */
-function made(value: unknown): any {
-  if (Array.isArray(value)) return value.map(made);
-  if (!value || typeof value != "object") return value;
-  const v = value as Record<string, unknown>;
-  if (typeof v["Fn::Sub"] == "string")
-    return v["Fn::Sub"]
-      .replace("${AWS::Partition}", "aws")
-      .replaceAll("${AWS::Region}", REGION)
-      .replace("${AWS::AccountId}", ACCOUNT)
-      .replace("${Document}", DOCUMENT);
-  if (v.Ref == "Document") return DOCUMENT;
-  if (v["Fn::GetAtt"]) return `arn:aws:logs:${REGION}:${ACCOUNT}:log-group:/aws/lambda/${deployerName(shape.stack)}:*`;
-  return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, made(x)]));
-}
 
 /** For a test that packs a whole release or starts a program: a slow machine (GitHub's) needs more than the 5 seconds a test has. */
 const SLOW = 30_000;
@@ -79,16 +64,13 @@ const failure = <A, E>(effect: Effect.Effect<A, E>) => run(Effect.flip(effect));
 
 /**
  * AWS, for the deployer of one instance: S3 and Systems Manager as HTTP, behind the role and the document of the
- * instance's own template. `installed`: the edge-function hash that setup recorded. `ran`: the releases that the
+ * instance's own shape. `installed`: the edge-function hash that Terraform recorded. `ran`: the releases that the
  * machine ran. `sick`: the releases that do not get healthy.
  */
 function fakeAws(o: { installed?: string; ran?: string[]; sick?: string[] } = {}) {
   const own: DeployerShape = { ...shape };
-  const resources = deployerTemplate(own).Resources as Record<string, { Properties: any }>;
-  const statements: { Action: string | string[]; Resource: string | string[]; Condition?: any }[] = made(
-    resources.Role.Properties.Policies[0].PolicyDocument.Statement
-  );
-  const document = resources.Document.Properties;
+  const statements: { Action: string | string[]; Resource: string | string[]; Condition?: any }[] = roleStatements(own);
+  const document = { Content: documentContent(own) as { parameters: Record<string, any> } };
   const db = new Database(":memory:");
   db.exec(MIGRATION);
   const state = {
@@ -340,7 +322,7 @@ describe("AWS's API with the role's keys", () => {
 describe("the role", () => {
   test("its statements, each one whole: a wider one fails here", () => {
     const param = (name: string) => `arn:aws:ssm:${REGION}:${ACCOUNT}:parameter${name}`;
-    expect(made(roleStatements(shape))).toEqual([
+    expect(roleStatements(shape)).toEqual([
       { Effect: "Allow", Action: "s3:PutObject", Resource: `arn:aws:s3:::${shape.bucket}/releases/*.tgz` },
       {
         Effect: "Allow",
@@ -455,12 +437,12 @@ describe("the instance's document", () => {
     for (const refused of refusals) expect(await send(refused)).toContain("InvalidParameters");
     expect(state.commands).toEqual([]);
     // The parameters reach the script as the agent's environment variables, never as text of the script.
-    const content = deployerTemplate(shape).Resources as any;
-    const { parameters, mainSteps } = content.Document.Properties.Content;
-    for (const p of Object.values(parameters) as { interpolationType: string }[]) expect(p.interpolationType).toBe("ENV_VAR");
+    const { parameters, mainSteps } = documentContent(shape) as {
+      parameters: Record<string, { interpolationType: string }>;
+      mainSteps: [{ inputs: { runCommand: string[] } }];
+    };
+    for (const p of Object.values(parameters)) expect(p.interpolationType).toBe("ENV_VAR");
     expect(mainSteps[0].inputs.runCommand.join("\n")).not.toContain("{{");
-    // A new script is a new document, and the one before goes: no earlier script stays as a version that the role may send.
-    expect([content.Document.Properties.Name, content.Document.Properties.UpdateMethod]).toEqual([undefined, undefined]);
   });
 
   /** Statements that have the shape of a read or of a write of the deployer's tables, and reach for another table. */
