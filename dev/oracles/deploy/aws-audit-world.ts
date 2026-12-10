@@ -138,7 +138,11 @@ export function makeLiveInfraFromShape(shape: AwsAuditShape) {
         session_hours: shape.sessionHours,
       },
     },
-    aws_security_group: { machine: { id: phys("Firewall") }, alb: { id: phys("AlbFirewall") }, private_nlb: { id: phys("PrivateNlbFirewall") } },
+    aws_security_group: {
+      machine: { id: phys("Firewall") },
+      alb: { id: phys("AlbFirewall") },
+      private_nlb: { id: phys("PrivateNlbFirewall") },
+    },
     aws_lb: { app: { arn: phys("Alb") } },
     aws_lb_target_group: { app: { arn: phys("TargetGroup") } },
     aws_lb_listener: { http: { arn: phys("HttpListener") }, https: { arn: phys("HttpsListener") } },
@@ -243,7 +247,10 @@ export function makeLiveInfraFromShape(shape: AwsAuditShape) {
         Conditions: r.blocks.condition!.map(condition).toReversed(),
         Actions: r.blocks.action!.map(action).toReversed(),
       }));
-    rulesByArn.set(arn, [...rules, { Priority: "default", IsDefault: true, Conditions: [], Actions: l.blocks.default_action!.map(action) }].toReversed());
+    rulesByArn.set(
+      arn,
+      [...rules, { Priority: "default", IsDefault: true, Conditions: [], Actions: l.blocks.default_action!.map(action) }].toReversed()
+    );
   }
 
   const albAttributes = [

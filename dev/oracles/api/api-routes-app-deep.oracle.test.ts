@@ -28,7 +28,6 @@ import { DOMAIN_SIGN_OUT } from "../../../server/identity/index.ts";
 import { ERGA } from "../../../server/sites/domains.ts";
 import { forgetSite } from "../../../server/sites/index.ts";
 import type { Platform, Session } from "../../../server/platform.ts";
-import { ERGA, forgetSite } from "../../../server/sites/index.ts";
 import { makeHttpsApp } from "../https-app.ts";
 import { defineOracle, differs, pass, type Verdict } from "../index.ts";
 

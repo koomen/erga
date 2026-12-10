@@ -39,6 +39,7 @@ const PARAMS = "SECRETS_KEY, SESSION_SECRET (+ other secrets), each SecureString
 const ALB_IDLE = "< 30s (below celld keep-alive)";
 const HTTPS = "redirect https://erga.example.com";
 const LARGE = "7".repeat(64);
+const BIG = `/_erga/shared/${LARGE}/big.wasm`;
 
 const DOCUMENT_MISSING =
   "The audit's Systems Manager document erga-alb-priv-audit is not in the account: apply the Terraform module (audit.tf).";
@@ -130,7 +131,8 @@ const onMachine = (id: string) =>
 const RESTS_ON: Partial<Record<Change, (id: string) => boolean | "differs">> = {
   "code-machine-unread": onMachine,
   "edge-no-audit-document": onMachine,
-  "code-no-kept-release": (id) => (id == "code.files" ? "differs" : onMachine(id) && !["code.machine-loaded", "code.health-version"].includes(id)),
+  "code-no-kept-release": (id) =>
+    id == "code.files" ? "differs" : onMachine(id) && !["code.machine-loaded", "code.health-version"].includes(id),
   "code-no-github-build": (id) =>
     ["code.files", "code.server-module", "code.server-config", "edge.installed-build", "settings.ERGA_SITE_RECHECK_MS"].includes(id),
   "code-no-live-record": (id) => ["code.machine-loaded", "code.health-version", "code.github-build", "settings.ERGA_VERSION"].includes(id),
@@ -224,7 +226,14 @@ const model = (p: Plan): Outcome => {
   const shows = CHANGES[p.change](p.front) as Shows;
   if (shows && "stops" in shows) return { ...quiet, ok: false, stops: shows.stops, shows: null };
   const noUnits = NO_UNITS.includes(p.change);
-  return { ...quiet, ok: shows == null, stops: null, shows, unrecorded: noUnits ? unitFacts(p.front) : [], unexpected: noUnits ? ["edge.units"] : [] };
+  return {
+    ...quiet,
+    ok: shows == null,
+    stops: null,
+    shows,
+    unrecorded: noUnits ? unitFacts(p.front) : [],
+    unexpected: noUnits ? ["edge.units"] : [],
+  };
 };
 
 /** The state a change brings the audit to. */
@@ -250,7 +259,7 @@ const iamAction = ([svc, op, ...rest]: string[]) => {
   return doc == "AWS-RunShellScript" ? `${action} AWS-RunShellScript` : action;
 };
 
-const githubBuild = (): Release => ({
+const githubBuild = (front: AuditFront): Release => ({
   version: VERSION,
   built: "2026-12-09T00:00:00Z",
   worker: {
@@ -267,7 +276,8 @@ const githubBuild = (): Release => ({
   celld: enc.encode("export default { fetch() {} }"),
   gate: "9".repeat(64),
   // A shared part too large for the static files: GitHub's build names it by its hash, and only a machine has its bytes.
-  large: [{ path: `/_erga/shared/${LARGE}/big.wasm`, sha256: LARGE, size: 9, source: "templates/shared/big.wasm" }],
+  // A build has such parts or none.
+  ...(front == "alb" ? { large: [{ path: BIG, sha256: LARGE, size: 9, source: "templates/shared/big.wasm" }] } : {}),
 });
 
 /** The instance's entry. `redirects`: OAuth redirects even with no private agent host (a wrong entry). */
@@ -322,9 +332,9 @@ defineOracle<Plan, Plan, Outcome>({
   law: {
     id: "deploy.aws-audit-posture",
     statement:
-      "For every AWS deploy shape, auditInstance records every required security fact (running code against GitHub's build, edge, settings, network, front door), passes iff the deployment is exactly what the code and the entry say, fails naming the changed fact on any single change or failed read, and makes only the calls the auditor policy allows: its reads on the machine through the audit's Systems Manager document, never AWS-RunShellScript.",
+      "For every AWS deploy shape, auditInstance records exactly the shape's security facts (running code against GitHub's build, edge, settings, network, front door), passes iff the deployment is exactly what the Terraform module, the code and the entry say and the audit bundle on disk is intact, fails naming the changed fact on any single change or failed read (a refused read of an edge or network unit stops it with AWS's error instead), and makes only the calls the auditor policy allows: its reads on the machine through the audit's Systems Manager document, never AWS-RunShellScript.",
     authority:
-      "deploy/hosts/aws/audit.ts, deploy/hosts/aws/posture.ts, deploy/hosts/aws/deployer/aws.ts, deploy/hosts/aws/terraform/audit.tf",
+      "deploy/hosts/aws/audit.ts, deploy/hosts/aws/posture.ts, deploy/hosts/aws/deployer/aws.ts, deploy/hosts/aws/terraform/audit.tf, deploy/hosts/aws/terraform/alb.tf, deploy/hosts/aws/terraform/machine.tf",
   },
   arbitrary: Arbitrary.schema(Plan),
   histories: {
@@ -337,24 +347,31 @@ defineOracle<Plan, Plan, Outcome>({
         .filter((c) => c != "none")
         .map((c) => {
           const front: AuditFront = CHANGES[c]("alb-priv") || !CHANGES[c]("alb") ? "alb-priv" : "alb";
-          return con(`change-${c}`, [CHANGES[c](front) ? "fail" : "pass"], () => ({ front, change: c }) as Plan);
+          return con(`change-${c}`, [reaches(CHANGES[c](front))], () => ({ front, change: c }) as Plan);
         }),
     ],
   },
-  states: ["pass", "fail"],
+  states: ["pass", "fail", "stop"],
   targets: [
     {
       name: "real",
       kind: "real",
       drive: async (p, observe) => {
-        const shape = await getShape(p.front);
+        const base = await getShape(p.front);
+        // The organization's sign-in: its own scopes and a short sign-in with the private agent host, the defaults without.
+        const shape = p.front == "alb-priv" ? { ...base, oidc: { ...OIDC, scope: "openid email" }, sessionHours: 12 } : base;
         const dir = mkdtempSync(join(tmpdir(), "erga-audit-posture-"));
         try {
           const manifest = writeAuditBundle(dir, shape, "us-west-2");
+          const bundle = auditDir(dir, shape.stack);
           const entry = entryOf(p.front, shape.stack, p.change == "settings-redirects-no-host");
           const c = p.change;
-          const gh = githubBuild();
+          const edit: Edit = (EDITS as Record<string, Edit>)[c] ?? { shows: () => null };
+          const gh = githubBuild(p.front);
           const infra = makeLiveInfraFromShape(shape);
+          if (p.front == "alb-priv") writtenOtherwise(infra);
+          edit.infra?.(infra);
+          edit.bundle?.(bundle);
 
           // The machine: GitHub's build, loaded with the entry's settings.
           const vars: Record<string, string> = {
@@ -366,6 +383,7 @@ defineOracle<Plan, Plan, Outcome>({
           if (c == "settings-dev-login") vars.DEV_LOGIN = "1";
           if (c == "settings-secret-in-vars") vars.GITHUB_CLIENT_SECRET = "leaked-secret-value";
           if (c == "settings-sso-signer" && vars.SSO) vars.SSO = vars.SSO.replace(ALB_ARN, EVIL_ARN);
+          if (c == "settings-sso-unset") delete vars.SSO;
           if (c == "settings-entry-drift") vars.SERVER_DEFAULTS = '{"public_sharing":true}';
           if (c == "settings-private-host" && vars.PRIVATE_AGENT_HOST) vars.PRIVATE_AGENT_HOST = "mcp.attacker.example.com";
           if (c == "settings-deploy-reordered") {
@@ -385,15 +403,16 @@ defineOracle<Plan, Plan, Outcome>({
           const files: Record<string, string> = {};
           for (const [path, bytes] of Object.entries(project))
             if (path != "wrangler.json") files[path] = new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
-          files[`assets/_erga/shared/${LARGE}/big.wasm`] = c == "code-large-byte" ? "6".repeat(64) : LARGE;
+          if (gh.large || c == "code-large-byte") files[`assets${BIG}`] = c == "code-large-byte" ? "6".repeat(64) : LARGE;
           if (c == "code-asset-byte") files["assets/style.css"] = "0".repeat(64);
           if (c == "code-server-module") files["index.js"] = "1".repeat(64);
           const machineOut = gzipSync(
             JSON.stringify({
               deployed: c == "code-loaded-other" ? OTHER : VERSION,
               health: c == "code-health-stale" ? OTHER : VERSION,
-              files,
-              wrangler,
+              // With no healthy load kept, the machine's script finds no file and no settings.
+              files: c == "code-no-kept-release" ? {} : files,
+              wrangler: c == "code-no-kept-release" ? null : wrangler,
             })
           ).toString("base64");
 
@@ -405,56 +424,72 @@ defineOracle<Plan, Plan, Outcome>({
 
           const liveEdge: Record<string, string> = {
             GatePages: shape.pagesFunction + (c == "edge-cf-byte" ? " " : ""),
-            GatePagesSw: shape.pagesSwFunction,
+            GatePagesSw: shape.pagesSwFunction + (c == "edge-sw-byte" ? " " : ""),
           };
           let albAttrsCalled = false;
           const commands = new Map<string, string>();
-          const edgeAws = (async (...args: string[]) => {
-            calls.add(iamAction(args));
-            if (args[0] == "cloudfront" && args[1] == "get-function") {
-              const name = args[args.indexOf("--name") + 1];
-              const unit = manifest.units.find((u) => u.name == name)!;
+          const calls = new Set<string>();
+          /** AWS, as far as every call goes: it names its action, takes its time, and refuses what the change has it refuse. */
+          const aws = (answer: (args: string[]) => unknown) =>
+            (async (...args: string[]) => {
+              calls.add(iamAction(args));
+              await answered();
+              const refused = edit.refuses?.(args);
+              if (refused) throw new Error(refused);
+              return answer(args);
+            }) as Aws;
+          const edgeAws = aws((args) => {
+            if (args[0] == "cloudfront" && args[1] == "get-function" && arg(args, "--stage") == "LIVE") {
+              const unit = manifest.units.find((u) => u.name == arg(args, "--name"))!;
               writeFileSync(args.at(-1)!, liveEdge[unit.logicalId]!);
               return { ETag: "e" };
             }
             throw new Error(`unexpected edgeAws ${args.join(" ")}`);
-          }) as Aws;
-          const calls = new Set<string>();
-          const mainAws = (async (...args: string[]) => {
+          });
+          const mainAws = aws((args) => {
             const [svc, op] = args;
-            calls.add(iamAction(args));
             if (svc == "ssm" && op == "get-parameter") {
-              const name = args[args.indexOf("--name") + 1]!;
+              const name = arg(args, "--name");
               if (name == `/erga-live/${shape.stack}`) {
                 if (c == "code-no-live-record") throw new Error("ParameterNotFound");
                 return { Parameter: { Value: c == "code-live-not-commit" ? "latest" : VERSION } };
               }
-              if (name == `/erga-gate/${shape.stack}/installed`)
+              if (name == `/erga-gate/${shape.stack}/installed` && c != "edge-gate-unread")
                 return { Parameter: { Value: c == "edge-gate-other" ? "8".repeat(64) : gh.gate } };
               throw new Error("ParameterNotFound");
             }
-            if (svc == "ssm" && op == "describe-parameters") return { Parameters: params };
+            if (svc == "ssm" && op == "describe-parameters") {
+              const folder = `Key=Path,Option=OneLevel,Values=/erga/${shape.stack}`;
+              if (c == "settings-params-unread" || arg(args, "--parameter-filters") != folder) throw new Error("AccessDeniedException");
+              return { Parameters: params };
+            }
             if (svc == "ssm" && op == "send-command") {
+              if (arg(args, "--instance-ids") != MACHINE) throw new Error("InvalidInstanceId");
+              if (c == "edge-no-audit-document")
+                throw new Error("An error occurred (InvalidDocument) when calling the SendCommand operation: Document does not exist");
               // The machine runs the audit's document, with one of its reads; nothing else answers.
-              if (args[args.indexOf("--document-name") + 1] != `${shape.stack}-audit`) throw new Error("AccessDeniedException");
-              const read = (JSON.parse(args[args.indexOf("--parameters") + 1]!) as { read: string[] }).read[0]!;
+              if (arg(args, "--document-name") != `${shape.stack}-audit`) throw new Error("AccessDeniedException");
+              const read = (JSON.parse(arg(args, "--parameters")!) as { read: string[] }).read[0]!;
               const script = read == "release" ? "/var/lib/erga/deployed" : read == "private-agent-conf" ? "conf" : null;
               if (!script) throw new Error("InvalidParameters");
               const id = `cmd-${commands.size}`;
               commands.set(id, script);
               return { Command: { CommandId: id } };
             }
-            if (svc == "ssm" && op == "get-command-invocation") {
-              const script = commands.get(args[args.indexOf("--command-id") + 1]!)!;
+            if (svc == "ssm" && op == "get-command-invocation" && arg(args, "--instance-id") == MACHINE) {
+              const script = commands.get(arg(args, "--command-id")!)!;
               if (script.includes("/var/lib/erga/deployed")) {
                 if (c == "code-machine-unread") return { Status: "Failed", StandardOutputContent: "", StandardErrorContent: "denied" };
                 return { Status: "Success", StandardOutputContent: machineOut, StandardErrorContent: "" };
               }
-              const conf = shape.privateAgentHost ? privateAgentNginxConf(shape.privateAgentHost) : "";
-              return { Status: "Success", StandardOutputContent: `${Buffer.from(conf).toString("base64")}\n`, StandardErrorContent: "" };
+              if (c == "edge-nginx-unread") return { Status: "Failed", StandardOutputContent: "", StandardErrorContent: CONF_DENIED };
+              const conf = privateAgentNginxConf(shape.privateAgentHost ?? "") + (c == "edge-nginx-changed" ? "# location /oauth/\n" : "");
+              const out = c == "edge-nginx-gone" ? "MISSING" : Buffer.from(conf).toString("base64");
+              return { Status: "Success", StandardOutputContent: `${out}\n`, StandardErrorContent: "" };
             }
-            if (svc == "ec2" && op == "describe-instances" && c == "network-machine-unread") throw new Error("UnauthorizedOperation");
-            if (svc == "ec2" && op == "describe-instances")
+            if (svc == "ec2" && op == "describe-instances") {
+              if (c == "network-machine-unread") throw new Error("UnauthorizedOperation");
+              if (arg(args, "--instance-ids") != MACHINE) throw new Error("InvalidInstanceID.NotFound");
               return {
                 Reservations: [
                   {
@@ -467,23 +502,26 @@ defineOracle<Plan, Plan, Outcome>({
                   },
                 ],
               };
+            }
             if (svc == "ec2" && op == "describe-security-groups") {
               if (args.includes("--filters")) return { SecurityGroups: p.front == "alb-priv" ? [{ GroupId: "sg-nlb-3333" }] : [] };
+              if (arg(args, "--group-ids") != "sg-fw-1111") throw new Error("InvalidGroup.NotFound");
               const open =
                 c == "network-fw-open" ? [{ IpProtocol: "tcp", FromPort: 8080, ToPort: 8080, IpRanges: [{ CidrIp: "0.0.0.0/0" }] }] : [];
               return { SecurityGroups: [{ IpPermissions: [...infra.ipPermissions, ...open] }] };
             }
             if (svc == "elbv2" && op == "describe-load-balancers") {
               if (c == "network-alb-unread") throw new Error("AccessDenied");
+              if (arg(args, "--load-balancer-arns") != ALB_ARN) throw new Error("LoadBalancerNotFound");
               return { LoadBalancers: [{ LoadBalancerArn: ALB_ARN, SecurityGroups: ["sg-alb-2222"] }] };
             }
+            // Every other call of the load balancer names it.
+            if (svc == "elbv2" && op != "describe-rules" && arg(args, "--load-balancer-arn") != ALB_ARN) throw new Error("ValidationError");
             if (svc == "elbv2" && op == "describe-target-groups") {
               return { TargetGroups: [{ TargetGroupArn: infra.physByLogical.get("TargetGroup") }] };
             }
             if (svc == "elbv2" && op == "describe-load-balancer-attributes") {
               albAttrsCalled = true;
-              const arn = args[args.indexOf("--load-balancer-arn") + 1];
-              if (arn != ALB_ARN) throw new Error(`unexpected alb arn ${arn}`);
               if (c == "network-alb-idle-unread") throw new Error("AccessDenied");
               if (c == "network-alb-idle-missing")
                 return { Attributes: infra.albAttributes.filter((a) => a.Key != "idle_timeout.timeout_seconds") };
@@ -497,12 +535,12 @@ defineOracle<Plan, Plan, Outcome>({
               };
               const v = override[c];
               return {
-                Attributes: v != null ? [{ Key: "idle_timeout.timeout_seconds", Value: v }] : infra.albAttributes,
+                Attributes: infra.albAttributes.map((a) => (v != null && a.Key == "idle_timeout.timeout_seconds" ? { ...a, Value: v } : a)),
               };
             }
             if (svc == "elbv2" && op == "describe-listeners") return { Listeners: infra.listeners };
             if (svc == "elbv2" && op == "describe-rules") {
-              const rules = (infra.rulesByArn.get(args[3]!) ?? []).map((r) =>
+              const rules = (infra.rulesByArn.get(arg(args, "--listener-arn")!) ?? []).map((r) =>
                 c == "network-alb-allow" && r.Priority == "20"
                   ? { ...r, Actions: r.Actions.filter((a: Record<string, any>) => a.Type != "authenticate-oidc") }
                   : r
@@ -510,7 +548,7 @@ defineOracle<Plan, Plan, Outcome>({
               return { Rules: rules };
             }
             throw new Error(`unexpected mainAws ${args.join(" ")}`);
-          }) as Aws;
+          });
           let githubCalled = false;
           const outside: AuditOutside = {
             github: async (v) => {
@@ -519,7 +557,7 @@ defineOracle<Plan, Plan, Outcome>({
             },
             resolve: async () => {
               if (c == "network-dns-unread") throw new Error("ETIMEOUT");
-              return c == "network-private-dns" ? ["198.51.100.9"] : [];
+              return c == "network-private-dns" ? ["198.51.100.9", "203.0.113.4"] : [];
             },
             request: async (probe) => {
               if (c == "front-unreachable") throw new Error("ECONNREFUSED");
@@ -531,26 +569,49 @@ defineOracle<Plan, Plan, Outcome>({
             },
           };
 
-          const run = await auditInstance(entry, dir, mainAws, edgeAws, outside);
-          const ids = new Set(run.facts.map((f) => f.id));
-          const target = (CHANGES[c](p.front) as Shows)?.[0] ?? null;
-          const hash = (v: string) => v.replace(/^[0-9a-f]{64}$/, H);
+          const outsidePolicy = () => [...calls].filter((a) => !AUDITOR.has(a));
+          const run = await auditInstance(entry, dir, mainAws, edgeAws, outside).catch((e: Error) => e);
+          if (run instanceof Error) {
+            observe("reach", "stop");
+            observe("outcome", { ...quiet, ok: false, stops: run.message, shows: null, outsidePolicy: outsidePolicy() } satisfies Outcome);
+            return;
+          }
+          const want = CHANGES[c](p.front) as Shows;
+          const target = want && !("stops" in want) ? want[0] : null;
+          // A sha-256 as #; the bundle's fact names its folder and the first digits of hashes, and a parser's own words.
+          const hash = (id: string, v: string) =>
+            id != "edge.setup-bundle"
+              ? v.replace(/^[0-9a-f]{64}$/, H)
+              : v
+                  .replaceAll(`${bundle}/`, "")
+                  .replace(/\b[0-9a-f]{12}\b/g, H)
+                  .replace(/^(invalid manifest\.json): .*$/s, "$1");
           const changed = run.facts.find((f) => f.id == target);
+          const settings = /^settings\.[A-Z][A-Z0-9_]*$/;
+          const ofShape = new Set(required(p.front));
+          const ids = new Set(run.facts.map((f) => f.id));
           observe("reach", run.ok ? "pass" : "fail");
           observe("outcome", {
             ok: run.ok,
-            wronglyOk: run.facts.filter((f) => f.ok && RESTS_ON[c]?.(f.id)).map((f) => f.id),
+            stops: null,
+            wronglyOk: run.facts
+              .filter((f) => {
+                const rests = RESTS_ON[c]?.(f.id);
+                return rests && (f.ok || (rests != "differs" && !`${f.expected}${f.observed}`.includes(UNREAD)));
+              })
+              .map((f) => f.id),
             consistent:
               githubCalled == (c != "code-no-live-record") &&
               albAttrsCalled == (c != "network-alb-unread") &&
               run.facts.every((f) => f.group == f.id.split(".")[0] && !(f.observed == UNREAD && f.ok)) &&
               run.ok == run.facts.every((f) => f.ok) &&
               run.facts.every((f) => typeof f.expected == "string" && typeof f.observed == "string"),
-            shows: changed ? [changed.id, hash(changed.expected), hash(changed.observed)] : null,
+            shows: changed ? [changed.id, hash(changed.id, changed.expected), hash(changed.id, changed.observed)] : null,
             unrecorded: required(p.front).filter((id) => !ids.has(id)),
+            unexpected: [...ids].filter((id) => !ofShape.has(id) && !settings.test(id)),
             missed: target && !run.facts.some((f) => f.id == target && !f.ok) ? target : null,
-            falseAlarms: target ? [] : run.facts.filter((f) => !f.ok).map((f) => f.id),
-            outsidePolicy: [...calls].filter((a) => !AUDITOR.has(a)),
+            falseAlarms: want ? [] : run.facts.filter((f) => !f.ok).map((f) => f.id),
+            outsidePolicy: outsidePolicy(),
           } satisfies Outcome);
         } finally {
           rmSync(dir, { recursive: true, force: true });

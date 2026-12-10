@@ -61,7 +61,10 @@ export const EDITS = {
   // One more source on celld's port, each way AWS writes a source; and the firewall gone, or its read refused.
   "network-fw-world": { shows: drifts(FIREWALL), infra: (i) => celld(i).IpRanges.push({ CidrIp: "0.0.0.0/0" }) },
   "network-fw-ipv6": { shows: drifts(FIREWALL), infra: (i) => celld(i).Ipv6Ranges.push({ CidrIpv6: "::/0" }) },
-  "network-fw-prefix-list": { shows: drifts(FIREWALL), infra: (i) => celld(i).PrefixListIds.push({ PrefixListId: "pl-0123456789abcdef0" }) },
+  "network-fw-prefix-list": {
+    shows: drifts(FIREWALL),
+    infra: (i) => celld(i).PrefixListIds.push({ PrefixListId: "pl-0123456789abcdef0" }),
+  },
   "network-fw-other-group": {
     shows: drifts(FIREWALL),
     infra: (i) => celld(i).UserIdGroupPairs.push({ GroupId: "sg-other-9999", UserId: "999988887777" }),
@@ -152,12 +155,18 @@ export const EDITS = {
   "network-alb-denied": { shows: stops("AccessDenied"), refuses: refuse("describe-listeners", "AccessDenied") },
 
   // The documents' edge functions: one gone, or its read refused.
-  "edge-cf-gone": { shows: unread("edge.GatePagesSw"), refuses: (call) => call.some((a) => a.endsWith("-pages-sw")) && "NoSuchFunctionExists" },
+  "edge-cf-gone": {
+    shows: unread("edge.GatePagesSw"),
+    refuses: (call) => call.some((a) => a.endsWith("-pages-sw")) && "NoSuchFunctionExists",
+  },
   "edge-cf-denied": { shows: stops("AccessDenied"), refuses: refuse("get-function", "AccessDenied") },
 
   // The audit bundle on the auditor's disk: a file of it gone or edited, or its manifest saying something else.
   "bundle-no-manifest": { shows: tampered("missing manifest.json"), bundle: (dir) => rmSync(join(dir, "manifest.json")) },
-  "bundle-manifest-broken": { shows: tampered("invalid manifest.json"), bundle: (dir) => writeFileSync(join(dir, "manifest.json"), "{not-json") },
+  "bundle-manifest-broken": {
+    shows: tampered("invalid manifest.json"),
+    bundle: (dir) => writeFileSync(join(dir, "manifest.json"), "{not-json"),
+  },
   "bundle-no-sums": { shows: tampered("missing SHA256SUMS"), bundle: (dir) => rmSync(join(dir, "SHA256SUMS")) },
   "bundle-sums-edited": {
     shows: tampered(`SHA256SUMS does not match manifest.files; bundleHash mismatch (manifest ${H}, SHA256SUMS ${H})`),
