@@ -567,6 +567,8 @@ journey("the Access page: users can share publicly, and who can sign in", () => 
     await page.goto(`${root}/s/?user=${cy}#not-a-link`);
     await soon(() => page.textContent("#open-link")).toBe("That share link doesn't work: it was reset or turned off, or it isn't whole.");
     expect(await page.isVisible("#open-link-sign-in")).toBe(false);
+    // The page took the token out of the address as it read it.
+    expect(page.url()).toBe(`${root}/s/?user=${cy}`);
     await access();
   });
 

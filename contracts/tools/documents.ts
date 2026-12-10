@@ -208,7 +208,7 @@ export const DOCUMENT_TOOL_SPECS = {
       ),
       role: Schema.optionalKey(Schema.Literals(["editor", "commenter", "viewer", "none"]).annotate({ description: "none stops sharing." })),
       reset_link: bool(
-        'With "/s" and its role: a new share link in its place. The old one stops working, and nobody who opened it keeps its role.'
+        'With "/s": a new share link in its place, with the role the link has (a role sent with it is ignored; with no link it is refused). The old one stops working, and nobody who opened it keeps its role.'
       ),
       llm_api: bool("The Document LLM API: its script may call a model as each viewer (window.ergaLLM)."),
       llm_api_model: Schema.optionalKey(

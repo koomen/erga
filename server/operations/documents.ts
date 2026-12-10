@@ -7,7 +7,7 @@
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { Base64 } from "effect/encoding";
-import { ADMIN_OFF, ANYONE, type DocRow, type Grant, isPerson, LINK, modelOff, type PageLlmWho } from "../directory/index.ts";
+import { ADMIN_OFF, ANYONE, type DocRow, type Grant, isPerson, LINK, modelOff, type PageLlmWho, shareLogin } from "../directory/index.ts";
 import { forgetAddress, forgetDecisions, makeDoc, startingFiles } from "../documents/index.ts";
 import { TEMPLATES, templateById } from "../pages/index.ts";
 import type { FileData } from "../../document/life/document.ts";
@@ -308,23 +308,24 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
   {
     ...DOCUMENT_TOOL_SPECS.share_document,
     // Only a share with anyone, or letting someone sign in: a person is named, and sees it in their list.
+    // Trap: the login is read as the share reads it (shareLogin): "@*", " /s" and "/S" are "*" and "/s" there too.
     asks: (args) =>
       args.add_user === true
         ? `Let ${args.login} sign in to this server, and share ${named(args.document)} with them`
-        : (args.login == ANYONE || args.login == LINK) && args.role != "none"
-          ? `Share ${named(args.document)} with anyone who has ${args.login == LINK ? "its share link" : "the link"}${typeof args.role == "string" ? ` (${args.role})` : ""}`
-          : null,
+        : resets(args)
+          ? `Reset ${named(args.document)}'s share link: the old link stops working`
+          : !isPerson(shareLogin(args.login)) && args.role != "none"
+            ? `Share ${named(args.document)} with anyone who has ${shareLogin(args.login) == LINK ? "its share link" : "the link"}${typeof args.role == "string" ? ` (${args.role})` : ""}`
+            : null,
     run: async (args, caller) => {
       const { dir } = caller;
-      const login = String(args.login ?? "")
-        .trim()
-        .replace(/^@/, "");
+      const login = shareLogin(args.login);
       // Roles are the owner's; the Document LLM API, anyone's who may edit it.
       const doc = await findDocument(caller, args.document, login ? "share" : "edit");
       const llm = args.llm_api != null || args.llm_api_model != null || args.llm_api_who != null;
       if (!login && !llm)
         throw new OperationError({ message: "Give a login and a role, llm_api, llm_api_model or llm_api_who.", status: 400 });
-      if (!login != !args.role)
+      if (!login != !args.role && !resets(args))
         throw new OperationError({ message: "Give a login and its role (editor, viewer or none) together.", status: 400 });
       const asked = args.llm_api_model as ModelChoice | undefined;
       const server = llm ? await llmApiNow(caller) : null;
@@ -334,17 +335,23 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
       if (login) {
         // (Who holds the share link now: a change of it is a change for each of them.)
         const holders = login == LINK ? await dir.links.holders(doc.id) : [];
-        await dir.share(caller.who, doc.id, login, args.role == "none" ? null : (args.role as Grant), {
+        // A reset makes a new link with the role the link has, whatever role came with it: it gives nothing new.
+        const had = resets(args) ? ((await dir.role(doc.id, LINK)) as Grant | null) : null;
+        if (resets(args) && !had)
+          throw new OperationError({
+            message: 'This document has no share link to reset: share_document with "/s" and a role makes one.',
+            status: 409,
+          });
+        await dir.share(caller.who, doc.id, login, had ?? (args.role == "none" ? null : (args.role as Grant)), {
           add: args.add_user === true,
           reset: args.reset_link === true,
         });
         // (An email's share is its account's, if it has one.)
-        const typed = login.toLowerCase();
         await forgetDecisions(doc.id, caller.platform, {
           origin: caller.origin,
           address: addressOf(doc),
           who: caller.who,
-          logins: isPerson(login) ? [typed, ...(typed.includes("@") ? await dir.identities.loginsOf(typed) : [])] : holders,
+          logins: isPerson(login) ? [login, ...(login.includes("@") ? await dir.identities.loginsOf(login) : [])] : holders,
         });
       }
       if (llm) {
@@ -411,6 +418,9 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
     },
   },
 ];
+
+/** Whether share_document's arguments reset the share link (reset_link with "/s", in any spelling the share reads). */
+const resets = (args: Record<string, unknown>) => args.reset_link === true && shareLogin(args.login) == LINK;
 
 const named = (document: unknown) => (typeof document == "string" && document.trim() ? said(document) : "the document open on the page");
 

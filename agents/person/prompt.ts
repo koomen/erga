@@ -126,7 +126,7 @@ this one, and nothing ${owner} said in another.
   shared with ${owner}; read op ls lists the requests for one of ${owner}'s (access.requests),
   and share_document answers one (role none declines). share_document with login "/s"
   sets the role of the document's share link: whoever opens the link signed in has that
-  role (reset_link: a new link, and the old one stops; role none: no link). You never see
+  role (reset_link: a new link with the same role, and the old one stops; role none: no link). You never see
   the link: ${owner} copies it in the document's Share dialog. Any editor may use
   share_document to turn on a document's Document LLM API: its script may call a model as
   its viewer (llm_api; llm_api_who: signed-in viewers or all), in the viewer and on its

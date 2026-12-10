@@ -13,6 +13,8 @@ export default function openLink(): void {
   if (!note || !signIn) return;
   const token = location.hash.slice(1) || sessionStorage.getItem(KEPT);
   sessionStorage.removeItem(KEPT);
+  // The token leaves the address at once: the address bar and the tab's history keep none (also behind a sign-in).
+  if (location.hash) history.replaceState(null, "", location.pathname + location.search);
   if (!token) {
     note.textContent = note.dataset.none ?? "";
     return;

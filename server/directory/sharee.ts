@@ -11,7 +11,7 @@
 // (`offer`: the Share box's button; `add`: what it does), as the Access page's Add user does, and then to share: while
 // the listed people are who signs in (with a group, only its members do, and no list lets someone else in).
 
-import { isPerson } from "./model.ts";
+import { isPerson, shareLogin } from "./model.ts";
 import type { Directory } from "./directory.ts";
 import { EMAIL, LOGIN } from "./people.ts";
 import { groupOf } from "./access.ts";
@@ -23,7 +23,7 @@ import { providerName, SIGN_IN_PROVIDERS } from "../../shared/sign-in.ts";
  * `add`: an admin lets them sign in first. A NotAllowed says why not, and to an admin offers `add`.
  */
 export async function sharee(dir: Directory, typed: string, giving: boolean, who: Actor | null = null, add = false): Promise<string> {
-  const t = typed.trim().toLowerCase().replace(/^@/, "");
+  const t = shareLogin(typed);
   if (!isPerson(t)) return t;
   const email = EMAIL.test(t);
   if (!email && !LOGIN.test(t))

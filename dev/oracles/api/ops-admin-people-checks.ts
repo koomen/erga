@@ -52,8 +52,16 @@ export async function runAdminSignInPeopleAccessChecks(): Promise<void> {
     "set_user asks role login"
   );
 
-  assert(askText(setAccessOp, { action: "public", on: true }).includes("sharing on"), "set_access asks public on");
-  assert(askText(setAccessOp, { action: "public", on: false }).includes("sharing off"), "set_access asks public off");
+  assert(
+    askText(setAccessOp, { action: "public", on: true }) == "Turn public sharing on for the whole server",
+    "set_access asks public on"
+  );
+  // Off deletes every share link at one click: the question says so.
+  assert(
+    askText(setAccessOp, { action: "public", on: false }) ==
+      "Turn public sharing off for the whole server: this deletes every share link, and a document shared with anyone no longer opens at its address",
+    "set_access asks public off, and says that the links go"
+  );
   assert(
     askText(setAccessOp, { action: "sign_in", rule: "anyone" }) === "Let anyone sign in to the server",
     "set_access asks sign_in anyone"

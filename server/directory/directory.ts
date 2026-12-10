@@ -199,12 +199,13 @@ export class Directory {
       defaults: opts.defaults,
       changed: async (key) => {
         if (key == "sign_in") this.rules.forget();
-        // Users may share by link no more: every link goes, so turning it on again brings none back.
-        if (key == "public_sharing" && !(await this.sharing()))
-          for (const id of await this.links.allGone()) await this.tell(id, await this.permissions(id));
+        // (Every link went with the write: `also`.) Their permissions go, and their hosts hear.
+        if (key == "public_sharing") for (const id of await this.links.unshared()) await this.tell(id, await this.permissions(id));
         await opts.changed?.(key);
         await this.adminChanged([`setting:${key}`, ...(key == "sign_in" ? [SIGN_IN_KEY] : [])]);
       },
+      // Sharing by link is switched, on or off: every link goes with it, so no switch brings one back.
+      also: (key) => (key == "public_sharing" ? this.links.noneLeft() : []),
     });
     this.identities.signInRead = (stored) => this.config.remember("sign_in", stored);
   }
@@ -876,7 +877,8 @@ export class Directory {
     // A person: by username or email, only one who may sign in (sharee.ts). A share made before stays: sign-in checks them anyway.
     const login = await sharee(this, typed, role != null, who, !!o.add);
     if (login == doc.owner) throw new NotAllowed({ message: "The owner's own permission can't be changed." });
-    if (!isPerson(login) && role != null && !(await this.sharing())) throw new NotAllowed({ message: NO_LINK_SHARING });
+    // (Read fresh: another isolate may have switched it off a moment ago.)
+    if (!isPerson(login) && role != null && !(await this.sharing({ fresh: true }))) throw new NotAllowed({ message: NO_LINK_SHARING });
     // The link itself: there with its role, new with `reset`, gone with it.
     if (login == LINK && role != null) await this.links.make(id, !!o.reset);
     if (role == null)
@@ -905,10 +907,10 @@ export class Directory {
 
   /**
    * `who` opens a share link (links.ts), and holds it from now: the link's role is theirs at the document's own
-   * address. The document; null: no such link.
+   * address. The document; null: no such link, or users may not share by link now (also by the deploy's lock).
    */
   async openLink(who: Who, token: string): Promise<DocRow | null> {
-    const at = await this.links.open(token, who.login);
+    const at = (await this.sharing({ fresh: true })) ? await this.links.open(token, who.login) : null;
     if (!at) return null;
     // What was decided about them and this document a moment ago no longer holds.
     if (!at.held) await this.tell(at.id, await this.permissions(at.id));

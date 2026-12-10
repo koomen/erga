@@ -109,8 +109,24 @@ export async function runShareLinkChecks(): Promise<void> {
     };
     same(await said(`/s/#${token.slice(0, 42)}_`), wrong, "a wrong token");
     same(await said("/s/#"), wrong, "no token");
-    assert(((await said(`/s/plan#${token}`)).error ?? "").startsWith("There's no document"), "/s/<slug>#… is someone's document");
-    assert(((await said(`/ada/s/#${token}`)).error ?? "").startsWith("There's no document"), "/<owner>/s is a document");
+    // Every other spelling of a link opens it or is refused: no answer repeats the token. One with a query before
+    // the "#" (a mail program's, local development's ?user=), or with this server's host in another case, opens.
+    for (const document of [
+      `${ROOT}/s/?utm_source=mail#${token}`,
+      `/s/?user=bob#${token}`,
+      `HTTP://LOCALHOST/s/#${token}`,
+      `//localhost/s#${token}`,
+    ])
+      assert((await as(bob, "ls", { document })).result?.address == "/ada/plan", `${document.replace(token, "…")} opens the link`);
+    // Another server's link, a token in the path, and another case name no link here: nobody comes to hold one.
+    for (const document of [`https://other.example/s/#${token}`, `/S/#${token}`, `/s/%23${token}`, `/s/${token}`, `/s/plan#${token}`])
+      same(await said(document, ada), wrong, `${document.replace(token, "…")} is no link`);
+    for (const document of [`localhost/s/#${token}`, `/ada/s/#${token}`, `/ada/nothing?t=1#${token}`, `/ada/nothing#${token}`]) {
+      const r = await said(document);
+      assert(r.status == 404 && r.error!.startsWith(`There's no document "`), `${document.replace(token, "…")} is no document`);
+      assert(!r.error!.includes(token), "a refusal repeats no fragment");
+    }
+    same(await s.dir.links.holders(doc.id), ["bob", "cy"], "no other spelling made a holder");
     // A document token reaches its one document: a link opens nothing for it, and it holds none.
     const only: Caller = { dir: s.dir, who: { login: "dee", onlyDoc: "docother" }, origin: ROOT, platform: s.platform };
     const refused = await runOperation(op("ls"), { document: first }, only).then(
@@ -145,7 +161,8 @@ export async function runShareLinkChecks(): Promise<void> {
       } as unknown as Caller["platform"],
     };
     const keptFor = (login: string) => gone.some((k) => k.endsWith(`?who={"login":"${login}"}`));
-    await runOperation(op("share_document"), { document: "plan", login: "/s", role: "viewer" }, spy);
+    // (The login in another spelling: it is read as the share reads it.)
+    await runOperation(op("share_document"), { document: "plan", login: " @/S", role: "viewer" }, spy);
     assert(keptFor("bob") && keptFor("cy") && lookedUp.length == 0, "the link's holders' kept pages go");
     gone.length = 0;
     await runOperation(op("share_document"), { document: "plan", login: "cy", role: "viewer" }, spy);
@@ -155,17 +172,30 @@ export async function runShareLinkChecks(): Promise<void> {
     // held the old one is out at once, at the page too.
     await as(ada, "share_document", { document: "plan", login: "cy", role: "viewer", reset_link: true });
     assert((await link()) == first, "reset_link with a person's share keeps the link");
+    // A reset keeps the role the link has, whatever role comes with it (a dialog left open may be behind), and needs none.
     const again = await as(ada, "share_document", { document: "plan", login: "/s", role: "editor", reset_link: true });
     assert(again.result.link == (await link()) && again.result.link != first, "a new link");
+    assert((await s.dir.role(doc.id, "/s")) == "viewer", "a reset keeps the link's role, whatever role came with it");
+    const plain = await as(ada, "share_document", { document: "plan", login: " /S", reset_link: true });
+    assert(plain.status == 200 && plain.result.link == (await link()) && plain.result.link != again.result.link, "a reset needs no role");
+    const kept = await as(ada, "share_document", { document: "plan", login: "/s", role: "none", reset_link: true });
+    assert(
+      kept.status == 200 && kept.result.link != plain.result.link && (await s.dir.role(doc.id, "/s")) == "viewer",
+      "nor does none turn it off"
+    );
     assert((await page(bob)) == 403 && (await as(bob, "ls", { document: "/ada/plan" })).status == 403, "bob is out");
     same(await said(first), wrong, "the old link opens nothing");
     assert((await page(cy)) == 200, "cy's own share stays");
 
     // 6. Turned off: no link to read; and where the server lets nobody share by link, the link is refused as "*" is.
-    await as(bob, "ls", { document: again.result.link });
+    await as(bob, "ls", { document: await link() });
     assert((await page(bob)) == 200, "bob holds the new link");
     const off = await as(ada, "share_document", { document: "plan", login: "/s", role: "none" });
     assert(off.status == 200 && !("link" in off.result) && (await page(bob)) == 403 && (await links()) == 0, "the link is off");
+    // With no link there is nothing to reset: refused, and no link is made (a dialog that is behind turns none on).
+    const none = await as(ada, "share_document", { document: "plan", login: "/s", role: "editor", reset_link: true });
+    assert(none.status == 409 && none.error!.startsWith("This document has no share link to reset"), "no link, no reset");
+    assert((await links()) == 0 && (await s.dir.role(doc.id, "/s")) == null, "and none is made");
     await s.dir.setPublicSharing({ login: "tester", admin: true }, false);
     const [byLink, byStar] = await Promise.all(
       ["/s", "*"].map((login) => as(ada, "share_document", { document: "plan", login, role: "viewer" }))
@@ -177,6 +207,28 @@ export async function runShareLinkChecks(): Promise<void> {
     assert(asks({ login: "/s", role: "editor" }) == "Share /ada/plan with anyone who has its share link (editor)", "asks for the link");
     assert(asks({ login: "/s", role: "none" }) === null, "turning it off asks nothing");
     assert(asks({ login: "*", role: "viewer" }) == "Share /ada/plan with anyone who has the link (viewer)", "asks for anyone");
+    for (const more of [{ role: "editor" }, { role: "none" }, {}])
+      assert(
+        asks({ login: " /S", reset_link: true, ...more }) == "Reset /ada/plan's share link: the old link stops working",
+        "a reset asks"
+      );
+    assert(asks({ login: "cy", role: "viewer", reset_link: true }) === null, "reset_link with a person asks nothing");
+    // In every spelling that the share reads as the link or as anyone: each one makes the share, so each one asks.
+    await s.dir.setPublicSharing({ login: "tester", admin: true }, true);
+    for (const [login, read] of [
+      [" /s", "/s"],
+      ["/s ", "/s"],
+      ["@/s", "/s"],
+      ["/S", "/s"],
+      [" *", "*"],
+      ["@*", "*"],
+    ]) {
+      await runOperation(op("share_document"), { document: "plan", login, role: "editor" }, { ...agent, who: { login: "ada" } });
+      assert((await s.dir.role(doc.id, read)) == "editor", `"${login}" shares as ${read}`);
+      assert(asks({ login, role: "editor" })?.startsWith("Share /ada/plan with anyone who has "), `"${login}" asks first`);
+      assert(asks({ login, role: "none" }) === null, `"${login}" off asks nothing`);
+      await s.dir.share({ login: "ada" }, doc.id, read, null);
+    }
   } finally {
     await disposeServer(s);
   }

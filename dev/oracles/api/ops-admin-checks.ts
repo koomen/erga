@@ -251,7 +251,14 @@ export async function runAdminSetSettingAndUsernamesChecks(): Promise<void> {
   assert(askText(setOp, { key: "feedback", reset: true }).includes("back to its default"), "set_setting asks reset");
   assert(!askText(setOp, { key: "feedback", reset: true }).includes("usernames rule"), "set_setting asks no proceed");
   assert(askText(setOp, { key: "sign_in", reset: true, proceed: true }).includes("usernames rule"), "set_setting asks reset+proceed");
-  assert(askText(setOp, { key: "feedback", value: false }).includes("Set the server's setting"), "set_setting asks set");
+  assert(askText(setOp, { key: "feedback", value: false }) == "Set the server's setting feedback to false", "set_setting asks set");
+  // Turning public sharing off deletes every share link at one click: the question says so (and only that one).
+  assert(
+    askText(setOp, { key: "public_sharing", value: false }) ==
+      "Set the server's setting public_sharing to false: this deletes every share link, and a document shared with anyone no longer opens at its address",
+    "set_setting says that the links go"
+  );
+  assert(askText(setOp, { key: "public_sharing", value: true }) == "Set the server's setting public_sharing to true", "not for on");
   assert(askText(setOp, { key: "sign_in", value: "anyone", proceed: true }).includes("usernames rule"), "set_setting asks set+proceed");
 
   const clearOp = adminOp("clear_api_key");

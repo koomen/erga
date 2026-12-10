@@ -38,6 +38,8 @@ import { type Caller, iso, type Operation, OperationError, pageLimit, said } fro
 
 const OAUTH = Object.keys(PROVIDERS) as Provider[];
 /** What an agent's question says of it. */
+/** What turning public sharing off does besides, in the question an agent's person is asked: one click does it all. */
+const LINKS_GO = ": this deletes every share link, and a document shared with anyone no longer opens at its address";
 const proceeds = (args: Record<string, unknown>) =>
   args.proceed === true ? ", and let new users choose their usernames if that stops the usernames rule" : "";
 
@@ -121,7 +123,7 @@ export const ADMIN_OPERATIONS: Operation[] = [
     asks: (args) =>
       args.reset === true
         ? `Put the server's setting ${said(args.key)} back to its default${proceeds(args)}`
-        : `Set the server's setting ${said(args.key)} to ${said(args.value)}${proceeds(args)}`,
+        : `Set the server's setting ${said(args.key)} to ${said(args.value)}${args.key == "public_sharing" && args.value === false ? LINKS_GO : ""}${proceeds(args)}`,
     run: async (args, caller) => {
       const { dir, who, platform } = caller;
       const key = String(args.key ?? "");
@@ -305,7 +307,7 @@ export const ADMIN_OPERATIONS: Operation[] = [
   {
     ...ADMIN_TOOL_SPECS.set_access,
     asks: (args) => {
-      if (args.action == "public") return `Turn public sharing ${args.on ? "on" : "off"} for the whole server`;
+      if (args.action == "public") return `Turn public sharing ${args.on ? "on" : "off"} for the whole server${args.on ? "" : LINKS_GO}`;
       if (args.action == "sign_in")
         return `Let ${SIGN_IN_ASKS[args.rule as SignInRule] ?? said(args.rule)} sign in to the server${proceeds(args)}`;
       if (!args.value) return `Take away the group whose members can sign in${proceeds(args)}`;

@@ -131,7 +131,7 @@ export const SETTINGS = {
     label: "Users can share publicly",
     description: "Users can make documents accessible to anyone with a link",
     values:
-      "false: nobody can share a document with anyone with the link, and such a share made before doesn't work (it comes back with true). A published document is always public on its domain.",
+      "false: nobody can share a document by its share link or with anyone at its address. Every share link is deleted at each change of this setting (true brings none back); a share with anyone made before doesn't work (it comes back with true). A published document is always public on its domain.",
     default: false,
     parse: boolean,
   }),
@@ -471,6 +471,7 @@ export class ServerConfig<S extends Settings = typeof SETTINGS> {
   readonly settings: S;
   private locked: Record<string, unknown>;
   private changed: (key: string, by: Actor) => Promise<void>;
+  private also: (key: string) => Statement[];
   private rows: { at: number; byKey: Map<string, Row> } | null = null;
   /** Stored rows that another query read with its own (remember), since the table was last read: `get` answers from them. */
   private seen = new Map<string, { text: string | null; at: number }>();
@@ -479,6 +480,7 @@ export class ServerConfig<S extends Settings = typeof SETTINGS> {
    * `settings`: the keys there are (SETTINGS). `locked`: values fixed by the
    * deploy, by key; each must be a key there is, and a value it takes.
    * `changed`: told of every change to a key (set or reset), once it's written.
+   * `also`: statements that run in the batch that writes a key's change (set or reset): done if and only if it is.
    */
   /** `defaults`: other defaults than SETTINGS' (local development's), still the admins' to change. */
   constructor(
@@ -489,6 +491,7 @@ export class ServerConfig<S extends Settings = typeof SETTINGS> {
       locked?: Record<string, unknown>;
       defaults?: Record<string, unknown>;
       changed?: (key: string, by: Actor) => Promise<void>;
+      also?: (key: string) => Statement[];
     } = {}
   ) {
     const base = opts.settings ?? (SETTINGS as unknown as S);
@@ -502,6 +505,7 @@ export class ServerConfig<S extends Settings = typeof SETTINGS> {
     } as S;
     this.locked = deployedSettings(opts.locked ?? {}, this.settings);
     this.changed = opts.changed ?? (async () => {});
+    this.also = opts.also ?? (() => []);
   }
 
   /** Tells `changed`; a failure there is logged, never the setter's. */
@@ -758,6 +762,7 @@ export class ServerConfig<S extends Settings = typeof SETTINGS> {
               by,
               via,
             ],
+        ...(change ? this.also(key) : []),
       ]);
       if ((await this.stored(key)) !== json) throw new Interleaved();
     };

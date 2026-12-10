@@ -2,11 +2,15 @@
 // share, openLink): a small model of two documents, their links and who holds each, beside the real directory on an
 // in-memory database. A link that gives its role to someone who doesn't hold it now shows a document to the wrong
 // person; so does a host that decides with a copy from before a reset.
+// Survivors: `if (key == "public_sharing")` -> `if (true)` where a changed setting's links' permissions go
+// (directory.ts, `changed`): Links.unshared deletes only the permission of a link that is gone, and none is but after
+// that key's own write, so after another key's change it finds nothing.
 
 import { Arbitrary, Schema } from "effect";
 import type { Role } from "../../../document/model/access.ts";
 import { KeyBox } from "../../../server/directory/api-keys.ts";
 import { Directory } from "../../../server/directory/directory.ts";
+import { SETTINGS } from "../../../server/directory/settings.ts";
 import { NotAllowed } from "../../../server/directory/users.ts";
 import { memory } from "../../../tests/helpers/memory-sql.ts";
 import { defineOracle, differs, pass } from "../index.ts";
@@ -483,7 +487,8 @@ function assert(cond: unknown, msg: string): asserts cond {
   if (!cond) throw new Error(`share link: ${msg}`);
 }
 
-const KEEPING = ["sealed", "no-key", "fixed-off", "owner-and-roles"] as const;
+const KEEPING = ["sealed", "no-key", "fixed-off", "switched", "one-batch", "owner-and-roles"] as const;
+const ADMIN = { login: "admin", admin: true };
 
 async function keeping(kind: (typeof KEEPING)[number]): Promise<void> {
   const sql = memory();
@@ -557,6 +562,97 @@ async function keeping(kind: (typeof KEEPING)[number]): Promise<void> {
     assert((await fixed.access({ login: "bo" }, doc)) == null, "fixed off: the link gives nothing");
     assert((await fixed.decide({ login: "bo" }, doc, [{ login: "/s", role: "editor" }])) == null, "fixed off: nor by a host's copy");
     assert((await fixed.openAs({ login: "bo" }, "ada", doc.slug))?.role == null, "fixed off: nor by the address");
+    // While it is fixed off the link opens for nobody, and nobody comes to hold it.
+    assert((await fixed.openLink({ login: "cy" }, (await dir.links.token("aaaaaaaa"))!)) == null, "fixed off: the link opens nothing");
+    assert((await dir.links.holders("aaaaaaaa")).join() == "bo", "fixed off: nobody comes to hold it");
+    // The lock gone, with no switch between: who held it before holds it, and who tried it meanwhile does not.
+    const free = new Directory(sql, { local: true, defaults: { public_sharing: true }, credentialSecret: "a-secret" });
+    assert((await free.access({ login: "bo" }, doc)) == "editor" && (await free.access({ login: "cy" }, doc)) == null, "the lock gone");
+  } else if (kind == "switched") {
+    // The admin's switch, with a second isolate that remembers the setting from before it.
+    await dir.share(ADA, "aaaaaaaa", "/s", "editor");
+    const t = (await dir.links.token("aaaaaaaa"))!;
+    await dir.openLink({ login: "bo" }, t);
+    const [link] = await rows();
+    // The same value again is no switch: the link, its permission and its holder stay.
+    await dir.setPublicSharing(ADMIN, true);
+    assert((await dir.links.token("aaaaaaaa")) == t && (await dir.access({ login: "bo" }, doc)) == "editor", "on while on keeps the link");
+    // Nor is another setting's change one: only the switch of sharing by link deletes links, as its own words say.
+    await dir.config.set(ADMIN, "feedback", false);
+    assert(
+      (await dir.links.token("aaaaaaaa")) == t && (await dir.links.holders("aaaaaaaa")).join() == "bo",
+      "another setting keeps the link"
+    );
+    assert(SETTINGS.public_sharing.values?.includes("Every share link is deleted at each change of this setting"), "the setting says so");
+    const other = new Directory(sql, { admins: ["admin"], local: true, defaults: { public_sharing: true }, credentialSecret: "a-secret" });
+    assert(await other.sharing(), "the other isolate remembers that users may share by link");
+    await dir.setPublicSharing(ADMIN, false);
+    assert(
+      (await rows()).length == 0 && (await dir.role("aaaaaaaa", "/s")) == null && told.includes("aaaaaaaa"),
+      "the off deletes the link"
+    );
+    // The other isolate reads the setting fresh where it would share by link or with anyone, and where a link opens.
+    for (const login of ["/s", "*"])
+      assert(
+        (await other.share(ADA, "bbbbbbbb", login, "viewer").then(
+          () => null,
+          (e) => e
+        )) instanceof NotAllowed,
+        `after the off, another isolate's share with ${login} is refused`
+      );
+    assert((await rows()).length == 0 && (await other.role("bbbbbbbb", "*")) == null, "and makes nothing");
+    // A link that a write left behind the off all the same (put back by hand, with its holder and its permission):
+    // while off it opens nothing and nobody comes to hold it, and the on deletes it as the off does.
+    await sql.run("INSERT INTO share_links (doc_id, hash, iv, data) VALUES (?1, ?2, ?3, ?4)", link.doc_id, link.hash, link.iv, link.data);
+    await sql.run("INSERT INTO link_visits (doc_id, login, opened) VALUES ('aaaaaaaa', 'bo', 1)");
+    await sql.run("INSERT INTO permissions (doc_id, login, role, granted) VALUES ('aaaaaaaa', '/s', 'editor', 1)");
+    assert(
+      (await other.openLink({ login: "cy" }, t)) == null && (await dir.links.holders("aaaaaaaa")).join() == "bo",
+      "off: it opens nothing"
+    );
+    assert((await dir.access({ login: "bo" }, doc)) == null, "off: it gives nothing");
+    told.length = 0;
+    await dir.setPublicSharing(ADMIN, true);
+    assert((await rows()).length == 0 && (await sql.all("SELECT * FROM link_visits")).length == 0, "the on deletes what is left");
+    assert((await dir.role("aaaaaaaa", "/s")) == null && told.join() == "aaaaaaaa", "with its permission, and its host hears");
+    assert(
+      (await dir.openLink({ login: "bo" }, t)) == null && (await dir.access({ login: "bo" }, doc)) == null,
+      "on again brings none back"
+    );
+  } else if (kind == "one-batch") {
+    // The links go in the batch that writes the switch: a database that fails the delete fails the switch, and a host
+    // that can't be told changes nothing of it.
+    await dir.share(ADA, "aaaaaaaa", "/s", "editor");
+    await dir.openLink({ login: "bo" }, (await dir.links.token("aaaaaaaa"))!);
+    const failing = Object.assign(Object.create(sql), {
+      batch: async (statements: Parameters<typeof sql.batch>[0]) => {
+        if (statements.some(([q]) => q == "DELETE FROM share_links")) throw new Error("the database is down");
+        return sql.batch(statements);
+      },
+    });
+    const down = new Directory(failing, {
+      admins: ["admin"],
+      local: true,
+      defaults: { public_sharing: true },
+      credentialSecret: "a-secret",
+    });
+    const said = await down.setPublicSharing(ADMIN, false).then(
+      () => null,
+      (e: Error) => e.message
+    );
+    assert(said == "the database is down" && (await dir.sharing({ fresh: true })), "a failed delete fails the switch");
+    const deaf = new Directory(sql, {
+      admins: ["admin"],
+      local: true,
+      defaults: { public_sharing: true },
+      credentialSecret: "a-secret",
+      permissionsChanged: async () => {
+        throw new Error("no host answers");
+      },
+    });
+    assert((await deaf.setPublicSharing(ADMIN, false)) === false, "a host that can't be told does not fail the switch");
+    assert((await rows()).length == 0 && (await sql.all("SELECT * FROM link_visits")).length == 0, "and the links are gone");
+    assert((await dir.access({ login: "bo" }, doc)) == null, "and give nothing");
   } else {
     // A role is one of the three; the owner's own permission is not the link's to give; and each refusal makes nothing.
     for (const role of ["owner", "admin", ""])
@@ -568,6 +664,12 @@ async function keeping(kind: (typeof KEEPING)[number]): Promise<void> {
         `the role "${role}" is refused`
       );
     assert((await rows()).length == 0 && (await dir.role("aaaaaaaa", "/s")) == null, "a refused role makes no link");
+    // The links' address, /s, is no document's: no address can be "s" (so a name under /s is a link or nothing).
+    const named = await dir.rename("bbbbbbbb", { slug: "s" }, null).then(
+      () => null,
+      (e: Error) => e.message
+    );
+    assert(named == '"s" is reserved: pick another address.', `a document takes the address "s": ${named}`);
     // The link is no person: no request for access is answered by it, and no list hears of it as someone's.
     await dir.requests.ask("aaaaaaaa", "bo");
     told.length = 0;

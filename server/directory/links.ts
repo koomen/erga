@@ -11,6 +11,19 @@ import { KeyBox } from "./api-keys.ts";
 import { LINK, type Sql, type Statement } from "./model.ts";
 import { NotAllowed } from "./users.ts";
 
+/**
+ * What a document's name is, if it is under /s, the share links' address (no account and no document has it:
+ * RESERVED): the token of a link of this server (`origin`), with or without a query before its "#"; "" for anything
+ * else there, which names no link: another server's, a token in the path, another case. Null: not under /s.
+ */
+export function linkToken(ref: string, origin?: string): string | null {
+  const m = /^(?:(?:https?:)?\/\/([^/?#]+))?(\/s(?:\/[^?#]*)?)(?:\?[^#]*)?(?:#(.*))?$/i.exec(ref.trim());
+  if (!m) return null;
+  const [, host, path, token = ""] = m;
+  if (host && origin && host.toLowerCase() != new URL(origin).host) return "";
+  return path == "/s" || path == "/s/" ? token : "";
+}
+
 export class Links {
   private box: KeyBox | null;
 
@@ -43,10 +56,19 @@ export class Links {
     ];
   }
 
-  /** Every link goes, with its permission: the documents that had one. */
-  async allGone(): Promise<string[]> {
-    const had = await this.sql.all<{ doc_id: string }>("SELECT doc_id FROM share_links");
-    await this.sql.batch([["DELETE FROM permissions WHERE login = ?1", LINK], ["DELETE FROM link_visits"], ["DELETE FROM share_links"]]);
+  /**
+   * The statements with which every link goes: they run in the one batch that writes the setting public_sharing, on
+   * as well as off (Directory), so no failure leaves a link from before a switch, and none waits out an off.
+   */
+  noneLeft(): Statement[] {
+    return [["DELETE FROM link_visits"], ["DELETE FROM share_links"]];
+  }
+
+  /** After noneLeft: the permission of each link that is gone goes too (it gave nothing). The documents that had one. */
+  async unshared(): Promise<string[]> {
+    const gone = "login = ?1 AND doc_id NOT IN (SELECT doc_id FROM share_links)";
+    const had = await this.sql.all<{ doc_id: string }>(`SELECT doc_id FROM permissions WHERE ${gone}`, LINK);
+    await this.sql.run(`DELETE FROM permissions WHERE ${gone}`, LINK);
     return had.map((r) => r.doc_id);
   }
 
