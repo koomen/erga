@@ -28,7 +28,19 @@
 // Someone who can't edit sees it all read-only.
 
 import type { ToolArgs, ToolResult } from "../../contracts/tools/index";
-import { RECENT, type Version, type Versions } from "./versions";
+import {
+  applyAround,
+  applyOlder,
+  applyRefresh,
+  EMPTY_VERSIONS,
+  RECENT,
+  refreshLimit,
+  syncPublished,
+  type Version,
+  type Versions,
+  type VersionsList,
+  visibleVersions,
+} from "./versions";
 import { lsAtMount, runTool } from "../common/tools";
 import { esc } from "../../shared/html";
 import { timeAgo } from "../../shared/time";
@@ -248,19 +260,19 @@ ${PUBLISHING_HTML}    <section class="ds-history" aria-labelledby="ds-history-ti
 
   // ------------------------------------------------------------ state
 
-  let data: Versions | null = null;
+  let vstate: VersionsList = EMPTY_VERSIONS;
   let loadError: string | null = null;
-  /** Every version loaded, by number: the latest ten, and the older ones Show older versions brought. */
-  let loaded = new Map<number, Version>();
   /** Publishing (settings-publishing.ts): it keeps ls's answer, and draws its section. */
   const publishing = publishingSection({
     pop,
     docId: host.docId,
     tip,
-    current: () => data?.current.n ?? null,
+    current: () => vstate.data?.current.n ?? null,
     // The published version's tag in the list follows.
     changed: () => {
-      if (data) render();
+      vstate = syncPublished(vstate, published());
+      if (vstate.data) render();
+      loadAround();
     },
     reload: () => loadDoc(),
   });
@@ -273,21 +285,14 @@ ${PUBLISHING_HTML}    <section class="ds-history" aria-labelledby="ds-history-ti
   let access: Access | null = null;
   let agentBusy = false;
 
-  const add = (vs: readonly Version[]) => {
-    for (const v of vs) loaded.set(v.n, v);
-  };
-  /** The loaded versions, newest first. */
-  const shown = () => [...loaded.values()].sort((a, b) => b.n - a.n);
+  /** The document's published version, if it has one. */
+  const published = () => publishing.get()?.version ?? null;
   async function loadVersions() {
     const seq = ++loadSeq;
     try {
-      const d = await runTool("versions", { document: host.docId });
+      const d = await runTool("versions", { document: host.docId, limit: refreshLimit(vstate) });
       if (seq != loadSeq || !("versions" in d)) return;
-      // What was loaded before stays (older versions shown), with the fresh copies over it.
-      if (data && d.total < data.total) loaded = new Map();
-      add(d.versions);
-      add([d.current]);
-      data = d;
+      vstate = applyRefresh(vstate, d, published());
       loadError = null;
       render();
       renderPub();
@@ -296,20 +301,20 @@ ${PUBLISHING_HTML}    <section class="ds-history" aria-labelledby="ds-history-ti
       if (seq != loadSeq) return;
       loadError = (e as Error).message;
       // No longer theirs to read (they may only view now): what was shown goes.
-      if (loadError == EDITORS_READ_VERSIONS) {
-        data = null;
-        loaded = new Map();
-      }
+      if (loadError == EDITORS_READ_VERSIONS) vstate = EMPTY_VERSIONS;
       // What was shown stays, saying it may be out of date.
-      if (data) histError.textContent = `Couldn't refresh the versions: ${loadError}`;
+      if (vstate.data) histError.textContent = `Couldn't refresh the versions: ${loadError}`;
       else render();
     }
   }
   /** Show older versions: the ten before the oldest one shown. */
   let loadingOlder = false;
   async function loadOlder() {
-    const oldest = visible().at(-1);
-    if (!data || !oldest || oldest.n <= 1 || loadingOlder) return;
+    const bridge = visibleVersions(vstate);
+    const oldest = bridge.at(-1);
+    if (!vstate.data || !oldest || oldest.n <= 1 || loadingOlder) return;
+    const startedApart = vstate.apart;
+    const startTotal = vstate.data.total;
     loadingOlder = true;
     render();
     const r = await runTool("versions", { document: host.docId, before: oldest.id, limit: RECENT }).catch((e: Error) => {
@@ -317,35 +322,24 @@ ${PUBLISHING_HTML}    <section class="ds-history" aria-labelledby="ds-history-ti
       return null;
     });
     loadingOlder = false;
-    if (r && "versions" in r) add(r.versions);
+    if (r && "versions" in r && vstate.data && vstate.apart == startedApart && vstate.data.total >= startTotal) {
+      vstate = applyOlder(vstate, r.versions, bridge);
+    }
     render();
   }
   olderBtn.addEventListener("click", () => loadOlder());
-  /** The document's published version, if it has one. */
-  const published = () => publishing.get()?.version ?? null;
-  /** The published version, when it's older than the latest ten: the list shows it apart, after a gap. */
-  const apart = () => {
-    const d = published();
-    return data && d != null && d < (data.versions.at(-1)?.n ?? 1) ? d : null;
-  };
-  /** The versions the list shows, newest first: with a published version apart, the latest five, then from two newer than it down. */
-  const visible = () => {
-    const all = shown(),
-      d = apart();
-    return d == null ? all : [...all.slice(0, 5), ...all.filter((v) => v.n <= d + 2)];
-  };
   /** The five around a published version that's apart: read only those, once. */
   let aroundSeq = 0;
   async function loadAround() {
-    const d = apart();
-    if (d == null || loaded.has(d)) return;
+    const d = vstate.apart;
+    if (d == null || vstate.around.has(d)) return;
     const seq = ++aroundSeq;
     const r = await runTool("versions", { document: host.docId, before: `v${d + 3}`, limit: 5 }).catch((e: Error) => {
       histError.textContent = `Couldn't load the published version: ${e.message}`;
       return null;
     });
     if (!r || !("versions" in r) || seq != aroundSeq) return;
-    add(r.versions);
+    vstate = applyAround(vstate, d, r.versions);
     render();
   }
   /** The document as ls answers it: its tree, and its publishing and access (for whoever may edit it). `ls`: the read, if not its own. */
@@ -355,11 +349,12 @@ ${PUBLISHING_HTML}    <section class="ds-history" aria-labelledby="ds-history-ti
     if (seq != docSeq) return;
     if (d) tree = { ...d, entries: d.entries.map((e) => ({ ...e })) };
     publishing.set(d?.publishing ?? null);
+    vstate = syncPublished(vstate, published());
     access = d?.access ?? null;
     renderPub();
     renderAgent();
     renderPage();
-    if (data) render();
+    if (vstate.data) render();
     loadAround();
   }
 
@@ -460,9 +455,9 @@ ${PUBLISHING_HTML}    <section class="ds-history" aria-labelledby="ds-history-ti
    */
   let restoring: string | null = null;
   async function restore(id: string, undo = false) {
-    if (!data || restoring) return;
-    const v = [...loaded.values()].find((x) => x.id == id);
-    const before = data.current.n;
+    if (!vstate.data || restoring) return;
+    const v = visibleVersions(vstate).find((x) => x.id == id);
+    const before = vstate.data.current.n;
     restoring = id;
     histError.textContent = "";
     restored(null, null);
@@ -473,9 +468,14 @@ ${PUBLISHING_HTML}    <section class="ds-history" aria-labelledby="ds-history-ti
       // (The restore cut a version of the document as it was, when it had edits since the last: the one before the new one.)
       if (!undo && v && r.current.n > before) restored(v.n, `v${r.current.n - 1}`);
       // Shown at once; the event channel's "versions" brings the rest (its description, the total).
-      if (data && !data.versions.some((x) => x.id == r.current.id)) {
-        data = { ...data, current: r.current, versions: [r.current, ...data.versions], total: data.total + 1 };
-        add([r.current]);
+      if (vstate.data && !vstate.data.versions.some((x) => x.id == r.current.id)) {
+        const next: Versions = {
+          ...vstate.data,
+          current: r.current,
+          versions: [r.current, ...vstate.data.versions],
+          total: vstate.data.total + 1,
+        };
+        vstate = applyRefresh(vstate, next, published());
       }
       render();
       list.querySelector<HTMLElement>("li")?.scrollIntoView({ block: "nearest" });
@@ -496,44 +496,70 @@ ${PUBLISHING_HTML}    <section class="ds-history" aria-labelledby="ds-history-ti
   const desc = (v: Version) => (v.description ? esc(v.description) : `<span class="ds-desc-none">Describing the changes…</span>`);
   const whoWhen = (v: Version) => [timeAgo(Date.parse(v.at)), v.authors.join(", ")].filter(Boolean).join(" · ");
 
+  let lastListHtml = "";
   function render() {
+    const data = vstate.data;
     if (!data) {
+      const hadListFocus = !!(document.activeElement as HTMLElement | null)?.closest?.("#ds-list");
       histError.textContent = loadError ? `Couldn't load the versions: ${loadError}` : "";
-      list.innerHTML = loadError
+      const emptyHtml = loadError
         ? ""
         : `<li aria-hidden="true" style="display:block"><div class="ds-skel" style="width:70%"></div><div class="ds-skel" style="width:45%"></div><div class="ds-skel" style="width:60%"></div></li>`;
+      list.innerHTML = emptyHtml;
+      lastListHtml = emptyHtml;
       totalEl.textContent = "";
       foot.hidden = true;
+      if (hadListFocus && !pop.hidden) pop.focus({ preventScroll: true });
       return;
     }
     const { current } = data;
     totalEl.textContent = data.total > 1 ? `${data.total} in all` : "";
-    // The list is drawn afresh: a Restore button that had focus keeps it.
-    const focused = (document.activeElement as HTMLElement | null)?.closest?.("#ds-list [data-restore]")?.getAttribute("data-restore");
     // A published version apart: the latest five, a gap, then what's loaded from two newer than it down.
-    const vs = visible(),
-      d = apart();
+    const vs = visibleVersions(vstate),
+      d = vstate.apart;
     const row = (v: Version) => {
       const tags = v.n == published() ? `<span class="ds-tag live">Published</span>` : "";
       const edit =
-        v.id == current.id || !data!.canEdit
+        v.id == current.id || !data.canEdit
           ? ""
           : `<button type="button" class="ds-restore${restoring == v.id ? " busy" : ""}" data-restore="${esc(v.id)}" aria-label="Restore version ${v.n}: make a copy of it the current version" title="Make a copy of version ${v.n} the current version. The version of now stays in the list.">${restoring == v.id ? "Restoring…" : "Restore"}</button>`;
       return `<li data-n="${v.n}"><span class="ds-n">v${v.n}</span><span class="ds-desc">${desc(v)}</span><span class="ds-tags">${tags}</span><span class="ds-meta" title="${esc(new Date(v.at).toLocaleString())}">${esc(whoWhen(v))}</span>${edit}</li>`;
     };
     const hidden = d == null || vs.length <= 5 ? 0 : vs[4].n - vs[5].n - 1;
-    list.innerHTML = vs
+    const html = vs
       .map(
         (v, i) => (i == 5 && hidden ? `<li class="ds-gap" aria-label="${hidden} versions not shown">… ${hidden} more</li>` : "") + row(v)
       )
       .join("");
-    if (focused) [...list.querySelectorAll<HTMLElement>("[data-restore]")].find((b) => b.dataset.restore == focused)?.focus();
     const older = (vs.at(-1)?.n ?? 1) > 1;
+    const active = document.activeElement as HTMLElement | null;
+    const focusedBtn = active?.closest?.("#ds-list [data-restore]");
+    const focusedId = focusedBtn?.getAttribute("data-restore");
+    const focusedIndex = focusedBtn ? [...list.querySelectorAll<HTMLElement>("[data-restore]")].indexOf(focusedBtn as HTMLElement) : -1;
+    const focusedOlder = active == olderBtn;
+    const scrollTop = pop.scrollTop;
+    const changed = html != lastListHtml;
+    if (changed) {
+      list.innerHTML = html;
+      lastListHtml = html;
+    }
     foot.hidden = !older;
     footText.textContent = d == null ? `The latest ${vs.length} of ${data.total}.` : `${vs.length} of ${data.total}.`;
     olderBtn.textContent = loadingOlder ? "Loading…" : "Show older versions";
     if (loadingOlder) olderBtn.setAttribute("aria-disabled", "true");
     else olderBtn.removeAttribute("aria-disabled");
+    // Keep scroll position and focus sane across list redraws.
+    if (changed && focusedId) {
+      const buttons = [...list.querySelectorAll<HTMLElement>("[data-restore]")];
+      const keep =
+        buttons.find((b) => b.dataset.restore == focusedId) ??
+        buttons[Math.min(focusedIndex, buttons.length - 1)] ??
+        (older ? olderBtn : pop);
+      if (!pop.hidden) keep.focus({ preventScroll: true });
+    } else if (focusedOlder && !older && !pop.hidden) {
+      pop.focus({ preventScroll: true });
+    }
+    if (changed && !pop.hidden) pop.scrollTop = scrollTop;
   }
 
   // ------------------------------------------------------------ the popover
@@ -570,13 +596,13 @@ ${PUBLISHING_HTML}    <section class="ds-history" aria-labelledby="ds-history-ti
     position();
     publishing.reset();
     // (A refresh that failed while it was closed says so.)
-    histError.textContent = loadError && data ? `Couldn't refresh the versions: ${loadError}` : "";
+    histError.textContent = loadError && vstate.data ? `Couldn't refresh the versions: ${loadError}` : "";
     agentError.textContent = "";
     render();
     renderPub();
     renderAgent();
     renderPage();
-    if (!data) loadVersions();
+    if (!vstate.data) loadVersions();
     // Relative times ("4 minutes ago") move on while it's open, every 30 seconds.
     ticker = window.setInterval(() => {
       render();

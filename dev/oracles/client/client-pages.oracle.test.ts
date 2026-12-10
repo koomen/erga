@@ -2,6 +2,7 @@
 //   - client/pages/versions.ts
 //   - client/pages/settings-publishing.ts
 //   - client/pages/settings.ts (imported from ./pages-settings.ts)
+//   - client/pages/settings.ts & versions.ts bounded versions window (imported from ./pages-versions.ts)
 //   - client/pages/page-head.ts, pages-tree-style.ts, pages-tree-menu.ts (imported from ./pages-head-and-menu.ts)
 //   - client/pages/pages-tree.ts (imported from ./pages-tree.ts)
 
@@ -13,6 +14,7 @@ import { BASE_NOW, flush, mountEnv } from "./admin-dom-harness.ts";
 import "./pages-head-and-menu.ts";
 import { jsonRes, makePub, withPagesLock } from "./pages-settings.ts";
 import "./pages-tree.ts";
+import "./pages-versions.ts";
 
 // ================================================================ 1. client/pages/versions.ts & client/pages/settings-publishing.ts
 

@@ -25,7 +25,7 @@ export async function withPagesLock<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 let cachedMount: ((host: SettingsHost) => Settings) | null = null;
-async function getSettingsMount(): Promise<(host: SettingsHost) => Settings> {
+export async function getSettingsMount(): Promise<(host: SettingsHost) => Settings> {
   if (cachedMount) return cachedMount;
   const modPath = "../../../client/pages/settings.ts";
   await import(`${modPath}?pages-settings=1`);
