@@ -50,7 +50,8 @@ import { files } from "../model/content.ts";
 import { colorFor, sameAuthor, type Author } from "../../shared/author.ts";
 import type { StoreError } from "../store/storage.ts";
 import { Ends } from "./ends.ts";
-import { isAwareness, presenceAs, type Connection, type Participant, type Room } from "./room.ts";
+import { type Connection, type Participant, type Room } from "./room.ts";
+import { isAwareness, presenceAs } from "./messages.ts";
 import { Workspace } from "./workspace.ts";
 
 /** How long a participant counts as working after its last call ends, unless its turn is said done. */

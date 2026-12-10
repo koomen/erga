@@ -548,8 +548,20 @@ function readAttr(openTag: string, name: string): string | null {
  * same rules as document/room/faults.ts). Returned problems carry `key` for diffing against pre-existing faults.
  */
 export function htmlStructureFaults(src: string): SyntaxProblem[] {
+  return structure(src).map((x) => x.problem);
+}
+
+/**
+ * Where an HTML file has loose text beside blocks: each run, from its first character that isn't a space to its last,
+ * the text node that holds it (`node`, spaces and all), and the block beside it.
+ */
+export const looseRuns = (src: string): { from: number; to: number; node: readonly [number, number]; beside: string }[] =>
+  structure(src).flatMap((x) => (x.loose ? [{ from: x.at, ...x.loose }] : []));
+
+type Structure = { at: number; loose?: { to: number; node: readonly [number, number]; beside: string }; problem: SyntaxProblem };
+function structure(src: string): Structure[] {
   const starts = lineStarts(src);
-  const out: Array<{ at: number; problem: SyntaxProblem }> = [];
+  const out: Structure[] = [];
   const visit = (el: M.ElementNode, text: boolean) => {
     const first = el.children.find(block);
     for (const c of el.children) {
@@ -570,6 +582,7 @@ export function htmlStructureFaults(src: string): SyntaxProblem[] {
       const { line, column } = lineCol(starts, at);
       out.push({
         at,
+        loose: { to: c.from + slice.trimEnd().length, node: [c.from, c.to], beside: first.tag },
         problem: {
           line,
           column,
@@ -581,8 +594,7 @@ export function htmlStructureFaults(src: string): SyntaxProblem[] {
     }
   };
   visit(M.parseHtml(src), true);
-  out.sort((a, b) => a.at - b.at);
-  return out.map((x) => x.problem);
+  return out.sort((a, b) => a.at - b.at);
 }
 
 /** Checks embedded `<script>` and `<style>` blocks, unclosed comments, stray end tags, and unclosed opening tags in an HTML file. */

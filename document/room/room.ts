@@ -73,17 +73,13 @@ import {
   Awareness,
   type AwarenessChange,
   writeSyncStep1,
-  writeUpdate,
   readSyncMessage,
   SYNC_STEP1,
   MSG_AWARENESS,
   MSG_QUERY_AWARENESS,
-  MSG_STORED,
   MSG_SYNC,
-  writeVector,
   applyAwarenessUpdate,
   removeAwarenessStates,
-  encodeAwarenessUpdate,
   mapAwarenessUpdate,
 } from "../../contracts/room/yjs.ts";
 import { rebaseWithDrops, withShared, type DroppedChange } from "../model/merge";
@@ -94,6 +90,8 @@ import { FileStore, StateStore, StoreError } from "../store/storage";
 import { parentOf } from "../model/pages";
 import { NOTHING, nextWrites, retryIn, type Commit as Planned, type WriteEvent, type Writes } from "./writes";
 import type { Act } from "../../shared/attribution.ts";
+import { awarenessMessage, named, storedMessage, syncUpdate } from "./messages.ts";
+import { looseLeft, tookTag, type Taken } from "./loose.ts";
 
 /** One tab of a participant, joined to the room (its socket). Its participant's record keeps it: the room has no list. */
 export interface Connection {
@@ -154,6 +152,7 @@ export class Room {
   private taking: { conn: Connection; author: Author; updates: Uint8Array[] } | null = null;
   /** The name tag that the shared doc has now for the room's Yjs client: every change made here shares that client. */
   private tagged: Author | null = null;
+  private blocksOut: Taken[] = [];
   private readonly me: Author = { user: "disk", name: "On disk", color: "#6b7280", kind: "disk" };
   private decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false });
   /** Who hears that the tree changed (a file or folder added, removed or moved). */
@@ -212,7 +211,12 @@ export class Room {
       });
       room.doc.on("afterTransaction", (tr: Y.Transaction) => {
         room.noteDirty(tr);
-        if (room.taking && tr.origin === room.taking.conn) room.tags(tr, room.taking.author);
+        // (The last changes that took out a tag: loose text beside what they took out is a block's: tidy.)
+        if (tookTag(tr)) room.blocksOut = [...room.blocksOut.slice(-31), tr.deleteSet];
+        if (room.taking && tr.origin === room.taking.conn) {
+          room.tags(tr, room.taking.author);
+          room.tidy(tr, room.taking.author);
+        }
       });
       // The tree changed: files or folders came or went (a file's text changing isn't one).
       const treeChanged = (e: { keysChanged: Set<string> }) => {
@@ -501,6 +505,28 @@ export class Room {
         right.forEach((tag, key) => (tag ? tags.set(key, tag) : tags.delete(key)));
         if (epochTampered) info.set("epoch", this.initialEpoch);
       });
+  }
+
+  /**
+   * Text that a tab's change left loose beside blocks, where it changed and beside text taken out (a paragraph that one
+   * took out while another typed in it: Yjs keeps the words and takes out the tags around them), put in a paragraph of
+   * its own in the same update, so that people can edit it. The room does it, and only it: two tabs that did it each
+   * would make two. (Loose text that a tab typed as such, with nothing taken out beside it, stays: a source's own.)
+   */
+  private tidy(tr: Y.Transaction, author: Author): void {
+    files(this.doc).forEach((text, path) => {
+      if (!/\.html?$/i.test(path) || !tr.changed.has(text as Y.AbstractType<any>)) return;
+      const src = text.toString(),
+        runs = looseLeft(text, tr, this.blocksOut);
+      this.transact(author, this, () => {
+        for (const r of runs.reverse()) {
+          // (Beside items of a list, an item of its own; with a line break after it, unless the text has one there.)
+          const tag = r.beside == "li" ? "li" : "p";
+          text.insert(r.to, `</${tag}>${src.slice(r.to, r.node[1]).includes("\n") ? "" : "\n"}`);
+          text.insert(r.from, `<${tag}>`);
+        }
+      });
+    });
   }
 
   /**
@@ -1061,63 +1087,12 @@ function docOf(updates: Uint8Array[], log: (line: string) => void): Y.Doc | null
   return null;
 }
 
-/** Whether a room message is presence only (awareness): it changes nothing in the document. */
-export const isAwareness = (message: Uint8Array) => message.length > 0 && message[0] == MSG_AWARENESS;
-
-/** A tab's presence, with `author` as the user that it shows: one that shows nobody (no user: a tab not yet in the page) stays so. */
-const named = (state: Record<string, unknown> | null, author: Author) => (state?.user == null ? state : { ...state, user: author });
-
-/**
- * A tab's presence message with `author` as who it is: what the other tabs get of it while the document is closed
- * (with no room, it goes from tab to tab). Null if it doesn't read as presence.
- */
-export function presenceAs(
-  message: Uint8Array,
-  author: Author,
-  allow?: (client: number, state: Record<string, unknown> | null) => boolean
-): Uint8Array | null {
-  try {
-    const said = new Decoder(message.subarray(1)).readBytes();
-    return presenceMessage(
-      mapAwarenessUpdate(said, (client, state) => {
-        if (allow && !allow(client, state)) return undefined;
-        return named(state, author);
-      })
-    );
-  } catch {
-    return null;
-  }
-}
-
 /** The files-map key a changed Y.Text lives under. */
 function pathOf(type: Y.AbstractType<any>): string | null {
   const item = type._item;
   if (!item || !(item.parent instanceof Y.Map) || item.parentSub == null) return null;
   return item.parentSub;
 }
-
-function syncUpdate(update: Uint8Array): Uint8Array {
-  const e = new Encoder();
-  e.writeUint(MSG_SYNC);
-  writeUpdate(e, update);
-  return e.toBytes();
-}
-
-function storedMessage(vector: Map<number, number>): Uint8Array {
-  const e = new Encoder();
-  e.writeUint(MSG_STORED);
-  writeVector(e, vector);
-  return e.toBytes();
-}
-
-function presenceMessage(update: Uint8Array): Uint8Array {
-  const e = new Encoder();
-  e.writeUint(MSG_AWARENESS);
-  e.writeBytes(update);
-  return e.toBytes();
-}
-
-const awarenessMessage = (awareness: Awareness, clients: number[]) => presenceMessage(encodeAwarenessUpdate(awareness, clients));
 
 /** A short content hash: an asset's versioned reference, and a file's etag. */
 export function digest(bytes: Uint8Array): string {
