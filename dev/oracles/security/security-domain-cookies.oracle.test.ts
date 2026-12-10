@@ -19,6 +19,7 @@ import { LINK_SECONDS, SetupLink, setupUrl } from "../../../server/identity/setu
 import type { Platform } from "../../../server/platform.ts";
 import { defineOracle, differs, pass, violation } from "../index.ts";
 import { toyIsLocal, toySafeNext, toySigned } from "./toy.ts";
+import "./setup-route.ts";
 
 const con = <H>(name: string, _enters: readonly string[], build: () => H) => ({ name, bases: 1, enters: [] as readonly string[], build });
 const NOW_T = 1_800_000_000_000;

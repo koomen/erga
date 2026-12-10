@@ -23,6 +23,8 @@ import { memory } from "../../../tests/helpers/memory-sql.ts";
 import { defineOracle, differs, pass, violation } from "../index.ts";
 import { githubKeptOk, googleRefreshOk } from "./signin-kept-token-checks.ts";
 import { checkSignInAndProvidersBoundaries, runRoute } from "./signin-providers-checks.ts";
+import "./signin-apps.ts";
+import "./signin-settings.ts";
 
 const con = <H>(name: string, _enters: readonly string[], build: () => H) => ({ name, bases: 1, enters: [] as readonly string[], build });
 const ORIGIN = "https://erga.example.com";
