@@ -73,7 +73,7 @@ export const isStale = (ed: EditorCore) => ed.staleSince != null;
 /** The page shows the text exactly (nothing patching couldn't show: a page made from it would be this one). */
 export const upToDate = (ed: EditorCore) => ed.staleSince == null && !ed.unshown && !ed.rendering;
 
-/** Asks the caller to reload the page afresh, preserving the text on the window's top line. */
+/** Asks the caller to reload the page afresh, preserving the text on the window's top line (or, before the page is made, the place it was given). */
 export function requestReload(ed: EditorCore, reason = "reload"): void {
   ed.staleSince = null;
   if (ed.stopped || ed.headless) return;
@@ -81,11 +81,17 @@ export function requestReload(ed: EditorCore, reason = "reload"): void {
   const b = ed.viewBefore;
   let view: { pos: number; top: number } | null = null;
   try {
+    // (A page not made yet shows no text of its own: the place it was given goes on.)
+    const given = ed.config.view;
     view = b
       ? { pos: b.changes ? b.changes.mapPos(b.pos, 1) : b.pos, top: b.top }
-      : ed.doc && ed.win && ed.win.scrollY > 0
-        ? topText(ed)
-        : null;
+      : !ed.doc
+        ? given
+          ? { pos: Math.min(given.pos, ed.state.doc.length), top: given.top }
+          : null
+        : ed.win && ed.win.scrollY > 0
+          ? topText(ed)
+          : null;
   } catch {
     view = null;
   }

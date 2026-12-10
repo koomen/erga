@@ -5,9 +5,7 @@
 // page's own edit for a dropped file.
 // Imported by dev/oracles/page/page-runtime.oracle.test.ts.
 //
-// Survivors: 301 of the 328 faults that gaps.ts plants in drop.ts are caught.
-//   - LOADING_AGAIN's words as "" (1): the law holds that a drop while the page loads again is refused with
-//     LOADING_AGAIN, not what it says.
+// Survivors: 302 of the 328 faults that gaps.ts plants in drop.ts are caught.
 //   - `part(…) + chip(…)` at lines 195, 205 and 213 (3): the tool counts a `+` only between numbers, and these join
 //     two strings.
 //   - Where the sign is drawn (18): the outline's one pixel inside what takes the file (4, line 177); the limits by

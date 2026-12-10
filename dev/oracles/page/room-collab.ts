@@ -2,7 +2,8 @@
 // of two paragraphs and their clocks), random presence, and scripts (./room-collab-scripts.ts) of the socket's phases,
 // the calls at a reload and presence only once the replica says so. The room it plays against: ./room-collab-room.ts.
 //
-// Survivors: 482 of the 564 faults that gaps.ts plants in collab.ts are caught.
+// Survivors: 484 of the 564 faults that gaps.ts plants in collab.ts are caught. Of the 82 in the groups below, the
+// frame's law (./room-frame.ts) catches two: `if (this.base)` (line 217), `this.opts.keep ? … : null` (line 257).
 //   - Names and texts (11): an origin's name, an error's or a warning's words. An origin is compared only with itself.
 //   - A return of nothing (5), undefined for null or "" (9): no caller reads the result; the room always names its
 //     history; `== null`, `> 0` and keepReplica take either (with no kept vector its first write is the whole state).

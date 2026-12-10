@@ -87,6 +87,11 @@ export interface PageEditorConfig {
    * window its line is), for the page that comes to show it there again (restoreView).
    */
   onReload?: (view: { pos: number; top: number } | null, reason?: string) => void;
+  /**
+   * The reader's place that the page before handed on (onReload's `view`, in `state`'s text): the page shows it once it
+   * is made; a page that must load again before that hands it on in its turn.
+   */
+  view?: { pos: number; top: number } | null;
 }
 
 /**
