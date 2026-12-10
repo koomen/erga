@@ -8,7 +8,10 @@ import { documentRoute } from "../../../server/documents/routes.ts";
 import { DOC_HEADERS } from "../../../contracts/http/document.ts";
 import { mint, ROOT, server, signedOut, signIn } from "../../../tests/helpers/app.ts";
 import { defineOracle, differs, type OracleTarget, pass, violation } from "../index.ts";
+import { APP_BOUNDARY_CASES, type AppBoundaryCase, runAppBoundaryCase } from "./app-boundary-checks.ts";
+import { DOC_ROUTES_CASES, type DocRoutesCase, runDocRoutesCase } from "./doc-routes-checks.ts";
 import { disposeServer } from "./fixtures.ts";
+import { runServerApiCase, SERVER_API_CASES, type ServerApiCase } from "./server-api-mcp-checks.ts";
 
 // ============================================================================
 // Oracle 1: Pure Route Pattern Matching & HttpApi Audit Reflection
@@ -153,6 +156,48 @@ defineOracle({
     },
   ],
   determinism: true,
+});
+
+// ============================================================================
+// Oracle 4: Deep App, Document Routes, and Server API/MCP Laws
+// (Declared ahead of Oracle 2/3 so runOn() null-guards kill return-nullish mutants immediately without HttpEffect timeout.)
+// ============================================================================
+
+defineOracle<AppBoundaryCase | DocRoutesCase | ServerApiCase>({
+  id: "api.routes-app-doc-deep",
+  owns: ["contracts/http/routes.ts", "server/app.ts", "server/documents/routes.ts", "server/api.ts"],
+  law: {
+    id: "api-routes-app-deep",
+    statement:
+      "server/app.ts, server/documents/routes.ts, server/api.ts, and contracts/http/routes.ts enforce SW/pages-origin/custom-domain isolation, account/live/nonce injection, document viewing/blob/WS/header hardening, REST/upload/llms.txt/MCP protocol semantics, and pending problem delivery.",
+    authority: "contracts/http/routes.ts; server/app.ts; server/documents/routes.ts; server/api.ts",
+  },
+  histories: {
+    fixed: [...APP_BOUNDARY_CASES, ...DOC_ROUTES_CASES, ...SERVER_API_CASES],
+  },
+  model: () => ({ ok: true }),
+  targets: [
+    {
+      name: "real",
+      kind: "real",
+      drive: async (kind, observe) => {
+        const ok =
+          kind === "routes-contracts-edge" ||
+          kind === "app-sw-refused-and-custom-domain" ||
+          kind === "app-pages-origin-account-and-dispatch"
+            ? await runAppBoundaryCase(kind)
+            : kind === "doc-pages-lists-and-methods" || kind === "doc-viewing-blobs-pf-ws-headers-and-forwarded"
+              ? await runDocRoutesCase(kind)
+              : await runServerApiCase(kind);
+        observe("result", { ok });
+      },
+    },
+  ],
+  check: (_c, trace, expected) => {
+    const obs = trace.find((o) => o.checkpoint === "result")?.value;
+    return differs("api-routes-app-deep", "result", obs, expected, "deep API/app/document-routes check failed") ?? pass;
+  },
+  determinism: false,
 });
 
 // ============================================================================
