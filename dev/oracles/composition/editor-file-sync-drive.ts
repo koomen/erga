@@ -866,7 +866,8 @@ export function driveEditorFileSync(plan: SyncHistory, observe: (cp: string, val
           const stray = sim.doc.createTextNode("STRAY");
           notesEl.appendChild(stray);
           const bHeal = yText.toString();
-          const iHeal = bHeal.replace("note.", "healed.");
+          // (A second audit finds "healed." from the first: it changes it back, so that each audit makes its edit.)
+          const iHeal = bHeal.includes("note.") ? bHeal.replace("note.", "healed.") : bHeal.replace("healed.", "note.");
           if (iHeal !== bHeal) {
             const { changes } = rebaseWithDrops(bHeal, yText.toString(), iHeal);
             if (!changes.empty) yDoc.transact(() => applyYjs(yText, changes), REMOTE);
