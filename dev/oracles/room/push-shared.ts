@@ -1,6 +1,9 @@
-// A file that arrives whole (Room.push: an agent's write of many files, a page's new title, an upload) while the
-// room has a person's typing that storage has not yet. Storage's text is the merge's base, and a file made from the
-// room's own text has that typing already: it must be in the room one time. Used by room-core.oracle.test.ts.
+// A file that arrives whole (Room.push) made from storage's text (`from` "storage"), while the room has a person's
+// typing that storage has not yet. Storage's text is the merge's base; if the file has that typing too (the sender
+// read the room's text and said "storage"), it must be in the room one time. That is a guess (withShared), right for
+// these cases and wrong for about one random room-made file in four: the same bytes can need two merges. So
+// Room.push takes its base with no default, and a sender that made the file from the room's text names that text
+// (push-from.ts's law). Used by room-core.oracle.test.ts.
 
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -95,7 +98,7 @@ export async function drivePush(name: PushCase): Promise<{ text: string; stored:
         const room = yield* Room.make({ writeDelay: 60_000, fileDelay: 60_000 });
         const t = files(room.doc).get("index.html")!;
         room.doc.transact(() => applyChanges(t, changesBetween(c.stored, c.room)));
-        const r = yield* room.push("index.html", c.sent, null, null);
+        const r = yield* room.push("index.html", c.sent, "storage", null, null);
         return {
           text: t.toString(),
           stored: new TextDecoder().decode(data.get("index.html")),

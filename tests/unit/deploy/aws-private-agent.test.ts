@@ -6,8 +6,6 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AwsEntry } from "../../../deploy/cli/config";
-import type { Aws } from "../../../deploy/hosts/aws/cli";
 import { awsVars } from "../../../deploy/hosts/aws/deployer/aws";
 import {
   deployScript,
@@ -19,7 +17,6 @@ import {
   readPrivateAgentNginxScript,
   syncPrivateAgentNginxScript,
 } from "../../../deploy/hosts/aws/machine";
-import { syncPrivateAgentNginx } from "../../../deploy/hosts/aws/terraform";
 import { appOf } from "../../../server/platform";
 
 test("private agent EC2 listener config allows only agent paths, strips gate and ALB headers, and injects private secret", () => {
@@ -227,37 +224,6 @@ exit 0
     expect([restarted.exitCode, restarted.stdout.toString().trim()]).toEqual([0, "updated"]);
     expect(readFileSync(confPath, "utf8")).toBe(want);
     expect(readFileSync(actionsPath, "utf8")).toContain("systemctl restart erga-private-agent");
-
-    const existing: AwsEntry = {
-      host: "erga.example.com",
-      repo: "github.com/example/erga",
-      branch: "main",
-      profile: "work",
-      aws: {
-        account: "123456789012",
-        region: "us-west-2",
-        stack: "erga-example-com",
-        bucket: "erga-bucket",
-        machine: "i-0123456789abcdef0",
-        app: "erga.example.com",
-        pages: { kind: "domain", domain: "example-pages.com" },
-        privateAgent: { host, key: "arn:aws:secretsmanager:us-west-2:123456789012:secret:Priv-1" },
-      },
-      vars: {},
-    };
-    const logs: string[] = [];
-    let ssmStatus = "updated\n";
-    const fakeAws = (async (...args: string[]) => {
-      if (args[1] == "describe-instance-information") return { InstanceInformationList: [{ PingStatus: "Online" }] };
-      if (args[1] == "send-command") return { Command: { CommandId: "c1" } };
-      if (args[1] == "get-command-invocation") return { Status: "Success", StandardOutputContent: ssmStatus, StandardErrorContent: "" };
-      throw new Error(`unexpected ${args.join(" ")}`);
-    }) as Aws;
-    expect(await syncPrivateAgentNginx(existing, (l) => logs.push(l), fakeAws)).toBe("updated");
-    expect(logs.at(-1)).toBe("Private agent nginx config updated and reloaded.");
-    ssmStatus = "unchanged\n";
-    expect(await syncPrivateAgentNginx(existing, (l) => logs.push(l), fakeAws)).toBe("unchanged");
-    expect(logs.at(-1)).toBe("Private agent nginx config is up to date.");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -12,9 +12,9 @@ import { SECRETS_REQUIRED } from "../../audit.ts";
 import { type AwsEntry, DEFAULT_BRANCH, DEFAULT_REPO } from "../../cli/config.ts";
 import { DIR, loadSecrets, saveSecrets } from "../../own/store.ts";
 import { type AwsAuditShape, writeAuditBundle } from "./audit.ts";
-import { type Aws, awsCli, type Where } from "./cli.ts";
+import { type Aws, awsCli } from "./cli.ts";
 import { type SyncDeployerResult, syncDeployer } from "./deployer.ts";
-import { onMachine, provisionScript, putPrograms, syncPrivateAgentNginxScript, untilReachable } from "./machine.ts";
+import { onMachine, provisionScript, putPrograms, untilReachable } from "./machine.ts";
 import { albIdpSecretName, paramPath } from "./machine.ts";
 
 const EmailClaimSchema = Schema.Struct({
@@ -195,11 +195,11 @@ export async function writeTerraformAuditBundle(dir: string, b: TerraformBootstr
 }
 
 /** Runs `use` with `file://<path>` of a mode-0600 temp file that holds `value`: a secret is never a command-line argument. */
-async function withSecretFile<T>(dir: string, value: string, use: (uri: string) => Promise<T>): Promise<T> {
+async function withSecretFile(dir: string, value: string, use: (uri: string) => Promise<unknown>): Promise<void> {
   const file = join(dir, `secret-${process.pid}-${randomBytes(4).toString("hex")}.tmp`);
   writeFileSync(file, value, { mode: 0o600 });
   try {
-    return await use(`file://${file}`);
+    await use(`file://${file}`);
   } finally {
     rmSync(file, { force: true });
   }
@@ -209,8 +209,7 @@ async function withSecretFile<T>(dir: string, value: string, use: (uri: string) 
  * Writes the OIDC client secret into AWS Secrets Manager (`erga-gate/<stack>/idp-secret`) via a mode-0600 temp file
  * (never a command-line argument). Used by `bun erga live setup` for AWS test instances.
  */
-export async function putOidcSecret(where: Where, stack: string, value: string, dir = DIR): Promise<void> {
-  const cli = awsCli(where);
+export async function putOidcSecret(cli: Aws, stack: string, value: string, dir = DIR): Promise<void> {
   const name = albIdpSecretName(stack);
   await withSecretFile(dir, value, async (uri) => {
     try {
@@ -272,23 +271,6 @@ async function putSecrets(aws: Aws, stack: string, secrets: Record<string, strin
       log(`${name} is in Parameter Store (${paramPath(stack)}${name}), encrypted with alias/erga-${stack}.`);
     })
   );
-}
-
-/** Rewrites `/etc/nginx/erga-private-agent.conf` on an EC2 machine via SSM when it differs from expected config. */
-export async function syncPrivateAgentNginx(
-  entry: AwsEntry,
-  print: (line: string) => void,
-  aws: Aws = awsCli({ profile: entry.profile, region: entry.aws.region })
-): Promise<"updated" | "unchanged"> {
-  if (!entry.aws.privateAgent) return "unchanged";
-  await untilReachable(aws, entry.aws.machine, print);
-  const out = (await onMachine(aws, entry.aws.machine, syncPrivateAgentNginxScript(entry.aws.privateAgent.host))).trim().split("\n").at(-1);
-  if (out == "updated") {
-    print("Private agent nginx config updated and reloaded.");
-    return "updated";
-  }
-  print("Private agent nginx config is up to date.");
-  return "unchanged";
 }
 
 /** Runs the idempotent machine provision script (`celld`, Chrome, and optional PrivateLink `:8082` nginx proxy). */

@@ -192,11 +192,11 @@ export async function checkPushFileChangedAndTreeOps(failures: string[]): Promis
     async (room) => {
       // 1. push boundaries: TEXT_MAX exact vs +1, new file stale etag=null, idempotent no-op, disk-same + room-dirty merge,
       //    out-of-band disk base, push matching already-edited room text, replacing asset with text.
-      const rExact = await Effect.runPromise(room.push("exact.txt", "a".repeat(TEXT_MAX), null, ADA));
-      const rOver = await Effect.runPromise(room.push("over.txt", "a".repeat(TEXT_MAX + 1), null, ADA));
+      const rExact = await Effect.runPromise(room.push("exact.txt", "a".repeat(TEXT_MAX), "storage", null, ADA));
+      const rOver = await Effect.runPromise(room.push("over.txt", "a".repeat(TEXT_MAX + 1), "storage", null, ADA));
       check(failures, rExact.ok && !rOver.ok && rOver.reason === "binary", "push enforces exact TEXT_MAX boundary");
 
-      const rNewStale = await Effect.runPromise(room.push("brandnew.html", "hi", "deadbeef", ADA));
+      const rNewStale = await Effect.runPromise(room.push("brandnew.html", "hi", "storage", "deadbeef", ADA));
       check(
         failures,
         !rNewStale.ok && rNewStale.reason === "stale" && rNewStale.etag === null,
@@ -204,12 +204,12 @@ export async function checkPushFileChangedAndTreeOps(failures: string[]): Promis
       );
 
       env.commits.length = 0;
-      const rSame = await Effect.runPromise(room.push("index.html", "<p>init</p>", null, ADA));
+      const rSame = await Effect.runPromise(room.push("index.html", "<p>init</p>", "storage", null, ADA));
       check(failures, rSame.ok && env.commits.length === 0, "idempotent push skips commit");
 
       // Room has unsaved edit, disk still has "<p>init</p>", push sends "<p>init</p>" -> MUST NOT short-circuit!
       room.as(ADA, () => files(room.doc).get("index.html")!.insert(3, "ROOM_"));
-      const rDirtySameDisk = await Effect.runPromise(room.push("index.html", "<p>init</p>", null, ADA));
+      const rDirtySameDisk = await Effect.runPromise(room.push("index.html", "<p>init</p>", "storage", null, ADA));
       check(
         failures,
         rDirtySameDisk.ok &&
@@ -223,7 +223,7 @@ export async function checkPushFileChangedAndTreeOps(failures: string[]): Promis
       await Effect.runPromise(room.flush);
       const roomCleanText = room.text("index.html")!;
       env.disk.set("index.html", enc("<p>old-disk</p>"));
-      const rMatchBase = await Effect.runPromise(room.push("index.html", "<p>old-disk</p>", null, ADA));
+      const rMatchBase = await Effect.runPromise(room.push("index.html", "<p>old-disk</p>", "storage", null, ADA));
       check(
         failures,
         rMatchBase.ok && dec(env.disk.get("index.html")!) === roomCleanText,
@@ -234,13 +234,13 @@ export async function checkPushFileChangedAndTreeOps(failures: string[]): Promis
       await Effect.runPromise(room.create("oob.html", "line1\nline2", ADA));
       env.disk.set("oob.html", enc("line1\nDISK2"));
       room.as(ADA, () => files(room.doc).get("oob.html")!.insert(0, "HEAD\n"));
-      const rOob = await Effect.runPromise(room.push("oob.html", "line1\nDISK2\nPUSH3", digest(enc("line1\nDISK2")), ADA));
+      const rOob = await Effect.runPromise(room.push("oob.html", "line1\nDISK2\nPUSH3", "storage", digest(enc("line1\nDISK2")), ADA));
       check(failures, rOob.ok && room.text("oob.html") === "HEAD\nline1\nline2\nPUSH3", "push sets stored base from disk before merging");
 
       // Replacing a binary asset with text via push deletes from assets.
       await Effect.runPromise(room.putBlob("swap.html", { hash: "c".repeat(64), size: 3, at: 1 }, ADA));
       check(failures, assets(room.doc).has("swap.html"), "swap.html starts as asset");
-      const rSwap = await Effect.runPromise(room.push("swap.html", "<p>now text</p>", null, ADA));
+      const rSwap = await Effect.runPromise(room.push("swap.html", "<p>now text</p>", "storage", null, ADA));
       check(
         failures,
         rSwap.ok && !assets(room.doc).has("swap.html") && room.text("swap.html") === "<p>now text</p>",

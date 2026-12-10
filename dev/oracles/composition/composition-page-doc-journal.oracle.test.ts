@@ -345,7 +345,7 @@ const realTarget: OracleTarget<History> = {
             const rebased = rebase(beforeRoom, current, offlineHtml);
             const merged = rebased.apply(Text.of(current.split("\n"))).toString();
             const pushed = await Effect.runPromise(
-              opened.room.push("index.html", merged, null, {
+              opened.room.push("index.html", merged, "storage", null, {
                 act: { login: OWNER },
                 author: { user: OWNER, name: "Ada", color: "#2f6fec", kind: "person" },
                 canEdit: () => true,

@@ -15,6 +15,7 @@ import { FileStore, StateStore, StoreError, fileStoreOf, stateStoreOf } from "..
 import type { Author } from "../../../shared/author.ts";
 import { MemoryBlobs, MemoryStorage } from "../../../tests/helpers/memory-store.ts";
 import { defineOracle, differs, pass, violation, type Observation, type OracleTarget } from "../index.ts";
+import "./push-from.ts";
 import { PUSH_CASES, PUSH_CASE_NAMES, drivePush, type PushCase } from "./push-shared.ts";
 import { checkLazyWriteTiming, runRoomCoreBoundaryChecks } from "./room-core-checks.ts";
 import { RoomHistorySchema, realRoomTarget, toyRoomTarget, type RoomHistory } from "./room-driver.ts";
@@ -175,9 +176,9 @@ const realPushEdgeTarget: OracleTarget<PushEdge> = {
         const t = files(room.doc).get("index.html")!;
         t.insert(t.length, plan.roomSuffix);
       });
-      const r1 = await Effect.runPromise(room.push("index.html", plan.pushedText, initialEtag, ada));
+      const r1 = await Effect.runPromise(room.push("index.html", plan.pushedText, "storage", initialEtag, ada));
       const storageEtagAfterFirst = digest(storeData.get("index.html")!);
-      const r2 = r1.ok ? await Effect.runPromise(room.push("index.html", plan.followupText, r1.etag, ada)) : null;
+      const r2 = r1.ok ? await Effect.runPromise(room.push("index.html", plan.followupText, "storage", r1.etag, ada)) : null;
 
       // Self-move on folder preserves its file and folder entry.
       await Effect.runPromise(room.mkdir("docs", ada));
@@ -870,7 +871,7 @@ const realPushPartialTarget: OracleTarget<PushPartial> = {
       if (plan.mode === "clean") {
         observe("reach", "clean-push");
         const incoming = initial.replace("Tail", "Tail!");
-        const r = await Effect.runPromise(room.push("index.html", incoming, baseEtag, ada));
+        const r = await Effect.runPromise(room.push("index.html", incoming, "storage", baseEtag, ada));
         const storedEtag = digest(storeData.get("index.html")!);
         const now = room.text("index.html") ?? "";
         observe("out", {
@@ -889,7 +890,7 @@ const realPushPartialTarget: OracleTarget<PushPartial> = {
         const incoming = initial
           .replace('class="alpha"', 'class="al⟦pub.123⟧pha"')
           .replace("Tail", plan.withBodyEdit ? "Tail edited" : "Tail");
-        const r = await Effect.runPromise(room.push("index.html", incoming, baseEtag, ada));
+        const r = await Effect.runPromise(room.push("index.html", incoming, "storage", baseEtag, ada));
         const storedEtag = digest(storeData.get("index.html")!);
         const now = room.text("index.html") ?? "";
         observe("out", {

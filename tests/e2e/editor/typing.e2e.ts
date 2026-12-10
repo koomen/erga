@@ -5,7 +5,9 @@
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { agentClosed, expect, goto, journey, servers, test, until } from "../helpers/fixtures";
-import { editor, F, openEditor, type Editor } from "../helpers/editor";
+import { DISK_MS, editor, F, openEditor, type Editor } from "../helpers/editor";
+import { newToken } from "../helpers/new-token";
+import { idOf, runTool, textOf } from "../helpers/tools";
 import { backspaceAt, burst, editable, html, joins, list, moves, textNow, weight } from "./typing-helpers";
 
 const s = await servers.main();
@@ -293,6 +295,26 @@ journey("everyday editing in a page of plain blocks", () => {
 
       X|
     `);
+  });
+
+  // An agent's write of files goes by the text that the agent has seen: what a person typed since stays. That it does
+  // is one of the write's arguments, and the Worker hands the write on two times (worker/platform.ts,
+  // worker/objects/document.ts): with the argument dropped at either, the file took the place of the text. No test
+  // ran the real two (the live check agent-writes did, on a deployed server).
+  test("an agent writes files from what it read: a word that a person typed since stays, one time", async () => {
+    const { token } = await newToken(s.root, { label: "An agent", scope: "documents" });
+    const id = await idOf(ed.address);
+    const read = textOf((await runTool(s.root, "read", { document: id, path: "index.html" }, { token })).result);
+    expect(read).toContain("</body>");
+    const title = await ed.textOf("h1");
+    await ed.clickEnd("h1");
+    await ed.type(" typed");
+    await expect.poll(() => ed.disk(), { timeout: DISK_MS }).toContain(`${title} typed</h1>`);
+    const files = { "index.html": read.replace("</body>", "<p>Agent, A.</p>\n</body>") };
+    expect((await runTool(s.root, "write", { document: id, files }, { token })).error).toBeUndefined();
+    await expect.poll(() => ed.disk(), { timeout: DISK_MS }).toContain("<p>Agent, A.</p>");
+    expect(ed.disk().split(" typed").length - 1, ed.disk()).toBe(1);
+    expect(await ed.textOf("h1")).toBe(`${title} typed`);
   });
 });
 

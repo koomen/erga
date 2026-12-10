@@ -282,7 +282,7 @@ export class Uploads {
                   onFailure: (e) => ({ ok: false as const, reason: e.message }),
                 })
               )
-            : await Effect.runPromise(opened.room.push(path, text, null, by, made));
+            : await Effect.runPromise(opened.room.push(path, text, made != null ? { text: made } : "storage", null, by));
         if (r.ok) {
           out.written.push(path);
           if (r.unapplied?.length) for (const u of r.unapplied) unapplied.push({ path, ...u });
