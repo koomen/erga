@@ -5,6 +5,8 @@ import { join, resolve } from "node:path";
 import { Arbitrary, Effect, Schema } from "effect";
 import {
   assertObservationData,
+  DEADLINE_CAP_MS,
+  deadline,
   defineOracle,
   differs,
   encodeData,
@@ -669,4 +671,20 @@ describe("dev/oracles/schedule deterministic promise interleaving", () => {
     // Same choices produce identical deterministic release order
     expect(await run([1, 0, 0])).toEqual(r1);
   });
+});
+
+test("an oracle's wait ends before bun's own timeout for the test, so the test's finally runs (dev/unit.ts: 15 s at the least)", () => {
+  const was = process.env.ERGA_GAPS_MODE;
+  try {
+    delete process.env.ERGA_GAPS_MODE;
+    expect(deadline(400)).toBe(4000);
+    // The wait that ran into bun's timeout in the gate (2026-12-10): 3000 ms became 30 s.
+    expect(deadline(3000)).toBe(DEADLINE_CAP_MS);
+    expect(DEADLINE_CAP_MS).toBeLessThan(15_000);
+    process.env.ERGA_GAPS_MODE = "1";
+    expect(deadline(400)).toBe(400);
+  } finally {
+    if (was == null) delete process.env.ERGA_GAPS_MODE;
+    else process.env.ERGA_GAPS_MODE = was;
+  }
 });
