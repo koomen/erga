@@ -263,6 +263,21 @@ export async function checkRoutesAndGate(p: RoutesGateProbe): Promise<CheckResul
         )
       )
         return fail("GET /admin?days=999 did not fall back to 30-day span");
+      // The plain merges in the span, per document, with a link to each (a day that the span leaves out: not counted).
+      if (!html7.includes(`<p class="merges">Merge fallbacks in the last 7 days: none.</p>`))
+        return fail("GET /admin?days=7 does not say that no merge fell back");
+      await s.dir.activity.mergeFellBack("doc-a");
+      await s.dir.activity.mergeFellBack("doc-a", Date.now() - 86_400_000);
+      await s.dir.activity.mergeFellBack("doc-b");
+      await s.dir.activity.mergeFellBack("doc-c", Date.now() - 7 * 86_400_000);
+      const merges = /<p class="merges">.*?<\/p>/.exec(
+        await (await s.fetch("/admin?days=7", { headers: { Cookie: adaCookie } })).text()
+      )?.[0];
+      if (
+        merges !=
+        `<p class="merges">Merge fallbacks in the last 7 days: <a href="/d/doc-a">doc-a</a> (2), <a href="/d/doc-b">doc-b</a> (1).</p>`
+      )
+        return fail(`GET /admin?days=7: the merge fallbacks line is ${merges}`);
 
       // Verify ?before= passes positive integer to changesPage (make 2 changelog rows, ask before=latest -> excludes newest)
       await s.dir.config.set({ login: "ada", admin: true }, "max_file_mb", 345);

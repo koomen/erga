@@ -158,6 +158,17 @@ function listSection(list: AnalyticsList, title: string, lede: string | null, pa
   </section>`;
 }
 
+/**
+ * The documents where a page's tab put what it typed off the network in by a plain merge, because the merge failed
+ * (page-runtime/room/collab.ts), in the span: each with how many tabs, as the room counted them.
+ */
+function mergeLine(fallbacks: { document: string; n: number }[], span: string, session: Session): string {
+  const by = new Map<string, number>();
+  for (const f of fallbacks) by.set(f.document, (by.get(f.document) ?? 0) + f.n);
+  const docs = [...by].map(([id, n]) => `<a href="${esc(link(`/d/${id}`, session))}">${esc(id)}</a> (${count(n)})`);
+  return `<p class="merges">Merge fallbacks in ${span}: ${docs.length ? docs.join(", ") : "none"}.</p>`;
+}
+
 /** /admin. */
 export async function analyticsPage(platform: Platform, session: Session, days: Span) {
   const a = await analytics(platform.directory, whoOf(session), days);
@@ -202,6 +213,7 @@ export async function analyticsPage(platform: Platform, session: Session, days: 
     )
   )}
   </div>
+  ${mergeLine(a.mergeFallbacks, span, session)}
   ${listSection("active", "Most active in the last 7 days", "By edits and views, then by tokens.", a.active)}
   ${listSection("newest", "Newest users", null, a.newest)}`,
   });
