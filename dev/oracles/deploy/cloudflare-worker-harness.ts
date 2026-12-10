@@ -245,6 +245,8 @@ export interface SubCaseConfig {
   releaseAfterMs?: number;
   blob404?: boolean;
   refsStatus?: number;
+  /** How many of the first asks for the refs GitHub refuses with refsStatus; the rest answer. Default: all. */
+  refsRefused?: number;
   refsEmpty?: boolean;
   badFeed?: boolean;
   sessionMode?: "empty" | "no-jwt" | "unknown-hash" | "no-done" | "too-many";
@@ -277,7 +279,7 @@ export async function runWorkerSubCase(
   try {
     const subFetch: IO["fetch"] = async (url, init) => {
       if (url.includes("/info/refs?service=git-upload-pack")) {
-        if (cfg.refsStatus) return new Response("err", { status: cfg.refsStatus });
+        if (cfg.refsStatus && (cfg.refsRefused == null || cfg.refsRefused-- > 0)) return new Response("err", { status: cfg.refsStatus });
         if (cfg.refsEmpty) return new Response("0000", { status: 200 });
         return new Response(makeRefsBody(SHA2), { status: 200 });
       }

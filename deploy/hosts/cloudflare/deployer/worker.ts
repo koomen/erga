@@ -194,9 +194,11 @@ const hostOf = (t: CloudflareTarget) => (t.app.kind == "domain" ? t.app.hostname
 // ------------------------------------------------------------------ GitHub, and its registry
 
 /** One page of GitHub's, with no credential. null: 404. */
-async function page(c: Run, url: string, headers: Record<string, string> = {}): Promise<Response | null> {
+async function page(c: Run, url: string, headers: Record<string, string> = {}, tries = 3): Promise<Response | null> {
   const r = await net(c, url, { headers: { "User-Agent": DEPLOYER_AGENT, ...headers } });
   if (r.status == 404) return null;
+  // GitHub's rate limit (429) or its own fault (5xx) passes in seconds: ask again in this run, not a minute on.
+  if ((r.status == 429 || r.status >= 500) && tries > 1) return c.io.sleep(WAIT_EACH_MS).then(() => page(c, url, headers, tries - 1));
   if (r.status != 200) throw new Error(`${new URL(url).host} answered ${r.status}. The deployer looks again in a minute.`);
   return r;
 }

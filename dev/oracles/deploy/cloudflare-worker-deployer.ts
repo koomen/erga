@@ -73,7 +73,7 @@ defineOracle({
   law: {
     id: "cloudflare-deployer-worker-contract",
     statement:
-      "specOf strictly validates instance identity and safe names; deployer scheduled runs enforce DO lock, crashed-job settlement, GHCR SHA-256 digest checks, admin deploy/rollback guards, auto-deploy health/rollback and self-renew, and an auto-deploy of a head that GitHub still builds waits for its release up to WAIT_MS in the same run (never for an admin's ask or releases mode); worker-main exports only default and DeployerState.",
+      "specOf strictly validates instance identity and safe names; deployer scheduled runs enforce DO lock, crashed-job settlement, GHCR SHA-256 digest checks, admin deploy/rollback guards, auto-deploy health/rollback and self-renew, and an auto-deploy of a head that GitHub still builds waits for its release up to WAIT_MS in the same run (never for an admin's ask or releases mode); GitHub's 429 or 5xx is asked again in the same run (3 tries); worker-main exports only default and DeployerState.",
     authority: "deploy/hosts/cloudflare/deployer/worker.ts, deploy/hosts/cloudflare/deployer/worker-main.ts",
   },
   arbitrary: Arbitrary.schema(WorkerHistorySchema),
@@ -441,6 +441,9 @@ defineOracle({
               });
               const eNoBranch = await runSub({ refsEmpty: true });
               const eGh500 = await runSub({ refsStatus: 500 });
+              // A rate limit or fault that passes in seconds: the same run asks again and goes on.
+              const eGh429Once = await runSub({ control: ask, refsStatus: 429, refsRefused: 2 });
+              const eGh500Once = await runSub({ control: ask, refsStatus: 500, refsRefused: 1 });
               const eBadFeed = await runSub({ badFeed: true });
               const eNoRel = await runSub({ control: ask, manifestMode: "404" });
               const eRefRel = await runSub({ control: ask, manifestMode: "refused" });
@@ -463,6 +466,10 @@ defineOracle({
                 eBusy.line.includes("A job runs on the instance: the deployer waits") &&
                 eNoBranch.line.includes("GitHub lists no branch") &&
                 eGh500.line.includes("answered 500") &&
+                eGh500.line.endsWith("(3 calls)") &&
+                eGh500Once.jobRow != null &&
+                !eGh429Once.line.includes("answered") &&
+                eGh429Once.jobRow != null &&
                 eBadFeed.line.includes("can't read GitHub's feed") &&
                 eNoRel.line.includes("has no release of") &&
                 eRefRel.line.includes("it is not a release") &&

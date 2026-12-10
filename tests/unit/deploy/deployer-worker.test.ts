@@ -152,6 +152,35 @@ describe("a run of the deployer", () => {
     expect(await run(readJobs(sql))).toHaveLength(1);
   }, 30_000);
 
+  test("GitHub's rate limit (429) or a fault (5xx) on a page: the run asks again seconds later and deploys; one that stays fails the run", async () => {
+    const made = await instance();
+    const refs = "https://github.com/example/erga.git/info/refs?service=git-upload-pack";
+    let refused = 2;
+    const fetch: typeof made.io.fetch = (url, init) =>
+      url == refs && refused-- > 0 ? Promise.resolve(new Response("slow down", { status: refused ? 429 : 503 })) : made.io.fetch(url, init);
+    const said: string[] = [];
+    const log = console.log;
+    console.log = (line: string) => void said.push(line);
+    try {
+      await deployer({ ...made.io, fetch }).scheduled(null, made.env);
+    } finally {
+      console.log = log;
+    }
+    expect(said.join("\n")).toMatch(new RegExp(`^${AT}\\. Its deploy is done\\. \\(\\d+ calls\\)$`));
+    expect(made.runs()).toBe(short(SHA2));
+
+    const next = await instance();
+    const always: typeof next.io.fetch = (url, init) =>
+      url == refs ? Promise.resolve(new Response("slow down", { status: 429 })) : next.io.fetch(url, init);
+    said.length = 0;
+    console.log = (line: string) => void said.push(line);
+    try {
+      await deployer({ ...next.io, fetch: always }).scheduled(null, next.env);
+    } finally {
+      console.log = log;
+    }
+    expect(said.join("\n")).toBe("github.com answered 429. The deployer looks again in a minute. (3 calls)");
+  }, 30_000);
   test("a head that GitHub still builds: the run asks its registry again and deploys as soon as the release is there; with none in WAIT_MS it waits for the next run", async () => {
     const { hub, io, env, state, runs } = await instance();
     const built = hub.state.releases.get(SHA2)!;
