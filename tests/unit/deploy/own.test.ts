@@ -237,7 +237,7 @@ test("a new server's settings: public sharing on for OAuth, off for single sign-
     SSO: JSON.stringify({ access: { team: "acme", aud: "f".repeat(64) } }),
     SERVER_DEFAULTS: expect.any(String),
   });
-  expect(setupEntry(run(sso, CF2).answers, { zones: CF2.zones, subdomain: null }).pages).toEqual({
+  expect(setupEntry(run(sso, CF2).answers, { zones: CF2.zones }).pages).toEqual({
     kind: "zone",
     zoneName: "example-pages.com",
   });
@@ -380,7 +380,7 @@ test("--remote: the user's steps need their terminal; an agent's shell, with non
 test("--repo and --branch: the instance's entry tracks them, and the plan says so", () => {
   const forked = readOptions(HOST, ["--host", "cloudflare", "--repo", "example.com/team/erga", "--branch", "stable"]);
   const a = { ...forked.answers, account: ADA };
-  expect(setupEntry(a, { zones: ["example.com"], subdomain: "ada" })).toMatchObject({ repo: "example.com/team/erga", branch: "stable" });
+  expect(setupEntry(a, { zones: ["example.com"] })).toMatchObject({ repo: "example.com/team/erga", branch: "stable" });
   expect(planText(a, seen(CF))).toContain("• it tracks stable of example.com/team/erga: a deploy gives it that branch's newest commit");
 });
 
@@ -396,7 +396,7 @@ test("an instance's names come from its entry, or from its address; its entry fr
     bucket: "erga-files",
   });
   const answers = { ...noAnswers(HOST), where: "cloudflare" as const, account: ADA, pages: "example-pages.com" };
-  expect(setupEntry(answers, { zones: ["example.com", "example-pages.com"], subdomain: null, github: "Iv1.ada" })).toEqual({
+  expect(setupEntry(answers, { zones: ["example.com", "example-pages.com"], github: "Iv1.ada" })).toEqual({
     host: HOST,
     repo: "github.com/koomen/erga",
     branch: "main",

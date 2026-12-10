@@ -152,6 +152,28 @@ export const ADMIN_SITUATIONS: Situation[] = [
     seen: { ...admin(), pages: "shared", live: { version: "abc123", healthy: true, signIn: "ok", sso: "", pages: "shared" } },
     says: { answers: { pages: "shared" }, state: { at: "done" } },
   },
+  {
+    name: "an entry whose redirect URIs are no list: the command stops and names the setting",
+    args: RUN,
+    seen: admin({ OAUTH_REDIRECTS: "[bad" }),
+    says: {
+      state: {
+        at: "stop",
+        why: "This clone's entry of erga.example.com has a setting that setup can't read: OAUTH_REDIRECTS must be a JSON array of redirect URIs or a comma/space-separated list. Correct it in .erga/config.json, then run this again.",
+      },
+    },
+  },
+  {
+    name: "an entry with a trusted redirect URI that is none: the command stops and names it",
+    args: RUN,
+    seen: admin({ OAUTH_TRUSTED_REDIRECTS: "https://app.example.net/cb, http://app.example.net/cb" }),
+    says: {
+      state: {
+        at: "stop",
+        why: "This clone's entry of erga.example.com has a setting that setup can't read: OAUTH_TRUSTED_REDIRECTS has an invalid redirect URI (\"http://app.example.net/cb\"): use https:// or http://localhost, with no # fragment. Correct it in .erga/config.json, then run this again.",
+      },
+    },
+  },
   // ---------------------------------------------------------------- a given option applies, or stops
   {
     name: "--branch on an instance with an admin stops: setup does not change what it tracks",
@@ -386,6 +408,24 @@ export const ADMIN_SITUATIONS: Situation[] = [
         "• its 2 accounts: with single sign-on a person is known by their email address there. Each person takes their account at their first sign-in:",
         "  - by the address that Google verified at their sign-in before: ada (an admin)",
         "  - with the organization's sign-in already: bo",
+        "• with single sign-on, anyone your organization's sign-in admits can sign in as a user",
+        "• I write the change into this clone's entry of erga.example.com, and deploy the newest commit of the branch that it tracks",
+      ],
+    },
+  },
+  {
+    name: "the plan of the move of an instance with one account: its 1 account",
+    args: [...RUN, ...ACCESS, "--keep", "ada=ada@example.com"],
+    seen: { ...admin(), ...KEEPS },
+    says: {
+      state: { at: "keep", rows: [{ login: "ada", email: "ada@example.com" }] },
+      move: [
+        "erga.example.com runs, with an admin. I will change it as you chose. Its accounts and its documents stay:",
+        "• sign-in: from GitHub or Google sign-in to your organization's sign-in, with Cloudflare Access in front of erga.example.com (the team acme). After the deploy, Erga takes only a request with Access's proof for the application with your Audience tag. GitHub and Google sign-in stop",
+        "• Cloudflare Access: I will enable Managed OAuth on the erga.example.com Access application and configure the Bypass application for /api/health (preserving your identity providers and allow policies)",
+        "• the settings' defaults: sharing with anyone with the link is off. A setting that an admin set on the server stays as it is",
+        "• its 1 account: with single sign-on a person is known by their email address there. Each person takes their account at their first sign-in:",
+        "  - by the address that you gave (--keep): ada (an admin)",
         "• with single sign-on, anyone your organization's sign-in admits can sign in as a user",
         "• I write the change into this clone's entry of erga.example.com, and deploy the newest commit of the branch that it tracks",
       ],

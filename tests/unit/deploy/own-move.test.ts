@@ -269,7 +269,7 @@ test("the entry of an instance that moves keeps all that the answers do not chan
   ).answers;
   const made = setupEntry(
     { ...noAnswers(HOST), where: "cloudflare", account: ADA, pages: "example-pages.com", repo: "github.com/ada/erga", branch: "live" },
-    { zones: ["example.com", "example-pages.com"], subdomain: "ada" }
+    { zones: ["example.com", "example-pages.com"] }
   );
   const had: CloudflareEntry = {
     ...made,

@@ -342,7 +342,7 @@ async function setUp(a: Answers, o: Run): Promise<"done" | "dry" | "wait" | "pag
       const deployer = deployerOf(a, seen);
       if (deployer)
         say(
-          `PLAN  ${deployer.do == "install" ? `${deploysText(a, worker, "its Deploy page (/admin/deploy)", true)}. I install it, with no token` : `${deploysText(a)}. I remove its deployer`}`
+          `PLAN  ${deployer.do == "install" ? `${deploysText(a, worker, seen.admin ? "its Deploy page (/admin/deploy)" : "its setup page", true)}. I install it, with no token` : `${deploysText(a)}. I remove its deployer`}`
         );
       return "dry";
     }

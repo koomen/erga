@@ -506,6 +506,12 @@ export const NEW_SITUATIONS: Situation[] = [
     says: { state: { at: "terminal" } },
   },
   {
+    name: "--remote, no terminal, not signed in: a dry run has no account yet, and says no check of one",
+    args: [...NEW, "--dry-run"],
+    remote: true,
+    says: { state: { at: "terminal" }, checks: [] },
+  },
+  {
     name: "--remote with a terminal: the login runs there",
     args: NEW,
     remote: true,
@@ -795,6 +801,18 @@ export const NEW_SITUATIONS: Situation[] = [
     args: NEW,
     seen: { ...RUNS, ...entry(), pagesAddress: { record: false, route: true, taken: null } },
     says: { state: { at: "pages" } },
+  },
+  {
+    name: "the plan for a pages' domain that lacks its route, on a server with no admin yet, names no admin",
+    args: NEW,
+    seen: { ...RUNS, ...entry(), pagesAddress: { record: true, route: false, taken: null } },
+    says: {
+      state: { at: "pages" },
+      move: [
+        "erga.example.com runs, with no admin yet:",
+        "• the documents' pages are on example-pages.com, and that domain has no route *.example-pages.com/* to the Worker erga-example-com: no page answers there. I make what it lacks",
+      ],
+    },
   },
   {
     name: "the pages' route goes to another Worker: the user removes it",
