@@ -4,7 +4,7 @@
 //   - shared/browser/save-mark.ts (dual real <-> toy; the mark on a page: save-mark-page.ts)
 //   - shared/browser/alerts.ts (dual real <-> toy + readMessage)
 //
-// Survivors: 79 of the 93 faults that gaps.ts plants in unsaved.ts are caught, and 9 more hang the run.
+// Survivors: 88 of the 93 faults that gaps.ts plants in unsaved.ts are caught, 7 to 9 of them by hanging the run.
 //   - `if (asking) return` and `asking = true` (2): the page asks only on an edit made while all is saved, and a
 //     question is on its way only while something is not: a second round of questions never starts.
 //   - `if (gone) break` (1): after stop() the answer goes to send(), which drops it for the same reason.

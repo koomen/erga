@@ -8,8 +8,7 @@
 //      may sign in (local development only), a public view kept a moment ago that stops when an admin turns public
 //      sharing off, where a new API key is checked, and that a removed document's object is not woken.
 //
-// Survivors: 54 of the 55 faults that gaps.ts plants in worker/d1.ts are caught.
-//   - `env.SSO ?? ""` (1): frontSessionHours reads its argument inside a try, so no SSO at all is "no front" too.
+// Survivors: all 52 faults that gaps.ts plants in worker/d1.ts are caught.
 
 import { Arbitrary, Schema } from "effect";
 import { SANDBOX_MAIN } from "../../../document/api/page-api.ts";

@@ -1,7 +1,7 @@
 // Erga Security Oracle for OAuth & gate sign-in settings (`server/identity/settings.ts`).
 // Imported by dev/oracles/security/security-signin-providers.oracle.test.ts.
 //
-// Survivors: 150 of the 171 faults that gaps.ts plants in server/identity/settings.ts are caught.
+// Survivors: 147 of the 171 faults that gaps.ts plants in server/identity/settings.ts are caught.
 //   - Words of a refusal (6): the gate's message (1), " or " between providers' names (2), the setup page's summary
 //     and reasons (3). The law holds that each is refused, not what it says.
 //   - `e instanceof Error ? e.message : e` in the two lines logged when own storage fails (4): the log's words.
@@ -15,6 +15,9 @@
 //   - "active" as "" in accountLookup and in setProvider's check (2): any name but "pending" reads the values in use.
 //     It differs only while own storage fails, where signInApp's own answer (the deploy's) is held.
 //   - `?? { clientId: "", secret: "" }` (1): for "active", signInApp gives the values in use or the deploy's, not null.
+//   - `now.source == "page" && deploy.clientId && deploy.secret` in signInApp, always or with `||` (3): a deploy that
+//     lacks a value does not check as working, so the page's values are used either way; only the provider is asked
+//     once more, which this law does not count.
 
 import { Arbitrary, Schema } from "effect";
 import { Directory } from "../../../server/directory/index.ts";

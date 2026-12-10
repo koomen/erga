@@ -10,6 +10,8 @@
 // (worker-form.ts, workerMetadata), and a front door that answers as the server does for a stranger, only at the
 // instance's own address.
 //
+// Below the standard: 32% of the faults planted in deploy/hosts/cloudflare/audit.ts are caught (33 of 103).
+//
 // Survivors: 271 of the 294 faults that gaps.ts plants in deploy/hosts/cloudflare/posture.ts are caught.
 //   - servedAs, a page against the build's (3): `k > 0` differs only for a page that starts with </body>; a page of
 //     the same length with the same start and end is the same bytes, which the hash caught before; `||` for `&&`

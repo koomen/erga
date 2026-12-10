@@ -12,7 +12,7 @@
 //     the document's files (what unlocks it, what it answers, what goes into it, what clears it); loads, swaps, focus.
 // Imported by dev/oracles/client/client-parent-fetch-offline.oracle.test.ts. The fake tab is viewer-frames-harness.ts.
 //
-// Survivors: 660 of the 728 faults that gaps.ts plants in viewer-frames.ts are caught, and 1 more hangs the run.
+// Survivors: 661 of the 729 faults that gaps.ts plants in viewer-frames.ts are caught, and 1 more hangs the run.
 //   - Text joined with `+` (15: the meta's selector, `?user=`, the prefix's "/", src, the reload's key and address,
 //     "px", ergaWithEdit): the tool plants a fault only where two numbers are added.
 //   - `typeof … "undefined"` as "" (5: indexedDB, caches three times, navigator): a browser has them all.
