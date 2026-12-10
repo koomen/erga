@@ -14,7 +14,16 @@ import { modelPath, Workspace, WorkspaceError } from "../../../document/room/wor
 import type { DocumentDeps, DocumentInfo } from "../../../document/life/document.ts";
 import { MemoryBlobs, MemoryStorage } from "../../../tests/helpers/memory-store.ts";
 import { defineOracle, differs, pass, type OracleTarget } from "../index.ts";
-import { driveMerges, type MergeHistory, MergeHistorySchema, modelMerges } from "./write-merges.ts";
+import {
+  driveMerges,
+  driveShared,
+  type MergeHistory,
+  MergeHistorySchema,
+  modelMerges,
+  SHARED_CASE_NAMES,
+  SHARED_CASES,
+  type SharedCase,
+} from "./write-merges.ts";
 import { ToyWorkspace, type ToyWsOutcome } from "./toy.ts";
 
 // ============================================================================
@@ -596,6 +605,21 @@ defineOracle<MergeHistory, MergeHistory, ReturnType<typeof modelMerges>>({
         },
       },
       {
+        name: "a-line-of-the-agent-after-the-others-new-line-leaves-theirs-one-time",
+        history: {
+          steps: [
+            { op: "otherAppend", word: "two" },
+            { op: "other", line: 1, word: "red" },
+            { op: "otherTag", line: 2, cls: "c" },
+            { op: "grep" },
+            { op: "writeSeen", word: "blue" },
+            { op: "otherAppend", word: "x" },
+            { op: "writeSeen", word: "one" },
+            { op: "write", line: 0, word: "two" },
+          ],
+        },
+      },
+      {
         name: "an-edit-of-every-match-then-a-write-keeps-what-others-typed",
         history: {
           steps: [
@@ -641,6 +665,26 @@ defineOracle<MergeHistory, MergeHistory, ReturnType<typeof modelMerges>>({
     expected === null
       ? pass
       : (differs("workspace.write-merges", "merged", trace.find((o) => o.checkpoint === "merged")?.value, expected) ?? pass),
+});
+
+defineOracle<{ name: SharedCase }, { name: SharedCase }, { text: string; said: string }>({
+  id: "workspace.write-shared-change",
+  owns: ["document/room/workspace.ts", "document/model/merge.ts"],
+  law: {
+    id: "workspace.write-shared-change",
+    statement:
+      "A change that others made and that the agent's write has too (it learned of it from a search's answer, not a read) is made one time: the same text, or that text with more of the agent's before or after it, or with the next words taken out. Another text in the same place is not the same change: both stay.",
+    authority: "document/room/workspace.ts; document/model/merge.ts",
+  },
+  arbitrary: Arbitrary.schema(Schema.Struct({ name: Schema.Literals(SHARED_CASE_NAMES) })),
+  histories: { fixedSeeds: [0], runs: 5, fixed: SHARED_CASE_NAMES.map((name) => ({ name, history: { name } })) },
+  targets: [{ name: "real", kind: "real", drive: async (h, observe) => observe("written", await driveShared(h.name)) }],
+  model: (h) => {
+    const c = SHARED_CASES[h.name];
+    return { text: c.text, said: c.text == c.current ? "No change to index" : "Wrote index" };
+  },
+  check: (_p, trace, expected) =>
+    differs("workspace.write-shared-change", "written", trace.find((o) => o.checkpoint === "written")?.value, expected) ?? pass,
 });
 
 // ============================================================================

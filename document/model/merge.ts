@@ -455,25 +455,25 @@ export function rebaseWithDrops(base: string, current: string, incoming: string)
 }
 
 /**
- * `base`, with each change in it that `current` and `incoming` both made (the same text in the same place): a rebase
- * from it makes that change one time, not two. A writer that learned of a change by other means than a read writes it
- * again (workspace.ts, merge).
+ * `base`, with each text in it that `current` put in and `incoming` has too, in the same place: that text, or that
+ * text with more of the writer's after it or before it (a paragraph after one of the others'), or with the words
+ * around it taken out. A rebase from it puts that text in one time, not two. A writer that learned of a change by other means than a
+ * read writes it again (workspace.ts, merge).
  */
 export function withShared(base: string, current: string, incoming: string): string {
   if (current == base || incoming == base) return base;
-  const ours = new Set<string>();
-  changesBetween(base, current).iterChanges((from, to, _fb, _tb, text) => ours.add(`${from} ${to} ${text}`));
-  const shared: { from: number; to: number; insert: string }[] = [];
-  changesBetween(base, incoming).iterChanges((from, to, _fb, _tb, text) => {
-    if (ours.has(`${from} ${to} ${text}`)) shared.push({ from, to, insert: text.toString() });
-  });
-  if (!shared.length) return base;
+  const theirs: { from: number; to: number; insert: string }[] = [];
+  changesBetween(base, incoming).iterChanges((from, to, _fb, _tb, text) => theirs.push({ from, to, insert: text.toString() }));
   let out = "",
     at = 0;
-  for (const c of shared) {
-    out += base.slice(at, c.from) + c.insert;
-    at = c.to;
-  }
+  changesBetween(base, current).iterChanges((from, to, _fb, _tb, text) => {
+    const ours = text.toString();
+    // (A removal that both made needs nothing: a rebase removes a text one time.)
+    const has = theirs.some((t) => t.from <= from && t.to >= to && (t.insert.startsWith(ours) || t.insert.endsWith(ours)));
+    if (!ours || !has) return;
+    out += base.slice(at, from) + ours;
+    at = to;
+  });
   return out + base.slice(at);
 }
 

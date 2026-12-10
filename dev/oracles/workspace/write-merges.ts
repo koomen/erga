@@ -38,6 +38,10 @@ export const MergeHistorySchema = Schema.Struct({
       Schema.Struct({ op: Schema.Literal("callEdit"), line: Schema.Literals(LINES), word: Schema.Literals(WORDS) }),
       Schema.Struct({ op: Schema.Literal("write"), line: Schema.Literals(LINES), word: Schema.Literals(WORDS) }),
       Schema.Struct({ op: Schema.Literal("writeTag"), line: Schema.Literals(LINES), cls: Schema.Literals(CLASSES) }),
+      // The agent writes the file as it is now (a search showed it the lines; it did not read) with a new last line.
+      // The line's word is in no other line (the word and the line's number): a three-way merge cannot tell a word
+      // that others replaced from the same word in a new line, and that is not this law.
+      Schema.Struct({ op: Schema.Literal("writeSeen"), word: Schema.Literals(WORDS) }),
       // One write that changes the first line's class and the last line's word.
       Schema.Struct({ op: Schema.Literal("writeBoth"), cls: Schema.Literals(CLASSES), word: Schema.Literals(WORDS) }),
     ])
@@ -109,6 +113,11 @@ export function modelMerges(h: MergeHistory): { outcomes: MergeOutcome[]; text: 
       else if (s.word == now.word) result = "same";
       else now.word = mine.word = s.word;
       outcomes.push({ op: "callEdit", result, unapplied: [], text: render(actual) });
+    } else if (s.op == "writeSeen") {
+      // What others did is in the agent's content, and is made one time; only the new line is the agent's.
+      actual.push({ cls: "a", word: s.word + actual.length });
+      mem = actual.map((l) => ({ ...l }));
+      outcomes.push({ op: "write", result: "wrote", unapplied: [], text: render(actual) });
     } else {
       // The parts of the file that the agent's content changes: a word, a class, or both (in two lines).
       const word = s.op == "write" ? { line: s.line, word: s.word } : s.op == "writeBoth" ? { line: 2, word: s.word } : null;
@@ -236,7 +245,10 @@ export async function driveMerges(h: MergeHistory): Promise<{ outcomes: MergeOut
       if (result == "edited") mine.word = s.word;
       outcomes.push({ op: "callEdit", result, unapplied: [], text: t.toString() });
     } else {
-      if (s.op == "write") mem[s.line]!.word = s.word;
+      if (s.op == "writeSeen") {
+        const now = parse(t.toString());
+        mem = [...now, { cls: "a", word: s.word + now.length }];
+      } else if (s.op == "write") mem[s.line]!.word = s.word;
       else if (s.op == "writeTag") mem[s.line]!.cls = s.cls;
       else {
         mem[0]!.cls = s.cls;
@@ -257,4 +269,121 @@ export async function driveMerges(h: MergeHistory): Promise<{ outcomes: MergeOut
     }
   }
   return { outcomes, text: t.toString() };
+}
+
+// ---- A change that the agent's write and others both made (law workspace.write-shared-change) ----
+// The agent read `base`; others made it `current`; the agent, which learned of their change by other means than a
+// read (a search's answer), writes `content`. `text` is the file after the write: their change one time.
+
+export const SHARED_CASES = {
+  "the-same-word": {
+    base: "<p>one two three</p>\n",
+    current: "<p>one TWO three</p>\n",
+    content: "<p>one TWO three</p>\n",
+    text: "<p>one TWO three</p>\n",
+  },
+  "their-word-and-another-word-of-the-agent": {
+    base: "<p>one two three</p>\n",
+    current: "<p>one TWO three</p>\n",
+    content: "<h1>T</h1>\n<p>one TWO four</p>\n",
+    text: "<h1>T</h1>\n<p>one TWO four</p>\n",
+  },
+  "their-word-and-the-next-words-taken-out": {
+    base: "<p>one two three</p>\n",
+    current: "<p>one TWO three</p>\n",
+    content: "<p>one TWO</p>\n",
+    text: "<p>one TWO</p>\n",
+  },
+  "their-word-and-the-words-before-taken-out": {
+    base: "<p>one two three</p>\n",
+    current: "<p>one TWO three</p>\n",
+    content: "<p>TWO three</p>\n",
+    text: "<p>TWO three</p>\n",
+  },
+  "their-word-and-the-words-on-both-sides-taken-out": {
+    base: "<p>one two three</p>\n",
+    current: "<p>one TWO three</p>\n",
+    content: "<p>TWO</p>\n",
+    text: "<p>TWO</p>\n",
+  },
+  "their-word-with-more-after-it": {
+    base: "<p>Second point.</p>\n",
+    current: "<p>Last point.</p>\n",
+    content: "<p>Lastly, a point.</p>\n",
+    text: "<p>Lastly, a point.</p>\n",
+  },
+  "their-word-with-more-before-it": {
+    base: "<p>Second point.</p>\n",
+    current: "<p>Last point.</p>\n",
+    content: "<p>The Last point.</p>\n",
+    text: "<p>The Last point.</p>\n",
+  },
+  "their-sentence-and-one-more": {
+    base: "<p>Second point.</p>\n",
+    current: "<p>Second point. More.</p>\n",
+    content: "<p>Second point. More. And more.</p>\n",
+    text: "<p>Second point. More. And more.</p>\n",
+  },
+  "their-new-paragraph-and-one-after-it": {
+    base: "<p>a</p>\n",
+    current: "<p>a</p>\n<p>new</p>\n",
+    content: "<p>a</p>\n<p>new</p>\n<p>mine</p>\n",
+    text: "<p>a</p>\n<p>new</p>\n<p>mine</p>\n",
+  },
+  "their-paragraph-taken-out-by-both": {
+    base: "<p>a</p>\n<p>b</p>\n<p>c</p>\n",
+    current: "<p>a</p>\n<p>c</p>\n",
+    content: "<p>a</p>\n<p>c!</p>\n",
+    text: "<p>a</p>\n<p>c!</p>\n",
+  },
+  // Not the same change: the agent did not have their word, so both stay (as before).
+  "another-word-in-the-same-place-keeps-both": {
+    base: "<p>one two three</p>\n",
+    current: "<p>one TWO three</p>\n",
+    content: "<p>one 2 three</p>\n",
+    text: "<p>one TWO2 three</p>\n",
+  },
+  // Their change is not in the agent's content: it stays, with the agent's own.
+  "their-word-that-the-agent-does-not-have-stays": {
+    base: "<p>one two three</p>\n<p>z</p>\n",
+    current: "<p>one TWO three</p>\n<p>z</p>\n",
+    content: "<p>one two three</p>\n<p>Z</p>\n",
+    text: "<p>one TWO three</p>\n<p>Z</p>\n",
+  },
+} as const;
+export type SharedCase = keyof typeof SHARED_CASES;
+export const SHARED_CASE_NAMES = Object.keys(SHARED_CASES) as [SharedCase, ...SharedCase[]];
+
+/** The case on a real Workspace: the file after the agent's write, and what the write said. */
+export async function driveShared(name: SharedCase): Promise<{ text: string; said: string }> {
+  const c = SHARED_CASES[name];
+  const doc = new Y.Doc();
+  const t = new Y.Text(c.base);
+  doc.transact(() => yFiles(doc).set("index.html", t));
+  const p: Participant = {
+    act: { login: "ada", via: "their agent" },
+    author: { user: "ada", name: "Ada", color: "#12a594", kind: "agent" },
+    canEdit: () => true,
+  };
+  const room = { doc, as: (_p: Participant, fn: () => void) => doc.transact(fn), refusal: () => null } as unknown as Room;
+  const reach = {
+    user: { id: "ada", name: "Ada" },
+    ws: new Workspace(room, p),
+    canEdit: () => true,
+    edited: () => {},
+    during: (_call: unknown, run: () => Promise<unknown>) => run(),
+  } as unknown as Reach;
+  const call = (op: string, args: Record<string, unknown>): Promise<string> =>
+    runOperation(reach, op, args).then(
+      (r) => (r[0]?.type == "text" ? r[0].text : ""),
+      (e) => `refused: ${(e as Error).message}`
+    );
+  await call("read", { path: "index.html" });
+  doc.transact(() => {
+    t.delete(0, t.length);
+    t.insert(0, c.current);
+  });
+  await call("grep", { pattern: "p" });
+  const said = await call("write", { path: "index.html", content: c.content });
+  return { text: t.toString(), said: said.split(".")[0]! };
 }
