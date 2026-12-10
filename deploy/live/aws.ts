@@ -274,6 +274,33 @@ export async function checkAwsAlbCrossSiteBrowser(context: BrowserContext, origi
   }
 }
 
+/** How long ago a start of celld still explains a failed check: a round runs in about two minutes. */
+const RECENT_START_MS = 10 * 60_000;
+
+/** What the machine says of celld: when it started, how often systemd restarted it, and why it last stopped. */
+export const celldStartScript = () => `systemctl show celld -p ExecMainStartTimestamp -p NRestarts --timestamp=unix
+journalctl -u celld --since -15min --no-pager -o cat 2>/dev/null | grep -E 'SELF-FENCE|panicked' | tail -1 | cut -c1-160 || true`;
+
+/**
+ * A failed AWS check's note when celld started again within RECENT_START_MS (a crash, or celld fencing itself when its
+ * lease was not renewed: 2026-12-10 13:53Z): the 502s and timeouts then say why. "" when it did not.
+ */
+export function celldRestartNote(out: string, now: number): string {
+  const started = Number(/ExecMainStartTimestamp=@(\d+)/.exec(out)?.[1]) * 1000;
+  const restarts = /NRestarts=(\d+)/.exec(out)?.[1] ?? "?";
+  if (!(now - started < RECENT_START_MS)) return "";
+  const why = out.split("\n").find((l) => /SELF-FENCE|panicked/.test(l));
+  const at = new Date(started).toISOString().slice(11, 19);
+  return `celld on the machine started at ${at}Z, ${Math.round((now - started) / 1000)} s before (systemd restarts: ${restarts})${why ? `: ${why.trim()}` : ""}`;
+}
+
+/** celldRestartNote, read on the machine over Systems Manager; "" when the read fails. */
+async function celldRestarted(entry: AwsEntry): Promise<string> {
+  const aws = awsCli({ profile: entry.profile, region: entry.aws.region });
+  const out = await onMachine(aws, entry.aws.machine, celldStartScript(), 30).catch(() => "");
+  return celldRestartNote(out, Date.now());
+}
+
 /** Checks /api/health internally via AWS Systems Manager and compares its version against the recorded live release. */
 export async function checkAwsSsmHealth(entry: AwsEntry): Promise<{ problems: string[]; summary: string }> {
   const aws = awsCli({ profile: entry.profile, region: entry.aws.region });
@@ -489,9 +516,11 @@ export async function checkAwsPrivateAgent(entry: AwsEntry, net: typeof fetch = 
     probeNote = evaluated.note;
   }
 
-  return problems.length
-    ? { ok: false, note: problems.join("; ") }
-    : { ok: true, note: `public unreachable; PrivateLink DNS ${dnsState}; ${probeNote}` };
+  if (problems.length) {
+    const restarted = await celldRestarted(entry);
+    return { ok: false, note: [...problems, ...(restarted ? [restarted] : [])].join("; ") };
+  }
+  return { ok: true, note: `public unreachable; PrivateLink DNS ${dnsState}; ${probeNote}` };
 }
 
 /** The whole audit (`bun erga audit`, deploy/hosts/aws/audit.ts): each fact that differs is a problem. */
@@ -517,8 +546,10 @@ export async function runAwsGateProbes(origin: string, aws: AwsEntry): Promise<{
     alb ? checkAwsAlbDirectRefusal(aws) : Promise.resolve(null),
     checkAwsAudit(aws),
   ]);
+  const problems = [...edge.problems, ...ssm.problems, ...(direct?.problems ?? []), ...audit.problems];
+  const restarted = problems.length ? await celldRestarted(aws) : "";
   return {
-    problems: [...edge.problems, ...ssm.problems, ...(direct?.problems ?? []), ...audit.problems],
+    problems: [...problems, ...(restarted ? [restarted] : [])],
     summary: `${edge.summary}; ${ssm.summary}${direct ? `; ${direct.summary}` : ""}; ${audit.summary}`,
   };
 }

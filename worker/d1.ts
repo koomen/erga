@@ -86,7 +86,7 @@ export function directoryOf(env: Env): Directory {
   if (directory?.db !== env.DB) {
     // Public sharing or open sign-in changed: the views kept no longer hold (server/documents/view.ts).
     const changed = async (key: string) => {
-      if (key == "public_sharing" || key == "anyone_sign_in") forgetDecisions();
+      if (key == "public_sharing" || key == "sign_in") forgetDecisions();
     };
     // A document's permissions changed: its object keeps a copy, and decides with it (document/life/document.ts, authorize).
     const permissionsChanged = async (id: string, permissions: Permission[]) => {

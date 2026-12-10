@@ -115,3 +115,29 @@ test("a drag over the element holds a draw until the drop; a drag that leaves th
   fire("dragleave", button);
   expect(p.pressedIn(card as unknown as Node)).toBe(false);
 });
+
+test("Space held on a switch or a button holds it too, until its release: the browser clicks at the key's release", () => {
+  // (sign-in.e2e.ts, in two gates on 2026-12-10: news drew Google's switch again between Space's press and its release,
+  // and the switch never changed: no save, and no question asked.)
+  const { p, later, button, card, target } = setup();
+  const key = (type: string, k: string) => {
+    const e = new Event(type);
+    Object.defineProperty(e, "target", { value: button });
+    Object.defineProperty(e, "key", { value: k });
+    target.dispatchEvent(e);
+  };
+  let n = 0;
+  // Enter clicks at its press: it holds nothing.
+  key("keydown", "Enter");
+  p.afterPress(card as unknown as Node, () => n++);
+  expect(n).toBe(1);
+  key("keyup", "Enter");
+  key("keydown", " ");
+  expect(p.pressedIn(card as unknown as Node)).toBe(true);
+  p.afterPress(card as unknown as Node, () => n++);
+  expect(n).toBe(1);
+  key("keyup", " ");
+  expect(p.pressedIn(card as unknown as Node)).toBe(false);
+  later.splice(0).forEach((f) => f());
+  expect(n).toBe(2);
+});

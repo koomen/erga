@@ -5,7 +5,8 @@ import { Arbitrary, Schema } from "effect";
 import type { Directory, Sql } from "../../../server/directory/index.ts";
 import { CODE_USED_TWICE, GRANT_DAYS, Grants, HANDOFF_TTL_MS, NOT_FOR_AGENTS, ScopeError } from "../../../server/identity/grants.ts";
 import { allowsPrivateAgent, frontSignInDays, isAccessMode, isAlbMode, providersOf, signInOf } from "../../../server/identity/mode.ts";
-import { assigned, RULE_ABOUT, RULE_ENDS, RULE_LABEL, ruleNow, whyNot } from "../../../server/identity/usernames.ts";
+import { assigned, RULE_ABOUT, RULE_ENDS, RULE_LABEL, ruleNow, usernameFacts, whyNot } from "../../../server/identity/usernames.ts";
+import { makeHttpsApp } from "../https-app.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import { BASE_NOW_MS } from "./harness.ts";
 
@@ -35,8 +36,9 @@ const ModeAndUsernamesSchema = Schema.Struct({
   frontHours: Schema.NullOr(Schema.Literals([0, -24, 1.5, 1, 24, 25, 168, 720, 5000])),
   usernameRule: Schema.Literals(["github", "email", "choose"]),
   waysKind: Schema.Literals(["githubOnly", "googleOnly", "both", "ssoOnly", "mixedGoogleSso", "empty"]),
-  rulesKind: Schema.Literals(["none", "oneWorkspace", "oneGithubOrg", "twoWorkspaces"]),
-  anyoneSignIn: Schema.Boolean,
+  // Who can sign in (the one rule that is set), and the one group the server has: it counts only while the rule is group.
+  signIn: Schema.Literals(["anyone", "group", "people"]),
+  groupKind: Schema.Literals(["none", "workspace", "githubOrg"]),
   verified: Schema.Boolean,
   inGroup: Schema.Boolean,
   domainMatch: Schema.Boolean,
@@ -61,6 +63,7 @@ defineOracle<
     expectedDays: number | null;
     expectedReasonNull: boolean;
     expectedAssigned: string | null;
+    expectedGroup: { kind: string; value: string } | null;
   }
 >({
   id: "identity.mode-and-usernames",
@@ -68,7 +71,7 @@ defineOracle<
   law: {
     id: "identity.mode-usernames",
     statement:
-      "signInOf fails closed on conflicting, malformed, or retired-GATE_KEY-without-SSO deploy settings (never coming up open) and accurately classifies providersOf/isAccessMode; frontSignInDays gives the days that a sign-in lasts where a front holds the session (its hours as setup wrote them, else setup's own), and none where the admins say; whyNot/ruleNow/assigned enforce sole-provider/SSO/Workspace preconditions without ever crashing on mixed ways.",
+      "signInOf fails closed on conflicting, malformed, or retired-GATE_KEY-without-SSO deploy settings (never coming up open) and accurately classifies providersOf/isAccessMode; frontSignInDays gives the days that a sign-in lasts where a front holds the session (its hours as setup wrote them, else setup's own), and none where the admins say; usernameFacts gives the one group only while the sign-in rule that is set is group (never with single sign-on), and whyNot/ruleNow/assigned enforce sole-provider/SSO/one-Workspace-group preconditions without ever crashing on mixed ways.",
     authority: "server/identity/mode.ts & server/identity/usernames.ts",
   },
   arbitrary: Arbitrary.schema(ModeAndUsernamesSchema),
@@ -81,8 +84,8 @@ defineOracle<
         frontHours: null,
         usernameRule: "github",
         waysKind: "githubOnly",
-        rulesKind: "none",
-        anyoneSignIn: true,
+        signIn: "anyone",
+        groupKind: "none",
         verified: true,
         inGroup: false,
         domainMatch: false,
@@ -92,8 +95,8 @@ defineOracle<
         frontHours: 25,
         usernameRule: "github",
         waysKind: "ssoOnly",
-        rulesKind: "none",
-        anyoneSignIn: false,
+        signIn: "people",
+        groupKind: "none",
         verified: true,
         inGroup: false,
         domainMatch: false,
@@ -103,8 +106,8 @@ defineOracle<
         frontHours: 24,
         usernameRule: "email",
         waysKind: "ssoOnly",
-        rulesKind: "none",
-        anyoneSignIn: true,
+        signIn: "anyone",
+        groupKind: "none",
         verified: true,
         inGroup: false,
         domainMatch: false,
@@ -114,8 +117,8 @@ defineOracle<
         frontHours: null,
         usernameRule: "email",
         waysKind: "googleOnly",
-        rulesKind: "oneWorkspace",
-        anyoneSignIn: false,
+        signIn: "group",
+        groupKind: "workspace",
         verified: true,
         inGroup: true,
         domainMatch: true,
@@ -125,8 +128,8 @@ defineOracle<
         frontHours: null,
         usernameRule: "email",
         waysKind: "googleOnly",
-        rulesKind: "oneWorkspace",
-        anyoneSignIn: false,
+        signIn: "group",
+        groupKind: "workspace",
         verified: true,
         inGroup: true,
         domainMatch: false,
@@ -136,8 +139,8 @@ defineOracle<
         frontHours: null,
         usernameRule: "email",
         waysKind: "googleOnly",
-        rulesKind: "oneWorkspace",
-        anyoneSignIn: false,
+        signIn: "group",
+        groupKind: "workspace",
         verified: true,
         inGroup: false,
         domainMatch: true,
@@ -147,8 +150,8 @@ defineOracle<
         frontHours: null,
         usernameRule: "email",
         waysKind: "mixedGoogleSso",
-        rulesKind: "none",
-        anyoneSignIn: false,
+        signIn: "people",
+        groupKind: "none",
         verified: true,
         inGroup: false,
         domainMatch: false,
@@ -158,8 +161,8 @@ defineOracle<
         frontHours: null,
         usernameRule: "email",
         waysKind: "googleOnly",
-        rulesKind: "twoWorkspaces",
-        anyoneSignIn: true,
+        signIn: "people",
+        groupKind: "workspace",
         verified: true,
         inGroup: true,
         domainMatch: true,
@@ -169,8 +172,8 @@ defineOracle<
         frontHours: null,
         usernameRule: "email",
         waysKind: "googleOnly",
-        rulesKind: "oneGithubOrg",
-        anyoneSignIn: true,
+        signIn: "group",
+        groupKind: "githubOrg",
         verified: false,
         inGroup: true,
         domainMatch: true,
@@ -180,8 +183,8 @@ defineOracle<
         frontHours: null,
         usernameRule: "email",
         waysKind: "googleOnly",
-        rulesKind: "none",
-        anyoneSignIn: true,
+        signIn: "anyone",
+        groupKind: "none",
         verified: false,
         inGroup: true,
         domainMatch: true,
@@ -191,8 +194,8 @@ defineOracle<
         frontHours: null,
         usernameRule: "email",
         waysKind: "ssoOnly",
-        rulesKind: "none",
-        anyoneSignIn: false,
+        signIn: "people",
+        groupKind: "none",
         verified: false,
         inGroup: false,
         domainMatch: false,
@@ -202,8 +205,8 @@ defineOracle<
         frontHours: null,
         usernameRule: "github",
         waysKind: "githubOnly",
-        rulesKind: "none",
-        anyoneSignIn: true,
+        signIn: "anyone",
+        groupKind: "none",
         verified: true,
         inGroup: false,
         domainMatch: false,
@@ -213,8 +216,8 @@ defineOracle<
         frontHours: 1.5,
         usernameRule: "email",
         waysKind: "ssoOnly",
-        rulesKind: "none",
-        anyoneSignIn: true,
+        signIn: "anyone",
+        groupKind: "none",
         verified: true,
         inGroup: false,
         domainMatch: false,
@@ -224,8 +227,8 @@ defineOracle<
         frontHours: -24,
         usernameRule: "github",
         waysKind: "ssoOnly",
-        rulesKind: "none",
-        anyoneSignIn: false,
+        signIn: "people",
+        groupKind: "none",
         verified: true,
         inGroup: false,
         domainMatch: false,
@@ -235,8 +238,8 @@ defineOracle<
         frontHours: null,
         usernameRule: "github",
         waysKind: "ssoOnly",
-        rulesKind: "none",
-        anyoneSignIn: false,
+        signIn: "people",
+        groupKind: "none",
         verified: true,
         inGroup: false,
         domainMatch: false,
@@ -248,7 +251,7 @@ defineOracle<
     {
       name: "real",
       kind: "real",
-      drive(plan, observe) {
+      async drive(plan, observe) {
         const aud = "a".repeat(64);
         const albArn = "arn:aws:elasticloadbalancing:us-west-2:123456789012:loadbalancer/app/erga/0123456789abcdef";
         const hours = plan.frontHours == null ? {} : { hours: plan.frontHours };
@@ -414,18 +417,18 @@ defineOracle<
                   : plan.waysKind === "mixedGoogleSso"
                     ? ["google", "sso"]
                     : [];
-        const rules =
-          plan.rulesKind === "none"
-            ? []
-            : plan.rulesKind === "oneWorkspace"
-              ? [{ kind: "workspace" as const, value: "example.org" }]
-              : plan.rulesKind === "oneGithubOrg"
-                ? [{ kind: "github_org" as const, value: "acme" }]
-                : [
-                    { kind: "workspace" as const, value: "example.org" },
-                    { kind: "workspace" as const, value: "example.net" },
-                  ];
-        const f = { ways, rules, anyoneSignIn: plan.anyoneSignIn };
+        // The group the conditions read, as a server with that rule and that group gives it (usernameFacts): the one
+        // group, only while the rule that is set is group; with single sign-on, never.
+        const sso = plan.waysKind === "ssoOnly";
+        const server = makeHttpsApp({ signInMode: sso ? "gate" : "oauth" });
+        const root = { login: "root", admin: true };
+        if (plan.groupKind === "workspace") await server.dir.rules.set(root, { kind: "workspace", value: "example.org" });
+        if (plan.groupKind === "githubOrg") await server.dir.rules.set(root, { kind: "github_org", value: "acme" });
+        if (sso) await server.dir.config.set(root, "sign_in", plan.signIn);
+        else await server.dir.setSignIn(root, plan.signIn);
+        const { group } = await usernameFacts(server.platform);
+        const f = { ways, group: group && { kind: group.kind, value: group.value } };
+        observe("facts", { group: f.group });
         const reason = whyNot(plan.usernameRule, f);
         const eff = ruleNow(plan.usernameRule, f);
         const prov = ways[0] ?? "github";
@@ -442,6 +445,13 @@ defineOracle<
                 ...(plan.inGroup ? { groups: ["workspace:example.org"] } : {}),
               };
         const name = assigned(plan.usernameRule, f, vouched);
+        // With single sign-on a group says nothing of a username (no server's facts have one there: usernameFacts).
+        if (
+          sso &&
+          name !== null &&
+          assigned(plan.usernameRule, { ways, group: { kind: "workspace", value: "other.example" } }, vouched) !== name
+        )
+          throw new Error("assigned read a group with single sign-on");
         observe("reach", name !== null ? "username-assigned" : "username-null");
         const reasonTextOk =
           reason === null ||
@@ -449,10 +459,10 @@ defineOracle<
             (plan.waysKind !== "ssoOnly" || plan.usernameRule !== "github" || reason.includes("single sign-on")) &&
             (plan.usernameRule !== "email" ||
               plan.waysKind === "ssoOnly" ||
-              ((plan.rulesKind !== "none" || reason.includes("no group rule")) &&
-                (plan.rulesKind !== "oneGithubOrg" || reason.includes("GitHub organization")) &&
-                (plan.rulesKind !== "twoWorkspaces" || reason.includes("2 group rules")) &&
-                (!plan.anyoneSignIn || reason.includes("Anyone can sign in")))));
+              (f.group
+                ? (f.group.kind === "workspace" || reason.includes("the group is a GitHub organization")) &&
+                  !reason.includes("isn't limited to one group")
+                : reason.includes("sign-in isn't limited to one group") && !reason.includes("GitHub organization"))));
         observe("usernames", {
           reasonNull: reason === null,
           reasonTextOk,
@@ -496,14 +506,20 @@ defineOracle<
       plan.usernameRule === "choose" ||
       (plan.usernameRule === "github" && plan.waysKind === "githubOnly") ||
       (plan.usernameRule === "email" &&
-        (plan.waysKind === "ssoOnly" || (plan.waysKind === "googleOnly" && plan.rulesKind === "oneWorkspace" && !plan.anyoneSignIn)));
+        (plan.waysKind === "ssoOnly" || (plan.waysKind === "googleOnly" && plan.signIn === "group" && plan.groupKind === "workspace")));
+    const expectedGroup =
+      plan.waysKind === "ssoOnly" || plan.signIn !== "group" || plan.groupKind === "none"
+        ? null
+        : plan.groupKind === "workspace"
+          ? { kind: "workspace", value: "example.org" }
+          : { kind: "github_org", value: "acme" };
     let expectedAssigned: string | null = null;
     if (reasonNull && plan.usernameRule === "github") expectedAssigned = "ada-l";
     else if (reasonNull && plan.usernameRule === "email" && plan.verified) {
       if (plan.waysKind === "ssoOnly") expectedAssigned = "ada-l";
       else if (plan.waysKind === "googleOnly" && plan.inGroup && plan.domainMatch) expectedAssigned = "ada-l";
     }
-    return { modeThrows, expectedMode, expectedDays, expectedReasonNull: reasonNull, expectedAssigned };
+    return { modeThrows, expectedMode, expectedDays, expectedReasonNull: reasonNull, expectedAssigned, expectedGroup };
   },
   check: (_plan, trace, expected) => {
     const m = trace.find((o) => o.checkpoint === "mode")?.value as Record<string, any>;
@@ -514,6 +530,9 @@ defineOracle<
       differs("identity.mode-usernames", "mode.summary", m?.summary, expected.expectedMode) ??
       differs("identity.mode-usernames", "mode.nullAccess", m?.nullAccess, false) ??
       differs("identity.mode-usernames", "mode.days", m?.days, expected.expectedDays) ??
+      differs("identity.mode-usernames", "facts.group", trace.find((o) => o.checkpoint === "facts")?.value, {
+        group: expected.expectedGroup,
+      }) ??
       differs("identity.mode-usernames", "usernames.reasonNull", u?.reasonNull, expected.expectedReasonNull) ??
       differs("identity.mode-usernames", "usernames.reasonTextOk", u?.reasonTextOk, true) ??
       differs("identity.mode-usernames", "usernames.effMatches", u?.effMatches, true) ??
@@ -532,6 +551,14 @@ defineOracle<
         if (u) (u.value as any).reasonNull = true;
         return trace;
       },
+    },
+    {
+      // A Workspace is set there, and the listed people sign in: it is not the one way in.
+      name: "catches the group counted while another sign-in rule is set",
+      law: "identity.mode-usernames",
+      history: "bad-oidc-label-41",
+      corrupt: (trace) =>
+        trace.map((o) => (o.checkpoint === "facts" ? { ...o, value: { group: { kind: "workspace", value: "example.org" } } } : o)),
     },
     {
       name: "catches retired GATE_KEY without SSO failing open as oauth",

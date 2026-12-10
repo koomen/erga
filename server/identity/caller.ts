@@ -161,12 +161,13 @@ export function signedOutAt(platform: Pick<Platform, "signIn">, url?: URL): stri
   return `${SIGNED_OUT_AT}?end`;
 }
 
-/** Whether an access rule reads this provider's groups: then its sign-in asks for them. */
+/** Whether the group that decides who signs in is of this provider's kind: then its sign-in asks for its groups. */
 export async function wantsGroups(platform: Pick<Platform, "directory">, provider: Provider): Promise<boolean> {
   const kind = SIGN_IN_PROVIDERS[provider].groups?.kind;
   if (!kind) return false;
   try {
-    return (await platform.directory.rules.all()).some((r) => r.kind == kind);
+    const dir = platform.directory;
+    return (await dir.signIn()) == "group" && (await dir.rules.all()).some((r) => r.kind == kind);
   } catch {
     return false;
   }

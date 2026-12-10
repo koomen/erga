@@ -524,6 +524,18 @@ export class Participants<S extends TabSocket = TabSocket> {
    * ("revoked"), detaching them from the room right away without opening a closed document. Returns how many closed.
    */
   evict(login: string, grant?: string): number {
+    return this.closeTabs(login, grant, 4403, "revoked");
+  }
+
+  /**
+   * As evict, but to come back (1013): the directory didn't answer whether they may still read it
+   * (worker/objects/room-socket-queue.ts). The page reconnects, and is let in again as it may then.
+   */
+  recheck(login: string, grant?: string): number {
+    return this.closeTabs(login, grant, 1013, "can't check access now");
+  }
+
+  private closeTabs(login: string, grant: string | undefined, code: number, reason: string): number {
     const who = login.toLowerCase();
     let count = 0;
     for (const socket of this.sockets.all()) {
@@ -531,7 +543,7 @@ export class Participants<S extends TabSocket = TabSocket> {
       if (!tab || (tab.who?.login ?? tab.person.id).toLowerCase() != who) continue;
       if (grant != null && tab.grant != grant) continue;
       this.closed(socket);
-      quietly(() => socket.close(4403, "revoked"));
+      quietly(() => socket.close(code, reason));
       count++;
     }
     return count;

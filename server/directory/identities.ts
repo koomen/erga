@@ -140,6 +140,9 @@ const fromRow = (r: Row): Identity => ({
 });
 
 export class Identities {
+  /** Told the stored row of the setting sign_in each time `find` reads it with an identity (the directory remembers it: ServerConfig.remember). */
+  signInRead: (stored: string | null) => void = () => {};
+
   constructor(
     private sql: Sql,
     private users: Users
@@ -148,7 +151,9 @@ export class Identities {
   /**
    * The identity a provider's subject id is, if any account has it, together with the account's live `users` row read
    * in the same query. Hydrates `Users`'s cache with the live row (evicting stale access when `sessions`, `role` or
-   * `access` moved) so a sign-out and a role's change take effect at once everywhere with no extra query.
+   * `access` moved) so a sign-out and a role's change take effect at once everywhere with no extra query. The stored
+   * row of the setting sign_in comes in the same query (signInRead): whether the account may sign in is asked next,
+   * with no query more for a listed person, and another isolate's change of the rule counts at once.
    */
   async find(provider: SignInProvider, subject: string): Promise<(Identity & { sessionsEnded: number }) | null> {
     const [row] = await this.sql.all<
@@ -163,17 +168,20 @@ export class Identities {
         u_last_seen?: number | null;
         u_avatar?: string | null;
         u_sessions?: number | null;
+        sign_in: string | null;
       }
     >(
       `SELECT i.*, u.login AS u_login, u.name AS u_name, u.role AS u_role, u.access AS u_access,
          u.created AS u_created, u.added_by AS u_added_by, u.added_via AS u_added_via,
-         u.last_seen AS u_last_seen, u.avatar AS u_avatar, u.sessions AS u_sessions
+         u.last_seen AS u_last_seen, u.avatar AS u_avatar, u.sessions AS u_sessions,
+         (SELECT c.value FROM server_config c WHERE c.key = 'sign_in') AS sign_in
        FROM identities i LEFT JOIN users u ON u.login = i.login
        WHERE i.provider = ?1 AND i.subject = ?2`,
       provider,
       subject
     );
     if (!row) return null;
+    this.signInRead(row.sign_in);
     const sessionsEnded = Number(row.u_sessions ?? 0);
     if (row.u_login != null && row.u_role != null && row.u_created != null) {
       this.users.rememberRow({

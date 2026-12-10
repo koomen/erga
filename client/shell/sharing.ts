@@ -15,8 +15,8 @@ export function mountSharing(shell: Shell) {
   const sharingAnyone = $("sharing-anyone") as HTMLSelectElement;
   const shareAt = !!document.querySelector('meta[name="erga-share"]');
   if (document.querySelector('meta[name="erga-gated"]')) {
-    const label = document.querySelector('label[for="sharing-anyone"]');
-    if (label) label.textContent = "Anyone who can sign in to this server, with the link";
+    const sub = document.querySelector('label[for="sharing-anyone"] + small');
+    if (sub) sub.textContent = "Anyone who can sign in to this server, at the document's address";
   }
   if (!shareAt) {
     shareBtn.setAttribute("aria-disabled", "true");
@@ -29,11 +29,19 @@ export function mountSharing(shell: Shell) {
     people: $("sharing-list"),
     add: $("sharing-add") as HTMLFormElement,
     anyone: sharingAnyone,
+    anyoneSays: sharingAnyone.closest(".sharing-anyone")!.querySelector(".who small")!,
+    links: $("sharing-links"),
     status: $("sharing-status"),
     shown: () => !sharing.hidden,
-    look: { row: "share-grid", role: "role", remove: { className: "remove", innerHTML: "×" }, color: colorFor },
+    look: {
+      row: "share-grid",
+      link: "share-grid sharing-link",
+      role: "role",
+      remove: { className: "remove", innerHTML: "×" },
+      color: colorFor,
+    },
     link(publicSharing) {
-      // With public sharing off the server shares with nobody by link: the row keeps only Copy link.
+      // With link sharing off the server shares with nobody by link: the address's row goes (Copy doc link stays).
       sharingAnyone.closest(".sharing-anyone")!.classList.toggle("no-link", !publicSharing);
     },
   });

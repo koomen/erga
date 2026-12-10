@@ -380,15 +380,19 @@ export async function checkSettingsActivityListsDirectoryHardening(): Promise<st
   if (Object.keys(deployedSettings({ max_file_mb: undefined })).length !== 0) return fail("deployedSettings skips undefined");
   if (!errMsg(() => deployedSettings({ max_file_mb: -1 }))?.msg.includes("the deploy fixes max_file_mb"))
     return fail("deployedSettings wraps parse error");
+  // Retired keys an older deploy still carries (anyone_access, anyone_sign_in) are ignored: none sets who can sign in.
+  const withRetired = parseDefaults(JSON.stringify({ retired_key: 1, anyone_access: "write", anyone_sign_in: true, max_file_mb: 50 }));
   if (
     Object.keys(parseDefaults(undefined)).length !== 0 ||
     !errMsg(() => parseDefaults("{bad")) ||
     !errMsg(() => parseDefaults("[]")) ||
-    parseDefaults(JSON.stringify({ retired_key: 1, anyone_access: "write", max_file_mb: 50 })).anyone_sign_in !== true ||
-    parseDefaults(JSON.stringify({ anyone_access: "public" })).anyone_sign_in !== false ||
-    parseDefaults(JSON.stringify({ anyone_access: "write", anyone_sign_in: false })).anyone_sign_in !== false
+    Object.keys(withRetired).join(",") !== "max_file_mb" ||
+    withRetired.max_file_mb !== 50 ||
+    Object.keys(parseDefaults(JSON.stringify({ anyone_access: "public" }))).length !== 0 ||
+    parseDefaults(JSON.stringify({ anyone_access: "write", sign_in: " People " })).sign_in !== "people" ||
+    !errMsg(() => parseDefaults(JSON.stringify({ sign_in: "everyone" })))?.msg.includes("must be one of: anyone, group, people")
   )
-    return fail("parseDefaults migration & validation");
+    return fail("parseDefaults retired keys & validation");
 
   // ServerConfig full lifecycle: locked, ofRow, entry, list, set, reset, TTL cache + forget, history, record, changed error swallow, Interleaved retry
   let failChangedOnce = true;
@@ -444,6 +448,45 @@ export async function checkSettingsActivityListsDirectoryHardening(): Promise<st
     await sql.run("UPDATE server_config SET value = '{bad' WHERE key = 'max_project_gb'");
     now += 10_000;
     if ((await cfg.get("max_project_gb")) !== 20) return fail("corrupt config row falls back to default at 10000ms");
+
+    // remember(): a stored row that another query just read answers get() with no query (the database has no sign_in
+    // row: people), for under 10s and only while the table was not read later; fresh asks the database; a locked key
+    // keeps the deploy's value; a corrupt or missing row is the default; set(), reset() and forget() drop it
+    cfg.remember("sign_in", '"anyone"');
+    if ((await cfg.get("sign_in")) !== "anyone") return fail("config.remember answers get");
+    if ((await cfg.get("sign_in", { fresh: true })) !== "people")
+      return fail("config.get fresh asks the database, not what was remembered");
+    cfg.remember("sign_in", '"anyone"');
+    now += 9_999;
+    if ((await cfg.get("sign_in")) !== "anyone") return fail("config.remember holds at 9999ms");
+    now += 1;
+    if ((await cfg.get("sign_in")) !== "people") return fail("config.remember is over at 10000ms");
+    cfg.remember("sign_in", '"group"');
+    now += 1;
+    await cfg.get("max_project_gb", { fresh: true });
+    if ((await cfg.get("sign_in")) !== "people") return fail("a table read later than the remembered row answers");
+    for (const drop of [() => cfg.forget(), () => cfg.set(admin, "max_project_gb", 21), () => cfg.reset(admin, "max_project_gb")]) {
+      cfg.remember("sign_in", '"group"');
+      if ((await cfg.get("sign_in")) !== "group") return fail("config.remember answers get again");
+      await drop();
+      if ((await cfg.get("sign_in")) !== "people") return fail("forget/set/reset drop the remembered row");
+    }
+    cfg.remember("max_file_mb", "10");
+    cfg.remember("sign_in", "{bad");
+    if ((await cfg.get("max_file_mb")) !== 250 || (await cfg.get("sign_in")) !== "people")
+      return fail("a remembered row of a locked key, or a corrupt one, is the deploy's value or the default");
+    cfg.remember("sign_in", null);
+    if ((await cfg.get("sign_in")) !== "people") return fail("a remembered missing row is the default");
+    // (Also of a setting that takes null for a value: no row is its default, never null.)
+    cfg.remember("delete_docs_after_hours", null);
+    if ((await cfg.get("delete_docs_after_hours")) !== 24)
+      return fail("a remembered missing row of a setting that takes null is the default");
+    // sign_in takes only its three rules, in any case: anything else is refused as a setting's value is
+    if ((await asyncErr(() => cfg.set(admin, "sign_in", 5)))?.msg !== "sign_in must be one of: anyone, group, people.")
+      return fail("sign_in refuses a number as a setting does");
+    if ((await cfg.set(admin, "sign_in", " Group ")).value !== "group") return fail("sign_in takes a rule in any case");
+    await cfg.reset(admin, "sign_in");
+    cfg.forget();
   } finally {
     Date.now = origNow;
   }

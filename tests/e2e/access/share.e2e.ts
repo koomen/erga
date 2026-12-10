@@ -4,7 +4,7 @@
 // the document; a viewer only looks, also in the room; an editor edits, with Share off; access taken away closes the
 // open editor; Ada asks for access; the owner shares from the documents list and its Share dialog. A reader has
 // their agent in the viewer. The rules of access are checked with requests (`?user=`), the dialogs on the page.
-// The second journey is the admin's switch "Users can share content publicly", on a server of this file's own: it
+// The second journey is the admin's switch "Users can share via link", on a server of this file's own: it
 // changes the whole server. With it off, anyone with the link is everyone who can sign in.
 import { framed, pagesFetch } from "../helpers/pages-fetch";
 import { agentClosed, expect, journey, servers, test, until, type Page } from "../helpers/fixtures";
@@ -444,7 +444,7 @@ journey("an owner shares a document with a reader", () => {
   });
 });
 
-journey("the Access page's Everyone else: users can share publicly, and Anyone can sign in", () => {
+journey("the Access page: users can share publicly, and who can sign in", () => {
   let page: Page;
   const root = own?.root;
   let open: Awaited<ReturnType<typeof newDoc>>, closed: Awaited<ReturnType<typeof newDoc>>;
@@ -473,21 +473,33 @@ journey("the Access page's Everyone else: users can share publicly, and Anyone c
       const box = document.getElementById("public-sharing") as HTMLInputElement;
       return `${box.checked ? "on" : "off"}${box.disabled ? ", disabled" : ""}`;
     });
-  /** Flips the switch on the Access page with the Space key, as the admin does; turning it on asks first. */
+  /** The question before link sharing goes off (a dialog of the page's own), as it shows; "" while there is none. */
+  const offAsked = () => page.evaluate(() => (document.querySelector("dialog.proceed[open]") as HTMLElement | null)?.innerText ?? "");
+  /**
+   * Flips the switch on the Access page with the Space key, as the admin does; turning it on asks first (a confirm),
+   * and turning it off asks in the page's dialog, where Tab and Enter take "Turn off and delete links".
+   */
   const setPublic = async (on: boolean) => {
     expect(await shown()).toBe(on ? "off" : "on");
     // (No Save button: the switch saves as it changes, and the save mark says so.)
     await page.focus("#public-sharing");
     await page.keyboard.press("Space");
+    if (!on) {
+      await soon(offAsked).toContain("Turn off link sharing?");
+      await page.keyboard.press("Tab");
+      await page.keyboard.press("Enter");
+    }
     await soon(shown).toBe(on ? "on" : "off");
     await saved(`public sharing ${on ? "on" : "off"}`);
   };
-  /** Flips the Anyone can sign in switch on the Access page with the Space key. */
-  const setAnyoneSignIn = async (on: boolean) => {
-    await page.focus("#anyone-sign-in");
-    await page.keyboard.press("Space");
-    await soon(() => page.isChecked("#anyone-sign-in")).toBe(on);
-    await saved(`Anyone can sign in ${on ? "on" : "off"}`);
+  /** The option of Sign-in that is chosen. */
+  const rule = () => page.$eval('input[name="sign-in"]:checked', (r) => (r as HTMLInputElement).value);
+  /** Moves Sign-in's choice with an arrow key, from the chosen option; it saves by itself. */
+  const moveRule = async (key: "ArrowUp" | "ArrowDown", to: string) => {
+    await page.focus('input[name="sign-in"]:checked');
+    await page.keyboard.press(key);
+    await soon(rule).toBe(to);
+    await saved(`Sign-in: ${to}`);
   };
 
   test("on: a document shared with anyone with the link opens for people who are not signed in; off: it opens for nobody by the link, but the share is kept", async ({
@@ -500,21 +512,27 @@ journey("the Access page's Everyone else: users can share publicly, and Anyone c
     expect(await stranger(open.address)).toBe(200);
     expect(await signedIn(open.address)).toBe(200);
     await access();
-    // The three sections, with Pete's words under each heading; the published sites have no control.
+    // The three sections: Sign-in, one choice of three; the admins; and what users can share.
     expect(await page.$$eval("main h3, main .lede", (els) => els.map((e) => e.textContent))).toEqual([
-      "Groups",
-      "Grant access to everyone in your github or google workspace",
-      "Users",
-      "Grant access to specific users",
-      "Everyone else",
-      "The general public",
+      "Sign-in",
+      "Admins",
+      "Admins can always sign in",
+      "Sharing",
+    ]);
+    expect(await page.$$eval("section.signin .choice-head", (ls) => ls.map((l) => (l as HTMLElement).innerText))).toEqual([
+      "Let anyone sign in",
+      "Only people in this group",
+      "Only these people",
     ]);
     expect(await page.$$eval("section.everyone li.setting", (ls) => ls.map((l) => (l as HTMLElement).innerText.split("\n")[0]))).toEqual([
-      "Anyone can sign in",
-      "Users can share publicly",
-      "Published sites",
+      "Users can share via link",
     ]);
-    expect(await page.innerText("section.everyone li.setting:last-child .value")).toBe("Always public");
+    // No line between the page's rows.
+    expect(
+      await page.$$eval("main ol.rows > li", (ls) =>
+        ls.every((l) => getComputedStyle(l).borderBottomWidth == "0px" && getComputedStyle(l).borderTopWidth == "0px")
+      )
+    ).toBe(true);
     // The current user's "you" badge stays clear of the Last seen column even with the agent panel open.
     expect(
       await page.evaluate(() => {
@@ -541,17 +559,94 @@ journey("the Access page's Everyone else: users can share publicly, and Anyone c
     await page.keyboard.press("Escape");
     await access();
     await setPublic(true);
-    expect(await asked()).toContain("Let users share content publicly?");
+    expect(await asked()).toContain("Let users share via link?");
     expect(await stranger(open.address)).toBe(200);
     expect(await signedIn(open.address)).toBe(200);
   });
 
-  test("Anyone can sign in switch toggles independently of public sharing", async () => {
-    expect(await page.isChecked("#anyone-sign-in")).toBe(false);
-    await setAnyoneSignIn(true);
+  test("a share link opens the document for whoever opens it signed in, and it is theirs at its own address from then on; a link that is none says so in place", async () => {
+    const made = await runTool<{ link: string }>(root, "share_document", { document: closed.id, login: "/s", role: "viewer" });
+    expect(made.status).toBe(200);
+    expect(await signedIn(closed.address)).toBe(403);
+    // Cy opens the link: the page sends its token and goes on to the document's own address, which has no token.
+    await page.goto((made.result?.link ?? "").replace("/s/#", `/s/?user=${cy}#`));
+    await page.waitForURL((u) => u.pathname == closed.address);
+    expect(page.url()).toBe(`${root}${closed.address}?user=${cy}`);
+    expect(await signedIn(closed.address)).toBe(200);
+    // A link that is none: the page says so, and offers no sign-in to someone who is signed in.
+    await page.goto(`${root}/s/?user=${cy}#not-a-link`);
+    await soon(() => page.textContent("#open-link")).toBe("That share link doesn't work: it was reset or turned off, or it isn't whole.");
+    expect(await page.isVisible("#open-link-sign-in")).toBe(false);
+    // The page took the token out of the address as it read it.
+    expect(page.url()).toBe(`${root}/s/?user=${cy}`);
+    await access();
+  });
+
+  test("the Share dialog's link row: the link's role, its address with Copy link, Reset link and No access that ask first; off, the admin is asked with the count, Cancel keeps it, and the dialog says links are off", async () => {
+    await page.goto(`${root}/documents`);
+    await page.click(`button.share[data-id="${closed.id}"]`);
+    const row = () =>
+      page.evaluate(() => {
+        const box = document.querySelector<HTMLElement>("#share .link-box")!;
+        const sel = document.querySelector<HTMLSelectElement>('#share select[aria-label="Share link access"]')!;
+        return `${sel.value} | ${sel.parentElement!.querySelector("small")!.textContent} | ${box.hidden ? "no box" : box.querySelector(".link-url")!.textContent}`;
+      });
+    const hint = () => page.textContent("#share-hint");
+    // The link made by the last step, as its owner sees it.
+    const link = (await runTool<{ access: { link: string } }>(root, "ls", { document: closed.id })).result!.access.link;
+    await soon(row).toBe(`viewer | Must sign in to this server · requires the share link | ${link}`);
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+    await page.click("#share .link-act:text-is('Copy link')");
+    await soon(hint).toBe("Copied.");
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(link);
+    // Reset link asks first; Confirm reset makes a new link, and the old one opens nothing.
+    await page.click("#share .link-act:text-is('Reset link')");
+    expect([await hint(), await page.isVisible("#share .link-act:text-is('Confirm reset')")]).toEqual(["Old links stop working.", true]);
+    await page.click("#share .link-act:text-is('Confirm reset')");
+    await soon(hint).toBe("Link reset.");
+    const reset = await page.textContent("#share .link-url");
+    expect([reset != link, await page.isVisible("#share .link-act:text-is('Confirm reset')")]).toEqual([true, false]);
+    // No access asks first, as Reset link does, and the menu keeps the link's role until Confirm no access: then the
+    // link is gone. Can view again: a new link.
+    await page.selectOption('#share select[aria-label="Share link access"]', "none");
+    expect([
+      await hint(),
+      await page.isVisible("#share .link-act:text-is('Confirm no access')"),
+      await page.inputValue('#share select[aria-label="Share link access"]'),
+    ]).toEqual(["Turn the link off? It stops working for good.", true, "viewer"]);
+    await page.click("#share .link-act:text-is('Confirm no access')");
+    await soon(hint).toBe("Link invalidated.");
+    expect(await row()).toBe("none | Off | no box");
+    await page.selectOption('#share select[aria-label="Share link access"]', "commenter");
+    await soon(hint).toBe("Link created.");
+    await page.keyboard.press("Escape");
+    // Off: the admin is asked first, with how many links go; Cancel keeps the switch on.
+    await access();
+    await page.focus("#public-sharing");
+    await page.keyboard.press("Space");
+    await soon(offAsked).toContain("This deletes the one active share link immediately.");
+    await page.keyboard.press("Escape");
+    await soon(offAsked).toBe("");
+    expect(await shown()).toBe("on");
+    await setPublic(false);
+    // The dialog says so where the two rows were.
+    await page.goto(`${root}/documents`);
+    await page.click(`button.share[data-id="${closed.id}"]`);
+    await soon(() => page.isVisible("#share .link-off")).toBe(true);
+    expect(await page.textContent("#share .link-off")).toBe("Share links are turned off by an admin.");
+    expect([await page.isVisible("#share .anyone"), await page.isVisible("#share .link-box")]).toEqual([false, false]);
+    await page.keyboard.press("Escape");
+    await access();
+    await setPublic(true);
+  });
+
+  test("Sign-in's choice changes independently of public sharing", async () => {
+    // As a server starts: only the listed people. Down from the last option is the first: anyone.
+    expect(await rule()).toBe("people");
+    await moveRule("ArrowDown", "anyone");
     expect(await shown()).toBe("on");
     expect(await stranger(open.address)).toBe(200);
-    await setAnyoneSignIn(false);
+    await moveRule("ArrowUp", "people");
     expect(await shown()).toBe("on");
     expect(await stranger(open.address)).toBe(200);
   });
@@ -561,10 +656,10 @@ journey("the Access page's Everyone else: users can share publicly, and Anyone c
       rex = `${unique("rex")}@example.net`,
       kit = `${unique("kit")}@example.net`;
     const admin = <T = any>(name: string, args: Record<string, unknown>) => runTool<T>(root, name, args);
-    // Mo, a user by her own access; then a group's rule, so that not everyone may sign in (as local development lets).
+    // Mo, a listed person; then a group, so that not everyone may sign in (as local development lets while no group is set).
     const hers = await newDoc(root, await signIn(root, mo));
     expect((await admin("set_user", { action: "role", login: mo, role: "user" })).status).toBe(200);
-    const rule = await admin<{ id: number }>("set_access", { action: "add", kind: "workspace", value: "example.org", proceed: true });
+    const rule = await admin("set_access", { action: "group", kind: "workspace", value: "example.org", proceed: true });
     expect(rule.status).toBe(200);
     const card = async (at: string, who: string) => {
       await page.goto(`${root}${at}&user=${who}`);
@@ -599,7 +694,7 @@ journey("the Access page's Everyone else: users can share publicly, and Anyone c
     await firstSignIn(root, login, kit);
     expect((await getter(root)(`${mine.address}?user=${login}`)).status).toBe(200);
     await page.keyboard.press("Escape");
-    await admin("set_access", { action: "remove", id: rule.result!.id, proceed: true });
+    await admin("set_access", { action: "group", proceed: true });
   });
 
   // (Cut list, brought back.) The homepage project has no owner: only an owner shares.

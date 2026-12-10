@@ -84,6 +84,21 @@ const MAKES = [
   "• the documents' pages on example-pages.com: each document on a subdomain of its own",
 ];
 const COSTS = "It costs $5 a month: the Workers Paid plan.";
+/** The plan's lines of NEW that the command line alone gives. `opens`: where the setup page opens. */
+const lines = (opens: string) => [
+  ...MAKES.slice(1),
+  `• no sign-in yet: when the server runs, its setup page opens ${opens}. You set up GitHub or Google sign-in there, and you sign in: you become the admin`,
+  `• it tracks main of ${DEFAULT_REPO}: a deploy gives it that branch's newest commit`,
+  "• no deployer: no credential stays in the cloud, and you deploy each new release with bun erga deploy erga.example.com",
+  COSTS,
+];
+/** The plan of NEW before the sign-in to Cloudflare: it names no account. `own`: the user runs the command themselves. */
+const unsigned = (opens: string, own = "") => [
+  `The command is not signed in to Cloudflare yet, so it has checked nothing. The sign-in is its first step, and yours${own}.`,
+  "After the sign-in it checks the account and the address. If erga.example.com is free, it makes Erga there:",
+  ...lines(opens),
+];
+const OWN = ": this shell has no terminal (--remote), so you run the command in your own terminal";
 const TOKEN =
   "It needs a token for two Workers only (erga-example-com and erga-example-com-deployer), which you make on Cloudflare and paste on the server: on its";
 const ACCESS_STEPS =
@@ -430,7 +445,7 @@ export const NEW_SITUATIONS: Situation[] = [
   {
     name: "before the first look the command signs in to Cloudflare",
     args: NEW,
-    says: { missing: [], state: { at: "login" } },
+    says: { missing: [], state: { at: "login" }, checks: [], plan: unsigned("in your browser") },
   },
   {
     name: "a login that failed says why",
@@ -506,11 +521,35 @@ export const NEW_SITUATIONS: Situation[] = [
     says: { state: { at: "terminal" } },
   },
   {
+    name: "--remote, no terminal, not signed in: a dry run says no check and no account, and the sign-in first, in the user's own terminal",
+    args: [...NEW, "--dry-run"],
+    remote: true,
+    says: { state: { at: "terminal" }, checks: [], plan: unsigned("from a link on your terminal", OWN) },
+  },
+  {
+    name: "the same with --account: nothing is checked yet, and the plan names no account",
+    args: [...NEW, "--account", "Example Org", "--dry-run"],
+    remote: true,
+    seen: { login: { ok: false, why: "Not logged in to Cloudflare: run `bunx cf auth login`." } },
+    says: { state: { at: "terminal" }, checks: [], plan: unsigned("from a link on your terminal", OWN) },
+  },
+  {
+    name: "--remote, signed in: the dry run says its checks, and the whole plan with the account",
+    args: [...NEW, "--account", "Example Org", "--dry-run"],
+    remote: true,
+    seen: CF,
+    says: {
+      state: { at: "build" },
+      checks: ["Signed in to Cloudflare", "The account Example Org holds example.com", "erga.example.com is free"],
+      plan: [MAKES[0], ...lines("from a link on your terminal")],
+    },
+  },
+  {
     name: "--remote with a terminal: the login runs there",
     args: NEW,
     remote: true,
     seen: { terminal: true },
-    says: { state: { at: "login" } },
+    says: { state: { at: "login" }, plan: unsigned("from a link on your terminal") },
   },
   {
     name: "--remote, no terminal: the build is the command's own step",
@@ -795,6 +834,18 @@ export const NEW_SITUATIONS: Situation[] = [
     args: NEW,
     seen: { ...RUNS, ...entry(), pagesAddress: { record: false, route: true, taken: null } },
     says: { state: { at: "pages" } },
+  },
+  {
+    name: "the plan for a pages' domain that lacks its route, on a server with no admin yet, names no admin",
+    args: NEW,
+    seen: { ...RUNS, ...entry(), pagesAddress: { record: true, route: false, taken: null } },
+    says: {
+      state: { at: "pages" },
+      move: [
+        "erga.example.com runs, with no admin yet:",
+        "• the documents' pages are on example-pages.com, and that domain has no route *.example-pages.com/* to the Worker erga-example-com: no page answers there. I make what it lacks",
+      ],
+    },
   },
   {
     name: "the pages' route goes to another Worker: the user removes it",

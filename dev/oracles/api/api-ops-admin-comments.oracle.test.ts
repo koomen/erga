@@ -11,12 +11,8 @@ import { memory } from "../../../tests/helpers/memory-sql.ts";
 import { ROOT, server } from "../../../tests/helpers/app.ts";
 import { defineOracle, differs, type OracleTarget, pass, violation } from "../index.ts";
 import { disposeServer } from "./fixtures.ts";
-import {
-  runAdminMemoryCheck,
-  runAdminSetSettingAndUsernamesChecks,
-  runAdminSettingsDeepChecks,
-  runAdminSignInPeopleAccessChecks,
-} from "./ops-admin-checks.ts";
+import { runAdminSetSettingAndUsernamesChecks, runAdminSettingsDeepChecks } from "./ops-admin-checks.ts";
+import { runAdminMemoryCheck, runAdminSignInPeopleAccessChecks, runAdminSsoRuleChecks } from "./ops-admin-people-checks.ts";
 import { runCommentsDeepChecks, runFeedbackDeepChecks } from "./ops-comments-feedback-checks.ts";
 import { runDeploysDeepChecks, runPublishingDeepChecks, withFastPublishClock } from "./ops-deploys-pub-checks.ts";
 
@@ -48,9 +44,9 @@ function callerFor(s: ReturnType<typeof server>, login: string, admin: boolean, 
 
 const AdminCaseSchema = Schema.Struct({
   kind: Schema.Literals([
-    "reset_anyone_sign_in_source_default",
+    "reset_sign_in_source_default",
     "reset_public_sharing_source_default",
-    "reset_anyone_sign_in_keeps_public_sharing",
+    "reset_sign_in_keeps_public_sharing",
     "reset_regular_setting_and_string_number",
     "settings_read_and_changes_limit_zero",
     "analytics_read_and_limit_zero",
@@ -63,12 +59,12 @@ type AdminCase = typeof AdminCaseSchema.Type;
 
 function modelAdmin(c: AdminCase) {
   switch (c.kind) {
-    case "reset_anyone_sign_in_source_default":
-      return { key: "anyone_sign_in", source: "default", value: false };
+    case "reset_sign_in_source_default":
+      return { key: "sign_in", source: "default", value: "people" };
     case "reset_public_sharing_source_default":
       return { key: "public_sharing", source: "default", value: true };
-    case "reset_anyone_sign_in_keeps_public_sharing":
-      return { source: "default", value: false, publicSharing: true };
+    case "reset_sign_in_keeps_public_sharing":
+      return { source: "default", value: "people", publicSharing: true };
     case "reset_regular_setting_and_string_number":
       return { parsedValue: 48, resetSource: "default", missingValueStatus: 400 };
     case "settings_read_and_changes_limit_zero":
@@ -76,9 +72,36 @@ function modelAdmin(c: AdminCase) {
     case "analytics_read_and_limit_zero":
       return { hasDays: true, monotonic: true, len0: 1, len1: 1 };
     case "set_user_lifecycle_and_validation":
-      return { badAction: 400, missingLogin: 400, roleChanged: "admin", removeLogin: 400 };
+      return {
+        badAction: 400,
+        missingLogin: 400,
+        roleChanged: "admin",
+        removeAdmin: 403,
+        listedAfterDemote: true,
+        removeLogin: 200,
+        listedAfterRemove: false,
+        maySignInAfterRemove: false,
+        removeUnknown: 404,
+        removeNothing: 400,
+      };
     case "set_access_lifecycle_and_validation":
-      return { badAction: 400, badPublic: 400, badAnyone: 400, ruleAdded: true, ruleRemoved: true, anyoneOn: true, publicOff: false };
+      return {
+        badAction: [400, "action: sign_in, group or public."],
+        retiredActions: [400, 400, 400],
+        badPublic: 400,
+        badRule: [400, 400],
+        badGroup: [400, 403],
+        groupSet: true,
+        groupReplaced: [{ kind: "workspace", value: "example.com" }, 1],
+        groupSame: true,
+        groupCleared: [{ group: null }, null, 0],
+        signIn: [
+          { signIn: "group", before: "people" },
+          { signIn: "anyone", before: "group" },
+          { signIn: "people", before: "anyone" },
+        ],
+        publicOff: false,
+      };
     case "people_read_and_non_admin_403":
       return { hasAda: true, hasNote: true, nonAdminStatus: 403 };
   }
@@ -88,15 +111,15 @@ const realAdminTarget: OracleTarget<AdminCase> = {
   name: "real",
   kind: "real",
   async drive(c, observe) {
-    if (c.kind === "reset_anyone_sign_in_keeps_public_sharing") {
+    if (c.kind === "reset_sign_in_keeps_public_sharing") {
       const dir = new Directory(memory(), { admins: ["ada"] });
       await dir.users.signedIn("ada", "Ada", { create: true });
       const ada: Caller = { dir, who: { login: "ada", admin: true }, name: "Ada", origin: ROOT };
-      await runOperation(op("set_setting"), { key: "anyone_sign_in", value: true }, ada);
+      await runOperation(op("set_setting"), { key: "sign_in", value: "anyone" }, ada);
       await runOperation(op("set_setting"), { key: "public_sharing", value: true }, ada);
-      const out = (await runOperation(op("set_setting"), { key: "anyone_sign_in", reset: true }, ada)) as {
+      const out = (await runOperation(op("set_setting"), { key: "sign_in", reset: true }, ada)) as {
         source: string;
-        value: boolean;
+        value: string;
       };
       observe("res", { source: out.source, value: out.value, publicSharing: await dir.sharing() });
       return;
@@ -110,12 +133,12 @@ const realAdminTarget: OracleTarget<AdminCase> = {
       const bob = callerFor(s, "bob", false);
 
       switch (c.kind) {
-        case "reset_anyone_sign_in_source_default": {
-          await runOperation(op("set_setting"), { key: "anyone_sign_in", value: true }, ada);
-          const out = (await runOperation(op("set_setting"), { key: "anyone_sign_in", reset: true }, ada)) as {
+        case "reset_sign_in_source_default": {
+          await runOperation(op("set_setting"), { key: "sign_in", value: "anyone" }, ada);
+          const out = (await runOperation(op("set_setting"), { key: "sign_in", reset: true }, ada)) as {
             key: string;
             source: string;
-            value: boolean;
+            value: string;
           };
           observe("res", { key: out.key, source: out.source, value: out.value });
           return;
@@ -181,33 +204,86 @@ const realAdminTarget: OracleTarget<AdminCase> = {
           const bad = await safe(() => runOperation(op("set_user"), { action: "bogus", login: "bob" }, ada));
           const miss = await safe(() => runOperation(op("set_user"), { action: "role", role: "user" }, ada));
           const ch = (await runOperation(op("set_user"), { action: "role", login: "bob", role: "admin" }, ada)) as { role: string };
-          // Remove deletes a waiting invite only: no operation removes a user.
+          const status = (r: { ok: boolean; status?: number | null }) => (r.ok ? 200 : r.status);
+          const listed = async () =>
+            ((await runOperation(op("people"), {}, ada)) as { users: { login?: string }[] }).users.some((u) => u.login == "bob");
+          // Remove with a login takes a user off the list of people who can sign in: never an admin, who can always.
+          const rmAdmin = await safe(() => runOperation(op("set_user"), { action: "remove", login: "bob" }, ada));
+          await runOperation(op("set_user"), { action: "role", login: "bob", role: "user" }, ada);
+          const listedAfterDemote = await listed();
           const rm = await safe(() => runOperation(op("set_user"), { action: "remove", login: "bob" }, ada));
+          const rmUnknown = await safe(() => runOperation(op("set_user"), { action: "remove", login: "nobody" }, ada));
+          // (With neither a login nor a person there is nothing to remove.)
+          const rmNothing = await safe(() => runOperation(op("set_user"), { action: "remove" }, ada));
           observe("res", {
-            badAction: bad.ok ? 200 : bad.status,
-            missingLogin: miss.ok ? 200 : miss.status,
+            badAction: status(bad),
+            missingLogin: status(miss),
             roleChanged: ch.role,
-            removeLogin: rm.ok ? 200 : rm.status,
+            removeAdmin: status(rmAdmin),
+            listedAfterDemote,
+            removeLogin: status(rm),
+            listedAfterRemove: await listed(),
+            // The rule is people (as a server starts): off the list, bob can't sign in any more.
+            maySignInAfterRemove: await s.dir.maySignIn((await s.dir.users.get("bob", { fresh: true }))!, { fresh: true }),
+            removeUnknown: status(rmUnknown),
+            removeNothing: status(rmNothing),
           });
           return;
         }
         case "set_access_lifecycle_and_validation": {
           const bad = await safe(() => runOperation(op("set_access"), { action: "bogus" }, ada));
           const badPub = await safe(() => runOperation(op("set_access"), { action: "public", on: "yes" }, ada));
-          const badAny = await safe(() => runOperation(op("set_access"), { action: "anyone", on: "yes" }, ada));
-          const added = (await runOperation(op("set_access"), { action: "add", kind: "github_org", value: "example-org" }, ada)) as {
+          const status = (r: { ok: boolean; status?: number | null }) => (r.ok ? 200 : r.status);
+          const set = (args: Record<string, unknown>) => runOperation(op("set_access"), { ...args }, ada);
+          const people = async () => (await runOperation(op("people"), {}, ada)) as { group: { kind: string; value: string } | null };
+          const count = async () => (await s.dir.rules.all({ fresh: true })).length;
+          // The actions of before are no actions any more.
+          const retired = [
+            await safe(() => set({ action: "add", kind: "github_org", value: "example-org" })),
+            await safe(() => set({ action: "remove", id: 1 })),
+            await safe(() => set({ action: "anyone", on: true })),
+          ];
+          const badRule = [await safe(() => set({ action: "sign_in", rule: "everyone" })), await safe(() => set({ action: "sign_in" }))];
+          // A group needs a kind of group; a user never sets one.
+          const badGroup = [
+            await safe(() => set({ action: "group", value: "example-org" })),
+            await safe(() => runOperation(op("set_access"), { action: "group", kind: "github_org", value: "example-org" }, bob)),
+          ];
+          const first = (await set({ action: "group", kind: "github_org", value: "example-org" })) as {
             id: number;
+            kind: string;
+            value: string;
           };
-          const rm = await safe(() => runOperation(op("set_access"), { action: "remove", id: added.id }, ada));
-          const any = (await runOperation(op("set_access"), { action: "anyone", on: true }, ada)) as { anyoneSignIn: boolean };
-          const pub = (await runOperation(op("set_access"), { action: "public", on: false }, ada)) as { publicSharing: boolean };
+          const groupSet =
+            typeof first.id === "number" && first.kind == "github_org" && first.value == "example-org" && (await count()) == 1;
+          // One group at most: the next takes its place.
+          const second = (await set({ action: "group", kind: "workspace", value: "Example.COM" })) as {
+            id: number;
+            kind: string;
+            value: string;
+          };
+          const again = (await set({ action: "group", kind: "workspace", value: "example.com" })) as { id: number };
+          const groupReplaced = [(({ kind, value }) => ({ kind, value }))((await people()).group!), await count()];
+          // No value: no group.
+          const cleared = await set({ action: "group" });
+          const groupCleared = [cleared, (await people()).group, await count()];
+          const signIn = [];
+          for (const rule of ["group", "anyone", "people"]) {
+            const out = (await set({ action: "sign_in", rule })) as { signIn: string; before: string };
+            signIn.push({ signIn: out.signIn, before: out.before });
+          }
+          const pub = (await set({ action: "public", on: false })) as { publicSharing: boolean };
           observe("res", {
-            badAction: bad.ok ? 200 : bad.status,
-            badPublic: badPub.ok ? 200 : badPub.status,
-            badAnyone: badAny.ok ? 200 : badAny.status,
-            ruleAdded: typeof added.id === "number",
-            ruleRemoved: rm.ok,
-            anyoneOn: any.anyoneSignIn,
+            badAction: [status(bad), bad.ok ? "" : bad.message],
+            retiredActions: retired.map(status),
+            badPublic: status(badPub),
+            badRule: badRule.map(status),
+            badGroup: badGroup.map(status),
+            groupSet,
+            groupReplaced,
+            groupSame: again.id == second.id,
+            groupCleared,
+            signIn,
             publicOff: pub.publicSharing,
           });
           return;
@@ -235,7 +311,7 @@ defineOracle({
   law: {
     id: "ops-admin",
     statement:
-      "set_setting reset restores source:'default' (with anyone_sign_in independent of public_sharing) and coerces numeric strings; settings changelog and analytics pagination limit:0 is monotonic; set_user/set_access/people validate actions and enforce admin-only 403.",
+      "set_setting reset restores source:'default' (with sign_in, back to people, independent of public_sharing) and coerces numeric strings; settings changelog and analytics pagination limit:0 is monotonic; set_user remove takes a listed user (never an admin) off the list, so the rule people stops admitting them; set_access sets the one sign-in rule, sets one group in place of the group before it, clears it with no value, and has none of the retired actions; set_user/set_access/people validate actions and enforce admin-only 403.",
     authority: "server/operations/admin.ts",
   },
   arbitrary: Arbitrary.schema(AdminCaseSchema),
@@ -244,9 +320,9 @@ defineOracle({
     runs: 12,
     constructed: (
       [
-        "reset_anyone_sign_in_source_default",
+        "reset_sign_in_source_default",
         "reset_public_sharing_source_default",
-        "reset_anyone_sign_in_keeps_public_sharing",
+        "reset_sign_in_keeps_public_sharing",
         "reset_regular_setting_and_string_number",
         "settings_read_and_changes_limit_zero",
         "analytics_read_and_limit_zero",
@@ -257,9 +333,9 @@ defineOracle({
     ).map((kind) => ({ name: kind, enters: [kind], build: () => ({ kind }) })),
   },
   states: [
-    "reset_anyone_sign_in_source_default",
+    "reset_sign_in_source_default",
     "reset_public_sharing_source_default",
-    "reset_anyone_sign_in_keeps_public_sharing",
+    "reset_sign_in_keeps_public_sharing",
     "reset_regular_setting_and_string_number",
     "settings_read_and_changes_limit_zero",
     "analytics_read_and_limit_zero",
@@ -275,8 +351,8 @@ defineOracle({
     {
       name: "catches-reset-source-set",
       law: "ops-admin",
-      history: "reset_anyone_sign_in_source_default",
-      corrupt: (t) => t.map((o) => ({ ...o, value: { key: "anyone_sign_in", source: "set", value: false } })),
+      history: "reset_sign_in_source_default",
+      corrupt: (t) => t.map((o) => ({ ...o, value: { key: "sign_in", source: "set", value: "people" } })),
     },
   ],
   determinism: false,
@@ -288,7 +364,7 @@ defineOracle<"settings" | "set-setting" | "sign-in-people-access">({
   law: {
     id: "ops-admin-deep",
     statement:
-      "Admin operations cover settings changelog/usage/keys/usernames-inEffect/about, set_setting asks/ruleApplies/keepsUsernames/JSON-retry, clear_api_key, sign_in/set_sign_in gate+oauth, people filtering, analytics spans, and set_user/set_access validation.",
+      "Admin operations cover settings changelog/usage/keys/usernames-inEffect/about, set_setting asks/ruleApplies/keepsUsernames/JSON-retry, clear_api_key, sign_in/set_sign_in gate+oauth, people filtering, analytics spans, set_user/set_access validation, and single sign-on's refusal of the rule and the group.",
     authority: "server/operations/admin.ts",
   },
   histories: {
@@ -311,6 +387,7 @@ defineOracle<"settings" | "set-setting" | "sign-in-people-access">({
         else {
           await runAdminSignInPeopleAccessChecks();
           await runAdminMemoryCheck();
+          await runAdminSsoRuleChecks();
         }
         observe("res", { ok: true as const });
       },

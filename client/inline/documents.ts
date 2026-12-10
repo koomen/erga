@@ -81,11 +81,13 @@ export default function docs(c: DocsConfig): void {
     people: share.querySelector(".people")!,
     add: share.querySelector<HTMLFormElement>("form.add")!,
     anyone,
+    anyoneSays: share.querySelector("label[for=share-anyone] small")!,
+    links: share.querySelector(".links")!,
     status: document.getElementById("share-hint")!,
     shown: () => share.open,
-    look: { row: "", role: "", remove: { className: "act", innerHTML: c.close } },
+    look: { row: "", link: "anyone", role: "", remove: { className: "act", innerHTML: c.close } },
     link(publicSharing) {
-      // With public sharing off the server shares with nobody by link.
+      // With link sharing off the server shares with nobody by link.
       share.querySelector<HTMLElement>(".anyone")!.hidden = !publicSharing;
     },
   });

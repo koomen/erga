@@ -190,8 +190,10 @@ const typing = (row: Element) => {
 
 /** Whether row `r` comes before a row with sort `s` in `el`'s order. */
 const ahead = (el: HTMLElement, r: HTMLElement, s: number | string) => {
-  const a = r.dataset.sort ?? "";
-  const c = typeof s == "number" && a != "" && !Number.isNaN(Number(a)) ? Number(a) - s : a.localeCompare(String(s));
+  const a = r.dataset.sort ?? "",
+    t = String(s);
+  // (Text by its code units, as the server orders its lists: a waiting person's "~" comes after every login.)
+  const c = typeof s == "number" && a != "" && !Number.isNaN(Number(a)) ? Number(a) - s : a < t ? -1 : a > t ? 1 : 0;
   return el.dataset.liveOrder == "asc" ? c < 0 : c > 0;
 };
 

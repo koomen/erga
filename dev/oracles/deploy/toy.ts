@@ -378,7 +378,7 @@ export function toyKeepsOf(
     } else if (
       acc.emails.length === 1 &&
       !seenEmails.has(acc.emails[0]!) &&
-      !accounts.some((other) => other !== acc && (other.keeps === acc.emails[0] || (!other.sso && other.emails.includes(acc.emails[0]!))))
+      !accounts.some((other) => other !== acc && (other.keeps === acc.emails[0] || other.emails.includes(acc.emails[0]!)))
     ) {
       by[acc.login] = "verified";
       rows.push({ login: acc.login, email: acc.emails[0]! });

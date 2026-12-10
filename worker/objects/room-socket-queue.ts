@@ -3,8 +3,32 @@
 // The check runs when a socket sends (`message`) and before the room sends it new content (`sending`): a tab that only
 // reads sends nothing, and without the second it got every edit after its person was removed. No timer: an idle room
 // asks nothing.
+// The queue remembers whom it refused (a person, or one token of theirs): the page of a refused tab comes back (4403
+// reloads it), and the app lets it in on what one of its isolates remembers, a yes up to 10 s old. Such a person's
+// request is let in again only on a fresh yes (`admits`), asked then. The refusals are kept in the object's storage
+// (`refusals`): an object that sleeps and wakes, or restarts, within the isolates' memory still refuses. Each lasts
+// REFUSED_MS, the isolates' 10 s with a margin: after it, what the app says is fresh.
+// A check the directory doesn't answer (an error) fails closed: the person's tabs close to come back (`onUnsure`,
+// 1013), and are let in again as the app and this queue decide then. Not a pause: the room doesn't keep what it
+// would have sent, so a paused reader would miss edits; a tab that comes back gets the document whole. Not a refusal:
+// a reader who may read loses nothing but the reconnect. In `admits`, an error is a no.
 
 export const ROOM_CHECK_MS = 3_000;
+/** How long the room refuses someone it refused without asking again: more than an isolate remembers a yes (10 s). */
+export const REFUSED_MS = 30_000;
+
+/** Where the refusals are kept: the document object's storage, or memory (tests). Key: "u:<login>" or "g:<login>:<grant>". */
+export interface Refusals {
+  all(): [key: string, at: number][];
+  put(key: string, at: number): void;
+  drop(key: string): void;
+}
+
+/** Refusals kept in memory only. */
+export function memoryRefusals(): Refusals {
+  const m = new Map<string, number>();
+  return { all: () => [...m], put: (k, at) => void m.set(k, at), drop: (k) => void m.delete(k) };
+}
 
 export interface RoomTab {
   readonly grant?: string;
@@ -15,6 +39,9 @@ export interface RoomSocketQueueDeps {
   grantLive: (login: string, grantId: string, now: number) => Promise<boolean>;
   userAllowed: (login: string) => Promise<boolean>;
   onRevoked: (login: string, grantId?: string) => void;
+  /** The directory didn't answer for them: close their tabs (or the token's), to come back, with no refusal kept. */
+  onUnsure: (login: string, grantId?: string) => void;
+  refusals: Refusals;
   now?: () => number;
 }
 
@@ -34,10 +61,35 @@ export class RoomSocketQueue<S extends object> {
   /** Marks sockets evicted synchronously and clears cached check timestamps for `login` (or `grant`). */
   markEvicted(login: string, grant: string | undefined, sockets: Iterable<S>): void {
     const who = login.toLowerCase();
+    this.deps.refusals.put(grant != null ? `g:${who}:${grant}` : `u:${who}`, this.now());
     for (const ws of sockets) this.revoked.add(ws);
     for (const k of [...this.checkedAt.keys()]) {
       if (grant != null ? k == `g:${who}:${grant}` : k == `u:${who}` || k.startsWith(`g:${who}:`)) this.checkedAt.delete(k);
     }
+  }
+
+  /**
+   * Whether a request of `login` (with the token `grant`) may come in, as the app let it: yes, unless the room refused
+   * them, the person or this token. Then the directory is asked now, and a yes ends the refusal.
+   */
+  async admits(login: string, grant?: string): Promise<boolean> {
+    const who = login.toLowerCase();
+    const person = `u:${who}`,
+      token = grant ? `g:${who}:${grant}` : null;
+    const now = this.now();
+    // (Those past REFUSED_MS go: the app's yes is fresh by then.)
+    const refused = new Set<string>();
+    for (const [k, at] of this.deps.refusals.all())
+      if (now - at < REFUSED_MS) refused.add(k);
+      else this.deps.refusals.drop(k);
+    if (!refused.has(person) && !(token && refused.has(token))) return true;
+    const yes =
+      (!grant || (await this.deps.grantLive(who, grant, now).catch(() => false))) && (await this.deps.userAllowed(who).catch(() => false));
+    if (!yes) return false;
+    this.deps.refusals.drop(person);
+    if (token) this.deps.refusals.drop(token);
+    this.checkedAt.set(token ?? person, now);
+    return true;
   }
 
   /** Runs `work` strictly in FIFO arrival order for `ws` (used by message, close, and error handlers). */
@@ -86,14 +138,15 @@ export class RoomSocketQueue<S extends object> {
 
   /** The directory's answer for the person (and the grant): false, refused (stillAllowed marks the socket). */
   private async ask(ws: S, who: string, grant: string | undefined, key: string, now: number): Promise<boolean> {
-    if (grant && !(await this.deps.grantLive(who, grant, now).catch(() => true))) {
+    const answer = async () => {
+      if (grant && !(await this.deps.grantLive(who, grant, now))) return "token";
+      return (await this.deps.userAllowed(who)) ? "yes" : "person";
+    };
+    const said = await answer().catch(() => "unsure" as const);
+    if (said != "yes") {
       this.checkedAt.delete(key);
-      this.deps.onRevoked(who, grant);
-      return false;
-    }
-    if (!(await this.deps.userAllowed(who).catch(() => true))) {
-      this.checkedAt.delete(key);
-      this.deps.onRevoked(who);
+      if (said == "unsure") this.deps.onUnsure(who, grant);
+      else this.deps.onRevoked(who, said == "token" ? grant : undefined);
       return false;
     }
     // Push evict() may have revoked this socket while D1 was in flight: never re-populate checkedAt or re-join the room.

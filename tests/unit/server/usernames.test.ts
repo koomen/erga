@@ -4,16 +4,18 @@
 // through local development's pretend provider (/auth/dev).
 
 import { expect, test } from "bun:test";
+import type { SignInRule } from "../../../server/directory/index.ts";
 import { assigned, type UsernameFacts, whyNot } from "../../../server/identity/usernames.ts";
 import { runTool, server } from "../../helpers/app.ts";
 import { github, google } from "./accounts.test.ts";
 
 const ADMIN = { login: "tester", admin: true };
-/** A server as the conditions read it: GitHub alone, no group rule, Anyone can sign in off, unless said. */
-const facts = (f: Partial<UsernameFacts> = {}): UsernameFacts => ({ ways: ["github"], rules: [], anyoneSignIn: false, ...f });
+/** A server as the conditions read it: GitHub alone, and sign-in not limited to a group, unless said. */
+const facts = (f: Partial<UsernameFacts> = {}): UsernameFacts => ({ ways: ["github"], group: null, ...f });
 const WORKSPACE = { kind: "workspace" as const, value: "example.org" };
-/** One Google Workspace is the one way in. */
-const ORG = facts({ ways: ["google"], rules: [WORKSPACE] });
+const GITHUB_ORG = { kind: "github_org" as const, value: "acme" };
+/** One Google Workspace is the one way in: Google alone, and only that group's members sign in. */
+const ORG = facts({ ways: ["google"], group: WORKSPACE });
 /** A Google account of the Workspace example.org. */
 const member = (sub: string, email: string) => ({ ...google(sub, email), groups: ["workspace:example.org"] });
 
@@ -22,28 +24,32 @@ test("github: only while GitHub is the only provider that is on", () => {
   expect(whyNot("github", facts({ ways: ["github", "google"] }))).toBe("Google is on");
   expect(whyNot("github", facts({ ways: ["google"] }))).toBe("GitHub is off; Google is on");
   expect(whyNot("github", facts({ ways: ["sso"] }))).toBe("this server uses single sign-on");
-  // The group rules and Anyone can sign in change nothing: a GitHub login is one person's, whoever may sign in.
-  expect(whyNot("github", facts({ rules: [WORKSPACE, { kind: "github_org", value: "acme" }], anyoneSignIn: true }))).toBeNull();
+  // Who can sign in changes nothing: a GitHub login is one person's, whoever may sign in.
+  for (const group of [null, WORKSPACE, GITHUB_ORG]) expect(whyNot("github", facts({ group }))).toBeNull();
 });
 
-test("email: only while Google is the only provider, one Google Workspace is the only group rule, and Anyone can sign in is off", () => {
+test("email: only while Google is the only provider and only the members of one group sign in, a Google Workspace", () => {
   expect(whyNot("email", ORG)).toBeNull();
   const now = (f: Partial<UsernameFacts>) => whyNot("email", { ...ORG, ...f });
   expect(now({ ways: ["github", "google"] })).toBe("GitHub is on");
   expect(now({ ways: ["github"] })).toBe("Google is off; GitHub is on");
-  expect(now({ rules: [] })).toBe("no group rule gives access");
-  expect(now({ rules: [WORKSPACE, { kind: "workspace", value: "example.net" }] })).toBe("2 group rules give access");
-  expect(now({ rules: [{ kind: "github_org", value: "acme" }] })).toBe("the one group rule is a GitHub organization");
-  expect(now({ anyoneSignIn: true })).toBe("Anyone can sign in");
+  // No group decides (anyone signs in, or the listed people do, or no group is set): not one Workspace's addresses.
+  expect(now({ group: null })).toBe("sign-in isn't limited to one group");
+  expect(now({ group: GITHUB_ORG })).toBe("the group is a GitHub organization");
+  // Any one Workspace will do.
+  expect(now({ group: { kind: "workspace", value: "example.net" } })).toBeNull();
   // Each condition that fails is said.
-  expect(whyNot("email", facts({ anyoneSignIn: true }))).toBe(
-    "Google is off; GitHub is on; no group rule gives access; Anyone can sign in"
+  expect(whyNot("email", facts())).toBe("Google is off; GitHub is on; sign-in isn't limited to one group");
+  expect(whyNot("email", facts({ ways: ["github", "google"], group: GITHUB_ORG }))).toBe(
+    "GitHub is on; the group is a GitHub organization"
   );
 });
 
 test("email fits single sign-on, whatever the rules are; users choose, always", () => {
-  expect(whyNot("email", facts({ ways: ["sso"], anyoneSignIn: true }))).toBeNull();
-  for (const f of [facts(), ORG, facts({ ways: ["sso"] }), facts({ ways: ["github", "google"], anyoneSignIn: true })])
+  for (const group of [null, WORKSPACE, GITHUB_ORG]) expect(whyNot("email", facts({ ways: ["sso"], group }))).toBeNull();
+  // (A gate in front with a provider beside it is no single sign-on: the address is not the one way in.)
+  expect(whyNot("email", facts({ ways: ["sso", "google"], group: WORKSPACE }))).toBe("this server uses single sign-on");
+  for (const f of [facts(), ORG, facts({ ways: ["sso"] }), facts({ ways: ["github", "google"] }), facts({ group: GITHUB_ORG })])
     expect(whyNot("choose", f)).toBeNull();
 });
 
@@ -53,10 +59,13 @@ test("whom a rule names: the GitHub login, or a verified address's prefix of the
   // The condition holds no more: nobody is named.
   expect(assigned("github", facts({ ways: ["github", "google"] }), github(1, "ada"))).toBeNull();
   expect(assigned("email", ORG, member("g1", "Erin.Smith@example.org"))).toBe("erin-smith");
-  expect(
-    assigned("email", { ...ORG, rules: [WORKSPACE, { kind: "github_org", value: "acme" }] }, member("g1", "erin@example.org"))
-  ).toBeNull();
-  // Someone an admin added, outside the Workspace: a personal account, another Workspace, an address of another domain.
+  expect(assigned("email", { ...ORG, group: null }, member("g1", "erin@example.org"))).toBeNull();
+  expect(assigned("email", { ...ORG, group: GITHUB_ORG }, member("g1", "erin@example.org"))).toBeNull();
+  // The Workspace that is the group names its own addresses, and no other's.
+  const NET = { ...ORG, group: { kind: "workspace" as const, value: "example.net" } };
+  expect(assigned("email", NET, member("g1", "erin@example.org"))).toBeNull();
+  expect(assigned("email", NET, { ...google("g3", "erin@example.net"), groups: ["workspace:example.net"] })).toBe("erin");
+  // Someone outside the Workspace (an admin): a personal account, another Workspace, an address of another domain.
   expect(assigned("email", ORG, google("g2", "erin@example.org"))).toBeNull();
   expect(assigned("email", ORG, { ...google("g3", "erin@example.net"), groups: ["workspace:example.net"] })).toBeNull();
   expect(assigned("email", ORG, member("g4", "erin@example.net"))).toBeNull();
@@ -137,14 +146,25 @@ test("usernames: email. The server refuses the rule until one Google Workspace i
   const signIn = (q: string) => s.fetch(`/auth/dev?provider=google&${q}&next=/documents`);
   const of = (sub: string, email: string, group = "example.org") =>
     `subject=${sub}&handle=${email}&email=${email}${group ? `&group=${group}` : ""}`;
-  // GitHub alone is on, and no group has a rule: refused, with what the rule needs and what fails now.
-  const refused = await set("email");
-  expect(refused.status).toBe(400);
-  expect(refused.error).toBe(`usernames can't be "email" now: Google is off; GitHub is on; no group rule gives access. Nothing changed.`);
+  const cant = (why: string) => ({ status: 400, error: `usernames can't be "email" now: ${why}. Nothing changed.` });
+  // GitHub alone is on, and the listed people sign in: refused, with what the rule needs and what fails now.
+  expect(await set("email")).toMatchObject(cant("Google is off; GitHub is on; sign-in isn't limited to one group"));
   expect(await dir.config.get("usernames")).toBe("choose");
   await s.platform.own.put("auth:providers", { github: false, google: true });
-  await dir.rules.add(ADMIN, { kind: "workspace", value: "example.org" });
-  await dir.setAnyoneSignIn(ADMIN, false);
+  // Google alone, and a Workspace is the group: but it decides nothing while the listed people, or anyone, sign in.
+  await dir.rules.set(ADMIN, { kind: "workspace", value: "example.org" });
+  for (const rule of ["people", "anyone"] as const) {
+    await dir.setSignIn(ADMIN, rule);
+    expect(await set("email")).toMatchObject(cant("sign-in isn't limited to one group"));
+  }
+  // The group's members sign in: the group must be a Workspace, and there must be one.
+  await dir.setSignIn(ADMIN, "group");
+  await dir.rules.set(ADMIN, { kind: "github_org", value: "acme" });
+  expect(await set("email")).toMatchObject(cant("the group is a GitHub organization"));
+  await dir.rules.clear(ADMIN);
+  expect(await set("email")).toMatchObject(cant("sign-in isn't limited to one group"));
+  expect(await dir.config.get("usernames")).toBe("choose");
+  await dir.rules.set(ADMIN, { kind: "workspace", value: "example.org" });
   expect((await set("email")).status).toBe(200);
   // A member of the Workspace: her address's prefix, at once.
   expect((await signIn(of("g1", "Erin.Smith@example.org"))).headers.get("location")).toBe("/documents");
@@ -154,31 +174,64 @@ test("usernames: email. The server refuses the rule until one Google Workspace i
     hint: "The Erga account <b>erin-smith</b> is already taken.",
     offered: "erin-smith2",
   });
-  // Someone an admin added from outside the Workspace (a personal account): they choose.
+  // Someone outside the Workspace (a personal account) whom an admin added as a user: the group alone lets users in,
+  // so they don't come in at all. Added as an admin, they do, and they choose.
   await dir.addUser(ADMIN, { provider: "google", handle: "erin.smith@example.net" }, "user");
+  const outside = await signIn(of("g3", "erin.smith@example.net", ""));
+  expect([outside.status, /You need permission to join/.test(await outside.text())]).toEqual([403, true]);
+  expect(await dir.identities.find("google", "g3")).toBeNull();
+  await dir.addUser(ADMIN, { provider: "google", handle: "erin.smith@example.net" }, "admin");
   expect((await step(s, await signIn(of("g3", "erin.smith@example.net", "")))).offered).toBe("erin-smith2");
-  // A second group rule would stop the rule: the server asks first, with what will happen, and nothing changed. The
-  // same for Anyone can sign in, by either operation, and for the one rule's removal. A change that stops nothing is made.
+  // A change after which the one Workspace is not the one way in would stop the rule: the server asks first, with what
+  // will happen, and nothing changed. So for another sign-in rule, by either operation or the setting's reset; for a
+  // group that is no Workspace; and for no group.
   const ENDS =
     "Usernames are assigned based on email prefix, which requires access limited to a single Google Workspace. If you proceed, each new user will choose their own username.";
-  const second = { action: "add", kind: "workspace", value: "Example.net" };
-  const [{ id }] = await dir.rules.all();
-  for (const [tool, args] of [
-    ["set_access", second],
-    ["set_access", { action: "anyone", on: true }],
-    ["set_setting", { key: "anyone_sign_in", value: true }],
-    ["set_access", { action: "remove", id }],
-  ] as const)
+  // (Each with the group and the sign-in rule that it leaves, once it is made.)
+  const ONE = ["workspace:example.org"];
+  const STOPS: [tool: string, args: Record<string, unknown>, groups: string[], rule: SignInRule][] = [
+    ["set_access", { action: "sign_in", rule: "anyone" }, ONE, "anyone"],
+    ["set_access", { action: "sign_in", rule: "people" }, ONE, "people"],
+    ["set_setting", { key: "sign_in", value: "anyone" }, ONE, "anyone"],
+    ["set_setting", { key: "sign_in", value: "people" }, ONE, "people"],
+    ["set_setting", { key: "sign_in", reset: true }, ONE, "people"],
+    ["set_access", { action: "group", kind: "github_org", value: "acme" }, ["github_org:acme"], "group"],
+    ["set_access", { action: "group" }, [], "group"],
+    ["set_access", { action: "group", kind: "workspace", value: "" }, [], "group"],
+  ];
+  const state = async () => [
+    (await dir.rules.all({ fresh: true })).map((r) => `${r.kind}:${r.value}`),
+    await dir.signIn(),
+    await dir.config.get("usernames"),
+  ];
+  for (const [tool, args] of STOPS) {
     expect(await runTool(s, tool, args)).toMatchObject({ status: 428, error: ENDS });
-  expect([(await dir.rules.all()).length, await dir.anyoneSignIn(), await dir.config.get("usernames")]).toEqual([1, false, "email"]);
-  expect((await runTool(s, "set_access", { action: "add", kind: "workspace", value: "example.org" })).status).toBe(200);
-  expect((await runTool(s, "set_access", { action: "anyone", on: false })).status).toBe(200);
-  expect(await dir.config.get("usernames")).toBe("email");
-  // To proceed makes the change, and each new person chooses from then on. No rule is set now: the next change asks nothing.
-  expect((await runTool(s, "set_access", { ...second, proceed: true })).status).toBe(200);
-  expect([(await dir.rules.all()).length, await dir.config.get("usernames")]).toEqual([2, "choose"]);
+    expect(await runTool(s, tool, { ...args, proceed: false })).toMatchObject({ status: 428, error: ENDS });
+  }
+  expect(await state()).toEqual([ONE, "group", "email"]);
+  // A change that stops nothing is made, and asks nothing: the same group, the same rule, another Workspace in its place.
+  expect((await runTool(s, "set_access", { action: "group", kind: "workspace", value: "example.org" })).status).toBe(200);
+  expect((await runTool(s, "set_access", { action: "sign_in", rule: "group" })).status).toBe(200);
+  expect((await runTool(s, "set_setting", { key: "sign_in", value: "group" })).status).toBe(200);
+  expect((await runTool(s, "set_access", { action: "group", kind: "workspace", value: "Example.net" })).status).toBe(200);
+  expect(await state()).toEqual([["workspace:example.net"], "group", "email"]);
+  // The rule names the addresses of the Workspace that is the group now.
+  expect((await signIn(of("g5", "gil@example.net", "example.net"))).headers.get("location")).toBe("/documents");
+  expect((await dir.identities.find("google", "g5"))?.login).toBe("gil");
+  // To proceed makes the change, and each new person chooses from then on.
+  for (const [tool, args, groups, rule] of STOPS) {
+    await dir.rules.set(ADMIN, { kind: "workspace", value: "example.org" });
+    await dir.setSignIn(ADMIN, "group");
+    expect((await set("email")).status).toBe(200);
+    const done = await runTool(s, tool, { ...args, proceed: true });
+    expect(done.status).toBe(200);
+    // (Taking the group away answers that there is none.)
+    if (!groups.length) expect(done.result).toEqual({ group: null });
+    expect(await state()).toEqual([groups, rule, "choose"]);
+  }
+  // No rule is set now: the next change asks nothing.
+  expect((await runTool(s, "set_access", { action: "sign_in", rule: "anyone" })).status).toBe(200);
   expect((await step(s, await signIn(of("g4", "flo@example.org")))).offered).toBe("flo");
-  expect((await runTool(s, "set_access", { action: "anyone", on: true })).status).toBe(200);
   // An agent may not set a rule that can't apply; a value that is no rule is refused as any setting's.
   expect((await set("github")).error).toContain("now: GitHub is off; Google is on.");
   expect((await set("login")).error).toBe("usernames must be one of: github, email, choose.");
@@ -188,7 +241,7 @@ test("usernames: email under SSO (/auth/sso). A verified email creates the accou
   const { calling } = await import("../../helpers/app.ts");
   const s = server();
   const dir = s.platform.directory;
-  await dir.setAnyoneSignIn(ADMIN, true);
+  await dir.setSignIn(ADMIN, "anyone");
   await dir.identities.link("tester", {
     provider: "sso",
     subject: "sub-tester",

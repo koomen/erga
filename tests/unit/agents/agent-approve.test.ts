@@ -32,6 +32,28 @@ test("the agent's tools ask for a delete, a share with anyone and a revoke, in w
   expect(asks("settings", { op: "set_setting", key: "public_sharing", value: true })).toBe(
     "Set the server's setting public_sharing to true"
   );
+  // Turning public sharing off deletes every share link at one click: the question says so, by either tool.
+  expect(asks("settings", { op: "set_setting", key: "public_sharing", value: false })).toBe(
+    "Set the server's setting public_sharing to false: this deletes every share link, and a document shared with anyone no longer opens at its address"
+  );
+  expect(asks("people", { op: "set_access", action: "public", on: false })).toBe(
+    "Turn public sharing off for the whole server: this deletes every share link, and a document shared with anyone no longer opens at its address"
+  );
+  expect(asks("people", { op: "set_access", action: "public", on: true })).toBe("Turn public sharing on for the whole server");
+  // The special logins in another spelling ask as they do, and a reset of the share link asks as a reset.
+  for (const login of ["@*", " *"])
+    expect(asks("documents", { op: "share_document", document: "/root/notes", login, role: "viewer" })).toBe(
+      "Share /root/notes with anyone who has the link (viewer)"
+    );
+  for (const login of ["/s", " /S", "@/s"]) {
+    expect(asks("documents", { op: "share_document", document: "/root/notes", login, role: "editor" })).toBe(
+      "Share /root/notes with anyone who has its share link (editor)"
+    );
+    expect(asks("documents", { op: "share_document", document: "/root/notes", login, reset_link: true })).toBe(
+      "Reset /root/notes's share link: the old link stops working"
+    );
+  }
+  expect(asks("documents", { op: "share_document", document: "/root/notes", login: "bob", role: "viewer", reset_link: true })).toBeNull();
   expect(asks("people", { op: "set_user", action: "add", handle: "mallory", role: "admin" })).toBe(
     "Add the user mallory with the role admin"
   );

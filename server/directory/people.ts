@@ -15,7 +15,7 @@
 //
 // Their first sign-in makes their account with that role (Identities.createAccount),
 // and the row goes: from then on they're a user (server/directory/users.ts). A sign-in
-// of an account that has the provider account already ends the wait too (signedIn).
+// of an account that has the provider account already gives it that role too (Directory.invited).
 //
 // A row with a `login` is no person who waits: it is an account that keeps its person across a change of the server's
 // sign-in (server/migrations/0001_erga.sql). `bun erga setup` alone writes it, with the person's address at the new sign-in,
@@ -124,16 +124,16 @@ export class People {
     return (await this.sql.all<{ n: number }>("SELECT COUNT(*) AS n FROM people WHERE login IS NULL"))[0]?.n > 0;
   }
 
-  /** Whether someone waits as this address, by any provider (a share with them waits too: sharee.ts). */
-  async waits(email: string): Promise<boolean> {
-    return (await this.sql.all("SELECT 1 FROM people WHERE handle = ?1 AND login IS NULL", email)).length > 0;
+  /** Whether someone waits as this address, by any provider (a share with them waits too: sharee.ts); `admin`: as an admin. */
+  async waits(email: string, admin: boolean): Promise<boolean> {
+    return (
+      (await this.sql.all(`SELECT 1 FROM people WHERE handle = ?1 AND login IS NULL${admin ? " AND role = 'admin'" : ""}`, email)).length >
+      0
+    );
   }
 
-  /**
-   * The person a provider just vouched for, if an admin added them: by the provider's id for them; else by an email the
-   * provider verified, whose first match writes that id, so from then on only that account matches.
-   */
-  async match(v: Vouched): Promise<Person | null> {
+  /** The person a provider just vouched for, if an admin added them: by the provider's id for them; else by an email the provider verified. Reads only. */
+  async waiting(v: Vouched): Promise<Person | null> {
     const [bound] = await this.sql.all<Row>(
       "SELECT * FROM people WHERE provider = ?1 AND subject = ?2 AND login IS NULL",
       v.provider,
@@ -147,9 +147,15 @@ export class People {
       v.provider,
       ...emails
     );
-    if (!row) return null;
-    await this.sql.run("UPDATE people SET subject = ?2 WHERE id = ?1 AND subject IS NULL", row.id, v.subject);
-    const [won] = await this.sql.all<Row>("SELECT * FROM people WHERE id = ?1 AND subject = ?2 AND login IS NULL", row.id, v.subject);
+    return row ? fromRow(row) : null;
+  }
+
+  /** That person (`waiting`), as this account's from now on: an email's first match writes the provider's id, which alone matches then. */
+  async match(v: Vouched): Promise<Person | null> {
+    const p = await this.waiting(v);
+    if (!p || p.subject != null) return p;
+    await this.sql.run("UPDATE people SET subject = ?2 WHERE id = ?1 AND subject IS NULL", p.id, v.subject);
+    const [won] = await this.sql.all<Row>("SELECT * FROM people WHERE id = ?1 AND subject = ?2 AND login IS NULL", p.id, v.subject);
     return won ? fromRow(won) : null;
   }
 
@@ -175,7 +181,7 @@ export class People {
 
   /**
    * Someone with an account signed in: a person who waits as their provider account (an email their account verified
-   * only later) waits no more. The row goes; the account keeps its own role. Answers the row's id, or null.
+   * only later) waits no more. The row goes (its role is the account's: Directory.invited). Answers the row's id, or null.
    */
   async signedIn(v: Vouched): Promise<number | null> {
     const p = await this.match(v);

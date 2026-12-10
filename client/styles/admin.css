@@ -83,7 +83,7 @@ main.admin-main .input.secret, main.admin-main form.configure .input { font-fami
 ol.rows > li { padding: 14px 4px; }
 ol.rows > :is(li.setting, li.provider, li.deploy-secret) { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 24px; }
 :is(li.setting, li.provider, li.deploy-secret) .about { min-width: 0; }
-:is(li.setting, li.provider) .key, ol.users .title, ol.rules .title { margin: 0; font-size: 14px; font-weight: 600; color: var(--fg-strong); }
+:is(li.setting, li.provider) .key, ol.users .title { margin: 0; font-size: 14px; font-weight: 600; color: var(--fg-strong); }
 :is(li.setting, li.provider, li.deploy-secret) :is(.desc, .state) { margin: 2px 0 0; font-size: 13px; line-height: 1.45; color: var(--soft); }
 :is(li.setting, li.provider) > .hint { grid-column: 1 / -1; margin: 0; }
 :is(li.setting, li.provider) .value { display: flex; flex-wrap: nowrap; align-items: center; justify-content: flex-end; gap: 8px; }
@@ -113,6 +113,10 @@ li.setting.usernames .about { grid-column: 1 / -1; }
 /* The question before a change (client/common/admin-post.ts, proceeds): Erga's dialog (client/inline/app.css). */
 dialog.proceed h2 { margin-bottom: 8px; white-space: normal; }
 dialog.proceed p { margin: 0 0 16px; line-height: 1.5; }
+dialog.proceed button.danger { border-color: #c2410c; background: #c2410c; color: #fff; }
+/* Turn off link sharing? (client/admin/access.ts): as the mock, its words quieter than a question's. */
+dialog.proceed.links-off { width: min(410px, calc(100vw - 32px)); }
+dialog.proceed.links-off p { font-size: 13.5px; line-height: 1.45; color: var(--soft); }
 .keys-mode { min-width: 15em; }
 /* The Sites row: each domain, the document that has it, and whether it is published. */
 ol.rows > li.sites { display: block; }
@@ -205,18 +209,34 @@ section.provider > .provider-hint { margin: 6px 0 0; }
 .server form.configure .lede { grid-column: 1 / -1; margin: 0 0 4px; font-size: 13px; }
 .server > .hint { margin: 8px 0 0; }
 
-/* A form that adds a row (a user, a group): its fields in one line, above the list. */
+/* A form that adds a row (a user), and the group's own fields: in one line, above the list. */
 :is(.add-user, .add-rule) { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 16px; }
 :is(.add-user, .add-rule) .input { flex: 1; min-width: 120px; }
-:is(#users-hint, #rules-hint) { margin: -8px 0 12px; }
+.users-section > .hint { margin: -8px 0 12px; }
 
-/* Users and groups: a row for each, a user's role in one column. */
+/* The Access page: no line between its rows; the space holds it together. */
+:is(section.signin, section.admins, section.everyone) ol.rows > li { border: 0; }
+section.everyone ol.rows > li.setting { padding: 10px 4px; }
+/* Sign-in: one choice, each option a card; the chosen one shows what it needs under it. */
+section.signin .choices { display: grid; gap: 6px; margin-top: 10px; }
+/* (The server's state, for the script alone: a live list shows itself when a row comes.) */
+section.signin ol.signin-state { display: none; }
+section.signin .choice { border-radius: 12px; padding: 0 12px; background: color-mix(in srgb, var(--chrome) 7%, transparent); }
+section.signin .choice.on { background: color-mix(in srgb, var(--caret) 7%, transparent); box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--caret) 55%, transparent); }
+section.signin .choice-head { display: flex; align-items: center; gap: 10px; min-height: 44px; font-size: 14px; font-weight: 600; color: var(--fg-strong); cursor: pointer; }
+section.signin .choice-head input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--caret); cursor: pointer; }
+section.signin .choice-body { padding: 4px 0 8px 26px; }
+section.signin .choice:not(.on) .choice-body { display: none; }
+section.signin .choice-body :is(.add-user, .add-rule) { margin-bottom: 8px; }
+section.signin .choice-body .hint { margin: 0 0 8px; }
+section.signin .choice-body .note { margin: 0 0 8px; font-size: 13px; color: var(--soft); }
+section.admins .lede { margin-bottom: 12px; }
+
+/* The listed people and the admins: a row for each. */
 .users-section { container-type: inline-size; }
-.labels, ol.users > li { display: grid; grid-template-columns: minmax(0, 1fr) 7rem 6.5rem 34px; align-items: center; column-gap: 12px; }
-ol.rules > li { display: grid; grid-template-columns: minmax(0, 1fr) 34px; align-items: center; column-gap: 12px; }
-ol.users select.role { justify-self: stretch; width: 100%; }
+.labels, ol.users > li { display: grid; grid-template-columns: minmax(0, 1fr) 7rem 34px; align-items: center; column-gap: 12px; }
+ol.users > li { padding: 7px 4px; }
 .labels { padding: 0 4px 8px; font-size: 12px; font-weight: 500; color: var(--soft); }
-.labels span:nth-child(3) { padding-left: 11px; }
 .labels .t, ol.users > li > time { justify-self: start; margin: 0; font-size: 13px; }
 ol.users > li > time.never { color: var(--chrome); }
 ol.users .added time { margin: 0; font-size: inherit; color: inherit; }
@@ -224,24 +244,24 @@ ol.users .added time { margin: 0; font-size: inherit; color: inherit; }
 ol.users .who { min-width: 0; display: grid; grid-template-columns: 28px minmax(0, 1fr); align-items: center; column-gap: 10px; row-gap: 1px; }
 ol.users .who .avatar { grid-row: 1 / span 2; }
 ol.users .who .name { min-width: 0; display: flex; align-items: center; gap: 8px; overflow: hidden; }
-ol.rules .who { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-:is(ol.users, ol.rules) .who .title { flex: 0 1 auto; }
+ol.users .who .title { flex: 0 1 auto; }
 ol.users .who .note { flex: 0 1 auto; min-width: 0; font-size: 13px; color: var(--soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-:is(ol.users, ol.rules) .who :is(.added, .kind) { font-size: 12.5px; color: var(--soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+ol.users .who .added { font-size: 12.5px; color: var(--soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 ol.users .avatar.waiting { background: transparent; border: 1.5px dashed var(--rule); box-sizing: border-box; }
 @media (min-width: 641px) {
-  /* Its switches and "Always public" end in line with the users' role menus, left of the 34px remove button. */
-  section.everyone li.setting .value { padding-right: 46px; }
+  /* Its switches end in line with the lists' last column, left of the 34px remove button. */
+  :is(section.everyone, section.signin) li.setting .value { padding-right: 46px; }
 }
 @media (max-width: 640px) {
   .labels, ol.users > li > time { display: none; }
-  ol.users > li { grid-template-columns: minmax(0, 1fr) 34px; row-gap: 8px; }
-  ol.users select.role { grid-row: 2; grid-column: 1 / -1; }
+  ol.users > li { grid-template-columns: minmax(0, 1fr) 34px; }
+}
+@media (max-width: 560px) {
+  section.signin .choice-body { padding-left: 0; }
 }
 @container (max-width: 420px) {
   .labels, ol.users > li > time { display: none; }
-  ol.users > li { grid-template-columns: minmax(0, 1fr) 34px; row-gap: 8px; }
-  ol.users select.role { grid-row: 2; grid-column: 1 / -1; }
+  ol.users > li { grid-template-columns: minmax(0, 1fr) 34px; }
 }
 
 /* The changelog: one row each: who (their avatar, and how), what changed (each change on its own line), when. */

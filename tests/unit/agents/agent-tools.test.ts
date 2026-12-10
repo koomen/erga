@@ -82,7 +82,7 @@ test("settings: set, a number given as a string, bad values explained, reset, lo
   expect(e.status).toBe(403);
 });
 
-test("users: add by provider account with a role, make admin, demote, remove; bootstrap admins and yourself are kept", async () => {
+test("users: add by provider account with a role, make admin, demote, take off the list; bootstrap admins and yourself are kept", async () => {
   const dir = fresh({
     admins: ["root"],
     providers: ["github", "google"],
@@ -128,51 +128,164 @@ test("users: add by provider account with a role, make admin, demote, remove; bo
   expect([e.status, /DEV_LOGIN/.test(e.message)]).toEqual([403, true]);
   e = await failure(run(root, "set_user", { action: "role", login: "nobody", role: "user" }));
   expect(e.status).toBe(404);
-  // Remove is for a waiting invite: it takes no login, and no tool removes a user.
+  // Remove is for a waiting invite (person) or a listed user (login): one of the two. An admin stays: admins always sign in.
+  e = await failure(run(root, "set_user", { action: "remove" }));
+  expect([e.status, e.message]).toEqual([400, "remove needs person."]);
   e = await failure(run(root, "set_user", { action: "remove", login: "bo" }));
-  expect(e.status).toBe(400);
+  expect([e.status, e.message]).toEqual([403, "bo is an admin: admins can always sign in. Change their role first."]);
+  e = await failure(run(root, "set_user", { action: "remove", login: "root" }));
+  expect([e.status, /root is an admin/.test(e.message)]).toEqual([403, true]);
+  e = await failure(run(root, "set_user", { action: "remove", login: "nobody" }));
+  expect([e.status, e.message]).toEqual([404, "nobody isn't a user."]);
+  expect((await dir.users.get("bo"))?.role).toBe("admin");
   e = await failure(run(root, "set_user", { action: "add", provider: "github", handle: "not a login", role: "user" }));
   expect(e.status).toBe(403);
   // "No role" is no role to set.
   e = await failure(run(root, "set_user", { action: "role", login: "bo", role: "none" }));
   expect([e.status, /A user's role is admin/.test(e.message)]).toEqual([403, true]);
-  // With his explicit access cleared (no tool does it), Bo's account stays, off the list, and nothing lets him in.
-  await dir.users.add(root.who, "bo", { access: false });
+  // A user again, Bo is a listed person, and signs in while the listed people do. Taken off the list (remove, by his
+  // login), his account stays, off the list, and nothing lets him in. Someone without admin power takes nobody off.
+  expect((await run(root, "set_user", { action: "role", login: "bo", role: "user" })).role).toBe("user");
+  expect([(await run(root, "people")).signIn, await dir.users.allowed("bo")]).toEqual(["people", true]);
+  expect((await failure(run({ dir, who: { login: "bo" } }, "set_user", { action: "remove", login: "bo" }))).status).toBe(403);
+  expect(await dir.users.allowed("bo")).toBe(true);
+  expect(await run(root, "set_user", { action: "remove", login: "Bo" })).toMatchObject({
+    login: "bo",
+    name: "Bo B",
+    role: "user",
+    roleLabel: "User",
+    bootstrap: false,
+  });
   expect(await dir.users.allowed("bo")).toBe(false);
   expect((await dir.users.get("bo"))?.name).toBe("Bo B");
   expect((await run(root, "people")).users.map((u: { login: string }) => u.login)).toEqual(["root"]);
-  // Anyone can sign in lets them in: they sign in again, still with no row.
-  await run(root, "set_access", { action: "anyone", on: true });
+  expect((await dir.config.history(root.who, { limit: 1 })).versions[0]).toMatchObject({
+    by: "root",
+    changes: [{ key: "user", from: null, to: null, user: { login: "bo", event: "removed" } }],
+  });
+  // Anyone signs in: he is let in, and signs in again, still with no row.
+  await run(root, "set_access", { action: "sign_in", rule: "anyone" });
   expect(await dir.users.allowed("bo")).toBe(true);
   expect((await run(root, "people")).users.map((u: { login: string }) => u.login)).toEqual(["root"]);
 });
 
-test("access: a group rule added and removed, Anyone can sign in and public sharing switched independently; people reads them", async () => {
+test("access: who can sign in is one rule; the one group set, replaced and taken away; public sharing switched independently; people reads them", async () => {
   const dir = fresh({ admins: ["root"] });
   const root = { dir, who: { login: "root", admin: true } };
-  const rule = await run(root, "set_access", { action: "add", kind: "github_org", value: "acme" });
-  expect(rule.who).toBe("GitHub organization: acme");
+  // dee is in the group and not listed; lu is listed and in no group.
+  const github = (id: number, login: string, orgs: string[]) => ({
+    provider: "github" as const,
+    subject: String(id),
+    handle: login,
+    name: null,
+    emails: [],
+    groups: orgs.map((o) => `github_org:${o}`),
+  });
+  await dir.identities.createAccount("dee", github(1, "dee", ["acme"]));
+  await dir.identities.createAccount("lu", github(2, "lu", []), { role: "user" });
+  const allowed = async () => [await dir.users.allowed("dee"), await dir.users.allowed("lu"), await dir.users.allowed("root")];
+  // As a server starts: the listed people, no group.
   let people = await run(root, "people");
-  expect([people.anyoneSignIn, people.publicSharing]).toEqual([false, false]);
-  expect(people.rules.find((r: { id: number }) => r.id == rule.id).value).toBe("acme");
-  // Public sharing and open sign-in are independent switches.
-  expect(await run(root, "set_access", { action: "public", on: true })).toEqual({
-    anyoneSignIn: false,
-    publicSharing: true,
-    before: false,
-  });
-  expect(await run(root, "set_access", { action: "anyone", on: true })).toEqual({
-    anyoneSignIn: true,
-    publicSharing: true,
-    before: false,
-  });
-  expect((await run(root, "set_setting", { key: "anyone_sign_in", value: false })).value).toBe(false);
+  expect([people.signIn, people.group, people.publicSharing]).toEqual(["people", null, false]);
+  expect("rules" in people || "anyoneSignIn" in people).toBe(false);
+  expect(people.users.map((u: { login: string }) => u.login)).toEqual(["lu", "root"]);
+  // The group: set alone, it lets nobody in; it decides once it is the rule, and then the list lets nobody in.
+  const rule = await run(root, "set_access", { action: "group", kind: "github_org", value: "Acme" });
+  expect(rule).toMatchObject({ who: "GitHub organization: acme", kind: "github_org", value: "acme", addedBy: "root" });
   people = await run(root, "people");
-  expect([people.anyoneSignIn, people.publicSharing]).toEqual([false, true]);
-  expect((await failure(run(root, "set_access", { action: "anyone", on: "yes" }))).message).toBe("anyone needs on: true or false.");
-  expect((await failure(run(root, "set_access", { action: "anyone" }))).message).toBe("anyone needs on: true or false.");
-  expect((await run(root, "set_access", { action: "remove", id: rule.id })).removed.id).toBe(rule.id);
-  expect((await failure(run(root, "set_access", { action: "change", id: 1 }))).status).toBe(400);
+  expect([people.signIn, people.group]).toEqual(["people", rule]);
+  expect(await allowed()).toEqual([false, true, true]);
+  expect(await run(root, "set_access", { action: "sign_in", rule: "group" })).toEqual({
+    signIn: "group",
+    publicSharing: false,
+    before: "people",
+  });
+  expect(await allowed()).toEqual([true, false, true]);
+  // Public sharing and who can sign in are independent.
+  expect(await run(root, "set_access", { action: "public", on: true })).toEqual({
+    signIn: "group",
+    publicSharing: true,
+    before: false,
+  });
+  expect(await run(root, "set_access", { action: "sign_in", rule: "anyone" })).toEqual({
+    signIn: "anyone",
+    publicSharing: true,
+    before: "group",
+  });
+  expect(await allowed()).toEqual([true, true, true]);
+  // The setting is the same rule, by its key.
+  expect((await run(root, "set_setting", { key: "sign_in", value: "people" })).value).toBe("people");
+  people = await run(root, "people");
+  expect([people.signIn, people.publicSharing, people.group]).toEqual(["people", true, rule]);
+  expect(await allowed()).toEqual([false, true, true]);
+  expect((await run(root, "set_setting", { key: "sign_in", value: "Group" })).value).toBe("group");
+  expect((await run(root, "set_setting", { key: "sign_in", reset: true })).value).toBe("people");
+  let e = await failure(run(root, "set_setting", { key: "sign_in", value: true }));
+  expect([e.status, /anyone, group, people/.test(e.message)]).toEqual([400, true]);
+  expect((await failure(run(root, "set_setting", { key: "anyone_sign_in", value: true }))).status).toBe(400);
+  expect((await run(root, "settings")).settings.find((s: { key: string }) => s.key == "sign_in")).toMatchObject({
+    label: "Who can sign in",
+    value: "people",
+    default: "people",
+  });
+  for (const args of [
+    { action: "sign_in", rule: "everyone" },
+    { action: "sign_in", rule: true },
+  ]) {
+    e = await failure(run(root, "set_access", args));
+    expect([e.status, e.message]).toEqual([400, "rule: anyone, group, people."]);
+  }
+  e = await failure(run(root, "set_access", { action: "sign_in" }));
+  expect([e.status, e.message]).toEqual([400, "sign_in needs rule."]);
+  expect((await run(root, "people")).signIn).toBe("people");
+  // Another group takes the place of the one before it: one group at most. The same again changes nothing.
+  const org = await run(root, "set_access", { action: "group", kind: "workspace", value: "example.com" });
+  expect(org).toMatchObject({ who: "Google Workspace organization: example.com", kind: "workspace", value: "example.com" });
+  expect(await run(root, "set_access", { action: "group", kind: "workspace", value: "Example.com" })).toEqual(org);
+  expect([(await run(root, "people")).group, (await dir.rules.all({ fresh: true })).length]).toEqual([org, 1]);
+  // A group that is no group is refused, and the group stays.
+  e = await failure(run(root, "set_access", { action: "group", kind: "workspace", value: "not a domain" }));
+  expect([e.status, /isn't a domain/.test(e.message)]).toEqual([403, true]);
+  e = await failure(run(root, "set_access", { action: "group", value: "example.org" }));
+  expect([e.status, e.message]).toEqual([400, "group needs kind."]);
+  e = await failure(run(root, "set_access", { action: "group", kind: "team", value: "example.org" }));
+  expect(e.status).toBe(403);
+  expect((await run(root, "people")).group).toEqual(org);
+  // No value: no group. While the group is the rule, only admins sign in then.
+  await run(root, "set_access", { action: "sign_in", rule: "group" });
+  for (const none of [{}, { value: "" }, { value: " " }, { kind: "workspace" }]) {
+    expect(await run(root, "set_access", { action: "group", ...none })).toEqual({ group: null });
+    expect([(await run(root, "people")).group, (await run(root, "people")).signIn]).toEqual([null, "group"]);
+    expect(await allowed()).toEqual([false, false, true]);
+    if (!("kind" in none)) await run(root, "set_access", { action: "group", kind: "github_org", value: "acme" });
+  }
+  // The changelog has each group that came and went, under the admin.
+  const log = (await dir.config.history(root.who, { limit: 100 })).versions
+    .reverse()
+    .flatMap((v) => v.changes)
+    .flatMap((c) => (c.access ? [`${c.access.event} ${c.access.kind}:${c.access.value}`] : []));
+  expect(log.slice(0, 4)).toEqual([
+    "added github_org:acme",
+    "removed github_org:acme",
+    "added workspace:example.com",
+    "removed workspace:example.com",
+  ]);
+  expect(log.at(-1)).toBe("removed github_org:acme");
+  // The actions that were (add, remove, anyone) are none now; neither is one nobody knows.
+  for (const args of [
+    { action: "add", kind: "github_org", value: "acme" },
+    { action: "remove", id: 1 },
+    { action: "anyone", on: true },
+    { action: "change", id: 1 },
+  ]) {
+    e = await failure(run(root, "set_access", args));
+    expect([e.status, e.message]).toEqual([400, "action: sign_in, group or public."]);
+  }
+  expect((await run(root, "people")).signIn).toBe("group");
+  // Without admin power: none of it.
+  for (const args of [{ action: "sign_in", rule: "anyone" }, { action: "group", kind: "github_org", value: "acme" }, { action: "group" }])
+    expect((await failure(run({ dir, who: { login: "lu" } }, "set_access", args))).status).toBe(403);
+  expect([(await run(root, "people")).signIn, (await run(root, "people")).group]).toEqual(["group", null]);
   expect((await failure(run(root, "set_user", { action: "deploy", login: "root" }))).status).toBe(400);
 });
 

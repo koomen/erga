@@ -41,7 +41,7 @@ import {
   watchCallback,
   watchPage,
 } from "../../../deploy/live/helpers.ts";
-import { checkServiceAgent, restoreSettingArgs, serviceSettingsFrom } from "../../../deploy/live/service-agent.ts";
+import { checkServiceAgent, reloadUntil, restoreSettingArgs, serviceSettingsFrom } from "../../../deploy/live/service-agent.ts";
 import { mark, providerSetting, refusal, remove, setup, setupLine } from "../../../deploy/live/setup.ts";
 import issuerWorker from "../../../deploy/verify/idp.ts";
 import { SIGNED_OUT_HTML } from "../../../gate/alb.ts";
@@ -723,6 +723,12 @@ test("live page trace records main-doc status, pending nav, request failures, pa
   expect(maskLiveUrl("https://app.example.com/cb?code=abc&state=xyz&erga-pass=p1&t=tok&ok=1")).toBe(
     "https://app.example.com/cb?code=<masked>&state=<masked>&erga-pass=<masked>&t=<masked>&ok=1"
   );
+  // A share link's token is after the "#", with or without a query before it; another page's fragment stays.
+  expect(maskLiveUrl("goto https://app.example.com/s/#abc-DEF_123 tried twice")).toBe(
+    "goto https://app.example.com/s/#<masked> tried twice"
+  );
+  expect(maskLiveUrl("https://app.example.com/s/?user=bob#abc-DEF_123")).toBe("https://app.example.com/s/?user=bob#<masked>");
+  expect(maskLiveUrl("https://app.example.com/ada/doc#section-2")).toBe("https://app.example.com/ada/doc#section-2");
   expect(formatPageTrace(null, null)).toBe("");
   expect(
     formatPageTrace(
@@ -787,6 +793,21 @@ test("live page trace records main-doc status, pending nav, request failures, pa
   );
   emit("response", { request: () => script, url: () => script.url(), status: () => 200, headers: () => ({}) });
   expect(formatPageTrace(trace, null, early + 20_000)).not.toContain("unanswered");
+  // A document whose connection was lost (WebKit's words) had no answer either: a stall, counted the same.
+  const frameDoc = {
+    isNavigationRequest: () => true,
+    frame: () => ({}),
+    url: () => "https://ab12cd34-cy.pages.example.net/cy/doc/index.html",
+    resourceType: () => "document",
+    failure: () => ({ errorText: "The network connection was lost." }),
+  };
+  emit("request", frameDoc);
+  emit("requestfailed", frameDoc);
+  expect(formatPageTrace(trace, null, early + 20_000)).toContain(
+    "unanswered=1(connection lost: https://ab12cd34-cy.pages.example.net/cy/doc/index.html)"
+  );
+  trace.lost = [];
+  trace.reqFailed.length = 0;
 
   emit("requestfailed", navReq);
   emit("pageerror", new Error("bad\nsecond line"));
@@ -805,9 +826,10 @@ test("live page trace records main-doc status, pending nav, request failures, pa
   expect(await cb.detail()).toBe(" (callback 500: ALB 500 error)");
 });
 
-test("reader-recheck keeps open sign-in's first value in the instance's file before it changes it, and a round puts back what a killed one left", async () => {
+test("reader-recheck keeps the sign-in rule's first value in the instance's file before it changes it, and a round puts back what a killed one left", async () => {
   const { checkReaderRecheck, restorePending } = await import("../../../deploy/live/reader-recheck.ts");
   const { loadLive, setPending } = await import("../../../deploy/live/setup.ts");
+  const { until } = await import("../../../deploy/live/session.ts");
   const dir = mkdtempSync(join(tmpdir(), "erga-live-pending-"));
   const host = "staging.example.com";
   mkdirSync(join(dir, "live"));
@@ -820,22 +842,23 @@ test("reader-recheck keeps open sign-in's first value in the instance's file bef
     ({
       remember,
       tool: async (name: string, args: Record<string, unknown>) => {
-        if (name == "people") return { anyoneSignIn: false };
-        calls.push(`${name}:${args.on}:${JSON.stringify(loadLive(host, dir)?.pendingRestore ?? null)}`);
-        if (backFails && args.on === false) throw new Error("the round was killed");
+        if (name == "people") return { signIn: "group" };
+        calls.push(`${name}:${args.rule}:${JSON.stringify(loadLive(host, dir)?.pendingRestore ?? null)}`);
+        if (backFails && args.rule == "group") throw new Error("the round was killed");
         return {};
       },
       newDoc: async () => ({ address: "/d/x/", id: "x", marker: "m" }),
       fresh: async () => ({ close: async () => {} }),
+      until,
       signIn: async () => {
         throw new Error("dee can't sign in");
       },
     }) as unknown as Parameters<typeof checkReaderRecheck>[0];
   await expect(checkReaderRecheck(deps(false))).rejects.toThrow("dee can't sign in");
   expect(calls).toEqual([
-    'set_access:true:{"anyoneSignIn":false}',
-    'share_document:undefined:{"anyoneSignIn":false}',
-    'set_access:false:{"anyoneSignIn":false}',
+    'set_access:anyone:{"signIn":"group"}',
+    'share_document:undefined:{"signIn":"group"}',
+    'set_access:group:{"signIn":"group"}',
   ]);
   expect(loadLive(host, dir)?.pendingRestore).toBeUndefined();
   expect(loadLive(host, dir)?.password).toBe("p");
@@ -843,23 +866,227 @@ test("reader-recheck keeps open sign-in's first value in the instance's file bef
   // Put back fails (the round dies): the value stays, and the next round's first act puts it back and clears it.
   calls.length = 0;
   await expect(checkReaderRecheck(deps(true))).rejects.toThrow("dee can't sign in");
-  expect(loadLive(host, dir)?.pendingRestore).toEqual({ anyoneSignIn: false });
+  expect(loadLive(host, dir)?.pendingRestore).toEqual({ signIn: "group" });
   const asked: unknown[] = [];
   const line = await restorePending(loadLive(host, dir)?.pendingRestore, async (name, args) => asked.push([name, args]), remember);
-  expect(asked).toEqual([["set_access", { action: "anyone", on: false }]]);
-  expect(line).toContain("off");
+  expect(asked).toEqual([["set_access", { action: "sign_in", rule: "group" }]]);
+  expect(line).toContain("(group)");
   expect(loadLive(host, dir)?.pendingRestore).toBeUndefined();
   // Nothing pending: nothing asked. A put-back that fails stays pending.
   expect(await restorePending(undefined, async () => asked.push("no"), remember)).toBeNull();
-  remember({ anyoneSignIn: true });
+  remember({ signIn: "anyone" });
   await expect(
     restorePending(
-      { anyoneSignIn: true },
+      { signIn: "anyone" },
       async () => {
         throw new Error("down");
       },
       remember
     )
   ).rejects.toThrow("down");
-  expect(loadLive(host, dir)?.pendingRestore).toEqual({ anyoneSignIn: true });
+  expect(loadLive(host, dir)?.pendingRestore).toEqual({ signIn: "anyone" });
+
+  // Each isolate of the server may remember open sign-in as off for 10 s after it goes on (staging, 13:07Z: share_document
+  // 403): the check asks again while the server still says Dee has no access, and signs her in again while it refuses her.
+  remember(null);
+  calls.length = 0;
+  let shares = 0,
+    signIns = 0;
+  const remembering = {
+    ...deps(false),
+    tool: async (name: string, args: Record<string, unknown>) => {
+      if (name == "people") return { signIn: "group" };
+      calls.push(`${name}:${args.rule}`);
+      if (name == "share_document" && ++shares < 3) throw new Error("share_document: 403 dee doesn't have access to this Erga server yet.");
+      return {};
+    },
+    signIn: async () => {
+      if (++signIns < 2) throw new Error("dee's sign-in ended at https://staging.example.com/auth/refused");
+      throw new Error("dee can't sign in");
+    },
+  } as unknown as Parameters<typeof checkReaderRecheck>[0];
+  await expect(checkReaderRecheck(remembering)).rejects.toThrow("dee can't sign in");
+  expect([calls, signIns]).toEqual([
+    ["set_access:anyone", "share_document:undefined", "share_document:undefined", "share_document:undefined", "set_access:group"],
+    2,
+  ]);
+  // Another refusal is not waited out.
+  calls.length = 0;
+  const refused = {
+    ...remembering,
+    tool: async (name: string, args: Record<string, unknown>) => {
+      if (name == "people") return { signIn: "group" };
+      calls.push(`${name}:${args.rule}`);
+      if (name == "share_document") throw new Error("share_document: 404 No such document");
+      return {};
+    },
+  } as unknown as Parameters<typeof checkReaderRecheck>[0];
+  await expect(checkReaderRecheck(refused)).rejects.toThrow("404 No such document");
+  expect(calls).toEqual(["set_access:anyone", "share_document:undefined", "set_access:group"]);
+});
+
+test("a goto the browser aborts before any answer (Firefox's NS_ERROR_ABORT) is tried once more, and the check's line says so", async () => {
+  const { gotoPage, withGotoNotes } = await import("../../../deploy/live/session.ts");
+  const fakePage = (errors: string[]) => {
+    const listeners = new Map<string, ((...a: unknown[]) => void)[]>();
+    const main = {};
+    let gotos = 0;
+    const page = {
+      mainFrame: () => main,
+      frames: () => [],
+      evaluate: async () => null,
+      on: (ev: string, fn: (...a: unknown[]) => void) => void listeners.set(ev, [...(listeners.get(ev) ?? []), fn]),
+      goto: async (url: string) => {
+        const err = errors[gotos++];
+        if (err == "answered") {
+          const req = {
+            isNavigationRequest: () => true,
+            frame: () => main,
+            url: () => url,
+          };
+          for (const fn of listeners.get("response") ?? [])
+            fn({
+              request: () => req,
+              url: () => url,
+              status: () => 200,
+              headers: () => ({}),
+            });
+          throw new Error("page.goto: NS_ERROR_ABORT");
+        }
+        if (err) throw new Error(err);
+      },
+    };
+    return {
+      page: page as unknown as Parameters<typeof gotoPage>[0],
+      gotos: () => gotos,
+    };
+  };
+  const url = "https://app.example.com/bob/doc?t=secret";
+
+  const aborted = fakePage(["page.goto: NS_ERROR_ABORT"]);
+  const r = await withGotoNotes(async () => (await gotoPage(aborted.page, url), { ok: true, note: "frame ok" }));
+  expect(aborted.gotos()).toBe(2);
+  expect(r).toEqual({
+    ok: true,
+    note: "frame ok; goto https://app.example.com/bob/doc?t=<masked> tried twice: the browser aborted the first before any answer",
+  });
+
+  // Twice aborted: the check fails, as before.
+  const twice = fakePage(["page.goto: NS_ERROR_ABORT", "page.goto: NS_ERROR_ABORT"]);
+  await expect(gotoPage(twice.page, url)).rejects.toThrow(/NS_ERROR_ABORT/);
+  // The server answered, or another error: never tried again.
+  for (const errors of [["answered"], ["page.goto: Timeout 30000ms exceeded"]]) {
+    const once = fakePage(errors);
+    await expect(withGotoNotes(async () => (await gotoPage(once.page, url), { ok: true, note: "" }))).rejects.toThrow();
+    expect(once.gotos()).toBe(1);
+  }
+  expect(await withGotoNotes(async () => ({ ok: true, note: "fine" }))).toEqual({ ok: true, note: "fine" });
+});
+
+test("a failed AWS check says when celld started again on the machine, and why it stopped (2026-12-10 13:53Z)", async () => {
+  const { celldRestartNote } = await import("../../../deploy/live/aws.ts");
+  const fenced = `ExecMainStartTimestamp=@1796910822
+NRestarts=1
+2026-12-10T13:53:39.297308Z  WARN celld::actor: SELF-FENCE: node lease not renewed within TTL — halting event="node_lease_watchdog_fence" code=3`;
+  expect(celldRestartNote(fenced, 1796910822_000 + 41_000)).toBe(
+    'celld on the machine started at 13:53:42Z, 41 s before (systemd restarts: 1): 2026-12-10T13:53:39.297308Z  WARN celld::actor: SELF-FENCE: node lease not renewed within TTL — halting event="node_lease_watchdog_fence" code=3'
+  );
+  // Up for long, or a read that failed: the note says nothing.
+  expect(celldRestartNote(fenced, 1796910822_000 + 3_600_000)).toBe("");
+  expect(celldRestartNote("", 1796910822_000)).toBe("");
+});
+
+test("share-link is skipped where users may not share by link; else the link is off at the end, and no line of it has a token", async () => {
+  const { checkShareLink } = await import("../../../deploy/live/share-link.ts");
+  const origin = "https://staging.example.com";
+  const doc = `${origin}/ada/doc`;
+  /** A small server: the document's link, whether Bob holds it, and where his page is. */
+  const world = (o: { sharing?: boolean; resetKeepsBob?: boolean; linkOpensNothing?: boolean }) => {
+    let made = 0;
+    let link: string | null = null;
+    let holds = false;
+    let at = "";
+    const calls: string[] = [];
+    const page = {
+      url: () => at,
+      innerText: async (sel: string) =>
+        sel == "#open-link"
+          ? at.startsWith(`${origin}/s/`)
+            ? "That share link doesn't work."
+            : ""
+          : holds
+            ? "the marker"
+            : "Not shared with you",
+    };
+    const deps = {
+      origin,
+      waitMs: 10,
+      tool: async (name: string, args: Record<string, unknown>) => {
+        calls.push(name == "people" ? name : `${name}:${args.role}${args.reset_link ? ":reset" : ""}`);
+        if (name == "people") return { publicSharing: o.sharing !== false };
+        if (args.role == "none") return ((link = null), (holds = false), {});
+        if (!link || args.reset_link) {
+          link = `${origin}/s/#${`token${++made}`.padEnd(43, "x")}`;
+          holds &&= !!o.resetKeepsBob;
+        }
+        return { link };
+      },
+      newDoc: async () => ({ address: "/ada/doc", id: "x", marker: "the marker" }),
+      fresh: async () => ({ close: async () => void calls.push("closed") }),
+      signIn: async () => ({ page, form: true }),
+      gotoPage: async (_page: unknown, url: string) => {
+        holds ||= url == link && !o.linkOpensNothing;
+        at = url == link && holds ? doc : url;
+      },
+      docFrame: async () => (holds && at == doc ? {} : null),
+      describeFrames: async () => `${at} ["…"]`,
+      until: async (ready: () => unknown) => (await ready()) ?? null,
+    } as unknown as Parameters<typeof checkShareLink>[0];
+    return { deps, calls };
+  };
+  const end = ["share_document:none", "closed"];
+
+  const off = world({ sharing: false });
+  expect((await checkShareLink(off.deps)).ok).toBeNull();
+  expect(off.calls).toEqual(["people"]);
+
+  const good = world({});
+  expect(await checkShareLink(good.deps)).toEqual({ ok: true, note: "Bob opened it, and was out 0 s after the reset" });
+  expect(good.calls).toEqual(["people", "share_document:viewer", "share_document:viewer:reset", ...end]);
+
+  // A reset that leaves Bob in fails, and a link that opens nothing: the page's address has the token, the line has not.
+  const kept = world({ resetKeepsBob: true });
+  const stays = await checkShareLink(kept.deps);
+  expect(stays).toMatchObject({ ok: false, note: expect.stringContaining("Bob still reads the document 0 s after its link was reset") });
+  expect(kept.calls.slice(-2)).toEqual(end);
+  const dead = world({ linkOpensNothing: true });
+  expect(await checkShareLink(dead.deps)).toEqual({
+    ok: false,
+    note: `the link did not show Bob the document: ${origin}/s/#<token> ["…"]`,
+  });
+  expect(dead.calls.slice(-2)).toEqual(end);
+});
+
+test("the service pane's check reloads past the 10 s another isolate keeps the old settings, not once at 6 s", async () => {
+  // A page reads GET /api/agent when it loads: each reload is one answer, stale until the window has passed.
+  const answers = [false, false, true];
+  let reloads = 0;
+  const until = async <T>(ready: () => T | Promise<T>) => (await ready()) || null;
+  expect(
+    await reloadUntil(
+      async () => answers[reloads],
+      async () => void reloads++,
+      until
+    )
+  ).toBe(2);
+  // Never branded: three reloads, then null.
+  let tries = 0;
+  expect(
+    await reloadUntil(
+      async () => false,
+      async () => void tries++,
+      until
+    )
+  ).toBeNull();
+  expect(tries).toBe(3);
 });

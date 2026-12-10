@@ -212,7 +212,7 @@ test("an instance with an admin: a left-out option changes nothing, a given one 
     `• the settings' defaults: sharing with anyone with the link is off. A setting that an admin set on the server stays as it is`,
     "• its 3 accounts: with single sign-on a person is known by their email address there. Each person takes their account at their first sign-in:",
     "  - by the address that you gave (--keep): koomen (an admin)",
-    "  - by the address that Google verified at their sign-in before: ada",
+    "  - by an address that Google (or the server's extra OIDC issuer) verified at their sign-in before: ada",
     `  - with no address: bo. Erga has none for them (GitHub's sign-in gives none). Each stays, with its documents, and nobody signs in to it until a run gives its person's address: ${again} --keep <username>=<address>`,
     "• with single sign-on, anyone your organization's sign-in admits can sign in as a user",
     `• I write the change into this clone's entry of ${HOST}, and deploy the newest commit of the branch that it tracks`,
@@ -269,7 +269,7 @@ test("the entry of an instance that moves keeps all that the answers do not chan
   ).answers;
   const made = setupEntry(
     { ...noAnswers(HOST), where: "cloudflare", account: ADA, pages: "example-pages.com", repo: "github.com/ada/erga", branch: "live" },
-    { zones: ["example.com", "example-pages.com"], subdomain: "ada" }
+    { zones: ["example.com", "example-pages.com"] }
   );
   const had: CloudflareEntry = {
     ...made,

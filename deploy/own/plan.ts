@@ -323,7 +323,8 @@ export function pagesProblem(a: Answers, zones: string[]): string | null {
   if (pages == "shared") return "The documents' pages need a separate domain of their own (shared hosts are not allowed).";
   const appSite = registrableDomain(a.host);
   const pagesSite = registrableDomain(pages);
-  if (!appSite || !pagesSite) return `"${pages}" isn't a valid domain for the documents' pages.`;
+  if (!appSite) return `"${a.host}" isn't a valid address for the app.`;
+  if (!pagesSite) return `"${pages}" isn't a valid domain for the documents' pages.`;
   const appZone = zoneOf(a.host, zones);
   const pagesZone = zoneOf(pages, zones);
   if (!zones.includes(pages)) return `${pages} isn't a domain of this Cloudflare account: the pages need a whole domain of their own.`;
@@ -334,7 +335,7 @@ export function pagesProblem(a: Answers, zones: string[]): string | null {
 
 /**
  * The settings' defaults of a new server (SERVER_DEFAULTS): an admin can change each on its admin page (/admin).
- * Only users that the admin invites (or a group rule covers) sign in (/admin/access); they share with anyone with the
+ * Only users that the admin lists sign in, until the admin chooses another rule (/admin/access); they share with anyone with the
  * link by default. With single sign-on, everyone who passes the provider signs in as a user, and link sharing starts
  * off; nobody outside the organization sees a document, except one published to a custom domain (gate/core.ts, Config.sites).
  */
@@ -463,10 +464,7 @@ export const callbackOf = (host: string, alb = false) => `https://${host}${alb ?
  * The entry of `.erga/config.json` for a new instance on Cloudflare, from the answers alone: its names, its plain
  * settings, and the repository and the branch that it tracks (its first deploy takes that branch's head).
  */
-export function setupEntry(
-  a: Answers,
-  o: { zones: string[]; subdomain?: string | null; github?: string; oidc?: Endpoints | null }
-): CloudflareEntry {
+export function setupEntry(a: Answers, o: { zones: string[]; github?: string; oidc?: Endpoints | null }): CloudflareEntry {
   const n = namesOf(a.host);
   const pages = pagesOf(a);
   const target: Target = {

@@ -1,52 +1,43 @@
-// The Access page's script (/admin/access, server/admin/access.ts): the group rules (add one, remove one), and
-// everyone else: Anyone can sign in (OAuth servers), and whether users can share publicly. Each switch saves as it
-// changes, with no Save button (client/common/autosave.ts): the save mark left of the buttons' bar says how far it is;
-// refused, the value stays, with the server's reason under it. A change that would stop the usernames rule that is set
-// (the Sign-in page) asks first (proceeds).
+// The Access page's script (/admin/access, server/admin/access.ts): Sign-in, one choice (anyone, only the people of one
+// group, only the listed people), with the group's own field under its option; and Sharing: whether users can share
+// publicly. Each saves as it changes, with no Save button (client/common/autosave.ts): the save mark left of the
+// buttons' bar says how far it is; refused, the value stays, with the server's reason under it. A change that would
+// stop the usernames rule that is set (the Sign-in page) asks first (proceeds).
 
 import type { ToolArgs } from "../../contracts/tools/index";
 import { proceeds, runTool, say } from "../common/admin-post";
 import { saveMark } from "../common/admin-save";
 import { autosave } from "../common/autosave";
-import { liveList, refresh } from "../common/live-rows";
+import { liveList } from "../common/live-rows";
+
+type Rule = NonNullable<ToolArgs<"set_access">["rule"]>;
+
+/** Asks before link sharing goes off, which deletes every share link: true, turn it off. */
+async function linksOff(): Promise<boolean> {
+  const n = await runTool("people", {}).then(
+    (r) => r.shareLinks,
+    () => null
+  );
+  const d = Object.assign(document.createElement("dialog"), { className: "proceed links-off" });
+  d.setAttribute("aria-labelledby", "links-off-title");
+  d.innerHTML = `<h2 id="links-off-title">Turn off link sharing?</h2><p></p><form method="dialog" class="buttons"><button value="" autofocus>Cancel</button><button class="danger" value="off">Turn off and delete links</button></form>`;
+  const again = "If turned back on later, users must create new links and reshare.";
+  d.querySelector("p")!.textContent =
+    n === 0
+      ? again
+      : `This deletes ${n == null ? "every active share link" : n == 1 ? "the one active share link" : `all ${n} active share links`} immediately. ${again}`;
+  document.body.append(d);
+  d.showModal();
+  await new Promise((closed) => d.addEventListener("close", closed, { once: true }));
+  d.remove();
+  return d.returnValue == "off";
+}
 
 export default function adminAccess(): void {
   const mark = saveMark();
+  const signal = window.ergaView?.signal;
   const publicHint = document.getElementById("public-hint")!;
   const everyone = document.querySelector<HTMLElement>("section.everyone ol")!;
-  /** Open sign-in switch (its row comes again when it changes elsewhere). */
-  const wireAnyone = (li: HTMLElement) => {
-    const box = li.querySelector<HTMLInputElement>("input")!;
-    const state = li.querySelector(".state");
-    const shown = () => {
-      if (state) state.textContent = box.checked ? "On" : "Off";
-    };
-    mark.set("access:anyone", "saved");
-    const auto = autosave({
-      mark,
-      key: "access:anyone",
-      label: "Anyone can sign in",
-      row: li,
-      read: () => String(box.checked),
-      saved: String(box.checked),
-      async save(value) {
-        if (await proceeds((proceed) => runTool("set_access", { action: "anyone", on: value == "true", ...proceed }))) return;
-        // Cancel: the switch goes back. A refused save whose field shows the saved value is no failure (autosave).
-        box.checked = auto.saved == "true";
-        shown();
-        auto.changed(true);
-        throw new Error("");
-      },
-      ended(why) {
-        say(publicHint, why ?? "", !!why);
-        box.toggleAttribute("aria-invalid", !!why);
-      },
-    });
-    box.addEventListener("change", () => {
-      shown();
-      auto.changed(true);
-    });
-  };
   /** The switch for sharing publicly (its row comes again when it changes elsewhere). */
   const wirePublic = (li: HTMLElement) => {
     const publicBox = li.querySelector<HTMLInputElement>("input")!;
@@ -68,63 +59,156 @@ export default function adminAccess(): void {
         publicBox.toggleAttribute("aria-invalid", !!why);
       },
     });
-    publicBox.addEventListener("change", () => {
+    publicBox.addEventListener("change", async () => {
+      // Off deletes every share link: asked first, in a dialog that says how many (people: shareLinks).
+      if (!publicBox.checked && auto.saved == "true") {
+        publicBox.checked = true;
+        if (!(await linksOff())) return;
+        publicBox.checked = false;
+      }
       const prompt = publicBox.dataset.gated
-        ? "Let users share by link? Documents already shared with anyone who can sign in to this server, with the link will open again."
-        : "Let users share content publicly? Documents already shared with anyone with the link will open again, for people who aren't signed in too.";
+        ? "Let users share via link? Documents already shared with anyone who can sign in, at their address, will open again."
+        : "Let users share via link? Documents already shared with anyone at their address will open again, for people who aren't signed in too.";
       if (publicBox.checked && auto.saved == "false" && !confirm(prompt)) publicBox.checked = false;
       shown();
       auto.changed(true);
     });
   };
-  const rulesHint = document.getElementById("rules-hint")!,
-    // There only where the server's sign-in gives groups.
-    ruleForm = document.querySelector<HTMLFormElement>("form.add-rule");
-  const field = (name: string) => ruleForm!.elements.namedItem(name) as HTMLInputElement;
-  ruleForm?.querySelector<HTMLSelectElement>('select[name="kind"]')?.addEventListener("change", () => {
-    const kind = field("kind") as unknown as HTMLSelectElement;
-    field("value").placeholder = kind.selectedOptions[0]?.dataset.placeholder ?? "";
-    field("value").setAttribute("list", "suggest-" + kind.value);
-  });
-  ruleForm?.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    say(rulesHint, "Adding…");
-    try {
-      const rule = await proceeds((proceed) =>
-        runTool("set_access", {
-          action: "add",
-          kind: field("kind").value as ToolArgs<"set_access">["kind"],
-          value: field("value").value.trim(),
-          ...proceed,
-        })
-      );
-      say(rulesHint, "");
-      if (!rule || !("kind" in rule)) return;
-      field("value").value = "";
-      refresh(`rule:${rule.kind}:${rule.value}`);
-    } catch (err) {
-      say(rulesHint, (err as Error).message, true);
-    }
-  });
-  /** A rule's row: Remove. */
-  function wire(li: HTMLElement) {
-    li.querySelector(".remove-rule")?.addEventListener("click", async () => {
-      if (!confirm("Remove this rule? The people only it lets in can't sign in any more.")) return;
-      try {
-        if (!(await proceeds((proceed) => runTool("set_access", { action: "remove", id: Number(li.dataset.id), ...proceed })))) return;
-        refresh(li.dataset.live!);
-      } catch (err) {
-        say(rulesHint, (err as Error).message, true);
-      }
-    });
-  }
-  const rules = document.querySelector<HTMLElement>("ol.rules")!;
-  for (const li of rules.querySelectorAll<HTMLElement>(":scope > li")) wire(li);
-  /** A row of Everyone else: Anyone can sign in, or Public sharing. */
-  const wireSetting = (li: HTMLElement) => (li.dataset.live == "setting:anyone_sign_in" ? wireAnyone(li) : wirePublic(li));
-  for (const li of everyone.querySelectorAll<HTMLElement>(":scope > [data-live]")) wireSetting(li);
+  for (const li of everyone.querySelectorAll<HTMLElement>(":scope > [data-live]")) wirePublic(li);
   // Changes made elsewhere (another admin, an agent) show here as they're made (client/common/live-rows.ts).
-  const signal = window.ergaView?.signal;
-  liveList(rules, { wire }, signal);
-  liveList(everyone, { wire: wireSetting }, signal);
+  liveList(everyone, { wire: wirePublic }, signal);
+
+  // Sign-in: the choice (not there with single sign-on, where the provider decides who is in).
+  const choices = document.querySelector<HTMLElement>("section.signin .choices");
+  if (!choices) return;
+  const hint = document.getElementById("signin-hint")!;
+  const radios = [...choices.querySelectorAll<HTMLInputElement>('input[name="sign-in"]')];
+  const chosen = () => radios.find((r) => r.checked)?.value ?? "";
+  /** The server's rule and group as last heard (heard), each until the page shows it or saves its own. */
+  const waits: { rule: string | null; group: string | null } = { rule: null, group: null };
+  /** The chosen option alone shows what is under it. */
+  const show = (rule: string) => {
+    for (const r of radios) {
+      r.checked = r.value == rule;
+      r.closest(".choice")!.classList.toggle("on", r.checked);
+    }
+  };
+  mark.set("access:sign-in", "saved");
+  /** Keeps the choice saved, from what the server has (`saved`). */
+  const choiceFrom = (saved: string) =>
+    autosave({
+      mark,
+      key: "access:sign-in",
+      label: "Who can sign in",
+      row: choices,
+      read: chosen,
+      saved,
+      async save(value) {
+        if (await proceeds((proceed) => runTool("set_access", { action: "sign_in", rule: value as Rule, ...proceed }))) {
+          waits.rule = null;
+          return;
+        }
+        // Cancel: the choice goes back. A refused save whose field shows the saved value is no failure (autosave).
+        show(auto.saved);
+        auto.changed(true);
+        throw new Error("");
+      },
+      ended: (why) => say(hint, why ?? "", !!why),
+    });
+  let auto = choiceFrom(chosen());
+  for (const r of radios)
+    r.addEventListener("change", () => {
+      show(r.value);
+      auto.changed(true);
+      heard();
+    });
+
+  // The one group, under its option (there only where the server's sign-in gives groups): it saves as it changes.
+  const groupForm = choices.querySelector<HTMLFormElement>("form.add-rule");
+  const kind = groupForm?.elements.namedItem("kind") as HTMLSelectElement | undefined,
+    value = groupForm?.elements.namedItem("value") as HTMLInputElement | undefined;
+  const groupHint = document.getElementById("rules-hint");
+  /** The group as the fields have it: its kind and name; no name is no group, of any kind. */
+  const read = () => (value!.value.trim() ? `${kind!.value}:${value!.value.trim()}` : ":");
+  const kindShown = () => {
+    value!.placeholder = kind!.selectedOptions[0]?.dataset.placeholder ?? "";
+    value!.setAttribute("list", "suggest-" + kind!.value);
+  };
+  /** Keeps the group saved, from what the server has (`saved`). */
+  const groupFrom = (saved: string) =>
+    autosave({
+      mark,
+      key: "access:group",
+      label: "The group",
+      row: groupForm!,
+      read,
+      saved,
+      async save(typed) {
+        const at = typed.indexOf(":"),
+          name = typed.slice(at + 1);
+        // (An empty field: no group.)
+        const args = {
+          action: "group" as const,
+          ...(name ? { kind: typed.slice(0, at) as ToolArgs<"set_access">["kind"], value: name } : {}),
+        };
+        if (await proceeds((proceed) => runTool("set_access", { ...args, ...proceed }))) {
+          waits.group = null;
+          return;
+        }
+        throw new Error("The group stays as it was.");
+      },
+      ended(why) {
+        say(groupHint!, why ?? "", !!why);
+        value!.toggleAttribute("aria-invalid", !!why);
+      },
+    });
+  let group: ReturnType<typeof autosave> | null = null;
+  if (groupForm && kind && value && groupHint) {
+    mark.set("access:group", "saved");
+    group = groupFrom(read());
+    const typed = () => (group!.changed(true), heard());
+    // (Another kind with no name yet is no change: the group stays until its name is typed.)
+    kind.addEventListener("change", () => (kindShown(), value.value.trim() && typed()));
+    value.addEventListener("change", typed);
+    groupForm.addEventListener("submit", (e) => (e.preventDefault(), typed()));
+    value.addEventListener("blur", () => heard());
+  }
+
+  // What another admin, or an agent, set meanwhile: the server's state comes as a hidden row (signInRow), and the
+  // choice and the group's field show it. While this page has a change of its own that isn't saved, or the field has
+  // the focus, it waits: it shows when the page is back at what was saved (a save of its own takes its place).
+  const stateList = document.querySelector<HTMLElement>("ol.signin-state")!;
+  function heard(): void {
+    if (waits.rule != null && chosen() == auto.saved) {
+      if (waits.rule != auto.saved) {
+        show(waits.rule);
+        auto.stop();
+        auto = choiceFrom(waits.rule);
+      }
+      waits.rule = null;
+    }
+    if (waits.group != null && group && kind && value && read() == group.saved && document.activeElement != value) {
+      if (waits.group != group.saved) {
+        const at = waits.group.indexOf(":");
+        if (at) kind.value = waits.group.slice(0, at);
+        value.value = waits.group.slice(at + 1);
+        kindShown();
+        group.stop();
+        group = groupFrom(read());
+      }
+      waits.group = null;
+    }
+  }
+  liveList(
+    stateList,
+    {
+      wire(row) {
+        const { rule = "", kind: k = "", value: v = "" } = row.dataset;
+        waits.rule = rule;
+        waits.group = `${v ? k : ""}:${v}`;
+        heard();
+      },
+    },
+    signal
+  );
 }

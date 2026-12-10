@@ -1,5 +1,6 @@
-// No admin removes a user: the sign-in decides who comes in. A person's own sign-out ends their sign-ins at once, on
-// every isolate, and bans nobody. A role taken away, and given back, counts at once on every isolate too.
+// No admin removes an account: the one rule that is set decides who comes in, and an admin takes a user off the list
+// of people (the account stays). A person's own sign-out ends their sign-ins at once, on every isolate, and bans
+// nobody. A place on the list taken away, and given back, counts at once on every isolate too.
 
 import { expect, setSystemTime, test } from "bun:test";
 import { DOC_HEADERS } from "../../../contracts/http/document.ts";
@@ -14,11 +15,11 @@ import { Grants } from "../../../server/identity/grants.ts";
 import { frontSignInDays, isAccessMode, isAlbMode, signInOf } from "../../../server/identity/mode.ts";
 import type { Platform } from "../../../server/platform.ts";
 import { grantEnds, roomChecks, tabFrom } from "../../../worker/objects/room-checks.ts";
-import { RoomSocketQueue } from "../../../worker/objects/room-socket-queue.ts";
+import { memoryRefusals, RoomSocketQueue } from "../../../worker/objects/room-socket-queue.ts";
 import { ROOT, server as app, signIn } from "../../helpers/app.ts";
 import { memory } from "../../helpers/memory-sql.ts";
 
-test("no admin removes a user or ends their sessions: no endpoint and no set_user action; Remove deletes a waiting invite only", async () => {
+test("no admin removes an account or ends its sessions: no endpoint; set_user's Remove takes a user off the list, or deletes a waiting invite", async () => {
   const s = app();
   const root = { login: "tester", admin: true };
   await s.dir.users.add(root, "ada", { role: "admin" });
@@ -34,11 +35,27 @@ test("no admin removes a user or ends their sessions: no endpoint and no set_use
 
   expect((await post("/api/admin/remove", { login: "bob" })).status).toBe(404);
   expect((await post("/api/tools/set_user", { action: "bogus", login: "bob" })).status).toBe(400);
-  // Remove takes no login: a user who signed in stays, with their role, their sessions and their agents' grants.
+  // Remove names a waiting invite or a user: with neither, nothing. An admin stays on: admins always sign in.
   const grant = await s.platform.grants.make({ login: "bob", provider: "github", subject: "7" }, "Bob CLI", { scope: "documents" });
-  expect((await post("/api/tools/set_user", { action: "remove", login: "bob" })).status).toBe(400);
+  expect((await post("/api/tools/set_user", { action: "remove" })).status).toBe(400);
+  expect((await post("/api/tools/set_user", { action: "remove", login: "ada" })).status).toBe(403);
+  expect((await post("/api/tools/set_user", { action: "remove", login: "nobody" })).status).toBe(404);
   expect(await s.dir.users.get("bob", { fresh: true })).toMatchObject({ role: "user", access: true, ended: 0 });
+  expect(await s.dir.users.allowed("bob")).toBe(true);
+  // With a login, it takes the user off the list of people: they sign in no more while the listed people do. The
+  // account stays, with its role; its sessions are not ended, and its agents' grants are not revoked.
+  const off = await post("/api/tools/set_user", { action: "remove", login: "bob" });
+  expect([off.status, await off.json()]).toEqual([
+    200,
+    expect.objectContaining({ result: expect.objectContaining({ login: "bob", role: "user", roleLabel: "User" }) }),
+  ]);
+  expect(await s.dir.users.get("bob", { fresh: true })).toMatchObject({ role: "user", access: false, ended: 0 });
+  expect(await s.dir.users.allowed("bob")).toBe(false);
   expect(await s.platform.grants.good({ p: "github", sub: "7", g: grant.id })).not.toBeNull();
+  expect((await s.dir.config.history(root, { limit: 1 })).versions[0]).toMatchObject({
+    by: "ada",
+    changes: [{ key: "user", user: { login: "bob", event: "removed" } }],
+  });
   // A waiting invite, by its id: deleted, and the changelog says so.
   const gone = await post("/api/tools/set_user", { action: "remove", person: waiter.id });
   expect([gone.status, await gone.json()]).toEqual([200, expect.objectContaining({ result: { removed: { person: waiter.id } } })]);
@@ -47,17 +64,17 @@ test("no admin removes a user or ends their sessions: no endpoint and no set_use
   expect(hist.versions[0]!.changes.map((c) => c.user)).toEqual([{ login: "Single sign-on waiter@example.com", event: "removed" }]);
 });
 
-test("a role taken away and given back takes effect immediately across separate isolates without waiting for 10s cache expiry", async () => {
+test("a place on the list taken away and given back takes effect immediately across separate isolates without waiting for 10s cache expiry", async () => {
   const sql = memory();
   const root = { login: "root", admin: true };
-  const isoA = new Directory(sql, { admins: ["root"], defaults: { anyone_sign_in: false } });
-  const isoB = new Directory(sql, { admins: ["root"], defaults: { anyone_sign_in: false } });
+  const isoA = new Directory(sql, { admins: ["root"], defaults: { sign_in: "people" } });
+  const isoB = new Directory(sql, { admins: ["root"], defaults: { sign_in: "people" } });
 
   await isoA.users.add(root, "bob", { role: "user" });
   expect(await isoB.users.allowed("bob")).toBe(true);
 
-  // Take bob's access away on Isolate A; prime Isolate B's 10s negative cache for both users & access rules.
-  await isoA.users.add(root, "bob", { access: false });
+  // Take bob off the list on Isolate A; prime Isolate B's 10s negative cache for both users & who can sign in.
+  await isoA.users.unlist(root, "bob");
   isoB.users.forget("bob");
   isoB.forgetAccess("bob");
   expect(await isoB.users.allowed("bob")).toBe(false);
@@ -82,8 +99,8 @@ test("a sign-out ends pre-existing browser sessions immediately across isolates 
   };
 
   const root = { login: "root", admin: true };
-  const isoA = new Directory(baseSql, { admins: ["root"], defaults: { anyone_sign_in: false } });
-  const isoB = new Directory(countedSql, { admins: ["root"], defaults: { anyone_sign_in: false } });
+  const isoA = new Directory(baseSql, { admins: ["root"], defaults: { sign_in: "people" } });
+  const isoB = new Directory(countedSql, { admins: ["root"], defaults: { sign_in: "people" } });
 
   await isoA.users.add(root, "bob", { role: "user" });
   await isoA.identities.link("bob", {
@@ -143,18 +160,18 @@ test("a sign-out ends pre-existing browser sessions immediately across isolates 
   expect(signedOut(platformB, afterAgainApi, text("ok", 200)).headers[ASK]).toBe("out");
   // It bans nobody: a sign-in made after it (`i > againAt`) is admitted on Isolate B at once, with bob's own role.
   expect((await sessionOf(platformB, reqFor(againAt + 1_000)))?.login).toBe("bob");
-  // His explicit access taken away on Isolate A, with no domain/Anyone rule for him: Isolate B refuses that sign-in at once.
-  await isoA.users.add(root, "bob", { access: false });
+  // Taken off the list on Isolate A, while the listed people sign in: Isolate B refuses that sign-in at once.
+  await isoA.users.unlist(root, "bob");
   expect(await sessionOf(platformB, reqFor(againAt + 1_000))).toBeNull();
   // Given back on Isolate A: Isolate B admits him at once, and holds no refusal on. Then taken away again.
   await isoA.users.setRole(root, "bob", "user");
   expect((await sessionOf(platformB, reqFor(againAt + 1_000)))?.login).toBe("bob");
-  await isoA.users.add(root, "bob", { access: false });
+  await isoA.users.unlist(root, "bob");
   expect(await sessionOf(platformB, reqFor(againAt + 1_000))).toBeNull();
 
-  // 3. With Anyone can sign in on, a sign-out on Isolate A still ends old sessions immediately on Isolate B, while a fresh
-  //    sign-in after it is admitted per normal access rules.
-  await isoA.config.set(root, "anyone_sign_in", true);
+  // 3. While anyone signs in, a sign-out on Isolate A still ends old sessions immediately on Isolate B, while a fresh
+  //    sign-in after it is admitted by the rule that is set.
+  await isoA.config.set(root, "sign_in", "anyone");
   const openSignIn = againAt + 2_000;
   expect((await sessionOf(platformB, reqFor(openSignIn)))?.login).toBe("bob");
   const openOut = openSignIn + 1_000;
@@ -168,7 +185,7 @@ test("a sign-out ends pre-existing browser sessions immediately across isolates 
 test("the age of a person's last sign-in stops nothing of theirs: an agent's token and an open tab go on until the token ends, a revoke, or a role taken away", async () => {
   const root = { login: "root", admin: true };
   const sql = memory();
-  const dir = new Directory(sql, { admins: ["root"], defaults: { anyone_sign_in: false } });
+  const dir = new Directory(sql, { admins: ["root"], defaults: { sign_in: "people" } });
   await dir.users.add(root, "bob", { role: "user" });
   await dir.identities.link("bob", {
     provider: "sso",
@@ -201,10 +218,12 @@ test("the age of a person's last sign-in stops nothing of theirs: an agent's tok
   const room = async (agent?: string) => {
     const seen = { taken: false, closed: 0 };
     const queue = new RoomSocketQueue<object>({
+      refusals: memoryRefusals(),
       ...roomChecks(
         () => grants,
         () => dir
       ),
+      onUnsure: () => {},
       onRevoked: () => void seen.closed++,
     });
     await queue.message(

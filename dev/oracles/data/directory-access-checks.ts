@@ -1,10 +1,10 @@
 // Deep boundary checks for data-directory.oracle.test.ts:
-//   - server/directory/access.ts (ruleValue, AccessRules TTL, addedVia, pagesChanged, changelog, suggestions)
+//   - server/directory/access.ts (ruleValue, AccessRules TTL, the one group set, replaced and taken away, addedVia, pagesChanged, changelog, suggestions)
 //   - server/directory/directory.ts (constructor wiring, health, removedDomains, find, load, route, openAs, add, edited, rename, write, free, setPages, role, may, decide, maySignIn TTL, addUser, whyNoShare, mayJoin, share, requests, permissionsChanged retry, news/docChanged/adminChanged/publish)
 
 import { HOME_OWNER, HOME_SLUG, NameError, UNTITLED } from "../../../document/model/names.ts";
 import { SLUG_MAX } from "../../../document/model/pages.ts";
-import { AccessRules, groupOf, ruleValue } from "../../../server/directory/access.ts";
+import { AccessRules, groupOf, ruleValue, SIGN_IN_KEY } from "../../../server/directory/access.ts";
 import { Directory } from "../../../server/directory/directory.ts";
 import { NO_LINK_SHARING, type News, type Param, type Sql, type Statement } from "../../../server/directory/model.ts";
 import { NotAllowed, NotFound } from "../../../server/directory/users.ts";
@@ -54,56 +54,160 @@ async function checkAccessRulesBoundaries(failures: string[]): Promise<void> {
 
     await expectError(
       failures,
-      () => rules.add(ADMIN, { kind: null, value: "example.com" }),
+      () => rules.set(ADMIN, { kind: null, value: "example.com" }),
       NotAllowed,
-      "rules.add null kind",
-      (m) => m.includes("workspace, github_org")
+      "rules.set null kind",
+      (m) => m.includes("isn't a kind of group") && m.includes("workspace, github_org")
     );
+    type Logged = { changes: string; via: string | null; grant_id: string | null };
+    const logged = async () =>
+      (await sql.all<Logged>("SELECT changes, via, grant_id FROM server_config_versions ORDER BY n")).map((l) => ({
+        ...(JSON.parse(l.changes) as { key: string; access: { event: string; kind: string; value: string } }[])[0]!,
+        via: l.via,
+        grant: l.grant_id,
+      }));
 
-    // Add with via/grant & without via -> check addedVia, pagesChanged, changelog
+    // The first group, with via/grant -> addedVia, the page's one key for who can sign in, one changelog entry
     pages.length = 0;
-    const rWithVia = await rules.add(
+    const rWithVia = await rules.set(
       { login: "admin", admin: true, via: "their agent", grant: "g-r1" },
       { kind: "workspace", value: "a.example.com" }
     );
     assert(
       failures,
-      rWithVia.addedVia === "their agent" && pages.some((k) => k.join(",") === "rule:workspace:a.example.com"),
-      "rules.add with via & pagesChanged"
+      rWithVia.addedVia === "their agent" && pages.length === 1 && pages[0]!.join(",") === SIGN_IN_KEY && SIGN_IN_KEY === "signin:rule",
+      "rules.set with via & pagesChanged"
     );
-    const [addLog] = await sql.all<{ changes: string; via: string | null; grant_id: string | null }>(
-      "SELECT changes, via, grant_id FROM server_config_versions ORDER BY n DESC LIMIT 1"
-    );
-    const addCh = JSON.parse(addLog!.changes) as { key: string; access: { event: string; kind: string; value: string } }[];
+    const firstLog = await logged();
     assert(
       failures,
-      addCh[0]?.key === "access" && addCh[0]?.access.event === "added" && addLog?.via === "their agent" && addLog?.grant_id === "g-r1",
-      "rules.add changelog"
+      firstLog.length === 1 &&
+        firstLog[0]!.key === "access" &&
+        firstLog[0]!.access.event === "added" &&
+        firstLog[0]!.via === "their agent" &&
+        firstLog[0]!.grant === "g-r1",
+      "rules.set changelog"
     );
 
-    const rNoVia = await rules.add(ADMIN, { kind: "github_org", value: "acme" });
-    assert(failures, !("addedVia" in rNoVia), "rules.add without via omits addedVia");
-
-    // Exact 10s TTL (< vs <=) on AccessRules.all()
-    await rules.all(); // warm cache at fakeNow
-    await sql.run("INSERT INTO access_rules (kind, value, created, added_by) VALUES ('github_org', 'late-org', 1, 'admin')");
-    fakeNow += 9_999;
-    assert(failures, (await rules.all()).length === 2, "AccessRules.all cached at dt=9999");
-    fakeNow += 1;
-    assert(failures, (await rules.all()).length === 3, "AccessRules.all expires at exact dt=10000");
-
-    // remove logs event:"removed" with key:"access" and calls pagesChanged([ruleKey(...)])
+    // The same group again (as its value is normalized) changes nothing: the rule that is there, no page hears, no entry
     pages.length = 0;
-    await rules.remove(ADMIN, rWithVia.id);
-    const [remLog] = await sql.all<{ changes: string }>("SELECT changes FROM server_config_versions ORDER BY n DESC LIMIT 1");
-    const remCh = JSON.parse(remLog!.changes) as { key: string; access: { event: string; kind: string; value: string } }[];
+    const same = await rules.set(ADMIN, { kind: "workspace", value: " @A.Example.COM " });
     assert(
       failures,
-      remCh[0]?.key === "access" &&
-        remCh[0]?.access.event === "removed" &&
-        pages.some((k) => k.join(",") === "rule:workspace:a.example.com"),
-      "rules.remove changelog & pagesChanged"
+      same.id === rWithVia.id && same.addedVia === "their agent" && pages.length === 0 && (await logged()).length === 1,
+      "rules.set of the group that is set changes nothing"
     );
+
+    // Another group takes its place: one group stays, the changelog says the old one removed and then the new one
+    // added, and the page hears the one key
+    pages.length = 0;
+    const rNoVia = await rules.set(ADMIN, { kind: "github_org", value: "acme" });
+    assert(failures, !("addedVia" in rNoVia), "rules.set without via omits addedVia");
+    const stored = await sql.all<{ kind: string; value: string }>("SELECT kind, value FROM access_rules");
+    const replacedLog = (await logged()).slice(1);
+    assert(
+      failures,
+      stored.length === 1 &&
+        stored[0]!.kind === "github_org" &&
+        stored[0]!.value === "acme" &&
+        (await rules.all()).length === 1 &&
+        (await rules.all())[0]!.id === rNoVia.id &&
+        !(await rules.matches({ groups: [groupOf("workspace", "a.example.com")] })) &&
+        (await rules.matches({ groups: [groupOf("github_org", "acme")] })),
+      "rules.set replaces the group: one group, and the one before matches nobody"
+    );
+    assert(
+      failures,
+      replacedLog.length === 2 &&
+        replacedLog.every((l) => l.key === "access" && l.via === null) &&
+        replacedLog[0]!.access.event === "removed" &&
+        replacedLog[0]!.access.kind === "workspace" &&
+        replacedLog[0]!.access.value === "a.example.com" &&
+        replacedLog[1]!.access.event === "added" &&
+        replacedLog[1]!.access.kind === "github_org" &&
+        replacedLog[1]!.access.value === "acme" &&
+        pages.length === 1 &&
+        pages[0]!.join(",") === SIGN_IN_KEY,
+      "rules.set changelog (removed, then added) & pagesChanged"
+    );
+
+    // Exact 10s TTL (< vs <=) on AccessRules.all(): another isolate sets another group meanwhile
+    await rules.all(); // warm cache at fakeNow
+    await sql.run("UPDATE access_rules SET value = 'late-org'");
+    fakeNow += 9_999;
+    assert(failures, (await rules.all())[0]?.value === "acme", "AccessRules.all cached at dt=9999");
+    fakeNow += 1;
+    assert(failures, (await rules.all())[0]?.value === "late-org", "AccessRules.all expires at exact dt=10000");
+
+    // set() reads the group afresh, with another one remembered: the group another isolate set meanwhile is the one
+    // that is there (the same one changes nothing), and the one it replaces (and logs)
+    await rules.all(); // warm cache
+    await sql.run("UPDATE access_rules SET value = 'peer-org'");
+    const beforePeer = (await logged()).length;
+    const peerSame = await rules.set(ADMIN, { kind: "github_org", value: "peer-org" });
+    assert(
+      failures,
+      peerSame.value === "peer-org" && (await logged()).length === beforePeer,
+      "rules.set of the group another isolate set changes nothing"
+    );
+    await rules.all(); // warm cache
+    await sql.run("UPDATE access_rules SET value = 'peer-org-2'");
+    await rules.set(ADMIN, { kind: "github_org", value: "late-org" });
+    const freshLog = (await logged()).slice(beforePeer);
+    assert(
+      failures,
+      freshLog.length === 2 && freshLog[0]!.access.event === "removed" && freshLog[0]!.access.value === "peer-org-2",
+      "rules.set reads the group afresh before it replaces it"
+    );
+    // clear() reads afresh too: with no group remembered, the group another isolate set meanwhile is taken away (and logged)
+    await rules.clear(ADMIN);
+    await rules.all(); // warm cache: no group
+    await sql.run("INSERT INTO access_rules (kind, value, created, added_by) VALUES ('github_org', 'peer-org-3', 1, 'admin')");
+    const peerClearBefore = (await logged()).length;
+    await rules.clear(ADMIN);
+    const [{ n: left }] = await sql.all<{ n: number }>("SELECT COUNT(*) AS n FROM access_rules");
+    const peerClearLog = (await logged()).slice(peerClearBefore);
+    assert(
+      failures,
+      Number(left) === 0 &&
+        peerClearLog.length === 1 &&
+        peerClearLog[0]!.access.event === "removed" &&
+        peerClearLog[0]!.access.value === "peer-org-3",
+      "rules.clear reads the group afresh before it takes it away"
+    );
+    await rules.set(ADMIN, { kind: "github_org", value: "late-org" });
+
+    // clear() takes the group away: nobody matches, the changelog says it removed, the page hears the one key; with
+    // no group, it changes nothing
+    pages.length = 0;
+    const beforeClear = (await logged()).length;
+    await rules.clear(ADMIN);
+    const clearLog = (await logged()).slice(beforeClear);
+    assert(
+      failures,
+      (await rules.all()).length === 0 &&
+        (await sql.all("SELECT 1 FROM access_rules")).length === 0 &&
+        !(await rules.matches({ groups: [groupOf("github_org", "late-org")] })) &&
+        clearLog.length === 1 &&
+        clearLog[0]!.key === "access" &&
+        clearLog[0]!.access.event === "removed" &&
+        clearLog[0]!.access.kind === "github_org" &&
+        clearLog[0]!.access.value === "late-org" &&
+        pages.length === 1 &&
+        pages[0]!.join(",") === SIGN_IN_KEY,
+      "rules.clear removes the group, logs it & pagesChanged"
+    );
+    pages.length = 0;
+    await rules.clear(ADMIN);
+    assert(failures, pages.length === 0 && (await logged()).length === beforeClear + 1, "rules.clear with no group changes nothing");
+    await expectError(failures, () => rules.clear({ login: "nobody", admin: true }), NotAllowed, "rules.clear by a non-admin");
+    await expectError(
+      failures,
+      () => rules.set({ login: "nobody", admin: true }, { kind: "github_org", value: "acme" }),
+      NotAllowed,
+      "rules.set by a non-admin"
+    );
+    assert(failures, (await rules.all({ fresh: true })).length === 0, "a refused rules.set changes nothing");
 
     // suggestions deduplicates & sorts across multiple identities
     await sql.run(
@@ -123,7 +227,7 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
   let fakeNow = 1_800_000_000_000;
   Date.now = () => fakeNow;
   try {
-    // 1. Constructor wiring: credentialSecret, changed hook, rules.forget on anyone_sign_in vs non-anyone_sign_in, news/adminChanged/publish
+    // 1. Constructor wiring: credentialSecret, changed hook, rules.forget on sign_in vs any other key, news/adminChanged/publish
     const sql = memory();
     let sqlReads = 0;
     const trackedSql: Sql = {
@@ -171,7 +275,7 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
       "Directory wires credentialSecret to personKeys"
     );
 
-    // config.changed: max_file_mb does NOT bump rules.version; anyone_sign_in DOES bump rules.version + sends setting:usernames; agent_models_off sends apikey:*
+    // config.changed: max_file_mb does NOT bump rules.version; sign_in DOES bump rules.version + sends the Access page's key and setting:usernames; agent_models_off sends apikey:*
     const v0 = dir.rules.version;
     newsEvents.length = 0;
     await dir.config.set(ADMIN, "max_file_mb", 50);
@@ -181,17 +285,22 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
       dir.rules.version === v0 &&
         changedKeys.includes("max_file_mb") &&
         flatKeys().includes("setting:max_file_mb") &&
+        !flatKeys().includes(SIGN_IN_KEY) &&
         !flatKeys().includes("setting:usernames"),
       "config max_file_mb notifies setting:max_file_mb without forgetting rules"
     );
     newsEvents.length = 0;
-    await dir.config.set(ADMIN, "anyone_sign_in", true);
+    await dir.config.set(ADMIN, "sign_in", "anyone");
     assert(
       failures,
-      dir.rules.version > v0 && flatKeys().includes("setting:anyone_sign_in") && flatKeys().includes("setting:usernames"),
-      "config anyone_sign_in forgets rules & notifies setting:usernames"
+      dir.rules.version > v0 &&
+        changedKeys.includes("sign_in") &&
+        flatKeys().includes("setting:sign_in") &&
+        flatKeys().includes(SIGN_IN_KEY) &&
+        flatKeys().includes("setting:usernames"),
+      "config sign_in forgets rules & notifies the Access page's key and setting:usernames"
     );
-    await dir.config.set(ADMIN, "anyone_sign_in", false);
+    await dir.config.set(ADMIN, "sign_in", "people");
     newsEvents.length = 0;
     await dir.config.set(ADMIN, "agent_models_off", []);
     assert(
@@ -491,7 +600,8 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
     );
 
     // 7. maySignIn exact 10s TTL (< vs <=) & fresh:true & factsOfVouched
-    await dir.rules.add(ADMIN, { kind: "workspace", value: "example.com" });
+    await dir.rules.set(ADMIN, { kind: "workspace", value: "example.com" });
+    await dir.setSignIn(ADMIN, "group");
     await dir.identities.createAccount("grpuser", {
       provider: "google",
       subject: "g-grpuser",
@@ -511,6 +621,94 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
     await sql.run("UPDATE identities SET groups = '[]' WHERE login = 'grpuser'");
     fakeNow += 10_000;
     assert(failures, (await dir.maySignIn(grpU)) === false, "maySignIn expires at exact dt=10000");
+    // The rule's change is heard at once (no 10s wait): back in the group, grpuser is out again as soon as the listed people sign in
+    await sql.run("UPDATE identities SET groups = '[\"workspace:example.com\"]' WHERE login = 'grpuser'");
+    assert(failures, (await dir.maySignIn(grpU, { fresh: true })) === true, "maySignIn re-warmed in the group");
+    await dir.setSignIn(ADMIN, "people");
+    assert(failures, (await dir.maySignIn(grpU)) === false, "maySignIn forgets what it remembered when the rule changes");
+    // The rule comes with each request's identity (Identities.find): another isolate's change of it counts at this
+    // one's next request, with no wait; before that request this isolate still has what it read.
+    const elsewhere = new Directory(sql, { admins: [ADMIN.login] });
+    await elsewhere.setSignIn(ADMIN, "group");
+    assert(failures, (await dir.signIn()) === "people", "another isolate's rule isn't known before a request reads it");
+    await dir.identities.find("google", "g-grpuser");
+    assert(
+      failures,
+      (await dir.signIn()) === "group" && (await dir.maySignIn(grpU)) === true,
+      "the rule read with a request's identity counts at once"
+    );
+    await elsewhere.setSignIn(ADMIN, "people");
+    await dir.identities.find("google", "g-grpuser");
+    assert(
+      failures,
+      (await dir.signIn()) === "people" && (await dir.maySignIn(grpU)) === false,
+      "the rule read with the next request's identity counts at once"
+    );
+
+    // 7b. users.unlist takes a user off the people's list (admins only; not an admin, not nobody): they can't sign in
+    // while the listed people do, their account and documents stay, and listed again they are in at once
+    const listNews: string[] = [];
+    const listSql = memory();
+    const listDir = new Directory(listSql, { admins: ["admin"], news: async (items) => void listNews.push(...items.map((n) => n.key)) });
+    await listDir.users.add(ADMIN, "lia", { role: "user" });
+    await listDir.add({ id: "lia00001", owner: "lia", title: "Hers", created: 1 });
+    assert(failures, await listDir.users.allowed("lia"), "a listed user signs in");
+    listNews.length = 0;
+    const off = await listDir.users.unlist({ login: "admin", admin: true, via: "their agent" }, "LIA");
+    const [offLog] = await listSql.all<{ changes: string; via: string | null }>(
+      "SELECT changes, via FROM server_config_versions ORDER BY n DESC LIMIT 1"
+    );
+    const offCh = (JSON.parse(offLog!.changes) as { key: string; user: { login: string; event: string } }[])[0];
+    assert(
+      failures,
+      off.login === "lia" && off.role === "user" && off.access === false && !(await listDir.users.allowed("lia")),
+      "users.unlist takes the user off the list: they can't sign in"
+    );
+    assert(
+      failures,
+      offCh?.key === "user" && offCh.user.login === "lia" && offCh.user.event === "removed" && offLog?.via === "their agent",
+      "users.unlist changelog"
+    );
+    assert(failures, listNews.includes("user:lia"), "users.unlist tells the open Access page");
+    assert(
+      failures,
+      (await listDir.get("lia00001"))?.owner === "lia" &&
+        (await listDir.access({ login: "lia" }, { id: "lia00001", owner: "lia" })) === "owner",
+      "users.unlist keeps the account's documents"
+    );
+    await expectError(
+      failures,
+      () => listDir.users.unlist(ADMIN, "admin"),
+      NotAllowed,
+      "users.unlist of an admin",
+      (m) => m.includes("admins can always sign in")
+    );
+    await expectError(
+      failures,
+      () => listDir.users.unlist(ADMIN, "ghost"),
+      NotFound,
+      "users.unlist of nobody",
+      (m) => m.includes("isn't a user")
+    );
+    await expectError(
+      failures,
+      () => listDir.users.unlist({ login: "lia", admin: true }, "lia"),
+      NotAllowed,
+      "users.unlist by a non-admin"
+    );
+    await listDir.users.add(ADMIN, "lia", { role: "user" });
+    assert(failures, await listDir.users.allowed("lia"), "listed again, the user signs in at once");
+    // unlist reads the user afresh: made an admin on another isolate meanwhile, they stay
+    await listDir.users.get("lia");
+    const peerList = new Directory(listSql, { admins: ["admin"] });
+    await peerList.users.setRole(ADMIN, "lia", "admin");
+    await expectError(
+      failures,
+      () => listDir.users.unlist(ADMIN, "lia"),
+      NotAllowed,
+      "users.unlist of someone another isolate made an admin",
+      (m) => m.includes("admins can always sign in")
+    );
 
     const fv1 = dir.factsOfVouched({ provider: "google", subject: "s", handle: "h", name: null, emails: [], groups: ["g1"] });
     const fv2 = dir.factsOfVouched({ provider: "google", subject: "s", handle: "h", name: null, emails: [] });
@@ -540,6 +738,15 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
       byEmail.user?.role === "admin" && !byEmail.note && alreadyAdm.note === "grpuser is already an admin.",
       "addUser via emails table promotes & returns already-admin note"
     );
+    // An admin is not made a user by Add user: refused, with where they leave (Admins), and they stay an admin.
+    await expectError(
+      failures,
+      () => dir.addUser(ADMIN, { provider: "google", handle: "grp@example.com" }, "user"),
+      NotAllowed,
+      "addUser as a user refuses an admin",
+      (m) => m == "grpuser is an admin, who can always sign in. To make them a user, remove them from Admins."
+    );
+    assert(failures, (await dir.users.get("grpuser", { fresh: true }))?.role === "admin", "the refused admin stays an admin");
     // Email matching keeps row -> promotes linked account!
     await sql.run(
       "INSERT INTO people (provider, handle, subject, role, created, login) VALUES ('google', 'keep@example.com', NULL, 'user', 1, 'eve')"
@@ -553,7 +760,7 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
     // 9. whyNoShare & mayJoin: local+defaultRules, unknown user with rules/people vs existing disallowed user
     const localDir = new Directory(memory(), { admins: ["admin"], local: true });
     assert(failures, (await localDir.whyNoShare("anyone-new")) === null, "whyNoShare local+defaultRules allows anyone");
-    await localDir.rules.add(ADMIN, { kind: "github_org", value: "acme" });
+    await localDir.rules.set(ADMIN, { kind: "github_org", value: "acme" });
     const whyStranger = await localDir.whyNoShare("stranger");
     assert(
       failures,
@@ -567,11 +774,26 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
       whyBlocked != null && whyBlocked.includes("doesn't have access to this Erga server yet"),
       "whyNoShare existing disallowed user says no access"
     );
+    const member = { provider: "github", subject: "x", handle: "x", name: null, emails: [], groups: ["github_org:acme"] };
+    const stranger = { provider: "github", subject: "y", handle: "y", name: null, emails: [], groups: [] };
     assert(
       failures,
-      (await localDir.mayJoin({ provider: "github", subject: "x", handle: "x", name: null, emails: [], groups: ["github_org:acme"] })) ===
-        true && (await localDir.mayJoin({ provider: "github", subject: "y", handle: "y", name: null, emails: [], groups: [] })) === false,
-      "mayJoin matches rule vs refuses"
+      (await localDir.mayJoin(member)) === false && (await localDir.mayJoin(stranger)) === false,
+      "mayJoin: the group lets nobody in while the listed people sign in"
+    );
+    await localDir.setSignIn(ADMIN, "group");
+    assert(
+      failures,
+      (await localDir.mayJoin(member)) === true && (await localDir.mayJoin(stranger)) === false,
+      "mayJoin matches the group vs refuses"
+    );
+    const whyOutside = await localDir.whyNoShare("blocked");
+    assert(
+      failures,
+      whyOutside != null &&
+        whyOutside.includes("doesn't have access to this Erga server yet") &&
+        whyOutside.includes("Only the members of this server's group can sign in"),
+      "whyNoShare under the group says only its members sign in"
     );
 
     // 10. share validation, grantedVia, requests.answered (* vs person, grant vs revoke), permissionsChanged retry, docChanged also=[login], remove readers news

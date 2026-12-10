@@ -363,9 +363,10 @@ function evalFilesAccessSpec(plan: FilesAccess): { bob: boolean; anon: boolean }
   if (plan.bobShared) shares.set("bob", "viewer");
   if (plan.docPublic && plan.publicSharingEnabled) shares.set("*", "viewer");
   const world: SpecAccessWorld = {
-    anyoneSignIn: false,
+    signIn: "people",
+    group: null,
+    sso: false,
     publicSharing: plan.publicSharingEnabled,
-    rules: [],
     users,
     doc: { id: "docfa001", owner: "ada", shares },
   };

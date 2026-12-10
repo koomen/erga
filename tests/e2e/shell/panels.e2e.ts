@@ -157,6 +157,7 @@ journey("the panels and the bars over a page", () => {
       ed.eval<string[]>(`[...document.querySelector(${JSON.stringify(sel)}).options].map((o) => o.textContent)`);
     expect(await labels("#sharing-add select[name=role]")).toEqual(["Can edit", "Can comment", "Can view"]);
     expect(await labels("#sharing-anyone")).toEqual(["No access", "Can view", "Can comment", "Can edit"]);
+    expect(await labels("#sharing-links select")).toEqual(["No access", "Can view", "Can comment", "Can edit"]);
     await clickOn("#sharing-add input[name=who]");
     await page.keyboard.type("Ada");
     await page.locator("#sharing-add select[name=role]").selectOption({ label: "Can comment" });
@@ -168,7 +169,7 @@ journey("the panels and the bars over a page", () => {
     ).toBe("Can comment");
   });
 
-  test('Copy link says "Copied ✓" on its button, puts the link on the clipboard, then the card closes and the caret is back on the page', async () => {
+  test('Copy doc link says "Copied ✓" on its button, puts the link on the clipboard, then the card closes and the caret is back on the page', async () => {
     await clickOn("#sharing-copy");
     await soon(() => ed.eval<string>(`document.querySelector("#sharing-copy").textContent`)).toBe("Copied ✓");
     expect(await clipboard()).toBe(ed.address);
@@ -180,7 +181,7 @@ journey("the panels and the bars over a page", () => {
     // Open again: the button has its own name back.
     await clickOn("#btn-share");
     await soon(cardOpen).toBe(true);
-    expect(await ed.eval<string>(`document.querySelector("#sharing-copy").textContent`)).toBe("Copy link");
+    expect(await ed.eval<string>(`document.querySelector("#sharing-copy").textContent`)).toBe("Copy doc link");
     await ed.press("Escape");
     await soon(cardOpen).toBe(false);
   });

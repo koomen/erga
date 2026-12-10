@@ -66,6 +66,22 @@ export interface Who {
  * viewers). It counts only while the server lets users share publicly (Directory.sharing).
  */
 export const ANYONE = "*";
+/**
+ * The login a document's share link is under (links.ts): the permission's role is theirs who opened the link signed in,
+ * while the server lets users share by link. No person's login has a "/" (people.ts, LOGIN).
+ */
+export const LINK = "/s";
+/**
+ * A share's login as the server reads it, however it was typed: no space around it, lowercase, no "@" before it. The
+ * question an agent's person is asked (share_document's `asks`) and the share itself read it by this one function.
+ */
+export const shareLogin = (typed: unknown): string =>
+  String(typed ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/^@/, "");
+/** Whether a permission's login is a person's (a username, or an address that waits), not anyone's or the share link's. */
+export const isPerson = (login: string) => login != ANYONE && login != LINK;
 /** What sharing with anyone with the link answers while the server doesn't let users share publicly (/admin/access). */
 export const NO_LINK_SHARING =
   "Public sharing is off on this server: a document can't be shared with anyone with the link. Share it with people by their login. An admin can turn public sharing on, on the Access page.";
@@ -76,7 +92,7 @@ export interface News {
   to: readonly string[] | "admins";
 }
 
-/** One person's (or anyone's, "*") permission on a document. */
+/** One person's (or anyone's, "*"; or the share link's, "/s") permission on a document. */
 export interface Permission {
   login: string;
   role: Role;
@@ -105,6 +121,7 @@ export const RESERVED = new Set([
   "fonts",
   "doc",
   "t",
+  "s",
   "delete",
   "rename",
   "page.js",

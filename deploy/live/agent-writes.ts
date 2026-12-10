@@ -3,7 +3,8 @@
 // as a search showed it must not get the person's words two times (document/room/workspace.ts: what the agent has
 // seen is the base of its write). The same holds for the agent's write of many files (document/api/uploads.ts), and
 // a page's new title at once after her typing has her word one time. A version that the agent restores takes the text's
-// place: the page is that version, also when the agent has read the page and ada typed since. The person is ada, with real keys in the document's page; the agent is an app that
+// place: the page is that version, also when the agent has read the page and ada typed since. And the agent's word for a
+// word that ada took out, with its space, does not stand against the word before it. The person is ada, with real keys in the document's page; the agent is an app that
 // ada approves, with its token (revoked at the check's end: checks.ts says why a test person's token is allowed).
 
 import { approveLoopbackOAuth } from "./agents.ts";
@@ -61,9 +62,8 @@ export async function checkAgentWrites(c: FrameCheckDeps & { tokens: string[] })
         return booted ? f : null;
       }, c.waitMs);
     if (!(await editor())) return fail(`editor did not boot: ${await c.describeFrames(page)}`);
-    /** Ada types a word at the end of the paragraph; true once the document has it. */
-    const types = async (word: string) => {
-      // (A frame that goes at her click is the page loading again: she clicks in the page that comes.)
+    /** Ada's caret at the end of the paragraph. (A frame that goes at her click is the page loading again: she clicks in the page that comes.) */
+    const atEnd = async () => {
       const clicked = await c.until(async () => {
         const f = await editor();
         return (
@@ -74,8 +74,12 @@ export async function checkAgentWrites(c: FrameCheckDeps & { tokens: string[] })
           ))
         );
       }, c.waitMs);
-      if (!clicked) return false;
-      await page.keyboard.press("End");
+      if (clicked) await page.keyboard.press("End");
+      return !!clicked;
+    };
+    /** Ada types a word at the end of the paragraph; true once the document has it. */
+    const types = async (word: string) => {
+      if (!(await atEnd())) return false;
       await page.keyboard.type(` ${word}`);
       return c.until(async () => ((await stored()).includes(word) ? true : null), c.waitMs);
     };
@@ -154,9 +158,33 @@ export async function checkAgentWrites(c: FrameCheckDeps & { tokens: string[] })
       return fail(
         `after the agent restored ${old.id}, the page is not that version (ada's last word is there ${times(now, five)} time(s)): ${now.slice(0, 400)}`
       );
+
+    // 7. The agent reads the page, ada takes the last word of her paragraph out with the space before it, and the
+    // agent writes files with another word for that word: the two words that are left stay two words (before:
+    // "Alpha betadelta"; document/model/merge.ts, apart).
+    const para = (words: string) => line(`Alpha ${words}`);
+    const here = await agent("read", { path: "index.html" });
+    await agent("write", { path: "index.html", content: here.replace(/<p id="body">.*<\/p>/, para("beta gamma")) });
+    const seen = await agent("read", { path: "index.html" });
+    const shows = (words: string) =>
+      c.until(async () => {
+        const f = await editor();
+        const text = f && (await f.evaluate(() => document.querySelector("#body")?.textContent ?? "").catch(() => ""));
+        return text == `Alpha ${words}` ? true : null;
+      }, c.waitMs);
+    if (!seen.includes(para("beta gamma")) || !(await shows("beta gamma")))
+      return fail(`the agent's paragraph of three words is not the page: ${seen.slice(0, 400)}`);
+    if (!(await atEnd())) return fail("ada's click in the paragraph of three words did not land");
+    for (const _ of " gamma") await page.keyboard.press("Backspace");
+    if (!(await c.until(async () => ((await stored()).includes(para("beta")) ? true : null), c.waitMs)))
+      return fail(`the word that ada took out is in the document still: ${(await stored()).slice(0, 400)}`);
+    await agent("write", { files: { "index.html": seen.replace("gamma", "delta") } });
+    now = await stored();
+    if (!now.includes(para("beta delta")) || !(await shows("beta delta")))
+      return fail(`after the agent's word for the word that ada took out, the paragraph is not "Alpha beta delta": ${now.slice(0, 400)}`);
     return {
       ok: true,
-      note: "two writes from memory kept ada's word; a line written as a search showed it, a new title at once after her typing has her word one time; her next word is at her caret, and a write of files from memory kept it; a restored version is the page",
+      note: "two writes from memory kept ada's word; a line written as a search showed it, a new title at once after her typing has her word one time; her next word is at her caret, and a write of files from memory kept it; a restored version is the page; the agent's word for one that ada took out stays a word of its own",
     };
   } finally {
     if (token) {

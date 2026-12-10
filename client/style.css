@@ -250,9 +250,29 @@ button.copied { animation: copied-pop 260ms ease-out; }
    who wraps where it doesn't fit, a phone's width, rather than being cut off. */
 .sharing .sharing-anyone .who { white-space: normal; line-height: 1.3; }
 .sharing-anyone label { cursor: pointer; }
-/* The server lets nobody share by link (public sharing is off): only Copy link stays. */
-.sharing-anyone.no-link > :not(.text-btn) { display: none; }
-.sharing-anyone .text-btn { grid-column: 4; justify-self: end; white-space: nowrap; }
+/* The share link (share-list.ts): its row as the address's, its link in a box with Copy link and Reset link under it,
+   and the note in their place while an admin has links off. */
+.sharing-link { min-height: 32px; }
+.sharing-link[hidden] { display: none; }
+.sharing .sharing-link .who { white-space: normal; line-height: 1.3; }
+.sharing .sharing-anyone .who small, .sharing .sharing-link .who small { display: block; margin: 0; }
+.sharing { --link-ok: #1f7a4d; }
+:root[data-theme="dark"] .sharing { --link-ok: #4cc38a; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .sharing { --link-ok: #4cc38a; } }
+.sharing .face.link { color: var(--link-ok); background: color-mix(in srgb, var(--link-ok) 14%, transparent); }
+.sharing .face.link svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.7; }
+.sharing .face.link.off { color: var(--soft); background: color-mix(in srgb, var(--chrome) 16%, transparent); }
+.sharing .link-box { display: flex; align-items: center; gap: 8px; margin: 2px 0 6px 32px; padding: 5px 8px; border-radius: 7px; border: 1px solid var(--rule); background: color-mix(in srgb, var(--chrome) 7%, transparent); font-size: 11.5px; }
+.sharing :is(.link-box, .link-off)[hidden] { display: none; }
+.sharing .link-url { flex: 1 1 60px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; color: var(--soft); }
+.sharing .link-act { padding: 0; border: 0; background: none; color: var(--caret); font: 550 11.5px var(--font-text); white-space: nowrap; cursor: pointer; }
+.sharing .link-act:hover { text-decoration: underline; text-underline-offset: 2px; }
+.sharing .link-act.danger { color: #c2410c; }
+.sharing .link-act.copied { color: #16a34a; }
+.sharing .link-off { margin: 4px 0 0; font-size: 12px; color: var(--soft); }
+/* The server lets nobody share by link (link sharing is off): the address's row goes. Copy doc link stays, on its own line. */
+.sharing-anyone.no-link { display: none; }
+.sharing-foot { display: flex; justify-content: flex-end; margin-top: 6px; }
 .text-btn { padding: 0; border: 0; background: none; color: var(--caret); font: 500 12.5px/1.6 var(--font-text); cursor: pointer; }
 .text-btn:hover { text-decoration: underline; text-underline-offset: 2px; }
 .sharing select.role { width: 96px; height: 28px; padding: 0 22px 0 8px; border: 1px solid var(--rule); border-radius: 7px; color: var(--fg); font: 12.5px var(--font-text); cursor: pointer;

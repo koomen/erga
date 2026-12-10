@@ -1,20 +1,31 @@
 // A rewrite of several lines beside a person's one change (document/model/merge.ts: rebaseWithDrops with withShared,
 // as an agent's write and the bridge merge; rebaseWithDrops alone, as a file that arrives whole in the room; and
 // rebaseOnce, as a page that comes back). An agent changes words in two lines or more of a page while a person types
-// one word, or takes one out. Afterwards her word is there one time, in her line; every word is a word of hers or
-// the agent's (no two made one: before, "one two" with her "two" and the agent's "NEW two" gave "NEWtwo", and her
-// word typed where the agent took words out stood against its neighbour, "NEWHERS"); the rest is the agent's text,
-// with or without the word she took out (before, a page that came back had a word again that the agent took out
-// beside the one that she took out: "two three four", her "two four" and the agent's "two" gave "two four"); and a
-// line that the agent left alone is hers. Imported by page-merge-tree.oracle.test.ts.
+// one word, takes one out, or puts hers for one. Afterwards her word is there one time, in her line; every word is a
+// word of hers or the agent's (no two made one: before, "one two" with her "two" and the agent's "NEW two" gave
+// "NEWtwo", and her word typed where the agent took words out stood against its neighbour, "NEWHERS"); the word that
+// she took out is not there (before, the word diff read "one two" made "NEW one" as two words changed in their
+// places, with the space between them kept, and began in the middle of a word where two words start or end alike:
+// her "one" came back; shared/diff.ts, diffWords); the rest is the agent's text (before, a page that came back had a
+// word again that the agent took out beside the one that she took out: "two three four", her "two four" and the
+// agent's "two" gave "two four"); and a line that the agent left alone is hers. Imported by
+// page-merge-tree.oracle.test.ts.
 //
 // Not held: where in a line that both changed her word stands, and the spaces (a second space, or one before "</p>",
-// can stay where both took words out).
+// can stay where both took words out). For a page that comes back, not yet: that the word she took out stays out, and
+// the rest of the line where she put her word for one (`notYet`).
 //
 // Survivors (of the faults planted in `apart`, 2026-12-10): `own[at + 1]` for `own[at - 1]` where a side's seam is
 // found (1): it loses a side's mark at the start of a word, where the other side's seam is marked too. Two more
-// planted faults never end, and the run's time limit stops them. (Of the faults planted in the line of `agreedSlice`
-// that says what stands where the two differ: none.)
+// planted faults never end, and the run's time limit stops them. In the line of `agreedSlice` that says
+// what stands where the two differ, one fault by hand survives (the merger's): `was` for `theirs`, the base's whole
+// text for what she left of it. In 113,866 random histories it changes 10 results, all with a base behind both, and
+// in each only which of two new words comes first ("three NEW HERS" or "three HERS NEW"), which no law holds.
+// Of the faults planted where `diff` begins its word diff from whole words (4): the two bounds `start > lo` and
+// `end < hi`, as `>=`, `<=` and `||` (3): the bounds are at a line's end or the text's, where no word goes on, so the
+// loop stops there with or without them; and `from <= to` for `from < to` (1): a text only put in is then diffed by
+// words too, and the trim after it gives the same change. In diffWords (shared/diff.ts), of 29: a word that is the
+// same in both always given with its spaces as a change (1): the same spaces out and in are no change.
 
 import { Text } from "@codemirror/state";
 import { Arbitrary, Schema } from "effect";
@@ -36,14 +47,25 @@ const RewriteSchema = Schema.Struct({
     })
   ).check(Schema.isMinLength(2), Schema.isMaxLength(5)),
   person: Schema.Struct({
-    kind: Schema.Literals(["types", "takes-out"]),
+    kind: Schema.Literals(["types", "takes-out", "changes"]),
     line: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 4 })),
     word: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 5 })),
   }),
 });
 type Rewrite = typeof RewriteSchema.Type;
-/** What a merged page is: its lines, her word, the words that are nobody's, the rest, and her line where it is hers alone. */
-type Seen = { lines: number; hers: number; hersLine: number; strangers: string[]; rest: string[][]; own: string[] | null };
+/**
+ * What a merged page is: its lines, her word, the words that are nobody's, how many times the word that she took out
+ * is there, the rest, and her line where it is hers alone. (null: not held.)
+ */
+type Seen = {
+  lines: number;
+  hers: number;
+  hersLine: number;
+  strangers: string[];
+  out: number | null;
+  rest: string[][] | null;
+  own: string[] | null;
+};
 
 const page = (lines: string[][]) => lines.map((words) => `<p>${words.join(" ")}</p>\n`).join("");
 
@@ -63,8 +85,9 @@ function texts(h: Rewrite) {
   });
   const at = h.person.line % base.length;
   const person = base.map((l) => [...l]);
-  const takes = h.person.kind == "takes-out" && person[at]!.length > 1;
-  const out = takes ? person[at]!.splice(h.person.word % person[at]!.length, 1)[0]! : null;
+  // (She takes a word out, or puts hers for it; the last word of a line she only changes.)
+  const takes = h.person.kind == "changes" || (h.person.kind == "takes-out" && person[at]!.length > 1);
+  const out = takes ? person[at]!.splice(h.person.word % person[at]!.length, 1, ...(h.person.kind == "changes" ? ["HERS"] : []))[0]! : null;
   if (!takes) person[at]!.splice(h.person.word % (person[at]!.length + 1), 0, "HERS");
   return { base, agent, person, at, out, alone: !touched.has(at) };
 }
@@ -81,10 +104,17 @@ function seen(h: Rewrite, text: string): Seen {
     hers: lines.flat().filter((w) => w == "HERS").length,
     hersLine: lines.findIndex((l) => l.includes("HERS")),
     strangers: lines.flat().filter((w) => !theirs.has(w)),
+    out: lines.flat().filter((w) => w == t.out).length,
     rest: lines.map((l) => l.filter((w) => w != "HERS" && w != t.out)),
     own: t.alone ? (lines[t.at] ?? []) : null,
   };
 }
+
+/**
+ * What a page that comes back does not hold yet: the word that she took out may be there again where the agent
+ * changed the words beside it, and a word that the agent took out beside the one that she put hers for.
+ */
+const notYet = (h: Rewrite) => ({ out: null, ...(h.person.kind == "changes" ? { rest: null } : {}) });
 
 const applied = (current: string, changes: { apply: (doc: Text) => Text }) => changes.apply(Text.of(current.split("\n"))).toString();
 
@@ -94,7 +124,7 @@ defineOracle<Rewrite, Rewrite, { write: Seen; whole: Seen; once: Seen; dropped: 
   law: {
     id: "rewrite-of-lines-beside-one-change",
     statement:
-      "An agent's rewrite of words in several lines, merged with a person's one word typed or taken out since: her typed word is there one time, in her line; every word is hers or the agent's, and no two are made one; the other words are the agent's text, with or without the word she took out; a line that the agent left alone is hers; no change is refused; and where no two words were made one, the changes are the one side's over the other's, as they are. The same by an agent's write, by a file that arrives whole, and by a page that comes back.",
+      "An agent's rewrite of words in several lines, merged with a person's one word typed, taken out or put for another since: her typed word is there one time, in her line; every word is hers or the agent's, and no two are made one; the word that she took out is not there (by an agent's write and by a file that arrives whole); the other words are the agent's text; a line that the agent left alone is hers; no change is refused; and where no two words were made one, the changes are the one side's over the other's, as they are. The same by an agent's write, by a file that arrives whole, and by a page that comes back.",
     authority: "document/model/merge.ts",
   },
   arbitrary: Arbitrary.schema(RewriteSchema),
@@ -170,6 +200,55 @@ defineOracle<Rewrite, Rewrite, { write: Seen; whole: Seen; once: Seen; dropped: 
           person: { kind: "takes-out", line: 1, word: 1 },
         },
       },
+      // (Before, the word diff began in the middle of a word, "two" and "three" share their "t": the agent's change
+      // read as "two three" made "three NEW", and her "three" came back.)
+      {
+        name: "she-takes-out-a-word-and-the-agent-the-word-before-it-with-a-new-one-after",
+        history: {
+          lines: [4, 2],
+          agent: [
+            { kind: "drop", line: 0, word: 1 },
+            { kind: "add", line: 0, word: 2 },
+          ],
+          person: { kind: "takes-out", line: 0, word: 2 },
+        },
+      },
+      // (Before, the word diff kept the space between two words and read both as changed in their places: "one two"
+      // to "NEW one" was "one" made "NEW" and "two" made "one", and her "one" came back.)
+      {
+        name: "she-takes-out-the-first-word-and-the-agent-the-second-with-a-new-one-before",
+        history: {
+          lines: [2, 2],
+          agent: [
+            { kind: "add", line: 0, word: 0 },
+            { kind: "drop", line: 0, word: 2 },
+          ],
+          person: { kind: "takes-out", line: 0, word: 0 },
+        },
+      },
+      // (The same at a word's end: "ten" and "eleven" share their "en".)
+      {
+        name: "she-takes-out-a-word-and-the-agent-the-word-after-it-with-a-new-one-before",
+        history: {
+          lines: [5, 4, 2],
+          agent: [
+            { kind: "add", line: 2, word: 0 },
+            { kind: "drop", line: 2, word: 2 },
+          ],
+          person: { kind: "takes-out", line: 2, word: 0 },
+        },
+      },
+      {
+        name: "she-puts-her-word-for-one-that-the-agent-takes-out",
+        history: {
+          lines: [3, 2],
+          agent: [
+            { kind: "drop", line: 0, word: 1 },
+            { kind: "change", line: 1, word: 0 },
+          ],
+          person: { kind: "changes", line: 0, word: 1 },
+        },
+      },
       {
         name: "she-types-in-a-line-that-the-agent-leaves-alone",
         history: {
@@ -196,7 +275,7 @@ defineOracle<Rewrite, Rewrite, { write: Seen; whole: Seen; once: Seen; dropped: 
         observe("merged", {
           write: seen(h, applied(current, write.changes)),
           whole: seen(h, applied(current, whole.changes)),
-          once: seen(h, applied(current, rebaseOnce(base, current, incoming))),
+          once: { ...seen(h, applied(current, rebaseOnce(base, current, incoming))), ...notYet(h) },
           dropped: write.dropped.length + whole.dropped.length,
           // (The one change over the other, with no look at the seams: these are the changes, where they made no two words one.)
           plain:
@@ -208,16 +287,17 @@ defineOracle<Rewrite, Rewrite, { write: Seen; whole: Seen; once: Seen; dropped: 
   ],
   model: (h) => {
     const t = texts(h);
-    const typed = t.out == null;
+    const typed = t.person[t.at]!.includes("HERS");
     const one: Seen = {
       lines: t.base.length,
       hers: typed ? 1 : 0,
       hersLine: typed ? t.at : -1,
       strangers: [],
+      out: 0,
       rest: t.agent.map((l) => l.filter((w) => w != t.out)),
       own: t.alone ? t.person[t.at]! : null,
     };
-    return { write: one, whole: one, once: one, dropped: 0, plain: true };
+    return { write: one, whole: one, once: { ...one, ...notYet(h) }, dropped: 0, plain: true };
   },
   check: (_h, trace, expected) =>
     differs("rewrite-of-lines-beside-one-change", "merged", trace.find((o) => o.checkpoint === "merged")?.value, expected) ?? pass,

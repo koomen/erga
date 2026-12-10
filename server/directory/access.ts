@@ -1,13 +1,13 @@
-// Who may sign in to the server, by group: the access rules (the access_rules table,
-// server/migrations/0004_drop_server_roles.sql; the Access page). Specific people are users
-// (server/directory/users.ts, people.ts).
+// Who may sign in to the server by a group: the one access rule (the access_rules table,
+// server/migrations/0004_drop_server_roles.sql; the Access page), which decides while the setting sign_in is group
+// (Directory.maySignIn). Specific people are users (server/directory/users.ts, people.ts).
 //
-//   A group rule is WHO:
+//   The group is WHO:
 //     - a Google Workspace organization (named by its domain, matched on the hd claim Google gives a Workspace
 //       account at sign-in: a personal account, gmail.com's, has none, so it never matches)
 //     - a GitHub organization (its active members, private ones too, as GitHub answers the person's token at each sign-in)
 //
-// A group lets its members sign in as users; it can't deny (to take a group's access away, remove its rule).
+// The group lets its members sign in as users; it can't deny. A server has one group at most: a new one takes its place.
 // On the server every signed-in person is either an admin or a user: what they can do on each document is decided by
 // the document's own shares (Directory.decide).
 
@@ -80,8 +80,8 @@ const fromRow = (r: Row): AccessRule => ({
   ...(r.added_via ? { addedVia: r.added_via } : {}),
 });
 
-/** A rule's key on the open Access page (server/news/): by what it matches, which a rule keeps. */
-export const ruleKey = (kind: string, value: string) => `rule:${kind}:${value}`;
+/** The key, on the open Access page (server/news/), of who can sign in: the rule that is set, and the group. */
+export const SIGN_IN_KEY = "signin:rule";
 
 export class AccessRules {
   private remembered: { at: number; rules: AccessRule[] } | null = null;
@@ -93,7 +93,7 @@ export class AccessRules {
     private users: Users
   ) {}
 
-  /** Every group rule, by kind and value (remembered a few seconds: every request asks). */
+  /** The group, as a list of one or none (remembered a few seconds: every request asks). */
   async all(opts?: { fresh?: boolean }): Promise<AccessRule[]> {
     if (!opts?.fresh && this.remembered && Date.now() - this.remembered.at < 10_000) return this.remembered.rules;
     const rows = (await this.sql.all<Row>("SELECT * FROM access_rules")).map(fromRow);
@@ -102,13 +102,13 @@ export class AccessRules {
     return rules;
   }
 
-  /** Forgets the rules remembered: something they decide with changed elsewhere (a user, Anyone can sign in). */
+  /** Forgets the group remembered: something it decides with changed elsewhere (a user, who can sign in). */
   forget(): void {
     this.remembered = null;
     this.version++;
   }
 
-  /** Whether any group rule matches a person. */
+  /** Whether the group has this person. */
   async matches(f: Facts, opts?: { fresh?: boolean }): Promise<boolean> {
     for (const r of await this.all(opts)) if (matches(r, f)) return true;
     return false;
@@ -121,43 +121,45 @@ export class AccessRules {
     return this.all();
   }
 
-  /** Adds a group rule (idempotent if one for that WHO is already there). */
-  async add(by: Actor, input: { kind: unknown; value?: unknown }): Promise<AccessRule> {
+  /** Sets the one group whose members may sign in while sign_in is group: it takes the place of the group before it. */
+  async set(by: Actor, input: { kind: unknown; value?: unknown }): Promise<AccessRule> {
     await this.users.mustAdmin(by);
-    const kind = String(input.kind ?? "") as RuleKind;
-    if (!RULE_KINDS.includes(kind)) throw new NotAllowed({ message: `"${input.kind}" isn't a kind of rule: ${RULE_KINDS.join(", ")}.` });
+    const kind = String(input.kind) as RuleKind;
+    if (!RULE_KINDS.includes(kind)) throw new NotAllowed({ message: `"${input.kind}" isn't a kind of group: ${RULE_KINDS.join(", ")}.` });
     const value = ruleValue(kind, input.value);
-    const had = (await this.all({ fresh: true })).find((r) => r.kind == kind && r.value == value);
-    if (had) return had;
+    const before = await this.all({ fresh: true });
+    if (before.length == 1 && before[0].kind == kind && before[0].value == value) return before[0];
     const at = Date.now();
     await this.sql.batch([
+      ["DELETE FROM access_rules"],
       [
-        `INSERT INTO access_rules (kind, value, created, added_by, added_via) VALUES (?1, ?2, ?3, ?4, ?5)
-        ON CONFLICT (kind, value) DO NOTHING`,
+        "INSERT INTO access_rules (kind, value, created, added_by, added_via) VALUES (?1, ?2, ?3, ?4, ?5)",
         kind,
         value,
         at,
         by.login.toLowerCase(),
         by.via ?? null,
       ],
+      ...before.map((r) => logged(by, at, { event: "removed", kind: r.kind, value: r.value })),
       logged(by, at, { event: "added", kind, value }),
     ]);
     this.forget();
-    await this.users.pagesChanged([ruleKey(kind, value)]);
-    return (await this.all()).find((r) => r.kind == kind && r.value == value)!;
+    await this.users.pagesChanged([SIGN_IN_KEY]);
+    return (await this.all())[0];
   }
 
-  /** Removes a rule: the group lets nobody sign in any more. */
-  async remove(by: Actor, id: number): Promise<void> {
+  /** Takes the group away: while sign_in is group, only admins sign in until a group is set. */
+  async clear(by: Actor): Promise<void> {
     await this.users.mustAdmin(by);
-    const rule = (await this.all({ fresh: true })).find((r) => r.id == id);
-    if (!rule) throw new NotAllowed({ message: `There's no rule ${id}: people lists them.` });
+    const before = await this.all({ fresh: true });
+    if (!before.length) return;
+    const at = Date.now();
     await this.sql.batch([
-      ["DELETE FROM access_rules WHERE id = ?1", id],
-      logged(by, Date.now(), { event: "removed", kind: rule.kind, value: rule.value }),
+      ["DELETE FROM access_rules"],
+      ...before.map((r) => logged(by, at, { event: "removed" as const, kind: r.kind, value: r.value })),
     ]);
     this.forget();
-    await this.users.pagesChanged([ruleKey(rule.kind, rule.value)]);
+    await this.users.pagesChanged([SIGN_IN_KEY]);
   }
 
   /** What the page offers as WHO: the Workspace domains and GitHub organizations of people who signed in here. */

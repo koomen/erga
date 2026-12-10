@@ -20,7 +20,7 @@ import { DocumentBehind } from "../../../server/platform.ts";
 import type { SiteObject } from "../../../server/sites/index.ts";
 import { objectSql } from "../../../tests/helpers/memory-sql.ts";
 import { CALLS, type Call, type CallAnswer, callsThrough, type Door, throughDoor } from "../../../worker/objects/document-door.ts";
-import { ROOM_CHECK_MS, RoomSocketQueue, type RoomTab } from "../../../worker/objects/room-socket-queue.ts";
+import { memoryRefusals, ROOM_CHECK_MS, RoomSocketQueue, type RoomTab } from "../../../worker/objects/room-socket-queue.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import { type FakeWs, installWorkerRuntimeMocks, makeFakeD1, makeFakeDoStorage, makeFakeWs, workerMod } from "./worker-harness.ts";
 
@@ -418,6 +418,7 @@ async function runRoomSocketQueue(c: QueueCase, skipTombstoneBug = false): Promi
   const grantLogins: string[] = [];
   const userLogins: string[] = [];
   const revokedEvents: { login: string; grant: string | undefined }[] = [];
+  const unsureEvents: { login: string; grant: string | undefined }[] = [];
 
   let grantResult: "allow" | "deny" | "throw" | "inflight" = "allow";
   let userResult: "allow" | "deny" | "throw" = "allow";
@@ -425,6 +426,7 @@ async function runRoomSocketQueue(c: QueueCase, skipTombstoneBug = false): Promi
   let inflightStarted: (() => void) | null = null;
 
   const q = new RoomSocketQueue<{ id: string }>({
+    refusals: memoryRefusals(),
     now: () => clock,
     grantLive: async (login, _g, _now) => {
       grantCalls++;
@@ -445,6 +447,7 @@ async function runRoomSocketQueue(c: QueueCase, skipTombstoneBug = false): Promi
       if (userResult == "throw") throw new Error("d1-user-err");
       return userResult == "allow";
     },
+    onUnsure: (login, grant) => void unsureEvents.push({ login, grant }),
     onRevoked: (login, grant) => {
       revokedEvents.push({ login, grant });
     },
@@ -555,7 +558,7 @@ async function runRoomSocketQueue(c: QueueCase, skipTombstoneBug = false): Promi
     selectiveEvictCacheExact = otherCached && userCalls === uBeforeEvict + 3 && grantCalls === gBeforeEvict + 2;
   }
 
-  // 5. Revocation, fail-open, and in-flight eviction race
+  // 5. Revocation, failing closed on a D1 error (the tab closes to come back, nothing is refused), and in-flight eviction race
   clock += ROOM_CHECK_MS;
   const wsRev = { id: "rev" };
   let revHandled = 0;
@@ -601,14 +604,29 @@ async function runRoomSocketQueue(c: QueueCase, skipTombstoneBug = false): Promi
       revokedEvents[0]!.grant === undefined;
   } else if (c.revokeKind == "grant-error") {
     grantResult = "throw";
-    await send(wsRev, { who: { login: c.login }, grant: "g-err" }, () => revHandled++);
+    const errTab: RoomTab = { who: { login: c.login }, grant: "g-err" };
+    await send(wsRev, errTab, () => revHandled++);
     grantResult = "allow";
-    revokeBehaviorExact = revHandled === 1 && revokedEvents.length === 0;
+    // (The tab that comes back is asked again: no check was kept.)
+    const gBefore = grantCalls;
+    await send({ id: "back-g" }, errTab, () => revHandled++);
+    revokeBehaviorExact =
+      revHandled === 1 &&
+      grantCalls === gBefore + 1 &&
+      revokedEvents.length === 0 &&
+      JSON.stringify(unsureEvents) == JSON.stringify([{ login: loginLower, grant: "g-err" }]);
   } else if (c.revokeKind == "user-error") {
     userResult = "throw";
-    await send(wsRev, { who: { login: c.login } }, () => revHandled++);
+    const errTab: RoomTab = { who: { login: c.login } };
+    await send(wsRev, errTab, () => revHandled++);
     userResult = "allow";
-    revokeBehaviorExact = revHandled === 1 && revokedEvents.length === 0;
+    const uBefore = userCalls;
+    await send({ id: "back-u" }, errTab, () => revHandled++);
+    revokeBehaviorExact =
+      revHandled === 1 &&
+      userCalls === uBefore + 1 &&
+      revokedEvents.length === 0 &&
+      JSON.stringify(unsureEvents) == JSON.stringify([{ login: loginLower }]);
   } else {
     // inflight-evict: markEvicted fires while grantLive is in flight -> must NOT deliver AND must NOT repopulate checkedAt
     grantResult = "inflight";
@@ -651,12 +669,14 @@ async function runRoomSocketQueue(c: QueueCase, skipTombstoneBug = false): Promi
   if (c.testOverflowCap) {
     let capChecks = 0;
     const capQ = new RoomSocketQueue<{ id: number }>({
+      refusals: memoryRefusals(),
       now: () => 50_000,
       grantLive: async () => true,
       userAllowed: async () => {
         capChecks++;
         return true;
       },
+      onUnsure: () => {},
       onRevoked: () => {},
     });
     const capSend = (ws: { id: number }, login: string) =>
@@ -685,11 +705,13 @@ async function runRoomSocketQueue(c: QueueCase, skipTombstoneBug = false): Promi
   // 7. Default clock (deps.now omitted)
   let defChecks = 0;
   const defQ = new RoomSocketQueue<{ id: string }>({
+    refusals: memoryRefusals(),
     grantLive: async () => true,
     userAllowed: async () => {
       defChecks++;
       return true;
     },
+    onUnsure: () => {},
     onRevoked: () => {},
   });
   const wsDef = { id: "def" };
@@ -736,12 +758,12 @@ const queueFixedCases: readonly { name: string; enters: string[]; history: Queue
     history: { login: "cy-user", grant: "", revokeKind: "user", evictGrantOnly: true, testOverflowCap: false },
   },
   {
-    name: "queue-fail-open-d1-errors",
+    name: "queue-fails-closed-on-grant-error",
     enters: ["queue:fifo-throttle", "queue:revoke-evict"],
     history: { login: "Alice", grant: "g-1", revokeKind: "grant-error", evictGrantOnly: false, testOverflowCap: false },
   },
   {
-    name: "queue-fail-open-user-error",
+    name: "queue-fails-closed-on-user-error",
     enters: ["queue:fifo-throttle", "queue:revoke-evict"],
     history: { login: "BOB", grant: "", revokeKind: "user-error", evictGrantOnly: true, testOverflowCap: false },
   },
@@ -765,7 +787,7 @@ defineOracle({
   law: {
     id: "worker-objects-room-socket-queue-invariants",
     statement:
-      "RoomSocketQueue serializes per-socket work in strict FIFO order without stalling after handler rejection, skips D1 checks for null/anonymous tabs, enforces the exact 3000 ms case-insensitive throttle boundary, fails open on D1 errors, tombstones revoked or in-flight-evicted sockets without re-populating checkedAt, selectively invalidates grant vs user cache keys in markEvicted, and clears checkedAt above 1000 entries.",
+      "RoomSocketQueue serializes per-socket work in strict FIFO order without stalling after handler rejection, skips D1 checks for null/anonymous tabs, enforces the exact 3000 ms case-insensitive throttle boundary, closes a tab to come back on a D1 error (onUnsure, its message not handled and nothing refused), tombstones revoked or in-flight-evicted sockets without re-populating checkedAt, selectively invalidates grant vs user cache keys in markEvicted, and clears checkedAt above 1000 entries.",
     authority: "worker/objects/room-socket-queue.ts",
   },
   arbitrary: Arbitrary.schema(QueueCaseSchema),

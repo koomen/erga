@@ -70,7 +70,7 @@ export interface Live {
    * A server setting that a check changed and has not put back yet (reader-recheck.ts writes it before its first
    * change): the next round puts it back first (checks.ts), so a round killed in between heals on the next one.
    */
-  pendingRestore?: { anyoneSignIn: boolean };
+  pendingRestore?: { signIn: "anyone" | "group" | "people" };
 }
 
 /** Why `bun erga live` leaves `host` alone, or null: a test instance is one whose entry has the mark, by no name. */

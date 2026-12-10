@@ -56,10 +56,14 @@ export const bool = (description: string) => Schema.optionalKey(Schema.Boolean.a
 
 /** A document, by any of its names; the person's own agent may leave it out for the document open on their page. */
 export const DOCUMENT = Schema.optionalKey(
-  str("The document: /<owner>/<slug>, its URL or id, or one of your slugs. Your own agent may leave it out: the open one.")
+  str(
+    "The document: /<owner>/<slug>, its URL or id, one of your slugs, or a share link your user gave you (/s/#<token>). Your own agent may leave it out: the open one."
+  )
 );
 /** The same, always given. */
-export const ANY_DOCUMENT = str("The document: /<owner>/<slug>, its URL or id, or one of your slugs.");
+export const ANY_DOCUMENT = str(
+  "The document: /<owner>/<slug>, its URL or id, one of your slugs, or a share link your user gave you (/s/#<token>)."
+);
 export const LOGIN = str("A GitHub login");
 
 /** Files as a caller gives them: by path, each text or base64. */
@@ -200,6 +204,7 @@ export const AccessSchema = Schema.Struct({
   notUsers: Schema.optionalKey(Schema.Array(Schema.String)),
   avatars: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   publicSharing: Schema.optionalKey(Schema.Boolean),
+  link: Schema.optionalKey(Schema.String),
   requests: Schema.optionalKey(Schema.Array(AccessRequestSchema)),
 });
 

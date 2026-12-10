@@ -7,7 +7,7 @@
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { Base64 } from "effect/encoding";
-import { ADMIN_OFF, ANYONE, type DocRow, type Grant, modelOff, type PageLlmWho } from "../directory/index.ts";
+import { ADMIN_OFF, ANYONE, type DocRow, type Grant, isPerson, LINK, modelOff, type PageLlmWho, shareLogin } from "../directory/index.ts";
 import { forgetAddress, forgetDecisions, makeDoc, startingFiles } from "../documents/index.ts";
 import { TEMPLATES, templateById } from "../pages/index.ts";
 import type { FileData } from "../../document/life/document.ts";
@@ -308,23 +308,27 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
   {
     ...DOCUMENT_TOOL_SPECS.share_document,
     // Only a share with anyone, or letting someone sign in: a person is named, and sees it in their list.
+    // Trap: the login is read as the share reads it (shareLogin): "@*", " /s" and "/S" are "*" and "/s" there too.
+    // And the link and anyone are read before add_user, which lets neither sign in: the question names the share made.
     asks: (args) =>
-      args.add_user === true
-        ? `Let ${args.login} sign in to this server, and share ${named(args.document)} with them`
-        : args.login == "*" && args.role != "none"
-          ? `Share ${named(args.document)} with anyone who has the link${typeof args.role == "string" ? ` (${args.role})` : ""}`
-          : null,
+      resets(args)
+        ? `Reset ${named(args.document)}'s share link: the old link stops working`
+        : !isPerson(shareLogin(args.login))
+          ? args.role != "none"
+            ? `Share ${named(args.document)} with anyone who has ${shareLogin(args.login) == LINK ? "its share link" : "the link"}${typeof args.role == "string" ? ` (${args.role})` : ""}`
+            : null
+          : args.add_user === true
+            ? `Let ${args.login} sign in to this server, and share ${named(args.document)} with them`
+            : null,
     run: async (args, caller) => {
       const { dir } = caller;
-      const login = String(args.login ?? "")
-        .trim()
-        .replace(/^@/, "");
+      const login = shareLogin(args.login);
       // Roles are the owner's; the Document LLM API, anyone's who may edit it.
       const doc = await findDocument(caller, args.document, login ? "share" : "edit");
       const llm = args.llm_api != null || args.llm_api_model != null || args.llm_api_who != null;
       if (!login && !llm)
         throw new OperationError({ message: "Give a login and a role, llm_api, llm_api_model or llm_api_who.", status: 400 });
-      if (!login != !args.role)
+      if (!login != !args.role && !resets(args))
         throw new OperationError({ message: "Give a login and its role (editor, viewer or none) together.", status: 400 });
       const asked = args.llm_api_model as ModelChoice | undefined;
       const server = llm ? await llmApiNow(caller) : null;
@@ -332,14 +336,36 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
       if (asked != null && !server!.models.includes(asked))
         throw new OperationError({ message: unavailable(asked, server!.keyed), status: 409 });
       if (login) {
-        await dir.share(caller.who, doc.id, login, args.role == "none" ? null : (args.role as Grant), { add: args.add_user === true });
+        // (Who holds the share link now: a change of it is a change for each of them.)
+        const holders = login == LINK ? await dir.links.holders(doc.id) : [];
+        // The link's role, or anyone's, as the caller's list showed it: a list that is behind changes nothing (so a
+        // lower role chosen there makes no share again that was turned off elsewhere).
+        if (!isPerson(login) && args.from_role != null) {
+          const now = (await dir.role(doc.id, login)) ?? "none";
+          if (now != args.from_role)
+            throw new OperationError({
+              message: `Changed elsewhere: ${login == LINK ? "the share link" : "the share with anyone"} is ${now == "none" ? "off" : now} now. Nothing changed.`,
+              status: 409,
+            });
+        }
+        // A reset makes a new link with the role the link has, whatever role came with it: it gives nothing new.
+        // (A link there is: its permission alone, left by a write that failed, is nothing to reset.)
+        const had = resets(args) && (await dir.links.has(doc.id)) ? ((await dir.role(doc.id, LINK)) as Grant | null) : null;
+        if (resets(args) && !had)
+          throw new OperationError({
+            message: 'This document has no share link to reset: share_document with "/s" and a role makes one.',
+            status: 409,
+          });
+        await dir.share(caller.who, doc.id, login, had ?? (args.role == "none" ? null : (args.role as Grant)), {
+          add: args.add_user === true,
+          reset: args.reset_link === true,
+        });
         // (An email's share is its account's, if it has one.)
-        const typed = login.toLowerCase();
         await forgetDecisions(doc.id, caller.platform, {
           origin: caller.origin,
           address: addressOf(doc),
           who: caller.who,
-          logins: login == "*" ? [] : [typed, ...(typed.includes("@") ? await dir.identities.loginsOf(typed) : [])],
+          logins: isPerson(login) ? [login, ...(login.includes("@") ? await dir.identities.loginsOf(login) : [])] : holders,
         });
       }
       if (llm) {
@@ -407,6 +433,9 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
   },
 ];
 
+/** Whether share_document's arguments reset the share link (reset_link with "/s", in any spelling the share reads). */
+const resets = (args: Record<string, unknown>) => args.reset_link === true && shareLogin(args.login) == LINK;
+
 const named = (document: unknown) => (typeof document == "string" && document.trim() ? said(document) : "the document open on the page");
 
 /**
@@ -471,14 +500,16 @@ export async function accessOf(caller: Caller, doc: DocRow) {
   const { dir } = caller;
   // All of it is asked at the same time; only who of them is no user, and their pictures, wait for the permissions.
   const reading = dir.permissions(doc.id);
-  const [permissions, viewers, publicSharing, requests] = await Promise.all([
+  const [permissions, viewers, publicSharing, requests, token] = await Promise.all([
     reading,
     viewersOf(caller, doc, reading),
     dir.sharing(),
     dir.requests.waiting(doc.owner, doc.id),
+    // The share link itself is for the owner's eyes, on the page: no agent's answer has it.
+    caller.who.via || !caller.origin ? null : dir.links.token(doc.id),
   ]);
   const [allowed, avatars] = await Promise.all([
-    Promise.all(permissions.map((p) => p.login == ANYONE || dir.users.allowed(p.login))),
+    Promise.all(permissions.map((p) => !isPerson(p.login) || dir.users.allowed(p.login))),
     dir.users.avatars(permissions.map((p) => p.login)),
   ]);
   return {
@@ -491,8 +522,9 @@ export async function accessOf(caller: Caller, doc: DocRow) {
     })),
     notUsers: permissions.filter((_, i) => !allowed[i]).map((p) => p.login),
     avatars,
-    // Whether users may share with anyone with the link: off, the Share dialogs don't offer it, and "*" is refused.
+    // Whether users may share with anyone with the link: off, the Share dialogs don't offer it, and "*" and "/s" are refused.
     publicSharing,
+    ...(token ? { link: `${caller.origin}/s/#${token}` } : {}),
     // Who asked for access and waits for the owner's answer (request_access): share_document answers, "none" declines.
     requests: requests.map((r) => ({ login: r.login, asked: iso(r.asked) })),
     ...viewers,

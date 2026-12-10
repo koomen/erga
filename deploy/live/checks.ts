@@ -32,6 +32,8 @@ import { checkEditComments, checkOffline, type FrameCheckDeps } from "./frames.t
 import { checkReaderRecheck, restorePending } from "./reader-recheck.ts";
 import { frameCssResult, liveConcurrency, maskCallbackUrl, maskLiveUrl, removeToken, runPool, watchCallback } from "./helpers.ts";
 import { checkServiceAgent } from "./service-agent.ts";
+import { checkShareDialog } from "./share-dialog.ts";
+import { checkShareLink } from "./share-link.ts";
 import {
   Report,
   WAIT,
@@ -49,6 +51,7 @@ import {
   signIn,
   tool,
   until,
+  withGotoNotes,
   workerName,
   type Ok,
   type Run,
@@ -78,6 +81,8 @@ const ONCE_CHECKS = [
   "attach",
   "cancel",
   "reader-recheck",
+  "share-link",
+  "share-dialog",
 ] as const;
 /** The checks, by the names that --only takes. */
 export const CHECKS: readonly string[] = [...BROWSER_CHECKS, ...ONCE_CHECKS];
@@ -99,7 +104,7 @@ async function inBrowser(
     if (!only(id)) return;
     let r: Ok;
     try {
-      r = await body();
+      r = await withGotoNotes(body);
     } catch (e) {
       r = fail(short(e));
     }
@@ -125,12 +130,12 @@ async function inBrowser(
         try {
           const page = await context.newPage();
           if (run.l.mode == "open") {
-            await page.goto(`${run.origin}/auth/sign-in?next=/documents`, { waitUntil: "domcontentloaded" });
+            await gotoPage(page, `${run.origin}/auth/sign-in?next=/documents`);
             const text = await page.innerText("body");
             if (!text.includes("Continue with Test issuer") || !text.includes("Continue with GitHub"))
               return fail(`the sign-in page offers: ${text.replace(/\s+/g, " ").slice(0, 200)}`);
             await page.click("a.provider.oidc", { noWaitAfter: true });
-          } else await page.goto(`${run.origin}/documents`, { waitUntil: "domcontentloaded" });
+          } else await gotoPage(page, `${run.origin}/documents`);
           if (!(await atIssuer(run, page, person))) return fail(`no issuer's form at ${page.url()}`);
           await finishUsername(run, page, person, "/documents");
           if (!(await backAt(run, page, "/documents"))) return fail(`the sign-in ended at ${page.url()}`);
@@ -389,7 +394,7 @@ async function once(
     if (!only(id)) return;
     let r: Ok;
     try {
-      r = await body();
+      r = await withGotoNotes(body);
     } catch (e) {
       r = fail(short(e));
     }
@@ -649,6 +654,13 @@ async function once(
         check("reader-recheck", "A reading tab whose person is removed closes at ada's next edits, and never shows one made after", () =>
           checkReaderRecheck({ ...frameDeps, remember: (p) => setPending(run.l.host, p, run.dir) })
         ),
+      // (After the browsers: Firefox signs Bob out one time, which would end this check's Bob too.)
+      check("share-link", "A share link opens the document for Bob at its own address, and a reset puts him out", () =>
+        checkShareLink(frameDeps)
+      ),
+      check("share-dialog", "ada's Share dialog makes, copies, resets and ends a document's share link, as the server has it", () =>
+        checkShareDialog(frameDeps)
+      ),
       check("grant-cap", "A grant cannot outlive the server's sign-in length (sign_in_days)", () =>
         checkGrantCap({
           origin: run.origin,
@@ -700,7 +712,26 @@ export async function liveChecks(host: string, o: { browsers: string[]; only: st
   if (unknown.length) throw new Error(`No such check: ${unknown.join(", ")} (${CHECKS.join(", ")}).`);
   const erga = dir ?? ergaDir(ROOT);
   const liveSlot = await takeSlot({ dir: erga, kind: "live", limit: 3, what: `bun erga live ${host}`, log: console.log });
-  let waitedMs = liveSlot.waitedMs;
+  // One round at a time on a server: two at once put back each other's changed settings (reader-recheck.ts's open
+  // sign-in, pendingRestore in the shared .erga/live file) and sign each other's people out.
+  const SERVER_WAIT_MS = 15 * 60_000;
+  const serverTurn = await takeSlot({
+    dir: erga,
+    kind: `live-${host}`,
+    limit: 1,
+    what: `bun erga live ${host}`,
+    log: () => console.log(`waiting for the other round of bun erga live ${host} to end: two at once undo each other's settings`),
+    maxWaitMs: SERVER_WAIT_MS,
+  }).catch((e) => {
+    liveSlot.free();
+    throw e;
+  });
+  if (serverTurn.waitedMs >= SERVER_WAIT_MS) {
+    serverTurn.free();
+    liveSlot.free();
+    throw new Error(`Another round of bun erga live ${host} still runs after ${SERVER_WAIT_MS / 60_000} min: this one stops.`);
+  }
+  let waitedMs = liveSlot.waitedMs + serverTurn.waitedMs;
   let t0 = Date.now();
   let started = new Date(t0).toISOString();
   let load1mStart = Math.round(loadavg()[0] * 100) / 100;
@@ -841,6 +872,7 @@ export async function liveChecks(host: string, o: { browsers: string[]; only: st
     });
     return failed + run.tokens.length;
   } finally {
+    serverTurn.free();
     liveSlot.free();
   }
 }

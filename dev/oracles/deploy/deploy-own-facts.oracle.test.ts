@@ -112,15 +112,21 @@ const SETTINGS: [string | undefined, ReturnType<typeof ssoAnswers>][] = [
   ],
 ];
 
-/** A pages' domain for erga.example.com in an account with these zones, and why it can't be that; null: it can. */
+/**
+ * A pages' domain for erga.example.com (or for the app's address that the row names) in an account with these zones,
+ * and why it can't be that; null: it can.
+ */
 const ZONES = ["example.com", "example-pages.com", "bad_domain.example"];
-const PAGES: [string, string | null][] = [
+const PAGES: [pages: string, why: string | null, host?: string][] = [
   ["", null],
   ["example-pages.com", null],
   ["shared", "The documents' pages need a separate domain of their own (shared hosts are not allowed)."],
   ["bad_domain.example", "\"bad_domain.example\" isn't a valid domain for the documents' pages."],
   ["other-pages.com", "other-pages.com isn't a domain of this Cloudflare account: the pages need a whole domain of their own."],
   ["example.com", "The documents' pages need a separate registrable domain from the app: a page's script must not share the app's site."],
+  // The app's address is no hostname: the problem names it, not the pages' domain.
+  ["example-pages.com", '"erga_1.example.com" isn\'t a valid address for the app.', "erga_1.example.com"],
+  ["bad_domain.example", '"erga_1.example.com" isn\'t a valid address for the app.', "erga_1.example.com"],
 ];
 
 /** The entry of an instance that runs, from before the settings' defaults lost `anyone_access`. */
@@ -197,7 +203,7 @@ const tablesGot = () => ({
   parses: PARSES.map(([key, raw]) => parseAnswer(key, raw)),
   keeps: KEEPS.map(([raw]) => parseKeep(raw)),
   settings: SETTINGS.map(([setting]) => ssoAnswers(setting)),
-  pages: PAGES.map(([pages]) => pagesProblem({ ...noAnswers(HOST), where: "cloudflare", pages }, ZONES)),
+  pages: PAGES.map(([pages, , host = HOST]) => pagesProblem({ ...noAnswers(host), where: "cloudflare", pages }, ZONES)),
   moves: MOVES.map(([, had, a, change, github]) => movedEntry(had, a, change, { github })),
   // The names of a new instance are its address's, at most 54 letters with no hyphen at the end; an entry's are its own.
   names: [namesOf(HOST), namesOf(`${"a".repeat(53)}.example.com`), namesOf(HOST, { worker: "w-custom", database: "db-custom" })],
@@ -228,7 +234,6 @@ const ParseHistorySchema = Schema.Struct({
   ssoMode: Schema.Literals(["none", "access", "oidc"]),
   withOidcEnd: Schema.Boolean,
   pagesVal: Schema.Literals(["example-pages.com", "pages.example.net"]),
-  hasSubdomain: Schema.Boolean,
   logoutParam: Schema.Literals(["", "logout_uri"]),
   agents: Schema.Literals(["", "off", "bridge"]),
   redirects: Schema.Boolean,
@@ -365,7 +370,6 @@ defineOracle<ParseHistory, ParseHistory, ParseModel>({
           ssoMode: "access",
           withOidcEnd: false,
           pagesVal: "example-pages.com",
-          hasSubdomain: true,
           logoutParam: "",
           agents: "off",
           redirects: true,
@@ -387,7 +391,6 @@ defineOracle<ParseHistory, ParseHistory, ParseModel>({
           ssoMode: "oidc",
           withOidcEnd: true,
           pagesVal: "pages.example.net",
-          hasSubdomain: false,
           logoutParam: "logout_uri",
           agents: "",
           redirects: false,
@@ -409,7 +412,6 @@ defineOracle<ParseHistory, ParseHistory, ParseModel>({
           ssoMode: "oidc",
           withOidcEnd: false,
           pagesVal: "example-pages.com",
-          hasSubdomain: false,
           logoutParam: "",
           agents: "bridge",
           redirects: false,
@@ -431,7 +433,6 @@ defineOracle<ParseHistory, ParseHistory, ParseModel>({
           ssoMode: "none",
           withOidcEnd: false,
           pagesVal: "example-pages.com",
-          hasSubdomain: false,
           logoutParam: "",
           agents: "",
           redirects: false,
@@ -453,7 +454,6 @@ defineOracle<ParseHistory, ParseHistory, ParseModel>({
           ssoMode: "none",
           withOidcEnd: true,
           pagesVal: "pages.example.net",
-          hasSubdomain: true,
           logoutParam: "logout_uri",
           agents: "off",
           redirects: true,
@@ -475,7 +475,6 @@ defineOracle<ParseHistory, ParseHistory, ParseModel>({
           ssoMode: "access",
           withOidcEnd: false,
           pagesVal: "example-pages.com",
-          hasSubdomain: false,
           logoutParam: "",
           agents: "",
           redirects: false,
@@ -599,12 +598,7 @@ defineOracle<ParseHistory, ParseHistory, ParseModel>({
           back: ssoAnswers(setting ?? undefined),
           vars: varsOf(ans, github, oidc),
           embedded: embeddedAgentConfig(ans),
-          entry: setupEntry(ans, {
-            zones: ["example.com", "example-pages.com", "pages.example.net"],
-            subdomain: h.hasSubdomain ? "acme" : null,
-            github,
-            oidc,
-          }),
+          entry: setupEntry(ans, { zones: ["example.com", "example-pages.com", "pages.example.net"], github, oidc }),
         } satisfies Follows);
         observe("tables", tablesGot());
 

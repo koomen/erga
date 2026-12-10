@@ -2,6 +2,7 @@
 // the sign-in at the issuer, a person's tool call from their page, a new document, a document's frame, and what a
 // page's frames show when a check fails.
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { BrowserContext, Page } from "playwright-core";
 import type { AwsEntry, Entry } from "../cli/config.ts";
 import { formatPageTrace, issuerLanding, maskCallbackUrl, maskLiveUrl, traceOf, watchCallback, watchPage } from "./helpers.ts";
@@ -59,13 +60,36 @@ export async function describeFrames(page: Page): Promise<string> {
   return `${parts.join(" | ")}${formatPageTrace(traceOf(page), dom)}`;
 }
 
-/** `page.goto` that watches network/navigation state and reports target URL, frames, and trace on timeout or failure. */
+/** What a check's gotos had to do twice (gotoPage), for its line: one list per check, as checks run side by side. */
+const gotoNotes = new AsyncLocalStorage<string[]>();
+
+/** Runs one check's body; its line says which of its gotos was tried a second time. */
+export async function withGotoNotes(body: () => Promise<Ok>): Promise<Ok> {
+  const notes: string[] = [];
+  const r = await gotoNotes.run(notes, body);
+  return notes.length ? { ...r, note: [r.note, ...notes].filter(Boolean).join("; ") } : r;
+}
+
+/**
+ * `page.goto` that watches network/navigation state and reports target URL, frames, and trace on timeout or failure.
+ * Firefox, under load, aborts a new tab's first goto before the server is asked (NS_ERROR_ABORT, no answer at all:
+ * 2026-12-09 22:18Z, 2026-12-10 13:41Z). That goto is tried once more, and the check's line says so; an answer, or
+ * any other error, is never tried again.
+ */
 export async function gotoPage(page: Page, url: string): Promise<void> {
-  watchPage(page);
-  try {
-    await page.goto(url, { waitUntil: "domcontentloaded" });
-  } catch (e) {
-    throw new Error(`goto ${maskLiveUrl(url)}: ${short(e)} — frames: ${await describeFrames(page)}`);
+  const trace = watchPage(page);
+  for (let again = true; ; again = false) {
+    const before = trace.lastDoc;
+    try {
+      await page.goto(url, { waitUntil: "domcontentloaded" });
+      return;
+    } catch (e) {
+      if (again && /NS_ERROR_ABORT/.test(short(e)) && trace.lastDoc === before) {
+        gotoNotes.getStore()?.push(`goto ${maskLiveUrl(url)} tried twice: the browser aborted the first before any answer`);
+        continue;
+      }
+      throw new Error(`goto ${maskLiveUrl(url)}: ${short(e)} — frames: ${await describeFrames(page)}`);
+    }
   }
 }
 export async function until<T>(ready: () => T | Promise<T>, ms = WAIT): Promise<T | null> {
@@ -120,10 +144,9 @@ export async function finishUsername(run: Run, page: Page, who: Person, next: st
 /** Signs `who` in from a new page of `context`, at `next`: whether the issuer showed its form. Throws when it doesn't end at `next`. */
 export async function signIn(run: Run, context: BrowserContext, who: Person, next = "/documents"): Promise<{ page: Page; form: boolean }> {
   const page = await context.newPage();
-  watchPage(page);
   const cb = watchCallback(page, run.origin);
   const start = run.l.mode == "open" ? `/auth/oidc?next=${encodeURIComponent(next)}` : next;
-  await page.goto(run.origin + start, { waitUntil: "domcontentloaded" });
+  await gotoPage(page, run.origin + start);
   const form = await atIssuer(run, page, who, next);
   // A new member's first sign-in, where the setting usernames is choose: they choose their name, as a person does.
   await finishUsername(run, page, who, next, cb.failed);

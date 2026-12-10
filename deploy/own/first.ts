@@ -52,7 +52,7 @@ export interface First {
 export function writeEntry(o: First): Config {
   const config = readConfig(o.dir);
   const oidc = o.seen.oidc && "authorize" in o.seen.oidc ? o.seen.oidc : null;
-  const want = setupEntry(o.answers, { zones: o.seen.zones, subdomain: o.seen.subdomain, github: o.github, oidc });
+  const want = setupEntry(o.answers, { zones: o.seen.zones, github: o.github, oidc });
   const had = entryOf(config, want.host) as CloudflareEntry | null;
   if (had && "aws" in had) throw new Error(`${want.host} has an entry already, on AWS.`);
   if (had && (had.account != want.account || had.worker != want.worker || had.database != want.database))

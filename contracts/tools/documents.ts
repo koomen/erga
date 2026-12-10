@@ -200,13 +200,22 @@ export const DOCUMENT_TOOL_SPECS = {
       document: DOCUMENT,
       login: Schema.optionalKey(
         str(
-          'A username or an email address, or "*" for anyone with the link (signed out, they view it): only while the server lets users share publicly (ls: access.publicSharing). An email of nobody here yet who may sign in waits under the address until their first sign-in.'
+          'A username or an email address; "*" for anyone with the address (signed out, they view it); or "/s" for the share link, whose role everyone who opens it signed in has (the link shows in the owner\'s Share dialog). "*" and "/s": only while the server lets users share publicly (ls: access.publicSharing). An email of nobody here yet who may sign in waits under the address until their first sign-in.'
         )
       ),
       add_user: bool(
         "Admins: first let someone who can't sign in here yet do so, as the Access page's Add user does (an address waits for its first sign-in)."
       ),
       role: Schema.optionalKey(Schema.Literals(["editor", "commenter", "viewer", "none"]).annotate({ description: "none stops sharing." })),
+      from_role: Schema.optionalKey(
+        Schema.Literals(["editor", "commenter", "viewer", "none"]).annotate({
+          description:
+            'With "*" or "/s": the role the caller\'s list shows for it now (none: no share). Refused (409) where it has another role now, so a list that is behind changes nothing.',
+        })
+      ),
+      reset_link: bool(
+        'With "/s": a new share link in its place, with the role the link has (a role sent with it is ignored; with no link it is refused). The old one stops working, and nobody who opened it keeps its role.'
+      ),
       llm_api: bool("The Document LLM API: its script may call a model as each viewer (window.ergaLLM)."),
       llm_api_model: Schema.optionalKey(
         Schema.Literals(Object.keys(MODELS) as ModelChoice[]).annotate({

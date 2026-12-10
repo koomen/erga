@@ -1,0 +1,77 @@
+// The live check of a document's share link (deploy/live/checks.ts, "share-link"): ada gives a document's link the
+// viewer's role; Bob, whom the document is not shared with, opens the link in his browser and lands on the document
+// at its own address, which opens for him from then on; ada resets the link, and Bob is out within the bound, and the
+// old link's page says it doesn't work. The check changes no setting of the server: where users may not share by
+// link it is skipped. The link is turned off at the end, whatever happens.
+// Trap: the link is a secret. A line of the report is read by agents, so no note and no error of this check has the
+// token: checkShareLink takes it out of each, and maskLiveUrl (helpers.ts) out of what a goto says of its address.
+
+import type { FrameCheckDeps, FrameCheckOk } from "./frames.ts";
+
+/** A holder's kept decision may serve up to 10 s after a reset (the cache of view decisions); the rest is the network's. */
+const BOUND_MS = 20_000;
+const fail = (note: string): FrameCheckOk => ({ ok: false, note });
+
+export async function checkShareLink(c: FrameCheckDeps): Promise<FrameCheckOk> {
+  const tokens: string[] = [];
+  const r = await check(c, tokens).catch((e) => fail(e instanceof Error ? e.message.split("\n")[0].slice(0, 300) : String(e)));
+  return { ...r, note: tokens.reduce((s, t) => s.replaceAll(t, "<token>"), r.note) };
+}
+
+/** The check; each link it makes has its token in `tokens`, for the caller to take out of what it says. */
+async function check(c: FrameCheckDeps, tokens: string[]): Promise<FrameCheckOk> {
+  const sharing = await c.tool<{ publicSharing?: boolean }>("people", {}).then(
+    (r) => r.publicSharing,
+    () => undefined
+  );
+  if (sharing !== true) return { ok: null, note: "users may not share by link on this server, and the check changes no setting" };
+  const d = await c.newDoc("share-link");
+  /** Ada's page gives the link the viewer's role (`reset`: a new link in its place): the link, as her Share dialog has it. */
+  const share = async (reset: boolean) => {
+    const { link = "" } = await c.tool<{ link?: string }>("share_document", {
+      document: d.id,
+      login: "/s",
+      role: "viewer",
+      ...(reset ? { reset_link: true } : {}),
+    });
+    const token = link.startsWith(`${c.origin}/s/#`) ? link.slice(link.indexOf("#") + 1) : "";
+    if (token) tokens.push(token);
+    return token ? link : null;
+  };
+  const context = await c.fresh();
+  try {
+    const link = await share(false);
+    if (!link) return fail("share_document answered ada's page no link");
+    const { page } = await c.signIn(context, "bob", "/documents");
+    /** Bob's page at the document's own address says it is not shared with him. */
+    const refused = async () => {
+      await c.gotoPage(page, c.origin + d.address);
+      return (await page.innerText("body").catch(() => "")).includes("Not shared with you");
+    };
+    if (!(await refused()))
+      return fail(`before Bob has the link, the document's address did not refuse him: ${await c.describeFrames(page)}`);
+
+    await c.gotoPage(page, link);
+    if (!(await c.docFrame(page, d.marker))) return fail(`the link did not show Bob the document: ${await c.describeFrames(page)}`);
+    const at = new URL(page.url());
+    if (at.pathname != d.address || at.hash) return fail(`the link left Bob at ${at.pathname}${at.hash}, not at ${d.address}`);
+    await c.gotoPage(page, c.origin + d.address);
+    if (!(await c.docFrame(page, d.marker)))
+      return fail(`after the link, the document's own address did not open for Bob: ${await c.describeFrames(page)}`);
+
+    const next = await share(true);
+    if (!next || next == link) return fail("reset_link made no new link");
+    const reset = Date.now();
+    const out = await c.until(async () => (await refused()) || null, BOUND_MS + 10_000);
+    const took = Math.round((Date.now() - reset) / 1000);
+    if (!out) return fail(`Bob still reads the document ${took} s after its link was reset: ${await c.describeFrames(page)}`);
+    if (took * 1000 > BOUND_MS) return fail(`Bob was out ${took} s after the reset: over ${BOUND_MS / 1000} s`);
+    await c.gotoPage(page, link);
+    const said = await c.until(async () => ((await page.innerText("#open-link").catch(() => "")).includes("doesn't work") ? true : null));
+    if (!said) return fail(`the old link's page did not say that it doesn't work: ${await c.describeFrames(page)}`);
+    return { ok: true, note: `Bob opened it, and was out ${took} s after the reset` };
+  } finally {
+    await c.tool("share_document", { document: d.id, login: "/s", role: "none" }).catch(() => {});
+    await context.close().catch(() => {});
+  }
+}

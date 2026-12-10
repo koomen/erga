@@ -22,8 +22,9 @@ import {
   authRows,
   authSettingsRows,
   changesRows,
+  adminsRows,
   feedbackRows,
-  usersRows,
+  peopleRows,
 } from "../admin/index.ts";
 import { documentsRows } from "../pages/index.ts";
 import { type LiveRows, type Platform, type Session, whoOf } from "../platform.ts";
@@ -34,7 +35,8 @@ const VIEWS: Record<string, LiveRows> = {
   documents: documentsRows("documents"),
   "documents-archived": documentsRows("archived"),
   "documents-scratch": documentsRows("scratch"),
-  users: usersRows,
+  people: peopleRows,
+  admins: adminsRows,
   access: accessRows,
   agents: agentsRows,
   "agents-embedded": agentsEmbeddedRows,

@@ -438,13 +438,13 @@ defineOracle<AccountHistory, AccountHistory, { steps: unknown[]; probeInUse: boo
 // ============================================================================
 
 const ConfigOpSchema = Schema.Union([
-  Schema.Struct({ t: Schema.Literal("setAnyoneSignIn"), value: Schema.Boolean }),
+  Schema.Struct({ t: Schema.Literal("setSignIn"), value: Schema.Literals(["anyone", "group", "people"]) }),
   Schema.Struct({ t: Schema.Literal("setPublicSharing"), value: Schema.Boolean }),
   Schema.Struct({ t: Schema.Literal("setHours"), value: Schema.NullOr(Schema.Literals([1, 24, 72])) }),
   Schema.Struct({ t: Schema.Literal("setMaxMb"), value: Schema.Literals([1, 100, 500]) }),
   Schema.Struct({
     t: Schema.Literal("reset"),
-    key: Schema.Literals(["anyone_sign_in", "public_sharing", "delete_docs_after_hours", "max_file_mb"]),
+    key: Schema.Literals(["sign_in", "public_sharing", "delete_docs_after_hours", "max_file_mb"]),
   }),
 ]);
 
@@ -456,7 +456,7 @@ type ConfigHistory = typeof ConfigHistorySchema.Type;
 
 function modelConfig(plan: ConfigHistory): { steps: unknown[]; versionsCount: number } {
   const defaults = {
-    anyone_sign_in: false,
+    sign_in: "people",
     public_sharing: false,
     delete_docs_after_hours: 24,
     max_file_mb: 100,
@@ -465,9 +465,9 @@ function modelConfig(plan: ConfigHistory): { steps: unknown[]; versionsCount: nu
   const c = makeToyConfig(defaults, locked);
   const steps: unknown[] = [];
   for (const op of plan.ops) {
-    if (op.t === "setAnyoneSignIn") {
-      toyConfigSet(c, "anyone_sign_in", op.value);
-      steps.push({ ok: true, anyone: toyConfigGet(c, "anyone_sign_in"), pub: toyConfigGet(c, "public_sharing") });
+    if (op.t === "setSignIn") {
+      toyConfigSet(c, "sign_in", op.value);
+      steps.push({ ok: true, signIn: toyConfigGet(c, "sign_in"), pub: toyConfigGet(c, "public_sharing") });
     } else if (op.t === "setPublicSharing") {
       toyConfigSet(c, "public_sharing", op.value);
       steps.push({ ok: true, pub: toyConfigGet(c, "public_sharing") });
@@ -491,7 +491,7 @@ defineOracle<ConfigHistory, ConfigHistory, { steps: unknown[]; versionsCount: nu
   law: {
     id: "DATA.SERVER_CONFIG_SETTINGS",
     statement:
-      "ServerConfig validates every setting, ignores Object.prototype keys in defaults, refuses writes to locked keys, handles NaN history limits safely, maps retired anyone_access defaults (read|write -> true, none|public -> false unless anyone_sign_in is given), and keeps anyone_sign_in and public_sharing independent.",
+      "ServerConfig validates every setting, ignores Object.prototype keys in defaults, refuses writes to locked keys, handles NaN history limits safely, ignores the retired anyone_access and anyone_sign_in defaults (neither sets who can sign in: sign_in is anyone, group or people, and people unless it is given), and keeps sign_in and public_sharing independent.",
     authority: "server/directory/settings.ts",
   },
   arbitrary: Arbitrary.schema(ConfigHistorySchema),
@@ -500,13 +500,13 @@ defineOracle<ConfigHistory, ConfigHistory, { steps: unknown[]; versionsCount: nu
     runs: 30,
     fixed: [
       {
-        name: "reset-anyone-sign-in-keeps-public-sharing-and-locked-refused",
+        name: "reset-sign-in-keeps-public-sharing-and-locked-refused",
         history: {
           lockMaxMb: true,
           ops: [
-            { t: "setAnyoneSignIn", value: true },
+            { t: "setSignIn", value: "anyone" },
             { t: "setPublicSharing", value: true },
-            { t: "reset", key: "anyone_sign_in" },
+            { t: "reset", key: "sign_in" },
             { t: "setMaxMb", value: 500 },
             { t: "reset", key: "max_file_mb" },
             { t: "setHours", value: null },
@@ -537,9 +537,9 @@ defineOracle<ConfigHistory, ConfigHistory, { steps: unknown[]; versionsCount: nu
 
         for (let i = 0; i < plan.ops.length; i++) {
           const op = plan.ops[i]!;
-          if (op.t === "setAnyoneSignIn") {
-            await dir.config.set(root, "anyone_sign_in", op.value);
-            observe(`step:${i}`, { ok: true, anyone: await proj("anyone_sign_in"), pub: await proj("public_sharing") });
+          if (op.t === "setSignIn") {
+            await dir.config.set(root, "sign_in", op.value);
+            observe(`step:${i}`, { ok: true, signIn: await proj("sign_in"), pub: await proj("public_sharing") });
           } else if (op.t === "setPublicSharing") {
             await dir.config.set(root, "public_sharing", op.value);
             observe(`step:${i}`, { ok: true, pub: await proj("public_sharing") });
@@ -587,39 +587,31 @@ defineOracle<ConfigHistory, ConfigHistory, { steps: unknown[]; versionsCount: nu
           if (parseDeployed('{"max_file_mb": 42}').max_file_mb !== 42) throw new Error("parseDeployed JSON failed");
           if (Object.keys(parseDefaults(undefined)).length !== 0) throw new Error("parseDefaults(undefined) failed");
           if (Object.keys(parseDefaults("   ")).length !== 0) throw new Error("parseDefaults(whitespace) failed");
-          const defsWrite = parseDefaults('{"anyone_access": "write", "public_sharing": true, "max_file_mb": 50}');
-          if (
-            defsWrite.anyone_sign_in !== true ||
-            defsWrite.public_sharing !== true ||
-            defsWrite.max_file_mb !== 50 ||
-            "anyone_access" in defsWrite
-          )
-            throw new Error("parseDefaults anyone_access=write mapping failed");
-          const defsRead = parseDefaults('{"anyone_access": " READ "}');
-          if (defsRead.anyone_sign_in !== true) throw new Error("parseDefaults anyone_access=read mapping failed");
-          const defsNone = parseDefaults('{"anyone_access": "none"}');
-          if (defsNone.anyone_sign_in !== false || !("anyone_sign_in" in defsNone))
-            throw new Error("parseDefaults anyone_access=none mapping failed");
-          const defsPublic = parseDefaults('{"anyone_access": " PUBLIC "}');
-          if (defsPublic.anyone_sign_in !== false || !("anyone_sign_in" in defsPublic))
-            throw new Error("parseDefaults anyone_access=public mapping failed");
-          const defsExplicitFalse = parseDefaults('{"anyone_access": "write", "anyone_sign_in": false}');
-          if (defsExplicitFalse.anyone_sign_in !== false) throw new Error("parseDefaults explicit anyone_sign_in=false must win");
-          const defsExplicitTrue = parseDefaults('{"anyone_access": "none", "anyone_sign_in": true}');
-          if (defsExplicitTrue.anyone_sign_in !== true) throw new Error("parseDefaults explicit anyone_sign_in=true must win");
-          if ("anyone_sign_in" in parseDefaults('{"anyone_access": ""}'))
-            throw new Error("parseDefaults empty anyone_access must not set anyone_sign_in");
-          if ("anyone_sign_in" in parseDefaults('{"anyone_access": "other"}'))
-            throw new Error("parseDefaults unknown anyone_access must not set anyone_sign_in");
-          if ("anyone_sign_in" in parseDefaults('{"anyone_access": 123}'))
-            throw new Error("parseDefaults non-string anyone_access must not set anyone_sign_in");
-          if ("anyone_sign_in" in parseDefaults('{"public_sharing": true}'))
-            throw new Error("parseDefaults without anyone_access must not set anyone_sign_in");
-          if (Object.keys(parseDefaults('{"anyone_access": "write"}', {})).length !== 0)
-            throw new Error("parseDefaults must not emit anyone_sign_in when absent from settings");
-          const legacyCfg = new ServerConfig(memory(), dir.users, { defaults: defsWrite });
-          if ((await legacyCfg.get("anyone_sign_in")) !== true)
-            throw new Error("ServerConfig with retired anyone_access=write default lost open sign-in");
+          if (SETTINGS.sign_in.parse(" Group ") !== "group" || SETTINGS.sign_in.default !== "people")
+            throw new Error("sign_in parse or default failed");
+          // The retired keys of who can sign in are ignored, whatever they say: none of them opens sign-in.
+          const defsRetired = parseDefaults(
+            '{"anyone_access": "write", "anyone_sign_in": true, "public_sharing": true, "max_file_mb": 50}'
+          );
+          if (Object.keys(defsRetired).sort().join(",") !== "max_file_mb,public_sharing" || defsRetired.max_file_mb !== 50)
+            throw new Error("parseDefaults must ignore the retired anyone_access and anyone_sign_in");
+          for (const retired of ['" READ "', '"write"', '"none"', '" PUBLIC "', '""', '"other"', "123", "true"]) {
+            if (Object.keys(parseDefaults(`{"anyone_access": ${retired}, "anyone_sign_in": ${retired}}`)).length !== 0)
+              throw new Error(`parseDefaults must ignore a retired key that says ${retired}`);
+          }
+          const retiredCfg = new ServerConfig(memory(), dir.users, { defaults: defsRetired });
+          if ((await retiredCfg.get("sign_in")) !== "people" || (await retiredCfg.get("public_sharing")) !== true)
+            throw new Error("ServerConfig with the retired anyone_access=write default must leave sign_in at people");
+          for (const rule of ["anyone", "group", "people"] as const) {
+            const defs = parseDefaults(JSON.stringify({ anyone_access: "none", sign_in: ` ${rule.toUpperCase()} ` }));
+            if (defs.sign_in !== rule || Object.keys(defs).length !== 1) throw new Error(`parseDefaults sign_in=${rule} failed`);
+            if ((await new ServerConfig(memory(), dir.users, { defaults: defs }).get("sign_in")) !== rule)
+              throw new Error(`ServerConfig with the default sign_in=${rule} lost it`);
+          }
+          if ("sign_in" in parseDefaults('{"public_sharing": true}'))
+            throw new Error("parseDefaults must not set sign_in when it is not given");
+          if (Object.keys(parseDefaults('{"sign_in": "anyone"}', {})).length !== 0)
+            throw new Error("parseDefaults must not emit sign_in when absent from settings");
           if (Object.keys(deployedSettings({ max_file_mb: undefined })).length !== 0) {
             throw new Error("deployedSettings should skip undefined");
           }
@@ -640,7 +632,11 @@ defineOracle<ConfigHistory, ConfigHistory, { steps: unknown[]; versionsCount: nu
             () => parseDefaults('{"max_file_mb": 0}'),
             () => deployedSettings({ bogus_key: 1 }),
             () => deployedSettings({ max_file_mb: 0 }),
-            () => SETTINGS.anyone_sign_in.parse("invalid"),
+            () => parseDefaults('{"sign_in": "everyone"}'),
+            () => parseDefaults('{"sign_in": true}'),
+            () => SETTINGS.sign_in.parse("invalid"),
+            () => SETTINGS.sign_in.parse(true),
+            () => SETTINGS.sign_in.parse(""),
             () => SETTINGS.public_sharing.parse("yes"),
             () => SETTINGS.document_llm_daily_usd.parse(-1),
             () => SETTINGS.document_llm_models.parse(["no-such-model"]),
@@ -663,7 +659,7 @@ defineOracle<ConfigHistory, ConfigHistory, { steps: unknown[]; versionsCount: nu
           if ((await dir.config.stored("max_file_mb")) !== null) throw new Error("stored() on locked unset key should be null");
           if (
             plan.ops.length === 7 &&
-            plan.ops[0]?.t === "setAnyoneSignIn" &&
+            plan.ops[0]?.t === "setSignIn" &&
             plan.ops[2]?.t === "reset" &&
             plan.ops[5]?.t === "setHours" &&
             plan.ops[5]?.value === null
@@ -701,7 +697,7 @@ defineOracle<ConfigHistory, ConfigHistory, { steps: unknown[]; versionsCount: nu
     {
       name: "rejects-corrupted-public-sharing-after-reset",
       law: "DATA.SERVER_CONFIG_SETTINGS",
-      history: "reset-anyone-sign-in-keeps-public-sharing-and-locked-refused",
+      history: "reset-sign-in-keeps-public-sharing-and-locked-refused",
       corrupt(trace) {
         return trace.map((o) =>
           o.checkpoint === "step:2" && typeof o.value === "object" && o.value !== null

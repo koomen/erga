@@ -4,26 +4,25 @@
 // The state machine runs in lockstep with the toy model (./toy.ts) on random histories. What the command says in each
 // situation (its options, each stop's reason, its plans) is in ./own-flow-says.ts.
 //
-// Survivors: 784 of the 798 faults that gaps.ts plants in deploy/own/flow.ts are caught.
+// Survivors: 817 of the 829 faults that gaps.ts plants in deploy/own/flow.ts are caught.
 //   - OPTION_NAMES' "<host>" (1): the address is the command's first word, no option, and nothing reads its name
 //     (deploy/own/cli.ts takes only the names that start with "--").
 //   - the ", " between ACCESS_OPEN's paths, in three texts (3): ACCESS_OPEN is one path.
-//   - the setting's name that `filled` gives parseRedirectList (2): it is only in the error for an entry whose
-//     list is no list of redirect URIs, and no situation has such an entry.
 //   - keepsOf's `s.accounts ?? []` (1): with no accounts read, keepsOf returns before it reads the list.
 //   - withAdmin's `viaAccess(a) ? a.team : ""` as `a.team` (1): differs only for a --team without --sign-in sso, and
 //     `missing` stops that command line before the first look.
 //   - changedVars' `"authorize" in s.oidc ? s.oidc : null` as `s.oidc` (1): an answer with a `why` has no
 //     endpoint, so ssoSetting writes the same setting as with null.
 //   - moveText's `a.agents || "oauth"` (1): the line is only for a move that changes EXTERNAL_AGENTS, and with an
-//     admin a left-out --agents is the entry's, so the setting changes only when the run gives --agents.
+//     admin a left-out --agents is the entry's, so the setting changes only when the run gives --agents. (With no
+//     admin the plan is for the pages' address alone: a setting that changes is an update, with its own text.)
 //   - moveText's "on" for sharing with a link (2): with an admin, the settings' defaults change only with a move to
-//     single sign-on, where that sharing is off.
+//     single sign-on, where that sharing is off; with no admin no setting changes there.
 //   - moveText's `sso(a) && s.accounts?.length` (2): without single sign-on keepsOf names no account, so
 //     accountsText has no line either way.
 //
-// Survivors: 300 of the 310 faults that gaps.ts plants in deploy/own/plan.ts are caught: by this file's laws (228) or
-// by the plan parsers' law in ./deploy-own-facts.oracle.test.ts (229); a fault counts as caught if either catches it.
+// Survivors: 302 of the 312 faults that gaps.ts plants in deploy/own/plan.ts are caught: by this file's laws (229) or
+// by the plan parsers' law in ./deploy-own-facts.oracle.test.ts (231); a fault counts as caught if either catches it.
 //   - agentsOf's "oauth" (1): only for no --agents, where the plan has no line for it, and allowedRedirect takes
 //     "" as it takes "oauth" (neither "off" nor "bridge").
 //   - the ", " between AGENT_SERVICE_KINDS, in the problem of --agent-service-kind (1): there is one kind.
@@ -356,6 +355,7 @@ function driveFlow(kind: "real" | "toy", sc: FlowScenario, observe: (cp: string,
     const pt = planText(cur, seen);
     const mt = moveText(cur, seen, { worker: "erga-example-com", again: "bun erga setup erga.example.com" });
     const chk = checksOf(cur, seen);
+    const looked = !!seen.login?.ok;
     const accName = accountName(cur, seen);
     const dtNew = deploysText(cur, "erga-example-com", "its setup page", false);
     const dtRuns = deploysText(cur, "erga-example-com", "its Deploy page", true);
@@ -368,9 +368,12 @@ function driveFlow(kind: "real" | "toy", sc: FlowScenario, observe: (cp: string,
     const acTxt = accountsText(cur, seen, "bun erga setup erga.example.com");
 
     observe("text_checks", {
-      planMatchesHost: pt[0]!.includes("Cloudflare account") && pt.some((l) => l.includes("$5 a month")),
-      checksMatch: chk[0] === "Signed in to Cloudflare",
-      freeLineMatch: seen.live?.version ? chk.length === 2 : chk.length === 3 && chk[2] === "erga.example.com is free",
+      // (Before the sign-in the plan names no account: it says the sign-in first.)
+      planMatchesHost: pt[0]!.includes("Cloudflare account") === looked && pt.some((l) => l.includes("$5 a month")),
+      // (Before the sign-in, and with no account answered, the command has looked into none, and names no check.)
+      checksMatch: looked && cur.account ? chk[0] === "Signed in to Cloudflare" : chk.length === 0,
+      freeLineMatch:
+        !(looked && cur.account) || (seen.live?.version ? chk.length === 2 : chk.length === 3 && chk[2] === "erga.example.com is free"),
       accNameOk: accName === (seen.choices.find((c) => c.id === cur.account)?.name ?? cur.account),
       deploysMatch:
         cur.deploys === "cloud"
@@ -381,7 +384,7 @@ function driveFlow(kind: "real" | "toy", sc: FlowScenario, observe: (cp: string,
         ltBoth === "no DNS record *.pages.example.com and no route *.pages.example.com/* to the Worker erga-example-com" &&
         ltRec === "no DNS record *.pages.example.com" &&
         ltRoute === "no route *.pages.example.com/* to the Worker erga-example-com",
-      moveTextOk: mt[0]!.includes("erga.example.com runs, with an admin"),
+      moveTextOk: mt[0]!.includes(seen.admin ? "erga.example.com runs, with an admin" : "erga.example.com runs, with no admin yet"),
       accountsTextOk: Array.isArray(acTxt),
     });
   }

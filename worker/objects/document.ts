@@ -40,7 +40,7 @@ import { DiskLink } from "../../document/store/disk";
 import type { Env } from "../env";
 import { CALLS, throughDoor, type CallAnswer } from "./document-door";
 import { RoomSocketQueue } from "./room-socket-queue";
-import { grantEnds, roomChecks, tabFrom, tabSockets } from "./room-checks";
+import { grantEnds, refusedRequest, refusedViewer, roomChecks, sqlRefusals, tabFrom, tabSockets } from "./room-checks";
 import { blobsOf } from "../blobs";
 import { renderer } from "../app";
 import { safeAvatar } from "../../shared/avatars";
@@ -67,6 +67,12 @@ export class DocumentObject extends DurableObject<Env> {
     onRevoked: (who, grant) => {
       void this.evict(who, grant);
     },
+    onUnsure: (who, grant) => {
+      this.tabs.recheck(who, grant);
+    },
+    refusals: sqlRefusals(
+      <T>(query: string, ...params: (string | number)[]) => this.ctx.storage.sql.exec(query, ...params).toArray() as T[]
+    ),
   });
   /** A document on disk: its files, through the dev server. */
   private disk = new DiskLink({
@@ -298,7 +304,9 @@ export class DocumentObject extends DurableObject<Env> {
     return answer;
   }
   /** A viewer's page in one call (Document.view): what they may do, which file, the version, its text. */
-  view(who: Who | null, opts: { page: string; anyone?: boolean }): Promise<ViewAnswer | null> {
+  async view(who: Who | null, opts: { page: string; anyone?: boolean }): Promise<ViewAnswer | null> {
+    // Someone the room refused: not on the app's word (RoomSocketQueue.admits).
+    if (await refusedViewer(this.wsQueue, who)) return { role: null, name: null };
     return run(this.document.view(who, opts));
   }
 
@@ -311,7 +319,18 @@ export class DocumentObject extends DurableObject<Env> {
     const url = new URL(request.url);
     // The dev server, bringing the files of a document on disk: before the room opens, which waits for them.
     if (url.pathname == "/api/mirror") return this.mirror(request);
-    if (request.headers.get("upgrade")?.toLowerCase() != "websocket") return run(this.document.handle(request));
+    const socket = request.headers.get("upgrade")?.toLowerCase() == "websocket";
+    // Someone the room refused, let in by the app on a yes one of its isolates still remembers: their page comes back
+    // (4403 reloads it). Not on the app's word: asked now (RoomSocketQueue.admits). (A request the app checked as a
+    // public document's carries no person for the document to check.)
+    if (await refusedRequest(this.wsQueue, request.headers)) {
+      if (!socket) return new Response("Not allowed", { status: 403 });
+      const [client, server] = Object.values(new WebSocketPair());
+      server.accept();
+      server.close(4403, "revoked");
+      return new Response(null, { status: 101, webSocket: client });
+    }
+    if (!socket) return run(this.document.handle(request));
     // A tab's one socket: the room, and with ?events=1 its person's events (document/room/participants.ts).
     if (!url.pathname.startsWith("/api/room")) return new Response("Not found", { status: 404 });
     // Who may: decided here, on the document's copy of its permissions (the app asked no database).

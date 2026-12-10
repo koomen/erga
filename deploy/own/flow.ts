@@ -72,7 +72,7 @@ export interface Account {
   admin: boolean;
   /** It signs in with the organization's single sign-on already. */
   sso: boolean;
-  /** The addresses that its sign-ins before verified (Google's sign-in gives one; GitHub's gives none). */
+  /** The addresses that its sign-ins before verified (Google's, or the server's extra OIDC issuer's; GitHub's gives none). */
   emails: string[];
   /** The address of the row that keeps the account for its person, when setup wrote one. */
   keeps: string | null;
@@ -306,12 +306,28 @@ function filled(a: Answers, s: Seen): Partial<Answers> {
       ...(!a.given.includes("account") && s.entryAccount ? { account: s.entryAccount } : {}),
     };
     for (const [k, v] of Object.entries(was) as [TextAnswer, string][]) if (a[k] != v) (fill as Record<string, string>)[k] = v;
-    const savedRedirects = parseRedirectList(s.vars.OAUTH_REDIRECTS, "OAUTH_REDIRECTS");
-    const savedTrusted = parseRedirectList(s.vars.OAUTH_TRUSTED_REDIRECTS, "OAUTH_TRUSTED_REDIRECTS");
-    if (!a.oauthRedirects.length && savedRedirects.length) fill.oauthRedirects = savedRedirects;
-    if (!a.trustedRedirects.length && savedTrusted.length) fill.trustedRedirects = savedTrusted;
+    // (A list that is none fills nothing: withAdmin stops there.)
+    const saved = savedRedirects(a, s);
+    if (!("problem" in saved)) {
+      if (!a.oauthRedirects.length && saved.allowed.length) fill.oauthRedirects = saved.allowed;
+      if (!a.trustedRedirects.length && saved.trusted.length) fill.trustedRedirects = saved.trusted;
+    }
   }
   return fill;
+}
+
+/** The redirect URIs of the instance's entry: the allowed ones and the trusted ones; or why a setting of them is no list. */
+function savedRedirects(a: Answers, s: Seen): { allowed: string[]; trusted: string[] } | { problem: string } {
+  try {
+    return {
+      allowed: parseRedirectList(s.vars?.OAUTH_REDIRECTS, "OAUTH_REDIRECTS"),
+      trusted: parseRedirectList(s.vars?.OAUTH_TRUSTED_REDIRECTS, "OAUTH_TRUSTED_REDIRECTS"),
+    };
+  } catch (e) {
+    return {
+      problem: `This clone's entry of ${a.host} has a setting that setup can't read: ${(e as Error).message} Correct it in .erga/config.json, then run this again.`,
+    };
+  }
 }
 
 /** A list of names for a line of text: the first ones, and how many more. */
@@ -324,7 +340,8 @@ const names = (all: string[], most = 12) => `${all.slice(0, most).join(", ")}${a
  *   sso       the account signs in with the organization's sign-in already
  *   given     --keep names it, with its person's address
  *   kept      a row from a run before keeps it
- *   verified  its sign-in before verified one address (Google's), which no other account has: that address keeps it
+ *   verified  its sign-in before verified one address (Google's, or the server's extra OIDC issuer's), which no
+ *             other account has: that address keeps it
  *   none      no address: nobody signs in to it, and it stays as it is, until a run gives its --keep
  */
 export function keepsOf(
@@ -360,11 +377,7 @@ export function keepsOf(
       by[x.login] = "given";
       if (x.keeps != keep.email) rows.push(keep);
     } else if (x.keeps && !given.has(x.keeps)) by[x.login] = "kept";
-    else if (
-      x.emails.length == 1 &&
-      !given.has(email) &&
-      !accounts.some((y) => y != x && (y.keeps == email || (!y.sso && y.emails.includes(email))))
-    ) {
+    else if (x.emails.length == 1 && !given.has(email) && !accounts.some((y) => y != x && (y.keeps == email || y.emails.includes(email)))) {
       by[x.login] = "verified";
       rows.push({ login: x.login, email });
     } else by[x.login] = "none";
@@ -500,6 +513,9 @@ export function stateOf(a: Answers, s: Seen): State {
  * this file). `deployer`: the deployer's step, if --deploys and the account differ.
  */
 function withAdmin(a: Answers, s: Seen, deployer: State | null): State {
+  // The left-out options are as the entry has them: an entry that can't be read gives none.
+  const saved = savedRedirects(a, s);
+  if ("problem" in saved) return { at: "stop", why: saved.problem };
   const change = changeOf(a, s);
   if (change.tracks)
     return {
@@ -594,8 +610,13 @@ export function step(a: Answers, s: Seen): { answers: Answers; state: State; loo
 /** The name of the Cloudflare account that Erga goes into, for the user. */
 export const accountName = (a: Answers, s: Seen) => s.choices.find((c) => c.id == a.account)?.name ?? a.account;
 
-/** What the dry run checked, each as a line that passed. An address that this instance has already is not "free": the plan says that it runs. */
+/**
+ * What the dry run checked, each as a line that passed. An address that this instance has already is not "free": the
+ * plan says that it runs. Before the sign-in, and with no account answered, the command has looked into none
+ * (facts.ts, observe): no line.
+ */
 export function checksOf(a: Answers, s: Seen): string[] {
+  if (!s.login?.ok || !a.account) return [];
   return [
     "Signed in to Cloudflare",
     `The account ${accountName(a, s)} holds ${zoneOf(a.host, s.zones)}`,
@@ -650,7 +671,9 @@ export function accountsText(a: Answers, s: Pick<Seen, "accounts">, again: strin
   return [
     ...(given.length ? [`by the address that you gave (--keep): ${names(given)}`] : []),
     ...(kept.length ? [`by the address that a run before gave: ${names(kept)}`] : []),
-    ...(verified.length ? [`by the address that Google verified at their sign-in before: ${names(verified)}`] : []),
+    ...(verified.length
+      ? [`by an address that Google (or the server's extra OIDC issuer) verified at their sign-in before: ${names(verified)}`]
+      : []),
     ...(has.length ? [`with the organization's sign-in already: ${names(has)}`] : []),
     ...(none.length
       ? [
@@ -662,12 +685,17 @@ export function accountsText(a: Answers, s: Pick<Seen, "accounts">, again: strin
 
 /**
  * The plan for an instance that runs with an admin, where the answers change it (stateOf: move, keep, pages, old-pages):
- * each change, and what stays. `worker`: the instance's Worker. `again`: the command, for the lines that name it.
+ * each change, and what stays. Also for one with no admin yet whose pages' domain lacks something (stateOf: pages).
+ * `worker`: the instance's Worker. `again`: the command, for the lines that name it.
  */
 export function moveText(a: Answers, s: Seen, o: { worker: string; again: string }): string[] {
   const change = changeOf(a, s);
   const had = !!s.vars?.SSO;
-  const lines = [`${a.host} runs, with an admin. I will change it as you chose. Its accounts and its documents stay:`];
+  const lines = [
+    s.admin
+      ? `${a.host} runs, with an admin. I will change it as you chose. Its accounts and its documents stay:`
+      : `${a.host} runs, with no admin yet:`,
+  ];
   if (change.vars.includes("SSO"))
     lines.push(
       `• sign-in: from ${had ? "another setting of the organization's sign-in" : "GitHub or Google sign-in"} to ${ssoText(a)}. ${
@@ -697,7 +725,7 @@ export function moveText(a: Answers, s: Seen, o: { worker: string; again: string
   const accounts = sso(a) && s.accounts?.length ? accountsText(a, s, o.again) : [];
   if (accounts.length)
     lines.push(
-      `• its ${s.accounts!.length} accounts: with single sign-on a person is known by their email address there. Each person takes their account at their first sign-in:`,
+      `• its ${s.accounts!.length} ${s.accounts!.length == 1 ? "account" : "accounts"}: with single sign-on a person is known by their email address there. Each person takes their account at their first sign-in:`,
       ...accounts.map((l) => `  - ${l}`)
     );
   if (change.vars.includes("SSO") && !had)
@@ -707,7 +735,11 @@ export function moveText(a: Answers, s: Seen, o: { worker: string; again: string
   return lines;
 }
 
-/** The plan, as the agent says it before the user's yes. */
+/**
+ * The plan, as the agent says it before the user's yes. Before the sign-in to Cloudflare the command has looked at
+ * nothing: the plan names no account, and says the sign-in first (with --remote and no terminal the user runs the
+ * command themselves: stateOf, terminal), then what the answers alone give.
+ */
 export function planText(a: Answers, s: Seen): string[] {
   const secret = `you type its client secret ${a.remote ? "in your terminal" : "on a page that opens"}`;
   const opens = `its setup page opens ${a.remote ? "from a link on your terminal" : "in your browser"}`;
@@ -722,7 +754,12 @@ export function planText(a: Answers, s: Seen): string[] {
   const agentsLine = a.agents ? [`• external agents: ${agentsOf(a)}`] : [];
   const n = namesOf(a.host);
   return [
-    `I will make Erga at ${a.host}, in the Cloudflare account ${accountName(a, s)}:`,
+    ...(s.login?.ok
+      ? [`I will make Erga at ${a.host}, in the Cloudflare account ${accountName(a, s)}:`]
+      : [
+          `The command is not signed in to Cloudflare yet, so it has checked nothing. The sign-in is its first step, and yours${a.remote && !s.terminal ? ": this shell has no terminal (--remote), so you run the command in your own terminal" : ""}.`,
+          `After the sign-in it checks the account and the address. If ${a.host} is free, it makes Erga there:`,
+        ]),
     `• a Worker (${n.worker}), a D1 database, an R2 bucket and a DNS record`,
     `• the documents' pages on ${pagesOf(a)}: each document on a subdomain of its own`,
     signIn,

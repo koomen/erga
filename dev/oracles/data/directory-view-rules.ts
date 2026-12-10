@@ -1,12 +1,25 @@
-// Document viewing access rules oracle, imported by dev/oracles/data/data-directory.oracle.test.ts.
-// Encodes the exact document access law over generated multi-step histories of shares, share revocations,
-// public-link sharing, anyone_sign_in, domain/group rules, and a user's own role cleared.
+// The access-rule oracles of dev/oracles/data/data-directory.oracle.test.ts, which imports this file:
+//   1. Document viewing, over generated multi-step histories of shares, share revocations, public-link sharing, the one
+//      sign-in rule (anyone, the group, the listed people), the group set, replaced and taken away, and a user taken off
+//      and put on the people's list.
+//   2. Only the rule that is set admits: every (rule × group × single sign-on) world, for accounts and first sign-ins.
 
 import { Arbitrary, Schema } from "effect";
-import { defineOracle, differs, pass } from "../index.ts";
+import { groupOf } from "../../../server/directory/access.ts";
+import { Directory } from "../../../server/directory/directory.ts";
+import { memory } from "../../../tests/helpers/memory-sql.ts";
+import { defineOracle, differs, type Observation, pass, violation } from "../index.ts";
 import { APP_HOST, makeHttpsApp, PLAN_NOW_MS, withCaller } from "../https-app.ts";
-import { type SpecAccessWorld, type SpecUserState, specCanViewDocument, specUserAllowed } from "../auth-model.ts";
+import {
+  type SpecAccessWorld,
+  type SpecSignInRule,
+  type SpecUserState,
+  specCanViewDocument,
+  specSignInAdmits,
+  specUserAllowed,
+} from "../auth-model.ts";
 import { checkViewDocumentBoundaries } from "./directory-view-checks.ts";
+import { makeToyDir, toyMayJoin, toyMaySignIn } from "./toy.ts";
 
 const AccessStepSchema = Schema.Literals([
   "share-bob-viewer",
@@ -16,12 +29,15 @@ const AccessStepSchema = Schema.Literals([
   "unshare-public",
   "public-sharing-on",
   "public-sharing-off",
-  "anyone-sign-in-off",
-  "anyone-sign-in-on",
-  "add-domain-rule",
-  "remove-domain-rule",
-  "clear-bob-role",
-  "restore-bob",
+  "sign-in-anyone",
+  "sign-in-group",
+  "sign-in-people",
+  // The one group: cy's Workspace, or a GitHub organization nobody here is in (it takes the Workspace's place).
+  "set-domain-group",
+  "set-other-group",
+  "clear-group",
+  "unlist-bob",
+  "list-bob",
 ]);
 
 const AccessHistorySchema = Schema.Struct({
@@ -38,23 +54,23 @@ interface AccessMatrix {
 }
 
 function makeInitialSpecWorld(): {
-  anyoneSignIn: boolean;
+  signIn: SpecSignInRule;
+  group: string | null;
   publicSharing: boolean;
-  rules: string[];
   users: Map<string, SpecUserState>;
   shares: Map<string, "viewer" | "commenter" | "editor">;
 } {
   return {
-    anyoneSignIn: false,
+    signIn: "people",
+    group: null,
     publicSharing: false,
-    rules: [],
     users: new Map<string, SpecUserState>([
       ["ada", { login: "ada", isAdmin: true, ownAccess: true, groups: [] }],
       ["bob", { login: "bob", isAdmin: false, ownAccess: true, groups: [] }],
       ["cy", { login: "cy", isAdmin: false, ownAccess: false, groups: ["workspace:example.com"] }],
       ["dan", { login: "dan", isAdmin: false, ownAccess: false, groups: [] }],
     ]),
-    // cy and dan have pre-existing document shares so domain-rule & Anyone can sign in transitions directly gate their view access!
+    // cy and dan (neither is listed) have document shares from the start, so the sign-in rule alone decides whether they view.
     shares: new Map([
       ["cy", "viewer"],
       ["dan", "viewer"],
@@ -64,40 +80,23 @@ function makeInitialSpecWorld(): {
 
 function evalSpecMatrix(history: AccessHistory): AccessMatrix[] {
   const s = makeInitialSpecWorld();
+  const world = (): SpecAccessWorld => ({
+    signIn: s.signIn,
+    group: s.group,
+    sso: false,
+    publicSharing: s.publicSharing,
+    users: s.users,
+    doc: { id: "docacc01", owner: "ada", shares: s.shares },
+  });
   const out: AccessMatrix[] = [];
   for (const step of history.steps) {
     switch (step) {
+      // A share goes only to someone who may sign in.
       case "share-bob-viewer":
-        if (
-          specUserAllowed(
-            {
-              anyoneSignIn: s.anyoneSignIn,
-              publicSharing: s.publicSharing,
-              rules: s.rules,
-              users: s.users,
-              doc: { id: "docacc01", owner: "ada", shares: s.shares },
-            },
-            "bob"
-          )
-        ) {
-          s.shares.set("bob", "viewer");
-        }
+        if (specUserAllowed(world(), "bob")) s.shares.set("bob", "viewer");
         break;
       case "share-bob-editor":
-        if (
-          specUserAllowed(
-            {
-              anyoneSignIn: s.anyoneSignIn,
-              publicSharing: s.publicSharing,
-              rules: s.rules,
-              users: s.users,
-              doc: { id: "docacc01", owner: "ada", shares: s.shares },
-            },
-            "bob"
-          )
-        ) {
-          s.shares.set("bob", "editor");
-        }
+        if (specUserAllowed(world(), "bob")) s.shares.set("bob", "editor");
         break;
       case "unshare-bob":
         s.shares.delete("bob");
@@ -114,42 +113,39 @@ function evalSpecMatrix(history: AccessHistory): AccessMatrix[] {
       case "public-sharing-off":
         s.publicSharing = false;
         break;
-      case "anyone-sign-in-off":
-        s.anyoneSignIn = false;
+      case "sign-in-anyone":
+        s.signIn = "anyone";
         break;
-      case "anyone-sign-in-on":
-        s.anyoneSignIn = true;
+      case "sign-in-group":
+        s.signIn = "group";
         break;
-      case "add-domain-rule":
-        if (!s.rules.includes("workspace:example.com")) {
-          s.rules.push("workspace:example.com");
-        }
+      case "sign-in-people":
+        s.signIn = "people";
         break;
-      case "remove-domain-rule":
-        s.rules = s.rules.filter((g) => g !== "workspace:example.com");
+      case "set-domain-group":
+        s.group = "workspace:example.com";
         break;
-      case "clear-bob-role":
+      case "set-other-group":
+        s.group = "github_org:acme";
+        break;
+      case "clear-group":
+        s.group = null;
+        break;
+      case "unlist-bob":
         s.users.set("bob", { ...s.users.get("bob")!, ownAccess: false });
         break;
-      case "restore-bob":
+      case "list-bob":
         s.users.set("bob", { ...s.users.get("bob")!, ownAccess: true });
         break;
     }
-    const world: SpecAccessWorld = {
-      anyoneSignIn: s.anyoneSignIn,
-      publicSharing: s.publicSharing,
-      rules: s.rules,
-      users: s.users,
-      doc: { id: "docacc01", owner: "ada", shares: s.shares },
-    };
-    // On an open-sign-in app, a user with no role and no rule, whose session is null, falls back to unauthenticated view
-    // if and only if the document is public; Directory.access / signed-in viewing itself rejects them.
-    const anonCan = specCanViewDocument(world, null);
+    // A user whom the rule that is set keeps out has no session: they view as someone who isn't signed in does, so
+    // exactly when the document is public; Directory.access / signed-in viewing itself rejects them.
+    const anonCan = specCanViewDocument(world(), null);
     out.push({
-      owner: specCanViewDocument(world, "ada"),
-      bob: specCanViewDocument(world, "bob") || anonCan,
-      cyDomain: specCanViewDocument(world, "cy") || anonCan,
-      danAnyone: specCanViewDocument(world, "dan") || anonCan,
+      owner: specCanViewDocument(world(), "ada"),
+      bob: specCanViewDocument(world(), "bob") || anonCan,
+      cyDomain: specCanViewDocument(world(), "cy") || anonCan,
+      danAnyone: specCanViewDocument(world(), "dan") || anonCan,
       anon: anonCan,
     });
   }
@@ -164,7 +160,7 @@ defineOracle<AccessHistory, AccessHistory, AccessMatrix[]>({
   law: {
     id: "DATA.DIRECTORY.DOCUMENT_VIEW_RULES",
     statement:
-      "Document viewing enforces ownership, explicit shares and unshares, public-link sharing and anyone_sign_in, Workspace domain rules, and a user's own role cleared identically to the independent access model.",
+      "Document viewing enforces ownership, explicit shares and unshares, public-link sharing, and the one sign-in rule that is set (anyone; the one group's members only, a listed user outside it not; the listed people only, a member of the group who is not listed not), through the group being replaced and taken away and a user taken off and put on the list, identically to the independent access model.",
     authority: "server/directory/; server/documents/view.ts",
   },
   arbitrary: Arbitrary.schema(AccessHistorySchema),
@@ -173,42 +169,54 @@ defineOracle<AccessHistory, AccessHistory, AccessMatrix[]>({
     runs: 20,
     constructed: [
       {
-        name: "share-unshare-and-clear-bob-role",
-        enters: ["share-bob-viewer", "unshare-bob", "clear-bob-role"],
-        build: () => ({ steps: ["share-bob-viewer", "share-bob-editor", "unshare-bob", "share-bob-viewer", "clear-bob-role"] }),
+        name: "share-unshare-and-unlist-bob",
+        enters: ["share-bob-viewer", "unshare-bob", "unlist-bob"],
+        build: () => ({ steps: ["share-bob-viewer", "share-bob-editor", "unshare-bob", "share-bob-viewer", "unlist-bob"] }),
       },
       {
-        name: "public-doc-toggle-and-anyone-sign-in-off",
-        enters: ["public-sharing-on", "share-public", "public-sharing-off", "anyone-sign-in-off"],
+        name: "public-doc-toggle-and-sign-in-people",
+        enters: ["public-sharing-on", "share-public", "public-sharing-off", "sign-in-people"],
         build: () => ({
-          steps: ["public-sharing-on", "share-public", "public-sharing-off", "public-sharing-on", "anyone-sign-in-off"],
+          steps: ["public-sharing-on", "share-public", "public-sharing-off", "public-sharing-on", "sign-in-people"],
         }),
       },
       {
-        name: "domain-rule-add-and-remove",
-        enters: ["add-domain-rule", "remove-domain-rule", "anyone-sign-in-on"],
-        build: () => ({ steps: ["add-domain-rule", "remove-domain-rule", "anyone-sign-in-on", "anyone-sign-in-off"] }),
+        // Only the rule that is set lets a user in: cy's group says nothing while the listed people sign in; under the
+        // group, bob (listed, outside it) is out and cy is in; another group puts cy out too; anyone lets dan in.
+        name: "only-the-rule-that-is-set-admits",
+        enters: ["share-bob-viewer", "set-domain-group", "sign-in-group", "set-other-group", "sign-in-people", "sign-in-anyone"],
+        build: () => ({
+          steps: ["share-bob-viewer", "set-domain-group", "sign-in-group", "set-other-group", "sign-in-people", "sign-in-anyone"],
+        }),
       },
       {
-        name: "public-sharing-with-anyone-sign-in-on",
-        enters: ["public-sharing-on", "anyone-sign-in-on", "share-public"],
-        build: () => ({ steps: ["public-sharing-on", "anyone-sign-in-on", "share-public"] }),
+        // With the group taken away while only its members sign in, cy is out again.
+        name: "group-taken-away",
+        enters: ["set-domain-group", "sign-in-group", "clear-group"],
+        build: () => ({ steps: ["set-domain-group", "sign-in-group", "clear-group"] }),
+      },
+      {
+        name: "public-sharing-with-anyone-signing-in",
+        enters: ["public-sharing-on", "sign-in-anyone", "share-public"],
+        build: () => ({ steps: ["public-sharing-on", "sign-in-anyone", "share-public"] }),
       },
     ],
   },
   states: [
     "share-bob-viewer",
     "unshare-bob",
-    "clear-bob-role",
+    "unlist-bob",
     "public-sharing-on",
     "share-public",
     "public-sharing-off",
-    "anyone-sign-in-off",
-    "add-domain-rule",
-    "remove-domain-rule",
-    "anyone-sign-in-on",
+    "sign-in-anyone",
+    "sign-in-group",
+    "sign-in-people",
+    "set-domain-group",
+    "set-other-group",
+    "clear-group",
   ],
-  measured: ["share-bob-editor", "unshare-public", "restore-bob"],
+  measured: ["share-bob-editor", "unshare-public", "list-bob"],
   reached: (plan) => plan.steps,
   determinism: true,
   model: (plan) => evalSpecMatrix(plan),
@@ -231,13 +239,12 @@ defineOracle<AccessHistory, AccessHistory, AccessMatrix[]>({
         await h.seedDoc("ada", "docacc01", slug);
 
         const whoAda = { login: "ada", admin: true };
-        // Grant cy and dan document shares first, then clear their individual server access so domain rules & Anyone can sign in decide!
+        // cy and dan get their document shares first, and then come off the people's list: from there the sign-in rule decides.
         let clockMs = PLAN_NOW_MS;
         await h.dir.share(whoAda, "docacc01", "cy", "viewer");
         await h.dir.share(whoAda, "docacc01", "dan", "viewer");
-        await h.dir.users.add(root, "cy", { access: false });
-        await h.dir.users.add(root, "dan", { access: false });
-        let ruleId: number | null = null;
+        await h.dir.users.unlist(root, "cy");
+        await h.dir.users.unlist(root, "dan");
         const viewAs = async (who: { provider: string; sub: string; login: string } | null): Promise<boolean> => {
           const headers: Record<string, string> = {
             accept: "text/html",
@@ -246,7 +253,7 @@ defineOracle<AccessHistory, AccessHistory, AccessMatrix[]>({
           };
           const req = new Request(`https://${APP_HOST}/ada/${slug}`, { method: "GET", headers });
           if (who) {
-            // Each view probes current access rules with a fresh sign-in after the preceding step.
+            // Each view asks the rule that is set now, with a fresh sign-in after the preceding step.
             const signInMs = ++clockMs;
             withCaller(req, {
               kind: "person",
@@ -286,27 +293,28 @@ defineOracle<AccessHistory, AccessHistory, AccessMatrix[]>({
             case "public-sharing-off":
               await h.dir.config.set(root, "public_sharing", false);
               break;
-            case "anyone-sign-in-off":
-              await h.dir.config.set(root, "anyone_sign_in", false);
+            case "sign-in-anyone":
+              await h.dir.setSignIn(root, "anyone");
               break;
-            case "anyone-sign-in-on":
-              await h.dir.config.set(root, "anyone_sign_in", true);
+            case "sign-in-group":
+              await h.dir.setSignIn(root, "group");
               break;
-            case "add-domain-rule": {
-              const r = await h.dir.rules.add(root, { kind: "workspace", value: "example.com" });
-              ruleId = r.id;
+            case "sign-in-people":
+              await h.dir.setSignIn(root, "people");
               break;
-            }
-            case "remove-domain-rule":
-              if (ruleId != null) {
-                await h.dir.rules.remove(root, ruleId);
-                ruleId = null;
-              }
+            case "set-domain-group":
+              await h.dir.rules.set(root, { kind: "workspace", value: "example.com" });
               break;
-            case "clear-bob-role":
-              await h.dir.users.add(root, "bob", { access: false });
+            case "set-other-group":
+              await h.dir.rules.set(root, { kind: "github_org", value: "acme" });
               break;
-            case "restore-bob":
+            case "clear-group":
+              await h.dir.rules.clear(root);
+              break;
+            case "unlist-bob":
+              await h.dir.users.unlist(root, "bob");
+              break;
+            case "list-bob":
               await h.dir.users.add(root, "bob", { role: "user" });
               break;
           }
@@ -322,7 +330,7 @@ defineOracle<AccessHistory, AccessHistory, AccessMatrix[]>({
         if (
           plan.steps.length === 3 &&
           plan.steps[0] === "public-sharing-on" &&
-          plan.steps[1] === "anyone-sign-in-on" &&
+          plan.steps[1] === "sign-in-anyone" &&
           plan.steps[2] === "share-public"
         ) {
           const viewErr = await checkViewDocumentBoundaries();
@@ -348,7 +356,7 @@ defineOracle<AccessHistory, AccessHistory, AccessMatrix[]>({
     {
       name: "catches-unshared-bob-still-viewing",
       law: "DATA.DIRECTORY.DOCUMENT_VIEW_RULES",
-      history: "share-unshare-and-clear-bob-role",
+      history: "share-unshare-and-unlist-bob",
       corrupt: (trace) =>
         trace.map((o) => {
           if (o.checkpoint !== "matrices") return o;
@@ -360,7 +368,7 @@ defineOracle<AccessHistory, AccessHistory, AccessMatrix[]>({
     {
       name: "catches-public-doc-visible-when-public-sharing-off",
       law: "DATA.DIRECTORY.DOCUMENT_VIEW_RULES",
-      history: "public-doc-toggle-and-anyone-sign-in-off",
+      history: "public-doc-toggle-and-sign-in-people",
       corrupt: (trace) =>
         trace.map((o) => {
           if (o.checkpoint !== "matrices") return o;
@@ -368,6 +376,239 @@ defineOracle<AccessHistory, AccessHistory, AccessMatrix[]>({
           arr[2] = { ...arr[2]!, anon: true };
           return { ...o, value: arr };
         }),
+    },
+    {
+      name: "catches-listed-bob-viewing-while-only-the-group-signs-in",
+      law: "DATA.DIRECTORY.DOCUMENT_VIEW_RULES",
+      history: "only-the-rule-that-is-set-admits",
+      corrupt: (trace) =>
+        trace.map((o) => {
+          if (o.checkpoint !== "matrices") return o;
+          const arr = [...(o.value as AccessMatrix[])];
+          arr[2] = { ...arr[2]!, bob: true };
+          return { ...o, value: arr };
+        }),
+    },
+    {
+      name: "catches-unlisted-group-member-viewing-while-only-the-listed-sign-in",
+      law: "DATA.DIRECTORY.DOCUMENT_VIEW_RULES",
+      history: "only-the-rule-that-is-set-admits",
+      corrupt: (trace) =>
+        trace.map((o) => {
+          if (o.checkpoint !== "matrices") return o;
+          const arr = [...(o.value as AccessMatrix[])];
+          arr[1] = { ...arr[1]!, cyDomain: true };
+          return { ...o, value: arr };
+        }),
+    },
+  ],
+});
+
+// ============================================================================
+// Only the rule that is set admits
+// ============================================================================
+
+/** A server: the rule that is set, the one group (the Workspace of the members below, another group, or none), and its sign-in. */
+interface SignInWorld {
+  readonly rule: SpecSignInRule;
+  readonly group: "theirs" | "other" | "none";
+  readonly sso: boolean;
+}
+
+const THEIRS = groupOf("workspace", "example.com");
+const OTHER = groupOf("github_org", "acme");
+const groupIn = (w: SignInWorld) => (w.group === "theirs" ? THEIRS : w.group === "other" ? OTHER : null);
+
+/** Everyone asked in each world: the accounts, and the people at their first sign-in (`invited`: as what an admin added them). */
+const PEOPLE = [
+  { name: "adminOutside", account: true, isAdmin: true, listed: false, member: false },
+  { name: "adminMember", account: true, isAdmin: true, listed: false, member: true },
+  { name: "listedMember", account: true, isAdmin: false, listed: true, member: true },
+  { name: "listedOutside", account: true, isAdmin: false, listed: true, member: false },
+  { name: "unlistedMember", account: true, isAdmin: false, listed: false, member: true },
+  { name: "unlistedOutside", account: true, isAdmin: false, listed: false, member: false },
+  { name: "newInvitedAdmin", account: false, isAdmin: true, listed: false, member: false },
+  { name: "newInvitedMember", account: false, isAdmin: false, listed: true, member: true },
+  { name: "newInvitedOutside", account: false, isAdmin: false, listed: true, member: false },
+  { name: "newMember", account: false, isAdmin: false, listed: false, member: true },
+  { name: "newOutside", account: false, isAdmin: false, listed: false, member: false },
+] as const;
+type Admitted = Record<(typeof PEOPLE)[number]["name"], boolean>;
+const groupsOf = (p: (typeof PEOPLE)[number]) => (p.member ? [THEIRS] : []);
+const table = (may: (p: (typeof PEOPLE)[number]) => boolean) => Object.fromEntries(PEOPLE.map((p) => [p.name, may(p)])) as Admitted;
+
+const SIGN_IN_WORLDS: SignInWorld[] = (["anyone", "group", "people"] as const).flatMap((rule) =>
+  (["theirs", "other", "none"] as const).flatMap((group) => [false, true].map((sso) => ({ rule, group, sso })))
+);
+const worldName = (w: SignInWorld) => `${w.rule}-group-${w.group}-${w.sso ? "sso" : "oauth"}`;
+
+const LAW_ONLY_THE_RULE = "DATA.DIRECTORY.ONLY_THE_RULE_THAT_IS_SET_ADMITS";
+const admittedIn = (trace: readonly Observation[]) => trace.find((o) => o.checkpoint === "admitted")?.value as Admitted | undefined;
+
+defineOracle<SignInWorld, SignInWorld, Admitted>({
+  id: "data.directory.only-the-rule-that-is-set-admits",
+  owns: ["server/directory/directory.ts", "server/directory/access.ts"],
+  law: {
+    id: LAW_ONLY_THE_RULE,
+    statement:
+      "No rule but the one that is set lets a user in, as an account (maySignIn) or at a first sign-in (joining): under `group` only the one group's members (a listed user outside it is out, and with no group nobody is in); under `people` only the listed people (a member of the group who is not listed is out); under `anyone` everyone. An admin always may, an invited admin included, and with single sign-on everyone may, whatever rule is stored.",
+    authority: "server/directory/directory.ts; server/directory/access.ts; server/directory/settings.ts",
+  },
+  histories: { enumerated: SIGN_IN_WORLDS.map((w) => ({ name: worldName(w), history: w })) },
+  states: [
+    "listed-user-out-under-group",
+    "group-member-out-under-people",
+    "no-group-admits-no-user",
+    "another-group-admits-no-member",
+    "admin-in-by-no-rule",
+    "invited-admin-joins-by-no-rule",
+    "invited-user-out-under-group",
+    "sso-admits-everyone",
+  ],
+  reached(w, _trace, may) {
+    const r: string[] = [];
+    if (w.sso) return PEOPLE.every((p) => may[p.name]) ? ["sso-admits-everyone"] : [];
+    if (w.rule === "group" && !may.listedOutside) r.push("listed-user-out-under-group");
+    if (w.rule === "group" && !may.newInvitedOutside) r.push("invited-user-out-under-group");
+    if (w.rule === "group" && w.group === "none" && !may.unlistedMember && !may.listedMember) r.push("no-group-admits-no-user");
+    if (w.rule === "group" && w.group === "other" && !may.unlistedMember && !may.newMember) r.push("another-group-admits-no-member");
+    if (w.rule === "people" && w.group === "theirs" && !may.unlistedMember && !may.newMember) r.push("group-member-out-under-people");
+    if (w.rule !== "anyone" && w.group !== "theirs" && may.adminOutside) r.push("admin-in-by-no-rule");
+    if (w.rule === "group" && may.newInvitedAdmin) r.push("invited-admin-joins-by-no-rule");
+    return r;
+  },
+  determinism: true,
+  model: (w) =>
+    table((p) =>
+      specSignInAdmits({ signIn: w.rule, group: groupIn(w), sso: w.sso }, { isAdmin: p.isAdmin, listed: p.listed, groups: groupsOf(p) })
+    ),
+  targets: [
+    {
+      name: "real",
+      kind: "real",
+      async drive(w, observe) {
+        const root = { login: "root", admin: true };
+        const provider = w.sso ? "sso" : "google";
+        const dir = new Directory(memory(), { admins: ["root"], providers: w.sso ? ["sso"] : ["github", "google"] });
+        // With single sign-on the rule can't be set on the page (setSignIn refuses): a rule stored before decides nothing.
+        if (w.sso) await dir.config.set(root, "sign_in", w.rule);
+        else await dir.setSignIn(root, w.rule);
+        if (w.group === "theirs") await dir.rules.set(root, { kind: "workspace", value: "example.com" });
+        if (w.group === "other") await dir.rules.set(root, { kind: "github_org", value: "acme" });
+        const admitted: Record<string, boolean> = {};
+        for (const p of PEOPLE) {
+          const handle = `${p.name.toLowerCase()}@example.com`;
+          const v = {
+            provider,
+            subject: `sub-${p.name}`,
+            handle,
+            name: p.name,
+            emails: [{ email: handle, verified: true }],
+            groups: groupsOf(p),
+          };
+          const role = p.isAdmin ? ("admin" as const) : ("user" as const);
+          if (p.account) {
+            const login = await dir.identities.createAccount(p.name.toLowerCase(), v, p.isAdmin || p.listed ? { role } : {});
+            const user = (await dir.users.get(login, { fresh: true }))!;
+            if (user.role !== role || user.access !== p.listed) throw new Error(`${p.name} was not made as ${role}, listed ${p.listed}`);
+            const may = await dir.maySignIn(user, { fresh: true });
+            // The same answer remembered, and as the sign-in's gate asks it (Users.allowed).
+            if ((await dir.maySignIn(user)) !== may || (await dir.users.allowed(login)) !== may)
+              throw new Error(`${p.name}: maySignIn afresh, remembered and Users.allowed disagree`);
+            admitted[p.name] = may;
+          } else {
+            if (p.isAdmin || p.listed) await dir.people.add(root, { provider, handle, subject: null }, role);
+            const { may, person } = await dir.joining(v);
+            // The person an admin added is theirs only where it lets them in: refused, the invite waits on, for any account.
+            const added = p.isAdmin || p.listed;
+            if ((person?.role ?? null) !== (added && may ? role : null)) throw new Error(`${p.name}: joining found the wrong person`);
+            const waits = (await dir.people.list(root)).find((w) => w.handle == handle);
+            if (added && (waits?.subject ?? null) !== (may ? v.subject : null))
+              throw new Error(`${p.name}: the invite is the account's only once it lets them in`);
+            if ((await dir.mayJoin(v)) !== may) throw new Error(`${p.name}: mayJoin differs from joining`);
+            admitted[p.name] = may;
+          }
+        }
+        observe("admitted", admitted);
+      },
+    },
+    {
+      name: "toy",
+      kind: "toy",
+      drive(w, observe) {
+        const d = makeToyDir();
+        [d.signIn, d.group, d.sso] = [w.rule, groupIn(w), w.sso];
+        for (const p of PEOPLE) {
+          if (p.account) d.users.set(p.name.toLowerCase(), { admin: p.isAdmin, access: p.listed, groups: groupsOf(p) });
+          else if (p.isAdmin || p.listed) d.invited.set(p.name, p.isAdmin ? "admin" : "user");
+        }
+        observe(
+          "admitted",
+          table((p) => (p.account ? toyMaySignIn(d, p.name) : toyMayJoin(d, p.name, groupsOf(p), true)))
+        );
+      },
+    },
+  ],
+  differential: { against: ["real", "toy"] },
+  check(w, trace, expected) {
+    const may = admittedIn(trace);
+    const wrong = differs(LAW_ONLY_THE_RULE, "admitted", may, expected);
+    if (wrong || !may) return wrong ?? violation(LAW_ONLY_THE_RULE, "admitted", "nothing observed");
+    const values = { actual: may, expected };
+    // The law itself, said without the model: an admin always; else nobody whom the rule that is set does not name.
+    const out = (name: keyof Admitted, why: string) =>
+      may[name] ? violation(LAW_ONLY_THE_RULE, "admitted", `${name} came in ${why}`, values) : undefined;
+    for (const name of ["adminOutside", "adminMember", "newInvitedAdmin"] as const)
+      if (!may[name]) return violation(LAW_ONLY_THE_RULE, "admitted", `${name} is an admin, and was kept out`, values);
+    if (w.sso) return pass;
+    if (w.rule === "group") {
+      const outside = (["listedOutside", "unlistedOutside", "newInvitedOutside", "newOutside"] as const)
+        .map((n) => out(n, "under the group, outside it"))
+        .find(Boolean);
+      if (outside) return outside;
+      if (w.group !== "theirs") {
+        const none = (["listedMember", "unlistedMember", "newInvitedMember", "newMember"] as const)
+          .map((n) => out(n, "under the group, which is not theirs"))
+          .find(Boolean);
+        if (none) return none;
+      }
+    }
+    if (w.rule === "people") {
+      const unlisted = (["unlistedMember", "unlistedOutside", "newMember", "newOutside"] as const)
+        .map((n) => out(n, "under the list, not on it"))
+        .find(Boolean);
+      if (unlisted) return unlisted;
+    }
+    return pass;
+  },
+  calibrations: [
+    {
+      name: "catches-a-listed-user-admitted-under-the-group",
+      law: LAW_ONLY_THE_RULE,
+      history: "group-group-theirs-oauth",
+      corrupt: (trace) =>
+        trace.map((o) => (o.checkpoint === "admitted" ? { ...o, value: { ...(o.value as Admitted), listedOutside: true } } : o)),
+    },
+    {
+      name: "catches-a-group-member-admitted-under-the-list",
+      law: LAW_ONLY_THE_RULE,
+      history: "people-group-theirs-oauth",
+      corrupt: (trace) =>
+        trace.map((o) => (o.checkpoint === "admitted" ? { ...o, value: { ...(o.value as Admitted), unlistedMember: true } } : o)),
+    },
+    {
+      name: "catches-an-invited-user-outside-the-group-who-joins",
+      law: LAW_ONLY_THE_RULE,
+      history: "group-group-other-oauth",
+      corrupt: (trace) =>
+        trace.map((o) => (o.checkpoint === "admitted" ? { ...o, value: { ...(o.value as Admitted), newInvitedOutside: true } } : o)),
+    },
+    {
+      name: "catches-an-admin-kept-out",
+      law: LAW_ONLY_THE_RULE,
+      history: "group-group-none-oauth",
+      corrupt: (trace) =>
+        trace.map((o) => (o.checkpoint === "admitted" ? { ...o, value: { ...(o.value as Admitted), adminOutside: false } } : o)),
     },
   ],
 });
