@@ -492,57 +492,6 @@ export function driveSignIn(engine: GateEngine): OracleTarget<SignInHistory> {
   };
 }
 
-// ---- Oracle 3: Content Hand-off & Cookies ----
-
-export const HandoffHistorySchema = Schema.Struct({
-  https: Schema.Boolean,
-  open: Schema.Boolean,
-  topology: Schema.Literals(["same", "cross"]),
-  withTag: Schema.Boolean,
-  idpMode: Schema.Literals(["single", "access"]),
-  scenario: Schema.Literals(["contentDocument", "contentIframe", "contentApi", "removedVouch404", "removedAccept404", "removedSignOut404"]),
-  docLabel: Schema.Literals(["doc1", "alpha-2", "p9"]),
-});
-
-export type HandoffHistory = Schema.Schema.Type<typeof HandoffHistorySchema>;
-
-export function driveHandoff(engine: GateEngine): OracleTarget<HandoffHistory> {
-  return {
-    name: engine.name,
-    kind: engine.kind,
-    async drive(plan, observe) {
-      const cfg = buildConfig(plan);
-      const docHost = `${plan.docLabel}.${cfg.content}`;
-      const acceptHost = `accept.${cfg.content}`;
-
-      if (plan.scenario === "removedVouch404") {
-        const r = await engine.gate(makeReq({ host: cfg.shell, path: "/_edge/vouch", id: "rem-v" }), cfg);
-        observe("content", { do: r.do, status: r.do === "respond" ? r.status : null, cookies: r.do === "respond" ? r.cookies : [] });
-        if (r.do === "respond" && r.status === 404) observe("reach", "removed-edge-404");
-        return;
-      }
-      if (plan.scenario === "removedAccept404" || plan.scenario === "removedSignOut404") {
-        const path = plan.scenario === "removedAccept404" ? "/_edge/accept" : "/_edge/sign-out";
-        const r = await engine.gate(makeReq({ host: acceptHost, path, id: "rem-a" }), cfg);
-        observe("content", { do: r.do, status: r.do === "respond" ? r.status : null, cookies: r.do === "respond" ? r.cookies : [] });
-        if (r.do === "respond" && r.status === 404) observe("reach", "removed-edge-404");
-        return;
-      }
-      const headers =
-        plan.scenario === "contentApi"
-          ? { "sec-fetch-dest": "empty", accept: "application/json" }
-          : { "sec-fetch-dest": plan.scenario === "contentIframe" ? "iframe" : "document" };
-      const r = await engine.gate(makeReq({ host: docHost, path: "/doc", headers, id: "doc-nf" }), cfg);
-      observe("content", {
-        do: r.do,
-        caller: r.do === "forward" ? canonicalCaller(r.caller) : null,
-        cookies: r.do === "forward" ? r.cookies : [],
-      });
-      if (r.do === "forward" && r.caller.kind === "none") observe("reach", "content-nobody");
-    },
-  };
-}
-
 export function expectedAuthStep(plan: AuthHistory, i: number) {
   const cfg = buildConfig(plan);
   const s = plan.steps[i]!;

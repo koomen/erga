@@ -1,10 +1,10 @@
-// The Gate oracle: who a caller is and what the gate lets through: sign-in, callback and sign-out, the hand-off of
-// content and its cookies, the web mount, OAuth and the agents' side of it, the AWS front's identity, the private
+// The Gate oracle: who a caller is and what the gate lets through: sign-in, callback and sign-out, the core's
+// security regressions, the web mount, OAuth and the agents' side of it, the AWS front's identity, the private
 // listener, and the server's identity (modes, usernames, grants). One oracle; each group of laws is a module beside
 // it, with its own `Survivors:` at its top.
 
 import "./auth-laws.ts";
-import "./handoff-laws.ts";
+import "./core-regressions-laws.ts";
 import "./mounts-laws.ts";
 import "./http-access-laws.ts";
 import "./oauth-laws.ts";

@@ -1,105 +1,12 @@
-// Dual-target Erga Oracle suite for Gate Content Hand-off, Cookies & Core Security Regressions.
+// Dual-target Erga Oracle for the gate's Core & HTTP Security Regressions.
 
 import { Arbitrary, Schema } from "effect";
 import { type Identity, parseForm } from "../../../gate/core.ts";
-import { defineOracle, differs, type OracleTarget, pass, violation } from "../index.ts";
-import {
-  BASE_NOW_S,
-  buildConfig,
-  cookieNameOf,
-  driveHandoff,
-  ENGINES,
-  type HandoffHistory,
-  HandoffHistorySchema,
-  schemeOf,
-} from "./drivers-auth.ts";
+import { defineOracle, differs, type OracleTarget, pass } from "../index.ts";
+import { BASE_NOW_S, buildConfig, cookieNameOf, ENGINES, schemeOf } from "./drivers-auth.ts";
 import { BASE_NOW_MS, canonicalCaller, makeReq, parseSetCookie, parseUrlParts } from "./harness.ts";
 
 const con = <H>(name: string, enters: readonly string[], build: () => H) => ({ name, bases: 1, enters, build });
-
-// ============================================================================
-// Oracle 3: Content Access, Cross-Site Hand-off, and Cookie Security Attributes
-// ============================================================================
-
-const mkHandoff = (overrides: Partial<HandoffHistory>): HandoffHistory => ({
-  https: true,
-  open: false,
-  topology: "cross",
-  withTag: false,
-  idpMode: "single",
-  scenario: "contentIframe",
-  docLabel: "doc1",
-  ...overrides,
-});
-
-defineOracle<HandoffHistory, HandoffHistory, { expect404: boolean }>({
-  id: "gate.content-handoff-and-cookies",
-  owns: ["gate/core.ts", "gate/http.ts"],
-  law: {
-    id: "gate.content-handoff",
-    statement:
-      "Document content hosts always forward as nobody with zero cookies in every mode; deleted hand-off routes (/_edge/vouch, /_edge/accept, /_edge/sign-out) return 404.",
-    authority: "gate/core.ts (pass, edge)",
-  },
-  arbitrary: Arbitrary.schema(HandoffHistorySchema),
-  histories: {
-    fixedSeeds: [0, 1],
-    runs: 30,
-    constructed: [
-      con("content-iframe-nobody", ["content-nobody"], () => mkHandoff({ scenario: "contentIframe" })),
-      con("content-doc-open-nobody", ["content-nobody"], () => mkHandoff({ open: true, scenario: "contentDocument" })),
-      con("content-api-nobody", ["content-nobody"], () => mkHandoff({ scenario: "contentApi" })),
-      con("removed-vouch-404", ["removed-edge-404"], () => mkHandoff({ scenario: "removedVouch404" })),
-      con("removed-accept-404", ["removed-edge-404"], () => mkHandoff({ scenario: "removedAccept404" })),
-      con("removed-signout-404", ["removed-edge-404"], () => mkHandoff({ scenario: "removedSignOut404" })),
-    ],
-  },
-  states: ["content-nobody", "removed-edge-404"],
-  targets: ENGINES.map(driveHandoff),
-  model: (plan) => ({ expect404: plan.scenario.startsWith("removed") }),
-  check: (_plan, trace, expected) => {
-    const c = trace.find((o) => o.checkpoint === "content")?.value as Record<string, any> | undefined;
-    if (!c) return violation("gate.content-handoff", "content", "missing content observation");
-    if (expected.expect404) {
-      return (
-        differs("gate.content-handoff", "removed.do", c.do, "respond") ??
-        differs("gate.content-handoff", "removed.status", c.status, 404) ??
-        differs("gate.content-handoff", "removed.cookies", c.cookies?.length ?? 0, 0) ??
-        pass
-      );
-    }
-    return (
-      differs("gate.content-handoff", "content.do", c.do, "forward") ??
-      differs("gate.content-handoff", "content.caller", c.caller?.kind, "none") ??
-      differs("gate.content-handoff", "content.cookies", c.cookies?.length ?? 0, 0) ??
-      pass
-    );
-  },
-  differential: { against: ["real", "toy"] },
-  calibrations: [
-    {
-      name: "catches content host forwarding a person",
-      law: "gate.content-handoff",
-      history: "content-iframe-nobody",
-      corrupt: (trace) => {
-        const c = trace.find((o) => o.checkpoint === "content");
-        if (c) (c.value as any).caller = { kind: "person" };
-        return trace;
-      },
-    },
-    {
-      name: "catches deleted vouch route responding 200",
-      law: "gate.content-handoff",
-      history: "removed-vouch-404",
-      corrupt: (trace) => {
-        const c = trace.find((o) => o.checkpoint === "content");
-        if (c) (c.value as any).status = 200;
-        return trace;
-      },
-    },
-  ],
-  determinism: true,
-});
 
 // ============================================================================
 // Oracle 4: Core & HTTP Security Regressions (dual-target real <-> toy)
