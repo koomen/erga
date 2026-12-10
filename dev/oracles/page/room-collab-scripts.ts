@@ -2,6 +2,7 @@
 // What random sessions cannot reach is here: the socket's phases and close codes, the calls at a reload, presence
 // only once the replica says so, a start and a hello of two histories, two tabs on one kept replica.
 
+import { mock } from "bun:test";
 import { ChangeSet } from "@codemirror/state";
 import * as Y from "yjs";
 import { PING, PONG } from "../../../contracts/room/socket.ts";
@@ -498,9 +499,10 @@ async function twoTabs(host: Host, timers: Timers) {
 }
 
 /**
- * The room lost its history while the tab was away, and the merge of what the tab kept (adopt) throws on these texts
- * (paragraphs joined by both: document/model/merge.ts, a throw that main's merge has). The tab's word goes in all the
- * same, with the room's, and the page says once that it did so by a plain merge.
+ * The room lost its history while the tab was away, and the merge of what the tab kept (adopt) throws: put in for
+ * this script (mock.module), so the safety net stays held whatever the real merge does (main's threw on paragraphs
+ * joined by both, as these texts are). The tab's word goes in all the same, with the room's, by a plain merge by
+ * lines, and the page says once that it did so.
  */
 async function mergeThrows(host: Host, timers: Timers) {
   const room = new Room({ [PAGE]: "<p>a b a b</p>\n<p>c a a</p>\n<p>b</p>\n" });
@@ -532,6 +534,13 @@ async function mergeThrows(host: Host, timers: Timers) {
   let said = 0;
   const { error } = console;
   console.error = () => void said++;
+  const merge = { ...(await import(MERGE)) };
+  mock.module(MERGE, () => ({
+    ...merge,
+    rebaseOnce: () => {
+      throw new RangeError("a merge that throws, put in by the law");
+    },
+  }));
   try {
     const b = await load();
     const out = { room: room.text(), agreed: agreed(b) == room.text(), said };
@@ -539,9 +548,12 @@ async function mergeThrows(host: Host, timers: Timers) {
     await idle();
     return out;
   } finally {
+    mock.module(MERGE, () => merge);
     console.error = error;
   }
 }
+/** The merge, as collab.ts imports it. */
+const MERGE = "../../../document/model/merge.ts";
 
 export const SCRIPTS: Record<Script["mode"], (host: Host, timers: Timers) => Promise<unknown>> = {
   sync,
