@@ -4,11 +4,11 @@
 // works), and merged with edits the editor hasn't saved yet.
 
 import { ChangeSet, MapMode } from "@codemirror/state";
-import { diffWords } from "../../shared/diff.ts";
+import { diffLists, diffWords } from "../../shared/diff.ts";
 
-/** The changes that turn `a` into `b`, word by word. */
-export function changesBetween(a: string, b: string): ChangeSet {
-  return ChangeSet.of(diff(a, { from: 0, to: a.length, insert: b }, 0, a.length), a.length);
+/** The changes that turn `a` into `b`, line by line and then word by word (`byLine` false: word by word only). */
+export function changesBetween(a: string, b: string, byLine = true): ChangeSet {
+  return ChangeSet.of(diff(a, { from: 0, to: a.length, insert: b }, 0, a.length, byLine), a.length);
 }
 
 /** A stretch of a text, and the text that takes its place. */
@@ -22,9 +22,14 @@ const cuts = (a: string, hunks: Hunk[]) => hunks.some((h) => !sound(h.insert) ||
 
 /** Whether some hunks are a better reading of a change than others: they cut no tag, or else take out and put in less. */
 function better(a: string, one: Hunk[], than: Hunk[]): boolean {
-  const size = (hunks: Hunk[]) => hunks.reduce((n, h) => n + h.to - h.from + h.insert.length, 0);
   return cuts(a, one) != cuts(a, than) ? cuts(a, than) : size(one) < size(than);
 }
+
+/** How much more a change by lines may take out and put in than the one by words alone. */
+const LINES_WORTH = 2;
+
+/** How much some hunks take out and put in. */
+const size = (hunks: Hunk[]) => hunks.reduce((n, h) => n + h.to - h.from + h.insert.length, 0);
 
 /** A hunk without the text that its two sides share at their ends: at its start first, or (`last`) at its end first. */
 function trim(a: string, { from, to, insert }: Hunk, last = false): Hunk {
@@ -40,11 +45,22 @@ function trim(a: string, { from, to, insert }: Hunk, last = false): Hunk {
   return { from: from + start, to: to - end, insert: insert.slice(start, insert.length - end) };
 }
 
-/** The small changes that one change is, word by word. They may only move within the unchanged text around it, from `lo` to `hi`. */
-function diff(a: string, change: Hunk, lo: number, hi: number): Hunk[] {
+/**
+ * The small changes that one change is, line by line (`byLine`) and then word by word. They may only move within the
+ * unchanged text around it, from `lo` to `hi`.
+ */
+function diff(a: string, change: Hunk, lo: number, hi: number, byLine = true): Hunk[] {
   // Trim the common ends first: most edits touch one spot of a long file.
   const { from, to, insert } = trim(a, change);
   if (from == to && !insert) return [];
+  // Lines the change keeps part it: each run of changed lines between them is a change of its own.
+  const runs = byLine && from < to && insert ? lineRuns(a, from, to, insert, lo, hi) : null;
+  // (Not where the words alone are a much smaller change: a paragraph cut in two is "</p>\n<p>" put in.)
+  if (runs) {
+    const byLines = runs.flatMap((r) => diff(a, r, r.lo, r.hi)),
+      byWords = diff(a, change, lo, hi, false);
+    return size(byLines) <= LINES_WORTH * size(byWords) ? byLines : byWords;
+  }
   // Give up on a diff that would be big (a rewrite) and replace the middle
   // whole: past 2000 edits, the diff stops.
   const parts = from < to && insert ? diffWords(a.slice(from, to), insert, 2000) : undefined;
@@ -96,6 +112,105 @@ function diff(a: string, change: Hunk, lo: number, hi: number): Hunk[] {
     }
     out.push(...done);
   }
+  return out;
+}
+
+/**
+ * The runs of changed lines of a change (trimmed: a[from, to) becomes `insert`), each with the unchanged text around
+ * it (lo, hi), where the change keeps lines between them; null where it keeps none. A line and its new version (most of
+ * their words the same) are a run of their own. A word diff alone may read a paragraph taken out before another and one
+ * put in after it as that other rewritten: its characters then stand for the new paragraph's, and what is anchored to
+ * them (a comment, a caret, a peer's edit in a rebase) moves with them.
+ */
+function lineRuns(
+  a: string,
+  from: number,
+  to: number,
+  insert: string,
+  lo: number,
+  hi: number
+): (Hunk & { lo: number; hi: number })[] | null {
+  // Whole lines: the line of `from` from its start, the line of `to` to its end, both within lo..hi.
+  const start = Math.max(lo, from && a.lastIndexOf("\n", from - 1) + 1),
+    end = a[to - 1] == "\n" ? to : Math.min(hi, a.indexOf("\n", to) + 1 || a.length);
+  const was = lines(a.slice(start, end)),
+    now = lines(a.slice(start, from) + insert + a.slice(to, end));
+  // The lines both keep; then, in each run of changed lines, the lines that are one line changed.
+  const exact = diffLists(was, now, { maxEdits: 2000, equal: (x, y) => x == y || x.replace(/\n$/, "") == y.replace(/\n$/, "") });
+  if (!exact) return null;
+  const parts = exact.flatMap((p, i) => {
+    const next = exact[i + 1];
+    if (p.added) return exact[i - 1]?.removed ? [] : [p];
+    if (!p.removed || !next?.added) return [p];
+    const pair = pairs(p.value, next.value);
+    return diffLists(p.value, next.value, { equal: (x, y) => pair.get(x) === y })!;
+  });
+  // The text in order: lines both keep, and runs of changed lines.
+  const spans: ({ same: true; from: number; to: number } | (Hunk & { same?: false; pair?: true }))[] = [];
+  let pos = start,
+    j = 0;
+  const change = (h: Hunk) => {
+    const prev = spans.at(-1);
+    if (prev && !prev.same && !prev.pair) {
+      prev.to = h.to;
+      prev.insert += h.insert;
+    } else spans.push(h);
+  };
+  for (const p of parts)
+    for (const line of p.value) {
+      const to = p.added ? pos : pos + line.length;
+      if (p.added) change({ from: pos, to, insert: now[j++] });
+      else if (p.removed) change({ from: pos, to, insert: "" });
+      else if (line == now[j++]) spans.push({ same: true, from: pos, to });
+      // A line and its new version: a run of its own.
+      else spans.push({ from: pos, to, insert: now[j - 1], pair: true });
+      pos = to;
+    }
+  const runs: (Hunk & { lo: number; hi: number })[] = [];
+  spans.forEach((h, k) => {
+    if (h.same) return;
+    const before = spans[k - 1],
+      after = spans[k + 1];
+    const around = { lo: !before ? lo : before.same ? before.from : h.from, hi: !after ? hi : after.same ? after.to : h.to };
+    runs.push({ from: h.from, to: h.to, insert: h.insert, ...around });
+  });
+  // Nothing parted: the change as it is.
+  return runs.length < spans.length || runs.length > 1 ? runs : null;
+}
+
+/** A text's lines, each with its line break. */
+const lines = (text: string) => text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+
+/**
+ * The lines of `was` that are each a line of `now` changed, with that line: two thirds of the words of the shorter are
+ * in the longer, and each is the other's likest. None past 100 lines a side.
+ */
+function pairs(was: string[], now: string[]): Map<string, string> {
+  const out = new Map<string, string>();
+  if (was.length > 100 || now.length > 100) return out;
+  const words = (s: string) => {
+    const m = new Map<string, number>();
+    for (const [w] of s.replace(/<[^<>]*>/g, " ").matchAll(/[\p{L}\p{N}_]+/gu)) m.set(w, (m.get(w) ?? 0) + 1);
+    return m;
+  };
+  const [ws, ns] = [was.map(words), now.map(words)];
+  const like = (x: Map<string, number>, y: Map<string, number>) => {
+    let nx = 0,
+      ny = 0,
+      both = 0;
+    for (const [w, n] of x) {
+      nx += n;
+      both += Math.min(n, y.get(w) ?? 0);
+    }
+    for (const n of y.values()) ny += n;
+    return both && 3 * both >= 2 * Math.min(nx, ny) ? (2 * both) / (nx + ny) : 0;
+  };
+  const score = ws.map((x) => ns.map((y) => like(x, y)));
+  const best = (row: number[]) => row.reduce((b, v, k) => (v > row[b] ? k : b), 0);
+  score.forEach((row, i) => {
+    const j = best(row);
+    if (row[j] && best(score.map((r) => r[j])) == i) out.set(was[i], now[j]);
+  });
   return out;
 }
 
@@ -411,9 +526,10 @@ export function describeUnapplied(items: readonly { path: string; line: number; 
 }
 
 export function rebaseWithDrops(base: string, current: string, incoming: string): { changes: ChangeSet; dropped: DroppedChange[] } {
-  const theirs = changesBetween(base, incoming);
-  if (current == base) return { changes: theirs, dropped: [] };
-  const ours = changesBetween(base, current);
+  if (current == base) return { changes: changesBetween(base, incoming), dropped: [] };
+  // Both sides word by word, so that they part the text alike: a paragraph that both took out is one removal.
+  const theirs = changesBetween(base, incoming, false);
+  const ours = changesBetween(base, current, false);
   const tags: { from: number; to: number }[] = [];
   for (const m of base.matchAll(/<\/?[a-z][^<>]*>/gi)) tags.push({ from: m.index, to: m.index + m[0].length });
   if (!tags.length) return { changes: theirs.map(ours), dropped: [] };
@@ -463,10 +579,10 @@ export function rebaseWithDrops(base: string, current: string, incoming: string)
 export function withShared(base: string, current: string, incoming: string): string {
   if (current == base || incoming == base) return base;
   const theirs: { from: number; to: number; insert: string }[] = [];
-  changesBetween(base, incoming).iterChanges((from, to, _fb, _tb, text) => theirs.push({ from, to, insert: text.toString() }));
+  changesBetween(base, incoming, false).iterChanges((from, to, _fb, _tb, text) => theirs.push({ from, to, insert: text.toString() }));
   let out = "",
     at = 0;
-  changesBetween(base, current).iterChanges((from, to, _fb, _tb, text) => {
+  changesBetween(base, current, false).iterChanges((from, to, _fb, _tb, text) => {
     const ours = text.toString();
     // (A removal that both made needs nothing: a rebase removes a text one time.)
     const has = theirs.some((t) => t.from <= from && t.to >= to && (t.insert.startsWith(ours) || t.insert.endsWith(ours)));
@@ -492,9 +608,9 @@ function keptAround(hay: string, needle: string): boolean {
 /** Advances `base` on one overlapping cluster where both `current` and `incoming` changed it. */
 function agreedSlice(base: string, current: string, incoming: string): string {
   if (current == incoming) return current;
-  const back = changesBetween(current, base);
+  const back = changesBetween(current, base, false);
   let differ: { from: number; to: number; insert: string; both?: boolean }[] = [];
-  changesBetween(current, incoming).iterChanges((from, to, _fb, _tb, text) => differ.push({ from, to, insert: text.toString() }));
+  changesBetween(current, incoming, false).iterChanges((from, to, _fb, _tb, text) => differ.push({ from, to, insert: text.toString() }));
   back.iterChangedRanges((from, to) => {
     const here = differ.filter((d) => d.from <= to && d.to >= from);
     if (!here.some((d) => d.both || d.insert) || !here.some((d) => d.to > d.from)) return;
@@ -526,8 +642,10 @@ function agreedSlice(base: string, current: string, incoming: string): string {
 export function rebaseOnce(base: string, current: string, incoming: string): ChangeSet {
   if (current == base) return changesBetween(base, incoming);
   if (incoming == base || current == incoming) return ChangeSet.empty(current.length);
-  const ours = changesBetween(base, current),
-    theirs = changesBetween(base, incoming);
+  // Which edits both made is a question of words: by lines, two paragraphs put in at one place, a word apart, would be
+  // one edit (agreedSlice keeps a text that the other extends).
+  const ours = changesBetween(base, current, false),
+    theirs = changesBetween(base, incoming, false);
   const spans: { from: number; to: number; side: 1 | 2 }[] = [];
   ours.iterChangedRanges((from, to) => spans.push({ from, to, side: 1 }));
   theirs.iterChangedRanges((from, to) => spans.push({ from, to, side: 2 }));

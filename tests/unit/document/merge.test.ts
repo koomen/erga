@@ -78,7 +78,7 @@ test("hunks are tidied to whole words", () => {
   expect(apply(a, cs)).toBe(b);
   const hunks: string[] = [];
   cs.iterChanges((fa, ta, _fb, _tb, ins) => hunks.push(`${a.slice(fa, ta)}->${ins}`));
-  expect(hunks).toEqual(["-> for spring", "&amp;->and", " the->"]);
+  expect(hunks).toEqual(["-> for spring", "&amp;->and", "the ->"]);
 });
 
 test("a changed word is replaced whole, not from mid-word", () => {
@@ -237,8 +237,8 @@ test("a block put in or taken out is a change between tags, never in a neighbour
     [main(details, projects), main(details, state, projects), `</details>|\n\n${state}`],
     [main(projects), main(state, projects), `ss="page">|\n${state}\n`],
     [main(details, projects), main(details, projects, log), `/section>\n|\n${log}\n`],
-    // Beside another edit, the diff had it in the close tag before it ("</details|>…</section|>").
-    [main(details, projects), main(details.replace("How", "How all"), state, projects), `mmary>How |all `, `</details>|\n\n${state}`],
+    // Beside another edit, the diff had it in the close tag before it ("</details|>…</section|>"). Now as whole lines.
+    [main(details, projects), main(details.replace("How", "How all"), state, projects), `mmary>How |all `, `/details>\n|\n${state}\n`],
     // Elements in a line, with text between them.
     ["<li><b>Bridge:</b> built.</li>", "<li><b>Admin:</b> in review. <b>Bridge:</b> built.</li>", "<li>|<b>Admin:</b> in review. "],
     // A style's text is no element (its ">"): the tag at each end says that it is whole.

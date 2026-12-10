@@ -78,6 +78,18 @@ test("an agent's write that leaves the anchored words keeps the anchor as it is"
   expect(shown(t, anchor)).toEqual({ text: QUOTE, renewed: false });
 });
 
+test("an agent's write that takes a paragraph out before the anchor and puts one in after keeps it on its text", () => {
+  // Word by word, the paragraph taken out and the one put in read as a rewrite of the anchor's own paragraph.
+  const was =
+    "<h1>Trip</h1>\n<p>First we pack the bags.</p>\n<p>We go to Lisbon in May, before the crowds.</p>\n<p>Then Porto by train.</p>\n";
+  const { t, anchor } = setup(was);
+  agentWrites(
+    t,
+    "<h1>Trip</h1>\n<p>We go to Lisbon in May, before the crowds.</p>\n<p>We go to Faro in June, after the crowds.</p>\n<p>Then Porto by train.</p>\n"
+  );
+  expect(shown(t, anchor)).toEqual({ text: QUOTE, renewed: false });
+});
+
 test("a delete of the anchored text gives deleted, even with the same words elsewhere", () => {
   const { t, anchor } = setup("<p>We go to Lisbon in May, before the crowds.</p><p>Lisbon in May is warm.</p>");
   t.delete(t.toString().indexOf(QUOTE), QUOTE.length);

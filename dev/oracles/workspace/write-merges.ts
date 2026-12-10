@@ -336,6 +336,14 @@ export const SHARED_CASES = {
     content: "<p>a</p>\n<p>c!</p>\n",
     text: "<p>a</p>\n<p>c!</p>\n",
   },
+  // Their word, in a paragraph that the agent also puts in again changed before it: read by lines, the new paragraph is
+  // taken for their paragraph changed, and their word would go in two times.
+  "their-word-beside-a-like-paragraph-of-the-agent": {
+    base: "<p>We go to Lisbon in May.</p>\n<p>Then Porto.</p>\n",
+    current: "<p>We go to Lisbon in June.</p>\n<p>Then Porto.</p>\n",
+    content: "<p>We go to Faro in May.</p>\n<p>We go to Lisbon in June.</p>\n<p>Then Porto.</p>\n",
+    text: "<p>We go to Faro in May.</p>\n<p>We go to Lisbon in June.</p>\n<p>Then Porto.</p>\n",
+  },
   // Not the same change: the agent did not have their word, so both stay (as before).
   "another-word-in-the-same-place-keeps-both": {
     base: "<p>one two three</p>\n",

@@ -194,12 +194,13 @@ export class Workspace {
    * the last one ends; returns that place.
    */
   private apply(path: string, t: Y.Text, changes: Change[]): number {
-    this.room.as(this.p, () => {
-      for (const c of [...changes].reverse()) {
-        if (c.to > c.from) t.delete(c.from, c.to - c.from);
-        if (c.insert) t.insert(c.from, c.insert);
-      }
-    });
+    // As the diff of the texts, by lines and words: the text that the changes keep keeps its characters, and what is
+    // anchored to them (a comment, a caret) stays on them. (A change as given may take out a paragraph and put it in again.)
+    const text = t.toString(),
+      after = ChangeSet.of(changes, text.length)
+        .apply(Text.of(text.split("\n")))
+        .toString();
+    this.room.as(this.p, () => void applyChanges(t, changesBetween(text, after)));
     const last = changes[changes.length - 1];
     const shift = changes.slice(0, -1).reduce((n, c) => n + c.insert.length - (c.to - c.from), 0);
     const end = last.from + shift + last.insert.length;
