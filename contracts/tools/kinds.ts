@@ -97,7 +97,7 @@ export const KINDS: readonly ToolKind[] = [
   },
   {
     name: "people",
-    description: "The server's users, their roles, the group rules and the analytics (admins).",
+    description: "The server's users, their roles, who can sign in and the analytics (admins).",
     ops: ["people", "analytics", "set_user", "set_access"],
   },
 ];

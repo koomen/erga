@@ -3,7 +3,7 @@
 
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { Directory, type News } from "../../../server/directory/index.ts";
+import { Directory, type News, SIGN_IN_KEY } from "../../../server/directory/index.ts";
 import { Grants } from "../../../server/identity/grants.ts";
 import { Hub, KEEP_MS, type Listener } from "../../../server/news/index.ts";
 import { memory } from "../../helpers/memory-sql.ts";
@@ -58,9 +58,25 @@ test("each change on the admin pages sends its row's key to the admins, with the
   const log = async () => (await dir.config.history(admin, { limit: 1 })).versions[0].n;
   await dir.users.add(admin, "dee");
   expect(take()).toEqual(["user:dee>admins", `change:${await log()}>admins`]);
-  await dir.rules.add(admin, { kind: "github_org", value: "acme" });
-  // (How a new account gets its username depends on the group rules: its row on the Sign-in page too.)
-  expect(take()).toEqual(["rule:github_org:acme>admins", "setting:usernames>admins", `change:${await log()}>admins`]);
+  // Who can sign in, on the open Access page, is one key: the rule that is set, and the group. Each change of either
+  // sends it. (How a new account gets its username depends on who can sign in: its row on the Sign-in page too.)
+  const signIn = [`${SIGN_IN_KEY}>admins`, "setting:usernames>admins"];
+  await dir.rules.set(admin, { kind: "github_org", value: "acme" });
+  expect(take()).toEqual([...signIn, `change:${await log()}>admins`]);
+  // The same group again is no change: nothing is sent.
+  await dir.rules.set(admin, { kind: "github_org", value: "acme" });
+  expect(take()).toEqual([]);
+  await dir.rules.set(admin, { kind: "workspace", value: "example.com" });
+  expect(take()).toEqual([...signIn, `change:${await log()}>admins`]);
+  await dir.setSignIn(admin, "group");
+  expect(take()).toEqual(["setting:sign_in>admins", ...signIn, `change:${await log()}>admins`]);
+  await dir.rules.clear(admin);
+  expect(take()).toEqual([...signIn, `change:${await log()}>admins`]);
+  await dir.rules.clear(admin);
+  expect(take()).toEqual([]);
+  // A user taken off the list: their row.
+  await dir.users.unlist(admin, "dee");
+  expect(take()).toEqual(["user:dee>admins", `change:${await log()}>admins`]);
   await dir.config.set(admin, "public_sharing", true);
   expect(take()).toEqual(["setting:public_sharing>admins", `change:${await log()}>admins`]);
   await dir.users.setRole(admin, "dee", "admin");

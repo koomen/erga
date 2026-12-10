@@ -335,7 +335,7 @@ export function pagesProblem(a: Answers, zones: string[]): string | null {
 
 /**
  * The settings' defaults of a new server (SERVER_DEFAULTS): an admin can change each on its admin page (/admin).
- * Only users that the admin invites (or a group rule covers) sign in (/admin/access); they share with anyone with the
+ * Only users that the admin lists sign in, until the admin chooses another rule (/admin/access); they share with anyone with the
  * link by default. With single sign-on, everyone who passes the provider signs in as a user, and link sharing starts
  * off; nobody outside the organization sees a document, except one published to a custom domain (gate/core.ts, Config.sites).
  */

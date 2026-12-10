@@ -147,10 +147,17 @@ export interface SpecUserState {
   readonly groups: readonly string[];
 }
 
+/** Who can sign in as a user: one rule, and only it lets a user in. */
+export type SpecSignInRule = "anyone" | "group" | "people";
+
 export interface SpecAccessWorld {
-  readonly anyoneSignIn: boolean;
+  /** The one rule that is set. */
+  readonly signIn: SpecSignInRule;
+  /** The one group (as `kind:value`), or null: it decides only while the rule is `group`. */
+  readonly group: string | null;
+  /** Single sign-on: the organization's sign-in decides who is in, and the rule is not asked. */
+  readonly sso: boolean;
   readonly publicSharing: boolean;
-  readonly rules: readonly string[];
   readonly users: ReadonlyMap<string, SpecUserState>;
   readonly doc: {
     readonly id: string;
@@ -160,20 +167,37 @@ export interface SpecAccessWorld {
 }
 
 /**
+ * Independent rule of who the one sign-in rule lets in, for an account or for someone at their first sign-in:
+ * - An admin always, and everyone under single sign-on.
+ * - `anyone`: everyone. `people`: the listed people only (a group's member who is not listed stays out).
+ *   `group`: the one group's members only (a listed person outside it stays out; with no group set, nobody).
+ * No rule but the one set lets a user in.
+ */
+export function specSignInAdmits(
+  world: Pick<SpecAccessWorld, "signIn" | "group" | "sso">,
+  who: { readonly isAdmin: boolean; readonly listed: boolean; readonly groups: readonly string[] }
+): boolean {
+  if (who.isAdmin || world.sso) return true;
+  switch (world.signIn) {
+    case "anyone":
+      return true;
+    case "people":
+      return who.listed;
+    case "group":
+      return world.group != null && who.groups.includes(world.group);
+  }
+}
+
+/**
  * Independent server-admission rule:
- * - No `users.disabled` flag overrides domain or Anyone can sign in rules: if someone has a company sign-in on a server
- *   and a domain or Anyone can sign in rule admits them, they can sign in again.
- * - Admitted if admin, explicit own access, Anyone can sign in, or a matching group rule.
+ * - No `users.disabled` flag overrides the rule that is set: if someone has a company sign-in on a server and the rule
+ *   admits them, they can sign in again.
+ * - Admitted by the one rule that is set (specSignInAdmits), where the listed people are those with own access.
  */
 export function specUserAllowed(world: SpecAccessWorld, login: string): boolean {
   const u = world.users.get(login);
   if (!u) return false;
-  if (u.isAdmin || u.ownAccess) return true;
-  if (world.anyoneSignIn) return true;
-  for (const group of world.rules) {
-    if (u.groups.includes(group)) return true;
-  }
-  return false;
+  return specSignInAdmits(world, { isAdmin: u.isAdmin, listed: u.ownAccess, groups: u.groups });
 }
 
 /** Independent document view rule; `/d/<id>/files/*` must match this decision identically. */
@@ -183,7 +207,7 @@ export function specCanViewDocument(world: SpecAccessWorld, callerLogin: string 
     return docIsPublic;
   }
   if (!specUserAllowed(world, callerLogin)) {
-    // A removed authenticated caller without domain/Anyone access is rejected as signed-in.
+    // A signed-in caller whom the rule that is set does not admit is rejected as signed-in.
     return false;
   }
   if (callerLogin === world.doc.owner) return true;
@@ -350,36 +374,6 @@ export function specGrantLifecycle(action: SpecLifecycleAction): SpecGrantActorO
   }
 }
 
-export interface SpecNoRemoveOutcome {
-  readonly ownRoleKept: boolean;
-  readonly browserSessionKept: boolean;
-  readonly agentGrantsKept: boolean;
-  readonly liveSocketsKept: boolean;
-  readonly ownSignOutEndsOldSession: boolean;
-  readonly freshSignInAdmitted: boolean;
-  readonly freshSignInAfterRoleCleared: boolean;
-}
-
-/**
- * Independent model of who comes in (Phase 4): the sign-in is the only gate.
- * - No admin removes a user or ends their sessions: what the person holds stays (their role, their browser session,
- *   their agents' grants, their live sockets).
- * - Their own sign-out ends their browser sessions and bans nobody: a fresh sign-in is admitted as before.
- * - Only the access rules refuse a sign-in: with the person's own role cleared, a fresh sign-in is admitted exactly
- *   when a domain or Anyone rule admits them.
- */
-export function specNoRemoveOutcome(opts: { readonly hasDomainOrAnyoneRule: boolean }): SpecNoRemoveOutcome {
-  return {
-    ownRoleKept: true,
-    browserSessionKept: true,
-    agentGrantsKept: true,
-    liveSocketsKept: true,
-    ownSignOutEndsOldSession: true,
-    freshSignInAdmitted: true,
-    freshSignInAfterRoleCleared: opts.hasDomainOrAnyoneRule,
-  };
-}
-
 export interface SpecReAddOutcome {
   readonly callbackSucceedsAtOnce: boolean;
   readonly followUpAdmitted: boolean;
@@ -387,9 +381,9 @@ export interface SpecReAddOutcome {
 
 /**
  * Independent fresh sign-in model after a sign-out (Phase 4):
- * A fresh sign-in succeeds at once on every mount exactly when the access rules admit the person. Behind single
- * sign-on they always do: at once after their sign-out (their role stays), at once with no explicit access
- * and no rule, and at once when an admin changes their role or adds a rule. No isolate holds a refusal on.
+ * A fresh sign-in succeeds at once on every mount exactly when the rule that is set admits the person. Behind single
+ * sign-on it always does: at once after their sign-out (their role stays), at once for someone who is not listed and
+ * with no group, and at once when an admin changes their role or the rule. No isolate holds a refusal on.
  */
 export function specFreshSignInOutcome(opts: { readonly allowed: boolean }): SpecReAddOutcome {
   return {

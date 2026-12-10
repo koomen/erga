@@ -96,7 +96,7 @@ interface AdmitObs {
   } | null;
   readonly refusedAgent: boolean;
   readonly actingAdmin: boolean;
-  /** Whether the account of Ada's, and of Bo's, sign-in may sign in now (the access rules: Bo's lets him in nowhere). */
+  /** Whether the account of Ada's, and of Bo's, sign-in may sign in now (the sign-in rule: it lets Bo in nowhere). */
   readonly mayAda: boolean;
   readonly mayBo: boolean;
   readonly signedOutStatus: number;
@@ -672,7 +672,10 @@ const CallerPlanSchema = Schema.Struct({
   hostKind: Schema.Literals(["appProd", "appLocalPort", "docSubdomain", "customDomain"]),
   path: Schema.Literals(["/documents", CALLBACK, `${SIGN_IN}?idp=github`, `${SIGN_IN}?idp=github&x=pending`, `${SIGN_IN}?idp=oidc`]),
   hasDeployApp: Schema.Boolean,
-  hasGroupsRule: Schema.Boolean,
+  /** The one rule that is set: only `group` asks a sign-in for its person's groups. */
+  signIn: Schema.Literals(["anyone", "group", "people"]),
+  /** The one group is a GitHub organization (else there is none). */
+  hasGithubGroup: Schema.Boolean,
   rulesThrow: Schema.Boolean,
   memberOnlyCaller: Schema.Boolean,
   signInDays: Schema.Literals([7, 30]),
@@ -743,7 +746,7 @@ function evalToyCaller(plan: CallerPlan): CallerObs {
     askNoStore: true,
     content,
     signedOutUrl: plan.mode === "gateAlb" ? SIGNED_OUT_AT : isGate ? `${SIGNED_OUT_AT}?end` : "/",
-    wantsGithubGroups: plan.hasGroupsRule && !plan.rulesThrow,
+    wantsGithubGroups: plan.signIn === "group" && plan.hasGithubGroup && !plan.rulesThrow,
     wantsGoogleGroups: false,
     dbReadOnNonCallback: false,
     cfgShell: apart ? app : app || host,
@@ -769,7 +772,7 @@ defineOracle<CallerPlan, CallerPlan, CallerObs>({
   law: {
     id: "caller-gate-config",
     statement:
-      "callerOf strips member-only cookies without i, asking adds no-store, acceptOrigin/signedOutAt/handOff distinguish shared vs cross-site pages, and gateConfig reads sign_in_days from DB ONLY on /_edge/callback (Trap invariant).",
+      "callerOf strips member-only cookies without i, asking adds no-store, acceptOrigin/signedOutAt/handOff distinguish shared vs cross-site pages, a sign-in asks for its person's groups only while the rule that is set is 'group' and the one group is of its provider's kind, and gateConfig reads sign_in_days from DB ONLY on /_edge/callback (Trap invariant).",
     authority: "server/identity/caller.ts",
   },
   arbitrary: Arbitrary.schema(CallerPlanSchema),
@@ -782,7 +785,8 @@ defineOracle<CallerPlan, CallerPlan, CallerObs>({
         hostKind: "appProd",
         path: CALLBACK,
         hasDeployApp: true,
-        hasGroupsRule: true,
+        signIn: "group",
+        hasGithubGroup: true,
         rulesThrow: false,
         memberOnlyCaller: true,
         signInDays: 7,
@@ -792,7 +796,8 @@ defineOracle<CallerPlan, CallerPlan, CallerObs>({
         hostKind: "docSubdomain",
         path: "/documents",
         hasDeployApp: true,
-        hasGroupsRule: false,
+        signIn: "people",
+        hasGithubGroup: false,
         rulesThrow: true,
         memberOnlyCaller: false,
         signInDays: 30,
@@ -802,7 +807,8 @@ defineOracle<CallerPlan, CallerPlan, CallerObs>({
         hostKind: "appLocalPort",
         path: `${SIGN_IN}?idp=github&x=pending`,
         hasDeployApp: false,
-        hasGroupsRule: true,
+        signIn: "group",
+        hasGithubGroup: true,
         rulesThrow: false,
         memberOnlyCaller: false,
         signInDays: 30,
@@ -812,7 +818,30 @@ defineOracle<CallerPlan, CallerPlan, CallerObs>({
         hostKind: "docSubdomain",
         path: `${SIGN_IN}?idp=oidc`,
         hasDeployApp: true,
-        hasGroupsRule: false,
+        signIn: "people",
+        hasGithubGroup: false,
+        rulesThrow: false,
+        memberOnlyCaller: false,
+        signInDays: 30,
+      })),
+      con("a-group-under-people-asks-no-groups", ["group-not-the-rule"], () => ({
+        mode: "oauth",
+        hostKind: "appProd",
+        path: `${SIGN_IN}?idp=github`,
+        hasDeployApp: true,
+        signIn: "people",
+        hasGithubGroup: true,
+        rulesThrow: false,
+        memberOnlyCaller: false,
+        signInDays: 30,
+      })),
+      con("a-group-under-anyone-asks-no-groups", ["group-not-the-rule"], () => ({
+        mode: "oauth",
+        hostKind: "appProd",
+        path: `${SIGN_IN}?idp=github`,
+        hasDeployApp: true,
+        signIn: "anyone",
+        hasGithubGroup: true,
         rulesThrow: false,
         memberOnlyCaller: false,
         signInDays: 30,
@@ -822,7 +851,8 @@ defineOracle<CallerPlan, CallerPlan, CallerObs>({
         hostKind: "customDomain",
         path: "/documents",
         hasDeployApp: true,
-        hasGroupsRule: false,
+        signIn: "people",
+        hasGithubGroup: false,
         rulesThrow: false,
         memberOnlyCaller: false,
         signInDays: 30,
@@ -908,10 +938,11 @@ defineOracle<CallerPlan, CallerPlan, CallerObs>({
                 return k === "sign_in_days" ? plan.signInDays : "choose";
               },
             },
+            signIn: async () => plan.signIn,
             rules: {
               all: async () => {
                 if (plan.rulesThrow) throw new Error("db down");
-                return plan.hasGroupsRule ? [{ kind: "github_org", value: "acme" }] : [];
+                return plan.hasGithubGroup ? [{ kind: "github_org", value: "acme" }] : [];
               },
             },
           },

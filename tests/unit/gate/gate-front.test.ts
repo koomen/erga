@@ -5,6 +5,7 @@
 import { expect, test } from "bun:test";
 import { ASK, type Caller } from "../../../gate/core.ts";
 import { HttpServerResponse } from "effect/http";
+import { SIGN_IN_KEY } from "../../../server/directory/index.ts";
 import { toWeb } from "../../../server/http.ts";
 import { asking } from "../../../server/identity/caller";
 import { authOps, signInChoices, signInOf } from "../../../server/identity/index.ts";
@@ -281,7 +282,7 @@ test("with a custom domain, the sign-out's tab goes by the domain's sign-out, an
   expect([hop.status, hop.headers.get("location")]).toEqual([302, "https://erga.example/auth/signed-out?end"]);
 });
 
-test("behind single sign-on the sign-in decides who is in: whoever it lets through joins as a user and creates documents; Access page has no open-sign-in toggle", async () => {
+test("behind single sign-on the sign-in decides who is in: whoever it lets through joins as a user and creates documents; the Access page has no choice of who signs in", async () => {
   const { s, ask } = await behindGate();
   const admin = { login: "tester", admin: true };
   await s.dir.config.set(admin, "usernames", "email");
@@ -293,24 +294,35 @@ test("behind single sign-on the sign-in decides who is in: whoever it lets throu
   expect([joined.status, joined.headers.get("location")]).toEqual([302, "/documents"]);
   expect((await ask("/documents", BOB)).status).toBe(200);
   expect((await ask("/new", BOB)).headers.get("location")).toBe("/bob/untitled?edit");
-  // The Access page behind SSO shows public sharing ("Users can share by link") and no open-sign-in toggle.
+  // The Access page behind SSO: who signs in is one line that says the provider decides, with no choice, no group and
+  // no list of people; public sharing ("Users can share by link") is the admins'.
   const page = await (await ask("/admin/access", ADA)).text();
-  expect(page).not.toContain("setting:anyone_sign_in");
-  expect(page).not.toContain("anyone-sign-in");
+  expect(page).toContain(
+    '<li class="setting"><div class="about"><p class="key">Single sign-on</p></div><div class="value"><span class="unit">Managed by SSO</span></div></li>'
+  );
+  for (const gone of ['name="sign-in"', 'class="choice', "add-rule", `data-live="${SIGN_IN_KEY}"`, "setting:sign_in", "Add user"])
+    expect(page).not.toContain(gone);
   expect(page).toContain('for="public-sharing" title="public_sharing">Users can share by link</label>');
-  // Setting anyone_sign_in via set_access is refused behind SSO.
-  const r = await ask("/api/tools/set_access", ADA, {
-    method: "POST",
-    headers: { "content-type": "application/json", origin: ORIGIN },
-    body: JSON.stringify({ action: "anyone", on: false }),
-  });
-  expect(r.status).toBe(403);
-  expect(((await r.json()) as { error?: string }).error).toBe("With single sign-on, the organization's sign-in decides who is in.");
-  // Live rows endpoint serves public_sharing and omits anyone_sign_in behind SSO.
-  const live = (await (await ask("/api/news/rows?view=access&keys=setting:anyone_sign_in,setting:public_sharing", ADA)).json()) as {
+  // The rule can't be set behind SSO, by set_access or by its setting: whatever is stored, anyone the provider admits signs in.
+  const tool = (name: string, args: Record<string, unknown>) =>
+    ask(`/api/tools/${name}`, ADA, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: ORIGIN },
+      body: JSON.stringify(args),
+    });
+  for (const rule of ["anyone", "group", "people"]) {
+    for (const r of [await tool("set_access", { action: "sign_in", rule }), await tool("set_setting", { key: "sign_in", value: rule })]) {
+      expect(r.status).toBe(403);
+      expect(((await r.json()) as { error?: string }).error).toBe("With single sign-on, the organization's sign-in decides who is in.");
+    }
+  }
+  expect([await s.dir.signIn(), await s.dir.config.get("sign_in")]).toEqual(["anyone", "people"]);
+  expect(((await (await tool("people", {})).json()) as { result: { signIn: string } }).result.signIn).toBe("anyone");
+  // The live rows serve public_sharing, and nothing of who can sign in, behind SSO.
+  const live = (await (await ask(`/api/news/rows?view=access&keys=${SIGN_IN_KEY},setting:sign_in,setting:public_sharing`, ADA)).json()) as {
     rows: Record<string, { html: string } | null>;
   };
-  expect(live.rows["setting:anyone_sign_in"]).toBeNull();
+  expect([live.rows[SIGN_IN_KEY], live.rows["setting:sign_in"]]).toEqual([null, null]);
   expect(live.rows["setting:public_sharing"]?.html).toContain("Users can share by link");
 });
 

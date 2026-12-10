@@ -84,7 +84,7 @@ test("a username is valid for addresses, not reserved, and not a name in use any
   await dir.add({ id: "aaaaaaaa", owner: "hank", title: "Plan", created: 1, expires: null });
   expect(await ids.usernameProblem("hank")).toContain("taken");
   // Everybody may sign in here, so Ivy may get a share without an account of her own yet.
-  await dir.setAnyoneSignIn({ login: "koomen", admin: true }, true);
+  await dir.setSignIn({ login: "koomen", admin: true }, "anyone");
   await dir.share({ login: "hank" }, "aaaaaaaa", "ivy", "viewer");
   expect(await ids.usernameProblem("ivy")).toContain("taken");
 });

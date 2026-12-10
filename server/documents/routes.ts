@@ -51,7 +51,7 @@ import { NO_WAIT } from "../../document/api/waits.ts";
 import { newDoc, scratchDoc } from "./make.ts";
 import { loadingFile, serveParentFetchFile } from "./pages-origin.ts";
 import { locating, viewAddress, viewPublic } from "./view.ts";
-import { documentsPage, notFound, OWN_ACCOUNT, page, signInFirst } from "../pages/index.ts";
+import { documentsPage, inlineScript, notFound, OWN_ACCOUNT, page, signInFirst } from "../pages/index.ts";
 import { call, ctx, fromWeb, html, plainJson, text, type Route as HttpRoute } from "../http.ts";
 import { DOC_HEADERS, routeAt, routeFor, type RouteRow } from "../../contracts/http/index.ts";
 
@@ -181,8 +181,23 @@ const listDocuments = (view: ListView) =>
     });
   });
 
-/** The pages of the documents list, and a new document. (Each function answers any method.) */
+/**
+ * A share link's page, /s/#<token>, the same for everyone: the part after "#" reaches no server, so the page's script
+ * sends the token (client/inline/open-link.ts) and goes on to the document. Signed out, it offers the sign-in, which
+ * comes back here.
+ */
+const shareLink = Effect.sync(() =>
+  page(
+    "Share link",
+    `<span id="open-link" role="status" data-none="This share link isn't whole. Open it again from where you got it." data-sign-in="Sign in to open this document.">Opening the document…</span></p>
+<p class="ways"><a class="new" id="open-link-sign-in" href="/auth/sign-in?next=%2Fs%2F" hidden>Sign in</a>${inlineScript("open-link")}`,
+    200
+  )
+);
+
+/** The pages of the documents list, a share link's, and a new document. (Each function answers any method.) */
 export const PAGES: readonly RouteRow<HttpRoute>[] = [
+  { method: "GET", path: "/s/", run: shareLink, action: "Open a document by its share link", domain: "document", tool: "ls" },
   // Latest edit first (archive, delete and share are operations: POST /api/tools/<name>).
   {
     method: "GET",
@@ -259,7 +274,7 @@ export const ROUTES: readonly RouteRow<(a: Asked) => HttpRoute>[] = [
 const AWAITED = /^\/api\/blobs\/[0-9a-f]{64}$/;
 
 /** The pages documentRoutes answers by name, whatever the Erga domain's published site has. */
-const ERGA_PAGES = /^\/(new|scratch|documents|admin|_home|d)(\/|$)/;
+const ERGA_PAGES = /^\/(new|scratch|documents|admin|_home|d)(\/|$)|^\/s\/$/;
 
 /**
  * Whether an address is Erga's, not the published site's (Erga's paths win, server/sites/addresses.ts): one of the pages

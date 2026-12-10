@@ -2,7 +2,7 @@
 import { DOC_HEADERS } from "../../../contracts/http/index.ts";
 import { NO_WAIT } from "../../../document/api/waits.ts";
 import { HOME_OWNER, HOME_SLUG } from "../../../document/model/names.ts";
-import { documentRoute, documentRoutes, ergaAddress, forwarded, forwardedAs } from "../../../server/documents/routes.ts";
+import { documentRoute, documentRoutes, ergaAddress, forwarded, forwardedAs, PAGES } from "../../../server/documents/routes.ts";
 import { runOn, toWeb } from "../../../server/http.ts";
 import { OWN_ACCOUNT } from "../../../server/pages/index.ts";
 import type { Platform, Session } from "../../../server/platform.ts";
@@ -55,6 +55,44 @@ export async function runDocRoutesCase(kind: DocRoutesCase): Promise<boolean> {
       check(
         rScratchDelete.status === 405 && rScratchDelete.headers.get("allow") === "GET, HEAD, POST",
         "DELETE /scratch 405 Allow: GET, HEAD, POST"
+      );
+
+      // 1b. A share link's page (/s/#<token>): the same for everyone, signed in or not, since no server sees the token;
+      // never kept; its script, and the sign-in that comes back to it, hidden until the script shows it. Only at /s/.
+      const [rLinkIn, rLinkOut] = await Promise.all([
+        s.fetch("/s/", { headers: { Cookie: ada.cookie } }),
+        runDocRoutes(new Request(`${ROOT}/s/`, { headers: signedOut() }), s.platform),
+      ]);
+      const [linkIn, linkOut] = await Promise.all([rLinkIn.text(), rLinkOut.text()]);
+      // (Each answer's script has its own nonce.)
+      const part = (html: string) => html.slice(html.indexOf("<main"), html.indexOf("</main>")).replace(/ nonce="[^"]*"/g, "");
+      check(rLinkIn.status === 200 && rLinkOut.status === 200 && part(linkIn) === part(linkOut), "/s/ answers everyone the same");
+      check(/\bno-store\b/.test(rLinkOut.headers.get("cache-control") ?? ""), "/s/ is never kept");
+      check(
+        part(linkOut).includes('<span id="open-link" role="status"') &&
+          part(linkOut).includes('<a class="new" id="open-link-sign-in" href="/auth/sign-in?next=%2Fs%2F" hidden>Sign in</a>') &&
+          part(linkOut).includes("sessionStorage") &&
+          part(linkOut).includes('"ls"'),
+        "/s/ has its status line, its hidden sign-in back to /s/, and the script that sends the token to ls"
+      );
+      const rLinkPost = await runDocRoutes(new Request(`${ROOT}/s/`, { method: "POST" }), pAda);
+      check(rLinkPost.status === 405 && rLinkPost.headers.get("allow") === "GET, HEAD", "POST /s/ 405 Allow: GET, HEAD");
+      check((await runDocRoutes(new Request(`${ROOT}/s`), pAda)).status === 404, "/s is no page");
+      const eLink = [
+        ergaAddress(s.platform, "/s/"),
+        ergaAddress(s.platform, "/s"),
+        ergaAddress(s.platform, "/s/plan"),
+        ergaAddress(s.platform, "/x/s/"),
+      ];
+      check(eLink.map((e) => e.named).join() === "true,false,false,false", "only /s/ itself is Erga's page by name");
+      // (Its row in the list of what a caller may do: opening a link is ls.)
+      const linkRow = PAGES.find((r) => r.path == "/s/");
+      check(
+        linkRow?.method === "GET" &&
+          linkRow.action === "Open a document by its share link" &&
+          linkRow.domain === "document" &&
+          linkRow.tool === "ls",
+        "/s/ is a read of a document, by ls"
       );
 
       // 2. listDocuments: signed-out redirect, onlyDoc token 403, waiting requests ONLY on "documents" view, gate mode, headers

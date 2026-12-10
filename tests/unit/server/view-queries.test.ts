@@ -300,6 +300,15 @@ test("cold isolate Identities.find hydrates Users, maySignIn short-circuits expl
   await Promise.all(bg);
   const [row] = await sql.all<{ last_seen: number }>("SELECT last_seen FROM users WHERE login = 'bob'");
   expect(row.last_seen).toBeGreaterThan(oldSeen);
+
+  // The rule that came with the identity is what the isolate knows, with no query; a change here is known at once.
+  seen.reads = 0;
+  expect([await cold2.signIn(), seen.reads]).toEqual(["people", 0]);
+  await cold2.setSignIn(root, "anyone");
+  expect(await cold2.signIn()).toBe("anyone");
+  await cold2.identities.find("github", "42");
+  await cold2.config.reset(root, "sign_in");
+  expect(await cold2.signIn()).toBe("people");
 });
 
 test("SSO gated() asks the database once for a request (1 identities.find, in sessionOf()); a sign-out ends that sign-in at once, and a new one is in", async () => {

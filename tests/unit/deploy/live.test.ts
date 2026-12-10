@@ -820,7 +820,7 @@ test("live page trace records main-doc status, pending nav, request failures, pa
   expect(await cb.detail()).toBe(" (callback 500: ALB 500 error)");
 });
 
-test("reader-recheck keeps open sign-in's first value in the instance's file before it changes it, and a round puts back what a killed one left", async () => {
+test("reader-recheck keeps the sign-in rule's first value in the instance's file before it changes it, and a round puts back what a killed one left", async () => {
   const { checkReaderRecheck, restorePending } = await import("../../../deploy/live/reader-recheck.ts");
   const { loadLive, setPending } = await import("../../../deploy/live/setup.ts");
   const dir = mkdtempSync(join(tmpdir(), "erga-live-pending-"));
@@ -835,9 +835,9 @@ test("reader-recheck keeps open sign-in's first value in the instance's file bef
     ({
       remember,
       tool: async (name: string, args: Record<string, unknown>) => {
-        if (name == "people") return { anyoneSignIn: false };
-        calls.push(`${name}:${args.on}:${JSON.stringify(loadLive(host, dir)?.pendingRestore ?? null)}`);
-        if (backFails && args.on === false) throw new Error("the round was killed");
+        if (name == "people") return { signIn: "group" };
+        calls.push(`${name}:${args.rule}:${JSON.stringify(loadLive(host, dir)?.pendingRestore ?? null)}`);
+        if (backFails && args.rule == "group") throw new Error("the round was killed");
         return {};
       },
       newDoc: async () => ({ address: "/d/x/", id: "x", marker: "m" }),
@@ -848,9 +848,9 @@ test("reader-recheck keeps open sign-in's first value in the instance's file bef
     }) as unknown as Parameters<typeof checkReaderRecheck>[0];
   await expect(checkReaderRecheck(deps(false))).rejects.toThrow("dee can't sign in");
   expect(calls).toEqual([
-    'set_access:true:{"anyoneSignIn":false}',
-    'share_document:undefined:{"anyoneSignIn":false}',
-    'set_access:false:{"anyoneSignIn":false}',
+    'set_access:anyone:{"signIn":"group"}',
+    'share_document:undefined:{"signIn":"group"}',
+    'set_access:group:{"signIn":"group"}',
   ]);
   expect(loadLive(host, dir)?.pendingRestore).toBeUndefined();
   expect(loadLive(host, dir)?.password).toBe("p");
@@ -858,25 +858,25 @@ test("reader-recheck keeps open sign-in's first value in the instance's file bef
   // Put back fails (the round dies): the value stays, and the next round's first act puts it back and clears it.
   calls.length = 0;
   await expect(checkReaderRecheck(deps(true))).rejects.toThrow("dee can't sign in");
-  expect(loadLive(host, dir)?.pendingRestore).toEqual({ anyoneSignIn: false });
+  expect(loadLive(host, dir)?.pendingRestore).toEqual({ signIn: "group" });
   const asked: unknown[] = [];
   const line = await restorePending(loadLive(host, dir)?.pendingRestore, async (name, args) => asked.push([name, args]), remember);
-  expect(asked).toEqual([["set_access", { action: "anyone", on: false }]]);
-  expect(line).toContain("off");
+  expect(asked).toEqual([["set_access", { action: "sign_in", rule: "group" }]]);
+  expect(line).toContain("(group)");
   expect(loadLive(host, dir)?.pendingRestore).toBeUndefined();
   // Nothing pending: nothing asked. A put-back that fails stays pending.
   expect(await restorePending(undefined, async () => asked.push("no"), remember)).toBeNull();
-  remember({ anyoneSignIn: true });
+  remember({ signIn: "anyone" });
   await expect(
     restorePending(
-      { anyoneSignIn: true },
+      { signIn: "anyone" },
       async () => {
         throw new Error("down");
       },
       remember
     )
   ).rejects.toThrow("down");
-  expect(loadLive(host, dir)?.pendingRestore).toEqual({ anyoneSignIn: true });
+  expect(loadLive(host, dir)?.pendingRestore).toEqual({ signIn: "anyone" });
 });
 
 test("a goto the browser aborts before any answer (Firefox's NS_ERROR_ABORT) is tried once more, and the check's line says so", async () => {

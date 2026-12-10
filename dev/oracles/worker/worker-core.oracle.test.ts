@@ -600,7 +600,7 @@ async function runD1(c: D1Case): Promise<D1Obs> {
     () => "refused" as const
   );
 
-  // Callbacks: changed (public_sharing & anyone_sign_in), permissionsChanged (share -> non-empty, unshare -> empty), news
+  // Callbacks: changed (public_sharing & sign_in), permissionsChanged (share -> non-empty, unshare -> empty), news
 
   await dir.config.set(root, "public_sharing", true);
   // (An admin gives bob access, as the Access page does: a share goes only to someone who may sign in.)
@@ -642,7 +642,7 @@ async function runD1(c: D1Case): Promise<D1Obs> {
   await viewSignedOut();
   await dir.config.set(root, "feedback", !(await dir.config.get("feedback")));
   await viewSignedOut();
-  await dir.config.set(root, "anyone_sign_in", true);
+  await dir.config.set(root, "sign_in", "anyone");
   await viewSignedOut();
   await dir.config.set(root, "public_sharing", false);
   await viewSignedOut();

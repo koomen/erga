@@ -1,16 +1,17 @@
 // Whom a share goes to (Directory.share): what someone typed in the Share box, or an agent gave as share_document's
 // login. People type an email as often as a username:
 //
-//   a username   its account, when it may sign in (the access rules).
+//   a username   its account, when it may sign in (the rule that is set: Directory.maySignIn).
 //   an email     the account whose sign-in verified that address (the emails table); else, when the address may join
-//                at its first sign-in (open sign-in, a Workspace rule for its domain, an admin added it: people.ts),
+//                at its first sign-in (anyone signs in; the group is a Workspace with its domain; an admin listed it: people.ts),
 //                the address itself. Such a share waits under the address, and its account takes it at the first
 //                sign-in that verifies the address (Directory.claimShares).
 //
 // Anyone else doesn't have access to this server yet: the refusal says so, and to an admin it offers to let them in
-// (`offer`: the Share box's button; `add`: what it does), as the Access page's Add user does, and then to share.
+// (`offer`: the Share box's button; `add`: what it does), as the Access page's Add user does, and then to share: while
+// the listed people are who signs in (with a group, only its members do, and no list lets someone else in).
 
-import { ANYONE } from "./model.ts";
+import { isPerson } from "./model.ts";
 import type { Directory } from "./directory.ts";
 import { EMAIL, LOGIN } from "./people.ts";
 import { groupOf } from "./access.ts";
@@ -23,7 +24,7 @@ import { providerName, SIGN_IN_PROVIDERS } from "../../shared/sign-in.ts";
  */
 export async function sharee(dir: Directory, typed: string, giving: boolean, who: Actor | null = null, add = false): Promise<string> {
   const t = typed.trim().toLowerCase().replace(/^@/, "");
-  if (t == ANYONE) return t;
+  if (!isPerson(t)) return t;
   const email = EMAIL.test(t);
   if (!email && !LOGIN.test(t))
     throw new NotAllowed({ message: `"${t}" isn't a username or an email address (or "*" for anyone with the link).` });
@@ -36,6 +37,9 @@ export async function sharee(dir: Directory, typed: string, giving: boolean, who
     throw new NotAllowed({
       message: `There's no user ${t} on this server: a username comes at the first sign-in. Share it with their email address instead.`,
     });
+  const lacks = `${t} doesn't have access to this Erga server yet.`;
+  // Only the group's members sign in: a place on the people's list would let nobody in.
+  if ((await dir.signIn()) == "group") throw new NotAllowed({ message: `${lacks} Only the members of this server's group can sign in.` });
   // An account gets access; an address waits as a person, by a sign-in that adds people by email.
   const by = user ? null : dir.providers.find((p) => SIGN_IN_PROVIDERS[p]?.handle == "email");
   if (add && who) {
@@ -44,7 +48,6 @@ export async function sharee(dir: Directory, typed: string, giving: boolean, who
     else throw new NotAllowed({ message: byLogin(dir, t) });
     return login ?? t;
   }
-  const lacks = `${t} doesn't have access to this Erga server yet.`;
   if (!who || !(await dir.users.actsAsAdmin(who)))
     throw new NotAllowed({ message: `${lacks} Ask an admin to add them, then share it again.` });
   if (!user && !by) throw new NotAllowed({ message: `${lacks} ${byLogin(dir, t)}` });
@@ -64,13 +67,18 @@ async function accountOf(dir: Directory, email: string): Promise<string | null> 
   return logins[0] ?? null;
 }
 
-/** Whether everyone may sign in: open sign-in or single sign-on, or local development while the rules are as a server starts. */
+/** Whether everyone may sign in: the rule is anyone (or single sign-on), or local development while the rules are as a server starts. */
 async function everyone(dir: Directory): Promise<boolean> {
-  return (await dir.anyoneSignIn()) || (dir.local && (await dir.defaultRules()));
+  return (await dir.signIn()) == "anyone" || (dir.local && (await dir.defaultRules()));
 }
 
-/** Whether someone with no account yet, by this address, may join at their first sign-in: an admin added them, or a Workspace rule for its domain. */
+/**
+ * Whether someone with no account yet, by this address, may join at their first sign-in (Directory.joining): an admin
+ * added them as an admin; else by the rule that is set: an admin listed them (people), or the group is a Workspace
+ * with its domain (group).
+ */
 async function joins(dir: Directory, email: string): Promise<boolean> {
-  if (await dir.people.waits(email)) return true;
-  return dir.rules.matches({ groups: [groupOf("workspace", email.slice(email.lastIndexOf("@") + 1))] });
+  const people = (await dir.signIn()) == "people";
+  if (await dir.people.waits(email, !people)) return true;
+  return !people && dir.rules.matches({ groups: [groupOf("workspace", email.slice(email.lastIndexOf("@") + 1))] });
 }

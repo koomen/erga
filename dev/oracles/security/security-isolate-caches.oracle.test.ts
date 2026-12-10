@@ -66,7 +66,12 @@ const OpSchema = Schema.Union([
 ]);
 
 const CacheHistorySchema = Schema.Struct({
-  initRole: Schema.Literals(["admin", "user", "group"]),
+  /**
+   * How alice starts. "admin" and "user" (a listed user): only the listed people sign in. "group" and
+   * "listed-outside-group": only the one group's members sign in, and she is its member and not listed, or listed and
+   * not its member.
+   */
+  initRole: Schema.Literals(["admin", "user", "group", "listed-outside-group"]),
   initDocRole: Schema.NullOr(Schema.Literals(["editor", "commenter", "viewer"])),
   initPublic: Schema.Boolean,
   bearerAdminScope: Schema.Boolean,
@@ -84,8 +89,12 @@ interface TruthState {
   now: number;
   exists: boolean;
   role: "admin" | "user";
+  /** On the list of people (users.access). */
   access: boolean;
-  hasGroupRule: boolean;
+  /** The one sign-in rule that is set. */
+  rule: "people" | "group";
+  /** Her provider says she is in the one group. */
+  inGroup: boolean;
   ended: number;
   cookieIssuedAt: number;
   aliceDocRole: "editor" | "commenter" | "viewer" | null;
@@ -97,8 +106,9 @@ interface TruthState {
   dirKnownAt: Record<Iso, number | null>;
 }
 
+/** Only the one rule that is set lets a user in: the list under `people`, the group under `group`. An admin always is. */
 function truthAllowed(s: TruthState): boolean {
-  return s.exists && (s.role == "admin" || s.access || s.hasGroupRule);
+  return s.exists && (s.role == "admin" || (s.rule == "group" ? s.inGroup : s.access));
 }
 
 const DOC_ROLE_RANK = { viewer: 1, commenter: 2, editor: 3 } as const;
@@ -133,9 +143,10 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
     // Seed initial DB state through a separate setup Directory so both isolates A and B start genuinely cold.
     const setupDir = new Directory(rawSql, { admins: ["root"], defaults: { public_sharing: true } });
     await setupDir.users.add(ROOT, "ada", { role: "admin" });
-    if (plan.initRole == "group") {
-      await setupDir.rules.add(ROOT, { kind: "workspace", value: "example.com" });
-      await setupDir.users.add(ROOT, "alice", { role: "user", access: false });
+    if (plan.initRole == "group" || plan.initRole == "listed-outside-group") {
+      await setupDir.rules.set(ROOT, { kind: "workspace", value: "example.com" });
+      await setupDir.setSignIn(ROOT, "group");
+      await setupDir.users.add(ROOT, "alice", { role: "user", access: plan.initRole != "group" });
     } else {
       await setupDir.users.add(ROOT, "alice", { role: plan.initRole, access: plan.initRole == "user" });
     }
@@ -146,7 +157,17 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
     );
     const { doc } = await setupDir.add({ id: DOC_ID, owner: "ada", title: "Oracle Doc", created: 1, expires: null });
     await setupDir.add({ id: HOME_DOC_ID, owner: HOME_OWNER, title: "Home", created: 1, expires: null });
-    if (plan.initDocRole) await setupDir.share(ADA, doc.id, "alice", plan.initDocRole);
+    // A share with a person whom the one rule does not admit is refused (whyNoShare): she starts with no role then.
+    let initDocRole = plan.initDocRole;
+    if (plan.initDocRole) {
+      const refused = await setupDir.share(ADA, doc.id, "alice", plan.initDocRole).then(
+        () => false,
+        () => true
+      );
+      if (refused != (plan.initRole == "listed-outside-group"))
+        throw new Error(`a share with alice (${plan.initRole}) was ${refused ? "refused" : "made"}`);
+      if (refused) initDocRole = null;
+    }
     if (plan.initPublic) await setupDir.share(ADA, doc.id, "*", "viewer");
 
     // Two independent Directory instances sharing one SQLite DB (simulates two Worker isolates on one D1).
@@ -224,11 +245,12 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
       now,
       exists: true,
       role: plan.initRole == "admin" ? "admin" : "user",
-      access: plan.initRole == "user",
-      hasGroupRule: plan.initRole == "group",
+      access: plan.initRole == "user" || plan.initRole == "listed-outside-group",
+      rule: plan.initRole == "group" || plan.initRole == "listed-outside-group" ? "group" : "people",
+      inGroup: plan.initRole == "group",
       ended: 0,
       cookieIssuedAt: now,
-      aliceDocRole: plan.initDocRole,
+      aliceDocRole: initDocRole,
       anyoneDocRole: plan.initPublic ? "viewer" : null,
       grantActive: true,
       bearerCache: { A: null, B: null },
@@ -266,7 +288,7 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
         if (!truth.exists) continue;
         now += 1;
         truth.now = now;
-        // Her own access taken away: without a group rule or Anyone can sign in, she may not sign in.
+        // Taken off the list, as a user: she signs in only if the rule is the group and she is in it.
         await dirs[op.iso].users.add(ROOT, "alice", { access: false });
         truth.role = "user";
         truth.access = false;
@@ -401,8 +423,9 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
         // Whether she may sign in, as this isolate says now (after the request's own read, outside its budget).
         const may = await dirs[op.iso].users.allowed("alice");
         refreshIsoBearerCache(op.iso);
-        const directAllowed = truth.exists && (truth.role == "admin" || truth.access);
-        const groupOnlyAllowed = truth.exists && !directAllowed && truth.hasGroupRule;
+        // Admitted with no read of the group (an admin; a listed user under `people`), or by the group alone.
+        const directAllowed = truth.exists && (truth.role == "admin" || (truth.rule == "people" && truth.access));
+        const groupOnlyAllowed = truth.exists && !directAllowed && truth.rule == "group" && truth.inGroup;
         if (groupOnlyAllowed) {
           if (
             prevDirAt == null ||
@@ -612,7 +635,7 @@ defineOracle<CacheHistory, CacheHistory, null>({
   law: {
     id: "security.isolate-caches.law",
     statement:
-      "Across two independent isolates sharing one database, no cookie, SSO, public file, direct /d/<id>/doc/*, or revoked-grant request after a role taken away, role demotion, unsharing, or sign-out is admitted with the old verdict; on /d/<id>/doc/* a signed-in person gets the higher of their own document role and '*'s role (viewer, commenter, or editor); forwardedAs strips forged x-erga-checked, x-erga-who, x-erga-access, and x-erga-shares so a signed-in person without a role gets no file; only an active bearer grant may observe a cached Users.known verdict within its documented <10 s window, and never after 10 s (a fresh Users.get read evicts Directory.known so it cannot outlive Users.known).",
+      "Across two independent isolates sharing one database, no cookie, SSO, public file, direct /d/<id>/doc/*, or revoked-grant request after a role taken away, role demotion, unsharing, or sign-out is admitted with the old verdict; only the one sign-in rule that is set admits a user on either isolate (the list under 'people'; the group under 'group', where a listed person outside it is refused and only as an admin comes in); on /d/<id>/doc/* a signed-in person gets the higher of their own document role and '*'s role (viewer, commenter, or editor); forwardedAs strips forged x-erga-checked, x-erga-who, x-erga-access, and x-erga-shares so a signed-in person without a role gets no file; only an active bearer grant may observe a cached Users.known verdict within its documented <10 s window, and never after 10 s (a fresh Users.get read evicts Directory.known so it cannot outlive Users.known).",
     authority:
       "server/directory/users.ts, server/directory/identities.ts, server/directory/directory.ts, server/documents/pages-origin.ts, server/documents/routes.ts, server/identity/admit.ts",
   },
@@ -658,7 +681,7 @@ defineOracle<CacheHistory, CacheHistory, null>({
           initPublic: false,
           bearerAdminScope: false,
           ops: [
-            // Cold read on A populates Users.known + Directory.known (via group rule).
+            // Cold read on A populates Users.known + Directory.known (via the group).
             { t: "reqSso", iso: "A" },
             // Second read on A (unchanged group user) must hit Directory.known in <=1 SQL read (kills rememberRow always-evict).
             { t: "reqSso", iso: "A" },
@@ -672,6 +695,37 @@ defineOracle<CacheHistory, CacheHistory, null>({
             { t: "reqSso", iso: "A" },
             { t: "deleteUserRow" },
             { t: "reqSso", iso: "A" },
+          ],
+        },
+      },
+      {
+        name: "listed-outside-the-group-is-refused-on-both-isolates-and-comes-in-only-as-an-admin",
+        enters: ["demoted", "ttl-expired"],
+        history: {
+          initRole: "listed-outside-group",
+          initDocRole: "viewer",
+          initPublic: false,
+          bearerAdminScope: true,
+          ops: [
+            // Listed, and the rule is the group: her place on the list lets her in nowhere.
+            { t: "reqSso", iso: "A" },
+            { t: "reqCookie", iso: "B" },
+            { t: "reqBearer", iso: "A" },
+            { t: "reqBearer", iso: "B" },
+            // An admin always signs in: made one on B, she is in on A at 0 ms.
+            { t: "setRole", iso: "B", role: "admin" },
+            { t: "reqSso", iso: "A" },
+            { t: "reqCookie", iso: "A" },
+            // A user again on B (listed again): refused on A at 0 ms, and her grant after its window at the latest.
+            { t: "setRole", iso: "B", role: "user" },
+            { t: "reqSso", iso: "A" },
+            { t: "reqCookie", iso: "B" },
+            { t: "tick", ms: 10_500 },
+            { t: "reqBearer", iso: "A" },
+            { t: "reqBearer", iso: "B" },
+            // Taken off the list too: nothing changes, the group decides.
+            { t: "clearRole", iso: "A" },
+            { t: "reqSso", iso: "B" },
           ],
         },
       },

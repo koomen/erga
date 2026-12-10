@@ -39,13 +39,14 @@
 // and the host reads them afresh when it has none, or an old copy.
 
 import * as Effect from "effect/Effect";
-import { ServerConfig } from "./settings.ts";
-import { AccessRules, type Facts } from "./access.ts";
+import { ServerConfig, type SignInRule } from "./settings.ts";
+import { AccessRules, SIGN_IN_KEY, type Facts } from "./access.ts";
 import { type AccountLookup, People, type Person, personHandle } from "./people.ts";
 import { type Actor, NotAllowed, NotFound, type User, type UserRole, Users } from "./users.ts";
 
 import { Credentials, PersonKeys, type KeyCheck } from "./api-keys.ts";
 import { PageLlm } from "./page-llm.ts";
+import { Links } from "./links.ts";
 import { Deploys } from "./deploys.ts";
 import { Feedback } from "./feedback.ts";
 import { Activity } from "./activity.ts";
@@ -64,6 +65,8 @@ import {
   type DocRow,
   fromRow,
   idShaped,
+  isPerson,
+  LINK,
   NO_LINK_SHARING,
   type NewDoc,
   type News,
@@ -110,6 +113,8 @@ export class Directory {
   readonly personKeys: PersonKeys;
   /** The Document LLM API (a document's script calls a model as its viewer): each document's setting, and the log of the calls. */
   readonly pageLlm: PageLlm;
+  /** Each document's share link, and who holds it. */
+  readonly links: Links;
   /** The feedback people sent, and the status of each. */
   readonly feedback: Feedback;
   /** The instance's deploys and rollbacks, and what it and its deployer tell each other (the Deploy page). */
@@ -118,7 +123,7 @@ export class Directory {
   readonly activity: Activity;
   /** How each account signs in (its GitHub and Google identities), and usernames. */
   readonly identities: Identities;
-  /** Who may use the server, by group: the access rules (the Access page). */
+  /** Who may use the server, by group: the one group (the Access page). */
   readonly rules: AccessRules;
   /** The people an admin added before their first sign-in (the Access page). */
   readonly people: People;
@@ -175,7 +180,7 @@ export class Directory {
     this.providers = opts.providers ?? [];
     this.sso = this.providers.includes(SSO);
     this.lookup = opts.lookup ?? null;
-    // A user's own access, the group rules, open sign-in or SSO decide who may sign in (Users.allowed, Users.signedIn).
+    // The one rule that is set (anyone, the group, the listed people) or SSO decides who may sign in (Users.allowed, Users.signedIn).
     this.users.gate = (user, opts) => this.maySignIn(user, opts);
     this.users.accessChanged = (login) => {
       if (login) this.known.delete(login.toLowerCase());
@@ -185,6 +190,7 @@ export class Directory {
     this.credentials = new Credentials(sql, this.users, opts.credentialSecret ?? null, opts.fallback, opts.keyCheck);
     this.personKeys = new PersonKeys(sql, opts.credentialSecret ?? null, opts.keyCheck);
     this.pageLlm = new PageLlm(sql);
+    this.links = new Links(sql, opts.credentialSecret);
     this.feedback = new Feedback(sql, this.users);
     this.deploys = new Deploys(sql, this.users);
     this.activity = new Activity(sql, this.users);
@@ -192,11 +198,15 @@ export class Directory {
       locked: opts.locked,
       defaults: opts.defaults,
       changed: async (key) => {
-        if (key == "anyone_sign_in") this.rules.forget();
+        if (key == "sign_in") this.rules.forget();
+        // Users may share by link no more: every link goes, so turning it on again brings none back.
+        if (key == "public_sharing" && !(await this.sharing()))
+          for (const id of await this.links.allGone()) await this.tell(id, await this.permissions(id));
         await opts.changed?.(key);
-        await this.adminChanged([`setting:${key}`]);
+        await this.adminChanged([`setting:${key}`, ...(key == "sign_in" ? [SIGN_IN_KEY] : [])]);
       },
     });
+    this.identities.signInRead = (stored) => this.config.remember("sign_in", stored);
   }
 
   /**
@@ -311,18 +321,24 @@ export class Directory {
          UNION ALL SELECT d.*, 2 AS via FROM slug_history h JOIN documents d ON d.id = h.doc_id WHERE h.owner = ?1 AND h.slug = ?2
          ORDER BY via LIMIT 1`;
     const login = who.login.toLowerCase();
-    const [row] = await this.sql.all<Row & { own: Role | null; anyone: Role | null }>(
+    const [row] = await this.sql.all<Row & Record<"own" | "anyone" | "link", Role | null>>(
       `SELECT x.*, (SELECT p.role FROM permissions p WHERE p.doc_id = x.id AND p.login = ?3) AS own,
-         (SELECT p.role FROM permissions p WHERE p.doc_id = x.id AND p.login = ?4) AS anyone
+         (SELECT p.role FROM permissions p WHERE p.doc_id = x.id AND p.login = ?4) AS anyone,
+         (SELECT p.role FROM permissions p WHERE p.doc_id = x.id AND p.login = ?5) AS link
        FROM (${found}) x`,
       ownerLow,
       segment.toLowerCase(),
       login,
-      ANYONE
+      ANYONE,
+      LINK
     );
     if (!row) return null;
     const doc = fromRow(row);
-    const permissions = [...(row.own ? [{ login, role: row.own }] : []), ...(row.anyone ? [{ login: ANYONE, role: row.anyone }] : [])];
+    const permissions = [
+      { login, role: row.own },
+      { login: ANYONE, role: row.anyone },
+      { login: LINK, role: row.link },
+    ].filter((p): p is { login: string; role: Role } => p.role != null);
     return { doc, role: await this.decide(who, doc, permissions) };
   }
 
@@ -581,6 +597,7 @@ export class Directory {
     await this.sql.batch([
       ["DELETE FROM slug_history WHERE doc_id = ?1", id],
       ["DELETE FROM permissions WHERE doc_id = ?1", id],
+      ...this.links.gone(id),
       ["DELETE FROM documents WHERE id = ?1", id],
     ]);
     // Nobody may do anything with it now: whatever was decided about it goes.
@@ -599,25 +616,26 @@ export class Directory {
   }
 
   /**
-   * What someone may do with a document, as a role: the better of their own
-   * permission and anyone's ("*"). A document token's
+   * What someone may do with a document, as a role: the best of their own
+   * permission, anyone's ("*") and the share link's, if they hold it. A document token's
    * person (`onlyDoc`) has nothing on any other document. Null: nothing at all.
    */
   async access(who: Who | null, doc: { id: string; owner: string }): Promise<Role | null> {
     if (!who || (who.onlyDoc != null && who.onlyDoc != doc.id)) return this.decide(who, doc, []);
     const rows = await this.sql.all<{ login: string; role: Role }>(
-      "SELECT login, role FROM permissions WHERE doc_id = ?1 AND login IN (?2, ?3)",
+      "SELECT login, role FROM permissions WHERE doc_id = ?1 AND login IN (?2, ?3, ?4)",
       doc.id,
       who.login.toLowerCase(),
-      ANYONE
+      ANYONE,
+      LINK
     );
     return this.decide(who, doc, rows);
   }
 
   /**
    * `access`'s rule, on permissions already at hand (`access` reads them here; a document's host keeps a copy:
-   * document/life/document.ts). Only the default homepage's rule may ask the database (homeRole: its users, remembered a
-   * few seconds).
+   * document/life/document.ts). Only two rules may ask the database: the default homepage's (homeRole: its users,
+   * remembered a few seconds), and the share link's, where it would give more: whether `who` holds it (Links.holds).
    */
   async decide(
     who: Who | null,
@@ -627,25 +645,28 @@ export class Directory {
     if (!who) return null;
     if (who.onlyDoc != null && who.onlyDoc != doc.id) return null;
     const login = who.login.toLowerCase();
-    // Anyone's permission counts only while users may share with anyone with the link (asked only where there is one).
-    const link = permissions.some((p) => p.login == ANYONE) && (await this.sharing());
-    const best = permissions.reduce<Role | null>(
-      (b, p) => ((p.login != login && !(link && p.login == ANYONE)) || (b && RANK[b] >= RANK[p.role]) ? b : p.role),
-      null
-    );
+    // Anyone's permission and the share link's count only while users may share by link (asked only where there is one).
+    const shared = permissions.some((p) => !isPerson(p.login)) && (await this.sharing());
+    const top = (roles: Role[]) => roles.sort((a, b) => RANK[b] - RANK[a])[0] ?? null;
+    const mine = permissions.filter((p) => p.login == login || (shared && p.login == ANYONE)).map((p) => p.role);
+    const own = top(mine);
+    // The share link's role, for who holds it: asked only where it would give them more.
+    const link = shared ? permissions.filter((p) => p.login == LINK).map((p) => p.role) : [];
+    const most = top([...mine, ...link]);
+    const best = most != own && (await this.links.holds(doc.id, login)) ? most : own;
     // The owner as the permissions say: a host's copy of its owner is the one it was made with, and on a server older
     // than /_home, the default homepage was an admin's document first, so its host still names that admin.
     const owner = permissions.find((p) => p.role == "owner")?.login ?? doc.owner;
     return this.homeRole(who, { owner }, best);
   }
 
-  // ------------------------------------------------------------ the access rules (server/directory/access.ts)
+  // ------------------------------------------------------------ who can sign in (the group: server/directory/access.ts)
 
-  private known = new Map<string, { may: boolean; at: number; version: number }>();
+  private known = new Map<string, { may: boolean; rule: SignInRule; at: number; version: number }>();
 
-  /** Whether anyone on an enabled sign-in provider may sign in as a user (always true with single sign-on). */
-  async anyoneSignIn(opts?: { fresh?: boolean }): Promise<boolean> {
-    return this.sso || this.config.get("anyone_sign_in", opts);
+  /** Who can sign in as a user: the one rule (the setting sign_in). With single sign-on the provider decides: anyone it admits. */
+  async signIn(opts?: { fresh?: boolean }): Promise<SignInRule> {
+    return this.sso ? "anyone" : this.config.get("sign_in", opts);
   }
 
   /** Whether users may share a document with anyone with the link now: else no such share is made, and none made before counts. */
@@ -653,11 +674,16 @@ export class Directory {
     return this.config.get("public_sharing", opts);
   }
 
-  /** Turns open sign-in on or off (OAuth servers only: with single sign-on, the provider decides who is in). */
-  async setAnyoneSignIn(by: Actor, on: boolean): Promise<boolean> {
-    await this.users.mustAdmin(by);
+  /** Refuses with single sign-on: the provider decides who is in, so the server's own rule and its group don't change. */
+  ownsSignIn(): void {
     if (this.sso) throw new NotAllowed({ message: "With single sign-on, the organization's sign-in decides who is in." });
-    return (await this.config.set(by, "anyone_sign_in", on)).value as boolean;
+  }
+
+  /** Sets who can sign in (OAuth servers only: ownsSignIn). */
+  async setSignIn(by: Actor, rule: SignInRule): Promise<SignInRule> {
+    await this.users.mustAdmin(by);
+    this.ownsSignIn();
+    return (await this.config.set(by, "sign_in", rule)).value as SignInRule;
   }
 
   /** Turns public sharing on or off. */
@@ -667,19 +693,27 @@ export class Directory {
   }
 
   /**
-   * Whether an account may sign in now: always for admins, users with explicit access, and under single sign-on;
-   * otherwise iff open sign-in is on or a group rule matches its groups (remembered a few seconds; `fresh: true` bypasses caches).
+   * Whether an account may sign in now: always for admins and under single sign-on; otherwise by the one rule that is
+   * set (sign_in): anyone; the group's members only; or the listed people only (users.access). No rule but the one set
+   * lets a user in (remembered a few seconds; `fresh: true` bypasses caches).
    */
   async maySignIn(user: User, opts?: { fresh?: boolean }): Promise<boolean> {
-    if (user.role == "admin" || user.access || this.sso) return true;
+    if (user.role == "admin" || this.sso) return true;
+    // (The rule first: it comes with each request's identity (Identities.find), so another isolate's change of it counts at once.)
+    const rule = await this.signIn(opts);
     const had = this.known.get(user.login);
-    if (!opts?.fresh && had && had.version == this.rules.version && Date.now() - had.at < 10_000) return had.may;
+    if (!opts?.fresh && had && had.rule == rule && had.version == this.rules.version && Date.now() - had.at < 10_000) return had.may;
     const version = this.rules.version;
-    const [facts, open] = await Promise.all([this.factsOf(user.login), this.config.get("anyone_sign_in", opts), this.rules.all(opts)]);
-    const may = open || (await this.rules.matches(facts));
+    const may = rule == "anyone" || (rule == "people" ? user.access : await this.inGroup(user.login, opts));
     if (this.known.size > 10_000) this.known.clear();
-    this.known.set(user.login, { may, at: Date.now(), version });
+    this.known.set(user.login, { may, rule, at: Date.now(), version });
     return may;
+  }
+
+  /** Whether the group has an account, by the groups its sign-ins said it is in (both read at once). */
+  private async inGroup(login: string, opts?: { fresh?: boolean }): Promise<boolean> {
+    const [facts] = await Promise.all([this.factsOf(login), this.rules.all(opts)]);
+    return this.rules.matches(facts);
   }
 
   /** Forgets what was remembered of an account's access: a sign-in just recorded what its provider vouches for now. */
@@ -687,12 +721,12 @@ export class Directory {
     this.known.delete(login.toLowerCase());
   }
 
-  /** What the group rules read of an account: the groups its providers said it is in, at its last sign-in. */
+  /** What the group reads of an account: the groups its providers said it is in, at its last sign-in. */
   async factsOf(login: string): Promise<Facts> {
     return { groups: (await this.identities.of(login)).flatMap((i) => i.groups) };
   }
 
-  /** What the group rules read of someone with no account yet, from what their provider vouched for. */
+  /** What the group reads of someone with no account yet, from what their provider vouched for. */
   factsOfVouched(v: Vouched): Facts {
     return { groups: v.groups ?? [] };
   }
@@ -700,7 +734,7 @@ export class Directory {
   /**
    * Adds a user by their provider account, with a role (the Access page's Add user): a login (the provider's id for it
    * found now; refused when the provider has no such account) or an email. An account that signs in with it already
-   * gets the role; anyone else waits for their first sign-in (people.ts). A bootstrap admin is an admin already:
+   * gets the role (an admin is not made a user so: refused); anyone else waits for their first sign-in (people.ts). A bootstrap admin is an admin already:
    * `note` says so, and nothing changes.
    */
   async addUser(
@@ -731,10 +765,12 @@ export class Directory {
     return { person: await this.people.add(by, { provider, handle, subject: null }, role) };
   }
 
-  /** Gives a user that role, or says they have it already (an admin). */
+  /** Gives a user that role. An admin stays one: asked as an admin, they are one already; as a user, it is refused. */
   private async roleOfUser(by: Actor, login: string, role: UserRole): Promise<{ user: User; note?: string }> {
     const user = await this.users.get(login);
     if (user?.role == "admin" && role == "admin") return { user, note: `${login} is already an admin.` };
+    if (user?.role == "admin")
+      throw new NotAllowed({ message: `${login} is an admin, who can always sign in. To make them a user, remove them from Admins.` });
     return { user: await this.users.setRole(by, login, role) };
   }
 
@@ -749,23 +785,43 @@ export class Directory {
     );
   }
 
-  /** Whether the rules are as a server starts: no group's rule, and open sign-in is off. */
+  /** Whether the rules are as a server starts: only listed people sign in, and no group is set. */
   async defaultRules(): Promise<boolean> {
-    const [rules, open] = await Promise.all([this.rules.all(), this.anyoneSignIn()]);
-    return !rules.length && !open;
+    const [rules, rule] = await Promise.all([this.rules.all(), this.signIn()]);
+    return !rules.length && rule == "people";
   }
 
   /**
-   * What someone with no account yet gets at their first sign-in: the role an admin added them with (`person`), and
-   * whether that, a group rule, open sign-in or single sign-on lets them in at all.
+   * What someone with no account yet gets at their first sign-in: whether they come in at all (an admin always, and a
+   * user by the one rule that is set: maySignIn), and the role an admin added them with (`person`). The person is
+   * theirs only where it lets them in: a listed user whom the group refuses keeps waiting, for any account.
    */
   async joining(v: Vouched): Promise<{ may: boolean; person: Person | null }> {
-    const [person, groups, open] = await Promise.all([
-      this.people.match(v),
-      this.rules.matches(this.factsOfVouched(v)),
-      this.anyoneSignIn(),
-    ]);
-    return { may: !!person || groups || open, person };
+    const [waits, rule] = await Promise.all([this.people.waiting(v), this.signIn()]);
+    const open = rule == "anyone" || (rule == "group" && (await this.rules.matches(this.factsOfVouched(v))));
+    const person = waits && (open || rule == "people" || waits.role == "admin") ? await this.people.match(v) : null;
+    return { may: open || !!person, person };
+  }
+
+  /**
+   * An account signed in, and its provider verifies an address that an admin added someone by: the invite is that
+   * account's, as a new account's would be (joining). Its role is the account's from now on (an admin stays one), and
+   * the wait ends. Where the rule refuses them, the invite waits on.
+   */
+  async invited(login: string, v: Vouched): Promise<void> {
+    const { person } = await this.joining(v);
+    if (!person) return;
+    await this.sql.run(
+      person.role == "admin"
+        ? "UPDATE users SET role = 'admin' WHERE login = ?1"
+        : `UPDATE users SET access = 'user', added_by = (SELECT added_by FROM people WHERE id = ?2),
+            added_via = (SELECT added_via FROM people WHERE id = ?2) WHERE login = ?1`,
+      ...(person.role == "admin" ? [login] : [login, person.id])
+    );
+    await this.people.signedIn(v);
+    this.users.forget(login);
+    this.users.accessChanged(login);
+    await this.users.pagesChanged([`user:${login}`]);
   }
 
   /** Whether someone with no account yet may make one at their first sign-in. */
@@ -804,14 +860,15 @@ export class Directory {
   }
 
   /**
-   * Gives someone (by username or email: sharee.ts; "*": anyone who has the link; signed out, they view it only) a
+   * Gives someone (by username or email: sharee.ts; "*": anyone who has the address; signed out, they view it only;
+   * "/s": whoever opens its share link signed in, links.ts; `reset`: a new link in its place) a
    * role on a document, or takes theirs away (null), as `who`, whom `may` must allow
    * to share it. The owner's own permission can't be changed. A share with
    * anyone is refused while users may not share so (sharing); one made before
    * stays, and counts for nothing until they may again. `add`: an admin lets them sign in first. Returns everyone's
    * permissions now.
    */
-  async share(who: Who, id: string, typed: string, role: Grant | null, o: { add?: boolean } = {}): Promise<Permission[]> {
+  async share(who: Who, id: string, typed: string, role: Grant | null, o: { add?: boolean; reset?: boolean } = {}): Promise<Permission[]> {
     const doc = await this.get(id);
     if (!doc) throw new NotFound({ message: "There's no such document." });
     if (!(await this.may(who, "share", doc))) throw new NotAllowed({ message: "Only its owner can share a document." });
@@ -819,8 +876,14 @@ export class Directory {
     // A person: by username or email, only one who may sign in (sharee.ts). A share made before stays: sign-in checks them anyway.
     const login = await sharee(this, typed, role != null, who, !!o.add);
     if (login == doc.owner) throw new NotAllowed({ message: "The owner's own permission can't be changed." });
-    if (login == ANYONE && role != null && !(await this.sharing())) throw new NotAllowed({ message: NO_LINK_SHARING });
-    if (role == null) await this.sql.run("DELETE FROM permissions WHERE doc_id = ?1 AND login = ?2", id, login);
+    if (!isPerson(login) && role != null && !(await this.sharing())) throw new NotAllowed({ message: NO_LINK_SHARING });
+    // The link itself: there with its role, new with `reset`, gone with it.
+    if (login == LINK && role != null) await this.links.make(id, !!o.reset);
+    if (role == null)
+      await this.sql.batch([
+        ["DELETE FROM permissions WHERE doc_id = ?1 AND login = ?2", id, login],
+        ...(login == LINK ? this.links.gone(id) : []),
+      ]);
     else
       await this.sql.run(
         `INSERT INTO permissions (doc_id, login, role, granted, granted_by, granted_via) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
@@ -833,11 +896,23 @@ export class Directory {
         who.via ?? null
       );
     // The person's request for access, if they asked: answered (requests.ts).
-    if (login != ANYONE) await this.requests.answered(id, login, role != null);
+    await this.requests.answered(id, login, role != null);
     const now = await this.permissions(id);
     await this.tell(id, now);
     await this.docChanged(id, [login]);
     return now;
+  }
+
+  /**
+   * `who` opens a share link (links.ts), and holds it from now: the link's role is theirs at the document's own
+   * address. The document; null: no such link.
+   */
+  async openLink(who: Who, token: string): Promise<DocRow | null> {
+    const at = await this.links.open(token, who.login);
+    if (!at) return null;
+    // What was decided about them and this document a moment ago no longer holds.
+    if (!at.held) await this.tell(at.id, await this.permissions(at.id));
+    return this.get(at.id);
   }
 
   /**
@@ -863,15 +938,15 @@ export class Directory {
   /** Who has a permission of their own on a document: whose lists show it ("*" has no list). */
   private async readers(id: string): Promise<string[]> {
     if (!this.news) return [];
-    return (await this.sql.all<{ login: string }>("SELECT login FROM permissions WHERE doc_id = ?1 AND login != ?2", id, ANYONE)).map(
-      (r) => r.login
-    );
+    return (await this.sql.all<{ login: string }>("SELECT login FROM permissions WHERE doc_id = ?1", id))
+      .map((r) => r.login)
+      .filter(isPerson);
   }
 
   /** Document `id`'s row changed (or went): the lists that show it hear, and `also`, who just lost it. A failure is logged. */
   private async docChanged(id: string, also: string[] = []): Promise<void> {
     if (!this.news) return;
-    const to = [...new Set([...(await this.readers(id)), ...also])].filter((l) => l != ANYONE);
+    const to = [...new Set([...(await this.readers(id)), ...also])].filter(isPerson);
     await this.publish([{ key: `doc:${id}`, to }]);
   }
 
@@ -881,10 +956,9 @@ export class Directory {
    */
   private async adminChanged(keys: string[]): Promise<void> {
     if (!this.news) return;
-    // How a new account gets its username depends on the providers that are on, the group rules and anyone_sign_in
+    // How a new account gets its username depends on the providers that are on, and on who can sign in
     // (server/identity/usernames.ts): its row on the Sign-in page says so again.
-    if (keys.some((k) => k.startsWith("auth:") || k.startsWith("rule:") || k == "setting:anyone_sign_in"))
-      keys = [...keys, "setting:usernames"];
+    if (keys.some((k) => k.startsWith("auth:") || k == SIGN_IN_KEY)) keys = [...keys, "setting:usernames"];
     // The models' boxes on the Agents and models page (server/admin/agents.ts): the Document LLM API's row has a line
     // of boxes for each provider with a key, and each provider's row shows the agents' models.
     if (keys.some((k) => k.startsWith("apikey:"))) keys = [...keys, "setting:document_llm_models"];

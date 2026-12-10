@@ -114,10 +114,10 @@ export function makeHttpsApp(
   const blobs = new MemoryBlobs();
   const dir = new Directory(sql, {
     admins: ["root"],
-    defaults: { anyone_sign_in: false, public_sharing: false, delete_docs_after_hours: null },
+    defaults: { sign_in: "people", public_sharing: false, delete_docs_after_hours: null },
     providers: opts.signInMode == "gate" ? ["sso"] : ["github", "google"],
     changed: async (key) => {
-      if (key == "public_sharing" || key == "anyone_sign_in") forgetDecisions();
+      if (key == "public_sharing" || key == "sign_in") forgetDecisions();
     },
     permissionsChanged: async (id, permissions) => {
       forgetDecisions(id);

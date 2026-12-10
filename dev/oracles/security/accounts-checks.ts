@@ -222,7 +222,7 @@ export async function checkAccountsSecurityBoundaries(): Promise<void> {
     );
 
     // 2e. Auto-assign guard `name && name == outcome.suggestion` + `taken` hint vs non-taken reserved name
-    await dir.setAnyoneSignIn(ADMIN, true);
+    await dir.setSignIn(ADMIN, "anyone");
     await dir.config.set(ADMIN, "usernames", "github");
 
     // Case i: name is truthy & free ("freebird"), but suggest() returns a different name ("freebird-alt"):
@@ -440,7 +440,7 @@ export async function checkAccountsSecurityBoundaries(): Promise<void> {
     );
 
     // 3e. Revoking mayJoin while user is at /auth/username MUST block both GET (403 refusedPage) and POST (303, no account created)!
-    await dir.setAnyoneSignIn(ADMIN, false);
+    await dir.setSignIn(ADMIN, "people");
     const rRevokedGet = await runRoute(
       usernameStep,
       withCaller(new Request(`${ORIGIN}/auth/username`, { headers: { cookie: takenJoin } }), takenCaller),
@@ -470,8 +470,8 @@ export async function checkAccountsSecurityBoundaries(): Promise<void> {
       "POST /auth/username re-checks mayJoin and redirects 303 without creating account when revoked"
     );
 
-    // Re-enable anyoneSignIn and complete happy POST: verify Cache-Control: no-store & erga_join cleared
-    await dir.setAnyoneSignIn(ADMIN, true);
+    // Anyone signs in again, and the happy POST completes: verify Cache-Control: no-store & erga_join cleared
+    await dir.setSignIn(ADMIN, "anyone");
     const rHappyPost = await runRoute(
       usernameStep,
       withCaller(
@@ -543,8 +543,9 @@ export async function checkAccountsSecurityBoundaries(): Promise<void> {
     const sql = memory();
     const dir = new Directory(sql, { admins: ["koomen"], providers: ["github", "oidc"] });
     await dir.config.set(ADMIN, "usernames", "github");
-    // Require a github_org rule so ONLY a devSignIn that parses ?group=acme into github_org:acme is allowed to join!
-    await dir.rules.add(ADMIN, { kind: "github_org", value: "acme" });
+    // Only the group github_org:acme signs in, so ONLY a devSignIn that parses ?group=acme into github_org:acme is allowed to join!
+    await dir.rules.set(ADMIN, { kind: "github_org", value: "acme" });
+    await dir.setSignIn(ADMIN, "group");
     const platform = makePlatform(dir);
 
     // Missing provider / subject / handle -> 400 "Not enough" with exact guidance text
@@ -559,7 +560,7 @@ export async function checkAccountsSecurityBoundaries(): Promise<void> {
       );
     }
 
-    // Empty handle= is allowed past param check and reaches refusedPage (403 with subject ID) when rules reject
+    // Empty handle= is allowed past param check and reaches refusedPage (403 with subject ID) when the group has no such person
     const rEmptyHandle = await runRoute(
       devSignIn,
       new Request("http://localhost:4712/auth/dev?provider=github&subject=sub-empty&handle="),
@@ -570,7 +571,7 @@ export async function checkAccountsSecurityBoundaries(): Promise<void> {
       "devSignIn allows empty handle= and renders refusedPage with subject ID"
     );
 
-    // GitHub devSignIn with group=acme, email, picture, name -> matches github_org:acme rule and persists all fields!
+    // GitHub devSignIn with group=acme, email, picture, name -> is in the group github_org:acme and persists all fields!
     const pic = "https://avatars.githubusercontent.com/u/77";
     const rGh = await runRoute(
       devSignIn,
@@ -608,7 +609,7 @@ export async function checkAccountsSecurityBoundaries(): Promise<void> {
     );
 
     // OIDC provider (no info.groups.kind!) with group=ignored and no name= -> groups must be [] and name null!
-    await dir.setAnyoneSignIn(ADMIN, true);
+    await dir.setSignIn(ADMIN, "anyone");
     await dir.config.set(ADMIN, "usernames", "choose");
     const rOidc = await runRoute(
       devSignIn,
@@ -618,6 +619,88 @@ export async function checkAccountsSecurityBoundaries(): Promise<void> {
     check(
       rOidc.status === 302 && rOidc.headers.get("location") === "/auth/username",
       "devSignIn on provider without groups kind ignores group= and handles missing name="
+    );
+  }
+
+  // 6. Only the one rule that is set lets a person in, at a first sign-in and at each later one: an invite makes no
+  // account outside the group under `group` (an admin's does), the group's member makes none under `people`, and a
+  // change of the group or of the rule, or a place on the list taken away, refuses the next sign-in of an account.
+  {
+    const dir = new Directory(memory(), { admins: ["koomen"], providers: ["github", "google"] });
+    await dir.config.set(ADMIN, "usernames", "github");
+    const platform = makePlatform(dir);
+    const req = new Request(`${ORIGIN}/auth/callback`);
+    const gh = (handle: string, orgs: string[] = []): Vouched => ({
+      provider: "github",
+      subject: `s-${handle}`,
+      handle,
+      name: handle,
+      emails: [],
+      groups: orgs.map((o) => groupOf("github_org", o)),
+    });
+    /** "in", or the status of the page that refuses. */
+    const signIn = async (v: Vouched) => {
+      const end = await runOn(vouchedSignIn(platform, req, v, "/docs", {}), req, platform);
+      return "identity" in end ? "in" : toWeb(ended(end, req, "/docs")).status;
+    };
+    /** An account's role and whether it is on the list, or null with no account. */
+    const account = async (login: string) => {
+      const u = await dir.users.get(login, { fresh: true });
+      return u ? `${u.role}, ${u.access ? "listed" : "not listed"}` : null;
+    };
+    const ivy = await dir.people.add(ADMIN, { provider: "github", handle: "ivy", subject: "s-ivy" }, "user");
+    await dir.people.add(ADMIN, { provider: "github", handle: "amy", subject: "s-amy" }, "admin");
+    await dir.rules.set(ADMIN, { kind: "github_org", value: "acme" });
+    await dir.setSignIn(ADMIN, "group");
+    check(
+      (await signIn(gh("ivy"))) === 403 &&
+        (await signIn(gh("ivy", ["other"]))) === 403 &&
+        (await account("ivy")) === null &&
+        (await dir.people.get(ivy.id)) !== null,
+      "under `group` an invited user outside the group makes no account at their first sign-in, and their invite waits"
+    );
+    check(
+      (await signIn(gh("mel", ["acme"]))) === "in" && (await account("mel")) === "user, not listed",
+      "under `group` the group's member comes in, as a user who is not listed"
+    );
+    check((await signIn(gh("amy"))) === "in" && (await account("amy"))?.startsWith("admin"), "an invited admin joins outside the group");
+
+    await dir.rules.set(ADMIN, { kind: "github_org", value: "other" });
+    check(
+      (await signIn(gh("mel", ["acme"]))) === 403,
+      "another group in its place refuses the next sign-in of the group's member of before"
+    );
+    check(
+      (await signIn(gh("ivy", ["other"]))) === "in" && (await account("ivy")) === "user, listed",
+      "an invited user in the group joins, as a listed user"
+    );
+    await dir.rules.clear(ADMIN);
+    check(
+      (await signIn(gh("mel", ["acme"]))) === 403 && (await signIn(gh("ivy", ["other"]))) === 403 && (await signIn(gh("amy"))) === "in",
+      "under `group` with no group only admins sign in: neither the member of before nor a listed user"
+    );
+
+    await dir.rules.set(ADMIN, { kind: "github_org", value: "acme" });
+    await dir.setSignIn(ADMIN, "people");
+    check(
+      (await signIn(gh("ivy", ["other"]))) === "in" &&
+        (await signIn(gh("mel", ["acme"]))) === 403 &&
+        (await signIn(gh("sam", ["acme"]))) === 403 &&
+        (await account("sam")) === null,
+      "under `people` only the listed sign in: the group's member with an account is refused, and one with none makes none"
+    );
+    await dir.users.unlist(ADMIN, "ivy");
+    check(
+      (await signIn(gh("ivy", ["other"]))) === 403 && (await account("ivy")) === "user, not listed",
+      "a user taken off the list is refused at their next sign-in, and their account stays"
+    );
+    await dir.users.add(ADMIN, "ivy");
+    check((await signIn(gh("ivy", ["other"]))) === "in", "a user listed again signs in again");
+
+    await dir.setSignIn(ADMIN, "anyone");
+    check(
+      (await signIn(gh("mel", ["acme"]))) === "in" && (await signIn(gh("sam"))) === "in" && (await account("sam")) === "user, not listed",
+      "under `anyone` everybody signs in, and a new account is not listed"
     );
   }
 }

@@ -4,11 +4,12 @@
 //
 // Each account has a row in users. On the server a person is either an admin
 // ("Admin", who may see and change the server's settings and users) or a user
-// ("User"). An account an admin added explicitly (or demoted from admin) has
-// its own access (users.access non-null) and appears on the Access page; one
-// that came in through a group rule, Anyone can sign in, or single sign-on has
-// no row there, and those rules decide whether it may sign in. An admin changes
-// a role and takes none away: the sign-in decides who comes in. A person an
+// ("User"). An account an admin added explicitly (or demoted from admin) is
+// listed (users.access non-null) and appears on the Access page: the listed
+// people sign in while the setting sign_in is people (Directory.maySignIn).
+// One that came in through the group, while anyone signs in, or by single
+// sign-on has no row there. An admin lists a person and takes one off the
+// list (unlist); the account stays. A person an
 // admin added before their first sign-in waits in people.ts. The server always keeps an
 // admin: nobody may demote the last one. Every admin is a row: a new
 // server's first one is written into its database when it is set up, and an admin
@@ -46,7 +47,7 @@ export interface User {
   name: string;
   /** Their role on the server (a bootstrap admin's is always "admin"). */
   role: UserRole;
-  /** Whether an admin gave them explicit individual access (users.access non-null); false: group rules, open sign-in or SSO decide. */
+  /** Whether an admin gave them explicit individual access (users.access non-null); false: they are not on the list of people. */
   access: boolean;
   /** The dev server's DEV_LOGIN (local development only): always an admin, and can't be demoted or removed here. */
   bootstrap: boolean;
@@ -123,8 +124,8 @@ export class Users {
   private readonly admins: Set<string>;
   private known = new Map<string, { user: User | null; at: number }>();
   /**
-   * Whether an account may sign in now: admin, explicit user access, a matching group rule, Anyone can sign in, or
-   * single sign-on (Directory.maySignIn sets this). Everyone with a row, until it's set.
+   * Whether an account may sign in now: an admin, single sign-on, or the one rule that is set (Directory.maySignIn sets
+   * this). Everyone with a row, until it's set.
    */
   gate: (user: User, opts?: { fresh?: boolean }) => Promise<boolean> = async () => true;
   /** Called after a user's access changed here: the directory forgets the access it remembered (for `login`, or all). */
@@ -163,7 +164,7 @@ export class Users {
   }
 
   /**
-   * Whether `login` may sign in: an account, and the access rules admit it (admins always).
+   * Whether `login` may sign in: an account, and the rule that is set admits it (admins always).
    * A negative verdict from cached state always re-reads live state so giving a person access again takes effect at once
    * on every isolate (never rejecting fresh sign-ins at /_edge/callback with a stale cached refusal).
    */
@@ -418,6 +419,24 @@ export class Users {
     return (await this.get(login))!;
   }
 
+  /** Takes a user off the people's list: while only the listed people sign in, they can't any more. Their account and documents stay. Admins only. */
+  async unlist(by: Actor, login: string): Promise<User> {
+    await this.mustAdmin(by);
+    login = login.toLowerCase();
+    const user = await this.get(login, { fresh: true });
+    if (!user) throw new NotFound({ message: `${login} isn't a user.` });
+    if (user.role == "admin")
+      throw new NotAllowed({ message: `${login} is an admin: admins can always sign in. Change their role first.` });
+    await this.sql.batch([
+      ["UPDATE users SET access = NULL WHERE login = ?1", login],
+      this.logged(by, Date.now(), { login, event: "removed" }),
+    ]);
+    this.known.delete(login);
+    this.accessChanged();
+    await this.pagesChanged([`user:${login}`]);
+    return (await this.get(login))!;
+  }
+
   /** Throws NotAllowed if `login` is the server's last admin (bootstrap admins count, signed in or not). */
   private async mustKeepAnAdmin(by: Actor, login: string): Promise<void> {
     const rows = await this.sql.all<{ login: string }>("SELECT login FROM users WHERE role = 'admin'");
@@ -430,7 +449,7 @@ export class Users {
   }
 
   /** The changelog's entry for a change to a user, under the admin who made it and how. */
-  private logged(by: Actor, at: number, user: { login: string; event: "added" | "role"; role?: string }): Statement {
+  private logged(by: Actor, at: number, user: { login: string; event: "added" | "role" | "removed"; role?: string }): Statement {
     return changeLogEntry(at, by.login, by.via, [{ key: "user", from: null, to: null, user }], by.grant);
   }
 

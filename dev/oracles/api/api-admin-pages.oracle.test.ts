@@ -1,9 +1,6 @@
 // Effect 4 Oracles for the admin's gate and its access, users and sign-in pages.
 // Owned targets: server/admin/{users,access,auth,routes,layout}.ts.
-// The checks are in ./admin-access-users-auth.ts and ./admin-routes-and-gate.ts.
-//
-// Survivors: 101 of the 102 faults that gaps.ts plants in server/admin/users.ts are caught.
-//   - `dir.providers[0] ?? ""` without the `?? ""` (1): no provider and "" both ask for an email address.
+// The checks are in ./admin-access-users-auth.ts, ./admin-access-signin-checks.ts and ./admin-routes-and-gate.ts.
 //
 // Survivors: 136 of the 161 faults that gaps.ts plants in server/admin/routes.ts are caught, and 5 more hang the run.
 //   - Each row's `action`, the sentence that says what a person does there (12): wording. No page and no answer has
@@ -24,15 +21,10 @@
 //     section (each of the nine pages has one). Not held: these laws say who gets an admin page, and that the sidebar
 //     links each page under its name and marks it, not how its bars look.
 
-import { Arbitrary } from "effect";
+import { Arbitrary, Schema } from "effect";
 import { defineOracle, differs, type OracleTarget, pass } from "../index.ts";
-import {
-  AccessUsersProbeSchema,
-  AuthPageProbeSchema,
-  checkAccessAndUsers,
-  checkAuthPage,
-  type CheckResult,
-} from "./admin-access-users-auth.ts";
+import { AuthPageProbeSchema, checkAccessAndUsers, checkAuthPage, type CheckResult } from "./admin-access-users-auth.ts";
+import { checkSignInChoice } from "./admin-access-signin-checks.ts";
 import { checkRoutesAndGate, RoutesGateProbeSchema } from "./admin-routes-and-gate.ts";
 
 function makeTarget<T>(name: string, fn: (input: T) => Promise<CheckResult>): OracleTarget<T> {
@@ -54,7 +46,9 @@ const ACCESS_USERS_SCENARIOS = [
   "single_admin_and_bootstrap",
   "gate_mode_access_and_rows",
   "live_rows_forget_and_filter",
+  "sign_in_choice_markup",
 ] as const;
+const AccessProbe = Schema.Struct({ scenario: Schema.Literals(ACCESS_USERS_SCENARIOS) });
 
 defineOracle({
   id: "api.admin.access-and-users",
@@ -62,10 +56,10 @@ defineOracle({
   law: {
     id: "admin-access-users",
     statement:
-      "Access and Users pages render only explicit-role users and invited people, enforce DEV_LOGIN and last-admin locks (the last admin's role alone is fixed; with a second admin, nobody's), switch wording/controls between OAuth and gate modes, and forget cached rules/config before building live rows. An open page's row of a user or an invite is the row a reload shows, and only the rows asked for come back.",
+      "The Access page renders Sign-in as one choice (anyone, the one group with its field, the listed people) or, with single sign-on, one row; lists only the listed users and invited users under the people option and only the admins and invited admins under Admins, each row with Remove and no role control; enforces DEV_LOGIN and last-admin locks; switches wording/controls between OAuth and gate modes; and forgets cached rules/config before building the live sign-in state and each list's live rows.",
     authority: "server/admin/access.ts",
   },
-  arbitrary: Arbitrary.schema(AccessUsersProbeSchema),
+  arbitrary: Arbitrary.schema(AccessProbe),
   histories: {
     fixedSeeds: [0],
     runs: 4,
@@ -78,7 +72,11 @@ defineOracle({
   states: [...ACCESS_USERS_SCENARIOS],
   model: () => ({ ok: true as const }),
   reached: (p) => new Set([p.scenario]),
-  targets: [makeTarget("real-admin-access-users", checkAccessAndUsers)],
+  targets: [
+    makeTarget<typeof AccessProbe.Type>("real-admin-access-users", (p) =>
+      p.scenario == "sign_in_choice_markup" ? checkSignInChoice() : checkAccessAndUsers({ scenario: p.scenario })
+    ),
+  ],
   check: (_p, trace, expected) => differs("admin-access-users", "res", trace[0]?.value, expected) ?? pass,
   calibrations: [
     {

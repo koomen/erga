@@ -175,7 +175,7 @@ test("the sign-in page says what the person will open, or that they canceled; th
   expect(list).toContain("<h1>Sign in to Erga</h1><p><style>");
   expect(list).not.toContain('class="asked"');
   // The same page where anyone may make an account: it says nothing of who may join.
-  await directory.setAnyoneSignIn(koomen, true);
+  await directory.setSignIn(koomen, "anyone");
   expect(main(await pageOf("next=%2Fdocuments"))).toBe(list);
   // After Cancel on a provider's page: the same page, which says so, and keeps the way back.
   const canceled = main(await pageOf("next=%2Fkoomen%2Ftrip&canceled"));
@@ -222,9 +222,10 @@ test("the switch's rules: on only with a working client; off only with the other
 test("a sign-in from start to session, by the sub; someone unknown is refused; Google off lets only an admin through", async () => {
   const { platform, directory } = server();
   await authOps(platform, ORIGIN).setProvider({ login: "koomen", admin: true }, "google", true);
-  // Nobody has this Google account yet, and no rule lets it in: the page says how she signed in and what to do, and
-  // nothing of who may join (a rule's domain stays private).
-  await directory.rules.add({ login: "koomen", admin: true }, { kind: "workspace", value: "secret-corp.example" });
+  // Nobody has this Google account yet, and the one group that signs in is not hers: the page says how she signed in
+  // and what to do, and nothing of who may join (the group's domain stays private).
+  await directory.rules.set({ login: "koomen", admin: true }, { kind: "workspace", value: "secret-corp.example" });
+  await directory.setSignIn({ login: "koomen", admin: true }, "group");
   const refused = await signInWithGoogle(platform);
   expect(refused.status).toBe(403);
   const said = await refused.text();
@@ -234,11 +235,15 @@ test("a sign-in from start to session, by the sub; someone unknown is refused; G
   );
   expect(said).not.toContain("secret-corp");
   expect(said).not.toContain("Workspace");
+  // An account that an admin listed is no member of the group: refused as before. The listed people sign in: she is in.
   await directory.identities.createAccount(
     "ada",
     { provider: "google", subject: "1001", handle: "ada@example.com", name: "Ada", emails: [] },
     writes("ada")
   );
+  const outside = await signInWithGoogle(platform);
+  expect([outside.status, (await outside.text()).includes("secret-corp")]).toEqual([403, false]);
+  await directory.setSignIn({ login: "koomen", admin: true }, "people");
   const ok = await signInWithGoogle(platform);
   expect(ok.status).toBe(302);
   expect(ok.headers.get("location")).toBe("/documents");
@@ -302,7 +307,7 @@ test("Cancel on the provider's page goes back to Sign in; any other refusal is o
   expect((await visit(platform, "/_edge/callback?state=abc&code=x")).status).toBe(400);
 });
 
-test("usernames: email. Erga names the account from the address when the one rule lets in her Workspace; else she chooses", async () => {
+test("usernames: email. Erga names the account from the address when only her Workspace's members sign in; else she chooses", async () => {
   const koomen = { login: "koomen", admin: true };
   const only = async (rules: (d: Directory) => Promise<unknown>) => {
     const s = server();
@@ -311,14 +316,19 @@ test("usernames: email. Erga names the account from the address when the one rul
     await s.directory.config.set(koomen, "usernames", "email");
     return s;
   };
-  // Only Google, and one rule: her Workspace. ada@example.com is ada, at once, and she goes on to where she was going.
+  // Only Google, and only the members of one group sign in: her Workspace. ada@example.com is ada, at once, and she
+  // goes on to where she was going.
+  const workspace = async (d: Directory) => {
+    await d.rules.set(koomen, { kind: "workspace", value: "example.com" });
+    await d.setSignIn(koomen, "group");
+  };
   google = mockGoogle({
     clientId: APP.clientId,
     clientSecret: APP.secret,
     redirects: [`${ORIGIN}/_edge/callback`],
     user: { ...ADA, hd: "example.com" },
   });
-  const one = await only((d) => d.rules.add(koomen, { kind: "workspace", value: "example.com" }));
+  const one = await only(workspace);
   const named = await signInWithGoogle(one.platform);
   expect(named.headers.get("location")).toBe("/documents");
   expect(named.headers.get("set-cookie")).toContain("__Host-erga=s.");
@@ -327,15 +337,20 @@ test("usernames: email. Erga names the account from the address when the one rul
   google.state.user = { ...ADA, sub: "1002", email: "Ada@example.com", hd: "example.com" };
   expect((await signInWithGoogle(one.platform)).headers.get("location")).toBe("/auth/username");
   expect(await one.directory.identities.find("google", "1002")).toBeNull();
-  // Open to two Workspaces: the part before the @ is not one person's, so she chooses.
+  // Open to more than her Workspace (anyone signs in; the Workspace is still the group, and decides nothing): the part
+  // before the @ is not one person's, so she chooses. So too when the listed people sign in, and she is one.
   google.state.user = { ...ADA, hd: "example.com" };
-  const two = await only(async (d) => {
-    await d.rules.add(koomen, { kind: "workspace", value: "example.com" });
-    await d.rules.add(koomen, { kind: "workspace", value: "other.example" });
-  });
-  expect((await signInWithGoogle(two.platform)).headers.get("location")).toBe("/auth/username");
+  const open = await only(workspace);
+  await open.directory.setSignIn(koomen, "anyone");
+  expect((await signInWithGoogle(open.platform)).headers.get("location")).toBe("/auth/username");
+  expect(await open.directory.identities.find("google", "1001")).toBeNull();
+  const listed = await only(workspace);
+  await listed.directory.setSignIn(koomen, "people");
+  expect((await signInWithGoogle(listed.platform)).status).toBe(403);
+  await listed.directory.addUser(koomen, { provider: "google", handle: ADA.email }, "user");
+  expect((await signInWithGoogle(listed.platform)).headers.get("location")).toBe("/auth/username");
   // Both providers on: she chooses.
-  const both = await only((d) => d.rules.add(koomen, { kind: "workspace", value: "example.com" }));
+  const both = await only(workspace);
   await both.own.put("auth:providers", { github: true, google: true });
   expect((await signInWithGoogle(both.platform)).headers.get("location")).toBe("/auth/username");
   expect(await both.directory.identities.find("google", "1001")).toBeNull();

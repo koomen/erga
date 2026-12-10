@@ -85,6 +85,10 @@ const setting = <T>(s: Setting<T>) => s;
 export const USERNAME_RULES = ["github", "email", "choose"] as const;
 export type UsernameRule = (typeof USERNAME_RULES)[number];
 
+/** Who can sign in as a user (the setting sign_in): one rule, and only it lets a user in. Admins always can. */
+export const SIGN_IN_RULES = ["anyone", "group", "people"] as const;
+export type SignInRule = (typeof SIGN_IN_RULES)[number];
+
 /** Every setting the server has. */
 export const SETTINGS = {
   delete_docs_after_hours: setting<number | null>({
@@ -111,13 +115,17 @@ export const SETTINGS = {
     default: 5,
     parse: integer(1, 1000),
   }),
-  anyone_sign_in: setting<boolean>({
-    label: "Anyone can sign in",
-    description: "Anyone with a sign-in account can sign in as a user, without a group or user rule above",
+  sign_in: setting<SignInRule>({
+    label: "Who can sign in",
     values:
-      "false: only people covered by a group rule or added under Users may sign in. true: any account on an enabled sign-in provider may sign in as a user. With single sign-on the organization's sign-in decides who is in, so this setting is not used.",
-    default: false,
-    parse: boolean,
+      "One rule, and only it lets a user in. anyone: any account on an enabled sign-in provider. group: only the members of the one group (set_access group). people: only the people an admin listed (set_user add). Admins can always sign in. With single sign-on the organization's sign-in decides who is in, so this setting is not used.",
+    default: "people",
+    parse: (v) => {
+      const rule = typeof v == "string" ? v.trim().toLowerCase() : v;
+      if ((SIGN_IN_RULES as readonly unknown[]).includes(rule)) return rule as SignInRule;
+      throw new ConfigError({ message: `must be one of: ${SIGN_IN_RULES.join(", ")}` });
+    },
+    choices: [...SIGN_IN_RULES],
   }),
   public_sharing: setting<boolean>({
     label: "Users can share publicly",
@@ -188,7 +196,7 @@ export const SETTINGS = {
     description:
       "Changing this setting does not affect existing accounts. If a new user signs in and their default username is already taken, they'll be asked to choose a username.",
     values:
-      "How a new account gets its username. github: the GitHub username; only while GitHub is the only sign-in provider that is on. email: the part of the email address before the @ (pete@example.com: pete); only with single sign-on, or while Google is the only provider that is on, one Google Workspace rule is the only group rule, and anyone_sign_in is false (a user outside that Workspace chooses). choose: each new user chooses. A rule is set only while its condition holds. A change to the sign-in or the access that would stop the rule (set_sign_in, set_access, anyone_sign_in) is refused until it is sent with proceed: the rule then becomes choose. When the deploy's sign-in stops the condition, the rule stays but has no effect, and new users choose (settings says which rule is in effect).",
+      "How a new account gets its username. github: the GitHub username; only while GitHub is the only sign-in provider that is on. email: the part of the email address before the @ (pete@example.com: pete); only with single sign-on, or while Google is the only provider that is on, and sign_in is group with a Google Workspace as the group (a user outside that Workspace chooses). choose: each new user chooses. A rule is set only while its condition holds. A change to the sign-in or the access that would stop the rule (set_sign_in, set_access, the setting sign_in) is refused until it is sent with proceed: the rule then becomes choose. When the deploy's sign-in stops the condition, the rule stays but has no effect, and new users choose (settings says which rule is in effect).",
     default: "choose",
     parse: (v) => {
       const rule = typeof v == "string" ? v.trim().toLowerCase() : v;
@@ -391,8 +399,7 @@ export function parseDeployed(json: string | undefined, settings: Settings = SET
 
 /**
  * The deploy's default settings (SERVER_DEFAULTS): a JSON object of settings by key. Retired keys that an older deploy
- * still carries are ignored (as ServerConfig ignores them), except `anyone_access` ("read"/"write" -> `anyone_sign_in: true`,
- * "none"/"public" -> `false`) when `anyone_sign_in` isn't given; every known key is validated.
+ * still carries are ignored (as ServerConfig ignores them); every known key is validated.
  */
 export function parseDefaults(json: string | undefined, settings: Settings = SETTINGS): Record<string, unknown> {
   if (!json?.trim()) return {};
@@ -404,13 +411,7 @@ export function parseDefaults(json: string | undefined, settings: Settings = SET
   }
   if (!values || typeof values != "object" || Array.isArray(values))
     throw new ConfigError({ message: "the deploy's server defaults must be an object of settings by key" });
-  const raw = values as Record<string, unknown>;
-  const known = Object.fromEntries(Object.entries(raw).filter(([k]) => Object.hasOwn(settings, k)));
-  if (Object.hasOwn(settings, "anyone_sign_in") && !Object.hasOwn(known, "anyone_sign_in") && typeof raw.anyone_access == "string") {
-    const level = raw.anyone_access.trim().toLowerCase();
-    if (level == "read" || level == "write") known.anyone_sign_in = true;
-    else if (level == "none" || level == "public") known.anyone_sign_in = false;
-  }
+  const known = Object.fromEntries(Object.entries(values as Record<string, unknown>).filter(([k]) => Object.hasOwn(settings, k)));
   return deployedSettings(known, settings);
 }
 
@@ -471,6 +472,8 @@ export class ServerConfig<S extends Settings = typeof SETTINGS> {
   private locked: Record<string, unknown>;
   private changed: (key: string, by: Actor) => Promise<void>;
   private rows: { at: number; byKey: Map<string, Row> } | null = null;
+  /** Stored rows that another query read with its own (remember), since the table was last read: `get` answers from them. */
+  private seen = new Map<string, { text: string | null; at: number }>();
 
   /**
    * `settings`: the keys there are (SETTINGS). `locked`: values fixed by the
@@ -517,7 +520,30 @@ export class ServerConfig<S extends Settings = typeof SETTINGS> {
 
   /** A setting's value now (for the server's own use: anyone may read). */
   async get<K extends keyof S & string>(key: K, opts?: { fresh?: boolean }): Promise<ValueOf<S[K]>> {
+    const seen = this.seen.get(key);
+    if (!opts?.fresh && seen && Date.now() - seen.at < REMEMBER_MS) return this.ofRow(key, seen.text);
     return (await this.entry(key, opts)).value as ValueOf<S[K]>;
+  }
+
+  /**
+   * A setting's stored row's text (null: no row), as another query read it just now with its own rows (Identities.find:
+   * sign_in): for a few seconds `get` answers from it with no query, so a request on a new isolate asks the database once.
+   */
+  remember(key: keyof S & string, text: string | null): void {
+    this.seen.set(key, { text, at: Date.now() });
+  }
+
+  /** A setting's value from its stored row's text (remember): the deploy's value, else the row's, else the default, as `entry` has it. */
+  private ofRow<K extends keyof S & string>(key: K, text: string | null): ValueOf<S[K]> {
+    const s = this.setting(key);
+    if (this.isLocked(key)) return this.locked[key] as ValueOf<S[K]>;
+    if (text != null)
+      try {
+        return s.parse(JSON.parse(text)) as ValueOf<S[K]>;
+      } catch {
+        /* a value an older or newer version took: the default stands */
+      }
+    return s.default as ValueOf<S[K]>;
   }
 
   /** A setting as an admin sees it. */
@@ -588,6 +614,7 @@ export class ServerConfig<S extends Settings = typeof SETTINGS> {
     }
     await this.write(key, JSON.stringify(parsed), by.login.toLowerCase(), by.via ?? null, by.grant ?? null);
     this.rows = null;
+    this.seen.clear();
     await this.tell(key, by);
     return this.entry(key);
   }
@@ -608,6 +635,7 @@ export class ServerConfig<S extends Settings = typeof SETTINGS> {
       });
     await this.write(key, null, by.login.toLowerCase(), by.via ?? null, by.grant ?? null);
     this.rows = null;
+    this.seen.clear();
     await this.tell(key, by);
     return this.entry(key);
   }
@@ -754,6 +782,7 @@ export class ServerConfig<S extends Settings = typeof SETTINGS> {
   /** Forgets the table remembered: the next read is the database's (an open page asks for a row that just changed elsewhere). */
   forget(): void {
     this.rows = null;
+    this.seen.clear();
   }
 
   /** The table, remembered for a few seconds (it's small, and read on ordinary requests). */
@@ -761,6 +790,8 @@ export class ServerConfig<S extends Settings = typeof SETTINGS> {
     if (!fresh && this.rows && Date.now() - this.rows.at < REMEMBER_MS) return this.rows.byKey;
     const byKey = new Map((await this.sql.all<Row>("SELECT * FROM server_config")).map((r) => [r.key, r]));
     this.rows = { at: Date.now(), byKey };
+    // (The table is the later read now.)
+    this.seen.clear();
     return byKey;
   }
 }

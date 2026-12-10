@@ -108,7 +108,7 @@ const VERBS: Record<string, [string, string]> = {
   set_setting: ["Changing", "Changed"],
   people: ["Reading the users", "Read the users"],
   set_user: ["Changing the users:", "Changed the users:"],
-  set_access: ["Changing the access rules:", "Changed the access rules:"],
+  set_access: ["Changing who can sign in:", "Changed who can sign in:"],
   sign_in: ["Reading how people sign in", "Read how people sign in"],
   set_sign_in: ["Changing sign-in:", "Changed sign-in:"],
   set_publishing: ["Changing the document's domain", "Changed the document's domain"],

@@ -4,8 +4,8 @@
 import { Schema } from "effect";
 import { accessPage, accessRows } from "../../../server/admin/access.ts";
 import { authPage, authRows, authSettingsRows, usernamesRow } from "../../../server/admin/auth.ts";
-import { usersRows, usersSection } from "../../../server/admin/users.ts";
-import { Directory, LOCAL_DEFAULTS, type ConfigEntry, SETTINGS } from "../../../server/directory/index.ts";
+import { adminsRows, adminsSection, peopleList, peopleRows } from "../../../server/admin/users.ts";
+import { Directory, LOCAL_DEFAULTS, type ConfigEntry, SETTINGS, SIGN_IN_KEY } from "../../../server/directory/index.ts";
 import { toWeb } from "../../../server/http.ts";
 import { authOps, type AuthStatus, type SignInStatus, type UsernameFacts } from "../../../server/identity/index.ts";
 import type { Platform, Session } from "../../../server/platform.ts";
@@ -52,24 +52,6 @@ function mustNotContain(haystack: string, needles: readonly string[], label: str
   return null;
 }
 
-/** A user's row on the page: from its `<li>` to the end of it. */
-function userRowOf(html: string, login: string): string {
-  const from = html.indexOf(`<li data-login="${login}"`);
-  return from < 0 ? "" : html.slice(from, html.indexOf("</li>", from) + 5);
-}
-
-/** An open page's row (usersRows) is the row a reload shows: null if each of `keys` is, else what differs. */
-async function liveRowsAreThePages(platform: Platform, session: Session, keys: string[], label: string): Promise<CheckResult | null> {
-  const page = await usersSection(platform, session);
-  const live = await usersRows(platform, session, keys, ROOT);
-  for (const k of keys) {
-    const row = live[k];
-    if (!row) return fail(`${label}: no live row for ${k}`);
-    if (!page.includes(row.html)) return fail(`${label}: the live row of ${k} is not the page's row: ${row.html}`);
-  }
-  return null;
-}
-
 const GATE_SIGN_IN = {
   mode: "gate",
   at: "inside",
@@ -78,9 +60,15 @@ const GATE_SIGN_IN = {
   encryptionKey: "local:secret",
 } as const satisfies Platform["signIn"];
 
+/** One list's rows on the Access page: the `<ol>` whose live view is `view` (people, admins). */
+function listOf(body: string, view: "people" | "admins"): string {
+  const at = body.indexOf(`data-live-view="${view}"`);
+  return at < 0 ? "" : body.slice(at, body.indexOf("</ol>", at));
+}
+
 export async function checkAccessAndUsers(p: AccessUsersProbe): Promise<CheckResult> {
   if (p.scenario == "oauth_users_and_access") {
-    const s = server({ locked: { anyone_sign_in: false } });
+    const s = server({ locked: { sign_in: "group" } });
     try {
       await signIn(s, "ada");
       await s.dir.users.signedIn("ada", "Ada Lovelace", { create: true });
@@ -105,10 +93,11 @@ export async function checkAccessAndUsers(p: AccessUsersProbe): Promise<CheckRes
       );
 
       const admin = { login: "ada", admin: true };
-      const rWs = await s.dir.rules.add(admin, { kind: "workspace", value: "acme.example.com" });
-      const rGh = await s.dir.rules.add(admin, { kind: "github_org", value: "acme-org" });
+      // The one group: a second group takes the first one's place.
+      await s.dir.rules.set(admin, { kind: "github_org", value: "acme-org" });
+      await s.dir.rules.set(admin, { kind: "workspace", value: "acme.example.com" });
       const invited = await s.dir.people.add(admin, { provider: "google", handle: "dan@example.com", subject: null }, "user");
-      // Second invited person with null added_by to exercise fallback "an admin"
+      // Second invited person with null added_by to exercise fallback "an admin": an admin, so in the admins' list.
       await s.sql.run(
         "INSERT INTO people (provider, handle, subject, role, created, added_by, added_via) VALUES ('github', 'eve-dev', '999', 'admin', 1700000000000, NULL, NULL)"
       );
@@ -125,45 +114,48 @@ export async function checkAccessAndUsers(p: AccessUsersProbe): Promise<CheckRes
           [
             `<main class="admin-main" id="admin-panes" data-section="access" data-me="ada">`,
             `<h2 id="page-head">Access</h2>`,
+            // Sign-in: one choice of three, the one that is set checked; the deploy fixed it, so every option is off.
+            `<section class="signin" aria-labelledby="signin-head">`,
+            `<h3 class="sub-head" id="signin-head">Sign-in</h3>`,
+            `<div class="choices" role="radiogroup" aria-labelledby="signin-head">`,
+            `<div class="choice" data-rule="anyone">`,
+            `<input type="radio" name="sign-in" value="anyone" disabled title="Fixed by the deploy"><span class="what">Let anyone sign in</span>`,
+            `<div class="choice on" data-rule="group">`,
+            `<input type="radio" name="sign-in" value="group" checked disabled title="Fixed by the deploy"><span class="what">Only people in this group</span>`,
+            `<div class="choice" data-rule="people">`,
+            `<input type="radio" name="sign-in" value="people" disabled title="Fixed by the deploy"><span class="what">Only these people</span>`,
+            `<p class="hint" id="signin-hint" role="status"></p>`,
+            // The one group's field, with no button: it saves as it changes.
             `<form class="add-rule">`,
-            `<option value="workspace" data-placeholder="example.com">Google Workspace</option>`,
+            `<option value="workspace" data-placeholder="example.com" selected>Google Workspace</option>`,
             `<option value="github_org" data-placeholder="my-org">GitHub org</option>`,
-            `<input class="input" name="value" list="suggest-workspace" placeholder="example.com"`,
+            `<input class="input" name="value" list="suggest-workspace" value="acme.example.com" placeholder="example.com"`,
             `<datalist id="suggest-workspace"><option value="acme.example.com"></datalist>`,
             `<datalist id="suggest-github_org"><option value="acme-org"></datalist>`,
-            `data-id="${rWs.id}" data-kind="workspace" data-live="rule:workspace:acme.example.com" data-sort="0:acme.example.com"`,
-            `<span class="title">acme.example.com</span><span class="kind">Google Workspace organization</span>`,
-            `aria-label="Remove the rule for acme.example.com"`,
-            `data-id="${rGh.id}" data-kind="github_org" data-live="rule:github_org:acme-org" data-sort="1:acme-org"`,
-            `<span class="title">acme-org</span><span class="kind">GitHub organization</span>`,
+            `<p class="hint" id="rules-hint" role="status"></p>`,
+            // The hidden live state: the rule that is set, and the group.
+            `<ol hidden class="signin-state" data-live-kind="signin" data-live-view="access" data-live-order="asc" data-live-at="`,
+            `<li hidden data-live="signin:rule" data-sort="0" data-rule="group" data-kind="workspace" data-value="acme.example.com"></li>`,
+            // The listed people, under their option.
+            `<div class="choice-body"><div class="users-section"><form class="add-user" data-role="user">`,
             `<option value="github" data-placeholder="a GitHub login">GitHub</option>`,
             `<option value="google" data-placeholder="someone@example.com">Google</option>`,
-            // The Add user form: the first provider's kind of handle, and a new user is a User unless the admin says Admin.
-            `<input class="input" name="handle" placeholder="a GitHub login"`,
-            `<select name="role" aria-label="Role"><option value="admin">Admin</option><option value="user" selected>User</option></select>`,
-            `data-login="ada" data-live="user:ada" data-sort="ada"`,
-            `<span class="note">Ada Lovelace</span><span class="badge">you</span>`,
-            `<time class="seen never" title="Never signed in">—</time>`,
-            `data-login="carol" data-live="user:carol" data-sort="carol"`,
-            `GitHub carol-gh, Google carol@example.com · Added by ada, via their agent`,
-            `Joined <time class="joined"`,
-            `data-login="tester" data-live="user:tester" data-sort="tester"`,
-            `title="DEV_LOGIN">GitHub · Admin by the dev server`,
-            `disabled title="The dev server&#39;s own admin (DEV_LOGIN)"`,
-            `data-person="${invited.id}" class="waiting" data-live="person:${invited.id}" data-sort="~google:dan@example.com"`,
-            `<span class="title handle">dan@example.com</span><span class="badge">invited</span>`,
-            `Google · Added by ada`,
-            `aria-label="Remove Google dan@example.com"`,
-            `data-sort="~github:eve-dev"`,
-            `GitHub · Added by an admin`,
-            `<p class="lede">The general public</p>`,
-            `data-live="setting:anyone_sign_in" data-sort="0"`,
-            `id="anyone-sign-in" disabled title="Fixed by the deploy"`,
-            `<span class="state" aria-hidden="true">Off</span>`,
+            `placeholder="a GitHub login"`,
+            `<button class="new">Add user</button>`,
+            `<ol class="rows users" data-live-kind="user person" data-live-view="people" data-live-order="asc" data-live-at="`,
+            // The admins, a section of their own.
+            `<section class="users-section admins" aria-labelledby="admins-head">`,
+            `<h3 class="sub-head" id="admins-head">Admins</h3>`,
+            `<p class="lede">Admins can always sign in</p>`,
+            `<form class="add-user" data-role="admin">`,
+            `<button class="new">Add admin</button>`,
+            `<ol class="rows users" data-live-kind="user person" data-live-view="admins" data-live-order="asc" data-live-at="`,
+            // Sharing: the public-sharing row alone.
+            `<section class="everyone" aria-labelledby="public-head">`,
+            `<h3 class="sub-head" id="public-head">Sharing</h3>`,
             `data-live="setting:public_sharing" data-sort="1"`,
             `id="public-sharing"`,
-            `<p class="key">Published sites</p>`,
-            `<span class="unit">Always public</span>`,
+            `<p class="hint" id="public-hint" role="status"></p>`,
           ],
           "oauth accessPage"
         ) ??
@@ -177,38 +169,67 @@ export async function checkAccessAndUsers(p: AccessUsersProbe): Promise<CheckRes
             `GitHub ada`,
             `You&#39;re last admin`,
             `The last admin`,
+            // One group: the group before it is gone, and no row lists groups.
+            `value="acme-org" placeholder`,
+            `data-live="rule:`,
+            // A row has Remove alone: no role to choose.
+            `<select class="role"`,
+            `<option value="user"`,
+            `<option value="admin"`,
+            // What the page no longer has.
+            `Managed by SSO`,
+            `setting:anyone_sign_in`,
+            `id="anyone-sign-in"`,
+            `Anyone can sign in`,
+            `Published sites`,
+            `The general public`,
+            `<button class="new">Add group</button>`,
           ],
           "oauth accessPage"
         );
       if (err) return err;
 
-      // Each user's own row. ada: an admin among two, who never signed in and whom nobody added: her role can change.
-      // carol: a user who signed in an hour after she joined. Neither is the dev server's admin.
-      const adaRow = userRowOf(body, "ada");
-      const carolRow = userRowOf(body, "carol");
-      const rowErr =
+      // Each list holds its own people only: the listed users and the invited users; the admins and the invited admins.
+      const people = listOf(body, "people"),
+        admins = listOf(body, "admins");
+      const errLists =
         mustContain(
-          adaRow,
+          people,
           [
-            `<span class="added">GitHub · Joined <time class="joined"`,
+            `data-login="carol" data-live="user:carol" data-sort="carol"`,
+            `GitHub carol-gh, Google carol@example.com · Added by ada, via their agent`,
+            `Joined <time class="joined"`,
+            `<button type="button" class="act remove" aria-label="Remove carol" title="Remove from the list">`,
+            `data-person="${invited.id}" class="waiting" data-live="person:${invited.id}" data-sort="~google:dan@example.com"`,
+            `<span class="title handle">dan@example.com</span><span class="badge">invited</span>`,
+            `Google · Added by ada`,
+            `<button type="button" class="act remove" aria-label="Remove Google dan@example.com" title="Remove the invite">`,
+          ],
+          "oauth people list"
+        ) ??
+        mustNotContain(
+          people,
+          [`data-login="ada"`, `data-login="tester"`, `eve-dev`, `from the admins`, ` disabled`],
+          "oauth people list"
+        ) ??
+        mustContain(
+          admins,
+          [
+            `data-login="ada" data-live="user:ada" data-sort="ada"`,
+            `<span class="note">Ada Lovelace</span><span class="badge">you</span>`,
             `<time class="seen never" title="Never signed in">—</time>`,
-            `<select class="role" aria-label="Role for ada"><option value="admin" selected>Admin</option><option value="user">User</option></select>`,
+            `<button type="button" class="act remove" aria-label="Remove ada from the admins" title="Remove from the admins">`,
+            `data-login="tester" data-live="user:tester" data-sort="tester" title="The dev server&#39;s own admin (DEV_LOGIN)"`,
+            `title="DEV_LOGIN">GitHub · Admin by the dev server`,
+            `<button type="button" class="act remove" aria-label="Remove tester from the admins" title="Remove from the admins" disabled>`,
+            `class="waiting" data-live="person:${invited.id + 1}" data-sort="~github:eve-dev"`,
+            `GitHub · Added by an admin`,
+            `<button type="button" class="act remove" aria-label="Remove GitHub eve-dev" title="Remove the invite">`,
           ],
-          "ada's row"
+          "oauth admins list"
         ) ??
-        mustNotContain(adaRow, [`Added by`, `disabled`, `DEV_LOGIN`], "ada's row") ??
-        mustContain(
-          carolRow,
-          [
-            `· Joined <time class="joined" datetime="2023-11-14T22:13:20.000Z">`,
-            `<time class="seen" datetime="2023-11-14T23:13:20.000Z">`,
-            `<select class="role" aria-label="Role for carol"><option value="admin">Admin</option><option value="user" selected>User</option></select>`,
-          ],
-          "carol's row"
-        ) ??
-        mustNotContain(carolRow, [`never`, `disabled`, `DEV_LOGIN`], "carol's row") ??
-        (await liveRowsAreThePages(s.platform, session, ["user:ada", "user:carol", "user:tester", `person:${invited.id}`], "oauth users"));
-      if (rowErr) return rowErr;
+        mustNotContain(admins, [`data-login="carol"`, `dan@example.com`, `Remove from the list`], "oauth admins list");
+      if (errLists) return errLists;
 
       // Toggle public_sharing on and off to verify checked/On vs Off
       await s.dir.config.set(admin, "public_sharing", true);
@@ -252,55 +273,43 @@ export async function checkAccessAndUsers(p: AccessUsersProbe): Promise<CheckRes
       const soloPlatform: Platform = { ...s.platform, directory: soloDir };
 
       const selfSession: Session = { login: "ada", name: "Ada", admin: true };
-      const htmlSelf = await usersSection(soloPlatform, selfSession);
+      const htmlSelf = await adminsSection(soloPlatform, selfSession);
       const errSelf =
         mustContain(
           htmlSelf,
           [
             `placeholder="someone@example.com"`,
-            `data-login="ada"`,
-            `disabled title="You&#39;re last admin: make someone else an admin first"`,
-            `<option value="admin" selected>Admin</option>`,
+            `data-login="ada" data-live="user:ada" data-sort="ada" title="You&#39;re last admin: make someone else an admin first"`,
+            `<button type="button" class="act remove" aria-label="Remove ada from the admins" title="Remove from the admins" disabled>`,
           ],
           "single admin self"
-        ) ?? mustNotContain(htmlSelf, [`· Joined `, `GitHub`], "single admin self");
+        ) ?? mustNotContain(htmlSelf, [`· Joined `, `GitHub`, `<select class="role"`, `<option value="admin"`], "single admin self");
       if (errSelf) return errSelf;
 
-      // The lock is the last admin's alone: cy, a user, can be made an admin. An open page's rows say the same.
-      const cyRow = userRowOf(htmlSelf, "cy");
-      const lockErr =
+      // An admin is in the admins' list alone, also one who was listed before: the people's list has no row of theirs.
+      const htmlPeople = await peopleList(soloPlatform, selfSession);
+      const errPeople =
         mustContain(
-          cyRow,
+          htmlPeople,
           [
-            `<select class="role" aria-label="Role for cy"><option value="admin">Admin</option><option value="user" selected>User</option></select>`,
+            `<div class="users-section"><form class="add-user" data-role="user">`,
+            `<button class="new">Add user</button>`,
+            `data-live-view="people"`,
+            `data-login="cy" data-live="user:cy" data-sort="cy">`,
           ],
-          "single admin: a user's row"
-        ) ?? (await liveRowsAreThePages(soloPlatform, selfSession, ["user:ada", "user:cy"], "single admin"));
-      if (lockErr) return lockErr;
-
-      // A second admin: nobody is the last one, on the page and in an open page's rows.
-      await sql.run("INSERT INTO users (login, name, role, created, access) VALUES ('bea', 'Bea', 'admin', 0, 'user')");
-      const htmlTwo = await usersSection(soloPlatform, selfSession);
-      const twoErr =
-        mustContain(
-          userRowOf(htmlTwo, "ada"),
-          [
-            `<select class="role" aria-label="Role for ada"><option value="admin" selected>Admin</option><option value="user">User</option></select>`,
-          ],
-          "two admins"
-        ) ??
-        mustNotContain(htmlTwo, [`last admin`, ` disabled`], "two admins") ??
-        (await liveRowsAreThePages(soloPlatform, selfSession, ["user:ada", "user:bea", "user:cy"], "two admins"));
-      if (twoErr) return twoErr;
-      await sql.run("DELETE FROM users WHERE login = 'bea'");
+          "single admin people"
+        ) ?? mustNotContain(htmlPeople, [`data-login="ada"`, ` disabled`, `last admin`], "single admin people");
+      if (errPeople) return errPeople;
 
       // Another viewer session (not ada) viewing ada as the sole admin -> "The last admin"
       const otherSession: Session = { login: "tester", name: "Tester", admin: true };
       const origMust = soloDir.users.mustAdmin.bind(soloDir.users);
       (soloDir.users as { mustAdmin: typeof origMust }).mustAdmin = async () => {};
-      const htmlOther = await usersSection(soloPlatform, otherSession);
-      if (!htmlOther.includes(`disabled title="The last admin: make someone else an admin first"`))
+      const htmlOther = await adminsSection(soloPlatform, otherSession);
+      if (!htmlOther.includes(`data-sort="ada" title="The last admin: make someone else an admin first"`))
         return fail("expected 'The last admin' message when another viewer sees sole admin");
+      if (!htmlOther.includes(`title="Remove from the admins" disabled>`))
+        return fail("the last admin's Remove must be off for another viewer");
       if (htmlOther.includes(`<span class="badge">you</span>`)) return fail("unexpected 'you' badge for non-matching session");
 
       return ok();
@@ -323,30 +332,46 @@ export async function checkAccessAndUsers(p: AccessUsersProbe): Promise<CheckRes
         mustContain(
           body,
           [
-            `<p class="note">This server's sign-in has no groups.</p>`,
-            `<p class="lede">Anyone who can sign in to this server</p>`,
+            // Single sign-on decides who is in: one row says so, in place of the choice.
+            `<section class="signin" aria-labelledby="signin-head">`,
+            `<li class="setting"><div class="about"><p class="key">Single sign-on</p></div><div class="value"><span class="unit">Managed by SSO</span></div></li>`,
+            `<section class="users-section admins" aria-labelledby="admins-head">`,
+            `data-login="ada" data-live="user:ada"`,
             `Users can share by link`,
             `Users can make documents accessible to anyone who can sign in to this server, with the link`,
             `id="public-sharing" data-gated="1" checked`,
-            `<p class="key">Published sites</p>`,
           ],
           "gate accessPage"
         ) ??
         mustNotContain(
           body,
-          [`<form class="add-rule">`, `id="anyone-sign-in"`, `setting:anyone_sign_in`, `The general public`],
+          [
+            `<form class="add-rule">`,
+            `name="sign-in"`,
+            `class="choices"`,
+            `signin-state`,
+            `data-live="signin:rule"`,
+            `This server's sign-in has no groups.`,
+            `data-live-view="people"`,
+            `Add user`,
+            `id="anyone-sign-in"`,
+            `setting:anyone_sign_in`,
+            `The general public`,
+            `Published sites`,
+          ],
           "gate accessPage"
         );
       if (err) return err;
 
-      // accessRows in gate mode MUST keep setting:anyone_sign_in as null and render gated public_sharing
+      // accessRows in gate mode MUST keep the sign-in's state as null and render gated public_sharing
       const rows = await accessRows(
         s.platform,
         session,
-        ["setting:anyone_sign_in", "setting:public_sharing", "rule:workspace:missing.example.com"],
+        [SIGN_IN_KEY, "setting:sign_in", "setting:public_sharing", "rule:workspace:missing.example.com"],
         ROOT
       );
-      if (rows["setting:anyone_sign_in"] !== null) return fail("gate mode accessRows returned non-null anyone_sign_in");
+      if (rows[SIGN_IN_KEY] !== null) return fail("gate mode accessRows returned a non-null sign-in state");
+      if (rows["setting:sign_in"] !== null) return fail("gate mode accessRows returned non-null setting:sign_in");
       if (rows["rule:workspace:missing.example.com"] !== null) return fail("missing rule returned non-null");
       const pub = rows["setting:public_sharing"];
       if (!pub || pub.sort != 1 || !pub.html.includes(`data-gated="1"`) || !pub.html.includes("Users can share by link"))
@@ -364,72 +389,126 @@ export async function checkAccessAndUsers(p: AccessUsersProbe): Promise<CheckRes
     const admin = { login: "ada", admin: true };
     await s.dir.users.signedIn("ada", "Ada", { create: true });
     await s.dir.users.signedIn("bob", "Bob", { create: true });
+    await s.dir.users.signedIn("carol", "Carol", { create: true });
     await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
     await s.sql.run("UPDATE users SET access = NULL, role = 'user' WHERE login = 'bob'");
+    await s.sql.run("UPDATE users SET access = 'user', role = 'user' WHERE login = 'carol'");
     const invited = await s.dir.people.add(admin, { provider: "github", handle: "frank-dev", subject: "4242" }, "user");
-    const notAsked = await s.dir.people.add(admin, { provider: "github", handle: "gina-dev", subject: "4343" }, "user");
-    await s.sql.run(
-      "INSERT INTO identities (login, provider, subject, handle, groups, created, last_used) VALUES ('ada', 'google', 'g-ada', 'ada@example.com', '[]', 1700000000000, 1700000000000)"
-    );
-
-    // Prime rules cache via rules.list, then insert a rule directly in SQL so rules.forget() is strictly required!
-    await s.dir.rules.list(admin);
-    await s.sql.run("INSERT INTO access_rules (kind, value, created, added_by) VALUES ('github_org', 'fresh-org', 1700000000000, 'ada')");
-    // Prime config cache, then flip anyone_sign_in & public_sharing directly in SQL so { fresh: true } is strictly required!
-    await s.dir.config.entry("anyone_sign_in");
-    await s.dir.config.entry("public_sharing");
-    await s.sql.run(
-      "INSERT OR REPLACE INTO server_config (key, value, updated, updated_by) VALUES ('anyone_sign_in', 'true', 1700000000000, 'ada')"
-    );
-    await s.sql.run(
-      "INSERT OR REPLACE INTO server_config (key, value, updated, updated_by) VALUES ('public_sharing', 'true', 1700000000000, 'ada')"
-    );
+    const invitedAdmin = await s.dir.people.add(admin, { provider: "github", handle: "grace-dev", subject: "4343" }, "admin");
 
     const session: Session = { login: "ada", name: "Ada", admin: true };
+    // As a server starts: only the listed people, no group, so the group's field is empty and the state row names none.
+    const start = await toWeb(await accessPage(s.platform, session)).text();
+    const errStart =
+      mustContain(
+        start,
+        [
+          `<div class="choice" data-rule="anyone">`,
+          `<input type="radio" name="sign-in" value="anyone"><span class="what">Let anyone sign in</span>`,
+          `<div class="choice" data-rule="group">`,
+          `<input type="radio" name="sign-in" value="group"><span class="what">Only people in this group</span>`,
+          `<div class="choice on" data-rule="people">`,
+          `<input type="radio" name="sign-in" value="people" checked><span class="what">Only these people</span>`,
+          `<option value="workspace" data-placeholder="example.com" selected>Google Workspace</option>`,
+          `<input class="input" name="value" list="suggest-workspace" value="" placeholder="example.com"`,
+          `<li hidden data-live="signin:rule" data-sort="0" data-rule="people" data-kind="" data-value=""></li>`,
+        ],
+        "default accessPage"
+      ) ?? mustNotContain(start, [`Fixed by the deploy`, `Managed by SSO`], "default accessPage");
+    if (errStart) return errStart;
+
+    // Prime rules cache via rules.list, then set the group directly in SQL so rules.forget() is strictly required!
+    await s.dir.rules.list(admin);
+    await s.sql.run("INSERT INTO access_rules (kind, value, created, added_by) VALUES ('github_org', 'fresh-org', 1700000000000, 'ada')");
+    // Prime config cache, then flip sign_in & public_sharing directly in SQL so { fresh: true } is strictly required!
+    await s.dir.config.entry("sign_in");
+    const sharedBefore = (await s.dir.config.entry("public_sharing")).value === true;
+    await s.sql.run(
+      "INSERT OR REPLACE INTO server_config (key, value, updated, updated_by) VALUES ('sign_in', '\"group\"', 1700000000000, 'ada')"
+    );
+    await s.sql.run(
+      `INSERT OR REPLACE INTO server_config (key, value, updated, updated_by) VALUES ('public_sharing', '${!sharedBefore}', 1700000000000, 'ada')`
+    );
+
     const aRows = await accessRows(
       s.platform,
       session,
-      ["rule:github_org:fresh-org", "rule:workspace:gone.example.com", "setting:anyone_sign_in", "setting:public_sharing"],
+      [SIGN_IN_KEY, "rule:github_org:fresh-org", "setting:sign_in", "setting:public_sharing"],
       ROOT
     );
-    const freshRule = aRows["rule:github_org:fresh-org"];
-    if (!freshRule || freshRule.sort != "1:fresh-org" || !freshRule.html.includes("fresh-org"))
-      return fail("accessRows did not forget cache and pick up fresh SQL rule");
-    if (aRows["rule:workspace:gone.example.com"] !== null) return fail("absent rule key should be null");
+    const state = aRows[SIGN_IN_KEY];
     if (
-      !aRows["setting:anyone_sign_in"] ||
-      aRows["setting:anyone_sign_in"].sort != 0 ||
-      !aRows["setting:anyone_sign_in"].html.includes(`id="anyone-sign-in" checked`)
+      !state ||
+      state.sort != 0 ||
+      state.html != `<li hidden data-live="signin:rule" data-sort="0" data-rule="group" data-kind="github_org" data-value="fresh-org"></li>`
     )
-      return fail("accessRows did not fetch fresh anyone_sign_in");
+      return fail(`accessRows did not forget its caches and pick up the fresh rule and group: ${JSON.stringify(state)}`);
+    if (aRows["rule:github_org:fresh-org"] !== null) return fail("a group has no row of its own: its key should be null");
+    if (aRows["setting:sign_in"] !== null) return fail("the sign_in setting has no row of its own: its key should be null");
     if (
       !aRows["setting:public_sharing"] ||
       aRows["setting:public_sharing"].sort != 1 ||
-      !aRows["setting:public_sharing"].html.includes(`id="public-sharing" checked`)
+      aRows["setting:public_sharing"].html.includes(`id="public-sharing" checked`) != !sharedBefore
     )
       return fail("accessRows did not fetch fresh public_sharing");
 
-    // usersRows: returns ada (admin), null for bob (no ownRole), invited person, null for unknown keys
-    const uRows = await usersRows(
-      s.platform,
-      session,
-      ["user:ada", "user:bob", "user:nobody", `person:${invited.id}`, "person:99999"],
-      ROOT
+    // The page, with a GitHub organization as the group: its kind is the one selected, with its own suggestions.
+    const withOrg = await toWeb(await accessPage(s.platform, session)).text();
+    const errOrg = mustContain(
+      withOrg,
+      [
+        `<div class="choice on" data-rule="group">`,
+        `<input type="radio" name="sign-in" value="group" checked><span class="what">`,
+        `<option value="workspace" data-placeholder="example.com">Google Workspace</option>`,
+        `<option value="github_org" data-placeholder="my-org" selected>GitHub org</option>`,
+        `<input class="input" name="value" list="suggest-github_org" value="fresh-org" placeholder="my-org"`,
+      ],
+      "github_org accessPage"
     );
-    if (!uRows["user:ada"] || uRows["user:ada"].sort != "ada" || !uRows["user:ada"].html.includes(`data-login="ada"`))
-      return fail("usersRows missing user:ada");
-    if (uRows["user:bob"] !== null) return fail("usersRows must return null for group/anyone user without ownRole");
-    if (uRows["user:nobody"] !== null) return fail("usersRows must return null for unknown user");
-    const pRow = uRows[`person:${invited.id}`];
+    if (errOrg) return errOrg;
+
+    // The group taken away while it decides: the state names the rule, and no group.
+    await s.dir.rules.clear(admin);
+    const cleared = (await accessRows(s.platform, session, [SIGN_IN_KEY], ROOT))[SIGN_IN_KEY];
+    if (cleared?.html != `<li hidden data-live="signin:rule" data-sort="0" data-rule="group" data-kind="" data-value=""></li>`)
+      return fail(`accessRows did not show the group taken away: ${JSON.stringify(cleared)}`);
+
+    // peopleRows and adminsRows: each list answers its own rows, and null for a row of the other list, an account
+    // that isn't listed (it came in through the group or while anyone signs in), and unknown keys.
+    const keys = ["user:ada", "user:bob", "user:carol", "user:nobody", `person:${invited.id}`, `person:${invitedAdmin.id}`, "person:99999"];
+    const pRows = await peopleRows(s.platform, session, keys, ROOT);
+    const dRows = await adminsRows(s.platform, session, keys, ROOT);
+    if (Object.keys(pRows).sort().join() != [...keys].sort().join() || Object.keys(dRows).sort().join() != [...keys].sort().join())
+      return fail("peopleRows/adminsRows must answer every key that was asked for, and no other");
+    if (!dRows["user:ada"] || dRows["user:ada"].sort != "ada" || !dRows["user:ada"].html.includes(`data-login="ada"`))
+      return fail("adminsRows missing user:ada");
+    if (pRows["user:ada"] !== null) return fail("peopleRows must return null for an admin");
+    if (!pRows["user:carol"] || pRows["user:carol"].sort != "carol" || !pRows["user:carol"].html.includes(`data-login="carol"`))
+      return fail("peopleRows missing the listed user carol");
+    if (dRows["user:carol"] !== null) return fail("adminsRows must return null for a listed user");
+    if (pRows["user:bob"] !== null || dRows["user:bob"] !== null) return fail("an account that isn't listed has a row in neither list");
+    if (pRows["user:nobody"] !== null || dRows["user:nobody"] !== null) return fail("an unknown user has a row in neither list");
+    const pRow = pRows[`person:${invited.id}`];
     if (!pRow || pRow.sort != "~github:frank-dev" || !pRow.html.includes(`data-person="${invited.id}"`))
-      return fail("usersRows missing invited person row");
-    if (uRows["person:99999"] !== null) return fail("usersRows must return null for unknown person");
-    // Only the rows asked for come back: gina's invite, which this page did not ask for, is not among them.
-    if (`person:${notAsked.id}` in uRows || Object.keys(uRows).length != 5) return fail("usersRows answered a row nobody asked for");
-    // ada's row names the account she signs in with, as the page's does.
-    if (!uRows["user:ada"].html.includes(`<span class="added">Google ada@example.com`)) return fail("usersRows lost ada's account");
-    const sameErr = await liveRowsAreThePages(s.platform, session, ["user:ada", `person:${invited.id}`], "live rows");
-    if (sameErr) return sameErr;
+      return fail("peopleRows missing invited person row");
+    if (dRows[`person:${invited.id}`] !== null) return fail("adminsRows must return null for an invited user");
+    const dRow = dRows[`person:${invitedAdmin.id}`];
+    if (!dRow || dRow.sort != "~github:grace-dev" || !dRow.html.includes(`data-person="${invitedAdmin.id}"`))
+      return fail("adminsRows missing invited admin row");
+    if (pRows[`person:${invitedAdmin.id}`] !== null) return fail("peopleRows must return null for an invited admin");
+    if (pRows["person:99999"] !== null || dRows["person:99999"] !== null) return fail("an unknown person has a row in neither list");
+
+    // Taken off the list, a user's row goes from the people's list (and comes to no other).
+    await s.dir.users.unlist(admin, "carol");
+    const after = await peopleRows(s.platform, session, ["user:carol"], ROOT);
+    if (after["user:carol"] !== null || (await adminsRows(s.platform, session, ["user:carol"], ROOT))["user:carol"] !== null)
+      return fail("an unlisted user keeps a row");
+    // An admin who stops being one comes to the listed people.
+    await s.dir.users.setRole(admin, "carol", "admin");
+    await s.dir.users.setRole(admin, "carol", "user");
+    if (!(await peopleRows(s.platform, session, ["user:carol"], ROOT))["user:carol"]) return fail("a former admin must be a listed person");
+    if ((await adminsRows(s.platform, session, ["user:carol"], ROOT))["user:carol"] !== null)
+      return fail("a former admin keeps an admins' row");
 
     return ok();
   } finally {
@@ -475,16 +554,9 @@ export async function checkAuthPage(p: AuthPageProbe): Promise<CheckResult> {
       updatedBy: "ada",
       updatedVia: null,
     };
-    // Multiple domains -> email cannot apply -> ruleNow falls back to "choose", email marked class="choice off" & disabled!
-    const multiDomainFacts: UsernameFacts = {
-      ways: ["github", "google"],
-      rules: [
-        { kind: "workspace", value: "one.example.com" },
-        { kind: "workspace", value: "two.example.com" },
-      ],
-      anyoneSignIn: false,
-    };
-    const htmlFallback = usernamesRow(entryBase, multiDomainFacts);
+    // Sign-in isn't limited to one group -> email cannot apply -> ruleNow falls back to "choose", email marked class="choice off" & disabled!
+    const noGroupFacts: UsernameFacts = { ways: ["google"], group: null };
+    const htmlFallback = usernamesRow(entryBase, noGroupFacts);
     const err1 = mustContain(
       htmlFallback,
       [
@@ -498,12 +570,21 @@ export async function checkAuthPage(p: AuthPageProbe): Promise<CheckResult> {
     );
     if (err1) return err1;
 
-    // Single workspace + google only + !anyoneSignIn -> email applies and is checked, github is disabled
-    const singleWsFacts: UsernameFacts = {
-      ways: ["google"],
-      rules: [{ kind: "workspace", value: "acme.example.com" }],
-      anyoneSignIn: false,
-    };
+    // The group is a GitHub organization, or a second provider is on -> email cannot apply either
+    for (const facts of [
+      { ways: ["google"], group: { kind: "github_org", value: "acme-org" } },
+      { ways: ["github", "google"], group: { kind: "workspace", value: "acme.example.com" } },
+    ] satisfies UsernameFacts[]) {
+      const html = usernamesRow(entryBase, facts);
+      if (
+        !html.includes(`<input type="radio" name="value" value="choose" checked>`) ||
+        !html.includes(`<label class="choice off"><input type="radio" name="value" value="email" disabled>`)
+      )
+        return fail(`usernamesRow let email apply with ${JSON.stringify(facts)}`);
+    }
+
+    // Google only + the one group, a Workspace, decides who signs in -> email applies and is checked, github is disabled
+    const singleWsFacts: UsernameFacts = { ways: ["google"], group: { kind: "workspace", value: "acme.example.com" } };
     const htmlApplied = usernamesRow(entryBase, singleWsFacts);
     if (!htmlApplied.includes(`<label class="choice"><input type="radio" name="value" value="email" checked>`))
       return fail("usernamesRow did not check email when facts satisfy it");
@@ -784,14 +865,21 @@ export async function checkAuthPage(p: AuthPageProbe): Promise<CheckResult> {
     }
     if (!denied) return fail("authSettingsRows allowed non-admin for setting:usernames");
 
-    // Prime rules cache, enable Google-only via authOps, insert workspace rule in SQL -> rules.forget() makes email selectable
+    // Prime rules cache, enable Google-only via authOps, let only the group sign in, insert the Workspace group in SQL
+    // -> rules.forget() makes email selectable
     await s.sql.run(
       "INSERT INTO identities (login, provider, subject, handle, groups, created, last_used) VALUES ('ada', 'google', 'g-ada', 'ada@example.com', '[]', 1700000000000, 1700000000000)"
     );
     await s.dir.rules.list({ login: "ada", admin: true });
-    await s.dir.config.set({ login: "ada", admin: true }, "anyone_sign_in", false);
+    await s.dir.setSignIn({ login: "ada", admin: true }, "group");
     await authOps(s.platform, ROOT).setProvider({ login: "ada", admin: true }, "google", true);
     await authOps(s.platform, ROOT).setProvider({ login: "ada", admin: true }, "github", false);
+    // (With no group yet, email can't apply.)
+    await s.dir.rules.list({ login: "ada", admin: true });
+    const noGroup = (await authSettingsRows(s.platform, adminSession, ["setting:usernames"], ROOT))["setting:usernames"];
+    if (!noGroup?.html.includes(`<label class="choice off"><input type="radio" name="value" value="email" disabled>`))
+      return fail("authSettingsRows offered email with no group set");
+    await s.dir.rules.list({ login: "ada", admin: true });
     await s.sql.run(
       "INSERT INTO access_rules (kind, value, created, added_by) VALUES ('workspace', 'acme.example.com', 1700000000000, 'ada')"
     );
@@ -801,6 +889,11 @@ export async function checkAuthPage(p: AuthPageProbe): Promise<CheckResult> {
       return fail("authSettingsRows did not forget rules cache for setting:usernames");
     if (!withUsernames["setting:sign_in_days"] || withUsernames["setting:sign_in_days"].sort != 0)
       return fail("authSettingsRows missing setting:sign_in_days");
+    // The group stays, but no longer decides who signs in: email can't apply any more.
+    await s.dir.setSignIn({ login: "ada", admin: true }, "people");
+    const listed = (await authSettingsRows(s.platform, adminSession, ["setting:usernames"], ROOT))["setting:usernames"];
+    if (!listed?.html.includes(`<label class="choice off"><input type="radio" name="value" value="email" disabled>`))
+      return fail("authSettingsRows offered email while the listed people, not the group, sign in");
 
     // authRows in OAuth mode
     const oauthRows = await authRows(s.platform, adminSession, ["auth:github", "auth:google", "auth:bogus"], ROOT);

@@ -7,7 +7,7 @@
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { Base64 } from "effect/encoding";
-import { ADMIN_OFF, ANYONE, type DocRow, type Grant, modelOff, type PageLlmWho } from "../directory/index.ts";
+import { ADMIN_OFF, ANYONE, type DocRow, type Grant, isPerson, LINK, modelOff, type PageLlmWho } from "../directory/index.ts";
 import { forgetAddress, forgetDecisions, makeDoc, startingFiles } from "../documents/index.ts";
 import { TEMPLATES, templateById } from "../pages/index.ts";
 import type { FileData } from "../../document/life/document.ts";
@@ -311,8 +311,8 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
     asks: (args) =>
       args.add_user === true
         ? `Let ${args.login} sign in to this server, and share ${named(args.document)} with them`
-        : args.login == "*" && args.role != "none"
-          ? `Share ${named(args.document)} with anyone who has the link${typeof args.role == "string" ? ` (${args.role})` : ""}`
+        : (args.login == ANYONE || args.login == LINK) && args.role != "none"
+          ? `Share ${named(args.document)} with anyone who has ${args.login == LINK ? "its share link" : "the link"}${typeof args.role == "string" ? ` (${args.role})` : ""}`
           : null,
     run: async (args, caller) => {
       const { dir } = caller;
@@ -332,14 +332,19 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
       if (asked != null && !server!.models.includes(asked))
         throw new OperationError({ message: unavailable(asked, server!.keyed), status: 409 });
       if (login) {
-        await dir.share(caller.who, doc.id, login, args.role == "none" ? null : (args.role as Grant), { add: args.add_user === true });
+        // (Who holds the share link now: a change of it is a change for each of them.)
+        const holders = login == LINK ? await dir.links.holders(doc.id) : [];
+        await dir.share(caller.who, doc.id, login, args.role == "none" ? null : (args.role as Grant), {
+          add: args.add_user === true,
+          reset: args.reset_link === true,
+        });
         // (An email's share is its account's, if it has one.)
         const typed = login.toLowerCase();
         await forgetDecisions(doc.id, caller.platform, {
           origin: caller.origin,
           address: addressOf(doc),
           who: caller.who,
-          logins: login == "*" ? [] : [typed, ...(typed.includes("@") ? await dir.identities.loginsOf(typed) : [])],
+          logins: isPerson(login) ? [typed, ...(typed.includes("@") ? await dir.identities.loginsOf(typed) : [])] : holders,
         });
       }
       if (llm) {
@@ -471,14 +476,16 @@ export async function accessOf(caller: Caller, doc: DocRow) {
   const { dir } = caller;
   // All of it is asked at the same time; only who of them is no user, and their pictures, wait for the permissions.
   const reading = dir.permissions(doc.id);
-  const [permissions, viewers, publicSharing, requests] = await Promise.all([
+  const [permissions, viewers, publicSharing, requests, token] = await Promise.all([
     reading,
     viewersOf(caller, doc, reading),
     dir.sharing(),
     dir.requests.waiting(doc.owner, doc.id),
+    // The share link itself is for the owner's eyes, on the page: no agent's answer has it.
+    caller.who.via || !caller.origin ? null : dir.links.token(doc.id),
   ]);
   const [allowed, avatars] = await Promise.all([
-    Promise.all(permissions.map((p) => p.login == ANYONE || dir.users.allowed(p.login))),
+    Promise.all(permissions.map((p) => !isPerson(p.login) || dir.users.allowed(p.login))),
     dir.users.avatars(permissions.map((p) => p.login)),
   ]);
   return {
@@ -491,8 +498,9 @@ export async function accessOf(caller: Caller, doc: DocRow) {
     })),
     notUsers: permissions.filter((_, i) => !allowed[i]).map((p) => p.login),
     avatars,
-    // Whether users may share with anyone with the link: off, the Share dialogs don't offer it, and "*" is refused.
+    // Whether users may share with anyone with the link: off, the Share dialogs don't offer it, and "*" and "/s" are refused.
     publicSharing,
+    ...(token ? { link: `${caller.origin}/s/#${token}` } : {}),
     // Who asked for access and waits for the owner's answer (request_access): share_document answers, "none" declines.
     requests: requests.map((r) => ({ login: r.login, asked: iso(r.asked) })),
     ...viewers,

@@ -465,21 +465,31 @@ export async function checkCallerSecurityBoundaries(): Promise<void> {
       "signedOutAt in gate/alb handles http:// (overHttps), https:// (fallback origin), and no url; vouchedOf marks email verified:true"
     );
 
-    // 4. wantsGroups() on provider without groups kind returns false without calling rules.all
+    // 4. wantsGroups() on provider without groups kind returns false without calling rules.all; with the group of
+    // the provider's kind it is true only while the rule that is set is `group`.
     let rulesCalled = 0;
-    const wgPlat = {
-      directory: {
-        rules: {
-          all: async () => {
-            rulesCalled++;
-            return [{ kind: "github_org", value: "acme" }];
+    const wgPlat = (rule: string) =>
+      ({
+        directory: {
+          signIn: async () => rule,
+          rules: {
+            all: async () => {
+              rulesCalled++;
+              return [{ kind: "github_org", value: "acme" }];
+            },
           },
         },
-      },
-    } as unknown as Platform;
+      }) as unknown as Platform;
     check(
-      (await wantsGroups(wgPlat, "oidc" as unknown as Provider)) === false && rulesCalled === 0,
+      (await wantsGroups(wgPlat("group"), "oidc" as unknown as Provider)) === false && rulesCalled === 0,
       "wantsGroups returns false without querying rules when provider has no groups kind"
+    );
+    check(
+      (await wantsGroups(wgPlat("group"), "github")) === true &&
+        (await wantsGroups(wgPlat("group"), "google")) === false &&
+        (await wantsGroups(wgPlat("people"), "github")) === false &&
+        (await wantsGroups(wgPlat("anyone"), "github")) === false,
+      "wantsGroups asks for a provider's groups only under the rule `group`, with the group of its kind"
     );
   }
 }
