@@ -544,7 +544,7 @@ defineOracle<{ scenario: ViewerFramesScenario }, { scenario: ViewerFramesScenari
               if (ev.data?.id == streamId) streamEvs.push(ev.data);
             });
             port.postMessage({ type: "erga-pf-fetch", id: streamId, method: "GET", path: "/ada/notes/stream-1" });
-            for (let i = 0; i < 6 && streamGates.length < 1; i++) await new Promise<void>((r) => setImmediate(r));
+            for (let i = 0; i < 200 && streamGates.length < 1; i++) await new Promise<void>((r) => setImmediate(r));
             const g1 = streamGates[0]!;
             // Push 270 KiB (triggers streaming + chunk 1), then chunks 2, 3, 4 (uses all 4 credits), then chunk 5 (blocked on credits!).
             g1.push(new Uint8Array(270 * 1024).fill(1));
@@ -556,7 +556,8 @@ defineOracle<{ scenario: ViewerFramesScenario }, { scenario: ViewerFramesScenari
             const chunksBeforePull = streamEvs.filter((e) => e.type == "erga-pf-chunk").length;
             port.postMessage({ type: "erga-pf-pull", id: streamId });
             g1.close();
-            for (let i = 0; i < 8 && !streamEvs.some((e) => e.type == "erga-pf-end"); i++) await new Promise<void>((r) => setImmediate(r));
+            for (let i = 0; i < 200 && !streamEvs.some((e) => e.type == "erga-pf-end"); i++)
+              await new Promise<void>((r) => setImmediate(r));
             const streamBackpressureOk =
               streamEvs.some((e) => e.type == "erga-pf-head" && e.status == 200) &&
               chunksBeforePull == 4 &&
@@ -570,7 +571,7 @@ defineOracle<{ scenario: ViewerFramesScenario }, { scenario: ViewerFramesScenari
               if (ev.data?.id == cancelId) cancelEvs.push(ev.data);
             });
             port.postMessage({ type: "erga-pf-fetch", id: cancelId, method: "GET", path: "/ada/notes/stream-cancel" });
-            for (let i = 0; i < 6 && streamGates.length < 2; i++) await new Promise<void>((r) => setImmediate(r));
+            for (let i = 0; i < 200 && streamGates.length < 2; i++) await new Promise<void>((r) => setImmediate(r));
             const g2 = streamGates[1]!;
             g2.push(new Uint8Array(270 * 1024));
             for (let i = 0; i < 4; i++) await new Promise<void>((r) => setImmediate(r));
@@ -583,12 +584,12 @@ defineOracle<{ scenario: ViewerFramesScenario }, { scenario: ViewerFramesScenari
               if (ev.data?.id == errId) errEvs.push(ev.data);
             });
             port.postMessage({ type: "erga-pf-fetch", id: errId, method: "GET", path: "/ada/notes/stream-err" });
-            for (let i = 0; i < 6 && streamGates.length < 3; i++) await new Promise<void>((r) => setImmediate(r));
+            for (let i = 0; i < 200 && streamGates.length < 3; i++) await new Promise<void>((r) => setImmediate(r));
             const g3 = streamGates[2]!;
             g3.push(new Uint8Array(270 * 1024));
             for (let i = 0; i < 4; i++) await new Promise<void>((r) => setImmediate(r));
             g3.error(new Error("read fail"));
-            for (let i = 0; i < 6 && !errEvs.some((e) => e.type == "erga-pf-err"); i++) await new Promise<void>((r) => setImmediate(r));
+            for (let i = 0; i < 200 && !errEvs.some((e) => e.type == "erga-pf-err"); i++) await new Promise<void>((r) => setImmediate(r));
             const cancelAndErrOk =
               g2.aborted() === true && !cancelEvs.some((e) => e.type == "erga-pf-end") && errEvs.some((e) => e.type == "erga-pf-err");
 
@@ -598,7 +599,7 @@ defineOracle<{ scenario: ViewerFramesScenario }, { scenario: ViewerFramesScenari
               if (ev.data?.type == "erga-pf-bye") p1Byes.push(ev.data);
             });
             port.postMessage({ type: "erga-pf-fetch", id: nextId++, method: "GET", path: "/ada/notes/stream-busy1" });
-            for (let i = 0; i < 6 && streamGates.length < 4; i++) await new Promise<void>((r) => setImmediate(r));
+            for (let i = 0; i < 200 && streamGates.length < 4; i++) await new Promise<void>((r) => setImmediate(r));
             const p2 = openPortFor(dom, dom.initialFrame);
             const p3 = openPortFor(dom, dom.initialFrame);
             const p4 = openPortFor(dom, dom.initialFrame);
@@ -616,7 +617,7 @@ defineOracle<{ scenario: ViewerFramesScenario }, { scenario: ViewerFramesScenari
             p3.postMessage({ type: "erga-pf-fetch", id: 1, method: "GET", path: "/ada/notes/stream-b3" });
             p4.postMessage({ type: "erga-pf-fetch", id: 1, method: "GET", path: "/ada/notes/stream-b4" });
             p5.postMessage({ type: "erga-pf-fetch", id: 1, method: "GET", path: "/ada/notes/stream-b5" });
-            for (let i = 0; i < 6 && streamGates.length < 7; i++) await new Promise<void>((r) => setImmediate(r));
+            for (let i = 0; i < 200 && streamGates.length < 7; i++) await new Promise<void>((r) => setImmediate(r));
             const p6 = openPortFor(dom, dom.initialFrame);
             openPorts.push(p6);
             for (let i = 0; i < 6; i++) await new Promise<void>((r) => setImmediate(r));

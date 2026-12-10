@@ -1,8 +1,7 @@
-// Pure executable toy models for Deployer, Rollback, Setup Flow & AWS Machine (zero production runtime imports).
+// Pure executable toy models for Deployer, Rollback & Setup Flow (zero production runtime imports).
 // 1. Deploy job state machine (deploy/deployer/job.ts).
 // 2. Deploy & rollback orchestrator (deploy/deployer/deploy.ts, deploy/deployer/rollback.ts).
 // 3. Setup flow & plan state machine (deploy/own/flow.ts, deploy/own/plan.ts).
-// 4. AWS machine SSM polling & upload workflows (deploy/hosts/aws/machine.ts).
 
 import type { Effect as JobEffect, Event as JobEvent, Job, Next as JobNext, Step as JobStep } from "../../../deploy/deployer/job.ts";
 import type { CloudflareEntry } from "../../../deploy/cli/config.ts";
@@ -564,43 +563,4 @@ export function toyFlowStep(a: Answers, s: Seen): { answers: Answers; state: Toy
     state: interactive && answers.remote && !s.terminal ? { at: "terminal" } : raw,
     look: Object.keys(fill).length > 0,
   };
-}
-
-// ================================================================ 4. AWS machine SSM polling models
-
-export type ToyPollReply =
-  | { readonly kind: "not-yet" }
-  | { readonly kind: "api-err"; readonly msg: string }
-  | { readonly kind: "status"; readonly status: string; readonly out: string; readonly err: string };
-
-export function toyOnMachine(
-  sendFails: boolean,
-  polls: readonly ToyPollReply[]
-): { readonly ok: boolean; readonly out: string; readonly pollsUsed: number } {
-  if (sendFails) return { ok: false, out: "send-failed", pollsUsed: 0 };
-  let used = 0;
-  for (const p of polls) {
-    used++;
-    if (p.kind === "not-yet") continue;
-    if (p.kind === "api-err") return { ok: false, out: p.msg, pollsUsed: used };
-    if (p.status === "Pending" || p.status === "InProgress" || p.status === "Delayed") continue;
-    if (p.status === "Success") return { ok: true, out: p.out, pollsUsed: used };
-    const tail = `${p.out}\n${p.err}`.trim().split("\n").slice(-6).join("\n");
-    return { ok: false, out: `on the machine (${p.status}): ${tail}`, pollsUsed: used };
-  }
-  return { ok: false, out: "exhausted", pollsUsed: used };
-}
-
-export function toyUntilReachable(pings: readonly (string | null)[]): {
-  readonly ok: boolean;
-  readonly pollsUsed: number;
-  readonly loggedWait: boolean;
-} {
-  let loggedWait = false;
-  for (let i = 0; ; i++) {
-    const status = pings[Math.min(i, pings.length - 1)] ?? null;
-    if (status === "Online") return { ok: true, pollsUsed: i + 1, loggedWait };
-    if (i === 0) loggedWait = true;
-    if (i > 90) return { ok: false, pollsUsed: i + 1, loggedWait };
-  }
 }

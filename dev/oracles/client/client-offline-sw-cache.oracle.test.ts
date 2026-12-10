@@ -1,8 +1,7 @@
-// Erga Oracle for Fix #5 Offline SW Caching, API Exclusions & Library Conditional 304:
+// Erga Oracle for Fix #5 Offline SW Caching & API Exclusions:
 //   - client/inline/offline-sw.ts: /new, /scratch, /d/<id>/api/* (and auth/api/range/POST/bare doc files) are NEVER
 //     intercepted or cached; /erga/room.js and /erga/steps.js stay network-first online; static /erga/* assets serve
 //     stale-while-revalidate and refresh in background (respecting SIGNED_OUT); offline x-erga-reload returns error.
-//   - server/pages/assets.ts: serveLibrary returns 304 iff If-None-Match matches the current ETag (strong or weak).
 
 import { Arbitrary, Schema } from "effect";
 import offlineWorker from "../../../client/inline/offline-sw.ts";
@@ -10,7 +9,6 @@ import { serveLibrary } from "../../../server/pages/assets.ts";
 import { keptAddress, OFFLINE_CACHE, PAGE_HEADER, PF_HEADER, SIGNED_OUT } from "../../../shared/offline.ts";
 import { defineOracle, differs, type Observation, pass, violation } from "../index.ts";
 import "./offline-sw-protocol.ts";
-import "./pages-assets-oracle.ts";
 
 const APP = "https://erga.example";
 

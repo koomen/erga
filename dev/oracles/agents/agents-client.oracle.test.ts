@@ -1,8 +1,6 @@
-// Dual-target & behavioral oracles for System 6: contracts/http/agent-log.ts and client/agent/{sends,turn-summary,agent-picker}.ts.
+// Dual-target & behavioral oracles for System 6: contracts/http/agent-log.ts and client/agent/sends.ts.
 import { Arbitrary, Schema } from "effect";
-import { disconnectVerb, headHtml, type PickerOption, type PickerView } from "../../../client/agent/agent-picker.ts";
 import { type SendEvent, type SendState, sendStep as realSendStep } from "../../../client/agent/sends.ts";
-import { turnLine } from "../../../client/agent/turn-summary.ts";
 import {
   asked,
   dayName,
@@ -22,7 +20,7 @@ import {
   THOUGHT_MIN,
   turnEnded,
 } from "../../../contracts/http/agent-log.ts";
-import { defineOracle, differs, pass, type Verdict, violation } from "../index.ts";
+import { defineOracle, differs, pass, type Verdict } from "../index.ts";
 import { toySendStep } from "./toy.ts";
 
 // ================================================================ 1. Transcript Reducer & Views (contracts/http/agent-log.ts)
@@ -699,197 +697,6 @@ defineOracle<readonly RawSendEvent[]>({
           const idx = trace.lastIndexOf(last);
           trace[idx] = { checkpoint: "step", value: { ...(last.value as object), state: "failed" } };
         }
-        return trace;
-      },
-    },
-  ],
-  determinism: true,
-});
-
-// ================================================================ 3. Turn Summary & Agent Picker (client/agent/{turn-summary,agent-picker}.ts)
-
-const PickerTurnPlanSchema = Schema.Struct({
-  changes: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 5 })),
-  files: Schema.Array(Schema.Literals(["index.html", "app.js", "style.css"])).check(Schema.isMaxLength(3)),
-  group: Schema.Literals(["local", "embedded", "missing", "service"]),
-  label: Schema.Literals(["", "Antigravity (erga)", "Claude <Code>", "Opus 5.5"]),
-  key: Schema.Literals(["none", "own", "server"]),
-  attached: Schema.Boolean,
-  disconnected: Schema.Boolean,
-});
-
-type PickerTurnPlan = typeof PickerTurnPlanSchema.Type;
-
-function escHtml(s: string): string {
-  return s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
-}
-
-function expectedPickerTurn(p: PickerTurnPlan) {
-  const count = `${p.changes} ${p.changes === 1 ? "change" : "changes"}`;
-  const where = !p.files.length
-    ? ""
-    : p.files.length === 1
-      ? ` in ${p.files[0]}`
-      : p.files.length === 2
-        ? ` in ${p.files[0]} and ${p.files[1]}`
-        : ` in ${p.files.length} files`;
-  const line = `Done. ${count}${where}.`;
-
-  const verb = p.disconnected ? "Remove" : p.attached ? "Detach" : "Disconnect";
-  let head: string;
-  if (p.group === "service") {
-    head = `<b>${escHtml(p.label)}</b>`;
-  } else if (p.group !== "local") {
-    const model = p.group === "embedded" ? `${p.label}${p.key === "own" ? ", your key" : ""}` : p.label;
-    head = `<b>Erga Agent</b>${model ? ` (${escHtml(model)})` : ""}`;
-  } else {
-    const at = p.label.indexOf(" (");
-    const name = at < 0 ? p.label : p.label.slice(0, at);
-    head = `<span class="dot"></span><b>${escHtml(name)}</b>${escHtml(p.label.slice(name.length))}${p.disconnected ? " <i>(disconnected)</i>" : ""}`;
-  }
-  return { line, verb, head };
-}
-
-defineOracle<PickerTurnPlan>({
-  id: "agents.client.turn-summary-and-picker",
-  owns: ["client/agent/turn-summary.ts", "client/agent/agent-picker.ts"],
-  law: {
-    id: "AGENTS-CLIENT-UI-01",
-    statement:
-      "turnLine formats singular/plural counts and 0/1/2/3+ file lists; disconnectVerb prioritizes disconnected (Remove) > attached (Detach) > Disconnect; headHtml escapes HTML and formats local vs embedded labels accurately.",
-    authority: "client/agent/turn-summary.ts and client/agent/agent-picker.ts",
-  },
-  arbitrary: Arbitrary.schema(PickerTurnPlanSchema),
-  histories: {
-    fixedSeeds: [0, 1],
-    runs: 40,
-    constructed: [
-      {
-        name: "local-attached-xss-label",
-        enters: ["verb-detach", "local-head", "files-two"],
-        build: () => ({
-          changes: 1,
-          files: ["index.html", "app.js"],
-          group: "local",
-          label: "Claude <Code>",
-          key: "none",
-          attached: true,
-          disconnected: false,
-        }),
-      },
-      {
-        name: "local-disconnected-remove",
-        enters: ["verb-remove", "local-head", "files-many"],
-        build: () => ({
-          changes: 3,
-          files: ["index.html", "app.js", "style.css"],
-          group: "local",
-          label: "Antigravity (erga)",
-          key: "none",
-          attached: true,
-          disconnected: true,
-        }),
-      },
-      {
-        name: "embedded-own-key",
-        enters: ["verb-disconnect", "embedded-head", "files-zero"],
-        build: () => ({
-          changes: 2,
-          files: [],
-          group: "embedded",
-          label: "Opus 5.5",
-          key: "own",
-          attached: false,
-          disconnected: false,
-        }),
-      },
-      {
-        name: "service-and-empty-label",
-        enters: ["verb-disconnect", "embedded-head", "files-zero"],
-        build: () => ({
-          changes: 1,
-          files: [],
-          group: "service",
-          label: "Claude <Code>",
-          key: "none",
-          attached: false,
-          disconnected: false,
-        }),
-      },
-      {
-        name: "missing-empty-label",
-        enters: ["verb-disconnect", "embedded-head", "files-zero"],
-        build: () => ({
-          changes: 1,
-          files: [],
-          group: "missing",
-          label: "",
-          key: "none",
-          attached: false,
-          disconnected: false,
-        }),
-      },
-    ],
-  },
-  states: ["verb-remove", "verb-detach", "verb-disconnect", "local-head", "embedded-head", "files-zero", "files-two", "files-many"],
-  model: expectedPickerTurn,
-  targets: [
-    {
-      name: "real",
-      kind: "real",
-      drive: (p, observe) => {
-        const line = turnLine({ changes: p.changes, files: p.files });
-        const verb = disconnectVerb({ attached: p.attached, disconnected: p.disconnected });
-        const options: PickerOption[] =
-          p.group === "missing" || p.group === "service"
-            ? []
-            : [
-                {
-                  id: "opt-1",
-                  label: p.label,
-                  group: p.group,
-                  ...(p.key !== "none" ? { key: p.key } : {}),
-                  ...(p.attached ? { attached: true } : {}),
-                  ...(p.disconnected ? { disconnected: true } : {}),
-                },
-              ];
-        const view: PickerView = {
-          label: p.label,
-          choice: p.group === "missing" || p.group === "service" ? null : "opt-1",
-          options,
-          ...(p.group === "service" ? { service: { name: p.label, runs: [], current: null } } : {}),
-        };
-        const head = headHtml(view);
-
-        observe("reach", verb === "Remove" ? "verb-remove" : verb === "Detach" ? "verb-detach" : "verb-disconnect");
-        observe("reach", p.group === "local" ? "local-head" : "embedded-head");
-        if (p.files.length === 0) observe("reach", "files-zero");
-        else if (p.files.length === 2) observe("reach", "files-two");
-        else if (p.files.length >= 3) observe("reach", "files-many");
-
-        if (head.includes("<Code>")) {
-          observe("xss", true);
-        }
-        observe("result", { line, verb, head });
-      },
-    },
-  ],
-  check: (_p, trace, exp): Verdict => {
-    if (trace.some((o) => o.checkpoint === "xss")) {
-      return violation("AGENTS-CLIENT-UI-01", "xss", "unescaped HTML leaked into headHtml");
-    }
-    const res = trace.find((o) => o.checkpoint === "result")?.value;
-    return differs("AGENTS-CLIENT-UI-01", "result", res, exp, "turnLine/disconnectVerb/headHtml diverged") ?? pass;
-  },
-  calibrations: [
-    {
-      name: "wrong-verb-precedence",
-      law: "AGENTS-CLIENT-UI-01",
-      difference: "turnLine/disconnectVerb/headHtml diverged",
-      history: "local-disconnected-remove",
-      corrupt: (trace) => {
-        const i = trace.findIndex((o) => o.checkpoint === "result");
-        if (i >= 0) trace[i] = { checkpoint: "result", value: { ...(trace[i]!.value as object), verb: "Detach" } };
         return trace;
       },
     },

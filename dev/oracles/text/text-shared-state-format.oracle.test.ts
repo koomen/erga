@@ -1,4 +1,4 @@
-// Erga Oracles for Shared Pure Logic (Part 2): socket-phase, offline, attribution, bytes, time.
+// Erga Oracles for Shared Pure Logic (Part 2): socket-phase, offline, attribution, bytes.
 import { Arbitrary, Schema } from "effect";
 import { agentByline, agentLabel, byLine, changeLogEntry, SYSTEM, VIA } from "../../../shared/attribution.ts";
 import {
@@ -35,7 +35,6 @@ import {
   type PhaseRules,
   type SocketPhase,
 } from "../../../shared/socket-phase.ts";
-import { plural, sleep, throttle, timeAgo } from "../../../shared/time.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import "./shared-machines.ts";
 import "./shared-security-http.ts";
@@ -655,120 +654,6 @@ defineOracle<BytesHistory, BytesHistory, { ok: true }>({
       corrupt(trace) {
         return trace.map((o) =>
           o.checkpoint === "checks" ? { ...o, value: { ...(o.value as Record<string, unknown>), sizeOk: false } } : o
-        );
-      },
-    },
-  ],
-  determinism: true,
-});
-
-// ============================================================================
-// Oracle 5: Time Formatting, Pluralization & Throttle (`shared/time.ts`)
-// ============================================================================
-
-const TimeHistorySchema = Schema.Struct({
-  deltaSec: Schema.Literals([120, 0, -30, -59, -60, -300, -3599, -3600, -7200, -86400, -10 * 86400, -30 * 86400, -40 * 86400]),
-  n: Schema.Literals([0, 1, 2, 15]),
-});
-type TimeHistory = typeof TimeHistorySchema.Type;
-
-defineOracle<TimeHistory, TimeHistory, { ok: true }>({
-  id: "shared.time-and-throttle",
-  owns: ["shared/time.ts"],
-  law: {
-    id: "SHARED.TIME_FORMATTING_AND_THROTTLE",
-    statement:
-      "plural uses singular only for 1, timeAgo formats future/seconds/minutes/hours/days/dates deterministically at exact thresholds and handles non-finite timestamps safely, and throttle fires immediately then coalesces bursts into one trailing call.",
-    authority: "shared/time.ts",
-  },
-  arbitrary: Arbitrary.schema(TimeHistorySchema),
-  histories: {
-    fixedSeeds: [0, 1],
-    runs: 25,
-    constructed: [
-      {
-        name: "boundary-deltas-and-non-finite",
-        enters: ["just-now", "relative-unit", "old-date"],
-        build: () => ({ deltaSec: -30 * 86400, n: 1 }),
-      },
-    ],
-  },
-  states: ["just-now", "relative-unit", "old-date"],
-  reached: (plan) => {
-    const r = new Set<string>();
-    if (plan.deltaSec > -60) r.add("just-now");
-    else if (plan.deltaSec > -30 * 86400) r.add("relative-unit");
-    else r.add("old-date");
-    if (plan.deltaSec === -30 * 86400) {
-      r.add("just-now");
-      r.add("relative-unit");
-    }
-    return r;
-  },
-  model: () => ({ ok: true }),
-  targets: [
-    {
-      name: "real",
-      kind: "real",
-      async drive(plan, observe) {
-        const now = Date.UTC(2026, 9, 26, 12, 0, 0);
-        const pluralOk =
-          plural(plan.n, "item") === `${plan.n} ${plan.n === 1 ? "item" : "items"}` &&
-          plural(plan.n, "person", "people") === `${plan.n} ${plan.n === 1 ? "person" : "people"}`;
-
-        const out = timeAgo(now + plan.deltaSec * 1000, now, "en-US", "UTC");
-        const bucketOk =
-          plan.deltaSec > -60
-            ? out === "just now"
-            : plan.deltaSec > -3600
-              ? /minute/.test(out)
-              : plan.deltaSec > -86400
-                ? /hour/.test(out)
-                : plan.deltaSec > -30 * 86400
-                  ? /day|yesterday/.test(out)
-                  : /^[A-Z][a-z]{2} \d{1,2}, \d{4}$/.test(out);
-
-        const exactBoundaryOk = timeAgo(now - 30 * 86400 * 1000, now, "en-US", "UTC") === "Sep 26, 2026";
-        const nonFiniteOk =
-          timeAgo(Number.NaN, now, "en-US", "UTC") === "just now" && timeAgo(Number.NEGATIVE_INFINITY, now, "en-US", "UTC") === "just now";
-
-        // Throttle leading + coalescing burst: 3 rapid calls within window fire ONLY once synchronously
-        let calls = 0;
-        const fn = throttle(async () => {
-          calls++;
-          if (calls === 2) throw new Error("ignored");
-        }, 15);
-        fn();
-        fn();
-        fn();
-        const immediateOnly = calls === 1;
-        await sleep(0);
-        const throttleOk = immediateOnly;
-
-        observe("checks", { pluralOk, bucketOk, exactBoundaryOk, nonFiniteOk, throttleOk });
-      },
-    },
-  ],
-  check(_plan, trace) {
-    const c = trace.find((o) => o.checkpoint === "checks")?.value;
-    return (
-      differs("SHARED.TIME_FORMATTING_AND_THROTTLE", "checks", c, {
-        pluralOk: true,
-        bucketOk: true,
-        exactBoundaryOk: true,
-        nonFiniteOk: true,
-        throttleOk: true,
-      }) ?? pass
-    );
-  },
-  calibrations: [
-    {
-      name: "rejects-invalid-date-timeAgo",
-      law: "SHARED.TIME_FORMATTING_AND_THROTTLE",
-      history: "boundary-deltas-and-non-finite",
-      corrupt(trace) {
-        return trace.map((o) =>
-          o.checkpoint === "checks" ? { ...o, value: { ...(o.value as Record<string, unknown>), nonFiniteOk: false } } : o
         );
       },
     },

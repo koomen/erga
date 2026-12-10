@@ -423,6 +423,12 @@ function runToyIsolation(plan: IsoHistory): IsoStepOutcome[] {
     } else if (op.t == "bindPort") {
       const scope = specScopeOf(new URL(op.clientUrl).pathname);
       const p = { scope };
+      // A client's second port drops its first one: the first port leaves every client that used it and its scope.
+      const prev = clientPorts.get(op.clientId);
+      if (prev) {
+        if (prev.scope && freshPorts.get(prev.scope) == prev) freshPorts.delete(prev.scope);
+        for (const [id, bound] of clientPorts) if (bound == prev) clientPorts.delete(id);
+      }
       clientPorts.set(op.clientId, p);
       windowUrls.set(op.clientId, op.clientUrl);
       if (scope) freshPorts.set(scope, p);
@@ -759,6 +765,19 @@ defineOracle<IsoHistory, IsoHistory, IsoStepOutcome[]>({
             sof("/ada/notes/style.css", { mode: "navigate", destination: "iframe", clientId: "c-ada" }),
             sof("/_erga/reader-abc.js"),
             sof("/ada/notes/style.css"),
+          ],
+        },
+      },
+      {
+        name: "second-port-of-a-client-drops-its-first",
+        history: {
+          ops: [
+            { t: "bindPort", clientId: "c-ada", clientUrl: `${PAGES}/ada/notes/` },
+            sof("/ada/notes/style.css", { clientId: "c-unbound-ada" }),
+            { t: "bindPort", clientId: "c-ada", clientUrl: `${PAGES}/BOB/Secret/` },
+            sof("/ADA/Notes/app.js"),
+            sof("/ada/notes/style.css", { clientId: "c-unbound-ada" }),
+            sof("/bob/secret/data.json", { clientId: "c-ada" }),
           ],
         },
       },
