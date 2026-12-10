@@ -490,6 +490,7 @@ function edit(c: Collab, m: Editing, back: Carry | null) {
     held: [...(back?.held ?? []), ...early.splice(0)],
     check: m.check,
     onReload: reload,
+    view,
     onUpdate(u) {
       if (u.changes && !u.remote) {
         collab?.push(u.changes);
