@@ -106,17 +106,21 @@ export function formatPageTrace(trace: PageTrace | null, dom: PageDomState | nul
 
 /** Tracks OAuth/ALB callback responses on `page` so sign-in and cold-link bail out immediately on 4xx/5xx. */
 export function watchCallback(page: Page, origin: string) {
-  let answer: { status: number; body: string } | null = null;
+  let answer: { status: number; ray: string; body: string } | null = null;
   page.on("response", (res) => {
     try {
       const u = new URL(res.url());
       if (u.origin == origin && (u.pathname == "/_edge/callback" || u.pathname == "/oauth2/idpresponse")) {
         const status = res.status();
-        answer = { status, body: "" };
+        // The CDN's ray names this answer in its logs: a page that is not ours (a 409 at 21:28Z) came from there.
+        const ray = res.headers()["cf-ray"] ?? "";
+        answer = { status, ray, body: "" };
         void res
           .text()
           .then((t) => {
-            answer = { status, body: t.replace(/\s+/g, " ").trim().slice(0, 200) };
+            // An HTML page is read for its words: its markup's first 200 characters can be comments alone.
+            const words = t.replace(/<!--[\s\S]*?-->|<(script|style)\b[\s\S]*?<\/\1>|<[^>]*>/gi, " ");
+            answer = { status, ray, body: words.replace(/\s+/g, " ").trim().slice(0, 200) };
           })
           .catch(() => {});
       }
@@ -129,7 +133,8 @@ export function watchCallback(page: Page, origin: string) {
     detail: async () => {
       const body = (await page.innerText("body", { timeout: 2000 }).catch(() => "")).replace(/\s+/g, " ").trim().slice(0, 200);
       const text = answer?.body || body;
-      return answer ? ` (callback ${answer.status}${text ? `: ${text}` : ""})` : text ? ` (${text})` : "";
+      if (!answer) return text ? ` (${text})` : "";
+      return ` (callback ${answer.status}${answer.ray ? `, ray ${answer.ray}` : ""}${text ? `: ${text}` : ""})`;
     },
   };
 }

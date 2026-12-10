@@ -163,6 +163,23 @@ test("live page trace records main-doc status, pending nav, request failures, pa
   expect(cb.failed()).toBe(true);
   await Promise.resolve();
   expect(await cb.detail()).toBe(" (callback 500: ALB 500 error)");
+
+  // A page in another's markup (the CDN's own error page, 2026-12-10 21:28Z: its first 200 characters were all IE
+  // comments) is read for its words, and the line names the CDN's ray, so the answer can be found in its logs.
+  const html =
+    '<!doctype html> <!--[if lt IE 7]> <html class="no-js ie6 oldie" lang="en-US"> <![endif]--> <head><title>example.com | 1001: DNS resolution error</title>' +
+    "<style>body{margin:0}</style><script>var a=1;</script></head><body><h1>Error <span>1001</span></h1> <p>DNS resolution error</p></body></html>";
+  emit("response", {
+    request: () => navReq,
+    url: () => "https://app.example.com/_edge/callback?code=secret",
+    status: () => 409,
+    headers: () => ({ "cf-ray": "8f00aa11bb22cc33-SJC" }),
+    text: async () => html,
+  });
+  await Promise.resolve();
+  expect(await cb.detail()).toBe(
+    " (callback 409, ray 8f00aa11bb22cc33-SJC: example.com | 1001: DNS resolution error Error 1001 DNS resolution error)"
+  );
 });
 
 test("a goto the browser aborts before any answer (Firefox's NS_ERROR_ABORT) is tried once more, and the check's line says so", async () => {
