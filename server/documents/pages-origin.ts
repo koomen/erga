@@ -3,7 +3,7 @@
 // public parent-fetch loader and /erga-sw.js (zero cookies, zero passes, zero document bytes), and the viewer shell
 // fetches every document file over the first-party app-origin endpoint (`GET|HEAD /d/<id>/files/<rel>`).
 
-import { type DocRow, ID, OWNER, roleMay } from "../directory/index.ts";
+import { type DocRow, ID, roleMay } from "../directory/index.ts";
 import type { Role } from "../../document/model/access.ts";
 import { addressOf, HOME_OWNER } from "../../document/model/names.ts";
 import { esc } from "../../shared/html.ts";
@@ -14,6 +14,7 @@ import { sourceDigest } from "../../shared/page-html.ts";
 import { OWN_ACCOUNT, readerPage, readerVersion } from "../pages/index.ts";
 import { badRel, PAGE_HEADER } from "../../shared/offline.ts";
 
+/** A pages origin's label: the document's id (ID) and its owner (OWNER, lowercase; "-home" is the default homepage's). */
 const PAGES_LABEL = /^([a-z0-9]{8})-([a-z0-9-]{1,39})$/;
 
 /** Whether a request came to a document's pages origin (any of them), rather than the app's own. */
@@ -32,7 +33,7 @@ export function pagesHost(url: URL, platform: Platform): { owner: string; id: st
   const domain = platform.pagesDomain(url);
   if (!url.hostname.endsWith(`.${domain}`)) return null;
   const m = PAGES_LABEL.exec(url.hostname.slice(0, -domain.length - 1));
-  return m && OWNER.test(m[2]) && ID.test(m[1]) ? { owner: m[2], id: m[1] } : null;
+  return m ? { owner: m[2], id: m[1] } : null;
 }
 
 /** An address under a document's that names a file that isn't a page: its last part has an extension, not .html. */
