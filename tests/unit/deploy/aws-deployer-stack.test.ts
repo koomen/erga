@@ -1,5 +1,5 @@
 // The deployer in the cloud on AWS (`deploy/hosts/aws/deployer.ts`): zip packaging, the bundled Lambda running under
-// Node, `hasDeployer`, and `syncDeployer` / `reconcileDeployerPolicy` syncing code, `ERGA_MACHINE`, and the IAM role's
+// Node, and `syncDeployer` / `reconcileDeployerPolicy` syncing code, `ERGA_MACHINE`, and the IAM role's
 // EC2 instance ARN when Terraform provisions or replaces the machine.
 
 import { describe, expect, test } from "bun:test";
@@ -12,7 +12,6 @@ import type { Aws } from "../../../deploy/hosts/aws/cli";
 import {
   DEPLOYER_POLICY_NAME,
   deployerCode,
-  hasDeployer,
   reconcileDeployerPolicy,
   roleStatements,
   syncDeployer,
@@ -121,19 +120,7 @@ require("./index.js").handler().then((line) => console.log("line: " + line), (e)
   );
 });
 
-describe("hasDeployer and syncDeployer", () => {
-  test("hasDeployer is true only when the function has the real bundled code, not the Terraform stub", async () => {
-    const code = (CodeSize: number) => cli(() => ({ FunctionName: "erga-example-deployer", CodeSize })).aws;
-    expect(await hasDeployer(code(412_000), STACK)).toBe(true);
-    expect(await hasDeployer(code(240), STACK)).toBe(false);
-    const none = cli(
-      () => new Error("aws lambda get-function-configuration failed: An error occurred (ResourceNotFoundException): Function not found")
-    );
-    expect(await hasDeployer(none.aws, STACK)).toBe(false);
-    expect(none.calls).toEqual(["lambda get-function-configuration --function-name erga-example-deployer"]);
-    await expect(hasDeployer(cli(() => new Error("aws lambda failed: ExpiredToken")).aws, STACK)).rejects.toThrow("ExpiredToken");
-  });
-
+describe("syncDeployer", () => {
   test("reconcileDeployerPolicy updates EC2 instance ARN and bucket ARN in place without widening any statement", () => {
     const policy = {
       Version: "2012-10-17",

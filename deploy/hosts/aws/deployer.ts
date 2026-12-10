@@ -10,12 +10,8 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import * as Effect from "effect/Effect";
 import type { AwsEntry } from "../../cli/config";
-import { setUpAuto } from "../../deployer/control";
-import type { AutoMode } from "../../deployer/tags";
 import { type Aws, awsCli } from "./cli";
-import { awsSql } from "./deploy";
 import { gateParam, liveParam } from "./deployer/aws";
 import { DEPLOYER } from "./deployer/aws-cloud";
 import { documentScript } from "./machine";
@@ -31,9 +27,6 @@ export const DEPLOYER_POLICY_NAME = "deployer";
 /** Placeholder handler bundled in Terraform's initial zip before `syncDeployer` uploads the real deployer code. */
 export const DEPLOYER_STUB =
   'exports.handler = async () => { throw new Error("The deployer code is not uploaded yet: run bun erga register <host> --host aws --terraform <file> --bootstrap."); };';
-
-/** Size threshold distinguishing the placeholder stub from the real bundled deployer. */
-const INLINE_MAX = 4096;
 
 /** What the deployer's SSM document and least-privilege IAM policy are built from. */
 export interface DeployerShape {
@@ -327,25 +320,4 @@ export async function syncDeployer(
 
   if (!codeUpdated && !envUpdated && !roleUpdated) log(`The deployer ${name} is up to date.`);
   return { present: true, codeUpdated, envUpdated, roleUpdated };
-}
-
-/**
- * Sets auto-deploy mode on an AWS instance (written into `deploy_control` via SSM).
- */
-export const setAuto = (entry: AwsEntry, chosen?: AutoMode): Promise<AutoMode> =>
-  Effect.runPromise(setUpAuto(awsSql(awsCli({ profile: entry.profile, region: entry.aws.region }), entry.aws), chosen)).catch((e) => {
-    throw new Error(
-      `Auto-deploy is not set: ${e._tag == "NoTable" ? "the instance's database has no table for it yet (deploy the instance first)" : e.message}`
-    );
-  });
-
-/** Whether the account has the instance's deployer Lambda with real code uploaded (not the placeholder stub). */
-export async function hasDeployer(aws: Aws, stack: string): Promise<boolean> {
-  const f = await aws<{ CodeSize: number }>("lambda", "get-function-configuration", "--function-name", deployerName(stack)).catch(
-    (e: Error) => {
-      if (/ResourceNotFound|Function not found/.test(e.message)) return null;
-      throw e;
-    }
-  );
-  return !!f && f.CodeSize > INLINE_MAX;
 }

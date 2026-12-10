@@ -1,13 +1,12 @@
 // Oracles for AWS deployer & Terraform governance:
 //   - deploy/hosts/aws/deployer.ts & deploy/hosts/aws/deployer-entry.ts (zipOne, roleStatements, documentContent,
-//     reconcileDeployerPolicy, hasDeployer, setAuto, syncDeployer, deployerCode)
+//     reconcileDeployerPolicy, syncDeployer, deployerCode)
 //   - deploy/hosts/aws/terraform.ts (parseTerraformBootstrap, awsEntryFromTerraform, terraformDiff,
 //     auditShapeFromTerraform, missingBootstrapSecrets, secretsForBootstrap, bootstrapTerraformMachine fail-closed SSM,
 //     PRIVATE_AGENT_KEY written once into its empty secret, & EC2 replacement sync)
 // Imported by dev/oracles/deploy/deploy-aws-cli.oracle.test.ts.
 //
-// Below the standard: 61% of the faults planted in deploy/hosts/aws/deployer.ts are caught (153 of 249), and 36% of
-// those in deploy/hosts/aws/terraform.ts (72 of 195).
+// Strength and survivors: in deploy-aws-cli.oracle.test.ts's header.
 
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -22,10 +21,8 @@ import {
   deployerCode,
   deployerName,
   documentContent,
-  hasDeployer,
   reconcileDeployerPolicy,
   roleStatements,
-  setAuto,
   syncDeployer,
   zipOne,
 } from "../../../deploy/hosts/aws/deployer.ts";
@@ -44,9 +41,9 @@ import { defineOracle, differs, pass } from "../index.ts";
 import { failErr, hasSeq, makeAwsEntry, okJson } from "./aws-stack-deploy.ts";
 
 const DeployerCaseSchema = Schema.Literals([
-  "zip-policy-document-and-has-deployer",
+  "zip-policy-document",
   "sync-deployer-update-and-noop",
-  "sync-deployer-absent-and-set-auto",
+  "sync-deployer-absent",
   "terraform-entry-diff-secrets-and-audit-bundle",
   "terraform-bootstrap-fail-closed-and-ec2-replacement",
   "terraform-private-agent-key-write-once",
@@ -111,9 +108,9 @@ defineOracle({
     runs: 10,
     fixed: [
       {
-        name: "deployer-zip-policy-document-and-has",
-        enters: ["dep:zip-policy", "dep:has-deployer"],
-        history: { kind: "zip-policy-document-and-has-deployer", withPrivateAgent: true },
+        name: "deployer-zip-policy-document",
+        enters: ["dep:zip-policy"],
+        history: { kind: "zip-policy-document", withPrivateAgent: true },
       },
       {
         name: "deployer-sync-update-and-noop",
@@ -121,9 +118,9 @@ defineOracle({
         history: { kind: "sync-deployer-update-and-noop", withPrivateAgent: false },
       },
       {
-        name: "deployer-sync-absent-and-set-auto",
-        enters: ["dep:sync-absent", "dep:set-auto"],
-        history: { kind: "sync-deployer-absent-and-set-auto", withPrivateAgent: false },
+        name: "deployer-sync-absent",
+        enters: ["dep:sync-absent"],
+        history: { kind: "sync-deployer-absent", withPrivateAgent: false },
       },
       {
         name: "terraform-entry-diff-secrets-and-bundle",
@@ -144,11 +141,9 @@ defineOracle({
   },
   states: [
     "dep:zip-policy",
-    "dep:has-deployer",
     "dep:sync-update",
     "dep:sync-noop",
     "dep:sync-absent",
-    "dep:set-auto",
     "tf:entry-diff",
     "tf:secrets-bundle",
     "tf:fail-closed",
@@ -177,7 +172,7 @@ defineOracle({
             ...(h.withPrivateAgent ? { privateAgentKey: "arn:aws:secretsmanager:us-west-2:123456789012:secret:priv-1" } : {}),
           };
 
-          if (h.kind == "zip-policy-document-and-has-deployer") {
+          if (h.kind == "zip-policy-document") {
             const nameOk = deployerName("erga-prod") == "erga-prod-deployer" && DEPLOYER_STUB.includes("bun erga register");
             const payload = new TextEncoder().encode("exports.handler = async () => 'ok';");
             const z1 = zipOne("index.js", payload);
@@ -228,32 +223,7 @@ defineOracle({
             const codeOk = code.length > 10_000;
             if (nameOk && zipOk && docOk && policyOk && codeOk) observe("reach", "dep:zip-policy");
 
-            let fnMode: "real" | "stub" | "missing" | "denied" = "real";
-            pretendAws((args) => {
-              if (args[0] == "lambda" && args[1] == "get-function-configuration") {
-                if (fnMode == "real") return okJson({ FunctionName: "erga-prod-deployer", CodeSize: 90_000 });
-                if (fnMode == "stub") return okJson({ FunctionName: "erga-prod-deployer", CodeSize: 300 });
-                if (fnMode == "missing") return failErr("ResourceNotFoundException: Function not found");
-                return failErr("AccessDeniedException");
-              }
-              return failErr(`unexpected: ${args.join(" ")}`);
-            });
-            const aws = awsCli({ profile: "ops", region: "us-west-2" });
-            const hasReal = await hasDeployer(aws, "erga-prod");
-            fnMode = "stub";
-            const hasStub = await hasDeployer(aws, "erga-prod");
-            fnMode = "missing";
-            const hasMissing = await hasDeployer(aws, "erga-prod");
-            fnMode = "denied";
-            let deniedThrew = false;
-            try {
-              await hasDeployer(aws, "erga-prod");
-            } catch {
-              deniedThrew = true;
-            }
-            const hasOk = hasReal === true && hasStub === false && hasMissing === false && deniedThrew;
-            if (hasOk) observe("reach", "dep:has-deployer");
-            if (nameOk && zipOk && docOk && policyOk && codeOk && hasOk) outcome = h.kind;
+            if (nameOk && zipOk && docOk && policyOk && codeOk) outcome = h.kind;
           } else if (h.kind == "sync-deployer-update-and-noop") {
             const bytes = new TextEncoder().encode("exports.handler = async () => 'v2';");
             const wantSha = createHash("sha256").update(zipOne("index.js", bytes)).digest("base64");
@@ -321,15 +291,10 @@ defineOracle({
               !calls.some((c) => c[1] == "update-function-code" || c[1] == "update-function-configuration" || c[1] == "put-role-policy");
             if (noopOk) observe("reach", "dep:sync-noop");
             if (updateOk && noopOk) outcome = h.kind;
-          } else if (h.kind == "sync-deployer-absent-and-set-auto") {
-            let cmdMode: "absent" | "set-auto" = "absent";
+          } else if (h.kind == "sync-deployer-absent") {
             pretendAws((args) => {
-              if (cmdMode == "absent" && args[0] == "lambda" && args[1] == "get-function-configuration")
+              if (args[0] == "lambda" && args[1] == "get-function-configuration")
                 return failErr("ResourceNotFoundException: Function not found");
-              if (cmdMode == "set-auto" && args[0] == "ssm" && args[1] == "send-command")
-                return okJson({ Command: { CommandId: "c-auto" } });
-              if (cmdMode == "set-auto" && args[0] == "ssm" && args[1] == "get-command-invocation")
-                return okJson({ Status: "Success", StandardOutputContent: '{"auto":"commits"}\n', StandardErrorContent: "" });
               return failErr(`unexpected: ${args.join(" ")}`);
             });
             const aws = awsCli({ profile: "ops", region: "us-west-2" });
@@ -337,11 +302,7 @@ defineOracle({
             const absentOk = !absentRes.present && !absentRes.codeUpdated && !absentRes.envUpdated && !absentRes.roleUpdated;
             if (absentOk) observe("reach", "dep:sync-absent");
 
-            cmdMode = "set-auto";
-            const mode = await setAuto(makeAwsEntry(), "commits");
-            const autoOk = mode == "commits";
-            if (autoOk) observe("reach", "dep:set-auto");
-            if (absentOk && autoOk) outcome = h.kind;
+            if (absentOk) outcome = h.kind;
           } else if (h.kind == "terraform-entry-diff-secrets-and-audit-bundle") {
             const b1 = sampleBootstrap(h.withPrivateAgent, "i-0123456789abcdef0");
             const b2 = sampleBootstrap(h.withPrivateAgent, "i-09998888777766665");

@@ -29,6 +29,7 @@ import * as Effect from "effect/Effect";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type AwsEntry, type CloudflareEntry, ergaDir, entryOf, isAws, readConfig, writeConfig } from "../cli/config.ts";
+import { awsCli } from "../hosts/aws/cli.ts";
 import { albIdpSecretName } from "../hosts/aws/machine.ts";
 import { putOidcSecret } from "../hosts/aws/terraform.ts";
 import { Cloudflare } from "../hosts/cloudflare/deployer/cloudflare-api.ts";
@@ -259,7 +260,7 @@ export async function setup(host: string, o: SetupOptions, dir = ergaDir(ROOT)):
   const lines = [`PASS  The test issuer runs at ${url}, for ${host}: its people sign in there as ada, bob, cy and dee.`];
   if (where == "aws") {
     await putOidcSecret(
-      { profile: awsMeta!.profile && awsMeta!.profile != "default" ? awsMeta!.profile : undefined, region: awsMeta!.region },
+      awsCli({ profile: awsMeta!.profile && awsMeta!.profile != "default" ? awsMeta!.profile : undefined, region: awsMeta!.region }),
       awsMeta!.stack,
       l.secret,
       dir
