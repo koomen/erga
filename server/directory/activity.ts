@@ -8,6 +8,9 @@
 //   out:*     end of its call (page-llm.ts), a version's description (document/history/history.ts, nobody's); `server`: the server's
 //             API keys, `own`: the person's own key
 //
+// Beside them (merge_fallbacks): each day, the documents where a page's tab put what it kept off the network in by a
+// plain merge, because the merge threw (page-runtime/room/collab.ts), as the room heard it (document/room/participants.ts).
+//
 // A person is active on a day when they have any row that day: they opened a document, edited one, or used a model.
 
 import { safeAvatar } from "../../shared/avatars.ts";
@@ -80,6 +83,27 @@ export class Activity {
   async add(login: string | null, counts: Counts, at = Date.now()): Promise<void> {
     const statements = Activity.statements(login, counts, at);
     if (statements.length) await this.sql.batch(statements);
+  }
+
+  /** A tab of `document` put what it kept in by a plain merge (the merge threw): one more on the day of `at`. */
+  async mergeFellBack(document: string, at = Date.now()): Promise<void> {
+    await this.sql.run(
+      "INSERT INTO merge_fallbacks (day, doc_id, n) VALUES (?1, ?2, 1) ON CONFLICT (day, doc_id) DO UPDATE SET n = n + 1",
+      dayOf(at),
+      document
+    );
+  }
+
+  /** Each day's documents with a plain merge in the `days` days up to and with `now`'s, newest first. Admins only. */
+  async mergeFallbacks(by: Actor, days: number, now = Date.now()): Promise<{ day: number; document: string; n: number }[]> {
+    await this.users.mustAdmin(by);
+    const last = dayOf(now);
+    const rows = await this.sql.all<{ day: number; doc_id: string; n: number }>(
+      "SELECT day, doc_id, n FROM merge_fallbacks WHERE day BETWEEN ?1 AND ?2 ORDER BY day DESC, doc_id",
+      last - days + 1,
+      last
+    );
+    return rows.map((r) => ({ day: Number(r.day), document: String(r.doc_id), n: Number(r.n) }));
   }
 
   /** The tokens (input and output) that `login`'s models used on the server's keys in the day of `at`. */

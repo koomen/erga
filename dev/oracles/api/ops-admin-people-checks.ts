@@ -472,6 +472,20 @@ export async function runAdminSignInPeopleAccessChecks(): Promise<void> {
     const a7 = (await runOperation(analyticsOp, { days: 7 }, baseCaller)) as { days: unknown[]; note: string };
     const aDefault = (await runOperation(analyticsOp, { days: 999 }, baseCaller)) as { days: unknown[]; note: string };
     assert(a7.days.length === 7 && aDefault.days.length === 30 && a7.note.includes("UTC"), "analytics span 7 vs default 30 & note");
+    // A plain merge a room counted (page-runtime/room/collab.ts, adopted): by day and document, in the span asked.
+    const today = new Date().toISOString().slice(0, 10);
+    await s.dir.activity.mergeFellBack("doc-a");
+    await s.dir.activity.mergeFellBack("doc-a");
+    await s.dir.activity.mergeFellBack("doc-b", Date.now() - 10 * 86_400_000);
+    await s.dir.activity.mergeFellBack("doc-c", Date.now() - 7 * 86_400_000);
+    type Fell = { mergeFallbacks: { date: string; document: string; n: number }[] };
+    const f7 = (await runOperation(analyticsOp, { days: 7 }, baseCaller)) as Fell;
+    const f30 = (await runOperation(analyticsOp, { days: 30 }, baseCaller)) as Fell;
+    assert(
+      JSON.stringify(f7.mergeFallbacks) === JSON.stringify([{ date: today, document: "doc-a", n: 2 }]) &&
+        f30.mergeFallbacks.map((f) => `${f.document}:${f.n}`).join() === "doc-a:2,doc-c:1,doc-b:1",
+      `analytics counts plain merges by day and document in its span (${JSON.stringify(f7.mergeFallbacks)})`
+    );
 
     // set_access: keepsUsernames on group (the same, another Workspace, a GitHub organization, none), sign_in, public, validation
     await s.platform.own.put("auth:providers", { github: false, google: true });

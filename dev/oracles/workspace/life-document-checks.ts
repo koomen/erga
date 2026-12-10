@@ -206,7 +206,7 @@ function makeHarness(opts?: { closeIdleMs?: number; withBlobs?: boolean; withDis
     remove: async () => {},
     decide: async () => "owner",
     permissions: async () => [],
-    activity: { add: async () => {} },
+    activity: { add: async () => {}, mergeFellBack: async () => {} },
     config: {
       get: async (key) => {
         configKeys.push(key);

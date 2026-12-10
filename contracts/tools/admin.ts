@@ -343,6 +343,7 @@ export const ADMIN_TOOL_SPECS = {
         days: Schema.Array(AnalyticsDaySchema),
         active: AnalyticsListSchema,
         newest: AnalyticsListSchema,
+        mergeFallbacks: Schema.Array(Schema.Struct({ date: Schema.String, document: Schema.String, n: Schema.Number })),
         note: Schema.String,
       }),
     ]),

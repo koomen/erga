@@ -103,6 +103,12 @@ export class DocumentHost<S extends TabSocket = TabSocket> extends Document<Serv
             .catch(() => {})
         );
       },
+      mergeFellBack: () =>
+        deps.background(
+          this.readInfo()
+            .then((info) => info && deps.directory.activity.mergeFellBack(info.id))
+            .catch((e: unknown) => deps.log(`couldn't count a plain merge: ${e}`))
+        ),
     });
     this.history = new History({
       deps,

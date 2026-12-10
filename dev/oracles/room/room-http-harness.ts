@@ -88,6 +88,8 @@ export interface DepsHooks {
   viewTellMs?: number;
   avatarOf?: DocumentDeps["avatarOf"];
   onProblem?: DocumentDeps["onProblem"];
+  /** The documents whose rooms counted a plain merge (directory.activity.mergeFellBack). */
+  fellBack?: string[];
   viewChanged?: DocumentDeps["viewChanged"];
   onRenameFail?: () => string | null;
   onPermsFail?: () => boolean;
@@ -141,7 +143,7 @@ export function makeRichDeps(storage: MemoryStorage, blobs: MemoryBlobs | undefi
       if (opts.onPermsFail?.()) throw new Error("perms down");
       return perms;
     },
-    activity: { add: async () => {} },
+    activity: { add: async () => {}, mergeFellBack: async (doc) => void opts.fellBack?.push(doc) },
     config: {
       get: async (k) =>
         k === "max_file_mb"

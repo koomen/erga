@@ -66,12 +66,18 @@ export async function analyticsList(dir: Directory, who: Actor, list: AnalyticsL
 
 /** Everything the page shows: each day of the span, and the first page of each list. Admins only. */
 export async function analytics(dir: Directory, who: Actor, days: Span) {
-  const [each, active, newest] = await Promise.all([
+  const [each, active, newest, fallbacks] = await Promise.all([
     dir.activity.days(who, days),
     analyticsList(dir, who, "active"),
     analyticsList(dir, who, "newest"),
+    dir.activity.mergeFallbacks(who, days),
   ]);
-  return { days: each.map(dayOut), active, newest };
+  return {
+    days: each.map(dayOut),
+    active,
+    newest,
+    mergeFallbacks: fallbacks.map((f) => ({ date: dateOf(f.day), document: f.document, n: f.n })),
+  };
 }
 
 // ------------------------------------------------------------ the page

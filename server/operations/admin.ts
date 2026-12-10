@@ -265,7 +265,7 @@ export const ADMIN_OPERATIONS: Operation[] = [
         return analyticsList(dir, who, args.list, Math.max(0, Number(args.offset) || 0), pageLimit(args.limit, 10, 50));
       return {
         ...(await analytics(dir, who, isSpan(args.days) ? args.days : 30)),
-        note: "Days are UTC. Active: opened a document, edited one (a version: a burst of edits), or used a model (their agent, the Document LLM API). Tokens: input and output of every model, by the server's keys or the user's own. Each list's more: true means list with an offset gives the next.",
+        note: "Days are UTC. Active: opened a document, edited one (a version: a burst of edits), or used a model (their agent, the Document LLM API). Tokens: input and output of every model, by the server's keys or the user's own. Each list's more: true means list with an offset gives the next. mergeFallbacks: each day's documents (by id) where a page's tab put what it typed off the network in by a plain merge because the merge failed; n: how many tabs.",
       };
     },
   },

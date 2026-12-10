@@ -260,7 +260,7 @@ function makeDocHarness(opts?: { closeIdleMs?: number; withBlobs?: boolean }) {
     },
     decide: async () => "owner",
     permissions: async () => [],
-    activity: { add: async () => {} },
+    activity: { add: async () => {}, mergeFellBack: async () => {} },
     config: { get: async () => deleteAfterHours },
   };
 

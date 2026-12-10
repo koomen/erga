@@ -241,6 +241,7 @@ function makeAdminCaller(
       state: async () => ({ tracks: null, look: null, looked: null, auto: "off", latestRelease: null, ask: null, commits: [], jobs: [] }),
     },
     activity: {
+      mergeFallbacks: async () => [],
       days: async () => [
         { day: 20_000, people: 1, views: 2, edits: 1, tokens: { server: { input: 10, output: 5 }, own: { input: 0, output: 0 } } },
       ],

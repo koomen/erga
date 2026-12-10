@@ -71,7 +71,7 @@ function makeHostDeps(
     decide: async (who, doc, list) =>
       who ? (list.find((p) => p.login === who.login)?.role ?? (who.login === doc.owner ? "owner" : null)) : null,
     permissions: async () => perms,
-    activity: { add: async () => {} },
+    activity: { add: async () => {}, mergeFellBack: async () => {} },
     config: {
       get: async (k) => (k === "max_file_mb" ? (opts.maxFileMb ?? 100) : k === "max_project_gb" ? (opts.maxProjectGb ?? 5) : null),
     },

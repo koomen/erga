@@ -8,7 +8,7 @@ import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Scope from "effect/Scope";
 import * as Y from "yjs";
-import { PING } from "../../../contracts/room/socket.ts";
+import { MERGE_FELL_BACK, PING } from "../../../contracts/room/socket.ts";
 import { Decoder, Encoder, MSG_AWARENESS, MSG_SYNC, roomMessage, writeUpdate } from "../../../contracts/room/yjs.ts";
 import type { Role } from "../../../document/model/access.ts";
 import { Participants, type ParticipantsHost, type ShellPresence, type Tab, type TabSocket } from "../../../document/room/participants.ts";
@@ -89,6 +89,8 @@ function makeHarness(overrides: Partial<ParticipantsHost> = {}) {
   let cutCalls = 0;
   let lastTitle = "";
   const problems: { id: string; raw: unknown }[] = [];
+  /** The tabs' MERGE_FELL_BACK the room counted. */
+  const fellBack: string[] = [];
 
   const host: ParticipantsHost = {
     isOpen: () => open,
@@ -128,6 +130,7 @@ function makeHarness(overrides: Partial<ParticipantsHost> = {}) {
     reportProblem: (id, raw) => {
       problems.push({ id, raw });
     },
+    mergeFellBack: () => void fellBack.push("counted"),
     ...overrides,
   };
 
@@ -195,6 +198,7 @@ function makeHarness(overrides: Partial<ParticipantsHost> = {}) {
       return lastTitle;
     },
     problems,
+    fellBack,
     resetCounters: () => {
       keepCalls = 0;
       reopenCalls = 0;
@@ -368,6 +372,12 @@ export async function checkParticipantsBoundaries(): Promise<void> {
       h.problems.length === 2 && h.problems[0]!.id === "t-watch" && h.problems[1]!.id === "t-shell",
       "watch and shell tabs must forward problem reports"
     );
+
+    // A plain merge a tab reports (page-runtime/room/collab.ts, adopted): counted once per tab that may edit, from a
+    // page's own socket or the shell that relays it; never from a viewer or a read-only tab, and a repeat counts not.
+    const readOnlyWs = makeSock({ id: "t-ro", readOnly: true, epoch: null, person: { id: "cy", name: "Cy" }, events: false });
+    for (const s of [plainWs, plainWs, relayShellWs, watchWs, readOnlyWs]) await Effect.runPromise(h.p.message(s, MERGE_FELL_BACK));
+    check(h.fellBack.length === 2, `a plain merge counts once per tab that may edit (counted ${h.fellBack.length})`);
 
     const closedTitleShell = makeSock({
       id: "t-ct",

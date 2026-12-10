@@ -2,6 +2,7 @@
 
 import * as Effect from "effect/Effect";
 import { DOC_HEADERS } from "../../../contracts/http/document.ts";
+import { MERGE_FELL_BACK } from "../../../contracts/room/socket.ts";
 import { DocumentHost } from "../../../document/api/host.ts";
 import type { DocumentInfo } from "../../../document/life/document.ts";
 import type { TabSocket } from "../../../document/room/participants.ts";
@@ -224,6 +225,7 @@ export async function checkHostLifecycleAndCold(): Promise<void> {
   const b2 = new MemoryBlobs();
   const { socks, sockets } = makeSockets();
   const deliveredProblems: DeliveredProblem[] = [];
+  const fellBack: string[] = [];
   const viewChangedIds: string[] = [];
   const logs: string[] = [];
   const bgPromises: Promise<unknown>[] = [];
@@ -246,6 +248,7 @@ export async function checkHostLifecycleAndCold(): Promise<void> {
       viewTellMs: 0,
       avatarOf: (p) => `https://example.com/a/${p.id}`,
       onProblem: (p) => deliveredProblems.push(p),
+      fellBack,
       viewChanged: (id) => viewChangedIds.push(id),
       onRenameFail: () => renameFailMsg,
       onPermsFail: () => permsFail,
@@ -541,6 +544,11 @@ export async function checkHostLifecycleAndCold(): Promise<void> {
   await Promise.allSettled(bgPromises);
   assertTrue(deliveredProblems.length > countBeforeProb, "valid socket problem reported");
   assertEq(deliveredProblems.at(-1)?.docAddress, "/ada/new-slug", "socket problem carries docAddress");
+  // A plain merge a tab reports goes to the directory as this document's (its id, nothing of its text).
+  await Effect.runPromise(host.participants.message(wsShell, MERGE_FELL_BACK));
+  await Promise.allSettled(bgPromises);
+  const docId = (await s2.get<DocumentInfo>(KEYS.meta))?.id;
+  assertEq(JSON.stringify(fellBack), JSON.stringify([docId]), "a plain merge is counted as the document's");
 
   // Join a 2nd tab with NO pending waits -> does not get uploads msg; leave all editor tabs -> triggers history.cutSoon("left")
   const sent2: unknown[] = [];

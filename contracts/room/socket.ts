@@ -14,6 +14,11 @@ import { Encoder, Decoder } from "./yjs.ts";
 /** A text frame a tab sends to see that its idle socket is alive; the host answers PONG (the Durable Object without waking: setWebSocketAutoResponse). */
 export const PING = "ping",
   PONG = "pong";
+/**
+ * A text frame a page's tab sends once, when what it kept off the network went into a new history by a plain merge
+ * because the merge threw (page-runtime/room/collab.ts, adopted). The room counts it, by the document only.
+ */
+export const MERGE_FELL_BACK = "merge-fell-back";
 
 /** What a page says once its document's socket closed with 4404: the document was deleted, and it never comes back. */
 export const DELETED_NOTE = "This document was deleted.";

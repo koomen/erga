@@ -361,7 +361,7 @@ function makeMiniHistory(opts: {
     remove: async () => {},
     decide: async () => "owner",
     permissions: async () => [{ login: "ada", role: "owner" }],
-    activity: { add: async () => {} },
+    activity: { add: async () => {}, mergeFellBack: async () => {} },
     config: { get: async () => null },
   };
   const deps: DocumentDeps = {

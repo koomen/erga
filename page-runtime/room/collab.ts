@@ -55,7 +55,7 @@ import {
 } from "../../document/model/content";
 import type { Author } from "../../shared/author";
 import { changesBetween, rebaseOnce } from "../../document/model/merge";
-import { decodeStart, PING, PONG } from "../../contracts/room/socket";
+import { decodeStart, MERGE_FELL_BACK, PING, PONG } from "../../contracts/room/socket";
 import { base64, fromBase64 } from "../../shared/bytes";
 import { sleep } from "../../shared/time";
 import { claimKept, keepReplica, readKept, textHash, type Keeper, type Kept } from "./kept";
@@ -326,7 +326,10 @@ export class Collab {
           ours = text.toString(),
           t = files(this.doc).get(path);
         if (base == null || ours == base || !t) continue;
-        const did = applyChanges(t, adopted(path, base, t.toString(), ours));
+        const did = applyChanges(
+          t,
+          adopted(path, base, t.toString(), ours, () => (this.fellBack = true))
+        );
         inserted ||= did.inserted;
         deleted ||= did.deleted;
       }
@@ -334,6 +337,15 @@ export class Collab {
       if (deleted && !inserted) stamp(this.doc, this.me!);
     }, "kept");
     was.destroy();
+    this.tellFellBack();
+  }
+
+  /** A plain merge went in (adopted): the room hears so once, when the socket is up (it counts it, by the document). */
+  private fellBack = false;
+  private tellFellBack(): void {
+    if (!this.fellBack || !this.connected) return;
+    this.fellBack = false;
+    this.send(MERGE_FELL_BACK);
   }
 
   /** Changed files' base texts go beside the kept replica, once it has any: unchanged files stay as kept. */
@@ -496,6 +508,7 @@ export class Collab {
         this.answered = true;
         clearInterval(this.pinger);
         this.pinger = window.setInterval(() => this.ping(), PING_EVERY);
+        this.tellFellBack();
         return this.opts.onStatus("up");
       case "down":
         if (f.open) this.opts.onStatus("down");
@@ -942,12 +955,13 @@ function textBefore(t: Y.Text): string {
 /**
  * The edits of `ours` (a kept replica's text of a file) as changes of `current`, both made from `base` (adopt). Where
  * rebaseOnce throws (it does on some paragraphs joined by both), a plain merge of the two by lines, which can't: each
- * line of both sides stays, and a line that both changed may show two times. The page says so in its console.
+ * line of both sides stays, and a line that both changed may show two times. The page says so in its console, and the room hears so (fellBack).
  */
-function adopted(path: string, base: string, current: string, ours: string): ChangeSet {
+function adopted(path: string, base: string, current: string, ours: string, fellBack: () => void): ChangeSet {
   try {
     return rebaseOnce(base, current, ours);
   } catch (e) {
+    fellBack();
     console.error(`page editor: ${path}: what this tab kept went in by a plain merge (${e}); check the page`);
     return changesBetween(base, ours).map(changesBetween(base, current));
   }

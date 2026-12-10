@@ -665,6 +665,7 @@ function makeHistoryHarness(opts: {
       add: async (login, counts) => {
         counted.push({ login, counts });
       },
+      mergeFellBack: async () => {},
     },
     config: { get: async () => null },
   };

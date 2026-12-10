@@ -29,7 +29,7 @@
 import type { Hello } from "../../contracts/http/document";
 import type { Author } from "../../shared/author";
 import { ms } from "../../shared/browser/timescale";
-import { decodeStart, PING, PONG } from "../../contracts/room/socket";
+import { decodeStart, MERGE_FELL_BACK, PING, PONG } from "../../contracts/room/socket";
 import { SIGNED_OUT, socketStep, type PhaseEffect, type PhaseEvent, type SocketPhase } from "../../shared/socket-phase";
 import { keepWrite } from "../../shared/browser/offline";
 
@@ -272,6 +272,13 @@ export class ShellRoom {
             this.ws!.send(d);
           } catch {}
         }
+        return;
+      }
+      // The one text the page's replica sends the room (its PING the port answers itself).
+      if (d?.type == "text" && d.data == MERGE_FELL_BACK) {
+        try {
+          this.ws?.send(d.data);
+        } catch {}
         return;
       }
       if (d?.type == "attach") {

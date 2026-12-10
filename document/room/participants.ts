@@ -43,7 +43,7 @@ import type * as Fiber from "effect/Fiber";
 import * as Y from "yjs";
 import { byLine } from "../../shared/attribution.ts";
 import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate, type AwarenessChange } from "../../contracts/room/yjs.ts";
-import { PING, PONG } from "../../contracts/room/socket.ts";
+import { MERGE_FELL_BACK, PING, PONG } from "../../contracts/room/socket.ts";
 import { later, stop } from "../life/later.ts";
 import type { Asker, Person, Role } from "../model/access.ts";
 import { files } from "../model/content.ts";
@@ -174,6 +174,8 @@ export type Tab = {
   who?: Asker;
   /** It hears that the document's comments changed (?comments=1: the page's editor, page-runtime/room/comments.ts). */
   comments?: boolean;
+  /** It said MERGE_FELL_BACK, which counts once a tab. */
+  fellBack?: boolean;
   /** Latest presence states announced by this tab while the document is closed (survives hibernation). */
   presence?: Record<string, Record<string, unknown>>;
 };
@@ -259,6 +261,8 @@ export interface ParticipantsHost {
   setTitle(title: string): Promise<boolean>;
   /** A browser shell or viewer tab reported a runtime problem on the page. */
   reportProblem?(socketId: string, raw: unknown): void;
+  /** A tab that may edit put what it kept in by a plain merge (MERGE_FELL_BACK): counted, by the document. */
+  mergeFellBack?(): void;
 }
 
 /** A socket call that may find it closed already: nothing to do then. */
@@ -410,6 +414,13 @@ export class Participants<S extends TabSocket = TabSocket> {
       if (typeof data == "string") {
         if (data == PING) {
           quietly(() => socket.send(PONG));
+          return;
+        }
+        if (data == MERGE_FELL_BACK) {
+          if (!tab.readOnly && !tab.watch && !tab.fellBack) {
+            self.sockets.keep(socket, { ...tab, fellBack: true });
+            self.host.mergeFellBack?.();
+          }
           return;
         }
         if (tab.shell || tab.watch) {

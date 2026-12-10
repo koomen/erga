@@ -3,7 +3,7 @@
 
 import { type EarlySocket, ShellRoom, type ShellPresence } from "../../../client/shell/shell-room.ts";
 import type { Hello } from "../../../contracts/http/document.ts";
-import { encodeStart, PING, PONG } from "../../../contracts/room/socket.ts";
+import { encodeStart, MERGE_FELL_BACK, PING, PONG } from "../../../contracts/room/socket.ts";
 import { makeCommentBridge, makePortSocket } from "../../../page-runtime/room/port-socket.ts";
 import { defineOracle, pass, violation } from "../index.ts";
 
@@ -697,6 +697,11 @@ defineOracle<ProtoPlan, ProtoPlan, null>({
               socks[2]!.sent.some((m) => m instanceof Uint8Array && m[0] == 3);
             p2.sendToShell(new Uint8Array([0, 55]).buffer);
             const postReattachSend = socks[2]!.sent.some((m) => m instanceof ArrayBuffer && new Uint8Array(m)[1] == 55);
+            // The page's one text for the room (a plain merge: collab.ts) goes on; any other text of the page's does not.
+            p2.sendToShell({ type: "text", data: MERGE_FELL_BACK });
+            p2.sendToShell({ type: "text", data: JSON.stringify({ type: "title", id: 9, title: "from the page" }) });
+            const texts = socks[2]!.sent.filter((m) => typeof m == "string" && m != PING);
+            const fellBackOnly = texts.length == 1 && texts[0] == MERGE_FELL_BACK;
             // Reconnect after hello appends &epoch=... when url already has query string.
             socks[2]!.close(1006);
             await time.pass(1000);
@@ -716,9 +721,10 @@ defineOracle<ProtoPlan, ProtoPlan, null>({
                 pausedWhileDetached &&
                 reattachedOk &&
                 postReattachSend &&
+                fellBackOnly &&
                 ampSepOk &&
                 p2ClosedOnRoomClose,
-              `relay failed: p1=${p1Closed} nev=${neverOpenCloseOnly} pre=${preJoinBlocked} unh=${unheardOpenClose} cap=${cappedEarlyBin} noStale=${noStaleStored} dup=${noDupOpen} stale=${stalePortIgnored} cmt=${commentRelayed} pause=${pausedWhileDetached} reat=${reattachedOk} send=${postReattachSend} amp=${ampSepOk} p2c=${p2ClosedOnRoomClose}`
+              `relay failed: p1=${p1Closed} nev=${neverOpenCloseOnly} pre=${preJoinBlocked} unh=${unheardOpenClose} cap=${cappedEarlyBin} noStale=${noStaleStored} dup=${noDupOpen} stale=${stalePortIgnored} cmt=${commentRelayed} pause=${pausedWhileDetached} reat=${reattachedOk} send=${postReattachSend} fell=${fellBackOnly} amp=${ampSepOk} p2c=${p2ClosedOnRoomClose}`
             );
           } else if (plan.scenario == "staleLastStoredNotReplayedAfterClose") {
             // 1. Joined socket receives MSG_STORED, then closes; next socket says hello with empty earlyBinary and a port attaches:
