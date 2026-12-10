@@ -177,6 +177,19 @@ export class Room {
       }
     } else throw new Error("a frame that is not the room's");
   }
+  /**
+   * A file is made anew: replaced in one transaction, or deleted and made again (`two`). As in room.ts, a change that
+   * only deletes has its name tag, so it moves a clock: a tab's base takes it when the files do, not before.
+   */
+  remake(text: string, two: boolean, path = PAGE) {
+    const all = files(this.other);
+    if (two)
+      this.other.transact(() => {
+        all.delete(path);
+        stamp(this.other, BOB);
+      });
+    all.set(path, new Y.Text(text));
+  }
   /** The other person makes a file's text `next`. */
   edit(next: string, path = PAGE) {
     const t = files(this.other).get(path)!;
@@ -264,3 +277,7 @@ export function openTab(log: string[], opts: Partial<CollabOptions> = {}) {
   return Object.assign(t, { c });
 }
 export type Tab = ReturnType<typeof openTab>;
+
+/** The tab's text, if its editor agrees with its replica. */
+export const agreed = (t: Tab) =>
+  t.editor == t.c.current() && t.c.currentLength() == t.editor.length ? t.editor : `editor ${t.editor} ≠ replica ${t.c.current()}`;

@@ -161,10 +161,14 @@ export interface FrameHarness {
   scrolls: number[];
   /** The device has a finger and no mouse (the media query "(pointer: coarse)"). */
   touch: boolean;
+  /** When the page's own scripts had run (the navigation's DOMContentLoaded), in ms; 0: they have not yet. */
+  scriptsRanAt: number;
   /** No layout here: the blocks of the page's body are 30 px high, one under the other, and the window's scroll moves them. */
   layout(): void;
   fireWin(type: string, ev?: Record<string, unknown>): void;
   fireDoc(type: string, ev?: Record<string, unknown>): SimEvent;
+  /** An event at an element, on its way through the page as the browser sends it: a listener of the page's may stop it. */
+  fireAt(el: SimElement, type: string, ev?: Record<string, unknown>): void;
   sendShell(data: unknown): void;
   /** A frame passes: what waits for the next one runs (and what those ask for, a few frames on). */
   flushRafs(): void;
@@ -206,7 +210,7 @@ export function makeHarness(pageHtml: string, o: { text?: boolean } = {}): Frame
   };
   const reader = { shell: SHELL, prefix: "/d/doc1/", src: sourceDigest(pageHtml), editor: { fonts: "/erga/fonts.css" } };
   /** An event at the window that is not the page's own doing. */
-  const heard = (ev: { type: string }) => Object.getPrototypeOf(win).dispatchEvent.call(win, ev);
+  const heard = (ev: object) => Object.getPrototypeOf(win).dispatchEvent.call(win, ev);
   const mods = (m: Key = {}) => ({ shiftKey: !!m.shift, altKey: !!m.alt, ctrlKey: !!m.ctrl, metaKey: !!m.meta, code: m.code ?? "" });
   const harness: FrameHarness = {
     win,
@@ -226,6 +230,7 @@ export function makeHarness(pageHtml: string, o: { text?: boolean } = {}): Frame
     caretPoint: null,
     scrolls: [],
     touch: false,
+    scriptsRanAt: 10,
     layout() {
       let top = -win.scrollY;
       for (const el of doc.body.children) {
@@ -238,6 +243,9 @@ export function makeHarness(pageHtml: string, o: { text?: boolean } = {}): Frame
     },
     fireDoc(type, ev = {}) {
       return doc.dispatch({ type, target: doc.body, cancelable: true, ...ev });
+    },
+    fireAt(el, type, ev = {}) {
+      el.dispatchEvent({ type, bubbles: true, cancelable: true, preventDefault() {}, stopPropagation() {}, ...ev } as unknown as Event);
     },
     sendShell(data) {
       heard({ type: "message", source: parent, origin: SHELL, data });
@@ -362,7 +370,10 @@ export function makeHarness(pageHtml: string, o: { text?: boolean } = {}): Frame
         harness.reloads++;
       },
     },
-    performance: { mark() {}, getEntriesByType: () => [{ domContentLoadedEventStart: 10 }] },
+    performance: {
+      mark() {},
+      getEntriesByType: (type: string) => (type == "navigation" ? [{ domContentLoadedEventStart: harness.scriptsRanAt }] : []),
+    },
     createImageBitmap: async () => ({ width: 320, height: 200, close() {} }),
     matchMedia: (query: string) => ({
       get matches() {

@@ -1,0 +1,378 @@
+// More histories of the room frame's oracle (room-frame.ts) on a page whose text people type in: an agent's writing
+// as it plays, the tab that goes with the reader's place, a page that takes the text editor no more, a device with
+// no mouse, and what the editor hears on a page whose own script keeps its presses and keys. No law is defined
+// here: room-frame.ts plays these with its own.
+
+import * as Y from "yjs";
+import { anchorOf, anchorToJSON } from "../../../contracts/page/anchors.ts";
+import { Awareness } from "../../../contracts/room/yjs.ts";
+import { authors, files, introduce } from "../../../document/model/content.ts";
+import type { Author } from "../../../shared/author.ts";
+import { isMac } from "../../../shared/browser/app-keys.ts";
+import {
+  ADA,
+  answer,
+  BOT,
+  CARRY,
+  encodeAw,
+  FakePort,
+  loadFrame,
+  type Mode,
+  makeServerDoc,
+  makeStage,
+  PAGE,
+  remote,
+  textOf,
+  type Timers,
+  until,
+} from "./room-frame-page.ts";
+import { flushMicrotasks } from "./room-helpers.ts";
+
+const TEXT_HTML = `<!doctype html><html><head></head><body><h1>Title</h1><p id="a">Hello</p><p id="b">World</p></body></html>`;
+const BOB: Author = { user: "bob", name: "Bob", kind: "person", color: "#111111" };
+/** The platform's own modifier (⌘ on a Mac, Ctrl elsewhere). */
+const MOD = isMac ? { meta: true } : { ctrl: true };
+
+export const MORE_MODES = [
+  "text-an-agent-writes-as-typing",
+  "text-the-tab-goes-with-the-readers-place",
+  "text-a-page-takes-an-editor-of-its-own",
+  "text-no-mouse-or-no-focus",
+  "text-a-page-that-keeps-its-presses-and-keys",
+] as const;
+export type MoreMode = (typeof MORE_MODES)[number];
+
+/** What each history shows, if frame.ts is right. */
+export const MORE_EXPECTED: Record<MoreMode, Record<string, unknown>> = {
+  "text-an-agent-writes-as-typing": {
+    person: [true, []],
+    agent: [true, [[true, "Agent · writing", "Ada, via their agent · writing"]], 3, []],
+  },
+  "text-the-tab-goes-with-the-readers-place": {
+    top: ["notes/index.html", true, null, "ep-m2"],
+    down: [true, -10],
+    came: [true, true, false, true, [{ type: "erga-reload", reason: "source-mismatch" }], true],
+    waits: [false, false, true],
+    there: [true, "true", false, 0],
+  },
+  "text-a-page-takes-an-editor-of-its-own": {
+    asText: [["erga-controls", "erga-slash", "erga-comments", "erga-caret"], [["https://pages.example.com/erga/fonts.css", true]], "true"],
+    between: [[], []],
+    asOwn: [["erga-comments"], [], null, true],
+    said: [false, ["Nothing to undo — another edit replaced your last change."], []],
+  },
+  "text-no-mouse-or-no-focus": {
+    touch: [
+      ["true", 0],
+      ["true", 1],
+    ],
+    mouse: [
+      ["true", 0],
+      ["true", 1],
+    ],
+  },
+  "text-a-page-that-keeps-its-presses-and-keys": {
+    press: [true, false, true, false, true, false, true],
+    used: [0, 1001, 1001, 1001],
+    pan: [
+      [-248, 0],
+      [-28, 0],
+    ],
+    follows: ["151px 46px", "151px 36px", "151px 26px", "151px 21px"],
+    letter: [true, ["add", "Hello"]],
+    slash: [true, false],
+  },
+};
+
+/** One history, on a page of its own: what it shows. */
+export async function playMore(mode: MoreMode, timers: Timers): Promise<Record<string, unknown>> {
+  return JSON.parse(JSON.stringify(await play(mode, timers)));
+}
+
+async function play(mode: MoreMode, timers: Timers): Promise<Record<string, unknown>> {
+  const s = await makeStage(timers, TEXT_HTML, { text: true });
+  try {
+    const h = () => s.harness;
+    const told = (type: string) => h().told(type);
+    const at = (text: string, of = h().shown()!) => of.indexOf(text);
+    /** The element of the page that shows the text at a place. */
+    const elementAt = (pos: number) => h().frame()!.page!.domAtPos(pos)!.node.parentElement!;
+    const parts = () =>
+      h()
+        .html.children.map((c) => c.localName)
+        .filter((n) => n.startsWith("erga-") && n !== "erga-note");
+    const inText = () => [h().doc.body.getAttribute("contenteditable"), h().doc.getSelection().rangeCount];
+    await loadFrame();
+
+    if (mode === "text-an-agent-writes-as-typing") {
+      // (The viewer's word sets how fast the page's waits run: here twice as fast, as the tests of the whole app do.)
+      const room = makeServerDoc("ep-m1", { [PAGE]: TEXT_HTML });
+      const port = await s.boot(room, "ep-m1", { timescale: 0.5 } as Mode);
+      h().layout();
+      const carets = () => {
+        h().flushRafs();
+        return h()
+          .html.querySelectorAll("erga-peer")
+          .map((p) => [p.hasAttribute("data-agent"), p.textContent, (p.children[0] as unknown as { title?: string }).title]);
+      };
+      const write = async (by: Author, where: number, text: string) => {
+        remote(port, room, () => {
+          introduce(room, by);
+          files(room).get(PAGE)!.insert(where, text);
+        });
+        await flushMicrotasks(20);
+      };
+      // What a person wrote shows as it comes, with no caret of its own.
+      await write(BOB, at("Hello"), "Oh, ");
+      const person = [h().shown() === textOf(room), carets()];
+      // What an agent wrote plays as typing behind a caret with the agent's name and what it does, a few letters each
+      // step of 16.5 ms; then the caret goes.
+      await write(BOT, at("World") + 5, " of ours, and of theirs");
+      const agent: unknown[] = [h().shown() === textOf(room), carets()];
+      let steps = 0;
+      for (; steps < 20 && carets().length; steps++) await s.elapse(17);
+      agent.push(steps, carets());
+      await s.word("view");
+      return { person, agent };
+    }
+
+    if (mode === "text-the-tab-goes-with-the-readers-place") {
+      // The tab goes (a new release) with a letter that the room never got. At the page's top, it keeps no place.
+      const room = makeServerDoc("ep-m2", { [PAGE]: TEXT_HTML });
+      await s.boot(room, "ep-m2");
+      const carry = () => JSON.parse(h().storage.get(CARRY) ?? "null");
+      h().layout();
+      h().caret(at("Hello") + 5);
+      h().type("!");
+      const typed = h().shown()!;
+      h().caretPoint = h().frame()!.page!.domAtPos(at("Title"));
+      h().fireWin("pagehide");
+      const top = [carry().path, carry().state.doc === typed, carry().view, carry().room.epoch];
+      // Down the page, the reader's place goes with it: the text at the window's top, and how far under the top it is.
+      h().storage.clear();
+      h().win.scrollY = 70;
+      h().layout();
+      h().caretPoint = h().frame()!.page!.domAtPos(at("World"));
+      h().fireWin("pagehide");
+      const down = [carry().view?.pos === at("World"), carry().view?.top];
+      // The page that comes in its place was made from the text before the letter. The letter is in its editor and
+      // goes to the room; to show it, the page loads again, and hands the reader's place on.
+      // (Its first script has put it where the reader was.)
+      await s.next(textOf(room));
+      h().win.scrollY = 70;
+      h().layout();
+      h().caretPoint = { node: h().doc.body.children[2].childNodes[0], offset: 0 };
+      const port = await s.boot(room, "ep-m2");
+      await s.sync(port, room);
+      const came: unknown[] = [h().shown() === typed, textOf(room) === typed, h().storage.has(CARRY), h().frame()!.reloading];
+      for (let i = 0; i < 4; i++) await s.elapse(300);
+      came.push(told("erga-reload"), carry()?.state.doc === typed);
+      // The page made from the room's text now shows the letter, and is the text's to type in: once its own scripts
+      // have run (they may register an editor of the page's own), and it has loaded.
+      await s.next(textOf(room));
+      h().layout();
+      h().readyState = "loading";
+      h().scriptsRanAt = 0;
+      const port3 = new FakePort();
+      h().resetRun(port3, []);
+      await s.word({});
+      const atPort = async () => {
+        for (let i = 0; i < 50; i++) await new Promise<void>((r) => setImmediate(r));
+        return !!port3.onmessage;
+      };
+      const waits = [await atPort()];
+      h().scriptsRanAt = 10;
+      h().fireDoc("DOMContentLoaded", { cancelable: false });
+      waits.push(await atPort());
+      h().readyState = "complete";
+      h().fireWin("load");
+      await until(() => !!port3.onmessage);
+      waits.push(!!port3.onmessage);
+      answer(port3, room, "ep-m2");
+      await flushMicrotasks(40);
+      h().flushRafs();
+      const there = [h().shown() === typed, inText()[0], h().storage.has(CARRY), told("erga-reload").length];
+      await s.word("view");
+      return { top, down, came, waits, there };
+    }
+
+    if (mode === "text-a-page-takes-an-editor-of-its-own") {
+      const room = makeServerDoc("ep-m3", { [PAGE]: TEXT_HTML });
+      room.transact(() => authors(room).set("101", BOB));
+      const port = await s.boot(room, "ep-m3");
+      /** The typeface of the editor's controls on the page: its address, marked as the editor's own. */
+      const fonts = () =>
+        h()
+          .doc.head.children.filter((c) => c.localName === "link")
+          .map((l) => [(l as unknown as { href: string }).href, l.hasAttribute("data-erga")]);
+      const cards = () =>
+        h()
+          .part("erga-comments")!
+          .querySelectorAll(".th")
+          .map((c) => c.querySelector(".nm")?.textContent);
+      const asText = [parts(), fonts(), inText()[0]];
+      h().click(at("Title") + 5);
+      h().type("X");
+      await s.sync(port, room);
+      await s.word({ mode: "standby" });
+      const between = [parts(), fonts()];
+      // The page's script registers an editor of its own (its first script says so): from the next time, the text
+      // editor's caret, bars and menu are not on it. The comments are, on the page's own selection. (And this viewer
+      // has no typeface for the controls: none is asked for.)
+      h().win.__ergaText = () => false;
+      h().win.__ergaReader.config.editor = undefined;
+      await s.word({});
+      h().flushRafs();
+      const from = at("Hello", textOf(room));
+      const anchor = anchorToJSON(anchorOf(files(room).get(PAGE)!, from, from + 5)!);
+      const thread = (id: string, by: string, anchor: unknown) => ({
+        id,
+        quote: "Hello",
+        anchor,
+        created_by: by,
+        comments: [{ id: `${id}-1`, by, text: "On Hello", at: "2026-01-01T00:00:00Z" }],
+      });
+      // (A comment on the page as a whole shows, beside one on its text.)
+      const threads = [thread("t1", "bob", anchor), thread("t2", "dee", null)];
+      s.say({ type: "erga-comment-op-answer", id: told("erga-comment-op").at(-1)!.id, ok: true, result: { threads } });
+      await flushMicrotasks(20);
+      h().flushRafs();
+      const asOwn = [parts(), fonts(), inText()[0], cards().includes("dee")];
+      // There are no controls to say the editor's notice: a note on the page does, for a few seconds. (This person's
+      // letter is in text that someone took out: there is nothing of theirs to undo.)
+      const notes = () =>
+        h()
+          .html.children.filter((c) => c.localName === "erga-note")
+          .map((n) => n.shadowRoot?.querySelector(".note")?.textContent);
+      remote(port, room, () =>
+        files(room)
+          .get(PAGE)!
+          .delete(at("TitleX", textOf(room)), 6)
+      );
+      await flushMicrotasks(20);
+      const said: unknown[] = [h().frame()!.page!.undo(), notes()];
+      await s.elapse(5000);
+      said.push(notes());
+      await s.word("view");
+      return { asText, between, asOwn, said };
+    }
+
+    if (mode === "text-no-mouse-or-no-focus") {
+      // On a device with no mouse, the text takes no focus by itself (the keyboard would come up): a tap on it does.
+      const room = makeServerDoc("ep-m4", { [PAGE]: TEXT_HTML });
+      h().touch = true;
+      await s.boot(room, "ep-m4");
+      const touch: unknown[] = [inText()];
+      h().click(at("Hello") + 1);
+      touch.push(inText());
+      // With a mouse, the text takes the focus that the page has: none, if the person is in another window.
+      const again = async (focused: boolean) => {
+        await s.word({ mode: "standby" });
+        h().doc.getSelection().removeAllRanges();
+        h().doc.setFocused(focused);
+        await s.word({});
+        h().flushRafs();
+        return inText();
+      };
+      h().touch = false;
+      const mouse = [await again(false), await again(true)];
+      await s.word("view");
+      return { touch, mouse };
+    }
+
+    // The page's own script keeps its presses and keys from going up the page (a game, a deck): the editor has them
+    // all the same, before the page does.
+    const room = makeServerDoc("ep-m5", { [PAGE]: TEXT_HTML, "notes/style.css": "p{}" });
+    const port = await s.boot(room, "ep-m5");
+    h().layout();
+    for (const type of ["pointerdown", "mouseup", "pointerup", "pointercancel", "keydown"])
+      h().doc.body.addEventListener(type, (e) => e.stopPropagation());
+    const p = () => elementAt(at("Hello") + 1);
+    /** Where the style bar is, a frame on; null: not shown. */
+    const bar = () => {
+      h().flushRafs();
+      const fmt = h().part("erga-controls", "fmt")!;
+      return fmt.hidden ? null : `${fmt.style.left} ${fmt.style.top}`;
+    };
+    // A press on the text hides the style bar until it ends (a mouse's, a finger's).
+    h().caret(at("Hello"), at("Hello") + 5);
+    const press: unknown[] = [bar() !== null];
+    for (const up of ["mouseup", "pointerup", "pointercancel"]) {
+      h().fireAt(p(), "pointerdown");
+      press.push(bar() !== null);
+      h().fireAt(p(), up);
+      press.push(bar() !== null);
+    }
+    // This person has another tab, used later: a press, a key, or the focus in a field of the page, makes this tab
+    // the one they are shown by.
+    const mine = new Awareness(new Y.Doc());
+    const active = async (by: () => void) => {
+      await s.sync(port, room);
+      const was = s.presence()!.active as number;
+      mine.setLocalState({ user: ADA, tab: null, active: was + 1000 });
+      port.deliver(encodeAw(mine, [mine.clientID]));
+      by();
+      await s.sync(port, room);
+      return (s.presence()!.active as number) - was;
+    };
+    const used = [
+      await active(() => {}),
+      await active(() => h().fireAt(p(), "pointerdown")),
+      await active(() => h().fireAt(p(), "keydown", { key: "Shift" })),
+      await active(() => h().fireAt(p(), "focus", { bubbles: false })),
+    ];
+    h().fireAt(p(), "mouseup");
+    // Zoomed in, a key that moves the caret out of sight brings the page across to it.
+    await s.elapse(300);
+    s.say({ type: "erga-zoomed", zoom: 2, shows: { left: 100, right: 600 } });
+    h().fireAt(p(), "keydown", { key: "ArrowRight" });
+    h().caret(at("Hello") + 2);
+    // (Also to a caret that is in sight, but less than 24 px from the edge.)
+    s.say({ type: "erga-zoomed", zoom: 2, shows: { left: -10, right: 600 } });
+    h().fireAt(p(), "keydown", { key: "ArrowRight" });
+    h().caret(at("Hello") + 3);
+    const pan = told("erga-pan").map((m) => [m.dx, m.dy]);
+    s.say({ type: "erga-zoomed", zoom: 1, shows: { left: 0, right: 1000 } });
+    await s.elapse(300);
+
+    // The style bar follows the selected text when the page moves it: a wheel that pans the page, a window of
+    // another size, a stylesheet that changed.
+    const move = (y: number) => {
+      h().win.scrollY = y;
+      h().layout();
+    };
+    h().caret(at("Hello"), at("Hello") + 5);
+    const follows: unknown[] = [bar()];
+    move(10);
+    h().fireDoc("wheel", { cancelable: false });
+    follows.push(bar());
+    move(20);
+    h().fireWin("resize");
+    follows.push(bar());
+    move(25);
+    remote(port, room, () => files(room).get("notes/style.css")!.insert(0, "/*v2*/"));
+    await flushMicrotasks(20);
+    follows.push(bar());
+    move(0);
+
+    // ⌘⌥M by its letter too (a keyboard whose M is on another key) starts a comment on the selection.
+    const boxes = () => told("erga-comment-box").map((m) => m.box && [m.box.act, m.box.anchor.quote]);
+    const letter = [h().key("m", { ...MOD, alt: true, code: "Semicolon" }).defaultPrevented, boxes().at(-1)];
+    h().key("Escape");
+    // The "/" menu closes when the caret leaves its paragraph by a click.
+    const menu = () => {
+      h().flushRafs();
+      return !h().part("erga-slash", "menu")!.hidden;
+    };
+    h().click(at("World") + 5);
+    h().key("Enter");
+    h().type("/");
+    const slash = [menu()];
+    h().click(at("Hello") + 1);
+    slash.push(menu());
+    await s.word("view");
+    return { press, used, pan, follows, letter, slash };
+  } finally {
+    s.close();
+  }
+}

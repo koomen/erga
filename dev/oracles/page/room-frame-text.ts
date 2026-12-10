@@ -412,7 +412,7 @@ async function play(mode: TextMode, timers: Timers): Promise<Record<string, unkn
       h().doc.setFocused(true);
       // Escape closes the comment first, and the text keeps the focus; the viewer's own cancel does the same.
       const focus = h().win.focusCalls;
-      const escape = [h().key("Escape").defaultPrevented];
+      const escape: unknown[] = [h().key("Escape").defaultPrevented];
       h().flushRafs();
       escape.push(boxes().at(-1), inText(), h().win.focusCalls - focus);
       h().key("µ", { ...MOD, alt: true, code: "KeyM" });

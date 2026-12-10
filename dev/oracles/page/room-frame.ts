@@ -5,7 +5,7 @@
 import { Arbitrary, Schema } from "effect";
 import * as Y from "yjs";
 import { Awareness } from "../../../contracts/room/yjs.ts";
-import { files, introduce } from "../../../document/model/content.ts";
+import { authorOf, files, introduce } from "../../../document/model/content.ts";
 import { defineOracle, differs, type Observation, pass } from "../index.ts";
 import {
   answer,
@@ -24,6 +24,7 @@ import {
   SHELL,
   textOf,
 } from "./room-frame-page.ts";
+import { MORE_EXPECTED, MORE_MODES, type MoreMode, playMore } from "./room-frame-more.ts";
 import { playText, TEXT_EXPECTED, TEXT_MODES, type TextMode } from "./room-frame-text.ts";
 import { flushMicrotasks, withFakeTimers } from "./room-helpers.ts";
 
@@ -41,7 +42,15 @@ const API_JS = `export default {
   },
 };`;
 
-type Call = (edit: string, input?: unknown) => Promise<{ ok: boolean; error?: string }>;
+type Answer = { ok: boolean; error?: string };
+type Call = (edit: string, input?: unknown) => Promise<Answer>;
+/** The edit's answer. One that never comes is no answer, not a wait for ever. */
+async function answered(asked: Promise<Answer>): Promise<Answer> {
+  let answer: Answer | undefined;
+  void asked.then((a) => (answer = a));
+  for (let i = 0; i < 200 && !answer; i++) await flushMicrotasks(8);
+  return answer ?? { ok: false, error: "the page's edit got no answer" };
+}
 
 const OWN_MODES = [
   "edit-lifecycle-and-remote",
@@ -53,8 +62,11 @@ const OWN_MODES = [
   "first-word-retry-and-signed-out",
 ] as const;
 type OwnMode = (typeof OWN_MODES)[number];
-/** The histories: on a page with an editor of its own (here), and on one whose text people type in (room-frame-text.ts). */
-const MODES = [...OWN_MODES, ...TEXT_MODES] as const;
+/**
+ * The histories: on a page with an editor of its own (here), and on one whose text people type in (room-frame-text.ts,
+ * room-frame-more.ts).
+ */
+const MODES = [...OWN_MODES, ...TEXT_MODES, ...MORE_MODES] as const;
 const FrameModeSchema = Schema.Struct({ mode: Schema.Literals(MODES) });
 
 type FrameMode = typeof FrameModeSchema.Type;
@@ -63,7 +75,7 @@ type FrameMode = typeof FrameModeSchema.Type;
 const EXPECTED: Record<OwnMode, Record<string, unknown>> = {
   "edit-lifecycle-and-remote": {
     asked: 1,
-    handle: [true, "hi!", "hi!", "top", null],
+    handle: [true, "hi!", "hi!", "top", null, "i!", ["ada"]],
     modKey: [true, false, false],
     zoom: 1.5,
     context: true,
@@ -81,7 +93,7 @@ const EXPECTED: Record<OwnMode, Record<string, unknown>> = {
       'the page names no API module of its own (<meta name="erga-api" content="api.js">) that the document has',
       0,
     ],
-    filesApplied: [[["notes/style.css"]], false, 1, 2],
+    filesApplied: [[["notes/style.css"]], false, [["images/pic.png", "cancel"]], 1, 2],
     removed: [true, true, true, true],
     caret: null,
   },
@@ -131,7 +143,7 @@ const EXPECTED: Record<OwnMode, Record<string, unknown>> = {
   },
   "carry-into-the-next-page": { next: [true, true, false, true, true] },
   "first-word-retry-and-signed-out": {
-    standbyWaits: [false, true, 0, 2],
+    standbyWaits: [false, false, true, 0, 2],
     editWaits: [1, "The document's server didn't answer. Erga keeps trying: the editor opens once it does.", 0],
     opened: [true, 0, 1.25, 0],
     triesAgain: true,
@@ -142,6 +154,7 @@ const EXPECTED: Record<OwnMode, Record<string, unknown>> = {
 
 type Timers = Parameters<Parameters<typeof withFakeTimers>[0]>[0];
 const isText = (mode: FrameMode["mode"]): mode is TextMode => (TEXT_MODES as readonly string[]).includes(mode);
+const isMore = (mode: FrameMode["mode"]): mode is MoreMode => (MORE_MODES as readonly string[]).includes(mode);
 
 /** One history, on a page of its own: what it shows. */
 async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unknown>> {
@@ -200,6 +213,7 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
     if (first) {
       harness.resetRun(port0);
       harness.readyState = "loading";
+      harness.scriptsRanAt = 0;
       Object.assign(harness.win.__ergaReader as object, {
         mode: makeEditMode({ mode: "standby" }),
         zoomed: { type: "erga-zoomed", zoom: 1.25, shows: { left: 0, right: 500 } },
@@ -218,7 +232,21 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
       const data = file("data.txt");
       data?.replace(2, 2, "!");
       await sync(port, room);
-      const handle = [!!fh()?.page, data?.text, textOf(room, "notes/data.txt"), textOf(room, "data.txt"), file("../../data.txt")];
+      const handle: unknown[] = [
+        !!fh()?.page,
+        data?.text,
+        textOf(room, "notes/data.txt"),
+        textOf(room, "data.txt"),
+        file("../../data.txt"),
+      ];
+      // (What the script takes out of the file is this person's deletion, for the others.)
+      const by: unknown[] = [];
+      const whose = (tr: Y.Transaction) => by.push(authorOf(room, tr)?.user ?? null);
+      room.on("afterTransaction", whose);
+      data?.replace(0, 1, "");
+      await sync(port, room);
+      room.off("afterTransaction", whose);
+      handle.push(textOf(room, "notes/data.txt"), by);
 
       // The key that follows a link is held: only the viewer's own word counts.
       const mod = () => harness.html.hasAttribute("data-erga-mod");
@@ -257,10 +285,11 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
       const modes = [fh()!.page === null && !!fh()!.collab, file("data.txt") === null, harness.win.__ergaCall === undefined];
       const later = call("add", { text: "later" });
       await sync(port, room);
-      const standbyEdits = [(await underWay).ok, (await underWay).error, /under way|later/.test(textOf(room))];
+      const refused = await answered(underWay);
+      const standbyEdits: unknown[] = [refused.ok, refused.error, /under way|later/.test(textOf(room))];
       // Back in the editor: the page and its files are there again, and the edit that waited is made, one time.
       await word({});
-      standbyEdits.push((await later).ok);
+      standbyEdits.push((await answered(later)).ok);
       await sync(port, room);
       standbyEdits.push(shown() === textOf(room), textOf(room).split("<p>later</p>").length - 1);
       modes.push(!!fh()!.page && !fh()!.reloading, file("data.txt") !== null);
@@ -282,7 +311,8 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
       // (How often the page's picture asked for its file, at its address from this page.)
       let asks = 0;
       const pic = harness.doc.querySelector("img")!;
-      Object.defineProperty(pic, "src", { get: () => new URL(pic.getAttribute("src")!, harness.win.location.href).href });
+      Object.defineProperty(pic, "src", { get: () => new URL(pic.getAttribute("src")!, `https://pages.example.com/d/doc1/${PAGE}`).href });
+      pic.rect = { left: 0, top: 30, right: 400, bottom: 130, width: 400, height: 100, x: 0, y: 30, toJSON: () => ({}) };
       const setAttribute = pic.setAttribute.bind(pic);
       pic.setAttribute = (name: string, value: string) => {
         if (name == "src") asks++;
@@ -303,12 +333,15 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
         files: [{ path: "images/pic.png", p: 0.5, text: "4 s left" }],
         landed: ["images/other.png"],
       });
+      // (This person's file shows how far it is on its picture, with Cancel: the viewer hears the press.)
+      harness.part("erga-pending")?.querySelector("[data-action=cancel]")?.click();
+      const cancel = told("erga-upload-act").map((m) => [m.path, m.action]);
       remote(port, room, () => {
         for (const path of ["images/other.png", "images/pic.png", "notes/b.html"]) files(room).set(path, new Y.Text());
         files(room).get("notes/style.css")!.insert(0, "/*v2*/");
       });
       await flushMicrotasks(20);
-      const filesApplied: unknown[] = [harness.applied, fh()!.reloading, asks];
+      const filesApplied: unknown[] = [harness.applied, fh()!.reloading, cancel, asks];
       // (The viewer says that this person's file landed: its picture asks for it again, too.)
       say({ type: "erga-uploads", files: [], landed: ["images/pic.png"] });
       filesApplied.push(asks);
@@ -327,7 +360,7 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
       await sync(port, room);
       const caret = presence()?.cursor ?? null;
       // (This page names no API of its own: its script's edit is refused, and a commenter hears nothing of it.)
-      const none = await call("add");
+      const none = await answered(call("add"));
       const commenter = [
         readOnly,
         told("erga-commenting").length,
@@ -479,7 +512,7 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
       const present = [presence()?.user.user, presence()?.tab, heard().length, told("erga-commenting").length];
       const keysTaken = [harness.held.length, harness.letGo];
 
-      const made = await call("add", { text: "mine" });
+      const made = await answered(call("add", { text: "mine" }));
       await sync(port, room);
       harness.flushRafs();
       await sync(port, room);
@@ -493,7 +526,7 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
       await elapse(150);
       const saved = saves();
       // An edit that the page's API refuses is not made at all, and an alert says why, with a fix to ask for.
-      const no = await call("refuse");
+      const no = await answered(call("refuse"));
       const { kind, source, detail, fix } = told("erga-alert").at(-1)?.alert ?? {};
       const refused = [no.ok, shown() === A, kind, source, detail, !!fix];
 
@@ -550,7 +583,7 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
       // page that comes in its place.
       const room = makeServerDoc("ep-f6", { [PAGE]: DOC_HTML, "notes/api.js": API_JS });
       await boot(room, "ep-f6");
-      await call("add", { text: "mine" });
+      await answered(call("add", { text: "mine" }));
       harness.fireWin("pagehide");
       const kept = harness.storage.get(CARRY)!;
       // The page that comes, in a window of its own; someone wrote meanwhile.
@@ -569,8 +602,8 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
       await word("view");
       out = { next };
     } else {
-      // Loaded by the word "standby": the page goes to the room once it has loaded. The room doesn't answer:
-      // nobody waits for the editor, so nothing says so.
+      // Loaded by the word "standby": the page goes to the room once its own scripts have run and it has loaded. The
+      // room doesn't answer: nobody waits for the editor, so nothing says so.
       const room = makeServerDoc("ep-f7", { [PAGE]: DOC_HTML });
       const noteEls = () => harness.html.children.filter((c) => c.localName === "erga-note");
       const notes = () => noteEls().length;
@@ -579,6 +612,9 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
         return port0.onmessage !== null;
       };
       const standbyWaits: unknown[] = [await atPort()];
+      harness.scriptsRanAt = 10;
+      harness.fireDoc("DOMContentLoaded", { cancelable: false });
+      standbyWaits.push(await atPort());
       harness.readyState = "complete";
       harness.fireWin("load");
       standbyWaits.push(await atPort());
@@ -648,7 +684,7 @@ defineOracle<FrameMode>({
     runs: 8,
     fixed: MODES.map((mode) => ({ name: mode, enters: [mode], history: { mode } })),
   },
-  model: (h) => (isText(h.mode) ? TEXT_EXPECTED[h.mode] : EXPECTED[h.mode]),
+  model: (h) => (isMore(h.mode) ? MORE_EXPECTED[h.mode] : isText(h.mode) ? TEXT_EXPECTED[h.mode] : EXPECTED[h.mode]),
   targets: [
     {
       name: "real",
@@ -658,7 +694,9 @@ defineOracle<FrameMode>({
         console.error = () => {};
         try {
           const mode = h.mode;
-          const out = await withFakeTimers((timers) => (isText(mode) ? playText(mode, timers) : play(mode, timers)));
+          const out = await withFakeTimers((timers) =>
+            isMore(mode) ? playMore(mode, timers) : isText(mode) ? playText(mode, timers) : play(mode, timers)
+          );
           observe("reach", h.mode);
           observe("out", out);
         } finally {
@@ -678,7 +716,10 @@ defineOracle<FrameMode>({
       corrupt: (trace) =>
         trace.map((o) =>
           o.checkpoint === "out"
-            ? { checkpoint: o.checkpoint, value: { ...(o.value as Record<string, unknown>), handle: [true, "hi!", "hi!", "top", {}] } }
+            ? {
+                checkpoint: o.checkpoint,
+                value: { ...(o.value as Record<string, unknown>), handle: [true, "hi!", "hi!", "top", {}, "i!", ["ada"]] },
+              }
             : o
         ),
     },
