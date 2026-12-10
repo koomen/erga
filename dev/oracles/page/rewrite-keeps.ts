@@ -12,20 +12,17 @@
 // page-merge-tree.oracle.test.ts.
 //
 // Not held: where in a line that both changed her word stands, and the spaces (a second space, or one before "</p>",
-// can stay where both took words out). For a page that comes back, not yet: that the word she took out stays out, and
-// the rest of the line where she put her word for one (`notYet`).
+// can stay where both took words out).
 //
 // Survivors (of the faults planted in `apart`, 2026-12-10): `own[at + 1]` for `own[at - 1]` where a side's seam is
 // found (1): it loses a side's mark at the start of a word, where the other side's seam is marked too. Two more
-// planted faults never end, and the run's time limit stops them. In the line of `agreedSlice` that says
-// what stands where the two differ, one fault by hand survives (the merger's): `was` for `theirs`, the base's whole
-// text for what she left of it. In 113,866 random histories it changes 10 results, all with a base behind both, and
-// in each only which of two new words comes first ("three NEW HERS" or "three HERS NEW"), which no law holds.
+// planted faults never end, and the run's time limit stops them. (`agreedSlice` and `rebaseOnce`: once-behind.ts.)
 // Of the faults planted where `diff` begins its word diff from whole words (4): the two bounds `start > lo` and
 // `end < hi`, as `>=`, `<=` and `||` (3): the bounds are at a line's end or the text's, where no word goes on, so the
 // loop stops there with or without them; and `from <= to` for `from < to` (1): a text only put in is then diffed by
-// words too, and the trim after it gives the same change. In diffWords (shared/diff.ts), of 29: a word that is the
-// same in both always given with its spaces as a change (1): the same spaces out and in are no change.
+// words too, and the trim after it gives the same change. In diffWords (shared/diff.ts), of 29, with this oracle 3:
+// a word that is the same in both always given with its spaces as a change (the same spaces out and in are no
+// change; it survives the text oracle too), and two more that the text oracle kills (text-shared-diff-glob-html).
 
 import { Text } from "@codemirror/state";
 import { Arbitrary, Schema } from "effect";
@@ -55,15 +52,15 @@ const RewriteSchema = Schema.Struct({
 type Rewrite = typeof RewriteSchema.Type;
 /**
  * What a merged page is: its lines, her word, the words that are nobody's, how many times the word that she took out
- * is there, the rest, and her line where it is hers alone. (null: not held.)
+ * is there, the rest, and her line where it is hers alone.
  */
 type Seen = {
   lines: number;
   hers: number;
   hersLine: number;
   strangers: string[];
-  out: number | null;
-  rest: string[][] | null;
+  out: number;
+  rest: string[][];
   own: string[] | null;
 };
 
@@ -110,12 +107,6 @@ function seen(h: Rewrite, text: string): Seen {
   };
 }
 
-/**
- * What a page that comes back does not hold yet: the word that she took out may be there again where the agent
- * changed the words beside it, and a word that the agent took out beside the one that she put hers for.
- */
-const notYet = (h: Rewrite) => ({ out: null, ...(h.person.kind == "changes" ? { rest: null } : {}) });
-
 const applied = (current: string, changes: { apply: (doc: Text) => Text }) => changes.apply(Text.of(current.split("\n"))).toString();
 
 defineOracle<Rewrite, Rewrite, { write: Seen; whole: Seen; once: Seen; dropped: number; plain: boolean }>({
@@ -124,7 +115,7 @@ defineOracle<Rewrite, Rewrite, { write: Seen; whole: Seen; once: Seen; dropped: 
   law: {
     id: "rewrite-of-lines-beside-one-change",
     statement:
-      "An agent's rewrite of words in several lines, merged with a person's one word typed, taken out or put for another since: her typed word is there one time, in her line; every word is hers or the agent's, and no two are made one; the word that she took out is not there (by an agent's write and by a file that arrives whole); the other words are the agent's text; a line that the agent left alone is hers; no change is refused; and where no two words were made one, the changes are the one side's over the other's, as they are. The same by an agent's write, by a file that arrives whole, and by a page that comes back.",
+      "An agent's rewrite of words in several lines, merged with a person's one word typed, taken out or put for another since: her typed word is there one time, in her line; every word is hers or the agent's, and no two are made one; the word that she took out is not there; the other words are the agent's text; a line that the agent left alone is hers; no change is refused; and where no two words were made one, the changes are the one side's over the other's, as they are. The same by an agent's write, by a file that arrives whole, and by a page that comes back.",
     authority: "document/model/merge.ts",
   },
   arbitrary: Arbitrary.schema(RewriteSchema),
@@ -275,7 +266,7 @@ defineOracle<Rewrite, Rewrite, { write: Seen; whole: Seen; once: Seen; dropped: 
         observe("merged", {
           write: seen(h, applied(current, write.changes)),
           whole: seen(h, applied(current, whole.changes)),
-          once: { ...seen(h, applied(current, rebaseOnce(base, current, incoming))), ...notYet(h) },
+          once: seen(h, applied(current, rebaseOnce(base, current, incoming))),
           dropped: write.dropped.length + whole.dropped.length,
           // (The one change over the other, with no look at the seams: these are the changes, where they made no two words one.)
           plain:
@@ -297,7 +288,7 @@ defineOracle<Rewrite, Rewrite, { write: Seen; whole: Seen; once: Seen; dropped: 
       rest: t.agent.map((l) => l.filter((w) => w != t.out)),
       own: t.alone ? t.person[t.at]! : null,
     };
-    return { write: one, whole: one, once: { ...one, ...notYet(h) }, dropped: 0, plain: true };
+    return { write: one, whole: one, once: one, dropped: 0, plain: true };
   },
   check: (_h, trace, expected) =>
     differs("rewrite-of-lines-beside-one-change", "merged", trace.find((o) => o.checkpoint === "merged")?.value, expected) ?? pass,
@@ -323,18 +314,21 @@ const SEAMS = {
     text: "<p>dogs</p>\n",
   },
   // The character that marks a seam, in a text of one of the two: the text keeps it, and the merge is as it was
-  // before (the two words as one).
+  // before (the two words as one). A page that comes back has the two words apart: its base goes on to the text
+  // without "one", which both took out, and the agent's word goes in with its own space.
   "the-mark-of-a-seam-in-her-text": {
     base: "<p>one two</p>\n",
     current: "<p>two \uE000</p>\n",
     incoming: "<p>NEW two</p>\n",
     text: "<p>NEWtwo \uE000</p>\n",
+    once: "<p>NEW two \uE000</p>\n",
   },
   "the-mark-of-a-seam-in-the-agents-text": {
     base: "<p>one two</p>\n",
     current: "<p>two</p>\n",
     incoming: "<p>NEW two \uE000</p>\n",
     text: "<p>NEWtwo \uE000</p>\n",
+    once: "<p>NEW two \uE000</p>\n",
   },
   // A page that comes back (rebaseOnce) reads what both changed: a text of hers in the place of the base's is hers,
   // and what she left of the base's text is the base's.
@@ -393,7 +387,10 @@ defineOracle<{ name: Seam }, { name: Seam }, { write: string; whole: string; onc
       },
     },
   ],
-  model: (h) => ({ write: SEAMS[h.name].text, whole: SEAMS[h.name].text, once: SEAMS[h.name].text }),
+  model: (h) => {
+    const seam = SEAMS[h.name];
+    return { write: seam.text, whole: seam.text, once: "once" in seam ? seam.once : seam.text };
+  },
   check: (_h, trace, expected) =>
     differs("merge-seams-keep-words-apart", "merged", trace.find((o) => o.checkpoint === "merged")?.value, expected) ?? pass,
 });

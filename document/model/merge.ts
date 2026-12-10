@@ -3,8 +3,8 @@
 // (the page patches only the units it touches, the caret stays put, and undo
 // works), and merged with edits the editor hasn't saved yet.
 
-import { ChangeSet, MapMode, Text } from "@codemirror/state";
-import { diffLists, diffWords } from "../../shared/diff.ts";
+import { ChangeSet, Text } from "@codemirror/state";
+import { bare, diffLists, diffWords, unitsOf } from "../../shared/diff.ts";
 
 /** The changes that turn `a` into `b`, line by line and then word by word (`byLine` false: word by word only). */
 export function changesBetween(a: string, b: string, byLine = true): ChangeSet {
@@ -681,39 +681,155 @@ export function rebase(base: string, current: string, incoming: string): ChangeS
   return rebaseWithDrops(base, current, incoming).changes;
 }
 
-/** Whether `hay` still holds `needle` split around at most one stretch of extra text. */
-function keptAround(hay: string, needle: string): boolean {
-  if (!needle || needle.length > hay.length) return false;
-  let s = 0;
-  while (s < needle.length && needle[s] == hay[s]) s++;
-  return hay.endsWith(needle.slice(s));
-}
-
-/** Advances `base` on one overlapping cluster where both `current` and `incoming` changed it. */
+/**
+ * Advances `base` on some whole lines that `current` and `incoming` changed: the base, without what both took out,
+ * and with each unit put in one time that both put in (a unit: a word, a line end or another character, with the
+ * spaces after it). What both did is asked place by place (a place: what stands between two units of the base that
+ * both kept). There, the units that one of the two put in are among the other's, as they are or typed on ("twi" for
+ * "twice"): they go in, in their shorter form, and what the other has more is its change. Where each has a word of
+ * its own directly beside a word that both put in, the two texts are two people's: the base stays as it is there,
+ * and all of both stays.
+ */
 function agreedSlice(base: string, current: string, incoming: string): string {
-  if (current == incoming) return current;
-  const back = changesBetween(current, base, false);
-  let differ: { from: number; to: number; insert: string; both?: boolean }[] = [];
-  changesBetween(current, incoming, false).iterChanges((from, to, _fb, _tb, text) => differ.push({ from, to, insert: text.toString() }));
-  back.iterChangedRanges((from, to) => {
-    const here = differ.filter((d) => d.from <= to && d.to >= from);
-    if (!here.some((d) => d.both || d.insert) || !here.some((d) => d.to > d.from)) return;
-    const all = { from: Math.min(from, here[0].from), to: Math.max(to, here[here.length - 1].to), insert: "", both: true };
-    differ = [...differ.filter((d) => d.to < all.from), all, ...differ.filter((d) => d.from > all.to)];
+  const [lb, lc, la] = [base, current, incoming].map((text) => text.split(/(?<=\n)/));
+  const [pb, pc, pa] = [lb, lc, la].map((lines) => lines.map((line) => line.replace("\n", "")));
+  const [b, c, a] = [lb, lc, la].map((lines) => lines.flatMap((line) => unitsOf(line)));
+  // A line that both texts have and the base has not is put in, whole: no line of the base that a text changed, and
+  // its units are those of that line alone (the mark, for each unit of a text).
+  const marks = (own: string[], plain: string[], other: string[]) =>
+    own.flatMap((line, i) => unitsOf(line).map(() => (other.includes(plain[i]) && !pb.includes(plain[i]) ? END + plain[i] : "")));
+  const [markC, markA] = [marks(lc, pc, pa), marks(la, pa, pc)];
+  const [kb, kc, ka] = [b, c, a].map((units) => units.map(bare));
+  let pos = 0;
+  /** Where each unit of the base starts. */
+  const starts = new Map(b.map((unit, m) => [(pos += unit.length) - unit.length, m] as const));
+  /**
+   * For each unit of a text, the base's unit that it is (or -1: the base has it not), by the changes that a merge
+   * works with: they pair the lines and keep an element whole, where a list of words takes the tags of one line for
+   * another's.
+   */
+  const origin = (side: string, units: string[], keys: string[], marks: string[]) => {
+    const back: number[] = Array(side.length).fill(-1);
+    changesBetween(base, side).iterGaps((was, now, length) => {
+      for (let i = 0; i < length; i++) back[now + i] = was + i;
+    });
+    // Of the line ends that a kept line end may be, it is the first, so that the two texts name a line alike that
+    // they put in or took out: "\nX" before a line end is "X\n" after it.
+    for (let i = 0; i < side.length; i++) {
+      if (side[i] != "\n") continue;
+      const next = back.findIndex((m, j) => j > i && m >= 0);
+      const first = base.indexOf("\n", back[i - 1] + 1);
+      if (back[i] < 0 && side[next] == "\n") [back[i], back[next]] = [back[next], -1];
+      else if (back[i - 1] >= 0 && first < back[i]) back[i] = first;
+    }
+    let at = 0;
+    return units.map((unit, n) => {
+      const [from, last] = [back[at], back[at + keys[n].length - 1]];
+      at += unit.length;
+      const m = starts.get(from) ?? -1;
+      return !marks[n] && kb[m] == keys[n] && last == from + keys[n].length - 1 ? m : -1;
+    });
+  };
+  const [fromC, fromA] = [origin(current, c, kc, markC), origin(incoming, a, ka, markA)];
+  /** Where each unit of the base is in a text. */
+  const [inC, inA] = [fromC, fromA].map((from) => new Map(from.map((at, n) => [at, n] as const).filter(([at]) => at >= 0)));
+  /** For each unit of a text, the last unit of the base before it (or -1). */
+  const [lastC, lastA] = [fromC, fromA].map((from) => {
+    let last = -1;
+    return from.map((at) => {
+      const before = last;
+      last = Math.max(last, at);
+      return before;
+    });
   });
-  const inside = (at: number) => back.mapPos(at, 1, MapMode.TrackDel) == null;
-  let agreed = "",
-    at = 0;
-  for (const d of differ) {
-    const was = base.slice(back.mapPos(d.from, -1), back.mapPos(d.to, 1)),
-      theirs = current.slice(d.from, d.to);
-    const curKept = (!was || keptAround(theirs, was)) && !inside(d.from) && !inside(d.to);
-    const incKept = was == d.insert || (d.from == d.to && !!was && !!d.insert && (!theirs || keptAround(d.insert, was)));
-    // (What `current` has left of the base's text here is the base's, not new: `incoming` took it out, or changed it.)
-    agreed += current.slice(at, d.from) + (d.both || curKept || incKept ? was : keptAround(was, theirs) ? theirs : "");
-    at = d.to;
+  /** For each of some units in a row, whether it is a word of the text: no part of a tag. */
+  const worded = (keys: string[]) => {
+    let tag = false;
+    return keys.map((key) => !(tag = key == "<" || (tag && key != ">")) && WORD.test(key));
+  };
+  /**
+   * Whether one word is the other, as it is or with one stretch of letters more after its first letter ("twi" for
+   * "twice", "nots" for "notes"). A unit of a marked line: as it is.
+   */
+  const same = (x: string, y: string) => {
+    const [long, short] = x.length < y.length ? [y, x] : [x, y];
+    return long.includes(END)
+      ? x == y
+      : Array.from(short, (_, s) => s + 1).some((s) => long.startsWith(short.slice(0, s)) && long.endsWith(short.slice(s)));
+  };
+  /** Before each unit of the base (and after the last), the units that both put in: where each is in the two texts. */
+  const put: [number, number, number][][] = Array.from({ length: b.length + 1 }, () => []);
+  /** The units of the base that both took out. */
+  const out = new Set<number>();
+  for (let ci = 0, ai = 0, bi = 0; ci <= c.length; ) {
+    // A place: up to the next unit of the base that both have.
+    let ce = ci;
+    while (ce < c.length && !inA.has(fromC[ce])) ce++;
+    const [ae, be] = [inA.get(fromC[ce]) ?? a.length, fromC[ce] ?? b.length];
+    const mine = [...Array(ce - ci).keys()].map((n) => n + ci).filter((n) => fromC[n] < 0);
+    const theirs = [...Array(ae - ai).keys()].map((n) => n + ai).filter((n) => fromA[n] < 0);
+    let n = 0;
+    /** What the two put in here, in runs: of one text alone, or of both (each unit: where it is in the two texts). */
+    // (A unit of the other text alone: two times where it is there.)
+    const runs = (diffLists(mine, theirs, { equal: (x, y) => same(kc[x] + markC[x], ka[y] + markA[y]) }) ?? []).map((p) => ({
+      ...p,
+      units: p.value.map((at) => [at, p.removed ? -1 : theirs[n++]]),
+    }));
+    // Two people's texts: each has a word of its own directly at one side of a unit that both put in (no tag, and no
+    // line end: those are of two new lines too).
+    const people = runs.some((run, i) => {
+      if (!run.removed || !runs[i + 1]?.added) return false;
+      const [hers, others, before, after] = [run.units, runs[i + 1].units, runs[i - 1]?.units.at(-1), runs[i + 2]?.units[0]];
+      return (
+        (before && !/[>\n]$/.test(kc[before[0]]) && hers[0][0] == before[0] + 1 && others[0][1] == before[1] + 1) ||
+        (after &&
+          !/^<|\n$/.test(kc[after[0]] + kc[hers.at(-1)![0]]) &&
+          hers.at(-1)![0] == after[0] - 1 &&
+          others.at(-1)![1] == after[1] - 1)
+      );
+    });
+    const both = runs.flatMap((run) => (run.removed || run.added ? [] : run.units));
+    if (!people) {
+      // (Tags alone are no text that both put in. Each unit goes after the last unit of the base before it, in either
+      // text.)
+      if (worded(both.map(([at]) => kc[at])).some(Boolean))
+        for (const [at, other] of both) put[Math.max(lastC[at], lastA[other]) + 1].push([-1, at, other]);
+      // (A unit that one of the two has with letters more, as its own, is not out: that one typed in it.)
+      const typed = (m: number) =>
+        runs.some((run) => run.units.some(([at, other]) => (run.removed && same(kb[m], kc[at])) || (run.added && same(kb[m], ka[other]))));
+      for (let m = bi; m < be; m++) if (!inC.has(m) && !inA.has(m) && !typed(m)) out.add(m);
+    }
+    [ci, ai, bi] = [ce + 1, ae + 1, be + 1];
   }
-  return agreed + current.slice(at);
+  // A line of the base with none of its words left, and no unit that both kept, is out as a whole: its tags are no
+  // line of either text.
+  for (let from = 0, to = 0; from < b.length; from = to) {
+    to = kb.indexOf("\n", from) + 1 || b.length;
+    const line = [...Array(to - from).keys()].map((n) => n + from);
+    const word = worded(kb.slice(from, to));
+    const words = line.filter((_, n) => word[n]);
+    if (words.length && words.every((m) => out.has(m)) && !line.some((m) => inC.has(m) && inA.has(m))) for (const m of line) out.add(m);
+  }
+  /** The agreed units: where each is in the base and the two texts (-1: not there). */
+  const units = put.flatMap((both, at) => [
+    ...both,
+    ...(at < b.length && !out.has(at) ? [[at, inC.get(at) ?? -1, inA.get(at) ?? -1]] : []),
+  ]);
+  const [texts, keys] = [
+    [b, c, a],
+    [kb, kc, ka],
+  ];
+  let agreed = "";
+  units.forEach((unit, i) => {
+    // The word in its shorter form, with the spaces of a text that has the next unit after it (the base before the
+    // others: a change of spaces alone is the change of the one who made it), or else its own; and never two words as
+    // one.
+    const own = unit[0] >= 0 ? 0 : kc[unit[1]].length <= ka[unit[2]].length ? 1 : 2;
+    const t = [0, 1, 2].find((t) => unit[t] >= 0 && units[i + 1]?.[t] == unit[t] + 1) ?? own;
+    const word = keys[own][unit[own]];
+    agreed += (WORD.test(agreed.slice(-1)) && WORD.test(word[0]) ? " " : "") + word + texts[t][unit[t]].slice(keys[t][unit[t]].length);
+  });
+  return agreed;
 }
 
 /**
@@ -721,35 +837,27 @@ function agreedSlice(base: string, current: string, incoming: string): string {
  * that change two times. A replica of a history that the room lost goes in so (page-runtime/room/collab.ts, adopt): the
  * room stored an edit, the replica's own or another's, and its history went before the replica heard so.
  *
- * Only regions of `base` touched by both `current` and `incoming` can contain a shared edit missing from `base`:
- * everywhere else `base` stays verbatim so disjoint edits never corrupt unchanged blocks.
+ * Only the lines of `base` that one of the two changed can have an edit of both that `base` has not: everywhere else
+ * `base` stays verbatim, so disjoint edits never corrupt unchanged blocks.
  */
 export function rebaseOnce(base: string, current: string, incoming: string): ChangeSet {
   if (current == base) return changesBetween(base, incoming);
   if (incoming == base || current == incoming) return ChangeSet.empty(current.length);
-  // Which edits both made is a question of words: by lines, two paragraphs put in at one place, a word apart, would be
-  // one edit (agreedSlice keeps a text that the other extends).
-  const ours = changesBetween(base, current, false),
-    theirs = changesBetween(base, incoming, false);
-  const spans: { from: number; to: number; side: 1 | 2 }[] = [];
-  ours.iterChangedRanges((from, to) => spans.push({ from, to, side: 1 }));
-  theirs.iterChangedRanges((from, to) => spans.push({ from, to, side: 2 }));
-  spans.sort((a, b) => a.from - b.from || a.to - b.to);
-  const both: { from: number; to: number }[] = [];
-  for (let i = 0; i < spans.length; ) {
-    let from = spans[i].from,
-      to = spans[i].to,
-      mask: number = spans[i].side;
-    for (i++; i < spans.length && spans[i].from <= to; i++) {
-      if (spans[i].to > to) to = spans[i].to;
-      mask |= spans[i].side;
-    }
-    if (mask == 3) both.push({ from, to });
-  }
-  if (!both.length) return rebase(base, current, incoming);
+  const ours = changesBetween(base, current),
+    theirs = changesBetween(base, incoming);
+  // (Each as whole lines: the two may name one change at two words of a line.)
+  const spans: { from: number; to: number }[] = [];
+  for (const changes of [ours, theirs])
+    changes.iterChangedRanges((from, to) =>
+      spans.push({ from: from && base.lastIndexOf("\n", from - 1) + 1, to: base.indexOf("\n", to) + 1 || base.length })
+    );
+  spans.sort((a, b) => a.from - b.from);
   let agreed = "",
     at = 0;
-  for (const { from, to } of both) {
+  for (let i = 0; i < spans.length; ) {
+    const from = spans[i].from;
+    let to = spans[i].to;
+    for (i++; i < spans.length && spans[i].from <= to; i++) to = Math.max(to, spans[i].to);
     agreed +=
       base.slice(at, from) +
       agreedSlice(
