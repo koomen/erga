@@ -67,17 +67,16 @@ export class Lists {
       /* searched as typed */
     }
     q = q.replace(/^\/+|\/+$/g, "").toLowerCase();
-    const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
-    const match = `scratch = 0 AND (?1 = '' OR LOWER(title) LIKE ?2 ESCAPE '\\' OR owner LIKE ?2 ESCAPE '\\'
-         OR (owner || '/' || slug) LIKE ?2 ESCAPE '\\' OR id = ?1)`;
+    // instr, not LIKE: D1 refuses a LIKE pattern over 50 bytes, and a query is a person's text.
+    const match = `scratch = 0 AND (?1 = '' OR instr(LOWER(title), ?1) > 0 OR instr(LOWER(owner), ?1) > 0
+         OR instr(LOWER(owner || '/' || slug), ?1) > 0 OR id = ?1)`;
     const [rows, [count]] = await Promise.all([
       this.sql.all<Row>(
-        `SELECT * FROM documents WHERE ${match} ORDER BY COALESCE(modified, created) DESC LIMIT ?3`,
+        `SELECT * FROM documents WHERE ${match} ORDER BY COALESCE(modified, created) DESC LIMIT ?2`,
         q,
-        like,
         Math.max(1, Math.min(100, Math.floor(typeof limit == "number" && !Number.isNaN(limit) ? limit : 20)))
       ),
-      this.sql.all<{ n: number }>(`SELECT COUNT(*) AS n FROM documents WHERE ${match}`, q, like),
+      this.sql.all<{ n: number }>(`SELECT COUNT(*) AS n FROM documents WHERE ${match}`, q),
     ]);
     return {
       documents: rows.map(fromRow).map((d) => ({ id: d.id, title: d.title, owner: d.owner, address: addressOf(d) })),

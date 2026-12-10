@@ -6,10 +6,27 @@
 
 import { DOC_HEADERS } from "../../contracts/http/document.ts";
 import { askerFrom, endsFrom, personOf, viaOf } from "../../document/model/access.ts";
-import type { Tab } from "../../document/room/participants.ts";
+import type { Sockets, Tab, TabSocket } from "../../document/room/participants.ts";
 import type { Directory } from "../../server/directory/index.ts";
 import type { Grants } from "../../server/identity/index.ts";
-import type { RoomSocketQueueDeps } from "./room-socket-queue.ts";
+import type { RoomSocketQueue, RoomSocketQueueDeps } from "./room-socket-queue.ts";
+
+/** A socket as a Durable Object keeps it: what it is goes in its attachment, which lasts while the object sleeps. */
+export interface AttachedSocket extends TabSocket {
+  serializeAttachment(value: unknown): void;
+  deserializeAttachment(): unknown;
+}
+
+/**
+ * The room's sockets of a document's object: what each is (its attachment), and before the room sends one new content,
+ * the queue's check of its person (`sending`: a tab whose person was removed gets nothing more; ends.ts, say).
+ */
+export const tabSockets = <S extends AttachedSocket>(all: () => S[], queue: Pick<RoomSocketQueue<S>, "sending">): Sockets<S> => ({
+  all,
+  tabOf: (ws) => (ws.deserializeAttachment() as Tab | null) ?? null,
+  keep: (ws, tab) => ws.serializeAttachment(tab),
+  sending: (ws) => queue.sending(ws, ws.deserializeAttachment() as Tab | null),
+});
 
 /**
  * The tab of a request for the room's socket, as the app sent it on (server/documents/routes.ts, forwarded) and the
