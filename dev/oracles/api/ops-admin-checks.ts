@@ -1,4 +1,4 @@
-// Deep behavioral checks for server/operations/admin.ts wired into api-ops-admin-comments.oracle.test.ts: settings and
+// Deep behavioral checks for server/operations/admin.ts wired into ops-admin-comments-laws.ts: settings and
 // set_setting. Those of sign_in, people, set_user and set_access are in ops-admin-people-checks.ts.
 
 import { Directory } from "../../../server/directory/index.ts";

@@ -1,4 +1,4 @@
-// Boundary & protocol verification helpers for `dev/oracles/data/data-storage.oracle.test.ts`.
+// Boundary & protocol verification helpers for `dev/oracles/data/storage-laws.ts`.
 // Pure helper module (no defineOracle), covering storage.ts error wrapping, FileStore/RefIndex/TimeIndex,
 // multi-part Journal encoding/sorting/GC, and StateStore throttling/index-sharing invariants.
 

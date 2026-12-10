@@ -1,7 +1,7 @@
 // Erga Sites Oracle 1: Pages-Origin Isolation, Rogue SW / Direct-File Boundaries & Parent-Fetch File Endpoint.
 // Owns: server/documents/pages-origin.ts, server/app.ts, server/pages/worker.ts.
 //
-// server/app.ts: the `Survivors:` comment at the top of api/api-routes-app-deep.oracle.test.ts counts this file and
+// server/app.ts: the `Survivors:` comment at the top of api/routes-app-deep-laws.ts counts this file and
 // that one together.
 
 import { Arbitrary, Schema } from "effect";

@@ -1,4 +1,4 @@
-// Deep behavioral checks for server/operations/{deploys,publishing}.ts wired into api-ops-admin-comments.oracle.test.ts.
+// Deep behavioral checks for server/operations/{deploys,publishing}.ts wired into ops-admin-comments-laws.ts.
 
 import type { DeployJob, DeployState } from "../../../server/directory/index.ts";
 import { DEPLOY_OPERATIONS } from "../../../server/operations/deploys.ts";

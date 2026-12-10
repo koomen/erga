@@ -1,4 +1,4 @@
-// Boundary & protocol verification helpers for `dev/oracles/data/data-blobs-edge.oracle.test.ts`.
+// Boundary & protocol verification helpers for `dev/oracles/data/blobs-edge-laws.ts`.
 // Pure helper module (no defineOracle), covering RFC 9110 blob serving headers/errors,
 // KV edge cache metadata/type boundaries, and R2 blob stream/range/cache-poisoning invariants.
 

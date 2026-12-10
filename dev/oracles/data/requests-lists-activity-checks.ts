@@ -1,4 +1,4 @@
-// Boundary & invariant checks for Requests, Lists & Activity in data-lists-activity-sites.oracle.test.ts.
+// Boundary & invariant checks for Requests, Lists & Activity in lists-activity-sites-laws.ts.
 
 import { addressOf, HOME_OWNER, HOME_SLUG } from "../../../document/model/names.ts";
 import { Activity, DAY_MS, dayOf } from "../../../server/directory/activity.ts";

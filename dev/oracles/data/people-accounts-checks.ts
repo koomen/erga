@@ -1,4 +1,4 @@
-// Deep boundary checks for data-people-config.oracle.test.ts:
+// Deep boundary checks for people-config-laws.ts:
 //   - checkUsersAndPeopleBoundaries: server/directory/{users,people}.ts
 
 import type { Param, Sql } from "../../../server/directory/model.ts";

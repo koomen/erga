@@ -1,4 +1,4 @@
-// The Access page's Sign-in choice as it is rendered, for dev/oracles/api/api-admin-pages.oracle.test.ts.
+// The Access page's Sign-in choice as it is rendered, for dev/oracles/api/admin-pages-laws.ts.
 // Pure helpers — never calls defineOracle().
 
 import { accessPage, accessRows } from "../../../server/admin/access.ts";

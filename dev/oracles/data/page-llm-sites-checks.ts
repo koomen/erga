@@ -1,4 +1,4 @@
-// Boundary & invariant checks for PageLlm/PageLlmCall & Sites in data-lists-activity-sites.oracle.test.ts.
+// Boundary & invariant checks for PageLlm/PageLlmCall & Sites in lists-activity-sites-laws.ts.
 
 import { DAY_MS, dayOf } from "../../../server/directory/activity.ts";
 import { Directory } from "../../../server/directory/directory.ts";

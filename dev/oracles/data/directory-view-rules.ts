@@ -1,4 +1,4 @@
-// The access-rule oracles of dev/oracles/data/data-directory.oracle.test.ts, which imports this file:
+// The access-rule oracles of dev/oracles/data/directory-laws.ts, which imports this file:
 //   1. Document viewing, over generated multi-step histories of shares, share revocations, public-link sharing, the one
 //      sign-in rule (anyone, the group, the listed people), the group set, replaced and taken away, and a user taken off
 //      and put on the people's list.

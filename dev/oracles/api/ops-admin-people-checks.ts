@@ -1,4 +1,4 @@
-// Deep behavioral checks for server/operations/admin.ts wired into api-ops-admin-comments.oracle.test.ts: sign_in and
+// Deep behavioral checks for server/operations/admin.ts wired into ops-admin-comments-laws.ts: sign_in and
 // set_sign_in, people, analytics, set_user and set_access (who can sign in: the one rule, the one group, the list).
 // Those of settings and set_setting, and the helpers, are in ops-admin-checks.ts.
 

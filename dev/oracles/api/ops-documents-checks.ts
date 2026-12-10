@@ -1,4 +1,4 @@
-// Deep behavioral checks for server/operations/documents.ts wired into api-ops-docs-files.oracle.test.ts.
+// Deep behavioral checks for server/operations/documents.ts wired into ops-docs-files-laws.ts.
 
 import { ADMIN_OFF, ANYONE, modelOff } from "../../../server/directory/index.ts";
 import { accessOf, addFile, DOCUMENT_OPERATIONS, guideFor, viewersOf } from "../../../server/operations/documents.ts";

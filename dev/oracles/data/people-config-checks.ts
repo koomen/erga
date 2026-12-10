@@ -1,4 +1,4 @@
-// Deep boundary checks for data-people-config.oracle.test.ts:
+// Deep boundary checks for people-config-laws.ts:
 //   - checkAccountsBoundaries: delegates Users/People to people-accounts-checks.ts + Identities here
 //   - checkSettingsBoundaries: server/directory/settings.ts
 

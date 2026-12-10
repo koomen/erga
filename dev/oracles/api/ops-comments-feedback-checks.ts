@@ -1,4 +1,4 @@
-// Deep behavioral checks for server/operations/{comments,feedback}.ts wired into api-ops-admin-comments.oracle.test.ts.
+// Deep behavioral checks for server/operations/{comments,feedback}.ts wired into ops-admin-comments-laws.ts.
 
 import { COMMENT_ACTIONS } from "../../../contracts/tools/index.ts";
 import type { Comment, CommentAnswer, CommentCall, Thread } from "../../../document/api/comments.ts";

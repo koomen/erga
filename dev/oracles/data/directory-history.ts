@@ -1,4 +1,4 @@
-// The histories of the directory's oracle (dev/oracles/data/data-directory.oracle.test.ts): what a history is, and the
+// The histories of the directory's oracle (dev/oracles/data/directory-laws.ts): what a history is, and the
 // toy's answer to one (its steps, and the states it reaches).
 
 import { Schema } from "effect";

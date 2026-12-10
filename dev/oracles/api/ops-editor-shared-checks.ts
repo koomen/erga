@@ -1,4 +1,4 @@
-// Deep behavioral checks for server/operations/{editor,shared}.ts wired into api-ops-docs-files.oracle.test.ts.
+// Deep behavioral checks for server/operations/{editor,shared}.ts wired into ops-docs-files-laws.ts.
 
 import { EDITOR_OPERATIONS } from "../../../server/operations/editor.ts";
 import { OperationError, runOperation, type Caller, type Operation } from "../../../server/operations/operation.ts";

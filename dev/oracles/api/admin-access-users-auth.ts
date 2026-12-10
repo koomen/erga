@@ -1,4 +1,4 @@
-// Admin Access, Users, and Sign-in page laws for dev/oracles/api/api-admin-pages.oracle.test.ts.
+// Admin Access, Users, and Sign-in page laws for dev/oracles/api/admin-pages-laws.ts.
 // Pure helpers — never calls defineOracle().
 
 import { Schema } from "effect";

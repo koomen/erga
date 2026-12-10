@@ -1,5 +1,5 @@
 // Deep boundary checks for server/directory/{people,settings,activity,lists,identities,users,directory}.ts
-// and server/sites/addresses.ts, imported by dev/oracles/data/data-hardening.oracle.test.ts.
+// and server/sites/addresses.ts, imported by dev/oracles/data/hardening-laws.ts.
 
 import { HOME_OWNER } from "../../../document/model/names.ts";
 import { Activity, DAY_MS, dayOf } from "../../../server/directory/activity.ts";

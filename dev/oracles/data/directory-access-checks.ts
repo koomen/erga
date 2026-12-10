@@ -1,4 +1,4 @@
-// Deep boundary checks for data-directory.oracle.test.ts:
+// Deep boundary checks for directory-laws.ts:
 //   - server/directory/access.ts (ruleValue, AccessRules TTL, the one group set, replaced and taken away, addedVia, pagesChanged, changelog, suggestions)
 //   - server/directory/directory.ts (constructor wiring, health, removedDomains, find, load, route, openAs, add, edited, rename, write, free, setPages, role, may, decide, maySignIn TTL, addUser, whyNoShare, mayJoin, share, requests, permissionsChanged retry, news/docChanged/adminChanged/publish)
 

@@ -1,5 +1,5 @@
 // A document's share link through the server's API, as the pages and the agents call it (share_document, and a link
-// as a tool's `document`), on the tests' server with its gate and hosts: wired into api-ops-docs-files.oracle.test.ts.
+// as a tool's `document`), on the tests' server with its gate and hosts: wired into ops-docs-files-laws.ts.
 // The link shows a document to whoever opens it, so each answer that has it, and each person it opens for, is checked.
 
 import { Directory } from "../../../server/directory/directory.ts";

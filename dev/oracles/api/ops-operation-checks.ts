@@ -1,4 +1,4 @@
-// Deep behavioral checks for server/operations/operation.ts wired into api-ops-docs-files.oracle.test.ts.
+// Deep behavioral checks for server/operations/operation.ts wired into ops-docs-files-laws.ts.
 
 import { DOC_HEADERS } from "../../../contracts/http/document.ts";
 import { ConfigError, CredentialError, LOCKED, NotAllowed, NotFound } from "../../../server/directory/index.ts";

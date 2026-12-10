@@ -1,5 +1,5 @@
 // Admin routes, adminGate security boundary, and secret-setting POST laws
-// for dev/oracles/api/api-admin-pages.oracle.test.ts.
+// for dev/oracles/api/admin-pages-laws.ts.
 // Pure helpers — never calls defineOracle().
 
 import { Schema } from "effect";
