@@ -1,0 +1,37 @@
+// The chat's line for a tool call (client/agent/agent-chat.ts, toolLine) is HTML made from words that an agent
+// chose: a call's name comes from an agent service or an outside agent, as do its file, its detail and its picture.
+// None of them may become markup in the person's page.
+
+import { describe, expect, test } from "bun:test";
+import { toolLine } from "../../../client/agent/agent-chat.ts";
+
+const VERBS: Record<string, [string, string]> = { read: ["Reading", "Read"] };
+const ATTACK = `<img src=x onerror="alert(1)">`;
+
+describe("a tool call's line", () => {
+  test("a known call shows its verb, its file and its detail", () => {
+    expect(toolLine({ kind: "tool", id: "c1", name: "read", path: "index.html", status: "done", detail: "the page" }, VERBS)).toBe(
+      `<span>Read <code>index.html</code><span class="detail">the page</span></span>`
+    );
+    expect(toolLine({ kind: "tool", id: "c1", name: "read", path: null, status: "running" }, VERBS)).toBe("<span>Reading</span>");
+    expect(toolLine({ kind: "tool", id: "c1", name: "read", path: null, status: "error" }, VERBS)).toBe("<span>Reading failed:</span>");
+  });
+
+  test("a name that the agent chose shows as its letters, in each state of the call", () => {
+    for (const status of ["running", "done", "error"] as const) {
+      const html = toolLine({ kind: "tool", id: "c1", name: ATTACK, path: ATTACK, status, detail: ATTACK }, VERBS);
+      expect(html).not.toContain("<img");
+      expect(html).toContain("&lt;img src=x onerror=");
+    }
+  });
+
+  test("a name that is a word of every object is a name like any other", () => {
+    for (const name of ["constructor", "toString", "__proto__"])
+      expect(toolLine({ kind: "tool", id: "c1", name, path: null, status: "done" }, VERBS)).toBe(`<span>${name}</span>`);
+  });
+
+  test("a picture's address cannot leave its attribute", () => {
+    const html = toolLine({ kind: "tool", id: "c1", name: "read", path: null, status: "done", image: `x" onerror="alert(1)` }, VERBS);
+    expect(html).toContain(`src="x&quot; onerror=&quot;alert(1)"`);
+  });
+});

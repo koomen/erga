@@ -37,6 +37,25 @@ import {
   type WindowRange,
 } from "./transcript-window";
 
+/**
+ * A tool call's line, as HTML: what it does, its file, its detail and its picture. A call with no verb of its own
+ * shows its name, which an agent service or an outside agent chose, as do its file, detail and picture: each one is
+ * escaped (tests/unit/client/agent-chat.test.ts).
+ */
+export function toolLine(
+  item: Extract<LogItem, { kind: "tool" }>,
+  verbs: Record<string, [string, string]>,
+  opts: { imageAlt?: string; externalTip?: string } = {}
+): string {
+  const [doing, done] = Object.hasOwn(verbs, item.name) ? verbs[item.name] : [esc(item.name), esc(item.name)];
+  const what = item.path ? ` <code>${esc(item.path)}</code>` : "";
+  const via =
+    item.via == "external"
+      ? `<span class="via" title="${esc(opts.externalTip ?? "An outside agent, working as your agent")}">External agent:</span> `
+      : "";
+  return `<span>${via}${item.status == "running" ? doing : item.status == "error" ? `${doing} failed:` : done}${what}${item.detail ? `<span class="detail">${esc(item.detail)}</span>` : ""}${item.image ? `<img class="shot" alt="${esc(opts.imageAlt ?? "What the agent saw")}" src="${esc(item.image)}">` : ""}</span>`;
+}
+
 export interface ChatOptions {
   /** The log's element (#agent-log) and its "Jump to latest" button. */
   logEl: HTMLElement;
@@ -201,12 +220,6 @@ export function chat(opts: ChatOptions): Chat {
       el.classList.toggle("whole", as == "whole");
       el.append(Object.assign(document.createElement("span"), { textContent: as == "whole" ? item.text.trim() : lastLine(item.text) }));
     } else {
-      const [doing, done] = verbs[item.name] ?? [item.name, item.name];
-      const what = item.path ? ` <code>${esc(item.path)}</code>` : "";
-      const via =
-        item.via == "external"
-          ? `<span class="via" title="${esc(opts.externalTip ?? "An outside agent, working as your agent")}">External agent:</span> `
-          : "";
       if (item.status == "asking") {
         el.classList.add("asking");
         const { says, head, args } = asked(item);
@@ -231,7 +244,7 @@ export function chat(opts: ChatOptions): Chat {
         el.innerHTML = `<span>${says ? `Your agent asks to:<span class="detail">${esc(says)}</span>` : "Your agent asks to run:"}<div class="call"><div class="head">${esc(head)}</div>${lines.join("")}</div></span><span class="ask-acts">${acts}</span>`;
       } else {
         el.classList.add(item.status);
-        el.innerHTML = `<span>${via}${item.status == "running" ? doing : item.status == "error" ? `${doing} failed:` : done}${what}${item.detail ? `<span class="detail">${esc(item.detail)}</span>` : ""}${item.image ? `<img class="shot" alt="${esc(opts.imageAlt ?? "What the agent saw")}" src="${item.image}">` : ""}</span>`;
+        el.innerHTML = toolLine(item, verbs, opts);
       }
     }
     return el;
