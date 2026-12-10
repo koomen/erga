@@ -22,17 +22,6 @@ const DEFAULT_HOOKS: WorkerPlatformHooks = {
 
 export const workerPlatformHooks: WorkerPlatformHooks = { ...DEFAULT_HOOKS };
 
-/** Temporarily overrides mocked `worker/platform.ts` exports and restores defaults on exit. */
-export async function withWorkerPlatformHooks<T>(over: Partial<WorkerPlatformHooks>, fn: () => Promise<T>): Promise<T> {
-  const prev = { ...workerPlatformHooks };
-  Object.assign(workerPlatformHooks, over);
-  try {
-    return await fn();
-  } finally {
-    Object.assign(workerPlatformHooks, prev);
-  }
-}
-
 /** Registers Bun module stand-ins for `cloudflare:workers` and `worker/platform.ts` (idempotent). */
 export function installWorkerRuntimeMocks(): void {
   if (mocksInstalled) return;

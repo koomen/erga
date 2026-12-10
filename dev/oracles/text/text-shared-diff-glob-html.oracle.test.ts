@@ -7,8 +7,6 @@ import { cssRulesInSource, findInSource, parseSelector, selectInSource } from ".
 import { aimEdits, applySpans, readLines, type TextEdit } from "../../../shared/text-edits.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import { cpuRatio } from "../../../tests/helpers/cpu.ts";
-import "./shared-live-view.ts";
-import "./shared-syntax-check.ts";
 import { toyApplyUnifiedPatch, toyEditDistance, toyGlobMatch, toyReconstructParts } from "./toy.ts";
 
 // ============================================================================

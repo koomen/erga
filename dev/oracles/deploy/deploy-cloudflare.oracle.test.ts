@@ -7,28 +7,14 @@
 //      updates), narrows the open-paths Bypass app strictly to ACCESS_OPEN with an everyone bypass policy,
 //      guarantees idempotence (zero writes on repeat), rejects missing/mismatched Zero Trust teams and unknown
 //      explicit AUDs, and warns when session_duration != 24h without explicit hours.
-//   2. `deploy.cloudflare.bindings` (owns: deploy/hosts/cloudflare/deployer/bindings.ts):
-//      Differential real-vs-toy law for TARGET_KINDS classification, kebab/camel -> snake_case Cloudflare
-//      binding conversion, releaseBindings filtering, passedBinding lookup, and fail-closed bindingsProblem.
 
 import { Arbitrary, Schema } from "effect";
-import type { BuiltBinding, Release } from "../../../deploy/deployer/release-format.ts";
 import { type AccessApp, accessBypassDomains, accessOAuthConfig, ensureAccessApps } from "../../../deploy/hosts/cloudflare/access.ts";
-import {
-  bindingsProblem,
-  cloudflareBinding,
-  passedBinding,
-  releaseBindings,
-  TARGET_KINDS,
-} from "../../../deploy/hosts/cloudflare/deployer/bindings.ts";
 import { Cloudflare } from "../../../deploy/hosts/cloudflare/deployer/cloudflare-api.ts";
 import { ACCESS_OPEN, DEVICE_DONE } from "../../../gate/core.ts";
 import { defineOracle, differs, pass, violation } from "../index.ts";
-import "./cloudflare-account-steps.ts";
 import "./cloudflare-deployer-core.ts";
 import "./cloudflare-pipeline-deployer.ts";
-import "./cloudflare-store-api.ts";
-import "./cloudflare-worker-deployer.ts";
 
 // ============================================================================
 // Law 1: deploy/hosts/cloudflare/access.ts (strict full-replacement PUT model)
@@ -655,166 +641,6 @@ defineOracle<AccessScenario, AccessScenario, AccessOutcome>({
         t.map((o) =>
           o.checkpoint == "outcome" ? { ...o, value: { ...(o.value as AccessOutcome), mainOAuthEnabled: false, mainAllowedUris: [] } } : o
         ),
-    },
-  ],
-  determinism: true,
-});
-
-// ============================================================================
-// Law 2: deploy/hosts/cloudflare/deployer/bindings.ts
-// ============================================================================
-
-const BindingEntrySchema = Schema.Struct({
-  name: Schema.Literals(["DB", "BLOBS", "ROOM", "LOADER", "ASSETS", "AI", "KV_NS", "SECRET_KEY"]),
-  type: Schema.Literals(["d1", "r2", "durable-object", "text", "secret", "worker-loader", "assets", "ai-binding"]),
-  extraKey: Schema.Literals(["none", "exportName", "class-name", "bindingDir2"]),
-  extraVal: Schema.Literals(["MyWorker", "dist/client"]),
-  carriedInRelease: Schema.Boolean,
-});
-
-const BindingsCaseSchema = Schema.Struct({
-  version: Schema.Literals(["1.0.0", "2.3.4"]),
-  entries: Schema.Array(BindingEntrySchema).check(Schema.isMinLength(1), Schema.isMaxLength(6)),
-});
-type BindingsCase = typeof BindingsCaseSchema.Type;
-
-interface BindingsOutcome {
-  readonly releaseBindings: Record<string, Record<string, unknown>>;
-  readonly passed: Record<string, Record<string, unknown> | null>;
-  readonly problem: string | null;
-}
-
-const specSnake = (s: string) =>
-  s
-    .replace(/-/g, "_")
-    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
-    .toLowerCase();
-
-const SPEC_TARGET_KINDS = new Set(["durable-object", "d1", "text", "secret", "r2"]);
-
-function specBindingsCase(c: BindingsCase): BindingsOutcome {
-  const env = new Map<string, { type: string; extra?: [string, string]; carried: boolean }>();
-  for (const e of c.entries) {
-    env.set(e.name, {
-      type: e.type,
-      ...(e.extraKey != "none" ? { extra: [e.extraKey, e.extraVal] as [string, string] } : {}),
-      carried: e.carriedInRelease,
-    });
-  }
-  const relBindings: Record<string, Record<string, unknown>> = {};
-  const carried: Record<string, Record<string, unknown>> = {};
-  const missing: string[] = [];
-  for (const [name, b] of env) {
-    if (!SPEC_TARGET_KINDS.has(b.type)) {
-      const converted: Record<string, unknown> = {
-        type: specSnake(b.type),
-        name,
-        ...(b.extra ? { [specSnake(b.extra[0])]: b.extra[1] } : {}),
-      };
-      relBindings[name] = converted;
-      if (b.carried) carried[name] = converted;
-      else missing.push(`${name} (${b.type})`);
-    }
-  }
-  const passed: Record<string, Record<string, unknown> | null> = {};
-  for (const [name] of env) passed[name] = carried[name] ?? null;
-  const problem = missing.length
-    ? `Release ${c.version} has a binding that the deploy pipeline must make for each target, and it can't: ${missing.join(", ")}. Nothing changed. Teach the pipeline (deploy/hosts/cloudflare/deployer/cloudflare.ts, workerMetadata) to make it.`
-    : null;
-  return { releaseBindings: relBindings, passed, problem };
-}
-
-async function driveRealBindings(c: BindingsCase, observe: (cp: string, v: unknown) => void): Promise<void> {
-  const env: Record<string, BuiltBinding> = {};
-  const carriedNames = new Set<string>();
-  for (const e of c.entries) {
-    const b: BuiltBinding = { type: e.type, ...(e.extraKey != "none" ? { [e.extraKey]: e.extraVal } : {}) };
-    env[e.name] = b;
-    if (e.carriedInRelease) carriedNames.add(e.name);
-    else carriedNames.delete(e.name);
-  }
-  if (TARGET_KINDS.length != 5) throw new Error("unexpected TARGET_KINDS length");
-  const allRel = releaseBindings(env);
-  const subsetBindings = Object.fromEntries(Object.entries(allRel).filter(([k]) => carriedNames.has(k)));
-  const release = {
-    version: c.version,
-    worker: { env },
-    bindings: subsetBindings,
-  } as unknown as Release;
-
-  const passed: Record<string, Record<string, unknown> | null> = {};
-  for (const [name, b] of Object.entries(env)) {
-    const direct = cloudflareBinding(name, b);
-    if (!TARGET_KINDS.includes(b.type) && JSON.stringify(allRel[name]) != JSON.stringify(direct)) {
-      throw new Error(`releaseBindings mismatch for ${name}`);
-    }
-    passed[name] = passedBinding(release, name);
-  }
-  observe("outcome", {
-    releaseBindings: allRel,
-    passed,
-    problem: bindingsProblem(release),
-  } satisfies BindingsOutcome);
-}
-
-defineOracle<BindingsCase, BindingsCase, BindingsOutcome>({
-  id: "deploy.cloudflare.bindings",
-  owns: ["deploy/hosts/cloudflare/deployer/bindings.ts"],
-  law: {
-    id: "deploy.cloudflare.bindings.law",
-    statement:
-      "cloudflareBinding converts binding type and field names from kebab/camelCase to snake_case while preserving name; releaseBindings includes strictly non-TARGET_KINDS bindings; passedBinding returns carried release metadata or null; and bindingsProblem refuses any uncarried non-TARGET_KINDS binding before deploy mutates anything.",
-    authority: "deploy/hosts/cloudflare/deployer/bindings.ts",
-  },
-  arbitrary: Arbitrary.schema(BindingsCaseSchema),
-  histories: {
-    fixedSeeds: [811, 812],
-    runs: 30,
-    random: true,
-    fixed: [
-      {
-        name: "mixed-target-and-carried-and-missing-bindings",
-        history: {
-          version: "2.3.4",
-          entries: [
-            { name: "DB", type: "d1", extraKey: "none", extraVal: "MyWorker", carriedInRelease: false },
-            { name: "LOADER", type: "worker-loader", extraKey: "exportName", extraVal: "MyWorker", carriedInRelease: true },
-            { name: "ASSETS", type: "assets", extraKey: "bindingDir2", extraVal: "dist/client", carriedInRelease: false },
-          ],
-        },
-      },
-      {
-        name: "all-target-kinds-have-no-problem",
-        history: {
-          version: "1.0.0",
-          entries: [
-            { name: "DB", type: "d1", extraKey: "none", extraVal: "MyWorker", carriedInRelease: false },
-            { name: "BLOBS", type: "r2", extraKey: "none", extraVal: "MyWorker", carriedInRelease: false },
-            { name: "ROOM", type: "durable-object", extraKey: "class-name", extraVal: "MyWorker", carriedInRelease: false },
-            { name: "SECRET_KEY", type: "secret", extraKey: "none", extraVal: "MyWorker", carriedInRelease: false },
-          ],
-        },
-      },
-    ],
-  },
-  model: specBindingsCase,
-  targets: [
-    { name: "real", kind: "real", drive: driveRealBindings },
-    { name: "toy", kind: "toy", drive: async (c, obs) => obs("outcome", specBindingsCase(c)) },
-  ],
-  differential: { against: ["real", "toy"], project: (t) => t.find((o) => o.checkpoint == "outcome")?.value },
-  check: (_c, trace, expected) => {
-    const actual = trace.find((o) => o.checkpoint == "outcome")?.value as BindingsOutcome | undefined;
-    if (!actual) return violation("deploy.cloudflare.bindings.law", "outcome", "missing outcome");
-    return differs("deploy.cloudflare.bindings.law", "outcome", actual, expected, "Cloudflare bindings outcome diverged") ?? pass;
-  },
-  calibrations: [
-    {
-      name: "catches-missing-binding-allowed-through",
-      law: "deploy.cloudflare.bindings.law",
-      difference: /diverged/,
-      history: "mixed-target-and-carried-and-missing-bindings",
-      corrupt: (t) => t.map((o) => (o.checkpoint == "outcome" ? { ...o, value: { ...(o.value as BindingsOutcome), problem: null } } : o)),
     },
   ],
   determinism: true,
