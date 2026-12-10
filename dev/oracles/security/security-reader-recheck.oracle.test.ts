@@ -68,7 +68,7 @@ type History = typeof HistorySchema.Type;
 /**
  * For each edit: whether the reader got it; for each of its sends: whether the room took it; for each time the
  * reader's page comes back: whether its view showed the document, and whether its socket got it. Then what the directory was asked,
- * in order ("g" the grant, "u" the person), and whether the reader's tab closed. A tab with no person
+ * in order ("g" the grant, "u" the person), and how the reader's tab closed (its code; null: open). A tab with no person
  * (`who`) beside it gets every edit, and nobody is asked about it.
  */
 /**
@@ -82,6 +82,8 @@ function model(h: History) {
     allowed = true,
     live = true,
     revoked = false,
+    /** How the reader's socket closed (null: open): 4403 refused, which the pages take as final; 1013 to come back. */
+    code: number | null = null,
     down = false,
     last = 0;
   /** When the room refused the person, and the token (null: not refused). */
@@ -96,14 +98,17 @@ function model(h: History) {
     if (down) {
       if (!h.grant) asks += "u";
       revoked = true;
+      code = 1013;
     } else if (h.grant && !live) {
       revoked = true;
+      code = 4403;
       tokenAt = t;
     } else {
       asks += "u";
       if (allowed) last = t;
       else {
         revoked = true;
+        code = 4403;
         personAt = t;
       }
     }
@@ -140,6 +145,8 @@ function model(h: History) {
       const yes = admits(h.grant);
       back.push(yes);
       revoked = !yes;
+      // (Let in: a new socket. Refused: the page's socket stays the one it closed itself, or the room did.)
+      code = yes ? null : (code ?? 1000);
       if (yes) check();
     }
     // (What it remembered of its checks goes with the memory.)
@@ -161,7 +168,7 @@ function model(h: History) {
     }
     t += s.wait;
   }
-  return { got, heard, other, viewed, back, pub, asks, closed: revoked };
+  return { got, heard, other, viewed, back, pub, asks, closed: code };
 }
 
 defineOracle<History>({
@@ -422,8 +429,8 @@ defineOracle<History>({
   reached: (h) => {
     const s = new Set<string>();
     const m = model(h);
-    if (m.closed) s.add("removed-reader-cut-off");
-    if (h.steps.some((x, i) => x.act == "reconnect" && model({ ...h, steps: h.steps.slice(0, i) }).closed))
+    if (m.closed != null) s.add("removed-reader-cut-off");
+    if (h.steps.some((x, i) => x.act == "reconnect" && model({ ...h, steps: h.steps.slice(0, i) }).closed != null))
       s.add("refused-reader-comes-back");
     if (!h.steps.some((x) => x.act == "edit" || x.act == "speak") && h.steps.some((x) => x.act == "remove" || x.act == "revoke"))
       s.add("idle-asks-nothing");
@@ -614,7 +621,7 @@ defineOracle<History>({
             }
             t += s.wait;
           }
-          observe("seen", { got, heard, other, viewed, back, pub, asks, closed: reader.closed != null });
+          observe("seen", { got, heard, other, viewed, back, pub, asks, closed: reader.closed });
         } finally {
           participants.detach();
           await Effect.runPromise(Scope.close(scope, { _tag: "Success", value: undefined } as never));
