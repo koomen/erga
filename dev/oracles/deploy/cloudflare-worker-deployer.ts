@@ -7,7 +7,15 @@ import { Arbitrary, Schema } from "effect";
 import { DEPLOYER_AGENT, MANIFEST_ACCEPT } from "../../../deploy/deployer/source.ts";
 import { DeployerState } from "../../../deploy/hosts/cloudflare/deployer/store.ts";
 import { seal } from "../../../deploy/hosts/cloudflare/deployer/token.ts";
-import { deployer, type Env, type IO, specOf, type State } from "../../../deploy/hosts/cloudflare/deployer/worker.ts";
+import {
+  deployer,
+  type Env,
+  type IO,
+  specOf,
+  type State,
+  WAIT_EACH_MS,
+  WAIT_MS,
+} from "../../../deploy/hosts/cloudflare/deployer/worker.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import {
   ACC,
@@ -65,7 +73,7 @@ defineOracle({
   law: {
     id: "cloudflare-deployer-worker-contract",
     statement:
-      "specOf strictly validates instance identity and safe names; deployer scheduled runs enforce DO lock, crashed-job settlement, GHCR SHA-256 digest checks, admin deploy/rollback guards, auto-deploy health/rollback and self-renew; worker-main exports only default and DeployerState.",
+      "specOf strictly validates instance identity and safe names; deployer scheduled runs enforce DO lock, crashed-job settlement, GHCR SHA-256 digest checks, admin deploy/rollback guards, auto-deploy health/rollback and self-renew, and an auto-deploy of a head that GitHub still builds waits for its release up to WAIT_MS in the same run (never for an admin's ask or releases mode); worker-main exports only default and DeployerState.",
     authority: "deploy/hosts/cloudflare/deployer/worker.ts, deploy/hosts/cloudflare/deployer/worker-main.ts",
   },
   arbitrary: Arbitrary.schema(WorkerHistorySchema),
@@ -396,7 +404,21 @@ defineOracle({
               });
               const wLarge = await runSub({ subBundle: bLarge, headOk: false });
               const wTooMany = await runSub({ sessionMode: "too-many" });
+              // A head that GitHub still builds: the run waits for its release up to WAIT_MS, and deploys it in the same
+              // run once it is there; an admin's ask and releases mode never wait.
+              const wLate = await runSub({ releaseAfterMs: 12_000 });
+              const wAsk = await runSub({ control: { auto: 1, ask: `deploy ${SHA2}`, ask_by: "ada", ask_at: now }, manifestMode: "404" });
+              const wRel = await runSub({ control: { auto: 1, auto_mode: "releases" }, manifestMode: "404" });
               const ok =
+                wNone.waitedMs >= WAIT_MS &&
+                wNone.waitedMs < WAIT_MS + WAIT_EACH_MS &&
+                wNoTok.waitedMs >= WAIT_MS &&
+                !wLate.line.includes("no release") &&
+                wLate.jobRow != null &&
+                wLate.waitedMs >= 12_000 &&
+                wAsk.line.includes("has no release of") &&
+                wAsk.waitedMs == 0 &&
+                wRel.waitedMs == 0 &&
                 wOff.line.includes("off") &&
                 wOk.line.includes("nothing to deploy") &&
                 wMax.line.includes("waits for a new commit") &&

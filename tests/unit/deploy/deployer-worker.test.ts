@@ -24,6 +24,8 @@ import {
   type State,
   specOf,
   UPLOAD_MS,
+  WAIT_EACH_MS,
+  WAIT_MS,
 } from "../../../deploy/hosts/cloudflare/deployer/worker";
 import { deployerModule } from "../../../deploy/hosts/cloudflare/deployer";
 import { FLEET_ACCOUNT } from "../../mocks/mock-cloudflare";
@@ -150,6 +152,38 @@ describe("a run of the deployer", () => {
     expect(await run(readJobs(sql))).toHaveLength(1);
   }, 30_000);
 
+  test("a head that GitHub still builds: the run asks its registry again and deploys as soon as the release is there; with none in WAIT_MS it waits for the next run", async () => {
+    const { hub, io, env, state, runs } = await instance();
+    const built = hub.state.releases.get(SHA2)!;
+    hub.state.releases.delete(SHA2);
+    const start = state.now;
+    let sleeps = 0;
+    // The release comes after two of the run's asks: the same run deploys it, not the next one a minute on.
+    const lines: string[] = [];
+    const log = console.log;
+    console.log = (line: string) => void lines.push(line);
+    try {
+      const sleep = async (ms: number) => {
+        await io.sleep(ms);
+        if (++sleeps == 2) hub.state.releases.set(SHA2, built);
+      };
+      await deployer({ ...io, sleep }).scheduled(null, env);
+    } finally {
+      console.log = log;
+    }
+    expect(lines.join("\n")).toMatch(new RegExp(`^${AT}\\. Its deploy is done\\. \\(\\d+ calls\\)$`));
+    expect(runs()).toBe(short(SHA2));
+    expect(sleeps).toBeGreaterThanOrEqual(2);
+
+    // No release in WAIT_MS: the run says so, with its calls far under the budget, and the next run looks again.
+    const next = await instance();
+    next.hub.state.releases.delete(SHA2);
+    const from = next.state.now;
+    expect(await next.once()).toMatch(new RegExp(`^${AT}\\. GitHub has no release of it yet: the deployer waits\\. \\((\\d+) calls\\)$`));
+    expect(next.state.now - from).toBeGreaterThanOrEqual(WAIT_MS);
+    expect(next.state.now - from).toBeLessThan(WAIT_MS + 2 * WAIT_EACH_MS);
+    expect(state.now - start).toBeGreaterThanOrEqual(2 * WAIT_EACH_MS);
+  }, 30_000);
   test("a release with a shared file too large for the static files deploys only when the instance serves the file already; else nothing changes, and the job says what to do", async () => {
     const { hub, sql, once, runs } = await instance();
     const sha256 = "a".repeat(64);
@@ -654,11 +688,11 @@ describe("the deployer's size", () => {
     // The budget: a module that a person can read in one sitting. (With Effect in it, the module had 600,000 characters.)
     expect(code.length).toBeLessThan(29_500);
     const source = readFileSync(join(ROOT, "deploy/hosts/cloudflare/deployer/worker.ts"), "utf8").split("\n");
-    expect(source.length).toBeLessThan(720);
+    expect(source.length).toBeLessThan(725);
     // Cloudflare's free plan stops a run at 50 calls.
     expect(CALLS).toBeLessThan(50);
-    // The lock outlives a worst-case wait (upload + propagation + unhealthy) so a second tick never rolls back a running deploy.
-    expect(LOCK_MS).toBeGreaterThan(UPLOAD_MS + PROPAGATE_MS + HEALTH_MS);
+    // The lock outlives a worst-case run (the wait for a release, upload, propagation, unhealthy) so a second tick never rolls back a running deploy.
+    expect(LOCK_MS).toBeGreaterThan(WAIT_MS + UPLOAD_MS + PROPAGATE_MS + HEALTH_MS);
   });
 });
 

@@ -5,7 +5,7 @@
 // A run:
 //   1. Takes the deployer's lock (its own Durable Object: store.ts). A run that stopped frees it after LOCK_MS.
 //   2. Reads the instance's spec, and the admin's switch and ask (the instance's database, through the binding DB).
-//   3. Reads GitHub: the branch's head, its last commits, and whether each has a release.
+//   3. Reads GitHub: the branch's head, its last commits, and whether each has a release (the head's: up to WAIT_MS).
 //   4. Deploys, when an admin asked or auto-deploy has a new commit: the release from GitHub's registry (checked
 //      against its digest), its new migrations, the static files, the Worker. Then the instance's own /api/health
 //      must answer healthy two times in a row (up to PROPAGATE_MS while the old release still answers, HEALTH_MS once
@@ -73,6 +73,8 @@ const LEASE_MS = 30 * 60_000;
 const COMMITS = 10;
 const ASKED = 3;
 const TRIES = 3;
+/** A head that GitHub still builds: how long a run waits for its release, how often it asks, and the calls it may use so. */
+export const [WAIT_MS, WAIT_EACH_MS, WAIT_CALLS] = [40_000, 5000, CALLS - RESERVE - 10];
 
 export type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
 interface Commit {
@@ -634,6 +636,10 @@ async function run(c: Run): Promise<string> {
         k.release = await stateOf(k.sha);
     }
     release = state.commits?.find((k) => k.sha == head)?.release ?? (await stateOf(head));
+    // Its release, as soon as GitHub has it: this run asks again, and the deploy does not wait for the next run a minute on.
+    const waits = mode == "commits" && c.bearer && control?.ask == null;
+    for (const end = c.io.now() + WAIT_MS; waits && release == "none" && c.io.now() < end && c.calls < WAIT_CALLS; )
+      release = await c.io.sleep(WAIT_EACH_MS).then(() => stateOf(head));
     const prev = latestTag && state.latestRelease?.sha == latestTag.sha ? state.latestRelease.release : null;
     state.latestRelease = latestTag
       ? {

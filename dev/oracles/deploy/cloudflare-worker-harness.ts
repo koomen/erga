@@ -241,6 +241,8 @@ export interface SubCaseConfig {
   existingJobs?: Array<{ kind: string; sha: string | null; state: string; alive: number }>;
   subBundle?: Awaited<ReturnType<typeof makeBundle>>;
   manifestMode?: "ok" | "404" | "refused" | "no-token";
+  /** The registry has the head's release only this long after the run starts (GitHub still builds it). */
+  releaseAfterMs?: number;
   blob404?: boolean;
   refsStatus?: number;
   refsEmpty?: boolean;
@@ -286,7 +288,7 @@ export async function runWorkerSubCase(
         return Response.json(cfg.manifestMode == "no-token" ? {} : { token: "reg-tok" });
       }
       if (url.includes("/manifests/")) {
-        if (cfg.manifestMode == "404") return new Response("no", { status: 404 });
+        if (cfg.manifestMode == "404" || subNow - now < (cfg.releaseAfterMs ?? 0)) return new Response("no", { status: 404 });
         if (cfg.manifestMode == "refused") return Response.json({ layers: [] });
         return Response.json({
           layers: [{ mediaType: "application/vnd.erga.release.v1+json", digest: b.digest, size: b.size }],
@@ -372,7 +374,7 @@ export async function runWorkerSubCase(
       state: string;
       log: string;
     } | null;
-    return { line: subLogs[0] ?? "", jobRow };
+    return { line: subLogs[0] ?? "", jobRow, waitedMs: subNow - now };
   } finally {
     console.log = prevLog;
     subDb.close();
