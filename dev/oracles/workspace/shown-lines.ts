@@ -4,14 +4,16 @@
 // and what others did in the lines that no answer showed stays.
 //
 // A case: the agent reads `base` (whole, unless `unread`); then its steps. `others` sets the file's text, as people's
-// typing would. `text` is the file at the end.
+// typing would. `text` is the file at the end. The file is index.html, or `file` (one of `more`, which the agent reads
+// whole first too).
 
+import { files as yFiles } from "../../../document/model/content.ts";
 import { agentOn } from "./write-merges.ts";
 
 type Step =
   | { others: string }
   | { grep: string }
-  | { read: { offset?: number; limit?: number; selector?: string; version?: string } }
+  | { read: { path?: string; offset?: number; limit?: number; selector?: string; version?: string } }
   | { edit: { oldText: string; newText: string } }
   | { write: string };
 
@@ -21,7 +23,16 @@ const OLD = "<p>one two three</p>",
   NOW = "<p>one two NEW three</p>",
   MINE = "<p>one NEW three</p>";
 
-export const SHOWN_CASES: Record<string, { base: string; unread?: true; steps: Step[]; text: string }> = {
+interface Case {
+  base: string;
+  unread?: true;
+  more?: Record<string, string>;
+  file?: string;
+  steps: Step[];
+  text: string;
+}
+
+export const SHOWN_CASES: Record<string, Case> = {
   // The three that the merge alone got wrong (a word two times, or in the wrong line).
   "their-new-word-shown-then-the-word-before-it-taken-out": {
     base: "<p>one two three</p>\n",
@@ -178,14 +189,38 @@ export const SHOWN_CASES: Record<string, { base: string; unread?: true; steps: S
     ],
     text: "<p>one!</p>\n<p>TWO</p>\n<p>THREE</p>\n",
   },
+  // (The edit's oldText is in no text of the file: its error shows the nearest line, which others changed.)
   "the-nearest-line-of-an-edit-that-failed-is-shown": {
-    base: P3,
+    base: `<p>a</p>\n${OLD}\n`,
     steps: [
-      { others: "<p>ONE</p>\n<p>two</p>\n<p>THREE more</p>\n" },
-      { edit: { oldText: "<p>THREE</p>", newText: "<p>3</p>" } },
-      { write: "<p>one</p>\n<p>two</p>\n<p>THREE more, and more</p>\n" },
+      { others: `<p>A</p>\n${NOW}\n` },
+      { edit: { oldText: "<p>one two NEWER three</p>", newText: "<p>3</p>" } },
+      { write: `<p>a</p>\n${MINE}\n` },
     ],
-    text: "<p>ONE</p>\n<p>two</p>\n<p>THREE more, and more</p>\n",
+    text: `<p>A</p>\n${MINE}\n`,
+  },
+  // A read of many files answers about 50 KB: a file that it leaves out is not seen.
+  "a-file-that-a-read-of-many-leaves-out-is-not-seen": {
+    base: "<p>index</p>\n",
+    more: {
+      "a.html": `${"<p>filler filler filler filler</p>\n".repeat(900)}`,
+      "b.html": `<p>one</p>\n${"<p>filler filler filler filler</p>\n".repeat(900)}`,
+    },
+    file: "b.html",
+    steps: [
+      { others: `<p>ONE</p>\n${"<p>filler filler filler filler</p>\n".repeat(900)}` },
+      { read: { path: "*.html" } },
+      { write: `<p>one</p>\n${"<p>filler filler filler filler</p>\n".repeat(899)}<p>end</p>\n` },
+    ],
+    text: `<p>ONE</p>\n${"<p>filler filler filler filler</p>\n".repeat(899)}<p>end</p>\n`,
+  },
+  // (And one that it has in its answer is seen: the agent's line as before is its own change.)
+  "a-file-in-the-answer-of-a-read-of-many-is-seen": {
+    base: "<p>index</p>\n",
+    more: { "a.html": "<p>one</p>\n<p>z</p>\n" },
+    file: "a.html",
+    steps: [{ others: "<p>ONE</p>\n<p>z</p>\n" }, { read: { path: "*.html" } }, { write: "<p>one</p>\n<p>z</p>\n" }],
+    text: "<p>one</p>\n<p>z</p>\n",
   },
   // A line cut in the answer (over 300 characters) is not seen whole: their change in it stays.
   "a-line-that-the-answer-cut-is-not-seen": {
@@ -203,8 +238,10 @@ export const SHOWN_CASE_NAMES = Object.keys(SHOWN_CASES) as [string, ...string[]
 /** The case on the real operations: the file at the end. */
 export async function driveShown(name: string): Promise<{ text: string }> {
   const c = SHOWN_CASES[name]!;
-  const { t, doc, call } = agentOn(c.base);
-  if (!c.unread) await call("read", { path: "index.html" });
+  const { doc, call } = agentOn(c.base, c.more);
+  const path = c.file ?? "index.html";
+  const t = yFiles(doc).get(path)!;
+  if (!c.unread) await call("read", { path });
   for (const s of c.steps) {
     if ("others" in s)
       doc.transact(() => {
@@ -212,9 +249,9 @@ export async function driveShown(name: string): Promise<{ text: string }> {
         t.insert(0, s.others);
       });
     else if ("grep" in s) await call("grep", { pattern: s.grep, literal: true });
-    else if ("read" in s) await call("read", { path: "index.html", ...s.read });
-    else if ("edit" in s) await call("edit", { path: "index.html", edits: [s.edit] });
-    else await call("write", { path: "index.html", content: s.write });
+    else if ("read" in s) await call("read", { path, ...s.read });
+    else if ("edit" in s) await call("edit", { path, edits: [s.edit] });
+    else await call("write", { path, content: s.write });
   }
   return { text: t.toString() };
 }

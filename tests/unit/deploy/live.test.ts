@@ -147,6 +147,7 @@ test("setup's OIDC_PROVIDER is an issuer beside GitHub and Google, with the labe
   expect(CHECKS).toContain("cross-site");
   expect(CHECKS).toContain("service-agent");
   expect(CHECKS).toContain("edit-comments");
+  expect(CHECKS).toContain("agent-writes");
   expect(CHECKS).toContain("offline");
   expect(CHECKS).toContain("grant-cap");
   expect(CHECKS).toContain("trusted-connect");

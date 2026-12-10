@@ -22,6 +22,7 @@ import { loadavg } from "node:os";
 import { type Browser, type BrowserContext, type BrowserType, chromium, firefox, type Page, webkit } from "playwright-core";
 import { type AwsEntry, type Entry, entryOf, ergaDir, isAws, readConfig } from "../cli/config.ts";
 import { ROOT } from "../root.ts";
+import { checkAgentWrites } from "./agent-writes.ts";
 import { checkApprovalWords, checkGrantCap, checkSettings, checkTrustedSilentConnect } from "./agents.ts";
 import { type AttachWarmup, startAttachWarmup } from "./attach.ts";
 import { ALB_COOKIE_PREFIX } from "../../gate/alb.ts";
@@ -52,6 +53,7 @@ export const BROWSER_PERSON: Record<string, Person> = { chromium: "ada", firefox
 const BROWSER_CHECKS = ["sign-in", "cold-link", "frames", "two-tabs"] as const;
 const ONCE_CHECKS = [
   "edit-comments",
+  "agent-writes",
   "offline",
   "settings",
   "grant-cap",
@@ -606,6 +608,12 @@ async function once(
           "edit-comments",
           "Editing and comments: real typing saves across reload, a comment adds and resolves, with no edit key under parent-fetch",
           () => checkEditComments(frameDeps)
+        ),
+      () =>
+        check(
+          "agent-writes",
+          "An agent's writes from memory keep what a person typed, and a line written as a search showed it has her words one time",
+          () => checkAgentWrites({ ...frameDeps, tokens: run.tokens })
         ),
       () => check("offline", "Offline reload: a document's frame shows its last copy with no network", () => checkOffline(frameDeps)),
       () =>

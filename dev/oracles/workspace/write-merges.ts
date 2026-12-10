@@ -379,11 +379,20 @@ export const SHARED_CASES = {
 export type SharedCase = keyof typeof SHARED_CASES;
 export const SHARED_CASE_NAMES = Object.keys(SHARED_CASES) as [SharedCase, ...SharedCase[]];
 
-/** An agent's operations on a real Workspace with one file, index.html: its text, and a call's answer (or "refused: " and why). */
-export function agentOn(base: string): { t: Y.Text; doc: Y.Doc; call: (op: string, args: Record<string, unknown>) => Promise<string> } {
+/**
+ * An agent's operations on a real Workspace with a file, index.html (and `more` files): its text, and a call's answer
+ * (or "refused: " and why).
+ */
+export function agentOn(
+  base: string,
+  more: Record<string, string> = {}
+): { t: Y.Text; doc: Y.Doc; call: (op: string, args: Record<string, unknown>) => Promise<string> } {
   const doc = new Y.Doc();
   const t = new Y.Text(base);
-  doc.transact(() => yFiles(doc).set("index.html", t));
+  doc.transact(() => {
+    yFiles(doc).set("index.html", t);
+    for (const [path, text] of Object.entries(more)) yFiles(doc).set(path, new Y.Text(text));
+  });
   const p: Participant = {
     act: { login: "ada", via: "their agent" },
     author: { user: "ada", name: "Ada", color: "#12a594", kind: "agent" },

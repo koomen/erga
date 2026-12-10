@@ -1,0 +1,103 @@
+// The live check of an agent's writes beside a person's typing (deploy/live/checks.ts, "agent-writes"): an agent that
+// writes a whole file from what it remembers must not take out what a person typed since, and a line that it writes
+// as a search showed it must not get the person's words two times (document/room/workspace.ts: what the agent has
+// seen is the base of its write). The person is ada, with real keys in the document's page; the agent is an app that
+// ada approves, with its token (revoked at the check's end: checks.ts says why a test person's token is allowed).
+
+import { approveLoopbackOAuth } from "./agents.ts";
+import type { FrameCheckDeps, FrameCheckOk } from "./frames.ts";
+import { removeToken } from "./helpers.ts";
+
+const fail = (note: string): FrameCheckOk => ({ ok: false, note });
+const times = (text: string, word: string) => text.split(word).length - 1;
+
+export async function checkAgentWrites(c: FrameCheckDeps & { tokens: string[] }): Promise<FrameCheckOk> {
+  const d = await c.newDoc("agent-writes");
+  const page = await c.ada.newPage();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  let token: string | null = null;
+  try {
+    const app = await approveLoopbackOAuth({ origin: c.origin, page, clientName: "Erga live check", until: c.until });
+    if (!app) return { ok: null, note: "public OAuth is off here: there is no app's token to be the agent" };
+    c.tokens.push((token = app.tokenId));
+    /** A tool call of the agent's, in the document: the answer's text. */
+    const agent = async (name: string, args: Record<string, unknown>): Promise<string> => {
+      const r = await fetch(`${c.origin}/api/tools/${name}`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${app.accessToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ document: d.id, ...args }),
+      });
+      const body = (await r.json().catch(() => ({}))) as { ok?: boolean; result?: unknown; error?: string };
+      if (!r.ok || body.ok === false) throw new Error(`the agent's ${name}: ${r.status} ${body.error ?? ""}`);
+      return Array.isArray(body.result) ? body.result.map((p: { text?: string }) => p.text ?? "").join("") : String(body.result ?? "");
+    };
+    /** The file as the document has it. */
+    const stored = async () => {
+      const r = await c.adaPage.request.get(`${c.origin}/d/${d.id}/doc/index.html`).catch(() => null);
+      return r?.ok() ? await r.text() : "";
+    };
+
+    // The file in lines (a search answers whole lines), written and read by the agent: what it remembers.
+    const line = (body: string) => `<p id="body">${body}</p>`;
+    const file = (body: string, last: string) => `<!doctype html>\n<h1>${d.marker}</h1>\n${line(body)}\n<p>${last}</p>\n`;
+    await agent("write", { path: "index.html", content: file("Ready to edit.", "Last line.") });
+    const read = await agent("read", { path: "index.html" });
+    if (read != file("Ready to edit.", "Last line.")) return fail(`the agent read another file than it wrote: ${read.slice(0, 200)}`);
+
+    await c.gotoPage(page, `${c.origin}${d.address}?edit`);
+    const frame = await c.until(async () => {
+      const f = await c.docFrame(page, d.marker, 2000);
+      const booted =
+        f && (await f.evaluate(() => !!(window as unknown as { ergaFrame?: { page?: unknown } }).ergaFrame?.page).catch(() => false));
+      return booted ? f : null;
+    }, c.waitMs);
+    if (!frame) return fail(`editor did not boot: ${await c.describeFrames(page)}`);
+    /** Ada types a word at the end of the paragraph; true once the document has it. */
+    const types = async (word: string) => {
+      await frame.click("#body");
+      await page.keyboard.press("End");
+      await page.keyboard.type(` ${word}`);
+      return c.until(async () => ((await stored()).includes(word) ? true : null), c.waitMs);
+    };
+    const uniq = Date.now().toString(36);
+    const [one, two] = [`one-${uniq}`, `two-${uniq}`];
+
+    // 1. Ada types; the agent writes the file two times from what it remembers, with no read between.
+    if (!(await types(one))) return fail("ada's first word did not reach the document");
+    await agent("write", { path: "index.html", content: file("Ready to edit.", "Last line, A.") });
+    await agent("write", { path: "index.html", content: file("Ready to edit.", "Last line, A, B.") });
+    let now = await stored();
+    if (times(now, one) != 1 || !now.includes("Last line, A, B."))
+      return fail(`after the agent's two writes from memory, ada's word is there ${times(now, one)} time(s): ${now.slice(0, 300)}`);
+
+    // 2. Ada types again; the agent searches for her word, and writes the line as the search showed it.
+    if (!(await types(two))) return fail("ada's second word did not reach the document");
+    const shown = /:\d+:(<p id="body">.*)$/m.exec(await agent("grep", { pattern: two, literal: true }))?.[1];
+    if (!shown?.includes(one) || !shown.includes(two)) return fail(`the agent's search did not show ada's line: ${shown?.slice(0, 200)}`);
+    const body = shown.replace(/^<p id="body">|<\/p>$/g, "");
+    await agent("write", { path: "index.html", content: file(body, "Last line, A, B, C.") });
+    now = await stored();
+    if (times(now, one) != 1 || times(now, two) != 1 || !now.includes("Last line, A, B, C."))
+      return fail(
+        `after a write of the line as seen, ada's words are there ${times(now, one)} and ${times(now, two)} time(s): ${now.slice(0, 300)}`
+      );
+
+    // 3. The agent has seen the line: it takes ada's first word out, and her second stays, one time.
+    await agent("write", { path: "index.html", content: file(body.replace(` ${one}`, ""), "Last line, A, B, C.") });
+    now = await stored();
+    if (times(now, one) != 0 || times(now, two) != 1)
+      return fail(
+        `after the agent took ada's first word out of the line it saw, her words are there ${times(now, one)} and ${times(now, two)} time(s): ${now.slice(0, 300)}`
+      );
+    return { ok: true, note: "two writes from memory kept ada's word; a line written as a search showed it has her words one time" };
+  } finally {
+    if (token) {
+      const id = token;
+      await c
+        .tool("revoke", { token: id })
+        .then(() => removeToken(c.tokens, id))
+        .catch(() => null);
+    }
+    await page.close().catch(() => {});
+  }
+}
