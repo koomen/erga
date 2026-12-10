@@ -1,7 +1,8 @@
 // The live check of an agent's writes beside a person's typing (deploy/live/checks.ts, "agent-writes"): an agent that
 // writes a whole file from what it remembers must not take out what a person typed since, and a line that it writes
 // as a search showed it must not get the person's words two times (document/room/workspace.ts: what the agent has
-// seen is the base of its write). The person is ada, with real keys in the document's page; the agent is an app that
+// seen is the base of its write). The same holds for the agent's write of many files (document/api/uploads.ts), and
+// a page's new title at once after her typing has her word one time. The person is ada, with real keys in the document's page; the agent is an app that
 // ada approves, with its token (revoked at the check's end: checks.ts says why a test person's token is allowed).
 
 import { approveLoopbackOAuth } from "./agents.ts";
@@ -89,7 +90,30 @@ export async function checkAgentWrites(c: FrameCheckDeps & { tokens: string[] })
       return fail(
         `after the agent took ada's first word out of the line it saw, her words are there ${times(now, one)} and ${times(now, two)} time(s): ${now.slice(0, 300)}`
       );
-    return { ok: true, note: "two writes from memory kept ada's word; a line written as a search showed it has her words one time" };
+
+    // 4. Ada types, and at once (storage has not her word yet: document/room/room.ts, push) the page gets a title: the
+    // server makes the file from the room's text, with her word, and the word must be there one time.
+    const [three, four] = [`three-${uniq}`, `four-${uniq}`];
+    if (!(await types(three))) return fail("ada's third word did not reach the document");
+    await agent("set_head", { title: `Title ${uniq}` });
+    now = await stored();
+    if (times(now, three) != 1 || !now.includes(`<title>Title ${uniq}</title>`))
+      return fail(`after a new title at once after ada's typing, her word is there ${times(now, three)} time(s): ${now.slice(0, 400)}`);
+
+    // 5. The agent reads the file, ada types, and the agent writes files (the many-files form) from what it read: her
+    // word, which the agent has not seen, stays.
+    const whole = await agent("read", { path: "index.html" });
+    if (!(await types(four))) return fail("ada's fourth word did not reach the document");
+    await agent("write", { files: { "index.html": whole.replace("Last line, A, B, C.", "Last line, A, B, C, D.") } });
+    now = await stored();
+    if (times(now, four) != 1 || times(now, three) != 1 || !now.includes("Last line, A, B, C, D."))
+      return fail(
+        `after a write of files from what the agent read before ada typed, her words are there ${times(now, three)} and ${times(now, four)} time(s): ${now.slice(0, 400)}`
+      );
+    return {
+      ok: true,
+      note: "two writes from memory kept ada's word; a line written as a search showed it, a new title at once after her typing has her word one time; a write of files from memory kept her word",
+    };
   } finally {
     if (token) {
       const id = token;

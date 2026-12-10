@@ -573,8 +573,9 @@ export function rebaseWithDrops(base: string, current: string, incoming: string)
 /**
  * `base`, with each text in it that `current` put in and `incoming` has too, in the same place: that text, or a text
  * of the writer's with it inside (a paragraph after one of the others', a word around theirs), or with the words
- * around it taken out. A rebase from it puts that text in one time, not two. A writer that learned of a change by
- * other means than a read writes it again (workspace.ts, merge).
+ * around it taken out; and without each text that both took out. A rebase from it puts that text in, or takes it
+ * out, one time, not two. A writer that learned of a change by other means than a read writes it again (workspace.ts,
+ * merge); so does a file made from the room's text while storage has not yet what a person typed (room.ts, push).
  */
 export function withShared(base: string, current: string, incoming: string): string {
   if (current == base || incoming == base) return base;
@@ -584,9 +585,33 @@ export function withShared(base: string, current: string, incoming: string): str
     at = 0;
   changesBetween(base, current, false).iterChanges((from, to, _fb, _tb, text) => {
     const ours = text.toString();
-    // (Not a removal: a rebase removes a text one time, and a text of the writer's there is not theirs.)
-    const has = theirs.some((t) => t.from <= from && t.to >= to && t.insert.includes(ours));
-    if (!ours || !has) return;
+    if (!ours) {
+      // The same text taken out by both, which a diff may name a little to one side ("NEW " or " NEW"): a rebase of the
+      // two takes out a letter more. (Not a text of the writer's in its place: that is not theirs.)
+      const lo = (t: { from: number }) => Math.min(from, t.from),
+        hi = (t: { from: number }) => Math.max(from, t.from);
+      const same = theirs.some(
+        (t) => !t.insert && t.to - t.from == to - from && base.slice(lo(t), hi(t)) == base.slice(lo(t) + to - from, hi(t) + to - from)
+      );
+      if (same) {
+        out += base.slice(at, from);
+        at = to;
+      }
+      return;
+    }
+    // A text put in may be named at more than one place, each of which gives the same text (" NEW" after a word, "NEW "
+    // before the next): theirs has it at any of them.
+    let p = from,
+      s = ours,
+      has = false;
+    if (from == to) while (p > 0 && base[p - 1] == s[s.length - 1]) s = base[--p] + s.slice(0, -1);
+    for (let n = 0; !has && n < 256; n++) {
+      const end = from == to ? p : to;
+      has = theirs.some((t) => t.from <= p && t.to >= end && t.insert.includes(s));
+      if (from != to || base[p] != s[0]) break;
+      s = s.slice(1) + base[p++];
+    }
+    if (!has) return;
     out += base.slice(at, from) + ours;
     at = to;
   });

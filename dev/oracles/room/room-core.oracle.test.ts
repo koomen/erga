@@ -15,6 +15,7 @@ import { FileStore, StateStore, StoreError, fileStoreOf, stateStoreOf } from "..
 import type { Author } from "../../../shared/author.ts";
 import { MemoryBlobs, MemoryStorage } from "../../../tests/helpers/memory-store.ts";
 import { defineOracle, differs, pass, violation, type Observation, type OracleTarget } from "../index.ts";
+import { PUSH_CASES, PUSH_CASE_NAMES, drivePush, type PushCase } from "./push-shared.ts";
 import { checkLazyWriteTiming, runRoomCoreBoundaryChecks } from "./room-core-checks.ts";
 import { RoomHistorySchema, realRoomTarget, toyRoomTarget, type RoomHistory } from "./room-driver.ts";
 import { toyNextWrites, toyRetryIn } from "./toy.ts";
@@ -995,4 +996,21 @@ defineOracle<PushPartial, PushPartial, PushPartialOut>({
     },
   ],
   determinism: true,
+});
+
+defineOracle<{ name: PushCase }, { name: PushCase }, { text: string; stored: string; partial: boolean }>({
+  id: "room.push-shared-change",
+  owns: ["document/room/room.ts", "document/model/merge.ts"],
+  law: {
+    id: "room.push-shared-change",
+    statement:
+      "A file that arrives whole while the room has typing that storage has not yet: typing that the file has too (it was made from the room's text) is in the room and in storage one time, a word taken out by both takes no letter beside it, and typing that the file has not stays beside the file's change.",
+    authority: "document/room/room.ts; document/model/merge.ts",
+  },
+  arbitrary: Arbitrary.schema(Schema.Struct({ name: Schema.Literals(PUSH_CASE_NAMES) })),
+  histories: { fixedSeeds: [0], runs: 4, fixed: PUSH_CASE_NAMES.map((name) => ({ name, history: { name } })) },
+  targets: [{ name: "real", kind: "real", drive: async (h, observe) => observe("pushed", await drivePush(h.name)) }],
+  model: (h) => ({ text: PUSH_CASES[h.name].text, stored: PUSH_CASES[h.name].text, partial: false }),
+  check: (_p, trace, expected) =>
+    differs("room.push-shared-change", "pushed", trace.find((o) => o.checkpoint === "pushed")?.value, expected) ?? pass,
 });

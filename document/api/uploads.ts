@@ -266,7 +266,18 @@ export class Uploads {
         }
       }
       if (text != null && isTextPath(path) && (!blobs || new TextEncoder().encode(text).length <= TEXT_MAX)) {
-        const r = await Effect.runPromise(opened.room.push(path, text, null, by));
+        // A writer that has read the file (an agent) changes the text that it saw, as its write of one file does: what
+        // others typed since stays (workspace.ts). Else the file takes the place of the text that is there.
+        const ws = by?.author.kind == "agent" ? opened.participants.workspace(by) : null;
+        const r =
+          ws && ws.seenAt(path) != null
+            ? await Effect.runPromise(
+                Effect.match(ws.write(path, text), {
+                  onSuccess: (w) => ({ ok: true as const, unapplied: w.unapplied }),
+                  onFailure: (e) => ({ ok: false as const, reason: e.message }),
+                })
+              )
+            : await Effect.runPromise(opened.room.push(path, text, null, by));
         if (r.ok) {
           out.written.push(path);
           if (r.unapplied?.length) for (const u of r.unapplied) unapplied.push({ path, ...u });

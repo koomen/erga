@@ -280,6 +280,26 @@ export async function driveMerges(h: MergeHistory): Promise<{ outcomes: MergeOut
 // room's (the person told it), writes `content`. `text` is the file after the write: their change one time.
 
 export const SHARED_CASES = {
+  // (Each took out a word of its own, of the same length: neither removal is the other's, and neither word comes back.)
+  "two-words-of-one-length-taken-out-each-by-one": {
+    base: "<p>one NEW point old five</p>\n",
+    current: "<p>one point old five</p>\n",
+    content: "<p>one NEW point five</p>\n",
+    text: "<p>one point five</p>\n",
+  },
+  // (A diff names a word put in or taken out a little to one side when another change is before it: " NEW" or "NEW ".)
+  "their-word-and-a-change-of-the-agent-before-it": {
+    base: "<title>Old</title>\n<p>one two three</p>\n",
+    current: "<title>Old</title>\n<p>one two NEW three</p>\n",
+    content: "<title>New title</title>\n<p>one two NEW three</p>\n",
+    text: "<title>New title</title>\n<p>one two NEW three</p>\n",
+  },
+  "the-same-word-taken-out-and-a-change-of-the-agent-before-it": {
+    base: "<title>Old</title>\n<p>one NEW point</p>\n",
+    current: "<title>Old</title>\n<p>one point</p>\n",
+    content: "<title>New title</title>\n<p>one point</p>\n",
+    text: "<title>New title</title>\n<p>one point</p>\n",
+  },
   "the-same-word": {
     base: "<p>one two three</p>\n",
     current: "<p>one TWO three</p>\n",

@@ -17,6 +17,7 @@ import { KEYS } from "../../../document/store/storage.ts";
 import { sha256Hex } from "../../../shared/bytes.ts";
 import { MemoryBlobs, MemoryStorage } from "../../../tests/helpers/memory-store.ts";
 import { defineOracle, differs, pass, scheduleFrom, violation, type OracleTarget } from "../index.ts";
+import { FILES_CASES, FILES_CASE_NAMES, driveFiles, type FilesCase } from "./files-write.ts";
 import "./room-host-protocol.ts";
 import "./room-http-protocol.ts";
 import "./room-uploads-protocol.ts";
@@ -794,4 +795,21 @@ defineOracle<ArriveRace, ArriveRace, Record<string, unknown>>({
     },
   ],
   determinism: true,
+});
+
+defineOracle<{ name: FilesCase }, { name: FilesCase }, { text: string; written: string[]; refused: number }>({
+  id: "room.uploads-agent-files-beside-typing",
+  owns: ["document/api/uploads.ts"],
+  law: {
+    id: "room.uploads-agent-files-beside-typing",
+    statement:
+      "Files that an agent writes whole: a text file that the agent has read is changed from the text that it saw, as its write of one file is, so what a person typed since stays, one time; a file that the agent never read, and a person's own file, take the place of the text.",
+    authority: "document/api/uploads.ts",
+  },
+  arbitrary: Arbitrary.schema(Schema.Struct({ name: Schema.Literals(FILES_CASE_NAMES) })),
+  histories: { fixedSeeds: [0], runs: 3, fixed: FILES_CASE_NAMES.map((name) => ({ name, history: { name } })) },
+  targets: [{ name: "real", kind: "real", drive: async (h, observe) => observe("files", await driveFiles(h.name)) }],
+  model: (h) => ({ text: FILES_CASES[h.name].text, written: FILES_CASES[h.name].writes.map(() => "index.html"), refused: 0 }),
+  check: (_p, trace, expected) =>
+    differs("room.uploads-agent-files-beside-typing", "files", trace.find((o) => o.checkpoint === "files")?.value, expected) ?? pass,
 });

@@ -529,7 +529,8 @@ export async function runDaemonCoreChecks(): Promise<void> {
                 timers.fireAll();
                 await waitUntil(
                   () => logs.some((l) => l.includes("could not deliver problem notice") && l.includes("notify-boom")),
-                  "deliverProblemNotice catches error"
+                  "deliverProblemNotice catches error",
+                  3000 // (Real file IO: 400 ms was too short on a loaded machine, in the gate.)
                 );
                 assert(
                   !logs.some((l) => l.includes("could not deliver problem notice to doc2-agent")),

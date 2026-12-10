@@ -86,7 +86,7 @@ import {
   encodeAwarenessUpdate,
   mapAwarenessUpdate,
 } from "../../contracts/room/yjs.ts";
-import { rebaseWithDrops, type DroppedChange } from "../model/merge";
+import { rebaseWithDrops, withShared, type DroppedChange } from "../model/merge";
 import { applyChanges, assets, authors, files, folders, isTextPath, roomInfo } from "../model/content";
 import { sameAuthor, type Author } from "../../shared/author.ts";
 import { TEXT_MAX, type BlobRef } from "../store/blobs";
@@ -747,8 +747,9 @@ export class Room {
         const bytes = new TextEncoder().encode(text);
         if (current == digest(bytes) && self.text(path) == text) return { ok: true, etag: current } as const;
         // The file was made from what storage holds: the room's edits since (not written yet) stay, merged with it.
+        // (One made from the room's text has them already: they are in one time. withShared.)
         const base = before && self.asText(path, before);
-        if (base != null) self.stored.set(path, base);
+        if (base != null) self.stored.set(path, withShared(base, self.text(path) ?? base, text));
         const dropped = self.takeText(path, text);
         yield* self.write(true);
         const written = self.text(path);
