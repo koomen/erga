@@ -349,6 +349,16 @@ function mousedown(ts: TextState, e: MouseEvent): void {
     // A press in the selection would drag its text, which the editor doesn't do (dragstart): it starts a new one.
     const sel = h.doc!.getSelection();
     if (!e.shiftKey && sel && !sel.isCollapsed && ours(ts, e)) sel.removeAllRanges();
+    // A double or triple click in a block that shows no text (its grey hint, "Untitled") is a click: it has no word or
+    // line to select. (Chromium's selected into the next block; Firefox's lost the caret.)
+    const u = e.detail > 1 && !e.shiftKey && !h.readOnly && ours(ts, e) ? h.unitOf(e.target as Node) : null;
+    const at = u && h.verify(u) && h.elOf(u)?.classList.contains("erga-empty") ? (placeholderBr(h.src(), u)?.from ?? M.textStart(u)) : null;
+    if (at != null && editableAt(u!, at)) {
+      e.preventDefault();
+      h.dispatch({ selection: { anchor: at }, userEvent: "select" });
+      if (!h.hasFocus()) h.focus();
+      return;
+    }
     // A click in the empty space below the document's last element places the caret in a trailing empty paragraph or
     // creates one; a click beside text puts the caret in the nearest unit so typed keys aren't lost.
     if (!e.shiftKey && e.detail <= 1 && !ours(ts, e)) {

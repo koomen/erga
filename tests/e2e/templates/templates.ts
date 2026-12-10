@@ -176,11 +176,11 @@ export async function clickTextEnd(page: Page, selector: string, back = 2) {
   await settle(page);
 }
 
-/** A click in the page away from its text, and nothing selected: the page has the keys. */
-export async function clickAway(page: Page, x: number, y: number) {
+/** A click in the page away from its text, and nothing selected: the page has the keys. (`count`: 2 a double click.) */
+export async function clickAway(page: Page, x: number, y: number, count = 1) {
   const f = await frameAt(page);
   await pointerOnPage(page, f.x + x, f.y + y);
-  await page.mouse.click(f.x + x, f.y + y);
+  await page.mouse.click(f.x + x, f.y + y, { clickCount: count });
   await settle(page);
 }
 

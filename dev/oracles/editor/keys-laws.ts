@@ -7,6 +7,18 @@
 // made of the source the editor holds, compared by the editor's own check (page-runtime/room/check.ts, `differ`:
 // elements, attributes, text). A key that throws is a failure too.
 //
+// A double or triple click on a block that shows no text (a new document's grey "Untitled") is a click there: the
+// caret at the block's start, nothing selected. Pete, 10 December 2026: "Double-click should behave the same way that
+// single click does for that template text." (A browser's own double click there selected into the next block, or
+// lost the caret.)
+//
+// Survivors (bun dev/oracles/gaps.ts, the double click's lines of templates/shared/text/ui/input.ts's mousedown):
+// - `e.detail > 1` as `>= 1`, or dropped: a single click on a block with no text then takes the caret to the same
+//   place that the browser's own click puts it; here the two are alike.
+// - the placeholder <br>'s place or the block's start: in a block with only a <br> they are one place.
+// - `ours`, `h.readOnly`, `h.verify`, `editableAt`, the focus and the "select" event's name: the histories press only
+//   on editable text of a page with the focus, which a reader's page and a block the editor leaves alone are not.
+//
 // What it does not see: a key that changes the page and the source alike, in the wrong way (the laws of
 // ../page/input-laws.ts hold what a key does). Alone it caught 236 of the 1,618 planted faults that its histories run,
 // in the ten files of the editor's keys, its history and its binding of page to source (10 December 2026).
@@ -18,6 +30,8 @@ import { Arbitrary, Schema } from "effect";
 import { differ } from "../../../page-runtime/room/check.ts";
 import { elOf, shows, textNodes } from "../../../page-runtime/room/core.ts";
 import { isMac } from "../../../shared/browser/app-keys.ts";
+import { placeholderBr } from "../../../contracts/page/source.ts";
+import * as M from "../../../shared/manuscript.ts";
 import { defineOracle, type Observation, pass, violation } from "../index.ts";
 import { mountSimEditor, SimDocument, type SimElement, type SimNode } from "../page/input-sim.ts";
 
@@ -53,6 +67,8 @@ const PAGES = [
       "<script>const n = 1;</script>",
     ].join("\n")
   ),
+  // A new document from the template (templates/doc/index.html): a title and a first line that show no text yet.
+  page('<main class="erga-prose">\n  <h1></h1>\n  <p></p>\n</main>'),
 ] as const;
 
 const KeySchema = Schema.Union([
@@ -61,6 +77,13 @@ const KeySchema = Schema.Union([
     kind: Schema.Literal("click"),
     at: Schema.Int.pipe(Schema.check(Schema.isBetween({ minimum: 0, maximum: 400 }))),
     extend: Schema.Literals([0, 0, 0, 1, 3, 9, 40]),
+  }),
+  // A double or triple click in one of the blocks, with Shift or not.
+  Schema.Struct({
+    kind: Schema.Literal("multi-click"),
+    at: Schema.Int.pipe(Schema.check(Schema.isBetween({ minimum: 0, maximum: 9 }))),
+    count: Schema.Literals([2, 3]),
+    shift: Schema.Boolean,
   }),
   Schema.Struct({ kind: Schema.Literal("type"), text: Schema.Literals(["a", " ", "W", "é", "<", "&", "*", "`", "#", "-", "1", "."]) }),
   Schema.Struct({ kind: Schema.Literal("enter"), shift: Schema.Boolean }),
@@ -76,7 +99,7 @@ const KeySchema = Schema.Union([
 type Key = typeof KeySchema.Type;
 
 const KeysHistorySchema = Schema.Struct({
-  page: Schema.Literals([0, 1, 2]),
+  page: Schema.Literals([0, 1, 2, 3]),
   keys: Schema.Array(KeySchema).check(Schema.isMinLength(1), Schema.isMaxLength(24)),
 });
 type KeysHistory = typeof KeysHistorySchema.Type;
@@ -143,62 +166,114 @@ const clipboard = (init: Record<string, string>) => {
   return { files: [], setData: (t: string, v: string) => void data.set(t, v), getData: (t: string) => data.get(t) ?? "" };
 };
 
-function doKey(sim: Sim, k: Key, observe: (cp: string, v: unknown) => void): void {
+/** The editable blocks: whether each shows no text, and the place a click puts the caret in one that doesn't (its placeholder <br>, else its start). */
+function blocks(sim: Sim): { el: SimElement; empty: boolean; at: number }[] {
+  const core = sim.page.core,
+    src = sim.page.state.doc.toString();
+  return core.units.flatMap((u) => {
+    const el = elOf(core, u) as unknown as SimElement | undefined;
+    if (!el || !u.runs.every((r) => r.editable)) return [];
+    return [{ el, empty: el.classList.contains("erga-empty"), at: placeholderBr(src, u)?.from ?? M.textStart(u) }];
+  });
+}
+
+/** Whether a key went wrong by itself, beside the page: what went wrong; null: nothing. */
+type KeyResult = string | null;
+
+function doKey(sim: Sim, k: Key, observe: (cp: string, v: unknown) => void): KeyResult {
   const sel = sim.doc.getSelection();
   const target = () => sel.anchorNode?.parentNode ?? sim.doc.body;
   switch (k.kind) {
     case "click": {
       const all = places(sim);
-      if (!all.length) return;
+      if (!all.length) return null;
       const a = all[k.at % all.length]!;
       const f = all[Math.min(all.length - 1, (k.at % all.length) + k.extend)]!;
       sel.setBaseAndExtent(a.node, a.offset, f.node, f.offset);
       sim.doc.dispatch({ type: "selectionchange", target: sim.doc.body, cancelable: false });
       if (f !== a) observe("reach", "selected");
-      return;
+      return null;
+    }
+    case "multi-click": {
+      const all = blocks(sim);
+      if (!all.length) return null;
+      const b = all[k.at % all.length]!;
+      let taken = false;
+      // The press's own click first: a person's double click is two presses, the first a click (detail 1).
+      for (let d = 1; d <= k.count; d++) {
+        const ev = sim.doc.dispatch({
+          type: "mousedown",
+          target: b.el,
+          button: 0,
+          detail: d,
+          shiftKey: k.shift,
+          clientX: 1,
+          clientY: 1,
+          cancelable: true,
+        });
+        if (d > 1 && ev.defaultPrevented) taken = true;
+        if (ev.defaultPrevented) continue;
+        // What a browser does with a press that the page left alone: the first puts the caret there; a second or third
+        // selects the "word" or the line, which in a block with no text reaches into the next block (Chromium).
+        const at = places(sim),
+          i = at.findIndex((p) => b.el.contains(p.node));
+        const after = d > 1 && i >= 0 ? at.slice(i).find((p) => !b.el.contains(p.node)) : undefined;
+        sel.setBaseAndExtent(b.el, 0, after?.node ?? b.el, after?.offset ?? 0);
+        sim.doc.dispatch({ type: "selectionchange", target: sim.doc.body, cancelable: false });
+      }
+      observe("reach", "multi-clicked");
+      // A block with text, or a press with Shift: the browser's to select a word, a line or up to there.
+      if (!b.empty || k.shift)
+        return taken
+          ? `the editor took a press ${k.count} on a block ${b.empty ? "with Shift" : "with text"}: the browser selects there`
+          : null;
+      const main = sim.page.state.selection.main;
+      return main.empty && main.head == b.at
+        ? null
+        : `the ${k.count} presses on a block with no text left the selection at ${main.from}-${main.to}, not the caret at ${b.at}`;
     }
     case "type":
       press(sim, k.text, {}, { inputType: "insertText", data: k.text });
       observe("reach", "typed");
-      return;
+      return null;
     case "enter":
       press(sim, "Enter", { shift: k.shift }, { inputType: k.shift ? "insertLineBreak" : "insertParagraph", data: null });
       observe("reach", k.shift ? "line-broken" : "split");
-      return;
+      return null;
     case "backspace":
       press(sim, "Backspace", { word: k.word }, { inputType: k.word ? "deleteWordBackward" : "deleteContentBackward", data: null });
       observe("reach", "deleted-back");
-      return;
+      return null;
     case "delete":
       press(sim, "Delete", { word: k.word }, { inputType: k.word ? "deleteWordForward" : "deleteContentForward", data: null });
       observe("reach", "deleted-forward");
-      return;
+      return null;
     case "tab":
       press(sim, "Tab", { shift: k.shift });
       observe("reach", "tabbed");
-      return;
+      return null;
     case "style":
       press(sim, k.key, { mod: true, shift: k.key == "x" });
       observe("reach", "styled");
-      return;
+      return null;
     case "paste":
       sim.doc.dispatch({ type: "paste", target: target(), cancelable: true, clipboardData: clipboard(PASTES[k.what]) } as never);
       observe("reach", "pasted");
-      return;
+      return null;
     case "cut": {
       const ev = sim.doc.dispatch({ type: "cut", target: target(), cancelable: true, clipboardData: clipboard({}) } as never);
       if (!ev.defaultPrevented) sim.browserInput({ inputType: "deleteByCut", data: null, cancelable: true });
       observe("reach", "cut");
-      return;
+      return null;
     }
     case "undo":
       press(sim, "z", { mod: true }, { inputType: "historyUndo", data: null });
       observe("reach", "undone");
-      return;
+      return null;
     case "redo":
       press(sim, "z", { mod: true, shift: true }, { inputType: "historyRedo", data: null });
       observe("reach", "redone");
-      return;
+      return null;
   }
 }
 
@@ -236,7 +311,11 @@ function driveKeys(plan: KeysHistory, observe: (cp: string, v: unknown) => void,
     const k = plan.keys[i]!;
     const name = JSON.stringify(k);
     try {
-      doKey(sim, k, observe);
+      const wrong = doKey(sim, k, observe);
+      if (wrong) {
+        failures.push({ step: i, key: name, reason: wrong });
+        break;
+      }
     } catch (e) {
       failures.push({ step: i, key: name, reason: `the key threw: ${e instanceof Error ? e.message : String(e)}` });
       break;
@@ -283,7 +362,7 @@ defineOracle<KeysHistory, KeysHistory, null>({
   law: {
     id: "editor-keys-leave-the-page-its-files-render",
     statement:
-      "After each key of any sequence of clicks, typing, Enter, Shift-Enter, Backspace, Delete, word deletes, Tab, formatting keys, pastes, cuts, undo and redo, the page the editor shows has the same elements, attributes and text as a new page made of the source the editor holds; no key throws.",
+      "A double or triple click on a block that shows no text puts the caret at its start, with nothing selected, as a click does. After each key of any sequence of clicks, double and triple clicks, typing, Enter, Shift-Enter, Backspace, Delete, word deletes, Tab, formatting keys, pastes, cuts, undo and redo, the page the editor shows has the same elements, attributes and text as a new page made of the source the editor holds; no key throws.",
     authority: "Pete, 10 December 2026: the Editor oracle's central law; page-runtime/room/check.ts",
   },
   arbitrary: Arbitrary.schema(KeysHistorySchema),
@@ -300,6 +379,7 @@ defineOracle<KeysHistory, KeysHistory, null>({
     "redone",
     "selected",
     "tabbed",
+    "multi-clicked",
   ],
   measured: ["loaded-again"],
   histories: {
@@ -362,6 +442,24 @@ defineOracle<KeysHistory, KeysHistory, null>({
             { kind: "backspace", word: true },
             { kind: "undo" },
             { kind: "undo" },
+          ],
+        }),
+      },
+      {
+        name: "double-and-triple-click-on-the-grey-title",
+        enters: ["multi-clicked", "typed", "split"],
+        build: (): KeysHistory => ({
+          page: 3,
+          keys: [
+            { kind: "multi-click", at: 0, count: 2, shift: false },
+            { kind: "multi-click", at: 1, count: 3, shift: false },
+            { kind: "multi-click", at: 0, count: 3, shift: false },
+            { kind: "multi-click", at: 1, count: 2, shift: true },
+            ...type("W"),
+            { kind: "multi-click", at: 0, count: 2, shift: false },
+            { kind: "enter", shift: false },
+            { kind: "multi-click", at: 1, count: 2, shift: false },
+            ...type("a"),
           ],
         }),
       },

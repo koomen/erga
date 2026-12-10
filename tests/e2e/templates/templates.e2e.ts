@@ -171,6 +171,21 @@ journey("a new document from the picker", () => {
         )
       )
       .toEqual(["/erga/fonts/instrument-sans.woff2", "/erga/fonts/literata.woff2"]);
+    // A double or triple click on the grey "Untitled" is a click there: the caret at the title's start, nothing
+    // selected, and the keys go there. (Was a bug: a double click lost the caret.)
+    const caret = () =>
+      inPage<string>(
+        page,
+        `(() => { const s = getSelection(), n = s.focusNode, e = n && (n.nodeType == 1 ? n : n.parentElement); return document.hasFocus() + " " + s.isCollapsed + " " + e?.closest("main > *")?.localName; })()`
+      );
+    const title = await inPage<{ x: number; y: number }>(
+      page,
+      `(() => { const r = document.querySelector("main > h1").getBoundingClientRect(); return { x: r.left + 30, y: r.top + r.height / 2 }; })()`
+    );
+    for (const count of [2, 3]) {
+      await clickAway(page, title.x, title.y, count);
+      await expect.poll(caret).toBe("true true h1");
+    }
     // The caret is in the title: the keys go there with no click, and Enter goes on to the first line. In each, a
     // word that a keyboard composes (an IME, a phone's keyboard) is on the page before it is in the source: it goes
     // into that block, and the block's hint goes with its first letter. (The hint showed over the letters. Then,
