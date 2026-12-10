@@ -606,12 +606,14 @@ journey("the Access page: users can share publicly, and who can sign in", () => 
     await soon(hint).toBe("Link reset.");
     const reset = await page.textContent("#share .link-url");
     expect([reset != link, await page.isVisible("#share .link-act:text-is('Confirm reset')")]).toEqual([true, false]);
-    // No access asks first, as Reset link does; Confirm no access: the link is gone. Can view again: a new link.
+    // No access asks first, as Reset link does, and the menu keeps the link's role until Confirm no access: then the
+    // link is gone. Can view again: a new link.
     await page.selectOption('#share select[aria-label="Share link access"]', "none");
-    expect([await hint(), await page.isVisible("#share .link-act:text-is('Confirm no access')")]).toEqual([
-      "The link stops working for good.",
-      true,
-    ]);
+    expect([
+      await hint(),
+      await page.isVisible("#share .link-act:text-is('Confirm no access')"),
+      await page.inputValue('#share select[aria-label="Share link access"]'),
+    ]).toEqual(["Turn the link off? It stops working for good.", true, "viewer"]);
     await page.click("#share .link-act:text-is('Confirm no access')");
     await soon(hint).toBe("Link invalidated.");
     expect(await row()).toBe("none | Off | no box");

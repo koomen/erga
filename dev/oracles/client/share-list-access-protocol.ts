@@ -16,8 +16,10 @@
 //     the same.
 //   - `link ?? ""` (2): without a link its box is hidden, and an element's text set to null is "" too.
 //   - `return tell(url)` as undefined (1): the listener's answer is not read; the call stays.
-//   - `if (asked == "off")` always (1): unless it asks, the menu has the role the list last read already.
-// The share link's lines added after the review of 2026-12-10: 219 of 234 planted faults caught, 3 hang.
+//   - `change.from ? { from_role } : {}` as always (1): an undefined field is not in the request's JSON.
+//   - `before && drawn` as `||` (1): the list draws whenever it has an answer, so the two are there together.
+// The share link's lines added after the review of 2026-12-10: 219 of 234 planted faults caught, 3 hang; after the
+// cross-review (from_role, the box, the ask): 190 of 202, 1 hangs.
 
 import { Schema } from "effect";
 import { shareList } from "../../../client/common/share-list.ts";
@@ -445,7 +447,7 @@ async function runShareScenario(scenario: ShareScenario): Promise<string[]> {
       h.anyone.value = "commenter";
       h.anyone.emit("change");
       await flushMicro();
-      checkEq(bad, "anyone-sends-star", calls.at(-1)?.body, { document: docId, login: "*", role: "commenter" });
+      checkEq(bad, "anyone-sends-star", calls.at(-1)?.body, { document: docId, login: "*", role: "commenter", from_role: "none" });
 
       list.open();
       checkEq(bad, "reopen-uses-cache", [h.status.textContent, h.people.children.length], ["", 4]);
@@ -806,6 +808,7 @@ async function runShareLink(): Promise<string[]> {
     let answer: Record<string, unknown> = { permissions: [owner], publicSharing: true };
     const calls: Record<string, unknown>[] = [];
     let refuse = false;
+    let serverHas: string | null = null;
     /** While set, share_document's answers (as the server had it then) wait here, to be let go in any order. */
     let held: (() => void)[] | null = null;
     globalThis.fetch = (async (u: string, init?: RequestInit) => {
@@ -813,6 +816,10 @@ async function runShareLink(): Promise<string[]> {
       const sharing = String(u).includes("share_document");
       if (sharing) calls.push(body);
       if (refuse && sharing) return Response.json({ ok: false, error: "Users can't share by link on this server." }, { status: 403 });
+      // (As the server: a change that names the role the list showed, where the share has another now, changes nothing.
+      // `answer` is set to the change's outcome before it is sent, so `serverHas` says what the server has where it matters.)
+      if (sharing && serverHas != null && body.from_role != serverHas)
+        return Response.json({ ok: false, error: "Changed elsewhere: the share link is off now. Nothing changed." }, { status: 409 });
       const res = Response.json({ ok: true, result: String(u).includes("/api/tools/ls") ? { access: answer } : answer });
       if (held && sharing) await new Promise<void>((go) => held!.push(go));
       return res;
@@ -851,7 +858,7 @@ async function runShareLink(): Promise<string[]> {
     role.value = "viewer";
     role.emit("change");
     await flushMicro();
-    checkEq(bad, "link-made-sends-s", calls.at(-1), { document: docId, login: "/s", role: "viewer" });
+    checkEq(bad, "link-made-sends-s", calls.at(-1), { document: docId, login: "/s", role: "viewer", from_role: "none" });
     checkEq(bad, "link-made", seen(), {
       row: true,
       role: "viewer",
@@ -910,6 +917,13 @@ async function runShareLink(): Promise<string[]> {
     role.value = "viewer";
     role.emit("change");
     await settle();
+    // (The second names the role the list shows with the first on its way: in order at the server, neither is refused.)
+    checkEq(
+      bad,
+      "quick-changes-name-what-is-shown",
+      calls.slice(-2).map((c) => c.from_role),
+      ["viewer", "commenter"]
+    );
     const [first, second] = held.splice(0);
     held = null;
     second!();
@@ -963,7 +977,32 @@ async function runShareLink(): Promise<string[]> {
       "Anyone who can sign in to this server can edit, at the document's address",
     ]);
 
-    // No access ends the link for good: it asks once, as Reset link does.
+    // A list that is behind: the link was turned off elsewhere, and the owner lowers its role here. The change names the
+    // role the list showed; the server changes nothing, and the list, read again, shows no link.
+    const was = answer;
+    answer = { ...answer, permissions: (answer.permissions as { login: string }[]).filter((p) => p.login != "/s"), link: undefined };
+    serverHas = "none";
+    role.value = "viewer";
+    role.emit("change");
+    await settle();
+    serverHas = null;
+    checkEq(
+      bad,
+      "behind-list-changes-nothing",
+      [calls.at(-1)?.from_role, role.value, seen().box, h.status.textContent],
+      ["commenter", "none", false, "Changed elsewhere: the share link is off now. Nothing changed."]
+    );
+    answer = was;
+    await list.read();
+
+    // A link the page can't show (sealed under another key): its Reset and No access still show; its address and Copy don't.
+    answer = { ...answer, link: undefined };
+    await list.read();
+    checkEq(bad, "no-address-still-reset-and-off", [seen().box, shownUrl.hidden, copy.hidden, reset.hidden], [true, true, true, false]);
+    answer = was;
+    await list.read();
+
+    // No access ends the link for good: it asks once, as Reset link does; until it's confirmed the link keeps its role.
     const sent = calls.length;
     role.value = "none";
     role.emit("change");
@@ -971,11 +1010,11 @@ async function runShareLink(): Promise<string[]> {
       bad,
       "no-access-asks-first",
       [calls.length - sent, role.value, !confirmOff.hidden, seen().box, h.status.textContent],
-      [0, "none", true, true, "The link stops working for good."]
+      [0, "commenter", true, true, "Turn the link off? It stops working for good."]
     );
     // A read while it asks: the question stays, and the menu with it.
     await list.read();
-    checkEq(bad, "the-ask-outlives-a-read", [role.value, !confirmOff.hidden, seen().confirm], ["none", true, false]);
+    checkEq(bad, "the-ask-outlives-a-read", [role.value, !confirmOff.hidden, seen().confirm], ["commenter", true, false]);
     reset.emit("click");
     checkEq(bad, "reset-takes-the-other-ask-back", [role.value, confirmOff.hidden, seen().confirm], ["commenter", true, true]);
     reset.emit("click");
@@ -984,7 +1023,7 @@ async function runShareLink(): Promise<string[]> {
     answer = { permissions: [owner], publicSharing: true };
     confirmOff.emit("click");
     await settle();
-    checkEq(bad, "confirm-no-access-sends-none", calls.at(-1), { document: docId, login: "/s", role: "none" });
+    checkEq(bad, "confirm-no-access-sends-none", calls.at(-1), { document: docId, login: "/s", role: "none", from_role: "commenter" });
     checkEq(
       bad,
       "link-invalidated",

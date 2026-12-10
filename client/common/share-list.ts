@@ -122,20 +122,28 @@ export function shareList(o: ShareList) {
   };
   /** Who it's shared with (ls's access; the first read with the page's other parts: lsAtMount), or that after a change (share_document). */
   let first = true;
-  const call = (change?: { login: string; role: string; add: boolean; reset: boolean }): Promise<Shared> => {
+  const call = (change?: { login: string; role: string; add: boolean; reset: boolean; from?: string }): Promise<Shared> => {
     if (change)
       return runTool("share_document", {
         document: o.doc(),
         login: change.login,
         // (A reset sends no role: the link keeps the one the server has, which an open list may be behind on.)
-        ...(change.reset ? { reset_link: true } : { role: change.role as ToolArgs<"share_document">["role"] }),
+        ...(change.reset
+          ? { reset_link: true }
+          : {
+              role: change.role as ToolArgs<"share_document">["role"],
+              ...(change.from ? { from_role: change.from as ToolArgs<"share_document">["role"] } : {}),
+            }),
         ...(change.add ? { add_user: true } : {}),
       });
     const ls = first ? lsAtMount(o.doc()) : runTool("ls", { document: o.doc() });
     first = false;
     return ls.then((r) => r.access!);
   };
+  /** What the list shows now (with its changes on their way): a change of "*" or "/s" names the role it shows. */
+  let drawn: Shared | null = null;
   function draw(shared: Shared) {
+    drawn = shared;
     const { permissions = [], notUsers, avatars, publicSharing, link } = shared;
     o.people.replaceChildren();
     const pending = new Set(notUsers ?? []);
@@ -189,10 +197,13 @@ export function shareList(o: ShareList) {
     o.link(!!publicSharing);
     linkRow.hidden = !publicSharing;
     linksOff.hidden = !!publicSharing;
-    linkRole.value = asked == "off" ? "none" : byLink;
+    // (Until No access is confirmed, the menu has the role the link has.)
+    linkRole.value = byLink;
     linkFace.classList.toggle("off", byLink == "none");
     linkSub.textContent = linkSays(byLink, signedOut);
-    linkBox.hidden = !publicSharing || byLink == "none" || !link;
+    // (A link sealed under another key still opens, and the page can't show it: its Reset and No access still work.)
+    linkBox.hidden = !publicSharing || byLink == "none";
+    linkUrl.hidden = copy.hidden = !link;
     linkUrl.textContent = link ?? "";
     linkUrl.title = link ?? "";
     ask(asked);
@@ -210,6 +221,10 @@ export function shareList(o: ShareList) {
       email = login.includes("@") ? login.toLowerCase() : null;
     // (Its confirm goes as it is pressed, before the list is drawn.)
     asked = null;
+    // (A share with anyone, or the link, names the role the list shows, its changes on their way with it: a list that
+    // is behind changes nothing the server has otherwise, and is read again. The server makes one where there is none.)
+    const from =
+      before && drawn && (login == "*" || login == "/s") ? (drawn.permissions?.find((p) => p.login == login)?.role ?? "none") : undefined;
     if (before && !email) {
       const perms = before.permissions ?? [];
       const others = perms.filter((p) => p.login != login);
@@ -222,7 +237,7 @@ export function shareList(o: ShareList) {
     saving++;
     changes++;
     try {
-      const shared = await call({ login, role, add, reset: !!o2.reset });
+      const shared = await call({ login, role, add, reset: !!o2.reset, from });
       if (doc == o.doc()) {
         kept = { doc, shared };
         draw(shared);
@@ -289,8 +304,9 @@ export function shareList(o: ShareList) {
       role = linkRole.value;
     // (The menu shows No access while there is no link: choosing it turns a link off.)
     if (role == "none") {
+      linkRole.value = was;
       ask("off");
-      tell("The link stops working for good.");
+      tell("Turn the link off? It stops working for good.");
     } else void change("/s", role, false, { said: was == "none" ? "Link created." : "" });
   });
   copy.addEventListener("click", async () => {
@@ -309,7 +325,6 @@ export function shareList(o: ShareList) {
   });
   // Reset link asks first: the old link stops working.
   reset.addEventListener("click", () => {
-    if (asked == "off") linkRole.value = linkNow();
     ask(asked == "reset" ? null : "reset");
     tell(asked ? "Old links stop working." : "");
   });
@@ -324,6 +339,7 @@ export function shareList(o: ShareList) {
       o.add.reset();
       if (shared) draw(shared);
       else {
+        drawn = null;
         o.people.replaceChildren();
         linkUnknown();
       }
