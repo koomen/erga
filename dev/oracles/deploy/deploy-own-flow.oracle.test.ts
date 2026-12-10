@@ -1,9 +1,45 @@
 // Dual-target Erga Oracle for Setup Flow & Plan State Machine:
 //   - deploy/own/flow.ts
 //   - deploy/own/plan.ts
+// The state machine runs in lockstep with the toy model (./toy.ts) on random histories. What the command says in each
+// situation (its options, each stop's reason, its plans) is in ./own-flow-says.ts.
 //
-// Below the standard: 59% of the faults planted in deploy/own/flow.ts are caught (469 of 792), and 28% of those in
-// deploy/own/plan.ts (88 of 310).
+// Survivors: 784 of the 798 faults that gaps.ts plants in deploy/own/flow.ts are caught.
+//   - OPTION_NAMES' "<host>" (1): the address is the command's first word, no option, and nothing reads its name
+//     (deploy/own/cli.ts takes only the names that start with "--").
+//   - the ", " between ACCESS_OPEN's paths, in three texts (3): ACCESS_OPEN is one path.
+//   - the setting's name that `filled` gives parseRedirectList (2): it is only in the error for an entry whose
+//     list is no list of redirect URIs, and no situation has such an entry.
+//   - keepsOf's `s.accounts ?? []` (1): with no accounts read, keepsOf returns before it reads the list.
+//   - withAdmin's `viaAccess(a) ? a.team : ""` as `a.team` (1): differs only for a --team without --sign-in sso, and
+//     `missing` stops that command line before the first look.
+//   - changedVars' `"authorize" in s.oidc ? s.oidc : null` as `s.oidc` (1): an answer with a `why` has no
+//     endpoint, so ssoSetting writes the same setting as with null.
+//   - moveText's `a.agents || "oauth"` (1): the line is only for a move that changes EXTERNAL_AGENTS, and with an
+//     admin a left-out --agents is the entry's, so the setting changes only when the run gives --agents.
+//   - moveText's "on" for sharing with a link (2): with an admin, the settings' defaults change only with a move to
+//     single sign-on, where that sharing is off.
+//   - moveText's `sso(a) && s.accounts?.length` (2): without single sign-on keepsOf names no account, so
+//     accountsText has no line either way.
+//
+// Survivors: 300 of the 310 faults that gaps.ts plants in deploy/own/plan.ts are caught: by this file's laws (228) or
+// by the plan parsers' law in ./deploy-own-facts.oracle.test.ts (229); a fault counts as caught if either catches it.
+//   - agentsOf's "oauth" (1): only for no --agents, where the plan has no line for it, and allowedRedirect takes
+//     "" as it takes "oauth" (neither "off" nor "bridge").
+//   - the ", " between AGENT_SERVICE_KINDS, in the problem of --agent-service-kind (1): there is one kind.
+//   - parseKeep's `login ?? ""` and `email ?? ""` (2): split always gives a first part, and a missing address is
+//     tested as the text "undefined", which is no address either.
+//   - ssoAnswers' "null" for no setting (1): JSON.parse of "" throws, and the catch gives the same {}.
+//   - ssoAnswers' `if (o?.alb)` as true (1): a setting with no "alb" then throws on `o.alb.issuer`, and the catch
+//     gives the same {}.
+//   - registrableDomain's `parts.length >= 3` as true (1): differs only for a name that is one of the two-label
+//     suffixes itself (co.uk), which is no instance's address and no account's zone.
+//   - pagesProblem's `appZone != null` (1): the pages' domain is a zone here, so the app's zone equals it only when
+//     the app is under it; then both are one site already, unless the zone is a public suffix.
+//   - movedEntry's `want[k] ?? ""` as `want[k]` (1): the flow names no setting that the answers leave out (a move
+//     names SSO only with --sign-in sso, and GITHUB_CLIENT_ID is always among the answers' settings).
+//   - movedEntry's "{}" for an entry with no SERVER_DEFAULTS (1): JSON.parse of "" throws, and the catch leaves the
+//     same empty defaults.
 
 import { Arbitrary, Schema } from "effect";
 import type { CloudflareEntry } from "../../../deploy/cli/config.ts";
@@ -29,6 +65,7 @@ import {
 import { type Answers, movedEntry, noAnswers, pagesOf, pagesProblem, type TextAnswer, zoneOf } from "../../../deploy/own/plan.ts";
 import { defineOracle, differs, pass, violation } from "../index.ts";
 import { specDocumentsDomain } from "../auth-model.ts";
+import "./own-flow-says.ts";
 import {
   projectState,
   toyChangeOf,
@@ -407,6 +444,31 @@ defineOracle<FlowScenario, FlowScenario>({
   histories: {
     fixedSeeds: [707, 808],
     runs: 35,
+    // Random histories mostly end at the login or at a take-over: these go on from there, each from 40 random ones.
+    constructed: [
+      {
+        name: "past-the-login-with-no-admin",
+        enters: [],
+        bases: 40,
+        build: (base) => ({ ...base, where: "cloudflare", loginState: "ok", adopt: null, admin: false, taken: null }),
+      },
+      {
+        name: "past-the-login-with-an-admin",
+        enters: [],
+        bases: 40,
+        build: (base) => ({ ...base, where: "cloudflare", loginState: "ok", adopt: null, admin: true }),
+      },
+      {
+        name: "an-admin-and-an-entry-that-the-account-holds",
+        enters: [],
+        bases: 40,
+        build: (base) => ({
+          ...base,
+          ...{ where: "cloudflare", loginState: "ok", adopt: null, admin: true, taken: null, oidcState: "ok" },
+          ...{ choicesCount: 1, account: "acc1", entryAccount: "acc1", entryPages: "example-pages.com", givenAccount: false },
+        }),
+      },
+    ],
     fixed: [
       {
         name: "oscillation-access-empty-aud-with-accessAud",
@@ -825,9 +887,14 @@ defineOracle<OpenDomain, OpenDomain, { accepted: boolean }>({
 // Oracle 3: Setup Rejects Every Same-Registrable-Domain Configuration
 // ============================================================================
 
+/** The public suffixes of two labels that setup knows: a name under one is a site of its own. "com" stands for the rest. */
+const SUFFIXES = [
+  ...["com", "co.uk", "org.uk", "ac.uk", "gov.uk", "com.au", "net.au", "org.au", "co.nz", "co.jp", "com.br", "com.mx", "com.sg"],
+  ...["workers.dev", "pages.dev", "cloudfront.net", "amazonaws.com"],
+] as const;
 const DomainRuleSchema = Schema.Struct({
   signIn: Schema.Literals(["", "sso"]),
-  suffixKind: Schema.Literals(["single-label", "multi-label-co-uk", "multi-label-com-au"]),
+  suffix: Schema.Literals(SUFFIXES),
 });
 type DomainRule = typeof DomainRuleSchema.Type;
 
@@ -838,18 +905,16 @@ interface DomainRuleObs {
   readonly exactHostRejected: boolean;
   readonly defaultNotSameSite: boolean;
   readonly distinctDomainAccepted: boolean;
+  /** An app on its site's own name (corp.co.uk) is a site apart from another name under the same suffix. */
+  readonly apexAppAccepted: boolean;
 }
 
-function suffixDomains(kind: DomainRule["suffixKind"]): { app: string; base: string; distinct: string } {
-  switch (kind) {
-    case "single-label":
-      return { app: "erga.example.com", base: "example.com", distinct: "example-pages.net" };
-    case "multi-label-co-uk":
-      return { app: "erga.corp.co.uk", base: "corp.co.uk", distinct: "pages-corp.co.uk" };
-    case "multi-label-com-au":
-      return { app: "erga.org.com.au", base: "org.com.au", distinct: "pages-org.com.au" };
-  }
-}
+/** An app under the suffix, its site, and another site under the same suffix. */
+const suffixDomains = (suffix: DomainRule["suffix"]) => ({
+  app: `erga.corp.${suffix}`,
+  base: `corp.${suffix}`,
+  distinct: `pages-corp.${suffix}`,
+});
 
 defineOracle<DomainRule, DomainRule, DomainRuleObs>({
   id: "deploy.domain.rejects-same-registrable-domain-everywhere",
@@ -864,26 +929,13 @@ defineOracle<DomainRule, DomainRule, DomainRuleObs>({
   histories: {
     fixedSeeds: [0, 1],
     runs: 12,
-    constructed: [
-      {
-        name: "cf-sso-single-label",
-        enters: ["sso", "single-label"],
-        build: () => ({ signIn: "sso", suffixKind: "single-label" }),
-      },
-      {
-        name: "cf-sso-multi-label-co-uk",
-        enters: ["sso", "multi-label-co-uk"],
-        build: () => ({ signIn: "sso", suffixKind: "multi-label-co-uk" }),
-      },
-      {
-        name: "cf-open-multi-label-com-au",
-        enters: ["open", "multi-label-com-au"],
-        build: () => ({ signIn: "", suffixKind: "multi-label-com-au" }),
-      },
-    ],
+    constructed: SUFFIXES.map((suffix, i) => {
+      const signIn = i % 2 ? ("" as const) : ("sso" as const);
+      return { name: `${signIn || "open"}-${suffix}`, enters: [signIn || "open", suffix], build: () => ({ signIn, suffix }) };
+    }),
   },
-  states: ["sso", "open", "single-label", "multi-label-co-uk", "multi-label-com-au"],
-  reached: (plan) => [plan.signIn || "open", plan.suffixKind],
+  states: ["sso", "open", ...SUFFIXES],
+  reached: (plan) => [plan.signIn || "open", plan.suffix],
   determinism: true,
   model: () => ({
     childSubdomainRejected: true,
@@ -892,13 +944,14 @@ defineOracle<DomainRule, DomainRule, DomainRuleObs>({
     exactHostRejected: true,
     defaultNotSameSite: true,
     distinctDomainAccepted: true,
+    apexAppAccepted: true,
   }),
   targets: [
     {
       name: "toy",
       kind: "toy",
       drive(plan, observe) {
-        const d = suffixDomains(plan.suffixKind);
+        const d = suffixDomains(plan.suffix);
         const zones = [d.base, d.distinct];
         observe("obs", {
           childSubdomainRejected: !specDocumentsDomain({ appHost: d.app, pagesDomain: `pages.${d.app}`, zones }).accepted,
@@ -907,6 +960,7 @@ defineOracle<DomainRule, DomainRule, DomainRuleObs>({
           exactHostRejected: !specDocumentsDomain({ appHost: d.app, pagesDomain: d.app, zones }).accepted,
           defaultNotSameSite: !specDocumentsDomain({ appHost: d.app, pagesDomain: "shared", zones }).accepted,
           distinctDomainAccepted: specDocumentsDomain({ appHost: d.app, pagesDomain: d.distinct, zones }).accepted,
+          apexAppAccepted: specDocumentsDomain({ appHost: d.base, pagesDomain: d.distinct, zones }).accepted,
         } satisfies DomainRuleObs);
       },
     },
@@ -914,7 +968,7 @@ defineOracle<DomainRule, DomainRule, DomainRuleObs>({
       name: "real",
       kind: "real",
       drive(plan, observe) {
-        const d = suffixDomains(plan.suffixKind);
+        const d = suffixDomains(plan.suffix);
         const zones = [d.base, d.distinct];
         const baseAns = { ...noAnswers(d.app), where: "cloudflare" as const, signIn: plan.signIn };
         const checkRejected = (pages: string) => pagesProblem({ ...baseAns, pages }, zones) !== null;
@@ -926,6 +980,7 @@ defineOracle<DomainRule, DomainRule, DomainRuleObs>({
           exactHostRejected: checkRejected(d.app),
           defaultNotSameSite: pagesOf(baseAns) === "" && pagesOf(baseAns) !== "shared",
           distinctDomainAccepted: pagesProblem({ ...baseAns, pages: d.distinct }, zones) === null,
+          apexAppAccepted: pagesProblem({ ...baseAns, host: d.base, pages: d.distinct }, zones) === null,
         } satisfies DomainRuleObs);
       },
     },
@@ -936,7 +991,7 @@ defineOracle<DomainRule, DomainRule, DomainRuleObs>({
     {
       name: "catches-sibling-subdomain-accepted",
       law: "DEPLOY.DOMAIN.SEPARATE_REGISTRABLE",
-      history: "cf-sso-single-label",
+      history: "sso-com",
       target: "toy",
       corrupt: (trace) =>
         trace.map((o) =>
@@ -946,7 +1001,7 @@ defineOracle<DomainRule, DomainRule, DomainRuleObs>({
     {
       name: "catches-multi-label-etld-sibling-accepted",
       law: "DEPLOY.DOMAIN.SEPARATE_REGISTRABLE",
-      history: "cf-sso-multi-label-co-uk",
+      history: "open-co.uk",
       target: "toy",
       corrupt: (trace) =>
         trace.map((o) => (o.checkpoint === "obs" ? { ...o, value: { ...(o.value as DomainRuleObs), childSubdomainRejected: false } } : o)),
