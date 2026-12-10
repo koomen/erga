@@ -483,6 +483,6 @@ test("run 48600885933 on 2026-12-10: its jobs ended at 17:07:29Z, GitHub said in
 
 test("the release's last job is publish, as runOfJobs reads it", () => {
   const yml = readFileSync(join(import.meta.dir, "../../../.github/workflows/release.yml"), "utf8");
-  expect(yml).toMatch(/\n  publish:\n    needs: \[build\]\n/);
+  expect(yml).toMatch(/\n {2}publish:\n {4}needs: \[build\]\n/);
   expect([...yml.matchAll(/^  ([a-z-]+):$/gm)].map((m) => m[1]).filter((j) => j != "push" && j != "run")).toEqual(["build", "publish"]);
 });

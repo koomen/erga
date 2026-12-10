@@ -256,18 +256,34 @@ journey("offline, and back; then sign-out", () => {
     const page = tab.page;
     const at = new URL(ed.address);
     const id = await idOf(ed.address);
-    // Evict the cached document HTML from app-origin OFFLINE_CACHE while keeping the cached shell.
-    await ed.eval(
-      `(async () => {
-        const c = await caches.open("erga-offline-v1");
-        for (const k of await c.keys()) if (k.url.includes("/d/${id}/files/index.html")) await c.delete(k);
-      })()`
-    );
-    // The app's worker answers the shell from its copy, as when offline, while /d/<id>/files/index.html cannot reach the server.
     const worker = page
       .context()
       .serviceWorkers()
       .find((w) => w.url() == `${at.origin}/erga-sw.js`)!;
+    // The app-origin copies of the document's page (OFFLINE_CACHE): whether each holds both edits of the steps before.
+    const copies = (evict: boolean) =>
+      worker.evaluate(
+        async ([id, evict]) => {
+          const c = await caches.open("erga-offline-v1"),
+            out: boolean[] = [];
+          for (const k of await c.keys())
+            if (k.url.includes(`/d/${id}/files/index.html`)) {
+              const html = await (await c.match(k))!.text();
+              out.push(html.includes("Field guide, second edition") && html.includes("Milk. Eggs. Bread."));
+              if (evict) await c.delete(k);
+            }
+          return out;
+        },
+        [id, evict] as const
+      );
+    // Trap: the copy is written after the page shows the edits: the worker keeps an answer after it gave it (waitUntil),
+    // and the shell keeps the editor's text (keepParentFetchPage, from a copy it read before). Under load such a write
+    // landed after the eviction, and the page came from the copy with no fetch (a gate, 2026-12-10: the route saw none).
+    // So the copy is evicted once it holds both edits, and the tab has left the document, so the shell writes no more.
+    await soon(() => copies(false), 10_000).toEqual([true]);
+    await page.goto("about:blank");
+    await copies(true);
+    // The app's worker answers the shell from its copy, as when offline, while /d/<id>/files/index.html cannot reach the server.
     await worker.evaluate(() => Object.defineProperty(navigator, "onLine", { get: () => false, configurable: true }));
     let failFiles = true;
     // Each fetch of the page that the route saw (a pass: about five, each from the app's worker, each refused).
@@ -278,16 +294,14 @@ journey("offline, and back; then sign-out", () => {
     });
     await goto(page, `${ed.address}?edit`);
     const note = () => page.evaluate(() => document.querySelector(".erga-frame-failed")?.textContent ?? null);
-    // Trap: this wait failed in loaded gates (2026-12-10, three times; once in 22 runs here): the frame showed the
-    // document, and the pages origin's /erga-sw.js had no answer. A failure says what the frames showed, whether the
-    // worker still says it's offline (a worker that the browser started again forgot it), which fetches of the page
-    // the route saw, and which worker controls each frame.
+    // A failure says what the frames showed, whether the worker still says it's offline (a worker that the browser
+    // started again forgot it), which fetches of the page the route saw, and which worker controls each frame.
     const showed = async () => ({
       frames: await Promise.all(
         page.frames().map(async (f) => [f.url(), await f.evaluate(() => document.body?.innerText.slice(0, 120) ?? null).catch(() => "?")])
       ),
       workerOnline: await worker.evaluate(() => navigator.onLine).catch(() => "no worker"),
-      // None: the page came from a copy (a keep of the step before that landed after the copy went?) or a prefetch.
+      // None: the page came from a copy.
       routed: hits,
       now: new Date().toISOString().slice(17, 23),
       controllers: await Promise.all(
