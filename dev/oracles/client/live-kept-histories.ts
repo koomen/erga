@@ -239,7 +239,7 @@ const FieldSchema = Schema.Struct({
   /** In a part of the page that asked not to be kept. */
   skip: Schema.Boolean,
   /** On the next page: there as the page starts; a moment later; after the 8 s; with another value from the server; changed by the person already; not at all; another element in its place. */
-  then: Schema.Literals(["there", "late", "too late", "another default", "typed again", "gone", "something else"]),
+  next: Schema.Literals(["there", "late", "too late", "another default", "typed again", "gone", "something else"]),
 });
 type Field = typeof FieldSchema.Type;
 
@@ -286,14 +286,15 @@ const LATE_MS = 500;
 const TOUCH_MS = 150;
 type Value = string | boolean | null;
 
-/** What a field shows: on the page that goes (`then` undefined), or on the next one before anything is put back. */
-function shows(f: Field, i: number, then?: Field["then"]): { was: Value; value: Value } {
-  const typed = then ? then == "typed again" : f.typed;
-  const moved = then == "another default" || then == "typed again";
-  if (TICKS.includes(f.type)) return then ? { was: moved, value: then == "another default" } : { was: false, value: typed };
-  if (f.type == "select") return { was: then == "another default" ? "admin" : "read", value: then && moved ? "admin" : typed ? "edit" : "read" };
-  const was = then == "another default" ? `server ${i}` : `was ${i}`;
-  return { was, value: typed ? (then ? `mine ${i}` : `typed ${i}`) : was };
+/** What a field shows: on the page that goes (`next` undefined), or on the next one before anything is put back. */
+function shows(f: Field, i: number, next?: Field["next"]): { was: Value; value: Value } {
+  const typed = next ? next == "typed again" : f.typed;
+  const moved = next == "another default" || next == "typed again";
+  if (TICKS.includes(f.type)) return next ? { was: moved, value: next == "another default" } : { was: false, value: typed };
+  if (f.type == "select")
+    return { was: next == "another default" ? "admin" : "read", value: next && moved ? "admin" : typed ? "edit" : "read" };
+  const was = next == "another default" ? `server ${i}` : `was ${i}`;
+  return { was, value: typed ? (next ? `mine ${i}` : `typed ${i}`) : was };
 }
 
 /** What the tab's storage has of the keepers after the page went, by name; null: no entry at all. */
@@ -320,9 +321,9 @@ export function keptModel(h: Kept) {
   const kept = keptOf(h);
   const back = kept != null && (h.leave == "a release" || h.load == "reload");
   const fields = h.fields.map((f, i) => {
-    if (f.then == "gone" || f.then == "something else") return { value: null, inputs: 0 };
-    const now = shows(f, i, f.then).value;
-    const put = back && KEPT_TYPES.includes(f.type) && f.typed && !f.skip && f.then != "too late" && f.then != "typed again";
+    if (f.next == "gone" || f.next == "something else") return { value: null, inputs: 0 };
+    const now = shows(f, i, f.next).value;
+    const put = back && KEPT_TYPES.includes(f.type) && f.typed && !f.skip && f.next != "too late" && f.next != "typed again";
     return { value: put ? shows(f, i).value : now, inputs: put ? 1 : 0 };
   });
   const untouched = (at: number) => at < TOUCH_MS || h.touch == "none";
@@ -378,9 +379,9 @@ class Pane extends FakeElement {
   }
 }
 
-function fieldOf(doc: FakeDocument, f: Field, i: number, then?: Field["then"]): FakeElement {
-  if (then == "something else") return doc.createElement("div");
-  const { was, value } = shows(f, i, then);
+function fieldOf(doc: FakeDocument, f: Field, i: number, next?: Field["next"]): FakeElement {
+  if (next == "something else") return doc.createElement("div");
+  const { was, value } = shows(f, i, next);
   if (f.type == "select") {
     const el = new FakeSelectElement(doc);
     el.options = ["read", "edit", "admin"].map((v) => ({ value: v, selected: v == value, defaultSelected: v == was }));
@@ -411,7 +412,7 @@ interface Built {
 }
 
 /** The page's parts, in the same places on both pages: a box for each field, the panel, the search field, a button, the document's frame, a dialog's button. */
-function build(env: LiveHarness, h: Kept, next: boolean): Built {
+function build(env: LiveHarness, h: Kept, coming: boolean): Built {
   const doc = env.doc;
   const named = (el: FakeElement, id: string) => {
     el.id = id;
@@ -427,7 +428,7 @@ function build(env: LiveHarness, h: Kept, next: boolean): Built {
   });
   const arrive = (i: number) => {
     const f = h.fields[i]!;
-    const el = fieldOf(doc, f, i, next ? f.then : undefined);
+    const el = fieldOf(doc, f, i, coming ? f.next : undefined);
     if (f.place == "its id") el.id = `f${i}`;
     if (f.place == "a shared id") el.id = "twin";
     el.addEventListener("input", () => inputs[i]!++);
@@ -464,7 +465,9 @@ export async function keptDrive(h: Kept): Promise<ReturnType<typeof keptModel>> 
     if (h.storage == "none") env.storageThrow = true;
   };
   let release = "11111111";
-  const early = h.keeps.filter((k) => k.early).map((k) => (l: ReturnType<LiveHarness["api"]>) => l.keep(k.name, say(k), { everyReload: k.every }));
+  const early = h.keeps
+    .filter((k) => k.early)
+    .map((k) => (l: ReturnType<LiveHarness["api"]>) => l.keep(k.name, say(k), { everyReload: k.every }));
 
   // The page that goes.
   const went = await withPage({ has: release, build: () => release, early }, async (env) => {
@@ -479,7 +482,13 @@ export async function keptDrive(h: Kept): Promise<ReturnType<typeof keptModel>> 
     }
     page.q.selectionStart = 1;
     page.q.selectionEnd = 3;
-    env.doc.activeElement = { nothing: null, "the search field": page.q, "a button": page.go, "the frame": page.frame, "the page": env.doc.body }[h.focus];
+    env.doc.activeElement = {
+      nothing: null,
+      "the search field": page.q,
+      "a button": page.go,
+      "the frame": page.frame,
+      "the page": env.doc.body,
+    }[h.focus];
     mountLive(() => null);
     await env.flushMicrotasks();
     for (const k of h.keeps.filter((k) => !k.early)) env.api().keep(k.name, say(k), { everyReload: k.every });
@@ -511,7 +520,7 @@ export async function keptDrive(h: Kept): Promise<ReturnType<typeof keptModel>> 
       const to = async (t: number) => {
         while (env.nowMs() < start + t) await env.advance(Math.min(2000, start + t - env.nowMs()));
       };
-      const arrive = (when: Field["then"][]) => h.fields.forEach((f, i) => when.includes(f.then) && page.arrive(i));
+      const arrive = (when: Field["next"][]) => h.fields.forEach((f, i) => when.includes(f.next) && page.arrive(i));
       const whole = env.doc.scrollingElement;
       whole.clientHeight = 300;
       whole.scrollHeight = 300 + SCROLL[h.scroll][1] - (h.room == "ready" ? 1 : 2);
@@ -596,12 +605,57 @@ const moment = (does: Moment["does"], rest: Partial<Moment> = {}): Moment => ({
 const named = <H>(prefix: string, list: readonly [string, readonly string[], H][]) =>
   list.map(([name, enters, history]) => ({ name: `${prefix}-${name}`, enters, history }));
 
+const WAITS = ["live:waited"];
+const HELD = ["live:held-back"];
+const at = (t: Moment["does"][number]["at"], what: Moment["does"][number]["what"]) => ({ at: t, what });
+
 export const momentFixed = named<Moment>("moment", [
-  ["waits-for-the-typing-to-end", ["live:waited"], moment([{ at: -1000, what: "keydown" }])],
-  ["never-while-the-pointer-is-down", ["live:held-back"], moment([{ at: -1000, what: "pointerdown" }])],
+  ["nothing-in-the-way", WAITS, moment([])],
+  ["waits-for-the-typing-to-end", WAITS, moment([at(-1000, "keydown")])],
+  ["two-and-a-half-seconds-after-the-last-key", WAITS, moment([at(-2100, "keydown")])],
+  ...(["input", "wheel", "touchmove", "keys in a frame"] as const).map((what): [string, string[], Moment] => [
+    `waits-after-${what.replaceAll(" ", "-")}`,
+    WAITS,
+    moment([at(-1000, what)]),
+  ]),
+  ["never-while-the-pointer-is-down", HELD, moment([at(-1000, "pointerdown")])],
+  ...(["pointerup", "pointercancel", "blur"] as const).map((what): [string, string[], Moment] => [
+    `the-pointer-is-let-go-by-${what}`,
+    WAITS,
+    moment([at(-2100, "pointerdown"), at(300, what)]),
+  ]),
+  ["a-click-counts-as-something-done", WAITS, moment([at(-1000, "pointerdown"), at(0, "pointerup")])],
+  ["never-while-composing", HELD, moment([at(-1000, "compositionstart")])],
+  ["two-and-a-half-seconds-after-the-composition", WAITS, moment([at(-1000, "compositionstart"), at(1100, "compositionend")])],
+  ["never-while-a-script-holds-the-page", HELD, moment([at(-1000, "hold")])],
+  ["once-the-script-lets-go", WAITS, moment([at(-1000, "hold"), at(2900, "let go")])],
+  [
+    "a-hidden-tab-does-not-wait-for-the-person",
+    WAITS,
+    moment([at(-1000, "pointerdown"), at(-1000, "hold"), at(-1000, "compositionstart")], { hidden: true, idle: "busy" }),
+  ],
+  ["a-busy-browser-is-waited-for", WAITS, moment([], { idle: "busy" })],
+  ["typing-while-the-browser-was-busy", WAITS, moment([at(300, "keydown")], { idle: "busy" })],
+  ["an-idle-browser-says-so-at-once", WAITS, moment([at(-1000, "wheel")], { idle: "at once" })],
+  ["what-the-page-holds-goes-first", WAITS, moment([], { flush: "sent" })],
+  ["sent-at-the-second-try", WAITS, moment([], { flush: "not yet" })],
+  ["never-while-the-save-fails", HELD, moment([], { flush: "fails" })],
+  ["never-while-the-save-does-not-end", HELD, moment([], { flush: "hangs", hidden: true })],
+  ["a-tab-that-reloaded-a-moment-ago-waits", WAITS, moment([at(14_900, "keydown")], { recent: "one" })],
+  ["longer-after-two-reloads", WAITS, moment([at(36_000, "keydown")], { recent: "two" })],
+  ["a-reload-a-quarter-of-an-hour-ago-does-not-count", WAITS, moment([], { recent: "a quarter of an hour" })],
+  ["reloads-long-ago-do-not-count", WAITS, moment([], { recent: "long ago", flush: "sent" })],
+  ["the-tab-remembers-its-last-five-reloads", WAITS, moment([], { recent: "many" })],
 ]);
 
-const field = (type: Field["type"], rest: Partial<Field> = {}): Field => ({ type, place: "its id", typed: true, skip: false, then: "there", ...rest });
+const field = (type: Field["type"], rest: Partial<Field> = {}): Field => ({
+  type,
+  place: "its id",
+  typed: true,
+  skip: false,
+  next: "there",
+  ...rest,
+});
 const kept = (rest: Partial<Kept> = {}): Kept => ({
   kind: "kept",
   leave: "a release",
@@ -619,6 +673,112 @@ const kept = (rest: Partial<Kept> = {}): Kept => ({
   storage: "plenty",
   ...rest,
 });
+const keeps = (holds: Kept["keeps"][number]["holds"], name: Kept["keeps"][number]["name"] = "editor", every = false, early = false) => ({
+  name,
+  holds,
+  every,
+  early,
+});
+const BACK = ["live:put-back"];
+const all = (rest: Partial<Field>) => [
+  field("text", rest),
+  field("textarea", rest),
+  field("checkbox", rest),
+  field("radio", rest),
+  field("select", rest),
+];
+
 export const keptFixed = named<Kept>("kept", [
-  ["what-was-typed-comes-back", ["live:put-back"], kept({ fields: [field("text"), field("textarea"), field("checkbox"), field("radio"), field("select")] })],
+  ["what-was-typed-comes-back", BACK, kept({ fields: all({}) })],
+  ["a-password-a-file-and-a-hidden-field-are-not-kept", [], kept({ fields: [field("password"), field("file"), field("hidden")] })],
+  ["a-button-s-words-are-not-kept", [], kept({ fields: [field("submit"), field("button"), field("reset"), field("image")] })],
+  ["a-part-that-asked-not-to-be-kept", [], kept({ fields: all({ skip: true }) })],
+  ["fields-told-apart-by-their-box", BACK, kept({ fields: all({ place: "a box's id", next: "late" }) })],
+  ["fields-told-apart-by-their-place", BACK, kept({ fields: all({ place: "no id", next: "late" }) })],
+  ["fields-with-an-id-that-another-has", BACK, kept({ fields: all({ place: "a shared id" }) })],
+  ["fields-the-person-left-alone-take-the-server-s-value", [], kept({ fields: all({ typed: false, next: "another default" }) })],
+  ["fields-typed-in-take-the-place-of-the-server-s-value", BACK, kept({ fields: all({ next: "another default" }) })],
+  ["fields-typed-in-again-are-left-alone", [], kept({ fields: all({ next: "typed again" }) })],
+  [
+    "fields-that-come-after-eight-seconds-are-left-alone",
+    BACK,
+    kept({ fields: [field("text", { next: "too late" }), field("text", { next: "late" })] }),
+  ],
+  [
+    "fields-that-are-gone-or-something-else",
+    BACK,
+    kept({
+      fields: [
+        field("text", { next: "gone" }),
+        field("checkbox", { next: "something else" }),
+        field("text", { next: "something else" }),
+        field("text"),
+      ],
+    }),
+  ],
+  ["the-page-s-scroll", [], kept({ scroll: "down" })],
+  ["the-page-s-scroll-once-the-page-is-long-enough", [], kept({ scroll: "down and across", room: "grows" })],
+  ["the-page-s-scroll-at-the-end-of-eight-seconds", [], kept({ scroll: "down", room: "short" })],
+  [
+    "not-the-scroll-after-the-person-turned-the-wheel",
+    [],
+    kept({ scroll: "down", room: "grows", pane: "down", paneThen: "grows", touch: "wheel" }),
+  ],
+  ["the-scroll-that-was-back-before-a-key", [], kept({ scroll: "down", pane: "down", focus: "a button", touch: "keydown" })],
+  ["a-panel-s-scroll", [], kept({ pane: "down" })],
+  ["a-panel-s-scroll-once-it-is-shown", [], kept({ pane: "down and across", paneThen: "not yet" })],
+  ["a-panel-that-stops-two-pixels-short", [], kept({ pane: "down", paneThen: "snaps" })],
+  ["not-a-panel-s-scroll-after-a-touch", [], kept({ pane: "down", paneThen: "not yet", touch: "touchmove" })],
+  ["details-that-were-open", [], kept({ more: "open" })],
+  ["details-that-were-closed", [], kept({ more: "closed" })],
+  ["the-caret-in-the-search-field", [], kept({ focus: "the search field", scroll: "down" })],
+  ["the-focus-on-a-button-shown-later", [], kept({ focus: "a button", focusThen: "shown later" })],
+  ["the-focus-once-the-field-takes-it", [], kept({ focus: "the search field", focusThen: "takes later" })],
+  [
+    "not-the-focus-after-the-person-pressed-the-pointer",
+    [],
+    kept({ focus: "the search field", focusThen: "takes later", touch: "pointerdown" }),
+  ],
+  ["the-document-s-frame-keeps-its-own-focus", [], kept({ focus: "the frame" })],
+  ["no-focus-to-keep", [], kept({ focus: "the page", fields: [field("text")] })],
+  ["nothing-focused-at-all", BACK, kept({ focus: "nothing", fields: [field("text")] })],
+  [
+    "what-each-script-keeps",
+    BACK,
+    kept({ keeps: [keeps("a lot"), keeps("to the brim", "agent", false, true), keeps("a little", "board")] }),
+  ],
+  [
+    "a-full-storage-drops-the-largest",
+    BACK,
+    kept({ keeps: [keeps("a lot"), keeps("to the brim", "agent"), keeps("a little", "board")], storage: "tight" }),
+  ],
+  [
+    "a-full-storage-and-a-script-that-keeps-nothing",
+    BACK,
+    kept({ keeps: [keeps("nothing"), keeps("a lot", "agent"), keeps("to the brim", "board")], storage: "tight" }),
+  ],
+  [
+    "too-much-for-the-storage-even-so",
+    [],
+    kept({ fields: [field("text")], keeps: [keeps("to the brim"), keeps("to the brim", "agent")], storage: "tight" }),
+  ],
+  ["a-script-that-fails-to-keep", BACK, kept({ keeps: [keeps("throws"), keeps("a little", "agent")] })],
+  [
+    "a-script-that-asked-twice",
+    BACK,
+    kept({ keeps: [keeps("a little", "editor", false, true), keeps("a lot", "editor"), keeps("a little", "board", false, true)] }),
+  ],
+  ["no-storage-at-all", [], kept({ fields: [field("text")], keeps: [keeps("a little")], storage: "none" })],
+  [
+    "a-reload-by-hand-keeps-what-asked-for-it",
+    BACK,
+    kept({ leave: "by hand", fields: [field("text")], keeps: [keeps("a little", "editor", true), keeps("a little", "agent")] }),
+  ],
+  [
+    "kept-by-hand-is-for-a-reload-only",
+    [],
+    kept({ leave: "by hand", load: "navigate", fields: [field("text")], keeps: [keeps("a little", "editor", true)] }),
+  ],
+  ["a-reload-by-hand-of-a-page-that-keeps-nothing", [], kept({ leave: "by hand", fields: [field("text")], keeps: [keeps("a little")] })],
+  ["a-release-s-reload-is-put-back-however-the-page-loads", BACK, kept({ load: "navigate", fields: [field("text")] })],
 ]);

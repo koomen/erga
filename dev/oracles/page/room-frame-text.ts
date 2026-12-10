@@ -3,7 +3,8 @@
 // defined here: room-frame.ts plays these with its own.
 
 import * as Y from "yjs";
-import { files } from "../../../document/model/content.ts";
+import { anchorOf, anchorToJSON } from "../../../contracts/page/anchors.ts";
+import { authors, files } from "../../../document/model/content.ts";
 import { isMac } from "../../../shared/browser/app-keys.ts";
 import { CARRY, loadFrame, makeServerDoc, makeStage, PAGE, remote, textOf, type Timers } from "./room-frame-page.ts";
 import { flushMicrotasks } from "./room-helpers.ts";
@@ -20,6 +21,7 @@ export const TEXT_MODES = [
   "text-typing-reaches-the-room-once",
   "text-keys-while-the-page-loads-again",
   "text-files-go-in-at-the-caret",
+  "text-comments-and-their-keys",
 ] as const;
 export type TextMode = (typeof TEXT_MODES)[number];
 
@@ -65,6 +67,7 @@ export const TEXT_EXPECTED: Record<TextMode, Record<string, unknown>> = {
     focused: [1, 2, 2],
     undo: [true, true, true],
   },
+  "text-comments-and-their-keys": {},
   "text-files-go-in-at-the-caret": {
     inWord: [true, [[[["files/spec-2.pdf", null]], false]], 0],
     picture: [true, [[["images/drop.png", null]], false]],
@@ -265,6 +268,62 @@ async function play(mode: TextMode, timers: Timers): Promise<Record<string, unkn
       const late = [h().pickers.length, uploads().length, alerts().at(-1), h().frame()!.reloading];
       await s.word("view");
       return { inWord, picture, gone, pasted, menus, picked, inRoom, late };
+    }
+
+    if (mode === "text-comments-and-their-keys") {
+      const room = makeServerDoc("ep-t5", { [PAGE]: TEXT_HTML });
+      room.transact(() => {
+        authors(room).set("101", { user: "bob", name: "Bob", kind: "person", color: "#111111" });
+        authors(room).set("102", { user: "cy", name: "Cy, via their agent", kind: "agent", color: "#222222", via: "their agent" });
+      });
+      const port = await s.boot(room, "ep-t5");
+      const ops = () => told("erga-comment-op");
+      const thread = (id: string, by: string, word: string) => {
+        const from = at(word, textOf(room));
+        const anchor = anchorToJSON(anchorOf(files(room).get(PAGE)!, from, from + word.length)!);
+        return { id, quote: word, anchor, created_by: by, comments: [{ id: `${id}-1`, by, text: `On ${word}`, at: "2026-01-01T00:00:00Z" }] };
+      };
+      const cards = () =>
+        h()
+          .part("erga-comments")!
+          .querySelectorAll(".th")
+          .map((c) => c.querySelector(".nm")?.textContent);
+      s.say({
+        type: "erga-comment-op-answer",
+        id: ops()[0].id,
+        ok: true,
+        result: { threads: [thread("t1", "bob", "Hello"), thread("t2", "cy", "World"), thread("t3", "dee", "Title")] },
+      });
+      await flushMicrotasks(20);
+      h().flushRafs();
+      console.log("cards", JSON.stringify(cards()), h().part("erga-comments")!.querySelectorAll("*").map((e) => e.localName + "." + e.className).join(" "));
+      s.say({ type: "erga-comments", show: false });
+      h().flushRafs();
+      console.log("hidden", JSON.stringify(cards()));
+      s.say({ type: "erga-comments", show: true });
+      h().flushRafs();
+      console.log("shown", JSON.stringify(cards()));
+      port.deliver({ type: "text", data: `{"type":"other"}` });
+      const n1 = ops().length;
+      port.deliver({ type: "text", data: `{"type":"comments"}` });
+      console.log("ops", n1, ops().length, JSON.stringify(ops()));
+      // compose
+      h().caret(at("Hello"));
+      const k0 = h().key("m", { ...MOD, alt: true, code: "KeyM" });
+      h().flushRafs();
+      console.log("collapsed", k0.defaultPrevented, h().part("erga-controls", "note")?.textContent, h().part("erga-controls", "note")?.hidden, JSON.stringify(told("erga-comment-box")));
+      h().caret(at("Hello"), at("Hello") + 5);
+      const k1 = h().key("µ", { ...MOD, alt: true, code: "KeyM" });
+      h().flushRafs();
+      console.log("compose", k1.defaultPrevented, JSON.stringify(told("erga-comment-box")));
+      const k2 = h().key("Escape");
+      h().flushRafs();
+      console.log("esc1", k2.defaultPrevented, JSON.stringify(told("erga-comment-box").at(-1)), h().doc.body.getAttribute("contenteditable"), h().doc.getSelection().rangeCount);
+      const k3 = h().key("Escape");
+      h().flushRafs();
+      console.log("esc2", k3.defaultPrevented, h().doc.body.getAttribute("contenteditable"), h().doc.getSelection().rangeCount);
+      await s.word("view");
+      return {};
     }
 
     // The page can't show a change in place (a script came): it loads again. The keys typed from then on are the

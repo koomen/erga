@@ -175,8 +175,6 @@ defineOracle({
       name: "real",
       kind: "real",
       drive: async (h: VersionsWindowHistory, observe) => {
-        const __t0 = performance.now();
-        process.stderr.write(`DBG start ${JSON.stringify(h)}\n`);
         const result = await withPagesLock(async () => {
           const bad: string[] = [];
           const check: Check = (cond, msg) => {
@@ -712,7 +710,6 @@ defineOracle({
           }
         });
         observe("window", result);
-        process.stderr.write(`DBG end ${Math.round(performance.now() - __t0)}ms\n`);
       },
     },
   ],

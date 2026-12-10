@@ -7,7 +7,8 @@ import type { Live } from "../../../client/live/client.ts";
 import { mountLive } from "../../../client/live/live.ts";
 import { FakeElement, type FakeDocument, type LiveHarness, withLiveEnv } from "./live-dom-harness.ts";
 
-const jsonRes = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+const jsonRes = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
 /** A stylesheet's element: its address is its attribute, and a copy of it is one more. */
 class Sheet extends FakeElement {
@@ -102,10 +103,13 @@ export function asksModel(h: Asks) {
   else if (by.what == "shown") {
     if (by.hiddenMs > 30_000) asks.push({ at, strong: false });
   } else if (by.what == "connection") {
-    if (by.was == "down" && by.now == "up") asks.push({ at, strong: true }, { at: at + 10_000, strong: false }, { at: at + 60_000, strong: false });
+    if (by.was == "down" && by.now == "up")
+      asks.push({ at, strong: true }, { at: at + 10_000, strong: false }, { at: at + 60_000, strong: false });
   } else {
     const failed =
-      typeof by.answer == "number" ? by.answer >= 500 || ((by.answer == 400 || by.answer == 404) && by.to != "page") : by.answer == "TypeError";
+      typeof by.answer == "number"
+        ? by.answer >= 500 || ((by.answer == 400 || by.answer == 404) && by.to != "page")
+        : by.answer == "TypeError";
     if (failed) asks.push({ at, strong: true });
     signedOut = by.answer == 401 && by.to != "elsewhere" && !by.token && !by.omit && h.signedIn;
     gave = typeof by.answer == "number" ? "the answer" : "the error";
@@ -147,7 +151,8 @@ export function asksModel(h: Asks) {
 }
 
 function requestOf(by: Extract<Asks["by"], { what: "request" }>): [RequestInfo | URL, RequestInit | undefined] {
-  const url = by.to == "elsewhere" ? "https://other.example.com/api/item" : `https://app.example.com${by.to == "api" ? "/api/item" : "/docs/item"}`;
+  const url =
+    by.to == "elsewhere" ? "https://other.example.com/api/item" : `https://app.example.com${by.to == "api" ? "/api/item" : "/docs/item"}`;
   const headers = by.token ? { Authorization: "Bearer token" } : undefined;
   if (by.as == "request") {
     const req = new Request(url, { headers });
@@ -278,8 +283,10 @@ export type Said = typeof SaidSchema.Type;
 
 type Note = { text: string; role: string | null; clickable: boolean };
 const SAID_URL = "https://app.example.com/docs/42?tab=edit#sec";
-const noteOf = (name: string, note: Said["steps"][number]["note"]) => (note == "its own" ? `${name}: edits sync later` : note == "silent" ? null : undefined);
-const signedOutAfter = (h: Said) => (h.signedOut == "never" ? -1 : h.signedOut == "midway" ? Math.floor((h.steps.length - 1) / 2) : h.steps.length - 1);
+const noteOf = (name: string, note: Said["steps"][number]["note"]) =>
+  note == "its own" ? `${name}: edits sync later` : note == "silent" ? null : undefined;
+const signedOutAfter = (h: Said) =>
+  h.signedOut == "never" ? -1 : h.signedOut == "midway" ? Math.floor((h.steps.length - 1) / 2) : h.steps.length - 1;
 
 /**
  * One line in the corner while a connection that was up is down: after 4 s, at once when the browser is offline; at
@@ -362,7 +369,9 @@ export async function saidDrive(h: Said): Promise<ReturnType<typeof saidModel>> 
       const look = (): Note | null => {
         const n = corner();
         const a = n?.querySelector("a");
-        return n ? { text: n.textContent + (a?.textContent ?? ""), role: n.getAttribute("role"), clickable: n.style.pointerEvents == "auto" } : null;
+        return n
+          ? { text: n.textContent + (a?.textContent ?? ""), role: n.getAttribute("role"), clickable: n.style.pointerEvents == "auto" }
+          : null;
       };
       const seen: (Note | null)[] = [];
       for (const [i, s] of h.steps.entries()) {
@@ -408,10 +417,85 @@ const request = (over: Partial<Extract<Asks["by"], { what: "request" }>>): Asks[
 const named = <H>(prefix: string, list: readonly [string, readonly string[], H][]) =>
   list.map(([name, enters, history]) => ({ name: `${prefix}-${name}`, enters, history }));
 
+const down = (was: "new" | "up" | "down" | "gone", now: "up" | "down" | "gone" | "left"): Asks["by"] => ({ what: "connection", was, now });
+const RELOADS = ["live:asked-and-reloaded"];
+
 export const asksFixed = named<Asks>("asks", [
   ["a-new-stylesheet-alone-is-taken-in-place", ["live:asked-and-restyled"], asks({ what: "poll", every: "minute" }, { style: true })],
-  ["a-new-script-reloads-the-page", ["live:asked-and-reloaded"], asks({ what: "poll", every: "knob" }, { main: true })],
-  ["its-own-request-answered-401-signs-it-out", ["live:signed-out"], asks(request({}))],
+  ["a-new-script-reloads-the-page", RELOADS, asks({ what: "poll", every: "knob" }, { main: true })],
+  ["a-stylesheet-and-a-script-reload-it", RELOADS, asks({ what: "poll", every: "minute" }, { style: true, main: true })],
+  [
+    "the-deploy-rolls-out-between-two-polls",
+    ["live:asked-and-restyled"],
+    asks({ what: "poll", every: "knob" }, { style: true }, { answers: "old first" }),
+  ],
+  ["the-minute-asks-for-the-page-only-of-another-release", RELOADS, asks({ what: "poll", every: "minute" }, { page: true })],
+  ["the-minute-leaves-the-page-of-the-same-release", [], asks({ what: "poll", every: "minute" }, { page: true, version: false })],
+  ["an-answer-that-fails-changes-nothing", [], asks({ what: "poll", every: "minute" }, { main: true }, { answers: "error" })],
+  ["shown-after-more-than-half-a-minute", RELOADS, asks({ what: "shown", hiddenMs: 30_001 }, { frame: true })],
+  ["shown-after-half-a-minute", [], asks({ what: "shown", hiddenMs: 30_000 }, { main: true })],
+  ["a-connection-back-up-asks-again-later", RELOADS, asks(down("down", "up"), { main: true }, { answers: "old first" })],
+  ["a-connection-back-up-asks-for-the-page-too", RELOADS, asks(down("down", "up"), { page: true, version: false })],
+  ["a-connection-back-up-to-a-server-that-fails", [], asks(down("down", "up"), { main: true }, { answers: "error" })],
+  ...(
+    [
+      ["new", "up"],
+      ["up", "down"],
+      ["up", "up"],
+      ["down", "down"],
+      ["down", "gone"],
+      ["down", "left"],
+      ["gone", "up"],
+    ] as const
+  ).map(([was, now]): [string, string[], Asks] => [
+    `a-connection-${was}-then-${now}-is-no-reason`,
+    [],
+    asks(down(was, now), { main: true }),
+  ]),
+  ...(
+    [
+      ["api", "request", 404, true],
+      ["api", "url", 400, true],
+      ["api", "text", 404, true],
+      ["elsewhere", "text", 404, true],
+      ["page", "text", 404, false],
+      ["page", "url", 400, false],
+      ["page", "request", 404, false],
+      ["page", "text", 500, true],
+      ["elsewhere", "url", 502, true],
+      ["api", "request", 200, false],
+      ["api", "text", "TypeError", true],
+      ["api", "url", "AbortError", false],
+      ["api", "request", "TimeoutError", false],
+    ] as const
+  ).map(([to, as, answer, failed]): [string, string[], Asks] => [
+    `a-request-${as}-to-${to}-answered-${answer}`,
+    failed ? RELOADS : [],
+    asks(request({ to, as, answer }), { main: true }),
+  ]),
+  ["a-failed-request-asks-for-the-page-too", RELOADS, asks(request({ answer: 502 }), { page: true, version: false })],
+  ["a-page-that-names-no-inline-code-is-not-asked-for", [], asks(request({ answer: 502 }), { page: true }, { meta: false })],
+  ...(
+    [
+      [{}, true],
+      [{ as: "url" }, true],
+      [{ as: "request" }, true],
+      [{ to: "page" }, true],
+      [{ token: true }, false],
+      [{ as: "url", token: true }, false],
+      [{ as: "request", token: true }, false],
+      [{ omit: true }, false],
+      [{ as: "request", omit: true }, false],
+      [{ to: "elsewhere" }, false],
+      [{ to: "elsewhere", as: "request" }, false],
+      [{ to: "elsewhere", as: "url" }, false],
+    ] as const
+  ).map(([over, out], i): [string, string[], Asks] => [
+    `a-401-${i}-${out ? "signs-the-page-out" : "is-not-the-page-s-own"}`,
+    out ? ["live:signed-out"] : [],
+    asks(request(over)),
+  ]),
+  ["a-401-to-a-page-made-for-nobody", [], asks(request({}), {}, { signedIn: false })],
 ]);
 
 const step = (after: Said["steps"][number]["after"], what: Said["steps"][number]["what"], rest: Partial<Said["steps"][number]> = {}) => ({
@@ -421,6 +505,32 @@ const step = (after: Said["steps"][number]["after"], what: Said["steps"][number]
   note: "the usual" as const,
   ...rest,
 });
+const said = (steps: Said["steps"], signedOut: Said["signedOut"] = "never"): Said => ({ kind: "said", steps, signedOut });
+const NOTE = ["live:note"];
+const own = { note: "its own" } as const;
+const events = { name: "events" } as const;
+
 export const saidFixed = named<Said>("said", [
-  ["a-connection-down-for-four-seconds", ["live:note"], { kind: "said", signedOut: "never", steps: [step(0, "down"), step(3999, "online"), step(1000, "online"), step(1000, "up")] }],
+  ["down-for-four-seconds", NOTE, said([step(0, "down"), step(3999, "online"), step(1000, "online"), step(1000, "up")])],
+  ["down-for-exactly-four-seconds", NOTE, said([step(0, "down"), step(4000, "online")])],
+  ["told-twice-that-it-is-down", NOTE, said([step(0, "down"), step(3999, "down"), step(1000, "online")])],
+  ["offline-says-so-at-once", NOTE, said([step(0, "down"), step(0, "offline"), step(1000, "online"), step(0, "up")])],
+  ["down-while-offline", NOTE, said([step(0, "offline"), step(0, "down", own), step(1000, "left")])],
+  ["gone-says-so-at-once-and-stays", NOTE, said([step(0, "gone", own), step(6000, "online"), step(1000, "left")])],
+  [
+    "gone-counts-before-down",
+    NOTE,
+    said([step(0, "down", own), step(0, "gone", events), step(1000, "left", events), step(4000, "online")]),
+  ],
+  ["a-silent-connection-says-nothing", [], said([step(0, "down", { note: "silent" }), step(6000, "online")])],
+  ["up-then-down-says-its-own-words", NOTE, said([step(0, "up"), step(1000, "down", own), step(4000, "online"), step(0, "up")])],
+  [
+    "the-first-with-words-of-its-own-speaks",
+    NOTE,
+    said([step(0, "down"), step(1000, "down", { ...events, ...own }), step(4000, "up"), step(1000, "online")]),
+  ],
+  ["down-after-gone-was-never-up", NOTE, said([step(0, "gone"), step(0, "down"), step(6000, "online")])],
+  ["up-all-along", [], said([step(0, "up"), step(6000, "up", events), step(6000, "online")])],
+  ["signed-out-while-all-is-up", NOTE, said([step(0, "up")], "at the end")],
+  ["signed-out-under-a-note", NOTE, said([step(0, "down", own), step(4000, "online"), step(1000, "up"), step(1000, "down")], "midway")],
 ]);

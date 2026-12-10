@@ -668,6 +668,7 @@ export interface SimEvent {
 
 class NoopObserver {
   observe(): void {}
+  unobserve(): void {}
   disconnect(): void {}
   takeRecords(): unknown[] {
     return [];

@@ -572,10 +572,8 @@ async function runD1(c: D1Case): Promise<D1Obs> {
   const root = { login: "root", admin: true };
   const isLocalDev = !!c.devLogin.trim();
   const isLockedSignIn = dir.config.isLocked("sign_in_days");
-  const isLockedRecheck = dir.config.isLocked("sign_in_recheck_hours");
-  const recheckVal = await dir.config.get("sign_in_recheck_hours");
-  // A front's own session is the re-check: the setting shows its hours, and Erga keeps no re-check of its own.
-  const recheckKept = await dir.recheck.oldest();
+  // (A front's session, 24 hours here, is how long a sign-in lasts: it wins over SERVER_CONFIG's 7 days.)
+  const signInDays = await dir.config.get("sign_in_days");
   const pubDefault = await dir.config.get("public_sharing");
   const credList = await dir.credentials.list(root);
   const hasFallback = credList.find((x) => x.env === "ANTHROPIC_API_KEY")?.fallback ?? false;
@@ -587,8 +585,7 @@ async function runD1(c: D1Case): Promise<D1Obs> {
   const directoryMemoAndConfigOk =
     memoOk &&
     isLockedSignIn &&
-    isLockedRecheck === c.hasAlbSso &&
-    (!c.hasAlbSso || (recheckVal === 24 && recheckKept === null)) &&
+    signInDays === (c.hasAlbSso ? 1 : 7) &&
     pubDefault === isLocalDev &&
     hasFallback === !!c.fallbackKey.trim() &&
     othersFallback.length === 3 &&
@@ -736,7 +733,7 @@ defineOracle({
   law: {
     id: "worker-core-d1-directory-and-grants-invariants",
     statement:
-      "sqlOn counts all/run/batch under tallied('db'), logs slow queries >=500 ms (summing batch duration and taking max attempts >=1, even on throws); secretsKey trims SECRETS_KEY else falls back to local:<SESSION_SECRET> only when both ERGA_LINK_SECRET and DEV_LOGIN are set; directoryOf memoizes per DB, locks SERVER_CONFIG and SSO frontSession hours, applies DEV_LOGIN bootstrap/local/defaults, pushes non-empty permissions to documentOf and none for a removed document, publishes news to the hub named news, checks trimmed fallback keys, lets a share go to a stranger only in local development, checks a new API key with its provider (the dev stand-in only with DEV_LOGIN), keeps no re-check of its own behind a front, and ends kept public views when public_sharing or anyone_sign_in changes, and for no other setting; grantsOf evicts lowercased AGENTS DO on grant revocation.",
+      "sqlOn counts all/run/batch under tallied('db'), logs slow queries >=500 ms (summing batch duration and taking max attempts >=1, even on throws); secretsKey trims SECRETS_KEY else falls back to local:<SESSION_SECRET> only when both ERGA_LINK_SECRET and DEV_LOGIN are set; directoryOf memoizes per DB, locks SERVER_CONFIG and, over it, sign_in_days to the days of a front's session (SSO), applies DEV_LOGIN bootstrap/local/defaults, pushes non-empty permissions to documentOf and none for a removed document, publishes news to the hub named news, checks trimmed fallback keys, lets a share go to a stranger only in local development, checks a new API key with its provider (the dev stand-in only with DEV_LOGIN), and ends kept public views when public_sharing or anyone_sign_in changes, and for no other setting; grantsOf evicts lowercased AGENTS DO on grant revocation.",
     authority: "worker/d1.ts",
   },
   arbitrary: Arbitrary.schema(D1CaseSchema),
