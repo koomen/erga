@@ -701,7 +701,26 @@ export async function liveChecks(host: string, o: { browsers: string[]; only: st
   if (unknown.length) throw new Error(`No such check: ${unknown.join(", ")} (${CHECKS.join(", ")}).`);
   const erga = dir ?? ergaDir(ROOT);
   const liveSlot = await takeSlot({ dir: erga, kind: "live", limit: 3, what: `bun erga live ${host}`, log: console.log });
-  let waitedMs = liveSlot.waitedMs;
+  // One round at a time on a server: two at once put back each other's changed settings (reader-recheck.ts's open
+  // sign-in, pendingRestore in the shared .erga/live file) and sign each other's people out.
+  const SERVER_WAIT_MS = 15 * 60_000;
+  const serverTurn = await takeSlot({
+    dir: erga,
+    kind: `live-${host}`,
+    limit: 1,
+    what: `bun erga live ${host}`,
+    log: () => console.log(`waiting for the other round of bun erga live ${host} to end: two at once undo each other's settings`),
+    maxWaitMs: SERVER_WAIT_MS,
+  }).catch((e) => {
+    liveSlot.free();
+    throw e;
+  });
+  if (serverTurn.waitedMs >= SERVER_WAIT_MS) {
+    serverTurn.free();
+    liveSlot.free();
+    throw new Error(`Another round of bun erga live ${host} still runs after ${SERVER_WAIT_MS / 60_000} min: this one stops.`);
+  }
+  let waitedMs = liveSlot.waitedMs + serverTurn.waitedMs;
   let t0 = Date.now();
   let started = new Date(t0).toISOString();
   let load1mStart = Math.round(loadavg()[0] * 100) / 100;
@@ -842,6 +861,7 @@ export async function liveChecks(host: string, o: { browsers: string[]; only: st
     });
     return failed + run.tokens.length;
   } finally {
+    serverTurn.free();
     liveSlot.free();
   }
 }

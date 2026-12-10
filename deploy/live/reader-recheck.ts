@@ -13,7 +13,31 @@ import type { FrameCheckDeps, FrameCheckOk } from "./frames.ts";
 import type { Live } from "./setup.ts";
 
 const BOUND_MS = 20_000;
+/**
+ * How long Dee may still be refused once open sign-in is on: each isolate of the server may remember a setting for
+ * 10 s (server/directory/settings.ts, REMEMBER_MS), so a share or a sign-in right after the change can meet the old one.
+ */
+const SEEN_MS = 15_000;
 const fail = (note: string): FrameCheckOk => ({ ok: false, note });
+/** `act` again while the server refuses Dee as one who may not come in (yet); any other error is thrown. */
+async function whileRefused<T>(c: FrameCheckDeps, refused: RegExp, act: () => Promise<T>): Promise<T> {
+  let last: unknown = null;
+  const done = await c.until(
+    () =>
+      act().then(
+        (value) => ({ value }),
+        (e: unknown) => {
+          if (!refused.test(String(e))) return { error: e };
+          last = e;
+          return null;
+        }
+      ),
+    SEEN_MS
+  );
+  if (!done) throw last;
+  if ("error" in done) throw done.error;
+  return done.value;
+}
 
 type Pending = Live["pendingRestore"] | null;
 
@@ -46,8 +70,9 @@ export async function checkReaderRecheck(c: FrameCheckDeps & { remember: (p: Pen
     const d = await c.newDoc("reader-recheck");
     context = await c.fresh();
     if (before != "anyone") await c.tool("set_access", { action: "sign_in", rule: "anyone" });
-    await c.tool("share_document", { document: d.id, login: "dee", role: "viewer" });
-    const { page } = await c.signIn(context, "dee", "/documents");
+    // (Until the server sees that anyone may sign in: the isolate that answers may still remember the old rule.)
+    await whileRefused(c, /doesn't have access/, () => c.tool("share_document", { document: d.id, login: "dee", role: "viewer" }));
+    const { page } = await whileRefused(c, /sign-in ended at/, () => c.signIn(context!, "dee", "/documents"));
     /** The document's socket of Dee's tab (a viewer's watcher: client/viewer/live.ts), and when it first closed. */
     let closedAt = 0;
     page.on("websocket", (ws) => {

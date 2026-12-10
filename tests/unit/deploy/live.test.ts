@@ -823,6 +823,7 @@ test("live page trace records main-doc status, pending nav, request failures, pa
 test("reader-recheck keeps the sign-in rule's first value in the instance's file before it changes it, and a round puts back what a killed one left", async () => {
   const { checkReaderRecheck, restorePending } = await import("../../../deploy/live/reader-recheck.ts");
   const { loadLive, setPending } = await import("../../../deploy/live/setup.ts");
+  const { until } = await import("../../../deploy/live/session.ts");
   const dir = mkdtempSync(join(tmpdir(), "erga-live-pending-"));
   const host = "staging.example.com";
   mkdirSync(join(dir, "live"));
@@ -842,6 +843,7 @@ test("reader-recheck keeps the sign-in rule's first value in the instance's file
       },
       newDoc: async () => ({ address: "/d/x/", id: "x", marker: "m" }),
       fresh: async () => ({ close: async () => {} }),
+      until,
       signIn: async () => {
         throw new Error("dee can't sign in");
       },
@@ -877,6 +879,44 @@ test("reader-recheck keeps the sign-in rule's first value in the instance's file
     )
   ).rejects.toThrow("down");
   expect(loadLive(host, dir)?.pendingRestore).toEqual({ signIn: "anyone" });
+
+  // Each isolate of the server may remember open sign-in as off for 10 s after it goes on (staging, 13:07Z: share_document
+  // 403): the check asks again while the server still says Dee has no access, and signs her in again while it refuses her.
+  remember(null);
+  calls.length = 0;
+  let shares = 0,
+    signIns = 0;
+  const remembering = {
+    ...deps(false),
+    tool: async (name: string, args: Record<string, unknown>) => {
+      if (name == "people") return { signIn: "group" };
+      calls.push(`${name}:${args.rule}`);
+      if (name == "share_document" && ++shares < 3) throw new Error("share_document: 403 dee doesn't have access to this Erga server yet.");
+      return {};
+    },
+    signIn: async () => {
+      if (++signIns < 2) throw new Error("dee's sign-in ended at https://staging.example.com/auth/refused");
+      throw new Error("dee can't sign in");
+    },
+  } as unknown as Parameters<typeof checkReaderRecheck>[0];
+  await expect(checkReaderRecheck(remembering)).rejects.toThrow("dee can't sign in");
+  expect([calls, signIns]).toEqual([
+    ["set_access:anyone", "share_document:undefined", "share_document:undefined", "share_document:undefined", "set_access:group"],
+    2,
+  ]);
+  // Another refusal is not waited out.
+  calls.length = 0;
+  const refused = {
+    ...remembering,
+    tool: async (name: string, args: Record<string, unknown>) => {
+      if (name == "people") return { signIn: "group" };
+      calls.push(`${name}:${args.rule}`);
+      if (name == "share_document") throw new Error("share_document: 404 No such document");
+      return {};
+    },
+  } as unknown as Parameters<typeof checkReaderRecheck>[0];
+  await expect(checkReaderRecheck(refused)).rejects.toThrow("404 No such document");
+  expect(calls).toEqual(["set_access:anyone", "share_document:undefined", "set_access:group"]);
 });
 
 test("a goto the browser aborts before any answer (Firefox's NS_ERROR_ABORT) is tried once more, and the check's line says so", async () => {
