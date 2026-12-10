@@ -598,7 +598,8 @@ export function pauseHeavyJobs(o: {
       rootCommands.push(`${r.pid}:${r.args.slice(0, 100)}`);
     }
     if (newRoots.length) {
-      const desc = newRoots.map((r) => `${r.pid} (${r.args.slice(0, 80)})`).join(", ");
+      // A root with no parent (pid 1) may be what a run that ended left behind: it is named, to be found and stopped.
+      const desc = newRoots.map((r) => `${r.pid} (${r.args.slice(0, 80)})${r.ppid == 1 ? " [no parent: left behind?]" : ""}`).join(", ");
       o.log(`NOTE  Paused ${fresh.length} unslotted heavy process(es) during gate: ${desc}`);
     }
   };

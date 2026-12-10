@@ -308,7 +308,43 @@ test("pauseHeavyJobs pauses initial and mid-gate heavy jobs and resumes every PI
   guard.resume(); // idempotent
   expect(events).toEqual(["mark:9003:bun erga test: a branch", "SIGSTOP:9003", "SIGCONT:9001", "SIGCONT:9002", "SIGCONT:9003"]);
   expect(logs.some((l) => l.includes("Paused 2 unslotted heavy"))).toBe(true);
+  // A root with no parent is named as one: it may be a run's leftover (a stand-in alive 1.5 h, 2026-12-10).
+  expect(logs.find((l) => l.includes("Paused 2 unslotted heavy"))).toContain(
+    "9001 (bun dev/oracles/gaps.ts --oracle a.oracle.test.ts) [no parent: left behind?]"
+  );
   expect(logs.some((l) => l.includes("Resumed 3 paused heavy"))).toBe(true);
+});
+
+/**
+ * The stand-in heavy run of the next tests: a bun that ticks until it is killed. Trap: its argv names gaps.ts, so every
+ * gate pauses it; a run of these tests that was cut short (killed, past its time limit) left one alive for 1.5 h
+ * (2026-12-10). It ends by itself when its parent is gone (an orphan's parent is pid 1), and after 20 s whatever happens.
+ */
+const STAND_IN =
+  'console.log("up"); setInterval(() => { if (process.ppid == 1) process.exit(); console.log("tick"); }, 30); setTimeout(() => process.exit(), 20_000);';
+
+test("the stand-in run ends by itself when the test that started it is gone", async () => {
+  if (process.platform == "win32") return;
+  // A parent that starts the stand-in and is gone at once, as a test run that was killed.
+  const parent = Bun.spawnSync(["sh", "-c", `bun -e '${STAND_IN}' -- dev/oracles/gaps.ts >/dev/null 2>&1 </dev/null & echo $!`], {
+    stdout: "pipe",
+    stderr: "ignore",
+  });
+  const pid = Number(parent.stdout.toString().trim());
+  expect(pid).toBeGreaterThan(1);
+  const alive = () => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const deadline = Date.now() + 3000;
+  while (alive() && Date.now() < deadline) await Bun.sleep(20);
+  const left = alive();
+  if (left) process.kill(pid, "SIGKILL");
+  expect(left).toBe(false);
 });
 
 test("pauseHeavyJobs really SIGSTOPs and SIGCONT-resumes a live subprocess without stranding it, and the run says it was paused", async () => {
@@ -317,10 +353,11 @@ test("pauseHeavyJobs really SIGSTOPs and SIGCONT-resumes a live subprocess witho
   // Spawn a real benign bun subprocess whose argv matches a test command (sleeps until signaled to exit).
   // It loads the unit tests' preload that tells a paused run (tests/helpers/paused-note.ts).
   const preload = join(import.meta.dirname, "../../helpers/paused-note.ts");
-  const child = Bun.spawn(
-    ["bun", "--preload", preload, "-e", 'console.log("up"); setInterval(() => console.log("tick"), 30);', "--", "dev/oracles/gaps.ts"],
-    { stdin: "ignore", stdout: "pipe", stderr: "pipe" }
-  );
+  const child = Bun.spawn(["bun", "--preload", preload, "-e", STAND_IN, "--", "dev/oracles/gaps.ts"], {
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+  });
   try {
     const reader = child.stdout.getReader();
     const first = await reader.read();
