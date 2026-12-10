@@ -3,7 +3,9 @@
 //   - client/live/client.ts & client/live/restore.ts (real-only)
 //   - client/live/live.ts (./live-runtime.ts)
 //
-// Below the standard: 52% of the faults planted in client/live/restore.ts are caught (30 of 57).
+// Survivors: 55 of the 57 faults that gaps.ts plants in client/live/restore.ts are caught.
+//   - text joined with `+` (1): the tool's fault changes only a sum of numbers, so it runs as written.
+//   - `if (!raw)` never taken (1): JSON.parse of nothing gives null and of "" throws; both are refused the same way.
 
 import { Arbitrary, Schema } from "effect";
 import { backoff, live, transient, type Live } from "../../../client/live/client.ts";
@@ -366,6 +368,7 @@ const keptAsWritten: Kept = {
   leaves: false,
   next: { after: 200, nav: "reload" },
 };
+const aPage = (kept: Kept): LiveClientHistory => ({ attempt: 0, status: 200, errName: "Error", hasLive: true, restoreKey: "editor", kept });
 
 defineOracle<LiveClientHistory, LiveClientHistory, ReturnType<typeof keptModel>>({
   id: "client.live.client-and-restore",
@@ -394,38 +397,17 @@ defineOracle<LiveClientHistory, LiveClientHistory, ReturnType<typeof keptModel>>
       {
         name: "kept-by-hand-comes-back-on-a-reload-only",
         enters: ["ignored", "restored"],
-        history: {
-          attempt: 0,
-          status: 200,
-          errName: "Error",
-          hasLive: true,
-          restoreKey: "editor",
-          kept: { ...keptAsWritten, hand: true, nav: "navigate", next: { after: 200, nav: "reload" } },
-        },
+        history: aPage({ ...keptAsWritten, hand: true, nav: "navigate", next: { after: 200, nav: "reload" } }),
       },
       {
         name: "the-page-keeps-its-answer-while-it-keeps-anew",
         enters: ["restored", "ignored"],
-        history: {
-          attempt: 0,
-          status: 200,
-          errName: "Error",
-          hasLive: true,
-          restoreKey: "editor",
-          kept: { ...keptAsWritten, age: 60_000, leaves: true, next: { after: 200, nav: "navigate" } },
-        },
+        history: aPage({ ...keptAsWritten, age: 60_000, leaves: true, next: { after: 200, nav: "navigate" } }),
       },
       ...(["broken", "null", "no-time", "no-address", "no-keep", "keep-list", "keep-text"] as const).map((entry) => ({
         name: `an-entry-that-is-not-whole-is-ignored-${entry}`,
         enters: ["ignored"],
-        history: {
-          attempt: 0,
-          status: 200,
-          errName: "Error" as const,
-          hasLive: true,
-          restoreKey: "editor" as const,
-          kept: { ...keptAsWritten, entry },
-        },
+        history: aPage({ ...keptAsWritten, entry }),
       })),
       ...(
         [
@@ -444,14 +426,7 @@ defineOracle<LiveClientHistory, LiveClientHistory, ReturnType<typeof keptModel>>
       ).map((change, i) => ({
         name: `kept-elsewhere-or-at-another-time-${i}`,
         enters: [],
-        history: {
-          attempt: 0,
-          status: 200,
-          errName: "Error" as const,
-          hasLive: true,
-          restoreKey: "editor" as const,
-          kept: { ...keptAsWritten, ...change },
-        },
+        history: aPage({ ...keptAsWritten, ...change }),
       })),
     ],
   },

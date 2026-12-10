@@ -1,22 +1,24 @@
 // Erga Oracle for the page's side of the room (`page-runtime/room/collab.ts`). One law over random sessions (a model
 // of two paragraphs and their clocks), random presence, and scripts of the socket's phases and the calls at a reload.
 //
-// Survivors: 466 of the 557 faults that gaps.ts plants in collab.ts are caught.
+// Survivors: 473 of the 563 faults that gaps.ts plants in collab.ts are caught.
 //   - Names and texts (11): an origin's name, an error's or a warning's words. An origin is compared only with itself.
 //   - A return of nothing (5), undefined for null or "" (9): no caller reads the result; the room always names its
 //     history; `== null`, `> 0` and keepReplica take either (with no kept vector its first write is the whole state).
-//   - Guards that hold already (21): a socket let go has no handlers or is closed, so there is none outside the open
+//   - Guards that hold already (22): a socket let go has no handlers or is closed, so there is none outside the open
 //     phase, and the pinger stops with it; the start's hello names its state's history; the files hold only texts,
 //     each with its key; two seats never share a client; `local` is compared, not read; `answered` is set at each
-//     open; a settled wait ignores its listener; what a guard skips throws or returns the same a line later.
+//     open; a settled wait ignores its listener; with no name readKept finds nothing; what a guard skips throws or
+//     returns the same a line later.
 //   - The base's bookkeeping (21): without keep nothing is stored; a base text written again or an empty patch
 //     stores the same; a write asked late is asked again at the next edit; a tab is ready before its first pause.
-//   - Not reached, or the same end (14): one tab and one page (no second claim; no file without a base, or gone
-//     from a new history), a kept hello of another history, a start that answers while a second socket is on its
-//     way, a question to the room with no socket or before the start is in, activate by a tab that has not joined
-//     or has no presence, the default WebSocket, stale() without stop (the next page hides this one: it is written).
-//   - The page made anew, lines 703 and 705 (4): what the editor is given there is reported as a fault, not held.
-//   - A stamp with an edit that also inserts (2): the room names the same person for it.
+//   - A stamp too many (5): adopt's when it changed nothing or also inserted (`deleted` begun as true, which
+//     gaps.ts shows at line 318; line 330), push's with an insert (line 731). It names the same person again.
+//   - Not reached, or the same end (9): a kept text equal to its base (no change comes of it) and a kept file
+//     without a base (line 324), a kept hello of another history, a question to the room with no socket or before
+//     the start is in, activate by a tab that has not joined or has no presence, the default WebSocket, stale()
+//     without stop (the page loads again, and its pagehide writes the same).
+//   - The page made anew, lines 711 and 713 (4): what the editor is given there is reported as a fault, not held.
 //   - The timer cleared on a phase change (4): one that fires outside backoff does nothing (socket-phase.ts).
 
 import { ChangeSet, Text } from "@codemirror/state";
@@ -75,12 +77,11 @@ const SessionSchema = Schema.Struct({
       // The browser loses its network, or only this socket closes.
       Schema.Struct({ op: Schema.Literal("drop"), how: Schema.Literals(["offline", "close"]) }),
       // back: the network returns. store: the room writes its files. reset: it loses its history. pause: the typing pauses,
-      // and the tab writes what waits. (It pauses before a reset or a return too: a tab that hears its history is stale
-      // never writes the base that waits, and a word that it deleted comes back. Reported, not held.)
+      // and the tab writes what waits.
       Schema.Struct({ op: Schema.Literals(["back", "store", "reset", "pause"]) }),
       // The page loads again. held: with what the page before held. start: its answer comes before the socket's, after
-      // it, or there is none.
-      Schema.Struct({ op: Schema.Literal("reload"), held: Schema.Boolean, start: Schema.Literals(["first", "last", "none"]) }),
+      // it, later still (offline: when the socket has failed and its next try is on its way), or there is none.
+      Schema.Struct({ op: Schema.Literal("reload"), held: Schema.Boolean, start: Schema.Literals(["first", "last", "late", "none"]) }),
     ])
   ).check(Schema.isMaxLength(12)),
 });
@@ -113,7 +114,9 @@ function sessionModel(h: Session) {
     net = true,
     up = false,
     live = false,
-    keeping = false;
+    keeping = false,
+    // The socket on its way was made before the replica held a history: it names none, so no room refuses it.
+    blind = false;
   // The clocks of the room, its files and the tab; of the files as the tab heard, and of its base; its updates that wait.
   let at: Vec = {},
     filed: Vec = {},
@@ -153,6 +156,7 @@ function sessionModel(h: Session) {
   };
   const connect = () => {
     up = true;
+    blind = false;
     said.push("up");
     heard = both(heard, filed);
     settle();
@@ -175,11 +179,12 @@ function sessionModel(h: Session) {
     waits.push({ [`t${tabs}`]: 1 });
     tabAt = { ...tabAt, [`t${tabs}`]: 1 };
   };
-  const boot = (o: { held: boolean }) => {
+  const boot = (o: { held: boolean; start?: string }) => {
     const held = o.held ? { gen: tabGen, at: tabAt } : null,
       k = h.keep ? kept : null;
     tabs++;
     up = live = false;
+    blind = !net && o.start == "late";
     waits = [];
     heard = tabAt = {};
     baseAt = null;
@@ -201,18 +206,11 @@ function sessionModel(h: Session) {
       take(held.at, false);
       if (up) at = both(at, tabAt);
     }
-    // (After a replica went into a new history, the room writes its files and the tab its base. Else a second loss of
-    // the history brings back a word that the replica only deleted: adopt's update names no clock then, and the base
-    // takes it before the files do. Reported, not held here.)
-    if (net && k && k.gen != gen) {
-      heard = filed = at;
-      settle();
-      flush();
-    }
   };
+  /** The tab hears that its history is lost: it writes what waits (the replica and the base), and the page loads again. */
   const stale = () => {
     said.push("stale");
-    if (keeping) kept = { ...kept!, at: tabAt };
+    flush();
     keeping = false;
     boot({ held: false });
   };
@@ -243,10 +241,10 @@ function sessionModel(h: Session) {
       up = false;
     } else if (o.op == "back") {
       net = true;
-      flush();
       if (!up && tabGen == gen) connect();
       else if (!up) {
-        said.push("up", "down");
+        // (A socket that names the lost history is closed. One that names none hears the new history's hello.)
+        said.push(...(blind ? ["up"] : ["up", "down"]));
         stale();
       }
     } else if (o.op == "store") {
@@ -254,7 +252,6 @@ function sessionModel(h: Session) {
       if (up) heard = both(heard, filed);
       if (up) settle();
     } else if (o.op == "reset") {
-      flush();
       begin(textAt(filed));
       if (up) said.push("down");
       if (up) stale();
@@ -272,7 +269,7 @@ function sessionModel(h: Session) {
 
 const BACKOFF = [100, 200, 400, 800, 1600, 2500];
 
-async function session(h: Session, host: Host, timers: Timers) {
+async function session(h: Session, host: Host, timers: Timers, reach: (state: string) => void) {
   const room = new Room({ [PAGE]: FIRST }),
     log: string[] = [];
   let net = true,
@@ -285,10 +282,14 @@ async function session(h: Session, host: Host, timers: Timers) {
   const pause = async () => {
     while (timers.fireByDelay(250) || timers.fireByDelay(1000)) await idle();
   };
-  let epoch = "";
   const sent = () => tab!.socks.reduce((n, ws) => n + ws.sent.filter(isUpdate).length, 0);
+  /** The socket's wait for its next try ends, if it waits: another socket is on its way. */
+  const retry = () => {
+    const wait = timers.pending().find((e) => BACKOFF.includes(e.delay));
+    if (wait) timers.fireByDelay(wait.delay);
+  };
   /** The page loads: the one before goes (and writes its kept replica), a new replica starts. */
-  const boot = async (o: { held: boolean; start: "first" | "last" | "none" }) => {
+  const boot = async (o: { held: boolean; start: "first" | "last" | "late" | "none" }) => {
     const held = o.held ? tab?.c.held() : null;
     if (tab) {
       host.fire("pagehide");
@@ -301,15 +302,16 @@ async function session(h: Session, host: Host, timers: Timers) {
     const start = o.start == "none" ? {} : { start: new Promise<ArrayBuffer | null>((r) => (give = r)) };
     const t = (tab = openTab(log, { ...start, ...(h.keep ? { keep: "doc" } : {}) }));
     const answer = net ? room.start() : null;
-    const socket = () => (net ? room.accept(sock()) : sock().closes(1006));
-    if (o.start == "last") {
-      socket();
-      await settle();
-      give(answer);
-    } else {
+    const socket = () => (net ? room.accept(sock()) : (reach("opened-offline"), sock().closes(1006)));
+    if (o.start == "first" || o.start == "none") {
       give(answer);
       await idle();
       socket();
+    } else {
+      socket();
+      await settle();
+      if (o.start == "late") retry();
+      give(answer);
     }
     await settle();
     // (As frame.ts: no presence, what the page before held, then its presence.)
@@ -319,11 +321,6 @@ async function session(h: Session, host: Host, timers: Timers) {
     t.c.merge(held ?? undefined);
     t.c.present({ tab: 1 });
     await settle();
-    if (net && h.keep && epoch && epoch != room.epoch) {
-      room.store();
-      await pause();
-    }
-    if (net) epoch = room.epoch;
   };
   const step = async (o: Op, i: number) => {
     log.length = 0;
@@ -345,21 +342,16 @@ async function session(h: Session, host: Host, timers: Timers) {
       } else if (t.c.connected) sock().closes(1006);
     } else if (o.op == "back") {
       net = true;
-      await pause();
-      const wait = timers.pending().find((e) => BACKOFF.includes(e.delay));
-      if (wait && !t.c.connected) {
-        timers.fireByDelay(wait.delay);
-        room.accept(sock());
-      }
+      if (!t.c.connected) retry();
+      if (sock().readyState == WebSocket.CONNECTING) room.accept(sock());
     } else if (o.op == "store") room.store();
-    else if (o.op == "reset") {
-      await pause();
-      room.begin();
-    } else if (o.op == "pause") await pause();
+    else if (o.op == "reset") room.begin();
+    else if (o.op == "pause") await pause();
     else if (o.op == "reload" && (net || h.keep)) await boot(o);
     await settle();
     // (A stale history: the page loads again, as frame.ts does.)
     if (log.includes("stale")) {
+      reach("history-reset");
       await boot({ held: false, start: "first" });
     }
     return [agreed(tab!), room.text(), "by" in o ? sent() - before : null, log.join(" ")];
@@ -508,7 +500,7 @@ async function presence(h: Presence, host: Host) {
   return out;
 }
 
-const MODES = ["sync", "paths", "ping", "ends", "reload"] as const;
+const MODES = ["sync", "paths", "ping", "ends", "reload", "stale-hello", "two-tabs"] as const;
 type Script = { mode: (typeof MODES)[number] };
 
 const EXPECTED: Record<Script["mode"], unknown> = {
@@ -553,7 +545,6 @@ const EXPECTED: Record<Script["mode"], unknown> = {
     greeted: ["ep-1", 4],
     out: [1, 0, ["up", "down"]],
     outWaiting: [1, ["up", "down"]],
-    lost: [["up", "stale"], 1, []],
   },
   reload: {
     held: ["ep-1", true, true, true],
@@ -561,6 +552,9 @@ const EXPECTED: Record<Script["mode"], unknown> = {
     waited: [true, "waiting", true, "waiting", false],
     flushed: ["waiting", true, "waiting", "waiting", true, false, false],
   },
+  "stale-hello": { log: ["up", "stale"], closed: 1, events: [] },
+  // The offline word is in the new history one time; the file that was deleted stays deleted, the new one is there.
+  "two-tabs": { tabs: ["<p>one two</p>", "<p>one two</p>"], room: "<p>one two</p>", files: ["index.html", "new.html"] },
 };
 
 async function sync(host: Host) {
@@ -786,13 +780,8 @@ async function ends(host: Host, timers: Timers) {
   waits.socks[0].closes(1006);
   waits.c.signedOut();
   timers.fireNext();
-  // The start is of one history and the socket's hello of another: never merged.
-  const lost = mk({ start: Promise.resolve(new Room({}).start()) });
   await idle();
-  lost.socks[0].opens();
-  lost.socks[0].hears(JSON.stringify(makeHello("ep-other")));
-  await idle();
-  for (const t of [gone, reload, stale, never, greeted, out, waits, lost]) t.c.close();
+  for (const t of [gone, reload, stale, never, greeted, out, waits]) t.c.close();
   return {
     gone: goneOut,
     reload: [host.reloaded, reload.log],
@@ -801,7 +790,6 @@ async function ends(host: Host, timers: Timers) {
     greeted: greetedOut,
     out: outOut,
     outWaiting: [waits.socks.length, waits.log],
-    lost: [lost.log, lost.socks[0].closedCount, lost.events],
   };
 }
 
@@ -876,39 +864,123 @@ async function reload(_host: Host, timers: Timers) {
   return { held, merged, waited, flushed };
 }
 
+// The start is of one history, and the socket's hello of another (the room lost its own in between): never merged.
+async function staleHello() {
+  const room = new Room({ [PAGE]: "<p>X</p>" });
+  const log: string[] = [],
+    t = openTab(log, { start: Promise.resolve(room.start()) });
+  await idle();
+  t.socks[0].opens();
+  t.socks[0].hears(JSON.stringify(makeHello("ep-other")));
+  await idle();
+  t.c.close();
+  return { log, closed: t.socks[0].closedCount, events: t.events };
+}
+
+// Two tabs of one browser load on a new history at the same time: each has read what the browser kept of the lost
+// one before either start answers. The first to start takes it (so its edits go in one time); the other finds it
+// taken. A kept file that has no base, or that the new history lacks, is left as the new history has it.
+async function twoTabs(host: Host, timers: Timers) {
+  const room = new Room({ [PAGE]: "<p>one</p>", "gone.html": "x" });
+  const settle = async () => {
+    do await idle();
+    while (room.pump());
+  };
+  /** A tab that has read what the browser kept, and whose start has not answered yet. */
+  const load = async () => {
+    let give = (_: ArrayBuffer) => {};
+    const t = openTab([], { keep: "doc", start: new Promise<ArrayBuffer>((r) => (give = r)) });
+    await idle();
+    const start = async () => {
+      give(room.start());
+      await idle();
+      room.accept(t.socks[0]);
+      await settle();
+      t.c.join(ADA, PAGE, null);
+      t.editor = await started(t.c);
+      await settle();
+    };
+    return Object.assign(t, { start });
+  };
+  const a = await load();
+  await a.start();
+  // The other person makes a file and edits another: the tab hears both, and the files hold neither yet.
+  files(room.other).set("new.html", new Y.Text("n"));
+  room.edit("x!", "gone.html");
+  await settle();
+  // The tab loses its socket, and types. Meanwhile the edited file is deleted, and the room writes its files.
+  a.socks[0].closes(1006);
+  a.c.push(change(a.editor, "<p>one two</p>"));
+  files(room.other).delete("gone.html");
+  room.store();
+  // The page goes, and the room loses its history.
+  host.fire("pagehide");
+  await idle();
+  host.clear();
+  for (const e of timers.pending()) e.cleared = true;
+  room.begin();
+  const tabs = [await load(), await load()];
+  for (const t of tabs) await t.start();
+  const out = { tabs: tabs.map(agreed), room: room.text(), files: [...files(room.doc).keys()].sort() };
+  // (What the tabs write as they close is written before this browser's next run.)
+  for (const t of tabs) t.c.close();
+  await idle();
+  return out;
+}
+
 const SCRIPTS: Record<Script["mode"], (host: Host, timers: Timers) => Promise<unknown>> = {
   sync,
   paths,
   ping,
   ends,
   reload,
+  "stale-hello": staleHello,
+  "two-tabs": twoTabs,
 };
 
 type History = Session | Presence | Script;
 
-// A session in short. a+1: the tab types a word at 1 (-: takes it out, ~: changes it); b: the other person. off, close:
-// the network goes, the socket closes. load, held: the page loads again (held: with what it held), its start as said.
-function ops(keep: boolean, short: string): Session {
+/**
+ * A session, written out. `tab+1`: the tab types a word at place 1 (`-`: takes the word there out, `~`: changes it);
+ * `other+1`: the other person does. offline, close: the network goes, or only the socket. reload: the page loads again
+ * (`reload+held`: with what the page before held), and after a colon when its start answers (else first).
+ */
+function ops(keep: boolean, words: string): Session {
   const kinds: Record<string, string> = { "+": "type", "-": "cut", "~": "swap" };
-  const list = short.split(" ").map((w) => {
-    const edit = /^([ab])([-+~])(\d)$/.exec(w),
+  const list = words.split(" ").map((w) => {
+    const edit = /^(tab|other)([-+~])(\d)$/.exec(w),
       [verb, start = "first"] = w.split(":");
-    if (edit) return { op: kinds[edit[2]], by: edit[1] == "a" ? "tab" : "other", at: +edit[3] };
-    if (verb == "load" || verb == "held") return { op: "reload", held: verb == "held", start };
-    return verb == "off" || verb == "close" ? { op: "drop", how: verb == "off" ? "offline" : verb } : { op: verb };
+    if (edit) return { op: kinds[edit[2]], by: edit[1], at: +edit[3] };
+    if (verb.startsWith("reload")) return { op: "reload", held: verb == "reload+held", start };
+    return verb == "offline" || verb == "close" ? { op: "drop", how: verb } : { op: verb };
   });
   return Schema.decodeUnknownSync(SessionSchema)({ mode: "session", keep, ops: list });
 }
 
-const SESSIONS: [name: string, keep: boolean, short: string][] = [
-  ["offline-edits-reach-the-room", false, "a+0 off a+1 a-0 b+0 back"],
-  ["held-across-a-reload", false, "close a+0 a~1 held:last a+0"],
-  ["held-and-kept-go-in-once", true, "close a+0 held:none a+1"],
-  ["kept-opens-offline", true, "off a+0 load:last a+2 load:none back store pause"],
-  ["kept-goes-into-a-new-history", true, "a+0 store pause a+1 close a+2 b+0 reset back"],
-  ["new-history-while-connected", true, "b+0 a+0 store a+0 a-1 reset a+0 reset"],
-  // (The files took a word while the tab was away.)
-  ["base-follows-the-files", true, "a+0 close store load:none a-0 close reset back"],
+const SESSIONS: [name: string, enters: string, keep: boolean, words: string][] = [
+  // What the tab typed and took out with no network is in the room when the network returns, with the other's word.
+  ["offline-edits-reach-the-room", "session", false, "tab+0 offline tab+1 tab-0 other+0 back"],
+  // Edits that never left the tab go to the next page in what the tab held, and from there to the room.
+  ["held-across-a-reload", "session", false, "close tab+0 tab~1 reload+held:last tab+0"],
+  // The same edit is in what the page held and in what the browser kept: it goes in one time.
+  ["held-and-kept-go-in-once", "session", true, "close tab+0 reload+held:none tab+1"],
+  // With no network the page opens from what the browser kept: whether its start answers after the socket failed,
+  // not at all, or when the socket's next try is on its way. Its edits reach the room when the network returns.
+  ["kept-opens-offline", "opened-offline", true, "offline tab+0 reload:last tab+2 reload:none tab+1 reload:late back store pause"],
+  // The room loses its history while the tab is away: what it kept goes into the new one as edits.
+  ["kept-goes-into-a-new-history", "history-reset", true, "tab+0 store pause tab+1 close tab+2 other+0 reset back"],
+  // A socket made before the page opened from what it kept names no history: the new history's hello says it is stale.
+  ["kept-meets-a-new-history-by-its-hello", "history-reset", true, "tab+0 offline tab+1 reload:late reset back"],
+  // The room loses its history under a tab that is connected, two times.
+  ["new-history-while-connected", "history-reset", true, "other+0 tab+0 store tab+0 tab-1 reset tab+0 reset"],
+  // The files took a word while the tab was away; it takes the word out, and the word stays out of the new history.
+  ["base-follows-the-files", "history-reset", true, "tab+0 close store reload:none tab-0 close reset back"],
+  // A word the tab took out stays out when the history is lost two times before the room writes its files (the
+  // edit that goes into the new history only deletes: the base takes it when the files do, not before).
+  ["a-cut-stays-cut-through-two-resets", "history-reset", true, "tab-3 reset reset"],
+  // The files hold a word the tab typed; the tab takes it out, and the history is lost before the typing pauses:
+  // the tab writes the base that waits as it hears so, and the word stays out.
+  ["stale-writes-the-base-that-waits", "history-reset", true, "tab+0 store tab-0 reset"],
 ];
 /** Seats in short: who/when it was used/its caret, then busy or left. */
 const seats = (short: string) =>
@@ -936,7 +1008,7 @@ defineOracle<History>({
     authority: "page-runtime/room/collab.ts",
   },
   arbitrary: Arbitrary.schema(Schema.Union([SessionSchema, PresenceSchema])) as Arbitrary.Arbitrary<History>,
-  states: ["session", "presence", ...MODES],
+  states: ["session", "opened-offline", "history-reset", "presence", ...MODES],
   histories: {
     fixedSeeds: [0, 1],
     runs: 40,
@@ -946,7 +1018,7 @@ defineOracle<History>({
         enters: [mode],
         history: { mode },
       })),
-      ...SESSIONS.map(([name, keep, short]) => ({ name, enters: ["session"], history: ops(keep, short) })),
+      ...SESSIONS.map(([name, enters, keep, words]) => ({ name, enters: [enters], history: ops(keep, words) })),
       ...PRESENCES.map(([name, joined, focus, short]) => ({
         name,
         enters: ["presence"],
@@ -965,8 +1037,9 @@ defineOracle<History>({
         console.warn = console.error = () => {};
         try {
           await withFakeTimers(async (timers) => {
-            observe("reach", h.mode);
-            if (h.mode == "session") observe("out", await session(h, host, timers));
+            const reach = (state: string) => observe("reach", state);
+            reach(h.mode);
+            if (h.mode == "session") observe("out", await session(h, host, timers, reach));
             else observe("out", h.mode == "presence" ? await presence(h, host) : await SCRIPTS[h.mode](host, timers));
           });
         } finally {
@@ -983,7 +1056,7 @@ defineOracle<History>({
       law: LAW,
       difference: "diverged",
       history: "offline-edits-reach-the-room",
-      corrupt: (trace) => trace.map((o) => ({ ...o, value: o.checkpoint == "out" ? sessionModel(ops(false, "off")) : o.value })),
+      corrupt: (trace) => trace.map((o) => ({ ...o, value: o.checkpoint == "out" ? sessionModel(ops(false, "offline")) : o.value })),
     },
   ],
   determinism: true,

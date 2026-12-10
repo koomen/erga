@@ -25,7 +25,7 @@ class Sheet extends FakeElement {
 
 let loads = 0;
 /** live.ts as a page loads it: a copy of its own, which mounts itself. */
-const loadLive = (): Promise<unknown> => {
+export const loadLive = (): Promise<unknown> => {
   const path = "../../../client/live/live.ts";
   return import(`${path}?load=${++loads}`);
 };
@@ -362,6 +362,18 @@ export async function saidDrive(h: Said): Promise<ReturnType<typeof saidModel>> 
       const account = env.doc.createElement("div");
       account.setAttribute("data-erga-account", "in");
       env.doc.body.append(account);
+      // (A browser makes no element without a name, and finds none.)
+      const make = env.doc.createElement.bind(env.doc);
+      env.doc.createElement = (tag) => {
+        if (!tag) throw new Error("InvalidCharacterError");
+        const e = make(tag);
+        const find = e.querySelector.bind(e);
+        e.querySelector = (sel) => {
+          if (!sel) throw new Error("SyntaxError");
+          return find(sel);
+        };
+        return e;
+      };
       mountLive(() => null);
       await env.flushMicrotasks();
       const api: Live = env.api();
@@ -474,6 +486,7 @@ export const asksFixed = named<Asks>("asks", [
     asks(request({ to, as, answer }), { main: true }),
   ]),
   ["a-failed-request-asks-for-the-page-too", RELOADS, asks(request({ answer: 502 }), { page: true, version: false })],
+  ["a-request-with-no-answer-asks-for-the-page-too", RELOADS, asks(request({ answer: "TypeError" }), { page: true, version: false })],
   ["a-page-that-names-no-inline-code-is-not-asked-for", [], asks(request({ answer: 502 }), { page: true }, { meta: false })],
   ...(
     [

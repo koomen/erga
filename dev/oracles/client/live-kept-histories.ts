@@ -4,6 +4,7 @@
 import { Schema } from "effect";
 import { mountLive } from "../../../client/live/live.ts";
 import { RESTORE_KEY, type restored, type restoredFor, type Saved } from "../../../client/live/restore.ts";
+import { loadLive } from "./live-asks-histories.ts";
 import {
   type FakeDocument,
   FakeDetailsElement,
@@ -65,6 +66,8 @@ export const MomentSchema = Schema.Struct({
   does: Schema.Array(
     Schema.Struct({
       at: Schema.Literals([-2100, -1000, 0, 300, 1100, 2900, 5000, 13_000, 14_900, 16_000, 36_000]),
+      /** The page's own handler stops the event where it happens: it never comes back up to the window. */
+      stopped: Schema.Boolean,
       what: Schema.Literals([
         "keydown",
         "input",
@@ -93,7 +96,8 @@ const inOrder = (h: Moment) => [...h.does].sort((a, b) => a.at - b.at);
  * of an hour (20 s after the last of one, 40 s of two). Then it looks every 0.4 s: not while the person composes,
  * holds the pointer down, did anything in the last 2.5 s, or a script holds the page (a hidden tab is always free); then
  * once the browser is idle and the person still isn't busy; then once what the page holds is on the server (2 s
- * later again if not; a save that doesn't end counts as not, after 10 s).
+ * later again if not; a save that doesn't end counts as not, after 10 s). What the person does counts also when the
+ * page's own handler stops the event.
  */
 export function momentModel(h: Moment) {
   const does = inOrder(h);
@@ -143,10 +147,24 @@ export function momentModel(h: Moment) {
   return { reloadAt, flushes, reloads: reloadAt == null ? before : [...before.slice(-5), reloadAt] };
 }
 
+type Hears = (ev: unknown) => void;
+/** The window's listeners that hear an event on its way down: the only ones that hear one the page's own handler stops. */
+function heardOnTheWayDown(): Map<string, Hears[]> {
+  const g = globalThis as unknown as { addEventListener: (type: string, fn: Hears, opts?: boolean | { capture?: boolean }) => void };
+  const heard = new Map<string, Hears[]>();
+  const listen = g.addEventListener;
+  g.addEventListener = (type, fn, opts) => {
+    if (opts === true || (typeof opts == "object" && opts.capture)) heard.set(type, [...(heard.get(type) ?? []), fn]);
+    listen(type, fn, opts);
+  };
+  return heard;
+}
+
 export async function momentDrive(h: Moment): Promise<ReturnType<typeof momentModel>> {
   let build = "11111111";
   return await withPage({ has: build, build: () => build, idle: h.idle != "no api" }, async (env) => {
-    const g = globalThis as { requestIdleCallback?: unknown };
+    const g = globalThis as unknown as { requestIdleCallback?: unknown };
+    const onTheWayDown = heardOnTheWayDown();
     if (h.idle != "no api") {
       const whenIdle = (fn: () => void, opts?: { timeout?: number }) => setTimeout(fn, h.idle == "busy" ? (opts?.timeout ?? 50) : 0);
       g.requestIdleCallback = whenIdle;
@@ -162,7 +180,7 @@ export async function momentDrive(h: Moment): Promise<ReturnType<typeof momentMo
       reload();
     };
 
-    mountLive(() => null);
+    await loadLive();
     await env.flushMicrotasks();
     const api = env.api();
     let held = false;
@@ -188,16 +206,17 @@ export async function momentDrive(h: Moment): Promise<ReturnType<typeof momentMo
         await env.flushMicrotasks(20);
       }
     };
-    const act = (what: Moment["does"][number]["what"]) => {
+    const act = ({ what, stopped }: Moment["does"][number]) => {
       if (what == "keys in a frame") api.activity();
       else if (what == "hold") held = true;
       else if (what == "let go") held = false;
+      else if (stopped) for (const fn of onTheWayDown.get(what) ?? []) fn({ type: what });
       else env.win.dispatchEvent({ type: what });
     };
     const does = inOrder(h);
     for (const d of does.filter((d) => d.at < 0)) {
       await to(d.at);
-      act(d.what);
+      act(d);
     }
     await to(0);
     build = "22222222";
@@ -207,7 +226,7 @@ export async function momentDrive(h: Moment): Promise<ReturnType<typeof momentMo
     await env.flushMicrotasks(20);
     for (const d of does.filter((d) => d.at >= 0)) {
       await to(d.at);
-      act(d.what);
+      act(d);
     }
     await to(MOMENT_WATCH_MS);
     const reloads = (JSON.parse(env.storage.get(RELOADS_AT) ?? "[]") as number[]).map((t) => t - stale);
@@ -271,7 +290,7 @@ export const KeptSchema = Schema.Struct({
       early: Schema.Boolean,
     })
   ).check(Schema.isMaxLength(3)),
-  /** The tab's storage takes everything; no more than 205,000 characters in one entry; nothing. */
+  /** The tab's storage takes everything; no more than 650,000 characters in one entry; nothing. */
   storage: Schema.Literals(["plenty", "tight", "none"]),
 });
 export type Kept = typeof KeptSchema.Type;
@@ -284,6 +303,12 @@ const NAMES = ["editor", "agent", "board"] as const;
 /** The first look of the next page after the person's touch, and after everything late is there. */
 const LATE_MS = 500;
 const TOUCH_MS = 150;
+/** What a keeper keeps, in characters: far over the 200,000 that a full storage still takes, and exactly that many once quoted. */
+const A_LOT = 400_001;
+const BRIM = 199_998;
+const TIGHT = 650_000;
+/** Where the next page is as it starts, and where its own code scrolled its list: 40 px down. */
+const OWN_PLACE = 40;
 type Value = string | boolean | null;
 
 /** What a field shows: on the page that goes (`next` undefined), or on the next one before anything is put back. */
@@ -303,10 +328,10 @@ function keptOf(h: Kept): Map<string, Kept["keeps"][number]["holds"]> | null {
   const named = [...asked.values()].filter((k) => h.leave == "a release" || k.every);
   if (h.storage == "none" || (h.leave == "by hand" && !named.length)) return null;
   const kept = named.filter((k) => k.holds != "throws" && k.holds != "nothing");
-  const fits = (list: typeof kept) => h.storage == "plenty" || list.filter((k) => k.holds != "a little").length <= 1;
-  const rest = kept.filter((k) => k.holds != "a lot");
-  const stored = fits(kept) ? kept : fits(rest) ? rest : null;
-  return stored && new Map(stored.map((k) => [k.name, k.holds]));
+  // (The entry's other parts are under 2,000 characters; three keepers that are not over 200,000 each always fit.)
+  const size = kept.reduce((n, k) => n + (k.holds == "a lot" ? A_LOT + 2 : k.holds == "to the brim" ? 200_000 : 8), 2000);
+  const stored = h.storage == "plenty" || size <= TIGHT ? kept : kept.filter((k) => k.holds != "a lot");
+  return new Map(stored.map((k) => [k.name, k.holds]));
 }
 
 /**
@@ -316,6 +341,7 @@ function keptOf(h: Kept): Map<string, Kept["keeps"][number]["holds"]> | null {
  * for that, and only what those scripts keep. When the storage is full, what is over 200,000 characters goes first.
  * The next page puts all of it back as each part arrives, for 8 s: a field only where the person hasn't typed since,
  * the scroll once there is room (to a pixel) and the focus once it takes, neither after the person touched the page.
+ * What wasn't scrolled stays where the next page has it.
  */
 export function keptModel(h: Kept) {
   const kept = keptOf(h);
@@ -329,7 +355,7 @@ export function keptModel(h: Kept) {
   const untouched = (at: number) => at < TOUCH_MS || h.touch == "none";
   const [x, y] = SCROLL[h.scroll];
   const winAt = h.room == "ready" ? 0 : h.room == "grows" ? LATE_MS : 8000;
-  const win = (t: number) => (back && h.scroll != "top" && t >= winAt && untouched(winAt) ? [x, y] : [0, 0]);
+  const win = (t: number) => (back && h.scroll != "top" && t >= winAt && untouched(winAt) ? [x, y] : [0, OWN_PLACE]);
   const [px, py] = PANE[h.pane];
   const paneAt = h.paneThen == "ready" || h.paneThen == "snaps" ? 0 : LATE_MS;
   const paneBack = (t: number) => back && h.pane != "top" && t >= paneAt && untouched(paneAt);
@@ -348,10 +374,10 @@ export function keptModel(h: Kept) {
       caret: focused && h.focus == "the search field" ? [1, 3] : null,
     },
     // (By then the page's own code moved the panel and the focus: nothing put them back a second time.)
-    end: { win: win(9000), pane: [paneBack(9000) ? px : 0, 7], active: "ok" },
+    end: { win: win(9000), pane: [paneBack(9000) ? px : 0, 7], list: OWN_PLACE, active: "ok" },
     keeps: NAMES.map((n) => {
       const holds = back ? kept?.get(n) : undefined;
-      return holds == "a little" ? { n: 1 } : holds == "a lot" ? 200_001 : holds == "to the brim" ? 199_998 : "nothing";
+      return holds == "a little" ? { n: 1 } : holds == "a lot" ? A_LOT : holds == "to the brim" ? BRIM : "nothing";
     }),
   };
 }
@@ -404,6 +430,7 @@ interface Built {
   fields: (FakeElement | null)[];
   inputs: number[];
   pane: Pane;
+  list: FakeElement;
   more: FakeDetailsElement | null;
   q: FakeInputElement;
   go: FakeElement;
@@ -443,9 +470,12 @@ function build(env: LiveHarness, h: Kept, coming: boolean): Built {
   const go = named(doc.createElement("button"), "go");
   const frame = named(doc.createElement("iframe"), "doc");
   const ok = named(doc.createElement("button"), "ok");
-  doc.body.append(...boxes, pane, q, go, frame, ok, named(doc.createElement("div"), "twin"));
+  const list = named(doc.createElement("div"), "list");
+  list.scrollHeight = 500;
+  list.clientHeight = 100;
+  doc.body.append(...boxes, pane, list, q, go, frame, ok, named(doc.createElement("div"), "twin"));
   const more = h.more == "absent" ? null : (named(new FakeDetailsElement(doc), "more") as FakeDetailsElement);
-  return { arrive, fields, inputs, pane, more, q, go, frame, ok };
+  return { arrive, fields, inputs, pane, list, more, q, go, frame, ok };
 }
 
 let loads = 0;
@@ -455,13 +485,13 @@ const freshRestore = (): Promise<{ restored: typeof restored; restoredFor: typeo
   return import(`${path}?page=${++loads}`);
 };
 
-export async function keptDrive(h: Kept): Promise<ReturnType<typeof keptModel>> {
+export async function keptDrive(h: Kept): Promise<Omit<ReturnType<typeof keptModel>, "keeps"> & { keeps: unknown[] }> {
   const say = (k: Kept["keeps"][number]) => () => {
     if (k.holds == "throws") throw new Error("a broken keeper");
-    return k.holds == "a little" ? { n: 1 } : k.holds == "nothing" ? undefined : "x".repeat(k.holds == "a lot" ? 200_001 : 199_998);
+    return k.holds == "a little" ? { n: 1 } : k.holds == "nothing" ? undefined : "x".repeat(k.holds == "a lot" ? A_LOT : BRIM);
   };
   const storage = (env: LiveHarness) => {
-    if (h.storage == "tight") env.storageRejectAbove = 205_000;
+    if (h.storage == "tight") env.storageRejectAbove = TIGHT;
     if (h.storage == "none") env.storageThrow = true;
   };
   let release = "11111111";
@@ -474,7 +504,8 @@ export async function keptDrive(h: Kept): Promise<ReturnType<typeof keptModel>> 
     storage(env);
     const page = build(env, h, false);
     h.fields.forEach((_, i) => page.arrive(i));
-    env.setWindowScroll(...SCROLL[h.scroll]);
+    const [x, y] = SCROLL[h.scroll];
+    env.setWindowScroll(x, y);
     [page.pane.left, page.pane.top] = PANE[h.pane];
     if (page.more) {
       page.more.open = h.more == "open";
@@ -543,9 +574,13 @@ export async function keptDrive(h: Kept): Promise<ReturnType<typeof keptModel>> 
       const active = () => env.doc.activeElement?.id || "none";
 
       arrive(["there", "another default", "typed again", "something else"]);
+      scrollTo(0, OWN_PLACE);
+      page.list.scrollTop = OWN_PLACE;
+      // (The page stops the person's touch on its way up, as an editor does with its keys.)
+      const onTheWayDown = heardOnTheWayDown();
       mountLive(restore.restored);
       await to(TOUCH_MS);
-      if (h.touch != "none") env.win.dispatchEvent({ type: h.touch });
+      if (h.touch != "none") for (const fn of onTheWayDown.get(h.touch) ?? []) fn({ type: h.touch });
       await to(250);
       const soon = where();
       await to(300);
@@ -579,7 +614,7 @@ export async function keptDrive(h: Kept): Promise<ReturnType<typeof keptModel>> 
         more: page.more ? page.more.open : null,
         soon,
         settled,
-        end: { ...where(), active: active() },
+        end: { ...where(), list: page.list.scrollTop, active: active() },
         keeps: NAMES.map((n) => {
           const v = restore.restoredFor<unknown>(n);
           return v === undefined ? "nothing" : typeof v == "string" ? v.length : v;
@@ -607,7 +642,7 @@ const named = <H>(prefix: string, list: readonly [string, readonly string[], H][
 
 const WAITS = ["live:waited"];
 const HELD = ["live:held-back"];
-const at = (t: Moment["does"][number]["at"], what: Moment["does"][number]["what"]) => ({ at: t, what });
+const at = (t: Moment["does"][number]["at"], what: Moment["does"][number]["what"], stopped = false) => ({ at: t, what, stopped });
 
 export const momentFixed = named<Moment>("moment", [
   ["nothing-in-the-way", WAITS, moment([])],
@@ -626,6 +661,15 @@ export const momentFixed = named<Moment>("moment", [
   ]),
   ["a-click-counts-as-something-done", WAITS, moment([at(-1000, "pointerdown"), at(0, "pointerup")])],
   ["never-while-composing", HELD, moment([at(-1000, "compositionstart")])],
+  ["a-key-that-the-page-s-own-handler-stops", WAITS, moment([at(-1000, "keydown", true)])],
+  ["a-press-that-the-page-s-own-handler-stops", HELD, moment([at(-1000, "pointerdown", true)])],
+  ["a-release-that-the-page-s-own-handler-stops", WAITS, moment([at(-2100, "pointerdown"), at(300, "pointerup", true)])],
+  ["a-composition-that-the-page-s-own-handler-stops", HELD, moment([at(-1000, "compositionstart", true)])],
+  [
+    "a-composition-s-end-that-the-page-s-own-handler-stops",
+    WAITS,
+    moment([at(-1000, "compositionstart"), at(1100, "compositionend", true)]),
+  ],
   ["two-and-a-half-seconds-after-the-composition", WAITS, moment([at(-1000, "compositionstart"), at(1100, "compositionend")])],
   ["never-while-a-script-holds-the-page", HELD, moment([at(-1000, "hold")])],
   ["once-the-script-lets-go", WAITS, moment([at(-1000, "hold"), at(2900, "let go")])],
@@ -750,17 +794,12 @@ export const keptFixed = named<Kept>("kept", [
   [
     "a-full-storage-drops-the-largest",
     BACK,
-    kept({ keeps: [keeps("a lot"), keeps("to the brim", "agent"), keeps("a little", "board")], storage: "tight" }),
+    kept({ keeps: [keeps("a lot"), keeps("a lot", "agent"), keeps("to the brim", "board")], storage: "tight" }),
   ],
   [
     "a-full-storage-and-a-script-that-keeps-nothing",
     BACK,
-    kept({ keeps: [keeps("nothing"), keeps("a lot", "agent"), keeps("to the brim", "board")], storage: "tight" }),
-  ],
-  [
-    "too-much-for-the-storage-even-so",
-    [],
-    kept({ fields: [field("text")], keeps: [keeps("to the brim"), keeps("to the brim", "agent")], storage: "tight" }),
+    kept({ fields: [field("text")], keeps: [keeps("nothing"), keeps("a lot", "agent"), keeps("a lot", "board")], storage: "tight" }),
   ],
   ["a-script-that-fails-to-keep", BACK, kept({ keeps: [keeps("throws"), keeps("a little", "agent")] })],
   [

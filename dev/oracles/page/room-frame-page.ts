@@ -175,6 +175,8 @@ export interface FrameHarness {
   shown(): string | undefined;
   /** The caret goes to a place in the text (a click there). */
   caret(pos: number, to?: number): void;
+  /** A click on the text at a place: the caret is there. */
+  click(pos: number): void;
   /** A key pressed with the focus in the text: the editor's, else what the browser does with it. */
   key(key: string, mods?: Key): SimEvent;
   /** Letters typed, one key each. */
@@ -259,6 +261,13 @@ export function makeHarness(pageHtml: string, o: { text?: boolean } = {}): Frame
         b = page.domAtPos(to)!;
       doc.getSelection().setBaseAndExtent(a.node, a.offset, b.node, b.offset);
       harness.fireDoc("selectionchange", { cancelable: false });
+    },
+    click(pos) {
+      const target = harness.frame()!.page!.domAtPos(pos)!.node.parentElement;
+      harness.fireDoc("mousedown", { target, button: 0, detail: 1 });
+      harness.caret(pos);
+      harness.fireDoc("mouseup", { target, button: 0 });
+      harness.fireDoc("click", { target, button: 0 });
     },
     key(key, m) {
       const down = harness.fireDoc("keydown", { key, ...mods(m) });
@@ -459,11 +468,12 @@ export async function makeStage(timers: Timers, pageHtml: string, o: { text?: bo
       });
     },
     /** The page that loads in this one's place, in a window of its own, with what the tab kept: frame.ts afresh in it. */
-    async next(html: string, text = o.text) {
+    async next(html: string, text = o.text, prepare?: (win: FrameHarness["win"]) => void) {
       const kept = harness.storage;
       restore();
       harness = makeHarness(html, { text });
       for (const [k, v] of kept) harness.storage.set(k, v);
+      prepare?.(harness.win);
       restore = harness.install();
       await loadFrame();
     },

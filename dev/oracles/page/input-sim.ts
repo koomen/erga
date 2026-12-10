@@ -112,7 +112,11 @@ function matchSingleSelector(el: SimElement, sel: string): boolean {
   if (!s) return false;
   if (s === "*") return true;
   if (s.startsWith("#")) return el.getAttribute("id") === s.slice(1);
-  if (s.startsWith(".")) return el.classList.contains(s.slice(1));
+  if (s.startsWith("."))
+    return s
+      .slice(1)
+      .split(".")
+      .every((c) => el.classList.contains(c));
   if (s === '[contenteditable="false"]') return el.getAttribute("contenteditable") === "false";
   if (s === "[contenteditable]") return el.hasAttribute("contenteditable");
   if (s === '[contenteditable]:not([contenteditable="false"])')
@@ -137,8 +141,22 @@ function matchSingleSelector(el: SimElement, sel: string): boolean {
   return el.localName === s.toLowerCase();
 }
 
+/** One selector of a list: of several steps ("a b"), the last is the element's, and each one before it an ancestor's. */
+function matchSteps(el: SimElement, part: string): boolean {
+  const steps = part.trim().split(/\s+(?![^[]*\])/);
+  if (steps.length < 2) return matchSingleSelector(el, part);
+  if (!matchSingleSelector(el, steps[steps.length - 1])) return false;
+  let cur: SimNode | null = el.parentNode;
+  for (let i = steps.length - 2; i >= 0; i--) {
+    while (cur && !(cur instanceof SimElement && matchSingleSelector(cur, steps[i]))) cur = cur.parentNode;
+    if (!cur) return false;
+    cur = cur.parentNode;
+  }
+  return true;
+}
+
 function matchSelector(el: SimElement, selector: string): boolean {
-  return selector.split(",").some((part) => matchSingleSelector(el, part));
+  return selector.split(",").some((part) => matchSteps(el, part));
 }
 
 /** An element's inline style: its properties by name, as a CSSStyleDeclaration has them. */
@@ -384,11 +402,29 @@ export class SimElement extends SimNode {
   querySelector(sel: string): SimElement | null {
     return this.querySelectorAll(sel)[0] ?? null;
   }
+  /** (In a shadow tree, the focus is its root's; the document's is on the root's element.) */
   focus(): void {
-    this.ownerDocument.activeElement = this;
+    const root = this.shadowTree();
+    const was = this.ownerDocument.activeElement?.shadowRoot;
+    if (was && was !== root) was.activeElement = null;
+    if (root) root.activeElement = this;
+    this.ownerDocument.activeElement = root ? root.host : this;
   }
   blur(): void {
-    if (this.ownerDocument.activeElement === this) this.ownerDocument.activeElement = this.ownerDocument.body;
+    const root = this.shadowTree();
+    if (root?.activeElement === this) root.activeElement = null;
+    if (this.ownerDocument.activeElement === (root ? root.host : this)) this.ownerDocument.activeElement = this.ownerDocument.body;
+  }
+  private shadowTree(): SimShadowRoot | null {
+    let top: SimNode = this;
+    while (top.parentNode) top = top.parentNode;
+    return top instanceof SimShadowRoot ? top : null;
+  }
+  /** An input's text, selected: nothing shows of it here. */
+  select(): void {}
+  /** An animation of the element: it is over at once. */
+  animate(): { cancel(): void } {
+    return { cancel() {} };
   }
   getBoundingClientRect(): DOMRect {
     return this.rect ?? { left: 0, top: 0, right: 400, bottom: 24, width: 400, height: 24, x: 0, y: 0, toJSON: () => ({}) };
