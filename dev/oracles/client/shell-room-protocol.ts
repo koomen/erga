@@ -1,5 +1,5 @@
 // Protocol oracle for ShellRoom (client/shell/shell-room.ts) and PortSocket/CommentBridge (page-runtime/room/port-socket.ts).
-// Imported by dev/oracles/client/client-editor-socket.oracle.test.ts so `gaps.ts` measures both oracles together on both files.
+// Imported by dev/oracles/client/editor-socket-laws.ts so `gaps.ts` measures both oracles together on both files.
 
 import { type EarlySocket, ShellRoom, type ShellPresence } from "../../../client/shell/shell-room.ts";
 import type { Hello } from "../../../contracts/http/document.ts";

@@ -2,7 +2,7 @@
 // (`client.shell.page-frame-boundary`): origin and source filtering, the non-edit guard, about:blank post() safety,
 // the MessageChannel port's life and cleanup, the erga-nav/erga-hello trap, PAGE_KEY alert isolation, the reload-loop
 // breaker, pointer scaling, mod-key tracking, load() encoding, and dispose().
-// Imported by dev/oracles/client/client-editor-socket.oracle.test.ts.
+// Imported by dev/oracles/client/editor-socket-laws.ts.
 
 import { Schema } from "effect";
 import { type EditWord, mountPageFrame } from "../../../client/shell/page-frame.ts";

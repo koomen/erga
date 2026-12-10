@@ -3,7 +3,7 @@
 // icon and words), who gets a drop (the page before the text, else the document's files), what `onDropFiles` is
 // called with, a drop while the page loads again (refused, with the message), a drop with no file (nothing), and the
 // page's own edit for a dropped file.
-// Imported by dev/oracles/page/page-runtime.oracle.test.ts.
+// Imported by dev/oracles/page/runtime-laws.ts.
 //
 // Survivors: 302 of the 328 faults that gaps.ts plants in drop.ts are caught.
 //   - `part(…) + chip(…)` at lines 195, 205 and 213 (3): the tool counts a `+` only between numbers, and these join

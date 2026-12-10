@@ -1,4 +1,4 @@
-// Oracle for `page-runtime/reader/` (imported by client-runtime-reader.oracle.test.ts),
+// Oracle for `page-runtime/reader/` (imported by runtime-reader-laws.ts),
 // `page-runtime.reader.port-view-and-files`:
 //   - `page-runtime/reader/parent-fetch.ts` (SW port recovery throttle, controllerchange bypass, handPortToWorker)
 //   - `page-runtime/reader/page-view.ts` (viewOf/showView/readView/initView, scrollRestoration=manual, caps)

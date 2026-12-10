@@ -14,7 +14,7 @@
 // So a socket is the frame's only from its hello on: until then nothing of the room goes to the frame, and nothing of
 // the frame to the room. Else the frame could hold a history that this never heard the name of, or the start's, and a
 // room that lost its history in between would take the frame's old one in
-// (dev/oracles/client/client-editor-socket.oracle.test.ts).
+// (dev/oracles/client/editor-socket-laws.ts).
 //
 // Trap: the frame's editor judges its socket as this judges its own (shared/socket-phase.ts: three that never opened
 // refuse one who was never in). So the frame's socket goes through the same opens and closes as this one; only the

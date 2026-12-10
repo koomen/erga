@@ -460,7 +460,7 @@ describe("dev/oracles/gaps AST instrumentation and CLI", () => {
     expect(bytesRow?.oracles[0]?.oracleFile).toBe("dev/oracles/edits/edits.oracle.test.ts");
     expect(bytesRow?.oracles[0]?.ids.length).toBeGreaterThan(0);
     const shellRow = parsed.files.find((f) => f.file === "client/shell/shell-room.ts");
-    const editorRef = shellRow?.oracles.find((o) => o.oracleFile === "dev/oracles/client/client-editor-socket.oracle.test.ts");
+    const editorRef = shellRow?.oracles.find((o) => o.oracleFile === "dev/oracles/editor/editor.oracle.test.ts");
     expect(editorRef?.ids).toContain("client.editor-start-and-socket");
     expect(editorRef?.ids).toContain("client.shell-room-and-port-protocol");
 

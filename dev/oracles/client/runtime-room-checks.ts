@@ -1,5 +1,5 @@
 // Deep behavioral boundary checks for page-runtime/room/{carry,check,moves,pending}.ts,
-// imported by dev/oracles/client/client-runtime-room.oracle.test.ts.
+// imported by dev/oracles/client/runtime-room-laws.ts.
 
 import { carried, carry } from "../../../page-runtime/room/carry.ts";
 import { differ, editors, Ownership } from "../../../page-runtime/room/check.ts";

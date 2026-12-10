@@ -1,5 +1,5 @@
 // Deep behavioral boundary checks for page-runtime/room/change.ts,
-// imported by dev/oracles/client/client-runtime-room.oracle.test.ts.
+// imported by dev/oracles/client/runtime-room-laws.ts.
 
 import { Annotation, EditorState } from "@codemirror/state";
 import * as M from "../../../shared/manuscript.ts";

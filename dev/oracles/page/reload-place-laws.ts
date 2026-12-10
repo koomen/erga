@@ -8,7 +8,7 @@
 // its text), whatever its window's scroll says; a page given none hands on none.
 //
 // Survivors (render.ts lines 77-114, requestReload and render's start: 30 faults, 20 caught, 7 survive, 3 on lines
-// no history here reaches; the rest of render.ts is ../composition/composition-editor-file-sync.oracle.test.ts's):
+// no history here reaches; the rest of render.ts is ../composition/editor-file-sync-laws.ts's):
 //   - A made page down its window says its place from its own text (topText) or, inside a change, from the place
 //     held before it (`b`): both need a real page, which this law doesn't make (5).
 //   - `given ?` taken out: a missing place throws inside the try, and the catch hands on none, as before (1).

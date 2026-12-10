@@ -2,7 +2,7 @@
 // that plays as typing (what is hidden, how fast it shows, where the agent's caret is meanwhile), and the others'
 // carets and selections as the page draws them: whose, on which text and where in it, also for a position that is
 // in no text (a tag, the space between two blocks, past the end).
-// Imported by dev/oracles/page/page-runtime.oracle.test.ts.
+// Imported by dev/oracles/page/runtime-laws.ts.
 //
 // Survivors: 166 of the 183 faults that gaps.ts plants in marks.ts are caught.
 //   - addedText's `toB > fromB` (1): a change that adds nothing has no text, and the test for text refuses it too.

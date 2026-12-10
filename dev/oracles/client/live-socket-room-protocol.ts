@@ -9,7 +9,7 @@
 //      every socketEvent (hello first vs reconnect, stillHere chained moves/folder prefix/deleted fallback,
 //      tree erga-tree dispatch & moved/deleted navigation without sibling false-matches, undoable, live,
 //      name, versions, publishing, access, uploads, open dedup, and external file-edit).
-// Imported by dev/oracles/client/client-editor-socket.oracle.test.ts.
+// Imported by dev/oracles/client/editor-socket-laws.ts.
 
 import { Arbitrary, Schema } from "effect";
 import { LIVE_SOCKET_PING_MS, liveSocket } from "../../../client/live/socket.ts";

@@ -1,5 +1,5 @@
 // Behavioral harness & deep boundary checks for page-runtime/room/comments.ts,
-// imported by dev/oracles/client/client-runtime-room.oracle.test.ts.
+// imported by dev/oracles/client/runtime-room-laws.ts.
 
 import * as Y from "yjs";
 import { anchorOf, anchorToJSON } from "../../../contracts/page/anchors.ts";

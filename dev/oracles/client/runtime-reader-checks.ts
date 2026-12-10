@@ -1,5 +1,5 @@
 // Deep boundary checks for page-runtime/reader/viewer-patch.ts,
-// imported by dev/oracles/client/client-runtime-reader.oracle.test.ts.
+// imported by dev/oracles/client/runtime-reader-laws.ts.
 
 import { patchDocumentHtml } from "../../../page-runtime/reader/viewer-patch.ts";
 import { makeMiniDoc, MiniEl, MiniNode, MiniText } from "./mini-dom.ts";
