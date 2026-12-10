@@ -10,6 +10,14 @@
 // from its memory; what others changed stays. A tag that both changed keeps the others' value, and the write says so.
 // A change that the agent and others both made, the same one, is made one time. A word that both changed, each to
 // another word, is outside this law (the model answers null).
+//
+// Survivors (document/model/merge.ts, sharedWhole; with page.merge-histories, 22 of 30 faults caught):
+//   - the cap of 16 changes (2): it bounds the diffs a write makes; no history here has that many.
+//   - the text between the tags, made smaller at its start (3): a change before the word in its paragraph would also be
+//     one of the room's, which the rebase keeps either way; the merged text is the same.
+//   - no `<` after the change (1): a change is always inside a page's paragraph here.
+//   - `near >= far` as `near > far` (1): a change that brings the base no nearer leaves the merge the same.
+//   - the tag filter, since taken out (1): the text between the tags holds it.
 
 import { Schema } from "effect";
 import * as Y from "yjs";

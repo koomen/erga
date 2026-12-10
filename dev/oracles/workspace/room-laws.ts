@@ -510,6 +510,19 @@ defineOracle<MergeHistory, MergeHistory, ReturnType<typeof modelMerges>>({
     runs: 60,
     fixed: [
       {
+        // The agent's change of a line to a word that another also gave it, beside a line that another added with the
+        // line's old word: the added line was read as the old one, and took the agent's word.
+        name: "a-change-both-made-leaves-the-line-another-added-with-the-old-word",
+        history: {
+          steps: [
+            { op: "writeBoth", cls: "c", word: "two" },
+            { op: "otherAppend", word: "two" },
+            { op: "other", line: 2, word: "x" },
+            { op: "writeBoth", cls: "b", word: "x" },
+          ],
+        },
+      },
+      {
         name: "write-after-own-edit-keeps-what-others-typed",
         history: {
           steps: [

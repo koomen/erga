@@ -753,6 +753,43 @@ function apart(current: string, incoming: string, theirs: ChangeSet, ours: Chang
   return spaced ? mine.marks.compose(mapped).compose(ChangeSet.of(fix, merged.length)) : plain;
 }
 
+/** How much a change from `a` to `b` takes out and puts in, word by word. */
+function cost(a: string, b: string): number {
+  let n = 0;
+  changesBetween(a, b, false).iterChanges((from, to, _fb, _tb, text) => (n += to - from + text.length));
+  return n;
+}
+
+/**
+ * `base` with each change of `incoming`'s that `current` has whole, though a diff of the two reads it as another: a
+ * line's word changed by both, beside a line that another added with the old word, reads as the added line changed
+ * (workspace.write-merges). A change is there when, made, it brings `base` nearer to `current`, and the rest
+ * of the way changes nothing between the tags around it.
+ */
+function sharedWhole(base: string, current: string, incoming: string): string {
+  const hunks: Hunk[] = [];
+  changesBetween(base, incoming, false).iterChanges((from, to, _fb, _tb, text) => hunks.push({ from, to, insert: text.toString() }));
+  if (hunks.length > 16) return base;
+  let b = base,
+    far = cost(base, current);
+  for (const h of hunks.reverse()) {
+    const next = b.slice(0, h.from) + h.insert + b.slice(h.to);
+    // The text between the tags around it.
+    const lo = next.lastIndexOf(">", h.from - 1) + 1,
+      hi = next.indexOf("<", h.from + h.insert.length);
+    let near = 0,
+      touched = hi < 0;
+    changesBetween(next, current, false).iterChanges((from, to, _fb, _tb, text) => {
+      near += to - from + text.length;
+      if (from <= hi && to >= lo) touched = true;
+    });
+    if (near >= far || touched) continue;
+    b = next;
+    far = near;
+  }
+  return b;
+}
+
 /**
  * `base`, with each text in it that `current` put in and `incoming` has too, in the same place: that text, or a text
  * of the writer's with it inside (a paragraph after one of the others', a word around theirs), or with the words
@@ -762,6 +799,8 @@ function apart(current: string, incoming: string, theirs: ChangeSet, ours: Chang
  */
 export function withShared(base: string, current: string, incoming: string): string {
   if (current == base || incoming == base) return base;
+  const whole = sharedWhole(base, current, incoming);
+  if (whole != base) return withShared(whole, current, incoming);
   const theirs: { from: number; to: number; insert: string }[] = [];
   changesBetween(base, incoming, false).iterChanges((from, to, _fb, _tb, text) => theirs.push({ from, to, insert: text.toString() }));
   let out = "",
