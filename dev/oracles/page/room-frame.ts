@@ -1,6 +1,6 @@
 // Erga Oracle for Page Runtime room frame coordinator (`page-runtime/room/frame.ts`).
 //
-// Survivors: 143 of the 818 faults planted in page-runtime/room/frame.ts are not caught (675 are: 82%).
+// Survivors: 142 of the 818 faults planted in page-runtime/room/frame.ts are not caught (676 are: 82%).
 //   4  The tool plants none and counts them: a `+` between two strings stays as it is (gaps.ts, __gmAdd).
 //      Lines 126, 189, 534, 702.
 //   8  A page on an origin of its own (reader.worker: 291, 308, 349, 387). Its copy of the page and its kept
@@ -27,11 +27,10 @@
 //      (879), a list of held keys (841), a reload's reason (892: render.ts names one each time), the page's
 //      folder under the prefix (700), `collab == c` while its watcher lives (453). A notice with a fix has ": "
 //      (646: change.ts, refuse). A commenter makes no edit to watch (451).
-//  17  Not played. A caret whose range has no box (262, 263: each has one on this page). The editor's text and
+//  16  Not played. A caret whose range has no box (262, 263: each has one on this page). The editor's text and
 //      the room's apart after an own edit (499, 502: only if a change of the room's never reached the page; 453:
 //      its watcher asked after the room changed). A picture of the page that changes and was not on its way
-//      (372). The editor stopped in the task that rendered it (531). Another editor in its place while a
-//      dropped file is measured (694).
+//      (372). The editor stopped in the task that rendered it (531).
 //      A file pasted where the page has no point (741). A "/" choice in a paragraph that is no "/" any more
 //      (747). A page that is no document's (88).
 //   3  Throws in a task or a listener of its own where the original does nothing, and nothing shown, sent or
@@ -141,7 +140,8 @@ const EXPECTED: Record<OwnMode, Record<string, unknown>> = {
     ],
     named: ["images/drop-2.png", "files/spec-2.pdf", "", "not today", true, 0],
     gone: [{ type: "erga-upload-act", path: "images/drop.png", action: "gone" }],
-    closed: [4, [["images/late.png", "the editor closed before the file went in"]], true],
+    taken: [4, true, [["images/swap.png", "the editor closed before the file went in"]], true],
+    closed: [5, [["images/late.png", "the editor closed before the file went in"]], true],
   },
   "reload-flush-keep-pagehide-stale": {
     waitsForAgent: [0, false],
@@ -454,8 +454,9 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
       fh()!.page!.undo();
       const gone = told("erga-upload-act");
 
-      // The editor closes while a dropped picture is measured: the file goes to the document's files all the same,
-      // with no place on the page, and the viewer hears why.
+      // Another editor takes the page's place while a dropped picture is measured (standing by, then editing again):
+      // no place on the new editor's page is the file's, so it goes to the document's files all the same, and the
+      // viewer hears why.
       let measured = () => {};
       harness.win.createImageBitmap = () =>
         new Promise((size) => {
@@ -463,16 +464,30 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
         });
       harness.win.ergaDrop = undefined;
       const text = textOf(room);
+      const was = fh()!.page;
+      dropOn("swap.png", "image/png");
+      await word({ mode: "standby" });
+      await word({});
+      const taken: unknown[] = [told("erga-upload").length, !!fh()!.page && fh()!.page !== was];
+      measured();
+      const swapped = await sent(5);
+      taken.push(
+        swapped.files.map((f) => [f.path, f.noPlace]),
+        textOf(room) === text
+      );
+
+      // The editor closes while a dropped picture is measured: the file goes to the document's files all the same,
+      // with no place on the page, and the viewer hears why.
       dropOn("late.png", "image/png");
       await word("view");
       const closed: unknown[] = [told("erga-upload").length];
       measured();
-      const late = await sent(5);
+      const late = await sent(6);
       closed.push(
         late.files.map((f) => [f.path, f.noPlace]),
         textOf(room) === text
       );
-      out = { placed, asked: JSON.parse(JSON.stringify([asks[1], asks.at(-1)])), named, gone, closed };
+      out = { placed, asked: JSON.parse(JSON.stringify([asks[1], asks.at(-1)])), named, gone, taken, closed };
     } else if (mode === "reload-flush-keep-pagehide-stale") {
       const serverDoc = makeServerDoc("ep-f4", { [PAGE]: DOC_HTML, "notes/app.js": "console.log(1)" });
       const port = await boot(serverDoc, "ep-f4");
