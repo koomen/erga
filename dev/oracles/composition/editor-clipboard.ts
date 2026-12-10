@@ -1,4 +1,4 @@
-// The editor oracle's clipboard half (composition-editor-file-sync.oracle.test.ts, law
+// The editor oracle's clipboard half (editor-file-sync-laws.ts, law
 // `editor-clipboard-carries-text-and-basic-formatting`): a real Page and text editor on a simulated DOM
 // (../page/input-sim.ts), copied from and pasted into through the editor's own copy and paste handlers, with a
 // toy model of what each should give: what the page shows, without its look.

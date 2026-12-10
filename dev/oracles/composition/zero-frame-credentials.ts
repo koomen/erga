@@ -1,5 +1,5 @@
 // Cross-boundary security oracle: Zero Frame Credentials in Every Configuration (Gate <-> App <-> Documents).
-// Imported by `composition-gate-app-doc.oracle.test.ts`.
+// Imported by `gate-app-doc-laws.ts`.
 // Enforces both negative zero-credential invariants AND positive counterparts across:
 //   - gate/core.ts (via `./zero-frame-gate-checks.ts`)
 //   - server/documents/view.ts (viewer shell HTML/headers/meta, raw files, roles, public views, cache + edge invalidation)

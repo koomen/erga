@@ -1,4 +1,4 @@
-// The editor file-sync oracle's driver (composition-editor-file-sync.oracle.test.ts): a real Page and text editor on a
+// The editor file-sync oracle's driver (editor-file-sync-laws.ts): a real Page and text editor on a
 // simulated DOM, edited, undone and saved from outside, with each step's rendered state checked against the file.
 
 import { EditorSelection, EditorState } from "@codemirror/state";

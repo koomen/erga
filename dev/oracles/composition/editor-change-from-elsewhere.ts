@@ -4,7 +4,7 @@
 // again), and its text blocks must be where the new text has them. Before, the change stopped half way: the page
 // said it was up to date with the blocks where the old text had them, and a key typed at a paragraph's end went into
 // the file as many characters before its place as the head is long ('<p id="bod&nbsp;y">', live). Imported by
-// composition-editor-file-sync.oracle.test.ts.
+// editor-file-sync-laws.ts.
 
 import { ChangeSet } from "@codemirror/state";
 import { Arbitrary, Schema } from "effect";
