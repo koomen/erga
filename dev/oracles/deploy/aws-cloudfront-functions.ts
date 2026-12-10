@@ -6,6 +6,7 @@
 
 import { createHash } from "node:crypto";
 import { Arbitrary, Schema } from "effect";
+import { AL2023_ARM64_PARAM, stackTemplate } from "../../../deploy/hosts/aws/template.ts";
 import { CLOUDFRONT_ZONE, NO_CACHE, NO_ORIGIN, PAGES_SW_PATH, pagesEdgeResources } from "../../../deploy/hosts/aws/template-pages.ts";
 import {
   buildPagesFunctions,
@@ -316,7 +317,28 @@ defineOracle<InlinePagesFn, InlinePagesFn, InlinePagesFnObs>({
         }) as Record<string, { Type: string; Properties: Record<string, any> }>;
         const distCfg = res.PagesDistribution?.Properties?.DistributionConfig;
         const swBehavior = distCfg?.CacheBehaviors?.[0];
+        const pinnedTmpl = stackTemplate({
+          stack: stackName,
+          egress: { kind: "nat-instance" },
+          domains: { app: plan.appHost, appZone: "Z1APP", pages: plan.pagesDomain, pagesZone: "Z2PAGES" },
+          machineImage: "ami-0123456789abcdef0",
+          edge: { kind: "cloudfront", prefixList: "pl-12345", pagesFunction: pages, pagesSwFunction: sw },
+        }) as { Parameters: Record<string, Record<string, unknown>> };
+        const unpinnedTmpl = stackTemplate({
+          stack: stackName,
+          egress: { kind: "nat-instance" },
+          domains: { app: plan.appHost, appZone: "Z1APP", pages: plan.pagesDomain, pagesZone: "Z2PAGES" },
+          edge: { kind: "cloudfront", prefixList: "pl-12345", pagesFunction: pages, pagesSwFunction: sw },
+        }) as { Parameters: Record<string, Record<string, unknown>> };
+        const amiPinnedOk =
+          AL2023_ARM64_PARAM === "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64" &&
+          pinnedTmpl.Parameters.MachineImage?.Type === "AWS::EC2::Image::Id" &&
+          pinnedTmpl.Parameters.MachineImage?.Default === "ami-0123456789abcdef0" &&
+          String(pinnedTmpl.Parameters.MachineImage?.Description ?? "").includes("--refresh-image --allow-replace") &&
+          unpinnedTmpl.Parameters.MachineImage?.Type === "AWS::EC2::Image::Id" &&
+          !("Default" in (unpinnedTmpl.Parameters.MachineImage ?? {}));
         const templateOk =
+          amiPinnedOk &&
           res.GatePages?.Type === "AWS::CloudFront::Function" &&
           res.GatePages.Properties.Name === `${stackName}-pages` &&
           res.GatePages.Properties.AutoPublish === true &&

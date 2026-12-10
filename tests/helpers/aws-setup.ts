@@ -15,6 +15,7 @@
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { type Ended, pretendAws } from "../../deploy/hosts/aws/cli";
+import { AL2023_ARM64_PARAM } from "../../deploy/hosts/aws/template";
 import { setupMain } from "../../deploy/own/cli";
 import { DIR } from "../../deploy/own/store";
 
@@ -29,11 +30,14 @@ const certsStack = stackOutputs({
   AppCertificate: "arn:app",
   PagesCertificate: "arn:pages",
 });
-const mainStack = stackOutputs({
-  Machine: "i-0abc",
-  Bucket: "erga-bucket",
-  Key: "arn:aws:kms:us-west-2:444455556666:key/1",
-});
+const mainStack = {
+  ...stackOutputs({
+    Machine: "i-0abc",
+    Bucket: "erga-bucket",
+    Key: "arn:aws:kms:us-west-2:444455556666:key/1",
+  }),
+  Parameters: [{ ParameterKey: "MachineImage", ParameterValue: "ami-0123456789abcdef0" }],
+};
 const zone = (Id: string, Name: string) => ({ Id: `/hostedzone/${Id}`, Name, Config: { PrivateZone: false } });
 const ran = (out: string) => ({ Status: "Success", StandardOutputContent: out, StandardErrorContent: "" });
 const change = (Action: string, LogicalResourceId: string, ResourceType: string) => ({
@@ -122,6 +126,7 @@ const answers: [string, unknown | ((call: string) => unknown)][] = [
   ["cloudformation describe-stacks --stack-name erga-example-com-certs *", { Stacks: [certsStack] }],
   ["cloudformation describe-stacks*", { Stacks: [mainStack] }],
   ["ssm get-parameters-by-path*", { Parameters: [] }],
+  [`ssm get-parameter --name ${AL2023_ARM64_PARAM}*`, { Parameter: { Value: "ami-0123456789abcdef0" } }],
   ["ssm get-parameter *", { Parameter: { Value: "abc123" } }],
   ["ssm put-parameter*", {}],
   // What the machine runs: the admin's row, the server's health, the release's settings.

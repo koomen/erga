@@ -2,7 +2,7 @@
 //   - deploy/hosts/aws/setup.ts
 // Imported by dev/oracles/deploy/aws-audit-bundle.oracle.test.ts.
 
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Arbitrary, Schema } from "effect";
@@ -14,13 +14,16 @@ import {
   adminOnAws,
   configured,
   discoverOidc,
+  dryRunStacks,
   observeAws,
+  planAndDryRunStacks,
+  resolveMachineImage,
   shapeOf,
   whereOf,
   writePlan,
 } from "../../../deploy/hosts/aws/setup.ts";
 import { templatePath } from "../../../deploy/hosts/aws/stack.ts";
-import { albIdpSecretName, paramPath } from "../../../deploy/hosts/aws/template.ts";
+import { AL2023_ARM64_PARAM, albIdpSecretName, paramPath } from "../../../deploy/hosts/aws/template.ts";
 import { nothingSeen, type Seen } from "../../../deploy/own/flow.ts";
 import { type Answers, noAnswers, stackOf } from "../../../deploy/own/plan.ts";
 import { defineOracle, differs, pass } from "../index.ts";
@@ -105,7 +108,7 @@ defineOracle({
   law: {
     id: "aws-setup-oidc-shape-observe",
     statement:
-      "setup.ts normalizes profile/region via whereOf, enforces HTTPS issuer-matching OIDC discovery (requiring userinfo_endpoint for ALB), resolves public Route 53 hosted zones for app/pages/privateMcp and writes templates + audit bundle via writePlan, and observes AWS profiles, login, zones, stack state/resources, SSM held params, OIDC, Secrets Manager secret status, deployer presence, and live health/facts/admin.",
+      "setup.ts normalizes profile/region via whereOf, enforces HTTPS issuer-matching OIDC discovery (requiring userinfo_endpoint for ALB), pins MachineImage to the running stack's resolved/parameter AMI unless refreshImage is set, resolves public Route 53 hosted zones for app/pages/privateMcp, writes templates + audit bundle via writePlan, inspects existing stacks via real CloudFormation change sets deleted right after dryRunStacks without creating shell stacks for new stacks, and observes AWS profiles, login, zones, stack state/resources, SSM held params, OIDC, Secrets Manager secret status, deployer presence, and live health/facts/admin.",
     authority: "deploy/hosts/aws/setup.ts",
   },
   arbitrary: Arbitrary.schema(PlanHistorySchema),
@@ -208,7 +211,10 @@ defineOracle({
                 eNoTok.includes("names no https token_endpoint");
               if (whereOk && oidcOk) observe("reach", "setup:oidc");
 
-              // 3. shapeOf + writePlan
+              // 3. resolveMachineImage + shapeOf + writePlan
+              let ssmAmi = "ami-0123456789abcdef0";
+              let stackParamMode: "none" | "legacy" | "pinned" = "none";
+              let ssmImgCalls = 0;
               pretendAws((args) => {
                 if (args[0] == "route53" && args[1] == "list-hosted-zones")
                   return okJson({
@@ -220,8 +226,58 @@ defineOracle({
                   });
                 if (args[0] == "ec2" && args[1] == "describe-managed-prefix-lists")
                   return okJson({ PrefixLists: [{ PrefixListId: "pl-cf-1" }] });
+                if (args[0] == "cloudformation" && args[1] == "describe-stacks") {
+                  if (stackParamMode == "none") return failErr("Stack does not exist");
+                  return okJson({
+                    Stacks: [
+                      {
+                        StackStatus: "UPDATE_COMPLETE",
+                        Parameters: [
+                          stackParamMode == "legacy"
+                            ? { ParameterKey: "MachineImage", ParameterValue: AL2023_ARM64_PARAM, ResolvedValue: "ami-0000111122223333a" }
+                            : { ParameterKey: "MachineImage", ParameterValue: "ami-1111222233334444b" },
+                        ],
+                      },
+                    ],
+                  });
+                }
+                if (args[0] == "ssm" && args[1] == "get-parameter") {
+                  if (!hasSeq(args, ["ssm", "get-parameter", "--name", AL2023_ARM64_PARAM])) return failErr("bad ssm ami param");
+                  ssmImgCalls++;
+                  return okJson(ssmAmi ? { Parameter: { Value: ssmAmi } } : {});
+                }
                 return okText();
               });
+              const imgAws = awsCli({ profile: "ops", region: "us-west-2" });
+              const imgFromExisting = await resolveMachineImage(imgAws, "s-img", {
+                existing: { status: "UPDATE_COMPLETE", outputs: {}, parameters: { MachineImage: { value: "ami-aaaa1111bbbb2222c" } } },
+              });
+              stackParamMode = "legacy";
+              const imgFromLegacy = await resolveMachineImage(imgAws, "s-img");
+              stackParamMode = "pinned";
+              const imgFromPinned = await resolveMachineImage(imgAws, "s-img");
+              const noSsmOnPinned = ssmImgCalls == 0;
+              ssmAmi = "ami-9999888877776666d";
+              const imgRefreshed = await resolveMachineImage(imgAws, "s-img", { refreshImage: true });
+              stackParamMode = "none";
+              ssmAmi = "ami-0123456789abcdef0";
+              const imgNew = await resolveMachineImage(imgAws, "s-img");
+              ssmAmi = "not-an-ami";
+              const eBadAmi = await errOf(() => resolveMachineImage(imgAws, "s-img"));
+              ssmAmi = "";
+              const eEmptyAmi = await errOf(() => resolveMachineImage(imgAws, "s-img"));
+              ssmAmi = "ami-0123456789abcdef0";
+              const imgOk =
+                imgFromExisting == "ami-aaaa1111bbbb2222c" &&
+                imgFromLegacy == "ami-0000111122223333a" &&
+                imgFromPinned == "ami-1111222233334444b" &&
+                noSsmOnPinned &&
+                imgRefreshed == "ami-9999888877776666d" &&
+                imgNew == "ami-0123456789abcdef0" &&
+                eBadAmi.includes("valid AMI ID") &&
+                eBadAmi.includes(AL2023_ARM64_PARAM) &&
+                eEmptyAmi.includes('got ""');
+
               const a = h.alb
                 ? makeAlbAnswers({
                     egress: h.withPrivate ? "nat-gateway" : "nat-instance",
@@ -231,6 +287,8 @@ defineOracle({
               const sh = await shapeOf(a, makeOidcFetch(VALID_OIDC_DOC));
               const shVpc = await shapeOf(makeAnswers({ egress: "vpc-1/subnet-2" }), makeOidcFetch(VALID_OIDC_DOC));
               const shapeCoreOk =
+                imgOk &&
+                sh.machineImage == "ami-0123456789abcdef0" &&
                 sh.stack == stackOf(a) &&
                 sh.domains.app == "app.example.com" &&
                 sh.domains.appZone == "ZAPP" &&
@@ -261,18 +319,151 @@ defineOracle({
               const eMissingApp = await errOf(() => shapeOf(makeAnswers({ host: "other.nozone.test" }), makeOidcFetch(VALID_OIDC_DOC)));
               const eMissingPages = await errOf(() => shapeOf(makeAnswers({ pages: "pages.nozone.test" }), makeOidcFetch(VALID_OIDC_DOC)));
 
-              // writePlan writes templates + audit bundle + logs hash
+              // writePlan writes templates + audit bundle + logs hash, and forwards refreshImage
               const origFetch = globalThis.fetch;
               let planPaths: string[] = [];
               const planLogs: string[] = [];
+              let refreshedDefault = "";
               try {
                 globalThis.fetch = makeOidcFetch(VALID_OIDC_DOC) as unknown as typeof fetch;
                 planPaths = await writePlan(dir, a, (l) => planLogs.push(l));
+                stackParamMode = "pinned";
+                ssmAmi = "ami-fedcba9876543210";
+                const refreshPaths = await writePlan(dir, a, undefined, { refreshImage: true });
+                refreshedDefault =
+                  (JSON.parse(readFileSync(refreshPaths[1]!, "utf8")) as { Parameters?: { MachineImage?: { Default?: string } } })
+                    .Parameters?.MachineImage?.Default ?? "";
               } finally {
                 globalThis.fetch = origFetch;
               }
+              // dryRunStacks + planAndDryRunStacks: new stacks create zero change sets; existing stacks create+delete real change sets
+              const stName = stackOf(a);
+              let dryMode: "new" | "existing" | "missing-cert" | "nochange" = "new";
+              const dryCreated: string[] = [];
+              const dryDeleted: string[] = [];
+              let dryExecuted = 0;
+              let drySsmCalls = 0;
+              pretendAws((args) => {
+                if (args[0] == "route53" && args[1] == "list-hosted-zones")
+                  return okJson({
+                    HostedZones: [
+                      { Id: "/hostedzone/ZAPP", Name: "example.com.", Config: { PrivateZone: false } },
+                      { Id: "/hostedzone/ZPAGES", Name: "pages.example.com.", Config: { PrivateZone: false } },
+                      { Id: "/hostedzone/ZPRIV", Name: "priv.example.com.", Config: { PrivateZone: false } },
+                    ],
+                  });
+                if (args[0] == "ec2" && args[1] == "describe-managed-prefix-lists")
+                  return okJson({ PrefixLists: [{ PrefixListId: "pl-cf-1" }] });
+                if (args[0] == "ssm" && args[1] == "get-parameter" && hasSeq(args, ["--name", AL2023_ARM64_PARAM])) {
+                  drySsmCalls++;
+                  return okJson({ Parameter: { Value: "ami-1234567890abcdef0" } });
+                }
+                if (args[0] == "cloudformation" && args[1] == "describe-stacks") {
+                  const sName = args[args.indexOf("--stack-name") + 1];
+                  if (dryMode == "new")
+                    return sName == `${stName}-certs`
+                      ? failErr("Stack does not exist")
+                      : okJson({ Stacks: [{ StackStatus: "REVIEW_IN_PROGRESS", Outputs: [] }] });
+                  if (dryMode == "missing-cert")
+                    return okJson({
+                      Stacks: [{ StackStatus: sName == `${stName}-certs` ? "CREATE_COMPLETE" : "UPDATE_COMPLETE", Outputs: [] }],
+                    });
+                  if (sName == `${stName}-certs`)
+                    return okJson({
+                      Stacks: [
+                        {
+                          StackStatus: "CREATE_COMPLETE",
+                          Outputs: [
+                            { OutputKey: "AppCertificate", OutputValue: "arn:acm:app" },
+                            { OutputKey: "PagesCertificate", OutputValue: "arn:acm:pages" },
+                          ],
+                        },
+                      ],
+                    });
+                  return okJson({
+                    Stacks: [
+                      {
+                        StackStatus: "UPDATE_COMPLETE",
+                        Outputs: [],
+                        Parameters: [{ ParameterKey: "MachineImage", ParameterValue: "ami-00000000000000000" }],
+                      },
+                    ],
+                  });
+                }
+                if (args[0] == "cloudformation" && args[1] == "create-change-set") {
+                  dryCreated.push(args[args.indexOf("--stack-name") + 1] ?? "");
+                  return okJson({});
+                }
+                if (args[0] == "cloudformation" && args[1] == "describe-change-set") {
+                  if (dryMode == "nochange") return okJson({ Status: "FAILED", StatusReason: "No updates", Changes: [] });
+                  return okJson({
+                    Status: "CREATE_COMPLETE",
+                    Changes: [
+                      {
+                        ResourceChange: {
+                          Action: "Modify",
+                          LogicalResourceId: "Machine",
+                          ResourceType: "AWS::EC2::Instance",
+                          Replacement: "True",
+                        },
+                      },
+                    ],
+                  });
+                }
+                if (args[0] == "cloudformation" && args[1] == "delete-change-set") {
+                  dryDeleted.push(args[args.indexOf("--stack-name") + 1] ?? "");
+                  return okText();
+                }
+                if (args[0] == "cloudformation" && args[1] == "execute-change-set") {
+                  dryExecuted++;
+                  return okText();
+                }
+                return okText();
+              });
+              const dryNewLogs: string[] = [];
+              const dryNew = await dryRunStacks(dir, a, (l) => dryNewLogs.push(l));
+              dryMode = "existing";
+              const dryExistLogs: string[] = [];
+              const dryExist = await dryRunStacks(dir, a, (l) => dryExistLogs.push(l));
+              const dryExistDeleted = [...dryDeleted];
+              dryMode = "missing-cert";
+              const dryMissLogs: string[] = [];
+              await dryRunStacks(dir, a, (l) => dryMissLogs.push(l));
+              dryMode = "nochange";
+              const delBeforeNoChange = dryDeleted.length;
+              const dryNoChange = await dryRunStacks(dir, a, () => {});
+              const dryNoExtraDel = dryDeleted.length == delBeforeNoChange + 2;
+              dryMode = "existing";
+              let comboDryLen = 0;
+              try {
+                globalThis.fetch = makeOidcFetch(VALID_OIDC_DOC) as unknown as typeof fetch;
+                comboDryLen = (await planAndDryRunStacks(dir, a, () => {}, { refreshImage: true })).destructive.length;
+              } finally {
+                globalThis.fetch = origFetch;
+              }
+              const dryRunOk =
+                dryNew.destructive.length == 0 &&
+                dryNewLogs.filter((l) => /new stack \([1-9]\d* resources\)/.test(l)).length == 2 &&
+                dryExist.destructive.length == 2 &&
+                dryExistLogs.some((l) => l.includes("replaced: True")) &&
+                (h.alb
+                  ? dryCreated[0] == stName && dryCreated[1] == `${stName}-certs`
+                  : dryCreated[0] == `${stName}-certs` && dryCreated[1] == stName) &&
+                dryExistDeleted.length == 2 &&
+                dryExistDeleted.join(",") == dryCreated.slice(0, 2).join(",") &&
+                dryMissLogs.some((l) =>
+                  l.includes(`waits for ${stName}-certs outputs (${h.alb ? "PagesCertificate" : "AppCertificate, PagesCertificate"})`)
+                ) &&
+                dryNoChange.destructive.length == 0 &&
+                dryNoExtraDel &&
+                drySsmCalls == 1 &&
+                comboDryLen == 2 &&
+                dryExecuted == 0;
+
               const planOk =
                 shapeCoreOk &&
+                dryRunOk &&
+                refreshedDefault == "ami-fedcba9876543210" &&
                 eAlbNoUserinfo.includes("userinfo_endpoint (required by AWS ALB)") &&
                 eMissingPriv.includes("mcp.nozone.test") &&
                 eMissingApp.includes("other.nozone.test") &&

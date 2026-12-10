@@ -687,24 +687,28 @@ async function awsSetups(...runs: string[][]): Promise<{ out: string[]; calls: s
   }
 }
 
-test("AWS: setup on an instance that is done updates its stacks to the code's template; a dry run makes no change set", async () => {
+test("AWS: done setup updates stacks; dry run inspects and deletes real change sets", async () => {
   const [dry, real] = await awsSetups(["--deploys", "local", "--dry-run"], ["--deploys", "local"]);
-  /** A run's change-set calls: "<call> <stack> [<kind>]". */
   const changeSets = (calls: string[]) =>
     calls.flatMap((c) => {
       const m = /^cloudformation (\S+-change-set) --stack-name (\S+)(?:.* --change-set-type (\S+))?/.exec(c);
       return m ? [m.slice(1).filter(Boolean).join(" ")] : [];
     });
 
-  // The dry run: the plan says that the stacks follow the code. It writes the templates, and asks AWS for no change.
-  expect(dry.out.slice(0, 2)).toEqual([
-    `PASS  ${HOST} runs already, with an admin.`,
-    "PLAN  Its stacks change to this code's template, if it differs (each change shows as it's made).",
-  ]);
+  expect(dry.out[0]).toBe(`PASS  ${HOST} runs already, with an admin.`);
   expect(dry.out.some((l) => /^PLAN {2}Audit bundle: .*erga-example-com-audit \(sha256:[0-9a-f]{64}\)$/.test(l))).toBe(true);
+  expect(dry.out).toContain("PLAN    no change");
+  expect(dry.out).toContain("PLAN    Modify  Nat (AWS::EC2::Instance)");
   expect(dry.out.at(-1)).toStartWith("DRY RUN  Nothing is made.");
   expect(dry.files).toEqual(["erga-example-com-audit", "erga-example-com-certs.json", "erga-example-com.json"]);
-  expect(changeSets(dry.calls)).toEqual([]);
+  expect(changeSets(dry.calls)).toEqual([
+    "create-change-set erga-example-com-certs UPDATE",
+    "describe-change-set erga-example-com-certs",
+    "delete-change-set erga-example-com-certs",
+    "create-change-set erga-example-com UPDATE",
+    "describe-change-set erga-example-com",
+    "delete-change-set erga-example-com",
+  ]);
 
   // The run: a change set for each stack, shown; AWS applies the one that has a change.
   expect(real.out).toContain("    no change");
@@ -784,7 +788,7 @@ test("AWS: --deploys cloud installs the deployer's stack and code and turns auto
   expect(plan.out).toContain(
     "PLAN  Its deployer changes to this code's too: its stack, and the function's code. Auto-deploy stays as it is."
   );
-  expect(plan.calls).toEqual([]);
+  expect(plan.calls).toEqual(["create-change-set erga-example-com-certs", "create-change-set erga-example-com"]);
 
   // The other answer: the dry run says that the stack goes; the run deletes it; then nothing is left to remove.
   expect(dryLocal.out.filter((l) => l.startsWith("PLAN"))).toEqual([

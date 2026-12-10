@@ -59,7 +59,7 @@ grouped by trust boundary. Notice that `gate/core.ts`, `gate/agents.ts`, `gate/m
 | `deploy/hosts/aws/template-private.ts` | Optional AWS PrivateLink stack: internal NLB (`preserve_client_ip=false`), empty-ingress `PrivateNlbFirewall`, VPC Endpoint Service (`AcceptanceRequired: true`, `AllowedPrincipals`), regional ACM cert, and `PrivateAgentKey` in Secrets Manager |
 | `deploy/hosts/aws/template.ts` | Shared VPC/subnets/NAT, KMS key & policy, S3 bucket & deny-non-machine policy, IAM `Role`, EC2 `Firewall`, and open-AWS CloudFront app distribution |
 | `deploy/hosts/aws/machine.ts` | EC2 provisioning, `celld` + headless Chrome startup, Systems Manager command scripts, and `erga-private-agent.conf` nginx listener (`:8082` path allowlist + `x-erga-private` secret injection) |
-| `deploy/hosts/aws/setup.ts` | `bun erga setup` on AWS: OIDC discovery, Secrets Manager client secret CRUD (`erga-gate/<stack>/idp-secret`), CloudFormation change sets, SSM `gateHash` recording, and entry sync |
+| `deploy/hosts/aws/setup.ts` | `bun erga setup` on AWS: OIDC discovery, Secrets Manager client secret CRUD (`erga-gate/<stack>/idp-secret`), pinned `MachineImage` resolution, change-set dry runs & applies, SSM `gateHash` recording, and entry sync |
 | `deploy/hosts/aws/audit.ts` | Per-deployment SHA-256 audit bundle writer (`.erga/aws/<stack>-audit/`) and the reads of `bun erga audit <host>`: CloudFront LIVE functions, EC2 nginx config, EC2 `Firewall` ingress, ALB listeners/rules, the machine's running release and settings, Parameter Store names, and the front door; writes the evidence folder |
 | `deploy/hosts/aws/posture.ts` | What the audit decides: each security fact's expected and observed value (see Auditing a deployment) |
 | `deploy/live/front.ts` | The front door requests the audit makes with no sign-in, and what each must get |
@@ -68,7 +68,7 @@ grouped by trust boundary. Notice that `gate/core.ts`, `gate/agents.ts`, `gate/m
 
 | File | What it does |
 | --- | --- |
-| `deploy/hosts/aws/stack.ts` | Writes CloudFormation templates into `.erga/aws/`, creates/executes change sets, and determines safe migration order |
+| `deploy/hosts/aws/stack.ts` | Writes CloudFormation templates into `.erga/aws/`, creates/deletes/executes change sets, guards against destructive replacements (`--allow-replace`), and determines safe migration order |
 | `deploy/hosts/aws/deploy.ts` | `bun erga deploy` and `rollback` of an instance on AWS |
 | `deploy/hosts/aws/deployer.ts` | Cloud auto-deployer stack (role, Lambda function, 1-minute EventBridge schedule, Systems Manager document) |
 | `deploy/hosts/aws/cli.ts` | AWS CLI wrapper with instance profile and region |
@@ -93,8 +93,13 @@ grouped by trust boundary. Notice that `gate/core.ts`, `gate/agents.ts`, `gate/m
 ## The stack
 
 `bun erga setup <host> --host aws ...` writes `.erga/aws/<stack>.json`, `<stack>-certs.json`, and the audit bundle
-`.erga/aws/<stack>-audit/` from the user's answers. `--dry-run` prints the planned resources and audit bundle hash;
-without `--dry-run`, setup creates and executes CloudFormation change sets and prints every resource change.
+`.erga/aws/<stack>-audit/` from the user's answers. `--dry-run` prints the planned resources, audit bundle hash, and
+(for existing stacks) a real CloudFormation change set — deleted immediately after inspection — showing any resource
+modifications or replacements (`replaced: True`). Without `--dry-run`, setup creates and executes CloudFormation change
+sets and refuses any change set that deletes or replaces resources unless `--allow-replace` is passed. `MachineImage`
+is pinned to a literal `ami-...` ID from the running stack (never drifting silently when AWS publishes a new AL2023 AMI);
+updating the base image is an explicit `--refresh-image --allow-replace` run, after which setup syncs the new `Machine`
+instance ID from stack outputs into `.erga/config.json`, reprovisions the machine, deploys, and updates the deployer.
 
 - **Domains.** Both `<host>` and `--pages <domain>` must be on Route 53 hosted zones in the AWS account, and `--pages`
   must be a separate registrable domain from `<host>` so untrusted document scripts never share the app's site.

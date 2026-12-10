@@ -43,6 +43,8 @@ export interface AwsShape {
    * configured consumer AWS accounts, and EC2 private agent listener on PRIVATE_AGENT_PORT. With ALB SSO only.
    */
   privateAgent?: PrivateAgentSpec;
+  /** Pinned Amazon Linux 2023 ARM64 AMI ID (`ami-...`): keeps routine setup runs from silently replacing EC2 instances. */
+  machineImage?: string;
 }
 
 /** The organization's OIDC sign-in, as its issuer publishes it (/.well-known/openid-configuration), and Erga's client there. */
@@ -61,6 +63,8 @@ export interface Oidc {
 
 /** CloudFormation's limit on a template that a command sends (--template-body). */
 export const TEMPLATE_MAX = 51_200;
+/** AWS Systems Manager public parameter holding the newest Amazon Linux 2023 ARM64 AMI ID (read once on create or --refresh-image). */
+export const AL2023_ARM64_PARAM = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64";
 
 /** The port celld answers on, on the machine. Only the front door (ALB or CloudFront) reaches it. */
 export const CELLD_PORT = 8080;
@@ -495,9 +499,9 @@ export function stackTemplate(s: AwsShape): Json {
       },
       DiskGb: { Type: "Number", Default: 16, Description: "The machine's disk: celld's local copies (the bucket holds the state)" },
       MachineImage: {
-        Type: "AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>",
-        Default: "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64",
-        Description: "Amazon Linux 2023 for ARM, AWS's newest",
+        Type: "AWS::EC2::Image::Id",
+        ...(s.machineImage ? { Default: s.machineImage } : {}),
+        Description: "Pinned Amazon Linux 2023 ARM64 AMI ID (change explicitly with --refresh-image --allow-replace)",
       },
       ...(s.egress.kind == "nat-instance"
         ? { NatType: { Type: "String", Default: "t4g.micro", Description: "The NAT machine: the Erga machine's way out" } }

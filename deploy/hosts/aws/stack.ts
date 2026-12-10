@@ -76,24 +76,49 @@ export async function zoneOf(aws: Aws, domain: string): Promise<HostedZone | nul
   return zoneIn(await hostedZones(aws), domain);
 }
 
+export interface StackParameter {
+  value: string;
+  resolved?: string;
+}
+
 export interface StackState {
   status: string | null;
   outputs: Record<string, string>;
+  parameters?: Record<string, StackParameter>;
 }
 
-/** A stack as AWS has it: its status (null: no such stack) and its outputs. */
+const AMI_ID = /^ami-[0-9a-f]{8,}$/;
+
+/** The stack's currently running MachineImage AMI ID (ResolvedValue on legacy SSM-parameter stacks, else ParameterValue). */
+export function pinnedImageOf(state?: StackState): string | null {
+  const p = state?.parameters?.MachineImage;
+  const id = p?.resolved || p?.value || "";
+  return AMI_ID.test(id) ? id : null;
+}
+
+/** A stack as AWS has it: its status (null: no such stack), outputs, and parameters (with resolved values). */
 export async function stackState(aws: Aws, stack: string): Promise<StackState> {
-  const r = await aws<{ Stacks: { StackStatus: string; Outputs?: { OutputKey: string; OutputValue: string }[] }[] }>(
-    "cloudformation",
-    "describe-stacks",
-    "--stack-name",
-    stack
-  ).catch((e: Error) => {
+  const r = await aws<{
+    Stacks: {
+      StackStatus: string;
+      Outputs?: { OutputKey: string; OutputValue: string }[];
+      Parameters?: { ParameterKey: string; ParameterValue: string; ResolvedValue?: string }[];
+    }[];
+  }>("cloudformation", "describe-stacks", "--stack-name", stack).catch((e: Error) => {
     if (/does not exist/.test(e.message)) return null;
     throw e;
   });
   const s = r?.Stacks[0];
-  return { status: s?.StackStatus ?? null, outputs: Object.fromEntries((s?.Outputs ?? []).map((o) => [o.OutputKey, o.OutputValue])) };
+  return {
+    status: s?.StackStatus ?? null,
+    outputs: Object.fromEntries((s?.Outputs ?? []).map((o) => [o.OutputKey, o.OutputValue])),
+    parameters: Object.fromEntries(
+      (s?.Parameters ?? []).map((p) => [
+        p.ParameterKey,
+        { value: p.ParameterValue, ...(p.ResolvedValue ? { resolved: p.ResolvedValue } : {}) },
+      ])
+    ),
+  };
 }
 
 export interface Change {
@@ -232,6 +257,39 @@ export const changeLines = (p: Planned): string[] =>
   p.changes.length
     ? p.changes.map((c) => `${c.action.padEnd(7)} ${c.resource} (${c.type})${c.replacement ? `, replaced: ${c.replacement}` : ""}`)
     : ["no change"];
+
+/** Deletes an unexecuted CloudFormation change set (after dry-run inspection or a refused destructive update). */
+export async function deleteChangeSet(where: Where, stack: string, changeSet: string): Promise<void> {
+  await awsCli(where)("cloudformation", "delete-change-set", "--stack-name", stack, "--change-set-name", changeSet).catch(() => {});
+}
+
+/** Resource types where even `Replacement: Conditional` requires explicit approval before execution. */
+const REPLACE_GUARD_CONDITIONAL = new Set([
+  "AWS::EC2::Instance",
+  "AWS::S3::Bucket",
+  "AWS::KMS::Key",
+  "AWS::EC2::VPC",
+  "AWS::EC2::Subnet",
+  "AWS::EC2::NatGateway",
+  "AWS::ElasticLoadBalancingV2::LoadBalancer",
+]);
+
+/** Changes that delete or replace a resource (`Remove`, `Replacement: True`, or `Conditional` on stateful/instance types). */
+export function destructiveChanges(p: Planned): Change[] {
+  return p.changes.filter(
+    (c) => c.action == "Remove" || c.replacement == "True" || (c.replacement == "Conditional" && REPLACE_GUARD_CONDITIONAL.has(c.type))
+  );
+}
+
+/** Refuses a change set that replaces or deletes resources unless `allowReplace` is true. */
+export function refuseDestructive(p: Planned, allowReplace = false): void {
+  if (allowReplace) return;
+  const bad = destructiveChanges(p);
+  if (!bad.length) return;
+  throw new Error(
+    `Refusing destructive change set on ${p.stack} (${changeLines({ ...p, changes: bad }).join("; ")}): re-run with --allow-replace if you intend to replace or delete these resources.`
+  );
+}
 
 /**
  * Applies a change set, and waits for the stack to finish: its state after. Throws with AWS's reason on a failure.

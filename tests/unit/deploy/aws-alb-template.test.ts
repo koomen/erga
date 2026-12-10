@@ -13,6 +13,7 @@ import { deployerTemplate } from "../../../deploy/hosts/aws/deployer.ts";
 import { applyStacks, awsEntry, discoverOidc, observeAws, putOidcSecret, shapeOf, syncAwsEntry } from "../../../deploy/hosts/aws/setup.ts";
 import { writeTemplates } from "../../../deploy/hosts/aws/stack.ts";
 import {
+  AL2023_ARM64_PARAM,
   albIdpSecretName,
   type AwsShape,
   CELLD_PORT,
@@ -228,6 +229,13 @@ test("ALB template security invariants: every forward rule authenticates first, 
   });
   expect(Object.keys(tmpl.Parameters)).not.toContain("AppCertificate");
   expect(tmpl.Parameters.PagesCertificate).toBeDefined();
+  expect(tmpl.Parameters.MachineImage.Type).toBe("AWS::EC2::Image::Id");
+  expect(tmpl.Parameters.MachineImage.Default).toBeUndefined();
+  const pinnedTmpl = stackTemplate(albShape({ machineImage: "ami-0123456789abcdef0" })) as { Parameters: Record<string, any> };
+  expect(pinnedTmpl.Parameters.MachineImage).toMatchObject({
+    Type: "AWS::EC2::Image::Id",
+    Default: "ami-0123456789abcdef0",
+  });
   expect(tmpl.Outputs).toMatchObject({
     AppHost: { Value: DOMAINS.app },
     PagesHost: { Value: DOMAINS.pages },
@@ -491,6 +499,9 @@ test("CLI AWS SSO (ALB) validation, defaults, awsEntry/spec/deployer wiring, dis
         }),
         stderr: "",
       };
+    if (args[0] == "cloudformation" && args[1] == "describe-stacks") return { exitCode: 1, stdout: "", stderr: "Stack does not exist" };
+    if (args[0] == "ssm" && args[1] == "get-parameter" && args[args.indexOf("--name") + 1] == AL2023_ARM64_PARAM)
+      return { exitCode: 0, stdout: JSON.stringify({ Parameter: { Value: "ami-0123456789abcdef0" } }), stderr: "" };
     if (args[0] == "secretsmanager" && args[1] == "create-secret") {
       const f = args[args.indexOf("--secret-string") + 1].replace("file://", "");
       savedSecret = readFileSync(f, "utf8");
@@ -508,6 +519,7 @@ test("CLI AWS SSO (ALB) validation, defaults, awsEntry/spec/deployer wiring, dis
       });
     const built = await shapeOf({ ...ok.answers, region: "us-west-2" }, published);
     expect(built.edge.kind).toBe("alb");
+    expect(built.machineImage).toBe("ami-0123456789abcdef0");
     // The stack's session is the run's hours (--recheck-hours), and the load balancer's most without them.
     const five = await shapeOf({ ...ok.answers, region: "us-west-2", recheckHours: "5" }, published);
     expect([built.edge, five.edge].map((e) => e.kind == "alb" && e.sessionHours)).toEqual([168, 5]);

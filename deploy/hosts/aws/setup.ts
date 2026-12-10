@@ -40,11 +40,16 @@ import { onMachine, provisionScript, putPrograms, sqlScript, syncPrivateAgentNgi
 import {
   applyStack,
   CERT_REGION,
+  type Change,
   changeLines,
   cloudFrontPrefixList,
+  deleteChangeSet,
+  destructiveChanges,
   hostedZones,
+  pinnedImageOf,
   type Planned,
   planStack,
+  refuseDestructive,
   stackMigrationOrder,
   type StackState,
   stackState,
@@ -53,7 +58,7 @@ import {
   zoneIn,
   zoneOf,
 } from "./stack";
-import { albIdpSecretName, type AwsShape, type Oidc, paramPath } from "./template";
+import { AL2023_ARM64_PARAM, albIdpSecretName, type AwsShape, type Oidc, paramPath } from "./template";
 
 /** The AWS CLI's place for the answers: the profile (default: the CLI's own) and the region. */
 export const whereOf = (a: Answers): Where => ({
@@ -101,22 +106,43 @@ async function discoverAlbOidc(issuer: string, net: Fetch = fetch): Promise<Omit
 }
 
 /**
- * The shape of the instance's stack, from the answers and what the account has (its zones, CloudFront's prefix list),
- * and with the organization's sign-in what its issuer publishes.
+ * Resolves the literal AL2023 ARM64 AMI ID for `stack`: keeps the stack's currently pinned/resolved AMI on routine
+ * setup runs so CloudFormation never silently replaces EC2 instances when AWS publishes a new image; reads AWS's
+ * latest SSM parameter only for a new stack or when `refreshImage` is explicitly requested.
  */
-export async function shapeOf(a: Answers, net: Fetch = fetch): Promise<AwsShape> {
+export async function resolveMachineImage(
+  aws: Aws,
+  stack: string,
+  opts?: { refreshImage?: boolean; existing?: StackState }
+): Promise<string> {
+  if (!opts?.refreshImage) {
+    const pinned = pinnedImageOf(opts?.existing ?? (await stackState(aws, stack)));
+    if (pinned) return pinned;
+  }
+  const r = await aws<{ Parameter?: { Value?: string } }>("ssm", "get-parameter", "--name", AL2023_ARM64_PARAM);
+  const ami = r?.Parameter?.Value ?? "";
+  if (!/^ami-[0-9a-f]{8,}$/.test(ami)) throw new Error(`AWS returned no valid AMI ID for ${AL2023_ARM64_PARAM} (got "${ami}").`);
+  return ami;
+}
+
+/**
+ * The shape of the instance's stack, from the answers and what the account has (its zones, CloudFront's prefix list,
+ * and pinned MachineImage AMI), and with the organization's sign-in what its issuer publishes.
+ */
+export async function shapeOf(a: Answers, net: Fetch = fetch, opts?: { refreshImage?: boolean }): Promise<AwsShape> {
   const aws = awsCli(whereOf(a));
   const [vpcId, subnetId] = a.egress.includes("/") ? a.egress.split("/") : [];
   const alb = isAlb(a);
-  const [zones, { pages: pagesFunction, sw: pagesSwFunction }, edgeExtra] = await Promise.all([
+  const stack = stackOf(a);
+  const [zones, { pages: pagesFunction, sw: pagesSwFunction }, edgeExtra, machineImage] = await Promise.all([
     hostedZones(aws),
     buildPagesFunctions({ shell: a.host, https: true }),
     alb ? discoverAlbOidc(a.issuer, net) : cloudFrontPrefixList(aws),
+    resolveMachineImage(aws, stack, opts),
   ]);
   const app = zoneIn(zones, a.host),
     pages = zoneIn(zones, pagesOf(a));
   if (!app || !pages) throw new Error(`${!app ? a.host : pagesOf(a)} has no Route 53 hosted zone in this account.`);
-  const stack = stackOf(a);
   const domains = { app: a.host, appZone: app.id, pages: pagesOf(a), pagesZone: pages.id };
   let privateAgent: AwsShape["privateAgent"];
   if (a.privateMcp) {
@@ -131,6 +157,7 @@ export async function shapeOf(a: Answers, net: Fetch = fetch): Promise<AwsShape>
       stack,
       egress,
       domains,
+      machineImage,
       edge: {
         kind: "alb",
         oidc: {
@@ -152,6 +179,7 @@ export async function shapeOf(a: Answers, net: Fetch = fetch): Promise<AwsShape>
     stack,
     egress,
     domains,
+    machineImage,
     edge: { kind: "cloudfront", prefixList: edgeExtra as string, pagesFunction, pagesSwFunction },
   };
 }
@@ -317,42 +345,37 @@ export async function putOidcSecret(a: Answers, value: string, dir = DIR) {
 // ------------------------------------------------------------------ the stacks
 
 /** The plan: the templates of the answers into .erga/aws/ and the verbatim edge audit bundle into .erga/aws/<stack>-audit/. */
-export const writePlan = async (dir: string, a: Answers, log?: (l: string) => void) => {
+export const writePlan = async (dir: string, a: Answers, log?: (l: string) => void, opts?: { refreshImage?: boolean }) => {
   forbidRealErga(dir, "aws plan");
-  const shape = await shapeOf(a);
+  const shape = await shapeOf(a, fetch, opts);
   const paths = writeTemplates(dir, shape);
   const manifest = writeAuditBundle(dir, shape, whereOf(a).region);
   log?.(`Audit bundle: ${auditDir(dir, shape.stack)} (sha256:${manifest.bundleHash})`);
   return paths;
 };
 
-/**
- * The stacks, after the user's yes: each change set, shown in the log and applied. On create or additive updates the
- * us-east-1 stack comes first (the main one takes its certificates' ARNs). When migrating an existing stack and
- * retiring us-east-1 outputs (such as AppCertificate or legacy CloudFront SSO outputs), the main stack updates first
- * so CloudFront releases those references before us-east-1 deletes them, and rollback of the main stack leaves
- * us-east-1 untouched. The result: the main stack's outputs. `vet` sees each change set before AWS applies it, and
- * throws to stop there.
- */
-export async function applyStacks(dir: string, a: Answers, log: (l: string) => void, vet: (plan: Planned) => void = () => {}) {
+/** Reads the planned templates on disk, current CloudFormation stack states, safe update order, and main parameters. */
+async function stackContext(dir: string, a: Answers) {
   const stack = stackOf(a);
   const where = whereOf(a);
   const edgeWhere: Where = { ...where, region: CERT_REGION };
   const mainAws = awsCli(where);
   const edgeAws = awsCli(edgeWhere);
   const alb = isAlb(a);
-  if (alb && !(await hasAlbIdpSecret(mainAws, stack)))
-    throw new Error(
-      `The sign-in's client secret isn't in AWS Secrets Manager (${where.region}) as ${albIdpSecretName(stack)}: setup's page puts it there.`
-    );
   const certsFile = templatePath(dir, stack, true);
   const mainFile = templatePath(dir, stack);
-  const certsDoc = JSON.parse(readFileSync(certsFile, "utf8")) as { Outputs?: Record<string, unknown> };
-  const mainDoc = JSON.parse(readFileSync(mainFile, "utf8")) as { Parameters?: Record<string, unknown> };
+  const certsDoc = JSON.parse(readFileSync(certsFile, "utf8")) as {
+    Resources?: Record<string, unknown>;
+    Outputs?: Record<string, unknown>;
+  };
+  const mainDoc = JSON.parse(readFileSync(mainFile, "utf8")) as {
+    Resources?: Record<string, unknown>;
+    Parameters?: Record<string, { Default?: string }>;
+  };
   const certParamKeys = new Set<string>(["AppCertificate", "PagesCertificate"]);
   const wantedCertOutputs = Object.keys(certsDoc.Outputs ?? {});
   const neededParams = Object.keys(mainDoc.Parameters ?? {}).filter((k) => certParamKeys.has(k));
-
+  const pinnedImage = mainDoc.Parameters?.MachineImage?.Default;
   const [existingCerts, existingMain] = await Promise.all([stackState(edgeAws, `${stack}-certs`), stackState(mainAws, stack)]);
   const migration = stackMigrationOrder({
     mainExists: !!existingMain.status && existingMain.status != "REVIEW_IN_PROGRESS",
@@ -360,46 +383,166 @@ export async function applyStacks(dir: string, a: Answers, log: (l: string) => v
     wantedCertOutputs,
     neededParams,
   });
-
-  const apply = async (w: Where, name: string, file: string, title: string, p: Record<string, string> = {}, existing?: StackState) => {
-    log(`${title}...`);
-    const plan = await planStack(w, name, file, p, existing);
-    for (const l of changeLines(plan)) log(`  ${l}`);
-    vet(plan);
-    const st = await applyStack(plan, log);
-    log(`${title}: done`);
-    return st;
-  };
   const paramsFrom = (outputs: Record<string, string>) => {
     const p: Record<string, string> = {};
     for (const name of neededParams) {
       if (!outputs[name]) throw new Error(`The stack ${stack}-certs has no output ${name}.`);
       p[name] = outputs[name];
     }
+    if (pinnedImage && /^ami-[0-9a-f]{8,}$/.test(pinnedImage)) p.MachineImage = pinnedImage;
     return p;
   };
-  const certsTitle = alb ? "The pages certificate, validated by DNS" : "The certificates, validated by DNS";
-  const mainTitle = "The stack: network, machine, bucket and addresses";
+  return {
+    stack,
+    where,
+    edgeWhere,
+    mainAws,
+    alb,
+    certsFile,
+    mainFile,
+    certsDoc,
+    mainDoc,
+    existingCerts,
+    existingMain,
+    migration,
+    paramsFrom,
+    certsTitle: alb ? "The pages certificate, validated by DNS" : "The certificates, validated by DNS",
+    mainTitle: "The stack: network, machine, bucket and addresses",
+  };
+}
+
+/**
+ * Dry-run inspection via real CloudFormation change sets on existing stacks (deleted immediately after inspection so
+ * AWS state stays untouched). Reports every planned change including `replaced: True` and returns any destructive ones.
+ */
+export async function dryRunStacks(dir: string, a: Answers, log: (l: string) => void): Promise<{ destructive: Change[] }> {
+  const ctx = await stackContext(dir, a);
+  const destructive: Change[] = [];
+  const inspect = async (
+    w: Where,
+    name: string,
+    file: string,
+    title: string,
+    doc: { Resources?: Record<string, unknown> },
+    paramsOf: () => Record<string, string>,
+    existing: StackState
+  ) => {
+    if (!existing.status || existing.status == "REVIEW_IN_PROGRESS") {
+      log(`${title}: new stack (${Object.keys(doc.Resources ?? {}).length} resources)`);
+      return;
+    }
+    const plan = await planStack(w, name, file, paramsOf(), existing);
+    try {
+      log(`${title}:`);
+      for (const l of changeLines(plan)) log(`  ${l}`);
+      destructive.push(...destructiveChanges(plan));
+    } finally {
+      if (plan.changeSet) await deleteChangeSet(w, name, plan.changeSet);
+    }
+  };
+  const mainExists = !!ctx.existingMain.status && ctx.existingMain.status != "REVIEW_IN_PROGRESS";
+  const inspectMain = () =>
+    inspect(
+      ctx.where,
+      ctx.stack,
+      ctx.mainFile,
+      ctx.mainTitle,
+      ctx.mainDoc,
+      () => ctx.paramsFrom(ctx.existingCerts.outputs),
+      ctx.existingMain
+    );
+  const inspectCerts = () =>
+    inspect(ctx.edgeWhere, `${ctx.stack}-certs`, ctx.certsFile, ctx.certsTitle, ctx.certsDoc, () => ({}), ctx.existingCerts);
+  if (ctx.migration.order == "main-first") {
+    await inspectMain();
+    await inspectCerts();
+  } else {
+    await inspectCerts();
+    if (mainExists && ctx.migration.added.length > 0)
+      log(`${ctx.mainTitle}: waits for ${ctx.stack}-certs outputs (${ctx.migration.added.join(", ")})`);
+    else await inspectMain();
+  }
+  return { destructive };
+}
+
+/**
+ * The stacks, after the user's yes: each change set, shown in the log and applied. Refuses destructive changes
+ * (`Remove` or `Replacement: True`) by default unless `vet` allows them, cleaning up unexecuted change sets on refusal.
+ */
+export async function applyStacks(
+  dir: string,
+  a: Answers,
+  log: (l: string) => void,
+  vet: ((plan: Planned) => void) | { allowReplace?: boolean } = {}
+) {
+  const stack = stackOf(a),
+    where = whereOf(a);
+  if (isAlb(a) && !(await hasAlbIdpSecret(awsCli(where), stack)))
+    throw new Error(
+      `The sign-in's client secret isn't in AWS Secrets Manager (${where.region}) as ${albIdpSecretName(stack)}: setup's page puts it there.`
+    );
+  const ctx = await stackContext(dir, a);
+  const check = typeof vet == "function" ? vet : (plan: Planned) => refuseDestructive(plan, vet.allowReplace);
+
+  const apply = async (w: Where, name: string, file: string, title: string, p: Record<string, string> = {}, existing?: StackState) => {
+    log(`${title}...`);
+    const plan = await planStack(w, name, file, p, existing);
+    for (const l of changeLines(plan)) log(`  ${l}`);
+    try {
+      check(plan);
+    } catch (e) {
+      if (plan.changeSet) await deleteChangeSet(w, name, plan.changeSet);
+      throw e;
+    }
+    const st = await applyStack(plan, log);
+    log(`${title}: done`);
+    return st;
+  };
 
   let outputs: Record<string, string>;
-  if (migration.order == "main-first") {
-    log(`Migrating ${stack}: updating the main stack before ${stack}-certs so CloudFront detaches ${migration.retired.join(", ")} first.`);
-    outputs = (await apply(where, stack, mainFile, mainTitle, paramsFrom(existingCerts.outputs), existingMain)).outputs;
-    await apply(edgeWhere, `${stack}-certs`, certsFile, certsTitle, {}, existingCerts);
+  if (ctx.migration.order == "main-first") {
+    log(
+      `Migrating ${ctx.stack}: updating the main stack before ${ctx.stack}-certs so CloudFront detaches ${ctx.migration.retired.join(", ")} first.`
+    );
+    outputs = (await apply(ctx.where, ctx.stack, ctx.mainFile, ctx.mainTitle, ctx.paramsFrom(ctx.existingCerts.outputs), ctx.existingMain))
+      .outputs;
+    await apply(ctx.edgeWhere, `${ctx.stack}-certs`, ctx.certsFile, ctx.certsTitle, {}, ctx.existingCerts);
   } else {
-    const edge = await apply(edgeWhere, `${stack}-certs`, certsFile, certsTitle, {}, existingCerts);
-    outputs = (await apply(where, stack, mainFile, mainTitle, paramsFrom(edge.outputs), existingMain)).outputs;
+    const edge = await apply(ctx.edgeWhere, `${ctx.stack}-certs`, ctx.certsFile, ctx.certsTitle, {}, ctx.existingCerts);
+    outputs = (await apply(ctx.where, ctx.stack, ctx.mainFile, ctx.mainTitle, ctx.paramsFrom(edge.outputs), ctx.existingMain)).outputs;
   }
   await Promise.all([
     a.privateMcp && outputs.PrivateEndpointServiceId
-      ? verifyPrivateDns(mainAws, a.privateMcp, outputs.PrivateEndpointServiceId, log)
+      ? verifyPrivateDns(ctx.mainAws, a.privateMcp, outputs.PrivateEndpointServiceId, log)
       : Promise.resolve(),
     // Record which GatePages edge build is installed so the cloud deployer refuses out-of-sync releases (D7).
-    putGateHash(mainAws, stack),
+    putGateHash(ctx.mainAws, ctx.stack),
   ]);
-  const manifest = readAuditManifest(dir, stack);
-  if (manifest) log(`Audit bundle: ${auditDir(dir, stack)} (sha256:${manifest.bundleHash})`);
+  const manifest = readAuditManifest(dir, ctx.stack);
+  if (manifest) log(`Audit bundle: ${auditDir(dir, ctx.stack)} (sha256:${manifest.bundleHash})`);
   return outputs;
+}
+
+/** Writes templates + audit bundle and runs a read-only CloudFormation change-set dry run. */
+export async function planAndDryRunStacks(
+  dir: string,
+  a: Answers,
+  log: (l: string) => void,
+  opts?: { refreshImage?: boolean }
+): Promise<{ destructive: Change[] }> {
+  await writePlan(dir, a, log, opts);
+  return dryRunStacks(dir, a, log);
+}
+
+/** Writes templates + audit bundle and applies the CloudFormation stacks with destructive-change protection. */
+export async function planAndApplyStacks(
+  dir: string,
+  a: Answers,
+  log: (l: string) => void,
+  opts?: { refreshImage?: boolean; allowReplace?: boolean }
+) {
+  await writePlan(dir, a, undefined, opts);
+  return applyStacks(dir, a, log, { allowReplace: opts?.allowReplace });
 }
 
 /**
@@ -485,14 +628,26 @@ export function syncAwsEntry(
     setVar("SERVER_CONFIG", JSON.stringify({ ...prev, ...embedded }));
   }
   let aws = existing.aws;
+  if (outputs?.Machine && outputs.Machine != aws.machine) {
+    aws = { ...aws, machine: outputs.Machine };
+    changed.push("machine");
+  }
+  if (outputs?.Bucket && outputs.Bucket != aws.bucket) {
+    aws = { ...aws, bucket: outputs.Bucket };
+    changed.push("bucket");
+  }
+  if (outputs?.AppHost && outputs.AppHost != aws.app) {
+    aws = { ...aws, app: outputs.AppHost };
+    changed.push("app");
+  }
   if (outputs?.PrivateHost && outputs?.PrivateAgentKey) {
     const nextPriv = {
       host: outputs.PrivateHost,
       key: outputs.PrivateAgentKey,
       ...(outputs.PrivateEndpointService ? { service: outputs.PrivateEndpointService } : {}),
     };
-    if (JSON.stringify(existing.aws.privateAgent) != JSON.stringify(nextPriv)) {
-      aws = { ...existing.aws, privateAgent: nextPriv };
+    if (JSON.stringify(aws.privateAgent) != JSON.stringify(nextPriv)) {
+      aws = { ...aws, privateAgent: nextPriv };
       changed.push("privateAgent");
     }
   }
@@ -521,7 +676,8 @@ export async function updateAwsEntry(
     return res;
   }
   writeConfig(dir, withEntry(readConfig(dir), res.entry));
-  if (res.changed.includes("privateAgent")) await (o.reprovision ?? reprovisionMachine)(res.entry, o.print);
+  if (res.changed.includes("machine") || res.changed.includes("privateAgent"))
+    await (o.reprovision ?? reprovisionMachine)(res.entry, o.print);
   else if (res.entry.aws.privateAgent) await syncNginx(res.entry, o.print);
   await (o.deploy ?? deployInstance)({
     dir,

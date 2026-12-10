@@ -2,7 +2,7 @@
 //   - deploy/hosts/aws/setup.ts
 // Imported by dev/oracles/deploy/aws-audit-bundle.oracle.test.ts.
 
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Arbitrary, Schema } from "effect";
@@ -13,6 +13,7 @@ import {
   applyStacks,
   awsEntry,
   firstDeployAws,
+  planAndApplyStacks,
   prepareMachine,
   putGateHash,
   putOidcSecret,
@@ -23,7 +24,8 @@ import {
   verifyPrivateDns,
   writePlan,
 } from "../../../deploy/hosts/aws/setup.ts";
-import { albIdpSecretName, paramPath } from "../../../deploy/hosts/aws/template.ts";
+import { templatePath } from "../../../deploy/hosts/aws/stack.ts";
+import { AL2023_ARM64_PARAM, albIdpSecretName, paramPath } from "../../../deploy/hosts/aws/template.ts";
 import { stackOf } from "../../../deploy/own/plan.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import {
@@ -52,7 +54,7 @@ defineOracle({
   law: {
     id: "aws-setup-secrets-apply-entry-machine",
     statement:
-      "setup.ts writes OIDC client secrets strictly via mode-0600 temp files cleaned up in finally (restoring deleted secrets on conflict), applies certs vs main stacks in migration-safe order requiring ALB IdP secret and writing gate hash, verifies PrivateLink DNS TXT records, syncs/updates AWS entries without clobbering unrelated vars, provisions machines with SecureString KMS params, and refuses Cloudflare collisions in firstDeployAws.",
+      "setup.ts writes OIDC client secrets strictly via mode-0600 temp files cleaned up in finally (restoring deleted secrets on conflict), applies certs vs main stacks in migration-safe order requiring ALB IdP secret, passing pinned MachineImage, refusing destructive replacements/deletes (and cleaning up unexecuted change sets) unless allowReplace is set, and writing gate hash, verifies PrivateLink DNS TXT records, syncs/updates AWS entries (including stack Machine/Bucket/AppHost outputs, reprovisioning on machine changes) without clobbering unrelated vars, provisions machines with SecureString KMS params, and refuses Cloudflare collisions in firstDeployAws.",
     authority: "deploy/hosts/aws/setup.ts",
   },
   arbitrary: Arbitrary.schema(ApplyHistorySchema),
@@ -276,6 +278,9 @@ defineOracle({
                     });
                   if (args[0] == "ec2" && args[1] == "describe-managed-prefix-lists")
                     return okJson({ PrefixLists: [{ PrefixListId: "pl-cf-1" }] });
+                  if (args[0] == "cloudformation" && args[1] == "describe-stacks") return failErr("Stack does not exist");
+                  if (args[0] == "ssm" && args[1] == "get-parameter" && hasSeq(args, ["--name", AL2023_ARM64_PARAM]))
+                    return okJson({ Parameter: { Value: "ami-0123456789abcdef0" } });
                   return okText();
                 });
                 globalThis.fetch = makeOidcFetch(VALID_OIDC_DOC) as unknown as typeof fetch;
@@ -382,6 +387,7 @@ defineOracle({
               const outs = await applyStacks(dir, aUse, (l) => applyLogs.push(l));
               const mainParamsOk =
                 mainCreateArgs.includes("ParameterKey=PagesCertificate,ParameterValue=arn:acm:pages") &&
+                mainCreateArgs.includes("ParameterKey=MachineImage,ParameterValue=ami-0123456789abcdef0") &&
                 (h.alb
                   ? !mainCreateArgs.includes("ParameterKey=AppCertificate,ParameterValue=arn:acm:app")
                   : mainCreateArgs.includes("ParameterKey=AppCertificate,ParameterValue=arn:acm:app"));
@@ -438,9 +444,56 @@ defineOracle({
                 reviewOrderOk = revExec[0] == `${stack}-certs` && revExec[1] == stack;
               }
 
-              // vet() abort before apply
+              // vet() abort before apply cleans up unexecuted change set (and skips extra delete when plan.changeSet == null)
               let vetAborted = false;
-              const execBeforeVet = execOrder.length;
+              let vetDeleted = 0;
+              let vetExec = 0;
+              let vetNoChange = false;
+              let unpinnedCreateArgs: string[] = [];
+              pretendAws((args) => {
+                if (args[0] == "secretsmanager" && args[1] == "describe-secret") return okJson({});
+                if (args[0] == "cloudformation" && args[1] == "describe-stacks")
+                  return okJson({
+                    Stacks: [
+                      {
+                        StackStatus: "UPDATE_COMPLETE",
+                        Outputs: [
+                          { OutputKey: "AppCertificate", OutputValue: "arn:acm:app" },
+                          { OutputKey: "PagesCertificate", OutputValue: "arn:acm:pages" },
+                        ],
+                      },
+                    ],
+                  });
+                if (args[0] == "cloudformation" && args[1] == "create-change-set") {
+                  if (args[args.indexOf("--stack-name") + 1] == stack) unpinnedCreateArgs = args;
+                  return okJson({});
+                }
+                if (args[0] == "cloudformation" && args[1] == "describe-change-set") {
+                  if (vetNoChange) return okJson({ Status: "FAILED", StatusReason: "No updates", Changes: [] });
+                  return okJson({
+                    Status: "CREATE_COMPLETE",
+                    Changes: [
+                      {
+                        ResourceChange: {
+                          Action: "Modify",
+                          LogicalResourceId: "Machine",
+                          ResourceType: "AWS::EC2::Instance",
+                          Replacement: "True",
+                        },
+                      },
+                    ],
+                  });
+                }
+                if (args[0] == "cloudformation" && args[1] == "delete-change-set") {
+                  vetDeleted++;
+                  return okText();
+                }
+                if (args[0] == "cloudformation" && args[1] == "execute-change-set") {
+                  vetExec++;
+                  return okText();
+                }
+                return okText();
+              });
               try {
                 await applyStacks(
                   dir,
@@ -451,7 +504,112 @@ defineOracle({
                   }
                 );
               } catch (e) {
-                vetAborted = (e as Error).message == "VET_ABORT" && execOrder.length == execBeforeVet;
+                vetAborted = (e as Error).message == "VET_ABORT" && vetExec == 0 && vetDeleted == 1;
+              }
+              vetNoChange = true;
+              const delBeforeNullVet = vetDeleted;
+              let nullVetNoExtraDel = false;
+              try {
+                await applyStacks(
+                  dir,
+                  aUse,
+                  () => {},
+                  () => {
+                    throw new Error("NULL_VET");
+                  }
+                );
+              } catch (e) {
+                nullVetNoExtraDel = (e as Error).message == "NULL_VET" && vetDeleted == delBeforeNullVet + 1;
+              }
+              vetNoChange = false;
+              // Default destructive guard refuses Replacement: True and deletes unexecuted change set; allowReplace proceeds
+              let defaultRefused = false;
+              const delBeforeRefuse = vetDeleted;
+              try {
+                await applyStacks(dir, aUse, () => {});
+              } catch (e) {
+                defaultRefused =
+                  (e as Error).message.includes("Refusing destructive change set") &&
+                  (e as Error).message.includes("--allow-replace") &&
+                  vetExec == 0 &&
+                  vetDeleted == delBeforeRefuse + 1;
+              }
+              // Non-AMI MachineImage default in template is not passed as ParameterKey=MachineImage
+              const mainFile = templatePath(dir, stack);
+              const savedMain = readFileSync(mainFile, "utf8");
+              const badDoc = JSON.parse(savedMain) as { Parameters: { MachineImage: { Default?: string } } };
+              badDoc.Parameters.MachineImage.Default = "not-an-ami";
+              writeFileSync(mainFile, JSON.stringify(badDoc));
+              try {
+                await applyStacks(dir, aUse, () => {}, { allowReplace: true });
+              } finally {
+                writeFileSync(mainFile, savedMain);
+              }
+              const allowProceeded =
+                vetExec == 2 && nullVetNoExtraDel && !unpinnedCreateArgs.some((x) => x.startsWith("ParameterKey=MachineImage,"));
+
+              // planAndApplyStacks combines writePlan + applyStacks forwarding refreshImage & allowReplace
+              const origFetch2 = globalThis.fetch;
+              let comboOk = false;
+              try {
+                let ssmCalls = 0;
+                let comboExec = 0;
+                pretendAws((args) => {
+                  if (args[0] == "route53" && args[1] == "list-hosted-zones")
+                    return okJson({
+                      HostedZones: [
+                        { Id: "/hostedzone/ZAPP", Name: "example.com.", Config: { PrivateZone: false } },
+                        { Id: "/hostedzone/ZPAGES", Name: "pages.example.com.", Config: { PrivateZone: false } },
+                        { Id: "/hostedzone/ZPRIV", Name: "priv.example.com.", Config: { PrivateZone: false } },
+                      ],
+                    });
+                  if (args[0] == "ec2" && args[1] == "describe-managed-prefix-lists")
+                    return okJson({ PrefixLists: [{ PrefixListId: "pl-cf-1" }] });
+                  if (args[0] == "secretsmanager" && args[1] == "describe-secret") return okJson({});
+                  if (args[0] == "ssm" && args[1] == "get-parameter" && hasSeq(args, ["--name", AL2023_ARM64_PARAM])) {
+                    ssmCalls++;
+                    return okJson({ Parameter: { Value: "ami-1234567890abcdef0" } });
+                  }
+                  if (args[0] == "cloudformation" && args[1] == "describe-stacks")
+                    return okJson({
+                      Stacks: [
+                        {
+                          StackStatus: "UPDATE_COMPLETE",
+                          Outputs: [
+                            { OutputKey: "AppCertificate", OutputValue: "arn:acm:app" },
+                            { OutputKey: "PagesCertificate", OutputValue: "arn:acm:pages" },
+                            { OutputKey: "Machine", OutputValue: "i-combo" },
+                          ],
+                          Parameters: [{ ParameterKey: "MachineImage", ParameterValue: "ami-00000000000000000" }],
+                        },
+                      ],
+                    });
+                  if (args[0] == "cloudformation" && args[1] == "create-change-set") return okJson({});
+                  if (args[0] == "cloudformation" && args[1] == "describe-change-set")
+                    return okJson({
+                      Status: "CREATE_COMPLETE",
+                      Changes: [
+                        {
+                          ResourceChange: {
+                            Action: "Modify",
+                            LogicalResourceId: "Machine",
+                            ResourceType: "AWS::EC2::Instance",
+                            Replacement: "True",
+                          },
+                        },
+                      ],
+                    });
+                  if (args[0] == "cloudformation" && args[1] == "execute-change-set") {
+                    comboExec++;
+                    return okText();
+                  }
+                  return okText();
+                });
+                globalThis.fetch = makeOidcFetch(VALID_OIDC_DOC) as unknown as typeof fetch;
+                const comboOuts = await planAndApplyStacks(dir, aUse, () => {}, { refreshImage: true, allowReplace: true });
+                comboOk = ssmCalls == 1 && comboExec == 2 && comboOuts.Machine == "i-combo";
+              } finally {
+                globalThis.fetch = origFetch2;
               }
 
               // Missing cert output throws clearly
@@ -477,6 +635,9 @@ defineOracle({
                 orderOk &&
                 reviewOrderOk &&
                 vetAborted &&
+                defaultRefused &&
+                allowProceeded &&
+                comboOk &&
                 gateWritten &&
                 (h.alb && h.withPrivate ? privDnsChecked : !privDnsChecked) &&
                 Boolean(outs.Machine) &&
@@ -567,8 +728,20 @@ defineOracle({
               {},
               null
             );
+            const sStackSync = syncAwsEntry(
+              built,
+              makeAnswers({ signIn: h.alb ? "sso" : "", recheckHours: "24" }),
+              { Machine: "i-new-from-stack", Bucket: "bkt-new", AppHost: "new.example.com" },
+              oidcEp
+            );
             const syncOk =
               builtOk &&
+              sStackSync.changed.includes("machine") &&
+              sStackSync.changed.includes("bucket") &&
+              sStackSync.changed.includes("app") &&
+              sStackSync.entry.aws.machine == "i-new-from-stack" &&
+              sStackSync.entry.aws.bucket == "bkt-new" &&
+              sStackSync.entry.aws.app == "new.example.com" &&
               s1.entry.vars.CUSTOM_KEEP == "yes" &&
               s1.entry.vars.EXTERNAL_AGENTS == (h.alb ? "oauth" : "bridge") &&
               (h.alb
@@ -677,7 +850,41 @@ defineOracle({
               }
             );
             const uPrivOk = uPrivChange.changed.includes("privateAgent") && reprovCalls == 1 && syncCalls == 0 && deployCalls == 1;
-            if (syncOk && uNoopOk && uVarOk && uPrivOk) observe("reach", "setup:entry-sync");
+
+            syncCalls = 0;
+            reprovCalls = 0;
+            deployCalls = 0;
+            let reprovMachineId = "";
+            const uMachChange = await updateAwsEntry(
+              dir,
+              s1.entry,
+              makeAnswers({ signIn: h.alb ? "sso" : "", recheckHours: "24" }),
+              { ...outs, Machine: "i-replaced-99" },
+              {
+                oidc: oidcEp,
+                print: () => {},
+                syncNginx: async () => {
+                  syncCalls++;
+                  return "unchanged";
+                },
+                reprovision: async (entry) => {
+                  reprovCalls++;
+                  reprovMachineId = entry.aws.machine;
+                },
+                deploy: async () => {
+                  deployCalls++;
+                  return "abc123";
+                },
+              }
+            );
+            const uMachOk =
+              uMachChange.changed.includes("machine") &&
+              reprovCalls == 1 &&
+              reprovMachineId == "i-replaced-99" &&
+              syncCalls == 0 &&
+              deployCalls == 1 &&
+              (readConfig(dir).instances[0] as AwsEntry | undefined)?.aws.machine == "i-replaced-99";
+            if (syncOk && uNoopOk && uVarOk && uPrivOk && uMachOk) observe("reach", "setup:entry-sync");
 
             let nginxOut = "updated";
             const putSecretCalls: string[][] = [];
@@ -769,7 +976,7 @@ defineOracle({
               noMachThrew &&
               cfClashThrew;
             if (machineOk) observe("reach", "setup:machine-first");
-            return syncOk && uNoopOk && uVarOk && uPrivOk && machineOk ? h.kind : "bad";
+            return syncOk && uNoopOk && uVarOk && uPrivOk && uMachOk && machineOk ? h.kind : "bad";
           } finally {
             pretendAws(null as never);
             rmSync(dir, { recursive: true, force: true });

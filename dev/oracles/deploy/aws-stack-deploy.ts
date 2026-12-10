@@ -19,8 +19,12 @@ import {
   changeLines,
   changeSetKind,
   cloudFrontPrefixList,
+  deleteChangeSet,
+  destructiveChanges,
   hostedZones,
+  pinnedImageOf,
   planStack,
+  refuseDestructive,
   stackMigrationOrder,
   stackState,
   templatePath,
@@ -120,7 +124,7 @@ defineOracle({
   law: {
     id: "aws-stack-plan-apply-migration",
     statement:
-      "stack.ts enforces CloudFormation template byte limits (falling back from pretty to compact JSON), resolves public longest-suffix Route 53 zones and CloudFront prefix lists, orders certs vs main stack migrations safely, classifies CREATE/UPDATE/dead/busy statuses, plans and formats change sets, and applies or reports failed stack events.",
+      "stack.ts enforces CloudFormation template byte limits (falling back from pretty to compact JSON), resolves public longest-suffix Route 53 zones and CloudFront prefix lists, parses stack parameters and pinned MachineImage AMI IDs, orders certs vs main stack migrations safely, classifies CREATE/UPDATE/dead/busy statuses, plans/formats/deletes change sets, refuses destructive replacements/deletes unless allowReplace is set, and applies or reports failed stack events.",
     authority: "deploy/hosts/aws/stack.ts",
   },
   arbitrary: Arbitrary.schema(StackHistorySchema),
@@ -216,7 +220,20 @@ defineOracle({
                 if (descStackCalls == 1) return failErr("Stack with id erga-cf does not exist");
                 if (descStackCalls == 2 || descStackCalls == 3) return okJson({ Stacks: [{ StackStatus: "CREATE_IN_PROGRESS" }] });
                 return okJson({
-                  Stacks: [{ StackStatus: "CREATE_COMPLETE", Outputs: [{ OutputKey: "Key", OutputValue: "arn:kms:1" }] }],
+                  Stacks: [
+                    {
+                      StackStatus: "CREATE_COMPLETE",
+                      Outputs: [{ OutputKey: "Key", OutputValue: "arn:kms:1" }],
+                      Parameters: [
+                        {
+                          ParameterKey: "MachineImage",
+                          ParameterValue: "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64",
+                          ResolvedValue: "ami-0a0c16fb799cead0b",
+                        },
+                        { ParameterKey: "InstanceType", ParameterValue: "t4g.small" },
+                      ],
+                    },
+                  ],
                 });
               }
               if (args[0] == "cloudformation" && args[1] == "create-change-set") {
@@ -273,7 +290,25 @@ defineOracle({
             const logs: string[] = [];
             const after = await applyStack(plan, (l) => logs.push(l));
             const inProgLogs = logs.filter((l) => l.includes("CREATE_IN_PROGRESS"));
+            const paramsOk =
+              after.parameters?.MachineImage?.value == "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64" &&
+              after.parameters?.MachineImage?.resolved == "ami-0a0c16fb799cead0b" &&
+              after.parameters?.InstanceType?.value == "t4g.small" &&
+              !("resolved" in (after.parameters?.InstanceType ?? {})) &&
+              pinnedImageOf(after) == "ami-0a0c16fb799cead0b" &&
+              pinnedImageOf({ status: "CREATE_COMPLETE", outputs: {}, parameters: { MachineImage: { value: "ami-0123456789abcdef0" } } }) ==
+                "ami-0123456789abcdef0" &&
+              pinnedImageOf({ status: "CREATE_COMPLETE", outputs: {}, parameters: { MachineImage: { value: "/aws/service/x" } } }) ===
+                null &&
+              pinnedImageOf({ status: "CREATE_COMPLETE", outputs: {}, parameters: { MachineImage: { value: "ami-1234" } } }) === null &&
+              pinnedImageOf({ status: "CREATE_COMPLETE", outputs: {}, parameters: { MachineImage: { value: "ami-01234567G" } } }) ===
+                null &&
+              pinnedImageOf({ status: "CREATE_COMPLETE", outputs: {}, parameters: { MachineImage: { value: "xami-01234567" } } }) ===
+                null &&
+              pinnedImageOf({ status: "CREATE_COMPLETE", outputs: {} }) === null &&
+              pinnedImageOf(undefined) === null;
             const planApplyOk =
+              paramsOk &&
               plan.kind == "CREATE" &&
               plan.changes.length == 2 &&
               plan.changes[0]!.replacement === undefined &&
@@ -318,6 +353,7 @@ defineOracle({
                 if (!hasSeq(args, ["cloudformation", "delete-change-set", "--stack-name", "erga-u", "--change-set-name"]))
                   return failErr("bad delete-change-set");
                 deletedCs++;
+                if (mode == "permerr") return failErr("DeleteFailed");
                 return okText();
               }
               return okText();
@@ -376,8 +412,65 @@ defineOracle({
             } catch (e) {
               permThrew = (e as Error).message.includes("AccessDenied");
             }
-            if (badThrew && noReasonThrew && deletedCs == 3) observe("reach", "stack:bad-template");
-            if (plThrew && noChangeOk && badThrew && noReasonThrew && emptyOk && permThrew) outcome = h.kind;
+            // deleteChangeSet sends exact args and swallows AWS delete errors cleanly
+            await deleteChangeSet(where, "erga-u", "cs-del-err");
+            mode = "nochange";
+            await deleteChangeSet(where, "erga-u", "cs-del-ok");
+
+            // destructiveChanges + refuseDestructive
+            const makePlan = (changes: typeof plan.changes) => ({ ...plan, stack: "erga-u", changes });
+            const safePlan = makePlan([
+              { action: "Add", resource: "Rule1", type: "AWS::ElasticLoadBalancingV2::ListenerRule" },
+              { action: "Modify", resource: "Fn", type: "AWS::CloudFront::Function" },
+              { action: "Modify", resource: "Doc", type: "AWS::SSM::Document", replacement: "Conditional" },
+            ]);
+            const removePlan = makePlan([{ action: "Remove", resource: "OldRule", type: "AWS::ElasticLoadBalancingV2::ListenerRule" }]);
+            const replacePlan = makePlan([
+              { action: "Modify", resource: "Dist", type: "AWS::CloudFront::Distribution", replacement: "True" },
+            ]);
+            const guardedTypes = [
+              "AWS::EC2::Instance",
+              "AWS::S3::Bucket",
+              "AWS::KMS::Key",
+              "AWS::EC2::VPC",
+              "AWS::EC2::Subnet",
+              "AWS::EC2::NatGateway",
+              "AWS::ElasticLoadBalancingV2::LoadBalancer",
+            ];
+            let refusedCount = 0;
+            for (const p of [
+              removePlan,
+              replacePlan,
+              ...guardedTypes.map((type) => makePlan([{ action: "Modify", resource: "Res", type, replacement: "Conditional" }])),
+            ]) {
+              try {
+                refuseDestructive(p);
+              } catch (e) {
+                const msg = (e as Error).message;
+                if (msg.includes("Refusing destructive change set on erga-u") && msg.includes("--allow-replace")) refusedCount++;
+              }
+              refuseDestructive(p, true);
+            }
+            const multiDestPlan = makePlan([
+              { action: "Remove", resource: "OldRule", type: "AWS::ElasticLoadBalancingV2::ListenerRule" },
+              { action: "Modify", resource: "Dist", type: "AWS::CloudFront::Distribution", replacement: "True" },
+            ]);
+            let multiMsg = "";
+            try {
+              refuseDestructive(multiDestPlan);
+            } catch (e) {
+              multiMsg = (e as Error).message;
+            }
+            refuseDestructive(safePlan);
+            const destOk =
+              deletedCs == 5 &&
+              destructiveChanges(safePlan).length == 0 &&
+              destructiveChanges(removePlan).length == 1 &&
+              destructiveChanges(replacePlan).length == 1 &&
+              multiMsg.includes("OldRule (AWS::ElasticLoadBalancingV2::ListenerRule); Modify  Dist") &&
+              refusedCount == 2 + guardedTypes.length;
+            if (badThrew && noReasonThrew && destOk) observe("reach", "stack:bad-template");
+            if (plThrew && noChangeOk && badThrew && noReasonThrew && emptyOk && permThrew && destOk) outcome = h.kind;
           } else if (h.kind == "apply-rollback-failure-and-dead-busy") {
             const kindNew = changeSetKind("s", "us-west-2", null) == "CREATE";
             const kindRev = changeSetKind("s", "us-west-2", "REVIEW_IN_PROGRESS") == "CREATE";

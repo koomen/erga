@@ -76,7 +76,7 @@ const OptionsCaseSchema = Schema.Struct({
   host: Schema.Literals(["app.example.com", "docs.example.org"]),
   provider: Schema.Literals(["cloudflare", "aws"]),
   deploys: Schema.Literals(["cloud", "local"]),
-  flag: Schema.Literals(["--dry-run", "--no-tests", "--remote"]),
+  flag: Schema.Literals(["--dry-run", "--no-tests", "--remote", "--allow-replace", "--refresh-image"]),
   extraRepeat: Schema.Boolean,
 });
 type OptionsCase = typeof OptionsCaseSchema.Type;
@@ -156,6 +156,8 @@ defineOracle({
             ? ["--profile", "work", "--egress", "nat-gateway", "--stack", "erga-stack", "--private-mcp", "mcp.example.com"]
             : ["--account", "0123456789abcdef0123456789abcdef", "--team", "acme", "--aud", "a".repeat(64)]),
           h.flag,
+          ...(h.flag != "--allow-replace" ? ["--allow-replace"] : []),
+          ...(h.flag != "--refresh-image" ? ["--refresh-image"] : []),
         ];
         const parsed = readOptions(h.host, validArgs);
         const validOk =
@@ -246,6 +248,8 @@ defineOracle({
         const missBeforeFlag = readOptions(h.host, ["--host", h.flag]);
         const dupOpt = readOptions(h.host, ["--host", "cloudflare", "--host", "aws"]);
         const dupFlag = readOptions(h.host, [h.flag, h.flag]);
+        const dupAllow = readOptions(h.host, ["--allow-replace", "--allow-replace"]);
+        const dupRefresh = readOptions(h.host, ["--refresh-image", "--refresh-image"]);
         const unknownAndBad = readOptions(h.host, ["--nope", "--host", "gcp", "constructor", "toString", "extra"]);
         const errOk =
           missEnd.problems.length == 1 &&
@@ -262,6 +266,8 @@ defineOracle({
           dupOpt.answers.where == "cloudflare" &&
           dupFlag.problems.length == 1 &&
           dupFlag.problems[0] == `${h.flag} is there 2 times: give it one time.` &&
+          dupAllow.problems[0] == "--allow-replace is there 2 times: give it one time." &&
+          dupRefresh.problems[0] == "--refresh-image is there 2 times: give it one time." &&
           unknownAndBad.problems.length == 2 &&
           unknownAndBad.problems[0] == "--nope isn't an option of bun erga setup." &&
           unknownAndBad.problems[1]!.startsWith("--host:") &&

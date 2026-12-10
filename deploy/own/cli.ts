@@ -58,6 +58,8 @@
 //       --stack <name>         AWS: custom CloudFormation stack name (default: derived from host)
 //       --private-mcp <host>   AWS SSO: optional PrivateLink agent host (internal NLB + ACM cert + VPC endpoint service)
 //       --private-principal <id>  AWS SSO with --private-mcp (repeatable): consumer AWS account ID allowed on the endpoint service
+//       --refresh-image        AWS: update pinned MachineImage to AWS's newest AL2023 ARM64 AMI (replaces EC2)
+//       --allow-replace        AWS: allow a CloudFormation change set that replaces or deletes resources
 //       --no-tests             the build runs no tests
 //       --remote               the user is at another computer (on by itself over SSH): no browser opens here. The
 //                              setup page's link shows on the user's terminal, and they open it in their own browser.
@@ -141,11 +143,13 @@ const WAIT_MS = 8 * 60_000;
 const OPTIONS = Object.fromEntries(
   Object.entries(OPTION_NAMES).flatMap(([key, option]) => (option.startsWith("--") ? [[option, key as TextAnswer]] : []))
 ) as Record<string, TextAnswer>;
-const FLAGS = ["--dry-run", "--no-tests", "--yes", "--remote"];
+const FLAGS = ["--dry-run", "--no-tests", "--yes", "--remote", "--allow-replace", "--refresh-image"];
 
 interface Run {
   dryRun: boolean;
   noTests: boolean;
+  allowReplace?: boolean;
+  refreshImage?: boolean;
   /** The command again, for the lines that say to run it. */
   again: string;
   /** What the run's last line says too: a step adds to it what the user must not miss. */
@@ -238,9 +242,8 @@ async function build(a: Answers, seen: Seen, o: Run) {
   const started = Date.now();
   try {
     if (a.where == "aws") {
-      const { applyStacks, firstDeployAws, writePlan } = await import("../hosts/aws/setup");
-      await writePlan(DIR, a);
-      const outputs = await applyStacks(DIR, a, print);
+      const { firstDeployAws, planAndApplyStacks } = await import("../hosts/aws/setup");
+      const outputs = await planAndApplyStacks(DIR, a, print, o);
       await firstDeployAws({
         dir: DIR,
         answers: a,
@@ -434,7 +437,9 @@ async function setUp(a: Answers, o: Run): Promise<"done" | "dry" | "wait" | "pag
     if (o.dryRun && (state.at == "app" || state.at == "build" || state.at == "page" || state.at == "terminal")) {
       let resources: string[] = [];
       if (a.where == "aws") {
-        await (await import("../hosts/aws/setup")).writePlan(DIR, a, (l) => say(`PLAN  ${l}`));
+        const { planAndDryRunStacks } = await import("../hosts/aws/setup");
+        if ((await planAndDryRunStacks(DIR, a, (l) => say(`PLAN  ${l}`), o)).destructive.length)
+          o.last.push("Change set replaces/deletes resources: pass --allow-replace to apply.");
         resources = (await look(a)).seen.stack?.resources ?? [];
       }
       printPlan(a, seen, resources);
@@ -580,17 +585,17 @@ async function setUp(a: Answers, o: Run): Promise<"done" | "dry" | "wait" | "pag
           const aws = await import("../hosts/aws/setup");
           const cur = entryOf(readConfig(DIR), a.host);
           if (o.dryRun) {
-            say("PLAN  Its stacks change to this code's template, if it differs (each change shows as it's made).");
-            await aws.writePlan(DIR, a, (l) => say(`PLAN  ${l}`));
+            if ((await aws.planAndDryRunStacks(DIR, a, (l) => say(`PLAN  ${l}`), o)).destructive.length)
+              o.last.push("Change set replaces/deletes resources: pass --allow-replace to apply.");
             if (cur && isAws(cur)) {
-              const { changed } = aws.syncAwsEntry(cur, a);
+              const { changed } = aws.syncAwsEntry(cur, a, seen.stack?.outputs);
               if (changed.length)
                 say(`PLAN  Its entry in .erga/config.json updates (${changed.join(", ")}) and deploys ${cur.branch} with --write-spec.`);
               if (cur.aws.privateAgent) say("PLAN  Private agent nginx config on the machine syncs to the audit bundle if it differs.");
             }
           } else {
-            await aws.writePlan(DIR, a);
-            const outputs = await aws.applyStacks(DIR, a, (line) => say(`  ${line.slice(0, 200)}`));
+            const outputs = await aws.planAndApplyStacks(DIR, a, (l) => say(`  ${l.slice(0, 200)}`), o);
+            seen = { ...seen, stack: { ...(seen.stack ?? { status: "UPDATE_COMPLETE", resources: [] }), outputs } };
             if (cur && isAws(cur)) {
               const oidc = seen.oidc && "authorize" in seen.oidc ? seen.oidc : null;
               const { entry: updated, changed } = await aws.updateAwsEntry(DIR, cur, a, outputs, {
@@ -853,7 +858,17 @@ export async function setupMain(argv: string[]) {
     if (wrong) return fail(wrong, "bun erga setup --help lists the options.");
     if (rest[0] == "remove") return await remove(host, flag("--yes"));
     const again = ["bun erga setup", host, ...args, ...(remote && !flag("--remote") ? ["--remote"] : [])].join(" ");
-    await run({ ...answers, remote }, { dryRun: flag("--dry-run"), noTests: flag("--no-tests"), again, last: [] });
+    await run(
+      { ...answers, remote },
+      {
+        dryRun: flag("--dry-run"),
+        noTests: flag("--no-tests"),
+        allowReplace: flag("--allow-replace"),
+        refreshImage: flag("--refresh-image"),
+        again,
+        last: [],
+      }
+    );
   } catch (e) {
     fail((e as Error).message, `bun erga setup ${host}`);
   }
