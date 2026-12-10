@@ -71,6 +71,14 @@ export interface Observed {
   front: Record<string, FrontAnswer | null>;
 }
 
+/** The public health answer (/api/health) as the audit reads it: its version and upload, or null (not a 200 with both). */
+export function healthOf(s: Served): Observed["health"] {
+  // (Only the answer itself: a redirect, an error page or a sign-in page says nothing of the version.)
+  if (s.status != 200) return null;
+  const h = parseJson(new TextDecoder().decode(s.bytes));
+  return typeof h?.version == "string" && typeof h?.upload == "string" ? { version: h.version, upload: h.upload } : null;
+}
+
 /** Whether only the organization's people come in (SSO), and the external agents' mode as the server reads it. */
 export const membersOnly = (spec: CloudflareSpec) => !!spec.settings.SSO?.trim();
 export const agentsOf = (spec: CloudflareSpec) => spec.settings.EXTERNAL_AGENTS?.trim().toLowerCase() || "oauth";
@@ -118,6 +126,30 @@ export function signInOrigins(spec: CloudflareSpec): { paths: string[]; idp: str
   return { paths: [SIGN_IN, "/auth/sign-in"], idp };
 }
 
+/** Whether an answer to a stranger's request of `url` keeps them out: 401, 403, or a redirect to sign in (signInOrigins). */
+export function toSignIn(
+  host: string,
+  to: ReturnType<typeof signInOrigins>,
+  url: string,
+  s: { status: number; location?: string | null }
+): boolean {
+  if (s.status == 401 || s.status == 403) return true;
+  if (s.status < 300 || s.status >= 400 || !s.location || !URL.canParse(s.location, url)) return false;
+  const u = new URL(s.location, url);
+  return u.origin == `https://${host}` ? to.paths.includes(u.pathname) : u.origin == to.idp;
+}
+
+/**
+ * Where a stranger's plain http request may go: a 4xx, or a redirect to this host (its https, as a rule), or, members
+ * only, the organization's identity provider. Never another site.
+ */
+export function httpKeptHere(host: string, idp: string | null, url: string, s: { status: number; location?: string | null }): boolean {
+  if (s.status >= 400 && s.status < 500) return true;
+  if (s.status < 300 || s.status >= 400 || !s.location || !URL.canParse(s.location, url)) return false;
+  const u = new URL(s.location, url);
+  return u.host == host || u.origin == idp;
+}
+
 /**
  * The static files of an instance for members only, a known gap: Cloudflare gives no static file back, and the gate
  * refuses a stranger each one, so their bytes are not proven. The fact proves only that each is refused (401, 403, or
@@ -129,14 +161,8 @@ export function refusedFiles(
   to: ReturnType<typeof signInOrigins>,
   got: [path: string, served: Served | null | undefined][] | null
 ): Fact {
-  const refused = (path: string, s: Served) => {
-    if (s.status == 401 || s.status == 403) return true;
-    if (s.status < 300 || s.status >= 400 || !s.location || !URL.canParse(s.location, `https://${host}${path}`)) return false;
-    const u = new URL(s.location, `https://${host}${path}`);
-    return u.origin == `https://${host}` ? to.paths.includes(u.pathname) : u.origin == to.idp;
-  };
   const n = got?.length ?? 0;
-  const r = got?.filter(([path, s]) => s && refused(path, s)).length ?? 0;
+  const r = got?.filter(([path, s]) => s && toSignIn(host, to, `https://${host}${path}`, s)).length ?? 0;
   const unread = got?.filter(([, s]) => !s).length ?? 0;
   const want = `${n} files refused to a stranger (members only: their bytes are not proven)`;
   return fact(
@@ -306,6 +332,18 @@ export function judge(spec: CloudflareSpec, seen: Observed): Fact[] {
   facts.push(fact("settings.external-agents", "settings", agents, text ? text.EXTERNAL_AGENTS?.trim().toLowerCase() || "oauth" : null));
 
   // front: each request a stranger makes.
-  facts.push(...frontFacts(cloudflareProbes(hostOf(spec), membersOnly(spec), agents), seen.front));
+  // (A refusal is one on this host: a members-only page sends a stranger to sign in, plain http stays here.)
+  const host = hostOf(spec),
+    members = membersOnly(spec),
+    to = signInOrigins(spec);
+  facts.push(
+    ...frontFacts(cloudflareProbes(host, members, agents), seen.front, (p, a) =>
+      p.id == "front.page" && members
+        ? toSignIn(host, to, p.url, a)
+        : p.id == "front.http"
+          ? httpKeptHere(host, members ? to.idp : null, p.url, a)
+          : undefined
+    )
+  );
   return facts;
 }
