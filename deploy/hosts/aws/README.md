@@ -56,6 +56,7 @@ grouped by trust boundary. Notice that `gate/core.ts`, `gate/agents.ts`, `gate/m
 | `deploy/hosts/aws/terraform/network.tf`, `storage.tf`, `machine.tf` | Shared VPC/subnets/NAT, KMS key & policy, S3 bucket & deny-non-machine policy, IAM `Role`, EC2 `Firewall`, and ARM64 EC2 machine (`ignore_changes = [ami]`) |
 | `deploy/hosts/aws/machine.ts` | EC2 provisioning, `celld` + headless Chrome startup, Systems Manager command scripts, and `erga-private-agent.conf` nginx listener (`:8082` path allowlist + `x-erga-private` secret injection) |
 | `deploy/hosts/aws/terraform.ts` | Parses Terraform `erga_bootstrap` output, writes `.erga/config.json` and `.erga/aws/<stack>-audit/`, runs fail-closed SSM secret generation and EC2 provisioning (`--bootstrap`), and syncs the deployer Lambda on EC2 replacement |
+| `deploy/hosts/aws/terraform/audit.tf` | The audit's Systems Manager document (`<stack>-audit`: its two reads on the machine, nothing else) and the auditor IAM policy a reviewer gets |
 | `deploy/hosts/aws/audit.ts` | Per-deployment SHA-256 audit bundle writer (`.erga/aws/<stack>-audit/`) and the reads of `bun erga audit <host>`: CloudFront LIVE functions, EC2 nginx config, EC2 `Firewall` ingress, ALB listeners/rules, the machine's running release and settings, Parameter Store names, and the front door; writes the evidence folder |
 | `deploy/hosts/aws/posture.ts` | What the audit decides: each security fact's expected and observed value (see Auditing a deployment) |
 | `deploy/live/front.ts` | The front door requests the audit makes with no sign-in, and what each must get |
@@ -141,10 +142,13 @@ bun erga deploy <host>
 ## Auditing a deployment
 
 `bun erga audit <host> [--out <dir>]` answers one question for an outside reviewer: does this AWS instance run exactly
-what the code and its entry say, with the security posture the code claims? It only reads. It needs read access to the
-account's EC2, ELB, CloudFront, and Parameter Store metadata plus `ssm:SendCommand` with `AWS-RunShellScript` on the
-instance for two read-only scripts; a clone of the repository with the running commit; and the instance's entry and
-audit bundle (`.erga/config.json`, `.erga/aws/<stack>-audit/`: no secrets in either), which the operator hands over.
+what the code and its entry say, with the security posture the code claims? It only reads. A reviewer needs the
+Terraform module's auditor policy (`terraform/audit.tf`, output `auditor_policy_arn`) on their own role or user: read
+access to the account's EC2, ELB, CloudFront, and Parameter Store metadata, and the right to run one Systems Manager
+document (`<stack>-audit`) on the machine, which holds the audit's two reads and nothing else (never
+`AWS-RunShellScript`, which runs any command as root). They also need a clone of the repository with the running commit,
+and the Terraform module's `erga_bootstrap` output (no secrets), from which
+`bun erga register <host> --host aws --terraform <file>` writes the entry and the audit bundle on their own disk only.
 It prints each fact and writes an evidence folder with `SHA256SUMS`; any fact that differs, or that it could not read,
 fails the command.
 

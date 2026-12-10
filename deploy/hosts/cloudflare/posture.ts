@@ -14,8 +14,21 @@
 // instance only for members (SSO) a stranger gets none of them: a known gap, where the fact proves only that the gate
 // refuses each one.
 
+import { SIGN_IN } from "../../../gate/core.ts";
 import type { Release } from "../../deployer/release-format.ts";
-import { canonical, type Fact, fact, fileList, SECRET_NAMES, SECRETS_REQUIRED, settingFacts, sha256, shown, UNREAD } from "../../audit.ts";
+import {
+  canonical,
+  type Fact,
+  fact,
+  fileList,
+  parseJson,
+  SECRET_NAMES,
+  SECRETS_REQUIRED,
+  settingFacts,
+  sha256,
+  shown,
+  UNREAD,
+} from "../../audit.ts";
 import { cloudflareProbes, type FrontAnswer, frontFacts } from "../../live/front.ts";
 import { type CloudflareSpec, deployFacts, servedAssets, workerMetadata } from "./deployer/worker-form.ts";
 
@@ -34,6 +47,8 @@ export interface WorkerVersion {
 export interface Served {
   status: number;
   bytes: Uint8Array;
+  /** A redirect's Location header, as sent. */
+  location?: string | null;
 }
 
 /** Everything the audit read from the deployment. Null: the read failed or found nothing. */
@@ -87,20 +102,48 @@ export function servedAs(path: string, want: Uint8Array | undefined, wantHash: s
 }
 
 /**
+ * Where a redirect may send a stranger who asks for a file of an instance for members only: this host's sign-in (the
+ * gate's, or the server's chooser), or the organization's identity provider (the "oidc" issuer's authorize address, or
+ * the Access team's).
+ */
+export function signInOrigins(spec: CloudflareSpec): { paths: string[]; idp: string | null } {
+  const sso = parseJson(spec.settings.SSO ?? "") as { oidc?: { authorize?: unknown }; access?: { team?: unknown } } | null;
+  const authorize = sso?.oidc?.authorize;
+  const team = sso?.access?.team;
+  const idp = URL.canParse(String(authorize))
+    ? new URL(String(authorize)).origin
+    : typeof team == "string" && /^[a-z0-9-]+$/.test(team)
+      ? `https://${team}.cloudflareaccess.com`
+      : null;
+  return { paths: [SIGN_IN, "/auth/sign-in"], idp };
+}
+
+/**
  * The static files of an instance for members only, a known gap: Cloudflare gives no static file back, and the gate
  * refuses a stranger each one, so their bytes are not proven. The fact proves only that each is refused (401, 403, or
- * a redirect to sign in), and fails on one a stranger gets or that could not be read.
+ * a redirect to sign in: signInOrigins), and fails on one a stranger gets, a redirect anywhere else (the file, or
+ * another one), or one that could not be read.
  */
-export function refusedFiles(n: number, got: (Served | null | undefined)[] | null): Fact {
-  const refused = (s: Served) => s.status == 401 || s.status == 403 || (s.status >= 300 && s.status < 400);
-  const r = got?.filter((s) => s && refused(s)).length ?? 0;
-  const unread = got?.filter((s) => !s).length ?? 0;
+export function refusedFiles(
+  host: string,
+  to: ReturnType<typeof signInOrigins>,
+  got: [path: string, served: Served | null | undefined][] | null
+): Fact {
+  const refused = (path: string, s: Served) => {
+    if (s.status == 401 || s.status == 403) return true;
+    if (s.status < 300 || s.status >= 400 || !s.location || !URL.canParse(s.location, `https://${host}${path}`)) return false;
+    const u = new URL(s.location, `https://${host}${path}`);
+    return u.origin == `https://${host}` ? to.paths.includes(u.pathname) : u.origin == to.idp;
+  };
+  const n = got?.length ?? 0;
+  const r = got?.filter(([path, s]) => s && refused(path, s)).length ?? 0;
+  const unread = got?.filter(([, s]) => !s).length ?? 0;
   const want = `${n} files refused to a stranger (members only: their bytes are not proven)`;
   return fact(
     "code.static-files",
     "code",
     got ? want : UNREAD,
-    got && unread < n ? (r == n ? want : `${r} refused, ${n - r - unread} served, ${unread} unread`) : null
+    got && unread < n ? (r == n ? want : `${r} refused, ${n - r - unread} not refused, ${unread} unread`) : null
   );
 }
 
@@ -202,7 +245,8 @@ export function judge(spec: CloudflareSpec, seen: Observed): Fact[] {
   facts.push(fact("code.runtime", "code", wantRuntime, seenRuntime));
   const files = gh ? releaseFiles(gh) : null;
   const n = Object.keys(files ?? {}).length;
-  if (membersOnly(spec)) facts.push(refusedFiles(n, files && Object.keys(files).map((path) => seen.files[path])));
+  if (membersOnly(spec))
+    facts.push(refusedFiles(hostOf(spec), signInOrigins(spec), files && Object.keys(files).map((path) => [path, seen.files[path]])));
   else {
     const assets = gh ? servedAssets(gh) : {};
     const tally = { same: 0, "not served": 0, differs: [] as string[], unread: 0 };

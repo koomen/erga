@@ -171,3 +171,13 @@ output "erga_bootstrap" {
     deployer = var.enable_deployer ? aws_lambda_function.deployer[0].function_name : null
   }
 }
+
+output "audit_document_name" {
+  description = "The Systems Manager document of bun erga audit's reads on the machine (audit.tf)."
+  value       = aws_ssm_document.audit.name
+}
+
+output "auditor_policy_arn" {
+  description = "The IAM policy that lets a reviewer run bun erga audit and change nothing: attach it to their role or user."
+  value       = aws_iam_policy.auditor.arn
+}

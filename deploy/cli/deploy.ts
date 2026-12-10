@@ -3,9 +3,11 @@
 // branch of one repository (its entry's repo and branch): with no commit named, it gets that branch's head, and it
 // never gets a commit that the branch does not have. No deploy moves a branch: `bun erga merge` moves main
 // (merge.ts). The release is the one that GitHub built of the commit
-// (deploy/deployer/registry.ts: fetched from its registry with no login, and checked against its digest); this
-// machine builds the commit (buildHere) only when GitHub has no release of it. A deploy runs the deployer's own code
-// steps (deploy/deployer/deploy.ts), with this machine's login, on Cloudflare and on AWS: it changes the code only.
+// (deploy/deployer/registry.ts: fetched from its registry with no login, and checked against its digest). A commit
+// GitHub has not built yet (its release run takes about a minute after the push) is waited for, then refused: this
+// machine builds it (buildHere) only with --build-here, the verify suite's commits, and setup's deploy of a repository
+// whose GitHub runs no release workflow for it, as bun erga audit can prove only GitHub's builds. A deploy
+// runs the deployer's own code steps (deploy/deployer/deploy.ts), with this machine's login, on Cloudflare and on AWS: it changes the code only.
 // What changes an instance's shape runs the pipeline's steps too (runPipeline): setup's first deploy, and --domain.
 // --remove-domain takes a custom domain from the instance (remove-domain.ts).
 // Every instance's target comes from its entry only (entryTarget): its names, its vars, the secrets the
@@ -23,11 +25,15 @@
 // named, the checkout's own deploys. In a clone that a test gives, the repository is asked as always.
 
 import * as Effect from "effect/Effect";
+import type * as Duration from "effect/Duration";
+import * as Schedule from "effect/Schedule";
 import { type Carry, liveDeployment, liveRelease, rollbackTo } from "../hosts/cloudflare/deployer/cloudflare";
 import { deploy } from "../deployer/deploy";
 import { fetchRelease, releaseAddress } from "../deployer/registry";
 import { Cloudflare } from "../hosts/cloudflare/deployer/cloudflare-api";
 import { DeployError, type Fetch, tried, Unhealthy } from "../deployer/http";
+import type { ReleaseRun } from "./flow";
+import { ghRun } from "./observe";
 import {
   STEPS,
   boundDatabaseName,
@@ -181,6 +187,17 @@ export interface DeployOptions {
   deployerStays?: boolean;
   /** GitHub's registry, for the commit's release (default: the network; under ERGA_DEPLOY_MOCK, none: this machine builds). A fake, in the tests. */
   registry?: Fetch;
+  /**
+   * Where the release comes from when GitHub has none of the commit yet. "github" (bun erga deploy): wait for GitHub's
+   * build, then refuse. "here" (--build-here, and the verify suite's own commits): build on this machine at once.
+   * "github-or-here" (setup): wait while GitHub's release workflow runs for the commit, and build here when GitHub runs
+   * none for it. A build here is one that bun erga audit can't prove.
+   */
+  build?: "github" | "here" | "github-or-here";
+  /** GitHub's release run of a commit (default: observe.ts, ghRun): a fake, in the tests. */
+  runOf?: (sha: string) => Promise<ReleaseRun>;
+  /** How long a deploy waits for GitHub's build of the commit (default: RELEASE_WAIT). */
+  releaseWait?: { every: Duration.Input; tries: number };
 }
 
 /** Why `domain` can't be a custom domain, or null. */
@@ -188,6 +205,25 @@ export const domainRefusal = (domain: string) =>
   /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(domain)
     ? null
     : `--domain ${domain}: give a domain name, e.g. example.com.`;
+
+/** A deploy waits for GitHub's build of its commit up to 10 minutes, asking every 10 seconds. */
+export const RELEASE_WAIT = { every: "10 seconds", tries: 60 } as const;
+
+/**
+ * What a deploy does when GitHub has no release of its commit, by its mode (DeployOptions.build), GitHub's release run
+ * of the commit (asked for setup's deploy only), and whether it waited already.
+ */
+export function whenNoRelease(
+  mode: DeployOptions["build"] & string,
+  run: ReleaseRun["at"] | null,
+  waited: boolean
+): "wait" | "here" | "refuse" {
+  if (mode == "here") return "here";
+  if (run == "failed") return "refuse";
+  if (mode == "github-or-here" && run == "none") return "here";
+  if (!waited) return "wait";
+  return mode == "github" ? "refuse" : "here";
+}
 
 export const mocked = () => process.env.ERGA_DEPLOY_MOCK == "1";
 
@@ -331,19 +367,47 @@ export async function deployInstance(o: DeployOptions): Promise<string> {
 
     const { buildHere } = await import("../pipeline/build");
     // Each part of a deploy says when it starts ("<part>...") and ends ("<part>: done"): setup's page lists them.
-    // The commit's release: the one that GitHub built, from its registry; this machine builds only when GitHub has none.
+    // The commit's release: the one that GitHub built, from its registry, waited for while GitHub builds it (o.build).
     const registry = o.registry ?? (mocked() ? null : globalThis.fetch.bind(globalThis));
+    const mode = o.build ?? "github";
     const built = async (commit: string) => {
       if (registry) {
         const at = releaseAddress(entry, commit);
+        const short = commit.slice(0, 12);
+        const wait = o.releaseWait ?? RELEASE_WAIT;
+        const ask = (times: number) =>
+          Effect.runPromise(
+            Effect.result(
+              fetchRelease(registry, entry, commit).pipe(
+                Effect.repeat({ schedule: Schedule.spaced(wait.every), times, until: (r) => r != null })
+              )
+            )
+          ).then((r) => {
+            if (r._tag == "Failure") throw new Error(r.failure.message);
+            return r.success;
+          });
         log("Fetch the release from GitHub...");
-        const fetched = await Effect.runPromise(Effect.result(fetchRelease(registry, entry, commit)));
-        if (fetched._tag == "Failure") throw new Error(fetched.failure.message);
-        if (fetched.success) {
-          log(`Fetch the release from GitHub: done, ${at}, checked against its digest`);
-          return fetched.success;
+        let release = await ask(0);
+        // Setup's deploy asks GitHub whether a release run builds the commit (a fork with Actions off runs none).
+        const run = !release && mode == "github-or-here" ? (await (o.runOf ?? ghRun(entry.repo))(commit)).at : null;
+        let then = release ? null : whenNoRelease(mode, run, false);
+        if (then == "wait") {
+          log(`GitHub has no release of ${short} yet (${at}): waiting for its build...`);
+          release = await ask(wait.tries - 2);
+          then = release ? null : whenNoRelease(mode, run, true);
         }
-        log(`Fetch the release from GitHub: done, GitHub has no release of ${commit.slice(0, 12)} yet (${at}): this machine builds it`);
+        if (release) {
+          log(`Fetch the release from GitHub: done, ${at}, checked against its digest`);
+          return release;
+        }
+        if (run == "failed") throw new Error(`GitHub's release run of ${short} failed: see it on GitHub.\nIt does not deploy.`);
+        if (then == "refuse")
+          throw new Error(
+            `GitHub has no release of ${short} (${at}), after waiting for its build: see its run of the release workflow on GitHub. Deploy once GitHub has built it, or build it on this machine with --build-here (bun erga audit then fails on ${o.host}: it proves only GitHub's builds).\nIt does not deploy.`
+          );
+        log(
+          `Fetch the release from GitHub: done, GitHub has no release of ${short} (${at}${run == "none" ? ", and runs no release workflow for it" : ""}): this machine builds it, and bun erga audit fails on ${o.host} until a deploy of GitHub's build`
+        );
       }
       log("Build the code...");
       const release = await buildHere(commit, log, mocked());

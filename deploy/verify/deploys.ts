@@ -217,6 +217,8 @@ export async function deployFirst(): Promise<void> {
   const session = secret();
   writeFileSync(stateFile(), JSON.stringify({ session }), { mode: 0o600 });
   await deployInstance({
+    // The suite deploys its own commits: GitHub need not have built them.
+    build: "here",
     dir,
     host: setting().shell,
     commit: sha,
@@ -297,6 +299,8 @@ export async function deployChecks(report: Report): Promise<void> {
   const { net, token } = await suiteNet();
   const once = (more: Partial<Parameters<typeof deployInstance>[0]>) =>
     deployInstance({
+      // The suite deploys its own commits: GitHub need not have built them.
+      build: "here",
       dir,
       host,
       noTests: true,

@@ -27,7 +27,7 @@ export const realCloudflareOutside = (entry: CloudflareEntry): CloudflareOutside
   github: (version) => githubBuild(entry.repo, entry.branch, version),
   get: async (url) => {
     const r = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(30_000) });
-    return { status: r.status, bytes: new Uint8Array(await r.arrayBuffer()) };
+    return { status: r.status, bytes: new Uint8Array(await r.arrayBuffer()), location: r.headers.get("location") };
   },
   request: async (p) => {
     const r = await fetch(p.url, { method: p.method, headers: p.headers, redirect: "manual", signal: AbortSignal.timeout(15_000) });

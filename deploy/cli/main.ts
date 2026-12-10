@@ -42,7 +42,9 @@
 //                                       runs it, healthy
 //   bun erga deploy [<commit>] <host> [--no-tests]            deploys a registered instance from this machine: the head
 //                                       of the branch it tracks, or a commit of that branch; no branch moves;
-//                                       the release is GitHub's (its registry), built here only when it has none;
+//                                       the release is GitHub's (its registry), waited for while GitHub builds it;
+//                                       --build-here builds a commit GitHub has not built on this machine (the
+//                                       audit then fails on the instance);
 //                                       the commit main is origin's branch, never the clone's own;
 //                                       --domain <domain> (it can repeat): the instance takes a custom domain, which
 //                                       a document can be published to from now on; --remove-domain <domain> (it
@@ -295,10 +297,18 @@ async function release(asked: string | undefined, dry: boolean) {
 /** A host from a host or a URL. */
 const hostOf = async (arg: string) => new URL((await import("./config")).originOf(arg)).host;
 
-async function deploy(args: string[], noTests: boolean, domains: string[], writeSpec: boolean, removeDomains: string[], dry: boolean) {
+async function deploy(
+  args: string[],
+  noTests: boolean,
+  domains: string[],
+  writeSpec: boolean,
+  removeDomains: string[],
+  dry: boolean,
+  buildHere: boolean
+) {
   if (!args.length || args.length > 2)
     fail(
-      "Name the instance: bun erga deploy [<commit>] <host> [--no-tests] [--write-spec] [--domain <domain>]... [--remove-domain <domain> [--dry-run]]..."
+      "Name the instance: bun erga deploy [<commit>] <host> [--no-tests] [--build-here] [--write-spec] [--domain <domain>]... [--remove-domain <domain> [--dry-run]]..."
     );
   const [commit, host] = args.length == 2 ? [args[0], await hostOf(args[1])] : [undefined, await hostOf(args[0])];
   const { ergaDir } = await import("./config");
@@ -314,6 +324,7 @@ async function deploy(args: string[], noTests: boolean, domains: string[], write
     "bun erga deploy",
     ...args,
     ...(noTests ? ["--no-tests"] : []),
+    ...(buildHere ? ["--build-here"] : []),
     ...(writeSpec ? ["--write-spec"] : []),
     ...domains.flatMap((d) => ["--domain", d]),
     ...removeDomains.flatMap((d) => ["--remove-domain", d]),
@@ -323,6 +334,7 @@ async function deploy(args: string[], noTests: boolean, domains: string[], write
     host,
     commit,
     noTests,
+    ...(buildHere ? { build: "here" as const } : {}),
     command,
     writeSpec,
     ...(domains.length ? { domains } : {}),
@@ -594,7 +606,10 @@ export async function main(argv: string[]) {
     case "deploy":
       // The dry run says what --remove-domain does, and nothing else: an argument for the deploy does nothing there.
       if (flag("--dry-run") && opt("--remove-domain")) {
-        const more = [...(plain.length > 1 ? ["a commit"] : []), ...["--no-tests", "--write-spec", "--domain"].filter((f) => flag(f))];
+        const more = [
+          ...(plain.length > 1 ? ["a commit"] : []),
+          ...["--no-tests", "--build-here", "--write-spec", "--domain"].filter((f) => flag(f)),
+        ];
         if (more.length) idle(`--dry-run only says what --remove-domain does: leave out ${more.join(", ")}.`);
       }
       return deploy(
@@ -603,7 +618,8 @@ export async function main(argv: string[]) {
         rest.flatMap((x, i) => (rest[i - 1] == "--domain" ? [x] : [])),
         flag("--write-spec"),
         rest.flatMap((x, i) => (rest[i - 1] == "--remove-domain" ? [x] : [])),
-        flag("--dry-run")
+        flag("--dry-run"),
+        flag("--build-here")
       );
     case "rollback":
       return rollback(plain[0], flag("--yes"));

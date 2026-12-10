@@ -3,6 +3,7 @@
 //   - pages-inline.json: compiled GatePages/GatePagesSw inline snippets and gate_hash
 //   - deployer-document.json: fixed Systems Manager deployer document script templates and SQL regex
 //   - deployer-stub.zip: deterministic placeholder Lambda zip replaced by `syncDeployer` during bootstrap
+//   - audit-document.json: the script of the audit's Systems Manager document (audit.ts, auditDocumentScript)
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -11,6 +12,7 @@ import { buildPagesFunctions } from "../../../gate/build.ts";
 import PAGES_INLINE from "../../../gate/inputs.json";
 import { PAGES_VARY } from "../../../shared/offline.ts";
 import { gateHash } from "../../release.ts";
+import { AUDIT_READS, auditDocumentScript } from "./audit.ts";
 import { DEPLOYER_STUB, zipOne } from "./deployer.ts";
 import { DEPLOYER } from "./deployer/aws-cloud.ts";
 import { documentScript } from "./machine.ts";
@@ -20,6 +22,7 @@ const GEN_DIR = join(ROOT, "deploy/hosts/aws/terraform/generated");
 const PAGES_OUT = join(GEN_DIR, "pages-inline.json");
 const DEPLOYER_DOC_OUT = join(GEN_DIR, "deployer-document.json");
 const DEPLOYER_STUB_OUT = join(GEN_DIR, "deployer-stub.zip");
+const AUDIT_DOC_OUT = join(GEN_DIR, "audit-document.json");
 
 export interface TerraformPagesInline {
   gate_hash: string;
@@ -94,6 +97,9 @@ export function buildTerraformDeployerDocument(): TerraformDeployerDocument {
   };
 }
 
+/** The audit's Systems Manager document, as deploy/hosts/aws/terraform/audit.tf takes it: its reads and its script. */
+export const buildTerraformAuditDocument = () => ({ reads: [...AUDIT_READS], script: auditDocumentScript() });
+
 /** Builds the deterministic placeholder zip used by Terraform before `syncDeployer` uploads the real deployer bundle. */
 export function buildTerraformDeployerStubZip(): Uint8Array {
   return zipOne("index.js", new TextEncoder().encode(DEPLOYER_STUB));
@@ -108,5 +114,8 @@ if (import.meta.main) {
   writeFileSync(PAGES_OUT, `${JSON.stringify(pages, null, 2)}\n`);
   writeFileSync(DEPLOYER_DOC_OUT, `${JSON.stringify(deployerDoc, null, 2)}\n`);
   writeFileSync(DEPLOYER_STUB_OUT, stubZip);
-  console.log(`wrote ${PAGES_OUT} (gate_hash=${pages.gate_hash.slice(0, 12)}), ${DEPLOYER_DOC_OUT}, and ${DEPLOYER_STUB_OUT}`);
+  writeFileSync(AUDIT_DOC_OUT, `${JSON.stringify(buildTerraformAuditDocument(), null, 2)}\n`);
+  console.log(
+    `wrote ${PAGES_OUT} (gate_hash=${pages.gate_hash.slice(0, 12)}), ${DEPLOYER_DOC_OUT}, ${DEPLOYER_STUB_OUT}, and ${AUDIT_DOC_OUT}`
+  );
 }

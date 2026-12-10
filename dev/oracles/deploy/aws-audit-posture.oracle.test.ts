@@ -8,7 +8,7 @@
 // build of the commit with the entry's settings (deployer/aws.ts awsVars, celld.ts celldProject), and a front door
 // that answers as the load balancer's rules (or the open server) do.
 
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -179,14 +179,30 @@ interface Outcome {
   missed: string | null;
   /** On no change: the facts that failed anyway. */
   falseAlarms: string[];
+  /** AWS calls the audit made that the auditor policy (terraform/audit.tf) does not allow, AWS-RunShellScript among them. */
+  outsidePolicy: string[];
 }
 
 const model = (p: Plan): Outcome => {
   const shows = CHANGES[p.change](p.front) as Shows;
-  return { ok: shows == null, consistent: true, wronglyOk: [], shows, unrecorded: [], missed: null, falseAlarms: [] };
+  return { ok: shows == null, consistent: true, wronglyOk: [], shows, unrecorded: [], missed: null, falseAlarms: [], outsidePolicy: [] };
 };
 
 const enc = new TextEncoder();
+
+/** The actions the auditor policy allows (terraform/audit.tf), and an AWS CLI call's action, as IAM names it. */
+const AUDITOR = new Set(
+  [
+    ...readFileSync(join(import.meta.dir, "../../../deploy/hosts/aws/terraform/audit.tf"), "utf8")
+      .split('data "aws_iam_policy_document" "auditor"')[1]!
+      .matchAll(/"([a-z0-9]+:[A-Za-z]+)"/g),
+  ].map((m) => m[1]!)
+);
+const iamAction = ([svc, op, ...rest]: string[]) => {
+  const doc = op == "send-command" ? rest[rest.indexOf("--document-name") + 1] : null;
+  const action = `${svc == "elbv2" ? "elasticloadbalancing" : svc}:${op!.replace(/(^|-)([a-z])/g, (_m, _d, c: string) => c.toUpperCase())}`;
+  return doc == "AWS-RunShellScript" ? `${action} AWS-RunShellScript` : action;
+};
 
 const githubBuild = (): Release => ({
   version: VERSION,
@@ -260,8 +276,9 @@ defineOracle<Plan, Plan, Outcome>({
   law: {
     id: "deploy.aws-audit-posture",
     statement:
-      "For every AWS deploy shape, auditInstance records every required security fact (running code against GitHub's build, edge, settings, network, front door), passes iff the deployment is exactly what the code and the entry say, and fails naming the changed fact on any single change or failed read.",
-    authority: "deploy/hosts/aws/audit.ts, deploy/hosts/aws/posture.ts, deploy/hosts/aws/deployer/aws.ts",
+      "For every AWS deploy shape, auditInstance records every required security fact (running code against GitHub's build, edge, settings, network, front door), passes iff the deployment is exactly what the code and the entry say, fails naming the changed fact on any single change or failed read, and makes only the calls the auditor policy allows: its reads on the machine through the audit's Systems Manager document, never AWS-RunShellScript.",
+    authority:
+      "deploy/hosts/aws/audit.ts, deploy/hosts/aws/posture.ts, deploy/hosts/aws/deployer/aws.ts, deploy/hosts/aws/terraform/audit.tf",
   },
   arbitrary: Arbitrary.schema(Plan),
   histories: {
@@ -347,6 +364,7 @@ defineOracle<Plan, Plan, Outcome>({
           let albAttrsCalled = false;
           const commands = new Map<string, string>();
           const edgeAws = (async (...args: string[]) => {
+            calls.add(iamAction(args));
             if (args[0] == "cloudfront" && args[1] == "get-function") {
               const name = args[args.indexOf("--name") + 1];
               const unit = manifest.units.find((u) => u.name == name)!;
@@ -355,8 +373,10 @@ defineOracle<Plan, Plan, Outcome>({
             }
             throw new Error(`unexpected edgeAws ${args.join(" ")}`);
           }) as Aws;
+          const calls = new Set<string>();
           const mainAws = (async (...args: string[]) => {
             const [svc, op] = args;
+            calls.add(iamAction(args));
             if (svc == "ssm" && op == "get-parameter") {
               const name = args[args.indexOf("--name") + 1]!;
               if (name == `/erga-live/${shape.stack}`) {
@@ -369,7 +389,11 @@ defineOracle<Plan, Plan, Outcome>({
             }
             if (svc == "ssm" && op == "describe-parameters") return { Parameters: params };
             if (svc == "ssm" && op == "send-command") {
-              const script = (JSON.parse(args[args.indexOf("--parameters") + 1]!) as { commands: string[] }).commands[0]!;
+              // The machine runs the audit's document, with one of its reads; nothing else answers.
+              if (args[args.indexOf("--document-name") + 1] != `${shape.stack}-audit`) throw new Error("AccessDeniedException");
+              const read = (JSON.parse(args[args.indexOf("--parameters") + 1]!) as { read: string[] }).read[0]!;
+              const script = read == "release" ? "/var/lib/erga/deployed" : read == "private-agent-conf" ? "conf" : null;
+              if (!script) throw new Error("InvalidParameters");
               const id = `cmd-${commands.size}`;
               commands.set(id, script);
               return { Command: { CommandId: id } };
@@ -480,6 +504,7 @@ defineOracle<Plan, Plan, Outcome>({
             unrecorded: required(p.front).filter((id) => !ids.has(id)),
             missed: target && !run.facts.some((f) => f.id == target && !f.ok) ? target : null,
             falseAlarms: target ? [] : run.facts.filter((f) => !f.ok).map((f) => f.id),
+            outsidePolicy: [...calls].filter((a) => !AUDITOR.has(a)),
           } satisfies Outcome);
         } finally {
           rmSync(dir, { recursive: true, force: true });

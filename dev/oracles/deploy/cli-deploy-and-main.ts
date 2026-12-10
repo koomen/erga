@@ -11,6 +11,7 @@ import {
   deployInstance,
   domainRefusal,
   entryTarget,
+  whenNoRelease,
   isAncestor,
   mocked,
   netOf,
@@ -163,7 +164,7 @@ defineOracle({
   law: {
     id: "deploy-cli-deploy-and-rollback-safety",
     statement:
-      "deploy.ts builds entryTarget with no secrets, validates custom domains via domainRefusal, resolves commits/ancestry/remoteHead/trackedHead/pushTo, switches netOf under ERGA_DEPLOY_MOCK, refuses missing entries, AWS --domain, mixed --domain/--remove-domain, invalid SERVER_CONFIG/SERVER_DEFAULTS, off-branch commits, failing test suites, and entry-vs-instance spec mismatches unless --write-spec is passed, reconciles bound database names into config, fetches digest-verified releases with git large-file checks, handles --domain pipeline (including Unhealthy rollback), --remove-domain detach/unpublish, and rollbackInstance with confirmation.",
+      "deploy.ts builds entryTarget with no secrets, validates custom domains via domainRefusal, resolves commits/ancestry/remoteHead/trackedHead/pushTo, switches netOf under ERGA_DEPLOY_MOCK, refuses missing entries, AWS --domain, mixed --domain/--remove-domain, invalid SERVER_CONFIG/SERVER_DEFAULTS, off-branch commits, failing test suites, and entry-vs-instance spec mismatches unless --write-spec is passed, reconciles bound database names into config, fetches digest-verified releases with git large-file checks, waits for GitHub's build of a commit and refuses (naming --build-here, building nothing) when none comes, builds here at once only for --build-here and the verify suite, and in setup's deploy builds here only when GitHub runs no release workflow for the commit (refusing a failed run), handles --domain pipeline (including Unhealthy rollback), --remove-domain detach/unpublish, and rollbackInstance with confirmation.",
     authority: "deploy/cli/deploy.ts",
   },
   arbitrary: Arbitrary.schema(DeployCaseSchema),
@@ -428,6 +429,70 @@ defineOracle({
               }
               const regRefusedOk = regErr.includes("403");
 
+              // 4b. GitHub never builds the commit: the deploy waits, asks again, then refuses and names --build-here; it builds nothing.
+              const noneReg = await makeFakeRegistry("0".repeat(40));
+              let asks = 0;
+              const counted = (async (input: Request | string | URL) => {
+                if (String(input).includes("/manifests/")) asks++;
+                return noneReg(input);
+              }) as typeof fetch;
+              const waitLogs: string[] = [];
+              let waitErr = "";
+              try {
+                await deployInstance({
+                  dir,
+                  host: "example.com",
+                  clone: cloneDir,
+                  noTests: true,
+                  net: mock.fetch,
+                  registry: counted,
+                  releaseWait: { every: "1 millis", tries: 2 },
+                  print: (l) => waitLogs.push(l),
+                });
+              } catch (err) {
+                waitErr = (err as Error).message;
+              }
+              const waitedOk = asks == 2 && waitErr.includes("--build-here") && !waitLogs.some((l) => l.startsWith("Build the code"));
+
+              // 4c. Setup's deploy (github-or-here) of a commit whose release run failed: it refuses at once, building nothing.
+              asks = 0;
+              let setupErr = "";
+              try {
+                await deployInstance({
+                  dir,
+                  host: "example.com",
+                  clone: cloneDir,
+                  noTests: true,
+                  net: mock.fetch,
+                  registry: counted,
+                  build: "github-or-here",
+                  runOf: async () => ({ at: "failed", url: "u", started: 0, ended: 0, conclusion: "failure", steps: [] }),
+                  releaseWait: { every: "1 millis", tries: 2 },
+                  print: (l) => waitLogs.push(l),
+                });
+              } catch (err) {
+                setupErr = (err as Error).message;
+              }
+              const setupOk = asks == 1 && setupErr.includes("release run of") && !waitLogs.some((l) => l.startsWith("Build the code"));
+
+              // 4d. Each mode's choice when GitHub has no release: bun erga deploy waits then refuses; --build-here and the
+              // verify suite build here at once; setup waits while a release run runs, builds here when none runs, refuses a failed one.
+              const MODES = ["github", "here", "github-or-here"] as const;
+              const RUNS = [null, "none", "running", "passed", "failed", "unknown"] as const;
+              const want = (m: (typeof MODES)[number], r: (typeof RUNS)[number], waited: boolean) =>
+                m == "here"
+                  ? "here"
+                  : r == "failed"
+                    ? "refuse"
+                    : m == "github-or-here" && r == "none"
+                      ? "here"
+                      : !waited
+                        ? "wait"
+                        : m == "github"
+                          ? "refuse"
+                          : "here";
+              const modesOk = MODES.every((m) => RUNS.every((r) => [false, true].every((w) => whenNoRelease(m, r, w) == want(m, r, w))));
+
               // 5. Real code-only deploy with fake registry (digest verified + withLarge git blob sha256 match!) + passing suite or --no-tests!
               const okReg = await makeFakeRegistry(fix.c1, { largeSha: fix.largeSha });
               const passSuite: Suite = (_d, log) => {
@@ -450,6 +515,9 @@ defineOracle({
                 offBranchOk &&
                 failSuiteOk &&
                 regRefusedOk &&
+                waitedOk &&
+                setupOk &&
+                modesOk &&
                 deployedSha == fix.c1 &&
                 depLogs.some((l) => l.includes("checked against its digest")) &&
                 depLogs.some((l) => l.includes(`Deployed ${fix.c1.slice(0, 12)} to https://example.com: healthy.`)) &&

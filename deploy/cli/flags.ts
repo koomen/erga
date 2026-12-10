@@ -19,7 +19,7 @@ export const TAKES: Record<string, { flags?: string[]; options?: string[]; many?
   test: { flags: ["--rerun"], words: 1 },
   release: { flags: ["--dry-run"], words: 1 },
   deploy: {
-    flags: ["--no-tests", "--write-spec", "--dry-run"],
+    flags: ["--no-tests", "--build-here", "--write-spec", "--dry-run"],
     options: ["--domain", "--remove-domain"],
     many: ["--domain", "--remove-domain"],
     words: 2,

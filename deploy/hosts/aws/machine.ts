@@ -109,18 +109,28 @@ export async function putPrograms(aws: Aws, bucket: string, log: (l: string) => 
  * output. It asks for the end after a quarter of a second, then less often (3 seconds at most): a short command, as a
  * health check, ends in about a second.
  */
-export async function onMachine(aws: Aws, machine: string, script: string, timeoutS = 900): Promise<string> {
+export const onMachine = (aws: Aws, machine: string, script: string, timeoutS = 900): Promise<string> =>
+  runOnMachine(aws, machine, "AWS-RunShellScript", { commands: [script], executionTimeout: [String(timeoutS)] }, timeoutS);
+
+/** Runs a Systems Manager document on the machine with its parameters, and waits: its output (onMachine). */
+export async function runOnMachine(
+  aws: Aws,
+  machine: string,
+  document: string,
+  parameters: Record<string, string[]>,
+  timeoutS: number
+): Promise<string> {
   const { Command } = await aws<{ Command: { CommandId: string } }>(
     "ssm",
     "send-command",
     "--instance-ids",
     machine,
     "--document-name",
-    "AWS-RunShellScript",
+    document,
     "--timeout-seconds",
     String(timeoutS),
     "--parameters",
-    JSON.stringify({ commands: [script], executionTimeout: [String(timeoutS)] })
+    JSON.stringify(parameters)
   );
   for (let wait = 250; ; wait = Math.min(1500, wait * 2)) {
     const r = await aws<{ Status: string; StandardOutputContent: string; StandardErrorContent: string }>(

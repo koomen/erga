@@ -564,8 +564,10 @@ defineOracle<AuditPlan, AuditPlan, AuditOutcome>({
               if (args[0] == "ssm" && args[1] == "send-command") {
                 const inst = args[args.indexOf("--instance-ids") + 1];
                 if (inst != "i-0123456789abcdef0") throw new Error(`unexpected instance ${inst}`);
-                const params = JSON.parse(args[args.indexOf("--parameters") + 1]) as { commands: string[] };
-                if (!params.commands[0]?.includes(PRIVATE_AGENT_CONF)) throw new Error("expected PRIVATE_AGENT_CONF read");
+                // The private agent's configuration, read through the audit's own document (never AWS-RunShellScript).
+                if (args[args.indexOf("--document-name") + 1] != `${shape.stack}-audit`) throw new Error("AccessDeniedException");
+                const params = JSON.parse(args[args.indexOf("--parameters") + 1]) as { read: string[] };
+                if (params.read[0] != "private-agent-conf") throw new Error("expected the private-agent-conf read");
                 return { Command: { CommandId: "cmd-audit-ec2" } };
               }
               if (args[0] == "ssm" && args[1] == "get-command-invocation") {

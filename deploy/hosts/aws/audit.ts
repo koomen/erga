@@ -28,7 +28,7 @@ import {
   awsDir,
   CELLD_PORT,
   KEPT_RELEASE,
-  onMachine,
+  runOnMachine,
   PRIVATE_AGENT_CONF,
   PRIVATE_AGENT_PORT,
   paramFolder,
@@ -660,7 +660,7 @@ export async function readDeployedEdgeCode(
             live[unit.logicalId] = null;
             return;
           }
-          const out = (await onMachine(mainAws, machine, readPrivateAgentNginxScript())).trim();
+          const out = (await readOnMachine(mainAws, manifest.stack, machine, "private-agent-conf")).trim();
           live[unit.logicalId] = out == "MISSING" ? null : Buffer.from(out, "base64").toString("utf8");
         }
       })
@@ -762,6 +762,38 @@ print(json.dumps({"deployed": os.environ["DEPLOYED"] or None, "health": health, 
 PY
 `;
 
+/**
+ * The Systems Manager document of the audit's two reads on the machine (Terraform makes it: audit.tf, from
+ * generated/audit-document.json): a reviewer may run it, and not AWS-RunShellScript, which runs any command as root.
+ */
+export const auditDocument = (stack: string) => `${stack}-audit`;
+export const AUDIT_READS = ["release", "private-agent-conf"] as const;
+
+/** The document's script: one of the two reads, as its parameter `read` names it; nothing else. */
+export function auditDocumentScript(): string {
+  const body = (script: string) => script.trim().replace(/^set -euo pipefail\n/, "");
+  return `set -euo pipefail
+: "\${SSM_read:?The Systems Manager agent of the machine gave the script no parameter. It must be 3.3.2746.0 or newer.}"
+if [ "$SSM_read" = release ]; then
+${body(machineReleaseScript())}
+elif [ "$SSM_read" = private-agent-conf ]; then
+${body(readPrivateAgentNginxScript())}
+else
+echo "not a read of this document" >&2; exit 2
+fi
+`;
+}
+
+/** One of the audit's reads on the machine, through its document. */
+const readOnMachine = (aws: Aws, stack: string, machine: string, read: (typeof AUDIT_READS)[number]) =>
+  runOnMachine(aws, machine, auditDocument(stack), { read: [read] }, 120).catch((e: Error) => {
+    if (/InvalidDocument\b/.test(e.message))
+      throw new Error(
+        `The audit's Systems Manager document ${auditDocument(stack)} is not in the account: apply the Terraform module (audit.tf).`
+      );
+    throw e;
+  });
+
 /** Decodes machineReleaseScript's output. */
 export function parseMachineRelease(out: string): MachineRelease {
   const json = JSON.parse(gunzipSync(Buffer.from(out.trim(), "base64")).toString("utf8")) as MachineRelease;
@@ -836,7 +868,7 @@ export async function readObserved(entry: AwsEntry, mainAws: Aws, probes: FrontP
       liveP,
       liveP.then((v) => (v ? orNull(outside.github(v)) : null)),
       param(gateParam(entry.aws.stack)),
-      orNull(onMachine(mainAws, entry.aws.machine, machineReleaseScript(), 120).then(parseMachineRelease)),
+      orNull(readOnMachine(mainAws, entry.aws.stack, entry.aws.machine, "release").then(parseMachineRelease)),
       orNull(
         mainAws<{ Parameters: { Name: string; Type: string }[] }>(
           "ssm",

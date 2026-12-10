@@ -119,6 +119,8 @@ export async function firstDeploy(o: First): Promise<string> {
   }
   const entry = entryOf(writeEntry({ ...o, answers: a }), a.host) as CloudflareEntry;
   return deployInstance({
+    // A fork whose GitHub runs no release workflow builds its first release here (deploy.ts, build).
+    build: "github-or-here",
     dir: o.dir,
     host: a.host,
     command: `bun erga setup ${a.host}`,
@@ -261,6 +263,8 @@ export async function moveDeploy(
     throw e;
   };
   return deployInstance({
+    // A fork whose GitHub runs no release workflow builds its first release here (deploy.ts, build).
+    build: "github-or-here",
     dir: o.dir,
     host: o.answers.host,
     command: `bun erga setup ${o.answers.host}`,
@@ -349,6 +353,8 @@ export async function setDeployer(o: {
   }
   // The release that runs is the one that deploys: its tests ran before its first deploy.
   await deployInstance({
+    // A fork whose GitHub runs no release workflow builds its first release here (deploy.ts, build).
+    build: "github-or-here",
     dir: o.dir,
     host: o.host,
     commit: o.commit,

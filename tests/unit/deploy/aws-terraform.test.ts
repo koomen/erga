@@ -19,7 +19,11 @@ import {
   writeTerraformAuditBundle,
 } from "../../../deploy/hosts/aws/terraform.ts";
 import { DEPLOYER_STUB, documentContent, roleStatements, zipOne } from "../../../deploy/hosts/aws/deployer.ts";
-import { buildTerraformDeployerDocument, buildTerraformPagesInline } from "../../../deploy/hosts/aws/terraform-sync.ts";
+import {
+  buildTerraformAuditDocument,
+  buildTerraformDeployerDocument,
+  buildTerraformPagesInline,
+} from "../../../deploy/hosts/aws/terraform-sync.ts";
 import { buildPagesFunctions } from "../../../gate/build.ts";
 
 const ROOT = resolve(import.meta.dir, "../../..");
@@ -433,4 +437,20 @@ test("EC2 replacement syncs new instance id in entry, reprovisions new machine o
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("the audit's Systems Manager document stays in sync with audit.ts, and the auditor policy allows only reads and that document", () => {
+  const committed = JSON.parse(readFileSync(join(TF_DIR, "generated/audit-document.json"), "utf8"));
+  expect(committed).toEqual(buildTerraformAuditDocument());
+  expect(committed.reads).toEqual(["release", "private-agent-conf"]);
+  const tf = readFileSync(join(TF_DIR, "audit.tf"), "utf8");
+  const actions = [...tf.slice(tf.indexOf('data "aws_iam_policy_document" "auditor"')).matchAll(/"([a-z0-9]+:[A-Za-z]+)"/g)].map(
+    (m) => m[1]!
+  );
+  expect(actions.filter((a) => !/:(Describe|Get)/.test(a))).toEqual(["ssm:SendCommand"]);
+  // SendCommand only for the audit's document and this machine: never AWS-RunShellScript, or "*".
+  expect(
+    /actions\s*=\s*\["ssm:SendCommand"\]\s*resources\s*=\s*\[\s*aws_ssm_document\.audit\.arn,\s*aws_instance\.machine\.arn,\s*\]/.test(tf)
+  ).toBe(true);
+  expect(tf).not.toContain('AWS-RunShellScript"');
 });

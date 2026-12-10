@@ -4,7 +4,7 @@
 // its settings, bindings and secrets, the front door) and passes on a deployment that is exactly what the code and the
 // entry say; any one change to the Worker, a setting, a binding or a front door answer, or a read that fails, makes it
 // fail and name that fact. On an instance for members only, a stranger reads no static file: a known gap, where the
-// audit proves only that each is refused, and fails on one a stranger gets.
+// audit proves only that each is refused (a redirect only to sign in), and fails on one a stranger gets.
 //
 // The world is Cloudflare's API as a fake fetch that serves the Worker a deploy of GitHub's build makes
 // (worker-form.ts, workerMetadata), and a front door that answers as the server does for a stranger.
@@ -44,6 +44,9 @@ const served = (s: Shape, observed: string): Shows => (s == "members" ? null : [
 const ALL_FILES = `${FILES} files, as GitHub built them`;
 const REFUSED = `${FILES} files refused to a stranger (members only: their bytes are not proven)`;
 const SECRETS = "SECRETS_KEY, SESSION_SECRET (+ other secrets)";
+/** A change that shows only on an instance for members only, in its static files. */
+const members = (s: Shape, observed: string): Shows => (s == "members" ? ["code.static-files", REFUSED, observed] : null);
+const IDP = "https://id.example.com";
 
 type Shape = "open" | "members" | "agents-off";
 type Shows = readonly [id: string, expected: string, observed: string] | null;
@@ -67,7 +70,10 @@ const CHANGES = {
   "code-large-byte": (s: Shape) => served(s, `3 same, 1 not served, 0 unread; differ: /_erga/shared/${LARGE}/big.wasm`),
   "code-assets-gone": (s: Shape) => served(s, "0 same, 5 not served, 0 unread"),
   "code-asset-unserved": () => null,
-  "code-members-file-open": (s: Shape) => (s == "members" ? ["code.static-files", REFUSED, "4 refused, 1 served, 0 unread"] : null),
+  "code-members-file-open": (s: Shape) => members(s, "4 refused, 1 not refused, 0 unread"),
+  "code-members-redirect-file": (s: Shape) => members(s, "4 refused, 1 not refused, 0 unread"),
+  "code-members-redirect-elsewhere": (s: Shape) => members(s, "4 refused, 1 not refused, 0 unread"),
+  "code-members-redirect-sign-in": () => null,
   "code-health-garbage": () => ["code.health-version", VERSION, UNREAD],
   "settings-deploy-reordered": () => null,
   "settings-entry-drift": () => ["settings.SERVER_DEFAULTS", '{"public_sharing":false}', '{"public_sharing":true}'],
@@ -208,7 +214,7 @@ const specOf = (s: Shape): CloudflareSpec => ({
   settings: {
     GITHUB_CLIENT_ID: "gh-1",
     SERVER_DEFAULTS: '{"public_sharing":false}',
-    ...(s == "members" ? { SSO: '{"oidc":{"issuer":"https://id.example.com","client":"erga"}}' } : {}),
+    ...(s == "members" ? { SSO: JSON.stringify({ oidc: { issuer: IDP, authorize: `${IDP}/authorize`, client: "erga" } }) } : {}),
     ...(s == "agents-off" ? { EXTERNAL_AGENTS: "off" } : {}),
   },
   target: {
@@ -268,7 +274,7 @@ defineOracle<Plan, Plan, Outcome>({
   law: {
     id: "deploy.cloudflare-audit-posture",
     statement:
-      "For every Cloudflare instance shape, auditCloudflare records every required security fact (the serving version, its modules, runtime config and static files against GitHub's build, settings, bindings, secrets, front door), passes iff the deployment is exactly what the code and the entry say, fails naming the changed fact on any single change or failed read, fails closed on static files it cannot read, on an instance for members only passes only when a stranger is refused every static file (their bytes are a known gap), and never shows a secret.",
+      "For every Cloudflare instance shape, auditCloudflare records every required security fact (the serving version, its modules, runtime config and static files against GitHub's build, settings, bindings, secrets, front door), passes iff the deployment is exactly what the code and the entry say, fails naming the changed fact on any single change or failed read, fails closed on static files it cannot read, on an instance for members only passes only when a stranger is refused every static file, by 401, 403 or a redirect to this host's sign-in or the identity provider (their bytes are a known gap), and never shows a secret.",
     authority: "deploy/hosts/cloudflare/posture.ts, deploy/hosts/cloudflare/deployer/worker-form.ts, deploy/live/front.ts",
   },
   arbitrary: Arbitrary.schema(Plan),
@@ -283,7 +289,7 @@ defineOracle<Plan, Plan, Outcome>({
         .filter((c) => c != "none")
         .map((c) => {
           const shape: Shape =
-            c.startsWith("settings-agents") || c == "front-mcp-open" ? "agents-off" : c == "code-members-file-open" ? "members" : "open";
+            c.startsWith("settings-agents") || c == "front-mcp-open" ? "agents-off" : c.startsWith("code-members-") ? "members" : "open";
           return con(`change-${c}`, [CHANGES[c](shape) ? "fail" : "pass"], () => ({ shape, change: c }) as Plan);
         }),
     ],
@@ -398,7 +404,21 @@ defineOracle<Plan, Plan, Outcome>({
         const served = (method: string, url: string) => {
           const u = new URL(url);
           const r = frontDoor(p.shape, method, u, files);
-          if (c == "code-members-file-open" && u.pathname == "/_erga/style.css") return { status: 200, body: files[u.pathname]! };
+          if (p.shape == "members" && c == "code-members-file-open" && u.pathname == "/_erga/style.css")
+            return { status: 200, body: files[u.pathname]! };
+          // Redirects of a file: to another file, to another host, or (each fine) to sign in here or at the issuer.
+          const to = (location: string) => ({ status: 302, body: "", location });
+          if (p.shape == "members" && c == "code-members-redirect-file" && u.pathname == "/_erga/style.css") return to("/_erga/editor.js");
+          if (p.shape == "members" && c == "code-members-redirect-elsewhere" && u.pathname == "/_erga/style.css")
+            return to("https://id.example.com.evil.example.net/_erga/style.css");
+          if (
+            c == "code-members-redirect-sign-in" &&
+            r.status == 401 &&
+            (u.pathname.startsWith("/_erga/") || u.pathname == "/manifest.json")
+          )
+            return to(
+              u.pathname.endsWith(".css") ? `${IDP}/authorize?client_id=erga` : `/_edge/sign-in?next=${encodeURIComponent(u.pathname)}`
+            );
           if (c == "code-health-stale" && u.pathname == "/api/health")
             return { status: 200, body: JSON.stringify({ version: OTHER, upload: UPLOAD }) };
           if (c == "code-health-garbage" && u.pathname == "/api/health") return { status: 200, body: "<html>maintenance</html>" };
@@ -410,8 +430,8 @@ defineOracle<Plan, Plan, Outcome>({
           github: async (v) => (c == "code-no-github-build" || v != VERSION ? null : gh),
           get: async (url) => {
             if (c == "front-unreachable") throw new Error("ECONNREFUSED");
-            const r = served("GET", url);
-            return { status: r.status, bytes: typeof r.body == "string" ? enc.encode(r.body) : r.body };
+            const r: { status: number; body: Uint8Array | string; location?: string } = served("GET", url);
+            return { status: r.status, bytes: typeof r.body == "string" ? enc.encode(r.body) : r.body, location: r.location ?? null };
           },
           request: async (probe: FrontProbe): Promise<FrontAnswer> => {
             if (c == "front-unreachable") throw new Error("ECONNREFUSED");

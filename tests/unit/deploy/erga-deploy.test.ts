@@ -364,8 +364,17 @@ describe("the release is the one that GitHub built", () => {
     await bootstrap(mock);
     fresh(fleet, next);
     const lines: string[] = [];
-    const deploy = (fetch: Awaited<ReturnType<typeof registry>>["fetch"]) =>
-      deployInstance({ dir, host: "next.example.com", commit: "HEAD", net: mock.fetch, registry: fetch, print: (l) => lines.push(l) });
+    const deploy = (fetch: Awaited<ReturnType<typeof registry>>["fetch"], more: Partial<Parameters<typeof deployInstance>[0]> = {}) =>
+      deployInstance({
+        dir,
+        host: "next.example.com",
+        commit: "HEAD",
+        net: mock.fetch,
+        registry: fetch,
+        print: (l) => lines.push(l),
+        releaseWait: { every: "1 millis", tries: 3 },
+        ...more,
+      });
     return { mock, lines, deploy };
   };
 
@@ -392,16 +401,57 @@ describe("the release is the one that GitHub built", () => {
     expect(lines).toContain(`Deployed ${HEAD.slice(0, 12)} to https://next.example.com: healthy.`);
   }, 60_000);
 
-  test("GitHub has no release of the commit yet: this machine builds it, and says so", async () => {
+  test("GitHub has no release of the commit yet: the deploy waits for GitHub's build, and takes it when it comes", async () => {
+    const { lines, deploy } = await world();
+    const { fetch } = await github();
+    let asks = 0;
+    // GitHub's build lands on the third ask.
+    const later = (async (input, init) =>
+      String(input).includes("/manifests/") && ++asks < 3
+        ? Response.json({ errors: [{ code: "MANIFEST_UNKNOWN" }] }, { status: 404 })
+        : fetch(input, init)) as typeof fetch;
+    expect(await deploy(later)).toBe(HEAD);
+    expect(asks).toBe(3);
+    expect(lines).toContain(`GitHub has no release of ${HEAD.slice(0, 12)} yet (ghcr.io/koomen/erga:${HEAD}): waiting for its build...`);
+    expect(lines.some((l) => l.startsWith("Build the code"))).toBe(false);
+  }, 60_000);
+
+  test("GitHub never builds the commit: the deploy stops after its wait and names --build-here; with it, this machine builds", async () => {
     const { mock, lines, deploy } = await world();
-    const { fetch } = await github({ commit: "f".repeat(40) });
-    expect(await deploy(fetch)).toBe(HEAD);
+    const { fetch, calls } = await github({ commit: "f".repeat(40) });
+    await expect(deploy(fetch)).rejects.toThrow(
+      "or build it on this machine with --build-here (bun erga audit then fails on next.example.com"
+    );
+    expect(calls.filter((c) => c.url.includes("/manifests/")).length).toBe(3);
+    expect(lines.some((l) => l.startsWith("Build the code"))).toBe(false);
+    expect(bindingsOf(mock.state, "erga-next").ERGA_VERSION.text).toBe(SHA1.slice(0, 12));
+    expect(await deploy(fetch, { build: "here" })).toBe(HEAD);
     expect(lines).toContain(
-      `Fetch the release from GitHub: done, GitHub has no release of ${HEAD.slice(0, 12)} yet (ghcr.io/koomen/erga:${HEAD}): this machine builds it`
+      `Fetch the release from GitHub: done, GitHub has no release of ${HEAD.slice(0, 12)} (ghcr.io/koomen/erga:${HEAD}): this machine builds it, and bun erga audit fails on next.example.com until a deploy of GitHub's build`
     );
     expect(lines).toContain("Build the code: done");
     expect(bindingsOf(mock.state, "erga-next").ERGA_VERSION.text).toBe(HEAD.slice(0, 12));
   }, 60_000);
+
+  test("setup's deploy (github-or-here): no release run for the commit builds here at once; a running one is waited for; a failed one refuses", async () => {
+    const { lines, deploy } = await world();
+    const { fetch, calls } = await github({ commit: "f".repeat(40) });
+    const asks = () => calls.filter((c) => c.url.includes("/manifests/")).length;
+    const run = (at: "failed" | "running" | "none") => async () =>
+      at == "failed"
+        ? { at, url: "https://github.com/koomen/erga/actions/runs/1", started: 0, ended: 0, conclusion: "failure", steps: [] }
+        : at == "running"
+          ? { at, url: "u", started: 0 }
+          : { at };
+    await expect(deploy(fetch, { build: "github-or-here", runOf: run("failed") })).rejects.toThrow("GitHub's release run of");
+    expect(asks()).toBe(1);
+    await expect(deploy(fetch, { build: "github-or-here", runOf: run("running") })).resolves.toBe(HEAD);
+    expect(asks()).toBe(4);
+    expect(lines.filter((l) => l.endsWith("waiting for its build...")).length).toBe(1);
+    await expect(deploy(fetch, { build: "github-or-here", runOf: run("none") })).resolves.toBe(HEAD);
+    expect(asks()).toBe(5);
+    expect(lines.filter((l) => l.includes("and runs no release workflow for it): this machine builds it")).length).toBe(1);
+  }, 120_000);
 
   test("a release that fails its check, or a registry that gives no answer, stops the deploy: no build in its place, nothing uploaded", async () => {
     const { mock, lines, deploy } = await world();

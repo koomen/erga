@@ -6,7 +6,7 @@ import { sha256, UNREAD } from "../../../deploy/audit.ts";
 import type { CloudflareEntry } from "../../../deploy/cli/config.ts";
 import { writeCloudflareEvidence } from "../../../deploy/hosts/cloudflare/audit.ts";
 import type { CloudflareSpec } from "../../../deploy/hosts/cloudflare/deployer/worker-form.ts";
-import { judge, type Observed, refusedFiles, servedAs } from "../../../deploy/hosts/cloudflare/posture.ts";
+import { judge, type Observed, refusedFiles, servedAs, signInOrigins } from "../../../deploy/hosts/cloudflare/posture.ts";
 
 const enc = new TextEncoder();
 const spec: CloudflareSpec = {
@@ -92,11 +92,39 @@ test("writeCloudflareEvidence: sha256sum -c passes on the folder, and a secret's
   }
 });
 
-test("refusedFiles: members only passes when a stranger is refused each file (401, 403, a redirect), else fails", () => {
-  const s = (status: number) => ({ status, bytes: new Uint8Array() });
-  expect(refusedFiles(3, [s(401), s(403), s(302)]).ok).toBe(true);
-  expect(refusedFiles(3, [s(401), s(200), s(404)])).toMatchObject({ ok: false, observed: "1 refused, 2 served, 0 unread" });
-  expect(refusedFiles(2, [s(401), null])).toMatchObject({ ok: false, observed: "1 refused, 0 served, 1 unread" });
-  expect(refusedFiles(2, [null, null])).toMatchObject({ ok: false, observed: UNREAD });
-  expect(refusedFiles(2, null)).toMatchObject({ ok: false, expected: UNREAD });
+test("refusedFiles: members only passes when a stranger is refused each file: 401, 403, or a redirect to sign in", () => {
+  const to = signInOrigins({
+    settings: { SSO: '{"oidc":{"issuer":"https://id.example.com","authorize":"https://id.example.com/auth","client":"c"}}' },
+  } as unknown as CloudflareSpec);
+  const s = (status: number, location: string | null = null) => ({ status, bytes: new Uint8Array(), location });
+  const check = (got: [string, ReturnType<typeof s> | null][] | null) => refusedFiles("erga.example.com", to, got);
+  expect(
+    check([
+      ["/a.js", s(401)],
+      ["/b.js", s(403)],
+      ["/c.js", s(302, "/_edge/sign-in?next=/c.js")],
+      ["/d.js", s(302, "https://erga.example.com/auth/sign-in")],
+      ["/e.js", s(302, "https://id.example.com/auth?client_id=c")],
+    ]).ok
+  ).toBe(true);
+  for (const bad of [
+    s(200),
+    s(404),
+    s(302, "/b.js"),
+    s(302, "/a.js"),
+    s(302),
+    s(301, "https://cdn.example.net/a.js"),
+    s(302, "http://erga.example.com/_edge/sign-in"),
+  ])
+    expect(check([["/a.js", bad]])).toMatchObject({ ok: false, observed: "0 refused, 1 not refused, 0 unread" });
+  expect(
+    check([
+      ["/a.js", s(401)],
+      ["/b.js", null],
+    ])
+  ).toMatchObject({ ok: false, observed: "1 refused, 0 not refused, 1 unread" });
+  expect(check([["/a.js", null]])).toMatchObject({ ok: false, observed: UNREAD });
+  expect(check(null)).toMatchObject({ ok: false, expected: UNREAD });
+  const access = signInOrigins({ settings: { SSO: '{"access":{"team":"acme","aud":"x"}}' } } as unknown as CloudflareSpec);
+  expect(access.idp).toBe("https://acme.cloudflareaccess.com");
 });

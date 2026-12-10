@@ -1,0 +1,7 @@
+{
+  "reads": [
+    "release",
+    "private-agent-conf"
+  ],
+  "script": "set -euo pipefail\n: \"${SSM_read:?The Systems Manager agent of the machine gave the script no parameter. It must be 3.3.2746.0 or newer.}\"\nif [ \"$SSM_read\" = release ]; then\nd=$(mktemp -d) && trap 'rm -rf \"$d\"' EXIT\ndeployed=$(tail -1 /var/lib/erga/deployed 2>/dev/null || true)\nhealth=$(curl -sS -m 10 localhost:8080/api/health 2>/dev/null || true)\nif [ -f /var/lib/erga/healthy.tgz ]; then tar -xzf /var/lib/erga/healthy.tgz -C \"$d\"; fi\nDEPLOYED=\"$deployed\" HEALTH=\"$health\" python3 - \"$d\" <<'PY' | gzip -9 | base64 -w0\nimport hashlib, json, os, sys\nroot = sys.argv[1]\nfiles, wrangler = {}, None\nfor d, _, names in os.walk(root):\n    for n in names:\n        p = os.path.join(d, n)\n        rel = os.path.relpath(p, root)\n        b = open(p, \"rb\").read()\n        if rel == \"wrangler.json\":\n            wrangler = b.decode()\n        else:\n            files[rel] = hashlib.sha256(b).hexdigest()\ntry:\n    health = json.loads(os.environ[\"HEALTH\"]).get(\"version\")\nexcept Exception:\n    health = None\nprint(json.dumps({\"deployed\": os.environ[\"DEPLOYED\"] or None, \"health\": health, \"files\": files, \"wrangler\": wrangler}))\nPY\nelif [ \"$SSM_read\" = private-agent-conf ]; then\nif [ ! -f /etc/nginx/erga-private-agent.conf ]; then echo \"MISSING\"; exit 0; fi\nbase64 < /etc/nginx/erga-private-agent.conf | tr -d '\\n'\necho \"\"\nelse\necho \"not a read of this document\" >&2; exit 2\nfi\n"
+}
