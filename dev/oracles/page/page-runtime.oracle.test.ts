@@ -41,6 +41,13 @@ import {
   toyHoldsState,
   toyReplicaStep,
 } from "./toy.ts";
+import "./room-helpers.ts";
+import "./room-kept.ts";
+import "./room-uploads-edits.ts";
+import "./room-drop.ts";
+import "./room-marks.ts";
+import "./room-collab.ts";
+import "./room-frame.ts";
 
 const obsOf = (trace: readonly Observation[], checkpoint: string) => trace.find((o) => o.checkpoint === checkpoint)?.value;
 

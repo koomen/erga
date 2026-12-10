@@ -6,6 +6,8 @@ import { patchDocumentHtml } from "../../../page-runtime/reader/viewer-patch.ts"
 import { defineOracle, type Observation, pass, violation } from "../index.ts";
 import { makeMiniDoc, MiniEl, MiniText } from "./mini-dom.ts";
 import { checkViewerPatchBoundaries } from "./runtime-reader-checks.ts";
+import "./runtime-reader-port-view-files-find.ts";
+import "./reader-main.ts";
 
 const obsOf = (trace: readonly Observation[], cp: string) => trace.find((o) => o.checkpoint === cp)?.value;
 
