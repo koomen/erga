@@ -34,13 +34,13 @@ test("celld has a listener of its own on the loopback, and the machine's setup f
   expect(script).toContain(`listens || { echo "celld doesn't start:`);
 });
 
-test("celld gives cells back at 40% of the machine's memory, and runs more runtime threads than cores", () => {
+test("celld gives cells back at 40% of the machine's memory", () => {
   const script = provisionScript({ bucket: "bucket", region: "us-west-2" });
   const unit = script.slice(
     script.indexOf("cat > /etc/systemd/system/celld.service"),
     script.indexOf("cat > /etc/systemd/system/chrome.service")
   );
-  expect(unit).toContain("\nEnvironment=CELLD_TOKIO_THREADS=6 CELLD_MAX_RSS_MB=$celld_mb\n");
+  expect(unit).toContain("\nEnvironment=CELLD_MAX_RSS_MB=$celld_mb\n");
   expect(unit.indexOf("CELLD_MAX_RSS_MB")).toBeLessThan(unit.indexOf("ExecStart=/usr/local/bin/celld"));
   // The setup's own line, run on a t4g.small's /proc/meminfo: 1,885,000 kB.
   const line = script.split("\n").find((l) => l.startsWith("celld_mb="));

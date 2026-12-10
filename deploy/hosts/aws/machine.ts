@@ -24,12 +24,6 @@ export const CELLD_PORT = 8080;
 /** The port the private agent listener answers on, on the machine (8081 is celld's loopback internal API). */
 export const PRIVATE_AGENT_PORT = 8082;
 /**
- * celld's runtime threads (CELLD_TOKIO_THREADS; its default is one per core: 2 on a t4g.small). More threads than cores
- * keep a runtime thread free while two isolates build. It did not stop the freeze of 2026-12-10 13:53Z: that was memory
- * (CELLD_MEMORY_PERCENT).
- */
-export const CELLD_THREADS = 6;
-/**
  * The share of the machine's memory where celld starts to give cells back (CELLD_MAX_RSS_MB). Trap: on the machine celld
  * reads no cgroup limit, so its own ceiling is 80% of all the memory, as if Chrome, nginx and the agents used none. An
  * adoption holds the old generation's isolates and the new one's together (twice the heaps for about 16 s); at 13:53Z
@@ -307,7 +301,7 @@ User=celld
 Environment=AWS_REGION=${o.region} CELLD_BUCKET=${fleet(o.bucket)} CELLD_ADDR=0.0.0.0:${CELLD_PORT} CELLD_TRUST_FORWARDED_HEADERS=1
 Environment=CELLD_INTERNAL_ADDR=${CELLD_INTERNAL}
 Environment=CELLD_WATCH=/var/lib/celld/state CELLD_ASSET_CACHE_DIR=/var/lib/celld/assets
-Environment=CELLD_TOKIO_THREADS=${CELLD_THREADS} CELLD_MAX_RSS_MB=$celld_mb
+Environment=CELLD_MAX_RSS_MB=$celld_mb
 ExecStart=/usr/local/bin/celld
 Restart=always
 RestartSec=2
