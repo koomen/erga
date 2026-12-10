@@ -1,4 +1,4 @@
-// Deep behavioral checks for bridge/core/bridge-client.ts wired into bridge-client-mcp-auth.oracle.test.ts.
+// Deep behavioral checks for bridge/core/bridge-client.ts wired into client-mcp-auth-laws.ts.
 
 import { enqueueBridgeFrame, ErgaBridgeClient, type OutboundBridgeFrame } from "../../../bridge/core/bridge-client.ts";
 import { BRIDGE_VERSION } from "../../../bridge/core/updater.ts";

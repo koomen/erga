@@ -1,4 +1,4 @@
-// Deep behavioral checks for bridge/core/mcp-server.ts wired into bridge-client-mcp-auth.oracle.test.ts.
+// Deep behavioral checks for bridge/core/mcp-server.ts wired into client-mcp-auth-laws.ts.
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";

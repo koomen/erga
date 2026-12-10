@@ -1,4 +1,4 @@
-// Deep behavioral checks for bridge/core/auth.ts wired into bridge-client-mcp-auth.oracle.test.ts.
+// Deep behavioral checks for bridge/core/auth.ts wired into client-mcp-auth-laws.ts.
 
 import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";

@@ -9,7 +9,7 @@
 // file with the person's new words. And for a new file of one name that both made, with other text: before, the pass
 // that came first decided whose text stayed, and the other's was gone. And for a host that makes the document again
 // while the folder has a new file that the bridge has not read: before, the bridge removed it. Not held here: two such files that cross in
-// the room itself, before the bridge has both (Yjs keeps one). Imported by bridge-sync.oracle.test.ts.
+// the room itself, before the bridge has both (Yjs keeps one). Imported by sync-laws.ts.
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
