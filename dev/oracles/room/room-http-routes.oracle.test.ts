@@ -12,6 +12,10 @@ import { KEYS } from "../../../document/store/storage.ts";
 import { sha256Hex } from "../../../shared/bytes.ts";
 import { MemoryBlobs, MemoryStorage } from "../../../tests/helpers/memory-store.ts";
 import { defineOracle, differs, pass, violation, type OracleTarget } from "../index.ts";
+import { checkHostLifecycleAndCold } from "./room-host-checks.ts";
+import { checkHttpRoutesDeep } from "./room-http-checks.ts";
+import { handleFast } from "./room-http-harness.ts";
+import { checkUploadsDeep } from "./room-uploads-checks.ts";
 
 const enc = (s: string) => new TextEncoder().encode(s);
 const STREAM_BIN = new Uint8Array(TEXT_MAX + 64);
@@ -77,7 +81,7 @@ function makeDeps(
 }
 
 const HttpRoutesPlanSchema = Schema.Struct({
-  mode: Schema.Literals(["routes-and-live", "limits-and-big-arrive"]),
+  mode: Schema.Literals(["routes-and-live", "limits-and-big-arrive", "http-deep", "host-cold-and-lifecycle", "uploads-deep"]),
 });
 type HttpRoutesPlan = typeof HttpRoutesPlanSchema.Type;
 
@@ -94,6 +98,21 @@ const realHttpRoutesTarget: OracleTarget<HttpRoutesPlan> = {
       [DOC_HEADERS.person]: JSON.stringify({ id: "bo", name: "Bo" }),
     };
 
+    if (plan.mode === "http-deep") {
+      await checkHttpRoutesDeep();
+      observe("out", { ok: true });
+      return;
+    }
+    if (plan.mode === "host-cold-and-lifecycle") {
+      await checkHostLifecycleAndCold();
+      observe("out", { ok: true });
+      return;
+    }
+    if (plan.mode === "uploads-deep") {
+      await checkUploadsDeep();
+      observe("out", { ok: true });
+      return;
+    }
     if (plan.mode === "routes-and-live") {
       const storage = new MemoryStorage();
       const blobs = new MemoryBlobs();
@@ -129,33 +148,33 @@ const realHttpRoutesTarget: OracleTarget<HttpRoutesPlan> = {
       );
       await storage.put(KEYS.unwritten, ["index.html"]);
       const passHdr = { [DOC_HEADERS.checked]: "files" };
-      const docRoot = await Effect.runPromise(host.handle(new Request("https://example.com/doc/", { headers: passHdr })));
+      const docRoot = await handleFast(host.handle(new Request("https://example.com/doc/", { headers: passHdr })));
       const docRootEtag = docRoot.headers.get("etag") ?? "";
-      const doc304 = await Effect.runPromise(
+      const doc304 = await handleFast(
         host.handle(new Request("https://example.com/doc/index.html", { headers: { ...passHdr, "if-none-match": docRootEtag } }))
       );
-      const docBlobOpen = await Effect.runPromise(host.handle(new Request("https://example.com/doc/pic.png", { headers: passHdr })));
-      const doc404Open = await Effect.runPromise(host.handle(new Request("https://example.com/doc/nope.html", { headers: passHdr })));
-      const docBadOpen = await Effect.runPromise(host.handle(new Request("https://example.com/doc/..%2Fsecret", { headers: passHdr })));
+      const docBlobOpen = await handleFast(host.handle(new Request("https://example.com/doc/pic.png", { headers: passHdr })));
+      const doc404Open = await handleFast(host.handle(new Request("https://example.com/doc/nope.html", { headers: passHdr })));
+      const docBadOpen = await handleFast(host.handle(new Request("https://example.com/doc/..%2Fsecret", { headers: passHdr })));
 
       // GET /api/doc & GET /api/start
-      const infoRes = await Effect.runPromise(host.handle(new Request("https://example.com/api/doc", { headers: adaHdrs })));
+      const infoRes = await handleFast(host.handle(new Request("https://example.com/api/doc", { headers: adaHdrs })));
       const infoJson = (await infoRes.json()) as { name: string; userId: string; canEdit: boolean; maxFileMb: number };
-      const startRes = await Effect.runPromise(host.handle(new Request("https://example.com/api/start", { headers: adaHdrs })));
+      const startRes = await handleFast(host.handle(new Request("https://example.com/api/start", { headers: adaHdrs })));
       const startBytes = new Uint8Array(await startRes.arrayBuffer());
 
       // /api/stored GET/PUT: bad path 400, viewer 403, binary 415, stale If-Match 412, valid If-Match 200
-      const storedBadGet = await Effect.runPromise(host.handle(new Request("https://example.com/api/stored/..%2Fx", { headers: adaHdrs })));
-      const storedBadPut = await Effect.runPromise(
+      const storedBadGet = await handleFast(host.handle(new Request("https://example.com/api/stored/..%2Fx", { headers: adaHdrs })));
+      const storedBadPut = await handleFast(
         host.handle(new Request("https://example.com/api/stored/..%2Fx", { method: "PUT", headers: adaHdrs, body: "x" }))
       );
-      const storedViewerPut = await Effect.runPromise(
+      const storedViewerPut = await handleFast(
         host.handle(new Request("https://example.com/api/stored/index.html", { method: "PUT", headers: boHdrs, body: "x" }))
       );
-      const storedBinPut = await Effect.runPromise(
+      const storedBinPut = await handleFast(
         host.handle(new Request("https://example.com/api/stored/pic.png", { method: "PUT", headers: adaHdrs, body: "x" }))
       );
-      const storedStalePut = await Effect.runPromise(
+      const storedStalePut = await handleFast(
         host.handle(
           new Request("https://example.com/api/stored/index.html", {
             method: "PUT",
@@ -164,10 +183,8 @@ const realHttpRoutesTarget: OracleTarget<HttpRoutesPlan> = {
           })
         )
       );
-      const curStored = await Effect.runPromise(
-        host.handle(new Request("https://example.com/api/stored/index.html", { headers: adaHdrs }))
-      );
-      const storedOkPut = await Effect.runPromise(
+      const curStored = await handleFast(host.handle(new Request("https://example.com/api/stored/index.html", { headers: adaHdrs })));
+      const storedOkPut = await handleFast(
         host.handle(
           new Request("https://example.com/api/stored/index.html", {
             method: "PUT",
@@ -178,7 +195,7 @@ const realHttpRoutesTarget: OracleTarget<HttpRoutesPlan> = {
       );
 
       // eval_in_page preview (valid & bad aim) + live with no tabs open + open_page missing & 0 tabs
-      const previewOk = await Effect.runPromise(
+      const previewOk = await handleFast(
         host.handle(
           new Request("https://example.com/api/operations/eval_in_page", {
             method: "POST",
@@ -191,7 +208,7 @@ const realHttpRoutesTarget: OracleTarget<HttpRoutesPlan> = {
           })
         )
       );
-      const previewBad = await Effect.runPromise(
+      const previewBad = await handleFast(
         host.handle(
           new Request("https://example.com/api/operations/eval_in_page", {
             method: "POST",
@@ -204,7 +221,7 @@ const realHttpRoutesTarget: OracleTarget<HttpRoutesPlan> = {
           })
         )
       );
-      const liveNoTabs = await Effect.runPromise(
+      const liveNoTabs = await handleFast(
         host.handle(
           new Request("https://example.com/api/operations/eval_in_page", {
             method: "POST",
@@ -213,7 +230,7 @@ const realHttpRoutesTarget: OracleTarget<HttpRoutesPlan> = {
           })
         )
       );
-      const openNoTabs = await Effect.runPromise(
+      const openNoTabs = await handleFast(
         host.handle(
           new Request("https://example.com/api/operations/open_page", {
             method: "POST",
@@ -222,7 +239,7 @@ const realHttpRoutesTarget: OracleTarget<HttpRoutesPlan> = {
           })
         )
       );
-      const openMissing = await Effect.runPromise(
+      const openMissing = await handleFast(
         host.handle(
           new Request("https://example.com/api/operations/open_page", {
             method: "POST",
@@ -246,7 +263,7 @@ const realHttpRoutesTarget: OracleTarget<HttpRoutesPlan> = {
       socks.set(ws2, { id: "t2", readOnly: false, epoch: opened.room.epoch, person: { id: "ada", name: "Ada" }, events: true });
       host.participants.join(ws1);
       host.participants.join(ws2);
-      const livePromise = Effect.runPromise(
+      const livePromise = handleFast(
         host.handle(
           new Request("https://example.com/api/operations/eval_in_page", {
             method: "POST",
@@ -255,13 +272,16 @@ const realHttpRoutesTarget: OracleTarget<HttpRoutesPlan> = {
           })
         )
       );
-      await new Promise((r) => setTimeout(r, 0));
-      const liveMsg = sentAda
-        .filter((m): m is string => typeof m === "string" && m.startsWith("{"))
-        .map((m) => JSON.parse(m) as { type: string; id?: string })
-        .find((m) => m.type === "live");
+      let liveMsg: { type: string; id?: string } | undefined;
+      for (let i = 0; i < 40 && !liveMsg; i++) {
+        await new Promise((r) => setTimeout(r, 0));
+        liveMsg = sentAda
+          .filter((m): m is string => typeof m === "string" && m.startsWith("{"))
+          .map((m) => JSON.parse(m) as { type: string; id?: string })
+          .find((m) => m.type === "live");
+      }
       if (liveMsg?.id) {
-        await Effect.runPromise(
+        await handleFast(
           host.handle(
             new Request("https://example.com/api/live", {
               method: "POST",
@@ -275,7 +295,7 @@ const realHttpRoutesTarget: OracleTarget<HttpRoutesPlan> = {
             })
           )
         );
-        await Effect.runPromise(
+        await handleFast(
           host.handle(
             new Request("https://example.com/api/live", {
               method: "POST",
@@ -293,17 +313,13 @@ const realHttpRoutesTarget: OracleTarget<HttpRoutesPlan> = {
       const liveText = await liveRes.text();
 
       // Work API: GET /api/undo (undoable), POST /api/undo, POST /api/redo, POST /api/undo-turn, GET /api/turn-diff
-      const undoableRes = await Effect.runPromise(host.handle(new Request("https://example.com/api/undo", { headers: adaHdrs })));
-      const undoRes = await Effect.runPromise(
-        host.handle(new Request("https://example.com/api/undo", { method: "POST", headers: adaHdrs }))
-      );
-      const redoRes = await Effect.runPromise(
-        host.handle(new Request("https://example.com/api/redo", { method: "POST", headers: adaHdrs }))
-      );
-      const undoTurnRes = await Effect.runPromise(
+      const undoableRes = await handleFast(host.handle(new Request("https://example.com/api/undo", { headers: adaHdrs })));
+      const undoRes = await handleFast(host.handle(new Request("https://example.com/api/undo", { method: "POST", headers: adaHdrs })));
+      const redoRes = await handleFast(host.handle(new Request("https://example.com/api/redo", { method: "POST", headers: adaHdrs })));
+      const undoTurnRes = await handleFast(
         host.handle(new Request("https://example.com/api/undo-turn", { method: "POST", headers: adaHdrs }))
       );
-      const turnDiffRes = await Effect.runPromise(host.handle(new Request("https://example.com/api/turn-diff", { headers: adaHdrs })));
+      const turnDiffRes = await handleFast(host.handle(new Request("https://example.com/api/turn-diff", { headers: adaHdrs })));
 
       // treeOp move, delete, invalid; rename; relative refs; restore; delete doc
       const treeBefore = (await Effect.runPromise(host.call((c) => c.tree())))!;
@@ -519,44 +535,49 @@ defineOracle<HttpRoutesPlan, HttpRoutesPlan, Record<string, unknown>>({
     fixed: [
       { name: "routes-and-live", history: { mode: "routes-and-live" } },
       { name: "limits-and-big-arrive", history: { mode: "limits-and-big-arrive" } },
+      { name: "http-deep", history: { mode: "http-deep" } },
+      { name: "host-cold-and-lifecycle", history: { mode: "host-cold-and-lifecycle" } },
+      { name: "uploads-deep", history: { mode: "uploads-deep" } },
     ],
   },
   targets: [realHttpRoutesTarget],
   model: (plan) =>
-    plan.mode === "routes-and-live"
-      ? {
-          docStatuses: [200, 304, 200, 404, 404],
-          infoOk: true,
-          startOk: true,
-          storedStatuses: [400, 400, 403, 415, 412, 200],
-          previewAndOpen: {
-            previewOk: true,
-            previewBad: true,
-            liveNoTabs: true,
-            openNoTabs: true,
-            openMissingStatus: 400,
-            liveWinner: true,
+    plan.mode === "http-deep" || plan.mode === "host-cold-and-lifecycle" || plan.mode === "uploads-deep"
+      ? { ok: true }
+      : plan.mode === "routes-and-live"
+        ? {
+            docStatuses: [200, 304, 200, 404, 404],
+            infoOk: true,
+            startOk: true,
+            storedStatuses: [400, 400, 403, 415, 412, 200],
+            previewAndOpen: {
+              previewOk: true,
+              previewBad: true,
+              liveNoTabs: true,
+              openNoTabs: true,
+              openMissingStatus: 400,
+              liveWinner: true,
+            },
+            workStatuses: [200, 200, 200, 200, 200],
+            treeAndLifecycle: {
+              idxRel: true,
+              otherRel: true,
+              moveOk: true,
+              delOk: true,
+              badTreeFailed: true,
+              renOk: true,
+              restoredOk: true,
+              deletedGone: true,
+            },
+          }
+        : {
+            projCapPutStatus: 413,
+            projCapLimit: "max_project_gb",
+            revokedPre403Status: 403,
+            revokedReadZeroBytes: true,
+            bigFreshOk: true,
+            bigDedupStatus: 200,
           },
-          workStatuses: [200, 200, 200, 200, 200],
-          treeAndLifecycle: {
-            idxRel: true,
-            otherRel: true,
-            moveOk: true,
-            delOk: true,
-            badTreeFailed: true,
-            renOk: true,
-            restoredOk: true,
-            deletedGone: true,
-          },
-        }
-      : {
-          projCapPutStatus: 413,
-          projCapLimit: "max_project_gb",
-          revokedPre403Status: 403,
-          revokedReadZeroBytes: true,
-          bigFreshOk: true,
-          bigDedupStatus: 200,
-        },
   check: (_p, trace, expected) => {
     const got = trace.find((o) => o.checkpoint === "out")?.value;
     if (!got) return violation("room.http-routes-live-stored-and-limits", "out", "missing observation");
