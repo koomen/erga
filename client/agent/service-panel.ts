@@ -6,6 +6,7 @@
 import type { LogEvent, LogItem } from "../../contracts/http/agent-log";
 import type { AgentServiceKind } from "../../shared/agent-service";
 import { quartermasterAdapter } from "./quartermaster";
+import { connectCard, connectStep, type ConnectEvent, type ConnectState } from "./service-connect";
 import {
   newServiceRun,
   serviceRunStep,
@@ -31,11 +32,24 @@ export interface ServicePanelHooks {
   runs(list: readonly AgentServiceThreadSummary[], current: string | null): void;
   /** Reports whether a remote run is currently active (enables the Stop button). */
   activeRun(runId: string | null): void;
+  /** Opens the service's sign-in page in a small window of its own; null if the browser opened none. */
+  open(url: string): ServiceWindow | null;
 }
+
+/** The sign-in window, as the panel needs it: whether the person closed it, and its close. */
+export interface ServiceWindow {
+  readonly closed: boolean;
+  close(): void;
+}
+
+/** How often the panel asks the service who the browser is, while the sign-in window is open. */
+export const CONNECT_POLL_MS = 1000;
 
 export interface ServicePanel {
   readonly adapter: AgentServiceAdapter;
   load(): Promise<void>;
+  /** The person pressed Connect: opens the sign-in window and waits; true once the service knows them. */
+  connect(): Promise<boolean>;
   send(text: string, page: string | null, id: string): Promise<string | null>;
   cancel(): void;
   reset(): void;
@@ -53,12 +67,19 @@ export function createServiceAdapter(kind: AgentServiceKind, baseUrl: string, na
   }
 }
 
-export function servicePanel(adapter: AgentServiceAdapter, doc: string | null, hooks: ServicePanelHooks): ServicePanel {
+export function servicePanel(
+  adapter: AgentServiceAdapter,
+  doc: string | null,
+  hooks: ServicePanelHooks,
+  pollMs = CONNECT_POLL_MS
+): ServicePanel {
   let user: string | null = null;
   let threadRef: string | null = null;
   let activeRunId: string | null = null;
   let stream: AgentServiceStream | null = null;
   let cachedRuns: AgentServiceThreadSummary[] = [];
+  let conn: ConnectState = { at: "checking" };
+  let win: ServiceWindow | null = null;
 
   const storageKey = () => `erga:service-thread:${adapter.kind}:${adapter.baseUrl}:${user}:${doc ?? "home"}`;
   const readStored = () => {
@@ -149,25 +170,56 @@ export function servicePanel(adapter: AgentServiceAdapter, doc: string | null, h
     if (state.activeRunId) follow(state.activeRunId);
   }
 
+  async function loadThreadOf(who: string) {
+    user = who;
+    threadRef = readStored() ?? `web:${user}:${crypto.randomUUID()}`;
+    writeStored(threadRef);
+    hooks.off(null, undefined, false);
+    const [state, runs] = await Promise.all([adapter.loadThread(threadRef), adapter.listRuns(20).catch(() => [])]);
+    cachedRuns = runs;
+    hooks.runs(cachedRuns, threadRef);
+    hooks.items(state.items, !!state.activeRunId);
+    if (state.activeRunId) follow(state.activeRunId);
+  }
+
+  /** One event into the connection's state (service-connect.ts), and its effects done. */
+  async function step(ev: ConnectEvent) {
+    const before = conn;
+    const next = connectStep(conn, ev);
+    conn = next.state;
+    for (const effect of next.effects) {
+      if (effect == "open") {
+        win = conn.at == "connecting" ? hooks.open(conn.signIn) : null;
+        if (!win) await step({ t: "window-closed" });
+      } else if (effect == "close") {
+        win?.close();
+        win = null;
+      } else if (conn.at == "connected") await loadThreadOf(conn.user);
+    }
+    if (conn == before || conn.at == "connected" || conn.at == "checking") return;
+    detach();
+    hooks.off(conn.reason, conn.at == "unreachable" ? undefined : conn.signIn, conn.at == "unreachable");
+    // Not signed in, with a page to sign in on: the Connect card is all the pane shows.
+    if (conn.at == "signed-out" && conn.signIn && before.at != "connecting") hooks.items([connectCard(adapter.name)], false);
+  }
+
   return {
     adapter,
 
     async load() {
-      const id = await adapter.identify();
-      if (!id.ok) {
-        detach();
-        hooks.off(id.reason, id.signInUrl, !!id.unreachable);
-        return;
+      await step({ t: "identity", id: await adapter.identify() });
+    },
+
+    async connect() {
+      await step({ t: "connect" });
+      while (conn.at == "connecting") {
+        await new Promise((done) => setTimeout(done, pollMs));
+        if (conn.at != "connecting") break;
+        // The person closed the window: one more ask, as they may have signed in before they closed it.
+        if (win?.closed) await step({ t: "window-closed" });
+        await step({ t: "identity", id: await adapter.identify() });
       }
-      user = id.user;
-      threadRef = readStored() ?? `web:${user}:${crypto.randomUUID()}`;
-      writeStored(threadRef);
-      hooks.off(null, undefined, false);
-      const [state, runs] = await Promise.all([adapter.loadThread(threadRef), adapter.listRuns(20).catch(() => [])]);
-      cachedRuns = runs;
-      hooks.runs(cachedRuns, threadRef);
-      hooks.items(state.items, !!state.activeRunId);
-      if (state.activeRunId) follow(state.activeRunId);
+      return conn.at == "connected";
     },
 
     async send(text, page, id) {
@@ -228,6 +280,9 @@ export function servicePanel(adapter: AgentServiceAdapter, doc: string | null, h
 
     destroy() {
       detach();
+      // (A window left open is the person's: only a finished sign-in closes it.)
+      win = null;
+      conn = { at: "checking" };
     },
   };
 }

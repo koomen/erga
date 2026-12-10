@@ -57,6 +57,7 @@ import { mountLayout } from "./layout";
 import { mountPicker, type PickerOption } from "./agent-picker";
 import { showLogo, showName } from "../common/agent-logo";
 import { createServiceAdapter, servicePanel, type ServicePanel } from "./service-panel";
+import { CONNECT_CARD } from "./service-connect";
 import type { AgentServiceThreadSummary } from "./service-adapter";
 import { mountTurn, type TurnFacts } from "./turn-summary";
 import { mountVoice, type VoiceControl } from "./voice";
@@ -151,9 +152,10 @@ const talk = chat({
   externalTip: "An agent you shared this page with, working as your agent",
   answer: async (id, approve, choice) => {
     if (service) {
-      const err = await service.answer(id, approve);
-      if (!err) return;
-      showHint(`Your answer didn't arrive: ${err}.`, true);
+      // The Connect card's button: the sign-in window opens in this press. Not signed in when it closes: the button works again.
+      const err = id == CONNECT_CARD ? ((await service.connect()) ? null : "") : await service.answer(id, approve);
+      if (err == null) return;
+      if (err) showHint(`Your answer didn't arrive: ${err}.`, true);
       for (const b of $("agent-log").querySelectorAll<HTMLButtonElement>("button[data-answer]"))
         if (b.dataset.call == id) b.disabled = false;
       return;
@@ -353,7 +355,8 @@ function renderBusy() {
   busyChanged();
   // At work: as the server says, or a message of this tab's on its way to it.
   const busy = log.busy || talk.sending();
-  const askingIds = log.items.flatMap((it) => (it.kind == "tool" && it.status == "asking" ? [it.id] : []));
+  // (The Connect card waits for no answer of a turn's: a closed pane stays closed.)
+  const askingIds = log.items.flatMap((it) => (it.kind == "tool" && it.status == "asking" && it.id != CONNECT_CARD ? [it.id] : []));
   const asking = askingIds.length > 0;
   const nextBlocked = blockedStep(blocked, { t: "sync", asking: askingIds, open: !!window.ergaAgent?.open() });
   blocked = nextBlocked.state;
@@ -368,7 +371,9 @@ function renderBusy() {
   }
   const placeholder = off
     ? service
-      ? `${service.adapter.name} is unavailable`
+      ? serviceSignIn
+        ? "Connect to start"
+        : `${service.adapter.name} is unavailable`
       : "The agent is off"
     : disc
       ? disc
@@ -379,20 +384,13 @@ function renderBusy() {
           : "Ask the agent…";
   if (input.placeholder != placeholder) input.placeholder = placeholder;
   // (Drawn again only when it changed: the key field below it keeps what's typed.)
-  if (off) {
-    const offKey = serviceSignIn ? `${off}\n${serviceSignIn}` : serviceRetry ? `${off}\nretry` : off;
+  // (Not signed in at the service: its Connect card says so, in the log.)
+  if (off && !serviceSignIn) {
+    const offKey = serviceRetry ? `${off}\nretry` : off;
     if (hint.dataset.off != offKey || hint.hidden) {
       showHint(off, true);
       hint.dataset.off = offKey;
-      if (serviceSignIn) {
-        hint.textContent = "";
-        const a = document.createElement("a");
-        a.href = serviceSignIn;
-        a.target = "_blank";
-        a.rel = "noopener noreferrer";
-        a.textContent = `Sign in to ${service?.adapter.name ?? "the agent service"}`;
-        hint.append(`${off}. `, a, ".");
-      } else if (serviceRetry) {
+      if (serviceRetry) {
         // Fixed where it shows: no reload. The button is off while it asks, so a second press asks nothing twice.
         hint.textContent = "";
         const again = document.createElement("button");
@@ -866,6 +864,7 @@ const loader = createAgentLoader({
         activeRun(runId) {
           stopBtn.hidden = !runId;
         },
+        open: (url) => window.open(url, "erga-agent-service", "popup,width=520,height=640"),
       });
     }
     renderServicePicker();

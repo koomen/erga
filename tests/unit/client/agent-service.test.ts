@@ -34,6 +34,7 @@ import {
 } from "../../../client/agent/service-adapter.ts";
 import { quartermasterAdapter } from "../../../client/agent/quartermaster.ts";
 import { servicePanel } from "../../../client/agent/service-panel.ts";
+import { CONNECT_CARD, connectCard, connectStep, type ConnectEvent, type ConnectState } from "../../../client/agent/service-connect.ts";
 
 describe("shared/agent-service validators", () => {
   test("accepts valid origins, names, and logos and rejects invalid or unsafe inputs", () => {
@@ -278,6 +279,7 @@ describe("servicePanel adapter-agnostic controller", () => {
       off: (reason, signIn) => (seen.off = { reason, signIn }),
       runs: (list, current) => (seen.runs = { list, current }),
       activeRun: (runId) => (seen.activeRun = runId),
+      open: () => null,
     });
 
     // 1. Unauthenticated surfaces sign-in URL.
@@ -366,6 +368,7 @@ describe("an agent service that can't be reached", () => {
         off: (reason, signIn, retry) => offs.push({ reason, signIn, retry }),
         runs: () => {},
         activeRun: () => {},
+        open: () => null,
       });
       await panel.load();
       expect(offs.at(-1)).toEqual({ reason: "Couldn't reach Team Agent", signIn: undefined, retry: true });
@@ -383,6 +386,116 @@ describe("an agent service that can't be reached", () => {
     } finally {
       globalThis.fetch = origFetch;
     }
+  });
+});
+
+describe("the Connect card and its sign-in window", () => {
+  const signedOut = {
+    ok: false as const,
+    reason: "You are not signed in to Team Agent",
+    signInUrl: "https://agents.example.com/auth/login",
+  };
+
+  test("connectStep: Connect opens the window, the window stays until the service knows the person, a closed window gives the card back", () => {
+    let s = { at: "checking" } as ConnectState;
+    const go = (ev: ConnectEvent) => {
+      const r = connectStep(s, ev);
+      s = r.state;
+      return r.effects;
+    };
+    expect(go({ t: "connect" })).toEqual([]);
+    expect(go({ t: "identity", id: signedOut })).toEqual([]);
+    expect(s).toEqual({ at: "signed-out", reason: signedOut.reason, signIn: signedOut.signInUrl });
+    expect(go({ t: "connect" })).toEqual(["open"]);
+    expect(s.at).toBe("connecting");
+    // Still signed out, or no answer for a moment: the window stays open.
+    expect(go({ t: "identity", id: signedOut })).toEqual([]);
+    expect(go({ t: "identity", id: { ok: false, reason: "Couldn't reach Team Agent", unreachable: true } })).toEqual([]);
+    expect(s.at).toBe("connecting");
+    expect(go({ t: "window-closed" })).toEqual([]);
+    expect(s).toEqual({ at: "signed-out", reason: signedOut.reason, signIn: signedOut.signInUrl });
+    expect(go({ t: "connect" })).toEqual(["open"]);
+    expect(go({ t: "identity", id: { ok: true, user: "ada" } })).toEqual(["close", "load"]);
+    expect(s).toEqual({ at: "connected", user: "ada" });
+    // A service with no sign-in page of its own has no window to open.
+    s = { at: "signed-out", reason: "No" };
+    expect(go({ t: "connect" })).toEqual([]);
+  });
+
+  test("the panel shows the card, opens one window on Connect, closes it when the person is signed in, and loads their conversation", async () => {
+    const map = new Map<string, string>();
+    (globalThis as Record<string, unknown>).localStorage = {
+      getItem: (k: string) => map.get(k) ?? null,
+      setItem: (k: string, v: string) => void map.set(k, v),
+      removeItem: (k: string) => void map.delete(k),
+    };
+    let authed = false;
+    let asked = 0;
+    let signsInAt = -1;
+    const adapter: AgentServiceAdapter = {
+      kind: "quartermaster",
+      baseUrl: "https://agents.example.com",
+      name: "Team Agent",
+      async identify() {
+        if (++asked == signsInAt) authed = true;
+        return authed ? { ok: true, user: "ada" } : signedOut;
+      },
+      listRuns: async () => [],
+      loadThread: async () => ({ items: [{ kind: "assistant", text: "Welcome back" }], activeRunId: null, pendingApprovals: [] }),
+      startRun: async () => ({ ok: false, reason: "no" }),
+      streamRun: () => ({ close() {} }),
+      sendReply: async () => ({ ok: false, reason: "no" }),
+      cancelRun: async () => {},
+    };
+    const opened: string[] = [];
+    const win = {
+      closed: false,
+      closes: 0,
+      close() {
+        this.closes++;
+        this.closed = true;
+      },
+    };
+    let items: LogItem[] = [];
+    let off: string | null = "?";
+    const panel = servicePanel(
+      adapter,
+      "doc123",
+      {
+        items: (list) => (items = list),
+        apply: () => {},
+        off: (reason) => (off = reason),
+        runs: () => {},
+        activeRun: () => {},
+        open: (url) => {
+          opened.push(url);
+          win.closed = false;
+          return win;
+        },
+      },
+      1
+    );
+    await panel.load();
+    expect(items).toEqual([connectCard("Team Agent")]);
+    expect(items[0]).toMatchObject({ id: CONNECT_CARD, status: "asking", choices: [{ label: "Connect Team Agent" }] });
+    expect(off).toBe(signedOut.reason);
+
+    // The person closes the window without signing in: the card stays, and Connect opens the window again.
+    const first = panel.connect();
+    expect(opened).toEqual([signedOut.signInUrl]);
+    win.closed = true;
+    expect(await first).toBe(false);
+    expect(items).toEqual([connectCard("Team Agent")]);
+
+    // They sign in in the window, after the panel asked twice in vain: it closes the window and shows their conversation.
+    signsInAt = asked + 3;
+    const second = panel.connect();
+    expect(opened.length).toBe(2);
+    expect(await second).toBe(true);
+    expect(asked).toBe(signsInAt);
+    expect(win.closes).toBe(1);
+    expect(off).toBeNull();
+    expect(items).toEqual([{ kind: "assistant", text: "Welcome back" }]);
   });
 });
 

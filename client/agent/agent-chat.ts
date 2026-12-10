@@ -241,7 +241,12 @@ export function chat(opts: ChatOptions): Chat {
               })
               .join("")
           : `<button type="button" data-answer="deny" data-call="${esc(item.id)}">Deny</button><button type="button" class="run" data-answer="approve" data-call="${esc(item.id)}">Approve</button>`;
-        el.innerHTML = `<span>${says ? `Your agent asks to:<span class="detail">${esc(says)}</span>` : "Your agent asks to run:"}<div class="call"><div class="head">${esc(head)}</div>${lines.join("")}</div></span><span class="ask-acts">${acts}</span>`;
+        // The service pane's Connect card (client/agent/service-connect.ts) asks for no call: its words, and its button.
+        const [line, ...more] = (item.detail ?? "").split("\n");
+        el.innerHTML =
+          item.name == "connect"
+            ? `<span>${esc(line)}<span class="detail">${esc(more.join(" "))}</span></span><span class="ask-acts">${acts}</span>`
+            : `<span>${says ? `Your agent asks to:<span class="detail">${esc(says)}</span>` : "Your agent asks to run:"}<div class="call"><div class="head">${esc(head)}</div>${lines.join("")}</div></span><span class="ask-acts">${acts}</span>`;
       } else {
         el.classList.add(item.status);
         el.innerHTML = toolLine(item, verbs, opts);
