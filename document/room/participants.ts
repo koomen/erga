@@ -224,6 +224,12 @@ export interface Sockets<S extends TabSocket> {
   tabOf(socket: S): Tab | null;
   /** Keeps what a socket is with it. */
   keep(socket: S, tab: Tab): void;
+  /**
+   * The room is about to send this socket new content (an edit, presence, an event): false, its person may no longer
+   * have it, and it gets nothing (ends.ts, say). The Worker's check (worker/objects/room-socket-queue.ts); none where
+   * nobody is removed.
+   */
+  sending?(socket: S): boolean;
 }
 
 /** What the participants need of their document (document/api/host.ts gives it). */

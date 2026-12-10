@@ -28,6 +28,7 @@ import { type AttachWarmup, startAttachWarmup } from "./attach.ts";
 import { ALB_COOKIE_PREFIX } from "../../gate/alb.ts";
 import { checkAwsAlbCrossSiteBrowser, checkAwsPrivateAgent, isAlbAwsEntry, runAwsGateProbes } from "./aws.ts";
 import { checkEditComments, checkOffline, type FrameCheckDeps } from "./frames.ts";
+import { checkReaderRecheck, restorePending } from "./reader-recheck.ts";
 import {
   formatPageTrace,
   frameCssResult,
@@ -42,7 +43,7 @@ import {
   watchPage,
 } from "./helpers.ts";
 import { checkServiceAgent } from "./service-agent.ts";
-import { type Live, loadLive, PEOPLE, type Person, refusal } from "./setup.ts";
+import { type Live, loadLive, PEOPLE, type Person, refusal, setPending } from "./setup.ts";
 import { machineActive, takeSlot, waitUntilClear } from "../../dev/turn.ts";
 import { recordLoadSpike, recordTelemetry } from "../../dev/workflow/telemetry.ts";
 
@@ -65,6 +66,7 @@ const ONCE_CHECKS = [
   "service-agent",
   "attach",
   "cancel",
+  "reader-recheck",
 ] as const;
 /** The checks, by the names that --only takes. */
 export const CHECKS: readonly string[] = [...BROWSER_CHECKS, ...ONCE_CHECKS];
@@ -87,6 +89,8 @@ class Report {
 /** One instance's run: its file, its addresses, and what the run made. */
 interface Run {
   l: Live;
+  /** The .erga folder: the instance's file is in it (setPending). */
+  dir: string;
   entry: Entry | null;
   aws: AwsEntry | null;
   origin: string;
@@ -793,6 +797,11 @@ async function once(
     // Phase 2: `grant-cap` overlaps `attachLane` Steps 4–6; `service-agent` waits for Detach (overlaps Step 7 teardown).
     await Promise.all([
       attachLane,
+      // Open sign-in is the server's setting: it goes off for a while, after the browsers' sign-ins.
+      run.l.mode == "open" &&
+        check("reader-recheck", "A reading tab whose person is removed closes at ada's next edits, and never shows one made after", () =>
+          checkReaderRecheck({ ...frameDeps, remember: (p) => setPending(run.l.host, p, run.dir) })
+        ),
       check("grant-cap", "A grant cannot outlive the server's sign-in length (sign_in_days)", () =>
         checkGrantCap({
           origin: run.origin,
@@ -858,6 +867,7 @@ export async function liveChecks(host: string, o: { browsers: string[]; only: st
     const aws = cfgEntry && isAws(cfgEntry) ? cfgEntry : null;
     const run: Run = {
       l,
+      dir: erga,
       entry: cfgEntry,
       aws,
       origin: `https://${host}`,
@@ -892,6 +902,22 @@ export async function liveChecks(host: string, o: { browsers: string[]; only: st
     const awsPrivateProbe = run.aws && runOnce && only("private-agent") ? checkAwsPrivateAgent(run.aws).catch((e) => fail(short(e))) : null;
     let membersEnsured = false;
     try {
+      // First: a setting that a round killed early left changed goes back (reader-recheck.ts).
+      if (l.pendingRestore) {
+        const ctx = await (await launchBrowser("chromium")).newContext({ viewport: { width: 1100, height: 800 } });
+        try {
+          const page = (await signIn(run, ctx, "ada")).page;
+          console.log(
+            await restorePending(
+              l.pendingRestore,
+              (name, args) => tool(run, page, name, args),
+              (p) => setPending(host, p, erga)
+            )
+          );
+        } finally {
+          await ctx.close();
+        }
+      }
       // Members only: provision bob and cy before Firefox and WebKit sign in as them in parallel.
       if (run.l.mode == "members" && runBrowsers.some((b) => (BROWSER_PERSON[b] ?? "ada") != "ada")) {
         const b = await launchBrowser("chromium");

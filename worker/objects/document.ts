@@ -84,6 +84,7 @@ export class DocumentObject extends DurableObject<Env> {
     all: () => this.ctx.getWebSockets(),
     tabOf: (ws) => (ws.deserializeAttachment() as Tab | null) ?? null,
     keep: (ws, tab) => ws.serializeAttachment(tab),
+    sending: (ws) => this.wsQueue.sending(ws, ws.deserializeAttachment() as Tab | null),
   });
   private get tabs() {
     return this.document.participants;

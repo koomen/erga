@@ -5,10 +5,11 @@
 // then the same `live setup` command again marks it. What setup makes, and remove deletes, each by its name:
 //
 //   the test issuer      a Worker erga-live-<the instance's Worker>, on workers.dev: deploy/verify/idp.ts (its people
-//                        ada, bob and cy, @example.com), with one client, whose redirect is the instance's callback
+//                        ada, bob, cy and dee, @example.com), with one client, whose redirect is the instance's callback
 //   where anyone may     the instance's setting OIDC_PROVIDER in its entry (a deploy with --write-spec takes it to the
 //   come in (open)       instance: server/identity/mode.ts), its secret OIDC_CLIENT_SECRET on the Worker; ada as its
-//                        admin, and bob and cy with write, by their accounts at the issuer (rows in its database)
+//                        admin, bob and cy with write, and dee only while anyone may sign in, by their accounts at the
+//                        issuer (rows in its database)
 //   members only (sso)   the client's secret in .erga/secrets.json (deploy/own/store.ts), where `bun erga setup`
 //                        takes it for the instance's first deploy; setup's command (`setupLine`) makes the instance
 //                        with the issuer as its organization's sign-in. Its people sign in by their addresses there
@@ -43,6 +44,8 @@ export const PEOPLE = {
   ada: { sub: "sub-ada", email: "ada@example.com", role: "admin" },
   bob: { sub: "sub-bob", email: "bob@example.com", role: "user" },
   cy: { sub: "sub-cy", email: "cy@example.com", role: "user" },
+  // No access of her own: she comes in only while anyone may sign in (live/reader-recheck.ts takes that away).
+  dee: { sub: "sub-dee", email: "dee@example.com", role: "anyone" },
 } as const;
 export type Person = keyof typeof PEOPLE;
 
@@ -62,6 +65,11 @@ export interface Live {
   password: string;
   key: string;
   signingKey: JsonWebKey & { kid: string };
+  /**
+   * A server setting that a check changed and has not put back yet (reader-recheck.ts writes it before its first
+   * change): the next round puts it back first (checks.ts), so a round killed in between heals on the next one.
+   */
+  pendingRestore?: { anyoneSignIn: boolean };
 }
 
 /** Why `bun erga live` leaves `host` alone, or null: a test instance is one whose entry has the mark, by no name. */
@@ -84,6 +92,14 @@ const random = (bytes = 32) => Buffer.from(crypto.getRandomValues(new Uint8Array
 export function loadLive(host: string, dir = ergaDir(ROOT)): Live | null {
   return existsSync(file(host, dir)) ? (JSON.parse(readFileSync(file(host, dir), "utf8")) as Live) : null;
 }
+/** Writes, or (null) clears, the setting to put back on `host` (Live.pendingRestore). */
+export function setPending(host: string, pending: Live["pendingRestore"] | null, dir = ergaDir(ROOT)) {
+  const l = loadLive(host, dir);
+  if (!l) throw new Error(`${host} has no file in .erga/live/: nothing to keep its setting in.`);
+  const { pendingRestore: _, ...rest } = l;
+  saveLive(pending ? { ...rest, pendingRestore: pending } : rest, dir);
+}
+
 function saveLive(l: Live, dir: string) {
   mkdirSync(join(dir, "live"), { recursive: true, mode: 0o700 });
   writeFileSync(file(l.host, dir), `${JSON.stringify(l, null, 2)}\n`, { mode: 0o600 });
@@ -240,7 +256,7 @@ export async function setup(host: string, o: SetupOptions, dir = ergaDir(ROOT)):
   const url = await deployIssuer(cf, base, name, callbackOf(host, alb), alb ? { ALLOW_NO_PKCE: "1" } : {});
   const l: Live = { ...base, issuer: { worker: name, url } };
   saveLive(l, dir);
-  const lines = [`PASS  The test issuer runs at ${url}, for ${host}: its people sign in there as ada, bob and cy.`];
+  const lines = [`PASS  The test issuer runs at ${url}, for ${host}: its people sign in there as ada, bob, cy and dee.`];
   if (where == "aws") {
     await putOidcSecret(
       { profile: awsMeta!.profile && awsMeta!.profile != "default" ? awsMeta!.profile : undefined, region: awsMeta!.region },
@@ -292,7 +308,7 @@ export async function setup(host: string, o: SetupOptions, dir = ergaDir(ROOT)):
     if (taken.length) continue;
     await q(
       "INSERT INTO users (login, name, role, access, created, added_via) VALUES (?1, ?2, ?3, ?4, ?5, 'bun erga live setup') ON CONFLICT (login) DO NOTHING",
-      [login, login, p.role == "admin" ? "admin" : "user", p.role == "admin" ? null : p.role, now]
+      [login, login, p.role == "admin" ? "admin" : "user", p.role == "user" ? "user" : null, now]
     );
     await q("INSERT INTO identities (provider, subject, login, handle, created) VALUES (?1, ?2, ?3, ?4, ?5)", [
       OIDC,
