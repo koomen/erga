@@ -734,8 +734,10 @@ export default function viewerFrames(pages: string): void {
       // focus, and the page's editor shows no caret. (focus() on the frame does nothing: the frame has the focus.)
       if (document.activeElement == frame()) window.ergaFrames.send({ type: "erga-focus" });
       // The new page is up: the keys are its own from now on, and the old page hands over what it holds (its editor's
-      // keys typed meanwhile: page-runtime/room/frame.ts).
+      // keys typed meanwhile: page-runtime/room/frame.ts). A press goes through the old page, which still shows, to the
+      // new one under it: in the old page it took the focus, and the keys after it were lost.
       if (old) {
+        old.style.pointerEvents = "none";
         if (spoke.has(old)) old.contentWindow?.postMessage({ type: "erga-leave" }, pages);
         if (document.activeElement == old) frame()!.focus();
       }

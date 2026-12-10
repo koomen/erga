@@ -45,6 +45,39 @@ export async function agentPlays(ed: Editor, steps: object[]) {
 }
 
 /** The note on the page while someone holds the lock for source edits, or "". */
+/**
+ * The page loads again, and the old page still shows over the new one, which is up and has the keys: the viewer hears
+ * that the new page shows its view (erga-placed) only when the test calls what this returns. On a busy machine that
+ * moment lasted a second: in the live check agent-writes (2026-12-10), ada clicked in it in 3 of 3 failures ("ada's
+ * fifth word did not reach the document"), and in none of 3 passes.
+ */
+export async function oldPageShows(ed: Editor) {
+  await ed.eval(`{
+    const data = Object.getOwnPropertyDescriptor(MessageEvent.prototype, "data");
+    window.__placed = { data, held: [] };
+    Object.defineProperty(MessageEvent.prototype, "data", {
+      configurable: true,
+      get() {
+        const d = data.get.call(this);
+        if (d?.type != "erga-placed") return d;
+        if (!window.__placed.held.includes(this)) window.__placed.held.push(this);
+        return null;
+      },
+    });
+  }`);
+  await ed.frame(`ergaFrame.page.render()`);
+  await until(() => ed.eval<boolean>(`window.__placed.held.length > 0`), 5000, "the new page is up, with its view");
+  expect(await ed.eval<number>(`document.querySelectorAll("iframe").length`), "the old page still shows").toBe(2);
+  return async () => {
+    await ed.eval(`{
+      const { data, held } = window.__placed;
+      Object.defineProperty(MessageEvent.prototype, "data", data);
+      for (const e of held) window.dispatchEvent(new MessageEvent("message", { data: e.data, origin: e.origin, source: e.source }));
+    }`);
+    await ed.loaded();
+  };
+}
+
 export const lockNote = (ed: Editor) => ed.frame<string>(`${F}.querySelector("erga-note")?.shadowRoot?.textContent ?? ""`);
 
 const DROP_PAGE = `<!doctype html>
