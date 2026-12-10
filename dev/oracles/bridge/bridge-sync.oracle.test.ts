@@ -6,12 +6,31 @@
 //   - a person's change and an agent's change of one file that cross, a file that one removed and the other changed,
 //     the mount's merge and the host's new start (bridge-sync-crossing.ts)
 //
-// Survivors:
-//   - localIgnored's list (.git, node_modules, .erga, .erga-attachments, .DS_Store; 10 faults): `ignored` refuses each
-//     of them first, as a dotfile or node_modules. The list stays as a second lock.
+// Survivors (84 faults in bridge/core/yjs-sync.ts, 2026-12-10; "seen" = by a probe, the others by reading):
+//   - localIgnored's list (.git, node_modules, .erga, .erga-attachments, .DS_Store; 10): `ignored` refuses each of
+//     them first, as a dotfile or node_modules. The list stays as a second lock.
+//   - The watcher asks localIgnored, and the folder's pass asks again (3): each holds for the other. Seen: with both
+//     out, the lifecycle check fails.
 //   - rooted() in pollDisk and deleteRemote, and in the queue (3): each holds for the others, since the queue asks
-//     before every piece of work. Seen by probe: a folder replaced by another changes and deletes nothing.
-//   - `if (!changes.empty)` before applyChanges (2) and `if (assets(this.doc).has(rel))` before its delete: no-ops.
+//     before every piece of work. Seen: a folder replaced by another changes and deletes nothing.
+//   - `closed` asked a second time (rooted, connectSocket, the folder's pass), and rooted()'s true after a lost
+//     mount (6): stop() has cleared each timer and closed the socket by then, so nothing reaches the document.
+//   - `return false` made undefined (7): every caller asks only whether it is true.
+//   - A timer cleared only if it is set (8): clearing one that is not set does nothing.
+//   - Conditions around a no-op (13): no file that waits, no asset touched, a promise settled a second time, the
+//     stored word (the bridge does nothing with it), `if (!changes.empty)` (2), an asset deleted that is not there
+//     (2), the assets' record saved again.
+//   - One meaning either way (11): LOCAL and REMOTE are compared as objects; the first status and the first rescan;
+//     an epoch of null or undefined; both arms of the socket's bytes; "utf8" and a null record of the assets (both
+//     end as "no record" or the same JSON); the record of the document's text set to undefined, then deleted.
+//   - `force: true` of rm (4): the file is there, or the error is caught.
+//   - The poll's stamps (4): a file just written or walked is a file; a stamp lost makes the poll read the file
+//     again, with the same result.
+//   - The watcher (6): the oracles give their own, so node's own and `recursive` are the daemon's; `sep` is "/"
+//     here; a nested change with no word of the watcher is found by the poll. The document's events have one shape.
+//     A change of the assets by the bridge itself is a delete, and the sync of it removes a file that is gone.
+//   - Logs and the text of a page's problem report (9).
+//   19 more faults are in code that no case of this oracle runs (gaps.ts does not name them).
 
 import { Arbitrary, Schema } from "effect";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";

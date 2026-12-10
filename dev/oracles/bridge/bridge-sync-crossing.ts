@@ -9,11 +9,11 @@
 // file with the person's new words. Not held here: both make a new file of one name at the same moment (the pass that
 // comes first decides whose text stays). Imported by bridge-sync.oracle.test.ts.
 
-import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Arbitrary, Schema } from "effect";
 import { YjsDiskSync } from "../../../bridge/core/yjs-sync.ts";
-import { files } from "../../../document/model/content.ts";
+import { files, folders } from "../../../document/model/content.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import { settleTurns } from "./bridge-sync-net-checks.ts";
 import {
@@ -96,7 +96,7 @@ const CASES = {
 type Name = keyof typeof CASES;
 const NAMES = Object.keys(CASES) as Name[];
 type Files = Record<string, string>;
-type Seen = { document: Files; folder: Files };
+type Seen = { document: Files; folder: Files; emptyFolder: boolean };
 
 function drive(name: Name): Promise<Seen> {
   return withTempDir("erga-sync-crossing-", async (home) => {
@@ -105,6 +105,8 @@ function drive(name: Name): Promise<Seen> {
     room.setText("a.md", WAS);
     // (Two files more: the bridge refuses to delete more than half of a document's files in one pass.)
     for (const other of ["y.md", "z.md"]) room.setText(other, "Another file.\n");
+    // (And a folder with no file in it, inside another: each mount makes it in the agent's folder, also when it is there.)
+    room.doc.transact(() => folders(room.doc).set("kept/deep", true));
     return withControlledTimers((timers) =>
       withFetchStub(
         (input, init) => room.handleFetch(input, init),
@@ -157,7 +159,7 @@ function drive(name: Name): Promise<Seen> {
                 .sort()
                 .map((f) => [f.replace(/\.offline-.*$/, ".offline"), readFileSync(join(dir, f), "utf8")]);
               const { "y.md": _y, "z.md": _z, ...document } = room.snapshotTexts();
-              return { document, folder: Object.fromEntries(folder) };
+              return { document, folder: Object.fromEntries(folder), emptyFolder: existsSync(join(dir, "kept/deep")) };
             } finally {
               await sync.stop();
             }
@@ -179,7 +181,7 @@ defineOracle<{ name: Name }, { name: Name }, Seen>({
   arbitrary: Arbitrary.schema(Schema.Struct({ name: Schema.Literals(NAMES) })),
   histories: { fixedSeeds: [0], runs: 4, fixed: NAMES.map((name) => ({ name, history: { name } })) },
   targets: [{ name: "real", kind: "real", drive: async (h, observe) => observe("settled", await drive(h.name)) }],
-  model: (h) => ({ document: CASES[h.name].files, folder: CASES[h.name].files }),
+  model: (h) => ({ document: CASES[h.name].files, folder: CASES[h.name].files, emptyFolder: true }),
   check: (_p, trace, expected) =>
     differs("bridge.sync.crossing-changes-keep-both", "settled", trace.find((o) => o.checkpoint === "settled")?.value, expected) ?? pass,
 });
