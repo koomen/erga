@@ -1,6 +1,9 @@
 // Lightweight DOM + virtual clock + environment harness shared by client/admin/* oracles.
 // Pure test helper (defines no oracles).
 
+// Trap: shared/browser/app-keys.ts reads `navigator` one time, at its first import. It is imported here, before any
+// stub: a first import under a stubbed navigator makes isMac false for every oracle after it in the same process.
+import "../../../shared/browser/app-keys.ts";
 import type { SaveMark } from "../../../shared/browser/save-mark.ts";
 
 declare global {
@@ -116,6 +119,7 @@ type Listener = { fn: (e: FakeEvent) => void; once?: boolean; capture?: boolean 
 export interface FakeEvent {
   type: string;
   target?: El | null;
+  currentTarget?: El | null;
   key?: string;
   relatedTarget?: El | null;
   pointerType?: string;
@@ -272,6 +276,7 @@ export function parseHtml(
       const closing = m[1].toLowerCase();
       for (let i = stack.length - 1; i > 0; i--) {
         if (stack[i]!.tag == closing) {
+          if (closing == "select" && !stack[i]!.value && stack[i]!.options[0]) stack[i]!.value = stack[i]!.options[0]!.value;
           stack.length = i;
           break;
         }
@@ -366,6 +371,9 @@ export class El {
   }
   get childElementCount() {
     return this.children.length;
+  }
+  get lastElementChild(): El | null {
+    return this.children[this.children.length - 1] ?? null;
   }
   get outerHTML(): string {
     return `<${this.tag}${this.id ? ` id="${this.id}"` : ""}>${this._text}</${this.tag}>`;
@@ -466,6 +474,7 @@ export class El {
     if (v.includes("<")) {
       this.textContent = "";
       this.replaceChildren(...parseHtml(v, { onShowModal: this._onShowModal, onFocus: this._onFocus, templates: this._templates }));
+      if (this.tag == "select" && this.options[0] && !this.options.some((o) => o.value == this.value)) this.value = this.options[0].value;
     } else {
       this.replaceChildren();
       this.textContent = v;
@@ -790,6 +799,11 @@ export class El {
         // Native Event instances have a readonly target getter.
       }
     }
+    try {
+      ev.currentTarget = this;
+    } catch {
+      // Native Event instances may have readonly currentTarget.
+    }
     for (const l of [...(this.listeners.get(ev.type) ?? [])]) {
       if (ev.immediateStopped) break;
       if (l.once) this.removeEventListener(ev.type, l.fn);
@@ -801,13 +815,24 @@ export class El {
   checkValidity() {
     return this.valid;
   }
+  requestSubmit() {
+    this.dispatch("submit");
+  }
+  reset() {
+    for (const f of this.descendants()) {
+      if (f.tag == "input" || f.tag == "textarea") f.value = "";
+      else if (f.tag == "select") f.value = f.options[0]?.value ?? "";
+    }
+  }
+  setPointerCapture(_id: number) {}
   insertAdjacentHTML(position: string, html: string) {
     this.insertedHtml.push(`${position}:${html}`);
-    for (const m of html.matchAll(/<time[^>]*datetime="([^"]+)"[^>]*>/g)) {
-      this.append(el("li", {}, [el("time", { dateTime: m[1]!, text: "raw" })]));
-    }
-    if (!html.includes("<time")) {
-      for (const _ of html.matchAll(/<li\b/g)) this.append(el("li"));
+    if (html.includes("<time")) {
+      for (const m of html.matchAll(/<time[^>]*datetime="([^"]+)"[^>]*>/g)) {
+        this.append(el("li", {}, [el("time", { dateTime: m[1]!, text: "raw" })]));
+      }
+    } else if (html.includes("<")) {
+      this.append(...parseHtml(html, { onShowModal: this._onShowModal, onFocus: this._onFocus, templates: this._templates }));
     }
   }
   focus() {
@@ -829,6 +854,7 @@ export class El {
     // Capture phase: outermost ancestor down to parent
     for (let i = chain.length - 1; i >= 1 && !ev.stopped; i--) {
       const node = chain[i]!;
+      ev.currentTarget = node;
       for (const l of [...(node.listeners.get(ev.type) ?? [])]) {
         if (!l.capture) continue;
         if (ev.immediateStopped) break;
@@ -839,6 +865,7 @@ export class El {
     // Target + bubble phase: target up to outermost ancestor
     for (let i = 0; i < chain.length && !ev.stopped; i++) {
       const node = chain[i]!;
+      ev.currentTarget = node;
       for (const l of [...(node.listeners.get(ev.type) ?? [])]) {
         if (i > 0 && l.capture) continue;
         if (ev.immediateStopped) break;

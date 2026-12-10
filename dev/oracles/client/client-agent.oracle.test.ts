@@ -3,6 +3,10 @@
 //   - client/agent/quartermaster.ts
 //   - client/agent/transcript-window.ts (imported from agent-attach-and-window.ts)
 //   - client/agent/attach-ui.ts (imported from agent-attach-and-window.ts)
+//   - client/agent/layout.ts (imported from agent-layout-and-voice.ts)
+//   - client/agent/voice.ts (imported from agent-layout-and-voice.ts)
+//   - client/agent/feedback-dialog.ts (imported from agent-dialogs.ts)
+//   - client/agent/settings-dialog.ts (imported from agent-dialogs.ts)
 
 import { Arbitrary, Schema } from "effect";
 import {
@@ -20,6 +24,8 @@ import { quartermasterAdapter } from "../../../client/agent/quartermaster.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import { flush, makeStubGlobals, withDomLock } from "./admin-dom-harness.ts";
 import "./agent-attach-and-window.ts";
+import "./agent-layout-and-voice.ts";
+import "./agent-dialogs.ts";
 
 class FakeEventSource {
   static CLOSED = 2;
