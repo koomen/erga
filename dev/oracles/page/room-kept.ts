@@ -1,4 +1,23 @@
 // Erga Oracle for Page Runtime offline IndexedDB replica store (`page-runtime/room/kept.ts`).
+//
+// Survivors: 143 of the 178 faults that gaps.ts plants in kept.ts are caught.
+//   - ROOMS, UPDATES, BASES (3): the stores' names run when the file loads; the tool plants no fault there.
+//   - The upgrade's guards, lines 61 and 65 (4): a new database has no room to move, and a v1 one has no `bases`
+//     store: the same result.
+//   - The end of the cursor and a v1 room with no texts (2): the callback throws, and the fake database goes on.
+//   - `if (d)` in withDb (1): with no database the call throws and is caught: null either way.
+//   - readKept's `!room || !parts.length` (2): no history leaves a record without rows, or rows without a record.
+//   - One update merged, one row written again (4): merging a single update gives it back.
+//   - claimKept's `b.text != null` (1): only the hash row has no text, and its path is "".
+//   - `typeof document` and the listeners taken off at a stop (9): the histories have a document, and after a stop
+//     nothing waits, so a late flush writes nothing.
+//   - A first write's `parts` and its second `pending = []` (2): the first write takes the document's whole state.
+//   - `if (!fresh && !parts?.length && !texts) return` (1): a write with nothing in it adds nothing.
+//   - `was?.epoch ?? null` (1): keepStep treats undefined as null.
+//   - `cleared || !initialSv` at line 208 (1): differs only for an empty document.
+//   - `effect == "record"` (1): a record comes with an add; its work done at the add too writes the same rows.
+//   - `state == "refused"` (2): a refused keeper writes nothing, whether or not it stops listening.
+//   - `pendingBase ? … : …` (1): spreading null adds nothing.
 
 import { Arbitrary, Schema } from "effect";
 import * as Y from "yjs";
@@ -473,6 +492,14 @@ defineOracle({
       sameEpochEmptyDeltaSkipped: true,
       sameEpochNonEmptyDeltaAdded: true,
       deletedBaseRemovedFromHashes: true,
+      otherBaseHashesKept: true,
+      baseOnlyWriteAddsNoUpdateRow: true,
+      idleFlushWritesNothing: true,
+      stoppedKeeperKeepsNothingMore: true,
+      stopDefaultSavedText: "c+last",
+      claimedAfterBaseDelete: { "a.txt": "1", "c.txt": "3" },
+      nothingKeptAfterRefusedWrite: true,
+      wholeStateAfterRefusedFirstWrite: "whole+more",
       hiddenImmediateWritten: true,
       pagehideFlushed: true,
       visVisibleDidNotFlush: true,
@@ -604,12 +631,19 @@ defineOracle({
             // Base deletion + update via base()
             k1.base({ "keep.txt": null, "extra.txt": "e" });
             await flushMicrotasks(24);
+            const baseOnlyWriteAddsNoUpdateRow = idb.updateCount(h.room) === rowsAfterRead;
             const afterDelBase = await readKept(h.room);
             const deletedBaseRemovedFromHashes =
               afterDelBase?.baseHashes?.["keep.txt"] === undefined && afterDelBase?.baseHashes?.["extra.txt"] === referenceTextHash("e");
+            const otherBaseHashesKept = afterDelBase?.baseHashes?.["index.html"] === referenceTextHash(h.initialText);
 
-            // Stop k1 cleanly
+            // Stop k1 cleanly: an edit after that is not kept
             await k1.stop(true);
+            doc1.getText("main").insert(doc1.getText("main").length, "+late");
+            timers.fireAll();
+            await flushMicrotasks(24);
+            const stoppedRead = await readKept(h.room);
+            const stoppedKeeperKeepsNothingMore = Boolean(stoppedRead && !applyUpdateToText(stoppedRead.update).endsWith("+late"));
 
             // Reload same epoch with matching initialSv -> empty delta skipped (updateCount stays 1!)
             const beforeReloadRows = idb.updateCount(h.room);
@@ -643,6 +677,13 @@ defineOracle({
             await flushMicrotasks(24);
             const pagehideRead = await readKept(h.room);
             const pagehideFlushed = Boolean(pagehideRead && applyUpdateToText(pagehideRead.update).endsWith("+p"));
+
+            // A flush with nothing new opens no transaction and adds no row
+            const rowsBeforeIdleFlush = idb.updateCount(h.room);
+            const txBeforeIdleFlush = idb.txStoreLog.length;
+            emitWin("pagehide");
+            await flushMicrotasks(24);
+            const idleFlushWritesNothing = idb.updateCount(h.room) === rowsBeforeIdleFlush && idb.txStoreLog.length === txBeforeIdleFlush;
 
             // visibilitychange: visible does NOT flush, hidden DOES flush
             docDelta.getText("main").insert(docDelta.getText("main").length, "+v");
@@ -681,15 +722,19 @@ defineOracle({
             keepReplica(h.room, docOld, "e1", undefined, afterSave!.sv);
             await flushMicrotasks(24);
 
+            // The new history's document has the old one's edits in it, and comes with the old state vector: the
+            // replica must hold all of it, not only what is new since that vector.
             const docNew = new Y.Doc();
-            docNew.getText("main").insert(0, "epoch2-fresh");
+            Y.applyUpdate(docNew, afterSave!.update);
+            docNew.getText("main").insert(0, "epoch2-");
+            const e2Text = docText(docNew);
             const kNew = keepReplica(h.room, docNew, "e2", { tag: "e2" }, afterSave!.sv);
             kNew.base({ "new.html": "<p>e2</p>" });
             await flushMicrotasks(24);
             const e2Read = await readKept(h.room);
             const epochChangeClearedOld =
               e2Read?.epoch === "e2" &&
-              applyUpdateToText(e2Read.update) === "epoch2-fresh" &&
+              applyUpdateToText(e2Read.update) === e2Text &&
               e2Read.baseHashes?.["index.html"] === undefined &&
               e2Read.baseHashes?.["new.html"] === referenceTextHash("<p>e2</p>");
 
@@ -701,10 +746,39 @@ defineOracle({
             timers.fireAll();
             await flushMicrotasks(24);
             const afterRefused = await readKept(h.room);
-            const refusedStopsFurtherWrites = afterRefused?.epoch === "e2" && applyUpdateToText(afterRefused.update) === "epoch2-fresh";
+            const refusedStopsFurtherWrites = afterRefused?.epoch === "e2" && applyUpdateToText(afterRefused.update) === e2Text;
             observe("reach", "kept-epoch-refused-stops");
 
             await kNew.stop(false);
+
+            // A file that the room deleted has no base text left to come back at a claim; stop() with no argument saves.
+            const claimRoom = `${h.room}-claim`;
+            const docClaim = new Y.Doc();
+            docClaim.getText("main").insert(0, "c");
+            const kClaim = keepReplica(claimRoom, docClaim, "ec");
+            kClaim.base({ "a.txt": "1", "b.txt": "2" });
+            for (let i = 0; i < 50 && !(await readKept(claimRoom))?.baseHashes?.["b.txt"]; i++) await flushMicrotasks(4);
+            kClaim.base({ "b.txt": null, "c.txt": "3" });
+            docClaim.getText("main").insert(1, "+last");
+            await kClaim.stop();
+            const claimRead = await readKept(claimRoom);
+            const stopDefaultSavedText = claimRead ? applyUpdateToText(claimRead.update) : "";
+            const claimedAfterBaseDelete = await claimKept(claimRoom, "ec");
+
+            // A first write that the browser refuses (storage full) keeps nothing; the next write is the whole state again.
+            const retryRoom = `${h.room}-retry`;
+            const docRetry = new Y.Doc();
+            docRetry.getText("main").insert(0, "whole");
+            idb.setAbortNextTx(true);
+            const kRetry = keepReplica(retryRoom, docRetry, "er");
+            await flushMicrotasks(24);
+            const nothingKeptAfterRefusedWrite = (await readKept(retryRoom)) === null;
+            docRetry.getText("main").insert(5, "+more");
+            timers.fireAll();
+            await flushMicrotasks(24);
+            const retryRead = await readKept(retryRoom);
+            const wholeStateAfterRefusedFirstWrite = retryRead ? applyUpdateToText(retryRead.update) : "";
+            await kRetry.stop(false);
 
             // Aborted tx does not claim or corrupt room; req error returns null safely
             idb.setAbortNextTx(true);
@@ -743,6 +817,14 @@ defineOracle({
               sameEpochEmptyDeltaSkipped,
               sameEpochNonEmptyDeltaAdded,
               deletedBaseRemovedFromHashes,
+              otherBaseHashesKept,
+              baseOnlyWriteAddsNoUpdateRow,
+              idleFlushWritesNothing,
+              stoppedKeeperKeepsNothingMore,
+              stopDefaultSavedText,
+              claimedAfterBaseDelete,
+              nothingKeptAfterRefusedWrite,
+              wholeStateAfterRefusedFirstWrite,
               hiddenImmediateWritten,
               pagehideFlushed,
               visVisibleDidNotFlush,
