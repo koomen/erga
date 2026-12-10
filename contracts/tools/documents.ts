@@ -214,7 +214,7 @@ export const DOCUMENT_TOOL_SPECS = {
         })
       ),
       reset_link: bool(
-        'With "/s": a new share link in its place, with the role the link has (a role sent with it is ignored; with no link it is refused). The old one stops working, and nobody who opened it keeps its role.'
+        'With "/s": a new share link in its place, with the role the link has (a role sent with it is ignored; with no link it is refused). The old one stops working, and nobody who opened it keeps its role. Not with a document token.'
       ),
       editors_share: bool(
         "Owner: whether the editors the document is shared with by name may share it too (on at the start; ls: access.editorsShare). Off, only the owner shares it. A document token only turns it off."
@@ -228,7 +228,7 @@ export const DOCUMENT_TOOL_SPECS = {
       llm_api_who: Schema.optionalKey(
         Schema.Literals(PAGE_LLM_WHO).annotate({
           description:
-            "Who may call it: signed_in viewers, or all (signed out too, with a smaller limit, where the server lets them: ls's access.llmApi.guests).",
+            "Who may call it: signed_in viewers, or all (signed out too, with a smaller limit, where the server lets them: ls's access.llmApi.guests). A document token sets only signed_in, and never leaves the API on for all.",
         })
       ),
     }),

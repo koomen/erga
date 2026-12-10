@@ -342,12 +342,19 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
       const { shares } = found;
       // (Someone with no role in it is not told whether its editors may.)
       if (login && !shares) throw new OperationError({ message: noShare(found.role ? found.doc : null), status: 403 });
+      const llm = args.llm_api != null || args.llm_api_model != null || args.llm_api_who != null;
+      const had = llm ? await dir.pageLlm.setting(found.doc.id) : null;
       // A document token shares it with people by name, and takes shares away: no wider (AGENTS.md rule 1), also not
-      // by letting its editors share. Nobody asks its person first, as their own agent does (asks).
-      const wider = (!isPerson(login) && (args.role != "none" || resets(args))) || args.add_user === true || editors === true;
+      // by letting its editors share, nor its model to people who aren't signed in: it neither says "all", nor leaves
+      // the API on where its person chose all. Nobody asks its person first, as their own agent does (asks).
+      const wider =
+        (!isPerson(login) && (args.role != "none" || resets(args))) ||
+        args.add_user === true ||
+        editors === true ||
+        args.llm_api_who == "all" ||
+        (had?.who == "all" && args.llm_api_who == null && (args.llm_api ?? had.on));
       if (caller.who.onlyDoc != null && wider) throw new OperationError({ message: TOKEN_ASKS, status: 403 });
       const doc = editors == null ? found.doc : { ...found.doc, editorsShare: editors };
-      const llm = args.llm_api != null || args.llm_api_model != null || args.llm_api_who != null;
       if (!login && !llm && editors == null)
         throw new OperationError({
           message: "Give a login and a role, editors_share, llm_api, llm_api_model or llm_api_who.",
@@ -394,8 +401,7 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
           logins: isPerson(login) ? [login, ...(login.includes("@") ? await dir.identities.loginsOf(login) : [])] : holders,
         });
       }
-      if (llm) {
-        const had = await dir.pageLlm.setting(doc.id);
+      if (had) {
         // With no model chosen yet: the default, or the first the server offers where it doesn't offer that.
         const first = server!.models.includes(DEFAULT_PAGE_LLM_MODEL)
           ? DEFAULT_PAGE_LLM_MODEL
@@ -458,8 +464,9 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
   },
 ];
 
-/** What a document token is told for a share with everyone, by link, or with add_user (share_document). */
-const TOKEN_ASKS = "A document token shares a document only with people by name: ask the person to do this in the document's Share dialog.";
+/** What a document token is told for a share with everyone, by link, or with add_user, and for what else opens the document wider (share_document). */
+const TOKEN_ASKS =
+  "A document token opens a document only to people by name: ask the person to do this in the document's Share dialog or its settings.";
 
 /** Whether share_document's arguments reset the share link (reset_link with "/s", in any spelling the share reads). */
 const resets = (args: Record<string, unknown>) => args.reset_link === true && shareLogin(args.login) == LINK;

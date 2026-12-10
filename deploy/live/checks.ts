@@ -32,6 +32,7 @@ import { checkEditComments, checkOffline, type FrameCheckDeps } from "./frames.t
 import { checkReaderRecheck, restorePending } from "./reader-recheck.ts";
 import { frameCssResult, liveConcurrency, maskCallbackUrl, maskLiveUrl, removeToken, runPool, watchCallback } from "./helpers.ts";
 import { checkServiceAgent } from "./service-agent.ts";
+import { checkEditorsShare } from "./editors-share.ts";
 import { checkShareDialog } from "./share-dialog.ts";
 import { checkShareLink } from "./share-link.ts";
 import {
@@ -83,6 +84,7 @@ const ONCE_CHECKS = [
   "reader-recheck",
   "share-link",
   "share-dialog",
+  "editors-share",
 ] as const;
 /** The checks, by the names that --only takes. */
 export const CHECKS: readonly string[] = [...BROWSER_CHECKS, ...ONCE_CHECKS];
@@ -662,6 +664,11 @@ async function once(
       ),
       check("share-dialog", "ada's Share dialog makes, copies, resets and ends a document's share link, as the server has it", () =>
         checkShareDialog(frameDeps)
+      ),
+      check(
+        "editors-share",
+        "Bob, an editor by name, shares a document; not while its owner's switch is off, and his open card says so",
+        () => checkEditorsShare(frameDeps)
       ),
       check("grant-cap", "A grant cannot outlive the server's sign-in length (sign_in_days)", () =>
         checkGrantCap({

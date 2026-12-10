@@ -39,7 +39,7 @@ export async function checkDocumentTokenShares(failures: string[]): Promise<void
         (await s.dir.users.list(admin)).map((u) => u.login).sort(),
       ]);
     const refused =
-      "403 A document token shares a document only with people by name: ask the person to do this in the document's Share dialog.";
+      "403 A document token opens a document only to people by name: ask the person to do this in the document's Share dialog or its settings.";
     // The manual says so to the token's agent, and nothing of a token to another.
     check(
       (await guideFor(as("ada", true))).includes(`one document only (id ${doc.id}), and shares it only with people by name.`),
@@ -78,6 +78,7 @@ export async function checkDocumentTokenShares(failures: string[]): Promise<void
     check((await run(token, { login: "/s", role: "editor" })) == refused, "the token raises no share link");
     check((await run(token, { login: "/s", reset_link: true })) == refused, "the token resets no share link");
     check((await run(token, { login: "/s", role: "none", reset_link: true })) == refused, "nor with the role none beside the reset");
+    check((await run(token, { login: " /S ", role: "none", reset_link: true })) == refused, "nor so in another spelling of the link");
     check((await now()) == before && !!link, "and none of them changed anything");
     check(
       (await run(token, { login: "*", role: "none" })) == "ok" && (await s.dir.role(doc.id, "*")) == null,
@@ -125,8 +126,45 @@ export async function checkDocumentTokenShares(failures: string[]): Promise<void
       (e: { status?: number; message: string }) => `${e.status} ${e.message}`
     );
     check(!own.startsWith("403 "), `the admin's own publish is not refused as the token's is (${own})`);
-    // The Document LLM API is no share: the token sets it as before.
-    check((await run(token, { llm_api_who: "signed_in" })) == "ok", "the token still sets the Document LLM API's audience");
+    // The Document LLM API: "all" lets people who are not signed in call the server's model from a published page.
+    // The token does not open it to them, alone or beside another setting; the rest it sets as before.
+    const who = async () => (await s.dir.pageLlm.setting(doc.id)).who;
+    for (const args of [
+      { llm_api_who: "all" },
+      { llm_api: true, llm_api_who: "all" },
+      { login: "cy", role: "viewer", llm_api_who: "all" },
+    ]) {
+      const said = await run(token, args);
+      check(said == refused, `the token does not open the Document LLM API to all (${JSON.stringify(args)}: ${said})`);
+    }
+    check((await who()) == "signed_in" && (await s.dir.role(doc.id, "cy")) == null, "and nothing changed");
+    check((await run(token, { llm_api: true })) == "ok" && (await s.dir.pageLlm.setting(doc.id)).on, "the token turns the API on");
+    check((await run(ada, { llm_api_who: "all" })) == "ok" && (await who()) == "all", "the person opens it to all");
+    check((await run(token, { llm_api_who: "all" })) == refused, "which the token does not say again");
+    check(
+      (await run(token, { llm_api_who: "signed_in" })) == "ok" && (await who()) == "signed_in",
+      "the token closes it to signed-in viewers"
+    );
+    check((await run(token, { llm_api: false })) == "ok" && !(await s.dir.pageLlm.setting(doc.id)).on, "and turns the API off");
+    // What the call leaves counts, not only what it says: the person chose all and turned the API off. The token
+    // does not turn it on for all, nor touch it while it is on for all; it turns it on for signed-in viewers, and off.
+    const llm = async () => JSON.stringify(await s.dir.pageLlm.setting(doc.id).then((l) => [l.on, l.who]));
+    check((await run(ada, { llm_api_who: "all" })) == "ok" && (await llm()) == '[false,"all"]', "the person chooses all, with the API off");
+    for (const args of [{ llm_api: true }, { login: "cy", role: "viewer", llm_api: true }]) {
+      const said = await run(token, args);
+      check(said == refused, `the token does not turn on an API that is for all (${JSON.stringify(args)}: ${said})`);
+    }
+    check((await llm()) == '[false,"all"]' && (await s.dir.role(doc.id, "cy")) == null, "and nothing changed");
+    check(
+      (await run(token, { llm_api: true, llm_api_who: "signed_in" })) == "ok" && (await llm()) == '[true,"signed_in"]',
+      "the token turns it on for signed-in viewers"
+    );
+    check((await run(ada, { llm_api_who: "all" })) == "ok" && (await llm()) == '[true,"all"]', "the person opens it to all, on");
+    for (const args of [{ llm_api: true }, { llm_api_model: (await s.dir.pageLlm.setting(doc.id)).model }]) {
+      const said = await run(token, args);
+      check(said == refused, `the token leaves an API alone that is on for all (${JSON.stringify(args)}: ${said})`);
+    }
+    check((await run(token, { llm_api: false })) == "ok" && (await llm()) == '[false,"all"]', "the token turns it off");
   } finally {
     await disposeServer(s);
   }
