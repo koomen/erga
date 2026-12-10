@@ -24,6 +24,7 @@ import { CurrentPlatform, toWeb } from "../../../server/http.ts";
 import type { Platform } from "../../../server/platform.ts";
 import { objectSql } from "../../../tests/helpers/memory-sql.ts";
 import { defineOracle, differs, pass, type Verdict, violation } from "../index.ts";
+import { checkBridgeDeep, checkRoutesDeep } from "./person-bridge-routes-checks.ts";
 import {
   TOY_EMPTY_BRIDGES,
   toyActiveBridge,
@@ -374,7 +375,14 @@ defineOracle<readonly RawBridgeOp[]>({
     return expected;
   },
   targets: [
-    { name: "real", kind: "real", drive: (ops, obs) => driveBridge(REAL_BRIDGE_API, ops, obs) },
+    {
+      name: "real",
+      kind: "real",
+      drive: (ops, obs) => {
+        if (ops.length === 7 && ops[0]?.on === "connect" && ops[6]?.on === "disconnect") checkBridgeDeep();
+        driveBridge(REAL_BRIDGE_API, ops, obs);
+      },
+    },
     { name: "toy", kind: "toy", drive: (ops, obs) => driveBridge(TOY_BRIDGE_API, ops, obs) },
   ],
   check: (_ops, trace, expected): Verdict => {
@@ -732,6 +740,9 @@ defineOracle<RoutePlan>({
       name: "real",
       kind: "real",
       drive: async (p, observe) => {
+        if (p.path === "/api/agent/unknown" && p.method === "GET" && p.origin === "same" && p.caller === "person" && !p.upgradeWs) {
+          await checkRoutesDeep();
+        }
         const pathCheckOk = isAgentPath("/api/agent") && isAgentPath("/api/agent/reset") && !isAgentPath("/api/agents");
         const platform = {
           sessionOf: async () =>
