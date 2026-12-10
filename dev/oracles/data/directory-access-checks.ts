@@ -738,6 +738,15 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
       byEmail.user?.role === "admin" && !byEmail.note && alreadyAdm.note === "grpuser is already an admin.",
       "addUser via emails table promotes & returns already-admin note"
     );
+    // An admin is not made a user by Add user: refused, with where they leave (Admins), and they stay an admin.
+    await expectError(
+      failures,
+      () => dir.addUser(ADMIN, { provider: "google", handle: "grp@example.com" }, "user"),
+      NotAllowed,
+      "addUser as a user refuses an admin",
+      (m) => m == "grpuser is an admin, who can always sign in. To make them a user, remove them from Admins."
+    );
+    assert(failures, (await dir.users.get("grpuser", { fresh: true }))?.role === "admin", "the refused admin stays an admin");
     // Email matching keeps row -> promotes linked account!
     await sql.run(
       "INSERT INTO people (provider, handle, subject, role, created, login) VALUES ('google', 'keep@example.com', NULL, 'user', 1, 'eve')"

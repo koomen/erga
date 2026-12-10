@@ -120,8 +120,6 @@ export const makeToyDir = () => ({
   emails: new Map<string, string>(),
   /** The addresses an admin added people by, who wait for their first sign-in: each with the role it gets. */
   invited: new Map<string, "admin" | "user">(),
-  /** The invited addresses that a sign-in verified once: from then on that provider account is the one invited, verified or not. */
-  matched: new Set<string>(),
 });
 export type ToyDir = ReturnType<typeof makeToyDir>;
 export type ToySignIn = "anyone" | "group" | "people";
@@ -192,9 +190,11 @@ export function toyMayJoin(d: ToyDir, email: string, groups: readonly string[], 
   const invitedAs = toyInvitedAs(d, email, verified);
   return invitedAs === "admin" || toyRuleAdmits(d, { listed: invitedAs !== undefined, groups });
 }
-/** The role an admin added this person with, if their sign-in is the one invited: it verifies the address, or did once. */
-export const toyInvitedAs = (d: ToyDir, email: string, verified: boolean) =>
-  verified || d.matched.has(email) ? d.invited.get(email) : undefined;
+/**
+ * The role an admin added this person with, if their sign-in is the one invited: it verifies the address. (A sign-in
+ * that the rule refuses takes nothing: the address waits on, for a sign-in that verifies it.)
+ */
+export const toyInvitedAs = (d: ToyDir, email: string, verified: boolean) => (verified ? d.invited.get(email) : undefined);
 /**
  * Whether a share may wait under an address with no account yet (never asked while anyone signs in), as its first
  * sign-in would come in: an admin added it as an admin; else an admin listed it, while the listed people sign in; or
@@ -211,10 +211,9 @@ const toyAddressJoins = (d: ToyDir, email: string) =>
  */
 export function toyJoin(d: ToyDir, login: string, email: string, groups: string[], verified: boolean): boolean {
   if (!d.users.has(login)) {
-    if (verified && d.invited.has(email)) d.matched.add(email);
     if (!toyMayJoin(d, email, groups, verified)) return false;
     const role = toyInvitedAs(d, email, verified);
-    if (role && d.invited.delete(email)) d.matched.delete(email);
+    if (role) d.invited.delete(email);
     d.users.set(login, { admin: role === "admin", access: role === "user", groups });
   }
   if (!verified) {

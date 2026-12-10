@@ -197,6 +197,23 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
         }),
       },
       {
+        // A sign-in that the group refuses takes nothing of the invite: once the listed people are the rule, the address
+        // still waits for a sign-in that verifies it (one that doesn't stays out), and that one is listed.
+        name: "a-refused-sign-in-leaves-the-invite-waiting",
+        enters: ["invited-user-outside-group-stays-out", "refused-invite-still-waits"],
+        build: () => ({
+          ops: [
+            { t: "invite", who: "dee@example.com", role: "user" },
+            { t: "group", kind: "github_org", value: "acme" },
+            { t: "signIn", rule: "group" },
+            { t: "join", verified: true },
+            { t: "signIn", rule: "people" },
+            { t: "join", verified: false },
+            { t: "join", verified: true },
+          ],
+        }),
+      },
+      {
         // A first sign-in comes in by the rule that is set: with the group, someone an admin added as a user stays out
         // while they are outside it (and no share waits for them); added as an admin, they come in (and a share waits).
         name: "first-sign-in-by-the-rule-that-is-set",
@@ -253,6 +270,7 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
     "unlisted-kept-out",
     "group-offers-no-list",
     "invited-user-outside-group-stays-out",
+    "refused-invite-still-waits",
     "invited-admin-joins",
     "invited-admin-address-waits",
     "email-to-account",

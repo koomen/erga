@@ -519,8 +519,12 @@ defineOracle<SignInWorld, SignInWorld, Admitted>({
           } else {
             if (p.isAdmin || p.listed) await dir.people.add(root, { provider, handle, subject: null }, role);
             const { may, person } = await dir.joining(v);
-            if ((person?.role ?? null) !== (p.isAdmin || p.listed ? role : null))
-              throw new Error(`${p.name}: joining found the wrong person`);
+            // The person an admin added is theirs only where it lets them in: refused, the invite waits on, for any account.
+            const added = p.isAdmin || p.listed;
+            if ((person?.role ?? null) !== (added && may ? role : null)) throw new Error(`${p.name}: joining found the wrong person`);
+            const waits = (await dir.people.list(root)).find((w) => w.handle == handle);
+            if (added && (waits?.subject ?? null) !== (may ? v.subject : null))
+              throw new Error(`${p.name}: the invite is the account's only once it lets them in`);
             if ((await dir.mayJoin(v)) !== may) throw new Error(`${p.name}: mayJoin differs from joining`);
             admitted[p.name] = may;
           }

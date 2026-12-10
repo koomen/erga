@@ -326,7 +326,8 @@ export async function checkUsersDirectoryAdmitCore(failures: string[]): Promise<
         joinStranger === false &&
         joinMemberUnderPeople === false &&
         joinInvitedOutsideGroup.may === false &&
-        joinInvitedOutsideGroup.person?.handle === "newbie@example.com" &&
+        // (Refused, the person an admin added is not theirs: the invite waits on.)
+        joinInvitedOutsideGroup.person === null &&
         joinInvitedOtherGroup === false &&
         joinInvitedInGroup === true &&
         joinMember === true &&

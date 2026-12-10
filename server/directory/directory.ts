@@ -714,7 +714,7 @@ export class Directory {
   /**
    * Adds a user by their provider account, with a role (the Access page's Add user): a login (the provider's id for it
    * found now; refused when the provider has no such account) or an email. An account that signs in with it already
-   * gets the role; anyone else waits for their first sign-in (people.ts). A bootstrap admin is an admin already:
+   * gets the role (an admin is not made a user so: refused); anyone else waits for their first sign-in (people.ts). A bootstrap admin is an admin already:
    * `note` says so, and nothing changes.
    */
   async addUser(
@@ -745,10 +745,12 @@ export class Directory {
     return { person: await this.people.add(by, { provider, handle, subject: null }, role) };
   }
 
-  /** Gives a user that role, or says they have it already (an admin). */
+  /** Gives a user that role. An admin stays one: asked as an admin, they are one already; as a user, it is refused. */
   private async roleOfUser(by: Actor, login: string, role: UserRole): Promise<{ user: User; note?: string }> {
     const user = await this.users.get(login);
     if (user?.role == "admin" && role == "admin") return { user, note: `${login} is already an admin.` };
+    if (user?.role == "admin")
+      throw new NotAllowed({ message: `${login} is an admin, who can always sign in. To make them a user, remove them from Admins.` });
     return { user: await this.users.setRole(by, login, role) };
   }
 
@@ -770,14 +772,15 @@ export class Directory {
   }
 
   /**
-   * What someone with no account yet gets at their first sign-in: the role an admin added them with (`person`), and
-   * whether they come in at all: an admin always, and a user by the one rule that is set (maySignIn).
+   * What someone with no account yet gets at their first sign-in: whether they come in at all (an admin always, and a
+   * user by the one rule that is set: maySignIn), and the role an admin added them with (`person`). The person is
+   * theirs only where it lets them in: a listed user whom the group refuses keeps waiting, for any account.
    */
   async joining(v: Vouched): Promise<{ may: boolean; person: Person | null }> {
-    const [person, rule] = await Promise.all([this.people.match(v), this.signIn()]);
-    const may =
-      person?.role == "admin" || rule == "anyone" || (rule == "people" ? !!person : await this.rules.matches(this.factsOfVouched(v)));
-    return { may, person };
+    const [waits, rule] = await Promise.all([this.people.waiting(v), this.signIn()]);
+    const open = rule == "anyone" || (rule == "group" && (await this.rules.matches(this.factsOfVouched(v))));
+    const person = waits && (open || rule == "people" || waits.role == "admin") ? await this.people.match(v) : null;
+    return { may: open || !!person, person };
   }
 
   /** Whether someone with no account yet may make one at their first sign-in. */

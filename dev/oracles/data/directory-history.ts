@@ -205,6 +205,8 @@ export function modelDirectory(plan: DirHistory): { steps: unknown[] } {
 export function dirReaches(plan: DirHistory): Set<string> {
   const r = new Set<string>();
   const d = startDir();
+  /** Dee, added as a user, signed in while the group kept her out. */
+  let refusedInvite = false;
   /** A change to who can sign in: what it did to Carol and Bob, and what the rule that is now set keeps out. */
   const signInChanged = (change: () => void) => {
     const before = mayNow(d);
@@ -275,6 +277,10 @@ export function dirReaches(plan: DirHistory): Set<string> {
       if (joined && waited) r.add(op.verified ? "email-claimed" : "unverified-claims-nothing");
       if (first && joined && invitedAs === "admin" && !byRule) r.add("invited-admin-joins");
       if (first && !joined && invitedAs === "user" && toySignIn(d) === "group") r.add("invited-user-outside-group-stays-out");
+      // The sign-in that the group refused took nothing of the invite: it still waits for one that verifies the address.
+      if (first && !joined && !op.verified && d.invited.get(DEE.email) === "user" && toySignIn(d) === "people" && refusedInvite)
+        r.add("refused-invite-still-waits");
+      if (first && !joined && invitedAs === "user" && toySignIn(d) === "group") refusedInvite = true;
     } else if (op.t === "check") {
       const who = op.who ? { login: op.who, ...(op.onlyDoc ? { onlyDoc: op.onlyDoc } : {}) } : null;
       const role = toyDirRole(d, who, op.id);

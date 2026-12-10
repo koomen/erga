@@ -132,11 +132,8 @@ export class People {
     );
   }
 
-  /**
-   * The person a provider just vouched for, if an admin added them: by the provider's id for them; else by an email the
-   * provider verified, whose first match writes that id, so from then on only that account matches.
-   */
-  async match(v: Vouched): Promise<Person | null> {
+  /** The person a provider just vouched for, if an admin added them: by the provider's id for them; else by an email the provider verified. Reads only. */
+  async waiting(v: Vouched): Promise<Person | null> {
     const [bound] = await this.sql.all<Row>(
       "SELECT * FROM people WHERE provider = ?1 AND subject = ?2 AND login IS NULL",
       v.provider,
@@ -150,9 +147,15 @@ export class People {
       v.provider,
       ...emails
     );
-    if (!row) return null;
-    await this.sql.run("UPDATE people SET subject = ?2 WHERE id = ?1 AND subject IS NULL", row.id, v.subject);
-    const [won] = await this.sql.all<Row>("SELECT * FROM people WHERE id = ?1 AND subject = ?2 AND login IS NULL", row.id, v.subject);
+    return row ? fromRow(row) : null;
+  }
+
+  /** That person (`waiting`), as this account's from now on: an email's first match writes the provider's id, which alone matches then. */
+  async match(v: Vouched): Promise<Person | null> {
+    const p = await this.waiting(v);
+    if (!p || p.subject != null) return p;
+    await this.sql.run("UPDATE people SET subject = ?2 WHERE id = ?1 AND subject IS NULL", p.id, v.subject);
+    const [won] = await this.sql.all<Row>("SELECT * FROM people WHERE id = ?1 AND subject = ?2 AND login IS NULL", p.id, v.subject);
     return won ? fromRow(won) : null;
   }
 

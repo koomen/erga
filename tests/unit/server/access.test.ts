@@ -192,8 +192,8 @@ test("joining, with no account yet: an invited admin always; a user by the rule 
     const out: string[] = [];
     for (const [name, v] of Object.entries(WHO)) {
       const { may, person } = await dir.joining(v);
-      // The invite is found whatever the rule: it gives the role when they do come in.
-      expect(person?.role ?? null).toBe(invited[name] ?? null);
+      // The invite is theirs where it lets them in, and gives the role; refused, it waits on.
+      expect(person?.role ?? null).toBe((may && invited[name]) || null);
       expect(await dir.mayJoin(v)).toBe(may);
       if (may) out.push(name);
     }

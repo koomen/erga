@@ -276,6 +276,14 @@ journey("an admin on the admin pages", () => {
     await soon(row).toBe(`person:${person} user`);
     await agent("set_user", { action: "role", person, role: "admin" });
     await soon(row).toBe(`person:${person} admin`);
+    // Someone who waits comes after every account in the list, as the page shows them when it loads.
+    const after = () =>
+      page.evaluate((person) => {
+        const li = document.querySelector<HTMLElement>(`ol.users > li[data-person="${person}"]`)!;
+        const rows = [...li.parentElement!.children];
+        return rows.slice(rows.indexOf(li)).every((r) => r.hasAttribute("data-person")) && rows.some((r) => r.hasAttribute("data-login"));
+      }, person);
+    expect(await after()).toBe(true);
     await agent("set_user", { action: "remove", person });
     await soon(row).toBe("");
     expect(await marks()).toBe("same,same");
