@@ -8,6 +8,7 @@ import { agentClosed, expect, goto, journey, servers, test, until } from "../hel
 import { DISK_MS, editor, F, openEditor, type Editor } from "../helpers/editor";
 import { newToken } from "../helpers/new-token";
 import { idOf, runTool, textOf } from "../helpers/tools";
+import { keysOf, looksAsItsFile, pressKeys } from "./keys-helpers";
 import { backspaceAt, burst, editable, html, joins, list, moves, textNow, weight } from "./typing-helpers";
 
 const s = await servers.main();
@@ -355,6 +356,13 @@ journey("Backspace joins a block to the one before", () => {
     await ed.press("Backspace");
     await burst(ed, "Backspace", "+");
     await expect.poll(() => ed.source()).toContain(`<p id="gamma">keeps its own type.+Item oneItem two</p>`);
+  });
+
+  // The Editor oracle's central law in a browser (keys-helpers.ts): after the journey's keys and a seed's more, a
+  // second tab makes the page anew of the file, and the two are the same in elements, boxes and pixels.
+  test("after all these keys, and 14 more of a seed, the page is the page that its file renders: elements, boxes, pixels", async () => {
+    await pressKeys(ed, keysOf(1, 14));
+    await looksAsItsFile(ed, "joins-journey");
   });
 });
 

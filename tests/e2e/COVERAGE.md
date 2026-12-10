@@ -84,7 +84,7 @@ The rules:
 
 | Id | Journey file | The risk it covers | Budget (s) |
 |---|---|---|---|
-| E1 | `tests/e2e/editor/typing.e2e.ts` | Typed text is lost, lands in the wrong place, or the page, the source and the file on disk differ. Undo does not give the text back. | 7 |
+| E1 | `tests/e2e/editor/typing.e2e.ts` | Typed text is lost, lands in the wrong place, or the page, the source and the file on disk differ. Undo does not give the text back. After keys, the page is not the page that its file renders, in elements, boxes or pixels (one seed; many: tests/e2e/live/keys.e2e.ts, by name). | 7 |
 | E2 | `tests/e2e/editor/lists.e2e.ts` | A list breaks under Enter, Tab, Shift+Tab or Backspace; the focus leaves the editor on Tab. On a phone, which has no Tab and no ⌘Z, an item cannot be nested or an edit undone. | 6 |
 | E3 | `tests/e2e/editor/caret.e2e.ts` | The caret is drawn in the wrong place or skips text; a selection by keys or mouse takes the wrong range. | 15 |
 | E4 | `tests/e2e/editor/clipboard.e2e.ts` | A paste brings styles or scripts in, or loses the formatting (a spreadsheet's cells come as loose lines); a copy leaves Erga broken outside. | 4 |

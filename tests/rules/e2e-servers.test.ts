@@ -12,6 +12,7 @@ const ROOT = resolve(import.meta.dir, "../..");
 const EXEMPT: Record<string, string> = {
   "tests/e2e/live/agent-live.e2e.ts": "it skips itself without a key, and must start nothing then",
   "tests/e2e/live/bridge-live.e2e.ts": "it skips itself without ERGA_LIVE_BRIDGE=<agent>, and must start nothing then",
+  "tests/e2e/live/keys.e2e.ts": "it skips itself without ERGA_KEYS=<seeds>, and must start nothing then",
 };
 
 test("every e2e file that uses servers.* starts one at its top level", () => {

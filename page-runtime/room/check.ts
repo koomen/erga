@@ -1,6 +1,6 @@
 // The check that the page shows its HTML: the live page's body, walked together with a parse of the HTML it should
-// show, and the first place where they differ. Tests run it after every change (a difference fails the test); in
-// production it runs during idle time and repairs any mismatch in place.
+// show, and the first place where they differ. Only tests run it (`__ergaCheck`, client/shell/page-frame.ts), after
+// every change: a difference is logged as an error (render.ts, report), which fails the test. Nothing repairs it.
 //
 // What it leaves out: the editor's own nodes and attributes (its layers, contenteditable, spellcheck, its erga-
 // classes); text that is only whitespace (the page shows none of it); the inside of a script, style or template

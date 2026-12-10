@@ -6,6 +6,7 @@
 import { expect, journey, servers, settle, test, until } from "../helpers/fixtures";
 import { F, openEditor, type Editor } from "../helpers/editor";
 import { pointerOnPage } from "../helpers/press";
+import { looksAsItsFile } from "./keys-helpers";
 import {
   board,
   CARET,
@@ -853,8 +854,7 @@ journey("empty blocks keep their height, caret, click-near focus, and DOM/file c
     await ed.press("ControlOrMeta+z");
     await expect.poll(async () => (await emptyState("#intobox-b")).hasBr).toBe(true);
 
-    // Part 2 & Part 3: settled DOM matches independent parse of saved bytes, with zero reload or element replacement.
-    const saved = await ed.source();
+    // Part 2 & Part 3: the page is the page that its file renders (keys-helpers.ts), with zero reload or element replacement.
     expect(await ed.frame<number>(`performance.timeOrigin`), "no frame reload").toBe(loadedAt);
     expect(
       await ed.frame<{ sameDiv: boolean; sameBoxP: boolean; sameUntouched: boolean; replaced: string[] }>(`({
@@ -865,14 +865,7 @@ journey("empty blocks keep their height, caret, click-near focus, and DOM/file c
       })`)
     ).toEqual({ sameDiv: true, sameBoxP: true, sameUntouched: true, replaced: [] });
 
-    const domMatchesFresh = await ed.frame<boolean>(`(() => {
-      const fresh = new DOMParser().parseFromString(${JSON.stringify(saved)}, "text/html");
-      return ["#divp-a", "#intobox-b", "#section-b", "#nested-b", "#table-a"].every((sel) => {
-        const live = ${F}.querySelector(sel), want = fresh.querySelector(sel);
-        return !!live && !!want && live.tagName == want.tagName && !!live.querySelector("br") && !!want.querySelector("br") && live.textContent.trim() == "" && want.textContent.trim() == "";
-      });
-    })()`);
-    expect(domMatchesFresh).toBe(true);
+    await looksAsItsFile(ed, "caret-empty-blocks");
 
     // Round-trip through full reload: every empty block stays visible and editable.
     await tab.page.reload();
