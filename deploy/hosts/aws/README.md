@@ -207,7 +207,7 @@ deployment's fixed Systems Manager document and current EC2 instance ARN, `ssm:G
 - **Fixed SSM document (`deploy/hosts/aws/machine.ts`).** Exposes only `load`, `back`, `deployed`, and constrained `sql`
   on the three deploy tables (`deploy_spec`, `deploy_jobs`, `deploy_control`) — the deployer cannot run arbitrary shells,
   read secrets, or read user/document data.
-- **Edge hash guard (`deploy/release.ts`, `gateHash`).** Terraform records the edge-build hash in
+- **Edge hash guard (`deploy/gate-hash.ts`, `gateHash`).** Terraform records the edge-build hash in
   `/erga-gate/<stack>/installed`. The cloud deployer refuses to deploy any release whose `gateHash` differs until an
   operator updates the Terraform module ref and applies.
 

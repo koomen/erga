@@ -17,7 +17,7 @@
 import { existsSync, mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { isAncestor, pushTo, remoteHead } from "../../deploy/cli/deploy";
-import { gateHash } from "../../deploy/release";
+import { gateHash } from "../../deploy/gate-hash";
 import {
   type Answer,
   type DeployRecord,

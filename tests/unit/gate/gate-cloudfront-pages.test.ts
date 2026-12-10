@@ -8,7 +8,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { expect, test } from "bun:test";
-import { gateHash, gateInputPaths } from "../../../deploy/release.ts";
+import { gateHash, gateInputPaths } from "../../../deploy/gate-hash.ts";
 import { ROOT } from "../../../deploy/root.ts";
 import { buildPagesFunctions, FUNCTION_MAX, refused } from "../../../gate/build.ts";
 import PAGES_INLINE from "../../../gate/inputs.json";
@@ -148,7 +148,7 @@ test("changing either inlined pages script or a transitive shared import changes
       expect(gateHash(gateDir, tmp)).toBe(base);
     }
 
-    // Adding a new transitive relative import inside an inline script is picked up automatically without editing deploy/release.ts.
+    // Adding a new transitive relative import inside an inline script is picked up automatically without editing deploy/gate-hash.ts.
     const extra = join(tmp, "shared/extra-edge-probe.ts");
     writeFileSync(extra, "export const PROBE = 1;\n");
     const loaderPath = join(tmp, PAGES_INLINE.loader);

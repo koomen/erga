@@ -48,7 +48,7 @@ export interface Release {
   /** The deployer on Cloudflare as one module (deployer/worker.js: deploy/hosts/cloudflare/deployer/worker.ts). */
   deployer?: Uint8Array;
   /**
-   * The SHA-256 of the AWS `GatePages` edge build inputs (deploy/release.ts, gateInputPaths): only setup installs
+   * The SHA-256 of the AWS `GatePages` edge build inputs (deploy/gate-hash.ts, gateInputPaths): only setup installs
    * CloudFront Functions, so the cloud deployer deploys no release whose edge build differs from what setup installed.
    */
   gate?: string;

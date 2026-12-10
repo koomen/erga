@@ -11,7 +11,7 @@ import { SIGNED_OUT_HTML } from "../../../gate/alb.ts";
 import { buildPagesFunctions } from "../../../gate/build.ts";
 import PAGES_INLINE from "../../../gate/inputs.json";
 import { PAGES_VARY } from "../../../shared/offline.ts";
-import { gateHash } from "../../release.ts";
+import { gateHash } from "../../gate-hash.ts";
 import { AUDIT_READS, auditDocumentScript } from "./audit.ts";
 import { DEPLOYER_STUB, zipOne } from "./deployer.ts";
 import { DEPLOYER } from "./deployer/aws-cloud.ts";
