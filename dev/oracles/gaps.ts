@@ -10,8 +10,10 @@
 // and classifies each site: killed | survived | random-only | uncovered | timeout.
 // A site that runs only while the files load (a file's constants) is tested in a process of its own, with the fault
 // in place before the first import.
+// With ERGA_GAPS_ALL=1 a fault does not stop at the first law that catches it: each site of --json's `sites` names
+// every law that does (`killers`), which shows the laws with no catch of their own.
 
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { createRequire } from "node:module";
 import { availableParallelism, loadavg } from "node:os";
 import { join, relative, resolve } from "node:path";
@@ -394,7 +396,8 @@ export async function instrumentFile(
   };
 
   const body = emit(ast, null, "");
-  return { code: `${PREAMBLE}\n${body}`, sites, nextId };
+  // (A file's "#!" line is a comment here: only a file's first line may be one. Its lines keep their numbers.)
+  return { code: `${PREAMBLE}\n${body.replace(/^#!/, "//")}`, sites, nextId };
 }
 
 type SiteStatus = "killed" | "survived" | "random-only" | "uncovered" | "timeout";
@@ -403,6 +406,8 @@ interface SiteResult {
   readonly id: number;
   readonly status: SiteStatus;
   readonly killedBy?: string;
+  /** With ERGA_GAPS_ALL: every law that catches the fault (the others stop at the first). */
+  readonly killers?: string[];
 }
 
 const MARKER = "__ERGA_GAPS_JSON__";
@@ -558,30 +563,57 @@ async function runWorker(): Promise<void> {
       globalThis.__ergaMutantHits = undefined;
       let killedBy: string | undefined;
       let killedCase: ReproCase | undefined;
+      // ERGA_GAPS_ALL: no stop at the first law that catches the fault; each law that does is named (`killers`).
+      const all = !!process.env.ERGA_GAPS_ALL;
+      const killers = new Set<string>();
+      const sayAt = (ci: number) => writeSync(1, `${MARKER}${JSON.stringify({ op: "at", ci, killedBy, killers: [...killers] })}\n`);
       if (req.full) {
         for (const o of oracles) {
           const r = await o.runReproducible(targetFilter);
           if (!r.ok) {
-            killedBy = `${o.id} [${r.route}:${r.unit}] ${r.failure?.classKey ?? "fail"}`;
-            break;
+            killedBy ??= `${o.id} [${r.route}:${r.unit}] ${r.failure?.classKey ?? "fail"}`;
+            killers.add(o.id);
+            if (!all) break;
           }
         }
       } else {
         for (const ci of req.caseIds ?? []) {
           const c = cases[ci];
-          if (!c) continue;
+          if (!c || killers.has(c.oracleId)) continue;
+          // (Which case runs and what is caught so far, written at once: a fault can leave a case waiting for ever,
+          // and the cases after it run then.)
+          sayAt(ci);
           const fail = await c.run();
           if (fail) {
-            killedBy = `${c.oracleId} [${c.route}:${c.unit}] ${fail.classKey ?? "fail"}`;
-            killedCase = c;
-            break;
+            killedBy ??= `${c.oracleId} [${c.route}:${c.unit}] ${fail.classKey ?? "fail"}`;
+            killedCase ??= c;
+            killers.add(c.oracleId);
+            if (!all) break;
           }
         }
       }
+      const hitOracles = () => {
+        if (req.full || !req.caseIds?.length) return oracles;
+        const hit = new Set<string>();
+        for (const ci of req.caseIds) {
+          const c = cases[ci];
+          if (c) hit.add(c.oracleId);
+        }
+        return oracles.filter((o) => hit.has(o.id));
+      };
       if (killedBy) {
+        // (Whether the one law's catch is its own: the other laws' random histories say.)
+        if (all && killers.size == 1) {
+          sayAt(-1);
+          for (const o of hitOracles()) if (!killers.has(o.id) && !(await o.runRandom(targetFilter)).ok) killers.add(o.id);
+        }
         globalThis.__ergaMutantId = -1;
         const dirty = killedCase ? (await killedCase.run()) !== null : false;
-        sendMsg({ op: "result", result: { id, status: "killed", killedBy } satisfies SiteResult, dirty });
+        sendMsg({
+          op: "result",
+          result: { id, status: "killed", killedBy, ...(all ? { killers: [...killers] } : {}) } satisfies SiteResult,
+          dirty,
+        });
         continue;
       }
       let randomKill = false;
@@ -600,14 +632,20 @@ async function runWorker(): Promise<void> {
         const r = await o.runRandom(targetFilter);
         if (!r.ok) {
           randomKill = true;
-          killedBy = `${o.id} [random] ${r.failure?.classKey ?? "fail"}`;
-          break;
+          killedBy ??= `${o.id} [random] ${r.failure?.classKey ?? "fail"}`;
+          killers.add(o.id);
+          if (!all) break;
         }
       }
       globalThis.__ergaMutantId = -1;
       sendMsg({
         op: "result",
-        result: { id, status: randomKill ? "random-only" : "survived", ...(killedBy ? { killedBy } : {}) } satisfies SiteResult,
+        result: {
+          id,
+          status: randomKill ? "random-only" : "survived",
+          ...(killedBy ? { killedBy } : {}),
+          ...(all && killers.size ? { killers: [...killers] } : {}),
+        } satisfies SiteResult,
         dirty: false,
       });
     }
@@ -623,6 +661,8 @@ class PersistentWorker {
   private queued: any[] = [];
   private stderrBuf = "";
   dead = false;
+  /** The case the worker runs now, of the request it has, and what the cases before it caught (null: none said). */
+  at: { ci: number; killedBy?: string; killers: string[] } | null = null;
 
   constructor(planPath: string, oraclePath: string, targetFilter: string, envMore: Record<string, string>) {
     const preload = resolve(import.meta.dir, "gaps-preload.ts");
@@ -661,6 +701,10 @@ class PersistentWorker {
       try {
         parsed = JSON.parse(line.slice(idx + MARKER.length));
       } catch {
+        continue;
+      }
+      if (parsed?.op == "at") {
+        this.at = parsed;
         continue;
       }
       const p = this.pending;
@@ -704,6 +748,7 @@ class PersistentWorker {
   async request(payload: unknown, timeoutMs: number): Promise<{ timedOut: boolean; crashed?: boolean; json?: any }> {
     if (this.dead) return { timedOut: false, crashed: true };
     const sink = this.proc.stdin as { write(s: string): void; flush(): void };
+    this.at = null;
     try {
       sink.write(`${JSON.stringify(payload)}\n`);
       sink.flush();
@@ -968,7 +1013,17 @@ async function runCoordinator(): Promise<void> {
           const idx = cursor++;
           if (idx >= hitIds.length) return;
           const id = hitIds[idx]!;
-          const req = { op: "test", id, caseIds: siteToCases[id] ?? [], full: fullSet.has(id) };
+          let req = { op: "test", id, caseIds: siteToCases[id] ?? [], full: fullSet.has(id) };
+          // A case that waits for ever under the fault: the cases after it run in a new worker, so a law that catches
+          // the fault is still named. With none, the fault stays a timeout.
+          let hung = false;
+          let caught: { killedBy: string; killers: Set<string> } | null = null;
+          const withCaught = (r: SiteResult): SiteResult =>
+            caught
+              ? { id, status: "killed", killedBy: caught.killedBy, killers: [...new Set([...caught.killers, ...(r.killers ?? [])])] }
+              : hung && r.status == "survived"
+                ? { id, status: "timeout" }
+                : r;
           for (let attempt = 0; attempt < 2; attempt++) {
             if (w.dead) {
               w = await spawnReady();
@@ -982,15 +1037,26 @@ async function runCoordinator(): Promise<void> {
               const retryFresh = !wasFresh && attempt == 0 && (res.json.dirty || (hasLazyCache && result.status === "survived"));
               if (res.json.dirty || req.full || retryFresh) w.kill();
               if (retryFresh) continue;
-              results.set(id, result);
+              results.set(id, withCaught(result));
               break;
             }
             w.kill();
-            results.set(id, {
+            const at = res.timedOut && !req.full ? w.at : null;
+            if (at?.killedBy) {
+              caught ??= { killedBy: at.killedBy, killers: new Set() };
+              for (const k of at.killers) caught.killers.add(k);
+            }
+            const stuck = at ? req.caseIds.indexOf(at.ci) : -1;
+            if (stuck >= 0 && stuck + 1 < req.caseIds.length) {
+              req = { ...req, caseIds: req.caseIds.slice(stuck + 1) };
+              hung = true;
+              attempt = -1;
+              continue;
+            }
+            results.set(
               id,
-              status: res.timedOut ? "timeout" : "killed",
-              killedBy: res.timedOut ? undefined : "process-crash",
-            });
+              withCaught({ id, status: res.timedOut ? "timeout" : "killed", killedBy: res.timedOut ? undefined : "process-crash" })
+            );
             break;
           }
         }
@@ -1100,6 +1166,9 @@ async function runCoordinator(): Promise<void> {
             loadTime: { tested: loadTested, crashed: loadCrashed },
             files: filesReport,
             gaps,
+            ...(process.env.ERGA_GAPS_ALL
+              ? { sites: allSites.map((s) => ({ ...s, ...(results.get(s.id) ?? { status: "uncovered" }) })) }
+              : {}),
           },
           null,
           2

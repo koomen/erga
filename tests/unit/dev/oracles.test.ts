@@ -550,6 +550,74 @@ describe("dev/oracles/gaps AST instrumentation and CLI", () => {
     }
   }, 20_000);
 
+  test.concurrent("gaps.ts names every law that catches a fault, goes past a case that waits for ever, and reads a file with a #! line", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "erga-gaps-all-"));
+    try {
+      const targetFile = join(dir, "wait.ts");
+      const oracleFile = join(dir, "wait.oracle.test.ts");
+      writeFileSync(
+        targetFile,
+        [
+          "#!/usr/bin/env bun",
+          "export function next(x: number): number {",
+          "  if (x > 100) {",
+          "    if (x == 1) for (;;) {}",
+          "    return 0;",
+          "  }",
+          "  return x + 1;",
+          "}",
+        ].join("\n"),
+        "utf8"
+      );
+      const indexUrl = resolve(import.meta.dir, "../../../dev/oracles/index.ts");
+      const law = (id: string, n: number) => [
+        "defineOracle({",
+        `  id: "selftest:${id}",`,
+        `  law: { id: "${id}", statement: "returns x + 1", authority: "self-test" },`,
+        `  histories: { fixed: [{ name: "one", history: ${n} }] },`,
+        "  model: (n: number) => n + 1,",
+        '  targets: [{ name: "real", kind: "real", drive(n, observe) { observe("out", next(n)); } }],',
+        `  check: (_n, t, exp) => differs("${id}", "out", t[0]?.value, exp) ?? pass,`,
+        "});",
+      ];
+      writeFileSync(
+        oracleFile,
+        [
+          `import { defineOracle, differs, pass } from ${JSON.stringify(indexUrl)};`,
+          `import { next } from ${JSON.stringify(targetFile)};`,
+          // (The first law's input waits for ever under `if (true)`; the second law's catches that fault.)
+          ...law("waits", 1),
+          ...law("catches", 2),
+        ].join("\n"),
+        "utf8"
+      );
+      const gapsScript = resolve(import.meta.dir, "../../../dev/oracles/gaps.ts");
+      const proc = Bun.spawn(["bun", gapsScript, targetFile, "--oracle", oracleFile, "--jobs", "1", "--timeout", "250", "--json"], {
+        stdout: "pipe",
+        stderr: "pipe",
+        env: { ...process.env, ERGA_GAPS_ALL: "1" },
+      });
+      const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+      expect(code, `gaps.ts stderr: ${err}`).toBe(0);
+      const parsed = JSON.parse(out) as {
+        counts: { killed: number; timeout: number };
+        sites: { line: number; mutated: string; status: string; killedBy?: string; killers?: string[] }[];
+      };
+      // `if (x > 100)` as `if (true)`: the first law waits for ever, and the second is still asked: it catches the fault.
+      const hung = parsed.sites.find((s) => s.line == 3 && s.status == "killed" && s.killedBy?.startsWith("selftest:catches"));
+      expect(hung, JSON.stringify(parsed.sites.filter((s) => s.line == 3))).toBeDefined();
+      expect(parsed.counts.timeout).toBe(0);
+      // `x + 1` as `x - 1`: both laws catch it, and both are named.
+      const both = parsed.sites.find((s) => s.line == 7 && (s.killers?.length ?? 0) == 2);
+      expect(both?.killers?.sort(), JSON.stringify(parsed.sites.filter((s) => s.line == 7))).toEqual([
+        "selftest:catches",
+        "selftest:waits",
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 20_000);
+
   test("gaps.ts respawns a fresh worker for one-time lazy module-cache sites (fullSet)", async () => {
     const dir = realpathSync(mkdtempSync(join(tmpdir(), "erga-gaps-lazy-")));
     try {
