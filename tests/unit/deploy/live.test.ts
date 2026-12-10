@@ -936,3 +936,16 @@ test("a goto the browser aborts before any answer (Firefox's NS_ERROR_ABORT) is 
   }
   expect(await withGotoNotes(async () => ({ ok: true, note: "fine" }))).toEqual({ ok: true, note: "fine" });
 });
+
+test("a failed AWS check says when celld started again on the machine, and why it stopped (2026-12-10 13:53Z)", async () => {
+  const { celldRestartNote } = await import("../../../deploy/live/aws.ts");
+  const fenced = `ExecMainStartTimestamp=@1796910822
+NRestarts=1
+2026-12-10T13:53:39.297308Z  WARN celld::actor: SELF-FENCE: node lease not renewed within TTL — halting event="node_lease_watchdog_fence" code=3`;
+  expect(celldRestartNote(fenced, 1796910822_000 + 41_000)).toBe(
+    'celld on the machine started at 13:53:42Z, 41 s before (systemd restarts: 1): 2026-12-10T13:53:39.297308Z  WARN celld::actor: SELF-FENCE: node lease not renewed within TTL — halting event="node_lease_watchdog_fence" code=3'
+  );
+  // Up for long, or a read that failed: the note says nothing.
+  expect(celldRestartNote(fenced, 1796910822_000 + 3_600_000)).toBe("");
+  expect(celldRestartNote("", 1796910822_000)).toBe("");
+});

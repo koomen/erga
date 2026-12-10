@@ -23,6 +23,13 @@ export const CERT_REGION = "us-east-1";
 export const CELLD_PORT = 8080;
 /** The port the private agent listener answers on, on the machine (8081 is celld's loopback internal API). */
 export const PRIVATE_AGENT_PORT = 8082;
+/**
+ * celld's runtime threads (CELLD_TOKIO_THREADS; its default is one per core: 2 on a t4g.small). Trap: celld 0.6.3 builds
+ * a stateless isolate (compiles the whole Worker) on the request's own runtime thread. Two at once took both threads of
+ * tf.aws for 9 s, its lease renewal starved, and celld fenced itself (2026-12-10 13:53Z). More threads than cores
+ * leave one free for the lease.
+ */
+export const CELLD_THREADS = 6;
 /** Hard-coded HTTP header_read_timeout in celld v0.6.3 (closes idle keep-alive sockets at 30 s). */
 export const CELLD_KEEP_ALIVE_SECONDS = 30;
 /** AWS ALB idle timeout in seconds: kept below CELLD_KEEP_ALIVE_SECONDS with a 5 s margin to avoid keep-alive reuse 502s. */
@@ -292,6 +299,7 @@ User=celld
 Environment=AWS_REGION=${o.region} CELLD_BUCKET=${fleet(o.bucket)} CELLD_ADDR=0.0.0.0:${CELLD_PORT} CELLD_TRUST_FORWARDED_HEADERS=1
 Environment=CELLD_INTERNAL_ADDR=${CELLD_INTERNAL}
 Environment=CELLD_WATCH=/var/lib/celld/state CELLD_ASSET_CACHE_DIR=/var/lib/celld/assets
+Environment=CELLD_TOKIO_THREADS=${CELLD_THREADS}
 ExecStart=/usr/local/bin/celld
 Restart=always
 RestartSec=2
