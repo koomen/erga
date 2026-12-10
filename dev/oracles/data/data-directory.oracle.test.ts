@@ -53,6 +53,20 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
         }),
       },
       {
+        // An address of 52 characters: its "-%" pattern is over the 50 bytes D1 takes (create_document answered 500).
+        name: "a-long-title-twice-on-d1",
+        enters: ["slug-collision"],
+        build: () => ({
+          ops: [
+            { t: "add", id: "doc00001", owner: "alice", title: "Notes from the long planning meeting about next year" },
+            { t: "add", id: "doc00002", owner: "alice", title: "Notes from the long planning meeting about next year" },
+            { t: "rename", id: "doc00003", title: null, slug: "notes-from-the-long-planning-meeting-about-next-year" },
+            { t: "rename", id: "doc00001", title: null, slug: "notes-from-the-long-planning-meeting-about-next-year" },
+            { t: "locate", owner: "alice", seg: "alpha" },
+          ],
+        }),
+      },
+      {
         name: "public-sharing-group-rules-and-uncapped-roles",
         enters: ["public-link-gated", "group-rule-admission", "user-keeps-doc-role", "only-doc-isolated", "rule-crud-validation"],
         build: () => ({

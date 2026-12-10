@@ -282,6 +282,22 @@ async function checkListsBoundaries(): Promise<void> {
   const sBsl = await lists.search(root, "\\path");
   check(sBsl.total === 1 && sBsl.documents[0]!.id === "wild0001", "search must escape \\");
 
+  // A query longer than the 50 bytes D1 takes in a LIKE pattern (a 500 on Cloudflare): searched, not refused.
+  await dir.add({
+    id: "long0001",
+    owner: "ada",
+    title: "Notes from the long planning meeting about next year",
+    created: 702,
+    expires: null,
+  });
+  const sLong = await lists.search(root, "notes from the long planning meeting about next year");
+  check(sLong.total === 1 && sLong.documents[0]!.id === "long0001", "a query over 50 bytes finds its document");
+  // Case as LIKE had it (ASCII, both ways): the query and the title, owner and address are compared in lower case.
+  const sCase = await lists.search(root, "NOTES from the LONG planning meeting about next YEAR");
+  check(sCase.total === 1 && sCase.documents[0]!.id === "long0001", "a query in other case finds its title");
+  check((await lists.search(root, "ADA/WILD-SLUG")).total === 1, "an address in other case finds its document");
+  await dir.remove("long0001");
+
   // Exact ID, owner/slug, HTTP/HTTPS URL with trailing slashes, uppercase scheme, and invalid URL fallback
   const sId = await lists.search(root, "  WILD0002  ");
   check(

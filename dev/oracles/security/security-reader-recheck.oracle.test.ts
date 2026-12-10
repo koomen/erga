@@ -28,6 +28,7 @@ import { Arbitrary, Schema } from "effect";
 import { Participants, type Tab } from "../../../document/room/participants.ts";
 import { Room } from "../../../document/room/room.ts";
 import { FileStore, StateStore } from "../../../document/store/storage.ts";
+import { type AttachedSocket, tabSockets } from "../../../worker/objects/room-checks.ts";
 import { ROOM_CHECK_MS, RoomSocketQueue } from "../../../worker/objects/room-socket-queue.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 
@@ -190,11 +191,13 @@ defineOracle<History>({
           allowed = true,
           live = true,
           asks = "";
-        type Sock = { tab: Tab; sent: unknown[]; closed: number | null; send(m: unknown): void; close(c?: number): void };
+        type Sock = AttachedSocket & { tab: Tab; sent: unknown[]; closed: number | null; send(m: unknown): void; close(c?: number): void };
         const socks = new Set<Sock>();
         const sock = (tab: Tab): Sock => {
           const s: Sock = {
             tab,
+            serializeAttachment: (v) => void (s.tab = v as Tab),
+            deserializeAttachment: () => s.tab,
             sent: [],
             closed: null,
             send: (m) => void s.sent.push(m),
@@ -224,12 +227,8 @@ defineOracle<History>({
           now: () => t,
         });
         const participants: Participants<Sock> = new Participants<Sock>(
-          {
-            all: () => [...socks],
-            tabOf: (s) => s.tab,
-            keep: (s, tab) => void (s.tab = tab),
-            sending: (s) => queue.sending(s, s.tab),
-          },
+          // The document object's own sockets (worker/objects/document.ts): the tab in the attachment, the queue's check.
+          tabSockets(() => [...socks], queue),
           {
             isOpen: () => true,
             reopen: () => Effect.succeed(true),

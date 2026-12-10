@@ -40,7 +40,7 @@ import { DiskLink } from "../../document/store/disk";
 import type { Env } from "../env";
 import { CALLS, throughDoor, type CallAnswer } from "./document-door";
 import { RoomSocketQueue } from "./room-socket-queue";
-import { grantEnds, roomChecks, tabFrom } from "./room-checks";
+import { grantEnds, roomChecks, tabFrom, tabSockets } from "./room-checks";
 import { blobsOf } from "../blobs";
 import { renderer } from "../app";
 import { safeAvatar } from "../../shared/avatars";
@@ -80,12 +80,10 @@ export class DocumentObject extends DurableObject<Env> {
     flush: () => run(Effect.sleep(Duration.millis(100)).pipe(Effect.andThen(this.document.flush()))),
   });
   /** The document, with the tabs' sockets: each keeps what it is in its attachment, and joins the document whenever it's open. */
-  private document: DocumentHost<WebSocket> = new DocumentHost<WebSocket>(this.deps(), {
-    all: () => this.ctx.getWebSockets(),
-    tabOf: (ws) => (ws.deserializeAttachment() as Tab | null) ?? null,
-    keep: (ws, tab) => ws.serializeAttachment(tab),
-    sending: (ws) => this.wsQueue.sending(ws, ws.deserializeAttachment() as Tab | null),
-  });
+  private document: DocumentHost<WebSocket> = new DocumentHost<WebSocket>(
+    this.deps(),
+    tabSockets(() => this.ctx.getWebSockets(), this.wsQueue)
+  );
   private get tabs() {
     return this.document.participants;
   }

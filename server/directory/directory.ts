@@ -528,12 +528,13 @@ export class Directory {
     const taken = new Set(
       (
         await this.sql.all<{ s: string; title: string }>(
-          `SELECT slug AS s, title FROM documents WHERE owner = ?1 AND id != ?2 AND (slug = ?3 OR slug LIKE ?4)
+          // A prefix by substr, not LIKE: D1 refuses a LIKE pattern over 50 bytes, and an address has up to SLUG_MAX.
+          `SELECT slug AS s, title FROM documents WHERE owner = ?1 AND id != ?2 AND (slug = ?3 OR substr(slug, 1, length(?4)) = ?4)
        UNION ALL SELECT id AS s, title FROM documents WHERE owner = ?1 AND id != ?2 AND id = ?3`,
           owner,
           id,
           base,
-          `${stem}-%`
+          `${stem}-`
         )
       ).map((r) => r.s)
     );

@@ -18,8 +18,9 @@ import {
 
 const DOC_IDS = ["doc00001", "doc00002", "doc00003"] as const;
 const ACTORS = ["alice", "bob", "carol", "dee"] as const;
-const TITLES = ["Alpha", "Beta", "Admin", "New", "doc00001"] as const;
-const SLUGS = ["alpha", "beta", "custom", "admin", "new", "doc00001"] as const;
+// The last of each: an address of 52 characters, whose LIKE pattern would be over D1's 50 bytes.
+const TITLES = ["Alpha", "Beta", "Admin", "New", "doc00001", "Notes from the long planning meeting about next year"] as const;
+const SLUGS = ["alpha", "beta", "custom", "admin", "new", "doc00001", "notes-from-the-long-planning-meeting-about-next-year"] as const;
 
 const DirOpSchema = Schema.Union([
   Schema.Struct({
