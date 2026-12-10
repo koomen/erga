@@ -189,12 +189,7 @@ function getShellHarness(): ShellHarness {
     getElementById: (id: string) => docEl.descendants().find((d) => d.id == id) ?? null,
     querySelector: (sel: string) => docEl.querySelector(sel),
     querySelectorAll: (sel: string) => docEl.querySelectorAll(sel),
-    createElement: (tag: string) => {
-      const n = new El(tag) as El & { attachShadow?: (o: { mode: string }) => El; style?: Record<string, unknown> };
-      n.style = { setProperty() {} };
-      n.attachShadow = () => new El("shadow");
-      return n;
-    },
+    createElement: (tag: string) => new El(tag),
     importNode: (node: El, deep?: boolean) => node.cloneNode(deep),
     addEventListener: (t: string, fn: (e: unknown) => void, o?: unknown) => docEl.addEventListener(t, fn as never, o as never),
     removeEventListener: (t: string, fn: (e: unknown) => void) => docEl.removeEventListener(t, fn as never),

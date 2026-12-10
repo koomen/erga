@@ -7,6 +7,9 @@
 //   - client/agent/voice.ts (imported from agent-layout-and-voice.ts)
 //   - client/agent/feedback-dialog.ts (imported from agent-dialogs.ts)
 //   - client/agent/settings-dialog.ts (imported from agent-dialogs.ts)
+//   - client/agent/service-panel.ts (imported from agent-chat-and-service-panel.ts)
+//   - client/agent/agent-chat.ts (imported from agent-chat-and-service-panel.ts)
+//   - client/agent/person-agent.ts (imported from agent-person.ts)
 
 import { Arbitrary, Schema } from "effect";
 import {
@@ -26,6 +29,8 @@ import { flush, makeStubGlobals, withDomLock } from "./admin-dom-harness.ts";
 import "./agent-attach-and-window.ts";
 import "./agent-layout-and-voice.ts";
 import "./agent-dialogs.ts";
+import "./agent-chat-and-service-panel.ts";
+import "./agent-person.ts";
 
 class FakeEventSource {
   static CLOSED = 2;

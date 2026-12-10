@@ -20,18 +20,6 @@ import type { Hello } from "../../../contracts/http/document.ts";
 import { DELETED_NOTE, PING, PONG } from "../../../contracts/room/socket.ts";
 import { defineOracle, differs, type Observation, pass, violation } from "../index.ts";
 
-// client/shell/room.ts imports type Shell (which transitively references client/shell/alerts.ts -> window.ergaAgentPanel,
-// whose global augmentation lives in client/agent/person-agent.ts under tsconfig.browser.json).
-declare global {
-  interface Window {
-    ergaAgentPanel?: {
-      ask(text: string, context: string | null): void;
-      readonly off: string | null;
-      readonly busy: boolean;
-    };
-  }
-}
-
 const BASE_NOW = 1_780_000_000_000;
 
 async function settleMicro(n = 32): Promise<void> {

@@ -134,6 +134,12 @@ export interface FakeEvent {
   clientY?: number;
   screenX?: number;
   screenY?: number;
+  deltaY?: number;
+  isTrusted?: boolean;
+  isComposing?: boolean;
+  touches?: Array<{ clientY: number }>;
+  storageArea?: unknown;
+  newValue?: string | null;
   detail?: unknown;
   dataTransfer?: {
     types: string[];
@@ -343,6 +349,7 @@ export class El {
   private _tabIndex: number | null = null;
   offsetWidth = 180;
   offsetHeight = 120;
+  offsetTop = 0;
   clientWidth = 1024;
   draggable = false;
   rel = "";
@@ -372,8 +379,22 @@ export class El {
   get childElementCount() {
     return this.children.length;
   }
+  get firstElementChild(): El | null {
+    return this.children[0] ?? null;
+  }
+  get firstChild(): El | null {
+    return this.children[0] ?? null;
+  }
   get lastElementChild(): El | null {
     return this.children[this.children.length - 1] ?? null;
+  }
+  get nextSibling(): El | null {
+    return this.nextElementSibling;
+  }
+  isEqualNode(other: El | null): boolean {
+    if (!other || this.tag != other.tag || this.className != other.className || this.hidden != other.hidden) return false;
+    if (this._text != other._text || this.children.length != other.children.length) return false;
+    return this.children.every((c, i) => c.isEqualNode(other.children[i] ?? null));
   }
   get outerHTML(): string {
     return `<${this.tag}${this.id ? ` id="${this.id}"` : ""}>${this._text}</${this.tag}>`;
@@ -386,9 +407,12 @@ export class El {
     sr.parentElement = this;
     return sr;
   }
-  style: Record<string, unknown> & { setProperty: (k: string, v: string) => void } = {
+  style: Record<string, unknown> & { setProperty: (k: string, v: string) => void; getPropertyValue: (k: string) => string } = {
     setProperty(k: string, v: string) {
       (this as Record<string, unknown>)[k] = v;
+    },
+    getPropertyValue(k: string) {
+      return String((this as Record<string, unknown>)[k] ?? "");
     },
   };
   rect = { top: 0, left: 0, right: 120, bottom: 40, width: 120, height: 40 };
@@ -402,6 +426,7 @@ export class El {
     contains: (c: string) => boolean;
     add: (...cs: string[]) => void;
     remove: (...cs: string[]) => void;
+    replace: (oldC: string, newC: string) => boolean;
     toggle: (c: string, force?: boolean) => boolean;
   };
 
@@ -428,6 +453,12 @@ export class El {
       contains: (c) => this.classes.has(c),
       add: (...cs) => cs.forEach((c) => c && this.classes.add(c)),
       remove: (...cs) => cs.forEach((c) => this.classes.delete(c)),
+      replace: (oldC, newC) => {
+        if (!this.classes.has(oldC)) return false;
+        this.classes.delete(oldC);
+        if (newC) this.classes.add(newC);
+        return true;
+      },
       toggle: (c, force) => {
         const next = force === undefined ? !this.classes.has(c) : !!force;
         if (next) this.classes.add(c);
@@ -1086,6 +1117,7 @@ export function mountEnv(opts: EnvOptions = {}) {
     head,
     body,
     title: "",
+    readyState: "complete",
     defaultView: win,
     hidden: false,
     activeElement: null as El | null,
@@ -1139,7 +1171,7 @@ export function mountEnv(opts: EnvOptions = {}) {
   stubs.set("document", doc);
   stubs.set("location", loc);
   stubs.set("history", historyObj);
-  stubs.set("CSS", { escape: (s: string) => s });
+  stubs.set("CSS", { escape: (s: string) => s, supports: () => false });
   stubs.set("innerWidth", 1024);
   stubs.set("innerHeight", 768);
   stubs.set("performance", { now: () => perfNow, mark: () => {}, timeOrigin: BASE_NOW });

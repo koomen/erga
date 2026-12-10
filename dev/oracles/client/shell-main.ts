@@ -2,6 +2,7 @@
 //   - client/shell/main.ts
 // Imported by dev/oracles/client/client-editor-socket.oracle.test.ts.
 
+import { resolve } from "node:path";
 import { Arbitrary, Schema } from "effect";
 import type { Hello } from "../../../contracts/http/document.ts";
 import { isMac } from "../../../shared/browser/app-keys.ts";
@@ -341,6 +342,10 @@ defineOracle({
 
             const mainPath = "../../../client/shell/main.ts";
             (globalThis as Record<string, unknown>).__ergaRestoreMemoUsed = true;
+            // Trap: client/live/restore.ts keeps one memo for the process, and the first reader fixes it (person-agent.ts
+            // reads it at its import, in the same batch). Out of Bun's module cache, it loads again with main.ts: this
+            // run's main.ts reads this run's sessionStorage.
+            delete require.cache[resolve(import.meta.dir, "../../../client/live/restore.ts")];
             if (!loadedBareMain) {
               loadedBareMain = true;
               await import(mainPath);
