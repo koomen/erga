@@ -21,7 +21,7 @@ import { newToken } from "../../tests/e2e/helpers/new-token";
 import { descendants, startServer, type Server } from "../../tests/e2e/helpers/server";
 import { idOf, runTool } from "../../tests/e2e/helpers/tools";
 import { inDoc } from "../../tests/e2e/viewer/viewer";
-import { AWAY_MS, judge, LAWS, LOOK_MS, ONLY_FOR_A_REASON, RELEASE_WAITS, type Ran, type Step } from "./law.ts";
+import { AWAY_MS, judge, LAWS, LOOK_MS, ONLY_FOR_A_REASON, READ_MS, RELEASE_WAITS, type Ran, type Step } from "./law.ts";
 import { blanks, docPage, place, record, type Raw } from "./recorder.ts";
 
 const args = process.argv.slice(2);
@@ -36,7 +36,7 @@ const VIEW = args.includes("--view");
 /** Erga's timed behaviour in the tab, scaled (shared/browser/timescale.ts): the 10 minutes of away are 60 s. */
 const SCALE = 0.1;
 /** The person reads: a turn of the wheel in the document every few seconds, this long. */
-const READ_MS = 75_000;
+const READ_STEP_MS = 75_000;
 
 const FIXED: Record<string, Step[]> = {
   // Typing, an agent's text, another tab's text, the disk: all in place.
@@ -548,7 +548,7 @@ async function act(c: Ctx, s: Step) {
       return rest(c, 2500, 6000);
     case "read":
       // (A turn of the wheel over the document every 3 s: the page tells the shell that the person reads.)
-      for (const end = Date.now() + READ_MS; Date.now() < end; ) {
+      for (const end = Date.now() + READ_STEP_MS; Date.now() < end; ) {
         key();
         await c.page.mouse.move(550, 450);
         await c.page.mouse.wheel(0, 120);
@@ -716,7 +716,7 @@ async function history(browser: Browser, server: Server, decoder: Page, name: st
       .close()
       .catch(() => {});
   }
-  const broken = judge(ran, { awayMs: AWAY_MS * SCALE, lookMs: LOOK_MS * SCALE });
+  const broken = judge(ran, { awayMs: AWAY_MS * SCALE, lookMs: LOOK_MS * SCALE, readMs: READ_MS * SCALE });
   // What the person typed or dictated, each piece in the file (the room writes it within a few seconds).
   if (!VIEW) {
     const pieces = steps.flatMap((s) => (s.k == "type" || s.k == "dictate" || s.k == "compose" ? [s.text.trim()] : []));

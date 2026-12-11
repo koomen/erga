@@ -241,6 +241,18 @@ describe("the re-render law", () => {
     expect(none(again(T + 30_000))).toBe(1);
   });
 
+  test("a reader's last scroll may reach the tab up to READ_MS before it ends (oracle-layout's N11)", () => {
+    const o = { awayMs: 60_000, lookMs: 3000, readMs: 500 };
+    const K = { keys: [500, 72_000, 75_000] };
+    const read = (reload: number) => [
+      ran({ k: "release" }, 0, [], { keys: [500] }),
+      ran({ k: "read" }, 1000, [], { ...K, to: 76_000 }),
+      ran({ k: "away" }, 76_000, [{ e: "nav", t: reload }, tab(reload + 300), updated(reload + 400)], { ...K, to: 140_000 }),
+    ];
+    expect(judge(read(134_600), o)).toEqual([]);
+    expect(kinds(judge(read(134_400), o))).toEqual([[2, "tab reload"]]);
+  });
+
   test("the due time of a release that never came: each of its parts", () => {
     const o = { awayMs: 60_000, lookMs: 3000 };
     const noReload = (h: Ran[], opts: Parameters<typeof judge>[1] = o) => kinds(judge(h, opts)).filter(([, k]) => k == "no reload").length;

@@ -8,8 +8,8 @@
 // Why a law that guards no loss (the second): Pete's report of 2026-12-10, a document that renders again and nobody can
 // say why; the release reload that took dictated words (the first law) was found by it.
 //
-// Survivors: 111 of the 133 faults planted in this file (comparisons, && and ||, !, numbers, + and -, each on its own)
-// are caught by tests/unit/dev/rerender-law.test.ts (83.5%, 2026-12-11). The browser check's mutants (./run.ts,
+// Survivors: 112 of the 134 faults planted in this file (comparisons, && and ||, !, numbers, + and -, each on its own)
+// are caught by tests/unit/dev/rerender-law.test.ts (83.6%, 2026-12-11). The browser check's mutants (./run.ts,
 // --mutant all) are caught 10 of 10.
 //   - the statement's words (3): a number or a dash in its text.
 //   - a bound at the very millisecond (15): `<` as `<=` and the like, at NEAR_LOAD_MS, NAV_MS, awayMs, QUIET_MS,
@@ -130,7 +130,8 @@ const MOVES: ReadonlySet<Step["k"]> = new Set(["zoom", "panel", "enter", "type",
 
 /** The person is away after AWAY_MS with no input; a page that waits for a release looks again every LOOK_MS. */
 import { AWAY_MS, LOOK_MS } from "../../client/live/release-state.ts";
-export { AWAY_MS, LOOK_MS };
+import { READ_MS } from "../../page-runtime/reader/reading.ts";
+export { AWAY_MS, LOOK_MS, READ_MS };
 /** No reload for a release within this long of the person's last input (client/live/live.ts, QUIET_MS; less a frame). */
 export const QUIET_MS = 2400;
 /** A reload's request comes this long at most before its document. */
@@ -230,12 +231,14 @@ const RELOAD_MS = 2500;
 
 /**
  * Judges a whole history: every re-render must have an allowed cause, and a release's reload its moment. `awayMs`: how
- * long with no input makes the person away (10 minutes), `lookMs` how often a waiting page looks (30 s); the driver's
- * timescale shortens both.
+ * long with no input makes the person away (10 minutes), `lookMs` how often a waiting page looks (30 s), `readMs` how
+ * often the page tells the shell that the person reads (5 s: their last scroll may be told up to that long before it
+ * ends); the driver's timescale shortens all three.
  */
-export function judge(history: readonly Ran[], o: { awayMs?: number; lookMs?: number } = {}): Broken[] {
+export function judge(history: readonly Ran[], o: { awayMs?: number; lookMs?: number; readMs?: number } = {}): Broken[] {
   const awayMs = o.awayMs ?? AWAY_MS;
   const lookMs = o.lookMs ?? LOOK_MS;
+  const readMs = o.readMs ?? READ_MS;
   const broken: Broken[] = [];
   const all = history.flatMap((r) => r.seen);
   const end = history.length ? history[history.length - 1]!.to : 0;
@@ -275,7 +278,7 @@ export function judge(history: readonly Ran[], o: { awayMs?: number; lookMs?: nu
         const hidden = hiddenAt(t);
         // (The person's last input, or the tab's last load before it, as the tab counts: a viewer may have no input.)
         const last = Math.max(history[0]!.from, ...shells.filter((x) => x < t), ...r.keys.filter((x) => x <= t));
-        if (release.kind == "quiet" && !hidden && t - last < awayMs)
+        if (release.kind == "quiet" && !hidden && t - last < awayMs - readMs)
           fail(RELEASE_WAITS.id, k.kind, "a release the page's code can talk to reloaded a tab the person is using");
         // (The quiet moment counts from input alone: a page's load is none, and a tab with no input has one at once.)
         const input = Math.max(...r.keys.filter((x) => x <= t), -Infinity);
