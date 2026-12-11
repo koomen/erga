@@ -436,6 +436,13 @@ test("pauseHeavyJobs really SIGSTOPs and SIGCONT-resumes a live subprocess witho
   }
 });
 
+test("a browser-test run that a gate paused says so too: tests/e2e/run.ts reads its pause mark", () => {
+  // 2026-12-11: stale-assets' run of open.e2e.ts and release.e2e.ts stood still 73 s in a gate and timed out, and said
+  // nothing of the pause: only `bun test` preloads the note (bunfig.toml), and its mark stayed in the temp folder.
+  const run = readFileSync(join(import.meta.dir, "../../e2e/run.ts"), "utf8");
+  expect(run).toMatch(/^import "\.\.\/helpers\/paused-note(\.ts)?";$/m);
+});
+
 test("a paused run's note says how long and by what, one time", () => {
   const d = dir();
   markPaused(4242, "bun erga test: a branch", 1_000, d);

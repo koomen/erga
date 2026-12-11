@@ -31,6 +31,8 @@ import { MODEL, oracles, runUnit } from "../../dev/unit";
 import { budgets, overBudget } from "./budget";
 import { busyCores, suiteLimit, timeFactor } from "./helpers/cores";
 import { buildWorkerAsync } from "./helpers/worker-build";
+// A gate that paused this run: it says so as it goes on (a browser test timed out in the pause).
+import "../helpers/paused-note.ts";
 
 const ROOT = resolve(import.meta.dirname, "../..");
 const E2E = join(ROOT, "node_modules/.bin/e2e");

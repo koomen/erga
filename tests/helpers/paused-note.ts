@@ -1,4 +1,4 @@
-// Before unit tests (bunfig.toml): when a gate paused this run (dev/paused.ts), say so on stderr as it goes on.
+// Before unit tests (bunfig.toml), and in the browser tests' runner (tests/e2e/run.ts): when a gate paused this run (dev/paused.ts), say so on stderr as it goes on.
 
 import { takePauseNote } from "../../dev/paused.ts";
 
