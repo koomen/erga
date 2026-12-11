@@ -588,7 +588,12 @@ async function setup(browser: Browser, server: Server, decoder: Page): Promise<C
     }
     await route.fulfill({
       response: r,
-      json: { ...body, version: `${body.version}-r${c.release.style}${c.release.full ? "f" : ""}`, files, wire: body.wire + c.release.wire },
+      json: {
+        ...body,
+        version: `${body.version}-r${c.release.style}${c.release.full ? "f" : ""}`,
+        files,
+        wire: body.wire + c.release.wire,
+      },
     });
   });
   await context.route(/\/_erga\/[^/]*-(next1|style\d+)\.[a-z]+$/, async (route) => {
@@ -628,7 +633,8 @@ async function history(browser: Browser, server: Server, decoder: Page, name: st
       let b = { blank: 0, frames: 0 } as Awaited<ReturnType<typeof blanks>>;
       try {
         b = await blanks(c.page, c.decoder, () => act(c, step));
-        if (!b.frames) errors.push(`${step.k}: no frame painted: blank frames not judged`);
+        // (A step that lasts paints at least one frame; none means the screencast saw nothing, not that nothing was blank.)
+        if (!b.frames && Date.now() - from > 500) errors.push(`${step.k}: no frame painted: blank frames not judged`);
       } catch (e) {
         errors.push(`${step.k}: ${(e as Error).message.split("\n")[0]}`);
       }
@@ -642,7 +648,17 @@ async function history(browser: Browser, server: Server, decoder: Page, name: st
       }
       const after = await place(c.page);
       const to = Date.now();
-      ran.push({ step, from, to, seen: c.raw.filter((s) => s.t >= from && s.t < to), blank: b.blank, frames: b.frames, before, after, keys: [...c.keys] });
+      ran.push({
+        step,
+        from,
+        to,
+        seen: c.raw.filter((s) => s.t >= from && s.t < to),
+        blank: b.blank,
+        frames: b.frames,
+        before,
+        after,
+        keys: [...c.keys],
+      });
       from = to;
     }
   } finally {
@@ -723,35 +739,52 @@ async function main() {
   return results;
 }
 
-/** Plants a mutant, runs its history, takes it out: whether the oracle saw what the mutant causes. */
-async function mutant(name: string): Promise<boolean> {
+/**
+ * Plants a mutant in a copy of the repository (its files as they are here, its node_modules shared), runs its
+ * history there, and removes the copy: whether the oracle saw what the mutant causes. This tree is never changed.
+ */
+function mutant(name: string): boolean {
   const m = MUTANTS[name];
-  const file = join(ROOT, m.file);
-  const was = readFileSync(file, "utf8");
+  if (!m) throw new Error(`no mutant ${name}: ${Object.keys(MUTANTS).join(", ")}`);
+  const was = readFileSync(join(ROOT, m.file), "utf8");
   if (!was.includes(m.from)) throw new Error(`mutant ${name}: its line is not in ${m.file}`);
-  writeFileSync(file, was.replace(m.from, m.to));
+  const copy = mkdtempSync(join(tmpdir(), "erga-rerender-"));
+  const gone = () => rmSync(copy, { recursive: true, force: true });
+  const stop = () => {
+    gone();
+    process.exit(130);
+  };
+  for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.once(sig, stop);
   try {
-    args.push("--fixed", m.history);
-    const results = await main();
+    const files = spawnSync("git", ["ls-files", "-z", "-co", "--exclude-standard"], { cwd: ROOT }).stdout;
+    const copied = spawnSync("rsync", ["-a", "--from0", "--files-from=-", "--ignore-missing-args", `${ROOT}/`, `${copy}/`], {
+      input: files,
+    });
+    if (copied.status != 0) throw new Error(`mutant ${name}: the copy failed: ${copied.stderr}`);
+    symlinkSync(join(ROOT, "node_modules"), join(copy, "node_modules"));
+    writeFileSync(join(copy, m.file), was.replace(m.from, m.to));
+    const json = join(copy, "rerender.json");
+    const run = ["dev/rerender/run.ts", "--fixed", m.history, "--json", json, ...(VIEW ? ["--view"] : [])];
+    spawnSync("bun", run, { cwd: copy, stdio: ["ignore", "inherit", "inherit"] });
+    if (!existsSync(json)) throw new Error(`mutant ${name}: the run in the copy gave no results`);
+    const results = JSON.parse(readFileSync(json, "utf8")) as { broken: { law: string; kind: string }[]; errors: string[] }[];
     const caught = results.some((r) => r.broken.some((b) => b.law == m.law && b.kind == m.catches));
     console.log(`mutant ${name}: ${caught ? "CAUGHT" : "SURVIVED"} (expects ${m.law}: ${m.catches})`);
     return caught;
   } finally {
-    writeFileSync(file, was);
-    args.splice(args.indexOf("--fixed"), 2);
+    for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.off(sig, stop);
+    gone();
   }
 }
 
-for (const l of LAWS) console.log(`${l.id}: ${l.statement}\n`);
 const m = option("--mutant");
 if (m) {
   const names = m == "all" ? Object.keys(MUTANTS) : m.split(",");
-  const caught: string[] = [];
-  for (const n of names) if (await mutant(n)) caught.push(n);
+  const caught = names.filter((n) => mutant(n));
   console.log(`\n${caught.length} of ${names.length} mutants caught`);
-  // (The client is built again without the mutant, for whatever runs next.)
-  spawnSync("bun", [join(ROOT, "client/build.ts")], { cwd: ROOT, stdio: "ignore" });
   process.exit(caught.length == names.length ? 0 : 1);
 }
+for (const l of LAWS) console.log(`${l.id}: ${l.statement}\n`);
 const results = await main();
-process.exit(results.some((r) => r.broken.length) ? 1 : 0);
+// (Red when the law breaks, and when the driver failed a step: a step it couldn't run judges nothing.)
+process.exit(results.some((r) => r.broken.length || r.errors.length) ? 1 : 0);

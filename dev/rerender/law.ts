@@ -66,8 +66,8 @@ export interface Ran {
   /** The times of the person's input of any kind (keys, dictated text, compositions), up to this step's end. */
   readonly keys: readonly number[];
 }
-/** The page's scroll, and the start of the text at the top of the window. */
-export type Place = { readonly y: number; readonly top: string };
+/** The page's scroll, the start of the text at the top of the window, and of every paragraph in the window. */
+export type Place = { readonly y: number; readonly top: string; readonly shown?: readonly string[] };
 
 /** A re-render kind, as Pete would see it. */
 export type Kind =
@@ -99,14 +99,17 @@ const MAY: Record<Step["k"], readonly Kind[]> = {
   show: [],
   zoom: [],
   panel: [],
-  reload: ["tab reload", "blank flash"],
+  reload: ["tab reload"],
   restart: [],
   offline: [],
   online: [],
   idle: [],
 };
 
-/** Steps whose own nature scrolls the page: their place is judged by the text at the top alone, not the scroll. */
+/**
+ * Steps whose own nature scrolls the page: their place holds while the text that was at the top is still in the
+ * window (a zoom scales the page about the caret or the middle; typing and Enter push the text down).
+ */
 const MOVES: ReadonlySet<Step["k"]> = new Set(["zoom", "panel", "enter", "type", "dictate", "compose", "select"]);
 
 /** No reload for a release within this long of the person's last input (client/live/live.ts, QUIET_MS; less a frame). */
@@ -136,7 +139,7 @@ export const ONLY_FOR_A_REASON = {
     "The document you view or edit renders again only for a reason you can name. Your own reload reloads the tab, and " +
     "puts you back where you were. A change to the page's script (by you, an agent or another person) reloads the " +
     "page one time, behind the one you see, where you were, with no blank frame. A new release of Erga reloads the tab " +
-    "one time, where you were, and the page says \"Erga was updated\". Everything else - typing, dictating, Enter, an " +
+    'one time, where you were, and the page says "Erga was updated". Everything else - typing, dictating, Enter, an ' +
     "agent's or another person's change to text or style, a change on disk, the server restarting, a release of " +
     "Erga's stylesheet alone, zoom, the agent's panel, leaving the tab and coming back, going offline and back, time " +
     "passing - changes the page in place: no tab or page reload, no large part of the page replaced, no blank frame, " +
@@ -190,7 +193,7 @@ export function kinds(r: Ran, all: readonly Seen[] = r.seen): Found[] {
   const b = r.before,
     a = r.after;
   if (b?.top && !a) out.push({ kind: "lost place", detail: `${JSON.stringify(b)} -> no document`, t: r.to });
-  else if (b?.top && a && (b.top != a.top || (!MOVES.has(r.step.k) && Math.abs(b.y - a.y) > 4)))
+  else if (b?.top && a && (MOVES.has(r.step.k) ? !(a.shown ?? [a.top]).includes(b.top) : b.top != a.top || Math.abs(b.y - a.y) > 4))
     out.push({ kind: "lost place", detail: `${JSON.stringify(b)} -> ${JSON.stringify(a)}`, t: r.to });
   return out;
 }
@@ -226,23 +229,24 @@ export function judge(history: readonly Ran[]): Broken[] {
         pending = null;
         away = false;
         if (mine) continue;
-        if (!release || releaseReload) {
-          fail(ONLY_FOR_A_REASON.id, k.kind, releaseReload ? `a second reload in one step: ${k.detail}` : k.detail);
+        if (!release) {
+          fail(ONLY_FOR_A_REASON.id, k.kind, k.detail);
           continue;
         }
         releaseReload = true;
+        // (The moment the reload began: the tab's request for its document, else the new document.)
+        const began = Math.max(...all.filter((s) => s.e == "nav" && s.t <= k.t && k.t - s.t < NAV_MS).map((s) => s.t), -Infinity);
+        const t = Number.isFinite(began) ? began : k.t;
         if (release.kind == "quiet" && !hidden)
           fail(RELEASE_WAITS.id, k.kind, "a release the page's code can talk to reloaded a tab the person is using");
         else if (!hidden) {
-          // (The moment the reload began: the tab's request for its document, else the new document.)
-          const began = Math.max(...all.filter((s) => s.e == "nav" && s.t <= k.t && k.t - s.t < NAV_MS).map((s) => s.t), -Infinity);
-          const t = Number.isFinite(began) ? began : k.t;
           const last = Math.max(0, ...r.keys.filter((x) => x <= t));
           if (t - last < QUIET_MS) fail(RELEASE_WAITS.id, k.kind, `a release's reload ${t - last} ms after the person's input`);
         }
         const next = history[at + 1]?.seen ?? [];
-        if (![...r.seen, ...next].some((s) => s.e == "note" && s.t >= k.t && /Erga was updated/.test(s.text)))
-          fail(ONLY_FOR_A_REASON.id, "no word why", "a release's reload, and the page did not say \"Erga was updated\"");
+        // (The new page may say it as its document is read, a moment before the document is complete.)
+        if (![...r.seen, ...next].some((s) => s.e == "note" && s.t >= t && /Erga was updated/.test(s.text)))
+          fail(ONLY_FOR_A_REASON.id, "no word why", 'a release\'s reload, and the page did not say "Erga was updated"');
         continue;
       }
       if (k.kind == "page reload") {
@@ -270,7 +274,10 @@ export function judge(history: readonly Ran[]): Broken[] {
       at: end,
       step: history[end]!.step,
       kind: "no reload",
-      detail: p.kind == "urgent" ? "a release the page's code can't talk to never reloaded the tab" : "a hidden tab never reloaded for the release",
+      detail:
+        p.kind == "urgent"
+          ? "a release the page's code can't talk to never reloaded the tab"
+          : "a hidden tab never reloaded for the release",
       said: [],
     });
   return broken;

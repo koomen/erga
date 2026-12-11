@@ -20,7 +20,14 @@ function install(swapNodes: number) {
   const started = () => {
     const nav = (performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined)?.type ?? "?";
     const script = (window as any).__widget;
-    note({ e: "load", where: kind(), nav, path: at(), keep: /[?&]erga-keep=/.test(location.search), ...(typeof script == "number" ? { script } : {}) });
+    note({
+      e: "load",
+      where: kind(),
+      nav,
+      path: at(),
+      keep: /[?&]erga-keep=/.test(location.search),
+      ...(typeof script == "number" ? { script } : {}),
+    });
   };
   if (document.readyState == "loading") document.addEventListener("DOMContentLoaded", started, { once: true });
   else started();
@@ -30,15 +37,18 @@ function install(swapNodes: number) {
     });
     new MutationObserver((list) => {
       for (const r of list)
-        for (const n of r.addedNodes) if ((n as Element).classList?.contains("erga-live-note")) note({ e: "note", text: n.textContent ?? "" });
+        for (const n of r.addedNodes)
+          if ((n as Element).classList?.contains("erga-live-note")) note({ e: "note", text: n.textContent ?? "" });
     }).observe(document, { childList: true, subtree: true });
     // The person leaves the tab and comes back (headless Chromium never hides a tab: the driver says so, as the
     // browser would, with the document's visibility and its event).
-    let hidden = false;
+    // (Kept in the tab across its reloads, as the browser keeps a hidden tab hidden.)
+    let hidden = sessionStorage.getItem("rr:hidden") == "1";
     Object.defineProperty(document, "visibilityState", { get: () => (hidden ? "hidden" : "visible"), configurable: true });
     Object.defineProperty(document, "hidden", { get: () => hidden, configurable: true });
     (window as any).__rrHide = (h: boolean) => {
       hidden = h;
+      sessionStorage.setItem("rr:hidden", h ? "1" : "");
       document.dispatchEvent(new Event("visibilitychange"));
     };
     return;
@@ -147,14 +157,22 @@ export async function docPage(page: Page) {
 }
 
 /** The document page's scroll and the text at the top of the window: what a person sees as "where I was". */
-export async function place(page: Page): Promise<{ y: number; top: string } | null> {
+export async function place(page: Page): Promise<{ y: number; top: string; shown: string[] } | null> {
   const f = await docPage(page);
   return (
     (await f
       ?.evaluate(() => {
         let el: Element | null | undefined = null;
         for (let y = 100; y < 300 && !el; y += 10) el = document.elementFromPoint(innerWidth / 2, y)?.closest("p, h1");
-        return { y: Math.round(scrollY), top: (el?.textContent ?? "").trim().slice(0, 14) };
+        const head = (e: Element | null | undefined) => (e?.textContent ?? "").trim().slice(0, 14);
+        // (Every paragraph in the window: a zoom keeps the place when the one at the top is still in view.)
+        const shown = [...document.querySelectorAll("main p, main h1")]
+          .filter((p) => {
+            const r = p.getBoundingClientRect();
+            return r.bottom > 0 && r.top < innerHeight;
+          })
+          .map(head);
+        return { y: Math.round(scrollY), top: head(el), shown };
       })
       .catch(() => null)) ?? null
   );
