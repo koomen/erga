@@ -12,17 +12,14 @@ test("/d/<id>, /<you>/<id> (keeping the query) and a differently cased owner all
   expect(await p.location(`/${p.login.toUpperCase()}/untitled`)).toBe(`/${p.login}/untitled`);
 });
 
-test("the canonical address is the viewer (the page, Edit, Clone, a way back to Documents), which goes into the editor with ?edit as it loads, naming the host it talks to", async () => {
+test("the canonical address is the viewer (the page, Edit (for a reader Clone), a way back to Documents), which goes into the editor with ?edit as it loads, naming the host it talks to", async () => {
   const p = await person(server());
   const id = await p.make();
   const html = await (await p.get(`/${p.login}/untitled`)).text();
-  for (const want of [
-    '<iframe id="frame" class="erga-view"',
-    `href="/${p.login}/untitled?edit"`,
-    `href="/new?from=${id}"`,
-    'href="/documents"',
-  ])
+  for (const want of ['<iframe id="frame" class="erga-view"', `href="/${p.login}/untitled?edit"`, 'href="/documents"'])
     expect(html, want).toContain(want);
+  // Its owner has the pencil, and no Clone.
+  expect(html).not.toContain(`href="/new?from=${id}"`);
   expect(html).toContain(`<meta name="erga-base" content="/d/${id}">`);
   expect(html).toContain("<title>Untitled</title>");
   expect(html).toMatch(/ergaEditAddress\(\)[^;]*;document\.body\.classList\.add\("erga-editing"\)/);

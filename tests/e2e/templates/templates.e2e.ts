@@ -116,8 +116,10 @@ journey("a new document from the picker", () => {
     expect(await fileOf(await inNewEditor("/documents"))).toBe(template("project"));
   });
 
-  test("the viewer's + opens the picker, in one typeface, with Clone last; Escape closes it; Document makes a blank document and opens it in the editor", async () => {
-    const from = new URL(page.url()).pathname;
+  // Pete: "get rid of the "new document" quick action button. i never use it."
+  test("the viewer's bar has no +; Documents' New, in one typeface, Document makes a blank document and opens it in the editor", async ({
+    tab,
+  }) => {
     await editorReady(page);
     // The template's typefaces come from Erga itself: the new document asks Google for nothing.
     const typefaces = () =>
@@ -147,15 +149,13 @@ journey("a new document from the picker", () => {
     await viewerBack(page);
     // A page without steps has no step controls.
     expect((await bar(page)).shown).toBe(false);
-    await clickIn(".erga-view-buttons .erga-new-btn");
-    // No icons: names and their lines only.
-    expect(await picker()).toEqual({ open: true, rows: [...ROWS, "Clone"], expanded: "New document", icons: false });
+    expect(await page.locator(".erga-view-buttons .erga-new-btn, #erga-new-menu").count()).toBe(0);
+    await openTab(tab, `${s.root}/documents`);
+    await clickIn("header .erga-new-btn");
+    expect(await picker()).toEqual({ open: true, rows: ROWS, expanded: "New document", icons: false });
     await sameTypeface();
-    await page.keyboard.press("Escape");
-    await expect.poll(async () => (await picker()).open).toBe(false);
-    await clickIn(".erga-view-buttons .erga-new-btn");
     await clickIn('.erga-new-menu a[data-template="page"]');
-    const made = await inNewEditor(from);
+    const made = await inNewEditor("/documents");
     expect(await fileOf(made)).toBe(template("doc"));
     await editorReady(page);
     // The Document is empty. It says so in grey to the person who edits, in its title and in its first line, with
@@ -310,9 +310,7 @@ journey("a new document from the picker", () => {
     expect(await inPage<unknown>(page, `ergaEditor.file("none.typ")`)).toBeNull();
   });
 
-  test("signed out, the homepage's + opens the picker, with Clone last, and a template goes to sign-in and comes back to make the document", async ({
-    tab,
-  }) => {
+  test("signed out, the homepage's bar has Clone and no +, and Clone goes to sign-in first", async ({ tab }) => {
     const out = (await fetch(`${s.root}/auth/logout`, { method: "POST", headers: { Origin: s.root }, redirect: "manual" })).headers
       .getSetCookie()
       .map((c) => c.split(";")[0])
@@ -320,13 +318,15 @@ journey("a new document from the picker", () => {
     await page.goto(`${s.root}/auth/logout`);
     await page.waitForURL(`${s.root}/`);
     await openTab(tab, `${s.root}/`);
-    await clickIn(".erga-view-buttons .erga-new-btn");
-    expect(await picker()).toMatchObject({ open: true, rows: [...ROWS, "Clone"] });
-    await sameTypeface();
-    const href = (await page.evaluate(`${ROOT_OF}.querySelector('.erga-new-menu a[data-template="page"]').getAttribute("href")`)) as string;
+    await expect
+      .poll(() => page.evaluate(`!!${ROOT_OF}.querySelector(".erga-view-buttons .erga-clone-button")`) as Promise<boolean>)
+      .toBe(true);
+    expect((await page.evaluate(`!!${ROOT_OF}.querySelector(".erga-new-btn, #erga-new-menu")`)) as boolean).toBe(false);
+    const href = (await page.evaluate(`${ROOT_OF}.querySelector(".erga-clone-button").getAttribute("href")`)) as string;
+    expect(href).toMatch(/^\/new\?from=/);
     const r = await fetch(s.root + href, { redirect: "manual", headers: { Cookie: out } });
     expect(r.status).toBe(302);
-    expect(r.headers.get("location")).toBe(`/auth/sign-in?next=${encodeURIComponent("/new?template=page")}`);
+    expect(r.headers.get("location")).toBe(`/auth/sign-in?next=${encodeURIComponent(href)}`);
   });
 });
 

@@ -8,7 +8,23 @@ import { expect, journey, servers, test, until, type Page } from "../helpers/fix
 import { agentPrompt } from "../../../client/common/agent-prompt";
 import { newToken } from "../helpers/new-token";
 import { runTool, textOf } from "../helpers/tools";
-import { bars, docFrame, docShows, editorUp, GLASS, inDoc, openViewer, site, styled, viewing, where, type Box } from "./viewer";
+import {
+  bars,
+  docFrame,
+  docShows,
+  editorUp,
+  GLASS,
+  inDoc,
+  openViewer,
+  opensRight,
+  recordSlide,
+  slowSlide,
+  site,
+  styled,
+  viewing,
+  where,
+  type Box,
+} from "./viewer";
 import { clickInPage, clickOn, pointerOnPage } from "../helpers/press";
 import { stillAfter } from "./frames";
 import { pagesFetch } from "../helpers/pages-fetch";
@@ -63,17 +79,13 @@ journey("a reader opens a document with several pages", () => {
     await expect.poll(() => styled(page)).toEqual({ h1: "Spring migration", color: "rgb(180, 40, 30)", width: "608px" });
     const view = await bars(page, "view");
     expect(view.glass).toEqual([GLASS, GLASS]);
-    expect(Object.keys(view.parts)).toEqual(["left", "right", "brand", "new", "full", "edit", "agent", "documents", "me"]);
+    // Pete: "get rid of the "new document" quick action button. i never use it."
+    expect(Object.keys(view.parts)).toEqual(["left", "right", "brand", "full", "edit", "agent", "documents", "me"]);
     // The editor's places: 6px and 8px from the sides, 8px from the top, 42px high.
     expect(view.parts.left).toMatchObject({ l: 6, t: 8, b: 50 });
     expect(view.parts.right).toMatchObject({ r: 1192, t: 8, b: 50 });
-    // Clone is the New menu's last item, not a button.
-    expect(
-      await page.evaluate(() => [
-        !!document.querySelector(".erga-clone-button"),
-        document.querySelector(".erga-new-menu a:last-child b")?.textContent,
-      ])
-    ).toEqual([false, "Clone"]);
+    // No +, no New menu; Clone is for someone with no pencil.
+    expect(await page.locator(".erga-new-btn, #erga-new-menu, .erga-clone-button").count()).toBe(0);
     owner = view.parts;
   });
 
@@ -126,8 +138,13 @@ journey("a reader opens a document with several pages", () => {
   });
 
   // A page in a folder asked for its files at the document's root first: a 404 at every render.
-  test("the pencil opens the page shown in the editor, with its folder's stylesheet; the bars stay where they are", async () => {
+  // Pete: "have the "share" and "settings" buttons slide out to the right"
+  test("the pencil opens the page shown in the editor, with its folder's stylesheet; settings, share to its right", async () => {
+    await recordSlide(page);
+    const slow = await slowSlide(page);
     await clickOn(page, ".erga-edit-button");
+    // Mid-slide, a press on Share hits no button.
+    expect(await slow.hit()).toBe("none");
     await expect.poll(async () => `${await where(page)} ${await editorUp(page)}`).toBe(`${doc.path}/blog?edit true`);
     ed = editor(page, { address: doc.address, dir: doc.dir, file: join(doc.dir, "blog/index.html") });
     await ed.loaded();
@@ -135,11 +152,12 @@ journey("a reader opens a document with several pages", () => {
     expect(
       await ed.frame<string[]>(`(() => { const h = ${F}.querySelector("h1"); return [h.textContent, getComputedStyle(h).color]; })()`)
     ).toEqual(["The blog", "rgb(180, 40, 30)"]);
-    // (Share and Document settings open out of the pencil: the bar grows to the left.)
     await expect.poll(async () => (await bars(page, "edit")).parts.left?.l).toBe(6);
+    await expect.poll(() => page.evaluate(() => document.getElementById("edit-group")!.classList.contains("settled"))).toBe(true);
     const edit = await bars(page, "edit");
     expect(edit.glass).toEqual([GLASS, GLASS]);
-    for (const part of ["brand", "edit", "agent", "documents", "me"] as const) expect(edit.parts[part], part).toEqual(owner[part]);
+    for (const part of ["brand", "agent", "documents", "me"] as const) expect(edit.parts[part], part).toEqual(owner[part]);
+    await opensRight(page, edit.parts, owner);
     expect(edit.parts.right.r).toBe(owner.right.r);
     expect([edit.parts.left.t, edit.parts.left.b, edit.parts.right.t, edit.parts.right.b]).toEqual([8, 50, 8, 50]);
   });
@@ -528,7 +546,7 @@ journey("a reader opens a document with several pages", () => {
     await page.goto(`${doc.address}/blog`);
     await expect.poll(async () => (await styled(page))?.h1).toBe("The blog");
     // Quick actions are open by default, and the Erga logo is hidden so the document title gets full width.
-    await expect.poll(() => shown("view")).toEqual(["left", "right", "new", "full", "edit", "agent", "documents", "me"]);
+    await expect.poll(() => shown("view")).toEqual(["left", "right", "full", "edit", "agent", "documents", "me"]);
     await expect
       .poll(
         async () => {
@@ -546,11 +564,11 @@ journey("a reader opens a document with several pages", () => {
     expect((await bars(page, "view")).parts.me, "the avatar stays where it is").toEqual(me);
     await page.mouse.click((me.l + me.r) / 2, (me.t + me.b) / 2);
     expect(await page.evaluate(() => document.querySelector<HTMLElement>(".erga-account-menu")!.hidden)).toBe(true);
-    expect(await shown("view")).toEqual(["left", "right", "new", "full", "edit", "agent", "documents", "me"]);
+    expect(await shown("view")).toEqual(["left", "right", "full", "edit", "agent", "documents", "me"]);
     // ?edit opens the editor as the page loads, with quick actions open and logo hidden.
     await page.goto(`${doc.address}/blog?edit`);
     await expect.poll(async () => `${await where(page)} ${await editorUp(page)}`).toBe(`${doc.path}/blog?edit true`);
-    await expect.poll(() => shown("edit")).toEqual(["left", "right", "new", "full", "edit", "agent", "documents", "me"]);
+    await expect.poll(() => shown("edit")).toEqual(["left", "right", "full", "edit", "settings", "share", "agent", "documents", "me"]);
     const edit = (await bars(page, "edit")).parts;
     expect(edit.brand).toBeUndefined();
     expect(edit.me, "me").toEqual(atRest.me);
@@ -579,7 +597,7 @@ journey("a reader opens a document with several pages", () => {
     expect((await view("reader")).bars, "a reader").toBe(true);
     const reader = await bars(page, "view");
     expect(reader.glass).toEqual([GLASS, GLASS]);
-    expect(Object.keys(reader.parts)).toEqual(["left", "right", "brand", "new", "full", "agent", "documents", "me"]);
+    expect(Object.keys(reader.parts)).toEqual(["left", "right", "brand", "full", "clone", "agent", "documents", "me"]);
     for (const part of ["brand", "agent", "documents", "me"] as const) expect(reader.parts[part], part).toEqual(owner[part]);
     // Signed out, by its share link (where the admin lets that): the breadcrumbs are Erga › the document; the sign-in
     // circle where the avatar is.
@@ -592,7 +610,7 @@ journey("a reader opens a document with several pages", () => {
       await expect.poll(async () => (await styled(page))?.h1).toBe("Field guide");
       const out = await bars(page, "view");
       expect(out.glass).toEqual([GLASS, GLASS]);
-      expect(Object.keys(out.parts)).toEqual(["left", "right", "brand", "new", "full", "agent", "me"]);
+      expect(Object.keys(out.parts)).toEqual(["left", "right", "brand", "full", "clone", "agent", "me"]);
       expect(out.parts.me).toEqual(owner.me);
       expect(out.parts.brand).toEqual(owner.brand);
       expect(

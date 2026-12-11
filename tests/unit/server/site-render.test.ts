@@ -84,7 +84,7 @@ test("a <base> moves where its URLs resolve; a page that isn't HTML can't be ser
   ).rejects.toThrow(/only an HTML page/);
 });
 
-test("the controls: in a declarative shadow root, Edit only when given", () => {
+test("the controls: in a declarative shadow root, Edit when given, else Clone; no New document", () => {
   const prev = assetManifest();
   useAssets(null);
   try {
@@ -93,8 +93,11 @@ test("the controls: in a declarative shadow root, Edit only when given", () => {
     expect(siteHeader({ clone: "/c", edit: null, account: null, here: "/", doc: "abcdefgh" })).toMatch(
       /^<erga-controls data-doc="abcdefgh">/
     );
-    expect(h).toContain('href="/new?from=abcdefgh"');
+    // Someone who may edit has the pencil, and no Clone; anyone else has Clone in its place.
+    expect(h).not.toContain("erga-clone-button");
     expect(h).toContain('href="/ada/home?edit"');
+    expect(siteHeader({ clone: "/new?from=abcdefgh", edit: null, account: null, here: "/" })).toContain('href="/new?from=abcdefgh"');
+    expect(h).not.toContain("erga-new-btn");
     expect(h).toContain('data-erga-account="out"');
     expect(siteHeader({ clone: "/c", edit: null, account: null, here: "/" })).not.toContain("erga-edit-button");
   } finally {

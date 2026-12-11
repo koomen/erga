@@ -1,15 +1,13 @@
-// The New document picker (server/pages/templates.ts, newDocMenu): opens and closes it, once for each page or shadow
-// root with a picker in it. Any + button in it opens it, under the button, including ones added later (the editor's,
-// client/editor.html). Escape, a click elsewhere, or leaving the window closes it; arrow keys move in it.
+// The New document picker (server/pages/templates.ts, newDocMenu), on Documents: its New opens it, under the button.
+// Escape, a click elsewhere, or leaving the window closes it; arrow keys move in it.
 
-export function newDocPicker(root: Document | ShadowRoot): void {
+export function newDocPicker(root: Document): void {
   const menu = root.querySelector<HTMLElement>(".erga-new-menu");
   if (!menu) return;
   let btn: HTMLElement | null = null;
-  // (Only those it shows: Clone shows only in the editor.)
   const items = () => [...menu.querySelectorAll("a")].filter((a) => a.getClientRects().length);
-  // The app's typeface, on a page that hasn't it (the viewer, a published site, signed out): its rules (the menu names them) fetched
-  // as the pointer or focus comes to a + button. A page with them has them as #erga-fonts (server/pages/assets.ts).
+  // The app's typeface, on a page that hasn't it: its rules (the menu names them) fetched
+  // as the pointer or focus comes to New. A page with them has them as #erga-fonts (server/pages/assets.ts).
   const font = () => {
     if (document.getElementById("erga-fonts") || !menu.dataset.fonts) return;
     document.head.append(Object.assign(document.createElement("link"), { rel: "stylesheet", href: menu.dataset.fonts, id: "erga-fonts" }));

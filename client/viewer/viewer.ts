@@ -5,7 +5,6 @@
 import { decodeFromPage } from "../../contracts/page/messages";
 import { isMac } from "../../shared/browser/app-keys";
 import { mountBars } from "../common/bars";
-import { newDocPicker } from "../common/new-doc";
 import type { LlmOp } from "../../contracts/page/llm";
 import { llmFetch } from "../common/page-llm";
 import { watchViewport } from "../../shared/browser/viewport";
@@ -79,7 +78,6 @@ export function mountViewer(): void {
   const config: ViewerConfig = el?.dataset.config ? JSON.parse(el.dataset.config) : {};
   const docId = document.querySelector<HTMLMetaElement>('meta[name="erga-doc"]')?.content ?? "";
 
-  newDocPicker(document);
   watchViewport();
   window.addEventListener("resize", () => {
     // (Until the agent's script has the layout, client/agent/layout.ts; a page without that script, for good.)

@@ -1,11 +1,10 @@
 // A published site's controls (server/sites/render.ts, siteHeader), in the script after their host: it moves the host out of
 // the page's <body> (so nothing the page does to its body moves it), gives the band and the bars the page's background
-// and its tone, and runs the account menu, the New document picker, the bars' buttons (client/common/bars.ts) and the
+// and its tone, and runs the account menu, the bars' buttons (client/common/bars.ts) and the
 // tooltips.
 
 import { mountBars } from "../common/bars";
 import { imgFallback } from "../common/img-fallback";
-import { newDocPicker } from "../common/new-doc";
 import { installQuickSearch, quickLink } from "../common/quick-search";
 
 export default function siteControls(): void {
@@ -82,8 +81,6 @@ export default function siteControls(): void {
     });
     addEventListener("blur", () => show(false));
   }
-  // New document's picker.
-  newDocPicker(root);
   // The bars' buttons: the quick actions on a phone, and Connect an agent.
   mountBars(root, host);
   // Tooltips follow the pointer while it's on a control.

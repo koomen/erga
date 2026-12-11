@@ -859,9 +859,10 @@ journey("pages on Documents and in the viewer; a document with one page, then mo
     expect(await caret()).toBe(true);
   });
 
-  test("New, then Site: a document of two pages, its caret shown, and both pages in the tree", async () => {
+  test("Documents' New, then Site: a document of two pages, its caret shown, and both pages in the tree", async () => {
     const from = await page.evaluate(() => location.pathname);
-    await clickOn(page, "#btn-new");
+    await page.goto(`${s.root}/documents`);
+    await clickOn(page, "header .erga-new-btn");
     await until(() => js(page, `!document.querySelector(".erga-new-menu").hidden`), 5000, "the New menu opens");
     await clickOn(page, '.erga-new-menu a[data-template="project"]');
     await until(

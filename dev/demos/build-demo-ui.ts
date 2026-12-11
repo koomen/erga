@@ -226,7 +226,6 @@ export function extractErgaIcons(root = ROOT): Record<string, string> {
   return {
     wordmark: WORDMARK,
     mark: MARK,
-    new: extractSvg("server/pages/templates.ts", "export const PLUS", root),
     full: extractSvg("server/pages/bars.ts", "export const FULL_BUTTON", root),
     share: shareSvg,
     settings: settingsSvg,
@@ -439,9 +438,8 @@ export function generateDemoUiScript(root = ROOT): { code: string; hash: string 
   function quickBar(opts) {
     var o = opts || {};
     var editing = !!o.editing;
-    var list = Array.isArray(o.actions) ? o.actions : ["new", "full", "edit", "agentShare", "docs"];
+    var list = Array.isArray(o.actions) ? o.actions : ["full", "edit", "agentShare", "docs"];
     var btnHtml = function (name) {
-      if (name === "new") return '<button type="button" class="erga-view-button icon-btn erga-new-btn" id="btn-new" aria-label="New document" data-tip="New document" aria-haspopup="menu" aria-expanded="false">' + DATA.icons.new + "</button>";
       if (name === "full") return '<button type="button" class="erga-view-button icon-btn erga-full-button" id="btn-full" aria-label="Full screen" data-tip="Full screen">' + DATA.icons.full + "</button>";
       if (name === "edit") return '<a href="#edit" class="erga-view-button icon-btn erga-edit-button" id="btn-edit" aria-label="Edit" aria-pressed="' + (editing ? "true" : "false") + '" data-tip="Edit  ⌘⇧E">' + DATA.icons.edit + "</a>";
       if (name === "agentShare") return '<button type="button" class="erga-view-button icon-btn erga-agent-share" id="btn-agent-share" aria-label="Connect an agent" data-tip="Connect an agent">' + DATA.icons.agentShare + "</button>";
@@ -451,14 +449,14 @@ export function generateDemoUiScript(root = ROOT): { code: string; hash: string 
     };
     var editGroup = editing
       ? '<div class="edit-group settled" id="edit-group"><div class="edit-group-inner">' +
-        '<button type="button" class="icon-btn" id="btn-share" aria-label="Share this page" data-tip="Share">' + DATA.icons.share + "</button>" +
         '<button type="button" class="icon-btn" id="btn-settings" aria-label="Document settings" data-tip="Document settings">' + DATA.icons.settings + "</button>" +
+        '<button type="button" class="icon-btn" id="btn-share" aria-label="Share this page" data-tip="Share">' + DATA.icons.share + "</button>" +
         "</div></div>"
       : "";
     var actions = "";
     for (var i = 0; i < list.length; i++) {
-      if (list[i] === "edit" && editGroup) actions += editGroup;
       actions += btnHtml(list[i]);
+      if (list[i] === "edit" && editGroup) actions += editGroup;
     }
     var saveState = o.saveState || (editing ? "gone" : null);
     var saveHtml = saveState

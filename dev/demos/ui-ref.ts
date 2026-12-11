@@ -161,7 +161,6 @@ export function buildLiveReferenceDoc(comp: DemoScanComponent, port: number): { 
       hasEditGroup: boolean;
     };
     const btnHtml = (name: string) => {
-      if (name == "new") return `<button type="button" class="erga-view-button icon-btn erga-new-btn" id="btn-new">${icons.new}</button>`;
       if (name == "full")
         return `<button type="button" class="erga-view-button icon-btn erga-full-button" id="btn-full">${icons.full}</button>`;
       if (name == "edit")
@@ -174,12 +173,12 @@ export function buildLiveReferenceDoc(comp: DemoScanComponent, port: number): { 
       return "";
     };
     const editGroup = p.hasEditGroup
-      ? `<div class="edit-group settled" id="edit-group"><div class="edit-group-inner"><button type="button" class="icon-btn" id="btn-share">${icons.share}</button><button type="button" class="icon-btn" id="btn-settings">${icons.settings}</button></div></div>`
+      ? `<div class="edit-group settled" id="edit-group"><div class="edit-group-inner"><button type="button" class="icon-btn" id="btn-settings">${icons.settings}</button><button type="button" class="icon-btn" id="btn-share">${icons.share}</button></div></div>`
       : "";
     let acts = "";
     for (const a of p.actions) {
-      if (a == "edit" && editGroup) acts += editGroup;
       acts += btnHtml(a);
+      if (a == "edit" && editGroup) acts += editGroup;
     }
     const corner = !p.hasAccount
       ? ""

@@ -158,7 +158,7 @@ defineOracle<RenderPlan, RenderPlan, null>({
   law: {
     id: "site-render-invariants",
     statement:
-      "renderSite rewrites relative snapshot assets (attributes, srcset, CSS, <base>) to /_home-files/<gen>/ while preserving empty/external/root/fragment/data/malformed/_redirects URLs, injects viewport/site-llm/title (even when <body> starts at index 0), rejects non-HTML/missing index, and withToken/withBand/withLlm/withControls/siteHeader preserve structure safely.",
+      "renderSite rewrites relative snapshot assets (attributes, srcset, CSS, <base>) to /_home-files/<gen>/ while preserving empty/external/root/fragment/data/malformed/_redirects URLs, injects viewport/site-llm/title (even when <body> starts at index 0), rejects non-HTML/missing index, and withToken/withBand/withLlm/withControls/siteHeader preserve structure safely (siteHeader: Edit for an editor, else Clone in its place, never New document).",
     authority: "server/sites/render.ts",
   },
   arbitrary: Arbitrary.schema(RenderPlanSchema),
@@ -322,6 +322,12 @@ defineOracle<RenderPlan, RenderPlan, null>({
             ctrl2.endsWith(hdr2) &&
             !hdr2.includes("erga-edit-button") &&
             !hdr2.includes("data-doc=") &&
+            // Clone only in the pencil's place (someone who can't edit); no New document (+) on either.
+            !hdr1.includes("erga-clone-button") &&
+            hdr2.includes('class="erga-view-button erga-clone-button"') &&
+            hdr2.includes('href="/new"') &&
+            !hdr1.includes("erga-new-btn") &&
+            !hdr2.includes("erga-new-btn") &&
             banded.includes(BAND);
           const bErr = ok ? await checkRenderBoundaries() : null;
           out = { ok: ok && bErr === null, detail: bErr ?? (ok ? "ok" : "withLlm/withControls/siteHeader failed") };

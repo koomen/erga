@@ -8,7 +8,8 @@
 // with Try again, what was shown staying; the versions' in their section.
 //
 // Readers always see the document as it is now. No line of help anywhere: what needs a word has a hover tip
-// (data-tip, which tip() sets). It holds, top to bottom:
+// (data-tip, which tip() sets). Beside its title, for anyone who may edit it, Clone this document: their own copy
+// (/new?from=<id>, as a reader's Clone in the bar: server/pages/bars.ts). It holds, top to bottom:
 //   - Page details: the page shown now, with its icon, title and description, and Edit, which opens its details
 //     (client/pages/page-head.ts: its title, description, icon and link picture, in its <head>).
 //   - Sharing, for anyone who may edit it: whether its editors may share it with others (editors_share). The owner's
@@ -176,7 +177,10 @@ span.ds-page-icon { background: color-mix(in srgb, var(--chrome) 35%, transparen
 .ds-llm-model:focus-visible { outline: 2px solid var(--caret); outline-offset: 1px; }
 .ds-llm-model:disabled { opacity: 0.55; cursor: default; }
 .ds-llm-model[hidden] { display: none; }
-${PUBLISHING_CSS}.ds-btn { flex: none; font: 600 12.5px var(--font-text); border-radius: 7px; padding: 6px 11px; cursor: pointer; border: 1px solid var(--panel-border); background: var(--bg); color: var(--fg); white-space: nowrap; }
+${PUBLISHING_CSS}.ds-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ds-head > a.ds-btn { margin: 4px 16px -4px 0; text-decoration: none; }
+.ds-head > [hidden] { display: none; }
+.ds-btn { flex: none; font: 600 12.5px var(--font-text); border-radius: 7px; padding: 6px 11px; cursor: pointer; border: 1px solid var(--panel-border); background: var(--bg); color: var(--fg); white-space: nowrap; }
 .ds-btn:hover { border-color: color-mix(in srgb, var(--chrome) 45%, var(--panel-border)); }
 .ds-btn:focus-visible { outline: 2px solid var(--caret); outline-offset: 1px; }
 .ds-btn[aria-disabled="true"] { color: var(--chrome); cursor: default; }
@@ -219,7 +223,7 @@ function mount(host: SettingsHost): Settings {
   pop.setAttribute("role", "dialog");
   pop.setAttribute("aria-labelledby", "ds-title");
   pop.innerHTML = `<div class="ds-sheet-grip" aria-hidden="true"></div>
-    <h2 id="ds-title">Document settings</h2>
+    <div class="ds-head"><h2 id="ds-title">Document settings</h2><a class="ds-btn" id="ds-clone-link" hidden href="/new?from=${encodeURIComponent(host.docId)}${host.query ? `&${host.query.slice(1)}` : ""}">Clone this document</a></div>
     <p class="ds-error" id="ds-doc-error" role="alert" hidden><span id="ds-doc-error-text"></span> <button type="button" class="ds-quiet" id="ds-doc-retry">Try again</button></p>
     <section class="ds-page" id="ds-page" hidden aria-labelledby="ds-page-title">
       <h3 id="ds-page-title">Page details</h3>
@@ -387,6 +391,7 @@ ${PUBLISHING_HTML}    <section class="ds-history" aria-labelledby="ds-history-ti
     renderPub();
     renderAgent();
     renderPage();
+    $("ds-clone-link").hidden = !d.canEdit;
     if (vstate.data) render();
     loadAround();
   }

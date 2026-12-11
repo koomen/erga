@@ -453,8 +453,7 @@ async function scanDemoComponents(page: Page, scheme: "light" | "dark"): Promise
         for (const b of el.querySelectorAll<HTMLElement>(".erga-view-button, .icon-btn")) {
           const br = b.getBoundingClientRect();
           if (getComputedStyle(b).display == "none" || br.width < 1) continue;
-          if (b.classList.contains("erga-new-btn") || b.id == "btn-new") actions.push("new");
-          else if (b.classList.contains("erga-full-button") || b.id == "btn-full") actions.push("full");
+          if (b.classList.contains("erga-full-button") || b.id == "btn-full") actions.push("full");
           else if (b.classList.contains("erga-edit-button") || b.id == "btn-edit") actions.push("edit");
           else if (b.classList.contains("erga-agent-share") || b.id == "btn-agent-share") actions.push("agentShare");
           else if (b.classList.contains("erga-documents-button") || b.id == "btn-documents") actions.push("docs");

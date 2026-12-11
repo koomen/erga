@@ -12,12 +12,12 @@ import { headUrl, tabTitle, type PageHead } from "../../shared/page-head.ts";
 import type { Session } from "../platform.ts";
 import { asset, assetScripts, editorShell, styleTag } from "./assets.ts";
 import { inlineCall, inlineFunction, inlineScript, inlineStyle } from "./inline.ts";
-import { crumbsFont, link } from "./chrome.ts";
+import { crumbsFont } from "./chrome.ts";
 import { barsHtml, BARS_STYLE } from "./bars.ts";
 import { agentPanel } from "./agent.ts";
 import { esc } from "../../shared/html.ts";
 import { EDITOR_ALLOW, PAGE_ALLOW, PAGE_SANDBOX } from "./reader.ts";
-import { NEW_DOC_STYLE, newDocMenu } from "./templates.ts";
+import { NEW_DOC_STYLE } from "./templates.ts";
 import { scratchSave } from "./scratch.ts";
 
 /** The viewer's pencil (Edit, the editor at `href`), blue while editing: also a published site's. */
@@ -168,6 +168,7 @@ ${o.meta}<script>${framesScript(o.pages)}</script>${backdrop}${crumbsFont(sessio
     tree: !!o.tree,
     full: true,
     edit: o.edit,
+    clone: o.clone,
     corner: o.corner,
     editor: o.editable,
   });
@@ -191,7 +192,7 @@ ${o.meta}<script>${framesScript(o.pages)}</script>${backdrop}${crumbsFont(sessio
   // The bars' sheets come before the bars. After them, a slow page painted the bars without them first, and their own
   // transitions then moved the bars into place (the buttons' bar from 14px to 8px from the edge, your avatar by 2px).
   const after = `
-${editing ? "" : opening + editingBody}${VIEW_STYLE}${NEW_DOC_STYLE}${BARS_STYLE}${bars}${o.editable ? RESTORE_BARS : ""}${o.agent ? agentPanel(session) : ""}${o.scratch ? scratchSave(o.docId, o.scratch.hours) : ""}${newDocMenu((path) => link(path, session), o.clone)}${ZOOM_PARTS}${o.live ? `<meta name="erga-ver" content="${esc(o.live)}">` : ""}${viewerScript}
+${editing ? "" : opening + editingBody}${VIEW_STYLE}${NEW_DOC_STYLE}${BARS_STYLE}${bars}${o.editable ? RESTORE_BARS : ""}${o.agent ? agentPanel(session) : ""}${o.scratch ? scratchSave(o.docId, o.scratch.hours) : ""}${ZOOM_PARTS}${o.live ? `<meta name="erga-ver" content="${esc(o.live)}">` : ""}${viewerScript}
 `;
   return { before, after };
 }

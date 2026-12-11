@@ -501,16 +501,9 @@ journey("the panels and the bars over a page", () => {
   });
 
   test("phone: quick actions open by default, Erga logo hidden for wider title; avatar toggles only account menu; page tap closes cards only", async () => {
-    const allActions = expect.arrayContaining([
-      "btn-new",
-      "btn-full",
-      "btn-settings",
-      "btn-edit",
-      "btn-agent-share",
-      "btn-documents",
-      "me",
-    ]);
+    const allActions = expect.arrayContaining(["btn-full", "btn-settings", "btn-edit", "btn-agent-share", "btn-documents", "me"]);
     await soon(async () => (await look()).shown).toEqual(allActions);
+    expect((await look()).shown).not.toContain("btn-new");
     await soon(async () => {
       const l = await look();
       return {

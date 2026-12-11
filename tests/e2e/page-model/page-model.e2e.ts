@@ -62,6 +62,12 @@ journey("a document's page calls the model: its owner, the admin's limits, then 
     await expect.poll(() => page.evaluate(() => document.body.classList.contains("erga-editor-ready"))).toBe(true);
     await clickOn(page, "#btn-settings");
     await page.locator("#ds-llm-on").waitFor();
+    // For anyone who may edit: Clone this document, as a reader's Clone in the bar (the bars have no New menu).
+    await expect.poll(() => page.locator("#ds-clone-link").isVisible()).toBe(true);
+    expect(await page.locator("#ds-clone-link").evaluate((a) => [a.textContent, a.getAttribute("href")])).toEqual([
+      "Clone this document",
+      `/new?from=${doc.id}`,
+    ]);
     expect(await page.locator("#ds-llm-on").isChecked()).toBe(false);
     expect((await page.locator("#ds-llm").innerText()).trim()).toBe("Viewers have access to the Document LLM API");
     expect(await page.locator("#ds-llm-model").inputValue()).toBe("haiku");

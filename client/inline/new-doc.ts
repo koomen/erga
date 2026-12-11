@@ -1,4 +1,4 @@
-// The New document picker on a page (server/pages/viewer.ts): client/common/new-doc.ts.
+// The New document picker on Documents (server/pages/documents.ts): client/common/new-doc.ts.
 
 import { newDocPicker } from "../common/new-doc";
 

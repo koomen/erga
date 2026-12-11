@@ -38,15 +38,18 @@ html.erga-full #frame { position: fixed !important; inset: 0 !important; z-index
 #erga-editor { opacity: 0; transition: opacity 200ms ease; }
 body.erga-editing.erga-editor-ready #erga-editor { opacity: 1; transition: none; }
 /* Each bar is one, viewing and editing. The editor's own parts of them (server/pages/bars.ts) are out of sight
-   until someone edits: its page actions open out of the pencil (the group's column goes from nothing to its width, and
-   its actions fade over their last 14px at the pencil's edge; moving, it clips sideways only, so tooltips below still
+   until someone edits: its page actions open out of the pencil, to its right (the group's column goes from nothing to its
+   width, its actions held to its right edge so they come out from under the pencil, and fade over their first 14px at the
+   pencil's edge; moving, it clips sideways only, so tooltips below still
    show; open and at rest, .settled, nothing clips), the others here fade in at the far left, and your avatar is the
    editor's (#me) in the place of the page's. Leaving, editBoot holds them while they go (erga-closing). */
-.edit-group { display: grid; grid-template-columns: 0fr; margin-left: -2px; transition: grid-template-columns 420ms cubic-bezier(0.45, 0, 0.15, 1), margin 420ms cubic-bezier(0.45, 0, 0.15, 1); }
-body.erga-editing.erga-editor-ready:not(.erga-closing) .edit-group { grid-template-columns: 1fr; margin-left: 0; }
-.edit-group-inner { display: flex; align-items: center; gap: 2px; min-width: 0; }
+.edit-group { display: grid; grid-template-columns: 0fr; margin-right: -2px; transition: grid-template-columns 420ms cubic-bezier(0.45, 0, 0.15, 1), margin 420ms cubic-bezier(0.45, 0, 0.15, 1); }
+body.erga-editing.erga-editor-ready:not(.erga-closing) .edit-group { grid-template-columns: 1fr; margin-right: 0; }
+.edit-group-inner { display: flex; justify-content: flex-end; align-items: center; gap: 2px; min-width: 0; }
 .edit-group-inner > * { flex-shrink: 0; }
-.edit-group:not(.settled) .edit-group-inner { overflow-x: clip; -webkit-mask-image: linear-gradient(to left, transparent, #000 14px); mask-image: linear-gradient(to left, transparent, #000 14px); }
+/* While they move (420 ms) they take no press: the pencil glides left and Share comes to where it was, under the pointer that
+   pressed it, so a double press would open Share. */
+.edit-group:not(.settled) .edit-group-inner { pointer-events: none; overflow-x: clip; -webkit-mask-image: linear-gradient(to right, transparent, #000 14px); mask-image: linear-gradient(to right, transparent, #000 14px); }
 .erga-view-buttons .people { position: absolute; right: calc(100% + 32px); top: 0; bottom: 0; display: flex; align-items: center; transition: opacity 420ms cubic-bezier(0.45, 0, 0.15, 1); }
 .people:empty { display: none; }
 /* The save mark (client/inline/bars.css) is the editor's: between the others and the bar, only while someone edits. It
