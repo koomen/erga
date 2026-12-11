@@ -148,6 +148,9 @@ export function asksModel(h: Asks) {
         ? by.answer >= 500 || ((by.answer == 400 || by.answer == 404) && by.to != "page")
         : by.answer == "TypeError";
     if (failed) asks.push({ at, strong: true });
+    // (A 404 of an API is asked again MISS_MS later, as the person; this one's answer is the same, so the page asks the
+    // server once more, as refused: a release that rolled out meanwhile is found then.)
+    if (by.answer == 404 && by.to != "page") asks.push({ at: at + MISS_MS, strong: true });
     signedOut = by.answer == 401 && by.to != "elsewhere" && !by.token && !by.omit && h.signedIn;
     gave = typeof by.answer == "number" ? "the answer" : "the error";
   }
@@ -645,6 +648,16 @@ export const asksFixed = named<Asks>("asks", [
     failed ? RELOADS : [],
     asks(request({ to, as, answer }), { main: true }),
   ]),
+  // (The gate of 2026-12-11, seed -3140937408956687: the release rolls out between the 404 and its ask again.)
+  [
+    "a-404-asked-again-finds-the-release-that-rolled-out-meanwhile",
+    ["live:asked-and-restyled"],
+    asks(
+      request({ to: "elsewhere", as: "url", answer: 404 }),
+      { style: true, version: false },
+      { meta: false, signedIn: false, answers: "old first", file: "comes in part" }
+    ),
+  ],
   ["a-failed-request-asks-for-the-page-too", RELOADS, asks(request({ answer: 502 }), { page: true, version: false })],
   ["a-request-with-no-answer-asks-for-the-page-too", RELOADS, asks(request({ answer: "TypeError" }), { page: true, version: false })],
   ["a-page-that-names-no-inline-code-is-not-asked-for", [], asks(request({ answer: 502 }), { page: true }, { meta: false })],
