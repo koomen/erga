@@ -14,6 +14,7 @@
 // every law that does by a fixed case (`killers`), which shows the laws with no catch of their own, and apart the laws
 // that caught it only by a random history (`byChance`: another run may not).
 
+import { progressLine } from "./gaps-progress";
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { createRequire } from "node:module";
 import { availableParallelism, loadavg } from "node:os";
@@ -979,6 +980,7 @@ async function runCoordinator(): Promise<void> {
     let loadTested = 0;
     const baseWorker = new PersistentWorker(planPath, oraclePath, targetFilter, { ...idEnv, ERGA_GAPS_BASELINE: "1" });
     const pool: PersistentWorker[] = [baseWorker];
+    let progressTimer: ReturnType<typeof setInterval> | undefined;
     try {
       const baseline = await baseWorker.nextMessage(Math.max(timeoutMs, 30_000));
       const baselineMs = Math.max(500, Math.round((performance.now() - tBase) / 2));
@@ -1002,6 +1004,17 @@ async function runCoordinator(): Promise<void> {
           (a, b) =>
             Number(fullSet.has(b)) - Number(fullSet.has(a)) || (siteToCases[b]?.length ?? 0) - (siteToCases[a]?.length ?? 0) || a - b
         );
+      const known = new Set(allSites.map((s) => s.id));
+      const loadIds = ((baseline.json.loadSites ?? []) as number[]).filter((id) => known.has(id) && !hitSet.has(id));
+      // A long run says how far it is, each minute (stderr, and the file `progress` in its folder).
+      const tRun = performance.now();
+      const said = () => {
+        const done = [...results.values()].filter((r) => r.status != "uncovered").length;
+        const line = progressLine(done, hitIds.length + loadIds.length, performance.now() - tRun);
+        writeFileSync(join(tmpDir, "progress"), `${line}\n`);
+        console.error(`NOTE  ${line} (${tmpDir}/progress)`);
+      };
+      progressTimer = setInterval(said, 60_000);
       const singleTimeoutMs = Math.min(timeoutMs, Math.max(5_000, baselineMs * 4));
       const workerCount = Math.min(jobs, Math.max(1, hitIds.length));
       // Close the baseline worker so every mutant worker starts with clean, identical module state.
@@ -1088,8 +1101,6 @@ async function runCoordinator(): Promise<void> {
 
       // Sites that run only while the files load: one process each, the fault in place from the start. A process that
       // cannot load the oracle with the fault in it has caught the fault.
-      const known = new Set(allSites.map((s) => s.id));
-      const loadIds = ((baseline.json.loadSites ?? []) as number[]).filter((id) => known.has(id) && !hitSet.has(id));
       let loadCursor = 0;
       const drainLoad = async () => {
         for (;;) {
@@ -1117,6 +1128,7 @@ async function runCoordinator(): Promise<void> {
       await Promise.all(Array.from({ length: Math.min(jobs, loadIds.length) }, drainLoad));
       loadTested = loadIds.length;
     } finally {
+      clearInterval(progressTimer);
       for (const w of pool) w.close();
     }
 
