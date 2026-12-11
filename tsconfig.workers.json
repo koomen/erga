@@ -21,6 +21,7 @@
     // Tests of Worker files: bun:test's types alone, with the Workers' own.
     "node_modules/bun-types/test.d.ts",
     "tests/unit/worker/r2-blobs.test.ts",
+    "tests/unit/worker/release-files.test.ts",
     "tests/unit/worker/render-browser.test.ts",
     "tests/unit/worker/voice-relay.test.ts"
   ]

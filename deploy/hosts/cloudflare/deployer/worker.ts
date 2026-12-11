@@ -38,6 +38,7 @@
 
 import { bindingsProblem } from "./bindings";
 import { type D1, statementsOf } from "./d1-binding";
+import { keepThroughBinding } from "./release-files";
 import { type Health, startWait, stepWait, type WaitState } from "./health-wait";
 import { megabytes } from "../../../deployer/large";
 import type { Release, ReleaseIndex } from "../../../deployer/release-format";
@@ -424,7 +425,11 @@ async function deploy(c: Run, sha: string, log: (line: string) => void, auto = f
     `Set up the database's tables: done, ${applied.length ? `applied ${applied.join(", ")}` : "already up to date"}; restore point: ${before ? `version ${before}` : "no version"}, the database at ${new Date(at).toISOString()}`
   );
   const assetsJwt = await uploadFiles(c, files);
-  log(`Upload the editor's files: done, ${Object.keys(files).length} files`);
+  // And into the database, for the version that answers while this one rolls out (release-files.ts).
+  log(
+    `Upload the editor's files: done, ${Object.keys(files).length}; ${await keepThroughBinding(c.env.DB, files, c.io.now())} new in the database`
+  );
+
   // From here the instance may run the release: the store knows where to go back to, also for the run after a run that stopped.
   const upload = `${release.version}-${c.io.now()}`;
   const job = c.state.job!;

@@ -30,6 +30,7 @@ import { agentSettingsFrom } from "../agents/models";
 import { voiceSocket } from "./voice";
 import { documentOf } from "./objects/document-stub";
 import { blobsOf } from "./blobs";
+import { assetsOf } from "./release-files";
 import { kvCache, type EdgeCache } from "./kv-cache";
 import { BLOB_HEADER, serveBlob } from "../document/store/blobs";
 import { isLocal } from "../shared/http";
@@ -184,7 +185,7 @@ export const platform = (env: Env, ctx?: ExecutionContext): Platform => {
     sessionOf: (request) => sessionOf(p, request),
     templates: TEMPLATES,
     landing: LANDING,
-    assets: (request) => env.ASSETS.fetch(request),
+    assets: (request) => assetsOf(env, request),
     blobs: () => blobsOf(env, { cache: edgeCache(env), background: p.edge.background }) ?? null,
     dev: (url) => isDev(env, url),
     // Locally (vite dev) each document's page runs on <id>-<owner>.localhost, which browsers send to this machine.
