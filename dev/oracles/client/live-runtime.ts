@@ -3,7 +3,7 @@
 //   - asks (./live-asks-histories.ts): when the page asks the server about its code, and what it does with the
 //     answer: nothing, a new stylesheet in place, or a reload.
 //   - said (./live-asks-histories.ts): the note in the corner while a connection is down or the person is signed out.
-//   - moment (./live-kept-histories.ts): when the reload comes: not while the person types, points or composes, not
+//   - moment (./live-moment-histories.ts): when the reload comes: not while the person types, points or composes, not
 //     while a script holds it back, and only after what they wrote was sent.
 //   - kept (./live-kept-histories.ts): what the page that goes keeps (fields, scroll, focus, what scripts ask it to
 //     keep) and what the page that comes puts back, never over what the person did since.
@@ -71,17 +71,8 @@ import {
   SaidSchema,
 } from "./live-asks-histories.ts";
 import { FakeDetailsElement, FakeInputElement, FakeSelectElement, FakeTextAreaElement, withLiveEnv } from "./live-dom-harness.ts";
-import {
-  keptDrive,
-  keptFixed,
-  keptModel,
-  KeptSchema,
-  keptStates,
-  momentDrive,
-  momentFixed,
-  momentModel,
-  MomentSchema,
-} from "./live-kept-histories.ts";
+import { keptDrive, keptFixed, keptModel, KeptSchema, keptStates } from "./live-kept-histories.ts";
+import { momentDrive, momentFixed, momentModel, MomentSchema } from "./live-moment-histories.ts";
 
 const jsonRes = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
@@ -89,7 +80,7 @@ const jsonRes = (body: unknown, status = 200, headers: Record<string, string> = 
 // ================================================================ 2. Release check, restyle, safe reload, keepAll & savePage/restorePage
 
 const ReloadCaseSchema = Schema.Literals(["restyle-poll-visibility", "blockers-flush-loop-keep", "save-restore-security"]);
-// A history is one of three scripts (below), or one with a model of its own: ./live-asks-histories.ts, ./live-kept-histories.ts.
+// A history is one of three scripts (below), or one with a model of its own: ./live-asks-histories.ts, ./live-moment-histories.ts, ./live-kept-histories.ts.
 const ReloadHistorySchema = Schema.Union([
   Schema.Struct({ kind: ReloadCaseSchema, flag: Schema.Boolean }),
   AsksSchema,
