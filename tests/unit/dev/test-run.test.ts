@@ -313,11 +313,21 @@ test("time-limit-only failures are not cached and can run again, while telemetry
 test("--rerun clears a cached failed tree, logs the rerun, and never re-runs a passed tree", async () => {
   const w = world();
   const flakyOut = "== browser tests: FAILED (20 s)\nTest timeout of 30000ms exceeded\nFAILED (20 s)\n";
-  const flaky: Suite = (_, log) => (writeFileSync(log, flakyOut), REPORT);
+  /** Where the browser tests put a failure's screen, in the folder that the run takes away at its end. */
+  const screen = ".e2e/artifacts/web/a-journey/default/attempt-0/failure/screen.txt";
+  const flaky: Suite = (at, log) => {
+    mkdirSync(dirname(join(at, screen)), { recursive: true });
+    writeFileSync(join(at, screen), "button Cancel [focused]");
+    writeFileSync(log, flakyOut);
+    return REPORT;
+  };
   const base = { dir: w.dir, clone: w.clone, tree: w.tree, what: "feature", branch: "feature" };
 
   const first = await testRun({ ...base, log: () => {}, suite: flaky });
   expect(first.state).toBe("failed");
+  // The failure's screens stay beside its log: the run's folder goes (2026-12-11: a gate's log named a screen.txt that was gone).
+  const kept = (s: string) => readFileSync(join(first.log!.replace(/\.log$/, s), screen.replace(".e2e/artifacts/", "")), "utf8");
+  expect(kept("-artifacts")).toBe("button Cancel [focused]");
   expect(existsSync(runPath(w.dir, w.tree))).toBe(true);
 
   // Without --rerun, the cached failure is returned.
@@ -333,6 +343,7 @@ test("--rerun clears a cached failed tree, logs the rerun, and never re-runs a p
   expect(said.some((l) => l.includes("--rerun; previous failure logged"))).toBe(true);
   // The failed run's log stays, beside the rerun's (2026-12-11: two reruns wrote over the only text of a flaky failure).
   expect(readFileSync(first.log!.replace(/\.log$/, "-failed.log"), "utf8")).toBe(flakyOut);
+  expect(kept("-failed-artifacts")).toBe("button Cancel [focused]");
 
   // A passed tree never re-runs, even with --rerun.
   expect((await testRun({ ...base, rerun: true, log: () => {}, suite: p })).state).toBe("passed");
