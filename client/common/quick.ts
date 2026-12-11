@@ -94,6 +94,10 @@ export function mountQuick(o: {
   };
   // (A class on the body, as the agent's panel opens, at once: it comes before the frame paints.)
   new MutationObserver(update).observe(body, { attributes: true, attributeFilter: ["class"] });
+  // (The last crumb, as it shows, goes or takes another name (client/viewer/nav.ts), at once too: a frame later, the
+  // document's crumb kept its room for that frame, and on a phone the page's name showed a few letters in, then moved.)
+  const sub = o.nav.querySelector(".erga-sub");
+  if (sub) new MutationObserver(update).observe(sub, { attributeFilter: ["hidden"], childList: true, subtree: true, characterData: true });
   new ResizeObserver(navRoom).observe(o.bar);
   new ResizeObserver(navRoom).observe(o.nav);
   if (o.stack) new ResizeObserver(navRoom).observe(o.stack);

@@ -70,6 +70,8 @@ places of the pane, the document and the breadcrumbs' bar on every frame, a load
 (0.75 s alone). The second comes from D1 (11), which took 8.9 s of its 12 in a whole run on a busy machine.
 G2's budget is 18.5 since its step for agent save checks, flicker hold, and runtime problem routing (2026-12-08): it
 waits out the real 3 s hold for a persistent syntax breakage in the browser and bridge (~4 s alone).
+V3's budget is 6 since its step for a page's name on a phone (0.3 to 0.5 s: a page load, its pages, a load of the
+tab): from E1 (15, 13.3 s in the gate's run of 2026-12-11).
 V3's budget of 3.5 (2026-12-08) is for two journeys that V1 held, moved when reader.e2e.ts reached the size limit: the
 editor's on and off in the tab's history (1.7 s alone: a page load of its own, the editor, then Back and Forward, each
 a load of the frame) and the band (1.5 s alone). It comes from V1 (8: 7.3 to 7.4 s alone without them), R1 (10: 8.8 to
@@ -99,7 +101,7 @@ The rules:
 
 | Id | Journey file | The risk it covers | Budget (s) |
 |---|---|---|---|
-| E1 | `tests/e2e/editor/typing.e2e.ts` | Typed or dictated text is lost (a release reloads the tab mid-sentence), lands in the wrong place, or the page, the source and the file on disk differ. Undo does not give the text back. After keys, the page is not the page that its file renders, in elements, boxes or pixels (one seed; many: tests/e2e/live/keys.e2e.ts, by name). | 15 |
+| E1 | `tests/e2e/editor/typing.e2e.ts` | Typed or dictated text is lost (a release reloads the tab mid-sentence), lands in the wrong place, or the page, the source and the file on disk differ. Undo does not give the text back. After keys, the page is not the page that its file renders, in elements, boxes or pixels (one seed; many: tests/e2e/live/keys.e2e.ts, by name). || 14.5 |
 | E2 | `tests/e2e/editor/lists.e2e.ts` | A list breaks under Enter, Tab, Shift+Tab or Backspace; the focus leaves the editor on Tab. On a phone, which has no Tab and no ⌘Z, an item cannot be nested or an edit undone. | 5 |
 | E3 | `tests/e2e/editor/caret.e2e.ts` | The caret is drawn in the wrong place or skips text; a selection by keys or mouse takes the wrong range. | 16 |
 | E4 | `tests/e2e/editor/clipboard.e2e.ts` | A paste brings styles or scripts in, or loses the formatting (a spreadsheet's cells come as loose lines); a copy leaves Erga broken outside. | 3.5 |
@@ -117,7 +119,7 @@ The rules:
 | G2 | `tests/e2e/agent/tools.e2e.ts` | An agent tool edits the wrong file, shows a wrong picture, or works on a document it may not open. A broken code save is not checked, a flicker fixed within the hold alarms the person or agent, or a persistent runtime problem does not reach the agent that caused it. | 20 |
 | V1 | `tests/e2e/viewer/reader.e2e.ts` | A reader gets a blank or wrong page, links leave the viewer. Connect an agent copies no prompt, or its token reaches more than the document open. | 13.5 |
 | V2 | `tests/e2e/viewer/live.e2e.ts` | A reader sees an old page; the page's scripts run twice; a page that loads again shows its start, or loses its view. Viewing, the agent pane has no grip, or the bars come behind it; its width is not kept. | 8.5 |
-| V3 | `tests/e2e/viewer/reader-history.e2e.ts` | The pencil or ⌘⇧E adds an entry to the tab's history, so one Back does not leave the page, or Forward does not come back to it. The bars hide a page's text, or the band over it has another colour; a closed connection to the pages origin does not recover. A page made from the text before an edit that the room has loads again in a new frame, and the reader's place goes. | 5.5 |
+| V3 | `tests/e2e/viewer/reader-history.e2e.ts` | The pencil or ⌘⇧E adds an entry to the tab's history, so one Back does not leave the page, or Forward does not come back to it. The bars hide a page's text, or the band over it has another colour; a closed connection to the pages origin does not recover. A page made from the text before an edit that the room has loads again in a new frame, and the reader's place goes. On a phone, a page opened shows its name in the breadcrumbs twice, a few letters in and then at their start. | 6 |
 | T1 | `tests/e2e/templates/templates.e2e.ts` | A template makes a broken document; a new Document is not empty with the caret in its title, or has another look on a plain server; a deck does not step or leaves full screen in a bad state; an image dropped on a deck lands away from the pointer, or covers the text; a presentation does not run on a plain server. | 10 |
 | T2 | `tests/e2e/templates/canvas.e2e.ts` | A canvas loses a box, an arrow or a move made by hand or by an agent; a dropped image lands away from the pointer; a reader gets the tools, or cannot move the camera; the canvas does not run on a plain server; the canvas loads Erga's text editor. | 4.5 |
 | T3 | `tests/e2e/templates/slides.e2e.ts` | A new deck does not open in its editor with boxes to type in; a slide cannot be added; Present does not take the window, or does not come back; the list of slides shows old words; an image dropped on a slide lands away from the pointer; the deck does not get Erga's text editor beside its own. | 4.5 |

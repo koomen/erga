@@ -48,6 +48,42 @@ journey("the editor's on and off in a reader's history", () => {
     await at("/blog The blog true");
     expect(await page.evaluate(() => (window as any).__same)).toBe(true);
   });
+
+  // Pete, on a phone: a page other than the document's own, opened, showed its name twice in the breadcrumbs, first a
+  // few letters in, after the document's crumb, then at their start (.no-up came a frame after the crumb).
+  test("on a phone, a page opened from the document's own: its name shows once, where it stays", async () => {
+    await openViewer(page, doc.address, { width: 390, height: 844 });
+    await clickOn(page, ".erga-here.erga-tree-btn");
+    const row = '#erga-tree .et-row[data-path="about.html"]';
+    await until(() => page.evaluate((r) => !!document.querySelector(r), row), 5000, "the pages open");
+    // Each painted frame of the page the row opens (it loads the tab), until its name has stayed 20 frames: the
+    // breadcrumbs' words in sight (not a dropped crumb's: client/inline/bars.css), and where each starts.
+    await page.addInitScript(() => {
+      const w = window as any;
+      if (w.top != w || !sessionStorage.getItem("crumbs")) return;
+      sessionStorage.removeItem("crumbs");
+      w.__crumbs = [];
+      let same = 0;
+      (function log() {
+        const seen = [...document.querySelectorAll<HTMLElement>(".erga-crumbs > * > span")]
+          .filter((s) => s.checkVisibility() && s.parentElement!.getBoundingClientRect().width > 1)
+          .map((s) => `${s.textContent!.trim()} at ${Math.round(s.getBoundingClientRect().left)}`)
+          .join(", ");
+        const last = w.__crumbs.at(-1);
+        same = last == seen && seen.includes("About us") ? same + 1 : 0;
+        if (last != seen) w.__crumbs.push(seen);
+        if (same < 20) requestAnimationFrame(log);
+        else w.__shown = w.__crumbs;
+      })();
+    });
+    await page.evaluate(() => sessionStorage.setItem("crumbs", "1"));
+    await clickOn(page, row);
+    await expect.poll(async () => (await styled(page))?.h1).toBe("About us");
+    const shown = (await until(() => page.evaluate(() => (window as any).__shown as string[] | undefined), 5000, "the name stays"))!;
+    const named = shown.filter((f) => f.includes("About us"));
+    expect(named, `the breadcrumbs, frame by frame: ${JSON.stringify(shown)}`).toEqual([named.at(-1)]);
+    expect(named[0]).toMatch(/^About us at \d+$/);
+  });
 });
 
 // The pages of tests/e2e/fixtures/top: their first line sits at the page's very top edge, where the controls once covered it.
