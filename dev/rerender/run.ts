@@ -700,6 +700,27 @@ function report(r: Awaited<ReturnType<typeof history>>) {
   return lines.join("\n");
 }
 
+/** A history may take this long; past it, its run is red and the next one starts (the browser closes at the end). */
+const HISTORY_MS = 4 * 60_000;
+/** A mutant's run in its copy may take this long: its build, its server, its history. */
+const MUTANT_MS = 8 * 60_000;
+
+type Result = Awaited<ReturnType<typeof history>>;
+async function limited(name: string, steps: Step[], run: (steps: Step[]) => Promise<Result>): Promise<Result> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<Result>((done) => {
+    timer = setTimeout(
+      () => done({ name, steps, ran: [], broken: [], errors: [`the history took over ${HISTORY_MS / 60_000} minutes`], boot: [] }),
+      HISTORY_MS
+    );
+  });
+  try {
+    return await Promise.race([run(steps), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function main() {
   if (spawnSync("bun", [join(ROOT, "client/build.ts")], { cwd: ROOT, stdio: ["ignore", "ignore", "inherit"] }).status != 0) process.exit(1);
   const server = await startServer({});
@@ -710,7 +731,9 @@ async function main() {
     const fixed = option("--fixed");
     const names = fixed == "all" ? Object.keys(FIXED) : fixed ? fixed.split(",") : [];
     for (const n of names) {
-      const r = await history(browser, server, decoder, n, VIEW ? FIXED[n].filter((s) => VIEW_STEPS.has(s.k)) : FIXED[n]);
+      const r = await limited(n, VIEW ? FIXED[n].filter((s) => VIEW_STEPS.has(s.k)) : FIXED[n], (st) =>
+        history(browser, server, decoder, n, st)
+      );
       console.log(report(r));
       results.push(r);
     }
@@ -718,12 +741,14 @@ async function main() {
     const seed0 = Number(option("--seed") ?? Date.now() % 100000);
     for (let i = 0; i < runs; i++) {
       const seed = seed0 + i;
-      const r = await history(browser, server, decoder, `seed ${seed}`, randomHistory(seed, Number(option("--length") ?? 10)));
+      const steps = randomHistory(seed, Number(option("--length") ?? 10));
+      const r = await limited(`seed ${seed}`, steps, (st) => history(browser, server, decoder, `seed ${seed}`, st));
       console.log(report(r));
       results.push(r);
     }
   } finally {
-    await browser.close();
+    // (A browser that doesn't close is left to the process's exit.)
+    await Promise.race([browser.close(), Bun.sleep(10_000)]);
     server.dispose();
   }
   const json = option("--json");
@@ -741,15 +766,22 @@ async function main() {
 
 /**
  * Plants a mutant in a copy of the repository (its files as they are here, its node_modules shared), runs its
- * history there, and removes the copy: whether the oracle saw what the mutant causes. This tree is never changed.
+ * history there, and removes the copy: whether the oracle saw what the mutant causes. This tree is never changed. A
+ * run past MUTANT_MS is stopped, and counts as not caught.
  */
-function mutant(name: string): boolean {
+async function mutant(name: string): Promise<boolean> {
   const m = MUTANTS[name];
   if (!m) throw new Error(`no mutant ${name}: ${Object.keys(MUTANTS).join(", ")}`);
   const was = readFileSync(join(ROOT, m.file), "utf8");
   if (!was.includes(m.from)) throw new Error(`mutant ${name}: its line is not in ${m.file}`);
   const copy = mkdtempSync(join(tmpdir(), "erga-rerender-"));
-  const gone = () => rmSync(copy, { recursive: true, force: true });
+  let child: ReturnType<typeof Bun.spawn> | undefined;
+  const gone = () => {
+    child?.kill("SIGKILL");
+    // (And what it started: its server and its build run from the copy.)
+    spawnSync("pkill", ["-KILL", "-f", copy]);
+    rmSync(copy, { recursive: true, force: true });
+  };
   const stop = () => {
     gone();
     process.exit(130);
@@ -765,9 +797,15 @@ function mutant(name: string): boolean {
     symlinkSync(join(ROOT, "node_modules"), join(copy, "node_modules"));
     writeFileSync(join(copy, m.file), was.replace(m.from, m.to));
     const json = join(copy, "rerender.json");
-    const run = ["dev/rerender/run.ts", "--fixed", m.history, "--json", json, ...(VIEW ? ["--view"] : [])];
-    spawnSync("bun", run, { cwd: copy, stdio: ["ignore", "inherit", "inherit"] });
-    if (!existsSync(json)) throw new Error(`mutant ${name}: the run in the copy gave no results`);
+    const run = ["bun", "dev/rerender/run.ts", "--fixed", m.history, "--json", json, ...(VIEW ? ["--view"] : [])];
+    child = Bun.spawn(run, { cwd: copy, stdin: "ignore", stdout: "inherit", stderr: "inherit" });
+    const timer = setTimeout(() => child?.kill("SIGKILL"), MUTANT_MS);
+    await child.exited;
+    clearTimeout(timer);
+    if (!existsSync(json)) {
+      console.log(`mutant ${name}: NO RESULT (the run in the copy ended with ${child.signalCode ?? child.exitCode})`);
+      return false;
+    }
     const results = JSON.parse(readFileSync(json, "utf8")) as { broken: { law: string; kind: string }[]; errors: string[] }[];
     const caught = results.some((r) => r.broken.some((b) => b.law == m.law && b.kind == m.catches));
     console.log(`mutant ${name}: ${caught ? "CAUGHT" : "SURVIVED"} (expects ${m.law}: ${m.catches})`);
@@ -781,7 +819,8 @@ function mutant(name: string): boolean {
 const m = option("--mutant");
 if (m) {
   const names = m == "all" ? Object.keys(MUTANTS) : m.split(",");
-  const caught = names.filter((n) => mutant(n));
+  const caught: string[] = [];
+  for (const n of names) if (await mutant(n)) caught.push(n);
   console.log(`\n${caught.length} of ${names.length} mutants caught`);
   process.exit(caught.length == names.length ? 0 : 1);
 }
