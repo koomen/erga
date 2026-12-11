@@ -747,10 +747,22 @@ journey("a document of several pages: the pencil, Back, and an agent's open_page
       // Reloaded offline, from what the browser kept. The page loads the editor's files ahead, once the browser is idle (and
       // a busy browser may stay busy a long time), or as the pointer comes to the pencil: it comes there.
       const missed = page.waitForEvent("console", { predicate: (m) => /didn't load/.test(m.text()), timeout: 10_000 });
+      // (Failed twice in the gate, 2026-12-11 01:27Z and 02:26Z, with only the timeout to show: now it says what the tab did.)
+      const said: string[] = [];
+      const hear = (m: { text(): string }) => /^erga:|load|editor/i.test(m.text()) && said.push(m.text().slice(0, 120));
+      page.on("console", hear);
       await page.reload({ waitUntil: "domcontentloaded" });
       await soon(() => h1Of(page)).toBe("Field guide!?");
       await page.hover(".erga-edit-button");
-      await missed;
+      await missed.catch(async (e) => {
+        const tab = await page
+          .evaluate(
+            `JSON.stringify({ spoke: window.ergaFrames?.send({ type: "erga-noop" }), pencil: document.querySelector(".erga-edit-button")?.className, ready: document.readyState })`
+          )
+          .catch(() => "?");
+        throw new Error(`${String(e).split("\n")[0]}; the tab: ${tab}; it said: ${said.slice(-6).join(" | ") || "nothing"}`);
+      });
+      page.off("console", hear);
       // Before, the tab loaded again within a second (nobody typed or pointed, and the viewer has nothing to send), and
       // again, while the browser stayed offline.
       const loaded = await page.waitForEvent("framenavigated", { predicate: (f) => f == page.mainFrame(), timeout: 2500 }).then(
