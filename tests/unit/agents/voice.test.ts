@@ -62,6 +62,15 @@ test("the check asks for one word, and its answer is read as done, more or comma
   expect(verdictOf("I think they are finished")).toBeNull();
 });
 
+test("the check never sees the period Google puts at a pause, and is told that a request left open is more", () => {
+  // Real Google, mid-sentence pause (2026-12-11): the final "Let's move security phase two." got "done" 5 times in 5
+  // from Gemini Flash-Lite, and the half sentence was sent; with no period and the examples, "more" 5 times in 5.
+  const p = checkPrompt("Let's move security phase two.", "");
+  expect(p).toContain("«Let's move security phase two»");
+  expect(p).toContain("«Move the review» more");
+  expect(checkPrompt("What time is it?", "")).toContain("«What time is it?»");
+});
+
 test("voice_pause_seconds: 1 s at first, seconds from 0.5 to 5 in tenths, on the Agents and models page", () => {
   const s = SETTINGS.voice_pause_seconds;
   expect(s.default).toBe(1);

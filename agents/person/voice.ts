@@ -83,13 +83,15 @@ export function fromGoogle(raw: string): { ready: true } | { text: string; final
 
 /** What the check is asked: one word for the person's words so far, with the end of the agent's last message. */
 export const checkPrompt = (text: string, last: string) => `A person is speaking a request to an AI agent. Erga sends it when they are done.
-Decide from their words so far whether they have finished. Answer with one word:
-done: the request is complete; send it now.
-more: they paused mid-thought; more is coming.
+Their words come from speech-to-text, which ends each pause with a period: the end's punctuation says nothing.
+Decide from the words alone whether they have finished. Answer with one word:
+done: the request is complete; nothing it needs is missing; send it now.
+more: they paused mid-thought: the words could go on (a move without where to, an open list or clause).
 command: the words end with "send" (or "send prompt") said to send the request, not as part of a sentence.
+For example: «Move the review» more (move it where?); «Move the review to Friday» done; «Write to Sam about» more; «Write to Sam» done; «What's on this page» done.
 
 The end of the agent's last message: «${last.slice(-500)}»
-The person's words so far: «${text}»`;
+The person's words so far: «${text.replace(/[.。]\s*$/, "")}»`;
 
 /** The check's answer as a verdict, or null for any other answer. */
 export function verdictOf(answer: string): Verdict | null {
