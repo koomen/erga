@@ -286,6 +286,8 @@ export const KeptSchema = Schema.Struct({
   kind: Schema.Literal("kept"),
   /** The page goes for a new release, or the person reloads it. */
   leave: Schema.Literals(["a release", "by hand"]),
+  /** The next page loads in a tab the person isn't looking at, which they show a moment later. */
+  comes: Schema.Literals(["shown", "hidden"]),
   /** How the next page loads. */
   load: Schema.Literals(["reload", "navigate"]),
   fields: Schema.Array(FieldSchema).check(Schema.isMaxLength(5)),
@@ -392,8 +394,9 @@ export function keptModel(h: Kept) {
   const focused = back && (h.focus == "the search field" || h.focus == "a button") && untouched(focusAt);
   return {
     reloads: h.leave == "a release" ? 1 : 0,
-    // After a release's reload the page that comes says so in one quiet line, for some seconds (none if the tab keeps nothing).
-    updated: { soon: h.leave == "a release" && h.storage != "none", end: false },
+    // After a release's reload the page that comes says so in one quiet line, for some seconds (none if the tab keeps
+    // nothing); a page that comes in a hidden tab says it once shown, not before.
+    updated: { hidden: false, soon: h.leave == "a release" && h.storage != "none", end: false },
     fields,
     more: h.more == "absent" ? null : back ? h.more == "open" : h.more != "open",
     soon: { win: win(250), pane: pane(250) },
@@ -603,6 +606,7 @@ export async function keptDrive(h: Kept): Promise<Omit<ReturnType<typeof keptMod
       const to = async (t: number) => {
         while (env.nowMs() < start + t) await env.advance(Math.min(2000, start + t - env.nowMs()));
       };
+      const says = () => env.doc.body.children.some((c) => c.className == "erga-live-note" && c.textContent == "Erga was updated");
       const arrive = (when: Field["next"][]) => h.fields.forEach((f, i) => when.includes(f.next) && page.arrive(i));
       // (The page has room for its scroll to a pixel, or 2 px too little; down and across, where it was scrolled.)
       const whole = env.doc.scrollingElement as FakeElement & { scrollWidth: number; clientWidth: number };
@@ -637,12 +641,18 @@ export async function keptDrive(h: Kept): Promise<Omit<ReturnType<typeof keptMod
       page.list.scrollTop = OWN_PLACE;
       // (The page stops the person's touch on its way up, as an editor does with its keys.)
       const onTheWayDown = heardOnTheWayDown();
+      if (h.comes == "hidden") env.doc.visibilityState = "hidden";
       mountLive(restore.restored);
+      await env.flushMicrotasks();
+      const updatedHidden = h.comes == "hidden" && says();
       await to(TOUCH_MS);
+      if (h.comes == "hidden") {
+        env.doc.visibilityState = "visible";
+        env.doc.dispatchEvent({ type: "visibilitychange" });
+      }
       if (h.touch != "none") for (const fn of onTheWayDown.get(h.touch) ?? []) fn({ type: h.touch });
       await to(250);
       const soon = where();
-      const says = () => env.doc.body.children.some((c) => c.className == "erga-live-note" && c.textContent == "Erga was updated");
       const updatedSoon = says();
       await to(300);
       arrive(["late"]);
@@ -667,7 +677,7 @@ export async function keptDrive(h: Kept): Promise<Omit<ReturnType<typeof keptMod
       await to(9000);
       return {
         reloads: went.reloads,
-        updated: { soon: updatedSoon, end: says() },
+        updated: { hidden: updatedHidden, soon: updatedSoon, end: says() },
         fields: page.fields.map((el, i) => {
           const at = el as { checked?: boolean; value?: string } | null;
           const tick = el instanceof FakeInputElement && TICKS.includes(el.type);
@@ -768,6 +778,7 @@ const field = (type: Field["type"], rest: Partial<Field> = {}): Field => ({
 const kept = (rest: Partial<Kept> = {}): Kept => ({
   kind: "kept",
   leave: "a release",
+  comes: "shown",
   load: "reload",
   fields: [],
   scroll: "top",
@@ -938,5 +949,6 @@ export const keptFixed = named<Kept>("kept", [
     [],
     kept({ leave: "by hand", fields: [field("checkbox")], keeps: [keeps("a little", "agent", false, false, true)] }),
   ],
+  ["a-release-s-reload-in-a-hidden-tab-says-so-once-shown", [], kept({ comes: "hidden" })],
   ["a-release-s-reload-is-put-back-however-the-page-loads", BACK, kept({ load: "navigate", fields: [field("text")] })],
 ]);
