@@ -3,7 +3,7 @@
 
 import { expect, test } from "bun:test";
 import { allTools, runTool } from "../../../agents/tools";
-import { accessOf, type Role } from "../../../document/model/access.ts";
+import { accessOf, mayComment, type Role } from "../../../document/model/access.ts";
 import { Directory } from "../../../server/directory/index.ts";
 import type { Caller } from "../../../server/operations/index.ts";
 import { memory } from "../../helpers/memory-sql";
@@ -57,5 +57,11 @@ test("a role decides what its person does with the page", () => {
     ["commenter", "view"],
     ["viewer", "view"],
     [null, null],
+  ]);
+  // Who may comment hears when the comments change; a viewer, and one with no role, hears nothing.
+  expect((["owner", "editor", "commenter", "viewer", null] as (Role | null)[]).filter(mayComment)).toEqual([
+    "owner",
+    "editor",
+    "commenter",
   ]);
 });

@@ -59,7 +59,8 @@ export function tabFrom(request: Request): Tab {
     // unless ?relay=1 (parent-fetch: carries Yjs sync and awareness over the shell's socket).
     ...(shell ? { shell: true } : {}),
     ...(relay ? { relay: true } : {}),
-    ...(ask.get("comments") == "1" ? { comments: true } : {}),
+    // It asked to hear when the comments change, and the document says its person may comment: a viewer hears nothing.
+    ...(ask.get("comments") == "1" && request.headers.get(DOC_HEADERS.comments) == "1" ? { comments: true } : {}),
   };
 }
 

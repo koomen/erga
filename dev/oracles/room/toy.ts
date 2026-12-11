@@ -166,12 +166,13 @@ export class ToyPermissions {
     const routeOk = (method === "GET" || method === "HEAD") && pathname.startsWith("/doc/") && !upgrade;
     return routeOk ? 200 : 403;
   }
-  authorizeUser(login: string | null, now: number): { status: number; access: "edit" | "view" | null } {
-    if (!login) return { status: 401, access: null };
-    if (!this.docExists) return { status: 404, access: null };
+  /** `comments`: the document's word that they may comment (all but a viewer), whatever the request said itself. */
+  authorizeUser(login: string | null, now: number): { status: number; access: "edit" | "view" | null; comments: boolean } {
+    if (!login) return { status: 401, access: null, comments: false };
+    if (!this.docExists) return { status: 404, access: null, comments: false };
     const r = this.roleOf(login, now);
     const access = r === "owner" || r === "editor" ? "edit" : r === "commenter" || r === "viewer" ? "view" : null;
-    return access ? { status: 200, access } : { status: 403, access: null };
+    return access ? { status: 200, access, comments: r !== "viewer" } : { status: 403, access: null, comments: false };
   }
 }
 

@@ -66,6 +66,9 @@ export interface PersonRole {
   role: Role;
 }
 
+/** Whether a role may comment (x-erga-comments): every role but the viewer's, who sees no comments, and hears of none. */
+export const mayComment = (role: Role | null): boolean => role != null && role != "viewer";
+
 /** What a role lets someone do with the document's files and its agent (x-erga-access): edit, view, or nothing. */
 export const accessOf = (role: Role | null): "edit" | "view" | null =>
   role == "owner" || role == "editor" ? "edit" : role == "commenter" || role == "viewer" ? "view" : null;

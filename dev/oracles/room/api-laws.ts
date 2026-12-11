@@ -1,5 +1,7 @@
 // Oracles for Document API subsystems: Permissions, Upload Waits, and Uploads/Host/HTTP integration.
 // Owned modules: document/api/{permissions,waits}.ts.
+// Survivors: document/model/access.ts, mayComment without its `role != null`: no law asks it of one with no role (the
+// document refuses them first, 403, and the room closes their tab, 4403); tests/unit/agents/commenter.test.ts holds it.
 
 import { Arbitrary, Schema } from "effect";
 import { DOC_HEADERS } from "../../../contracts/http/document.ts";
@@ -128,6 +130,8 @@ const realPermTarget: OracleTarget<PermHistory> = {
         if (s.login === "badJson") headers.set(DOC_HEADERS.who, "{bad");
         else if (s.login !== "none") headers.set(DOC_HEADERS.who, JSON.stringify({ login: s.login }));
         if (s.forgedAccess !== "none") headers.set(DOC_HEADERS.access, s.forgedAccess);
+        // (With a forged right comes a forged word that they may comment.)
+        if (s.forgedAccess !== "none") headers.set(DOC_HEADERS.comments, "1");
         const res = await perms.authorize(new Request("http://doc/api/doc", { headers }));
         const bgCount = bg.length;
         await drainBg();
@@ -136,11 +140,17 @@ const realPermTarget: OracleTarget<PermHistory> = {
           if (res.status === 401) observe("reach", "auth-401");
           if (res.status === 404) observe("reach", "auth-404");
           if (res.status === 403) observe("reach", "auth-403");
-          observe(`step:${i}`, { op: "authorizeUser", status: res.status, access: null, permsReads });
+          observe(`step:${i}`, { op: "authorizeUser", status: res.status, access: null, comments: false, permsReads });
         } else {
           const access = res.headers.get(DOC_HEADERS.access);
           if (s.forgedAccess === "edit" && access === "view") observe("reach", "forged-access-stripped");
-          observe(`step:${i}`, { op: "authorizeUser", status: 200, access, permsReads });
+          observe(`step:${i}`, {
+            op: "authorizeUser",
+            status: 200,
+            access,
+            comments: res.headers.get(DOC_HEADERS.comments) === "1",
+            permsReads,
+          });
         }
       } else if (s.op === "authorizePass") {
         const headers = new Headers({
@@ -218,7 +228,13 @@ const toyPermTarget: OracleTarget<PermHistory> = {
         if (r.status === 404) observe("reach", "auth-404");
         if (r.status === 403) observe("reach", "auth-403");
         if (r.status === 200 && s.forgedAccess === "edit" && r.access === "view") observe("reach", "forged-access-stripped");
-        observe(`step:${i}`, { op: "authorizeUser", status: r.status, access: r.access, permsReads: perms.permsReads });
+        observe(`step:${i}`, {
+          op: "authorizeUser",
+          status: r.status,
+          access: r.access,
+          comments: r.comments,
+          permsReads: perms.permsReads,
+        });
       } else if (s.op === "authorizePass") {
         const status = perms.authorizePass(s.method, s.pathname, s.upgrade);
         observe("reach", status === 200 ? "pass-allowed" : "pass-denied-route");

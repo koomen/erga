@@ -28,6 +28,8 @@ const TabCaseSchema = Schema.Struct({
   shell: Schema.Boolean,
   relay: Schema.Boolean,
   comments: Schema.Boolean,
+  /** The document says they may comment (its word, beside what it allows them). */
+  mayComment: Schema.Boolean,
   epoch: Schema.Literals(["", "e1"]),
   /** The caller's own request claims to be another, with an end, a grant and a right of its own. */
   claims: Schema.Boolean,
@@ -69,7 +71,8 @@ function tabModel(c: TabCase): TabObs {
       ...(c.watch ? { watch: true } : {}),
       ...(shell ? { shell: true } : {}),
       ...(relay ? { relay: true } : {}),
-      ...(c.comments ? { comments: true } : {}),
+      // It hears that the comments changed only if the document says it may comment: a viewer's asking gives nothing.
+      ...(c.comments && c.mayComment ? { comments: true } : {}),
     },
     asks: {
       live: c.ends,
@@ -102,6 +105,7 @@ async function runTab(c: TabCase): Promise<TabObs> {
           [DOC_HEADERS.grant]: "g-evil",
           [DOC_HEADERS.ends]: "9999999999999",
           [DOC_HEADERS.access]: "edit",
+          [DOC_HEADERS.comments]: "1",
         }
       : {},
   });
@@ -113,6 +117,7 @@ async function runTab(c: TabCase): Promise<TabObs> {
   const sent = forwarded(outer, url, "/api/room", session);
   const headers = new Headers(sent.headers);
   if (c.access != "none") headers.set(DOC_HEADERS.access, c.access);
+  if (c.mayComment) headers.set(DOC_HEADERS.comments, "1");
   const allowed = () => new Request(sent.url, { headers });
   const { id, ...tab } = tabFrom(allowed());
   // The room's questions go to the server's own grants and directory, as asked, and their answers come back.
@@ -160,6 +165,7 @@ defineOracle<TabCase, TabCase, TabObs>({
           shell: false,
           relay: false,
           comments: true,
+          mayComment: true,
           epoch: "e1",
           claims: true,
         },
@@ -175,6 +181,7 @@ defineOracle<TabCase, TabCase, TabObs>({
           shell: true,
           relay: false,
           comments: false,
+          mayComment: false,
           epoch: "e1",
           claims: true,
         },
@@ -190,6 +197,7 @@ defineOracle<TabCase, TabCase, TabObs>({
           shell: true,
           relay: true,
           comments: false,
+          mayComment: false,
           epoch: "e1",
           claims: true,
         },
@@ -205,7 +213,24 @@ defineOracle<TabCase, TabCase, TabObs>({
           shell: true,
           relay: true,
           comments: false,
+          mayComment: false,
           epoch: "",
+          claims: true,
+        },
+      },
+      {
+        name: "a-viewers-tab-hears-nothing-of-the-comments",
+        history: {
+          from: "browser",
+          ends: false,
+          access: "view",
+          events: true,
+          watch: false,
+          shell: true,
+          relay: true,
+          comments: true,
+          mayComment: false,
+          epoch: "e1",
           claims: true,
         },
       },
@@ -225,6 +250,15 @@ defineOracle<TabCase, TabCase, TabObs>({
     return differs("worker-objects-room-tab", "tab", got, expected) ?? pass;
   },
   calibrations: [
+    {
+      name: "catches-a-viewers-tab-that-hears-the-comments",
+      law: "worker-objects-room-tab",
+      history: "a-viewers-tab-hears-nothing-of-the-comments",
+      corrupt: (trace) =>
+        trace.map((o) =>
+          o.checkpoint === "tab" ? { ...o, value: { ...(o.value as TabObs), tab: { ...(o.value as TabObs).tab, comments: true } } } : o
+        ),
+    },
     {
       name: "catches-a-tab-made-without-its-end",
       law: "worker-objects-room-tab",

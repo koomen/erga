@@ -339,7 +339,26 @@ const realParticipantsTarget: OracleTarget<ParticipantsOps> = {
       const boEntry = participants.of({ id: "bo", name: "Bo" });
       const boAgent = participants.of({ id: "bo", name: "Bo" }, "their agent");
       const newRole: Role | null = plan.newRole === "none" ? null : "viewer";
-      await participants.permissionsChanged(async (w) => (w.login === "bo" ? newRole : "owner"));
+      // Two who may comment, and hear when the comments change: cy loses the role with bo, di keeps it. And ed, who
+      // only reads and hears of no comments, before and after.
+      const [cyWs, diWs, edWs] = ["cy", "di", "ed"].map((id) =>
+        makeSock({
+          id: `t-${id}`,
+          readOnly: true,
+          epoch: null,
+          person: { id, name: id },
+          events: true,
+          ...(id == "ed" ? {} : { comments: true }),
+          who: { login: id },
+        })
+      );
+      for (const ws of [cyWs!, diWs!, edWs!]) {
+        socks.add(ws);
+        participants.join(ws, ws.tab);
+      }
+      await participants.permissionsChanged(async (w) =>
+        w.login === "bo" || w.login === "cy" ? newRole : w.login === "di" ? "commenter" : w.login === "ed" ? "viewer" : "owner"
+      );
       const cutsBeforeDone = cutCalls;
       participants.done(boAgent);
       await participants.lastTurn(boAgent);
@@ -361,6 +380,10 @@ const realParticipantsTarget: OracleTarget<ParticipantsOps> = {
         shellBinaryCount,
         shellHasAdaOnly,
         socketClosedCode: boWs.closedCode,
+        // One who may no longer comment joins again, to hear of the comments no more; one who still may stays.
+        commenterClosedCode: cyWs!.closedCode,
+        keptCommenterClosedCode: diWs!.closedCode,
+        viewerClosedCode: edWs!.closedCode,
         entryCanEdit: boEntry.canEdit(),
         agentCanEdit: boAgent.canEdit(),
         doneCutVersion: cutCalls === cutsBeforeDone + 1,
@@ -421,6 +444,9 @@ defineOracle<
     shellBinaryCount: 0,
     shellHasAdaOnly: true,
     socketClosedCode: plan.newRole === "none" ? 4403 : 4408,
+    commenterClosedCode: plan.newRole === "none" ? 4403 : 4408,
+    keptCommenterClosedCode: null,
+    viewerClosedCode: null,
     entryCanEdit: false,
     agentCanEdit: false,
     doneCutVersion: true,

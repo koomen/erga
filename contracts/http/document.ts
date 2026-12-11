@@ -43,6 +43,8 @@ export const DOC_HEADERS = {
   ends: "x-erga-ends",
   checked: "x-erga-checked",
   access: "x-erga-access",
+  /** The document's word that this person may comment: its room tells such a tab when the comments change. */
+  comments: "x-erga-comments",
   view: "x-erga-view",
 } as const;
 

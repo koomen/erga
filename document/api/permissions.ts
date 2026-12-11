@@ -4,7 +4,7 @@
 // nothing. The document's host runs one (host.ts).
 
 import { DOC_HEADERS } from "../../contracts/http/document.ts";
-import { accessOf, askerFrom, type Asker, type PersonRole, type Role } from "../model/access.ts";
+import { accessOf, askerFrom, mayComment, type Asker, type PersonRole, type Role } from "../model/access.ts";
 import type { Storage } from "../store/storage.ts";
 
 /**
@@ -47,13 +47,15 @@ export class Permissions {
    * A request from the app, decided here: who it's from (x-erga-who,
    * the person the app signed in) and what their permission lets them
    * do, from this document's copy of its permissions (Directory.decide, the
-   * directory's own rule). It goes on with x-erga-access; a Response refuses
-   * it. A GET or HEAD of `/doc/*` with `x-erga-checked` (a live-verified public
+   * directory's own rule). It goes on with x-erga-access, and with x-erga-comments
+   * for one who may comment (the room tells only their tabs when the comments
+   * change); a Response refuses it. A GET or HEAD of `/doc/*` with `x-erga-checked` (a live-verified public
    * or `/_home` file read from the app server) needs no signed-in caller.
    */
   async authorize(request: Request): Promise<Request | Response> {
     const headers = new Headers(request.headers);
     headers.delete(DOC_HEADERS.access);
+    headers.delete(DOC_HEADERS.comments);
     const url = new URL(request.url);
     const read = request.method == "GET" || request.method == "HEAD";
     if (headers.has(DOC_HEADERS.checked)) {
@@ -65,9 +67,11 @@ export class Permissions {
     if (!who) return new Response("Sign in first", { status: 401 });
     const info = await this.o.info();
     if (!info) return new Response("No such document", { status: 404 });
-    const access = accessOf(await this.roleOf(who));
+    const role = await this.roleOf(who);
+    const access = accessOf(role);
     if (!access) return new Response("Not allowed", { status: 403 });
     headers.set(DOC_HEADERS.access, access);
+    if (mayComment(role)) headers.set(DOC_HEADERS.comments, "1");
     return new Request(request, { headers });
   }
 

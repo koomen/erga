@@ -45,7 +45,7 @@ import { byLine } from "../../shared/attribution.ts";
 import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate, type AwarenessChange } from "../../contracts/room/yjs.ts";
 import { MERGE_FELL_BACK, PING, PONG } from "../../contracts/room/socket.ts";
 import { later, stop } from "../life/later.ts";
-import type { Asker, Person, Role } from "../model/access.ts";
+import { mayComment, type Asker, type Person, type Role } from "../model/access.ts";
 import { files } from "../model/content.ts";
 import { colorFor, sameAuthor, type Author } from "../../shared/author.ts";
 import type { StoreError } from "../store/storage.ts";
@@ -173,7 +173,10 @@ export type Tab = {
   /** Parent-fetch relay (?shell=1&relay=1): shell socket also joins Yjs sync and relays binary frames to the frame's MessagePort. */
   relay?: boolean;
   who?: Asker;
-  /** It hears that the document's comments changed (?comments=1: the page's editor, page-runtime/room/comments.ts). */
+  /**
+   * It hears that the document's comments changed (?comments=1: the page's editor, page-runtime/room/comments.ts).
+   * Only a tab of someone who may comment: a viewer sees no comments, and hears of none.
+   */
   comments?: boolean;
   /** It said MERGE_FELL_BACK, which counts once a tab. */
   fellBack?: boolean;
@@ -506,8 +509,9 @@ export class Participants<S extends TabSocket = TabSocket> {
 
   /**
    * The document's permissions changed: a tab whose user may no longer open it is closed (4403: the page opens again,
-   * and says so); one whose user may edit now, or no longer, is closed to join again as they may now (4408: the tab
-   * comes back by itself); every other tab hears it ({ type: "access" }).
+   * and says so); one whose user may edit now, or no longer, or who heard of the comments and may no longer comment, is
+   * closed to join again as they may now (4408: the tab comes back by itself); every other tab hears it
+   * ({ type: "access" }).
    */
   async permissionsChanged(roleOf: (who: Asker) => Promise<Role | null>): Promise<void> {
     const checked = new Set<string>();
@@ -519,7 +523,8 @@ export class Participants<S extends TabSocket = TabSocket> {
       for (const e of this.mine(tab.person.id)) e.edits = edits;
       checked.add(tab.person.id);
       if (!role) quietly(() => socket.close(4403, "not shared"));
-      else if (!tab.watch && edits == tab.readOnly) quietly(() => socket.close(4408, "role changed"));
+      else if ((!tab.watch && edits == tab.readOnly) || (tab.comments && !mayComment(role)))
+        quietly(() => socket.close(4408, "role changed"));
     }
     for (const e of this.all.values()) {
       if (checked.has(e.act.login)) continue;
