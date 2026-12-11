@@ -24,7 +24,7 @@ import { sourceDigest, type ReaderConfig } from "../../shared/page-html";
 import type { ToolAsk } from "../../contracts/page/reader";
 import { editClick, linkTarget, placeOf } from "../../shared/browser/link-target";
 import { BOTTOM_ROOM, TOP_ROOM, topRoom, type Seat } from "../../shared/browser/top-room";
-import { goToPartOnParse, initView, showView, viewOf, type View } from "./page-view";
+import { goToPartOnParse, initView, keptView, showView, viewOf, type View } from "./page-view";
 import { followMod, isAppShortcut, isMac } from "../../shared/browser/app-keys";
 import { FIND_HIGHLIGHT_CSS, mountPageFind } from "./page-find";
 import { mountPageFiles } from "./page-files";
@@ -405,7 +405,7 @@ export default function reader(C: ReaderConfig): void {
       seat = room.update(typeof inset == "function");
     // The room got another height (the zoom): a page scrolled down stays where it is on the screen (as the zoom lays the
     // page out again, its point does: keepAim). (The browser's own scroll anchoring leaves a change of the root's padding alone.)
-    if (roomShift && seat == "under" && !aim && scrollY > 0) scrollBy({ top: roomShift, behavior: "instant" });
+    if (!back.again() && roomShift && seat == "under" && !aim && scrollY > 0) scrollBy({ top: roomShift, behavior: "instant" });
     roomShift = 0;
     if (seat !== seatSaid) {
       seatSaid = seat;
@@ -429,6 +429,7 @@ export default function reader(C: ReaderConfig): void {
   // it tells the viewer (erga-placed), which shows it in place of the old page (client/common/frame-swap.ts).
   const VIEW = "erga:view:" + page,
     moved = new Set<Element>(),
+    back = keptView(window, moved),
     /** How long a page with no text or picture to paint waits before it says that it shows its view. */
     PAINT_MS = 1000;
   // (The load's key, which goes back to the viewer with erga-placed: it shows the page of its last load only.)
@@ -440,6 +441,7 @@ export default function reader(C: ReaderConfig): void {
   function placed() {
     if (!keeping) return;
     if (want) showView(window, want, moved);
+    back.kept(want);
     keeping = false;
     want = null;
     placing?.remove();
@@ -941,11 +943,14 @@ export default function reader(C: ReaderConfig): void {
       if (!view.isConnected) root.append(view);
       // (A column page keeps its room at every level: nothing in it moves.)
       const h = e.data.keep == "column" ? 1 : e.data.lay?.h;
+      back.zoomed();
       if (typeof h == "number" && h != lay) {
         lay = h;
         zoomRoom();
       }
+      dirty();
     } else if (type == "erga-zoom-aim" && [e.data.x, e.data.y, e.data.to, e.data.w].every(Number.isFinite)) {
+      back.moved();
       if (!view.isConnected) root.append(view);
       aimAt(e.data as ZoomAim);
     }

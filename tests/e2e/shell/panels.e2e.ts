@@ -479,6 +479,28 @@ journey("the panels and the bars over a page", () => {
       await ed.eval<number[]>(`(() => { const f = document.getElementById("frame"); return [f.offsetLeft, f.offsetTop]; })()`),
       "a text page's frame starts at the pane's side"
     ).toEqual([await ed.eval<number>(PANE), 0]);
+    // Zoomed and down the page, a reload puts it back where it was (the re-render oracle's hunt, 2026-12-11: the bars'
+    // room at the zoom came after the place, and moved the page 5 px).
+    // (The page keeps its place on the next frame: a person's reload comes later than that.)
+    const y = await ed.frame<number>(
+      `(scrollTo(0, 200), new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(scrollY)))))`
+    );
+    expect(y, "the page goes down").toBeGreaterThan(100);
+    await soon(() =>
+      ed.frame<boolean>(
+        `Object.keys(sessionStorage).some((k) => k.startsWith("erga:view:") && JSON.parse(sessionStorage.getItem(k)).y == ${y})`
+      )
+    ).toBe(true);
+    await page.reload();
+    await ed.loaded();
+    // (Once the page shows, at its place, and knows its zoom.)
+    await soon(() =>
+      ed.frame<boolean>(`getComputedStyle(document.documentElement).visibility == "visible" && window.__ergaReader?.zoomed?.zoom > 1`)
+    ).toBe(true);
+    expect(
+      await ed.frame<number>(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(scrollY))))`),
+      "zoomed, a reload keeps the place"
+    ).toBe(y);
     await page.setViewportSize({ width: 390, height: 844 });
     await page.reload();
     await ed.loaded();

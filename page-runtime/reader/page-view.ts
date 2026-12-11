@@ -77,6 +77,29 @@ export function showView(w: Window, v: View, scrolled: Set<Element>): boolean {
   return there;
 }
 
+/**
+ * The view a page loaded again with (`kept`), until it is there at the zoom the page had all along, or the person moves
+ * the page. The viewer says the zoom after the page's hello, and the frame takes its size and the bars' room at it
+ * then: `again` puts the view back where it was at that zoom; false when there is none to put back. (A reload of a
+ * zoomed page was at the top, or 5 px off at 110%: the re-render oracle's bug hunt, 2026-12-11.)
+ */
+export function keptView(w: Window, scrolled: Set<Element>) {
+  let v: View | null = null,
+    zoomed = false;
+  for (const type of ["wheel", "keydown", "pointerdown", "touchstart"])
+    w.addEventListener(type, () => (v = null), { capture: true, passive: true });
+  return {
+    kept: (view: View | null) => void (v = view),
+    zoomed: () => void (zoomed = true),
+    moved: () => void (v = null),
+    again(): boolean {
+      if (!v) return false;
+      if (showView(w, v, scrolled) && zoomed) v = null;
+      return true;
+    },
+  };
+}
+
 /** `v` from storage's text, or null if it isn't one. */
 export function readView(text: string | null): View | null {
   try {

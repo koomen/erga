@@ -127,6 +127,33 @@ const FIXED: Record<string, Step[]> = {
   // The person's reload, and the connection going and coming.
   // The server restarts (a deploy of the same code): the document stays as it is.
   restart: [{ k: "type", text: " before" }, { k: "restart" }, { k: "idle" }, { k: "type", text: " after" }, { k: "idle" }],
+  // A release the page can't talk to, then a stylesheet's and one it can: the tab's reload took the first (the bug
+  // hunt's seed 8012 of 2026-12-11, the driver's: the server went on answering with another WIRE after it).
+  releaseAfterWire: [
+    { k: "releaseWire" },
+    { k: "idle" },
+    { k: "offline" },
+    { k: "online" },
+    { k: "releaseStyle" },
+    { k: "panel" },
+    { k: "release" },
+    { k: "agentText" },
+    { k: "restart" },
+    { k: "agentStyle" },
+    { k: "diskText" },
+    { k: "zoom", dir: "in" },
+    { k: "idle" },
+    { k: "idle" },
+  ],
+  zoomReload: [
+    { k: "zoom", dir: "in" },
+    { k: "reload" },
+    { k: "idle" },
+    { k: "zoom", dir: "out" },
+    { k: "zoom", dir: "out" },
+    { k: "reload" },
+    { k: "idle" },
+  ],
   // A person who reads, past the away time: no reload. One who leaves it be: the release comes, and says so.
   readerScrolls: [{ k: "type", text: " one" }, { k: "release" }, { k: "read" }, { k: "idle" }],
   readerLeaves: [{ k: "type", text: " one" }, { k: "release" }, { k: "away" }, { k: "idle" }],
@@ -712,8 +739,11 @@ async function setup(browser: Browser, server: Server, decoder: Page): Promise<C
     u.pathname = real;
     return route.fulfill({ response: await route.fetch({ url: u.href }) });
   });
+  // (The tab's own load takes the release it was told of: its code is the new code, and talks to the server.)
   c.page.on("framenavigated", (f) => {
-    if (f == c.page.mainFrame()) c.release.full = false;
+    if (f != c.page.mainFrame()) return;
+    c.release.full = false;
+    c.release.wire = 0;
   });
   // (The tab's request for its own document: when a reload began.)
   c.page.on("request", (q) => {
