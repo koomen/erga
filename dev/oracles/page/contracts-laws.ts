@@ -442,6 +442,7 @@ defineOracle({
           decodeFromPage({ type: "erga-key", keys: { key: "k", metaKey: true } })?.type === "erga-key" &&
           decodeFromPage({ type: "erga-pointer", x: 1, y: 2, tap: true })?.type === "erga-pointer" &&
           decodeFromPage({ type: "erga-activity", kind: "key", keys: { key: "a" } })?.type === "erga-activity" &&
+          decodeFromPage({ type: "erga-activity", kind: "read" })?.type === "erga-activity" &&
           decodeFromPage({ type: "erga-reload", reason: "sync" })?.type === "erga-reload" &&
           decodeFromPage({ type: "erga-upload-act", path: "a.png", action: "keep" })?.type === "erga-upload-act" &&
           up?.type === "erga-upload" &&
