@@ -1,14 +1,16 @@
 // The live check of a document's share link (deploy/live/checks.ts, "share-link"): ada gives a document's link the
 // viewer's role; Bob, whom the document is not shared with, opens the link in his browser and lands on the document
 // at its own address, which opens for him from then on, and is on his list of documents; ada resets the link, and Bob
-// is out within the bound, the document is off his list, and the old link's page says it doesn't work. Someone who isn't signed in opens the link too: while the admins let no link
+// is out within the bound, the document is off his list, and the old link's page says it doesn't work. Then ada shares
+// it with everyone on the server (where not everyone may sign in: else there is no such share): it is on Bob's list
+// once he opens it at its address, and off when the share is taken away. Someone who isn't signed in opens the link too: while the admins let no link
 // open with no sign-in, the link's page asks them to sign in, and the document's address shows them nothing; while
 // they do, they read the document at its address until the reset. Where that switch is off the check sees the first,
 // then turns it on (ada is the admin; `bun erga live` runs on a test instance only) and sees the second, and turns it
 // off again at the end, whatever happens. A run that is killed before that leaves it on, and leaves the check's mark:
 // a document of ada's at a fixed address (MARK), there from just before the switch goes on until it is off again. The
 // next run finds the mark and turns the switch off first. The check changes no other setting: where users may not
-// share by link it is skipped. The link is turned off at the end, whatever happens.
+// share by link it is skipped. The link is turned off at the end, and the share with everyone taken away, whatever happens.
 // Trap: the link is a secret. A line of the report is read by agents, so no note and no error of this check has the
 // token: checkShareLink takes it out of each, and maskLiveUrl (helpers.ts) out of what a goto says of its address.
 
@@ -53,7 +55,9 @@ async function check(c: FrameCheckDeps, tokens: string[], turned: { on: boolean 
     () => false
   );
   if (marked && !(await backOff(c))) return fail(STILL_ON);
-  const everyone = await c.tool<{ publicSharing?: boolean; signedOutLinks?: boolean }>("people", {}).catch(() => ({}) as never);
+  const everyone = await c
+    .tool<{ publicSharing?: boolean; signedOutLinks?: boolean; organization?: { name: string | null } | null }>("people", {})
+    .catch(() => ({}) as never);
   if (everyone.publicSharing !== true)
     return { ok: null, note: "users may not share by link on this server, and the check changes no setting" };
   const was = everyone.signedOutLinks === true;
@@ -134,13 +138,32 @@ async function check(c: FrameCheckDeps, tokens: string[], turned: { on: boolean 
     const said = await c.until(async () => ((await page.innerText("#open-link").catch(() => "")).includes("doesn't work") ? true : null));
     if (!said) return fail(`the old link's page did not say that it doesn't work: ${await c.describeFrames(page)}`);
     if (await opens()) return fail("someone who is not signed in still reads the document after its link was reset");
+
+    // Shared with everyone on the server: on Bob's list once he opens it at its address, off when the share goes.
+    let all = "anyone may sign in here, so no document is shared with everyone";
+    if (everyone.organization) {
+      await c.tool("share_document", { document: d.id, login: "*", role: "viewer" });
+      if (await listed()) return fail("shared with everyone and not opened by Bob, the document is on his list of documents");
+      const opened = await c.until(async () => {
+        await c.gotoPage(page, c.origin + d.address);
+        return (await c.docFrame(page, d.marker, 3000)) ? true : null;
+      }, BOUND_MS + 10_000);
+      if (!opened) return fail(`shared with everyone, the document's address did not open for Bob: ${await c.describeFrames(page)}`);
+      if (!(await c.until(async () => (await listed()) || null)))
+        return fail("Bob opened the document that is shared with everyone, and it is not on his list of documents");
+      await c.tool("share_document", { document: d.id, login: "*", role: "none" });
+      if (!(await c.until(async () => ((await listed()) ? null : true))))
+        return fail("the document is still on Bob's list of documents after the share with everyone was taken away");
+      all = "shared with everyone, it was on his list once he opened it, and off it without the share";
+    }
     const first = was ? "" : "the link asked for a sign-in; with signed-out reading on for this check, ";
     return {
       ok: true,
-      note: `Bob opened it, had it on his list, and was out and off it ${took} s after the reset; signed out, ${first}the link opened it until the reset`,
+      note: `Bob opened it, had it on his list, and was out and off it ${took} s after the reset; signed out, ${first}the link opened it until the reset; ${all}`,
     };
   } finally {
     await c.tool("share_document", { document: d.id, login: "/s", role: "none" }).catch(() => {});
+    await c.tool("share_document", { document: d.id, login: "*", role: "none" }).catch(() => {});
     await Promise.all([context, nobody].map((x) => x.close().catch(() => {})));
   }
 }

@@ -7,6 +7,7 @@ import "./server-laws.ts";
 import "./routes-app-laws.ts";
 import "./routes-app-deep-laws.ts";
 import "./ops-docs-files-laws.ts";
+import "./opened-laws.ts";
 import "./ops-flags-laws.ts";
 import "./ops-docs-shared-deep-laws.ts";
 import "./ops-admin-comments-laws.ts";
