@@ -68,9 +68,10 @@ export const AsksSchema = Schema.Struct({
   answers: Schema.Literals(["new", "error", "old first"]),
   /**
    * A file of the editor's that didn't load (`missed`): it comes when asked again; or the server truly lacks it; or of two
-   * that didn't load, only one comes; or the second ask has no answer (offline again).
+   * that didn't load, only one comes; or the second ask has no answer (offline again); or it comes in part (206: any
+   * 2xx is the file); or the answer is 304 (no file: an ask past the browser's copies has none to keep).
    */
-  file: Schema.Literals(["comes", "gone", "one of two comes", "no answer"]),
+  file: Schema.Literals(["comes", "gone", "one of two comes", "no answer", "comes in part", "304"]),
   by: Schema.Union([
     Schema.Struct({ what: Schema.Literal("poll"), every: Schema.Literals(["minute", "knob"]) }),
     Schema.Struct({ what: Schema.Literal("shown"), hiddenMs: Schema.Literals([20_000, 30_000, 30_001, 65_000]) }),
@@ -87,7 +88,7 @@ export const AsksSchema = Schema.Struct({
      * an answer that it isn't there (then later asks as `file` says); or no answer (the page waited until the browser
      * was offline: oracle-layout, 2026-12-11; later asks as `file` says).
      */
-    Schema.Struct({ what: Schema.Literal("page"), finds: Schema.Literals(["it", "nothing", "no answer"]) }),
+    Schema.Struct({ what: Schema.Literal("page"), finds: Schema.Literals(["it", "nothing", "no answer", 500, 403, 304]) }),
     Schema.Struct({
       what: Schema.Literal("request"),
       to: Schema.Literals(["api", "page", "elsewhere"]),
@@ -168,7 +169,8 @@ export function asksModel(h: Asks) {
       if (isNew && h.changed.page) stale.push("page");
     }
     seen = version;
-    const comes = missedOf(by) && h.file == "comes" && stale.every((n) => n == "style.css") && a.at - at >= MISS_MS;
+    const comes =
+      missedOf(by) && (h.file == "comes" || h.file == "comes in part") && stale.every((n) => n == "style.css") && a.at - at >= MISS_MS;
     if (comes) {
       reloads = 1;
       break;
@@ -256,14 +258,22 @@ export async function asksDrive(h: Asks): Promise<ReturnType<typeof asksModel>> 
           const page = by.what == "page" && (by.finds == "it" || first) ? by.finds : null;
           if (page == "no answer" || (page == null && h.file == "no answer")) throw new TypeError("Failed to fetch");
           // (A server may say the second file is gone for good: 410.)
+          // (Another answer to the first ask (a server error, a refusal, the browser's copy as is) is no word that the file
+          // isn't there: only 404 and 410 are.)
           const status = page
-            ? page == "it"
-              ? 200
-              : String(input) == MISSED
-                ? 404
-                : 410
+            ? typeof page == "number"
+              ? page
+              : page == "it"
+                ? 200
+                : String(input) == MISSED
+                  ? 404
+                  : 410
             : String(input) == MISSED && h.file != "gone"
-              ? 200
+              ? h.file == "comes in part"
+                ? 206
+                : h.file == "304"
+                  ? 304
+                  : 200
               : 404;
           kept.set(String(input), status);
           return new Response("", { status });
@@ -587,6 +597,14 @@ export const asksFixed = named<Asks>("asks", [
     [],
     asks({ what: "page", finds: "nothing" }, {}, { file: "one of two comes" }),
   ],
+  // (oracle-layout's survivors of 2026-12-11: only 404 and 410 say the file isn't there; any 2xx is the file.)
+  ...([500, 403, 304] as const).map((finds): [string, string[], Asks] => [
+    `the-page-says-a-file-didnt-load-the-tab-s-ask-answered-${finds}-reloads-nothing`,
+    [],
+    asks({ what: "page", finds }, { version: false }),
+  ]),
+  ["an-editor-file-that-comes-in-part-reloads", RELOADS, asks({ what: "missed" }, {}, { file: "comes in part" })],
+  ["an-editor-file-asked-again-answered-304-reloads-nothing", [], asks({ what: "missed" }, {}, { file: "304" })],
   ["the-page-says-a-file-didnt-load-while-offline-reloads-nothing", [], asks({ what: "page", finds: "no answer" }, { version: false })],
   ["a-connection-back-up-asks-again-later", RELOADS, asks(down("down", "up"), { main: true }, { answers: "old first" })],
   ["a-connection-back-up-asks-for-the-page-too", RELOADS, asks(down("down", "up"), { page: true, version: false })],
