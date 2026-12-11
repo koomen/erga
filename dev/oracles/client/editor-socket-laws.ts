@@ -5,7 +5,8 @@
 // over a port. The shell also asks for the start (GET /api/start: the hello and the room's whole state) beside its
 // socket; the frame's editor opens from that answer, and the socket joins when it is up. The law, for any order of the
 // start's answer, the frame, the socket and its hello (or a hello that the server cannot make), typing, a socket that
-// drops, a server that restarts (with its history or without), a demotion and a removal:
+// drops, tries that the network refuses (the shell's waits have a jitter, drawn by the history; the frame's have none),
+// a server that restarts (with its history or without), a demotion and a removal:
 //
 //   1. the editor never starts from an answer that was refused or says "may not edit";
 //   2. nothing typed is lost or doubled: what an editor typed is in the room one time, once their socket has joined;
@@ -15,6 +16,11 @@
 // Participants and Room on storage in memory for the server. Only the wires are this file's: the socket (the network
 // lets it through when a step says so), the port (a MessageChannel's rules, delivered in order), and the timers (a
 // clock that a step moves). The toy is the law as a small machine. Both run each history; they must agree.
+//
+// The frame back after the next socket's hello (Pete's words typed offline, 2026-12-11) needs the shell's wait to end
+// before the frame's: a jitter near 0, and enough refused tries that the frame's wait reaches its cap. Random histories
+// reached it in 0 of 3 runs; the fixed history "typed-offline-the-frame-back-after-the-socket's-hello" is its catch, and
+// so is tests/unit/client/shell-room.test.ts.
 //
 // Limits: one person, one tab, one page. A page that loads again after a refusal (the browser's kept replica, adopt)
 // is not here: tests/unit/document/stored.test.ts and tests/e2e/sync/restart.e2e.ts hold that. The start's answer is
@@ -55,6 +61,8 @@ const StepSchema = Schema.Union([
   Schema.Struct({ op: Schema.Literal("attach") }),
   /** The network lets the tab's socket through to the server (its first, or the next one that it tries): it joins the room. */
   Schema.Struct({ op: Schema.Literal("socket") }),
+  /** The network refuses the tab's next try at once, as a browser offline does: the socket never opens. */
+  Schema.Struct({ op: Schema.Literal("refuse") }),
   /** The server's hello on that socket arrives (it comes after the room's first messages: the server looks the person up for it). */
   Schema.Struct({ op: Schema.Literal("hello") }),
   /** The server cannot make that hello (its lookup of the person fails): it closes the socket. */
@@ -75,9 +83,18 @@ const StepSchema = Schema.Union([
 type Step = typeof StepSchema.Type;
 /** In a history, also: the server lets the socket in and it closes before its hello, this many times in a row. */
 const FlapSchema = Schema.Struct({ op: Schema.Literal("flap"), times: Schema.Literals([1, 2, 3, 4]) });
-const HistorySchema = Schema.Struct({ steps: Schema.Array(Schema.Union([StepSchema, FlapSchema])).check(Schema.isMaxLength(12)) });
+/** In a history, also: the network refuses the tab's tries this many times in a row (offline: the waits reach their longest). */
+const RefusedSchema = Schema.Struct({ op: Schema.Literal("refused"), times: Schema.Literals([2, 4, 8]) });
+const HistorySchema = Schema.Struct({
+  steps: Schema.Array(Schema.Union([StepSchema, FlapSchema, RefusedSchema])).check(Schema.isMaxLength(12)),
+  /**
+   * What Math.random gives, in turn: the shell's wait before its next try has a jitter of its own (shell-room.ts), the
+   * frame's has none. A wait of the frame's that ends after the shell's next socket said hello is a history of its own.
+   */
+  jitter: Schema.Array(Schema.Literals([0, 0.25, 0.5, 0.75, 0.99])).check(Schema.isMinLength(1), Schema.isMaxLength(4)),
+});
 type History = typeof HistorySchema.Type;
-type Plan = { steps: readonly Step[] };
+type Plan = { steps: readonly Step[]; jitter: readonly number[] };
 
 /** Each history ends the same way: the answer comes, the frame starts, and the socket gets its tries. */
 const CLOSING: readonly Step[] = [
@@ -96,10 +113,15 @@ const CLOSING: readonly Step[] = [
 const resolve = (h: History): Plan => ({
   steps: [
     ...h.steps.flatMap((s): Step[] =>
-      s.op == "flap" ? Array.from({ length: s.times }, () => [{ op: "socket" }, { op: "drop" }] as Step[]).flat() : [s]
+      s.op == "flap"
+        ? Array.from({ length: s.times }, () => [{ op: "socket" }, { op: "drop" }] as Step[]).flat()
+        : s.op == "refused"
+          ? Array.from({ length: s.times }, (): Step => ({ op: "refuse" }))
+          : [s]
     ),
     ...CLOSING,
   ],
+  jitter: h.jitter,
 });
 
 type Role = "editor" | "viewer" | "none";
@@ -222,6 +244,10 @@ function toy(plan: Plan): { final: Final; reach: string[] } {
       }
       conn = role;
       helloDue = true;
+    } else if (s.op == "refuse") {
+      // (A try that never opens: one more failure, and a refusal on the third if the tab was never in.)
+      if (end || conn) continue;
+      if (!greeted && ++fails >= 3) end = "refused";
     } else if (s.op == "hello") {
       if (!conn || !helloDue || end) continue;
       helloDue = false;
@@ -479,7 +505,8 @@ const realTarget: OracleTarget<Plan> = {
       set.add(fn);
       opts?.signal?.addEventListener("abort", () => set!.delete(fn), { once: true });
     };
-    Math.random = () => 0.5;
+    let draws = 0;
+    Math.random = () => plan.jitter[draws++ % plan.jitter.length]!;
 
     // The server: a room on storage that lasts across its restarts, and the tabs' sockets.
     const storage = new MemoryStorage();
@@ -604,8 +631,9 @@ const realTarget: OracleTarget<Plan> = {
             );
           }
         } else if (s.op == "socket") {
-          // The tab's next try comes after its wait: time passes until it is on its way (none, if the tab gave up).
-          for (let i = 0; i < 12 && !pending && !ended() && up?.readyState != 1; i++) await time.pass(500);
+          // The tab's next try comes after its wait: time passes until it is on its way (none, if the tab gave up), in
+          // slices small enough that the frame's own wait may end after it.
+          for (let i = 0; i < 120 && !pending && !ended() && up?.readyState != 1; i++) await time.pass(50);
           const wire = pending;
           pending = null;
           if (wire && wire.readyState == 0) {
@@ -632,6 +660,11 @@ const realTarget: OracleTarget<Plan> = {
               if (!joined) sock.close(4409);
             }
           }
+        } else if (s.op == "refuse") {
+          for (let i = 0; i < 120 && !pending && !ended() && up?.readyState != 1; i++) await time.pass(50);
+          const wire = pending;
+          pending = null;
+          if (wire && wire.readyState == 0) wire.cut(1006);
         } else if (s.op == "hello" || s.op == "nohello") {
           for (const say of hellos.splice(0)) say(s.op == "nohello");
         } else if (s.op == "type") {
@@ -668,6 +701,8 @@ const realTarget: OracleTarget<Plan> = {
         }
         await wires.settle();
       }
+      // (Time passes: a frame's editor that waits out its own wait is back on the socket.)
+      await time.pass(5000);
       const text = roomText();
       const final: Final = {
         served: served!,
@@ -709,6 +744,7 @@ const finalOf = (trace: readonly Observation[]) => trace.find((o) => o.checkpoin
 
 const steps = (...ops: (Step["op"] | Step)[]): History => ({
   steps: ops.map((o) => (typeof o == "string" ? ({ op: o } as Step) : o)),
+  jitter: [0.5],
 });
 
 defineOracle<History, Plan, { final: Final; reach: string[] }>({
@@ -717,7 +753,7 @@ defineOracle<History, Plan, { final: Final; reach: string[] }>({
   law: {
     id: LAW,
     statement:
-      "For any order of the start's answer, the frame, the socket and its hello (or a hello that the server cannot make), typing, a dropped socket, a browser offline event, a server restart (with or without its history), a demotion and a removal: the editor starts from the start's answer only if that answer was an editor's; what an editor typed is in the room exactly one time once their socket has joined; a socket of another history than the tab's is refused and nothing of the tab's merges into the room.",
+      "For any order of the start's answer, the frame, the socket and its hello (or a hello that the server cannot make), typing, a dropped socket, a browser offline event, tries that the network refuses (whatever the jitter of the tab's waits, so that the frame's editor may come back after the socket's hello), a server restart (with or without its history), a demotion and a removal: the editor starts from the start's answer only if that answer was an editor's; what an editor typed is in the room exactly one time once their socket has joined; a socket of another history than the tab's is refused and nothing of the tab's merges into the room.",
     authority: "client/shell/shell-room.ts, page-runtime/room/port-socket.ts, page-runtime/room/collab.ts, document/room/participants.ts",
     limits: [
       "One person, one tab, one page.",
@@ -790,6 +826,22 @@ defineOracle<History, Plan, { final: Final; reach: string[] }>({
         history: steps("serve", "remove", "socket", "socket", "socket", "deliver", "attach", "type"),
       },
       {
+        // (The browser's re-render check, history `reload`: the tab offline, the person types, and each try the network
+        // refuses closes the frame's socket too. The shell's wait, jittered, ends before the frame's: its next socket
+        // says hello while the frame still waits. The room's first messages, its ask for what the tab has among them,
+        // must wait for the frame; given to its closed socket, they were lost, and the text with them.)
+        name: "typed-offline-the-frame-back-after-the-socket's-hello",
+        enters: ["editor-from-start", "offline-while-connected"],
+        history: {
+          steps: [
+            ...steps("serve", "deliver", "attach", "socket", "hello", "offline", "type").steps,
+            { op: "refused", times: 8 },
+            ...steps("socket", "hello").steps,
+          ],
+          jitter: [0],
+        },
+      },
+      {
         name: "socket-first-then-a-late-start",
         history: steps("socket", "serve", "attach", "type", "deliver", "hello", "drop", "type", "socket", "hello"),
       },
@@ -806,6 +858,7 @@ defineOracle<History, Plan, { final: Final; reach: string[] }>({
             { op: "socket" },
             { op: "hello" },
           ],
+          jitter: [0.5],
         },
       },
       {
@@ -851,6 +904,7 @@ defineOracle<History, Plan, { final: Final; reach: string[] }>({
             { op: "flap", times: 4 },
             ...steps("type", "socket", "hello").steps,
           ],
+          jitter: [0.5],
         },
       },
       {
