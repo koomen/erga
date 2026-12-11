@@ -4,7 +4,9 @@
 // window, and asks the service again each second while the window is open.
 //
 // The person leaves Erga only for a question that is the service's to ask, in a small window; when the service has
-// its answer (it knows the person; its run goes on), the pane closes the window, with nothing for the person to do.
+// its answer (it knows the person; its run goes on), the pane goes on. Its "close" of the window does nothing in a
+// browser: the window has no opener, for the tab's safety, so only the person or the service's own page can close it
+// (service-panel.ts, openServiceWindow).
 
 import type { LogItem } from "../../contracts/http/agent-log";
 import type { AgentServiceConnection, AgentServiceIdentity } from "./service-adapter";

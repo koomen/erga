@@ -45,10 +45,36 @@ export interface ServicePanelHooks {
   open(url: string): ServiceWindow | null;
 }
 
-/** The window, as the panel needs it: whether the person closed it, and its close. */
+/** The window, as the panel needs it: whether the person closed it, and its close (the browser's does nothing: openServiceWindow). */
 export interface ServiceWindow {
   readonly closed: boolean;
   close(): void;
+}
+
+/**
+ * The browser's window for a page of the service: a small one, with no opener.
+ *
+ * Trap: the page in a window that has an opener can send the opener's tab to an address of its choice
+ * (`opener.location = …`), and that page is the service's, then its sign-in provider's, then wherever those send the
+ * person. So the window opens empty, loses its opener, and only then goes to the page. The price: the panel still
+ * sees the person close the window (`closed`), but it cannot close the window itself: without the opener, `close()`
+ * does nothing in Chromium (but an error in the console) and in WebKit; it works in Firefox. So `close` here does
+ * nothing, in every browser, and the window stays until the person, or the service's own page, closes it. A hidden
+ * frame as the opener keeps `close()` and stops the page in Chromium and WebKit, but not in Firefox
+ * (`opener.top.location`). Each of these was run, 2026-12; tests/e2e/agent/service-journey.ts holds the attempts.
+ * Null: the browser opened no window.
+ */
+export function openServiceWindow(url: string): ServiceWindow | null {
+  const win = window.open("about:blank", "_blank", "popup,width=520,height=640");
+  if (!win) return null;
+  win.opener = null;
+  win.location.replace(url);
+  return {
+    get closed() {
+      return win.closed;
+    },
+    close() {},
+  };
 }
 
 /** How often the panel asks the service (who the browser is; whether it runs again), while the window is open. */

@@ -911,7 +911,7 @@ test("no key: panel off; local bridge opens terminal, switches space, auto-expan
   await runLocalBridgeChecks(tab, off);
 });
 
-test("an agent service: Try again, one Connect button and a window that closes by itself, then a card for a connection that a run needs", async ({
+test("an agent service: Try again, one Connect button and its window with no opener, then a card for a connection that a run needs", async ({
   tab,
 }) => {
   await runServicePaneChecks(tab, off);

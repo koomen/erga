@@ -56,7 +56,7 @@ import { watchViewport } from "../../shared/browser/viewport";
 import { mountLayout } from "./layout";
 import { mountPicker, type PickerOption } from "./agent-picker";
 import { showLogo, showName } from "../common/agent-logo";
-import { createServiceAdapter, servicePanel, type ServicePanel } from "./service-panel";
+import { createServiceAdapter, openServiceWindow, servicePanel, type ServicePanel } from "./service-panel";
 import { CONNECT_CARD } from "./service-connect";
 import type { AgentServiceThreadSummary } from "./service-adapter";
 import { mountTurn, type TurnFacts } from "./turn-summary";
@@ -865,7 +865,7 @@ const loader = createAgentLoader({
         activeRun(runId) {
           stopBtn.hidden = !runId;
         },
-        open: (url) => window.open(url, "erga-agent-service", "popup,width=520,height=640"),
+        open: openServiceWindow,
       });
     }
     renderServicePicker();
