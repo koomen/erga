@@ -74,6 +74,9 @@ const FIXED: Record<string, Step[]> = {
     { k: "panel" },
     { k: "type", text: " x" },
   ],
+  // The viewer, zoomed at once, and zoomed after a while.
+  zoomFirst: [{ k: "zoom", dir: "in" }, { k: "zoom", dir: "in" }, { k: "zoom", dir: "reset" }],
+  zoomLater: [{ k: "idle" }, { k: "idle" }, { k: "zoom", dir: "in" }, { k: "zoom", dir: "reset" }],
   // The person's reload, and the connection going and coming.
   // The server restarts (a deploy of the same code): the document stays as it is.
   restart: [{ k: "type", text: " before" }, { k: "restart" }, { k: "idle" }, { k: "type", text: " after" }, { k: "idle" }],
@@ -448,7 +451,9 @@ async function setup(browser: Browser, server: Server, decoder: Page): Promise<C
   };
   await context.route(/\/api\/release$/, async (route) => {
     if (!c.release.full && !c.release.style) return route.continue();
-    const r = await route.fetch();
+    // (The server may be down: a restart.)
+    const r = await route.fetch().catch(() => null);
+    if (!r) return route.abort();
     const body = (await r.json()) as { files: Record<string, string>; version: string };
     const files = { ...body.files };
     for (const [k, v] of Object.entries(files)) {
