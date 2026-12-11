@@ -48,7 +48,7 @@ export interface PageFrameConfig {
   onPress: () => void;
   /** The pointer moved over the page, in the viewer's coordinates. */
   onPointer: (x: number, y: number) => void;
-  onActivity: (kind: "focus" | "key" | "edit") => void;
+  onActivity: (kind: "focus" | "key" | "edit" | "read") => void;
   /** The page editor's latest caret/selection context, for the agent and feedback. */
   onContext: (path: string, context: PageContext) => void;
   /** A key pressed in the page, or text typed there with no key (not in a field of the page's own): for a feedback's context. */

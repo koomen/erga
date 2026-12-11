@@ -458,7 +458,7 @@ export function mountLive(restore: () => Saved | null = restored): void {
         reloadTimer = window.setTimeout(() => reloadGo({ type: "timer", blocked: !!blocker() }), f.ms);
       } else if (f.do == "look") {
         clearTimeout(reloadTimer);
-        reloadTimer = window.setTimeout(look, f.ms);
+        reloadTimer = window.setTimeout(look, ms(f.ms));
       } else if (f.do == "whenIdle") {
         const idle = () => reloadGo({ type: "idle", blocked: !!blocker() });
         if (document.visibilityState == "hidden" || !("requestIdleCallback" in window)) idle();
@@ -470,7 +470,8 @@ export function mountLive(restore: () => Saved | null = restored): void {
       } else reload();
     }
   }
-  const away = () => ({ hidden: document.visibilityState == "hidden", idle: now() - lastActivity });
+  // (The tests' timescale shortens the 10 minutes, as it does the looks: shared/browser/timescale.ts.)
+  const away = () => ({ hidden: document.visibilityState == "hidden", idle: (now() - lastActivity) / ms(1) });
   const look = () => reloadGo({ type: "look", ...away() });
 
   function reload() {
