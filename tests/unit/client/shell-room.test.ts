@@ -230,7 +230,12 @@ function framePortNow(room: ShellRoom) {
   const heard: unknown[] = [];
   const port = { onmessage: null as ((e: MessageEvent) => void) | null, postMessage: (d: unknown) => void heard.push(d), close() {} };
   room.attachRoomPort(port as unknown as MessagePort);
-  return { heard, send: (bytes: number[]) => port.onmessage?.({ data: new Uint8Array(bytes).buffer } as MessageEvent) };
+  return {
+    heard,
+    send: (bytes: number[]) => port.onmessage?.({ data: new Uint8Array(bytes).buffer } as MessageEvent),
+    /** The frame's editor opens its next socket on the port, after a close and its own wait (page-runtime/room/port-socket.ts). */
+    attach: () => port.onmessage?.({ data: { type: "attach" } } as MessageEvent),
+  };
 }
 
 test("a socket is the frame's only from its hello: the room's messages wait for it, and nothing of the frame goes to the room before", () => {
@@ -270,10 +275,12 @@ test("a socket that closed before its hello was open, to the frame too; what it 
     sockets[0].close(1006);
     expect(frame.heard).toEqual([START_NONE, { type: "open" }, { type: "close", code: 1006 }]);
     // A socket that never opens is a failure, to the frame too: only its close.
+    frame.attach();
     jest.advanceTimersByTime(3000);
     sockets[1].close(1006);
     expect(frame.heard.slice(3)).toEqual([{ type: "close", code: 1006 }]);
     // The next one says hello: the frame hears what came on it, and nothing of the first socket's.
+    frame.attach();
     jest.advanceTimersByTime(3000);
     sockets[2].open();
     sockets[2].receive(new Uint8Array([0, 0, 8]).buffer);

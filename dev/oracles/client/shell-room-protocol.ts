@@ -132,7 +132,7 @@ defineOracle<ProtoPlan, ProtoPlan, null>({
   law: {
     id: LAW,
     statement:
-      "ShellRoom rejects start payloads without epoch or valid header, persists cached hello only when persist() is enabled and not signed out, adopts open early sockets and closes stale ones, clears doc cache before reload/gone/signedOut, drops silent/unjoined sockets on ping timeout, preserves port re-attach across detach while clearing lastStored/earlyBinary on socket close, and makeCommentBridge enforces the list/resolve/reopen allowlist before postMessage.",
+      "ShellRoom rejects start payloads without epoch or valid header, persists cached hello only when persist() is enabled and not signed out, adopts open early sockets and closes stale ones, clears doc cache before reload/gone/signedOut, drops silent/unjoined sockets on ping timeout, preserves port re-attach across detach while clearing lastStored/earlyBinary on socket close, gives the frame nothing of the room between a close and the frame's next attach (then all that came since its socket's hello), and makeCommentBridge enforces the list/resolve/reopen allowlist before postMessage.",
     authority: "client/shell/shell-room.ts, page-runtime/room/port-socket.ts",
   },
   histories: {
@@ -643,6 +643,8 @@ defineOracle<ProtoPlan, ProtoPlan, null>({
             p2.heard.length = 0;
             socks[0]!.close(1006);
             const neverOpenCloseOnly = p2.heard.length == 1 && (p2.heard[0] as { type?: string })?.type == "close";
+            // (The frame's socket closed with it: the frame opens its next one, and says so.)
+            p2.sendToShell({ type: "attach" });
             await time.pass(500);
             socks[1]!.open();
             const stored1 = new Uint8Array([4, 9, 9]).buffer;
@@ -663,6 +665,9 @@ defineOracle<ProtoPlan, ProtoPlan, null>({
             // Buffer 135 pre-hello binary frames on socket 2 and prove earlyBinary caps at 128 on join (without stale stored1).
             for (let i = 0; i < 135; i++) socks[2]!.recv(new Uint8Array([0, i & 255]).buffer);
             socks[2]!.recv(JSON.stringify(SAMPLE_HELLO));
+            // The frame is not back yet (it waits after a close): nothing goes to its closed socket. Once it is, all of it.
+            const heldForTheFrame = p2.heard.length == 0;
+            p2.sendToShell({ type: "attach" });
             const flushedBins = p2.heard.filter((m) => m instanceof ArrayBuffer);
             const cappedEarlyBin = flushedBins.length == 128;
             const noStaleStored = !flushedBins.some((m) => new Uint8Array(m as ArrayBuffer)[0] == 4);
@@ -713,6 +718,7 @@ defineOracle<ProtoPlan, ProtoPlan, null>({
                 neverOpenCloseOnly &&
                 preJoinBlocked &&
                 unheardOpenClose &&
+                heldForTheFrame &&
                 cappedEarlyBin &&
                 noStaleStored &&
                 noDupOpen &&
@@ -751,6 +757,7 @@ defineOracle<ProtoPlan, ProtoPlan, null>({
             socksB[0]!.open();
             socksB[0]!.recv(new Uint8Array([4, 7, 7]).buffer);
             socksB[0]!.close(1006);
+            pPre.sendToShell({ type: "attach" });
             await time.pass(1000);
             pPre.heard.length = 0;
             socksB[1]!.open();
