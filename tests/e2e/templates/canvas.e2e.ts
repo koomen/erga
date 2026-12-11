@@ -209,6 +209,25 @@ journey("the Canvas template: a diagram by hand, a dropped image, an agent's edi
     await expect.poll(async () => (await camera()).zoom).toBeGreaterThan(was.zoom);
     await expect.poll(() => inPage<string>(page, "location.hash")).toMatch(/^#@-?\d+,-?\d+,[\d.]+$/);
     expect(await things()).toEqual(source);
+
+    // A level kept for this document from before its page zoomed itself: Erga drops it when the page says so, and the
+    // next load is drawn at 100% from its first frame, with no jump at the page's load.
+    const key = "erga:zoom:v1:" + (await page.evaluate(() => document.querySelector<HTMLMetaElement>('meta[name="erga-doc"]')!.content));
+    await page.evaluate((key) => localStorage.setItem(key, "1.5"), key);
+    await page.reload();
+    await expect.poll(() => page.evaluate((key) => localStorage.getItem(key), key)).toBe(null);
+    await page.addInitScript(() => {
+      if (window != window.top) return;
+      const w = window as Window & { zooms?: string[] };
+      w.zooms = [];
+      new MutationObserver(() => w.zooms!.push(document.documentElement.style.getPropertyValue("--erga-zoom"))).observe(document, {
+        subtree: true,
+        attributeFilter: ["style"],
+      });
+    });
+    await page.reload();
+    await expect.poll(() => page.evaluate(() => document.documentElement.classList.contains("erga-page-zooms"))).toBe(true);
+    expect(await page.evaluate(() => (window as Window & { zooms?: string[] }).zooms!.filter(Boolean))).toEqual([]);
   });
 });
 

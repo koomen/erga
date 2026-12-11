@@ -10,7 +10,8 @@
 // ("erga-zoom-aim": the point that stays where it is as the page is laid out again, before its frame gets the new size;
 // "erga-zoomed": the levels, and the part of it in sight). Each
 // document keeps its level on this browser (from the first frame: viewer-layout-early.ts). A page that zooms itself
-// (window.ergaZoom: a canvas's camera) gets the gestures instead, and is drawn at 100%; so is the page in full screen.
+// (window.ergaZoom: a canvas's camera) gets the gestures instead, and is drawn at 100%, and its kept level goes; so is
+// the page in full screen.
 // A page that fits itself to its window (a deck) keeps its layout and is drawn larger, and the wheel moves around in it.
 // Editing, the page keeps its width (zoom.ts, Keep): the readers' layout, magnified; the wheel moves it across.
 // The editor (client/shell/main.ts) hears an "erga-zoom-level" event when a key changed the level: its toast says it.
@@ -286,6 +287,11 @@ export function mountZoom(): void {
       send({ type: "pan", dx: m.dx, dy: m.dy, w: p.width, h: p.height });
     } else if (m.type == "erga-zooms") {
       zoomsItself = m.on;
+      // (Its level kept from before would draw the next load's first frame at it, then jump to 100% at the page's load.)
+      if (m.on)
+        try {
+          localStorage.removeItem(KEY);
+        } catch {}
       draw();
     } else if (m.type == "erga-zoom-key") key(m.dir);
     else if (m.type == "erga-zoom") {
