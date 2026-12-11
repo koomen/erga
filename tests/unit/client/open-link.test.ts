@@ -7,9 +7,9 @@ import { expect, test } from "bun:test";
 
 /**
  * The page with a token in its address and nobody signed in; `opens`: whether a link opens with no sign-in here;
- * `saysSignedIn`: the page came for someone signed in, whose sign-in ended since.
+ * `saysSignedIn`: the page came for someone signed in; `ls`: what ls answers them (their sign-in ended since).
  */
-async function page(opens: boolean, saysSignedIn = false) {
+async function page(opens: boolean, saysSignedIn = false, ls = { status: 401, error: "Sign in first" }) {
   const kept = new Map<string, string>();
   const location = {
     hash: "#the-token-of-43-characters",
@@ -40,7 +40,7 @@ async function page(opens: boolean, saysSignedIn = false) {
     },
     fetch: async (url: string, init: { method?: string; body: string }) => {
       sent.push({ url: String(url), method: init.method, body: init.body });
-      if (String(url) != "/s/") return Response.json({ ok: false, error: "Sign in first" }, { status: 401 });
+      if (String(url) != "/s/") return Response.json({ ok: false, error: ls.error }, { status: ls.status });
       return opens
         ? Response.json({ ok: true, address: "/ada/doc" })
         : Response.json({ ok: false, error: "Sign in to open this document." }, { status: 401 });
@@ -80,4 +80,18 @@ test("a page that came for someone signed in asks as them; their sign-in ended s
   expect(JSON.parse(sent[0].body)).toEqual({ document: "/s/#the-token-of-43-characters" });
   expect(sent.slice(1)).toEqual([{ url: "/s/", method: "POST", body: "the-token-of-43-characters" }]);
   expect(location.went).toBe("/ada/doc");
+});
+
+test("signed in, ls refuses for another reason: its words show, no token waits, and nothing is asked with no sign-in", async () => {
+  for (const status of [403, 500]) {
+    // (A link opens signed out here: asked with no sign-in, the page would go to the document.)
+    const { sent, els, kept, location } = await page(true, true, { status, error: "That share link doesn't work." });
+    expect(sent.map((x) => x.url == "/s/")).toEqual([false]);
+    expect([els["open-link"].textContent, els["open-link-sign-in"].hidden, kept.size, location.went]).toEqual([
+      "That share link doesn't work.",
+      true,
+      0,
+      "",
+    ]);
+  }
 });
