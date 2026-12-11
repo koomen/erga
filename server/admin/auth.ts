@@ -9,7 +9,7 @@ import { link } from "../pages/index.ts";
 import { esc } from "../../shared/html.ts";
 import { OIDC } from "../../shared/sign-in.ts";
 import { type LiveRow, type LiveRows, type Platform, type Session, whoOf } from "../platform.ts";
-import { type ConfigEntry, USERNAME_RULES, type UsernameRule } from "../directory/index.ts";
+import type { ConfigEntry, UsernameRule } from "../directory/index.ts";
 import { byLine } from "../../shared/attribution.ts";
 import { adminPage } from "./layout.ts";
 import {
@@ -21,6 +21,7 @@ import {
   type ProvidersOn,
   RULE_ABOUT,
   RULE_LABEL,
+  offered,
   ruleNow,
   type SignInStatus,
   usernameFacts,
@@ -166,16 +167,18 @@ const USERNAMES = "setting:usernames";
 
 /**
  * How a new account gets its username: the setting `usernames`, as a radio. Under each option, what it does and what
- * it requires; one whose requirements do not hold now can't be chosen. The option that is checked is the rule that
- * names a new account now (ruleNow): choose, while the rule that is set can't apply.
+ * it requires; one whose requirements do not hold now can't be chosen. With single sign-on the email prefix is the one
+ * option (offered). The option that is checked is the rule that names a new account now (ruleNow).
  */
 export function usernamesRow(e: ConfigEntry, facts: UsernameFacts): string {
   const now = ruleNow(e.value as UsernameRule, facts);
   const about = (rule: UsernameRule) => esc(RULE_ABOUT[rule]).replace("access limited to", `<a href="/admin/access">access limited to</a>`);
-  const options = USERNAME_RULES.map((rule: UsernameRule) => {
-    const no = whyNot(rule, facts);
-    return `<label class="choice${no ? " off" : ""}"><input type="radio" name="value" value="${rule}"${now == rule ? " checked" : ""}${no || e.locked ? " disabled" : ""}><span class="what">${esc(RULE_LABEL[rule])}<small class="why">${about(rule)}</small></span></label>`;
-  }).join("\n        ");
+  const options = offered(facts)
+    .map((rule: UsernameRule) => {
+      const no = whyNot(rule, facts);
+      return `<label class="choice${no ? " off" : ""}"><input type="radio" name="value" value="${rule}"${now == rule ? " checked" : ""}${no || e.locked ? " disabled" : ""}><span class="what">${esc(RULE_LABEL[rule])}<small class="why">${about(rule)}</small></span></label>`;
+    })
+    .join("\n        ");
   return `  <li class="setting usernames" data-key="usernames" data-control="radio" data-live="${USERNAMES}" data-sort="-1">
     <div class="about">
       <div class="head"><span class="key" id="usernames-label" title="usernames">${esc(e.label!)}</span>${lockedBadge(e)}</div>

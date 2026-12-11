@@ -5,7 +5,7 @@
 
 import { expect, test } from "bun:test";
 import type { SignInRule } from "../../../server/directory/index.ts";
-import { assigned, type UsernameFacts, whyNot } from "../../../server/identity/usernames.ts";
+import { assigned, offered, ruleNow, type UsernameFacts, whyNot } from "../../../server/identity/usernames.ts";
 import { runTool, server } from "../../helpers/app.ts";
 import { github, google } from "./accounts.test.ts";
 
@@ -45,12 +45,17 @@ test("email: only while Google is the only provider and only the members of one 
   );
 });
 
-test("email fits single sign-on, whatever the rules are; users choose, always", () => {
+test("single sign-on: email, whatever the rules are, and the one rule offered; elsewhere users may choose, always", () => {
   for (const group of [null, WORKSPACE, GITHUB_ORG]) expect(whyNot("email", facts({ ways: ["sso"], group }))).toBeNull();
   // (A gate in front with a provider beside it is no single sign-on: the address is not the one way in.)
   expect(whyNot("email", facts({ ways: ["sso", "google"], group: WORKSPACE }))).toBe("this server uses single sign-on");
-  for (const f of [facts(), ORG, facts({ ways: ["sso"] }), facts({ ways: ["github", "google"] }), facts({ group: GITHUB_ORG })])
+  const sso = facts({ ways: ["sso"] });
+  expect(whyNot("choose", sso)).toBe("this server uses single sign-on");
+  expect([offered(sso), ruleNow("choose", sso), ruleNow("github", sso)]).toEqual([["email"], "email", "email"]);
+  for (const f of [facts(), ORG, facts({ ways: ["github", "google"] }), facts({ group: GITHUB_ORG })]) {
     expect(whyNot("choose", f)).toBeNull();
+    expect(offered(f)).toEqual(["github", "email", "choose"]);
+  }
 });
 
 test("whom a rule names: the GitHub login, or a verified address's prefix of the one Workspace; anyone else chooses", () => {
@@ -237,11 +242,10 @@ test("usernames: email. The server refuses the rule until one Google Workspace i
   expect((await set("login")).error).toBe("usernames must be one of: github, email, choose.");
 });
 
-test("usernames: email under SSO (/auth/sso). A verified email creates the account with no username step; a taken name asks to choose", async () => {
+test("usernames: email under SSO (/auth/sso), always. A verified email creates the account with no username step; a taken name asks to choose", async () => {
   const { calling } = await import("../../helpers/app.ts");
-  const s = server();
+  const s = server({ providers: ["sso"] });
   const dir = s.platform.directory;
-  await dir.setSignIn(ADMIN, "anyone");
   await dir.identities.link("tester", {
     provider: "sso",
     subject: "sub-tester",
@@ -259,7 +263,10 @@ test("usernames: email under SSO (/auth/sso). A verified email creates the accou
     devLogin: null,
     encryptionKey: "local:secret",
   };
-  const setEmail = await s.erga(
+  // A members-only (SSO) server names new accounts by their address, whatever is stored (an older choose).
+  await dir.config.set(ADMIN, "usernames", "choose");
+  // The admin is offered no other rule there.
+  const setChoose = await s.erga(
     calling(
       "https://erga.example/api/tools/set_setting",
       {
@@ -274,11 +281,14 @@ test("usernames: email under SSO (/auth/sso). A verified email creates the accou
       {
         method: "POST",
         headers: { origin: "https://erga.example", "content-type": "application/json" },
-        body: JSON.stringify({ key: "usernames", value: "email" }),
+        body: JSON.stringify({ key: "usernames", value: "choose" }),
       }
     )
   );
-  expect(setEmail.status).toBe(200);
+  expect([setChoose.status, ((await setChoose.json()) as { error: string }).error]).toEqual([
+    400,
+    'usernames can\'t be "choose" now: this server uses single sign-on. Nothing changed.',
+  ]);
   const join = (sub: string, email: string) =>
     s.erga(
       calling(

@@ -2,12 +2,13 @@
 //
 //   github   the GitHub username. Only while GitHub is the only sign-in provider that is on: then each login is one
 //            person's.
-//   email    the part of the email address before the @. With a gate in front (single sign-on), always: the
-//            organization's own sign-in is the one way in. Else only while Google is the only provider that is on and
+//   email    the part of the email address before the @. With a gate in front (single sign-on), always, whatever
+//            is set or the deploy's default: the organization's own sign-in is the one way in, and the admin has no
+//            other rule to choose. Else only while Google is the only provider that is on and
 //            only the people of one group sign in, a Google Workspace: then that Workspace's addresses are the one
 //            way in, and each prefix is one person's. A person outside that Workspace (an admin), or whose address
 //            has another domain, chooses.
-//   choose   each new person chooses (/auth/username).
+//   choose   each new person chooses (/auth/username). Not with single sign-on.
 //
 // The condition is asked when the rule is set (set_setting refuses a rule that can't apply) and again at each first
 // sign-in. An admin's change that would stop the rule that is set (a second provider on, another sign-in rule) asks
@@ -18,7 +19,7 @@
 // addresses that give the same name) goes to the username step, where its person chooses another (accounts.ts).
 // `whyNot` and `assigned` decide, with no IO; `usernameFacts` reads what they decide with.
 
-import { groupOf, type RuleKind, usernameFrom, type UsernameRule, type Vouched } from "../directory/index.ts";
+import { groupOf, type RuleKind, USERNAME_RULES, usernameFrom, type UsernameRule, type Vouched } from "../directory/index.ts";
 import type { Platform } from "../platform.ts";
 import { providerName, SSO } from "../../shared/sign-in.ts";
 import { signInChoices } from "./settings.ts";
@@ -53,9 +54,8 @@ export const RULE_ENDS: Record<Exclude<UsernameRule, "choose">, string> = {
 
 /** What stops a rule now, for an admin ("Google is off; GitHub is on"); null: it can apply. */
 export function whyNot(rule: UsernameRule, f: UsernameFacts): string | null {
+  if (sso(f)) return rule == "email" ? null : "this server uses single sign-on";
   if (rule == "choose") return null;
-  const sso = f.ways.length == 1 && f.ways[0] == SSO;
-  if (rule == "email" && sso) return null;
   const provider = rule == "github" ? "github" : "google";
   const now = f.ways.includes(SSO)
     ? ["this server uses single sign-on"]
@@ -70,15 +70,22 @@ export function whyNot(rule: UsernameRule, f: UsernameFacts): string | null {
   return now.length ? now.join("; ") : null;
 }
 
-/** The rule that names a new account now: the one that is set, or choose while it can't apply. */
-export const ruleNow = (rule: UsernameRule, f: UsernameFacts): UsernameRule => (whyNot(rule, f) ? "choose" : rule);
+/** Whether a gate in front (single sign-on) is the one way in. */
+const sso = (f: UsernameFacts) => f.ways.length == 1 && f.ways[0] == SSO;
+
+/** The rules the admin is offered: with single sign-on only email, the one that applies there. */
+export const offered = (f: UsernameFacts): readonly UsernameRule[] => (sso(f) ? ["email"] : USERNAME_RULES);
+
+/** The rule that names a new account now: email with single sign-on; else the one that is set, or choose while it can't apply. */
+export const ruleNow = (rule: UsernameRule, f: UsernameFacts): UsernameRule => (sso(f) ? "email" : whyNot(rule, f) ? "choose" : rule);
 
 /**
  * The username the rule gives this person, as their sign-in names them; null: they choose (the rule is choose, its
  * condition does not hold now, or it does not cover them).
  */
-export function assigned(rule: UsernameRule, f: UsernameFacts, v: Vouched): string | null {
-  if (rule == "choose" || whyNot(rule, f) || v.provider != f.ways[0]) return null;
+export function assigned(set: UsernameRule, f: UsernameFacts, v: Vouched): string | null {
+  const rule = ruleNow(set, f);
+  if (rule == "choose" || v.provider != f.ways[0]) return null;
   if (rule == "github") return usernameFrom(v.handle) || null;
   // The address the provider calls them by, which it verified.
   const email = v.handle.toLowerCase();

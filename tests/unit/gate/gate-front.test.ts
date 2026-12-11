@@ -71,13 +71,17 @@ test("behind a gate, on a new server (AWS): the setup page names the person as t
   // A token for a deployer has no place here.
   const token = await b.go(`${ORIGIN}/setup/deployer`, { method: "POST", headers: form, body: `token=${TOKEN}` });
   expect(rowsOf(await token.text())).toEqual(["admin next open"]);
-  // The button: her account is new, so she names it, and comes back as the admin. The page is closed then.
+  // The button: her account is new, named by her address's prefix with no step, and she comes back as the admin.
+  // The page is closed then.
   b.trail.length = 0;
   await b.go(`${ORIGIN}/setup/admin`, { method: "POST", headers: form, body: "" });
-  expect(b.trail).toEqual(["erga.example/setup/admin", "erga.example/auth/sign-in", "erga.example/auth/sso", "erga.example/auth/username"]);
-  b.trail.length = 0;
-  await b.go(`${ORIGIN}/auth/username`, { method: "POST", headers: form, body: "username=ada" });
-  expect(b.trail.slice(0, 3)).toEqual(["erga.example/auth/username", "erga.example/setup/admin", "erga.example/"]);
+  expect(b.trail.slice(0, 5)).toEqual([
+    "erga.example/setup/admin",
+    "erga.example/auth/sign-in",
+    "erga.example/auth/sso",
+    "erga.example/setup/admin",
+    "erga.example/",
+  ]);
   expect(await directory.users.isAdmin("ada")).toBe(true);
   expect((await b.go(`${ORIGIN}/setup`)).status).toBe(410);
 });
@@ -145,27 +149,17 @@ test("the mode is the deploy's: the gate inside (SSO), ALB (SSO.alb), or anyone;
   expect(() => signInOf({ ...values, oidc: beside, oidcSecret: "s", sso: oidc, ssoSecret: "s" })).toThrow("takes none");
 });
 
-test("a first sign-in: the gate signed them in, and the account comes with a username; then every request is theirs", async () => {
-  const { s, ask, cookiesOf } = await behindGate();
+test("a first sign-in: the gate signed them in, and the account is their address's prefix, whatever is set; then every request is theirs", async () => {
+  const { s, ask } = await behindGate();
+  // A rule stored before (choose) names nobody with single sign-on: the address's prefix does.
+  await s.dir.config.set({ login: "tester", admin: true }, "usernames", "choose");
   // One way to sign in here, the organization's: the server shows no providers and keeps no OAuth app.
   expect(await signInChoices(s.platform)).toEqual([{ id: "sso", label: "your organization's sign-in" }]);
   expect(await authOps(s.platform, ORIGIN).status({ login: "tester", admin: true })).toEqual({ mode: "gate" });
-  // No account yet: her documents ask her to sign in, and the sign-in is the gate's already: on to the username step.
+  // No account yet: her documents ask her to sign in, and the sign-in is the gate's already: on to her documents.
   expect((await ask("/documents", ADA)).headers.get("location")).toBe("/auth/sign-in?next=%2Fdocuments");
   expect((await ask("/auth/sign-in?next=%2Fdocuments", ADA)).headers.get("location")).toBe("/auth/sso?next=%2Fdocuments");
-  const step = await ask("/auth/sso?next=%2Fdocuments", ADA);
-  expect(step.headers.get("location")).toBe("/auth/username");
-  const cookie = cookiesOf(step);
-  const page = await (await ask("/auth/username", ADA, { headers: { Cookie: cookie } })).text();
-  expect(page).toContain("You signed in with <b>ada@example.com</b>");
-  // Another person with her cookie waits for no account of hers.
-  expect((await ask("/auth/username", person("sub-eve", "eve@example.com"), { headers: { Cookie: cookie } })).status).toBe(400);
-  const made = await ask("/auth/username", ADA, {
-    method: "POST",
-    headers: { Cookie: cookie, Origin: ORIGIN, "Content-Type": "application/x-www-form-urlencoded" },
-    body: "username=ada",
-  });
-  expect(made.headers.get("location")).toBe("/documents");
+  expect((await ask("/auth/sso?next=%2Fdocuments", ADA)).headers.get("location")).toBe("/documents");
   expect((await ask("/documents", ADA)).status).toBe(200);
   // Her account is by the sign-in's subject, under the organization's sign-in: another address, the same person.
   expect((await s.dir.identities.find("sso", "sub-ada"))?.login).toBe("ada");
@@ -173,20 +167,29 @@ test("a first sign-in: the gate signed them in, and the account comes with a use
   expect((await ask("/documents", person("sub-other", "ada@example.com"))).status).toBe(302);
 });
 
-test("with usernames from email addresses, the first sign-in makes the account at once", async () => {
+test("a prefix that is taken, or none: the username step, whose cookie is its person's alone", async () => {
   const { s, ask, cookiesOf } = await behindGate();
-  await s.dir.config.set({ login: "tester", admin: true }, "usernames", "email");
   expect((await ask("/auth/sso?next=%2Fnew", ADA)).headers.get("location")).toBe("/new");
-  expect((await s.dir.identities.find("sso", "sub-ada"))?.login).toBe("ada");
   // A sign-in that gives no address has no name to take: the username step.
   expect((await ask("/auth/sso", person("sub-anon", ""))).headers.get("location")).toBe("/auth/username");
   // The organization has a second email domain, with the same prefix: never a second ada. Its person chooses.
   const other = person("sub-ada-2", "ada@example.net");
-  const step = await ask("/auth/sso", other);
+  const step = await ask("/auth/sso?next=%2Fdocuments", other);
   expect(step.headers.get("location")).toBe("/auth/username");
-  const page = await (await ask("/auth/username", other, { headers: { Cookie: cookiesOf(step) } })).text();
+  const cookie = cookiesOf(step);
+  const page = await (await ask("/auth/username", other, { headers: { Cookie: cookie } })).text();
+  expect(page).toContain("You signed in with <b>ada@example.net</b>");
   expect(page).toContain('id="username-hint">The Erga account <b>ada</b> is already taken.</p>');
   expect(page).toContain('name="username" value="ada2"');
+  // Another person with the cookie waits for no account of theirs.
+  expect((await ask("/auth/username", person("sub-eve", "eve@example.com"), { headers: { Cookie: cookie } })).status).toBe(400);
+  const made = await ask("/auth/username", other, {
+    method: "POST",
+    headers: { Cookie: cookie, Origin: ORIGIN, "Content-Type": "application/x-www-form-urlencoded" },
+    body: "username=ada2",
+  });
+  expect(made.headers.get("location")).toBe("/documents");
+  expect((await s.dir.identities.find("sso", "sub-ada-2"))?.login).toBe("ada2");
 });
 
 test("the server asks the gate: sign-out, a token to paste, and MCP's code, each in the answer's header", async () => {
