@@ -684,6 +684,10 @@ export async function runServerApiCase(kind: ServerApiCase): Promise<boolean> {
       };
     };
     const jInitOld = (await rInitOld.json()) as { result: { protocolVersion: string } };
+    const rInitFirst = await mcpPost(
+      JSON.stringify({ jsonrpc: "2.0", id: 3, method: "initialize", params: { protocolVersion: "2024-11-05" } })
+    );
+    const jInitFirst = (await rInitFirst.json()) as { result: { protocolVersion: string } };
     check(
       jInitKnown.result.protocolVersion === "2025-03-26" &&
         jInitKnown.result.capabilities.tools.listChanged === false &&
@@ -694,6 +698,7 @@ export async function runServerApiCase(kind: ServerApiCase): Promise<boolean> {
       "initialize echoes supported version and exact serverInfo/capabilities"
     );
     check(jInitOld.result.protocolVersion === "2025-06-18", "initialize falls back to latest version");
+    check(jInitFirst.result.protocolVersion === "2024-11-05", "initialize echoes the oldest supported version");
 
     // 4. tools/list: non-admin non-skill gets _meta["anthropic/alwaysLoad"]: true; skill and admin tools omit _meta!
     const rList = await mcpPost(JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/list" }));

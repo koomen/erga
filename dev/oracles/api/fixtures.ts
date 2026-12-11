@@ -1,7 +1,6 @@
 // Shared in-memory server fixtures and observation helpers for dev/oracles/api/.
 
-import { pagesOrigin } from "../../../server/documents/index.ts";
-import { MANIFEST, mint, ROOT, server, signIn } from "../../../tests/helpers/app.ts";
+import { MANIFEST, mint, server, signIn } from "../../../tests/helpers/app.ts";
 import { TOY_OPS, ToyApi } from "./toy.ts";
 
 export const TRACKED_OPS = new Set(TOY_OPS.map((o) => o.name));
@@ -136,43 +135,5 @@ export function getDocOpsFixture() {
       mint(s, adaCookie, { label: "a-docB", scope: "document", doc: docB.id }),
     ]);
     return { s, adaCookie, adaDocs: adaDocs.token, bobDocs: bobDocs.token, adaDocA: adaDocA.token, adaDocB: adaDocB.token };
-  })());
-}
-
-let cachedMcpFixture: Promise<{
-  s: RealServer;
-  adaCookie: string;
-  docTok: string;
-  docsTok: string;
-  adminTok: string;
-  revTok: string;
-}> | null = null;
-
-export function getMcpFixture() {
-  return (cachedMcpFixture ??= (async () => {
-    const { s, adaCookie, docA } = await setupBaseReal();
-    const [tDoc, tDocs, tAdmin, tRev] = await Promise.all([
-      mint(s, adaCookie, { label: "m-doc", scope: "document", doc: docA.id }),
-      mint(s, adaCookie, { label: "m-docs", scope: "documents" }),
-      mint(s, adaCookie, { label: "m-admin", scope: "admin" }),
-      mint(s, adaCookie, { label: "m-rev", scope: "documents" }),
-    ]);
-    await s.platform.grants.revoke("ada", tRev.id);
-    return { s, adaCookie, docTok: tDoc.token, docsTok: tDocs.token, adminTok: tAdmin.token, revTok: tRev.token };
-  })());
-}
-
-let cachedRouteFixture: Promise<{
-  s: RealServer;
-  docId: string;
-  pageOrig: string;
-}> | null = null;
-
-export function getRouteFixture() {
-  return (cachedRouteFixture ??= (async () => {
-    const { s, docA } = await setupBaseReal();
-    await s.dir.share({ login: "ada", admin: true }, docA.id, "bob", "viewer");
-    const pageOrig = pagesOrigin(docA.owner, docA.id, new URL(ROOT), s.platform);
-    return { s, docId: docA.id, pageOrig };
   })());
 }

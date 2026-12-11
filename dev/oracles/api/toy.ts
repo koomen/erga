@@ -4,7 +4,6 @@
 export type ToyScope = "document" | "documents" | "admin";
 export type ToyDocRole = "owner" | "editor" | "commenter" | "viewer" | "none";
 export type ToyAction = "open" | "edit" | "rename" | "share" | "delete" | "comment";
-export type ToyRouteRow = { readonly method: string; readonly path: string; readonly id: string };
 export type ToyPrincipal = { kind: "signedOut" } | { kind: "browser"; login: string } | { kind: "token"; grantId: string };
 export type ToyGrant = { id: string; login: string; scope: ToyScope; docId: string | null; revoked: boolean };
 export type ToyDoc = {
@@ -26,7 +25,7 @@ export type ToyHttpRes = {
 };
 
 export const TOY_ORIGIN = "http://localhost";
-export const TOY_MCP_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"] as const;
+const TOY_MCP_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"] as const;
 const TOY_KINDS = ["skill", "documents", "read", "edit", "page", "settings", "people"] as const;
 const ROLE_ALLOWS: Record<ToyDocRole, string> = { owner: "oersdc", editor: "oersc", commenter: "oc", viewer: "o", none: "" };
 const ACT_CODE: Record<ToyAction, string> = { open: "o", edit: "e", rename: "r", share: "s", delete: "d", comment: "c" };
@@ -70,36 +69,6 @@ const okRes = (body?: unknown): ToyHttpRes => ({
   wwwAuth: false,
   ...(body !== undefined ? { body } : {}),
 });
-
-export function compileRoutePattern(path: string): { re: RegExp; names: string[] } {
-  const names: string[] = [];
-  const parts = path.split(/(<[^>]+>|:\w+)/);
-  const src = parts
-    .map((p, i) =>
-      i % 2 === 0
-        ? p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-        : (names.push(p.replace(/^[<:]|>$/g, "")), i === parts.length - 2 && parts[i + 1] === "" ? "(.+)" : "([^/]+)")
-    )
-    .join("");
-  return { re: new RegExp(`^${src}$`), names };
-}
-
-export function matchRoute<R extends ToyRouteRow>(
-  rows: readonly R[],
-  method: string,
-  path: string
-): { route: R; params: Record<string, string> } | null {
-  for (const route of rows) {
-    if (route.method !== method) continue;
-    const { re, names } = compileRoutePattern(route.path);
-    const m = re.exec(path);
-    if (m) return { route, params: Object.fromEntries(names.map((n, i) => [n, m[i + 1] ?? ""])) };
-  }
-  return null;
-}
-
-export const matchRouteAt = <R extends ToyRouteRow>(rows: readonly R[], path: string): R | null =>
-  rows.find((r) => compileRoutePattern(r.path).re.test(path)) ?? null;
 
 export class ToyApi {
   readonly users = new Map<string, { admin: boolean; allowed: boolean }>();

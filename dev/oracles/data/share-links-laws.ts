@@ -93,7 +93,7 @@ function model(plan: History): { steps: unknown[]; reached: Set<string> } {
   });
   for (const op of plan.ops) {
     if (op.t == "link") {
-      // (An editor by name shares too: who-shares-laws.ts.)
+      // (An editor by name shares too: ops-flags-laws.ts.)
       const sharer = op.by == "alice" || perms.get(op.id)?.get(op.by) == "editor";
       const why = !perms.has(op.id) ? "no-document" : !sharer ? "not-owner" : op.role && !sharing ? "sharing-off" : null;
       const had = links.get(op.id);
