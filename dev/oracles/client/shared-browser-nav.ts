@@ -24,7 +24,7 @@ import {
   scopeViewPaths,
   usedChangedPaths,
 } from "../../../shared/browser/live-scope.ts";
-import { docRelativePath, isReleaseFile, normalizePageProblem } from "../../../shared/browser/page-problems.ts";
+import { docRelativePath, normalizePageProblem, releaseFile } from "../../../shared/browser/page-problems.ts";
 import { defineOracle, differs, type Observation, pass } from "../index.ts";
 
 const obsOf = (trace: readonly Observation[], checkpoint: string) => trace.find((o) => o.checkpoint === checkpoint)?.value;
@@ -403,7 +403,7 @@ defineOracle({
             "https://cdn.example.com/_erga/frame-1a2b.js",
             "/xrga/room.js",
             "http://[::1",
-          ].map((url) => isReleaseFile(url, `https://pages.example.com${base}`)),
+          ].map((url) => releaseFile(url, "https://pages.example.com", base) != null),
           resRelease: normalizePageProblem(
             { kind: "resource", tag: "link", url: "/_erga/frame-3a2njn1k.js" },
             base,

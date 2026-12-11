@@ -15,7 +15,7 @@ import { live } from "../live/client";
 import { liveSocket } from "../live/socket";
 import { DELETED_NOTE } from "../../contracts/room/socket";
 import { diffDigests, normalizePagePath, scopeViewPaths } from "../../shared/browser/live-scope";
-import { isReleaseFile, normalizePageProblem } from "../../shared/browser/page-problems";
+import { normalizePageProblem, releaseFile } from "../../shared/browser/page-problems";
 import { DONE_MS, QUIET_MS, writerName, writerStep, writerText, type WriterEvent, type WriterPhase } from "../common/writer-phase";
 
 const OWN = new URL(".", import.meta.url).href;
@@ -138,9 +138,8 @@ export function viewerLive(base: string): void {
       // One of Erga's release files didn't load (the editor's, into the page): Erga's, never reported as the page's. The
       // tab asks the server, and loads again once a release or the file comes (as main.ts does).
       const p = m.problem;
-      const pages = new URL(pagesUrl, location.href).origin + m.base;
-      if (p.kind == "resource" && isReleaseFile(p.url, pages))
-        return live((l) => l.missed(`the page's editor file ${p.url} didn't load`, new URL(p.url, pages).href));
+      const erga = p.kind == "resource" ? releaseFile(p.url, new URL(pagesUrl, location.href).origin, m.base) : null;
+      if (erga) return live((l) => l.missed(`the page's editor file ${erga} didn't load`, erga));
       const norm = normalizePageProblem(m.problem, m.base, pagesUrl, currentPage(), OWN);
       if (!norm) return;
       const frame = JSON.stringify({ type: "problem", ...norm });

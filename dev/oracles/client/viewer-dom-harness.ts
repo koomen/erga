@@ -607,6 +607,8 @@ export interface ViewerEnv {
   customEvents: Array<{ type: string; detail: unknown }>;
   sockets: MockWebSocket[];
   liveConnections: Array<{ name: string; state: string | null; note?: string | null }>;
+  /** The files live.ts was told didn't load (`missed`). */
+  liveMissed: string[];
   bootCalls: { connect: number; style: number; controls: number };
   reducedMotion: boolean;
   now: number;
@@ -830,6 +832,7 @@ export function createViewerEnv(
     customEvents: [],
     sockets: [],
     liveConnections: [],
+    liveMissed: [],
     bootCalls: { connect: 0, style: 0, controls: 0 },
     reducedMotion: opts.reducedMotion ?? false,
     now: 10_000,
@@ -1127,6 +1130,9 @@ export function createViewerEnv(
     flush() {},
     activity() {},
     check() {},
+    missed(_why: string, url: string) {
+      env.liveMissed.push(url);
+    },
     connection(name: string, state: string | null, note?: string | null) {
       env.liveConnections.push({ name, state, note });
     },

@@ -70,14 +70,17 @@ export function fileKind(tag: string, url: string): "stylesheet" | "script" | "i
  * mistake. It fails as a release rolls out (the page asks one version, the file another) or after one (the release
  * before's files are gone), or the browser is offline and never kept it: the tab asks the server, and loads again
  * for another release, or on its own release once the file comes (Live.missed, client/live/live.ts). Never the page's
- * problem: the agent can't fix it.
+ * problem: the agent can't fix it. Its address, or null: resolved at the page's folder (`base`, the page's own word) on
+ * the pages `origin` (the tab's own), and on that origin, whatever `base` says (oracle-layout, 2026-12-11: a base of
+ * "0/" or ".evil.example/" after the origin named another server, which every reader's tab then asked, and reloaded for).
  */
-export function isReleaseFile(url: string, at: string): boolean {
-  const u = URL.canParse(url, at) ? new URL(url, at) : null;
-  return (
-    u?.origin == new URL(at).origin &&
+export function releaseFile(url: string, origin: string, base: string): string | null {
+  const at = URL.canParse(base, origin) ? new URL(base, origin) : null;
+  const u = at && URL.canParse(url, at) ? new URL(url, at) : null;
+  return u?.origin == new URL(origin).origin &&
     (u.pathname.startsWith(ASSET_PREFIX) || (u.pathname.startsWith(SHARED_PREFIX) && u.pathname.slice(SHARED_PREFIX.length) in LIBRARIES))
-  );
+    ? u.href
+    : null;
 }
 
 /**
@@ -92,7 +95,7 @@ export function normalizePageProblem(
   ownPrefix: string
 ): NormalizedPageProblem | null {
   if (raw.kind == "resource") {
-    if (isReleaseFile(raw.url, rootUrl(pagesUrl).origin + base)) return null;
+    if (releaseFile(raw.url, rootUrl(pagesUrl).origin, base)) return null;
     const what = fileKind(raw.tag, raw.url);
     const path = docRelativePath(raw.url, base, pagesUrl);
     return {

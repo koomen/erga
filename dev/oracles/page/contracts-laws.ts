@@ -395,12 +395,12 @@ defineOracle({
         });
         const probRes = decodeFromPage({
           type: "erga-problem",
-          base: "https://example.com",
+          base: "/d/",
           problem: { kind: "resource", tag: "img", url: "a.png" },
         });
         const probScr = decodeFromPage({
           type: "erga-problem",
-          base: "https://example.com",
+          base: "/d/",
           problem: { kind: "script", message: "boom", file: "a.js", line: 3, stack: "err" },
         });
         const ctxOk = decodeFromPage({
@@ -467,6 +467,12 @@ defineOracle({
           decodeFromPage({ type: "erga-zoom-key", dir: 2 }) === null &&
           decodeFromPage({ type: "erga-typed", text: "" }) === null &&
           decodeFromPage({ type: "erga-problem", base: "b", problem: { kind: "bad" } }) === null &&
+          // A page's folder is a path on the pages origin, never an address of its own: after the origin, these name
+          // another server, which the tab would ask for Erga's file (oracle-layout, 2026-12-11).
+          [".evil.example/", "@evil.example/", "0/", "//evil.example/", "/\\evil.example/", "https://evil.example/", ""].every(
+            (base) =>
+              decodeFromPage({ type: "erga-problem", base, problem: { kind: "resource", tag: "script", url: "/_erga/x.js" } }) === null
+          ) &&
           decodeFromPage({ type: "erga-context", path: "a".repeat(1000), context: {} }) === null;
         observe("out", {
           placedStrOk: placedStr !== null,

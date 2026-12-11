@@ -14,7 +14,7 @@ import { mountCommentBox } from "../common/comment-box";
 import { isMac, type Keys } from "../../shared/browser/app-keys";
 import { describeProblem } from "./problems";
 import { mountProblemHold } from "./problem-hold";
-import { isReleaseFile, normalizePageProblem } from "../../shared/browser/page-problems";
+import { normalizePageProblem, releaseFile } from "../../shared/browser/page-problems";
 import { colorFor, type Author } from "../../shared/author";
 import { isPage, pageUrl, resolvePage } from "../../document/model/pages";
 import { live } from "../live/client";
@@ -380,10 +380,8 @@ const TITLE_NOT_SAVED = {
       // One of Erga's release files didn't load: Erga's problem, never the page's (no alert, no agent to fix it). The tab
       // asks the server, and loads again for another release, or on its own release once the file comes (live.ts);
       // offline (no answer), nothing happens.
-      if (raw.kind == "resource" && isReleaseFile(raw.url, pagesOrigin + base)) {
-        const url = new URL(raw.url, pagesOrigin + base).href;
-        return live((l) => l.missed(`the page's editor file ${raw.url} didn't load`, url));
-      }
+      const erga = raw.kind == "resource" ? releaseFile(raw.url, pagesOrigin, base) : null;
+      if (erga) return live((l) => l.missed(`the page's editor file ${erga} didn't load`, erga));
       show();
     },
     onSave: edits("page"),

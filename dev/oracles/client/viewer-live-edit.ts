@@ -252,6 +252,7 @@ defineOracle({
       endedNote:
         k == "close-4404-deleted" ? DELETED_NOTE : k == "close-4403-unshared" ? "This document is no longer shared with you." : null,
       socketStoppedOnEdit: true,
+      offOrigin: [],
     };
   },
   targets: [
@@ -319,6 +320,10 @@ defineOracle({
             });
             problem("A stranger's", 1, false);
             problem("The viewer's own", 2, true, new URL("../../../client/viewer/frames.js", import.meta.url).href);
+            // A file of Erga's that didn't load, in a folder that names another server after the pages origin: the
+            // tab is told of a file on the pages origin, or nothing (oracle-layout, 2026-12-11).
+            for (const base of [".evil.example/", "@evil.example/", "0/", "//evil.example/"])
+              env.dispatchPageMessage({ type: "erga-problem", base, problem: { kind: "resource", tag: "script", url: "_erga/x.js" } });
             env.dispatchPageMessage({ type: "erga-unknown" });
           };
           const problemsSent = (from: number) =>
@@ -509,6 +514,7 @@ defineOracle({
             clearedDocCache: env.clearedDocCache,
             endedNote: goneConn?.note ?? null,
             socketStoppedOnEdit,
+            offOrigin: env.liveMissed.filter((u) => new URL(u).origin != new URL(PAGES).origin),
           });
         } finally {
           env.teardown();

@@ -4,7 +4,7 @@
 import { expect, test } from "bun:test";
 import { describeProblem, isOwnError } from "../../../client/shell/problems";
 import { mountProblemHold } from "../../../client/shell/problem-hold";
-import { isReleaseFile, normalizePageProblem } from "../../../shared/browser/page-problems";
+import { normalizePageProblem, releaseFile } from "../../../shared/browser/page-problems";
 import type { Raise } from "../../../shared/browser/alerts";
 
 // The editor's own scripts are beside the module (in the app, both in /_erga/): one of its chunks.
@@ -70,12 +70,12 @@ test("a file that didn't load: a link names a script by its file, and a file of 
   expect(link("missing.css")).toBe("The stylesheet “missing.css” didn't load");
   expect(link("favicon.svg")).toBe("The image “favicon.svg” didn't load");
   for (const url of ["/_erga/frame-3a2njn1k.js", "/_erga/chunk-76kp15ar.js", `${ORIGIN}/_erga/style-1a2b.css`, "/erga/room.js"]) {
-    expect(isReleaseFile(url, ORIGIN + BASE)).toBe(true);
+    expect(releaseFile(url, ORIGIN, BASE)).toBe(new URL(url, ORIGIN + BASE).href);
     expect(link(url)).toBeNull();
     expect(normalizePageProblem({ kind: "resource", tag: "script", url }, BASE, `${ORIGIN}${BASE}`, "index.html", OWN)).toBeNull();
   }
   // Erga's other shared parts, and a file at /_erga/ on another site, are no release's: the page's to fix at once.
-  for (const url of ["/erga/look.css", "https://cdn.example.com/_erga/x.js"]) expect(isReleaseFile(url, ORIGIN + BASE)).toBe(false);
+  for (const url of ["/erga/look.css", "https://cdn.example.com/_erga/x.js"]) expect(releaseFile(url, ORIGIN, BASE)).toBeNull();
   expect(link("/erga/look.css")).toBe("The stylesheet “/erga/look.css” didn't load");
   expect(link("https://cdn.example.com/_erga/x.js")).toBe("The script “https://cdn.example.com/_erga/x.js” didn't load");
 });
@@ -125,4 +125,17 @@ test("mountProblemHold suppresses transient agent popups cleared within hold and
   } finally {
     (globalThis as { __ergaTimescale?: number }).__ergaTimescale = prevScale;
   }
+});
+
+// oracle-layout's (2026-12-11): the page's folder, its own word, after the pages origin named another server
+// ("0/": the same host on another port; ".evil.example/": another host), and every reader's tab asked it for Erga's file
+// and loaded again when it came. A file of Erga's is on the pages origin, whatever the folder says.
+test("a file of Erga's release is on the pages origin, whatever folder the page says it is in", () => {
+  for (const base of [".evil.example/", "@evil.example/", "0/", "//evil.example/", "/\\evil.example/", "https://evil.example/", ""])
+    for (const url of ["/_erga/x.js", "_erga/x.js", "../_erga/x.js", "//evil.example/_erga/x.js"]) {
+      const at = releaseFile(url, ORIGIN, base);
+      expect(at == null || new URL(at).origin == ORIGIN, `${base} ${url}: ${at}`).toBe(true);
+    }
+  expect(releaseFile("/_erga/x.js", ORIGIN, "0/")).toBe(`${ORIGIN}/_erga/x.js`);
+  expect(releaseFile("https://evil.example/_erga/x.js", ORIGIN, "/")).toBeNull();
 });

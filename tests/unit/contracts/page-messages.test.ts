@@ -77,12 +77,12 @@ test("decodeFromPage: validates editor messages (problem, save, key, pointer, ac
   expect(
     decodeFromPage({
       type: "erga-problem",
-      base: "https://pages.example/d/",
+      base: "/d/",
       problem: { kind: "script", message: "Boom", file: "app.js", line: 12, stack: "trace" },
     })
   ).toEqual({
     type: "erga-problem",
-    base: "https://pages.example/d/",
+    base: "/d/",
     problem: { kind: "script", message: "Boom", file: "app.js", line: 12, stack: "trace" },
   });
   expect(decodeFromPage({ type: "erga-problem", base: "/", problem: { kind: "resource", tag: "", url: "x" } })).toBeNull();
