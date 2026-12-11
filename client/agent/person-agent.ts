@@ -1031,14 +1031,16 @@ window.addEventListener("pagehide", () => {
   if (save) savePanel({ drawn: save });
 });
 
-// A new release: the page reloads at a quiet moment and comes back as it was. The draft, the panel and
-// its layout are kept anyway; this keeps the files attached to the next message.
+// A new release, or a reload by hand: the page comes back as it was. The draft, the panel and its layout are kept
+// anyway; this keeps the files attached to the next message. Only here: a second keeper of them put them back twice.
 interface Kept {
   files?: Attachment[];
 }
 live((l) => {
   l.hold(() => (voice?.armed ? "voice mode is on" : att.reading ? "files are being read" : null));
-  l.keep("agent", (): Kept => ({ files: att.files }));
+  // (By hand too, where the editor's shell is: it keeps its page by hand already. Elsewhere, an admin page's fields show
+  // the server's state, and a reload by hand that kept them would show the old ones.)
+  l.keep("agent", (): Kept => ({ files: att.files }), { everyReload: () => window.ergaPage != null });
 });
 const back = restoredFor<Kept>("agent");
 if (back?.files?.length) att.restore(back.files);
@@ -1097,12 +1099,11 @@ if (BASE) {
 
 declare global {
   interface Window {
-    /** The panel, for the editor's own "Fix with agent" buttons and its reload (client/shell/). */
+    /** The panel, for the editor's own "Fix with agent" buttons (client/shell/). */
     ergaAgentPanel?: {
       ask(text: string, context: string | null): void;
       readonly off: string | null;
       readonly busy: boolean;
-      files: typeof att;
     };
   }
 }
@@ -1120,7 +1121,6 @@ window.ergaAgentPanel = {
   get busy() {
     return log.busy;
   },
-  files: att,
 };
 
 // Settings (client/agent/settings-dialog.ts), Send feedback (client/agent/feedback-dialog.ts) and Keyboard shortcuts

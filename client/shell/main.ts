@@ -16,7 +16,6 @@ import { describeProblem } from "./problems";
 import { mountProblemHold } from "./problem-hold";
 import { isReleaseFile, normalizePageProblem } from "../../shared/browser/page-problems";
 import { colorFor, type Author } from "../../shared/author";
-import type { Attachment } from "../../shared/attach";
 import { isPage, pageUrl, resolvePage } from "../../document/model/pages";
 import { live } from "../live/client";
 import { restoredFor } from "../live/restore";
@@ -57,8 +56,6 @@ interface EditorKept {
   path: string;
   pages: boolean;
   settings: boolean;
-  /** Files attached to the agent's next message. */
-  files: Attachment[];
 }
 /**
  * The editor's look, kept across a reload for the document's page to open with from its first frame (server/pages/viewer.ts,
@@ -486,7 +483,6 @@ const TITLE_NOT_SAVED = {
   // Your agent (server/pages/agent.ts: the page has it, viewing and editing) sits around the page where its own script
   // puts it (client/agent/layout.ts; mounted here too, for a page without that script): the editor hears of its corners.
   mountLayout($("agent"), true).corners(page.setCorners);
-  const agentPanel = () => window.ergaAgentPanel;
 
   // ---------------------------------------------------------------- shortcuts & wiring
 
@@ -588,20 +584,18 @@ const TITLE_NOT_SAVED = {
 
   // The page reloads by itself for a new release of the editor, once the room has this tab's edits,
   // never while you drag or compose, and comes back as it was: the page and its caret, where it was
-  // scrolled to, the cards that were open, the files attached to the next message.
-  // (The agent's draft, the pane and its layout are kept in this browser anyway.) A reload by hand comes back
+  // scrolled to, the cards that were open.
+  // (The agent's panel keeps its own: its files, in person-agent.ts; its draft, the pane and its layout in this browser.) A reload by hand comes back
   // the same way, and so does the editor's look: the document's page opens with it from its first frame,
   // before this script has loaded.
   live((l) => {
     l.flush(() => shell.naming.flushTitle());
-    l.hold(() => (agentPanel()?.files.reading ? "files are being read" : null));
     l.keep(
       "editor",
       (): EditorKept => ({
         path: shell.pagePath,
         pages: !$("pages").hidden,
         settings: !!shell.docSettings?.isOpen(),
-        files: agentPanel()?.files.files ?? [],
       }),
       { everyReload: true }
     );
@@ -627,7 +621,6 @@ const TITLE_NOT_SAVED = {
   if (back && back.path == shell.pagePath) {
     if (back.pages) requestAnimationFrame(() => shell.naming.togglePages(true));
     if (back.settings) void shell.chrome.loadSettings().then((s) => s?.toggle(true));
-    if (back.files?.length) agentPanel()?.files.restore(back.files);
   }
   // ---------------------------------------------------------------- another page
 

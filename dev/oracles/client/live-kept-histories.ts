@@ -286,6 +286,8 @@ export const KeptSchema = Schema.Struct({
       holds: Schema.Literals(["a little", "a lot", "to the brim", "nothing", "throws"]),
       /** Kept for a reload by hand too. */
       every: Schema.Boolean,
+      /** `every` is a question, asked as the page goes (before, it answers the other way). */
+      asked: Schema.Boolean,
       /** Asked before live.js loaded. */
       early: Schema.Boolean,
     })
@@ -520,9 +522,11 @@ export async function keptDrive(h: Kept): Promise<Omit<ReturnType<typeof keptMod
     if (h.storage == "none") env.storageThrow = true;
   };
   let release = "11111111";
+  let going = false;
+  const every = (k: Kept["keeps"][number]) => (k.asked ? () => (going ? k.every : !k.every) : k.every);
   const early = h.keeps
     .filter((k) => k.early)
-    .map((k) => (l: ReturnType<LiveHarness["api"]>) => l.keep(k.name, say(k), { everyReload: k.every }));
+    .map((k) => (l: ReturnType<LiveHarness["api"]>) => l.keep(k.name, say(k), { everyReload: every(k) }));
 
   // The page that goes.
   const went = await withPage({ has: release, build: () => release, early }, async (env) => {
@@ -547,7 +551,7 @@ export async function keptDrive(h: Kept): Promise<Omit<ReturnType<typeof keptMod
     }[h.focus];
     mountLive(() => null);
     await env.flushMicrotasks();
-    for (const k of h.keeps.filter((k) => !k.early)) env.api().keep(k.name, say(k), { everyReload: k.every });
+    for (const k of h.keeps.filter((k) => !k.early)) env.api().keep(k.name, say(k), { everyReload: every(k) });
     await env.advance(STALE_AT);
     if (h.leave == "a release") {
       release = "22222222";
@@ -556,6 +560,7 @@ export async function keptDrive(h: Kept): Promise<Omit<ReturnType<typeof keptMod
       await env.advance(0);
       await env.flushMicrotasks(20);
     }
+    going = true;
     env.win.dispatchEvent({ type: "pagehide" });
     return { reloads: env.reloaded, tab: new Map(env.storage) };
   });
@@ -749,12 +754,13 @@ const kept = (rest: Partial<Kept> = {}): Kept => ({
   storage: "plenty",
   ...rest,
 });
-const keeps = (holds: Kept["keeps"][number]["holds"], name: Kept["keeps"][number]["name"] = "editor", every = false, early = false) => ({
-  name,
-  holds,
-  every,
-  early,
-});
+const keeps = (
+  holds: Kept["keeps"][number]["holds"],
+  name: Kept["keeps"][number]["name"] = "editor",
+  every = false,
+  early = false,
+  asked = false
+) => ({ name, holds, every, early, asked });
 const BACK = ["live:put-back"];
 const DROPPED = ["live:put-back", "live:keepers-dropped"];
 const all = (rest: Partial<Field>) => [
@@ -892,5 +898,17 @@ export const keptFixed = named<Kept>("kept", [
     kept({ leave: "by hand", load: "navigate", fields: [field("text")], keeps: [keeps("a little", "editor", true)] }),
   ],
   ["a-reload-by-hand-of-a-page-that-keeps-nothing", [], kept({ leave: "by hand", fields: [field("text")], keeps: [keeps("a little")] })],
+  // (Pete's admin page, 2026-12-11: the agent's keeper asks by hand only beside the editor; elsewhere a box the server
+  // has on came back off.)
+  [
+    "asked-as-the-page-goes-yes",
+    BACK,
+    kept({ leave: "by hand", fields: [field("checkbox")], keeps: [keeps("a little", "agent", true, false, true)] }),
+  ],
+  [
+    "asked-as-the-page-goes-no",
+    [],
+    kept({ leave: "by hand", fields: [field("checkbox")], keeps: [keeps("a little", "agent", false, false, true)] }),
+  ],
   ["a-release-s-reload-is-put-back-however-the-page-loads", BACK, kept({ load: "navigate", fields: [field("text")] })],
 ]);

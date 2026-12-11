@@ -107,7 +107,7 @@ export function mountLive(restore: () => Saved | null = restored): void {
 
   // ------------------------------------------------------------------ what the page tells us
 
-  const keepers = new Map<string, { save: () => unknown; everyReload: boolean }>();
+  const keepers = new Map<string, { save: () => unknown; everyReload: boolean | (() => boolean) }>();
   const holds: (() => string | null)[] = [];
   const flushes: (() => Promise<boolean>)[] = [];
   let lastActivity = 0,
@@ -117,7 +117,7 @@ export function mountLive(restore: () => Saved | null = restored): void {
 
   const api: Live = {
     keep(name, save, opts) {
-      keepers.set(name, { save, everyReload: !!opts?.everyReload });
+      keepers.set(name, { save, everyReload: opts?.everyReload ?? false });
     },
     hold(why) {
       holds.push(why);
@@ -486,7 +486,9 @@ export function mountLive(restore: () => Saved | null = restored): void {
   // A reload by hand, or the page left any other way: what the keepers that asked keep (everyReload), in case it's a reload.
   // (Not on the way out of a reload for a release, which kept everything already.)
   addEventListener("pagehide", () => {
-    const names = [...keepers].filter(([, k]) => k.everyReload).map(([name]) => name);
+    const names = [...keepers]
+      .filter(([, k]) => (typeof k.everyReload == "function" ? k.everyReload() : k.everyReload))
+      .map(([name]) => name);
     if (reloading != "reloading" && names.length) keepAll(names, true);
   });
 

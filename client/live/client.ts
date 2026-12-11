@@ -10,9 +10,11 @@ export type ConnectionState = "up" | "down" | "gone";
 export interface Live {
   /**
    * Keeps `save()`'s answer for the reloaded page (restore.ts reads it back, by name). `everyReload`: for a reload by hand
-   * too (the page saves it as it goes), not only for a new release.
+   * too (the page saves it as it goes), not only for a new release; a function: asked as the page goes. A reload by hand
+   * that keeps anything keeps the page's fields and scroll too: a page whose fields show the server's state (an admin
+   * page) asks for none.
    */
-  keep(name: string, save: () => unknown, opts?: { everyReload?: boolean }): void;
+  keep(name: string, save: () => unknown, opts?: { everyReload?: boolean | (() => boolean) }): void;
   /** Not now: a reason the page can't reload at this moment (a drag, an IME composition), or null. */
   hold(why: () => string | null): void;
   /** Before a reload: resolves once what the page has is safe on the server (false: not yet, try again later). */
