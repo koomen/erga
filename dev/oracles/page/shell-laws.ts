@@ -228,7 +228,7 @@ const ReloadHistorySchema = Schema.Struct({
     })
   ).check(Schema.isMinLength(1), Schema.isMaxLength(6)),
   /** What the page says the person did (erga-activity). */
-  acts: Schema.Array(Schema.Literals(["key", "edit", "focus"])).check(Schema.isMaxLength(6)),
+  acts: Schema.Array(Schema.Literals(["key", "edit", "focus", "read"])).check(Schema.isMaxLength(6)),
 });
 
 type ReloadHistory = typeof ReloadHistorySchema.Type;
@@ -239,7 +239,7 @@ defineOracle({
   law: {
     id: "reload-loop-guard",
     statement:
-      "reload-state allows at most MAX_RELOADS retries inside RELOAD_WINDOW_MS before stopping once and refusing further asks until reset; pageForNav follows navigation only while editing; every input of the person in the page, a key or an edit with no key (dictation, a paste from the menu), holds a release's reload of the tab, and a focus does not.",
+      "reload-state allows at most MAX_RELOADS retries inside RELOAD_WINDOW_MS before stopping once and refusing further asks until reset; pageForNav follows navigation only while editing; every input of the person in the page, a key or an edit with no key (dictation, a paste from the menu), and their reading (a scroll, the wheel, a touch), holds a release's reload of the tab, and a focus does not.",
     authority: "client/shell/reload-state.ts",
   },
   arbitrary: Arbitrary.schema(ReloadHistorySchema),
@@ -266,7 +266,7 @@ defineOracle({
             { editing: false, cur: "index.html", nav: "about.html", def: "index.html" },
             { editing: true, cur: "about.html", nav: "", def: "home.html" },
           ],
-          acts: ["key", "edit", "focus"],
+          acts: ["key", "edit", "focus", "read"],
         }),
       },
     ],
@@ -306,7 +306,7 @@ defineOracle({
     });
     // (Was a bug, 2026-12-11: an edit with no key held nothing, and a release reloaded the tab mid-dictation.)
     const acts = h.acts.map((k) =>
-      k === "focus" ? { holds: false, chrome: null } : { holds: true, chrome: k === "key" ? "key" : "hide" }
+      k === "focus" ? { holds: false, chrome: null } : { holds: true, chrome: k === "key" ? "key" : k === "edit" ? "hide" : null }
     );
     return { max: 2, win: 15_000, trace, navs, acts };
   },
@@ -362,7 +362,7 @@ defineOracle({
             : o
         ),
     },
-    ...(["key", "edit"] as const).map((kind) => ({
+    ...(["key", "edit", "read"] as const).map((kind) => ({
       name: `${kind}-holds-none-caught`,
       law: "reload-loop-guard",
       difference: "does not hold",
@@ -372,7 +372,9 @@ defineOracle({
           o.checkpoint === "acts"
             ? {
                 checkpoint: o.checkpoint,
-                value: (o.value as { holds: boolean }[]).map((a, i) => (i === (kind === "key" ? 0 : 1) ? { ...a, holds: false } : a)),
+                value: (o.value as { holds: boolean }[]).map((a, i) =>
+                  i === { key: 0, edit: 1, read: 3 }[kind] ? { ...a, holds: false } : a
+                ),
               }
             : o
         ),
