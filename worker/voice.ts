@@ -78,24 +78,36 @@ async function relay(
       );
     up.accept();
     up.send(setupMessage());
+    // Google's frames come as Blobs (workerd's fetch upgrade; a string or an ArrayBuffer elsewhere), read one after
+    // another so their order holds, and the close after them. Trap: TextDecoder throws on a Blob, and a throw here
+    // loses every message without a word (2026-12-11: setupComplete never reached the page).
+    let inOrder = Promise.resolve();
+    const then = (f: () => Promise<void> | void) =>
+      (inOrder = inOrder
+        .then(f)
+        .catch((err: unknown) => log(`a message from Google couldn't be read: ${err instanceof Error ? err.message : err}`)));
     let heardAny = false;
-    up.addEventListener("message", (e) => {
-      const raw = typeof e.data == "string" ? e.data : new TextDecoder().decode(e.data as ArrayBuffer);
-      const heard = fromGoogle(raw);
-      if (!heardAny) log(`Google's first message: ${raw}`);
-      heardAny = true;
-      if (!heard) return;
-      if ("ready" in heard) {
-        ready = true;
-        say({ ready: true, pause: o.pauseSeconds });
-      } else say(heard);
-    });
-    up.addEventListener("close", (e) => {
-      log(`Google closed (${e.code}${e.reason ? `: ${e.reason}` : ""})`);
-      if (!ready) return off(`Google closed the connection: ${e.reason || `code ${e.code}`}`, true);
-      if (e.reason) say({ error: `Google closed the connection: ${e.reason}` });
-      page.close(1000, "google closed");
-    });
+    up.addEventListener("message", (e) =>
+      then(async () => {
+        const raw = typeof e.data == "string" ? e.data : await new Response(e.data as Blob | ArrayBuffer).text();
+        const heard = fromGoogle(raw);
+        if (!heardAny) log(`Google's first message: ${raw.replace(/\s+/g, " ")}`);
+        heardAny = true;
+        if (!heard) return;
+        if ("ready" in heard) {
+          ready = true;
+          say({ ready: true, pause: o.pauseSeconds });
+        } else say(heard);
+      })
+    );
+    up.addEventListener("close", (e) =>
+      then(() => {
+        log(`Google closed (${e.code}${e.reason ? `: ${e.reason}` : ""})`);
+        if (!ready) return off(`Google closed the connection: ${e.reason || `code ${e.code}`}`, true);
+        if (e.reason) say({ error: `Google closed the connection: ${e.reason}` });
+        page.close(1000, "google closed");
+      })
+    );
     page.addEventListener("message", (e) => {
       const raw = typeof e.data == "string" ? e.data : "";
       const check = checkOf(raw);

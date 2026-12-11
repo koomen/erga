@@ -265,7 +265,7 @@ export function mountVoice(o: VoiceOptions): VoiceControl {
       } else if (typeof m.off == "string") off(m.off, !!m.error);
       else if (typeof m.text == "string") dispatch({ t: "g-text", text: m.text, final: !!m.final });
       else if (typeof m.seq == "number")
-        dispatch(m.verdict ? { t: "verdict", seq: m.seq, verdict: m.verdict } : { t: "check-failed", seq: m.seq, error: String(m.error) });
+        dispatch(m.verdict ? { t: "verdict", seq: m.seq, verdict: m.verdict } : { t: "check-failed", seq: m.seq });
       else if (typeof m.error == "string") o.hint(m.error, true, true);
     };
     s.onclose = () => {

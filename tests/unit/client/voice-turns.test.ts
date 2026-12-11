@@ -64,26 +64,14 @@ test("a turn: speech opens the activity, 0.6 s of quiet ends it, the final text 
   expect(due.state.phase).toBe("listening");
 });
 
-test("a check that answers after the pause sends the turn when it answers", () => {
-  const s = run(ready(), [
-    { t: "loud" },
-    { t: "quiet" },
-    { t: "turn-due", timer: "final" },
-    { t: "g-text", text: "Summarize section two.", final: true },
-    { t: "turn-due", timer: "send" },
-  ]);
-  expect(sent(s.effects)).toEqual([]);
-  expect(sent(run(s.state, [{ t: "verdict", seq: 1, verdict: "done" }]).effects)).toEqual(["Summarize section two."]);
-});
-
 test("more keeps the turn open, a hint says to say send after 3 s more, and talking again makes the old answer stale", () => {
   const s = run(ready(), [
     { t: "loud" },
     { t: "quiet" },
     { t: "turn-due", timer: "final" },
     { t: "g-text", text: "Rename the file to", final: true },
-    { t: "turn-due", timer: "send" },
     { t: "verdict", seq: 1, verdict: "more" },
+    { t: "turn-due", timer: "send" },
   ]);
   expect(sent(s.effects)).toEqual([]);
   expect(s.effects).toContainEqual({ t: "schedule-turn", timer: "nudge", ms: NUDGE_MS });
@@ -123,31 +111,48 @@ test("saying send prompt sends at once, without asking the check", () => {
   expect(asked(s.effects)).toEqual([]);
 });
 
-test("a check that fails or takes longer than 1.5 s sends nothing, and says the exact error", () => {
+test("a check that fails or is late counts as done: the turn goes at the pause, with no note", () => {
   const base = run(ready(), [
     { t: "loud" },
     { t: "quiet" },
     { t: "turn-due", timer: "final" },
     { t: "g-text", text: "Add a footer.", final: true },
   ]).state;
-  const failed = run(base, [
-    { t: "check-failed", seq: 1, error: "models/gemini-4-hydrogen is not found for API version v1beta." },
-    { t: "turn-due", timer: "send" },
-  ]);
+  const hints = (effects: VoiceEffect[]) => effects.filter((e) => e.t == "hint");
+  // An error before the pause: the pause sends.
+  const failed = run(base, [{ t: "check-failed", seq: 1 }]);
   expect(sent(failed.effects)).toEqual([]);
-  expect(failed.effects).toContainEqual({
-    t: "hint",
-    text: "Voice couldn't tell if you're done: models/gemini-4-hydrogen is not found for API version v1beta. Say “send prompt” to send.",
-    sticky: true,
-    error: true,
-  });
-  const slow = run(base, [
-    { t: "turn-due", timer: "check" },
-    { t: "verdict", seq: 1, verdict: "done" },
+  const paused = run(failed.state, [{ t: "turn-due", timer: "send" }]);
+  expect(sent(paused.effects)).toEqual(["Add a footer."]);
+  expect(hints([...failed.effects, ...paused.effects])).toEqual([]);
+  // No answer yet at the pause: the pause sends; the late answer changes nothing.
+  const late = run(base, [
     { t: "turn-due", timer: "send" },
+    { t: "verdict", seq: 1, verdict: "more" },
   ]);
-  expect(sent(slow.effects)).toEqual([]);
-  expect(slow.effects.some((e) => e.t == "hint" && e.text.includes("took longer than 1.5 s"))).toBe(true);
+  expect(sent(late.effects)).toEqual(["Add a footer."]);
+  expect(hints(late.effects)).toEqual([]);
+  // An error after the pause (the check was asked at it): sent at once.
+  const atPause = run(ready(), [
+    { t: "loud" },
+    { t: "g-text", text: "Open the menu", final: false },
+    { t: "quiet" },
+    { t: "turn-due", timer: "final" },
+    { t: "turn-due", timer: "send" },
+    { t: "check-failed", seq: 1 },
+  ]);
+  expect(sent(atPause.effects)).toEqual(["Open the menu"]);
+  // And so is one past its 1.5 s.
+  const slow = run(ready(), [
+    { t: "loud" },
+    { t: "g-text", text: "Open the menu", final: false },
+    { t: "quiet" },
+    { t: "turn-due", timer: "final" },
+    { t: "turn-due", timer: "send" },
+    { t: "turn-due", timer: "check" },
+  ]);
+  expect(sent(slow.effects)).toEqual(["Open the menu"]);
+  expect(hints([...atPause.effects, ...slow.effects])).toEqual([]);
 });
 
 test("the pause comes from the server's setting; the final text is asked for at 0.6 s or at the pause, if that is sooner", () => {

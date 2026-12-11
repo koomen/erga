@@ -5,7 +5,8 @@
 // Two engines. "google": the server relays the mic to Google's gemini-transcribe-live-1 (agents/person/voice.ts) and
 // Erga ends the turn: the meter (`hear`) says loud and quiet; at TURN_FINAL_MS of quiet the activity ends at Google,
 // its final text comes and the check (Gemini 4 Hydrogen) is asked whether the person is done; at the pause (the
-// voice_pause_seconds setting) the turn is sent if it said "done". "command": the text ends in "send", said to send
+// voice_pause_seconds setting) the turn is sent unless it said "more" (an error, or no answer yet, counts as "done").
+// "command": the text ends in "send", said to send
 // it: it goes at once, without the word. "send prompt" always sends. "browser": the browser's Web Speech, where only
 // "send prompt" sends; Voice Mode falls back to it when the server has no Google key or Google refuses (`g-off`).
 //
@@ -72,7 +73,7 @@ export interface VoiceState {
   /** The pause has passed since the person last spoke. */
   readonly silent: boolean;
   /** The check of this turn's text: asked (number `seq`), or its answer. */
-  readonly check: { readonly seq: number; readonly verdict: Verdict | "asked" | "failed" } | null;
+  readonly check: { readonly seq: number; readonly verdict: Verdict | "asked" } | null;
   readonly checks: number;
 }
 
@@ -110,7 +111,7 @@ export type VoiceEvent =
   | { readonly t: "g-text"; readonly text: string; readonly final: boolean }
   | { readonly t: "turn-due"; readonly timer: TurnTimer }
   | { readonly t: "verdict"; readonly seq: number; readonly verdict: Verdict }
-  | { readonly t: "check-failed"; readonly seq: number; readonly error: string };
+  | { readonly t: "check-failed"; readonly seq: number };
 
 export type VoiceEffect =
   | { readonly t: "start-rec" }
@@ -154,7 +155,7 @@ export const INTERIM_TRIGGER_MS = 700;
 export const SPEECH_IDLE_MS = 650;
 /** Quiet before the activity ends at Google and its final text is asked for (or the pause, if sooner). */
 export const TURN_FINAL_MS = 600;
-/** The check's time limit: later, nothing is sent and "send prompt" still sends. */
+/** The check's time limit, for a check asked at the pause: later counts as "done", as an error does. */
 export const CHECK_TIMEOUT_MS = 1500;
 /** After "more" and the pause, this much more quiet before the hint to say "send". */
 export const NUDGE_MS = 3000;
@@ -300,10 +301,10 @@ export function voiceStep(
     syncInput(out);
     return out;
   };
-  const failCheck = (next: VoiceState, seq: number, error: string): VoiceState => {
-    const said = /[.!?]$/.test(error.trim()) ? error.trim() : `${error.trim()}.`;
-    effects.push({ t: "hint", text: `Voice couldn't tell if you're done: ${said} Say “send prompt” to send.`, sticky: true, error: true });
-    return { ...next, check: { seq, verdict: "failed" } };
+  /** A check that fails or is late counts as "done": the turn goes at the pause, or now if the pause has come. */
+  const failCheck = (next: VoiceState, seq: number): VoiceState => {
+    const done: VoiceState = { ...next, check: { seq, verdict: "done" } };
+    return next.silent ? sendTurn(done, joinSpeech(next.committed, next.interim)) : done;
   };
 
   switch (ev.t) {
@@ -738,7 +739,8 @@ export function voiceStep(
           const next: VoiceState = { ...s, silent: true };
           if (!text.trim()) return { state: next, effects };
           if (!s.check) return { state: askCheck(next, text), effects };
-          if (s.check.verdict == "done") return { state: sendTurn(next, text), effects };
+          // No answer yet at the pause is a late one: "done".
+          if (s.check.verdict == "done" || s.check.verdict == "asked") return { state: sendTurn(next, text), effects };
           if (s.check.verdict == "more") effects.push({ t: "schedule-turn", timer: "nudge", ms: NUDGE_MS });
           return { state: next, effects };
         }
@@ -747,7 +749,7 @@ export function voiceStep(
           return { state: s, effects };
         case "check":
           if (s.check?.verdict != "asked") return { state: s, effects };
-          return { state: failCheck(s, s.check.seq, `The check took longer than ${CHECK_TIMEOUT_MS / 1000} s.`), effects };
+          return { state: failCheck(s, s.check.seq), effects };
       }
       return { state: s, effects };
     }
@@ -767,6 +769,6 @@ export function voiceStep(
 
     case "check-failed":
       if (s.check?.seq != ev.seq || s.check.verdict != "asked") return { state: s, effects };
-      return { state: failCheck(s, ev.seq, ev.error), effects };
+      return { state: failCheck(s, ev.seq), effects };
   }
 }
