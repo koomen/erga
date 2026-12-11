@@ -756,10 +756,11 @@ function mutant(name: string): boolean {
   };
   for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.once(sig, stop);
   try {
-    const files = spawnSync("git", ["ls-files", "-z", "-co", "--exclude-standard"], { cwd: ROOT }).stdout;
-    const copied = spawnSync("rsync", ["-a", "--from0", "--files-from=-", "--ignore-missing-args", `${ROOT}/`, `${copy}/`], {
-      input: files,
-    });
+    // (The files of this tree as they are, the uncommitted too; not those deleted here.)
+    const files = String(spawnSync("git", ["ls-files", "-z", "-co", "--exclude-standard"], { cwd: ROOT }).stdout)
+      .split("\0")
+      .filter((f) => f && existsSync(join(ROOT, f)));
+    const copied = spawnSync("rsync", ["-a", "--from0", "--files-from=-", `${ROOT}/`, `${copy}/`], { input: files.join("\0") });
     if (copied.status != 0) throw new Error(`mutant ${name}: the copy failed: ${copied.stderr}`);
     symlinkSync(join(ROOT, "node_modules"), join(copy, "node_modules"));
     writeFileSync(join(copy, m.file), was.replace(m.from, m.to));
