@@ -251,24 +251,20 @@ journey("a release while a tab is open: the editor's files that its page names",
   // the viewer's script) didn't load on a connection the network broke, and nothing loaded it again: live.js is what
   // would. The viewer never ran, so the browser kept nothing for offline. Now the tab loads again by itself.
   test("live.js doesn't load as the tab opens: the tab loads again by itself, and its scripts run", async ({ tab }) => {
+    // (What the tab asks for: live.js, and then the server's release, which only live.js itself asks for.)
     const asks: string[] = [];
-    const ask = (r: Request) => void (/\/_erga\/live-[^/]*\.js/.test(r.url()) && asks.push(r.url()));
+    const ask = (r: Request) => {
+      if (/\/_erga\/live-[^/]*\.js/.test(r.url())) asks.push("live.js");
+      else if (/\/api\/release$/.test(r.url()) && asks.length) asks.push("release");
+    };
     page.on("request", ask);
     // (As a new browser has it: no copy of the release's files kept.)
     await page.evaluate(`caches.keys().then((ks) => Promise.all(ks.map((k) => caches.delete(k))))`);
     lostLive = true;
     try {
       await page.goto(address);
-      // (Live.js asked for again, by the page loaded again; then it runs: it asks the server, as a stand-in never does.)
-      await soon(() => asks.length, 10_000).toBe(2);
-      await soon(async () => {
-        const asked = page.waitForRequest(/\/api\/release$/, { timeout: 1000 }).then(
-          () => true,
-          () => false
-        );
-        await page.evaluate(`window.ergaLive?.check("a test")`).catch(() => {});
-        return await asked;
-      }, 10_000).toBe(true);
+      // Live.js didn't load; the page loaded again, asked for it again, and it ran.
+      await soon(() => asks.slice(0, 3).join(" "), 10_000).toBe("live.js live.js release");
       await soon(() => h1Of(page)).toBe("Field guide?!");
     } finally {
       lostLive = false;

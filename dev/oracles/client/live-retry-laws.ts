@@ -28,12 +28,12 @@ const RetryEventSchema = Schema.Union([
   /** Live.js's script element says it didn't load, in a page loaded afresh. `online`: what the browser says of the
    * network; `storage`: whether the tab has a sessionStorage; `busy`: what the person and the page do from then on:
    * keys for 6 s (in the page, or in its frame as the editor says), a script holding the page for 7 s, or edits that
-   * reach the server only after 12 s. */
+   * reach the server only after 12 s, or a flush that fails (no word that the edits are there: never a yes). */
   Schema.Struct({
     type: Schema.Literal("fail"),
     online: Schema.Boolean,
     storage: Schema.Boolean,
-    busy: Schema.Literals(["none", "keys", "pointerdown", "pointermove", "wheel", "frame-keys", "held", "unsaved"]),
+    busy: Schema.Literals(["none", "keys", "pointerdown", "pointermove", "wheel", "frame-keys", "held", "unsaved", "flush-fails"]),
   }),
   /** Another file didn't load: one of Erga's (a script, a stylesheet) is live.js's to recover; a file of another
    * origin's (also one named as live.js), of the document's, or an image is none of this page's code. Never a load of the page here. */
@@ -71,6 +71,8 @@ const BUSY_ENDS = {
   "frame-keys": 9000,
   held: 7000,
   unsaved: 12_000,
+  // (Never: the page waits on, past the 20 s a step is watched.)
+  "flush-fails": Number.POSITIVE_INFINITY,
 } as const;
 /** The person's input of each kind of busy, at the page's top. */
 const INPUT = { keys: "keydown", pointerdown: "pointerdown", pointermove: "pointermove", wheel: "wheel" } as const;
@@ -82,6 +84,7 @@ function model(plan: RetryHistory): Step[] {
     let reloadAfter: number | null = null;
     if (e.type == "fail" && e.online && e.storage && tries < RETRY_WAITS.length)
       reloadAfter = Math.max(RETRY_WAITS[tries++]!, BUSY_ENDS[e.busy]);
+    if (reloadAfter == Number.POSITIVE_INFINITY) reloadAfter = null;
     if (e.type == "run") tries = 0;
     const missed = e.type == "other" && (e.file == "erga-script" || e.file == "erga-style");
     return { reloadAfter, tries: tries ? String(tries) : null, missed };
@@ -126,6 +129,7 @@ defineOracle({
             failing("pointermove"),
             { type: "run" },
             failing("wheel"),
+            failing("flush-fails"),
             failing("none", false),
             failing("none"),
           ],
@@ -190,6 +194,7 @@ defineOracle({
                 // (A page with no such script: none, and nothing queued for live.js.)
                 if (e.busy == "held") live((l) => l.hold(() => (env.nowMs() < at + BUSY_ENDS.held ? "a drag" : null)));
                 if (e.busy == "unsaved") live((l) => l.flush(async () => env.nowMs() >= at + BUSY_ENDS.unsaved));
+                if (e.busy == "flush-fails") live((l) => l.flush(() => Promise.reject(new Error("the room is down"))));
                 env.navigator.onLine = e.online;
                 env.storageThrow = !e.storage;
                 env.win.dispatchEvent({ type: "error", target: { tagName: "SCRIPT", src: LIVE_SRC } } as { type: string });
