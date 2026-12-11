@@ -527,7 +527,7 @@ const TITLE_NOT_SAVED = {
       } else if (!$("naming").hidden) shell.naming.toggleNaming(false);
       else if (!$("pages").hidden) {
         shell.naming.togglePages(false);
-        $("doc-title").focus();
+        shell.naming.opener().focus();
       }
       // (Its box had the focus: the caret goes back to the text.)
       else if (!$("sharing").hidden) {

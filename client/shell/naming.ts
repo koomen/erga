@@ -24,6 +24,9 @@ export function mountNaming(shell: Shell) {
   // reloads, cleared on sign-out in shared/browser/offline.ts), and flushes as soon as the socket is up.
   const titleBtn = $("doc-title"),
     naming = $("naming");
+  // The crumb the pages open from: the title on the document's own page, else the page's (below: expanded).
+  const subBtn = document.querySelector<HTMLElement>(".erga-sub.erga-tree-btn");
+  const opener = () => (pageAddress(shell.pagePath) && subBtn) || titleBtn;
   // The pages card (below: togglePages) and its tree, once opened.
   const pagesCard = $("pages");
   let tree: TreeHandle | null = null;
@@ -95,7 +98,7 @@ export function mountNaming(shell: Shell) {
     shell.docName = n;
     $("doc-title-text").textContent = n.title;
     titleBtn.hidden = false;
-    titleBtn.setAttribute("aria-label", `${n.title}: its pages`);
+    titleBtn.setAttribute("aria-label", pageAddress(shell.pagePath) ? n.title : `${n.title}: its pages`);
     titleBtn.title = `${location.host}${n.address}`;
     // The tab's title is the page's own, if it has one (client/viewer/nav.ts); else the document's.
     document.querySelector<HTMLMetaElement>('meta[name="erga-title"]')?.setAttribute("content", n.title);
@@ -135,7 +138,7 @@ export function mountNaming(shell: Shell) {
     const open = typeof force == "boolean" ? force : naming.hidden;
     if (open && !shell.docName) return;
     naming.hidden = !open;
-    titleBtn.setAttribute("aria-expanded", String(open || !pagesCard.hidden));
+    expanded();
     if (!open) return;
     shell.chrome.cardOpened("naming");
     slugTouched = false;
@@ -150,17 +153,23 @@ export function mountNaming(shell: Shell) {
     titleIn.focus();
     titleIn.select();
   }
-  // The title always opens the document's files (unless the rename card is open, which it closes).
-  titleBtn.addEventListener("click", (e) => {
-    // On another of the document's pages (its name the last crumb: client/viewer/nav.ts), the title goes to the
-    // document's own page; a press on the caret, or the keyboard's, opens the pages as anywhere.
-    const caret = titleBtn.querySelector(".nav-caret")!;
-    if (pageAddress(shell.pagePath) && e.detail > 0 && e.clientX < caret.getBoundingClientRect().left) {
+  // The last crumb opens the document's files (unless the rename card is open, which it closes): the title on the
+  // document's own page; on another of its pages, that page's name (client/viewer/nav.ts), and the title goes to the
+  // document's own page.
+  function expanded() {
+    titleBtn.setAttribute("aria-expanded", String(!naming.hidden || (opener() == titleBtn && !pagesCard.hidden)));
+    subBtn?.setAttribute("aria-expanded", String(opener() == subBtn && !pagesCard.hidden));
+  }
+  titleBtn.addEventListener("click", () => {
+    if (opener() != titleBtn) {
       toggleNaming(false);
       togglePages(false);
       shell.openPage("index.html");
-      return;
-    }
+    } else if (!naming.hidden) toggleNaming(false);
+    else togglePages();
+  });
+  subBtn?.addEventListener("click", () => {
+    if (!shell.editor.state.editing) return;
     if (!naming.hidden) toggleNaming(false);
     else togglePages();
   });
@@ -298,6 +307,8 @@ export function mountNaming(shell: Shell) {
   titleBtn.addEventListener("pointerenter", ready);
   titleBtn.addEventListener("focus", ready);
   titleBtn.addEventListener("pointerdown", ready);
+  subBtn?.addEventListener("pointerenter", ready);
+  subBtn?.addEventListener("pointerdown", ready);
   /** A page's title from the last tree snapshot. */
   function pageTitle(path: string): string | null {
     return shell.treeEntries.find((e) => e.path == path)?.title ?? null;
@@ -311,7 +322,7 @@ export function mountNaming(shell: Shell) {
     if (open && !shell.docName) return;
     if (open != pagesCard.hidden) return;
     pagesCard.hidden = !open;
-    titleBtn.setAttribute("aria-expanded", String(open || !naming.hidden));
+    expanded();
     if (!open) {
       tree?.closeMenu();
       return;
@@ -338,7 +349,7 @@ export function mountNaming(shell: Shell) {
   }
   document.addEventListener("pointerdown", (e) => {
     const t = e.target as Element;
-    if (!pagesCard.hidden && !pagesCard.contains(t) && !titleBtn.contains(t) && !t.closest?.(".et-menu")) togglePages(false);
+    if (!pagesCard.hidden && !pagesCard.contains(t) && !opener().contains(t) && !t.closest?.(".et-menu")) togglePages(false);
   });
   // ?pages opens it straight away (a link to "this document's pages"), as does following this page to where it moved
   // while it was open (goTo): it stays open across the move.
@@ -357,10 +368,11 @@ export function mountNaming(shell: Shell) {
     if (e.key == "Escape" && !e.defaultPrevented) {
       e.preventDefault();
       togglePages(false);
-      titleBtn.focus();
+      opener().focus();
     }
   });
   return {
+    opener,
     showName,
     viewHref,
     toggleNaming,

@@ -46,8 +46,19 @@ const crumbsBar = (session: Session | null, home: string, steps: string[], edito
 /** The breadcrumbs fit their room from the first paint, on a document's page (client/inline/crumbs.ts): after the bars. */
 const CRUMBS_FIT = inlineScript("crumbs");
 
-/** The last crumb, out of sight until the frame shows a page of the document other than its own: that page's name. */
-const SUB_CRUMB = `<span class="erga-sep erga-sub-sep" aria-hidden="true" hidden>›</span><span class="erga-sub" aria-current="page" hidden><span></span></span>`;
+/** The caret of the crumb that opens the document's pages. */
+const CARET = `<svg class="erga-caret" viewBox="0 0 24 24" aria-hidden="true"><path d="m8 10 4 4 4-4"/></svg>`;
+
+/**
+ * The last crumb, out of sight until the frame shows a page of the document other than its own: that page's name. Where
+ * the document's pages open (`tree`), they open from it, as from the document's crumb on its own page.
+ */
+const subCrumb = (tree: boolean) =>
+  `<span class="erga-sep erga-sub-sep" aria-hidden="true" hidden>›</span>${
+    tree
+      ? `<button type="button" class="erga-sub erga-tree-btn" aria-current="page" aria-expanded="false" aria-controls="erga-tree" hidden><span></span>${CARET}</button>`
+      : `<span class="erga-sub" aria-current="page" hidden><span></span></span>`
+  }`;
 
 /**
  * The editor's title, in the place of the page's own while someone edits (client/inline/viewer.css): it opens the
@@ -103,14 +114,14 @@ export function barsHtml(o: {
   const mine = !!s && !s.agent;
   const tree = o.tree && !!s && o.title != null;
   const crumb = tree
-    ? `<button type="button" class="erga-here erga-tree-btn" aria-expanded="false" aria-controls="erga-tree" aria-label="${esc(o.title ?? "")}: its pages"><span>${esc(o.title ?? "")}</span><svg class="erga-caret" viewBox="0 0 24 24" aria-hidden="true"><path d="m8 10 4 4 4-4"/></svg></button>`
+    ? `<button type="button" class="erga-here erga-tree-btn" aria-expanded="false" aria-controls="erga-tree" aria-label="${esc(o.title ?? "")}: its pages"><span>${esc(o.title ?? "")}</span>${CARET}</button>`
     : `<span class="erga-here" aria-current="page"><span>${esc(o.title ?? "")}</span></span>`;
   const documents = (only = "") =>
     `<a class="erga-crumb${o.editor ? ` nav-back${only}" id="nav-back` : ""}" href="${esc(link("/documents", s))}">${o.editor ? "<span>Documents</span>" : "Documents"}</a>`;
   // (A published site has no steps; editing, the editor's own: Documents and its title, .edit-only.)
   const steps = o.title != null ? [...(mine ? [documents()] : []), crumb] : o.editor ? [documents(" edit-only")] : [];
   // A page of the document other than its own: its name, last, viewing and editing (client/viewer/nav.ts shows it).
-  const sub = o.title != null ? SUB_CRUMB : "";
+  const sub = o.title != null ? subCrumb(tree) : "";
   const card = tree ? `<div id="erga-tree" class="erga-tree-card" role="dialog" aria-label="Pages" hidden></div>` : "";
   const editor = !!o.editor;
   // On a document's page each button has the id the editor knows it by (client/shell/), and its class there too

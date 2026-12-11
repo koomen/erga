@@ -92,7 +92,7 @@ journey("a reader opens a document with several pages", () => {
   // Pete: "when space is limited ... the breadcrumbs shhould go from this: erga > Documents > Page to Page > Subpage —
   // that should not change on hover".
   test("the breadcrumbs: the whole trail where it fits, else erga › then Documents › go; hover and Tab change nothing; a screen reader has them all", async () => {
-    /** The crumbs that show; or where the title moved, if not to `x`. */
+    /** The crumbs that show, or where the title moved (not `x`). */
     const trail = (x?: number) =>
       page.evaluate((x) => {
         const nav = document.querySelector(".erga-crumbs")!;
@@ -101,7 +101,7 @@ journey("a reader opens a document with several pages", () => {
         if (x != null && at != x) return `the title moved to ${at}`;
         return shows.map((e) => (e.matches(".erga-brand") ? "erga" : (e as HTMLElement).innerText.trim())).join(" ");
       }, x);
-    /** The pointer on each of `qs`, then Tab (to `qs[0]`): the trail stays `want`, the title still. */
+    /** The pointer on each of `qs`, then Tab (to `qs[0]`): no change. */
     const still = async (qs: string[], want: string) => {
       const at = await page.evaluate(() => document.querySelector(".erga-here > span")!.getBoundingClientRect().left);
       for (const q of qs) {
@@ -119,7 +119,7 @@ journey("a reader opens a document with several pages", () => {
       PAGE = "Field guide › Spring migration";
     await expect.poll(() => trail(), { message: "wide" }).toBe(WHOLE);
     await still([".erga-brand", ".erga-here"], WHOLE);
-    // 900px, the agent's panel open: room for the page alone (about 240px).
+    // 900px, the agent's panel open: about 240px.
     const was = page.viewportSize()!;
     await page.setViewportSize({ width: 900, height: was.height });
     await expect.poll(() => trail(), { message: "900px wide" }).toBe(WHOLE);
@@ -127,7 +127,6 @@ journey("a reader opens a document with several pages", () => {
     await expect.poll(() => trail(), { message: "the panel open" }).toBe(PAGE);
     await until(() => page.evaluate(() => !document.getAnimations().some((a) => a.playState == "running")), 5000, "the bar's slide ends");
     await still([".erga-here", ".erga-sub"], PAGE);
-    // A screen reader still reads erga and Documents.
     expect(await page.locator(".erga-crumbs").ariaSnapshot()).toMatch(/link "Erga"[\s\S]*link "Documents"[\s\S]*Field guide/);
     await clickOn(page, "#agent-close");
     await expect.poll(() => trail(), { message: "the panel closed" }).toBe(WHOLE);
@@ -644,7 +643,7 @@ journey("a reader opens a document with several pages", () => {
   });
 
   // Pete: on a page of the document other than its own, the breadcrumbs said only the document's title.
-  test("a page other than the document's own: a last crumb with its name (its first heading, else its <title>, else its file's name) follows the links and Back, viewing and editing; the document's title goes to its own page, its caret opens the pages", async () => {
+  test("a page other than the document's own: a last crumb with its name (its first heading, <title> or file name) follows the links and Back, viewing and editing; the pages open from it; the document's title is a link to its own page", async () => {
     const LONG = "A field guide to the owls of the northern forests, at night and in the day, with their calls";
     const made = await runTool<{ id: string; address: string }>(s.root, "create_document", {
       title: "Crumbs of a site",
@@ -670,22 +669,21 @@ journey("a reader opens a document with several pages", () => {
     await follow("Next");
     await expect.poll(sub).toEqual([LONG, true]);
     expect(await where(page)).toBe(`${at}/guide`);
-    expect(await page.evaluate(() => document.querySelector(".erga-tree-btn span")?.textContent)).toBe("Crumbs of a site");
+    const carets = () =>
+      page.$$eval(".erga-crumbs [class$=caret]", (a) => a.filter((c) => c.checkVisibility()).map((c) => c.parentElement!.textContent));
+    expect(await carets()).toEqual([LONG]);
     await follow("Next");
     await expect.poll(sub).toEqual(["Notes", false]);
     await follow("Next");
     await expect.poll(sub).toEqual(["plain-page", false]);
     await page.goBack();
     await expect.poll(sub).toEqual(["Notes", false]);
-    await clickOn(page, ".erga-tree-btn .erga-caret");
-    await until(
-      () => page.evaluate(() => !!document.querySelector('#erga-tree .et-row[data-path="index.html"]')),
-      5000,
-      "the caret opens the pages"
-    );
+    await clickOn(page, ".erga-sub");
+    await until(() => page.evaluate(() => !!document.querySelector('#erga-tree .et-row[data-path="index.html"]')), 5000, "the pages open");
     await page.keyboard.press("Escape");
-    await clickOn(page, ".erga-tree-btn span");
+    await clickOn(page, ".erga-here:not(.erga-sub)");
     await home();
+    expect(await carets()).toEqual(["Crumbs of a site"]);
     await expect.poll(sub).toBe(null);
 
     // Editing (the pencil, from the next page): the same crumb, which follows the editor's own moves between pages.
@@ -694,11 +692,12 @@ journey("a reader opens a document with several pages", () => {
     await clickOn(page, ".erga-edit-button");
     await until(() => editorUp(page), 10_000, "the editor is up");
     await expect.poll(sub).toEqual([LONG, true]);
-    await clickOn(page, "#doc-title .nav-caret");
+    await clickOn(page, ".erga-sub");
     const plain = '#pages .et-row[data-path="plain-page.html"] .et-name';
-    await until(() => page.evaluate((p) => !!document.querySelector(p), plain), 5000, "the caret opens the pages");
+    await until(() => page.evaluate((p) => !!document.querySelector(p), plain), 5000, "the pages open");
     await clickOn(page, plain);
     await expect.poll(sub).toEqual(["plain-page", false]);
+    expect(await carets()).toEqual(["plain-page"]);
     await clickOn(page, "#doc-title-text");
     await home();
     await expect.poll(sub).toBe(null);

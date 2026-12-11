@@ -1,4 +1,5 @@
-// A document's tree in the viewer, when it has more than one page (server/pages/viewer.ts): its crumb (viewCrumbs) opens the card below it with the
+// A document's tree in the viewer, for someone signed in (server/pages/viewer.ts): the last crumb opens the card below it
+// (the document's on its own page, else the page's: server/pages/bars.ts), with the
 // same tree as the editor's crumb and Documents show (client/pages/pages-tree.ts, loaded as pages-tree.js once the page
 // is idle, and read then, so a click opens it whole on the next frame). Pages open in the viewer, files as themselves in a new
 // tab. A click outside, or Escape, closes it. The tree's last answer is kept for the tab (the key Documents and the
@@ -12,9 +13,11 @@ type Initial = Parameters<typeof mountPagesTree>[1]["initial"];
 export function mountTree(script: string, id: string, base: string, query: string): void {
   // (The title is in a meta, not an argument: it follows the first heading, and the page's build is its scripts.)
   const title = document.querySelector<HTMLMetaElement>('meta[name="erga-title"]')?.content ?? "";
-  const button = document.querySelector<HTMLButtonElement>(".erga-tree-btn");
+  const buttons = [...document.querySelectorAll<HTMLButtonElement>(".erga-tree-btn")];
   const card = document.getElementById("erga-tree");
-  if (!button || !card) return;
+  if (!buttons.length || !card) return;
+  // The crumb it opens from: the page's, on another of the document's pages (client/viewer/nav.ts), else the document's.
+  const button = () => buttons.find((b) => b.matches(".erga-sub") == !!b.closest(".erga-in-page")) ?? buttons[0];
   const key = "erga:docs-tree:" + id;
   let tree: TreeHandle | null = null;
   // The tree's script, and its answer kept for the tab (key): both read once the page is idle, the answer again
@@ -70,7 +73,7 @@ export function mountTree(script: string, id: string, base: string, query: strin
   function toggle(open: boolean) {
     if (open == !card!.hidden) return;
     card!.hidden = !open;
-    button!.setAttribute("aria-expanded", String(open));
+    for (const b of buttons) if (b.hasAttribute("aria-expanded")) b.setAttribute("aria-expanded", String(open && b == button()));
     if (!open) {
       tree?.closeMenu();
       return;
@@ -103,15 +106,20 @@ export function mountTree(script: string, id: string, base: string, query: strin
   const idle = () => (window.requestIdleCallback ?? setTimeout)(warm);
   if (document.readyState == "complete") idle();
   else addEventListener("load", idle, { once: true });
-  for (const type of ["pointerenter", "focus"])
-    button.addEventListener(type, () => {
-      load().catch(() => {});
-      read();
+  for (const b of buttons) {
+    for (const type of ["pointerenter", "focus"])
+      b.addEventListener(type, () => {
+        load().catch(() => {});
+        read();
+      });
+    // (Editing, the page's crumb opens the editor's pages: client/shell/naming.ts.)
+    b.addEventListener("click", () => {
+      if (!document.body.classList.contains("erga-editing")) toggle(card.hidden !== false);
     });
-  button.addEventListener("click", () => toggle(card.hidden !== false));
+  }
   document.addEventListener("pointerdown", (e) => {
     const t = e.target as Element;
-    if (!card.hidden && !card.contains(t) && !button.contains(t) && !t.closest?.(".et-menu")) toggle(false);
+    if (!card.hidden && !card.contains(t) && !button().contains(t) && !t.closest?.(".et-menu")) toggle(false);
   });
   // A click in the page's frame never reaches this document: the window losing the focus to it says so.
   addEventListener("blur", () =>
@@ -123,7 +131,7 @@ export function mountTree(script: string, id: string, base: string, query: strin
     if (e.key == "Escape" && !e.defaultPrevented) {
       e.preventDefault();
       toggle(false);
-      button.focus();
+      button().focus();
     }
   });
 }
