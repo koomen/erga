@@ -163,6 +163,21 @@ export async function opensRight(page: Page, parts: Record<string, Box>, owner: 
   const order: string[] = [];
   for (let i = 0; i < 4; i++) order.push(await page.keyboard.press("Tab").then(() => page.evaluate(() => document.activeElement!.id)));
   expect(order).toEqual(["btn-edit", "btn-settings", "btn-share", "btn-agent-share"]);
+  // Connect an agent's robot stands where Share's person does: its head, body and plus in the same boxes.
+  const off = await page.evaluate(() =>
+    ["head", "body", "plus"].map((part) => {
+      const [s, a] = ["#btn-share", "#btn-agent-share"].map((b) => {
+        const e = document.querySelector(`${b} .${part}`)!.getBoundingClientRect(),
+          o = document.querySelector(b)!.getBoundingClientRect();
+        return [e.left - o.left, e.top - o.top, e.width, e.height];
+      });
+      return [part, Math.max(...s.map((n, i) => Math.abs(n - a[i])))] as const;
+    })
+  );
+  expect(
+    off.filter(([, d]) => d > 0.25),
+    "parts more than 1/4 px apart"
+  ).toEqual([]);
 }
 
 /** What recordSlide recorded. */
