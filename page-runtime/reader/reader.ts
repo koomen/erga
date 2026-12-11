@@ -33,6 +33,7 @@ import { catchZoomGestures, zoomKey, type ZoomAim, type Zoomed } from "../../sha
 import { makeErgaLLM, type LlmAnswer, type LlmOp } from "../../contracts/page/llm";
 import { makeErgaPage } from "../../contracts/page/address";
 import { handPortToWorker, watchParentFetchPort } from "./parent-fetch";
+import { watchPageHead } from "./page-head";
 
 /** The page's canvas, as it goes to the viewer (client/viewer/band.ts draws it). */
 type Canvas = {
@@ -305,23 +306,8 @@ export default function reader(C: ReaderConfig): void {
     /* as many as the tab has */
   }
   tell({ type: "erga-hello", deep: entries > 1 });
-  // The page's head (shared/page-head.ts): its title and icon, for the viewer's tab, once it's parsed and each time it
-  // changes (an edit, or the page's script).
-  let headSaid = "";
-  const sayHead = () => {
-    const icon = document.querySelector<HTMLLinkElement>('head link[rel~="icon" i]');
-    const head = { title: document.title.trim(), icon: icon ? icon.href : "" };
-    const said = JSON.stringify(head);
-    if (said == headSaid) return;
-    headSaid = said;
-    tell({ type: "erga-head", ...head });
-  };
-  const watchHead = () => {
-    sayHead();
-    new MutationObserver(sayHead).observe(document.head || root, { subtree: true, childList: true, characterData: true, attributes: true });
-  };
-  if (document.readyState == "loading") document.addEventListener("DOMContentLoaded", watchHead, { once: true });
-  else watchHead();
+  // The page's head, for the viewer: its title, icon and name (page-head.ts).
+  const pageHead = watchPageHead(tell);
   // The page stops dead at its top and bottom, and a pinch on it is the document's zoom, not the browser's (above).
   const still = document.createElement("style");
   still.setAttribute("data-erga", "");
@@ -537,7 +523,7 @@ export default function reader(C: ReaderConfig): void {
       }
     } catch {}
     if (scrollX != sx || scrollY != sy) scrollTo({ left: sx, top: sy, behavior: "instant" });
-    sayHead();
+    pageHead.say();
     dirty();
     return "patched";
   }
@@ -998,10 +984,10 @@ export default function reader(C: ReaderConfig): void {
       // a bug: a page that fills its window, up before the viewer, was asked and did not say its seat. Its frame stayed
       // under the bars, and they covered its first line.)
       roomDirty = true;
-      canvasSaid = headSaid = "";
+      canvasSaid = "";
       zooms(true);
       if (document.readyState != "loading") {
-        sayHead();
+        pageHead.again();
         check();
       } else dirty();
     }

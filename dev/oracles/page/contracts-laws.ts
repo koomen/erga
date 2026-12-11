@@ -309,7 +309,7 @@ defineOracle({
   law: {
     id: "page-messages-bounded-validation",
     statement:
-      "decodeFromPage validates every postMessage variant from the untrusted page frame, rejecting malformed/unsafe schemes, CSS exfiltration (url/image-set/escapes/semicolons), traversal paths, and oversized fields.",
+      "decodeFromPage validates every postMessage variant from the untrusted page frame, rejecting malformed/unsafe schemes, CSS exfiltration (url/image-set/escapes/semicolons), traversal paths, and oversized fields; a page's name (erga-head) is one line of at most 120 characters.",
     authority: "contracts/page/messages.ts",
   },
   arbitrary: Arbitrary.schema(MessageProbeSchema),
@@ -409,6 +409,10 @@ defineOracle({
           context: { line: 0, endLine: 2, selected: "hi", lineText: "hi", near: { html: "<p>hi</p>", htmlFrom: 0, line: 1, column: 1 } },
         });
         const headBadIcon = decodeFromPage({ type: "erga-head", title: "T", icon: "javascript:alert(1)" });
+        // The page's name, for the last crumb (client/viewer/nav.ts): one line, at most 120 characters, "" if it isn't text.
+        const headName = decodeFromPage({ type: "erga-head", title: "T", icon: "", name: ` ${"n".repeat(200)}\n x` });
+        const headNoName = decodeFromPage({ type: "erga-head", title: "T", icon: "", name: 42 });
+        const headLines = decodeFromPage({ type: "erga-head", title: "T", icon: "", name: "Field\n  guide " });
         const keys = decodePageKeys({ key: "k", metaKey: 1, ctrlKey: 0, shiftKey: true, altKey: false });
         const miscOk =
           decodeFromPage({ type: "erga-hello", deep: true })?.type === "erga-hello" &&
@@ -416,6 +420,12 @@ defineOracle({
           decodeFromPage({ type: "erga-head", title: "T", icon: "data:image/png;base64,AA" })?.type === "erga-head" &&
           headBadIcon?.type === "erga-head" &&
           headBadIcon.icon === "" &&
+          headName?.type === "erga-head" &&
+          headName.name === "n".repeat(120) &&
+          headNoName?.type === "erga-head" &&
+          headNoName.name === "" &&
+          headLines?.type === "erga-head" &&
+          headLines.name === "Field guide" &&
           (decodeFromPage({ type: "erga-seat", seat: "whole", early: true }) as { seat?: string })?.seat === "whole" &&
           (decodeFromPage({ type: "erga-seat", seat: "other" }) as { seat?: string })?.seat === "under" &&
           (decodeFromPage({ type: "erga-scroll", sx: 1, sy: 12 }) as { y?: number })?.y === 12 &&

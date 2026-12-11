@@ -79,7 +79,19 @@ html.page-dark body :is(.erga-bar, .chrome), :host(.page-dark) :is(.erga-bar, .c
 .erga-crumbs a:focus-visible { outline: 2px solid #3b7cf0; outline-offset: 1px; border-radius: 8px; }
 .erga-crumbs .erga-here { min-width: 0; color: var(--fg); }
 .erga-crumbs .erga-here span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-@media (min-width: 760px) { .erga-bar .erga-here { max-width: min(42vw, 420px); } }
+@media (min-width: 760px) { .erga-bar :is(.erga-here, .erga-sub) { max-width: min(42vw, 420px); } }
+/* The last crumb on a page of the document other than its own (server/pages/bars.ts, SUB_CRUMB; client/viewer/nav.ts):
+   that page's name, as the document's crumb looks. It gives up its room first, down to a few letters and the ellipsis
+   (a long name, data-long: CSS has no min() of a length and max-content),
+   and the breadcrumbs end before the buttons' bar (--nav-room: client/common/quick.ts). The document's title takes
+   you to its own page. */
+.erga-crumbs > :is(.erga-sub, .erga-sub-sep)[hidden] { display: none; }
+.erga-crumbs .erga-sub { flex: 0 1000 auto; min-width: 0; padding: 0 8px; color: var(--fg); }
+.erga-crumbs .erga-sub[data-long] { min-width: 4.5em; }
+.erga-bar-l .erga-sub-sep { padding: 0 2px; }
+.erga-crumbs .erga-sub span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.erga-crumbs.erga-in-page { max-width: min(calc(100vw - 200px), var(--nav-room, 100vw)); }
+.erga-crumbs.erga-in-page .erga-here:not(.erga-sub) > span { cursor: pointer; }
 .erga-bar .erga-account { position: relative; top: auto; right: auto; z-index: auto; }
 .erga-bar .erga-account-menu { top: calc(100% + 14px); }
 .erga-bar .erga-account-who { font-size: 12.5px; }
@@ -167,6 +179,15 @@ html.page-dark body .erga-bar .save-card, :host(.page-dark) .erga-bar .save-card
   .erga-bar-l > * { flex: none; }
   .erga-bar-l:has(:is(.erga-here, .nav-title):not([hidden])) :is(.erga-brand, .nav-brand, .erga-brand + .erga-sep, .nav-brand + .erga-sep) { display: none; }
   .erga-bar-l :is(.erga-here, .nav-title) { flex: 0 1 auto; min-width: 0; }
+  .erga-bar-l .erga-sub { flex: 0 1000 auto; }
+  /* A phone's breadcrumbs have 95 to 130px beside the buttons: on another of the document's pages, its name has them,
+     and the document's crumb is its caret alone (it opens the pages, the document's own first). */
+  .erga-bar-l.erga-in-page :is(.erga-tree-btn, .nav-title) > span, .erga-bar-l.erga-in-page > span.erga-here:not(.erga-sub) { display: none; }
+  .erga-bar-l.erga-in-page :is(.erga-tree-btn, .nav-title) { flex: none; padding: 0 6px; }
+  .erga-bar-l.erga-in-page :is(.erga-tree-btn, .nav-title) > svg { margin: 1px 0 0; }
+  .erga-bar-l.erga-in-page .erga-sub { min-width: 0; padding: 0 4px 0 6px; }
+  .erga-bar-l.no-sub > :is(.erga-sub, .erga-sub-sep) { display: none; }
+  .erga-bar-l.erga-in-page > span.erga-here:not(.erga-sub) + .erga-sub-sep { display: none; }
   .erga-bar-l.tight :is(.erga-crumb, .nav-back, .erga-crumb + .erga-sep, .nav-back + .erga-sep) { display: none; }
   body.erga-editing.erga-editor-ready .erga-bar-r :is(.erga-view-button, .icon-btn) { width: 30px; }
   body.erga-editing.erga-editor-ready .erga-bar-r .me-slot { margin-left: 6px; }

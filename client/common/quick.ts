@@ -1,7 +1,10 @@
 // The breadcrumbs' room on a phone (narrower than 760px), in the viewer and on a published site (bars.ts) and in the
 // editor (client/shell/chrome.ts) alike: the quick actions are always open, and the breadcrumbs' bar ends 8px before
 // the buttons' bar (--nav-room). When the full breadcrumbs won't fit, `.tight` drops `Documents ›` so the document
-// title gets the room (client/inline/bars.css).
+// title gets the room (client/inline/bars.css), and `.no-sub` drops the last crumb that has no room left.
+
+/** The breadcrumbs' least room on a phone with a page's name in them: the caret, the arrow and four letters. */
+const SUB_ROOM = 100;
 
 export function mountQuick(o: {
   /** The breadcrumbs' bar and the buttons' bar. */
@@ -22,6 +25,9 @@ export function mountQuick(o: {
     if (!o.stack && body.classList.contains("erga-editing") && body.classList.contains("erga-editor-ready")) return;
     const room = Math.max(0, barEdge(o.bar, phone.matches ? undefined : o.stack) - o.nav.getBoundingClientRect().left - 8);
     o.nav.style.setProperty("--nav-room", `${room}px`);
+    // The last crumb (a page's name: client/viewer/nav.ts) needs a few letters' room beside the document's caret: on a
+    // phone, editing (the buttons leave about 70px) it has none, viewing (about 130px) some.
+    o.nav.classList.toggle("no-sub", phone.matches && room < SUB_ROOM);
     const back = o.nav.querySelector<HTMLElement>(".erga-crumb, .nav-back");
     if (!phone.matches || !back || back.hidden) return void o.nav.classList.remove("tight");
     const tight = o.nav.classList.contains("tight");
@@ -35,7 +41,7 @@ export function mountQuick(o: {
     for (const el of o.nav.children) {
       const h = el as HTMLElement;
       parts += h.offsetWidth;
-      const span = h.matches(".erga-here, .nav-title") ? h.querySelector<HTMLElement>("span") : null;
+      const span = h.matches(".erga-here, .nav-title, .erga-sub") ? h.querySelector<HTMLElement>("span") : null;
       if (span && span.scrollWidth > span.offsetWidth) parts += span.scrollWidth - span.offsetWidth;
     }
     o.nav.classList.toggle("tight", parts > room || (!tight && o.nav.scrollWidth > o.nav.clientWidth + 1));

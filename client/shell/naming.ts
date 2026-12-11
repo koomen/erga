@@ -2,7 +2,7 @@
 
 import { treeFiles } from "./tree-files";
 import type { DocName, Hello } from "../../contracts/http/document";
-import { pageUrl, slugify } from "../../document/model/pages";
+import { pageAddress, pageUrl, slugify } from "../../document/model/pages";
 import { keepWrite } from "../../shared/browser/offline";
 import { live } from "../live/client";
 import { runTool } from "../common/tools";
@@ -151,7 +151,19 @@ export function mountNaming(shell: Shell) {
     titleIn.select();
   }
   // The title always opens the document's files (unless the rename card is open, which it closes).
-  titleBtn.addEventListener("click", () => (!naming.hidden ? toggleNaming(false) : togglePages()));
+  titleBtn.addEventListener("click", (e) => {
+    // On another of the document's pages (its name the last crumb: client/viewer/nav.ts), the title goes to the
+    // document's own page; a press on the caret, or the keyboard's, opens the pages as anywhere.
+    const caret = titleBtn.querySelector(".nav-caret")!;
+    if (pageAddress(shell.pagePath) && e.detail > 0 && e.clientX < caret.getBoundingClientRect().left) {
+      toggleNaming(false);
+      togglePages(false);
+      shell.openPage("index.html");
+      return;
+    }
+    if (!naming.hidden) toggleNaming(false);
+    else togglePages();
+  });
   $("naming-cancel").addEventListener("click", () => toggleNaming(false));
   // An address that follows the title follows it here too, until it's typed in.
   titleIn.addEventListener("input", () => {

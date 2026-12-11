@@ -25,11 +25,13 @@ test("decodeFromPage: validates and bounds navigation, head, hash, link, band, a
     type: "erga-head",
     title: "x".repeat(300),
     icon: "",
+    name: "",
   });
-  expect(decodeFromPage({ type: "erga-head", title: "Doc", icon: "data:image/png;base64,AA==" })).toEqual({
+  expect(decodeFromPage({ type: "erga-head", title: "Doc", icon: "data:image/png;base64,AA==", name: " A\n  heading " })).toEqual({
     type: "erga-head",
     title: "Doc",
     icon: "data:image/png;base64,AA==",
+    name: "A heading",
   });
 
   expect(decodeFromPage({ type: "erga-hash", hash: "#slide-2", push: true })).toEqual({

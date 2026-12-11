@@ -8,14 +8,60 @@
 // copy made at load.
 
 import { decodeFromPage } from "../../contracts/page/messages";
+import { pageAddress } from "../../document/model/pages";
+
+/** The document's page `path` as the address names it: "" for the document's own, a folder for its index. */
+const suffix = (file: string) => {
+  let s = file.replace(/\.html$/i, "");
+  s = s == "index" ? "" : s.replace(/\/index$/, "");
+  return s ? "/" + s.split("/").map(encodeURIComponent).join("/") : "";
+};
+
+/**
+ * The last crumb for the page `path` of the document, named `name` (its head's, reader.ts: "" when it has none): none
+ * on the document's own page; else its name, or else its file's (a folder's for its index), as its address says it.
+ */
+export function subCrumb(path: string, name: string): string | null {
+  const at = pageAddress(path);
+  return at ? name || at.slice(at.lastIndexOf("/") + 1) : null;
+}
 
 export function mountNav(iconBase?: string): void {
   const meta = (name: string) => document.querySelector<HTMLMetaElement>('meta[name="' + name + '"]');
-  const suffix = (file: string) => {
-    let s = file.replace(/\.html$/i, "");
-    s = s == "index" ? "" : s.replace(/\/index$/, "");
-    return s ? "/" + s.split("/").map(encodeURIComponent).join("/") : "";
+  // The last crumb (server/pages/bars.ts, SUB_CRUMB): the page shown, when it isn't the document's own, by the name its
+  // head says (erga-head). Until the head of a page just opened says it, the crumb stays as it was: the frame still
+  // shows the last page until then.
+  const nav = document.querySelector<HTMLElement>(".erga-crumbs"),
+    sub = nav?.querySelector<HTMLElement>(".erga-sub"),
+    subSep = nav?.querySelector<HTMLElement>(".erga-sub-sep");
+  const showSub = (name: string | null) => {
+    if (!nav || !sub || !subSep) return;
+    const label = name == null ? null : subCrumb(meta("erga-page")?.content ?? "", name);
+    sub.hidden = subSep.hidden = label == null;
+    nav.classList.toggle("erga-in-page", label != null);
+    // (The document's own crumb is where you are only on its own page.)
+    for (const here of nav.querySelectorAll(".erga-here:not(.erga-sub)"))
+      if (label == null) here.setAttribute("aria-current", "page");
+      else here.removeAttribute("aria-current");
+    if (label == null) return;
+    sub.firstElementChild!.textContent = label;
+    sub.toggleAttribute("data-long", label.length > 6);
   };
+  // The document's title, on another of its pages, goes to its own page (its caret still opens its pages: tree.ts); the
+  // editor's title does the same (client/shell/naming.ts). A press on the caret, or the keyboard's, is the caret's.
+  nav?.addEventListener(
+    "click",
+    (e) => {
+      const title = (e.target as Element).closest?.(".erga-here:not(.erga-sub)");
+      if (!title || !nav.classList.contains("erga-in-page") || document.body.classList.contains("erga-editing")) return;
+      const caret = title.querySelector(".erga-caret");
+      if (caret && (e.detail == 0 || e.clientX >= caret.getBoundingClientRect().left)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      location.assign(meta("erga-address")!.content + location.search);
+    },
+    true
+  );
   const tellAddress = () => {
     const addr = meta("erga-address")?.content;
     if (addr) ergaFrames.send({ type: "erga-address", address: location.origin + addr });
@@ -33,6 +79,7 @@ export function mountNav(iconBase?: string): void {
     }
     if (m.content == path || (!path && !suffix(m.content))) return;
     m.content = path;
+    if (!suffix(path)) showSub(null);
     const here = ergaPageAddress();
     history.replaceState({ ...history.state, ergaPage: path || undefined }, "", here + location.search + location.hash);
     document.querySelector(".erga-view-buttons a[aria-pressed]")?.setAttribute("href", ergaWithEdit(here, true));
@@ -56,6 +103,7 @@ export function mountNav(iconBase?: string): void {
       case "erga-head": {
         document.documentElement.dataset.pageTitle = m.title.toLowerCase() == "untitled" ? "" : m.title;
         document.title = document.documentElement.dataset.pageTitle || meta("erga-title")?.content || document.title;
+        showSub(m.name);
         const link = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
         if (m.icon) {
           if (link) {

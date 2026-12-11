@@ -61,7 +61,8 @@ export interface PageCanvas {
 export type FromPage =
   | { type: "erga-hello"; deep: boolean }
   | { type: "erga-nav"; path: string }
-  | { type: "erga-head"; title: string; icon: string }
+  /** The page's head: its <title> and icon (the tab's), and its name (its first h1, else its <title>, else its first heading: "" if none) for the last crumb. */
+  | { type: "erga-head"; title: string; icon: string; name: string }
   | { type: "erga-hash"; hash: string; push: boolean }
   | { type: "erga-go"; url: string; tab?: "new" }
   | { type: "erga-seat"; seat: "below" | "whole" | "under"; early: boolean }
@@ -284,7 +285,8 @@ export function decodeFromPage(raw: unknown): FromPage | null {
         rawIcon && /^(https?:\/\/|data:image\/)/i.test(rawIcon) && !/[\x00-\x1f\x7f]/.test(rawIcon) && rawIcon.length < 100_000
           ? rawIcon
           : "";
-      return { type: "erga-head", title, icon };
+      const name = typeof raw.name == "string" ? raw.name.replace(/\s+/g, " ").trim().slice(0, 120) : "";
+      return { type: "erga-head", title, icon, name };
     }
     case "erga-hash": {
       const hash = raw.hash;

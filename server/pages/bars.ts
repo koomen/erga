@@ -41,8 +41,11 @@ const SEP_EDIT = `<span class="erga-sep edit-only" aria-hidden="true">›</span>
  * to your documents at `home` (someone signed out: to its homepage). There is one bar, viewing and editing (.chrome,
  * .chrome-nav and the ids: the editor's names for it and its parts). `editor`: with the editor's own title too.
  */
-const crumbsBar = (session: Session | null, home: string, steps: string[], editor = false, editOnly = false) =>
-  `<nav class="erga-crumbs erga-bar erga-bar-l${editor ? ' chrome chrome-nav" id="nav-documents' : ""}" aria-label="Breadcrumbs"><a class="erga-brand${editor ? ' nav-brand" id="nav-brand' : ""}" href="${esc(link(`${home}${session ? "/documents" : "/"}`, session))}" draggable="false"><span>${WORDMARK}</span></a>${steps.map((s) => (editOnly ? SEP_EDIT : SEP) + s).join("")}${editor ? (editOnly ? SEP_EDIT : "") + EDITOR_TITLE : ""}</nav>`;
+const crumbsBar = (session: Session | null, home: string, steps: string[], editor = false, editOnly = false, last = "") =>
+  `<nav class="erga-crumbs erga-bar erga-bar-l${editor ? ' chrome chrome-nav" id="nav-documents' : ""}" aria-label="Breadcrumbs"><a class="erga-brand${editor ? ' nav-brand" id="nav-brand' : ""}" href="${esc(link(`${home}${session ? "/documents" : "/"}`, session))}" draggable="false"><span>${WORDMARK}</span></a>${steps.map((s) => (editOnly ? SEP_EDIT : SEP) + s).join("")}${editor ? (editOnly ? SEP_EDIT : "") + EDITOR_TITLE : ""}${last}</nav>`;
+
+/** The last crumb, out of sight until the frame shows a page of the document other than its own: that page's name. */
+const SUB_CRUMB = `<span class="erga-sep erga-sub-sep" aria-hidden="true" hidden>›</span><span class="erga-sub" aria-current="page" hidden><span></span></span>`;
 
 /**
  * The editor's title, in the place of the page's own while someone edits (client/inline/viewer.css): it opens the
@@ -101,6 +104,8 @@ export function barsHtml(o: {
     `<a class="erga-crumb${o.editor ? ` nav-back${only}" id="nav-back` : ""}" href="${esc(link("/documents", s))}">${o.editor ? "<span>Documents</span>" : "Documents"}</a>`;
   // (A published site has no steps; editing, the editor's own: Documents and its title, .edit-only.)
   const steps = o.title != null ? [...(mine ? [documents()] : []), crumb] : o.editor ? [documents(" edit-only")] : [];
+  // A page of the document other than its own: its name, last, viewing and editing (client/viewer/nav.ts shows it).
+  const sub = o.title != null ? SUB_CRUMB : "";
   const card = tree ? `<div id="erga-tree" class="erga-tree-card" role="dialog" aria-label="Pages" hidden></div>` : "";
   const editor = !!o.editor;
   // On a document's page each button has the id the editor knows it by (client/shell/), and its class there too
@@ -108,7 +113,7 @@ export function barsHtml(o: {
   const id = (button: string, name: string) =>
     button.replace(/^<(button|a) /, `<$1 id="${name}" `).replace('class="erga-view-button', 'class="erga-view-button icon-btn');
   const actions = `${ZOOM_BUTTON}${id(newDocButton("erga-view-button"), "btn-new")}${o.full ? id(FULL_BUTTON, "btn-full") : ""}${editor ? EDIT_GROUP : ""}${o.edit.replace('class="erga-view-button', 'class="erga-view-button icon-btn')}${id(AGENT_SHARE_BUTTON, "btn-agent-share")}${mine ? id(documentsButton(link("/documents", s)), "btn-documents") : ""}`;
-  return `${s?.agent ? "" : crumbsBar(s, "", steps, editor, o.title == null)}${card}${buttonsBar(actions, o.corner, editor)}`;
+  return `${s?.agent ? "" : crumbsBar(s, "", steps, editor, o.title == null, sub)}${card}${buttonsBar(actions, o.corner, editor)}`;
 }
 
 /** The viewer's Full screen button, as the editor's (client/editor.html, #btn-full): the page's frame fills the screen (client/viewer/full.ts), where it can. */

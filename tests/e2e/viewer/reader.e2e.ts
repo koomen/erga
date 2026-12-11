@@ -548,7 +548,9 @@ journey("a reader opens a document with several pages", () => {
       expect(out.parts.me).toEqual(owner.me);
       expect(out.parts.brand).toEqual(owner.brand);
       expect(
-        await page.evaluate(() => [...document.querySelectorAll(".erga-crumbs > :not(.erga-sep)")].map((e) => e.textContent!.trim()))
+        await page.evaluate(() =>
+          [...document.querySelectorAll(".erga-crumbs > :not(.erga-sep, [hidden])")].map((e) => e.textContent!.trim())
+        )
       ).toEqual(["Erga", "Field guide"]);
     } finally {
       await page.context().clearCookies();
@@ -567,6 +569,68 @@ journey("a reader opens a document with several pages", () => {
       .toBe("Launch plan");
     await clickOn(page, ".erga-edit-button");
     await expect.poll(editorCrumb).toBe("Launch plan");
+  });
+
+  // Pete: on a page of the document other than its own, the breadcrumbs said only the document's title.
+  test("a page other than the document's own: a last crumb with its name (its first heading, else its <title>, else its file's name) follows the links and Back, viewing and editing; the document's title goes to its own page, its caret opens the pages", async () => {
+    const LONG = "A field guide to the owls of the northern forests, at night and in the day, with their calls";
+    const made = await runTool<{ id: string; address: string }>(s.root, "create_document", {
+      title: "Crumbs of a site",
+      files: {
+        "index.html": `<title>Home</title><h1>Home</h1><p><a href="guide/">Next</a></p>`,
+        "guide/index.html": `<title>Guide's tab</title><h1>${LONG}</h1><p><a href="../notes.html">Next</a></p>`,
+        "notes.html": `<title>Notes</title><p>No heading. <a href="plain-page.html">Next</a></p>`,
+        "plain-page.html": `<p>Nothing to name it.</p>`,
+      },
+    });
+    expect(made.error).toBeUndefined();
+    const at = made.result!.address;
+    /** The last crumb: its words, and whether an ellipsis cuts them; null while it isn't shown. */
+    const sub = () =>
+      page.evaluate(() => {
+        const c = document.querySelector(".erga-crumbs .erga-sub"),
+          t = c?.querySelector("span");
+        return c && t && getComputedStyle(c).display != "none" ? [t.textContent, t.scrollWidth > t.clientWidth] : null;
+      });
+    const home = () => until(() => page.evaluate((a) => location.pathname == a, at), 5000, "the title goes to the document's own page");
+    await page.goto(s.root + at);
+    await expect.poll(sub, { message: "the document's own page: no last crumb" }).toBe(null);
+    await follow("Next");
+    await expect.poll(sub).toEqual([LONG, true]);
+    expect(await where(page)).toBe(`${at}/guide`);
+    expect(await page.evaluate(() => document.querySelector(".erga-tree-btn span")?.textContent)).toBe("Crumbs of a site");
+    await follow("Next");
+    await expect.poll(sub).toEqual(["Notes", false]);
+    await follow("Next");
+    await expect.poll(sub).toEqual(["plain-page", false]);
+    await page.goBack();
+    await expect.poll(sub).toEqual(["Notes", false]);
+    await clickOn(page, ".erga-tree-btn .erga-caret");
+    await until(
+      () => page.evaluate(() => !!document.querySelector('#erga-tree .et-row[data-path="index.html"]')),
+      5000,
+      "the caret opens the pages"
+    );
+    await page.keyboard.press("Escape");
+    await clickOn(page, ".erga-tree-btn span");
+    await home();
+    await expect.poll(sub).toBe(null);
+
+    // Editing (the pencil, from the next page): the same crumb, which follows the editor's own moves between pages.
+    await follow("Next");
+    await expect.poll(sub).toEqual([LONG, true]);
+    await clickOn(page, ".erga-edit-button");
+    await until(() => editorUp(page), 10_000, "the editor is up");
+    await expect.poll(sub).toEqual([LONG, true]);
+    await clickOn(page, "#doc-title .nav-caret");
+    const plain = '#pages .et-row[data-path="plain-page.html"] .et-name';
+    await until(() => page.evaluate((p) => !!document.querySelector(p), plain), 5000, "the caret opens the pages");
+    await clickOn(page, plain);
+    await expect.poll(sub).toEqual(["plain-page", false]);
+    await clickOn(page, "#doc-title-text");
+    await home();
+    await expect.poll(sub).toBe(null);
+    expect(await page.evaluate(() => document.getElementById("pages")!.hidden)).toBe(true);
   });
 
   test("every app page has Connect an agent in its bar: on Documents its MCP prompt opens Documents, and its token is for the person's documents", async () => {
