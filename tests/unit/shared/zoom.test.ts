@@ -3,6 +3,7 @@
 
 import { expect, test } from "bun:test";
 import {
+  catchZoomGestures,
   DETENT,
   detentLevel,
   detentRaw,
@@ -15,6 +16,7 @@ import {
   zoomStep,
   type Point,
   type Zoom,
+  type ZoomBy,
   type ZoomEvent,
 } from "../../../shared/browser/zoom";
 
@@ -256,4 +258,32 @@ test("a pinch sticks at 100%: its level holds at exactly 1 for the detent's widt
   expect(mid.level).toBe(1);
   const rested = zoomStep(mid, { type: "rest", w: W, h: H }).state;
   expect(rested).toEqual(still);
+});
+
+test("on a phone, Safari's own pinch (its gesture events) is taken from it, so a pinch below 100% never shows its tabs; the touches zoom, once", () => {
+  const was = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { value: { maxTouchPoints: 5 }, configurable: true });
+  try {
+    const win = Object.assign(new EventTarget(), { GestureEvent: class {} }) as unknown as Window,
+      zooms: ZoomBy[] = [];
+    let mine = true;
+    const stop = catchZoomGestures(
+      win,
+      (z) => zooms.push(z),
+      () => mine
+    );
+    const gesture = (type: string, scale: number) => {
+      const e = Object.assign(new Event(type, { cancelable: true }), { scale, clientX: 100, clientY: 100 });
+      win.dispatchEvent(e);
+      return e.defaultPrevented;
+    };
+    expect([gesture("gesturestart", 1), gesture("gesturechange", 0.6), gesture("gestureend", 0.6)]).toEqual([true, true, true]);
+    expect(zooms).toEqual([]);
+    // A window Safari has zoomed itself (when: false): its pinch is Safari's, for the way back.
+    mine = false;
+    expect(gesture("gesturestart", 1)).toBe(false);
+    stop();
+  } finally {
+    if (was) Object.defineProperty(globalThis, "navigator", was);
+  }
 });

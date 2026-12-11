@@ -360,9 +360,10 @@ export function zoomAim(s: Zoom, next: Zoom, w: number, h: number): Omit<ZoomAim
 
 /**
  * Takes the zoom gestures in window `win` from the browser and hands them to `to`, with where they happened: ctrl with
- * the wheel, and on a Mac's Safari its pinch (gesture events, which on a touch screen are the pinch that zooms the
- * screen itself, left alone), while `when` holds for the gesture (null: one that zooms nothing). A page that takes a
- * ctrl-wheel itself (a map: preventDefault) keeps it.
+ * the wheel, and on a Mac's Safari its pinch (gesture events), while `when` holds for the gesture (null: one that zooms
+ * nothing). On a touch screen (a phone's Safari) the gesture events are taken too, but zoom nothing: the touches zoom
+ * (client/viewer/zoom.ts, page-runtime/reader/reader.ts), and a pinch left to Safari is its own: below its least zoom,
+ * it shows the tabs. A page that takes a ctrl-wheel itself (a map: preventDefault) keeps it.
  */
 export function catchZoomGestures(
   win: Window,
@@ -390,7 +391,8 @@ export function catchZoomGestures(
     },
     { passive: false }
   );
-  if (!("GestureEvent" in win) || navigator.maxTouchPoints > 0) return stop;
+  if (!("GestureEvent" in win)) return stop;
+  const touch = navigator.maxTouchPoints > 0;
   const pinch: ZoomBy = { by: 1 };
   let last = 1;
   on("gesturestart", (e) => {
@@ -403,7 +405,7 @@ export function catchZoomGestures(
     if (e.defaultPrevented || !when(pinch)) return;
     e.preventDefault();
     const g = e as Event & { scale?: number; clientX?: number; clientY?: number };
-    if (!g.scale || !Number.isFinite(g.scale) || g.scale <= 0) return;
+    if (touch || !g.scale || !Number.isFinite(g.scale) || g.scale <= 0) return;
     to({ by: g.scale / last }, { clientX: g.clientX ?? 0, clientY: g.clientY ?? 0 });
     last = g.scale;
   });
