@@ -24,8 +24,11 @@
 //     made, and every answer to one before it is covered.) The hidden frame then loads the newer version, and the
 //     version shows again as the tab shows: one patch more of the same text, nothing a person sees.
 //   - (the merger's S10) the frame's own load (nav) leaves `shown` as it was: it clears `changed` all the same, so the
-//     next show() skips to the version wanted with no effect, and no answer or ask reads `shown` before it. Every
-//     history does the same as with the line.
+//     next show() skips to the version wanted with no effect, and no answer or ask reads `shown` before it. (This
+//     said once that nothing reads the digests after a nav either: wrong. A nav while the editor is open loads a
+//     version the tab never heard of, and the word as it closes is diffed against the digests from before: the tab
+//     reloads a frame that may have the script already. It can't know, so the reload has a reason ("blind"): the gate's
+//     seed 2588166520459533 of 2026-12-11, nav-while-editing-loads-a-version-unheard.)
 
 import { Arbitrary, Schema } from "effect";
 import { RELOAD_GAP_MS, showStart, showStep, type ShowEffect, type ShowEvent, type ShowState } from "../../../client/viewer/show-state.ts";
@@ -65,7 +68,7 @@ const verNo = (ver: string) => Number(ver.slice(1));
 interface Reload {
   readonly t: number;
   readonly ver: string;
-  /** The writer the page names as it reloads, and the writers named since the frame's last load. */
+  /** The writer the page names as it reloads, and the writers named of the versions after the one the frame loaded. */
   readonly by: string;
   readonly named: readonly string[];
   readonly editing: boolean;
@@ -139,6 +142,49 @@ defineOracle({
         },
       },
       {
+        // (The gate of 2026-12-11, seed 2588166520459533: while the editor is open the socket is closed; the frame loads
+        // fresh, so at a version the tab never heard of, and the word as the editor closes names the script as changed
+        // since the last version the tab heard. The tab can't know the frame has it: it reloads.)
+        name: "nav-while-editing-loads-a-version-unheard",
+        enters: ["blind-reload"],
+        history: {
+          steps: [
+            { k: "change", files: ["index.html"], says: "digests" },
+            { k: "edit" },
+            { k: "change", files: ["app.js"], says: "paths" },
+            { k: "nav" },
+          ],
+        },
+      },
+      {
+        // The script changes again right after the frame's fresh load: the frame must get it.
+        name: "nav-while-editing-then-the-script-again",
+        enters: ["script-reload"],
+        history: {
+          steps: [
+            { k: "change", files: ["index.html"], says: "digests" },
+            { k: "edit" },
+            { k: "change", files: ["app.js"], says: "paths" },
+            { k: "nav" },
+            { k: "change", files: ["app.js"], says: "paths" },
+          ],
+        },
+      },
+      {
+        // (Seed -3714594662018971: an answer reloads the version shown while the tab is hidden; the later writer is
+        // still the one the next reload names.)
+        name: "an-older-load-keeps-the-later-writer",
+        enters: ["script-reload"],
+        history: {
+          steps: [
+            { k: "change", files: ["app.js"], says: "paths" },
+            { k: "hide" },
+            { k: "change", files: ["app.js"], says: "digests" },
+            { k: "answer", i: 0, silent: false },
+          ],
+        },
+      },
+      {
         // A script's change is asked about; the editor opens; the frame says "reload". The frame loads the version as
         // the editor closes (a random seed of the gate's, 2026-12-11: the answer was dropped, and the frame kept the
         // old script).
@@ -175,6 +221,7 @@ defineOracle({
     "script-reload",
     "unknown-reload",
     "silent-reload",
+    "blind-reload",
     "late-answer-ignored",
     "nav-ignored",
   ],
@@ -247,12 +294,17 @@ function drive(h: History, observe: (checkpoint: string, value: unknown) => void
   let frame: Record<File, number> = { "index.html": 0, "style.css": 0, "app.js": 0, "other.html": 0 };
   let unknown = false;
   let silent = false;
+  // (The frame loaded fresh at a version the tab never heard of: while the editor is open the socket is closed.)
+  let blind = false;
   const env = () => ({ now, hidden, editing, page: "index.html", pages: true });
   const digestsAt = (v: number) => Object.fromEntries(FILES.map((f) => [f, String(contentAt(h, f, v))]));
   const load = (v: number) => {
     frame = Object.fromEntries(FILES.map((f) => [f, contentAt(h, f, v)])) as Record<File, number>;
-    unknown = silent = false;
-    named = new Set();
+    silent = blind = false;
+    // (A load of an older version than the last one heard, an answer's reload while hidden, leaves the later writers,
+    // and a later change nobody could tell.)
+    named = new Set([...wrote].filter(([ver]) => ver > v).map(([, who]) => who));
+    unknown = [...untold].some((ver) => ver > v);
   };
 
   function step(e: ShowEvent) {
@@ -275,11 +327,17 @@ function drive(h: History, observe: (checkpoint: string, value: unknown) => void
     }
     const v = verNo(state.shown);
     if (f.do == "reload") {
-      const why = [frame["app.js"] != contentAt(h, "app.js", verNo(f.ver)) && "script", unknown && "unknown", silent && "silent"];
+      const why = [
+        frame["app.js"] != contentAt(h, "app.js", verNo(f.ver)) && "script",
+        unknown && "unknown",
+        silent && "silent",
+        blind && "blind",
+      ];
       reloads.push({ t: now, ver: f.ver, by: f.by, named: [...named], editing, why: why.filter((w): w is string => !!w) });
       if (frame["app.js"] != contentAt(h, "app.js", verNo(f.ver))) reached.add("script-reload");
       if (unknown) reached.add("unknown-reload");
       if (silent) reached.add("silent-reload");
+      if (blind) reached.add("blind-reload");
       return load(verNo(f.ver));
     }
     // The frame does what it can at once: a page's text is patched, a stylesheet restyled; a script it can't run anew.
@@ -292,15 +350,21 @@ function drive(h: History, observe: (checkpoint: string, value: unknown) => void
     asks.push({ n: f.n, nav: f.nav, by: f.by, reload: files.includes("app.js") });
   }
   // The last version the socket said, and whether the page holds the digests of its files (it has heard them all, and
-  // nothing since that didn't say them); the writers named since the frame's last load.
+  // nothing since that didn't say them); the writer the socket named of each version, and those of the versions after
+  // the one the frame loaded.
   let told = 0;
   let held = false;
   let named = new Set<string>();
+  const wrote = new Map<number, string>();
+  const untold = new Set<number>();
   const view = (says: string) => {
     const ver = "v" + latest;
     // A change whose files nobody can tell: the socket said neither, or digests with none to diff them with.
-    if (latest != told && (says == "nothing" || (says == "digests" && !held))) unknown = true;
-    if (latest != told && says != "nothing") named.add(says == "paths" ? "Ada" : "Bo");
+    if (latest != told && (says == "nothing" || (says == "digests" && !held))) (unknown = true), untold.add(latest);
+    if (latest != told && says != "nothing") {
+      named.add(says == "paths" ? "Ada" : "Bo");
+      wrote.set(latest, says == "paths" ? "Ada" : "Bo");
+    }
     told = latest;
     if (says != "paths") held = says == "digests";
     const paths = FILES.filter((f) => contentAt(h, f, latest) == latest && latest > 0);
@@ -339,6 +403,7 @@ function drive(h: History, observe: (checkpoint: string, value: unknown) => void
       view("digests");
     } else if (s.k == "nav") {
       load(latest);
+      blind = latest != told;
       step({ type: "nav" });
     } else if (s.k == "tick") tick(s.ms);
     else if (s.k == "answer") answer(s.i, s.silent);
