@@ -45,6 +45,7 @@ const EVERY: Step[] = [
   { k: "restart" },
   { k: "offline" },
   { k: "online" },
+  { k: "away" },
   { k: "idle" },
 ];
 
@@ -67,6 +68,10 @@ describe("the re-render law", () => {
     const zoomed = { y: 931, top: "Paragraph 14. The ri", shown: ["Paragraph 13. The ri", "Paragraph 14. The ri"] };
     expect(judge([ran({ k: "zoom", dir: "in" }, 0, [], { after: zoomed })])).toEqual([]);
     expect(kinds(judge([ran({ k: "idle" }, 0, [], { after: zoomed })]))).toEqual([[0, "lost place"]]);
+    // (Reading takes the place where the person scrolls; a reload or a lost document in it is still named.)
+    expect(judge([ran({ k: "read" }, 0, [], { after: at(3824, "Paragraph 56. The ri") })])).toEqual([]);
+    expect(kinds(judge([ran({ k: "read" }, 0, [], { after: null })]))).toEqual([[0, "lost place"]]);
+    expect(kinds(judge([ran({ k: "read" }, 0, [tab(500)], { after: at(3824) })]))).toEqual([[0, "tab reload"]]);
   });
 
   test("the person's reload reloads the tab one time, and puts them back where they were", () => {
@@ -102,7 +107,22 @@ describe("the re-render law", () => {
     // (It says nothing: no word why.)
     expect(kinds(judge(away.map((r, i) => (i == 3 ? { ...r, seen: [] } : r))))).toEqual([[2, "no word why"]]);
     // (Hidden, and it never came.)
-    expect(kinds(judge([...away.slice(0, 2), ran({ k: "hide" }, 2000), ran({ k: "show" }, 3000)]))).toEqual([[3, "no reload"]]);
+    expect(kinds(judge([...away.slice(0, 2), ran({ k: "hide" }, 2000, [], { to: 6000 }), ran({ k: "show" }, 6000)]))).toEqual([
+      [3, "no reload"],
+    ]);
+    // (A reload that began while the tab was hidden, its document there as the person came back.)
+    const back = [
+      ran({ k: "release" }, 0),
+      ran({ k: "hide" }, 1000, [{ e: "nav", t: 2900 }], { to: 3000 }),
+      ran({ k: "show" }, 3000, [tab(3200), updated(3300)]),
+    ];
+    expect(judge(back)).toEqual([]);
+    // (Away: no input for the away time, the tab shown: it may reload, and must.)
+    const idle = [ran({ k: "release" }, 0), ran({ k: "idle" }, 1000, [tab(65_000), updated(65_100)], { to: 70_000 })];
+    expect(judge(idle, { awayMs: 60_000, lookMs: 3000 })).toEqual([]);
+    expect(
+      kinds(judge([ran({ k: "release" }, 0), ran({ k: "idle" }, 1000, [], { to: 70_000 })], { awayMs: 60_000, lookMs: 3000 }))
+    ).toEqual([[1, "no reload"]]);
     // (Shown all along, and nothing came: as the law says.)
     expect(judge([ran({ k: "release" }, 0), ran({ k: "idle" }, 1000)])).toEqual([]);
   });
@@ -126,10 +146,38 @@ describe("the re-render law", () => {
     expect(judge(typing).map((x) => [x.law, x.kind, x.detail])).toEqual([
       ["rerender.release-waits-for-the-person", "tab reload", "a release's reload 10 ms after the person's input"],
     ]);
-    expect(kinds(judge([ran({ k: "releaseWire" }, 0), ran({ k: "idle" }, 1000)]))).toEqual([[1, "no reload"]]);
+    expect(kinds(judge([ran({ k: "releaseWire" }, 0), ran({ k: "idle" }, 1000, [], { to: 6000 })]))).toEqual([[1, "no reload"]]);
+    // (Not when the history ended before the reload could come: the release last, typing to the end, the delay of a tab
+    // that reloaded a moment ago, a tab hidden at the very end.)
+    expect(judge([ran({ k: "type", text: "x" }, 0), ran({ k: "releaseWire" }, 1000)])).toEqual([]);
+    expect(judge([ran({ k: "releaseWire" }, 0), ran({ k: "type", text: "x" }, 1000, [], { to: 5000, keys: [4500] })])).toEqual([]);
+    const soon = [
+      ran({ k: "releaseWire" }, 0),
+      ran({ k: "idle" }, 1000, [tab(3000), updated(3100)], { to: 4000 }),
+      ran({ k: "releaseWire" }, 4000),
+      ran({ k: "idle" }, 5000, [], { to: 12_000 }),
+    ];
+    expect(judge(soon)).toEqual([]);
+    expect(judge([ran({ k: "release" }, 0), ran({ k: "hide" }, 1000)])).toEqual([]);
+    // (A release the page can talk to after one it can't: still the one it can't.)
+    const both = [
+      ran({ k: "releaseWire" }, 0),
+      ran({ k: "release" }, 1000),
+      ran({ k: "idle" }, 2000, [tab(4500), updated(4600)], { to: 5000 }),
+    ];
+    expect(judge(both)).toEqual([]);
+    // (A line from before the reload began is not its word.)
+    const old = [ran({ k: "releaseWire" }, 0, [updated(100)]), ran({ k: "idle" }, 1000, [{ e: "nav", t: 3000 }, tab(3200)], { to: 5000 })];
+    expect(kinds(judge(old))).toEqual([[1, "no word why"]]);
     // (A second reload for the same release has no cause.)
     const twice = [ran({ k: "releaseWire" }, 0, [tab(3000), updated(3100)]), ran({ k: "idle" }, 4000, [tab(4500)])];
     expect(kinds(judge(twice))).toEqual([[1, "tab reload"]]);
+  });
+
+  test("a script's change and the person's reload: their place by its scroll too; the reload's page reload alone has no cause", () => {
+    expect(kinds(judge([ran({ k: "agentScript" }, 0, [page(300, 1)], { after: at(1200) })]))).toEqual([[0, "lost place"]]);
+    expect(kinds(judge([ran({ k: "reload" }, 0, [tab(300)], { after: at(1200) })]))).toEqual([[0, "lost place"]]);
+    expect(kinds(judge([ran({ k: "reload" }, 0, [page(300)])]))).toEqual([[0, "page reload"]]);
   });
 
   test("the person's own reload takes the release with it: a later reload has no cause", () => {

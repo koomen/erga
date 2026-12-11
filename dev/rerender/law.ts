@@ -2,9 +2,9 @@
 // again (a new document in the tab or in its frame, a large part of the page replaced, a blank frame painted, the page
 // no longer where they were), and which may only change it in place. Everything else may cause none.
 // Pure: the browser driver (./run.ts) records what the tab showed (./recorder.ts); `judge` says what broke the law.
-// On demand, not in the suite (a history takes 20 to 60 s): the merger runs it for a branch that touches reloads or
-// patches (client/shell, client/live, client/viewer, page-runtime's reader and room, zoom), and the hourly watch runs one
-// random history.
+// On demand, not in the suite (a history takes 20 to 90 s): `bun dev/rerender/run.ts`, by hand, for a change to what
+// reloads or patches the page (client/shell, client/live, client/viewer, page-runtime's reader and room, zoom). Nothing
+// runs it by itself.
 // Why a law that guards no loss (the second): Pete's report of 2026-12-10, a document that renders again and nobody can
 // say why; the release reload that took dictated words (the first law) was found by it.
 
@@ -31,6 +31,8 @@ export type Step =
   | { readonly k: "restart" } // the server restarts with the same code (a deploy cuts the document's room off)
   | { readonly k: "offline" }
   | { readonly k: "online" }
+  | { readonly k: "read" } // the person reads: scrolls the page, a turn of the wheel every few seconds
+  | { readonly k: "away" } // the person leaves the shown tab be, past the away time
   | { readonly k: "idle" }; // nothing: time passes
 
 /** What the recorder saw, with the time it saw it (ms). */
@@ -103,6 +105,8 @@ const MAY: Record<Step["k"], readonly Kind[]> = {
   restart: [],
   offline: [],
   online: [],
+  read: [],
+  away: [],
   idle: [],
 };
 
@@ -112,6 +116,10 @@ const MAY: Record<Step["k"], readonly Kind[]> = {
  */
 const MOVES: ReadonlySet<Step["k"]> = new Set(["zoom", "panel", "enter", "type", "dictate", "compose", "select"]);
 
+/** The person is away after this long with no input (client/live/release-state.ts, AWAY_MS). */
+export const AWAY_MS = 600_000;
+/** A page that waits for a release looks again this often (client/live/release-state.ts, LOOK_MS). */
+export const LOOK_MS = 30_000;
 /** No reload for a release within this long of the person's last input (client/live/live.ts, QUIET_MS; less a frame). */
 export const QUIET_MS = 2400;
 /** A reload's request comes this long at most before its document. */
@@ -193,59 +201,74 @@ export function kinds(r: Ran, all: readonly Seen[] = r.seen): Found[] {
   const b = r.before,
     a = r.after;
   if (b?.top && !a) out.push({ kind: "lost place", detail: `${JSON.stringify(b)} -> no document`, t: r.to });
-  else if (b?.top && a && (MOVES.has(r.step.k) ? !(a.shown ?? [a.top]).includes(b.top) : b.top != a.top || Math.abs(b.y - a.y) > 4))
+  // (Reading scrolls the page where the person takes it: the place is theirs. A reload in it still shows as one.)
+  else if (
+    b?.top &&
+    a &&
+    r.step.k != "read" &&
+    (MOVES.has(r.step.k) ? !(a.shown ?? [a.top]).includes(b.top) : b.top != a.top || Math.abs(b.y - a.y) > 4)
+  )
     out.push({ kind: "lost place", detail: `${JSON.stringify(b)} -> ${JSON.stringify(a)}`, t: r.to });
   return out;
 }
 
-/** Judges a whole history: every re-render must have an allowed cause, and a release's reload its moment. */
-export function judge(history: readonly Ran[]): Broken[] {
+/** The time a release needs: the page hears of it at its next look (1 s in the driver), then waits; then the reload. */
+const HEAR_MS = 1500;
+const RELOAD_MS = 2500;
+
+/**
+ * Judges a whole history: every re-render must have an allowed cause, and a release's reload its moment. `awayMs`: how
+ * long with no input makes the person away (10 minutes), `lookMs` how often a waiting page looks (30 s); the driver's
+ * timescale shortens both.
+ */
+export function judge(history: readonly Ran[], o: { awayMs?: number; lookMs?: number } = {}): Broken[] {
+  const awayMs = o.awayMs ?? AWAY_MS;
+  const lookMs = o.lookMs ?? LOOK_MS;
   const broken: Broken[] = [];
   const all = history.flatMap((r) => r.seen);
+  const end = history.length ? history[history.length - 1]!.to : 0;
+  // (The tab is hidden from a `hide` step's start until a `show` step's start.)
+  const turns = history.flatMap((r) => (r.step.k == "hide" || r.step.k == "show" ? [{ t: r.from, hidden: r.step.k == "hide" }] : []));
+  const hiddenAt = (t: number) => turns.filter((x) => x.t <= t).pop()?.hidden ?? false;
+  const shells = all.filter((s) => s.e == "load" && s.where == "shell").map((s) => s.t);
   /** A release the tab hasn't reloaded for yet: one its code can talk to ("quiet"), or not ("urgent"). */
-  let pending: null | { kind: "quiet" | "urgent"; at: number } = null;
-  /** The tab is hidden; and was, at some step while a release waited. */
-  let hidden = false,
-    away = false;
+  let pending: null | { kind: "quiet" | "urgent"; at: number; t: number } = null;
+  /** The tab's reloads for a release so far: a tab that reloaded a moment ago waits longer (client/live/live.ts, loopDelay). */
+  const reloads: number[] = [];
   /** The page's script as the page last loaded with it. */
   let script: number | undefined;
   history.forEach((r, at) => {
     const k0 = r.step.k;
-    if (k0 == "release" && !pending) pending = { kind: "quiet", at };
-    if (k0 == "releaseWire") pending = { kind: "urgent", at };
-    if (k0 == "hide") hidden = true;
-    if (k0 == "show") hidden = false;
-    if (pending && hidden) away = true;
+    if (k0 == "release" && !pending) pending = { kind: "quiet", at, t: r.from };
+    if (k0 == "releaseWire") pending = { kind: "urgent", at, t: r.from };
     const said = r.seen.flatMap((s) => (s.e == "said" ? [s.reason] : []));
     const fail = (law: Broken["law"], kind: Kind, detail: string) => broken.push({ law, at, step: r.step, kind, detail, said });
     const used = new Map<Kind, number>();
-    let releaseReload = false;
     for (const k of kinds(r, all)) {
       if (k.kind == "tab reload") {
         // The person's own reload, one time; and no release is left for it.
         const mine = MAY[k0].includes("tab reload") && !used.get("tab reload");
         used.set("tab reload", (used.get("tab reload") ?? 0) + 1);
-        const release = pending;
+        const release = pending as typeof pending;
         pending = null;
-        away = false;
         if (mine) continue;
         if (!release) {
           fail(ONLY_FOR_A_REASON.id, k.kind, k.detail);
           continue;
         }
-        releaseReload = true;
         // (The moment the reload began: the tab's request for its document, else the new document.)
         const began = Math.max(...all.filter((s) => s.e == "nav" && s.t <= k.t && k.t - s.t < NAV_MS).map((s) => s.t), -Infinity);
         const t = Number.isFinite(began) ? began : k.t;
-        if (release.kind == "quiet" && !hidden)
+        reloads.push(t);
+        const hidden = hiddenAt(t);
+        const last = Math.max(0, ...r.keys.filter((x) => x <= t));
+        if (release.kind == "quiet" && !hidden && t - last < awayMs)
           fail(RELEASE_WAITS.id, k.kind, "a release the page's code can talk to reloaded a tab the person is using");
-        else if (!hidden) {
-          const last = Math.max(0, ...r.keys.filter((x) => x <= t));
-          if (t - last < QUIET_MS) fail(RELEASE_WAITS.id, k.kind, `a release's reload ${t - last} ms after the person's input`);
-        }
-        const next = history[at + 1]?.seen ?? [];
-        // (The new page may say it as its document is read, a moment before the document is complete.)
-        if (![...r.seen, ...next].some((s) => s.e == "note" && s.t >= t && /Erga was updated/.test(s.text)))
+        else if (!hidden && t - last < QUIET_MS)
+          fail(RELEASE_WAITS.id, k.kind, `a release's reload ${t - last} ms after the person's input`);
+        // (The new page says it as its document is read, or once the person is back: before the tab's next load.)
+        const until = Math.min(...shells.filter((x) => x > k.t), Infinity);
+        if (!all.some((s) => s.e == "note" && s.t >= t && s.t < until && /Erga was updated/.test(s.text)))
           fail(ONLY_FOR_A_REASON.id, "no word why", 'a release\'s reload, and the page did not say "Erga was updated"');
         continue;
       }
@@ -261,24 +284,39 @@ export function judge(history: readonly Ran[]): Broken[] {
         continue;
       }
       // (A tab's reload paints its boot: no blank frame of its own to judge. The place it puts back is judged.)
-      if (k.kind == "blank flash" && (used.get("tab reload") || releaseReload)) continue;
-      if (MAY[k0].includes(k.kind)) continue;
-      fail(ONLY_FOR_A_REASON.id, k.kind, (used.get("tab reload") || releaseReload ? "after a tab reload: " : "") + k.detail);
+      const reloaded = !!used.get("tab reload");
+      if (k.kind == "blank flash" && reloaded) continue;
+      fail(ONLY_FOR_A_REASON.id, k.kind, (reloaded ? "after a tab reload: " : "") + k.detail);
     }
   });
-  const p = pending as null | { kind: "quiet" | "urgent"; at: number };
-  const end = history.length - 1;
-  if (p && (p.kind == "urgent" || away))
-    broken.push({
-      law: RELEASE_WAITS.id,
-      at: end,
-      step: history[end]!.step,
-      kind: "no reload",
-      detail:
-        p.kind == "urgent"
-          ? "a release the page's code can't talk to never reloaded the tab"
-          : "a hidden tab never reloaded for the release",
-      said: [],
-    });
+  // A release left waiting must have reloaded the tab when the history gave it the time: one the page can't talk to, once
+  // the person was quiet; one it can, once the tab was hidden or the person away.
+  const p = pending as null | { kind: "quiet" | "urgent"; at: number; t: number };
+  if (p && history.length) {
+    // (Counted from the person's last input of the whole history: a due time that is never early.)
+    const lastKey = Math.max(0, ...history[history.length - 1]!.keys);
+    const recent = reloads.filter((x) => p.t - x < 15 * 60_000);
+    const delay = recent.length ? Math.min(600_000, 10_000 * 2 ** recent.length) - (p.t - recent[recent.length - 1]!) : 0;
+    const heard = p.t + HEAR_MS + Math.max(0, delay);
+    // (A moment the tab is hidden, and stays hidden long enough for a reload.)
+    const hiddenFor = (t: number) => hiddenAt(t) && !turns.some((x) => x.t > t && x.t < t + RELOAD_MS && !x.hidden);
+    const here = p.kind == "urgent" ? lastKey + QUIET_MS : lastKey + awayMs + lookMs;
+    const due = Math.min(
+      ...[heard, ...turns.filter((x) => x.hidden && x.t > heard).map((x) => x.t)].filter(hiddenFor),
+      Math.max(heard, here)
+    );
+    if (due + RELOAD_MS <= end)
+      broken.push({
+        law: RELEASE_WAITS.id,
+        at: history.length - 1,
+        step: history[history.length - 1]!.step,
+        kind: "no reload",
+        detail:
+          p.kind == "urgent"
+            ? "a release the page's code can't talk to never reloaded the tab"
+            : "the tab was hidden, or the person away, and it never reloaded for the release",
+        said: [],
+      });
+  }
   return broken;
 }

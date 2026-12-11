@@ -5,11 +5,11 @@
 // --view), and histories of steps (typing, an agent's edits, another person's, a change on disk, a release, zoom, the
 // agent's panel, a reload, offline). The recorder (./recorder.ts) sees every new document, large replacement, blank
 // frame and lost place; `judge` names each one that had no allowed cause. Headless Chromium, a throwaway profile.
-// Not in `bun run test`: a history takes 20 to 60 s. --mutant plants a fault of MUTANTS (below) in a copy of the
+// Not in `bun run test`: a history takes 20 to 90 s. --mutant plants a fault of MUTANTS (below) in a copy of the
 // repository, and runs this there: the oracle must catch it. The working tree is never changed. A run is red (exit 1)
 // when the law breaks or when the driver itself failed a step.
 
-import { spawnSync } from "node:child_process";
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -21,7 +21,7 @@ import { newToken } from "../../tests/e2e/helpers/new-token";
 import { startServer, type Server } from "../../tests/e2e/helpers/server";
 import { idOf, runTool } from "../../tests/e2e/helpers/tools";
 import { inDoc } from "../../tests/e2e/viewer/viewer";
-import { judge, LAWS, ONLY_FOR_A_REASON, RELEASE_WAITS, type Ran, type Step } from "./law.ts";
+import { AWAY_MS, judge, LAWS, LOOK_MS, ONLY_FOR_A_REASON, RELEASE_WAITS, type Ran, type Step } from "./law.ts";
 import { blanks, docPage, place, record, type Raw } from "./recorder.ts";
 
 const args = process.argv.slice(2);
@@ -32,6 +32,11 @@ const option = (name: string) => {
 const VIEW = args.includes("--view");
 
 // ------------------------------------------------------------------ histories
+
+/** Erga's timed behaviour in the tab, scaled (shared/browser/timescale.ts): the 10 minutes of away are 60 s. */
+const SCALE = 0.1;
+/** The person reads: a turn of the wheel in the document every few seconds, this long. */
+const READ_MS = 75_000;
 
 const FIXED: Record<string, Step[]> = {
   // Typing, an agent's text, another tab's text, the disk: all in place.
@@ -57,13 +62,13 @@ const FIXED: Record<string, Step[]> = {
     { k: "type", text: " four" },
   ],
   away: [{ k: "type", text: " one" }, { k: "release" }, { k: "idle" }, { k: "hide" }, { k: "show" }, { k: "type", text: " back" }],
-  // One the page's code can't talk to, landing while the person's edit is in flight, by each kind of input.
+  // One the page's code can't talk to, landing while the person's edit is in flight, by each kind of input. (The
+  // input after the release goes on for 12 s with no pause: the release is heard within it, whatever the machine's load.)
   // Dictation: text with no keys.
   dictation: [
     { k: "dictate", text: " one" },
     { k: "releaseWire" },
-    { k: "dictate", text: " two three four five" },
-    { k: "dictate", text: " six seven eight" },
+    { k: "dictate", text: " two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen" },
     { k: "idle" },
     { k: "idle" },
   ],
@@ -77,7 +82,7 @@ const FIXED: Record<string, Step[]> = {
     { k: "idle" },
   ],
   // Keys that change no text: the person selects, word by word.
-  selecting: [{ k: "type", text: " one" }, { k: "releaseWire" }, { k: "select", n: 24 }, { k: "idle" }, { k: "idle" }],
+  selecting: [{ k: "type", text: " one" }, { k: "releaseWire" }, { k: "select", n: 100 }, { k: "idle" }, { k: "idle" }],
   // Keys that type.
   release: [
     { k: "type", text: " one" },
@@ -109,6 +114,9 @@ const FIXED: Record<string, Step[]> = {
   // The person's reload, and the connection going and coming.
   // The server restarts (a deploy of the same code): the document stays as it is.
   restart: [{ k: "type", text: " before" }, { k: "restart" }, { k: "idle" }, { k: "type", text: " after" }, { k: "idle" }],
+  // A person who reads, past the away time: no reload. One who leaves it be: the release comes, and says so.
+  readerScrolls: [{ k: "type", text: " one" }, { k: "release" }, { k: "read" }, { k: "idle" }],
+  readerLeaves: [{ k: "type", text: " one" }, { k: "release" }, { k: "away" }, { k: "idle" }],
   reload: [{ k: "reload" }, { k: "offline" }, { k: "type", text: " offline" }, { k: "online" }, { k: "idle" }],
 };
 const VIEW_STEPS = new Set<Step["k"]>([
@@ -122,6 +130,8 @@ const VIEW_STEPS = new Set<Step["k"]>([
   "releaseStyle",
   "hide",
   "show",
+  "read",
+  "away",
   "zoom",
   "panel",
   "reload",
@@ -182,6 +192,8 @@ function randomHistory(seed: number, n: number): Step[] {
   }
   if (out[out.length - 1]?.k == "hide") out.push({ k: "show" });
   if (offline) out.push({ k: "online" });
+  // (A closing wait: what the history set going has its time to come.)
+  out.push({ k: "idle" }, { k: "idle" });
   return out;
 }
 
@@ -252,6 +264,15 @@ const MUTANTS: Record<string, Mutant> = {
     law: RELEASE_WAITS.id,
     catches: "tab reload",
     history: "quiet",
+  },
+  // The page doesn't tell the shell that the person reads: the release reloads the tab under their eyes.
+  "reading-not-told": {
+    file: "page-runtime/reader/reader.ts",
+    from: `for (const type of ["scroll", "wheel", "touchmove", "pointerdown"]) addEventListener(`,
+    to: `for (const type of []) addEventListener(`,
+    law: RELEASE_WAITS.id,
+    catches: "tab reload",
+    history: "readerScrolls",
   },
   // A hidden tab is not looked at again: the release never comes.
   "hidden-never-reloads": {
@@ -523,6 +544,19 @@ async function act(c: Ctx, s: Step) {
       return rest(c, 2000);
     case "idle":
       return rest(c, 2500, 6000);
+    case "read":
+      // (A turn of the wheel over the document every 3 s: the page tells the shell that the person reads.)
+      for (const end = Date.now() + READ_MS; Date.now() < end; ) {
+        key();
+        await c.page.mouse.move(550, 450);
+        await c.page.mouse.wheel(0, 120);
+        await c.page.waitForTimeout(3000);
+      }
+      return rest(c);
+    case "away":
+      // (Nothing from the person past the away time, the tab shown.)
+      for (const end = Date.now() + (AWAY_MS * SCALE + 5000); Date.now() < end; ) await rest(c, 2500, 6000);
+      return;
   }
 }
 
@@ -536,11 +570,11 @@ async function setup(browser: Browser, server: Server, decoder: Page): Promise<C
   const context = await browser.newContext({ viewport: { width: 1100, height: 800 } });
   const raw: Raw[] = [];
   await record(context, raw);
-  await context.addInitScript(() => {
+  await context.addInitScript((scale: number) => {
     if (window.top != window) return;
-    (window as any).__ergaTimescale = 0.1;
+    (window as any).__ergaTimescale = scale;
     (window as any).__ergaLivePoll = 1000;
-  });
+  }, SCALE);
   await context.addInitScript(() => {
     const sockets: WebSocket[] = ((window as any).__sockets = []);
     const Native = window.WebSocket;
@@ -615,8 +649,12 @@ async function setup(browser: Browser, server: Server, decoder: Page): Promise<C
   return c;
 }
 
+/** The history that runs now: one that takes too long is closed under it (`limited`). */
+let open: Ctx | undefined;
+
 async function history(browser: Browser, server: Server, decoder: Page, name: string, steps: Step[]) {
   const c = await setup(browser, server, decoder);
+  open = c;
   const ran: Ran[] = [];
   const errors: string[] = [];
   /** What the tab did as the document opened, before the first step. */
@@ -668,7 +706,7 @@ async function history(browser: Browser, server: Server, decoder: Page, name: st
       .close()
       .catch(() => {});
   }
-  const broken = judge(ran);
+  const broken = judge(ran, { awayMs: AWAY_MS * SCALE, lookMs: LOOK_MS * SCALE });
   // What the person typed or dictated, each piece in the file (the room writes it within a few seconds).
   if (!VIEW) {
     const pieces = steps.flatMap((s) => (s.k == "type" || s.k == "dictate" || s.k == "compose" ? [s.text.trim()] : []));
@@ -709,10 +747,16 @@ type Result = Awaited<ReturnType<typeof history>>;
 async function limited(name: string, steps: Step[], run: (steps: Step[]) => Promise<Result>): Promise<Result> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<Result>((done) => {
-    timer = setTimeout(
-      () => done({ name, steps, ran: [], broken: [], errors: [`the history took over ${HISTORY_MS / 60_000} minutes`], boot: [] }),
-      HISTORY_MS
-    );
+    timer = setTimeout(() => {
+      // (Its tabs close: what it still awaits fails, and it stops.)
+      const c = open;
+      void c?.context.close().catch(() => {});
+      void c?.other
+        ?.context()
+        .close()
+        .catch(() => {});
+      done({ name, steps, ran: [], broken: [], errors: [`the history took over ${HISTORY_MS / 60_000} minutes`], boot: [] });
+    }, HISTORY_MS);
   });
   try {
     return await Promise.race([run(steps), late]);
@@ -775,11 +819,17 @@ async function mutant(name: string): Promise<boolean> {
   const was = readFileSync(join(ROOT, m.file), "utf8");
   if (!was.includes(m.from)) throw new Error(`mutant ${name}: its line is not in ${m.file}`);
   const copy = mkdtempSync(join(tmpdir(), "erga-rerender-"));
-  let child: ReturnType<typeof Bun.spawn> | undefined;
+  let child: ChildProcess | undefined;
+  // (The run in the copy is its own process group: it, its server, its build and its browser go together.)
+  const kill = () => {
+    try {
+      if (child?.pid) process.kill(-child.pid, "SIGKILL");
+    } catch {
+      /* gone already */
+    }
+  };
   const gone = () => {
-    child?.kill("SIGKILL");
-    // (And what it started: its server and its build run from the copy.)
-    spawnSync("pkill", ["-KILL", "-f", copy]);
+    kill();
     rmSync(copy, { recursive: true, force: true });
   };
   const stop = () => {
@@ -798,12 +848,13 @@ async function mutant(name: string): Promise<boolean> {
     writeFileSync(join(copy, m.file), was.replace(m.from, m.to));
     const json = join(copy, "rerender.json");
     const run = ["bun", "dev/rerender/run.ts", "--fixed", m.history, "--json", json, ...(VIEW ? ["--view"] : [])];
-    child = Bun.spawn(run, { cwd: copy, stdin: "ignore", stdout: "inherit", stderr: "inherit" });
-    const timer = setTimeout(() => child?.kill("SIGKILL"), MUTANT_MS);
-    await child.exited;
+    const ran = spawn(run[0]!, run.slice(1), { cwd: copy, stdio: ["ignore", "inherit", "inherit"], detached: true });
+    child = ran;
+    const timer = setTimeout(kill, MUTANT_MS);
+    const ended = await new Promise<string>((done) => ran.on("exit", (code, signal) => done(signal ?? String(code))));
     clearTimeout(timer);
     if (!existsSync(json)) {
-      console.log(`mutant ${name}: NO RESULT (the run in the copy ended with ${child.signalCode ?? child.exitCode})`);
+      console.log(`mutant ${name}: NO RESULT (the run in the copy ended with ${ended})`);
       return false;
     }
     const results = JSON.parse(readFileSync(json, "utf8")) as { broken: { law: string; kind: string }[]; errors: string[] }[];
