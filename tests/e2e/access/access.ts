@@ -167,3 +167,50 @@ export const signedOut = (s: Server) => ({ Cookie: `${signedOutCookie(s)}=1` });
 
 /** Whether all that a person in a room with no browser (joinRoom, tests/e2e/helpers/room.ts) sent has left for the room. */
 export const sent = (r: Replica) => r.socket.ws?.bufferedAmount === 0;
+
+/**
+ * From before the page's first frame to now, each state the editor's Share button had, as the person sees it: whether
+ * it showed, and how strong its icon was. Every change in the page writes one down (in window.__share).
+ */
+export const watchShare = (page: Page) =>
+  page.addInitScript(() => {
+    if (window.top != window) return;
+    const seen: string[] = ((window as any).__share = []);
+    const note = () => {
+      const b = document.getElementById("btn-share");
+      if (!b) return;
+      const svg = b.querySelector("svg");
+      const state = `${b.hidden || !b.isConnected ? "gone" : "there"} ${svg ? getComputedStyle(svg).opacity : "?"}`;
+      if (seen[seen.length - 1] != state) seen.push(state);
+    };
+    new MutationObserver(note).observe(document, { subtree: true, childList: true, attributes: true });
+  });
+
+/** The editor's Share button as the page shows it now, and each state it had. */
+export const shareButton = (page: Page) =>
+  page.evaluate(() => {
+    const b = document.getElementById("btn-share")!,
+      r = b.getBoundingClientRect();
+    return {
+      shown: !b.hidden && r.width > 0,
+      off: b.getAttribute("aria-disabled") == "true",
+      tip: b.dataset.tip,
+      card: !document.getElementById("sharing")!.hidden,
+      states: (window as any).__share as string[],
+    };
+  });
+
+/** The editor's Share card as the person sees it: the people listed, whether the form shows, the line for who may not share, and whether the owner's switch shows. */
+export const shareCard = (page: Page) =>
+  page.evaluate(() => {
+    const shows = (sel: string) => {
+      const e = document.querySelector<HTMLElement>(sel)!;
+      return !e.hidden && e.getClientRects().length > 0;
+    };
+    return {
+      people: [...document.querySelectorAll("#sharing-list li .who")].map((w) => w.firstChild!.textContent!.trim()),
+      form: shows("#sharing-add"),
+      locked: shows("#sharing-locked") ? document.getElementById("sharing-locked")!.innerText : "",
+      switch: shows(".sharing-editors"),
+    };
+  });

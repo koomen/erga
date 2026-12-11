@@ -71,6 +71,9 @@ V3's budget of 3.5 (2026-12-08) is for two journeys that V1 held, moved when rea
 editor's on and off in the tab's history (1.7 s alone: a page load of its own, the editor, then Back and Forward, each
 a load of the frame) and the band (1.5 s alone). It comes from V1 (8: 7.3 to 7.4 s alone without them), R1 (10: 8.8 to
 9.6 s in 27 of the gate's runs), T5 (3.5: 3.2 s at most there), E4 (4: 3.7 s at most) and X1 (5: 4.9 s at most).
+A5's budget of 6 (2026-12-10) is for the Access page's journey, which A2 held, moved when share.e2e.ts reached the
+size limit; A2 keeps 3 of its 9. Alone on a busy machine, in 6 runs: A2 3.6 to 4.4 s and A5 7.6 to 8.4 s (it starts
+a server of its own), against 11.5 to 12.1 s for the one file before.
 
 The rules:
 
@@ -111,9 +114,10 @@ The rules:
 | D1 | `tests/e2e/documents/list.e2e.ts` | A person cannot make, find, archive or delete a document, or find and save a scratch one; the list shows old rows. | 11 |
 | D2 | `tests/e2e/documents/tree.e2e.ts` | A page or folder cannot be made, renamed, moved or deleted; the tree shows old rows; files dragged onto the tree go nowhere. | 13 |
 | A1 | `tests/e2e/access/sign-in.e2e.ts` | A person cannot sign in, or a person who may not, can. A new server's setup page does not open its rows, or does not take its GitHub app. | 10 |
-| A2 | `tests/e2e/access/share.e2e.ts` | A person without access reads or edits; access taken away stays; a share does not arrive. Someone who is not signed in reads by a share link while the admins have that off, or after its reset. A share with everyone on the server opens for someone who is not signed in, or stays offered where anyone may sign in. An editor by name cannot share while the owner lets editors, or still has the list once the owner does not. | 9 |
+| A2 | `tests/e2e/access/share.e2e.ts` | A person without access reads or edits; access taken away stays; a share does not arrive. An editor by name cannot share while the owner lets editors, or still has the list once the owner does not. | 3 |
 | A3 | `tests/e2e/access/tokens.e2e.ts` | A token gives more than its scope; an agent cannot sign in; a key shows in a page. The feedback watch reads with no admin power, or keeps a sign-in that its person revoked. | 9 |
 | A4 | `tests/e2e/access/admin.e2e.ts` | An admin page does not save a setting, or shows old values; a setting is not on the page of what it governs; the Deploy page does not ask the deployer, or does not show its job, or says two things of a deployer with no token, or does not say the deployer's state, its code and its last update of it, or says "no release yet" of a commit whose release runs at GitHub. A feedback from the agent lacks the page, the keys or the HTML at the caret. | 9 |
+| A5 | `tests/e2e/access/access-page.e2e.ts` | Someone who is not signed in reads by a share link while the admins have that off, or after its reset. A share with everyone on the server opens for someone who is not signed in, or stays offered where anyone may sign in. | 6 |
 | C1 | `tests/e2e/comments/comments.e2e.ts` | A comment is lost, lands on the wrong text, or a commenter changes the text. A card covers its text, or leaves the screen at a zoom or on a phone. | 9 |
 | R1 | `tests/e2e/versions/versions.e2e.ts` | A version is not cut; Restore gives the wrong text; a document publishes by itself. | 10 |
 | H1 | `tests/e2e/publishing/publishing.e2e.ts` | A domain shows the wrong document, or a site that was unpublished; a publish breaks the site; a new server has no homepage; someone who is not an admin publishes. | 7 |

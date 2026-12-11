@@ -1,7 +1,7 @@
 // The share link's page (client/inline/open-link.ts) with a page of plain objects: the token leaves the address as
 // soon as it is read, so the address bar and the tab's history keep none while the person signs in; signed out, the
 // page sends it one more time, in the body of POST /s/, and goes to the document where that opens it. (The journey
-// tests/e2e/access/share.e2e.ts opens a link in a real browser.)
+// tests/e2e/access/access-page.e2e.ts opens a link in a real browser.)
 
 import { expect, test } from "bun:test";
 
