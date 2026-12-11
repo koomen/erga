@@ -24,7 +24,7 @@ import { sourceDigest, type ReaderConfig } from "../../shared/page-html";
 import type { ToolAsk } from "../../contracts/page/reader";
 import { editClick, linkTarget, placeOf } from "../../shared/browser/link-target";
 import { BOTTOM_ROOM, TOP_ROOM, topRoom, type Seat } from "../../shared/browser/top-room";
-import { initView, showView, viewOf, type View } from "./page-view";
+import { goToPartOnParse, initView, showView, viewOf, type View } from "./page-view";
 import { followMod, isAppShortcut, isMac } from "../../shared/browser/app-keys";
 import { FIND_HIGHLIGHT_CSS, mountPageFind } from "./page-find";
 import { mountPageFiles } from "./page-files";
@@ -434,6 +434,7 @@ export default function reader(C: ReaderConfig): void {
   let keeping = keep !== undefined,
     want: View | null = initView(window, VIEW, keeping),
     placing: HTMLStyleElement | null = null;
+  if (!keeping) goToPartOnParse(window);
   function placed() {
     if (!keeping) return;
     if (want) showView(window, want, moved);

@@ -71,7 +71,7 @@ test("the frame's history: edits, remote edits, JSON roundtrip, undo and redo", 
   expect(state.doc.toString()).toBe("<!-- x --><p>one two three</p>");
 });
 
-test("initView disables browser scrollRestoration and restores kept view on erga-keep loads, and clears storage otherwise", () => {
+test("initView disables browser scrollRestoration on every load, restores the kept view on erga-keep loads, and clears storage otherwise", () => {
   const store = new Map<string, string>([["erga:view:index.html", JSON.stringify({ x: 0, y: 600, els: [], state: { step: 2 } })]]);
   const replaced: unknown[][] = [];
   const win = {
@@ -127,6 +127,7 @@ test("initView disables browser scrollRestoration and restores kept view on erga
   win.history.scrollRestoration = "auto";
   const fresh = initView(win, "erga:view:index.html", false);
   expect(fresh).toBeNull();
-  expect(win.history.scrollRestoration).toBe("auto");
+  // (Not only erga-keep: the loader's reload would put a place a script set before the load event back to 0.)
+  expect(win.history.scrollRestoration as string).toBe("manual");
   expect(store.has("erga:view:index.html")).toBe(false);
 });

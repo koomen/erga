@@ -6,8 +6,10 @@
 // keeps it in its address (agents/document/PROMPT.md), which Erga and every browser bring back.
 //
 // Trap: a parent-fetch load reloads the frame from /erga-loader (scroll 0) via location.reload(). With default
-// history.scrollRestoration = "auto", the browser restores (0, 0) after load/pageshow and wipes out `showView`.
-// Keep scrollRestoration = "manual" whenever `erga-keep` owns scroll restoration.
+// history.scrollRestoration = "auto", the browser restores the loader's (0, 0) at the page's load event: it wipes out
+// `showView`, and any place that a script set before then (the page's own, a find, a link to a part; a picture or a
+// web font holds the load event back for seconds). Only input that scrolls stops it. So every page is "manual": the
+// loader's place is never worth restoring, and Erga keeps a page's place itself (erga-keep).
 
 /** Where an element is scrolled to: its path from <html> (each step a child's index), its tag, left and top. */
 type Scrolled = [path: string, tag: string, left: number, top: number];
@@ -89,20 +91,21 @@ export function readView(text: string | null): View | null {
 }
 
 /**
- * Prepares view restoration on load: for `erga-keep`, switches `history.scrollRestoration` to `"manual"` so a
- * parent-fetch `location.reload()` from `/erga-loader` cannot reset scroll to 0 after `showView`, reads the kept
- * `View` from `sessionStorage`, and restores `history.state`; otherwise clears any stale kept view.
+ * Prepares view restoration on load: switches `history.scrollRestoration` to `"manual"` so the parent-fetch
+ * `location.reload()` from `/erga-loader` cannot reset scroll to 0 at the load event (see the Trap above); for
+ * `erga-keep`, reads the kept `View` from `sessionStorage` and restores `history.state`; otherwise clears any stale kept
+ * view.
  */
 export function initView(w: Window, key: string, keeping: boolean): View | null {
   try {
-    if (!keeping) {
-      w.sessionStorage.removeItem(key);
-      return null;
-    }
     try {
       if ("scrollRestoration" in w.history) w.history.scrollRestoration = "manual";
     } catch {
       /* read-only or restricted history */
+    }
+    if (!keeping) {
+      w.sessionStorage.removeItem(key);
+      return null;
     }
     const want = readView(w.sessionStorage.getItem(key));
     if (want && want.state !== undefined) {
@@ -113,4 +116,25 @@ export function initView(w: Window, key: string, keeping: boolean): View | null 
   } catch {
     return null;
   }
+}
+
+/**
+ * A link to a part of the page (#s3): the browser does not go there on the loader's reload (the Trap above), so the
+ * page does, once it is parsed, unless something has moved it already. Not for a page that loads again in its place
+ * (erga-keep): it has its own view.
+ */
+export function goToPartOnParse(w: Window): void {
+  if (w.location.hash.length < 2) return;
+  const go = () => {
+    if (w.scrollX || w.scrollY) return;
+    let id = w.location.hash.slice(1);
+    try {
+      id = decodeURIComponent(id);
+    } catch {
+      /* the hash as it is */
+    }
+    (w.document.getElementById(id) ?? w.document.getElementsByName(id)[0])?.scrollIntoView();
+  };
+  if (w.document.readyState == "loading") w.document.addEventListener("DOMContentLoaded", go, { once: true });
+  else go();
 }
