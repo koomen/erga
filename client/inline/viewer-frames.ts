@@ -125,6 +125,8 @@ export default function viewerFrames(pages: string): void {
     return `${location.origin}/d/${encodeURIComponent(docId)}/files/${rel}${userQuery}`;
   };
   let prefetched: { url: string; ac: AbortController; res: Promise<Response>; uncontrolled: boolean } | null = null;
+  /** The last page the frame got, as the server sent it (its pathname on the pages origin): for the page's editor (ergaFrames.served). */
+  let served: { path: string; text: string } | null = null;
   const clearPrefetch = () => {
     if (!prefetched) return;
     prefetched.ac.abort();
@@ -329,6 +331,7 @@ export default function viewerFrames(pages: string): void {
         return;
       }
       const reader = res.body.getReader();
+      const page = isPage && method == "GET" && res.ok ? { path: msg.path, text: "", dec: new TextDecoder() } : null;
       const pushChunk = async (chunk: Uint8Array) => {
         while (st.credits <= 0 && !ac.signal.aborted) {
           await new Promise<void>((r) => {
@@ -346,6 +349,7 @@ export default function viewerFrames(pages: string): void {
         const { done, value } = await reader.read();
         if (done) break;
         if (!value?.byteLength) continue;
+        if (page) page.text += page.dec.decode(value, { stream: true });
         if (!streaming) {
           bufs.push(value);
           total += value.byteLength;
@@ -368,6 +372,7 @@ export default function viewerFrames(pages: string): void {
         void reader.cancel().catch(() => {});
         return;
       }
+      if (page) served = { path: page.path, text: page.text + page.dec.decode() };
       if (streaming) {
         port.postMessage({ type: "erga-pf-end", id });
       } else {
@@ -508,6 +513,7 @@ export default function viewerFrames(pages: string): void {
       return true;
     },
     pfFetched,
+    served: (path) => (served?.path == path ? served.text : null),
     pfWatch: (cb) => {
       pfWatchers.add(cb);
     },

@@ -61,7 +61,7 @@ defineOracle<{ scenario: ViewerFramesScenario }, { scenario: ViewerFramesScenari
   law: {
     id: "client.viewer-frames-protocol.law",
     statement:
-      "viewerFrames enforces parent-fetch method/path/origin security, header sanitization & CSP mapping, Range/HEAD/204/304 & multi-chunk/slice handling, prefetch matching/abort, >256KiB streaming with backpressure/cancel/error, idle-first 4-port eviction & pagehide teardown, frame-swap mount/show/abort/retry/deep-replace, focus-crossing loop guards, and a copy of the document's files that only a live page answer's version unlocks, for one person, and that a refusal, a new version or a sign-out clears.",
+      "viewerFrames enforces parent-fetch method/path/origin security, header sanitization & CSP mapping, Range/HEAD/204/304 & multi-chunk/slice handling, prefetch matching/abort, >256KiB streaming with backpressure/cancel/error, idle-first 4-port eviction & pagehide teardown, frame-swap mount/show/abort/retry/deep-replace, focus-crossing loop guards, keeps the last page that came whole and ok for its path (served), and a copy of the document's files that only a live page answer's version unlocks, for one person, and that a refusal, a new version or a sign-out clears.",
     authority: "client/inline/viewer-frames.ts",
   },
   histories: {
@@ -237,8 +237,11 @@ defineOracle<{ scenario: ViewerFramesScenario }, { scenario: ViewerFramesScenari
               });
 
             // Requesting a DIFFERENT page aborts the unused prefetch!
-            await ask({ method: "GET", path: "/ada/notes/other.html", navigate: true });
+            const rOther = await ask({ method: "GET", path: "/ada/notes/other.html", navigate: true });
             const prefetchAborted = prefetchSignal?.aborted === true;
+            // The page as the frame got it, for its editor (ergaFrames.served): that page's, at its path alone.
+            const text = (r: { body?: ArrayBuffer }) => (r.body ? new TextDecoder().decode(r.body) : "none");
+            const servedOther = api.served("/ada/notes/other.html") === text(rOther) && api.served("/ada/notes/index.html") === null;
 
             // Method/path/security checks.
             const r405 = await ask({ method: "POST", path: "/ada/notes/index.html" });
@@ -274,6 +277,12 @@ defineOracle<{ scenario: ViewerFramesScenario }, { scenario: ViewerFramesScenari
             const rMulti = await ask({ method: "GET", path: "/ada/notes/multi.bin" });
             const rThrow502 = await ask({ method: "GET", path: "/ada/notes/throw.html", pageHeader: true });
             const rErr500 = await ask({ method: "GET", path: "/ada/notes/err500.html", navigate: true });
+            // The last page that came whole and ok: not a file, a failed page or one that threw.
+            const servedLast =
+              api.served("/ada/notes/index.html") === text(rReloadHdr) &&
+              ["/ada/notes/other.html", "/ada/notes/err500.html", "/ada/notes/throw.html", "/ada/notes/plain.txt"].every(
+                (p) => api.served(p) === null
+              );
             const gzipHdrs = new Map<string, string>(rGzip.headers);
             const plainHdrs = new Map<string, string>(rPlain.headers);
             const slicedBytes = new Uint8Array(rSliced.body);
@@ -285,6 +294,8 @@ defineOracle<{ scenario: ViewerFramesScenario }, { scenario: ViewerFramesScenari
               noBogusPrefetch,
               prefetchStartedOk,
               prefetchAborted,
+              servedOther,
+              servedLast,
               watched: watched.length > 0,
               r405:
                 r405.status == 405 &&

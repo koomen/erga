@@ -1,6 +1,7 @@
 // More histories of the room frame's oracle (room-frame.ts) on a page whose text people type in: an agent's writing
 // as it plays, the tab that goes with the reader's place, a page that takes the text editor no more, a device with
-// no mouse, and what the editor hears on a page whose own script keeps its presses and keys. No law is defined
+// no mouse, what the editor hears on a page whose own script keeps its presses and keys, and a page made from the text
+// before an edit that the room has (the editor takes it as the shell served it, then the room's text). No law is defined
 // here: room-frame.ts plays these with its own.
 
 import * as Y from "yjs";
@@ -9,6 +10,7 @@ import { Awareness } from "../../../contracts/room/yjs.ts";
 import { authors, files, introduce } from "../../../document/model/content.ts";
 import type { Author } from "../../../shared/author.ts";
 import { isMac } from "../../../shared/browser/app-keys.ts";
+import { pageOf, sourceDigest } from "../../../shared/page-html.ts";
 import {
   ADA,
   answer,
@@ -22,6 +24,7 @@ import {
   makeStage,
   PAGE,
   remote,
+  SHELL,
   textOf,
   type Timers,
   until,
@@ -39,6 +42,7 @@ export const MORE_MODES = [
   "text-a-page-takes-an-editor-of-its-own",
   "text-no-mouse-or-no-focus",
   "text-a-page-that-keeps-its-presses-and-keys",
+  "text-a-page-made-from-the-text-before-the-rooms",
 ] as const;
 export type MoreMode = (typeof MORE_MODES)[number];
 
@@ -83,6 +87,14 @@ export const MORE_EXPECTED: Record<MoreMode, Record<string, unknown>> = {
     letter: [true, ["add", "Hello"]],
     slash: [true, false],
     none: [1, true, 0, 0],
+  },
+  "text-a-page-made-from-the-text-before-the-rooms": {
+    inPlace: [[["/d/doc1/notes/index.html", "number", SHELL]], true, true, [], 60],
+    none: [[["/d/doc1/notes/index.html", "number", SHELL]], true, false, [{ type: "erga-reload", reason: "source-mismatch" }], 60],
+    other: [[["/d/doc1/notes/index.html", "number", SHELL]], true, false, [{ type: "erga-reload", reason: "source-mismatch" }], 60],
+    silent: [[["/d/doc1/notes/index.html", "number", SHELL]], true, false, [{ type: "erga-reload", reason: "source-mismatch" }], 60],
+    late: [false, 1, false, true, true, 0],
+    same: [0, true, 0],
   },
 };
 
@@ -293,6 +305,106 @@ async function play(mode: MoreMode, timers: Timers): Promise<Record<string, unkn
       const mouse = [await again(false), await again(true)];
       await s.word("view");
       return { loads, touch, mouse };
+    }
+
+    if (mode === "text-a-page-made-from-the-text-before-the-rooms") {
+      // An edit reached the room as the page loaded: the page was made from the text before it. The shell has the
+      // page as it served it: the editor takes that, and the room's text in place, where the reader is, with no reload.
+      const room = makeServerDoc("ep-m6", { [PAGE]: TEXT_HTML });
+      room.transact(() => files(room).get(PAGE)!.insert(TEXT_HTML.indexOf("Hello"), "Oh, "));
+      const newer = textOf(room);
+      /** The page as the pages origin served it: Erga's head first in its <head>, and the text it was made from. */
+      const served = (text: string) =>
+        pageOf(text, `<script data-erga>window.__c={"prefix":"/d/doc1/","src":"${sourceDigest(text)}"}</script>`);
+      /** The editor asks the shell for the page it served; the shell answers `text` (null: it has none; undefined: nothing). */
+      const comes = async (text: string | null | undefined) => {
+        // (Not after a reload of the editor's own: the page that comes takes the editor's state it kept.)
+        h().storage.clear();
+        h().win.scrollY = 60;
+        h().layout();
+        const port = await s.boot(room, "ep-m6");
+        // (The question goes to the shell's origin only: the page's path is for no other window.)
+        const asked = h()
+          .posted.filter((p) => (p.msg as { type?: string }).type === "erga-served")
+          .map(({ msg, origin }) => [(msg as { path: string }).path, typeof (msg as { id: unknown }).id, origin]);
+        // (An answer from another window, from another origin, or to another question is none.)
+        const id = told("erga-served").at(-1)?.id;
+        h().fireWin("message", { source: {}, origin: SHELL, data: { type: "erga-served-text", id, text: null } });
+        h().fireWin("message", {
+          source: h().parent,
+          origin: "https://evil.example.com",
+          data: { type: "erga-served-text", id, text: null },
+        });
+        s.say({ type: "erga-served-text", id: `${id}`, text: null });
+        s.say({ type: "erga-keep-page-done", id, text: null });
+        if (text === undefined) await s.elapse(1000);
+        else s.say({ type: "erga-served-text", id: told("erga-served").at(-1)?.id, text });
+        await flushMicrotasks(40);
+        h().flushRafs();
+        await s.sync(port, room);
+        for (let i = 0; i < 4; i++) await s.elapse(300);
+        const out = [asked, h().shown() === newer, h().doc.body.textContent.includes("Oh, Hello"), told("erga-reload"), h().win.scrollY];
+        await s.word("view");
+        return out;
+      };
+      const inPlace = await comes(served(TEXT_HTML));
+      // The shell has no such page, one made from another text, or says nothing in a second: the page loads again, as it did.
+      await s.next(TEXT_HTML);
+      const none = await comes(null);
+      await s.next(TEXT_HTML);
+      const other = await comes(served(TEXT_HTML.replace("World", "Earth")));
+      await s.next(TEXT_HTML);
+      const silent = await comes(undefined);
+      // Answers that come late make no editor: to an editor that left and came again since (its own question goes on),
+      // to one that stands by, or to the first of two questions while the second's answer made it.
+      await s.next(TEXT_HTML);
+      h().storage.clear();
+      h().layout();
+      const ask = () => told("erga-served").at(-1)?.id;
+      const answerAs = async (id: unknown, text: string | null) => {
+        s.say({ type: "erga-served-text", id, text });
+        await flushMicrotasks(40);
+        h().flushRafs();
+      };
+      await s.boot(room, "ep-m6");
+      const before = ask();
+      await s.word("view");
+      const port = await s.boot(room, "ep-m6");
+      const now = ask();
+      await answerAs(before, served(TEXT_HTML));
+      const late: unknown[] = [!!h().frame()?.page];
+      await answerAs(now, null);
+      await s.sync(port, room);
+      for (let i = 0; i < 4; i++) await s.elapse(300);
+      late.push(told("erga-reload").length);
+      await s.word("view");
+      await s.next(TEXT_HTML);
+      h().storage.clear();
+      h().layout();
+      await s.boot(room, "ep-m6");
+      await s.word({ mode: "standby" });
+      await answerAs(ask(), served(TEXT_HTML));
+      late.push(!!h().frame()?.page);
+      await s.word("view");
+      await s.next(TEXT_HTML);
+      h().storage.clear();
+      h().layout();
+      await s.boot(room, "ep-m6");
+      const first = ask();
+      await s.word({ mode: "standby" });
+      await s.word({});
+      await answerAs(ask(), served(TEXT_HTML));
+      const made = h().frame()?.page;
+      await answerAs(first, served(TEXT_HTML));
+      late.push(!!made && h().frame()?.page === made, h().shown() === newer, told("erga-reload").length);
+      await s.word("view");
+      // The page as made from the room's text: the editor asks the shell for nothing.
+      await s.next(newer);
+      h().layout();
+      await s.boot(room, "ep-m6");
+      const same = [told("erga-served").length, h().shown() === newer, told("erga-reload").length];
+      await s.word("view");
+      return { inPlace, none, other, silent, late, same };
     }
 
     // The page's own script keeps its presses and keys from going up the page (a game, a deck): the editor has them

@@ -306,6 +306,7 @@ function runPageFrameScenario(scenario: FrameScenario): string[] {
         },
         reload: (q: string) => reloadedQueries.push(q),
         scale: () => framesScale,
+        served: (path: string) => (path == "/ada/notes/index.html" ? "<p>as served</p>" : null),
       };
       currentWord = { mode: "view" };
       pf.say();
@@ -316,6 +317,20 @@ function runPageFrameScenario(scenario: FrameScenario): string[] {
       framesSendResult = true;
       pf.say();
       checkEq(bad, "ergaFrames-send-true-delivers-roomPort", [sentViaFrames.length, log.roomPort.length], [3, 3]);
+      // The page asks for itself as the shell served it: its text for its path, else none; from the frame alone.
+      deliver({ type: "erga-served", id: 4, path: "/ada/notes/index.html" });
+      deliver({ type: "erga-served", id: 5, path: "/ada/notes/other.html" });
+      deliver({ type: "erga-served", id: 6, path: "/ada/notes/index.html" }, "https://evil.example.com", contentWindow);
+      deliver({ type: "erga-served", id: 7, path: "index.html" });
+      checkEq(
+        bad,
+        "served-answers-the-frame-with-its-page",
+        sentViaFrames.slice(3).map((x) => x.m),
+        [
+          { type: "erga-served-text", id: 4, text: "<p>as served</p>" },
+          { type: "erga-served-text", id: 5, text: null },
+        ]
+      );
 
       pf.dispose();
       return bad;
@@ -551,7 +566,7 @@ defineOracle<{ scenario: FrameScenario }, { scenario: FrameScenario }, null>({
   law: {
     id: "client.shell.page-frame-boundary.law",
     statement:
-      "mountPageFrame enforces strict frame source/origin checks, blocks editor-only messages when inactive, refuses posting to about:blank and cleans up MessageChannels on failed send, preserves roomPort across erga-nav->erga-hello in standby, isolates page alerts under page/, breaks reload loops, removes all listeners on dispose(), and tells live.ts of the person's key, edit with no key, or reading in the page (a release's reload waits), not of a focus.",
+      "mountPageFrame enforces strict frame source/origin checks, blocks editor-only messages when inactive, answers the frame's erga-served with the page the shell served it at its path, refuses posting to about:blank and cleans up MessageChannels on failed send, preserves roomPort across erga-nav->erga-hello in standby, isolates page alerts under page/, breaks reload loops, removes all listeners on dispose(), and tells live.ts of the person's key, edit with no key, or reading in the page (a release's reload waits), not of a focus.",
     authority: "client/shell/page-frame.ts",
   },
   histories: {

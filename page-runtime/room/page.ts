@@ -333,3 +333,16 @@ export class Page {
     paintMarks(ed);
   }
 }
+
+/**
+ * The page as a commenter's comments see it, and those of a page with an editor of its own: the browser's own
+ * selection (the page has no caret of the text editor's), and no focus to give back.
+ */
+export const commenterPage = (p: Page) => ({
+  selectionNow() {
+    const s = p.readSelection()?.main;
+    return s ? { from: s.from, to: s.to } : { from: 0, to: 0 };
+  },
+  textRanges: (from: number, to: number) => p.textRanges(from, to),
+  focus() {},
+});

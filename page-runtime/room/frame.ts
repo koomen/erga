@@ -23,7 +23,7 @@
 
 import { EditorState, Transaction, type Extension } from "@codemirror/state";
 import { history, historyField } from "./history";
-import { Page } from "./page";
+import { commenterPage, Page } from "./page";
 import type {
   Controls,
   HeldInput,
@@ -63,6 +63,7 @@ import { isPageDoc } from "../../shared/browser/live-scope";
 import { placeOf } from "../../shared/browser/link-target";
 import { signInOffline } from "../../shared/browser/offline";
 import { keepPageViaShell } from "./offline-page";
+import { servedText } from "./served";
 import { agentLabel } from "../../shared/attribution";
 import { afterPause } from "./pause";
 import { carried, carry, type Carry } from "./carry";
@@ -432,9 +433,12 @@ function enter() {
   if (back?.room) c.merge(back.room);
   // In the room for the others from now on, with this tab's mark (the viewer knows its own page's caret by it).
   c.present({ tab: editing()!.tab });
-  edit(c, editing()!, back);
   // (A commenter's page is read-only always: mode.ts, `comment`.)
-  page?.setReadOnly(!!editing()?.comment);
+  const go = (served: string | null) => (edit(c, editing()!, back, served), page?.setReadOnly(!!editing()?.comment));
+  if (back || kept || sourceDigest(c.current()) == reader.src) return go(null);
+  // The page is made from the text before an edit the room has: from that text, as the shell served it.
+  const run = state.run;
+  void servedText(SHELL, location.pathname, reader.src).then((s) => run == state.run && state.phase == "editing" && !page && go(s));
 }
 
 /** This page in the browser's copy, made from the replica's text after each change (offline-page.ts), on an origin of its own. */
@@ -446,8 +450,8 @@ const whenPaused = afterPause(() => {
 });
 
 /** The editor on the page, from the room's text (`c`'s replica) and what it kept of itself, if it did. */
-function edit(c: Collab, m: Editing, back: Carry | null) {
-  let text = c.current();
+function edit(c: Collab, m: Editing, back: Carry | null, served: string | null) {
+  const text = c.current();
   // (A commenter makes no edits.)
   if (!m.comment)
     unsaved = watchUnsaved(window, {
@@ -456,8 +460,8 @@ function edit(c: Collab, m: Editing, back: Carry | null) {
       mark: (at) => window.parent?.postMessage({ type: "erga-save", at }, SHELL),
     });
   // The state this page's editor had (with its undo history), brought to the room's text: before the page loaded again,
-  // or before the editor stopped (out of the editor and back). Else the room's text, afresh.
-  let begin = EditorState.create({ doc: text, extensions: docExtensions }),
+  // or before the editor stopped (out of the editor and back). Else the room's text, afresh (or the page's: `served`).
+  let begin = EditorState.create({ doc: served ?? text, extensions: docExtensions }),
     view = back?.view ?? null;
   const from = back
     ? (() => {
@@ -662,6 +666,7 @@ function edit(c: Collab, m: Editing, back: Carry | null) {
   };
   page = new Page(config, T?.createTextEditor);
   editor = page.editor;
+  if (served != null && served != text) page.applyExternal(changesBetween(served, text));
   // The page's own API, imported before the person's first edit asks for it.
   warm(apiCode(m.path, text, (p) => files(c.doc).get(p)?.toString()));
   window.ergaFrame = frameHandle;
@@ -750,19 +755,6 @@ function slashChosen(kind: SlashKind) {
     if (list.length) void dropFiles(list, { at });
   });
 }
-
-/**
- * The page as a commenter's comments see it, and those of a page with an editor of its own: the browser's own
- * selection (the page has no caret of the text editor's), and no focus to give back.
- */
-const commenterPage = (p: Page) => ({
-  selectionNow() {
-    const s = p.readSelection()?.main;
-    return s ? { from: s.from, to: s.to } : { from: 0, to: 0 };
-  },
-  textRanges: (from: number, to: number) => p.textRanges(from, to),
-  focus() {},
-});
 
 /** A note on the page for a few seconds: where there are no controls to say it (a commenter's page). */
 function sayOnPage(message: string) {

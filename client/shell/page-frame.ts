@@ -194,6 +194,11 @@ export function mountPageFrame(c: PageFrameConfig) {
       c.onKeepPage?.(m.id, m.path, m.text);
       return;
     }
+    // The page as the frame got it, for its editor: from the text before an edit that the room has (page-runtime/room/served.ts).
+    if (m.type == "erga-served") {
+      post({ type: "erga-served-text", id: m.id, text: window.ergaFrames?.served?.(m.path) ?? null });
+      return;
+    }
     // The page that came says which of the document's pages it is (before its hello; nav.ts has already updated
     // meta[name="erga-page"]). Sync the editor's current page while editing; out of the editor, rejoin standby if here.
     if (m.type == "erga-nav") {

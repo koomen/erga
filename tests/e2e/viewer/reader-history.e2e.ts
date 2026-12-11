@@ -1,8 +1,13 @@
 // Two journeys that tests/e2e/viewer/reader.e2e.ts held, moved here whole when it reached the size limit: the editor's on
 // and off in the tab's history (one Back leaves the page, however often the pencil was pressed), and the band over a
-// page whose text starts at its top edge.
+// page whose text starts at its top edge. And a page that comes made from the text before an edit the room has.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { expect, journey, servers, test, until, type Page } from "../helpers/fixtures";
-import { clickInPage, clickOn } from "../helpers/press";
+import { holdLoads, holdRoomSockets } from "../helpers/hold";
+import { clickInPage, clickOn, pointerOnPage } from "../helpers/press";
+import { idOf, runTool } from "../helpers/tools";
+import { asTester, fixtureWith, soon } from "../shell/shell";
 import { diff, layout, layoutOk, type Layout } from "./band";
 import { docFrame, docShows, editorUp, inDoc, openViewer, site, styled, viewing, where } from "./viewer";
 
@@ -179,5 +184,78 @@ journey("the band over a page whose text starts at its top edge", () => {
     await expect.poll(() => page.evaluate(() => getComputedStyle(document.getElementById("frame")!).opacity)).toBe("1");
 
     tab.errors.splice(0, tab.errors.length, ...tab.errors.filter((e) => !/ERR_CONNECTION_CLOSED|ERR_FAILED|status of 502/.test(e)));
+  });
+});
+
+// Pete's (10 Dec): a long page opened in the editor while someone edits it. The page came made from the text before
+// an edit that reached the room as it loaded: the editor loaded it again in a new frame, a few seconds in, and the
+// reader's place went with it. Now the editor takes the page as it came, and the room's text in place.
+journey("a page that comes made from the text before the room's", () => {
+  test("an edit lands as the page loads, and the reader scrolls: the editor shows the room's text in the same page, and the place holds", async ({
+    tab,
+  }) => {
+    const page = tab.page;
+    await asTester(page);
+    const { dir, address } = await fixtureWith(s, "long", {});
+    // The editor's start and its socket wait: the page shows, made from the text as it is now.
+    const start = await holdLoads(page, /\/api\/start\b/);
+    const sockets = await holdRoomSockets(page);
+    await page.goto(`${address}?edit`, { waitUntil: "commit" });
+    const frame = (await until(
+      async () => {
+        const f = docFrame(page);
+        const up = await f?.evaluate(() => document.readyState == "complete" && !!document.getElementById("p41")).catch(() => false);
+        return up ? f! : null;
+      },
+      10_000,
+      "the page shows"
+    ))!;
+    const box = await page.evaluate(() => document.getElementById("frame")!.getBoundingClientRect().toJSON());
+    await pointerOnPage(page, box.left + box.width / 2, box.top + 400);
+    for (let i = 0; i < 6; i++) await page.mouse.wheel(0, 200);
+    let y = -1;
+    await until(
+      async () => {
+        const was = y;
+        y = await frame.evaluate(() => new Promise<number>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(scrollY)))));
+        return was == y;
+      },
+      5000,
+      "the scroll rests"
+    );
+    expect(y).toBeGreaterThan(600);
+    // Someone's edit, near the top, reaches the room now.
+    const text = readFileSync(join(dir, "index.html"), "utf8");
+    const edited = text.replace("<h1>Long notes</h1>", "<h1>Long notes, edited</h1>");
+    expect((await runTool(s.root, "write", { document: await idOf(address), files: { "index.html": edited } })).error).toBeUndefined();
+    await until(async () => (await fetch(`${address}/doc/index.html`).then((r) => r.text())) == edited, 5000, "the room has the edit");
+    // Each frame the page paints, its place, from here on.
+    await frame.evaluate(() => {
+      const w = window as any;
+      w.__places = [];
+      (function log() {
+        w.__places.push(scrollY);
+        requestAnimationFrame(log);
+      })();
+    });
+    start.release();
+    await sockets.open();
+    await until(() => editorUp(page), 10_000, "the editor starts");
+    await soon(() => frame.evaluate(() => document.querySelector("h1")!.textContent).catch(() => "a new frame")).toBe("Long notes, edited");
+    const places = await frame.evaluate(
+      () =>
+        new Promise<number[]>((r) => {
+          let n = 20;
+          const f = () => (--n ? requestAnimationFrame(f) : r((window as any).__places));
+          f();
+        })
+    );
+    expect(docFrame(page), "the same page").toBe(frame);
+    expect(places.length).toBeGreaterThan(20);
+    expect(
+      places.filter((p) => Math.abs(p - y) > 1),
+      "every frame shows the place"
+    ).toEqual([]);
+    expect(await page.evaluate(() => document.querySelectorAll("iframe#frame").length)).toBe(1);
   });
 });

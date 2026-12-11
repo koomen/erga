@@ -125,6 +125,18 @@ export function headIn(served: string): string | null {
 }
 
 /**
+ * The text a page the pages origin served was made from (`pageOf`, less Erga's head), if its digest is `digest`. Null
+ * if it is no such page. (A page with no <head> of its own has one of Erga's: its text has neither.)
+ */
+export function textIn(served: string, digest: string): string | null {
+  const head = headIn(served);
+  if (head == null) return null;
+  const at = served.indexOf(head),
+    text = served.slice(0, at) + served.slice(at + head.length);
+  return [text, text.replace("<head></head>", "")].find((t) => sourceDigest(t) == digest) ?? null;
+}
+
+/**
  * The page the pages origin makes from `text`, given Erga's `head` of a page it made from any text of the same document
  * (headIn): the same head, with the new text's digest (the page's editor puts it in the browser's copy, for a reload
  * offline: page-runtime/room/offline-page.ts). Null if the head names no text.

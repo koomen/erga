@@ -4,7 +4,7 @@
 
 import { afterAll, afterEach, expect, test } from "bun:test";
 import offlineWorker from "../../../client/inline/offline-sw.ts";
-import { headIn, pageAgain, sourceDigest } from "../../../shared/page-html.ts";
+import { headIn, pageAgain, pageOf, sourceDigest, textIn } from "../../../shared/page-html.ts";
 import { keptAddress, pencilAddress } from "../../../shared/offline.ts";
 import type { AssetManifest } from "../../../shared/assets.ts";
 import { useAssets } from "../../../server/pages/index.ts";
@@ -301,4 +301,18 @@ test("app-origin service worker serves static /erga/* stale-while-revalidate whi
   } finally {
     w.restore();
   }
+});
+
+test("textIn gives back the text a served page was made from, if its digest is the page's", () => {
+  const head = `<script data-erga>window.c={"prefix":"/d/1/","src":"x"}</script>`;
+  for (const text of [
+    "<!doctype html><html><head><title>A</title></head><body>Hi</body></html>",
+    "<!doctype html><p>No head</p>",
+    "<p>Bare</p>",
+  ])
+    expect(textIn(pageOf(text, head), sourceDigest(text))).toBe(text);
+  const text = "<html><body>Only html</body></html>";
+  expect(textIn(pageOf(text, head), sourceDigest(text)), "Erga's own <head> goes too").toBe(text);
+  expect(textIn(pageOf(text, head), sourceDigest(text + " ")), "another text's digest").toBeNull();
+  expect(textIn(text, sourceDigest(text)), "a page Erga didn't make").toBeNull();
 });

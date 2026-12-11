@@ -104,6 +104,8 @@ export type FromPage =
   | { type: "erga-comment-op"; id: number; op: "list" }
   | { type: "erga-comment-op"; id: number; op: "resolve" | "reopen"; thread: string }
   | { type: "erga-keep-page"; id: number; path: string; text: string }
+  /** The page asks for itself as the shell served it (`path`: its pathname): page-runtime/room/served.ts. */
+  | { type: "erga-served"; id: number; path: string }
   | { type: "erga-llm"; id: number; op: "status" | "ask" | "sign-in"; raw: Record<string, unknown> }
   | { type: "erga-lived"; id: number; result: unknown }
   | { type: "erga-files-done"; id: number; result: "skip" | "restyled" | "reload" }
@@ -153,6 +155,7 @@ export type ToPage =
   | { type: "erga-comment-op-answer"; id: number; ok: true; result: unknown }
   | { type: "erga-comment-op-answer"; id: number; ok: false; error: string }
   | { type: "erga-keep-page-done"; id: number; ok: boolean }
+  | { type: "erga-served-text"; id: number; text: string | null }
   | { type: "erga-find"; query: string; index?: number }
   | { type: "erga-find-step"; dir: 1 | -1 }
   | { type: "erga-find-close" };
@@ -433,6 +436,10 @@ export function decodeFromPage(raw: unknown): FromPage | null {
       const path = validNavPath(raw.path);
       return path ? { type: "erga-keep-page", id: raw.id, path, text: raw.text } : null;
     }
+    case "erga-served":
+      return num(raw.id) && typeof raw.path == "string" && raw.path.startsWith("/") && raw.path.length <= 2048
+        ? { type: "erga-served", id: raw.id, path: raw.path }
+        : null;
     case "erga-llm":
       if (num(raw.id) && (raw.op === "status" || raw.op === "ask" || raw.op === "sign-in"))
         return { type: "erga-llm", id: raw.id, op: raw.op, raw };

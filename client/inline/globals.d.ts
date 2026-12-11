@@ -11,6 +11,8 @@ interface ErgaFrames {
   pfFetched?: { url: string; page: boolean }[];
   /** Subscribes to newly recorded parent-fetch URLs (used by keepOffline when fetches ran without an active SW controller). */
   pfWatch?(cb: (item: { url: string; page: boolean }, uncontrolled?: boolean) => void): void;
+  /** The last page the frame got, as the server sent it, if it was at `path` (its pathname on the pages origin). */
+  served?(path: string): string | null;
   /** The address of the page the frame shows, on its pages origin (the metas erga-pages and erga-page). */
   src(): string;
   /** How much larger than its own size the frame shows (the editor's zoom: client/viewer/zoom.ts). */

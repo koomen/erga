@@ -184,3 +184,13 @@ test("contracts/bridge/protocol: single-file Schema parses valid frames and reje
   });
   expect(parseToBridge(JSON.stringify({ type: "unknown" }))).toBeNull();
 });
+
+test("decodeFromPage: the frame's ask for the page it was served has a number id and a bounded absolute path", () => {
+  const ask = { type: "erga-served" as const, id: 3, path: "/d/doc1/notes/index.html" };
+  expect(decodeFromPage(ask)).toEqual(ask);
+  expect(decodeFromPage({ ...ask, path: "/" + "a".repeat(2047) })).toEqual({ ...ask, path: "/" + "a".repeat(2047) });
+  expect(decodeFromPage({ ...ask, path: "/" + "a".repeat(2048) })).toBeNull();
+  expect(decodeFromPage({ ...ask, path: "notes/index.html" })).toBeNull();
+  expect(decodeFromPage({ ...ask, path: 7 })).toBeNull();
+  for (const id of ["3", null, undefined, {}, NaN]) expect(decodeFromPage({ ...ask, id })).toBeNull();
+});
