@@ -19,7 +19,11 @@ const page = (t: number): Seen => ({ e: "load", t, where: "page", nav: "navigate
 
 describe("the re-render law", () => {
   test("typing, zoom and the panel may not reload anything", () => {
-    const b = judge([ran({ k: "type", text: "x" }, 0, [page(500)]), ran({ k: "zoom", dir: "in" }, 1000, [tab(1500)]), ran({ k: "panel" }, 2000)]);
+    const b = judge([
+      ran({ k: "type", text: "x" }, 0, [page(500)]),
+      ran({ k: "zoom", dir: "in" }, 1000, [tab(1500)]),
+      ran({ k: "panel" }, 2000),
+    ]);
     expect(b.map((x) => [x.at, x.kind])).toEqual([
       [0, "page reload"],
       [1, "tab reload"],
@@ -33,10 +37,16 @@ describe("the re-render law", () => {
   });
 
   test("a release reloads the tab once, later, only at a quiet moment", () => {
-    const quiet = [ran({ k: "release" }, 0), ran({ k: "type", text: "x" }, 1000, [], { keys: [1500] }), ran({ k: "idle" }, 2000, [tab(4500)], { to: 5000, keys: [1500], blank: 3 })];
+    const quiet = [
+      ran({ k: "release" }, 0),
+      ran({ k: "type", text: "x" }, 1000, [], { keys: [1500] }),
+      ran({ k: "idle" }, 2000, [tab(4500)], { to: 5000, keys: [1500], blank: 3 }),
+    ];
     expect(judge(quiet)).toEqual([]);
     const typing = [ran({ k: "release" }, 0), ran({ k: "dictate", text: "x" }, 1000, [tab(1600)], { keys: [1590] })];
-    expect(judge(typing).map((x) => [x.kind, x.detail])).toEqual([["tab reload", "a release's reload 10 ms after a key"]]);
+    expect(judge(typing).map((x) => [x.law, x.kind, x.detail])).toEqual([
+      ["rerender.release-waits-for-the-person", "tab reload", "a release's reload 10 ms after the person's input"],
+    ]);
     // (A second reload for the same release is not allowed.)
     const twice = [ran({ k: "release" }, 0, [tab(3000)]), ran({ k: "idle" }, 4000, [tab(4500)])];
     expect(judge(twice).map((x) => [x.at, x.kind])).toEqual([[1, "tab reload"]]);

@@ -19,7 +19,7 @@ import { newToken } from "../../../tests/e2e/helpers/new-token";
 import { startServer, type Server } from "../../../tests/e2e/helpers/server";
 import { idOf, runTool } from "../../../tests/e2e/helpers/tools";
 import { inDoc } from "../../../tests/e2e/viewer/viewer";
-import { judge, LAW, type Ran, type Step } from "./law.ts";
+import { judge, LAWS, ONLY_FOR_A_REASON, RELEASE_WAITS, type Ran, type Step } from "./law.ts";
 import { blanks, docPage, place, record, type Raw } from "./recorder.ts";
 
 const args = process.argv.slice(2);
@@ -44,8 +44,8 @@ const FIXED: Record<string, Step[]> = {
   ],
   // The page's look and code: style in place, a script reloads the page behind the one shown.
   code: [{ k: "agentStyle" }, { k: "idle" }, { k: "agentScript" }, { k: "type", text: " after" }, { k: "idle" }],
-  // A release while the person types: the tab reloads only once they stop.
-  // The same, as the person dictates (text with no keys).
+  // The first law's histories: a release lands while the person's edit is in flight, by each kind of input.
+  // Dictation: text with no keys.
   dictation: [
     { k: "dictate", text: " one" },
     { k: "release" },
@@ -54,6 +54,18 @@ const FIXED: Record<string, Step[]> = {
     { k: "idle" },
     { k: "idle" },
   ],
+  // An input method: compositions, then commits.
+  composition: [
+    { k: "compose", text: " one" },
+    { k: "release" },
+    { k: "compose", text: " two three four" },
+    { k: "compose", text: " five six" },
+    { k: "idle" },
+    { k: "idle" },
+  ],
+  // Keys that change no text: the person selects, word by word.
+  selecting: [{ k: "type", text: " one" }, { k: "release" }, { k: "select", n: 24 }, { k: "idle" }, { k: "idle" }],
+  // Keys that type.
   release: [
     { k: "type", text: " one" },
     { k: "release" },
@@ -75,7 +87,11 @@ const FIXED: Record<string, Step[]> = {
     { k: "type", text: " x" },
   ],
   // The viewer, zoomed at once, and zoomed after a while.
-  zoomFirst: [{ k: "zoom", dir: "in" }, { k: "zoom", dir: "in" }, { k: "zoom", dir: "reset" }],
+  zoomFirst: [
+    { k: "zoom", dir: "in" },
+    { k: "zoom", dir: "in" },
+    { k: "zoom", dir: "reset" },
+  ],
   zoomLater: [{ k: "idle" }, { k: "idle" }, { k: "zoom", dir: "in" }, { k: "zoom", dir: "reset" }],
   // The person's reload, and the connection going and coming.
   // The server restarts (a deploy of the same code): the document stays as it is.
@@ -113,6 +129,7 @@ function randomHistory(seed: number, n: number): Step[] {
     { k: "type", text: " words" },
     { k: "enter" },
     { k: "dictate", text: " said" },
+    { k: "compose", text: " kana" },
     { k: "agentText" },
     { k: "agentStyle" },
     { k: "agentScript" },
@@ -135,7 +152,7 @@ function randomHistory(seed: number, n: number): Step[] {
   for (let i = 0; i < n; i++) {
     let s = pool[Math.floor(rnd() * pool.length)];
     // (Offline, only what a person can do offline; and back online before the end.)
-    if (offline && !["type", "dictate", "enter", "zoom", "panel", "idle", "offline"].includes(s.k)) s = { k: "online" };
+    if (offline && !["type", "dictate", "compose", "enter", "zoom", "panel", "idle", "offline"].includes(s.k)) s = { k: "online" };
     if (s.k == "offline") {
       if (offline) s = { k: "online" };
       offline = !offline;
@@ -167,13 +184,34 @@ const WIDGET = (n: number) => `window.__widget = ${n};\n`;
 
 // ------------------------------------------------------------------ mutants: faults the oracle must catch
 
-type Mutant = { file: string; from: string; to: string; catches: string; history: string };
+type Mutant = { file: string; from: string; to: string; law: string; catches: string; history: string };
 const MUTANTS: Record<string, Mutant> = {
+  // The fix of 2026-12-11 taken out: an edit with no key holds no release reload.
+  "edit-holds-none": {
+    file: "client/shell/main.ts",
+    from: `if (kind == "edit") {
+        live((l) => l.activity());`,
+    to: `if (kind == "edit") {`,
+    law: RELEASE_WAITS.id,
+    catches: "tab reload",
+    history: "dictation",
+  },
+  // A key holds no release reload either.
+  "key-holds-none": {
+    file: "client/shell/main.ts",
+    from: `if (kind == "key") {
+        live((l) => l.activity());`,
+    to: `if (kind == "key") {`,
+    law: RELEASE_WAITS.id,
+    catches: "tab reload",
+    history: "selecting",
+  },
   // Every typed change makes the page afresh (as a patch that fails would).
   "patch-reloads": {
     file: "page-runtime/room/change.ts",
     from: `if (ed.unshown) requestReload(ed, "unshown");`,
     to: `requestReload(ed, "unshown");`,
+    law: ONLY_FOR_A_REASON.id,
     catches: "page reload",
     history: "text",
   },
@@ -182,6 +220,7 @@ const MUTANTS: Record<string, Mutant> = {
     file: "client/live/live.ts",
     from: `if (now() - lastActivity < QUIET_MS) return "active";`,
     to: `if (now() - lastActivity < 0) return "active";`,
+    law: RELEASE_WAITS.id,
     catches: "tab reload",
     history: "release",
   },
@@ -190,6 +229,7 @@ const MUTANTS: Record<string, Mutant> = {
     file: "client/common/frame-swap.ts",
     from: `if (s.at == "loading" || s.at == "placing") return { state: { at: "loading", n: s.n + 1, tries: 0 }, effects: ["replace"] };`,
     to: `return { state: { at: "booting", n: s.n + 1, tries: 0 }, effects: ["replace"] };`,
+    law: ONLY_FOR_A_REASON.id,
     catches: "blank flash",
     history: "code",
   },
@@ -201,6 +241,7 @@ const MUTANTS: Record<string, Mutant> = {
     to: `    const p = place();
     ergaFrames.reload("?erga-edit");
     send({ type: "zoom", by,`,
+    law: ONLY_FOR_A_REASON.id,
     catches: "page reload",
     history: "layout",
   },
@@ -306,6 +347,30 @@ async function rest(c: Ctx, ms = 900, max = 8000) {
 async function act(c: Ctx, s: Step) {
   const key = () => c.keys.push(Date.now());
   switch (s.k) {
+    case "compose": {
+      if (c.lostCaret) await caret(c);
+      c.lostCaret = false;
+      // (An input method: the word as it is composed, then its commit, with no key the shell sees as a key.)
+      const cdp = await c.page.context().newCDPSession(c.page);
+      for (const word of s.text.split(/(?= )/)) {
+        for (let n = 1; n <= word.length; n++) {
+          key();
+          await cdp.send("Input.imeSetComposition", { text: word.slice(0, n), selectionStart: n, selectionEnd: n });
+          await c.page.waitForTimeout(120);
+        }
+        key();
+        await cdp.send("Input.insertText", { text: word });
+      }
+      await cdp.detach().catch(() => {});
+      return rest(c);
+    }
+    case "select":
+      for (let i = 0; i < s.n; i++) {
+        key();
+        await c.page.keyboard.press("Shift+ArrowLeft");
+        await c.page.waitForTimeout(120);
+      }
+      return rest(c);
     case "type":
     case "dictate":
       if (c.lostCaret) await caret(c);
@@ -528,13 +593,14 @@ async function history(browser: Browser, server: Server, decoder: Page, name: st
   const broken = judge(ran);
   // What the person typed or dictated, each piece in the file (the room writes it within a few seconds).
   if (!VIEW) {
-    const pieces = steps.flatMap((s) => (s.k == "type" || s.k == "dictate" ? [s.text.trim()] : []));
+    const pieces = steps.flatMap((s) => (s.k == "type" || s.k == "dictate" || s.k == "compose" ? [s.text.trim()] : []));
     const file = join(c.dir, "index.html");
     const text = () => readFileSync(file, "utf8").replace(/<[^>]+>/g, "");
     await until(() => pieces.every((p) => text().includes(p)), 15_000, "the text in the file").catch(() => {});
     const lost = pieces.filter((p) => !text().includes(p));
     if (lost.length)
       broken.push({
+        law: RELEASE_WAITS.id,
         at: steps.length - 1,
         step: steps[steps.length - 1],
         kind: "lost text",
@@ -549,7 +615,9 @@ function report(r: Awaited<ReturnType<typeof history>>) {
   const head = `${r.broken.length ? "BROKEN" : "ok    "} ${r.name}: ${r.steps.map((s) => s.k).join(" ")}`;
   const lines = [head];
   for (const b of r.broken)
-    lines.push(`   step ${b.at + 1} (${b.step.k}): ${b.kind} — ${b.detail}${b.said.length ? ` [Erga said: ${b.said.join(", ")}]` : ""}`);
+    lines.push(
+      `   ${b.law}, step ${b.at + 1} (${b.step.k}): ${b.kind} — ${b.detail}${b.said.length ? ` [Erga said: ${b.said.join(", ")}]` : ""}`
+    );
   for (const e of r.errors) lines.push(`   driver: ${e}`);
   return lines.join("\n");
 }
@@ -603,8 +671,8 @@ async function mutant(name: string): Promise<boolean> {
   try {
     args.push("--fixed", m.history);
     const results = await main();
-    const caught = results.some((r) => r.broken.some((b) => b.kind == m.catches));
-    console.log(`mutant ${name}: ${caught ? "CAUGHT" : "SURVIVED"} (expects ${m.catches})`);
+    const caught = results.some((r) => r.broken.some((b) => b.law == m.law && b.kind == m.catches));
+    console.log(`mutant ${name}: ${caught ? "CAUGHT" : "SURVIVED"} (expects ${m.law}: ${m.catches})`);
     return caught;
   } finally {
     writeFileSync(file, was);
@@ -612,7 +680,7 @@ async function mutant(name: string): Promise<boolean> {
   }
 }
 
-console.log(`Law: ${LAW.statement}\n`);
+for (const l of LAWS) console.log(`${l.id}: ${l.statement}\n`);
 const m = option("--mutant");
 if (m) {
   const names = m == "all" ? Object.keys(MUTANTS) : m.split(",");

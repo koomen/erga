@@ -7,6 +7,8 @@
 export type Step =
   | { readonly k: "type"; readonly text: string } // the person types in the page (editing)
   | { readonly k: "dictate"; readonly text: string } // the person dictates: text comes with no keys (the Mac's dictation, a phone's voice keyboard)
+  | { readonly k: "compose"; readonly text: string } // the person composes with an input method (IME): each word, then its commit
+  | { readonly k: "select"; readonly n: number } // the person selects with Shift+ArrowLeft, n times: keys that change no text
   | { readonly k: "enter" } // the person presses Enter (a new block)
   | { readonly k: "agentText" } // an agent changes a line of text of the shown page (a tool call)
   | { readonly k: "agentStyle" } // an agent changes the page's stylesheet
@@ -46,7 +48,7 @@ export interface Ran {
   readonly blank: number;
   readonly before: Place | null;
   readonly after: Place | null;
-  /** When the person last pressed a key or typed, up to this step's end. */
+  /** The times of the person's input of any kind (keys, dictated text, compositions), up to this step's end. */
   readonly keys: readonly number[];
 }
 export type Place = { readonly y: number; readonly top: string };
@@ -58,6 +60,8 @@ export type Kind = "tab reload" | "page reload" | "page replaced in place" | "bl
 const MAY: Record<Step["k"], readonly Kind[]> = {
   type: [],
   dictate: [],
+  compose: [],
+  select: [],
   enter: [],
   agentText: [],
   agentStyle: [],
@@ -76,26 +80,39 @@ const MAY: Record<Step["k"], readonly Kind[]> = {
 };
 
 /** Steps whose own nature moves the page (so "lost place" is not judged for them). */
-const MOVES: ReadonlySet<Step["k"]> = new Set(["zoom", "panel", "enter", "type", "dictate"]);
+const MOVES: ReadonlySet<Step["k"]> = new Set(["zoom", "panel", "enter", "type", "dictate", "compose", "select"]);
 
-/** No reload for a release within this long of the person's last key (client/live/live.ts, QUIET_MS; less a frame). */
+/** No reload for a release within this long of the person's last input (client/live/live.ts, QUIET_MS; less a frame). */
 export const QUIET_MS = 2400;
 
-export const LAW = {
+/** The first law: a release's reload never takes the person's edit in flight, whatever their input. */
+export const RELEASE_WAITS = {
+  id: "rerender.release-waits-for-the-person",
+  statement:
+    "A new release of Erga never reloads the tab while the person's edit is in flight: not within 2.5 s of their last " +
+    "input of any kind (a key; text with no key, as dictation, a phone's voice keyboard or a paste from the menu give " +
+    "it; an input method's composition), and every word they typed, dictated or composed reaches the file.",
+  authority: "client/live/live.ts",
+} as const;
+
+/** The second: every re-render has a cause on the list. */
+export const ONLY_FOR_A_REASON = {
   id: "rerender.only-for-a-reason",
   statement:
-    "The document you view or edit renders again only for a reason you can name. Your own reload reloads the tab. A " +
-    "change to the page's script (by you, an agent or another person) reloads the page, behind the one you see, " +
-    "where you were, with no blank frame. A new release of Erga reloads the tab one time, at a quiet moment: never " +
-    "within 2.5 s of a key or of a change the person made (dictated text has no keys). Everything else - typing, " +
-    "dictating, Enter, an agent's or another person's change to text or style, " +
-    "a change on disk, the server restarting, a release of Erga's stylesheet alone, zoom, the agent's panel, going offline and back, time " +
-    "passing - changes the page in place: no tab or page reload, no large part of the page replaced, no blank frame, " +
-    "and the page stays where you were. And nothing the person typed or dictated is lost on the way.",
+    "The document you view or edit renders again only for a reason you can name. Your own reload reloads the tab, and " +
+    "puts you back where you were. A change to the page's script (by you, an agent or another person) reloads the " +
+    "page, behind the one you see, where you were, with no blank frame. A new release of Erga reloads the tab one " +
+    "time. Everything else - typing, dictating, Enter, an agent's or another person's change to text or style, a " +
+    "change on disk, the server restarting, a release of Erga's stylesheet alone, zoom, the agent's panel, going " +
+    "offline and back, time passing - changes the page in place: no tab or page reload, no large part of the page " +
+    "replaced, no blank frame, and the page stays where you were.",
   authority: "dev/oracles/rerender/law.ts",
 } as const;
 
+export const LAWS = [RELEASE_WAITS, ONLY_FOR_A_REASON] as const;
+
 export interface Broken {
+  readonly law: (typeof LAWS)[number]["id"];
   readonly at: number;
   readonly step: Step;
   readonly kind: Kind;
@@ -145,15 +162,23 @@ export function judge(history: readonly Ran[]): Broken[] {
         pending = false;
         const last = Math.max(0, ...r.keys.filter((t) => t <= k.t));
         if (k.t - last < QUIET_MS)
-          broken.push({ at, step: r.step, kind: k.kind, detail: `a release's reload ${k.t - last} ms after a key`, said });
+          broken.push({
+            law: RELEASE_WAITS.id,
+            at,
+            step: r.step,
+            kind: k.kind,
+            detail: `a release's reload ${k.t - last} ms after the person's input`,
+            said,
+          });
         continue;
       }
       // (A release's reload comes with the tab's boot: a blank frame and the place it puts back are its own.)
       if (tabReloads && (k.kind == "blank flash" || k.kind == "lost place") && !pending) {
-        if (k.kind == "lost place") broken.push({ at, step: r.step, kind: k.kind, detail: `after a tab reload: ${k.detail}`, said });
+        if (k.kind == "lost place")
+          broken.push({ law: ONLY_FOR_A_REASON.id, at, step: r.step, kind: k.kind, detail: `after a tab reload: ${k.detail}`, said });
         continue;
       }
-      broken.push({ at, step: r.step, kind: k.kind, detail: k.detail, said });
+      broken.push({ law: ONLY_FOR_A_REASON.id, at, step: r.step, kind: k.kind, detail: k.detail, said });
     }
   });
   return broken;
