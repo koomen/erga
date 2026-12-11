@@ -376,7 +376,7 @@ journey("everyday editing in a page of plain blocks", () => {
               .catch(() => ""),
           {
             message: "the page says why it loaded again",
-            intervals: [50],
+            interval: 50,
           }
         )
         .toBe("Erga was updated");
