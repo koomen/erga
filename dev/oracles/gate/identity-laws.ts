@@ -458,6 +458,10 @@ defineOracle<
                 ...(plan.inGroup ? { groups: ["workspace:example.org"] } : {}),
               };
         const name = assigned(plan.usernameRule, f, vouched);
+        // A person whom another provider vouched for (an admin's test sign-in with a provider that is off) is named by
+        // no rule: the rules' conditions are of the server's one way in.
+        const elsewhere = { ...vouched, provider: prov === "google" ? "github" : "google" };
+        if (assigned(plan.usernameRule, f, elsewhere) !== null) throw new Error("assigned named a person of another provider");
         // With single sign-on a group says nothing of a username (no server's facts have one there: usernameFacts).
         if (
           sso &&
