@@ -412,9 +412,10 @@ export function mountLive(restore: () => Saved | null = restored): void {
       restyle(files["style.css"]);
       return;
     }
-    // The page's code can no longer work with the server's (another WIRE; one of its requests or files failed): it reloads
+    // The page's code can no longer work with the server's (another WIRE; one of its requests or files failed, also
+    // when a later look finds the release): it reloads
     // at the next quiet moment. Else it waits until the person is away.
-    const urgent = wire != WIRE || why == "a request failed";
+    const urgent = wire != WIRE || why == "a request failed" || misses.length > 0;
     console.info(
       `erga: a new release (${changed.join(", ")}): this page reloads ${urgent ? "at the next quiet moment" : "when the tab is hidden or idle"}`
     );
