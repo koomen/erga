@@ -405,7 +405,7 @@ export default function reader(C: ReaderConfig): void {
       seat = room.update(typeof inset == "function");
     // The room got another height (the zoom): a page scrolled down stays where it is on the screen (as the zoom lays the
     // page out again, its point does: keepAim). (The browser's own scroll anchoring leaves a change of the root's padding alone.)
-    if (!back.again() && roomShift && seat == "under" && !aim && scrollY > 0) scrollBy({ top: roomShift, behavior: "instant" });
+    if (!back.again(!roomShift) && roomShift && seat == "under" && !aim && scrollY > 0) scrollBy({ top: roomShift, behavior: "instant" });
     roomShift = 0;
     if (seat !== seatSaid) {
       seatSaid = seat;

@@ -158,6 +158,10 @@ const FIXED: Record<string, Step[]> = {
     { k: "idle" },
     { k: "idle" },
   ],
+  // Zoomed in the editor, two reloads: the second came back 5 px lower (seed 9010 of the hunt, 2026-12-11). The
+  // viewer says the zoom twice as the page loads (for the page's width, then for its column), and its place had gone
+  // back after the first word.
+  zoomTwoReloads: [{ k: "zoom", dir: "in" }, { k: "reload" }, { k: "reload" }, { k: "reload" }, { k: "idle" }],
   zoomReload: [
     { k: "zoom", dir: "in" },
     { k: "reload" },

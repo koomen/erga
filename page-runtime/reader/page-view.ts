@@ -77,24 +77,32 @@ export function showView(w: Window, v: View, scrolled: Set<Element>): boolean {
   return there;
 }
 
+/** How long after its load a page's view waits for the viewer's word on the zoom, at the most. */
+export const KEPT_MS = 1000;
+
 /**
  * The view a page loaded again with (`kept`), until it is there at the zoom the page had all along, or the person moves
  * the page. The viewer says the zoom after the page's hello, and the frame takes its size and the bars' room at it
  * then: `again` puts the view back where it was at that zoom; false when there is none to put back. (A reload of a
- * zoomed page was at the top, or 5 px off at 110%: the re-render oracle's bug hunt, 2026-12-11.)
+ * zoomed page was at the top, or 5 px off at 110%: the re-render oracle's bug hunt, 2026-12-11.) The viewer may say the
+ * zoom twice as the page loads (for its width, then for its column), each with its own room, and before the view is
+ * kept or after: the view stays until a look with no change of the room finds it there, after a word that came since
+ * it was kept, or KEPT_MS after (seed 9010 of the hunt: 5 px off after a second zoomed reload).
  */
-export function keptView(w: Window, scrolled: Set<Element>) {
+export function keptView(w: Window, scrolled: Set<Element>, now = () => Date.now()) {
   let v: View | null = null,
-    zoomed = false;
+    zoomed = false,
+    at = 0;
   for (const type of ["wheel", "keydown", "pointerdown", "touchstart"])
     w.addEventListener(type, () => (v = null), { capture: true, passive: true });
   return {
-    kept: (view: View | null) => void (v = view),
+    kept: (view: View | null) => void ((v = view), (zoomed = false), (at = now())),
     zoomed: () => void (zoomed = true),
     moved: () => void (v = null),
-    again(): boolean {
+    /** `settled`: the room did not change just now. */
+    again(settled: boolean): boolean {
       if (!v) return false;
-      if (showView(w, v, scrolled) && zoomed) v = null;
+      if (showView(w, v, scrolled) && settled && (zoomed || now() - at >= KEPT_MS)) v = null;
       return true;
     },
   };
