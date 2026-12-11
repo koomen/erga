@@ -8,7 +8,7 @@
 
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as Y from "yjs";
@@ -31,7 +31,8 @@ const image = (i: number) => {
 
 /** A fake Erga with the document "big": 50 pages and `images` images, kept as blobs (named by their sha-256). */
 interface Erga {
-  mount: () => YjsDiskSync;
+  /** A sync of the folder; `log` hears its lines. */
+  mount: (log?: (line: string) => void) => YjsDiskSync;
   dir: string;
   base: string;
   doc: Y.Doc;
@@ -111,8 +112,9 @@ async function withErga(images: number, run: (t: Erga) => Promise<void>) {
   });
   const root = mkdtempSync(join(tmpdir(), "erga-remount-assets-"));
   const dir = join(root, "dir");
-  const mount = () =>
+  const mount = (log?: (line: string) => void) =>
     new YjsDiskSync({
+      log,
       origin: `http://127.0.0.1:${server.port}`,
       docId: "big",
       dir,
@@ -287,5 +289,28 @@ test("each image's record is written as it lands, not after the last one: a stop
       release();
       await s.stop();
     }
+  });
+}, 20_000);
+
+test("an image that could not be written to the folder has no record: the next start fetches it, and never sends the folder's old one over the document's", async () => {
+  await withErga(2, async ({ mount, dir, doc, put, asked }) => {
+    const lines: string[] = [];
+    const s = mount((l) => lines.push(l));
+    await s.start();
+    // The folder takes no new file (a full disk, a folder that refuses writes): the document's new image can't land.
+    chmodSync(join(dir, "img"), 0o555);
+    try {
+      put("img/1.png", image(50));
+      await until(() => lines.some((l) => l.includes("sync error: EACCES")), 3_000);
+    } finally {
+      chmodSync(join(dir, "img"), 0o755);
+      await s.stop();
+    }
+    await restart(mount);
+    expect({
+      put: asked.put,
+      inDoc: assets(doc).get("img/1.png") == sha256(image(50)),
+      folder: readFileSync(join(dir, "img", "1.png"))[1],
+    }).toEqual({ put: 0, inDoc: true, folder: 50 });
   });
 }, 20_000);
