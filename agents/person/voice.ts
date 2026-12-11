@@ -1,7 +1,7 @@
 // Voice Mode on Google (client/agent/voice.ts, engine "google"): the page's socket (/api/agent/voice,
 // ./routes.ts) and the server's own to Google's Live API (worker/voice.ts joins them), with gemini-transcribe-live-1. The page never holds the key:
 // it sends only its audio while the person speaks, "start" and "end" (Erga ends the turn: Google's own activity
-// detection is off), and "check": the text so far, for Gemini 4 Hydrogen to say whether the person is done. Google's
+// detection is off), and "check": the text so far, for Gemini Flash-Lite to say whether the person is done. Google's
 // answers come back as the text heard, interim or final. The first message says "ready" with the pause before a turn
 // is sent (voice_pause_seconds), or "off" and why (no key, Google refused): the page then uses the browser's
 // recognizer.
@@ -17,7 +17,8 @@ import { type AgentConfig, languageModel } from "../models.ts";
 import type { ModelChoice } from "../../shared/models.ts";
 
 export const TRANSCRIBE_MODEL = "gemini-transcribe-live-1";
-export const CHECK_MODEL: ModelChoice = "gemini-4-hydrogen";
+/** Gemini Flash-Lite: about 0.5 s a check (Gemini 4 Hydrogen took 1.5–24.5 s, or "high demand"; 2026-12-11). */
+export const CHECK_MODEL: ModelChoice = "gemini-flash-lite";
 
 export type Verdict = "done" | "more" | "command";
 
@@ -99,14 +100,14 @@ export function verdictOf(answer: string): Verdict | null {
   return word == "done" || word == "more" || word == "command" ? word : null;
 }
 
-/** Asks Gemini 4 Hydrogen (with the least thinking) whether the person is done; or the exact error. */
+/** Asks Gemini Flash-Lite (with the least thinking) whether the person is done; or the exact error. */
 export const runCheck = (cfg: AgentConfig, text: string, last: string): Promise<{ verdict: Verdict } | { error: string }> =>
   Effect.runPromise(
     LanguageModel.generateText({ prompt: checkPrompt(text, last) }).pipe(
       Effect.provide(languageModel({ ...cfg, effort: "low" }, CHECK_MODEL)),
       Effect.map((r) => {
         const verdict = verdictOf(r.text);
-        return verdict ? { verdict } : { error: `Gemini 4 Hydrogen answered “${r.text.trim().slice(0, 80)}”, not done, more or command.` };
+        return verdict ? { verdict } : { error: `Gemini Flash-Lite answered “${r.text.trim().slice(0, 80)}”, not done, more or command.` };
       }),
       Effect.catch((e: unknown) =>
         Effect.succeed({ error: AiError.isAiError(e) ? e.reason.message : e instanceof Error ? e.message : String(e) })

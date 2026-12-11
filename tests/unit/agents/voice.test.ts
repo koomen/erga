@@ -4,6 +4,7 @@
 // voice_pause_seconds, on the Agents and models page.
 
 import { expect, test } from "bun:test";
+import { MODELS } from "../../../shared/models.ts";
 import { CHECK_MODEL, checkPrompt, fromGoogle, setupMessage, toGoogle, TRANSCRIBE_MODEL, verdictOf } from "../../../agents/person/voice.ts";
 import { SETTINGS } from "../../../server/directory/index.ts";
 import { PAGE_SETTINGS } from "../../../server/admin/settings.ts";
@@ -11,7 +12,10 @@ import { PAGE_SETTINGS } from "../../../server/admin/settings.ts";
 test("Google's setup names the transcription model, asks for text and the input's transcription, and turns its own activity detection off", () => {
   // Without inputAudioTranscription and TEXT, Google transcribes nothing: Voice Mode on erga.dev showed nothing (2026-12-11).
   expect(TRANSCRIBE_MODEL).toBe("gemini-transcribe-live-1");
-  expect(CHECK_MODEL).toBe("gemini-4-hydrogen");
+  // The check is Gemini Flash-Lite: Gemini 4 Hydrogen took 1.5–24.5 s or "high demand", and once called an
+  // incomplete sentence done (2026-12-11).
+  expect(CHECK_MODEL).toBe("gemini-flash-lite");
+  expect(MODELS[CHECK_MODEL]).toEqual({ provider: "google", id: "gemini-flash-lite-latest", label: "Gemini Flash-Lite" });
   expect(JSON.parse(setupMessage())).toEqual({
     setup: {
       model: "models/gemini-transcribe-live-1",

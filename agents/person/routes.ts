@@ -217,7 +217,7 @@ export const ROUTES: readonly RouteRow<(a: Asked) => Route>[] = [
     method: "GET",
     path: "/api/agent/voice",
     // Voice Mode on Google (./voice.ts): a WebSocket that the server joins to its own to Google, with the Google key
-    // that runs Gemini 4 Hydrogen for this person. The page never has the key.
+    // that runs Gemini Flash-Lite for this person. The page never has the key.
     run: (a) =>
       Effect.gen(function* () {
         if (a.request.headers.get("upgrade")?.toLowerCase() != "websocket")

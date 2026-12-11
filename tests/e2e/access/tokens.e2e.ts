@@ -359,7 +359,9 @@ journey("a person approves an agent, and keeps their keys and tokens in Settings
     expect(await page.content()).not.toContain(GOOGLE);
     await page.keyboard.press("Escape");
     await soon(async () => (await menu(page))?.options).toEqual(
-      ["Gemini 3.8 Flash", "Gemini 4 Argon", "Gemini 4 Hydrogen", "Gemini 4 Neon", "Gemini 4 Carbon"].map((m) => `${m} (your key)`)
+      ["Gemini 3.8 Flash", "Gemini 4 Argon", "Gemini 4 Hydrogen", "Gemini 4 Neon", "Gemini 4 Carbon", "Gemini Flash-Lite"].map(
+        (m) => `${m} (your key)`
+      )
     );
     // The menu's two sections: the connected agents (none: only Connect your agent…), then the built-in models.
     expect((await menu(page)).sections).toEqual(["Connected agents", "Erga Agent"]);

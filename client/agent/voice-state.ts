@@ -4,7 +4,7 @@
 //
 // Two engines. "google": the server relays the mic to Google's gemini-transcribe-live-1 (agents/person/voice.ts) and
 // Erga ends the turn: the meter (`hear`) says loud and quiet; at TURN_FINAL_MS of quiet the activity ends at Google,
-// its final text comes and the check (Gemini 4 Hydrogen) is asked whether the person is done; at the pause (the
+// its final text comes and the check (Gemini Flash-Lite) is asked whether the person is done; at the pause (the
 // voice_pause_seconds setting) the turn is sent if it said "done"; a later "done" sends then; "more" keeps listening.
 // A check that fails or never answers sends nothing: a note says to say "send". "command": the text ends in "send", said to send
 // it: it goes at once, without the word. "send prompt" always sends. "browser": the browser's Web Speech, where only
