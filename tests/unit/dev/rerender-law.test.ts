@@ -185,6 +185,13 @@ describe("the re-render law", () => {
     expect(kinds(b)).toEqual([[2, "tab reload"]]);
   });
 
+  test("with no input, the person's time away counts from the page's load", () => {
+    const viewer = [ran({ k: "release" }, 100_000), ran({ k: "idle" }, 101_000), ran({ k: "idle" }, 104_000)];
+    expect(judge(viewer, { awayMs: 60_000, lookMs: 3000 })).toEqual([]);
+    const long = [...viewer, ran({ k: "idle" }, 170_000)];
+    expect(kinds(judge(long, { awayMs: 60_000, lookMs: 3000 }))).toEqual([[3, "no reload"]]);
+  });
+
   test("the edges: the quiet time, the frame's blank start, a page's documents, a second release, the tab shown again", () => {
     const at1500 = [ran({ k: "releaseWire" }, 0), ran({ k: "idle" }, 1000, [tab(3000), updated(3100)], { keys: [1500] })];
     expect(judge(at1500).map((x) => x.detail)).toEqual(["a release's reload 1500 ms after the person's input"]);

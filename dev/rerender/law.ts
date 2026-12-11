@@ -293,8 +293,9 @@ export function judge(history: readonly Ran[], o: { awayMs?: number; lookMs?: nu
   // the person was quiet; one it can, once the tab was hidden or the person away.
   const p = pending as null | { kind: "quiet" | "urgent"; at: number; t: number };
   if (p && history.length) {
-    // (Counted from the person's last input of the whole history: a due time that is never early.)
-    const lastKey = Math.max(0, ...history[history.length - 1]!.keys);
+    // (Counted from the person's last input of the whole history, or the page's load if later, as the tab counts it: a
+    // due time that is never early.)
+    const lastKey = Math.max(history[0]!.from, ...shells, ...history[history.length - 1]!.keys);
     const recent = reloads.filter((x) => p.t - x < 15 * 60_000);
     const delay = recent.length ? Math.min(600_000, 10_000 * 2 ** recent.length) - (p.t - recent[recent.length - 1]!) : 0;
     const heard = p.t + HEAR_MS + Math.max(0, delay);
