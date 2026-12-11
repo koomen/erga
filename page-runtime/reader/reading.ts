@@ -17,3 +17,21 @@ export function tellReading(on: EventTarget, tell: () => void, now = () => Date.
   };
   for (const type of READS) on.addEventListener(type, read, { capture: true, passive: true });
 }
+
+/** An input method's word holds a release's reload as a key does, again each COMPOSE_MS while it is open (live.ts: 2.5 s). */
+export const COMPOSE_MS = 1000;
+
+/**
+ * Calls `tell` with what the person does while `editing` that the shell can't hear: the focus coming to the page, and
+ * an input method's word as it starts, changes and ends, and every COMPOSE_MS while it is open: none of its keys reach
+ * the shell, nor its text until it ends (seed 9003 of the re-render hunt, 2026-12-11: the tab reloaded for a release in
+ * the middle of a word).
+ */
+export function tellEditing(on: EventTarget, editing: () => boolean, tell: (kind: "focus" | "key") => void): void {
+  let open: ReturnType<typeof setInterval> | undefined;
+  const key = () => editing() && tell("key");
+  on.addEventListener("focus", () => editing() && tell("focus"), true);
+  on.addEventListener("compositionstart", () => (key(), clearInterval(open), (open = setInterval(key, COMPOSE_MS))), true);
+  on.addEventListener("compositionupdate", key, true);
+  on.addEventListener("compositionend", () => (clearInterval(open), key()), true);
+}

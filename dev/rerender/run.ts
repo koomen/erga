@@ -149,6 +149,15 @@ const FIXED: Record<string, Step[]> = {
   // The API answers 404 for a moment (a server that starts again), after a release the page can talk to: the release
   // waits all the same, and what the person types meanwhile reaches the file.
   restart404: [{ k: "release" }, { k: "type", text: " one" }, { k: "restart404", text: " two" }, { k: "idle" }, { k: "idle" }],
+  // An input method's word, after a release the page's code can't talk to: the reload waits until the word is in
+  // (seed 9003 of the hunt, 2026-12-11: it came 14 ms after a composed letter, as no key reaches the shell).
+  composeAfterWire: [
+    { k: "type", text: " a" },
+    { k: "releaseWire" },
+    { k: "compose", text: " kanakanakanakanakanakanakana" },
+    { k: "idle" },
+    { k: "idle" },
+  ],
   zoomReload: [
     { k: "zoom", dir: "in" },
     { k: "reload" },
