@@ -21,7 +21,7 @@ export interface PageTrace {
   reqFailed: { type: string; url: string; err: string }[];
   pageErrors: string[];
   /** Requests the browser sent and has no answer to yet (a stalled connection: its server may have answered long ago). */
-  waiting?: Map<object, { url: string; raw: string; at: number }>;
+  waiting?: Map<object, { url: string; at: number }>;
   /** Documents whose connection broke with no answer ("The network connection was lost": WebKit's word for it). */
   lost?: string[];
 }
@@ -42,7 +42,7 @@ export function watchPage(page: Page): PageTrace {
   const trace: PageTrace = { pendingDoc: null, lastDoc: null, reqFailed: [], pageErrors: [], waiting: new Map() };
   traces.set(page, trace);
   page.on("request", (req) => {
-    trace.waiting?.set(req, { url: maskLiveUrl(req.url()), raw: req.url(), at: Date.now() });
+    trace.waiting?.set(req, { url: maskLiveUrl(req.url()), at: Date.now() });
     if (req.isNavigationRequest() && req.frame() == page.mainFrame()) {
       trace.pendingDoc = { url: maskLiveUrl(req.url()), at: Date.now() };
     }
@@ -110,10 +110,16 @@ const waitingSince = (trace: PageTrace | null, now: number) =>
 /** The request the page has waited on longest, if it waited UNANSWERED_MS or more: what a stall probe asks again. */
 export const oldestWaiting = (trace: PageTrace | null, now = Date.now()) => waitingSince(trace, now)[0] ?? null;
 
+/**
+ * What a stall probe asks: the stalled address's server at /api/health, never the address itself. The address may
+ * carry a one-time code (a sign-in callback's code and state, a share link's token), and asking it again replays it.
+ */
+export const probeAddress = (url: string) => `${new URL(url).origin}/api/health`;
+
 /** How long a stall probe waits for each answer. */
 export const STALL_PROBE_MS = 5000;
 
-/** What the same address answered after a stall: from this runner, and from a fresh context of the page's browser. */
+/** What the stalled address's server answered after a stall (probeAddress): from this runner, and from a fresh context of the page's browser. */
 export interface StallProbe {
   name: string;
   runner: { status: number; ms: number } | null;
@@ -128,7 +134,7 @@ export interface StallProbe {
 export function stallNote(p: StallProbe): string {
   const said = (a: StallProbe["runner"]) => (a ? `${a.status} in ${a.ms}ms` : `no answer in ${STALL_PROBE_MS}ms`);
   const whose = p.browser ? "connection" : p.runner ? p.name : "server";
-  return `stall=${whose}(the same address now: ${said(p.runner)} from this runner; a fresh ${p.name} context: ${said(p.browser)})`;
+  return `stall=${whose}(its server now, /api/health: ${said(p.runner)} from this runner; a fresh ${p.name} context: ${said(p.browser)})`;
 }
 
 /** How often the run's own tick comes when nothing stops it (session.ts, the pause meter). */

@@ -14,6 +14,7 @@ import {
   oldestWaiting,
   type Pause,
   pauseNote,
+  probeAddress,
   STALL_PROBE_MS,
   stallNote,
   TICK_MS,
@@ -74,11 +75,11 @@ export async function describeFrames(page: Page): Promise<string> {
   );
   const trace = traceOf(page);
   const stalled = oldestWaiting(trace);
-  const stall = stalled ? ` ${stallNote(await probeStall(page, stalled.raw))}` : "";
+  const stall = stalled ? ` ${stallNote(await probeStall(page, probeAddress(stalled.url)))}` : "";
   return `${parts.join(" | ")}${formatPageTrace(trace, dom)}${stall}`;
 }
 
-/** Asks a stalled address again, from this runner and from a fresh context of the page's browser (helpers.ts, stallNote). */
+/** Asks a stalled address's server (probeAddress, never the address), from this runner and from a fresh context of the page's browser (helpers.ts, stallNote). */
 async function probeStall(page: Page, url: string) {
   const timed = async (ask: () => Promise<number>) => {
     const at = Date.now();

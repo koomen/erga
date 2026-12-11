@@ -9,6 +9,7 @@ import {
   maskLiveUrl,
   oldestWaiting,
   pauseNote,
+  probeAddress,
   removeToken,
   runPool,
   stallNote,
@@ -249,22 +250,25 @@ test("a goto the browser aborts before any answer (Firefox's NS_ERROR_ABORT) is 
 // same browser, and says whose stall it was.
 test("a stall's note says whose it was: the browser's, one connection's, or the server's", () => {
   const trace = { pendingDoc: null, lastDoc: null, reqFailed: [], pageErrors: [], waiting: new Map() };
-  trace.waiting.set(
-    {},
-    { url: "https://app.example.com/_erga/viewer.js?t=<masked>", raw: "https://app.example.com/_erga/viewer.js?t=x", at: 1000 }
-  );
-  trace.waiting.set({}, { url: "https://app.example.com/late.js", raw: "https://app.example.com/late.js", at: 20_000 });
-  expect(oldestWaiting(trace, 21_000)?.raw).toBe("https://app.example.com/_erga/viewer.js?t=x");
+  trace.waiting.set({}, { url: "https://app.example.com/_erga/viewer.js?t=<masked>", at: 1000 });
+  trace.waiting.set({}, { url: "https://app.example.com/late.js", at: 20_000 });
+  expect(oldestWaiting(trace, 21_000)?.url).toBe("https://app.example.com/_erga/viewer.js?t=<masked>");
   expect(oldestWaiting(trace, 5000)).toBeNull();
+  // The probe never asks the stalled address again: a sign-in callback's one-time code, a share link's token.
+  expect(probeAddress("https://app.example.com/_edge/callback?state=s1&code=c1")).toBe("https://app.example.com/api/health");
+  expect(probeAddress("https://app.example.com/s/?t=x#tok")).toBe("https://app.example.com/api/health");
+  expect(probeAddress("https://ab12cd34-cy.pages.example.net/cy/doc/index.html?erga-pass=p")).toBe(
+    "https://ab12cd34-cy.pages.example.net/api/health"
+  );
   const ok = { status: 200, ms: 40 };
   expect(stallNote({ name: "firefox", runner: ok, browser: null })).toBe(
-    "stall=firefox(the same address now: 200 in 40ms from this runner; a fresh firefox context: no answer in 5000ms)"
+    "stall=firefox(its server now, /api/health: 200 in 40ms from this runner; a fresh firefox context: no answer in 5000ms)"
   );
   expect(stallNote({ name: "firefox", runner: ok, browser: { status: 302, ms: 90 } })).toBe(
-    "stall=connection(the same address now: 200 in 40ms from this runner; a fresh firefox context: 302 in 90ms)"
+    "stall=connection(its server now, /api/health: 200 in 40ms from this runner; a fresh firefox context: 302 in 90ms)"
   );
   expect(stallNote({ name: "webkit", runner: null, browser: null })).toBe(
-    "stall=server(the same address now: no answer in 5000ms from this runner; a fresh webkit context: no answer in 5000ms)"
+    "stall=server(its server now, /api/health: no answer in 5000ms from this runner; a fresh webkit context: no answer in 5000ms)"
   );
 });
 
