@@ -289,10 +289,12 @@ export function mountLive(restore: () => Saved | null = restored): void {
   }
   for (const type of ["online", "offline"]) addEventListener(type, () => showNote());
 
-  // After a release's reload: one quiet line that says why the page loaded again, for a few seconds.
+  // After a release's reload: one quiet line that says why the page loaded again, for a few seconds. A tab that
+  // reloaded while hidden says it once the person comes back to it.
   if (session.get(KEYS.updated)) {
     session.set(KEYS.updated, "");
     const show = () => {
+      if (document.visibilityState == "hidden") return document.addEventListener("visibilitychange", show, { once: true });
       if (note) return;
       updated = pill();
       updated.textContent = "Erga was updated";
