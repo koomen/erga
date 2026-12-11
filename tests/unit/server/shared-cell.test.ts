@@ -280,3 +280,26 @@ test("on the server, the list has the picture of a person that a row names, and 
   expect(pictures(await ada.docs())).toEqual([his, his]);
   expect(pictures(await bob.docs())).toEqual([hers, hers, hers]);
 });
+
+test("a row says whose it is, for All, Mine and Shared with me; the scratch list has no such choice", () => {
+  const docs = [
+    doc("Weekly"),
+    doc("Design", {
+      owner: "maya",
+      role: "viewer",
+      shares: { people: [], everyone: null, link: null, signedOut: false, sharers: "owner" },
+    }),
+  ];
+  const page = (view: "documents" | "archived" | "scratch") => documentsPage(session, docs, 2, null, view, []);
+  expect(page("documents").match(/<li data-live="doc:\w+" data-sort="1" data-kind="\w+"/g)).toEqual([
+    '<li data-live="doc:weeklyxx" data-sort="1" data-kind="mine"',
+    '<li data-live="doc:designxx" data-sort="1" data-kind="shared"',
+  ]);
+  const choice =
+    '<button type="button" data-scope="all" aria-pressed="true">All</button><button type="button" data-scope="mine" aria-pressed="false">Mine</button><button type="button" data-scope="shared" aria-pressed="false">Shared with me</button>';
+  expect([page("documents").includes(choice), page("archived").includes(choice), page("scratch").includes('class="scope"')]).toEqual([
+    true,
+    true,
+    false,
+  ]);
+});

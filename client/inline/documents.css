@@ -153,6 +153,12 @@
   /* Find as you type (client/common/find-rows.ts): a row that doesn't match hides, and its pages with it. */
   .find { width: 220px; }
   .find[hidden], ol.rows > li.miss, ol.rows > li.miss + li.sub { display: none; }
+  .scope { display: flex; gap: 4px; margin: 0 0 10px; }
+  .scope[hidden] { display: none; }
+  .scope button { height: auto; padding: 4px 11px; border: 0; border-radius: 999px; background: none; color: var(--soft); font: 550 12.5px var(--font-text); cursor: pointer; }
+  .scope button[aria-pressed="true"] { background: color-mix(in srgb, var(--chrome) 16%, transparent); color: var(--fg-strong); }
+  ol.rows[data-scope="mine"] > li[data-live]:not([data-kind="mine"]), ol.rows[data-scope="mine"] > li[data-live]:not([data-kind="mine"]) + li.sub,
+  ol.rows[data-scope="shared"] > li[data-live]:not([data-kind="shared"]), ol.rows[data-scope="shared"] > li[data-live]:not([data-kind="shared"]) + li.sub { display: none; }
   #documents-none { margin: 0; padding: 14px 0; font-size: 14px; color: var(--soft); }
   #documents-none[hidden] { display: none; }
   @media (max-width: 520px) { .find { width: 0; flex: 1; } .make, .make-buttons { width: 100%; } header { flex-wrap: wrap; } }

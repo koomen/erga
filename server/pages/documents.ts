@@ -186,7 +186,8 @@ export function docRow(session: Session, d: Listed, now: number, hours: number |
       ? ""
       : `<button type="button" class="act move" aria-label="${tip} ${esc(d.title)}" data-tip="${tip}" data-op="${op}" data-id="${esc(d.id)}">${icon}</button>`;
   // The whole row opens the document (the link stretches over it); its buttons sit on top.
-  return `  <li data-live="doc:${esc(d.id)}" data-sort="${d.modified}">
+  // (data-kind: whose it is, for All, Mine and Shared with me; the homepage is neither.)
+  return `  <li data-live="doc:${esc(d.id)}" data-sort="${d.modified}"${d.owner == HOME_OWNER ? "" : ` data-kind="${mine ? "mine" : "shared"}"`}>
     <div class="name">${twist}<a class="doc" href="${esc(withEdit(link(addressOf(d), session)))}"><span class="title">${esc(d.title)}</span></a>${note}</div>
     ${sharedCell(session, d, faces)}
     <time datetime="${when}">${timeAgo(d.modified, now, "en-US", "UTC")}</time>
@@ -251,7 +252,18 @@ export function documentsPage(
       <div class="make-buttons"><input type="search" class="input find" placeholder="Find" aria-label="Find documents by title or address" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore autocapitalize="off" spellcheck="false"${docs.length ? "" : " hidden"}>${newDocButton("pill", "New")}<a class="pill scratch erga-scratch-tip" href="${esc(link("/scratch", session))}" draggable="false" data-tip="${esc(scratchMakeTip(hours))}" aria-description="${esc(scratchMakeTip(hours))}">${PLUS}Scratch</a></div>
     </div>
   </header>
-  ${asking}<p class="none" id="documents-none" role="status" hidden></p>
+  ${asking}${
+    // Whose documents show: all, the person's own, or other people's. (The scratch list has only their own.)
+    view == "scratch"
+      ? ""
+      : `<div class="scope" role="group" aria-label="Filter documents"${docs.length ? "" : " hidden"}>${[
+          ["all", "All"],
+          ["mine", "Mine"],
+          ["shared", "Shared with me"],
+        ]
+          .map(([scope, label]) => `<button type="button" data-scope="${scope}" aria-pressed="${scope == "all"}">${label}</button>`)
+          .join("")}</div>`
+  }<p class="none" id="documents-none" role="status" hidden></p>
   <div class="labels" aria-hidden="true"${docs.length ? "" : " hidden"}><span>Name</span><span>Shared</span><span>Edited</span><span></span></div>
   <ol class="rows" data-live-kind="doc" data-live-view="${view == "documents" ? view : `documents-${view}`}" data-live-at="${now}"${docs.length ? "" : " hidden"}>\n${rows}\n  </ol>
   <p class="empty"${docs.length ? " hidden" : ""}>${empty}</p>

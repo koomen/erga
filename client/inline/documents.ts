@@ -340,17 +340,20 @@ export default function docs(c: DocsConfig): void {
   function counted() {
     const n = list.querySelectorAll(":scope > li[data-live]:not([hidden])").length,
       q = find.query(),
-      m = q ? list.querySelectorAll(":scope > li[data-live]:not(.miss, [hidden])").length : n;
+      scope = list.dataset.scope ?? "all",
+      within = scope == "all" ? "" : `[data-kind="${scope}"]`,
+      m = list.querySelectorAll(`:scope > li[data-live]${within}:not(.miss, [hidden])`).length;
     const count = document.getElementById("documents-count")!;
     const of = (k: number) => k + (k == 1 ? " document" : " documents");
-    count.textContent = q ? `${m} of ${of(n)}` : of(n);
+    count.textContent = q || within ? `${m} of ${of(n)}` : of(n);
     count.hidden = list.hidden = !n;
     document.querySelector<HTMLElement>(".labels")!.hidden = !m;
     document.querySelector<HTMLElement>("p.empty")!.hidden = !!n;
     const none = document.getElementById("documents-none")!;
     none.hidden = !n || !!m;
-    none.textContent = `No documents match “${q}”.`;
+    none.textContent = q ? `No documents match “${q}”.` : scope == "mine" ? "No documents of your own." : "No documents shared with you.";
     findBox.hidden = !n && !q;
+    if (scopeBox) scopeBox.hidden = !n;
   }
   // The requests for access (server/pages/documents.ts): Share gives the person the role "Can view", Decline gives none; both
   // are share_document, as an agent's are, and the request's row goes.
@@ -378,6 +381,15 @@ export default function docs(c: DocsConfig): void {
   const list = document.querySelector<HTMLElement>("ol.rows")!;
   const findBox = document.querySelector<HTMLInputElement>("input.find")!;
   const find = findRows(findBox, list, counted);
+  // All, Mine, Shared with me: whose documents show (a row's data-kind; the list's CSS hides the rest, and a row that
+  // comes in obeys it).
+  const scopeBox = document.querySelector<HTMLElement>(".scope");
+  for (const b of scopeBox?.querySelectorAll("button") ?? [])
+    b.addEventListener("click", () => {
+      for (const x of scopeBox!.querySelectorAll("button")) x.setAttribute("aria-pressed", String(x == b));
+      list.dataset.scope = b.dataset.scope;
+      counted();
+    });
   for (const row of list.querySelectorAll<HTMLElement>(":scope > li[data-live]")) wire(row);
   liveList(
     list,

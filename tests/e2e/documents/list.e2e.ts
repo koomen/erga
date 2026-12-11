@@ -165,6 +165,13 @@ journey("a person's documents", () => {
     await expect.poll(people).toBe(3);
     await page.keyboard.press("Escape");
     await expect.poll(cell).toBe(`Sharing: owned by ${bo.login}, shared with cy. You can edit. Open Share for Untitled.`);
+    // Shared with me shows theirs alone, Mine your own, All both again.
+    await clickOn(page, '.scope button[data-scope="shared"]');
+    expect(await shown(page)).toBe("1 of 2 documents | Untitled");
+    await clickOn(page, '.scope button[data-scope="mine"]');
+    expect(await shown(page)).toBe("1 of 2 documents | Minutes");
+    await clickOn(page, '.scope button[data-scope="all"]');
+    expect(await shown(page)).toBe("2 documents | Untitled | Minutes");
 
     // The focus stays where it was while a row changes: on the same control of the new row.
     await page.focus(`li[data-live="doc:${id.Minutes}"] a.doc`);
