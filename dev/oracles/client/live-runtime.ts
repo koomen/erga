@@ -3,7 +3,7 @@
 //   - asks (./live-asks-histories.ts): when the page asks the server about its code, and what it does with the
 //     answer: nothing, a new stylesheet in place, or a reload.
 //   - said (./live-asks-histories.ts): the note in the corner while a connection is down or the person is signed out.
-//   - moment (./live-kept-histories.ts): when the reload comes: not while the person types, points or composes, not
+//   - moment (./live-moment-histories.ts): when the reload comes: not while the person types, points or composes, not
 //     while a script holds it back, and only after what they wrote was sent.
 //   - kept (./live-kept-histories.ts): what the page that goes keeps (fields, scroll, focus, what scripts ask it to
 //     keep) and what the page that comes puts back, never over what the person did since.
@@ -71,17 +71,8 @@ import {
   SaidSchema,
 } from "./live-asks-histories.ts";
 import { FakeDetailsElement, FakeInputElement, FakeSelectElement, FakeTextAreaElement, withLiveEnv } from "./live-dom-harness.ts";
-import {
-  keptDrive,
-  keptFixed,
-  keptModel,
-  KeptSchema,
-  keptStates,
-  momentDrive,
-  momentFixed,
-  momentModel,
-  MomentSchema,
-} from "./live-kept-histories.ts";
+import { keptDrive, keptFixed, keptModel, KeptSchema, keptStates } from "./live-kept-histories.ts";
+import { momentDrive, momentFixed, momentModel, MomentSchema } from "./live-moment-histories.ts";
 
 const jsonRes = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
@@ -89,7 +80,7 @@ const jsonRes = (body: unknown, status = 200, headers: Record<string, string> = 
 // ================================================================ 2. Release check, restyle, safe reload, keepAll & savePage/restorePage
 
 const ReloadCaseSchema = Schema.Literals(["restyle-poll-visibility", "blockers-flush-loop-keep", "save-restore-security"]);
-// A history is one of three scripts (below), or one with a model of its own: ./live-asks-histories.ts, ./live-kept-histories.ts.
+// A history is one of three scripts (below), or one with a model of its own: ./live-asks-histories.ts, ./live-moment-histories.ts, ./live-kept-histories.ts.
 const ReloadHistorySchema = Schema.Union([
   Schema.Struct({ kind: ReloadCaseSchema, flag: Schema.Boolean }),
   AsksSchema,
@@ -105,7 +96,7 @@ defineOracle({
   law: {
     id: "client-live-restyle-safe-reload-and-state-restore",
     statement:
-      "An open page asks the server about its code as it loads, every minute while it is shown, when it is shown again after more than half a minute, when a connection that was down is back, and when a request fails as a server that is going away fails. A new stylesheet alone is taken in place. Any other change reloads the page at the first safe moment: not while the person types, points or composes, not while a script holds it back, and only after what they wrote was sent; a hidden page does not wait for the person. A page that reloaded a moment ago waits longer each time. The page that goes keeps the fields the person changed, the scroll, the focus and what scripts asked it to keep, but no password, file, hidden field or field marked to skip. When the storage is too small, what the scripts keep goes first, the largest before the rest, and the page's own fields and scroll stay. The page that comes puts them back, never over what the person did since, and a scroll once there is room for it down and across, again until the panel takes it. While a connection stays down, or the person is signed out, a note at the foot of the page says so; it does not go on with the words of a connection that is back.",
+      "An open page asks the server about its code as it loads, every minute while it is shown, when it is shown again after more than half a minute, when a connection that was down is back, and when a request fails as a server that is going away fails. A new stylesheet alone is taken in place. Any other change reloads the page only once the person is away (the tab hidden, or no input for 10 minutes), unless the page's code can no longer work with the server's (another WIRE, or a request or file failed); then at the first safe moment: not while the person types, points or composes, not while a script holds it back, and only after what they wrote was sent; a hidden page does not wait for the person. A page that reloaded a moment ago waits longer each time; the reloaded page says \"Erga was updated\" for a few seconds. The page that goes keeps the fields the person changed, the scroll, the focus and what scripts asked it to keep, but no password, file, hidden field or field marked to skip. When the storage is too small, what the scripts keep goes first, the largest before the rest, and the page's own fields and scroll stay. The page that comes puts them back, never over what the person did since, and a scroll once there is room for it down and across, again until the panel takes it. While a connection stays down, or the person is signed out, a note at the foot of the page says so; it does not go on with the words of a connection that is back.",
     authority: "client/live/live.ts",
   },
   arbitrary: Arbitrary.schema(ReloadHistorySchema),

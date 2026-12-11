@@ -110,6 +110,8 @@ export const HealthApi = HttpApi.make("health").add(
 export const ReleaseResponse = Schema.Struct({
   files: Schema.Record(Schema.String, Schema.String),
   version: Schema.String,
+  /** What open pages and this server say to each other (shared/assets.ts, WIRE): another one, and a page must reload soon. */
+  wire: Schema.Number,
 });
 export type ReleaseResponse = typeof ReleaseResponse.Type;
 

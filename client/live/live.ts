@@ -18,10 +18,14 @@
 // server going away fails, when the tab is shown again, and every
 // minute. If none of the files it uses changed (it has each at the address the
 // server names now), nothing happens. If only style.css did, the page takes
-// the new one in place. Otherwise it reloads
-// itself at a safe moment: not while you type, compose, drag or hold the
-// mouse button, once what it holds is on the server (each script's `flush`),
-// and at once if the tab is hidden. Before it reloads it keeps what it shows:
+// the new one in place. Otherwise it reloads itself, but only when you are
+// away: the tab hidden, or no input for 10 minutes. A release the page's code
+// can't work with any more (the server's WIRE is another, or the page's
+// requests or files fail) doesn't wait for that. Either way, at a safe moment:
+// not while you type, compose, drag or hold the mouse button, once what it
+// holds is on the server (each script's `flush`), and at once if the tab is
+// hidden. The reloaded page says "Erga was updated" for a few seconds. Before
+// it reloads it keeps what it shows:
 // the scroll of the page and of every panel (but one that keeps its own place,
 // [data-live-skip], as the agent's log does), the form fields,
 // the focus and the caret in them, and what each script keeps for itself
@@ -44,6 +48,7 @@ import {
   CHECK_START,
   checkStep,
   isStrong,
+  REFUSED,
   MIN_GAP_MS,
   reloadStep,
   type CheckEvent,
@@ -52,7 +57,7 @@ import {
   type ReloadState,
 } from "./release-state";
 import { ms } from "../../shared/browser/timescale";
-import { ASSET_PREFIX, stemOf } from "../../shared/assets";
+import { ASSET_PREFIX, stemOf, WIRE } from "../../shared/assets";
 
 declare global {
   /** The editor's files a page uses that its elements don't name, by name ("frame.js": the address it loaded): the viewer's, once editing. */
@@ -61,7 +66,7 @@ declare global {
   }
 }
 
-const KEYS = { last: "erga:live:reloads" };
+const KEYS = { last: "erga:live:reloads", updated: "erga:live:updated" };
 const now = () => Date.now();
 const NOTE_AFTER_MS = 4000;
 const QUIET_MS = 2500;
@@ -70,6 +75,7 @@ const QUIET_MS = 2500;
  * long enough for a release that rolls out to answer (its old version may answer first).
  */
 export const MISS_MS = 10_000;
+const UPDATED_MS = 6000;
 
 interface PageState {
   scroll: [string, number, number][];
@@ -110,7 +116,7 @@ export function mountLive(restore: () => Saved | null = restored): void {
   const keepers = new Map<string, { save: () => unknown; everyReload: boolean | (() => boolean) }>();
   const holds: (() => string | null)[] = [];
   const flushes: (() => Promise<boolean>)[] = [];
-  let lastActivity = 0,
+  let lastActivity = now(),
     pointerHeld = false,
     composing = false;
   const connections = new Map<string, { state: ConnectionState; since: number; wasUp: boolean; note?: string | null }>();
@@ -234,7 +240,20 @@ export function mountLive(restore: () => Saved | null = restored): void {
   // later), and goes when every connection is back. In the editor's colours where the page has them (client/style.css,
   // client/styles/editor.css).
   let note: HTMLElement | null = null,
+    updated: HTMLElement | null = null,
     noteTimer = 0;
+  /** The status line at the bottom of the page. */
+  function pill(): HTMLElement {
+    const el = document.createElement("div");
+    el.className = "erga-live-note";
+    el.setAttribute("role", "status");
+    el.style.cssText =
+      "position:fixed;left:50%;transform:translateX(-50%);bottom:max(12px,env(safe-area-inset-bottom));z-index:2147483646;white-space:nowrap;" +
+      "font:500 12px/1.2 'Erga Inter',ui-sans-serif,system-ui,sans-serif;color:var(--soft,#6b6b73);background:var(--panel-bg,rgba(255,255,255,.92));" +
+      "padding:6px 10px;border-radius:999px;box-shadow:0 0 0 1px var(--panel-border,rgba(0,0,0,.06)),0 2px 8px rgba(0,0,0,.08);pointer-events:none";
+    document.body.append(el);
+    return el;
+  }
   function showNote() {
     clearTimeout(noteTimer);
     const gone = [...connections.values()].filter((c) => c.state == "gone");
@@ -254,14 +273,8 @@ export function mountLive(restore: () => Saved | null = restored): void {
       return;
     }
     if (!note) {
-      note = document.createElement("div");
-      note.className = "erga-live-note";
-      note.setAttribute("role", "status");
-      note.style.cssText =
-        "position:fixed;left:50%;transform:translateX(-50%);bottom:max(12px,env(safe-area-inset-bottom));z-index:2147483646;white-space:nowrap;" +
-        "font:500 12px/1.2 'Erga Inter',ui-sans-serif,system-ui,sans-serif;color:var(--soft,#6b6b73);background:var(--panel-bg,rgba(255,255,255,.92));" +
-        "padding:6px 10px;border-radius:999px;box-shadow:0 0 0 1px var(--panel-border,rgba(0,0,0,.06)),0 2px 8px rgba(0,0,0,.08);pointer-events:none";
-      document.body.append(note);
+      updated?.remove();
+      note = pill();
     }
     // Signed out: the note says so, with the way back in, to this page. It stays.
     if (out) {
@@ -279,6 +292,21 @@ export function mountLive(restore: () => Saved | null = restored): void {
     note.textContent = down.find((c) => c.note)?.note ?? "Reconnecting…";
   }
   for (const type of ["online", "offline"]) addEventListener(type, () => showNote());
+
+  // After a release's reload: one quiet line that says why the page loaded again, for a few seconds. A tab that
+  // reloaded while hidden says it once the person comes back to it.
+  if (session.get(KEYS.updated)) {
+    session.set(KEYS.updated, "");
+    const show = () => {
+      if (document.visibilityState == "hidden") return document.addEventListener("visibilitychange", show, { once: true });
+      if (note) return;
+      updated = pill();
+      updated.textContent = "Erga was updated";
+      setTimeout(() => updated?.remove(), ms(UPDATED_MS));
+    };
+    if (document.body) show();
+    else addEventListener("DOMContentLoaded", show, { once: true });
+  }
 
   // ------------------------------------------------------------------ is this page current?
 
@@ -345,7 +373,7 @@ export function mountLive(restore: () => Saved | null = restored): void {
   async function run(why: string): Promise<void> {
     const r = await nativeFetch("/api/release", { cache: "no-store", credentials: "same-origin" });
     if (!r.ok) throw new Error(`release: ${r.status}`);
-    const { files, version } = (await r.json()) as { files: Record<string, string>; version?: string };
+    const { files, version, wire } = (await r.json()) as { files: Record<string, string>; version?: string; wire: number };
     const changed: string[] = [];
     const have = inUse();
     for (const [n, url] of Object.entries(files)) {
@@ -373,10 +401,10 @@ export function mountLive(restore: () => Saved | null = restored): void {
     // them (one that doesn't come is truly missing: loading again would not bring it).
     if (changed.every((n) => n == "style.css") && misses.length && misses.every((m) => now() - m.at >= ms(MISS_MS))) {
       if ((await Promise.all(misses.map((m) => comes(m.url)))).every(Boolean)) {
-        // (The misses stay until the page goes: a page with one is broken, and loads again at the next quiet moment.)
-        // (Nothing else: a new stylesheet in place would only change the look of a page about to go.)
+        // (A page with a miss is broken: it loads again at the next quiet moment, as for a release it can't talk to.
+        // Nothing else: a new stylesheet in place would only change the look of a page about to go.)
         console.info("erga: an editor file that didn't load comes now: this page reloads at the next quiet moment");
-        reloadSoon();
+        reloadGo({ type: "stale", delay: loopDelay(), urgent: true, ...away() });
         return;
       }
     }
@@ -385,8 +413,14 @@ export function mountLive(restore: () => Saved | null = restored): void {
       restyle(files["style.css"]);
       return;
     }
-    console.info(`erga: a new release (${changed.join(", ")}): this page reloads at the next quiet moment`);
-    reloadSoon();
+    // The page's code can no longer work with the server's (another WIRE; an API refused its call; one of its files
+    // didn't load, also when a later look finds the release): it reloads at the next quiet moment. Else it waits until
+    // the person is away: a server gone for a moment (a deploy's restart) is no reason to take the page from them.
+    const urgent = wire != WIRE || why == REFUSED || misses.length > 0;
+    console.info(
+      `erga: a new release (${changed.join(", ")}): this page reloads ${urgent ? "at the next quiet moment" : "when the tab is hidden or idle"}`
+    );
+    reloadGo({ type: "stale", delay: loopDelay(), urgent, ...away() });
   }
 
   /** Only the stylesheet changed: the new one (at `url`) in place, the old one gone once it's in. */
@@ -440,6 +474,9 @@ export function mountLive(restore: () => Saved | null = restored): void {
       if (f.do == "wait") {
         clearTimeout(reloadTimer);
         reloadTimer = window.setTimeout(() => reloadGo({ type: "timer", blocked: !!blocker() }), f.ms);
+      } else if (f.do == "look") {
+        clearTimeout(reloadTimer);
+        reloadTimer = window.setTimeout(look, ms(f.ms));
       } else if (f.do == "whenIdle") {
         const idle = () => reloadGo({ type: "idle", blocked: !!blocker() });
         if (document.visibilityState == "hidden" || !("requestIdleCallback" in window)) idle();
@@ -451,7 +488,9 @@ export function mountLive(restore: () => Saved | null = restored): void {
       } else reload();
     }
   }
-  const reloadSoon = () => reloadGo({ type: "stale", delay: loopDelay() });
+  // (The tests' timescale shortens the 10 minutes, as it does the looks: shared/browser/timescale.ts.)
+  const away = () => ({ hidden: document.visibilityState == "hidden", idle: (now() - lastActivity) / ms(1) });
+  const look = () => reloadGo({ type: "look", ...away() });
 
   function reload() {
     checkGo({ type: "reloading" });
@@ -463,6 +502,7 @@ export function mountLive(restore: () => Saved | null = restored): void {
       /* none */
     }
     session.set(KEYS.last, JSON.stringify([...past.slice(-5), now()]));
+    session.set(KEYS.updated, "1");
     location.reload();
   }
 
@@ -640,18 +680,15 @@ export function mountLive(restore: () => Saved | null = restored): void {
 
   // ------------------------------------------------------------------ when to ask
 
-  // A request that fails as a server going away fails (no answer, a gateway's error, an API that's no longer there): ask.
+  // A request that fails as a server going away fails (no answer, a gateway's error): ask. An API that's no longer
+  // there, or that this page's code calls the old way (400, 404): ask, and a release found is urgent (REFUSED).
   window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     try {
       const r = await nativeFetch(input, init);
       if (r.status == 401 && asMe(input, init)) signedOut();
-      // (An API that answers 400 or 404 may be one this page's code calls the old way.)
-      if (
-        r.status >= 500 ||
-        ((r.status == 404 || r.status == 400) &&
-          /\/api\//.test(typeof input == "string" ? input : input instanceof URL ? input.href : input.url))
-      )
-        check("a request failed");
+      const api = /\/api\//.test(typeof input == "string" ? input : input instanceof URL ? input.href : input.url);
+      if ((r.status == 404 || r.status == 400) && api) check(REFUSED);
+      else if (r.status >= 500) check("a request failed");
       return r;
     } catch (e) {
       if ((e as Error).name != "AbortError" && (e as Error).name != "TimeoutError") check("a request failed");
@@ -663,6 +700,7 @@ export function mountLive(restore: () => Saved | null = restored): void {
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState == "hidden") {
       hiddenAt = now();
+      look();
       return;
     }
     if (now() - hiddenAt > 30_000) check("shown");

@@ -321,13 +321,17 @@ journey("everyday editing in a page of plain blocks", () => {
 
   // Was a bug (the re-render oracle, 2026-12-11): text that comes with no key (the Mac's dictation, a phone's voice
   // keyboard, a paste from the menu) was not the person's activity. A release reloaded the tab at once, mid-sentence, and
-  // the words dictated as it went never reached the file. Now the page's edits hold the reload as keys do.
-  test("dictated text as a release lands: the tab loads again only once the person stops, and every word reaches the file", async () => {
+  // the words dictated as it went never reached the file. Now a release the page's code can work with waits until the
+  // person is away (client/live/release-state.ts); one it can't work with waits for the quiet moment, and the page that
+  // comes says why it loaded again.
+  test("dictated text as a release lands: the shown tab stays; a release its code can't work with loads it again once the person stops, and every word reaches the file", async () => {
     const page = ed.page;
     await ed.clickEnd("h1");
     const title = await ed.textOf("h1");
-    // The release: the editor's script under a new name, until the tab loads again.
-    let reloadedAt = 0;
+    // The release: the editor's script under a new name, until the tab loads again; `wire` says whether the page's code
+    // can still talk to the server.
+    let reloadedAt = 0,
+      wire = 0;
     const reloaded = (r: Request) => {
       if (r.isNavigationRequest() && r.frame() == page.mainFrame()) reloadedAt ||= Date.now();
     };
@@ -335,27 +339,47 @@ journey("everyday editing in a page of plain blocks", () => {
     await page.context().route(/\/api\/release$/, async (route) => {
       if (reloadedAt) return route.continue();
       const r = await route.fetch();
-      const { files, version } = (await r.json()) as { files: Record<string, string>; version: string };
-      await route.fulfill({ response: r, json: { version: `${version}-said`, files: { ...files, "frame.js": "/_erga/frame-said.js" } } });
+      const body = (await r.json()) as { files: Record<string, string>; version: string; wire: number };
+      const files = { ...body.files, "frame.js": "/_erga/frame-said.js" };
+      await route.fulfill({ response: r, json: { ...body, version: `${body.version}-said`, files, wire: body.wire + wire } });
     });
-    try {
-      // (A tab that loaded again for a release a moment ago waits before the next time: this one never did.)
-      await page.evaluate(`sessionStorage.removeItem("erga:live:reloads")`);
+    const release = async () => {
       const heard = page.waitForEvent("console", { predicate: (m) => /a new release/.test(m.text()), timeout: 10_000 });
       await page.evaluate(`ergaLive.check("every minute")`);
       await heard;
-      // Dictation: a word at a time, with no key. Before, the tab loaded again within a second.
+    };
+    try {
+      // (A tab that loaded again for a release a moment ago waits before the next time: this one never did.)
+      await page.evaluate(`sessionStorage.removeItem("erga:live:reloads")`);
+      await release();
+      // Dictation: a word at a time, with no key.
       let said = "";
       for (let i = 0, end = Date.now() + 1500; Date.now() < end; i++, await new Promise((r) => setTimeout(r, 150))) {
         await page.keyboard.insertText(` w${i}`).catch(() => {});
         said += ` w${i}`;
       }
-      const stopped = Date.now();
-      // It waits for the quiet moment, 2.5 s after the last word (client/live/live.ts, QUIET_MS), as after a key.
-      expect(reloadedAt, "the tab does not load again while the person dictates").toBe(0);
+      // The person is here, the tab is shown: past the quiet moment (2.5 s after the last word), it stays.
+      await expect.poll(() => ed.textOf("h1")).toContain(said.trim());
+      for (const end = Date.now() + 3000; Date.now() < end; await new Promise((r) => setTimeout(r, 100)))
+        expect(reloadedAt, "a shown tab does not load again for a release its code can work with").toBe(0);
+      // The server's code can no longer talk to the page's: it loads again at once, the person being quiet.
+      wire = 1;
+      await release();
       await expect.poll(() => reloadedAt, { timeout: 15_000 }).toBeGreaterThan(0);
-      expect(reloadedAt - stopped, "the tab loads again at the quiet moment after the last word").toBeGreaterThan(2000);
       await ed.loaded();
+      await expect
+        .poll(
+          () =>
+            page
+              .locator(".erga-live-note")
+              .textContent({ timeout: 100 })
+              .catch(() => ""),
+          {
+            message: "the page says why it loaded again",
+            interval: 50,
+          }
+        )
+        .toBe("Erga was updated");
       await expect.poll(() => ed.disk(), { timeout: DISK_MS }).toContain(`${title}${said}</h1>`);
     } finally {
       page.off("request", reloaded);

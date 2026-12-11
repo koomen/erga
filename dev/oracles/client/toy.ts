@@ -28,9 +28,12 @@ import type { Unsaved, UnsavedEffect, UnsavedEvent } from "../../../shared/brows
 // --- 1. Release check & reload (client/live/release-state.ts) ---
 
 export const TOY_MIN_GAP_MS = 3000;
-const TOY_STRONG = new Set(["a request failed", "reconnected"]);
+/** The server refused the page's call (400, 404 from an API): stronger than any other reason. */
+const TOY_REFUSED = "the server refused a request";
+const TOY_STRONG = new Set(["a request failed", "reconnected", TOY_REFUSED]);
 export const toyIsStrong = (why: string) => TOY_STRONG.has(why);
-const toyStronger = (have: string | null, why: string) => (have == null || (toyIsStrong(why) && !toyIsStrong(have)) ? why : have);
+const toyRank = (why: string) => (why == TOY_REFUSED ? 2 : toyIsStrong(why) ? 1 : 0);
+const toyStronger = (have: string | null, why: string) => (have == null || toyRank(why) > toyRank(have) ? why : have);
 
 export const TOY_CHECK_START: CheckState = { at: "idle", last: 0, failures: 0 };
 
@@ -61,8 +64,18 @@ export function toyCheckStep(s: CheckState, e: CheckEvent, gapMs = TOY_MIN_GAP_M
 }
 
 export function toyReloadStep(s: ReloadState, e: ReloadEvent): { state: ReloadState; effects: ReloadEffect[] } {
-  if (e.type === "stale")
-    return s === "current" ? { state: "delay", effects: [{ do: "wait", ms: Math.max(0, e.delay) }] } : { state: s, effects: [] };
+  const away = (a: { hidden: boolean; idle: number }) => a.hidden || a.idle >= 600_000;
+  if (e.type === "stale") {
+    if (s === "current" || (s === "waiting" && e.urgent))
+      return e.urgent || away(e)
+        ? { state: "delay", effects: [{ do: "wait", ms: Math.max(0, e.delay) }] }
+        : { state: "waiting", effects: [{ do: "look", ms: Math.max(30_000, e.delay) }] };
+    return { state: s, effects: [] };
+  }
+  if (e.type === "look") {
+    if (s !== "waiting") return { state: s, effects: [] };
+    return away(e) ? { state: "delay", effects: [{ do: "wait", ms: 0 }] } : { state: "waiting", effects: [{ do: "look", ms: 30_000 }] };
+  }
   if (e.type === "timer") {
     if (s !== "delay" && s !== "quiet") return { state: s, effects: [] };
     return e.blocked ? { state: "quiet", effects: [{ do: "wait", ms: 400 }] } : { state: "calm", effects: [{ do: "whenIdle" }] };

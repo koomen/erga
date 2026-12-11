@@ -4,7 +4,7 @@ import { treeFiles } from "./tree-files";
 import type { DocName, Hello } from "../../contracts/http/document";
 import { pageAddress, pageUrl, slugify } from "../../document/model/pages";
 import { keepWrite } from "../../shared/browser/offline";
-import { live } from "../live/client";
+import { importMissed } from "../live/client";
 import { runTool } from "../common/tools";
 import type { mountTree, TreeHandle } from "../pages/pages-tree";
 import { BASE, $, type Shell } from "./shell";
@@ -235,10 +235,10 @@ export function mountNaming(shell: Shell) {
   const loadTree = () =>
     (treeScript ??= import("../pages/pages-tree").then(
       (m): TreeModule => m,
-      () => {
+      (e) => {
         treeScript = null;
         // (A chunk that isn't there any more is a new release: the page asks the server, and reloads: live.ts.)
-        live((l) => l.check("a request failed"));
+        importMissed("the pages' script didn't load", e);
         throw new Error("Couldn't load the pages: check your connection and try again.");
       }
     ));

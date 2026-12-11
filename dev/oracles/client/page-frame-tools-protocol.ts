@@ -1,7 +1,9 @@
 // Oracle for client/shell/page-frame.ts, at the boundary between the shell and the page's frame on another origin
 // (`client.shell.page-frame-boundary`): origin and source filtering, the non-edit guard, about:blank post() safety,
 // the MessageChannel port's life and cleanup, the erga-nav/erga-hello trap, PAGE_KEY alert isolation, the reload-loop
-// breaker, pointer scaling, mod-key tracking, load() encoding, and dispose().
+// breaker, pointer scaling, mod-key tracking, load() encoding, dispose(), and the person's activity in the page holding a
+// release's reload (live.ts's activity(): a key, an edit with no key as dictation, reading; not a focus). That last
+// holds the dictation fix of 2026-12-11, which no fast test held before (projects/merger/report.md, R1 and R2).
 // Imported by dev/oracles/client/editor-socket-laws.ts.
 
 import { Schema } from "effect";
@@ -148,6 +150,7 @@ function runPageFrameScenario(scenario: FrameScenario): string[] {
   const winObj: Record<string, unknown> = {
     addEventListener: winHub.addEventListener.bind(winHub),
     ergaFrames: undefined,
+    ergaLive: { activity: () => log.hold.push(1) },
   };
   (globalThis as Record<string, unknown>).window = winObj;
   (globalThis as Record<string, unknown>).document = { addEventListener: docHub.addEventListener.bind(docHub) };
@@ -162,6 +165,7 @@ function runPageFrameScenario(scenario: FrameScenario): string[] {
     press: [],
     pointer: [],
     activity: [],
+    hold: [],
     context: [],
     pressed: [],
     open: [],
@@ -388,6 +392,8 @@ function runPageFrameScenario(scenario: FrameScenario): string[] {
     deliver({ type: "erga-pointer", x: 5, y: 7, tap: false }); // left=100+5*2=110, top=50+7*2=64
     deliver({ type: "erga-activity", kind: "key", keys: { key: "a", metaKey: false, ctrlKey: false, shiftKey: false, altKey: false } });
     deliver({ type: "erga-activity", kind: "focus" });
+    deliver({ type: "erga-activity", kind: "edit" });
+    deliver({ type: "erga-activity", kind: "read" });
     deliver({
       type: "erga-context",
       path: "index.html",
@@ -408,6 +414,7 @@ function runPageFrameScenario(scenario: FrameScenario): string[] {
         log.uploadAct,
         log.pointer,
         log.activity,
+        log.hold.length,
         log.pressed.length,
         log.context.length,
         log.open,
@@ -420,7 +427,8 @@ function runPageFrameScenario(scenario: FrameScenario): string[] {
         1,
         [["a.txt", "cancel"]],
         [[110, 64]],
-        ["key", "focus"],
+        ["key", "hide"],
+        3,
         2,
         1,
         ["other.html"],
@@ -543,7 +551,7 @@ defineOracle<{ scenario: FrameScenario }, { scenario: FrameScenario }, null>({
   law: {
     id: "client.shell.page-frame-boundary.law",
     statement:
-      "mountPageFrame enforces strict frame source/origin checks, blocks editor-only messages when inactive, refuses posting to about:blank and cleans up MessageChannels on failed send, preserves roomPort across erga-nav->erga-hello in standby, isolates page alerts under page/, breaks reload loops, and removes all listeners on dispose().",
+      "mountPageFrame enforces strict frame source/origin checks, blocks editor-only messages when inactive, refuses posting to about:blank and cleans up MessageChannels on failed send, preserves roomPort across erga-nav->erga-hello in standby, isolates page alerts under page/, breaks reload loops, removes all listeners on dispose(), and tells live.ts of the person's key, edit with no key, or reading in the page (a release's reload waits), not of a focus.",
     authority: "client/shell/page-frame.ts",
   },
   histories: {

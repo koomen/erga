@@ -414,18 +414,7 @@ const TITLE_NOT_SAVED = {
     onContext: (path, context) => {
       shell.latestContext = { path, context };
     },
-    onActivity: (kind) => {
-      // (An edit with no key is still the person's: dictation, a paste from the menu, a drop. A release waits for it.)
-      if (kind == "edit") {
-        live((l) => l.activity());
-        shell.chrome.hideChrome();
-        return;
-      }
-      if (kind == "key") {
-        live((l) => l.activity());
-        shell.chrome.keyPressed();
-      }
-    },
+    onActivity: (chrome) => (chrome == "key" ? shell.chrome.keyPressed() : shell.chrome.hideChrome()),
     onOpen: (path) => openPage(path),
     onNav: (path) => {
       const next = pageForNav(editing(), pagePath, path, shell.info.path);

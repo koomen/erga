@@ -36,6 +36,7 @@ import { handPortToWorker, watchParentFetchPort } from "./parent-fetch";
 import { watchPageEdges } from "./page-edges";
 import { keepScrollBack } from "./scroll-back";
 import { watchPageHead } from "./page-head";
+import { tellReading } from "./reading";
 
 /** The page's canvas, as it goes to the viewer (client/viewer/band.ts draws it). */
 type Canvas = {
@@ -150,6 +151,7 @@ export default function reader(C: ReaderConfig): void {
     true
   );
   addEventListener("focus", () => editing() && tell({ type: "erga-activity", kind: "focus" }), true);
+  tellReading(window, () => tell({ type: "erga-activity", kind: "read" }));
   const zoomedSaid = () => (window.__ergaReader?.zoomed ?? null) as Zoomed | null;
   const pinched = () => zoomedSaid()?.pinched === true;
   catchZoomGestures(
