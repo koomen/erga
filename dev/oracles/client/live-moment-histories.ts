@@ -8,6 +8,7 @@ import { loadLive } from "./live-asks-histories.ts";
 import { MISS_MS } from "../../../client/live/release-state.ts";
 import {
   A_MOMENT,
+  AS_ME,
   GONE,
   heardOnTheWayDown,
   NOT_THERE,
@@ -44,7 +45,8 @@ export const MomentSchema = Schema.Struct({
    * server); or an API isn't there (404), also when the page asks again a while later (MISS_MS), or only for a moment (a
    * server that starts again), or for a moment and then another one isn't for good (a second 404 after the first was
    * asked again), or it isn't, and the page's second ask has no answer, or a change's isn't (a POST: the page never
-   * sends a change again, and asks for the release instead, which is there); or a request of the page's had no answer (offline, or a server gone); or one of the editor's files didn't
+   * sends a change again, and asks for the release instead, which is there), or one there only for the person signed
+   * in (the page asks again as the person: with their cookies); or a request of the page's had no answer (offline, or a server gone); or one of the editor's files didn't
    * load (its code can't run); or the page says one didn't, and the tab finds it (the page's word: no reason).
    */
   ask: Schema.Literals([
@@ -56,6 +58,7 @@ export const MomentSchema = Schema.Struct({
     "an API isn't there for a moment, then another not at all",
     "an API isn't there, then no answer",
     "a change's API isn't there",
+    "an API isn't there for a moment, and never for a stranger",
     "no answer",
     "a file didn't load",
     "the page says a present file didn't load",
@@ -275,13 +278,15 @@ export async function momentDrive(h: Moment): Promise<ReturnType<typeof momentMo
             ? SILENT
             : h.ask == "an API isn't there"
               ? NOT_THERE
-              : h.ask == "a change's API isn't there"
-                ? new Request(`https://app.example.com${NOT_THERE}`, { method: "POST" })
-                : h.ask == "an API isn't there, then no answer"
-                  ? THEN_OFFLINE
-                  : h.ask == "an API isn't there for a moment" || h.ask == "an API isn't there for a moment, then another not at all"
-                    ? A_MOMENT
-                    : REFUSES
+              : h.ask == "an API isn't there for a moment, and never for a stranger"
+                ? AS_ME
+                : h.ask == "a change's API isn't there"
+                  ? new Request(`https://app.example.com${NOT_THERE}`, { method: "POST" })
+                  : h.ask == "an API isn't there, then no answer"
+                    ? THEN_OFFLINE
+                    : h.ask == "an API isn't there for a moment" || h.ask == "an API isn't there for a moment, then another not at all"
+                      ? A_MOMENT
+                      : REFUSES
       ).catch(() => null);
     await env.flushMicrotasks(20);
     await env.advance(0);
@@ -346,6 +351,13 @@ export const momentFixed = named<Moment>("moment", [
     moment([], { wire: "same", ask: "an API isn't there for a moment, then another not at all" }),
   ],
   ["a-change-s-api-not-there-is-not-sent-again", HELD, moment([], { wire: "same", ask: "a change's API isn't there" })],
+  // (The merger's E13, 2026-12-11: the ask again made without the person's cookies took an address that answers a
+  // stranger 404 as refused after a single 404.)
+  [
+    "an-api-there-for-the-person-is-asked-again-as-the-person",
+    HELD,
+    moment([], { wire: "same", ask: "an API isn't there for a moment, and never for a stranger" }),
+  ],
   ["an-api-not-there-then-no-answer-waits-while-shown", HELD, moment([], { wire: "same", ask: "an API isn't there, then no answer" })],
   [
     "an-api-not-there-for-a-moment-the-edit-meanwhile-is-sent",

@@ -23,12 +23,14 @@ export const GONE = "/api/gone";
 export const SILENT = "/api/silent";
 /**
  * An API that refuses the page's call (400); one that's gone (404, again when asked later); one gone a moment (404,
- * then there); one gone, and then no answer at all (offline).
+ * then there); one gone, and then no answer at all (offline); one gone a moment, and then there only for the person
+ * signed in (an asker without their cookies gets 404).
  */
 export const REFUSES = "/api/refuses";
 export const NOT_THERE = "/api/not-there";
 export const A_MOMENT = "/api/gone-a-moment";
 export const THEN_OFFLINE = "/api/then-offline";
+export const AS_ME = "/api/as-me";
 /** A file of Erga's that is there (the page may say it didn't load). */
 export const THERE = "https://pages.example.com/_erga/chunk-22222222.js";
 /** The page learns that its code is stale this long after it loaded. */
@@ -57,7 +59,7 @@ export const withPage = <T>(
       withIdle: opts.idle ?? false,
       preQueue: opts.early,
       // (The page's own requests: an API that is gone a moment (a deploy's restart), or one that refuses its call.)
-      fetchImpl: async (input) => {
+      fetchImpl: async (input, init) => {
         // (A change is a Request; the page may ask again by the whole address: the path is what it asks for.)
         const u = input instanceof Request ? input.url : String(input);
         const at = u.startsWith("https://app.example.com/") ? new URL(u).pathname : u;
@@ -69,7 +71,10 @@ export const withPage = <T>(
               ? new Response("", { status: 400 })
               : at == THEN_OFFLINE && !first(THEN_OFFLINE)
                 ? Promise.reject(new TypeError("Failed to fetch"))
-                : at == NOT_THERE || at == THEN_OFFLINE || (at == A_MOMENT && first(A_MOMENT))
+                : (at == AS_ME && (first(AS_ME) || init?.credentials == "omit")) ||
+                    at == NOT_THERE ||
+                    at == THEN_OFFLINE ||
+                    (at == A_MOMENT && first(A_MOMENT))
                   ? new Response("", { status: 404 })
                   : at == THERE
                     ? new Response("", { status: 200 })
