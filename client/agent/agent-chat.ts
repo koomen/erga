@@ -70,16 +70,33 @@ export interface ChatOptions {
   imageAlt?: string;
 }
 
+/**
+ * A place in the log: at its end (`bottom`), or the row at the log's top (its key: data-row, `row`) and the px of it
+ * above the log's top (`off`). A long thread has only the rows near the view in the page (transcript-window.ts), so a
+ * place in px is no place in another page's log, nor in this one after the thread is drawn again.
+ */
+export interface Place {
+  row: string | null;
+  off: number;
+  bottom: boolean;
+}
+
+/** The end of the log. */
+export const END: Place = { row: null, off: 0, bottom: true };
+
 export interface Chat {
   /** The transcript as drawn. */
   readonly log: Log;
   /**
-   * Draws the whole log again (a tab that just loaded, a reset), at the bottom; a log already drawn the same (as the
-   * tab's last page left it) stays as it is, at its scroll place.
+   * Draws the whole log again (a tab that just loaded, a reset): at `at` (another thread's place, as it was left: kept()),
+   * else at its place (the end, or the row read back to). A log already drawn the same (as the tab's last page left it)
+   * stays as it is, at its scroll place. A row that isn't in the log is the end.
    */
-  render(): void;
-  /** The transcript's markup as drawn, without the messages on their way. */
+  render(at?: Place): void;
+  /** The transcript's markup as drawn (the rows around the place: at most DRAWN_MAX_ROWS), without the messages on their way. */
   drawn(): string;
+  /** The place as the person left it: at the end (following), or the row read back to, as the last scroll left it. */
+  kept(): Place;
   /** One event from the agent's host: the transcript and the log follow it. */
   apply(ev: LogEvent): void;
   /** Follow the output (on), or stop (reading back). */
@@ -255,15 +272,53 @@ export function chat(opts: ChatOptions): Chat {
     return el;
   }
 
+  /** A row's element, with its key (data-row): a place is a row (Place). */
   function renderRow(row: RowSpec): HTMLElement {
-    if (row.kind == "day") return Object.assign(document.createElement("div"), { className: "msg-day", textContent: row.text });
-    if (row.kind == "worked") {
-      const b = Object.assign(document.createElement("button"), { type: "button", className: "msg-worked", textContent: row.text });
-      b.dataset.from = String(row.from);
-      b.setAttribute("aria-expanded", String(row.open));
-      return b;
+    let el: HTMLElement;
+    if (row.kind == "day") el = Object.assign(document.createElement("div"), { className: "msg-day", textContent: row.text });
+    else if (row.kind == "worked") {
+      el = Object.assign(document.createElement("button"), { type: "button", className: "msg-worked", textContent: row.text });
+      el.dataset.from = String(row.from);
+      el.setAttribute("aria-expanded", String(row.open));
+    } else el = renderItem(log.items[row.index], row.index, row.as);
+    el.dataset.row = row.key;
+    return el;
+  }
+
+  /** The row at the log's top now, and the px of it above the log's top. */
+  function place(): { row: string | null; off: number } {
+    const top = logEl.getBoundingClientRect().top;
+    for (const el of logEl.children as HTMLCollectionOf<HTMLElement>) {
+      const r = el.getBoundingClientRect();
+      if (el.dataset.row && r.bottom > top) return { row: el.dataset.row, off: top - r.top };
     }
-    return renderItem(log.items[row.index], row.index, row.as);
+    return { row: null, off: 0 };
+  }
+
+  /**
+   * The place at the log's last scroll, or as backAt put it (a page on its way out may have its log drawn otherwise); at
+   * first, the place the tab's last page left (data-back: client/inline/agent-toggle.ts).
+   */
+  let seen: { row: string | null; off: number } | null = logEl.dataset.back ? JSON.parse(logEl.dataset.back) : null;
+
+  /**
+   * The log at `at` again, the row at the log's top as far above it, if the log has that row: the place a person read
+   * back to, from the tab's copy (a long thread's copy has only rows near it), the log drawn before, or the thread before
+   * another (a connected agent's bridge that comes back shows a thread of its own first). Pete's, 11 December: kept in
+   * px, a place in a long thread came back near the thread's top.
+   */
+  function backAt(at: { row: string | null; off: number }): boolean {
+    const i = at.row == null ? -1 : rows.findIndex((r) => r.key == at.row);
+    if (i < 0) return false;
+    if (win.virtualized) {
+      setScrollTop(Math.round(metrics.offsets[i] + at.off));
+      reconcile(false, true);
+    }
+    const row = mounted.get(rows[i].key);
+    if (!row) return false;
+    setScrollTop(logEl.scrollTop + row.getBoundingClientRect().top - logEl.getBoundingClientRect().top + at.off);
+    seen = at;
+    return true;
   }
 
   function updateRowInPlace(el: HTMLElement, row: RowSpec): HTMLElement {
@@ -386,7 +441,10 @@ export function chat(opts: ChatOptions): Chat {
       const programmatic = pendingProgTop != null && Math.abs(top - pendingProgTop) <= 1;
       pendingProgTop = null;
       dispatchFollow({ t: "scroll", scrollTop: top, dist, atBottom: dist <= BOTTOM_PX, atTail: atTail(), programmatic });
-      if (win.virtualized && !scrollFrame) {
+      if (logEl.children.length) seen = place();
+      // (Not for a scroll of our own: a window's anchor puts the log back a few px, and that scroll's window again
+      // could take the row above out, put it back, and so on, every frame.)
+      if (win.virtualized && !scrollFrame && !programmatic) {
         scrollFrame = requestAnimationFrame(() => {
           scrollFrame = 0;
           reconcile(false, true);
@@ -398,6 +456,7 @@ export function chat(opts: ChatOptions): Chat {
 
   let prevH = logEl.clientHeight;
   let prevW = logEl.clientWidth;
+  let prevWinH = innerHeight;
   new ResizeObserver(() => {
     const h = logEl.clientHeight;
     const w = logEl.clientWidth;
@@ -411,8 +470,11 @@ export function chat(opts: ChatOptions): Chat {
         metrics = computeOffsets(rows, log.items, heights);
       }
     }
+    // A window that gets shorter (a phone's keyboard) keeps the log's last line in view; a line under the log (the
+    // bridge gone) takes no line read back to out of it.
     if (isFollowing()) pin();
-    else if (prevH > 0 && h < prevH) setScrollTop(logEl.scrollTop + (prevH - h));
+    else if (prevH > 0 && h < prevH && innerHeight < prevWinH) setScrollTop(logEl.scrollTop + (prevH - h));
+    prevWinH = innerHeight;
     if (win.virtualized && (Math.abs(h - prevH) > 40 || widthChanged)) reconcile();
     prevH = h;
     prevW = w;
@@ -602,7 +664,7 @@ export function chat(opts: ChatOptions): Chat {
     }
   }
 
-  function render() {
+  function render(to?: Place) {
     later.clear();
     awaited = false;
     open.clear();
@@ -611,6 +673,12 @@ export function chat(opts: ChatOptions): Chat {
     cache.clear();
     heights.clear();
     tail = -1;
+    // The place to keep: the one given, else this log's.
+    if (to) {
+      followState = { mode: to.bottom ? "following" : "reading", lastTop: logEl.scrollTop, leaving: false };
+      seen = null;
+    }
+    const at = isFollowing() ? null : (to ?? seen ?? place());
     rebuildPlan();
     for (const it of log.items) if (it.kind == "user" && it.id) step(it.id, { t: "echo" });
 
@@ -638,12 +706,11 @@ export function chat(opts: ChatOptions): Chat {
       settle();
       logEl.append(...built, ...[...sends.values()].map((m) => m.el));
       mark();
-      follow(true);
+      if (!at || !backAt(at)) follow(true);
       return;
     }
 
     // Long transcript: mount only the active viewport window.
-    const savedScrollTop = logEl.scrollTop;
     logEl.textContent = "";
     win = { start: 0, end: 0, topPad: 0, bottomPad: 0, virtualized: rows.length > WINDOW_THRESHOLD };
     if (isFollowing()) {
@@ -652,8 +719,7 @@ export function chat(opts: ChatOptions): Chat {
       follow(true);
     } else {
       reconcile(true);
-      setScrollTop(Math.min(savedScrollTop, logEl.scrollHeight));
-      reconcile(false, true);
+      if (!at || !backAt(at)) follow(true);
       settle();
       mark();
     }
@@ -788,7 +854,10 @@ export function chat(opts: ChatOptions): Chat {
     if (later.size) drawLater();
     const mine = new Set<HTMLElement>([...mounted.values()]);
     const visible = ([...logEl.children] as HTMLElement[]).filter((el) => mine.has(el));
-    const slice = visible.length > DRAWN_MAX_ROWS ? visible.slice(-DRAWN_MAX_ROWS) : visible;
+    // The last rows, at the end; read back, the rows from the place on (the place must be in the copy).
+    const at = isFollowing() ? -1 : visible.findIndex((el) => el.dataset.row == (seen ?? place()).row);
+    const from = Math.max(0, at < 0 ? visible.length - DRAWN_MAX_ROWS : Math.min(at, visible.length - DRAWN_MAX_ROWS));
+    const slice = visible.slice(from, from + DRAWN_MAX_ROWS);
     return slice.map((el) => el.outerHTML).join("");
   };
 
@@ -802,6 +871,7 @@ export function chat(opts: ChatOptions): Chat {
     log,
     render,
     drawn,
+    kept: () => (isFollowing() ? END : { ...(seen ?? place()), bottom: false }),
     apply,
     follow,
     pin,

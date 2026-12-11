@@ -13,8 +13,10 @@
 
 /**
  * The panel as a page drew it: the conversation's markup, the width of its column of times (the log's --time-w: the
- * lines wrap by it), the model, and the scroll place. Only `person`'s, and only for a page of the same thread (`doc`:
- * the document's id; null: a page outside a document).
+ * lines wrap by it), the model, and the scroll place: at the end (`bottom`), or the row at the log's top (its key,
+ * data-row: client/agent/agent-chat.ts) and the px of it above the log's top (a long thread has only the rows near the
+ * view in the page, so a place in px is no place in the next page's). Only `person`'s, and only for a page of the same
+ * thread (`doc`: the document's id; null: a page outside a document).
  */
 export interface Drawn {
   person: string;
@@ -23,7 +25,8 @@ export interface Drawn {
   times: string;
   model: string;
   thread?: string;
-  top: number;
+  row: string | null;
+  off: number;
   bottom: boolean;
 }
 

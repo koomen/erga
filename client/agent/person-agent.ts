@@ -18,7 +18,7 @@
 // runs in another thread goes on there, and this panel shows nothing of it. A thread follows the person from browser
 // to browser and sign-in to sign-in: the server keeps it. Built by client/build.ts to agent.js.
 
-import { chat } from "./agent-chat";
+import { chat, END, type Place } from "./agent-chat";
 import { classify, fileRefs, type Attachment } from "../../shared/attach";
 import { attachments } from "./attach-ui";
 import { canSend, type SendPath } from "./send-gate";
@@ -605,12 +605,19 @@ function sweepDrafts(options: readonly PickerOption[]) {
   for (const t of endedThreads(draftThreads(DRAFTS), activeThread ?? "", agents)) draft({ t: "ended", key: DRAFTS + t });
 }
 
-function swapLog(l: Log) {
+/** The log `l`, drawn: at `at` (another thread's place), else at the panel's place. */
+function swapLog(l: Log, at?: Place) {
   log.items = l.items;
   log.busy = l.busy;
   log.undoable = l.undoable;
-  talk.render();
+  talk.render(at);
 }
+
+/**
+ * Where each thread was read to on this page, as the panel left it for another. Back on it, there again: a connected
+ * agent's bridge that comes back (35 s to minutes after a restart) shows a thread of its own first, then the thread.
+ */
+const places = new Map<string, Place>();
 
 function updateThreadChrome(choice?: string | null, label?: string | null, disconnected = false) {
   const isLocal = isLocalChoiceId(choice);
@@ -632,6 +639,7 @@ function applyThreadState(
   const target = nextThread ?? activeThread ?? "embedded";
   const res = threadEventStep(activeThread, { t: "sync", thread: target });
   const switched = res.effect.action == "swap" && res.effect.switched;
+  if (switched && activeThread) places.set(activeThread, talk.kept());
   onThread(res.thread);
   if (switched) {
     blocked = IDLE_BLOCKED;
@@ -643,7 +651,7 @@ function applyThreadState(
   updateThreadChrome(choice, label, disconnected);
   if (nextLog) {
     if (switched) wasBusy = nextLog.busy;
-    swapLog(nextLog);
+    swapLog(nextLog, switched ? (res.thread && places.get(res.thread)) || END : undefined);
   }
 }
 
@@ -961,8 +969,7 @@ window.addEventListener("pagehide", () => {
       times: l.style.getPropertyValue("--time-w"),
       model: model.innerHTML,
       thread: activeThread ?? undefined,
-      top: l.scrollTop,
-      bottom: l.scrollHeight - l.scrollTop - l.clientHeight <= 8,
+      ...talk.kept(),
     },
   });
   if (save) savePanel({ drawn: save });

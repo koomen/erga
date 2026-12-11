@@ -186,24 +186,49 @@ export const paneOpen = (page: Page) =>
   page.evaluate(() => document.body.classList.contains("agent-open") && !document.getElementById("agent")!.inert);
 
 /**
- * A step of turn.e2e.ts: the document at `address` as someone reads it, its pane open, loaded again two times. The
- * pane shows the conversation's end; then, read back a little, that place.
+ * The log's place as a person sees it: the row at its top (its first words) and how far that row stands above the
+ * log's top edge; the rows in the page (only those near the view, in a long thread: transcript-window.ts); the px below.
+ */
+export const logPlace = (page: Page) =>
+  page.evaluate(() => {
+    const l = document.getElementById("agent-log")!,
+      top = l.getBoundingClientRect().top;
+    const row = ([...l.children] as HTMLElement[]).find(
+      (c) => !c.classList.contains("msg-spacer") && c.getBoundingClientRect().bottom > top + 1
+    );
+    return {
+      row: (row?.textContent ?? "").slice(0, 40),
+      above: row ? Math.round(top - row.getBoundingClientRect().top) : null,
+      below: Math.round(l.scrollHeight - l.scrollTop - l.clientHeight),
+    };
+  });
+
+/** The log at `place` (logPlace): the same row at its top, as far above it, to 1 px. */
+export async function atPlace(page: Page, place: { row: string; above: number | null }, why: string) {
+  const now = await logPlace(page);
+  expect(now.row, why).toBe(place.row);
+  expect(Math.abs((now.above ?? NaN) - (place.above ?? NaN)), `${why}: ${JSON.stringify(now)}`).toBeLessThanOrEqual(1);
+}
+
+/**
+ * A step of turn.e2e.ts: the document at `address` as someone reads it, its pane open, its thread long, loaded again:
+ * the pane shows the thread's end; read back, that place, the same row as high.
  *
- * The bug: someone who reads has the stylesheet from a script (client/inline/viewer-style.ts), so the pane was drawn as
+ * The bugs. Someone who reads has the stylesheet from a script (client/inline/viewer-style.ts), so the pane was drawn as
  * the last page left it before the stylesheet, where its log scrolls nowhere. The agent's script, which started after
  * the stylesheet, took the log's first line for the place the person had read back to. Here each load has that order.
+ * Then (Pete, 11 December, a connected agent's thread of hundreds of turns): a long thread has only the rows near the
+ * view in the page, and the tab's copy only 40 of them. The place read back to was kept in px, and taken as px of the
+ * copy, then of the whole thread: near its top.
  */
-export async function readerLoadsAgain(page: Page, address: string) {
+export async function readerLoadsAgain(tab: Page, address: string) {
+  // A page of its own: the journey's holds stay with its tab.
+  const page = await tab.context().newPage();
   // The stylesheet and the agent's script wait for the test (routes for the tab's life: tests/e2e/helpers/hold.ts).
   let sheet: Promise<void> | null = null,
     agent: Promise<void> | null = null;
   await page.route(/\/_erga\/style-[^/]*\.css/, async (route) => (await sheet, route.continue()));
   await page.route(/\/_erga\/person-agent-[^/]*\.js/, async (route) => (await agent, route.continue()));
-  const log = () =>
-    page.evaluate(() => {
-      const l = document.getElementById("agent-log")!;
-      return { n: l.children.length, top: Math.round(l.scrollTop), below: Math.round(l.scrollHeight - l.scrollTop - l.clientHeight) };
-    });
   /** The page loaded again: the pane drawn as it was left, then the stylesheet, then the agent's script. */
   const again = async () => {
     let styled = () => {},
@@ -218,29 +243,42 @@ export async function readerLoadsAgain(page: Page, address: string) {
     await until(() => has(`getComputedStyle(document.getElementById("agent-log")).overflowY == "auto"`), 5000, "the stylesheet is in");
     run();
     await agentOn(page);
+    // The thread loaded: the log has the rows near the view, and the room for the others (transcript-window.ts).
+    await until(() => has(`document.querySelector("#agent-log .msg-spacer")`), 5000, "the thread is loaded");
     await settle(page);
   };
   await page.goto(address);
   await page.keyboard.press("ControlOrMeta+j");
   await agentOn(page);
+  // A long thread: a turn that says something between each of its 90 calls.
+  const parts = Array.from({ length: 90 }, (_, i) => ({ text: `Part ${i} of the work.`, tool: "read", args: { path: "index.html" } }));
+  await say(page, script("A long one", [...parts, { text: "All of it done." }]));
+  await answered(page, "All of it done.");
   await settle(page);
-  const end = await log();
-  expect(end.top, "the conversation is longer than the pane").toBeGreaterThan(300);
+  const end = await logPlace(page);
   expect(end.below).toBe(0);
 
   await again();
-  await expect.poll(log).toEqual(end);
+  await expect.poll(() => logPlace(page)).toEqual(end);
 
-  // Read back a little: that place stays.
+  // Read back, a little and far: that place stays.
   const box = (await page.locator("#agent-log").boundingBox())!;
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-  await page.mouse.wheel(0, -300);
-  await until(async () => (await log()).below > 200, 2000, "the wheel scrolls the log up", log);
-  await settle(page);
-  const back = await log();
-  await again();
-  // (The pane's height may differ by a few pixels from load to load: only its place counts.)
-  expect(await log(), "where it was read back to, after a reload").toMatchObject({ n: back.n, top: back.top });
+  for (const turns of [1, 6]) {
+    const from = (await logPlace(page)).below;
+    for (let i = 0; i < turns; i++) await page.mouse.wheel(0, -400);
+    await until(
+      async () => (await logPlace(page)).below > from + turns * 300,
+      2000,
+      "the wheel scrolls the log up",
+      () => logPlace(page)
+    );
+    await settle(page);
+    const back = await logPlace(page);
+    await again();
+    await atPlace(page, back, "where it was read back to, after a reload");
+  }
+  await page.close();
 }
 
 /** The turn's line as the panel shows it: its text and its buttons; null while it is hidden. */

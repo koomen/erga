@@ -10,7 +10,7 @@ import type { ToBridge } from "../../../contracts/bridge/protocol";
 import { openEditor } from "../helpers/editor";
 import { expect, settle, until, type Server, type Tab } from "../helpers/fixtures";
 import { newToken } from "../helpers/new-token";
-import { answered, answers, paneOpen, say } from "./panel";
+import { answered, answers, atPlace, logPlace, paneOpen, say } from "./panel";
 
 /**
  * With them, the panel's menu from its first state to its last: Connected agents with no agent, Connect an agent (which
@@ -379,24 +379,29 @@ export async function runLocalBridgeChecks(tab: Tab, off: Server): Promise<void>
     // Attached live session: shows truthful name, offers Detach (never "Stop and disconnect") even while busy,
     // and mirrors terminal-typed turns (user bubble + tool + reply) straight into the document's pane.
     const attachedTold: string[] = [];
-    const attached = new ErgaBridgeClient({
-      origin: off.root,
-      id: "attach-e2e-cc",
-      agent: "claude-code",
-      label: "Claude Code (manager)",
-      version: "dev",
-      attached: true,
-      token: async () => token,
-      onMessage: (msg) => void attachedTold.push(msg.type),
-    });
-    try {
-      await attached.start();
-      attached.bind(docId, { label: "Claude Code (manager)", sessionId: "cc-live-e2e", attached: true });
+    /** The attached session's bridge, connected: `claude-code attach`. */
+    const attach = async () => {
+      const b = new ErgaBridgeClient({
+        origin: off.root,
+        id: "attach-e2e-cc",
+        agent: "claude-code",
+        label: "Claude Code (manager)",
+        version: "dev",
+        attached: true,
+        token: async () => token,
+        onMessage: (msg) => void attachedTold.push(msg.type),
+      });
+      await b.start();
+      b.bind(docId, { label: "Claude Code (manager)", sessionId: "cc-live-e2e", attached: true });
       await until(
         () => ed.eval<boolean>(`document.getElementById("agent-model").textContent == "Claude Code (manager)"`),
         5_000,
         "attached session in header"
       );
+      return b;
+    };
+    let attached = await attach();
+    try {
       await page.click("#agent-model-btn");
       expect(await menu()).toEqual([
         "Claude Code (manager)",
@@ -419,6 +424,42 @@ export async function runLocalBridgeChecks(tab: Tab, off: Server): Promise<void>
       expect(await ed.eval<string[]>(`[...document.querySelectorAll("#agent-log .msg-user")].map((e) => e.textContent)`)).toEqual([
         "Typed in terminal",
       ]);
+
+      // Pete's (11 December): the attached session's thread is long, read back. Its bridge goes (a restart), the page
+      // loads again, the bridge comes back (showing a thread of its own first): the same row at the log's top each time.
+      for (let k = 0; k < 50; k++) {
+        attached.sendEvent(docId, { t: "user", text: `Turn ${k}` });
+        attached.sendEvent(docId, { t: "text", delta: `Answer ${k}.\n\n${"More of it. ".repeat(1 + (k % 6))}` });
+        attached.turnDone(docId);
+      }
+      await until(
+        () => ed.eval<boolean>(`document.getElementById("agent-log").textContent.includes("Answer 49.")`),
+        5_000,
+        "the long thread"
+      );
+      await settle(page);
+      const log = (await page.locator("#agent-log").boundingBox())!;
+      await page.mouse.move(log.x + log.width / 2, log.y + log.height / 2);
+      for (let i = 0; i < 3; i++) await page.mouse.wheel(0, -400);
+      await until(
+        async () => (await logPlace(page)).below > 900,
+        2_000,
+        "the wheel scrolls the log up",
+        () => logPlace(page)
+      );
+      await settle(page);
+      // (The bridge's going shows its line under the log first: the log keeps its last line in view: agent-chat.ts.)
+      attached.stop();
+      await settle(page);
+      const back = await logPlace(page);
+      await page.reload({ waitUntil: "commit" });
+      await ed.loaded();
+      await until(() => ed.eval<boolean>(`!!document.querySelector("#agent-log .msg-spacer")`), 5_000, "the thread is loaded");
+      await settle(page);
+      await atPlace(page, back, "after a reload");
+      attached = await attach();
+      await settle(page);
+      await atPlace(page, back, "after the bridge is back");
 
       // Detach while busy happens in ONE press (never turns into red "Stop and disconnect").
       attached.sendEvent(docId, { t: "busy", busy: true });

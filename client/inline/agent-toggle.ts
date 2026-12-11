@@ -40,10 +40,15 @@ function drawAsLeft(kept: Drawn | null, doc: string | null) {
     log.style.setProperty("--time-w", kept.times);
     log.innerHTML = kept.log;
     model.innerHTML = kept.model;
-    // Read back there, it stays so: else the agent's script follows the output, wherever the log stands as it starts
-    // (client/agent/agent-chat.ts).
-    log.toggleAttribute("data-back", !kept.bottom);
-    const place = () => (log.scrollTop = kept.bottom ? log.scrollHeight : kept.top);
+    // Read back there, it stays so, at that row (data-back: the place, for the agent's script, client/agent/agent-chat.ts,
+    // as the copy's rows may yet wrap otherwise): else the agent's script follows the output.
+    if (kept.bottom) log.removeAttribute("data-back");
+    else log.dataset.back = JSON.stringify({ row: kept.row, off: kept.off });
+    // (A copy that has no such row: at the end, the latest.)
+    const place = () => {
+      const row = kept.bottom || kept.row == null ? null : log.querySelector(`[data-row="${kept.row}"]`);
+      log.scrollTop = row ? log.scrollTop + row.getBoundingClientRect().top - log.getBoundingClientRect().top + kept.off : log.scrollHeight;
+    };
     place();
     // Someone who reads has the stylesheet from a script (client/inline/viewer-style.ts), which this script does not
     // wait for. Before it the log scrolls nowhere, and would stay at its first line: its place again when the
