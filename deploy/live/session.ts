@@ -10,9 +10,13 @@ import {
   issuerLanding,
   maskCallbackUrl,
   maskLiveUrl,
+  longestPause,
   oldestWaiting,
+  type Pause,
+  pauseNote,
   STALL_PROBE_MS,
   stallNote,
+  TICK_MS,
   traceOf,
   watchCallback,
   watchPage,
@@ -99,10 +103,35 @@ async function probeStall(page: Page, url: string) {
 /** What a check's gotos had to do twice (gotoPage), for its line: one list per check, as checks run side by side. */
 const gotoNotes = new AsyncLocalStorage<string[]>();
 
-/** Runs one check's body; its line says which of its gotos was tried a second time. */
-export async function withGotoNotes(body: () => Promise<Ok>): Promise<Ok> {
+/** The run's own pauses: each tick of TICK_MS that came 250 ms or more late. */
+const pauses: Pause[] = [];
+let meter: ReturnType<typeof setInterval> | null = null;
+
+/** The longest pause of this run's event loop from `from` until now (the live row's maxPauseMs). */
+export function runPausedSince(from: number): number {
+  return longestPause(pauses, from, Date.now());
+}
+
+/** Starts the pause meter, once: a tick every TICK_MS; one that comes late says how long the run stood still. */
+export function meterPauses(): void {
+  if (meter) return;
+  let last = Date.now();
+  meter = setInterval(() => {
+    const now = Date.now();
+    if (now - last - TICK_MS >= 250) pauses.push({ at: now, ms: now - last - TICK_MS });
+    last = now;
+  }, TICK_MS);
+  meter.unref();
+}
+
+/** Runs one check's body; its line says which of its gotos was tried a second time, and how long the run stood still. */
+export async function withCheckNotes(body: () => Promise<Ok>): Promise<Ok> {
+  meterPauses();
   const notes: string[] = [];
+  const from = Date.now();
   const r = await gotoNotes.run(notes, body);
+  const paused = pauseNote(runPausedSince(from));
+  if (paused) notes.push(paused);
   return notes.length ? { ...r, note: [r.note, ...notes].filter(Boolean).join("; ") } : r;
 }
 

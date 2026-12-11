@@ -5,8 +5,10 @@ import {
   formatPageTrace,
   issuerLanding,
   liveConcurrency,
+  longestPause,
   maskLiveUrl,
   oldestWaiting,
+  pauseNote,
   removeToken,
   runPool,
   stallNote,
@@ -185,7 +187,7 @@ test("live page trace records main-doc status, pending nav, request failures, pa
 });
 
 test("a goto the browser aborts before any answer (Firefox's NS_ERROR_ABORT) is tried once more, and the check's line says so", async () => {
-  const { gotoPage, withGotoNotes } = await import("../../../../deploy/live/session.ts");
+  const { gotoPage, withCheckNotes } = await import("../../../../deploy/live/session.ts");
   const fakePage = (errors: string[]) => {
     const listeners = new Map<string, ((...a: unknown[]) => void)[]>();
     const main = {};
@@ -223,7 +225,7 @@ test("a goto the browser aborts before any answer (Firefox's NS_ERROR_ABORT) is 
   const url = "https://app.example.com/bob/doc?t=secret";
 
   const aborted = fakePage(["page.goto: NS_ERROR_ABORT"]);
-  const r = await withGotoNotes(async () => (await gotoPage(aborted.page, url), { ok: true, note: "frame ok" }));
+  const r = await withCheckNotes(async () => (await gotoPage(aborted.page, url), { ok: true, note: "frame ok" }));
   expect(aborted.gotos()).toBe(2);
   expect(r).toEqual({
     ok: true,
@@ -236,10 +238,10 @@ test("a goto the browser aborts before any answer (Firefox's NS_ERROR_ABORT) is 
   // The server answered, or another error: never tried again.
   for (const errors of [["answered"], ["page.goto: Timeout 30000ms exceeded"]]) {
     const once = fakePage(errors);
-    await expect(withGotoNotes(async () => (await gotoPage(once.page, url), { ok: true, note: "" }))).rejects.toThrow();
+    await expect(withCheckNotes(async () => (await gotoPage(once.page, url), { ok: true, note: "" }))).rejects.toThrow();
     expect(once.gotos()).toBe(1);
   }
-  expect(await withGotoNotes(async () => ({ ok: true, note: "fine" }))).toEqual({ ok: true, note: "fine" });
+  expect(await withCheckNotes(async () => ({ ok: true, note: "fine" }))).toEqual({ ok: true, note: "fine" });
 });
 
 // 2026-12-10 23:01Z and 2026-12-11 00:22Z: Firefox had no answer for 20-30 s; the Worker had answered in ms, or was
@@ -264,4 +266,20 @@ test("a stall's note says whose it was: the browser's, one connection's, or the 
   expect(stallNote({ name: "webkit", runner: null, browser: null })).toBe(
     "stall=server(the same address now: no answer in 5000ms from this runner; a fresh webkit context: no answer in 5000ms)"
   );
+});
+
+// 2026-12-10 23:01Z and 2026-12-11 00:22Z: the run of one server sent nothing for 8-16 s, all its browsers at once.
+// The run's own 250 ms tick measures how long its event loop stopped, and a check's line says so.
+test("a check's line says how long the run itself was paused while it ran", () => {
+  const pauses = [
+    { at: 10_000, ms: 300 },
+    { at: 30_000, ms: 16_200 },
+    { at: 60_000, ms: 2000 },
+  ];
+  expect(longestPause(pauses, 0, 12_000)).toBe(300);
+  expect(longestPause(pauses, 20_000, 25_000)).toBe(16_200);
+  expect(longestPause(pauses, 31_000, 50_000)).toBe(0);
+  expect(longestPause(pauses, 0, 70_000)).toBe(16_200);
+  expect(pauseNote(300)).toBe("");
+  expect(pauseNote(16_200)).toBe("run paused 16.2s");
 });

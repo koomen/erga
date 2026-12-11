@@ -131,6 +131,25 @@ export function stallNote(p: StallProbe): string {
   return `stall=${whose}(the same address now: ${said(p.runner)} from this runner; a fresh ${p.name} context: ${said(p.browser)})`;
 }
 
+/** How often the run's own tick comes when nothing stops it (session.ts, the pause meter). */
+export const TICK_MS = 250;
+
+/** A pause of the run's event loop: when its late tick came, and how late. */
+export interface Pause {
+  at: number;
+  ms: number;
+}
+
+/** The longest pause of the run's event loop that overlaps from..to (0: none). */
+export const longestPause = (pauses: readonly Pause[], from: number, to: number) =>
+  Math.max(0, ...pauses.filter((p) => p.at >= from && p.at - p.ms <= to).map((p) => p.ms));
+
+/**
+ * A check's words for a pause of the run itself (2026-12-10 23:01Z, 2026-12-11 00:22Z: one server's run sent nothing
+ * for 8-16 s, all its browsers at once, and its checks then read their pages as stalled). Under 1 s says nothing.
+ */
+export const pauseNote = (ms: number) => (ms >= 1000 ? `run paused ${(ms / 1000).toFixed(1)}s` : "");
+
 /** Tracks OAuth/ALB callback responses on `page` so sign-in and cold-link bail out immediately on 4xx/5xx. */
 export function watchCallback(page: Page, origin: string) {
   let answer: { status: number; ray: string; body: string } | null = null;

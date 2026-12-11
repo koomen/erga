@@ -51,8 +51,9 @@ import {
   short,
   signIn,
   tool,
+  runPausedSince,
   until,
-  withGotoNotes,
+  withCheckNotes,
   workerName,
   type Ok,
   type Run,
@@ -106,7 +107,7 @@ async function inBrowser(
     if (!only(id)) return;
     let r: Ok;
     try {
-      r = await withGotoNotes(body);
+      r = await withCheckNotes(body);
     } catch (e) {
       r = fail(short(e));
     }
@@ -396,7 +397,7 @@ async function once(
     if (!only(id)) return;
     let r: Ok;
     try {
-      r = await withGotoNotes(body);
+      r = await withCheckNotes(body);
     } catch (e) {
       r = fail(short(e));
     }
@@ -874,6 +875,7 @@ export async function liveChecks(host: string, o: { browsers: string[]; only: st
       failed,
       skipped,
       leakedTokens: run.tokens.length,
+      maxPauseMs: runPausedSince(t0),
       ok: failed + run.tokens.length == 0,
       failedChecks: run.report.rows.filter((r) => r.ok === false).map((r) => `${r.check}${r.browser ? ` (${r.browser})` : ""}`),
       load1m: load1mStart,
