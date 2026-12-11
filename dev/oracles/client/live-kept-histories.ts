@@ -3,6 +3,7 @@
 
 import { Schema } from "effect";
 import { mountLive } from "../../../client/live/live.ts";
+import { WIRE } from "../../../shared/assets.ts";
 import { RESTORE_KEY, type restored, type restoredFor, type Saved } from "../../../client/live/restore.ts";
 import { loadLive } from "./live-asks-histories.ts";
 import {
@@ -21,9 +22,18 @@ const RELOADS_AT = "erga:live:reloads";
 /** The page learns that its code is stale this long after it loaded. */
 const STALE_AT = 5000;
 
-/** A page that uses the main.js of the build `has`, and a server whose release names the main.js of `build()`. */
+/**
+ * A page that uses the main.js of the build `has`, and a server whose release names the main.js of `build()`. `wire`:
+ * whether the page's code can still work with that server's ("same"), or not, which reloads it while the person is here.
+ */
 const withPage = <T>(
-  opts: { has: string; build: () => string; idle?: boolean; early?: ((l: ReturnType<LiveHarness["api"]>) => void)[] },
+  opts: {
+    has: string;
+    build: () => string;
+    idle?: boolean;
+    wire?: "same" | "another";
+    early?: ((l: ReturnType<LiveHarness["api"]>) => void)[];
+  },
   fn: (env: LiveHarness) => Promise<T>
 ): Promise<T> =>
   withLiveEnv(
@@ -32,7 +42,12 @@ const withPage = <T>(
       pollMs: 600_000,
       withIdle: opts.idle ?? false,
       preQueue: opts.early,
-      fetchImpl: async () => jsonRes({ version: "v1", files: { "main.js": `/_erga/main-${opts.build()}.js` } }),
+      fetchImpl: async () =>
+        jsonRes({
+          version: "v1",
+          wire: (opts.wire ?? "another") == "same" ? WIRE : WIRE + 1,
+          files: { "main.js": `/_erga/main-${opts.build()}.js` },
+        }),
     },
     async (env) => {
       const script = env.doc.createElement("script");
@@ -58,6 +73,8 @@ export const MomentSchema = Schema.Struct({
   /** The reloads for a release that this tab made before (a deploy that rolls out answers from two versions). */
   recent: Schema.Literals(["none", "one", "two", "a quarter of an hour", "long ago", "many"]),
   hidden: Schema.Boolean,
+  /** The server's WIRE: the page's code can still work with it ("same": it waits until the person is away), or not. */
+  wire: Schema.Literals(["same", "another"]),
   /** The browser has no idle callback; or says at once that it is idle; or is busy, and says so after the longest wait. */
   idle: Schema.Literals(["no api", "at once", "busy"]),
   /** What the page holds for the server: nothing; sent; sent at the second try; a save that fails; one that never ends. */
@@ -92,7 +109,9 @@ const MOMENT_WATCH_MS = 60_000;
 const inOrder = (h: Moment) => [...h.does].sort((a, b) => a.at - b.at);
 
 /**
- * A stale page reloads at the first safe moment. It first waits out the delay of a tab that reloaded in the last quarter
+ * A stale page whose code can still work with the server's waits while the person is here: in a tab that is shown, with
+ * input in the last 10 minutes (the page counts from its load), there is no reload in the minute watched. A hidden one,
+ * or one whose code can't (another WIRE), reloads at the first safe moment. It first waits out the delay of a tab that reloaded in the last quarter
  * of an hour (20 s after the last of one, 40 s of two). Then it looks every 0.4 s: not while the person composes,
  * holds the pointer down, did anything in the last 2.5 s, or a script holds the page (a hidden tab is always free); then
  * once the browser is idle and the person still isn't busy; then once what the page holds is on the server (2 s
@@ -102,6 +121,7 @@ const inOrder = (h: Moment) => [...h.does].sort((a, b) => a.at - b.at);
 export function momentModel(h: Moment) {
   const does = inOrder(h);
   const ages: readonly number[] = AGES[h.recent];
+  if (!h.hidden && h.wire == "same") return { reloadAt: null, flushes: 0, reloads: ages.map((a) => -a) };
   const fresh = ages.filter((a) => a < 900_000);
   const delay = fresh.length ? Math.min(600_000, 10_000 * 2 ** fresh.length) - fresh[fresh.length - 1]! : 0;
   const idleMs = !h.hidden && h.idle == "busy" ? 1000 : 0;
@@ -162,7 +182,7 @@ function heardOnTheWayDown(): Map<string, Hears[]> {
 
 export async function momentDrive(h: Moment): Promise<ReturnType<typeof momentModel>> {
   let build = "11111111";
-  return await withPage({ has: build, build: () => build, idle: h.idle != "no api" }, async (env) => {
+  return await withPage({ has: build, build: () => build, idle: h.idle != "no api", wire: h.wire }, async (env) => {
     const g = globalThis as unknown as { requestIdleCallback?: unknown };
     const onTheWayDown = heardOnTheWayDown();
     if (h.idle != "no api") {
@@ -370,6 +390,8 @@ export function keptModel(h: Kept) {
   const focused = back && (h.focus == "the search field" || h.focus == "a button") && untouched(focusAt);
   return {
     reloads: h.leave == "a release" ? 1 : 0,
+    // After a release's reload the page that comes says so in one quiet line, for some seconds (none if the tab keeps nothing).
+    updated: { soon: h.leave == "a release" && h.storage != "none", end: false },
     fields,
     more: h.more == "absent" ? null : back ? h.more == "open" : h.more != "open",
     soon: { win: win(250), pane: pane(250) },
@@ -615,6 +637,8 @@ export async function keptDrive(h: Kept): Promise<Omit<ReturnType<typeof keptMod
       if (h.touch != "none") for (const fn of onTheWayDown.get(h.touch) ?? []) fn({ type: h.touch });
       await to(250);
       const soon = where();
+      const says = () => env.doc.body.children.some((c) => c.className == "erga-live-note" && c.textContent == "Erga was updated");
+      const updatedSoon = says();
       await to(300);
       arrive(["late"]);
       if (page.more) {
@@ -638,6 +662,7 @@ export async function keptDrive(h: Kept): Promise<Omit<ReturnType<typeof keptMod
       await to(9000);
       return {
         reloads: went.reloads,
+        updated: { soon: updatedSoon, end: says() },
         fields: page.fields.map((el, i) => {
           const at = el as { checked?: boolean; value?: string } | null;
           const tick = el instanceof FakeInputElement && TICKS.includes(el.type);
@@ -664,6 +689,7 @@ const moment = (does: Moment["does"], rest: Partial<Moment> = {}): Moment => ({
   kind: "moment",
   recent: "none",
   hidden: false,
+  wire: "another",
   idle: "no api",
   flush: "nothing",
   does,
@@ -678,6 +704,8 @@ const at = (t: Moment["does"][number]["at"], what: Moment["does"][number]["what"
 
 export const momentFixed = named<Moment>("moment", [
   ["nothing-in-the-way", WAITS, moment([])],
+  ["a-release-the-code-can-work-with-waits-while-the-tab-is-shown", HELD, moment([], { wire: "same" })],
+  ["a-release-the-code-can-work-with-goes-in-a-hidden-tab", WAITS, moment([at(-1000, "keydown")], { wire: "same", hidden: true })],
   ["waits-for-the-typing-to-end", WAITS, moment([at(-1000, "keydown")])],
   ["two-and-a-half-seconds-after-the-last-key", WAITS, moment([at(-2100, "keydown")])],
   ...(["input", "wheel", "touchmove", "keys in a frame"] as const).map((what): [string, string[], Moment] => [

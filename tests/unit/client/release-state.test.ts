@@ -5,6 +5,8 @@ import { expect, test } from "bun:test";
 import {
   CHECK_START,
   checkStep,
+  AWAY_MS,
+  LOOK_MS,
   reloadStep,
   type CheckEffect,
   type CheckEvent,
@@ -82,6 +84,8 @@ test("check: once the page reloads, nothing more is asked", () => {
   });
 });
 
+const here = { hidden: false, idle: 0 };
+
 function reload(s: ReloadState, ...events: ReloadEvent[]) {
   const effects: ReloadEffect[] = [];
   for (const e of events) {
@@ -95,8 +99,8 @@ function reload(s: ReloadState, ...events: ReloadEvent[]) {
 test("reload: stale, then quiet, idle and flushed: the page reloads one time", () => {
   const r = reload(
     "current",
-    { type: "stale", delay: -5 },
-    { type: "stale", delay: 0 },
+    { type: "stale", delay: -5, urgent: true, ...here },
+    { type: "stale", delay: 0, urgent: true, ...here },
     { type: "timer", blocked: false },
     { type: "idle", blocked: false },
     { type: "flushed", ok: true, blocked: false },
@@ -107,7 +111,12 @@ test("reload: stale, then quiet, idle and flushed: the page reloads one time", (
 });
 
 test("reload: while the person types it waits and looks again; a flush that can't go yet is tried later", () => {
-  const typing = reload("current", { type: "stale", delay: 20_000 }, { type: "timer", blocked: true }, { type: "timer", blocked: true });
+  const typing = reload(
+    "current",
+    { type: "stale", delay: 20_000, urgent: true, ...here },
+    { type: "timer", blocked: true },
+    { type: "timer", blocked: true }
+  );
   expect(typing.state).toBe("quiet");
   expect(typing.effects).toEqual([
     { do: "wait", ms: 20_000 },
@@ -120,4 +129,28 @@ test("reload: while the person types it waits and looks again; a flush that can'
     effects: [{ do: "wait", ms: 2000 }],
   });
   expect(reload("flushing", { type: "flushed", ok: true, blocked: true }).state).toBe("quiet");
+});
+
+test("reload: a release the page can work with waits while the person is here; hidden or away 10 minutes, it goes", () => {
+  const here = { hidden: false, idle: AWAY_MS - 1 };
+  const waits = reload(
+    "current",
+    { type: "stale", delay: 0, urgent: false, ...here },
+    { type: "look", ...here },
+    { type: "timer", blocked: false }
+  );
+  expect(waits).toEqual({
+    state: "waiting",
+    effects: [
+      { do: "look", ms: LOOK_MS },
+      { do: "look", ms: LOOK_MS },
+    ],
+  });
+  expect(reload("waiting", { type: "look", hidden: true, idle: 0 })).toEqual({ state: "delay", effects: [{ do: "wait", ms: 0 }] });
+  expect(reload("waiting", { type: "look", hidden: false, idle: AWAY_MS }).state).toBe("delay");
+  // Hidden already when it learns of the release: no wait for a look.
+  expect(reload("current", { type: "stale", delay: 0, urgent: false, hidden: true, idle: 0 }).state).toBe("delay");
+  // A release it can't work with goes at the first safe moment, also from waiting.
+  expect(reload("waiting", { type: "stale", delay: 0, urgent: true, ...here }).state).toBe("delay");
+  expect(reload("current", { type: "stale", delay: 0, urgent: true, ...here }).state).toBe("delay");
 });
