@@ -15,7 +15,7 @@
 import type { EditMode } from "../../contracts/page/mode";
 import { decodeFromPage, type PageContext, type PageUploadFile, type ToPage } from "../../contracts/page/messages";
 import type { Word } from "./editor-state";
-import { activityDoes, initial as initialReload, step as stepReload } from "./reload-state";
+import { activityDoes, initial as initialReload, type ReloadEvent, step as stepReload } from "./reload-state";
 import { live } from "../live/client";
 import { followMod, type Keys } from "../../shared/browser/app-keys";
 import type { Pressed } from "../../shared/feedback-context";
@@ -94,6 +94,18 @@ export function mountPageFrame(c: PageFrameConfig) {
   let out = false;
   /** Guard against an editor frame asking for erga-reload in a loop (reload-state.ts). */
   let reloads = initialReload;
+  function reloadDo(e: ReloadEvent, reason = "") {
+    const next = stepReload(reloads, e);
+    reloads = next.state;
+    for (const effect of next.effects)
+      if (effect == "reload") window.ergaFrames.reload("?erga-edit");
+      else if (effect == "stop") {
+        const tries = reloads.phase == "stopped" ? reloads.tries : 0;
+        console.error(`page editor: stopped reload loop on ${c.edit().path} after ${tries} reloads${reason ? ` (${reason})` : ""}`);
+        c.onReloadLoop(reason);
+        post({ type: "erga-reload-stop" });
+      } else post({ type: "erga-reload-stop" });
+  }
   /** Whether the current frame document has already been handed its Yjs relay MessagePort. */
   let roomPortSent = false;
   let roomPortByNav = false;
@@ -220,19 +232,10 @@ export function mountPageFrame(c: PageFrameConfig) {
     switch (m.type) {
       // The page's editor asks for the page made again from its files (page-runtime/room/frame.ts, reloadNow): with its view kept,
       // bounded by reload-state.ts so no mismatch can reload the frame forever.
-      case "erga-reload": {
-        const next = stepReload(reloads, { type: "reload", now: Date.now() });
-        reloads = next.state;
-        for (const effect of next.effects)
-          if (effect == "reload") window.ergaFrames.reload("?erga-edit");
-          else if (effect == "stop") {
-            const tries = reloads.phase == "stopped" ? reloads.tries : 0;
-            console.error(`page editor: stopped reload loop on ${c.edit().path} after ${tries} reloads${m.reason ? ` (${m.reason})` : ""}`);
-            c.onReloadLoop(m.reason);
-            post({ type: "erga-reload-stop" });
-          } else post({ type: "erga-reload-stop" });
+      // (A reload for a new version of its files, "render", is no retry: reload-state.ts counts those apart.)
+      case "erga-reload":
+        reloadDo({ type: "reload", now: Date.now(), news: m.reason == "render" }, m.reason);
         return;
-      }
       case "erga-key":
         c.onKey(m.keys);
         return;
@@ -265,6 +268,7 @@ export function mountPageFrame(c: PageFrameConfig) {
       case "erga-activity": {
         const does = activityDoes(m.kind);
         if (does.holds) live((l) => l.activity());
+        if (does.holds) reloads = stepReload(reloads, { type: "activity" }).state;
         if (does.chrome) c.onActivity(does.chrome);
         if (m.keys) c.onPressed(m.keys);
         return;

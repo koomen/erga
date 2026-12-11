@@ -8,7 +8,7 @@
 
 import { Schema } from "effect";
 import { type EditWord, mountPageFrame } from "../../../client/shell/page-frame.ts";
-import { MAX_RELOADS } from "../../../client/shell/reload-state.ts";
+import { MAX_RELOADS, MAX_RENDERS } from "../../../client/shell/reload-state.ts";
 import type { Word } from "../../../client/shell/editor-state.ts";
 import type { Keys } from "../../../shared/browser/app-keys.ts";
 import type { Event as AlertEvent } from "../../../shared/browser/alerts.ts";
@@ -505,6 +505,22 @@ function runPageFrameScenario(scenario: FrameScenario): string[] {
       [[`${ORIGIN}/files/folder/my%20page.html`], 1, reloadsBeforeAfterLoad + 1]
     );
 
+    // A reload for a new version ("render") is no retry, a retry is no new version, and the person's input in the page
+    // clears the count of new versions (reload-state.ts; the hunt's seed 9087, 2026-12-11).
+    const loops = () => log.reloadLoop.length;
+    pf.load("index.html");
+    const r0 = reloadedQueries.length;
+    for (let i = 0; i <= MAX_RELOADS; i++) deliver({ type: "erga-reload", reason: "render" });
+    checkEq(bad, "new-versions-are-no-retries", [reloadedQueries.length - r0, loops()], [MAX_RELOADS + 1, 2]);
+    for (let i = 0; i <= MAX_RELOADS; i++) deliver({ type: "erga-reload", reason: "digest" });
+    checkEq(bad, "retries-are-no-new-versions", [reloadedQueries.length - r0, loops()], [2 * MAX_RELOADS + 1, 3]);
+    pf.load("index.html");
+    const r1 = reloadedQueries.length;
+    for (let i = 0; i < MAX_RENDERS; i++) deliver({ type: "erga-reload", reason: "render" });
+    deliver({ type: "erga-activity", kind: "key", keys: { key: "b", metaKey: false, ctrlKey: false, shiftKey: false, altKey: false } });
+    deliver({ type: "erga-reload", reason: "render" });
+    checkEq(bad, "input-clears-the-count-of-new-versions", [reloadedQueries.length - r1, loops()], [MAX_RENDERS + 1, 3]);
+
     // setNotes, setCorners (dedup only when BOTH equal), uploads, uploadsOf, removeUpload
     const beforeAux = sentViaFrames.length;
     pf.setNotes(24);
@@ -566,7 +582,7 @@ defineOracle<{ scenario: FrameScenario }, { scenario: FrameScenario }, null>({
   law: {
     id: "client.shell.page-frame-boundary.law",
     statement:
-      "mountPageFrame enforces strict frame source/origin checks, blocks editor-only messages when inactive, answers the frame's erga-served with the page the shell served it at its path, refuses posting to about:blank and cleans up MessageChannels on failed send, preserves roomPort across erga-nav->erga-hello in standby, isolates page alerts under page/, breaks reload loops, removes all listeners on dispose(), and tells live.ts of the person's key, edit with no key, or reading in the page (a release's reload waits), not of a focus.",
+      "mountPageFrame enforces strict frame source/origin checks, blocks editor-only messages when inactive, answers the frame's erga-served with the page the shell served it at its path, refuses posting to about:blank and cleans up MessageChannels on failed send, preserves roomPort across erga-nav->erga-hello in standby, isolates page alerts under page/, breaks reload loops (a new version is no retry, and the person's input clears the count of those), removes all listeners on dispose(), and tells live.ts of the person's key, edit with no key, or reading in the page (a release's reload waits), not of a focus.",
     authority: "client/shell/page-frame.ts",
   },
   histories: {

@@ -3,6 +3,8 @@
 //   - client/shell/reload-state.ts
 //   - client/common/edit-phase.ts
 //   - client/common/comment-box-state.ts
+//
+// Survivors (reload-state.ts, 2026-12-11): none; gaps.ts plants 87 faults and all 87 are caught.
 
 import { Arbitrary, Schema } from "effect";
 import {
@@ -26,9 +28,11 @@ import {
   activityDoes,
   initial as reloadInitial,
   MAX_RELOADS,
+  MAX_RENDERS,
   pageForNav,
   RELOAD_WINDOW_MS,
   step as reloadStep,
+  type ReloadEffect,
   type ReloadEvent,
   type ReloadState,
 } from "../../../client/shell/reload-state.ts";
@@ -215,10 +219,11 @@ defineOracle({
 const ReloadHistorySchema = Schema.Struct({
   steps: Schema.Array(
     Schema.Struct({
-      dt: Schema.Literals([0, 1_000, RELOAD_WINDOW_MS - 1, RELOAD_WINDOW_MS, RELOAD_WINDOW_MS + 1_000]),
-      kind: Schema.Literals(["reload", "reset"]),
+      dt: Schema.Literals([0, 300, 500, 1_000, RELOAD_WINDOW_MS - 1, RELOAD_WINDOW_MS, RELOAD_WINDOW_MS + 1_000]),
+      /** The editor asks for a reload (a retry: its page doesn't match), or for a new version (news); the person's input. */
+      kind: Schema.Literals(["reload", "news", "activity", "reset"]),
     })
-  ).check(Schema.isMinLength(1), Schema.isMaxLength(12)),
+  ).check(Schema.isMinLength(1), Schema.isMaxLength(16)),
   navs: Schema.Array(
     Schema.Struct({
       editing: Schema.Boolean,
@@ -239,7 +244,7 @@ defineOracle({
   law: {
     id: "reload-loop-guard",
     statement:
-      "reload-state allows at most MAX_RELOADS retries inside RELOAD_WINDOW_MS before stopping once and refusing further asks until reset; pageForNav follows navigation only while editing; every input of the person in the page, a key or an edit with no key (dictation, a paste from the menu), and their reading (a scroll, the wheel, a touch), holds a release's reload of the tab, and a focus does not.",
+      "reload-state allows at most MAX_RELOADS retries inside RELOAD_WINDOW_MS before stopping once and refusing further asks until reset; a reload for a new version of the page's files is no retry: it goes at once, also right after another reload, and only more than MAX_RENDERS (10) of them in a row, each within RELOAD_WINDOW_MS of the reload before with no input of the person between (a page that writes its own file as it loads), stop it; the person's input clears that count and never the retries; pageForNav follows navigation only while editing; every input of the person in the page, a key or an edit with no key (dictation, a paste from the menu), and their reading (a scroll, the wheel, a touch), holds a release's reload of the tab, and a focus does not.",
     authority: "client/shell/reload-state.ts",
   },
   arbitrary: Arbitrary.schema(ReloadHistorySchema),
@@ -248,6 +253,32 @@ defineOracle({
     fixedSeeds: [0, 1],
     runs: 35,
     constructed: [
+      {
+        // (The hunt's seed 9087, 2026-12-11: an agent's third change in a row was refused. And a page that writes its
+        // own file as it loads: stopped after 10, and stays stopped for a new version. The person's input clears
+        // the count of new versions, never the retries.)
+        name: "news-at-once-and-a-self-writing-page",
+        enters: ["counting", "stopped", "refused", "reset"],
+        build: (): ReloadHistory => ({
+          steps: [
+            { dt: 0, kind: "reload" },
+            { dt: 300, kind: "news" },
+            { dt: 300, kind: "news" },
+            { dt: 0, kind: "activity" },
+            ...Array.from({ length: MAX_RENDERS + 1 }, () => ({ dt: 300, kind: "news" }) as const),
+            { dt: 300, kind: "news" },
+            { dt: 0, kind: "reset" },
+            { dt: 0, kind: "reload" },
+            { dt: 0, kind: "activity" },
+            { dt: 300, kind: "reload" },
+            { dt: 0, kind: "activity" },
+            { dt: 300, kind: "reload" },
+            { dt: RELOAD_WINDOW_MS, kind: "news" },
+          ],
+          navs: [{ editing: true, cur: "index.html", nav: "about.html", def: "index.html" }],
+          acts: ["key"],
+        }),
+      },
       {
         name: "burst-stop-refuse-and-reset",
         enters: ["counting", "window-reset", "stopped", "refused", "reset"],
@@ -272,33 +303,33 @@ defineOracle({
     ],
   },
   model: (h) => {
+    // The person's frame: a retry counts toward a burst; a new version goes at once, and only a run of them with no
+    // input between is a loop.
     let phase: "idle" | "counting" | "stopped" = "idle";
     let tries = 0;
-    let lastAt = 0;
+    let lastAt = Number.NEGATIVE_INFINITY;
+    let renders = 0;
     let now = 10_000;
-    const trace = h.steps.map((s) => {
+    const st = (): ReloadState => (phase === "idle" ? { phase, renders } : { phase, tries, lastAt, renders });
+    const trace: { state: ReloadState; effects: ReloadEffect[] }[] = [];
+    for (const s of h.steps) {
       now += s.dt;
-      if (s.kind === "reset") {
-        phase = "idle";
-        tries = 0;
-        return { state: { phase: "idle" } as ReloadState, effects: [] as string[] };
-      }
-      if (phase === "stopped") return { state: { phase: "stopped", tries, lastAt } as ReloadState, effects: ["refuse"] };
-      if (phase === "idle" || now - lastAt >= 15_000) {
-        phase = "counting";
-        tries = 1;
+      let effects: ReloadEffect[] = [];
+      if (s.kind === "reset") [phase, tries, lastAt, renders] = ["idle", 0, Number.NEGATIVE_INFINITY, 0];
+      else if (s.kind === "activity") renders = 0;
+      else if (phase === "stopped") effects = ["refuse"];
+      else {
+        const quiet = now - lastAt >= 15_000;
+        if (s.kind === "news") renders = quiet ? 1 : renders + 1;
+        tries = s.kind === "news" ? (renders > 10 ? 10 : 0) : quiet ? 1 : tries + 1;
+        const loop = s.kind === "news" ? renders > 10 : tries > 2;
+        if (loop && s.kind === "reload") tries = 2;
+        phase = loop ? "stopped" : "counting";
         lastAt = now;
-        return { state: { phase: "counting", tries, lastAt } as ReloadState, effects: ["reload"] };
+        effects = [loop ? "stop" : "reload"];
       }
-      if (tries < 2) {
-        tries += 1;
-        lastAt = now;
-        return { state: { phase: "counting", tries, lastAt } as ReloadState, effects: ["reload"] };
-      }
-      phase = "stopped";
-      lastAt = now;
-      return { state: { phase: "stopped", tries, lastAt } as ReloadState, effects: ["stop"] };
-    });
+      trace.push({ state: st(), effects });
+    }
     const navs = h.navs.map((n) => {
       if (!n.editing) return { path: n.cur, changed: false };
       const path = n.nav || n.def;
@@ -308,7 +339,7 @@ defineOracle({
     const acts = h.acts.map((k) =>
       k === "focus" ? { holds: false, chrome: null } : { holds: true, chrome: k === "key" ? "key" : k === "edit" ? "hide" : null }
     );
-    return { max: 2, win: 15_000, trace, navs, acts };
+    return { max: 2, win: 15_000, renders: 10, trace, navs, acts };
   },
   targets: [
     {
@@ -317,20 +348,25 @@ defineOracle({
       drive: (h, observe) => {
         let s = reloadInitial;
         let now = 10_000;
-        const trace = h.steps.map((step) => {
-          now += step.dt;
+        const trace: { state: ReloadState; effects: ReloadEffect[] }[] = [];
+        const send = (ev: ReloadEvent) => {
           const prev = s;
-          const ev: ReloadEvent = step.kind === "reset" ? { type: "reset" } : { type: "reload", now };
           const r = reloadStep(s, ev);
           s = r.state;
-          if (s.phase === "counting" && prev.phase === "counting" && s.tries === 1) observe("reach", "window-reset");
+          if (s.phase === "counting" && prev.phase === "counting" && s.tries === 1 && ev.type == "reload" && !ev.news)
+            observe("reach", "window-reset");
           if (s.phase === "counting") observe("reach", "counting");
           if (r.effects.includes("stop")) observe("reach", "stopped");
           if (r.effects.includes("refuse")) observe("reach", "refused");
-          if (step.kind === "reset") observe("reach", "reset");
-          return r;
-        });
-        observe("consts", { max: MAX_RELOADS, win: RELOAD_WINDOW_MS });
+          if (ev.type === "reset") observe("reach", "reset");
+          trace.push(r);
+        };
+        for (const step of h.steps) {
+          now += step.dt;
+          if (step.kind === "reset" || step.kind === "activity") send({ type: step.kind });
+          else send({ type: "reload", now, news: step.kind === "news" });
+        }
+        observe("consts", { max: MAX_RELOADS, win: RELOAD_WINDOW_MS, renders: MAX_RENDERS });
         observe("trace", trace);
         observe(
           "navs",
@@ -341,7 +377,13 @@ defineOracle({
     },
   ],
   check: (_h, trace, exp) =>
-    differs("reload-loop-guard", "consts", obsOf(trace, "consts"), { max: exp.max, win: exp.win }, "reload constants mismatch") ??
+    differs(
+      "reload-loop-guard",
+      "consts",
+      obsOf(trace, "consts"),
+      { max: exp.max, win: exp.win, renders: exp.renders },
+      "reload constants mismatch"
+    ) ??
     differs("reload-loop-guard", "trace", obsOf(trace, "trace"), exp.trace, "reload step trace diverged") ??
     differs("reload-loop-guard", "navs", obsOf(trace, "navs"), exp.navs, "pageForNav diverged") ??
     differs("reload-loop-guard", "acts", obsOf(trace, "acts"), exp.acts, "the person's input does not hold a release's reload") ??

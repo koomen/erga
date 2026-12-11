@@ -162,6 +162,9 @@ const FIXED: Record<string, Step[]> = {
   // viewer says the zoom twice as the page loads (for the page's width, then for its column), and its place had gone
   // back after the first word.
   zoomTwoReloads: [{ k: "zoom", dir: "in" }, { k: "reload" }, { k: "reload" }, { k: "reload" }, { k: "idle" }],
+  // An agent changes the page's script three times in a row: each change reaches the page (the third was refused as a
+  // reload loop: the hunt's seed 9087, 2026-12-11).
+  threeScripts: [{ k: "agentScript" }, { k: "agentScript" }, { k: "agentScript" }, { k: "idle" }],
   zoomReload: [
     { k: "zoom", dir: "in" },
     { k: "reload" },

@@ -3,12 +3,21 @@
 // 1. Guard against an editor frame reloading in a loop: a frame that asks for a reload (erga-reload) and comes back
 //    still wanting one gets at most MAX_RELOADS automatic retries in one burst (within RELOAD_WINDOW_MS of the previous
 //    retry). Past that, it stops: the page stays as it is, the user is told in the alerts card, and the cause is logged.
+//    A reload for a new version of the page's files (`news`: an agent's or another person's change the editor can't
+//    show in place) is no retry: it goes at once, every time. Only more than MAX_RENDERS of those in a row, each within
+//    RELOAD_WINDOW_MS of the reload before and with no input of the person between (a page whose own script writes its
+//    file as it loads: a loop through the server), stop it as a loop does (the hunt's seed 9087, 2026-12-11: an
+//    agent's third change of a script in a row was refused, and the page kept the old one). The person's input clears
+//    that count, never the retries: a page that fails to load again stops while they type, too.
 //
 //      idle --reload--> counting (tries: 1) [reload]
 //      counting --reload (gap >= RELOAD_WINDOW_MS)--> counting (tries: 1) [reload]
 //      counting --reload (tries < MAX_RELOADS)--> counting (tries + 1) [reload]
 //      counting --reload (tries >= MAX_RELOADS)--> stopped [stop]
-//      stopped --reload--> stopped [refuse]
+//      idle, counting --news--> counting (tries: 0, renders + 1, or 1 after a quiet window) [reload]
+//      idle, counting --news (renders > MAX_RENDERS)--> stopped [stop]
+//      any --activity--> the same, renders 0
+//      stopped --reload, news--> stopped [refuse]
 //      any --reset--> idle []
 //
 // 2. Keep the editor's page path in sync when the frame itself navigates to another page of the document (erga-nav),
@@ -26,11 +35,18 @@ export const MAX_RELOADS = 2;
 /** Quiet gap (ms) after the previous reload before a new ask starts a fresh burst. */
 export const RELOAD_WINDOW_MS = 15_000;
 
-export type ReloadState = { phase: "idle" } | { phase: "counting" | "stopped"; tries: number; lastAt: number };
+/** Reloads for new versions in a row, each within RELOAD_WINDOW_MS of the last and with no input of the person between. */
+export const MAX_RENDERS = 10;
+
+export type ReloadState =
+  | { phase: "idle"; renders: number }
+  | { phase: "counting" | "stopped"; tries: number; lastAt: number; renders: number };
 
 export type ReloadEvent =
-  /** The editor in the frame asked for the page to load again (erga-reload). */
-  | { type: "reload"; now: number }
+  /** The editor in the frame asked for the page to load again (erga-reload); `news`: for a new version of its files. */
+  | { type: "reload"; now: number; news: boolean }
+  /** The person did something in the page. */
+  | { type: "activity" }
   /** The editor switched to another page of the document. */
   | { type: "reset" };
 
@@ -42,15 +58,22 @@ export type ReloadEvent =
  */
 export type ReloadEffect = "reload" | "stop" | "refuse";
 
-export const initial: ReloadState = { phase: "idle" };
+export const initial: ReloadState = { phase: "idle", renders: 0 };
 
 export function step(s: ReloadState, e: ReloadEvent): { state: ReloadState; effects: ReloadEffect[] } {
   if (e.type == "reset") return { state: initial, effects: [] };
-  if (s.phase == "idle") return { state: { phase: "counting", tries: 1, lastAt: e.now }, effects: ["reload"] };
+  if (e.type == "activity") return { state: { ...s, renders: 0 }, effects: [] };
   if (s.phase == "stopped") return { state: s, effects: ["refuse"] };
-  if (e.now - s.lastAt >= RELOAD_WINDOW_MS) return { state: { phase: "counting", tries: 1, lastAt: e.now }, effects: ["reload"] };
-  if (s.tries < MAX_RELOADS) return { state: { phase: "counting", tries: s.tries + 1, lastAt: e.now }, effects: ["reload"] };
-  return { state: { phase: "stopped", tries: s.tries, lastAt: e.now }, effects: ["stop"] };
+  const quiet = s.phase == "idle" || e.now - s.lastAt >= RELOAD_WINDOW_MS;
+  if (e.news) {
+    const renders = quiet ? 1 : s.renders + 1;
+    if (renders > MAX_RENDERS) return { state: { phase: "stopped", tries: MAX_RENDERS, lastAt: e.now, renders }, effects: ["stop"] };
+    return { state: { phase: "counting", tries: 0, lastAt: e.now, renders }, effects: ["reload"] };
+  }
+  const tries = quiet ? 0 : s.tries;
+  if (tries < MAX_RELOADS)
+    return { state: { phase: "counting", tries: tries + 1, lastAt: e.now, renders: s.renders }, effects: ["reload"] };
+  return { state: { phase: "stopped", tries, lastAt: e.now, renders: s.renders }, effects: ["stop"] };
 }
 
 /**
