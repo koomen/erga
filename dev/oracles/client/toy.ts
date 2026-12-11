@@ -28,9 +28,12 @@ import type { Unsaved, UnsavedEffect, UnsavedEvent } from "../../../shared/brows
 // --- 1. Release check & reload (client/live/release-state.ts) ---
 
 export const TOY_MIN_GAP_MS = 3000;
-const TOY_STRONG = new Set(["a request failed", "reconnected"]);
+/** The server refused the page's call (400, 404 from an API): stronger than any other reason. */
+const TOY_REFUSED = "the server refused a request";
+const TOY_STRONG = new Set(["a request failed", "reconnected", TOY_REFUSED]);
 export const toyIsStrong = (why: string) => TOY_STRONG.has(why);
-const toyStronger = (have: string | null, why: string) => (have == null || (toyIsStrong(why) && !toyIsStrong(have)) ? why : have);
+const toyRank = (why: string) => (why == TOY_REFUSED ? 2 : toyIsStrong(why) ? 1 : 0);
+const toyStronger = (have: string | null, why: string) => (have == null || toyRank(why) > toyRank(have) ? why : have);
 
 export const TOY_CHECK_START: CheckState = { at: "idle", last: 0, failures: 0 };
 

@@ -75,8 +75,12 @@ export const MomentSchema = Schema.Struct({
   hidden: Schema.Boolean,
   /** The server's WIRE: the page's code can still work with it ("same": it waits until the person is away), or not. */
   wire: Schema.Literals(["same", "another"]),
-  /** Why the page asked the server: the tab shown again; or a request of the page failed (its code can't talk to the server). */
-  ask: Schema.Literals(["shown", "a request failed"]),
+  /**
+   * Why the page asked the server: the tab shown again; a request of the page failed as a server gone for a moment
+   * fails (no answer, a 5xx: a deploy's restart); or an API refused the page's call (400, 404: its code can't talk to the
+   * server).
+   */
+  ask: Schema.Literals(["shown", "a request failed", "the server refused a request"]),
   /** How long the person did nothing before the page learned it is stale (from the page's load): away at 10 minutes. */
   quiet: Schema.Literals(["a moment", "9.5 minutes", "10 minutes"]),
   /** The person leaves the tab 20 s after the page learned it is stale. */
@@ -121,7 +125,8 @@ const inOrder = (h: Moment) => [...h.does].sort((a, b) => a.at - b.at);
  * A stale page whose code can still work with the server's waits while the person is here: in a tab that is shown, with
  * their input in the last 10 minutes (counted from the page's load; reading counts, as the frame tells it). It looks
  * again every 30 s (or after the delay below), and at once when the tab is hidden; away, it goes on. One whose code
- * can't work with the server (another WIRE, or one of its requests failed) goes on at once. Then it reloads at the
+ * can't work with the server (another WIRE, or an API refused its call) goes on at once; a server gone for a moment
+ * (no answer, a 5xx) is no such reason. Then it reloads at the
  * first safe moment. It first waits out the delay of a tab that reloaded in the last quarter
  * of an hour (20 s after the last of one, 40 s of two). Then it looks every 0.4 s: not while the person composes,
  * holds the pointer down, did anything in the last 2.5 s, or a script holds the page (a hidden tab is always free); then
@@ -145,7 +150,7 @@ export function momentModel(h: Moment) {
     );
   const away = (t: number) => hiddenAt(t) || t - lastInput(t) >= AWAY;
   let start: number | null = null;
-  if (h.wire == "another" || h.ask == "a request failed" || away(0)) start = Math.max(0, delay);
+  if (h.wire == "another" || h.ask == "the server refused a request" || away(0)) start = Math.max(0, delay);
   else {
     const looks = [...(h.hides ? [HIDE_AT] : [])];
     for (let t = Math.max(30_000, delay); t <= MOMENT_WATCH_MS; t += 30_000) looks.push(t);
@@ -770,7 +775,9 @@ export const momentFixed = named<Moment>("moment", [
   ["away-ten-minutes-a-release-goes-while-shown", WAITS, moment([], { wire: "same", quiet: "10 minutes" })],
   ["away-ten-minutes-on-the-next-look", WAITS, moment([], { wire: "same", quiet: "9.5 minutes" })],
   ["the-person-leaves-the-tab-the-release-goes-at-once", WAITS, moment([at(-1000, "keydown")], { wire: "same", hides: true })],
-  ["a-failed-request-goes-while-shown", WAITS, moment([], { wire: "same", ask: "a request failed" })],
+  ["a-refused-request-goes-while-shown", WAITS, moment([], { wire: "same", ask: "the server refused a request" })],
+  // (A deploy's restart: a request with no answer, or a 5xx, while the person is here. The release still waits.)
+  ["a-server-gone-for-a-moment-waits-while-shown", HELD, moment([], { wire: "same", ask: "a request failed" })],
   ["a-release-the-code-can-work-with-goes-in-a-hidden-tab", WAITS, moment([at(-1000, "keydown")], { wire: "same", hidden: true })],
   ["waits-for-the-typing-to-end", WAITS, moment([at(-1000, "keydown")])],
   ["two-and-a-half-seconds-after-the-last-key", WAITS, moment([at(-2100, "keydown")])],

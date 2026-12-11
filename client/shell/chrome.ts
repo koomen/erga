@@ -91,7 +91,8 @@ export function mountChrome(shell: Shell) {
       },
       () => {
         settingsLoading = null;
-        live((l) => l.check("a request failed"));
+        // (A file of the page's that didn't load: a new release, or no network.)
+        live((l) => l.missed("the settings' script didn't load", () => {}));
         return null;
       }
     ));
