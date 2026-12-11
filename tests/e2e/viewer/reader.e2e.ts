@@ -89,43 +89,49 @@ journey("a reader opens a document with several pages", () => {
     owner = view.parts;
   });
 
-  // Pete: "erga › Documents ›" shows only while the pointer or the keys are on the breadcrumbs.
-  test("the breadcrumbs show the document's crumb alone; erga › Documents › come on hover and on Tab, the title not moving; a screen reader has the whole trail", async () => {
-    /** The opacity of erga, Documents and the document's crumb, and where its words start. */
-    const fold = () =>
-      page.evaluate(() => {
-        const t = document.querySelector(".erga-crumbs > .erga-here > span")!;
-        return [".erga-brand", ".erga-crumbs > .erga-crumb"]
-          .map((q) => getComputedStyle(document.querySelector(q)!).opacity)
-          .concat(String(t.getBoundingClientRect().left));
-      });
-    await pointerOnPage(page, 600, 400);
-    const x = (await fold())[2];
-    await expect.poll(fold, { message: "at rest" }).toEqual(["0", "0", x]);
-    expect(await page.locator(".erga-crumbs").ariaSnapshot()).toMatch(/link "Erga"[\s\S]*link "Documents"/);
-    // The words' place in each frame while erga › Documents › come.
-    await page.evaluate(() => {
-      const xs: number[] = ((window as any).__xs = []),
-        t = document.querySelector(".erga-crumbs > .erga-here > span")!;
-      const f = () => (xs.push(t.getBoundingClientRect().left), xs.length < 30 && requestAnimationFrame(f));
-      requestAnimationFrame(f);
-    });
-    const title = (await page.locator(".erga-crumbs > .erga-here").boundingBox())!;
-    await page.mouse.move(title.x + title.width / 2, title.y + title.height / 2);
-    await expect.poll(fold, { message: "on hover" }).toEqual(["1", "1", x]);
-    await expect.poll(() => page.evaluate(() => (window as any).__xs.length)).toBe(30);
-    expect([...new Set(await page.evaluate(() => (window as any).__xs.map(String)))], "the title in every frame").toEqual([x]);
-    await pointerOnPage(page, 600, 400);
-    await expect.poll(fold, { message: "the pointer gone" }).toEqual(["0", "0", x]);
-    // Tab into the bar: erga › Documents › with the focus ring, till the focus goes.
-    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
-    // (The page's frame comes first: Tab goes through it to the bar.)
-    for (let i = 0; i < 6 && !(await page.evaluate(() => !!document.activeElement?.closest(".erga-crumbs"))); i++)
-      await page.keyboard.press("Tab");
-    expect(await page.evaluate(() => document.activeElement?.matches(".erga-brand:focus-visible"))).toBe(true);
-    await expect.poll(fold, { message: "on Tab" }).toEqual(["1", "1", x]);
-    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
-    await expect.poll(fold, { message: "the focus gone" }).toEqual(["0", "0", x]);
+  // Pete: "when space is limited ... the breadcrumbs shhould go from this: erga > Documents > Page to Page > Subpage —
+  // that should not change on hover".
+  test("the breadcrumbs: the whole trail where it fits, else erga › then Documents › go; hover and Tab change nothing; a screen reader has them all", async () => {
+    /** The crumbs that show; or where the title moved, if not to `x`. */
+    const trail = (x?: number) =>
+      page.evaluate((x) => {
+        const nav = document.querySelector(".erga-crumbs")!;
+        const shows = [...nav.children].filter((e) => (e as HTMLElement).offsetWidth > 1 && e.checkVisibility());
+        const at = nav.querySelector(":scope > .erga-here > span")!.getBoundingClientRect().left;
+        if (x != null && at != x) return `the title moved to ${at}`;
+        return shows.map((e) => (e.matches(".erga-brand") ? "erga" : (e as HTMLElement).innerText.trim())).join(" ");
+      }, x);
+    /** The pointer on each of `qs`, then Tab (to `qs[0]`): the trail stays `want`, the title still. */
+    const still = async (qs: string[], want: string) => {
+      const at = await page.evaluate(() => document.querySelector(".erga-here > span")!.getBoundingClientRect().left);
+      for (const q of qs) {
+        await page.locator(`.erga-crumbs > ${q}`).hover();
+        expect(await trail(at), `the pointer on ${q}`).toBe(want);
+      }
+      await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+      for (let i = 0; i < 20 && !(await page.evaluate(() => !!document.activeElement?.closest(".erga-crumbs"))); i++)
+        await page.keyboard.press("Tab");
+      expect(await page.evaluate((q) => document.activeElement?.matches(`.erga-crumbs > ${q}`), qs[0])).toBe(true);
+      expect(await trail(at), "the focus in the bar").toBe(want);
+      await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    };
+    const WHOLE = "erga › Documents › Field guide › Spring migration",
+      PAGE = "Field guide › Spring migration";
+    await expect.poll(() => trail(), { message: "wide" }).toBe(WHOLE);
+    await still([".erga-brand", ".erga-here"], WHOLE);
+    // 900px, the agent's panel open: room for the page alone (about 240px).
+    const was = page.viewportSize()!;
+    await page.setViewportSize({ width: 900, height: was.height });
+    await expect.poll(() => trail(), { message: "900px wide" }).toBe(WHOLE);
+    await clickOn(page, "#agent-fab");
+    await expect.poll(() => trail(), { message: "the panel open" }).toBe(PAGE);
+    await until(() => page.evaluate(() => !document.getAnimations().some((a) => a.playState == "running")), 5000, "the bar's slide ends");
+    await still([".erga-here", ".erga-sub"], PAGE);
+    // A screen reader still reads erga and Documents.
+    expect(await page.locator(".erga-crumbs").ariaSnapshot()).toMatch(/link "Erga"[\s\S]*link "Documents"[\s\S]*Field guide/);
+    await clickOn(page, "#agent-close");
+    await expect.poll(() => trail(), { message: "the panel closed" }).toBe(WHOLE);
+    await page.setViewportSize(was);
   });
 
   test("a link opens the other page in the frame: the address follows, and the viewer does not load again", async () => {

@@ -23,14 +23,12 @@
   --glass-shadow: 0 2px 8px rgba(0, 0, 0, calc(0.05 * var(--glass-sh))), 0 0.5px 1px rgba(0, 0, 0, calc(0.06 * var(--glass-sh)));
 }
 html.page-white, :host(.page-white) { --glass-tint: 0.035; --glass-sh: 0.5; }
-/* (The bar's glass is in --bar-line, --bar-bg and --bar-shadow: the folded breadcrumbs paint it behind their words, .erga-fold.) */
 .erga-bar {
-  --bar-line: rgba(0, 0, 0, 0.07); --bar-shadow: var(--glass-edge), var(--glass-shadow);
-  --bar-bg: linear-gradient(rgba(255, 255, 255, 0.5), rgba(255, 255, 255, 0) 55%), var(--glass-tinted), color-mix(in srgb, var(--glass-pg) 76%, transparent);
   -webkit-user-select: none; user-select: none;
-  top: var(--bars-top); height: var(--bars-height); box-sizing: border-box; border-radius: 14px; border: 0.5px solid var(--bar-line);
+  top: var(--bars-top); height: var(--bars-height); box-sizing: border-box; border-radius: 14px; border: 0.5px solid rgba(0, 0, 0, 0.07);
   -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur);
-  background: var(--bar-bg); box-shadow: var(--bar-shadow);
+  background: linear-gradient(rgba(255, 255, 255, 0.5), rgba(255, 255, 255, 0) 55%), var(--glass-tinted), color-mix(in srgb, var(--glass-pg) 76%, transparent);
+  box-shadow: var(--glass-edge), var(--glass-shadow);
 }
 /* The menus out of the bars (New document, your avatar's, a document's pages): glass at 90%. (html: over their own sheets'
    look, which come later on the page.) */
@@ -40,14 +38,11 @@ html :is(.erga-new-menu, .erga-tree-card), :host :is(.erga-new-menu, .erga-tree-
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.95), var(--glass-shadow);
 }
 html .erga-new-menu, :host .erga-new-menu { --nm-ring: rgba(0, 0, 0, 0.08); }
-html.page-dark body :is(.erga-new-menu, .erga-account-menu, .erga-tree-card, .save-card),
-:host(.page-dark) :is(.erga-new-menu, .erga-account-menu, .erga-tree-card, .save-card) {
+html.page-dark body :is(.erga-bar, .erga-new-menu, .erga-account-menu, .erga-tree-card, .save-card),
+:host(.page-dark) :is(.erga-bar, .erga-new-menu, .erga-account-menu, .erga-tree-card, .save-card) {
   border-color: rgba(255, 255, 255, 0.12); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 2px 8px rgba(0, 0, 0, 0.4);
 }
-html.page-dark body .erga-bar, :host(.page-dark) .erga-bar {
-  --bar-line: rgba(255, 255, 255, 0.12); --bar-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 2px 8px rgba(0, 0, 0, 0.4);
-  --bar-bg: linear-gradient(rgba(255, 255, 255, 0.1), rgba(255, 255, 255, 0) 55%), color-mix(in srgb, var(--glass-pg) 70%, transparent);
-}
+html.page-dark body .erga-bar, :host(.page-dark) .erga-bar { background: linear-gradient(rgba(255, 255, 255, 0.1), rgba(255, 255, 255, 0) 55%), color-mix(in srgb, var(--glass-pg) 70%, transparent); }
 html.page-dark body :is(.erga-new-menu, .erga-bar .erga-account-menu, .erga-tree-card),
 :host(.page-dark) :is(.erga-new-menu, .erga-bar .erga-account-menu, .erga-tree-card) { background: color-mix(in srgb, #1c1c1f 92%, transparent); }
 html.page-dark body .erga-new-menu, :host(.page-dark) .erga-new-menu { --nm-ring: rgba(255, 255, 255, 0.1); }
@@ -67,7 +62,7 @@ html.page-dark body :is(.erga-bar, .chrome), :host(.page-dark) :is(.erga-bar, .c
   position: fixed; z-index: 1000; display: flex; align-items: center;
   font: 500 13px/1 "Erga Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
 .erga-view-buttons { right: max(8px, env(safe-area-inset-right)); gap: 2px; padding: 0 5px 0 7.5px; }
-.erga-crumbs { left: max(6px, env(safe-area-inset-left)); min-width: 0; max-width: calc(100vw - 200px); margin: 0; padding: 3.5px 8px; font-size: 13.5px; }
+.erga-crumbs { left: max(6px, env(safe-area-inset-left)); min-width: 0; max-width: min(calc(100vw - 200px), var(--nav-room, 100vw)); margin: 0; padding: 3.5px 8px; font-size: 13.5px; }
 /* Each step's box and arrow as the editor's, so going into the editor and out moves nothing. */
 .erga-crumbs, .erga-crumbs > * { align-items: baseline; line-height: 34px; }
 .erga-crumbs > * { display: flex; height: 34px; text-decoration: none; }
@@ -95,7 +90,6 @@ html.page-dark body :is(.erga-bar, .chrome), :host(.page-dark) :is(.erga-bar, .c
 .erga-crumbs .erga-sub[data-long] { min-width: 4.5em; }
 .erga-bar-l .erga-sub-sep { padding: 0 2px; }
 .erga-crumbs .erga-sub span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.erga-crumbs.erga-in-page { max-width: min(calc(100vw - 200px), var(--nav-room, 100vw)); }
 .erga-crumbs.erga-in-page .erga-here:not(.erga-sub) > span { cursor: pointer; }
 .erga-bar .erga-account { position: relative; top: auto; right: auto; z-index: auto; }
 .erga-bar .erga-account-menu { top: calc(100% + 14px); }
@@ -176,13 +170,11 @@ html.page-dark body .erga-bar .save-card, :host(.page-dark) .erga-bar .save-card
 @media (prefers-reduced-motion: reduce) { .erga-bar .save-card { transition: none !important; } }
 
 /* Phones (narrower than 760px). Quick actions stay open by default, and clicking your avatar toggles only its menu.
-   The breadcrumbs' bar ends before the buttons' bar (--nav-room) and hides the Erga wordmark when a page or document
-   crumb is present so the document title gets maximum horizontal room; `.tight` drops Documents › when needed. */
+   The breadcrumbs' bar ends before the buttons' bar (--nav-room), and drops what won't fit (below). */
 .quick, .quick-inner { display: contents; }
 @media (max-width: 759.98px) {
   .erga-bar-l { max-width: var(--nav-room, none); overflow: hidden; justify-content: flex-start; }
   .erga-bar-l > * { flex: none; }
-  .erga-bar-l:has(:is(.erga-here, .nav-title):not([hidden])) :is(.erga-brand, .nav-brand, .erga-brand + .erga-sep, .nav-brand + .erga-sep) { display: none; }
   .erga-bar-l :is(.erga-here, .nav-title) { flex: 0 1 auto; min-width: 0; }
   .erga-bar-l .erga-sub { flex: 0 1000 auto; }
   /* A phone's breadcrumbs have 95 to 130px beside the buttons: on another of the document's pages, its name has them,
@@ -193,29 +185,13 @@ html.page-dark body .erga-bar .save-card, :host(.page-dark) .erga-bar .save-card
   .erga-bar-l.erga-in-page .erga-sub { min-width: 0; padding: 0 4px 0 6px; }
   .erga-bar-l.no-sub > :is(.erga-sub, .erga-sub-sep) { display: none; }
   .erga-bar-l.erga-in-page > span.erga-here:not(.erga-sub) + .erga-sub-sep { display: none; }
-  .erga-bar-l.tight :is(.erga-crumb, .nav-back, .erga-crumb + .erga-sep, .nav-back + .erga-sep) { display: none; }
   body.erga-editing.erga-editor-ready .erga-bar-r :is(.erga-view-button, .icon-btn) { width: 30px; }
   body.erga-editing.erga-editor-ready .erga-bar-r .me-slot { margin-left: 6px; }
 }
-/* The breadcrumbs folded (client/inline/crumbs.ts): where you are alone, the document's crumb (and a page's name after
-   it), or an app page's own; erga › Documents › come while the pointer is on the bar, over where they'd be too (.erga-over:
-   crumbs.ts says why not :hover), or the focus from the keys is in it. Each crumb keeps its place, folded or not: the glass is painted behind them (::before),
-   from where you are (--crumbs-cut) to the end, and it grows to the left as the trail fades in, so the title never
-   moves under the pointer. The words never stand outside the glass: going, they fade before it draws in; coming, they
-   start once it has begun to grow. A screen reader has the whole trail all the time (only opacity hides it). Erga's timings:
-   they come in --show-ms and drift away in --hide-ms (client/style.css). Only for a fine pointer on a wide window: a
-   touch screen has no hover, and a phone's bar has no room to keep for them (it drops them itself, above). */
-@media (hover: hover) and (pointer: fine) and (min-width: 760px) {
-  html body .erga-crumbs.erga-fold { border-color: transparent; background: none; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
-  .erga-crumbs.erga-fold::before { content: ""; position: absolute; z-index: -1; top: -0.5px; right: -0.5px; bottom: -0.5px; left: var(--crumbs-cut);
-    box-sizing: border-box; border: 0.5px solid var(--bar-line); border-radius: inherit; background: var(--bar-bg); box-shadow: var(--bar-shadow);
-    -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur); pointer-events: none;
-    transition: left calc(var(--hide-ms, 700ms) * 0.6) var(--ease, cubic-bezier(0.65, 0, 0.35, 1)) calc(var(--hide-ms, 700ms) * 0.4); }
-  .erga-crumbs.erga-fold > :not(.erga-here):is(:has(~ .erga-here), :has(~ #doc-title)) {
-    opacity: 0; transition: opacity calc(var(--hide-ms, 700ms) * 0.5) var(--ease, cubic-bezier(0.65, 0, 0.35, 1)); }
-  .erga-crumbs.erga-fold:is(.erga-over, :has(:focus-visible))::before { left: -0.5px; transition-duration: var(--show-ms, 200ms); transition-delay: 0s; }
-  .erga-crumbs.erga-fold:is(.erga-over, :has(:focus-visible)) > :not(.erga-here):is(:has(~ .erga-here), :has(~ #doc-title)) { opacity: 1; transition-duration: var(--show-ms, 200ms); transition-delay: calc(var(--show-ms, 200ms) * 0.5); }
-}
-@media (prefers-reduced-motion: reduce) { .erga-crumbs.erga-fold::before, .erga-crumbs.erga-fold > * { transition: none !important; } }
+/* The trail where it doesn't fit (client/common/quick.ts): erga › goes first (.erga-short), then Documents › (.tight).
+   Out of sight and out of the bar's room, still in a screen reader's trail. */
+.erga-bar-l.erga-short > :is(.erga-brand, .nav-brand, .erga-brand + .erga-sep, .nav-brand + .erga-sep),
+.erga-bar-l.tight > :is(.erga-crumb, .nav-back, .erga-crumb + .erga-sep, .nav-back + .erga-sep) {
+  position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 /* (The admin pages' own crumb is their <h1>: the crumbs' type, not a heading's.) */
 .erga-crumbs h1.erga-here { margin: 0; font-size: 13.5px; font-weight: 500; line-height: 34px; letter-spacing: normal; color: var(--fg); }

@@ -112,7 +112,8 @@ journey("the panels and the bars over a page", () => {
         navRight: nav.right, topLeft: top.left,
         titleWidth: Math.round(title.width),
         titleIn: title.right <= nav.right + 0.5 && title.left >= nav.left - 0.5,
-        brandHidden: getComputedStyle(brand).display == "none",
+        // (Out of sight, not out of a screen reader's trail: client/common/quick.ts.)
+        brandHidden: brand.offsetWidth <= 1,
       };
     })()`);
 
