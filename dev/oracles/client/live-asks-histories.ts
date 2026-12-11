@@ -41,6 +41,8 @@ const OLD = {
 const NEW_STYLE = "/_erga/style-bbbb2222.css";
 /** The editor's file that didn't load in the page (`missed`), on the pages origin. */
 const MISSED = "https://pages.example.com/_erga/chunk-aaaa1111.js";
+/** A second file that didn't load, which the server truly lacks (`file`: "one of two comes"). */
+const MISSED_TOO = "https://pages.example.com/_erga/chunk-cccc3333.js";
 /** The release changes this long after the page loaded; in a deploy that rolls out, a moment after the page asks. */
 const CHANGE_AT = 5000;
 const ROLLS_OUT_MS = 5000;
@@ -63,8 +65,11 @@ export const AsksSchema = Schema.Struct({
   }),
   /** The server has the new release; or fails, with the new release in its answer; or still answers with the old one at first. */
   answers: Schema.Literals(["new", "error", "old first"]),
-  /** A file of the editor's that didn't load (`missed`): it comes when asked again, or the server truly lacks it. */
-  file: Schema.Literals(["comes", "gone"]),
+  /**
+   * A file of the editor's that didn't load (`missed`): it comes when asked again; or the server truly lacks it; or of two
+   * that didn't load, only one comes; or the second ask has no answer (offline again).
+   */
+  file: Schema.Literals(["comes", "gone", "one of two comes", "no answer"]),
   by: Schema.Union([
     Schema.Struct({ what: Schema.Literal("poll"), every: Schema.Literals(["minute", "knob"]) }),
     Schema.Struct({ what: Schema.Literal("shown"), hiddenMs: Schema.Literals([20_000, 30_000, 30_001, 65_000]) }),
@@ -101,8 +106,9 @@ const newFrom = (h: Asks) => (h.answers == "old first" ? reasonAt(h) + ROLLS_OUT
  * one of the editor's files (Pete's, 2026-12-10) has it ask as a connection back up does: it reloads only for another
  * release in an answer, never when no answer comes (offline: the live check's round of 2026-12-10). An answer with the
  * page's own release, 10 s or more after the miss, has it ask for the file again, and reload when it comes (Pete's,
- * 2026-12-11: a chunk that the old version, still answering as a release rolled out, didn't have). A file the server
- * truly lacks reloads nothing (loading again would not bring it).
+ * 2026-12-11: a chunk that the old version, still answering as a release rolled out, didn't have), once every file
+ * that didn't load comes. A file the server truly lacks, or an ask with no answer, reloads nothing (loading again would
+ * not bring it). The file is asked for without the person's cookies, ever (an Erga file is anyone's).
  */
 export function asksModel(h: Asks) {
   const at = reasonAt(h);
@@ -116,6 +122,8 @@ export function asksModel(h: Asks) {
   } else if (by.what == "missed" || by.what == "connection") {
     if (by.what == "missed" || (by.was == "down" && by.now == "up"))
       asks.push({ at, strong: true }, { at: at + 10_000, strong: false }, { at: at + 60_000, strong: false });
+    // (A second file that didn't load asks once more, as strongly.)
+    if (by.what == "missed" && h.file == "one of two comes") asks.push({ at, strong: true });
   } else {
     const failed =
       typeof by.answer == "number"
@@ -163,6 +171,7 @@ export function asksModel(h: Asks) {
     gave,
     heard: signedOut ? 1 : 0,
     late: signedOut ? 1 : 0,
+    cookies: 0,
   };
 }
 
@@ -187,6 +196,7 @@ export async function asksDrive(h: Asks): Promise<ReturnType<typeof asksModel>> 
   let asks = 0;
   let pageAsks = 0;
   let heard = 0;
+  let cookies = 0;
   const answer = by.what == "request" && typeof by.answer == "number" ? new Response("", { status: by.answer }) : null;
   const failure = by.what == "request" && typeof by.answer == "string" ? Object.assign(new Error("no answer"), { name: by.answer }) : null;
   return await withLiveEnv(
@@ -213,7 +223,12 @@ export async function asksDrive(h: Asks): Promise<ReturnType<typeof asksModel>> 
           pageAsks++;
           return new Response("", { headers: { "x-erga-build": isNew && h.changed.page ? "build-2" : "build-1" } });
         }
-        if (String(input) == MISSED) return new Response("", { status: h.file == "comes" ? 200 : 404 });
+        if (String(input) == MISSED || String(input) == MISSED_TOO) {
+          // (The file is asked for as anyone would: never with the person's cookies.)
+          if (init?.credentials != "omit") cookies++;
+          if (h.file == "no answer") throw new TypeError("Failed to fetch");
+          return new Response("", { status: String(input) == MISSED && h.file != "gone" ? 200 : 404 });
+        }
         if (failure) throw failure;
         return answer!;
       },
@@ -263,6 +278,7 @@ export async function asksDrive(h: Asks): Promise<ReturnType<typeof asksModel>> 
         await to(at);
         before = asks;
         api.missed("an editor file didn't load", MISSED);
+        if (h.file == "one of two comes") api.missed("another editor file didn't load", MISSED_TOO);
       } else {
         await to(at);
         before = asks;
@@ -278,7 +294,7 @@ export async function asksDrive(h: Asks): Promise<ReturnType<typeof asksModel>> 
       let late = 0;
       api.signedOut(() => late++);
       const sheets = env.doc.head.querySelectorAll('link[rel="stylesheet"]').map((l) => l.href);
-      return { asked, pageAsks, reloads: env.reloaded, sheets, gave, heard, late };
+      return { asked, pageAsks, reloads: env.reloaded, sheets, gave, heard, late, cookies };
     }
   );
 }
@@ -485,6 +501,10 @@ export const asksFixed = named<Asks>("asks", [
   ["an-editor-file-missed-offline-reloads-nothing", [], asks({ what: "missed" }, { main: true }, { answers: "error" })],
   ["an-editor-file-missed-on-the-same-release-reloads-once-it-comes", RELOADS, asks({ what: "missed" }, {}, { answers: "new" })],
   ["an-editor-file-the-server-lacks-reloads-nothing", [], asks({ what: "missed" }, {}, { file: "gone" })],
+  // (Each file that didn't load must come: one that comes while another doesn't would load the tab again to the same
+  // dead editor. And no answer to the second ask is no file: offline again.)
+  ["of-two-editor-files-missed-one-comes-reloads-nothing", [], asks({ what: "missed" }, {}, { file: "one of two comes" })],
+  ["an-editor-file-asked-again-with-no-answer-reloads-nothing", [], asks({ what: "missed" }, {}, { file: "no answer" })],
   ["an-editor-file-missed-with-a-new-stylesheet-alone-reloads-once-it-comes", RELOADS, asks({ what: "missed" }, { style: true })],
   ["an-editor-file-missed-offline-asks-for-it-never", [], asks({ what: "missed" }, {}, { answers: "error" })],
   // (The gate of 2026-12-11 08:24Z, seed 2931596481360647: the page took the new stylesheet in place just before it
