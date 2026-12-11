@@ -120,8 +120,10 @@ export const bars = (page: Page, mode: "view" | "edit") =>
         b: Math.round(r.bottom * 2) / 2,
       };
     }
+    // (The folded breadcrumbs' glass is behind their words: client/inline/bars.css, .erga-fold.)
     const glass = (sel: string) => {
-      const s = getComputedStyle(document.querySelector(sel)!);
+      const e = document.querySelector(sel)!,
+        s = getComputedStyle(e, e.matches(".erga-fold") && getComputedStyle(e, "::before").content != "none" ? "::before" : null);
       return { radius: s.borderTopLeftRadius, blur: s.backdropFilter.includes("blur"), shadow: s.boxShadow != "none" };
     };
     return { parts: out, glass: [glass(parts.left), glass(parts.right)] };

@@ -680,6 +680,11 @@ journey("the admin: / opens the documents, ⌘K finds Erga's pages, the Home pag
     expect(order).not.toContain("Documents");
     // The logo on /documents itself goes to /documents too.
     expect(await page.getAttribute(".erga-crumbs .erga-brand", "href")).toBe("/documents");
+    // Documents alone in the breadcrumbs, as a document's own crumb: erga › comes with the pointer.
+    const brand = () => page.evaluate(() => getComputedStyle(document.querySelector(".erga-crumbs .erga-brand")!).opacity);
+    await expect.poll(brand).toBe("0");
+    await page.locator(".erga-crumbs .erga-here").hover();
+    await expect.poll(brand).toBe("1");
   });
 
   test("⌘K opens the quick search with Erga's pages and the admin ones; typing narrows it, ↓ and Enter open one, Escape closes it", async () => {
