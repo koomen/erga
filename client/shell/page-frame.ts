@@ -15,7 +15,8 @@
 import type { EditMode } from "../../contracts/page/mode";
 import { decodeFromPage, type PageContext, type PageUploadFile, type ToPage } from "../../contracts/page/messages";
 import type { Word } from "./editor-state";
-import { initial as initialReload, step as stepReload } from "./reload-state";
+import { activityDoes, initial as initialReload, step as stepReload } from "./reload-state";
+import { live } from "../live/client";
 import { followMod, type Keys } from "../../shared/browser/app-keys";
 import type { Pressed } from "../../shared/feedback-context";
 import type { RawProblem } from "./problems";
@@ -48,7 +49,8 @@ export interface PageFrameConfig {
   onPress: () => void;
   /** The pointer moved over the page, in the viewer's coordinates. */
   onPointer: (x: number, y: number) => void;
-  onActivity: (kind: "focus" | "key" | "edit" | "read") => void;
+  /** What the person did in the page asks of the shell's chrome (activityDoes); a release's hold is this file's own. */
+  onActivity: (chrome: "key" | "hide") => void;
   /** The page editor's latest caret/selection context, for the agent and feedback. */
   onContext: (path: string, context: PageContext) => void;
   /** A key pressed in the page, or text typed there with no key (not in a field of the page's own): for a feedback's context. */
@@ -253,10 +255,15 @@ export function mountPageFrame(c: PageFrameConfig) {
         c.onPointer(r.left + m.x * zoom, r.top + m.y * zoom);
         return;
       }
-      case "erga-activity":
-        c.onActivity(m.kind);
+      // A key or an edit with no key (dictation) holds a release's reload of the tab (client/live/live.ts): the shell
+      // can't hear the frame's keys. (The dictation fix: client.shell.page-frame-boundary holds this line.)
+      case "erga-activity": {
+        const does = activityDoes(m.kind);
+        if (does.holds) live((l) => l.activity());
+        if (does.chrome) c.onActivity(does.chrome);
         if (m.keys) c.onPressed(m.keys);
         return;
+      }
       case "erga-context":
         c.onContext(m.path, m.context);
         return;
