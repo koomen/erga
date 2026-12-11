@@ -412,7 +412,9 @@ const TITLE_NOT_SAVED = {
       shell.latestContext = { path, context };
     },
     onActivity: (kind) => {
+      // (An edit with no key is still the person's: dictation, a paste from the menu, a drop. A release waits for it.)
       if (kind == "edit") {
+        live((l) => l.activity());
         shell.chrome.hideChrome();
         return;
       }

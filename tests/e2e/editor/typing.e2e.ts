@@ -4,6 +4,7 @@
 // a deck, whose own keys work after Escape.
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { Request } from "playwright-core";
 import { agentClosed, expect, goto, journey, servers, test, until } from "../helpers/fixtures";
 import { DISK_MS, editor, F, openEditor, type Editor } from "../helpers/editor";
 import { newToken } from "../helpers/new-token";
@@ -316,6 +317,49 @@ journey("everyday editing in a page of plain blocks", () => {
     await expect.poll(() => ed.disk(), { timeout: DISK_MS }).toContain("<p>Agent, A.</p>");
     expect(ed.disk().split(" typed").length - 1, ed.disk()).toBe(1);
     expect(await ed.textOf("h1")).toBe(`${title} typed`);
+  });
+
+  // Was a bug (the re-render oracle, 2026-12-11): text that comes with no key (the Mac's dictation, a phone's voice
+  // keyboard, a paste from the menu) was not the person's activity. A release reloaded the tab at once, mid-sentence, and
+  // the words dictated as it went never reached the file. Now the page's edits hold the reload as keys do.
+  test("dictated text as a release lands: the tab loads again only once the person stops, and every word reaches the file", async () => {
+    const page = ed.page;
+    await ed.clickEnd("h1");
+    const title = await ed.textOf("h1");
+    // The release: the editor's script under a new name, until the tab loads again.
+    let reloadedAt = 0;
+    const reloaded = (r: Request) => {
+      if (r.isNavigationRequest() && r.frame() == page.mainFrame()) reloadedAt ||= Date.now();
+    };
+    page.on("request", reloaded);
+    await page.context().route(/\/api\/release$/, async (route) => {
+      if (reloadedAt) return route.continue();
+      const r = await route.fetch();
+      const { files, version } = (await r.json()) as { files: Record<string, string>; version: string };
+      await route.fulfill({ response: r, json: { version: `${version}-said`, files: { ...files, "frame.js": "/_erga/frame-said.js" } } });
+    });
+    try {
+      // (A tab that loaded again for a release a moment ago waits before the next time: this one never did.)
+      await page.evaluate(`sessionStorage.removeItem("erga:live:reloads")`);
+      const heard = page.waitForEvent("console", { predicate: (m) => /a new release/.test(m.text()), timeout: 10_000 });
+      await page.evaluate(`ergaLive.check("every minute")`);
+      await heard;
+      // Dictation: a word at a time, with no key. Before, the tab loaded again within a second.
+      let said = "";
+      for (let i = 0, end = Date.now() + 1500; Date.now() < end; i++, await new Promise((r) => setTimeout(r, 150))) {
+        await page.keyboard.insertText(` w${i}`).catch(() => {});
+        said += ` w${i}`;
+      }
+      const stopped = Date.now();
+      // It waits for the quiet moment, 2.5 s after the last word (client/live/live.ts, QUIET_MS), as after a key.
+      expect(reloadedAt, "the tab does not load again while the person dictates").toBe(0);
+      await expect.poll(() => reloadedAt, { timeout: 15_000 }).toBeGreaterThan(0);
+      expect(reloadedAt - stopped, "the tab loads again at the quiet moment after the last word").toBeGreaterThan(2000);
+      await ed.loaded();
+      await expect.poll(() => ed.disk(), { timeout: DISK_MS }).toContain(`${title}${said}</h1>`);
+    } finally {
+      page.off("request", reloaded);
+    }
   });
 });
 
