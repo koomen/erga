@@ -17,6 +17,11 @@
 // lets it through when a step says so), the port (a MessageChannel's rules, delivered in order), and the timers (a
 // clock that a step moves). The toy is the law as a small machine. Both run each history; they must agree.
 //
+// The frame back after the next socket's hello (Pete's words typed offline, 2026-12-11) needs the shell's wait to end
+// before the frame's: a jitter near 0, and enough refused tries that the frame's wait reaches its cap. Random histories
+// reached it in 0 of 3 runs; the fixed history "typed-offline-the-frame-back-after-the-socket's-hello" is its catch, and
+// so is tests/unit/client/shell-room.test.ts.
+//
 // Limits: one person, one tab, one page. A page that loads again after a refusal (the browser's kept replica, adopt)
 // is not here: tests/unit/document/stored.test.ts and tests/e2e/sync/restart.e2e.ts hold that. The start's answer is
 // made as document/api/http.ts makes it (the hello for the person's role, the room's state); the route's own check of

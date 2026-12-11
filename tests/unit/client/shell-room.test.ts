@@ -295,6 +295,33 @@ test("a socket that closed before its hello was open, to the frame too; what it 
   }
 });
 
+// Pete's words typed offline that never reached the file (2026-12-11): the frame's editor opens its next socket after a
+// wait of its own, which may end after the shell's next socket said hello. The room's messages then went to the
+// frame's closed socket: its ask for what the frame has among them, so the frame never sent its offline edits.
+test("after a close, the frame hears nothing of the room until it attaches again: then all that came since the hello", () => {
+  jest.useFakeTimers();
+  try {
+    const { room, sockets } = makeRoom({ relay: true });
+    const frame = framePortNow(room);
+    const bytesOf = (m: unknown) => (m instanceof ArrayBuffer ? [...new Uint8Array(m)] : m);
+    sockets[0].open();
+    sockets[0].receive(JSON.stringify(HELLO));
+    sockets[0].close(1006);
+    const before = frame.heard.length;
+    // The shell's next socket is in, and the room asks (sync step 1) before the frame's editor is back.
+    jest.advanceTimersByTime(3000);
+    sockets[1].open();
+    sockets[1].receive(new Uint8Array([0, 0, 9]).buffer);
+    sockets[1].receive(JSON.stringify(HELLO));
+    expect(frame.heard.slice(before)).toEqual([]);
+    frame.attach();
+    expect(frame.heard.slice(before).map(bytesOf)).toEqual([{ type: "open" }, [0, 0, 9]]);
+    room.close();
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
 test("a socket that never says hello is given up at its first ping, and tried again", () => {
   jest.useFakeTimers();
   try {
