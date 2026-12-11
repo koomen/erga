@@ -1,7 +1,7 @@
 // The live check of a document's share link (deploy/live/checks.ts, "share-link"): ada gives a document's link the
 // viewer's role; Bob, whom the document is not shared with, opens the link in his browser and lands on the document
-// at its own address, which opens for him from then on; ada resets the link, and Bob is out within the bound, and the
-// old link's page says it doesn't work. Someone who isn't signed in opens the link too: while the admins let no link
+// at its own address, which opens for him from then on, and is on his list of documents; ada resets the link, and Bob
+// is out within the bound, the document is off his list, and the old link's page says it doesn't work. Someone who isn't signed in opens the link too: while the admins let no link
 // open with no sign-in, the link's page asks them to sign in, and the document's address shows them nothing; while
 // they do, they read the document at its address until the reset. Where that switch is off the check sees the first,
 // then turns it on (ada is the admin; `bun erga live` runs on a test instance only) and sees the second, and turns it
@@ -80,6 +80,11 @@ async function check(c: FrameCheckDeps, tokens: string[], turned: { on: boolean 
       await c.gotoPage(page, c.origin + d.address);
       return (await page.innerText("body").catch(() => "")).includes("Not shared with you");
     };
+    /** Whether the document has a row on Bob's list (/documents). */
+    const listed = async () => {
+      await c.gotoPage(page, `${c.origin}/documents`);
+      return !!(await page.$(`li[data-live="doc:${d.id}"]`));
+    };
     if (!(await refused()))
       return fail(`before Bob has the link, the document's address did not refuse him: ${await c.describeFrames(page)}`);
 
@@ -90,6 +95,7 @@ async function check(c: FrameCheckDeps, tokens: string[], turned: { on: boolean 
     await c.gotoPage(page, c.origin + d.address);
     if (!(await c.docFrame(page, d.marker)))
       return fail(`after the link, the document's own address did not open for Bob: ${await c.describeFrames(page)}`);
+    if (!(await listed())) return fail("after the link, the document is not on Bob's list of documents");
 
     // Someone who isn't signed in, with the link.
     const anon = await nobody.newPage();
@@ -123,6 +129,7 @@ async function check(c: FrameCheckDeps, tokens: string[], turned: { on: boolean 
     const took = Math.round((Date.now() - reset) / 1000);
     if (!out) return fail(`Bob still reads the document ${took} s after its link was reset: ${await c.describeFrames(page)}`);
     if (took * 1000 > BOUND_MS) return fail(`Bob was out ${took} s after the reset: over ${BOUND_MS / 1000} s`);
+    if (await listed()) return fail("the document is still on Bob's list of documents after its link was reset");
     await c.gotoPage(page, link);
     const said = await c.until(async () => ((await page.innerText("#open-link").catch(() => "")).includes("doesn't work") ? true : null));
     if (!said) return fail(`the old link's page did not say that it doesn't work: ${await c.describeFrames(page)}`);
@@ -130,7 +137,7 @@ async function check(c: FrameCheckDeps, tokens: string[], turned: { on: boolean 
     const first = was ? "" : "the link asked for a sign-in; with signed-out reading on for this check, ";
     return {
       ok: true,
-      note: `Bob opened it, and was out ${took} s after the reset; signed out, ${first}the link opened it until the reset`,
+      note: `Bob opened it, had it on his list, and was out and off it ${took} s after the reset; signed out, ${first}the link opened it until the reset`,
     };
   } finally {
     await c.tool("share_document", { document: d.id, login: "/s", role: "none" }).catch(() => {});

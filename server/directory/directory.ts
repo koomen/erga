@@ -871,10 +871,7 @@ export class Directory {
     // The link itself: there with its role, new with `reset`, gone with it.
     if (login == LINK && role != null) await this.links.make(id, !!o.reset);
     if (role == null)
-      await this.sql.batch([
-        ["DELETE FROM permissions WHERE doc_id = ?1 AND login = ?2", id, login],
-        ...(login == LINK ? this.links.gone(id) : []),
-      ]);
+      await this.sql.batch([["DELETE FROM permissions WHERE doc_id = ?1 AND login = ?2", id, login], ...this.links.gone(id, login)]);
     else
       await this.sql.run(
         `INSERT INTO permissions (doc_id, login, role, granted, granted_by, granted_via) VALUES (?1, ?2, ?3, ?4, ?5, ?6)

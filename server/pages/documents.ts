@@ -47,7 +47,7 @@ export function docRow(session: Session, d: Listed, now: number, hours: number |
       ? `<span class="twist none" aria-hidden="true"></span>`
       : `<button type="button" class="twist" aria-expanded="false" aria-controls="pages-${esc(d.id)}" aria-label="Pages of ${esc(d.title)}" data-tip="Pages" data-id="${esc(d.id)}" data-base="${esc(addressOf(d))}" data-title="${esc(d.title)}"${d.role == "owner" || d.role == "editor" ? " data-edit" : ""}>${ICON.chevron}</button>`;
   // Archive (Unarchive on /documents/archived): each person's own, on their permission; the default homepage has none of
-  // theirs, nor a document that is here by its share link alone.
+  // theirs, nor a document that is here with no permission of theirs (Listed.held).
   // On /documents/scratch, Save in its place (save_document): only the person's own are there. Each takes the row off
   // the list it is on.
   const [op, tip, icon] =

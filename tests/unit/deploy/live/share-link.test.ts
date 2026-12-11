@@ -15,6 +15,8 @@ test("share-link is skipped where users may not share by link; else the link is 
     signedOut?: boolean;
     offOpens?: boolean;
     resetKeepsReader?: boolean;
+    linkListsNothing?: boolean;
+    resetKeepsRow?: boolean;
     switchStuck?: "off" | "on";
     marked?: boolean;
   }) => {
@@ -25,10 +27,13 @@ test("share-link is skipped where users may not share by link; else the link is 
     let made = 0;
     let link: string | null = null;
     let holds = false;
+    /** Whether the document has a row on Bob's list. */
+    let row = false;
     let at = "";
     const calls: string[] = [];
     const page = {
       url: () => at,
+      $: async () => (at == `${origin}/documents` && row ? {} : null),
       innerText: async (sel: string) =>
         sel == "#open-link"
           ? at.startsWith(`${origin}/s/`)
@@ -79,10 +84,11 @@ test("share-link is skipped where users may not share by link; else the link is 
           if (o.switchStuck != (signedOut ? "on" : "off")) signedOut = args.on === true;
           return { signedOutLinks: signedOut };
         }
-        if (args.role == "none") return ((link = null), (holds = false), {});
+        if (args.role == "none") return ((link = null), (holds = row = false), {});
         if (!link || args.reset_link) {
           link = `${origin}/s/#${`token${++made}`.padEnd(43, "x")}`;
           holds &&= !!o.resetKeepsBob;
+          row &&= !!o.resetKeepsRow;
         }
         return { link };
       },
@@ -96,6 +102,7 @@ test("share-link is skipped where users may not share by link; else the link is 
           return;
         }
         holds ||= url == link && !o.linkOpensNothing;
+        row ||= url == link && holds && !o.linkListsNothing;
         at = url == link && holds ? doc : url;
       },
       docFrame: async (p: unknown) => ((p == anon ? anonReads() && reader.at == doc : holds && at == doc) ? {} : null),
@@ -115,7 +122,7 @@ test("share-link is skipped where users may not share by link; else the link is 
   const good = world({});
   expect(await checkShareLink(good.deps)).toEqual({
     ok: true,
-    note: "Bob opened it, and was out 0 s after the reset; signed out, the link asked for a sign-in; with signed-out reading on for this check, the link opened it until the reset",
+    note: "Bob opened it, had it on his list, and was out and off it 0 s after the reset; signed out, the link asked for a sign-in; with signed-out reading on for this check, the link opened it until the reset",
   });
   expect(good.calls).toEqual([
     "people",
@@ -147,12 +154,22 @@ test("share-link is skipped where users may not share by link; else the link is 
   });
   expect(dead.calls.slice(-3)).toEqual(end);
 
+  // His list: a link that puts no row on it fails, and a reset that leaves the row.
+  expect(await checkShareLink(world({ linkListsNothing: true }).deps)).toMatchObject({
+    ok: false,
+    note: "after the link, the document is not on Bob's list of documents",
+  });
+  expect(await checkShareLink(world({ resetKeepsRow: true }).deps)).toMatchObject({
+    ok: false,
+    note: "the document is still on Bob's list of documents after its link was reset",
+  });
+
   // Someone who isn't signed in. Where a link opens so already, they read until the reset, and the check leaves the
   // switch as it is.
   const on = world({ signedOut: true });
   expect(await checkShareLink(on.deps)).toEqual({
     ok: true,
-    note: "Bob opened it, and was out 0 s after the reset; signed out, the link opened it until the reset",
+    note: "Bob opened it, had it on his list, and was out and off it 0 s after the reset; signed out, the link opened it until the reset",
   });
   expect([on.calls.some((c) => c.startsWith("signed_out") || c.includes("mark")), on.world.signedOut]).toEqual([false, true]);
   // A reader who reads on after the reset fails, and the switch is off again all the same.

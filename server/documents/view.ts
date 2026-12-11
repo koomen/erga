@@ -437,6 +437,10 @@ async function address(
       ...(row?.scratch ? { scratch: { expires: row.expires } } : {}),
     };
     if (answer.quiet) keepDecision(platform, key, d, stamp);
+    // Someone else's document, opened by the person: on their list from now, if it is theirs by the share with
+    // everyone (Links.seen). Not by their agent, nor by the page the server's own browser renders for it (view_page).
+    if (d.owner != session.login.toLowerCase() && !session.agent && !session.view)
+      platform.edge.background(platform.directory.links.seen(id, session.login));
   }
   const canonical = `${addressOf(d)}${suffix(d.canonical)}`;
   if (!samePath(url.pathname, canonical) && !samePath(url.pathname, `${canonical}/`))

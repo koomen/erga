@@ -48,6 +48,13 @@ journey("the Access page: users can share publicly, and who can sign in", () => 
     (await fetch(root + path, { redirect: "manual", headers: { ...signedOut(own), Accept: "text/html" } })).status;
   /** Cy, signed in, who has only the link. */
   const signedIn = async (path: string) => (await fetch(`${root}${path}?user=${cy}`, { redirect: "manual" })).status;
+  /** A document's row on Cy's list (/documents): none, or with or without an Archive of his. */
+  const listed = async (d: { id: string }) => {
+    const row = (await (await fetch(`${root}/documents?user=${cy}`)).text())
+      .split(/<li[ >]/)
+      .find((li) => li.includes(`data-live="doc:${d.id}"`));
+    return row == null ? "no row" : row.includes('data-op="archive_document"') ? "row, archive" : "row";
+  };
   const saved = (what: string) =>
     until(async () => (await markOf(page)) == "saved" && (await page.textContent("#public-hint")) == "", 5000, what);
   /** The switch as the page shows it. */
@@ -94,15 +101,18 @@ journey("the Access page: users can share publicly, and who can sign in", () => 
     await saved(`Sign-in: ${to}`);
   };
 
-  test("a document shared with everyone on the server opens for whoever is signed in, and for nobody who is not; link sharing off changes neither", async ({
+  test("a document shared with everyone on the server opens for whoever is signed in, who has it on their list from then on, and for nobody who is not; link sharing off changes neither", async ({
     tab,
   }) => {
     page = tab.page;
     [open, closed] = [await newDoc(root), await newDoc(root)];
     expect((await share(root, open.id, "*", "viewer")).status).toBe(200);
-    // Link sharing on (local development starts so): someone signed out is sent to sign in; Cy, signed in, opens it.
+    // Link sharing on (local development starts so): someone signed out is sent to sign in; Cy, signed in, opens it,
+    // and has it on his list from then on, with no Archive: he has no share of his own.
     expect(await stranger(open.address)).toBe(302);
+    expect(await listed(open)).toBe("no row");
     expect(await signedIn(open.address)).toBe(200);
+    await soon(() => listed(open)).toBe("row");
     await access();
     // The three sections: Sign-in, one choice of three; the admins; and what users can share.
     expect(await page.$$eval("main h3, main .lede", (els) => els.map((e) => e.textContent))).toEqual([
@@ -155,9 +165,12 @@ journey("the Access page: users can share publicly, and who can sign in", () => 
       "Everyone on this server | viewer | Everyone who can sign in to this server can view, at the document's address"
     );
     await soon(() => signedIn(closed.address)).toBe(200);
+    await soon(() => listed(closed)).toBe("row");
     expect(await stranger(closed.address)).toBe(302);
+    // The share taken away: refused again, and off Cy's list.
     await page.selectOption("#share-org", "none");
     await soon(() => signedIn(closed.address)).toBe(403);
+    expect(await listed(closed)).toBe("no row");
     await press("Escape");
     await access();
     await setPublic(true);
@@ -166,7 +179,7 @@ journey("the Access page: users can share publicly, and who can sign in", () => 
     expect(await signedIn(open.address)).toBe(200);
   });
 
-  test("a share link opens the document for whoever opens it signed in, and it is theirs at its own address from then on; a link that is none says so in place", async () => {
+  test("a share link opens the document for whoever opens it signed in, and it is theirs at its own address and on their list from then on; a link that is none says so in place", async () => {
     const made = await runTool<{ link: string }>(root, "share_document", { document: closed.id, login: "/s", role: "viewer" });
     expect(made.status).toBe(200);
     expect(await signedIn(closed.address)).toBe(403);
@@ -175,6 +188,7 @@ journey("the Access page: users can share publicly, and who can sign in", () => 
     await page.waitForURL((u) => u.pathname == closed.address);
     expect(page.url()).toBe(`${root}${closed.address}?user=${cy}`);
     expect(await signedIn(closed.address)).toBe(200);
+    expect(await listed(closed)).toBe("row");
     // A link that is none: the page says so, and offers no sign-in to someone who is signed in.
     await page.goto(`${root}/s/?user=${cy}#not-a-link`);
     await soon(() => page.textContent("#open-link")).toBe("That share link doesn't work: it was reset or turned off, or it isn't whole.");
@@ -201,13 +215,18 @@ journey("the Access page: users can share publicly, and who can sign in", () => 
     await page.click("#share .link-act:text-is('Copy link')");
     await soon(hint).toBe("Copied.");
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(link);
-    // Reset link asks first; Confirm reset makes a new link, and the old one opens nothing.
+    // Reset link asks first; Confirm reset makes a new link, and the old one opens nothing: off the list of Cy, who
+    // opened it.
     await page.click("#share .link-act:text-is('Reset link')");
     expect([await hint(), await page.isVisible("#share .link-act:text-is('Confirm reset')")]).toEqual(["Old links stop working.", true]);
     await page.click("#share .link-act:text-is('Confirm reset')");
     await soon(hint).toBe("Link reset.");
     const reset = await page.textContent("#share .link-url");
-    expect([reset != link, await page.isVisible("#share .link-act:text-is('Confirm reset')")]).toEqual([true, false]);
+    expect([reset != link, await page.isVisible("#share .link-act:text-is('Confirm reset')"), await listed(closed)]).toEqual([
+      true,
+      false,
+      "no row",
+    ]);
     // No access asks first, as Reset link does, and the menu keeps the link's role until Confirm no access: then the
     // link is gone. Can view again: a new link.
     await page.selectOption('#share select[aria-label="Share link access"]', "none");

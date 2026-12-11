@@ -22,11 +22,12 @@ export class Lists {
 
   /**
    * The documents on someone's list (test and scratch documents aside), most recently edited first: those they have
-   * a permission of their own on, and those whose share link they hold, while users may share by link (`held`: on
-   * the list by the link alone). `role`: what they may do with it, the best of their own permission, everyone's
+   * a permission of their own on; those whose share link they hold, while users may share by link; and those shared
+   * with everyone on the server that they opened, while not everyone may sign in (`held`: on the list with no
+   * permission of their own). `role`: what they may do with it, the best of their own permission, everyone's
    * while not everyone may sign in, and the link's if they hold it (Directory.access says the same). `shared`: how
    * many permissions besides the owner's it has ("*" counts as one). With `ids`, only those of them. Those they
-   * archived are apart (an archive is on their own permission, so nothing held by its link alone is in it), and their
+   * archived are apart (an archive is on their own permission, so nothing that is only held is in it), and their
    * own scratch ones that still exist, archived or not (`view`: only those; else none of them, nor anyone else's: a
    * scratch document is on no list but its owner's scratch list, whoever it is shared with).
    */
@@ -49,10 +50,12 @@ export class Lists {
        FROM documents d
          LEFT JOIN permissions p ON p.doc_id = d.id AND p.login = ?1
          LEFT JOIN permissions a ON a.doc_id = d.id AND a.login = '${ANYONE}'
+         LEFT JOIN everyone_visits e ON e.doc_id = d.id AND e.login = ?1
          LEFT JOIN permissions l ON l.doc_id = d.id AND l.login = '${LINK}'
            AND EXISTS (SELECT 1 FROM link_visits v WHERE v.doc_id = d.id AND v.login = ?1)
-       WHERE d.id IN (SELECT doc_id FROM permissions WHERE login = ?1 UNION SELECT doc_id FROM link_visits WHERE login = ?1)
-         AND ${links ? "(p.login IS NOT NULL OR l.login IS NOT NULL)" : "p.login IS NOT NULL"}
+       WHERE d.id IN (SELECT doc_id FROM permissions WHERE login = ?1 UNION SELECT doc_id FROM link_visits WHERE login = ?1
+           UNION SELECT doc_id FROM everyone_visits WHERE login = ?1)
+         AND (p.login IS NOT NULL${links ? " OR l.login IS NOT NULL" : ""}${org ? " OR (a.login IS NOT NULL AND e.login IS NOT NULL)" : ""})
          AND ${which}${only ? ` AND d.id IN (${only.map((_, i) => `?${i + 2}`).join(", ")})` : ""}
        ORDER BY COALESCE(d.modified, d.created) DESC`,
       login.toLowerCase(),

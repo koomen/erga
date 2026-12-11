@@ -10,7 +10,7 @@
 
 import { randomToken, sha256Hex } from "../../shared/bytes.ts";
 import { KeyBox } from "./api-keys.ts";
-import { LINK, type Sql, type Statement } from "./model.ts";
+import { ANYONE, LINK, type Sql, type Statement } from "./model.ts";
 import { NotAllowed } from "./users.ts";
 
 /**
@@ -56,12 +56,33 @@ export class Links {
     ]);
   }
 
-  /** The statements that take document `id`'s link away, and from its holders what it gave them. */
-  gone(id: string): Statement[] {
-    return [
-      ["DELETE FROM link_visits WHERE doc_id = ?1", id],
-      ["DELETE FROM share_links WHERE doc_id = ?1", id],
-    ];
+  /**
+   * The statements that take away what document `id`'s share under `login` left besides its permission: the link
+   * (LINK, also the default) and who holds it; who opened it by the share with everyone (ANYONE); for a person, none.
+   */
+  gone(id: string, login = LINK): Statement[] {
+    return login == LINK
+      ? [
+          ["DELETE FROM link_visits WHERE doc_id = ?1", id],
+          ["DELETE FROM share_links WHERE doc_id = ?1", id],
+        ]
+      : login == ANYONE
+        ? [["DELETE FROM everyone_visits WHERE doc_id = ?1", id]]
+        : [];
+  }
+
+  /**
+   * `login` opened document `id`, signed in: where it is shared with everyone on the server, it is on their list from
+   * now, while that share stands (lists.ts), also once a share of their own is taken away.
+   */
+  async seen(id: string, login: string): Promise<void> {
+    await this.sql.run(
+      `INSERT OR IGNORE INTO everyone_visits (doc_id, login, opened)
+       SELECT ?1, ?2, ?3 WHERE EXISTS (SELECT 1 FROM permissions WHERE doc_id = ?1 AND login = '${ANYONE}')`,
+      id,
+      login.toLowerCase(),
+      Date.now()
+    );
   }
 
   /**

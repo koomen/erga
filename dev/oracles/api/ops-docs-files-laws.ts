@@ -23,6 +23,7 @@ import { runDocumentsCreateSaveShareWriteChecks, runDocumentsGuideWhoamiListChec
 import { runEditorDeepChecks, runSharedDeepChecks } from "./ops-editor-shared-checks.ts";
 import { runOperationCoreChecks } from "./ops-operation-checks.ts";
 import { runEditorsShareChecks } from "./ops-editors-share-checks.ts";
+import { runOpenedListChecks } from "./ops-opened-list-checks.ts";
 import { runShareLinkChecks } from "./ops-share-link-checks.ts";
 
 export const op = (name: string) => OPERATIONS.find((o) => o.name === name)!;
@@ -663,7 +664,7 @@ defineOracle({
   determinism: false,
 });
 
-defineOracle<"op" | "docs-a" | "docs-b" | "editor" | "shared" | "links" | "sharers">({
+defineOracle<"op" | "docs-a" | "docs-b" | "editor" | "shared" | "links" | "sharers" | "opened">({
   id: "api.ops-docs-files-deep",
   owns: ["server/operations/operation.ts", "server/operations/documents.ts", "server/operations/editor.ts", "server/operations/shared.ts"],
   law: {
@@ -673,9 +674,12 @@ defineOracle<"op" | "docs-a" | "docs-b" | "editor" | "shared" | "links" | "share
     authority: "server/operations/operation.ts; server/operations/documents.ts; server/operations/editor.ts; server/operations/shared.ts",
   },
   histories: {
-    enumerated: (["op", "docs-a", "docs-b", "editor", "shared", "links", "sharers"] as const).map((h) => ({ name: h, history: h })),
+    enumerated: (["op", "docs-a", "docs-b", "editor", "shared", "links", "sharers", "opened"] as const).map((h) => ({
+      name: h,
+      history: h,
+    })),
   },
-  states: ["op", "docs-a", "docs-b", "editor", "shared", "links", "sharers"],
+  states: ["op", "docs-a", "docs-b", "editor", "shared", "links", "sharers", "opened"],
   model: () => ({ ok: true as const }),
   reached: (c) => new Set([c]),
   targets: [
@@ -689,6 +693,7 @@ defineOracle<"op" | "docs-a" | "docs-b" | "editor" | "shared" | "links" | "share
         else if (c === "editor") await runEditorDeepChecks();
         else if (c === "links") await runShareLinkChecks();
         else if (c === "sharers") await runEditorsShareChecks();
+        else if (c === "opened") await runOpenedListChecks();
         else await runSharedDeepChecks();
         observe("res", { ok: true as const });
       },

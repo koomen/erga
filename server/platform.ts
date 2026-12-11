@@ -69,7 +69,7 @@ export interface Listed {
   path?: string;
   /** What the person whose list it is may do with it: their own document, or one shared with them. */
   role: Role;
-  /** On the list by its share link alone, which the person opened: no permission of their own (so no archive of theirs). */
+  /** On the list by its share link, or by the share with everyone, which the person opened: no permission of their own (so no archive of theirs). */
   held: boolean;
   /** How many it's shared with besides its owner (everyone on the server counts as one, and so does the share link). */
   shared?: number;
