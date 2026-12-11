@@ -111,6 +111,18 @@ journey("the Design Board template: mocks to type in, laid out by the page", () 
         return laidOut([now]) && Math.round(now[2].x - was[2].x) == Math.round(100 * zoom);
       })
       .toBe(true);
+    // The tools draw the new layout a frame later, each control again (a click before then would miss): the corner at
+    // f2's new corner says they have.
+    await expect
+      .poll(() =>
+        inPage<boolean>(
+          page,
+          `(() => { const g = document.querySelector("board-tools").shadowRoot.querySelector('.grip[data-frame="f2"]')?.getBoundingClientRect(),
+            s = document.querySelector("#f2 > .screen").getBoundingClientRect();
+            return !!g && Math.abs(g.left + g.width / 2 - s.right) < g.width && Math.abs(g.top + g.height / 2 - s.bottom) < g.height; })()`
+        )
+      )
+      .toBe(true);
   });
 
   test("the + at the first row's end adds a phone frame after the third, its name selected to type over, and the camera shows it", async () => {
