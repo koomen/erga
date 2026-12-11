@@ -6,8 +6,10 @@ import {
   issuerLanding,
   liveConcurrency,
   maskLiveUrl,
+  oldestWaiting,
   removeToken,
   runPool,
+  stallNote,
   traceOf,
   watchCallback,
   watchPage,
@@ -238,4 +240,28 @@ test("a goto the browser aborts before any answer (Firefox's NS_ERROR_ABORT) is 
     expect(once.gotos()).toBe(1);
   }
   expect(await withGotoNotes(async () => ({ ok: true, note: "fine" }))).toEqual({ ok: true, note: "fine" });
+});
+
+// 2026-12-10 23:01Z and 2026-12-11 00:22Z: Firefox had no answer for 20-30 s; the Worker had answered in ms, or was
+// never asked. At a stall the check asks the same address again, from the runner and from a fresh context of the
+// same browser, and says whose stall it was.
+test("a stall's note says whose it was: the browser's, one connection's, or the server's", () => {
+  const trace = { pendingDoc: null, lastDoc: null, reqFailed: [], pageErrors: [], waiting: new Map() };
+  trace.waiting.set(
+    {},
+    { url: "https://app.example.com/_erga/viewer.js?t=<masked>", raw: "https://app.example.com/_erga/viewer.js?t=x", at: 1000 }
+  );
+  trace.waiting.set({}, { url: "https://app.example.com/late.js", raw: "https://app.example.com/late.js", at: 20_000 });
+  expect(oldestWaiting(trace, 21_000)?.raw).toBe("https://app.example.com/_erga/viewer.js?t=x");
+  expect(oldestWaiting(trace, 5000)).toBeNull();
+  const ok = { status: 200, ms: 40 };
+  expect(stallNote({ name: "firefox", runner: ok, browser: null })).toBe(
+    "stall=firefox(the same address now: 200 in 40ms from this runner; a fresh firefox context: no answer in 5000ms)"
+  );
+  expect(stallNote({ name: "firefox", runner: ok, browser: { status: 302, ms: 90 } })).toBe(
+    "stall=connection(the same address now: 200 in 40ms from this runner; a fresh firefox context: 302 in 90ms)"
+  );
+  expect(stallNote({ name: "webkit", runner: null, browser: null })).toBe(
+    "stall=server(the same address now: no answer in 5000ms from this runner; a fresh webkit context: no answer in 5000ms)"
+  );
 });

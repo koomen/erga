@@ -21,7 +21,7 @@ export interface PageTrace {
   reqFailed: { type: string; url: string; err: string }[];
   pageErrors: string[];
   /** Requests the browser sent and has no answer to yet (a stalled connection: its server may have answered long ago). */
-  waiting?: Map<object, { url: string; at: number }>;
+  waiting?: Map<object, { url: string; raw: string; at: number }>;
   /** Documents whose connection broke with no answer ("The network connection was lost": WebKit's word for it). */
   lost?: string[];
 }
@@ -42,7 +42,7 @@ export function watchPage(page: Page): PageTrace {
   const trace: PageTrace = { pendingDoc: null, lastDoc: null, reqFailed: [], pageErrors: [], waiting: new Map() };
   traces.set(page, trace);
   page.on("request", (req) => {
-    trace.waiting?.set(req, { url: maskLiveUrl(req.url()), at: Date.now() });
+    trace.waiting?.set(req, { url: maskLiveUrl(req.url()), raw: req.url(), at: Date.now() });
     if (req.isNavigationRequest() && req.frame() == page.mainFrame()) {
       trace.pendingDoc = { url: maskLiveUrl(req.url()), at: Date.now() };
     }
@@ -92,7 +92,7 @@ export function formatPageTrace(trace: PageTrace | null, dom: PageDomState | nul
   // (2026-12-10: the cold link's empty frame was this. Cloudflare's Worker logs had answered each of the page's scripts in
   // ms, and Firefox had none of them 20 s later, so the viewer that hands the frame its page never ran.)
   // A document whose connection was lost had no answer too, and counts as one (the merger counts unanswered= as a stall).
-  const unanswered = [...(trace?.waiting?.values() ?? [])].filter((w) => now - w.at >= UNANSWERED_MS).sort((a, b) => a.at - b.at);
+  const unanswered = waitingSince(trace, now);
   const lost = trace?.lost ?? [];
   if (unanswered.length || lost.length)
     bits.push(
@@ -102,6 +102,33 @@ export function formatPageTrace(trace: PageTrace | null, dom: PageDomState | nul
     bits.push(`pageerr=[${trace.pageErrors.join("; ")}]`);
   }
   return bits.length ? ` (${bits.join(", ")})` : "";
+}
+
+const waitingSince = (trace: PageTrace | null, now: number) =>
+  [...(trace?.waiting?.values() ?? [])].filter((w) => now - w.at >= UNANSWERED_MS).sort((a, b) => a.at - b.at);
+
+/** The request the page has waited on longest, if it waited UNANSWERED_MS or more: what a stall probe asks again. */
+export const oldestWaiting = (trace: PageTrace | null, now = Date.now()) => waitingSince(trace, now)[0] ?? null;
+
+/** How long a stall probe waits for each answer. */
+export const STALL_PROBE_MS = 5000;
+
+/** What the same address answered after a stall: from this runner, and from a fresh context of the page's browser. */
+export interface StallProbe {
+  name: string;
+  runner: { status: number; ms: number } | null;
+  browser: { status: number; ms: number } | null;
+}
+
+/**
+ * Whose stall it was (2026-12-10 23:01Z, 2026-12-11 00:22Z: the Worker had answered Firefox in ms, or was never
+ * asked): the browser's when only a fresh context of it has no answer, one connection's when both answer, the
+ * server's (or the network's) when neither does.
+ */
+export function stallNote(p: StallProbe): string {
+  const said = (a: StallProbe["runner"]) => (a ? `${a.status} in ${a.ms}ms` : `no answer in ${STALL_PROBE_MS}ms`);
+  const whose = p.browser ? "connection" : p.runner ? p.name : "server";
+  return `stall=${whose}(the same address now: ${said(p.runner)} from this runner; a fresh ${p.name} context: ${said(p.browser)})`;
 }
 
 /** Tracks OAuth/ALB callback responses on `page` so sign-in and cold-link bail out immediately on 4xx/5xx. */

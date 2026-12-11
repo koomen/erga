@@ -5,7 +5,18 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { BrowserContext, Page } from "playwright-core";
 import type { AwsEntry, Entry } from "../cli/config.ts";
-import { formatPageTrace, issuerLanding, maskCallbackUrl, maskLiveUrl, traceOf, watchCallback, watchPage } from "./helpers.ts";
+import {
+  formatPageTrace,
+  issuerLanding,
+  maskCallbackUrl,
+  maskLiveUrl,
+  oldestWaiting,
+  STALL_PROBE_MS,
+  stallNote,
+  traceOf,
+  watchCallback,
+  watchPage,
+} from "./helpers.ts";
 import { type Live, type Person } from "./setup.ts";
 
 export const WAIT = 20_000;
@@ -57,7 +68,32 @@ export async function describeFrames(page: Page): Promise<string> {
       return `${maskLiveUrl(f.url())} [${JSON.stringify(text)}]`;
     })
   );
-  return `${parts.join(" | ")}${formatPageTrace(traceOf(page), dom)}`;
+  const trace = traceOf(page);
+  const stalled = oldestWaiting(trace);
+  const stall = stalled ? ` ${stallNote(await probeStall(page, stalled.raw))}` : "";
+  return `${parts.join(" | ")}${formatPageTrace(trace, dom)}${stall}`;
+}
+
+/** Asks a stalled address again, from this runner and from a fresh context of the page's browser (helpers.ts, stallNote). */
+async function probeStall(page: Page, url: string) {
+  const timed = async (ask: () => Promise<number>) => {
+    const at = Date.now();
+    const status = await Promise.race([ask(), new Promise<null>((r) => setTimeout(() => r(null), STALL_PROBE_MS))]).catch(() => null);
+    return status == null ? null : { status, ms: Date.now() - at };
+  };
+  const browser = page.context().browser();
+  const [runner, fresh] = await Promise.all([
+    timed(() => fetch(url, { redirect: "manual", signal: AbortSignal.timeout(STALL_PROBE_MS) }).then((r) => r.status)),
+    timed(async () => {
+      const ctx = await browser!.newContext();
+      try {
+        return (await (await ctx.newPage()).goto(url, { waitUntil: "commit", timeout: STALL_PROBE_MS }))?.status() ?? 0;
+      } finally {
+        void ctx.close().catch(() => {});
+      }
+    }),
+  ]);
+  return { name: browser?.browserType().name() ?? "browser", runner, browser: browser ? fresh : null };
 }
 
 /** What a check's gotos had to do twice (gotoPage), for its line: one list per check, as checks run side by side. */
