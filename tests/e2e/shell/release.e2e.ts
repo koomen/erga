@@ -98,12 +98,16 @@ journey("a release while a tab is open: the editor's files that its page names",
     // (What the tab keeps for offline is in: its page, the editor's script.)
     const keys = `caches.open("erga-offline-v1").then((c) => c.keys()).then((ks) => ks.map((r) => new URL(r.url).pathname))`;
     await soon(async () => (await page.evaluate<string[]>(keys)).some((k) => /\/_erga\/main-/.test(k)), 10_000).toBe(true);
+    // (The files fail from now on, then go from the copy: a keep the tab asked for earlier, which the worker does when it
+    // can, puts back only what it can fetch. Before, one that came after the delete put them back, and the tab reloaded
+    // offline had them: nothing failed, and nothing said so (2026-12-11, twice in a gate).)
+    gone = fail = true;
     await page.evaluate(
       `caches.open("erga-offline-v1").then(async (c) => { for (const r of await c.keys()) if (/\\/_erga\\/(frame|main)-/.test(r.url)) await c.delete(r); })`
     );
     // (A tab that loaded again for a release a moment ago waits before the next time: this one never did.)
     await page.evaluate(`sessionStorage.removeItem("erga:live:reloads")`);
-    gone = fail = true;
+    expect((await page.evaluate<string[]>(keys)).filter((k) => /\/_erga\/(frame|main)-/.test(k))).toEqual([]);
     await page.context().setOffline(true);
     try {
       // Reloaded offline, from what the browser kept. The page loads the editor's files ahead, once the browser is idle (and
@@ -117,11 +121,17 @@ journey("a release while a tab is open: the editor's files that its page names",
       await soon(() => h1Of(page)).toBe("Field guide?");
       await page.hover(".erga-edit-button");
       await missed.catch(async (e) => {
-        const tab = await page
+        const kept = await page
+          .evaluate<string[]>(
+            `caches.open("erga-offline-v1").then((c) => c.keys()).then((ks) => ks.map((r) => r.url).filter((u) => /_erga\\/(frame|main)-/.test(u)))`
+          )
+          .catch(() => ["?"]);
+        const tab0 = await page
           .evaluate(
-            `JSON.stringify({ spoke: window.ergaFrames?.send({ type: "erga-noop" }), pencil: document.querySelector(".erga-edit-button")?.className, ready: document.readyState })`
+            `JSON.stringify({ live: !!window.ergaLive, spoke: window.ergaFrames?.send({ type: "erga-noop" }), pencil: document.querySelector(".erga-edit-button")?.className, ready: document.readyState })`
           )
           .catch(() => "?");
+        const tab = `${tab0}; kept now: ${kept.join(", ") || "none"}`;
         throw new Error(`${String(e).split("\n")[0]}; the tab: ${tab}; it said: ${said.slice(-6).join(" | ") || "nothing"}`);
       });
       page.off("console", hear);
