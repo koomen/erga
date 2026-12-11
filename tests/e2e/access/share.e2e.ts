@@ -55,7 +55,7 @@ journey("an owner shares a document with a reader", () => {
     expect((await as(ada, `/d/${doc.id}/doc/index.html`)).ok).toBe(true);
     const list = await (await as(ada, "/documents")).text();
     expect(list).toContain(`href="${doc.address}?user=${ada}&amp;edit"`);
-    expect(list).toContain(`aria-label="Sharing: owned by ${owner}. You can view."`);
+    expect(list).toContain(`aria-label="Sharing: owned by ${owner}. You can view. See who has access."`);
     expect(list).not.toContain(`value="${doc.id}"`);
     expect((await put(ada, "index.html", "<h1>Mine now</h1>")).status).toBe(403);
     expect((await tool("rename_document", { document: doc.id, title: "Viewer's title" }, ada)).status).toBe(403);

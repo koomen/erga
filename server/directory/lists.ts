@@ -91,6 +91,7 @@ export class Lists {
         everyone: org ? r.anyone : null,
         link,
         signedOut: signedOut && !!link,
+        sharers: sharer ? "you" : doc.editorsShare ? "editors" : "owner",
       };
       return { ...doc, role, held: !r.own, shares };
     });
@@ -103,7 +104,7 @@ export class Lists {
     );
     if (!home) return listed;
     // The homepage is every admin's to edit and nobody's to share: its row says no one.
-    const none: Shares = { people: [], everyone: null, link: null, signedOut: false };
+    const none: Shares = { people: [], everyone: null, link: null, signedOut: false, sharers: "owner" };
     const row = { ...fromRow(home), role: "editor" as Role, held: false, shares: none };
     const at = listed.findIndex((d) => (d.modified ?? d.created) < (row.modified ?? row.created));
     return at < 0 ? [...listed, row] : [...listed.slice(0, at), row, ...listed.slice(at)];

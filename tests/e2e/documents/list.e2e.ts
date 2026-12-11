@@ -136,8 +136,35 @@ journey("a person's documents", () => {
     await bo.share(id.theirs, p.login, "viewer");
     await expect.poll(() => shown(page)).toBe("2 documents | Untitled | Minutes");
     expect(await page.getAttribute(`li[data-live="doc:${id.theirs}"] .sh`, "aria-label")).toBe(
-      `Sharing: owned by ${bo.login}. You can view.`
+      `Sharing: owned by ${bo.login}. You can view. See who has access.`
     );
+    // Its cell opens Who has: its owner, you, and who may change that; nothing to change. Escape closes it.
+    await page.focus(`li[data-live="doc:${id.theirs}"] .sh`);
+    await page.keyboard.press("Enter");
+    await expect
+      .poll(() => page.evaluate<string>(`document.querySelector("#who-has[open]")?.innerText.replace(/\\s+/g, " ") ?? ""`))
+      .toBe(
+        `Who has “Untitled” ${bo.login[0]!.toUpperCase()} ${bo.login} Owner ${p.login[0]!.toUpperCase()} ${p.login}you Can view Only ${bo.login}, and editors it is shared with by name, can change who has access. Copy doc link Done`
+      );
+    expect(await page.evaluate<number>(`document.querySelectorAll("#who-has :is(select, input)").length`)).toBe(0);
+    await page.keyboard.press("Escape");
+    expect(await page.evaluate<boolean>(`document.querySelector("#who-has").open`)).toBe(false);
+    // Made an editor by name, they may share it: the cell is Share now. Enter opens it with the people; a name and
+    // Enter add one, and the row names them.
+    const cell = () => page.getAttribute(`li[data-live="doc:${id.theirs}"] .sh`, "aria-label");
+    await bo.share(id.theirs, p.login, "editor");
+    await expect.poll(cell).toBe(`Sharing: owned by ${bo.login}. You can edit. Open Share for Untitled.`);
+    await page.focus(`li[data-live="doc:${id.theirs}"] .sh`);
+    await page.keyboard.press("Enter");
+    const people = () => page.evaluate<number>(`document.querySelectorAll("#share[open] .people li").length`);
+    await expect.poll(people).toBe(2);
+    expect(await page.textContent("#share h2")).toBe("Share “Untitled”");
+    await page.focus("#share input[name=who]");
+    await page.keyboard.type("cy");
+    await page.keyboard.press("Enter");
+    await expect.poll(people).toBe(3);
+    await page.keyboard.press("Escape");
+    await expect.poll(cell).toBe(`Sharing: owned by ${bo.login}, shared with cy. You can edit. Open Share for Untitled.`);
 
     // The focus stays where it was while a row changes: on the same control of the new row.
     await page.focus(`li[data-live="doc:${id.Minutes}"] a.doc`);

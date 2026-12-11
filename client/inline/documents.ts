@@ -31,7 +31,7 @@ export default function docs(c: DocsConfig): void {
   imgFallback(document);
   // (New: the picker comes with the page's bars, server/pages/bars.ts.)
   // The chevrons, Share and the share card's buttons act as the press starts (client/common/fast-click.ts). Delete keeps its click.
-  fastClick(document, "button.twist, button.share, #share .copy, #share .done");
+  fastClick(document, "button.twist, button.share, button.who, #share .copy, #share .done, #who-has .copy, #who-has .done");
   /** A row's Delete: a question first, then the operation delete_document, as an agent's is; the row goes at once. */
   function wireDelete(f: HTMLFormElement) {
     const q =
@@ -113,6 +113,29 @@ export default function docs(c: DocsConfig): void {
     }
   });
   share.querySelector(".done")!.addEventListener("click", () => share.close());
+  // A document that this person may not share: its row's cell opens "Who has", the same read only, which came with
+  // the row (server/pages/documents.ts, whoHas).
+  const who = document.getElementById("who-has") as HTMLDialogElement,
+    whoHint = who.querySelector<HTMLElement>(".hint")!;
+  let whose = "";
+  const wireWho = (b: HTMLElement) =>
+    b.addEventListener("click", () => {
+      whose = b.dataset.address!;
+      who.querySelector("h2")!.textContent = "Who has “" + b.dataset.title + "”";
+      who.querySelector(".who-has")!.replaceChildren(b.querySelector("template")!.content.cloneNode(true));
+      whoHint.textContent = "";
+      who.showModal();
+    });
+  who.querySelector(".copy")!.addEventListener("click", async () => {
+    const url = location.origin + whose;
+    try {
+      await navigator.clipboard.writeText(url);
+      whoHint.textContent = "Link copied: " + url;
+    } catch {
+      whoHint.textContent = url;
+    }
+  });
+  who.querySelector(".done")!.addEventListener("click", () => who.close());
   // A document's pages, beneath its row: the tree. The script loads once the list is up and the tab is idle, and a
   // document's pages are read as the pointer heads for its row, together, so a click shows them at once. Each document's last
   // answer is kept for the tab: opened again, or on the next visit, its pages show straight away, and are read again behind.
@@ -294,12 +317,14 @@ export default function docs(c: DocsConfig): void {
   function wire(row: HTMLElement) {
     const f = row.querySelector<HTMLFormElement>("form[data-title]"),
       s = row.querySelector<HTMLElement>("button.share"),
+      w = row.querySelector<HTMLElement>("button.who"),
       t = row.querySelector<HTMLElement>("button.twist"),
       m = row.querySelector<HTMLButtonElement>("button.move");
     if (going.has(row.dataset.live ?? "")) row.hidden = true;
     if (f) wireDelete(f);
     if (m) wireMove(m);
     if (s) wireShare(s);
+    if (w) wireWho(w);
     if (t) wireTwist(t);
   }
   /** A row going: its pages beneath it go with it. */

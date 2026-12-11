@@ -50,21 +50,22 @@ export const facesOf = async (dir: Directory, docs: Listed[]): Promise<Faces> =>
  * phone); never the person themself. Then two fixed places, so each lines up down the list: everyone in the
  * organization, and the share link (a globe where it opens for people who are not signed in), each with the mark of
  * its role (none: can view). Hover or focus shows each with their role (the card); a screen reader hears the same as
- * one sentence. On the person's own document the cell is the row's Share button, and an empty one offers Share.
+ * one sentence. The cell is a button: Share, for who may share the document (an empty one of their own offers it);
+ * for anyone else "Who has", the same read only (whoHas), which comes with the cell.
  */
-function sharedCell(d: Listed, { everyone, pictures }: Faces): string {
+function sharedCell(session: Session, d: Listed, faces: Faces): string {
   if (d.owner == HOME_OWNER) return `<div class="sh"></div>`;
+  const { everyone, pictures } = faces;
   const mine = d.role == "owner";
   const { people, link, signedOut } = d.shares;
+  const shares = d.shares.sharers == "you";
   const all = d.shares.everyone;
   const everyoneName = everyone ? `Everyone in ${esc(everyone)}` : "Everyone on this server";
   const mark = (role: Role) =>
     role == "editor" ? `<span class="rm">${ICON.edit}</span>` : role == "commenter" ? `<span class="rm">${ICON.comment}</span>` : "";
   const linkIcon = `<span class="g ${signedOut ? "pub" : "link"}">${signedOut ? ICON.globe : ICON.link}`;
-  const open = mine
-    ? `<button type="button" class="sh share${people.length || all || link ? "" : " private"}" data-id="${esc(d.id)}" data-title="${esc(d.title)}" data-address="${esc(addressOf(d))}"`
-    : `<div class="sh" tabindex="0" role="group"`;
-  const close = mine ? "</button>" : "</div>";
+  const open = `<button type="button" class="sh ${shares ? "share" : "who"}${mine && !people.length && !all && !link ? " private" : ""}" data-id="${esc(d.id)}" data-title="${esc(d.title)}" data-address="${esc(addressOf(d))}"`;
+  const close = `${shares ? "" : `<template>${whoHas(session, d, faces)}</template>`}</button>`;
   if (mine && !people.length && !all && !link)
     return `${open} aria-label="Private: only you. Share ${esc(d.title)}"><span class="sh-add">${ICON.share}Share</span>${close}`;
   const others = people.filter((p) => p.role != "owner").map((p) => esc(p.login));
@@ -100,12 +101,45 @@ function sharedCell(d: Listed, { everyone, pictures }: Faces): string {
         ? `<span class="pop-foot">No sign-in needed to view</span>`
         : ""
       : `<span class="pop-foot">You <b>${can(d.role)}</b></span>`);
-  return `${open} aria-label="Sharing: ${said}. ${mine ? `Open Share for ${esc(d.title)}` : `You ${can(d.role)}`}." aria-describedby="who-${esc(d.id)}">
+  const does = shares ? `Open Share for ${esc(d.title)}` : "See who has access";
+  return `${open} aria-label="Sharing: ${said}. ${mine ? "" : `You ${can(d.role)}. `}${does}." aria-describedby="who-${esc(d.id)}">
       <span class="stack">${stack}</span>
       <span class="slot">${all ? `<span class="g org">${ICON.org}${mark(all)}</span>` : ""}</span>
       <span class="slot">${link ? `${linkIcon}${mark(link)}</span>` : ""}</span>
       <span class="pop" role="tooltip" id="who-${esc(d.id)}">${card}</span>
     ${close}`;
+}
+
+/**
+ * "Who has" a document, for someone who may not share it: the Share dialog's rows with nothing to change. Its owner;
+ * the person themself with what they may do (under everyone's row instead, where that share is what gives it); then
+ * everyone's role and the link's, and who may change them. No more than their row says (Listed.shares). (Its people
+ * are no <li>: a row of the list is the one <li> that has it.)
+ */
+function whoHas(session: Session, d: Listed, { everyone, pictures }: Faces): string {
+  const { people, link, signedOut, sharers } = d.shares;
+  const all = d.shares.everyone;
+  const me = session.login.toLowerCase();
+  const byAll = d.held && all == d.role;
+  const person = (login: string, picture: string | undefined, role: Role, you = "") =>
+    `<div role="listitem"><span class="face" aria-hidden="true">${esc(login.charAt(0))}${
+      picture ? `<img src="${esc(picture)}" alt="" draggable="false" referrerpolicy="no-referrer" data-erga-fallback>` : ""
+    }</span><span class="who">${esc(login)}${you}</span><span class="fixed">${CAN[role]}</span></div>`;
+  const row = (icon: string, who: string, says: string, role: Role, more = "") =>
+    `<div class="share-row"><span class="face${more}" aria-hidden="true">${icon}</span><span class="who">${who}${says ? `<small>${says}</small>` : ""}</span><span class="fixed">${CAN[role]}</span></div>`;
+  return `<div class="people" role="list" aria-label="People with access">${people.map((p) => person(p.login, pictures[p.login], p.role)).join("")}${
+    byAll ? "" : person(me, session.avatar, d.role, "<small>you</small>")
+  }</div>${all ? row(ICON.org, everyone ? `Everyone in ${esc(everyone)}` : "Everyone on this server", byAll ? "Including you" : "", all) : ""}${
+    link
+      ? row(
+          signedOut ? ICON.globe : ICON.link,
+          "Anyone with the link",
+          signedOut ? "Signed in or not; people who aren’t signed in can view" : "Must sign in to this server",
+          link,
+          " link"
+        )
+      : ""
+  }<p class="locked">Only ${esc(d.owner)}${sharers == "editors" ? ", and editors it is shared with by name," : ""} can change who has access.</p>`;
 }
 
 /**
@@ -154,7 +188,7 @@ export function docRow(session: Session, d: Listed, now: number, hours: number |
   // The whole row opens the document (the link stretches over it); its buttons sit on top.
   return `  <li data-live="doc:${esc(d.id)}" data-sort="${d.modified}">
     <div class="name">${twist}<a class="doc" href="${esc(withEdit(link(addressOf(d), session)))}"><span class="title">${esc(d.title)}</span></a>${note}</div>
-    ${sharedCell(d, faces)}
+    ${sharedCell(session, d, faces)}
     <time datetime="${when}">${timeAgo(d.modified, now, "en-US", "UTC")}</time>
     <div class="acts">${move}${
       mine
@@ -239,6 +273,12 @@ export function documentsPage(
   <p class="locked" hidden></p>
   <label class="editors" hidden><input type="checkbox" id="share-editors">Editors can share this document with others</label>
   <p class="hint" id="share-hint" role="status"></p>
+  <div class="buttons"><button type="button" class="copy">Copy doc link</button><button type="button" class="primary done">Done</button></div>
+</dialog>
+<dialog id="who-has" aria-labelledby="who-has-title">
+  <h2 id="who-has-title">Who has</h2>
+  <div class="who-has"></div>
+  <p class="hint" role="status"></p>
   <div class="buttons"><button type="button" class="copy">Copy doc link</button><button type="button" class="primary done">Done</button></div>
 </dialog>
 ${inlineScript("documents", { close: ICON.close, tree: asset("pages-tree.js"), query: session.as ? `?user=${encodeURIComponent(session.as)}` : "", editor: assetScripts("page.js") })}`
