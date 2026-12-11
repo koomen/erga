@@ -10,13 +10,8 @@ import { defineOracle, differs, pass, type Observation, type OracleTarget, type 
 import { createVirtualWatcher, flushTurns, VirtualWebSocket, withFetchStub, withTempDir, withVirtualWebSocket } from "../bridge/helpers.ts";
 import { ErgaBridgeClient } from "../../../bridge/core/bridge-client.ts";
 import { YjsDiskSync } from "../../../bridge/core/yjs-sync.ts";
-import {
-  PersonAgents,
-  type AgentSockets,
-  type BridgeInfo,
-  type BridgeSocketEntry,
-  type PanelSocketEntry,
-} from "../../../agents/person/sessions.ts";
+import { PersonAgents } from "../../../agents/person/sessions.ts";
+import type { AgentSockets, BridgeInfo, BridgeSocketEntry, PanelSocketEntry } from "../../../agents/person/sockets.ts";
 import { localChoice, type ToBridge } from "../../../contracts/bridge/protocol.ts";
 import { DOC_HEADERS } from "../../../contracts/http/document.ts";
 import { DocumentHost } from "../../../document/api/host.ts";

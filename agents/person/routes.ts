@@ -16,6 +16,9 @@ import { apiHandler, call, ctx, fromWeb, json, toWeb, type Route } from "../../s
 import type { Platform } from "../../server/platform.ts";
 import { agentServiceConnect } from "../../shared/agent-service.ts";
 import { docOf } from "./sessions.ts";
+import { localChoice } from "../../contracts/bridge/protocol.ts";
+import { addressOf } from "../../document/model/names.ts";
+import { roleMay } from "../../server/directory/index.ts";
 import { CHECK_MODEL, runCheck } from "./voice.ts";
 import { keyFor, MODELS } from "../models.ts";
 import * as Redacted from "effect/Redacted";
@@ -113,6 +116,24 @@ const agentGroup = HttpApiBuilder.group(AgentApi, "panel", (h) =>
         const r = yield* call(() => a.h.disconnectAgent(a.me.login, docOf(a.url), payload.model ?? ""));
         return r.ok ? r : yield* Effect.fail({ ok: false as const, reason: r.reason });
       })
+    )
+    .handle("connected", () =>
+      AgentCall.use((a) =>
+        call(async () => {
+          // The person's own agents (their object holds only theirs), each document with its title and address while
+          // the person may open it: a document taken from them since shows as its id alone.
+          const who = { login: a.me.login };
+          const named = async (id: string) => {
+            const at = await a.platform.directory?.openAs(who, "d", id).catch(() => null);
+            return at && roleMay(at.role, "open") ? { id, title: at.doc.title, href: addressOf(at.doc) } : { id, title: null, href: null };
+          };
+          const rows = await a.h.connectedAgents(a.me.login);
+          const agents = await Promise.all(
+            rows.map(async ({ id, docs, ...r }) => ({ ...r, choice: localChoice(id), docs: await Promise.all(docs.map(named)) }))
+          );
+          return { agents };
+        })
+      )
     )
     .handle("approve", ({ payload }) => control("approve", payload.id, payload.choice))
     .handle("deny", ({ payload }) => control("deny", payload.id, payload.choice))

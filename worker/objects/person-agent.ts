@@ -14,14 +14,8 @@
 
 import { DurableObject } from "cloudflare:workers";
 import { STALE_MS } from "../../agents/chat-store";
-import {
-  PersonAgents,
-  type AgentSocketAttachment,
-  type BridgeInfo,
-  type BridgeSocketEntry,
-  type PanelSocketEntry,
-  type PersonAgentObject,
-} from "../../agents/person/sessions.ts";
+import { PersonAgents, type PersonAgentObject } from "../../agents/person/sessions.ts";
+import type { AgentSocketAttachment, BridgeInfo, BridgeSocketEntry, PanelSocketEntry } from "../../agents/person/sockets.ts";
 import type { DeliveredProblem, PendingProblem } from "../../shared/problem-hold.ts";
 import { PING, PONG } from "../../contracts/room/socket.ts";
 import { assetManifest, loadAssets } from "../../server/pages/index.ts";
@@ -113,6 +107,9 @@ export class PersonAgent extends DurableObject<Env> implements PersonAgentObject
   }
   disconnectAgent(login: string, doc: string | null, choice: string) {
     return this.agents.disconnectAgent(login, doc, choice);
+  }
+  connectedAgents(login: string) {
+    return this.agents.connectedAgents(login);
   }
   conversation(login: string, doc: string | null) {
     return this.agents.conversation(login, doc);

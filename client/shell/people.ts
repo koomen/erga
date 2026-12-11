@@ -129,7 +129,7 @@ export function mountPeople(shell: Shell) {
   document.addEventListener("pointerdown", (e) => {
     if (!e.composedPath().includes(people)) stackPeople();
   });
-  // Your avatar opens a small menu: who you are, Go to… (the quick search), Documents, Settings,
+  // Your avatar opens a small menu: who you are, Go to… (the quick search), Documents, Settings, Connected agents,
   // Admin settings if you're an admin, Send feedback, Sign out (the same as every other page's upper
   // right, server/pages/account-menu.ts). The app says which links (meta erga-account).
   const account = $("account");
@@ -138,6 +138,7 @@ export function mountPeople(shell: Shell) {
       return JSON.parse(document.querySelector<HTMLMetaElement>('meta[name="erga-account"]')?.content ?? "") as {
         docs?: string;
         settings?: string;
+        agents?: string;
         admin?: string;
         feedback?: string;
         signOut?: string;
@@ -147,6 +148,10 @@ export function mountPeople(shell: Shell) {
     }
   })();
   quickLink($("account-go"), () => toggleAccount(false));
+  // A link that opens a dialog on this page (Connected agents, Send feedback) leaves the menu closed behind it.
+  account.addEventListener("click", (e) => {
+    if ((e.target as Element).closest('a[href^="#"]')) toggleAccount(false);
+  });
   let accountBtn: HTMLElement | null = null;
   function accountButton(b: HTMLElement) {
     accountBtn = b;
@@ -175,6 +180,7 @@ export function mountPeople(shell: Shell) {
     };
     set("account-documents", accountLinks!.docs);
     set("account-settings", accountLinks!.settings);
+    set("account-agents", accountLinks!.agents);
     set("account-admin", accountLinks!.admin);
     set("account-feedback", accountLinks!.feedback);
     set("account-out", accountLinks!.signOut);

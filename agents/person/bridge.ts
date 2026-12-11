@@ -240,6 +240,59 @@ export function panelOptions(
   return [...locals, ...embedded.map((m): PanelOption => ({ ...m, group: "embedded" }))];
 }
 
+/** One of the person's agents, as the account menu's Connected agents lists it (client/agent/connected-dialog.ts). */
+export interface AgentRow {
+  readonly id: string;
+  readonly agent: string;
+  readonly label: string;
+  /** Connected now; else kept on a thread after it dropped, since `at`. */
+  readonly online: boolean;
+  /** When it connected, or when it was last seen. */
+  readonly at: number;
+  /** It serves every document of the person's (connected without one, and bound to none). */
+  readonly everyDoc: boolean;
+  readonly docs: readonly string[];
+  readonly attached: boolean;
+  /** The machine it connected from (its token's name), while it is connected. */
+  readonly machine: string | null;
+}
+
+/** The person's agents: connected, or dropped and kept on a thread; the newest first. `machineOf` names a connected one's. */
+export function agentRows(state: BridgeState, machineOf: (id: string) => string | null): AgentRow[] {
+  const rows = state.bridges.map((b) => ({
+    id: b.id,
+    agent: b.agent,
+    label: b.label,
+    online: true,
+    at: b.connectedAt,
+    everyDoc: b.global,
+    docs: [...b.docs],
+    attached: !!b.attached,
+    machine: machineOf(b.id),
+  }));
+  for (const [key, d] of Object.entries(state.disconnected)) {
+    if (state.bridges.some((b) => b.id == d.id)) continue;
+    let row = rows.find((r) => r.id == d.id);
+    if (!row) {
+      row = {
+        id: d.id,
+        agent: d.agent,
+        label: d.label,
+        online: false,
+        at: d.disconnectedAt,
+        everyDoc: false,
+        docs: [],
+        attached: !!d.attached,
+        machine: null,
+      };
+      rows.push(row);
+    }
+    if (key == "*") row.everyDoc = true;
+    else if (key) row.docs.push(key);
+  }
+  return rows.sort((a, b) => b.at - a.at);
+}
+
 /** Pure state transition for connected local bridges, retained disconnects, and thread selection. */
 export function bridgeStep(state: BridgeState, ev: BridgeEvent): BridgeStepResult {
   switch (ev.on) {

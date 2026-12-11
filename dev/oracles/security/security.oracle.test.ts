@@ -2,7 +2,7 @@
 // admission of a caller, the approval page and the device flow, accounts, sign-in and its providers, the custom
 // domain's pass and cookies, what an attacker's content may do, revoked grants and live sockets, the caches of an
 // isolate, a reader who may no longer read, reading by a share link, and two fixes (the account corner, the members'
-// front door). One oracle; each group of laws is a module beside it, with its own `Survivors:` at its top.
+// front door), and Connected agents. One oracle; each group of laws is a module beside it, with its own `Survivors:` at its top.
 
 import "./ssrf-signed-laws.ts";
 import "./admit-caller-laws.ts";
@@ -18,3 +18,4 @@ import "./link-reader-laws.ts";
 import "./link-reader-cookie-laws.ts";
 import "./asset-corner-laws.ts";
 import "./members-front-laws.ts";
+import "./connected-agents-laws.ts";

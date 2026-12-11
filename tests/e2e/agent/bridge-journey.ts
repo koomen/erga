@@ -11,6 +11,7 @@ import { openEditor } from "../helpers/editor";
 import { expect, settle, until, type Server, type Tab } from "../helpers/fixtures";
 import { newToken } from "../helpers/new-token";
 import { answered, answers, atPlace, logPlace, paneOpen, say } from "./panel";
+import { clickOn } from "../helpers/press";
 
 /**
  * With them, the panel's menu from its first state to its last: Connected agents with no agent, Connect an agent (which
@@ -471,9 +472,106 @@ export async function runLocalBridgeChecks(tab: Tab, off: Server): Promise<void>
     } finally {
       attached.stop();
     }
+    await runConnectedAgentsChecks(tab, off, docId, token);
   } finally {
     bridge.stop();
     await sync.stop();
     rmSync(syncRoot, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Connected agents, from the editor's own avatar menu: a dialog with the person's agents. With none, it says so and how
+ * to connect one. With one: its name, its machine (its token's name), when it connected and its document, a link that
+ * goes there and closes the dialog. Disconnect asks in its row, then cuts it: the row says so at once, the bridge is told,
+ * and when it comes back by itself it is told again and stays off the list.
+ */
+async function runConnectedAgentsChecks(tab: Tab, off: Server, docId: string, token: string): Promise<void> {
+  const page = tab.page;
+  const dialog = page.locator("dialog#erga-agents");
+  /** From the editor's own avatar menu (#account), or from the corner's of any other page (the viewer's). */
+  const open = async (editor: boolean) => {
+    await clickOn(page, editor ? "#me .avatar" : ".erga-account-btn");
+    await clickOn(page, editor ? "#account-agents" : '.erga-account-menu a[href="#agents"]');
+    await expect.poll(() => dialog.evaluate((d: HTMLDialogElement) => d.open)).toBe(true);
+    expect(await page.locator(editor ? "#account" : ".erga-account-menu").isHidden(), "the menu closed").toBe(true);
+  };
+  /** The dialog as it shows: each row's name, its line, its documents and its buttons; or its empty state. */
+  const rows = () =>
+    dialog.evaluate((d) => {
+      const empty = d.querySelector<HTMLElement>(".ca-empty")!;
+      if (!empty.hidden) return [empty.innerText.replace(/\s+/g, " ").trim()];
+      return [...d.querySelectorAll<HTMLElement>("li.ca-row")].map((li) =>
+        [
+          li.querySelector(".ca-name")!.textContent,
+          li.querySelector(".ca-meta")!.textContent,
+          ...[...li.querySelectorAll(".ca-docs > *")].map((x) => x.textContent),
+          ...[...li.querySelectorAll(".ca-note")].map((x) => x.textContent),
+          ...[...li.querySelectorAll("button")].map((b) => `[${b.textContent}]`),
+        ].join(" | ")
+      );
+    });
+
+  // Every agent of the journey's is gone: the dialog says so, and how to connect one.
+  await open(true);
+  await expect
+    .poll(rows)
+    .toEqual(["No agents connected To connect one, open a document, then the agent panel's menu: Connect your agent…"]);
+  await page.keyboard.press("Escape");
+  await expect.poll(() => dialog.evaluate((d: HTMLDialogElement) => d.open)).toBe(false);
+
+  const told: string[] = [];
+  const bridge = new ErgaBridgeClient({
+    origin: off.root,
+    id: "e2e-connected",
+    agent: "claude-code",
+    label: 'Claude Code ("site")',
+    version: "dev",
+    reconnectMs: 30,
+    token: async () => token,
+    onMessage: (msg) => void told.push(msg.type),
+  });
+  try {
+    await bridge.start();
+    bridge.bind(docId, { label: 'Claude Code ("site")', sessionId: "e2e-connected-s1" });
+    // (Its title: its first heading, which the agent of the journey changed.)
+    const title = "Edited by local bridge";
+    const address = await page.evaluate(() => document.querySelector<HTMLMetaElement>('meta[name="erga-address"]')!.content);
+    await open(true);
+    await expect.poll(rows).toEqual([`Claude Code ("site") | Erga Bridge · Connected just now | ${title} | [Disconnect]`]);
+    expect(await dialog.locator(".ca-docs a").getAttribute("href")).toBe(address);
+
+    // Its document: the link goes there, and the dialog closes.
+    await Promise.all([page.waitForURL((u) => u.pathname == address), dialog.locator(".ca-docs a").click()]);
+    await page.waitForLoadState("load");
+    await expect.poll(() => page.locator("dialog#erga-agents[open]").count()).toBe(0);
+
+    // On the document's page (the viewer, with the corner's menu): Disconnect asks first, in its row; Cancel leaves it.
+    await open(false);
+    await expect.poll(rows).toEqual([`Claude Code ("site") | Erga Bridge · Connected just now | ${title} | [Disconnect]`]);
+    await dialog.locator("button.dc").click();
+    expect(await rows()).toEqual([
+      `Claude Code ("site") | Erga Bridge · Connected just now | ${title} | It stops, and stays off until you connect it again from your terminal. | [Cancel] | [Disconnect]`,
+    ]);
+    await dialog.locator("button.cancel").click();
+    expect(await rows()).toEqual([`Claude Code ("site") | Erga Bridge · Connected just now | ${title} | [Disconnect]`]);
+    expect(told.filter((t) => t == "disconnect")).toEqual([]);
+    await dialog.locator("button.dc").click();
+    await dialog.locator("button.sure").click();
+    await expect
+      .poll(rows)
+      .toEqual([
+        `Claude Code ("site") | Erga Bridge · Disconnected | ${title} | It stays off until you connect it again from your terminal.`,
+      ]);
+    // The bridge is told; it comes back by itself, is told again, and stays off.
+    await until(() => told.filter((t) => t == "disconnect").length >= 2, 8_000, "the bridge is told, and again when it comes back");
+    await page.keyboard.press("Escape");
+    await open(false);
+    await expect
+      .poll(rows)
+      .toEqual(["No agents connected To connect one, open a document, then the agent panel's menu: Connect your agent…"]);
+    await page.keyboard.press("Escape");
+  } finally {
+    bridge.stop();
   }
 }

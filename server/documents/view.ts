@@ -540,6 +540,7 @@ const accountMeta = (session: Session, admin: boolean, feedback: boolean, feedba
   const links = {
     docs: link("/documents", session),
     settings: "#settings",
+    agents: "#agents",
     ...(admin ? { admin: link("/admin", session) } : {}),
     ...(feedback ? { feedback: "#feedback" } : {}),
     // (No link: the agent's panel sends the editor's context for a feedback with each message, client/agent/person-agent.ts.)

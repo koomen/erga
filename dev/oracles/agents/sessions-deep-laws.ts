@@ -2,7 +2,8 @@
 import { Arbitrary, Redacted, Schema } from "effect";
 import { ChatTables, STALE_MS } from "../../../agents/chat-store.ts";
 import type { AgentConfig } from "../../../agents/models.ts";
-import { type AgentSockets, type BridgeSocketEntry, dailyLimit, docOf, PersonAgents } from "../../../agents/person/sessions.ts";
+import { dailyLimit, docOf, PersonAgents } from "../../../agents/person/sessions.ts";
+import type { AgentSockets, BridgeSocketEntry } from "../../../agents/person/sockets.ts";
 import type { FromBridge } from "../../../contracts/bridge/protocol.ts";
 import { PING, PONG } from "../../../contracts/room/socket.ts";
 import type { BlobStore } from "../../../document/store/blobs.ts";

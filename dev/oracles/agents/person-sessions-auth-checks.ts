@@ -1,7 +1,8 @@
 // Targeted checks for PersonAgents bridge protocol (onlyDoc, update offer, event/log/turn_done), rooms, problems, eviction, and auth gating.
 import { ChatTables } from "../../../agents/chat-store.ts";
 import { localScopeOf } from "../../../agents/person/bridge.ts";
-import { type BridgeSocketEntry, type PanelSocketEntry, PersonAgents } from "../../../agents/person/sessions.ts";
+import { PersonAgents } from "../../../agents/person/sessions.ts";
+import type { BridgeSocketEntry, PanelSocketEntry } from "../../../agents/person/sockets.ts";
 import type { FromBridge } from "../../../contracts/bridge/protocol.ts";
 import { PING, PONG } from "../../../contracts/room/socket.ts";
 import { assetManifest, useAssets } from "../../../server/pages/index.ts";

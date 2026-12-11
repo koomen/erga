@@ -147,6 +147,27 @@ export const ActionConflict = Schema.Struct({
   reason: Schema.optional(Schema.String),
 }).pipe(HttpApiSchema.status(409));
 
+/**
+ * GET /api/agent/connected: the person's own agents (the account menu's Connected agents), connected or dropped and
+ * kept on a thread, the newest first. Each document it is on, with its title and address while the person may open it.
+ */
+export const ConnectedAgents = Schema.Struct({
+  agents: Schema.Array(
+    Schema.Struct({
+      choice: Schema.String,
+      agent: Schema.String,
+      label: Schema.String,
+      machine: Schema.NullOr(Schema.String),
+      online: Schema.Boolean,
+      at: Schema.Number,
+      attached: Schema.Boolean,
+      everyDoc: Schema.Boolean,
+      docs: Schema.Array(Schema.Struct({ id: Schema.String, title: Schema.NullOr(Schema.String), href: Schema.NullOr(Schema.String) })),
+    })
+  ),
+});
+export type ConnectedAgents = typeof ConnectedAgents.Type;
+
 export const ConversationResponse = Schema.Struct({ log: LogCodec });
 export const ClearConversationResponse = Schema.Struct({ ok: Schema.Literal(true), log: LogCodec });
 export const KeySavedResponse = Schema.Struct({ ok: Schema.Literal(true), key: PersonKeySchema });
@@ -213,6 +234,12 @@ export const AgentApi = HttpApi.make("agent").add(
         success: ControlOk,
         error: ActionConflict,
       }).annotate(Audited, { action: "Deny a call your agent asks for", ...PANEL_ROW })
+    )
+    .add(
+      HttpApiEndpoint.get("connected", "/api/agent/connected", { success: ConnectedAgents }).annotate(Audited, {
+        action: "Your connected agents",
+        ...PANEL_ROW,
+      })
     )
     .add(
       HttpApiEndpoint.get("conversation", "/api/agent/conversation", {

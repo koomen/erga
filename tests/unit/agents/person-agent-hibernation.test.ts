@@ -4,13 +4,8 @@
 
 import { expect, test } from "bun:test";
 import * as Redacted from "effect/Redacted";
-import {
-  PersonAgents,
-  type AgentSockets,
-  type BridgeInfo,
-  type BridgeSocketEntry,
-  type PanelSocketEntry,
-} from "../../../agents/person/sessions.ts";
+import { PersonAgents } from "../../../agents/person/sessions.ts";
+import type { AgentSockets, BridgeInfo, BridgeSocketEntry, PanelSocketEntry } from "../../../agents/person/sockets.ts";
 import { useAssets } from "../../../server/pages/index.ts";
 import type { Platform } from "../../../server/platform.ts";
 import { localChoice } from "../../../contracts/bridge/protocol.ts";

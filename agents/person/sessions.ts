@@ -1,15 +1,15 @@
 // Each person's agent, kept in their own object (PersonAgent, named by their login): its threads, and the event
 // streams their pages listen on. A thread is a session with a conversation of its own: one for each document (the
-// pages of that document show it), and one for the rest of Erga (the list, the settings, the admin pages). Threads
+// pages of that document show it), and one for the rest of Erga (the list, settings, admin pages). Threads
 // run apart: a turn goes on in its thread when the person opens another page, and its answer lands there. The panel
 // is client/agent/person-agent.ts, on every page.
 //
-// When a local ACP bridge connects over /api/agent/bridge, it renders natively inside Erga's embedded chat pane with
-// its own isolated per-session SQLite thread scope (local:<bridgeId>:<threadId>:...) and auto-update notifications.
+// A local bridge (/api/agent/bridge) shows in the same pane, each session in a thread of its own (bridge.ts).
 
 import { startAgent, type AgentSession } from "./agent.ts";
 import {
   activeBridge,
+  agentRows,
   bridgeLabelFor,
   bridgeStep,
   bridgeThreadId,
@@ -55,6 +55,7 @@ import * as Exit from "effect/Exit";
 import type { DeliveredProblem, PendingProblem } from "../../shared/problem-hold.ts";
 import { PersonProblems } from "./problems.ts";
 import { OpenRooms } from "./rooms.ts";
+import type { AgentSockets, BridgeInfo, BridgeSocketEntry, PanelSocketAttachment } from "./sockets.ts";
 
 /** The model menu's state: the model it's on, and the models the person can use now (with whose key runs each). */
 const modelState = (agent: AgentSession) => ({
@@ -62,42 +63,6 @@ const modelState = (agent: AgentSession) => ({
   choice: agent.modelChoice,
   models: agent.models.map((u) => ({ id: u.choice, label: u.label, key: u.key })),
 });
-
-/** A panel event socket's metadata (kept as a hibernated WebSocket attachment). */
-export interface PanelSocketAttachment {
-  readonly kind: "panel";
-  readonly login: string;
-  readonly doc: string | null;
-  readonly scope: string;
-  readonly origin: string;
-}
-
-/** A local bridge socket's metadata (kept as a hibernated WebSocket attachment; bounded size). */
-export interface BridgeSocketAttachment {
-  readonly kind: "bridge";
-  readonly sockId: string;
-  readonly info: BridgeInfo;
-}
-
-export type AgentSocketAttachment = PanelSocketAttachment | BridgeSocketAttachment;
-
-export interface PanelSocketEntry extends PanelSocketAttachment {
-  send(text: string): void;
-  close?(code?: number, reason?: string): void;
-}
-
-export interface BridgeSocketEntry {
-  readonly sockId: string;
-  readonly info: BridgeInfo;
-  send(text: string): void;
-  close(code?: number, reason?: string): void;
-}
-
-/** Hibernatable WebSockets owned by the host (Cloudflare DO `ctx.getWebSockets()` + attachments). */
-export interface AgentSockets {
-  panels(): Iterable<PanelSocketEntry>;
-  bridges(): Iterable<BridgeSocketEntry>;
-}
 
 export interface PersonAgentsDeps {
   sql: ChatSql;
@@ -140,14 +105,6 @@ const listener = (request: Request): PanelSocketAttachment => {
   const doc = docOf(url);
   return { kind: "panel", login, doc, scope: scopeOf(login, doc), origin: url.origin };
 };
-
-export interface BridgeInfo {
-  login: string;
-  grantId: string;
-  label: string;
-  onlyDoc: string | null;
-  origin: string;
-}
 
 interface BridgeSocket {
   id: string;
@@ -784,9 +741,9 @@ export class PersonAgents {
   }
 
   /**
-   * The person disconnects a connected agent (`choice`) from the page: its bridge ends the agent's session and forgets
-   * it (one that can't be reached now is told when it comes back), and each thread that was on it moves on: to the
-   * next connected agent, else to the built-in one. The answer is the panel's state after it.
+   * The person disconnects a connected agent (`choice`), from the panel or Connected agents: its bridge ends the session
+   * and forgets it (one away now is told when it comes back), and each thread on it goes to the next connected agent,
+   * else the built-in one. The answer is the panel's state after it.
    */
   async disconnectAgent(login: string, doc: string | null, choice: string) {
     const id = bridgeIdOf(choice);
@@ -812,6 +769,11 @@ export class PersonAgents {
     this.setBridgeState(login, res.state);
     await this.notifyPanels(login, ["*"]);
     return { ok: true as const, ...(await this.panelState(login, doc, this.originOf(login))) };
+  }
+
+  /** The person's agents (bridge.ts, agentRows), each connected one with its machine. */
+  async connectedAgents(login: string) {
+    return agentRows(this.bridgesOf(login), (id) => this.bridgeSockets.get(bridgeKey(login, id))?.info.label ?? null);
   }
 
   // -- live room registry & revocation eviction
@@ -1064,7 +1026,7 @@ export class PersonAgents {
       if (!b) return Promise.resolve();
       const tid = bridgeThreadId(b, msg.doc);
       const log = this.localLogOf(info.login, msg.doc, bridgeId, tid);
-      // The time of each line is the time at which this server had it, never the bridge's own clock.
+      // Each line's time is this server's, never the bridge's clock.
       const ev = stamp(log, msg.ev);
       const touched = reduce(log, ev);
       const from = ev.t == "reset" ? 0 : touched >= 0 ? touched : log.items.length;
@@ -1175,7 +1137,7 @@ export class PersonAgents {
 
 export type PersonAgentObject = Pick<
   PersonAgents,
-  "agentState" | "agentPrompt" | "agentControl" | "disconnectAgent" | "conversation" | "clearConversation" | "evict"
+  "agentState" | "agentPrompt" | "agentControl" | "disconnectAgent" | "connectedAgents" | "conversation" | "clearConversation" | "evict"
 > & {
   trackRoom(login: string, docId: string, grantId: string | null): Promise<void>;
   untrackRoom(login: string, docId: string, grantId: string | null): Promise<void>;

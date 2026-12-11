@@ -1,7 +1,8 @@
 // Protocol & boundary verification helpers for `security.grants.revocation`.
 // Pure helper module (no defineOracle), imported only by `dev/oracles/security/grants-revocation.ts`.
 
-import { PersonAgents, type BridgeSocketEntry, type PanelSocketEntry } from "../../../agents/person/sessions.ts";
+import { PersonAgents } from "../../../agents/person/sessions.ts";
+import type { BridgeSocketEntry, PanelSocketEntry } from "../../../agents/person/sockets.ts";
 import { PING, PONG } from "../../../contracts/room/socket.ts";
 import { Participants, type Tab, type TabSocket } from "../../../document/room/participants.ts";
 import type { Proven } from "../../../gate/caller.ts";

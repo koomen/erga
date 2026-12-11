@@ -87,9 +87,9 @@ export function feedbackContext(): object | undefined {
 }
 
 /**
- * Settings (client/agent/settings-dialog.ts), Send feedback (client/agent/feedback-dialog.ts) and Keyboard shortcuts
+ * Settings (client/agent/settings-dialog.ts), Connected agents (client/agent/connected-dialog.ts), Send feedback (client/agent/feedback-dialog.ts) and Keyboard shortcuts
  * (client/common/shortcuts-dialog.ts): dialogs on any page, each loaded the first time it's asked for. The account
- * menu's Settings and Send feedback, and any link to "#settings", "#feedback" or "#shortcuts" (the quick search's),
+ * menu's Settings, Connected agents and Send feedback, and any link to "#settings", "#agents", "#feedback" or "#shortcuts" (the quick search's),
  * open them; so does an address that ends with one. A key saved or removed in Settings
  * gives the agent other models: the panel reads them again. Send feedback opens only where the server offers it (the
  * setting feedback): its link is in the account menu (server/pages/account-menu.ts), or among the editor's (meta
@@ -99,6 +99,7 @@ export function mountDialogs(): void {
   const feedbackOn = () => !!document.querySelector('.erga-account-menu a[href="#feedback"]') || "feedback" in accountMeta();
   const DIALOGS: Record<string, () => void> = {
     "#settings": () => void import("./settings-dialog").then((m) => m.openSettings()),
+    "#agents": () => void import("./connected-dialog").then((m) => m.openConnected()),
     "#feedback": () => void (feedbackOn() && import("./feedback-dialog").then((m) => m.openFeedback())),
     "#shortcuts": () => void import("../common/shortcuts-dialog").then((m) => m.toggleShortcuts()),
   };
