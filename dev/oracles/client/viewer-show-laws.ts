@@ -10,7 +10,12 @@
 //
 // Survivors: 120 of the 140 faults that gaps.ts plants in show-state.ts are caught by the Client oracle (this file and
 // ./viewer-live-edit.ts, 2026-12-11; one more by hand since, the editor's check in show()).
-//   - the state's name as "" (6): `at` says what the state is to a person and to this file's reach; no code decides by it.
+//   - the state's name as "" (6, and the merger's V8 of 2026-12-11): `at` says what the state is to a person and to this
+//     file's reach; no code decides by it.
+//   - (the merger's V6) show()'s first line without `f.wanted == f.shown &&`: it differs only for a new version said
+//     with no changed path (`changed` empty), which then stays not shown, and a later reload names the version before.
+//     No history here has one: each change changes a file. A version is a digest of the files (document/api/view.ts),
+//     so a new one has a file changed: one that its paths did not name is a question for the server's side, not this.
 //   - `s.nav + 1` as `- 1` (1): an answer is read only as one of this page or not, and a count down is as new.
 //   - `if (f.wanted == f.shown)` never (1): what is shown has no change to scope, and show() skips it all the same.
 //   - `!env.pages` dropped (1): the document's page always has its erga-pages meta (server/documents/view.ts).
@@ -192,6 +197,46 @@ defineOracle({
         enters: ["script-reload"],
         history: {
           steps: [{ k: "change", files: ["app.js"], says: "paths" }, { k: "edit" }, { k: "answer", i: 0, silent: false }],
+        },
+      },
+      {
+        // With the editor open, an answer to an ask that a reload has covered, or to one of a page the frame has left,
+        // does nothing: the editor closes with no reload (the merger's V7, 2026-12-11).
+        name: "a-covered-answer-while-editing-does-nothing",
+        enters: ["script-reload"],
+        history: {
+          steps: [
+            { k: "change", files: ["app.js"], says: "paths" },
+            { k: "change", files: ["app.js"], says: "paths" },
+            { k: "answer", i: 0, silent: false },
+            { k: "edit" },
+            { k: "answer", i: 0, silent: false },
+          ],
+        },
+      },
+      {
+        name: "an-answer-of-a-page-left-while-editing-does-nothing",
+        enters: ["nav-ignored"],
+        history: {
+          steps: [{ k: "change", files: ["app.js"], says: "paths" }, { k: "nav" }, { k: "edit" }, { k: "answer", i: 0, silent: false }],
+        },
+      },
+      {
+        // An answer with the editor open covers the asks before it: one of them answered once the editor closed, the tab
+        // hidden, reloads nothing more (the merger's V4).
+        name: "an-answer-while-editing-covers-the-earlier-asks",
+        enters: ["script-reload", "behind"],
+        history: {
+          steps: [
+            { k: "change", files: ["app.js"], says: "paths" },
+            { k: "change", files: ["app.js"], says: "paths" },
+            { k: "edit" },
+            { k: "answer", i: 1, silent: false },
+            { k: "hide" },
+            { k: "stopEdit" },
+            { k: "answer", i: 0, silent: false },
+            { k: "show" },
+          ],
         },
       },
       {
