@@ -9,8 +9,10 @@
 // then turns it on (ada is the admin; `bun erga live` runs on a test instance only) and sees the second, and turns it
 // off again at the end, whatever happens. A run that is killed before that leaves it on, and leaves the check's mark:
 // a document of ada's at a fixed address (MARK), there from just before the switch goes on until it is off again. The
-// next run finds the mark and turns the switch off first. The check changes no other setting: where users may not
-// share by link it is skipped. The link is turned off at the end, and the share with everyone taken away, whatever happens.
+// next run finds the mark and turns the switch off first. The check changes no other setting: each part runs where the
+// server has it (the link's where users may share by link, everyone's where not everyone may sign in), and a server
+// with neither skips the check. The link is turned off at the end, and the share with everyone taken away, whatever
+// happens.
 // Trap: the link is a secret. A line of the report is read by agents, so no note and no error of this check has the
 // token: checkShareLink takes it out of each, and maskLiveUrl (helpers.ts) out of what a goto says of its address.
 
@@ -58,8 +60,9 @@ async function check(c: FrameCheckDeps, tokens: string[], turned: { on: boolean 
   const everyone = await c
     .tool<{ publicSharing?: boolean; signedOutLinks?: boolean; organization?: { name: string | null } | null }>("people", {})
     .catch(() => ({}) as never);
-  if (everyone.publicSharing !== true)
-    return { ok: null, note: "users may not share by link on this server, and the check changes no setting" };
+  const links = everyone.publicSharing === true;
+  if (!links && !everyone.organization)
+    return { ok: null, note: "users may not share by link on this server and anyone may sign in, and the check changes no setting" };
   const was = everyone.signedOutLinks === true;
   const d = await c.newDoc("share-link");
   /** Ada's page gives the link the viewer's role (`reset`: a new link in its place): the link, as her Share dialog has it. */
@@ -76,8 +79,6 @@ async function check(c: FrameCheckDeps, tokens: string[], turned: { on: boolean 
   };
   const [context, nobody] = [await c.fresh(), await c.fresh()];
   try {
-    const link = await share(false);
-    if (!link) return fail("share_document answered ada's page no link");
     const { page } = await c.signIn(context, "bob", "/documents");
     /** Bob's page at the document's own address says it is not shared with him. */
     const refused = async () => {
@@ -89,59 +90,61 @@ async function check(c: FrameCheckDeps, tokens: string[], turned: { on: boolean 
       await c.gotoPage(page, `${c.origin}/documents`);
       return !!(await page.$(`li[data-live="doc:${d.id}"]`));
     };
-    if (!(await refused()))
-      return fail(`before Bob has the link, the document's address did not refuse him: ${await c.describeFrames(page)}`);
+    /** The link's part: what it saw, or its failure. */
+    const byLink = async (): Promise<FrameCheckOk | string> => {
+      const link = await share(false);
+      if (!link) return fail("share_document answered ada's page no link");
+      await c.gotoPage(page, link);
+      if (!(await c.docFrame(page, d.marker))) return fail(`the link did not show Bob the document: ${await c.describeFrames(page)}`);
+      const at = new URL(page.url());
+      if (at.pathname != d.address || at.hash) return fail(`the link left Bob at ${at.pathname}${at.hash}, not at ${d.address}`);
+      await c.gotoPage(page, c.origin + d.address);
+      if (!(await c.docFrame(page, d.marker)))
+        return fail(`after the link, the document's own address did not open for Bob: ${await c.describeFrames(page)}`);
+      if (!(await listed())) return fail("after the link, the document is not on Bob's list of documents");
 
-    await c.gotoPage(page, link);
-    if (!(await c.docFrame(page, d.marker))) return fail(`the link did not show Bob the document: ${await c.describeFrames(page)}`);
-    const at = new URL(page.url());
-    if (at.pathname != d.address || at.hash) return fail(`the link left Bob at ${at.pathname}${at.hash}, not at ${d.address}`);
-    await c.gotoPage(page, c.origin + d.address);
-    if (!(await c.docFrame(page, d.marker)))
-      return fail(`after the link, the document's own address did not open for Bob: ${await c.describeFrames(page)}`);
-    if (!(await listed())) return fail("after the link, the document is not on Bob's list of documents");
-
-    // Someone who isn't signed in, with the link.
-    const anon = await nobody.newPage();
-    const opens = async () => {
-      await c.gotoPage(anon, c.origin + d.address);
-      return !!(await c.docFrame(anon, d.marker, 3000));
-    };
-    if (!was) {
+      // Someone who isn't signed in, with the link.
+      const anon = await nobody.newPage();
+      const opens = async () => {
+        await c.gotoPage(anon, c.origin + d.address);
+        return !!(await c.docFrame(anon, d.marker, 3000));
+      };
+      if (!was) {
+        await c.gotoPage(anon, link);
+        const asked = await c.until(async () =>
+          (await anon.innerText("#open-link").catch(() => "")).includes("Sign in to open") ? true : null
+        );
+        if (!asked) return fail(`signed out, the link's page did not ask for a sign-in: ${await c.describeFrames(anon)}`);
+        if (await opens()) return fail("signed-out reading is off here, and the document opened for someone who is not signed in");
+        // (Made from a file, the mark never expires: a blank document that nobody edits goes after a day.)
+        await c.tool("create_document", {
+          files: { "index.html": "<h1>The share-link live check turned signed-out reading on</h1>" },
+          slug: MARK,
+        });
+        turned.on = true;
+        if (!(await signedOut(c, true))) return fail("set_access did not turn signed-out reading on");
+      }
       await c.gotoPage(anon, link);
-      const asked = await c.until(async () =>
-        (await anon.innerText("#open-link").catch(() => "")).includes("Sign in to open") ? true : null
-      );
-      if (!asked) return fail(`signed out, the link's page did not ask for a sign-in: ${await c.describeFrames(anon)}`);
-      if (await opens()) return fail("signed-out reading is off here, and the document opened for someone who is not signed in");
-      // (Made from a file, the mark never expires: a blank document that nobody edits goes after a day.)
-      await c.tool("create_document", {
-        files: { "index.html": "<h1>The share-link live check turned signed-out reading on</h1>" },
-        slug: MARK,
-      });
-      turned.on = true;
-      if (!(await signedOut(c, true))) return fail("set_access did not turn signed-out reading on");
-    }
-    await c.gotoPage(anon, link);
-    if (!(await c.docFrame(anon, d.marker)) || new URL(anon.url()).pathname != d.address)
-      return fail(`signed out, the link did not show the document at its address: ${await c.describeFrames(anon)}`);
+      if (!(await c.docFrame(anon, d.marker)) || new URL(anon.url()).pathname != d.address)
+        return fail(`signed out, the link did not show the document at its address: ${await c.describeFrames(anon)}`);
 
-    const next = await share(true);
-    if (!next || next == link) return fail("reset_link made no new link");
-    const reset = Date.now();
-    const out = await c.until(async () => (await refused()) || null, BOUND_MS + 10_000);
-    const took = Math.round((Date.now() - reset) / 1000);
-    if (!out) return fail(`Bob still reads the document ${took} s after its link was reset: ${await c.describeFrames(page)}`);
-    if (took * 1000 > BOUND_MS) return fail(`Bob was out ${took} s after the reset: over ${BOUND_MS / 1000} s`);
-    if (await listed()) return fail("the document is still on Bob's list of documents after its link was reset");
-    await c.gotoPage(page, link);
-    const said = await c.until(async () => ((await page.innerText("#open-link").catch(() => "")).includes("doesn't work") ? true : null));
-    if (!said) return fail(`the old link's page did not say that it doesn't work: ${await c.describeFrames(page)}`);
-    if (await opens()) return fail("someone who is not signed in still reads the document after its link was reset");
-
-    // Shared with everyone on the server: on Bob's list once he opens it at its address, off when the share goes.
-    let all = "anyone may sign in here, so no document is shared with everyone";
-    if (everyone.organization) {
+      const next = await share(true);
+      if (!next || next == link) return fail("reset_link made no new link");
+      const reset = Date.now();
+      const out = await c.until(async () => (await refused()) || null, BOUND_MS + 10_000);
+      const took = Math.round((Date.now() - reset) / 1000);
+      if (!out) return fail(`Bob still reads the document ${took} s after its link was reset: ${await c.describeFrames(page)}`);
+      if (took * 1000 > BOUND_MS) return fail(`Bob was out ${took} s after the reset: over ${BOUND_MS / 1000} s`);
+      if (await listed()) return fail("the document is still on Bob's list of documents after its link was reset");
+      await c.gotoPage(page, link);
+      const said = await c.until(async () => ((await page.innerText("#open-link").catch(() => "")).includes("doesn't work") ? true : null));
+      if (!said) return fail(`the old link's page did not say that it doesn't work: ${await c.describeFrames(page)}`);
+      if (await opens()) return fail("someone who is not signed in still reads the document after its link was reset");
+      const first = was ? "" : "the link asked for a sign-in; with signed-out reading on for this check, ";
+      return `Bob opened it, had it on his list, and was out and off it ${took} s after the reset; signed out, ${first}the link opened it until the reset`;
+    };
+    /** Everyone's part: on Bob's list once he opens it at its address, off when the share goes. */
+    const byEveryone = async (): Promise<FrameCheckOk | string> => {
       await c.tool("share_document", { document: d.id, login: "*", role: "viewer" });
       if (await listed()) return fail("shared with everyone and not opened by Bob, the document is on his list of documents");
       const opened = await c.until(async () => {
@@ -154,15 +157,18 @@ async function check(c: FrameCheckDeps, tokens: string[], turned: { on: boolean 
       await c.tool("share_document", { document: d.id, login: "*", role: "none" });
       if (!(await c.until(async () => ((await listed()) ? null : true))))
         return fail("the document is still on Bob's list of documents after the share with everyone was taken away");
-      all = "shared with everyone, it was on his list once he opened it, and off it without the share";
-    }
-    const first = was ? "" : "the link asked for a sign-in; with signed-out reading on for this check, ";
-    return {
-      ok: true,
-      note: `Bob opened it, had it on his list, and was out and off it ${took} s after the reset; signed out, ${first}the link opened it until the reset; ${all}`,
+      if (!(await c.until(async () => (await refused()) || null, BOUND_MS + 10_000)))
+        return fail(`Bob still reads the document after the share with everyone was taken away: ${await c.describeFrames(page)}`);
+      return "shared with everyone, it was on his list once he opened it, and off it and out without the share";
     };
+
+    if (!(await refused())) return fail(`before the document is shared, its address did not refuse Bob: ${await c.describeFrames(page)}`);
+    const linked = links ? await byLink() : "users may not share by link here, so the document has no link";
+    if (typeof linked != "string") return linked;
+    const all = everyone.organization ? await byEveryone() : "anyone may sign in here, so no document is shared with everyone";
+    return typeof all == "string" ? { ok: true, note: `${linked}; ${all}` } : all;
   } finally {
-    await c.tool("share_document", { document: d.id, login: "/s", role: "none" }).catch(() => {});
+    if (links) await c.tool("share_document", { document: d.id, login: "/s", role: "none" }).catch(() => {});
     await c.tool("share_document", { document: d.id, login: "*", role: "none" }).catch(() => {});
     await Promise.all([context, nobody].map((x) => x.close().catch(() => {})));
   }

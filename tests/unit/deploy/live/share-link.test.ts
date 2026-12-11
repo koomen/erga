@@ -2,7 +2,7 @@
 
 import { expect, test } from "bun:test";
 
-test("share-link is skipped where users may not share by link; else the link is off at the end, signed-out reading is as it was, and no line of it has a token", async () => {
+test("share-link is skipped where the server has neither a link nor a share with everyone; else each part runs where the server has it, the link is off at the end, signed-out reading is as it was, and no line of it has a token", async () => {
   const { checkShareLink } = await import("../../../../deploy/live/share-link.ts");
   const origin = "https://staging.example.com";
   const MARK = "live-check-turned-signed-out-reading-on";
@@ -24,6 +24,7 @@ test("share-link is skipped where users may not share by link; else the link is 
     unopenedListed?: boolean;
     openListsNothing?: boolean;
     unshareKeepsRow?: boolean;
+    unshareKeepsBob?: boolean;
   }) => {
     /** The check's mark: its document, there while it has the switch on. */
     let marked = !!o.marked;
@@ -89,7 +90,7 @@ test("share-link is skipped where users may not share by link; else the link is 
         if (name == "people")
           return { publicSharing: o.sharing !== false, signedOutLinks: signedOut, organization: o.anyone ? null : { name: null } };
         if (args.login == "*") {
-          all = args.role != "none";
+          all = args.role != "none" || (all && !!o.unshareKeepsBob);
           allRow = all ? !!o.unopenedListed : allRow && !!o.unshareKeepsRow;
           return {};
         }
@@ -127,11 +128,22 @@ test("share-link is skipped where users may not share by link; else the link is 
     return { deps, calls, world };
   };
   const end = ["share_document:none", "share_document:*:none", "closed", "closed"];
-  const everyone = "shared with everyone, it was on his list once he opened it, and off it without the share";
+  const everyone = "shared with everyone, it was on his list once he opened it, and off it and out without the share";
 
-  const off = world({ sharing: false });
+  const off = world({ sharing: false, anyone: true });
   expect((await checkShareLink(off.deps)).ok).toBeNull();
   expect(off.calls).toEqual(["people"]);
+  // Where users may not share by link and not everyone may sign in, everyone's part runs alone: no link is made.
+  const members = world({ sharing: false });
+  expect(await checkShareLink(members.deps)).toEqual({
+    ok: true,
+    note: `users may not share by link here, so the document has no link; ${everyone}`,
+  });
+  expect(members.calls).toEqual(["people", "share_document:*:viewer", "share_document:*:none", ...end.slice(1)]);
+  expect(await checkShareLink(world({ sharing: false, openListsNothing: true }).deps)).toMatchObject({
+    ok: false,
+    note: "Bob opened the document that is shared with everyone, and it is not on his list of documents",
+  });
 
   // Signed-out reading off (as a server starts): the link asks for a sign-in; the check turns it on, reads, and turns it
   // off again at the end.
@@ -203,6 +215,10 @@ test("share-link is skipped where users may not share by link; else the link is 
   expect(await checkShareLink(world({ signedOut: true, unshareKeepsRow: true }).deps)).toMatchObject({
     ok: false,
     note: "the document is still on Bob's list of documents after the share with everyone was taken away",
+  });
+  expect(await checkShareLink(world({ signedOut: true, unshareKeepsBob: true }).deps)).toMatchObject({
+    ok: false,
+    note: `Bob still reads the document after the share with everyone was taken away: ${doc} ["…"]`,
   });
   const anyone = world({ signedOut: true, anyone: true });
   expect((await checkShareLink(anyone.deps)).note).toEndWith("; anyone may sign in here, so no document is shared with everyone");
