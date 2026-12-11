@@ -16,7 +16,7 @@
 
 import { awakeTimeout, stoppedSince } from "./gaps-pause";
 import { sourceMapLookup } from "./gaps-sourcemap";
-import { progressLine } from "./gaps-progress";
+import { progressLine, whyGone } from "./gaps-progress";
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { createRequire } from "node:module";
 import { availableParallelism, loadavg } from "node:os";
@@ -633,6 +633,7 @@ class PersistentWorker {
   private pending: ((msg: { timedOut: boolean; crashed?: boolean; json?: any }) => void) | null = null;
   private queued: any[] = [];
   private stderrBuf = "";
+  private stderrRead: Promise<void>;
   dead = false;
   /** The case the worker runs now, of the request it has, and what the cases before it caught (null: none said). */
   at: { ci: number; killedBy?: string; killers: string[] } | null = null;
@@ -655,7 +656,7 @@ class PersistentWorker {
       stderr: "pipe",
     });
     void this.pumpStdout();
-    void this.pumpStderr();
+    this.stderrRead = this.pumpStderr();
     void this.proc.exited.then(() => {
       this.dead = true;
       const p = this.pending;
@@ -696,8 +697,12 @@ class PersistentWorker {
     } catch {}
   }
 
-  rawStderr(): string {
-    return this.stderrBuf.trim();
+  /** Why no good answer came (gaps-progress.ts). A worker that has ended has all its stderr read first. */
+  async why(timedOut: boolean, timeoutMs: number): Promise<string> {
+    const { exitCode, signalCode } = this.proc;
+    const ended = exitCode != null || signalCode != null ? { exitCode, signal: signalCode } : null;
+    if (timedOut || ended) await this.stderrRead;
+    return whyGone({ timedOut, timeoutMs, ended, stderr: this.stderrBuf });
   }
 
   nextMessage(timeoutMs: number): Promise<{ timedOut: boolean; crashed?: boolean; json?: any }> {
@@ -938,10 +943,11 @@ async function runCoordinator(): Promise<void> {
     const pool: PersistentWorker[] = [baseWorker];
     let progressTimer: ReturnType<typeof setInterval> | undefined;
     try {
-      const baseline = await baseWorker.nextMessage(Math.max(timeoutMs, 30_000));
+      const baseMs = Math.max(timeoutMs, 30_000);
+      const baseline = await baseWorker.nextMessage(baseMs);
       const baselineMs = Math.max(500, Math.round((performance.now() - tBase) / 2));
       if (baseline.timedOut || !baseline.json?.ok) {
-        console.error(`Baseline failed: ${baseline.json?.error ?? (baseWorker.rawStderr() || "worker exited")}`);
+        console.error(`Baseline failed: ${baseline.json?.error ?? (await baseWorker.why(baseline.timedOut, baseMs))}`);
         process.exit(1);
       }
 
@@ -981,8 +987,9 @@ async function runCoordinator(): Promise<void> {
         pool.push(w);
         const ready = await w.nextMessage(Math.max(timeoutMs, 30_000));
         if (ready.timedOut || !ready.json?.ok) {
+          const why = ready.json?.error ?? (await w.why(ready.timedOut, Math.max(timeoutMs, 30_000)));
           w.kill();
-          throw new Error(`Worker startup failed: ${ready.json?.error ?? w.rawStderr()}`);
+          throw new Error(`Worker startup failed: ${why}`);
         }
         return w;
       };
