@@ -762,7 +762,7 @@ export class Room {
    * storage holds: an upload, a git pull, a file of the sender's own) or the
    * text it was made from (`{ text }`: the room's text, as a sender read it).
    * No default: a file made from the room's text, merged from storage, puts
-   * typing in two times (dev/oracles/room/push-from.ts).
+   * typing in two times (dev/oracles/room/push-shared.ts).
    */
   push(
     path: string,

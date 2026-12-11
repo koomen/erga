@@ -3,7 +3,7 @@
 // read the room's text and said "storage"), it must be in the room one time. That is a guess (withShared), right for
 // these cases and wrong for about one random room-made file in four: the same bytes can need two merges. So
 // Room.push takes its base with no default, and a sender that made the file from the room's text names that text
-// (push-from.ts's law). Used by core-laws.ts.
+// (files-write.ts's law). Used by core-laws.ts.
 
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
