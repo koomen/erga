@@ -20,7 +20,8 @@
 // The frame back after the next socket's hello (Pete's words typed offline, 2026-12-11) needs the shell's wait to end
 // before the frame's: a jitter near 0, and enough refused tries that the frame's wait reaches its cap. Random histories
 // reached it in 0 of 3 runs; the fixed history "typed-offline-the-frame-back-after-the-socket's-hello" is its catch, and
-// so is tests/unit/client/shell-room.test.ts.
+// so is tests/unit/client/shell-room.test.ts. The fix's other half (the start's answer to the frame's port, attached or
+// not) is caught by older fixed histories here.
 //
 // Limits: one person, one tab, one page. A page that loads again after a refusal (the browser's kept replica, adopt)
 // is not here: tests/unit/document/stored.test.ts and tests/e2e/sync/restart.e2e.ts hold that. The start's answer is
