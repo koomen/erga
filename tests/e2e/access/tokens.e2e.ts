@@ -11,7 +11,6 @@
 import { mkdtempSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { agentClosed, expect, journey, servers, test, until, type Page } from "../helpers/fixtures";
 import { hold } from "../helpers/hold";
@@ -250,7 +249,7 @@ journey("a person approves an agent, and keeps their keys and tokens in Settings
   });
 
   test("bun erga feedback signs in with OAuth PKCE: documents only reads no feedback; with Admin power it prints the unresolved feedback, then each new one; the next run needs no sign-in; a revoke ends it, and Deny stops it", async () => {
-    const path = tokensPath(mkdtempSync(join(tmpdir(), "erga-feedback-")), root);
+    const path = tokensPath(mkdtempSync(join(s.scratch, "feedback-")), root);
     const said: string[] = [],
       shown: string[] = [];
     /** The watch's wait between two reads ends when the test says so. */

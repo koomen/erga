@@ -4,7 +4,7 @@
 // system git config, no prompts, and none of this shell's secrets. Every child
 // process a test starts (a dev server, git) gets cleanEnv(), not process.env.
 
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -34,6 +34,7 @@ export function hermetic(): boolean {
   process.env.BUN_INSTALL_CACHE_DIR ??= join(real, ".bun/install/cache");
   process.env.ERGA_CHROME_HOME ??= real;
   const home = mkdtempSync(join(tmpdir(), "erga-test-home-"));
+  process.on("exit", () => rmSync(home, { recursive: true, force: true }));
   mkdirSync(join(home, ".config"));
   writeFileSync(
     join(home, ".gitconfig"),

@@ -1,14 +1,15 @@
 // Files dragged from the computer onto a document's page, as the browser does it: a real drag (the browser itself makes
 // the events, and tells the page only the files' kinds until the drop), of files on this machine's disk.
 
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
 import type { Page } from "playwright-core";
 
-/** A folder for the files a test drags, on this machine's disk. */
+/** A folder for the files a test drags, on this machine's disk: it goes with the worker. */
 const DISK = mkdtempSync(join(tmpdir(), "erga-drop-"));
+process.on("exit", () => rmSync(DISK, { recursive: true, force: true }));
 let made = 0;
 /** A PNG of 200 by 150 px, one colour. */
 const PNG = (() => {

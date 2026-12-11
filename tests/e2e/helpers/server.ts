@@ -207,6 +207,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<Server> {
     ERGA_STATE_DIR: state,
     ERGA_ENV_DIR: envDir,
     ERGA_VITE_CACHE: join(scratch, "vite"),
+    // What the server puts in the temp folder (Miniflare's, for each start of its Worker) goes with its scratch folder.
+    TMPDIR: scratch,
     ERGA_INSPECTOR: "0",
     ERGA_BUILT: "1",
   });

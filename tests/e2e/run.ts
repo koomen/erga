@@ -20,11 +20,12 @@
 // Telemetry is off (E2E_TELEMETRY_DISABLED: the CLI reads it before it reads the config).
 
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { availableParallelism, loadavg } from "node:os";
 import { join, resolve } from "node:path";
 import { Glob } from "bun";
 import { ergaDir } from "../../deploy/cli/config";
+import { ownTemp } from "../../dev/own-temp";
 import { noteRun, pauseHeavyJobs, type PauseGuard, takeTurn, type Turn } from "../../dev/turn";
 import { fastGitEnv, markErgaNoIndex, scratchRoot } from "../../deploy/root";
 import { MODEL, oracles, runUnit } from "../../dev/unit";
@@ -49,7 +50,7 @@ const flags = args.filter((a) => !named.includes(a));
 const skipE2e = !e2eOnly && !named.length && process.env.ERGA_SKIP_E2E == "1";
 const mark = `run-${process.pid}-${Date.now()}`;
 /** The run's temp folder, for this process too (the Worker's build). */
-const tmp = (process.env.TMPDIR = mkdtempSync(join(scratchRoot(), "erga-run-")));
+const tmp = (process.env.TMPDIR = ownTemp(scratchRoot(), "erga-run-").dir);
 markErgaNoIndex(ROOT, ergaDir(ROOT));
 const env: Record<string, string | undefined> = fastGitEnv({
   ...process.env,
@@ -245,6 +246,20 @@ for (const s of steps) {
 sweep();
 
 let ok = steps.every((s) => s.ok);
+// What the tests left in the run's temp folder: a test removes each folder it makes, and a test process its own
+// (tests/helpers/no-real-erga.ts), also when it fails or is killed. Outside a run nothing else removes them: the
+// machine's temp folder held 358,649 (2026-12-11). Browsers' profiles go with the run's folder.
+// (erga-paused is the gate's note that it paused the run's tests: dev/paused.ts.)
+const left = readdirSync(tmp).filter((n) => /^(erga-|miniflare)/.test(n) && n != "erga-paused");
+if (left.length) {
+  ok = false;
+  const kinds = new Map<string, number>();
+  for (const n of left) kinds.set(n.replace(/[^-]*$/, "*"), (kinds.get(n.replace(/[^-]*$/, "*")) ?? 0) + 1);
+  console.log(
+    `\n== temp folders\nThe tests left ${left.length} in the temp folder: ${[...kinds].map(([k, n]) => `${k} ${n}`).join(", ")}.`
+  );
+  console.log("Remove each where it is made (afterAll, finally), also when the test fails.\n== temp folders: FAILED");
+}
 const run = seconds(t0);
 // Each journey's time, from e2e's report, against its budget in the map.
 const report = skipE2e

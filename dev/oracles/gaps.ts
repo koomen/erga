@@ -17,12 +17,13 @@
 import { awakeTimeout, stoppedSince } from "./gaps-pause";
 import { sourceMapLookup } from "./gaps-sourcemap";
 import { progressLine, whyGone } from "./gaps-progress";
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { readFileSync, realpathSync, writeFileSync, writeSync } from "node:fs";
 import { createRequire } from "node:module";
-import { availableParallelism, loadavg } from "node:os";
+import { availableParallelism, loadavg, tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { ergaDir } from "../../deploy/cli/config.ts";
 import { ROOT, scratchRoot } from "../../deploy/root.ts";
+import { ownTemp } from "../own-temp.ts";
 import { activeLock, activeSlots, gapsDefaultJobs, machineActive, takeSlot, waitUntilClear } from "../turn.ts";
 import { recordLoadSpike, recordTelemetry } from "../workflow/telemetry.ts";
 import { getRegisteredOracles, type ReproCase } from "./core.ts";
@@ -845,7 +846,11 @@ async function runCoordinator(): Promise<void> {
   const started = new Date().toISOString();
   const oraclePath = realpathSync(resolve(oracleArg));
   const idEnv: Record<string, string> = oracleIds.length > 0 ? { ERGA_GAPS_ID: oracleIds.join(",") } : {};
-  const tmpDir = mkdtempSync(join(scratchRoot(), "erga-gaps-"));
+  // Its workers' temp folder too: a worker it kills leaves its files there, and they go with it (dev/own-temp.ts).
+  const tmp = ownTemp(scratchRoot(), "erga-gaps-");
+  const tmpDir = tmp.dir;
+  process.env.ERGA_GATE_TMPDIR ??= tmpdir();
+  process.env.TMPDIR = tmpDir;
   const planPath = join(tmpDir, "plan.json");
   const repoReal = realpathSync(ROOT);
   const trackMachine = !process.env.ERGA_TEST_RUN && (oraclePath == repoReal || oraclePath.startsWith(`${repoReal}/`));
@@ -1203,7 +1208,7 @@ async function runCoordinator(): Promise<void> {
     if (gaps.length > 40) console.log(`  ... and ${gaps.length - 40} more gaps`);
   } finally {
     slot.free();
-    rmSync(tmpDir, { recursive: true, force: true });
+    tmp.gone();
   }
 }
 

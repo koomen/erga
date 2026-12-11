@@ -12,12 +12,13 @@
 // did not run. The unit tests stop at the time limit (LIMIT_MS): a file that did not end is named as not run. On
 // 2026-12-01 the limit stopped 74 of 112 files of one change, the rules' tests among them: so a push has no limit.
 
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { availableParallelism, loadavg } from "node:os";
 import { join } from "node:path";
 import { ergaDir } from "../deploy/cli/config";
 import { fastGitEnv, git, markErgaNoIndex, scratchRoot } from "../deploy/root";
 import { reached, ROOT, sourceFiles } from "./graph";
+import { ownTemp } from "./own-temp";
 import { activeLock, activeSlots, checkUnitJobs, machineActive, takeSlot, waitUntilClear } from "./turn";
 import { runUnit } from "./unit";
 import { recordLoadSpike } from "./workflow/telemetry";
@@ -53,7 +54,7 @@ const RULES = [
 
 let t0 = performance.now();
 /** The check's own temp folder, as the suite has (tests/e2e/run.ts): what the unit tests leave goes with it. */
-const tmp = (process.env.TMPDIR = mkdtempSync(join(scratchRoot(), "erga-check-")));
+const tmp = (process.env.TMPDIR = ownTemp(scratchRoot(), "erga-check-").dir);
 const since = () => Math.round(performance.now() - t0);
 /** A step's command: it does not block (the steps run at once), and its answer is all that it printed. */
 const run = async (cmd: string[]) => {

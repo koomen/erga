@@ -9,9 +9,10 @@
 // Trap: never import deploy/ modules here — gaps-preload.ts loads this file before registering
 // its Bun.plugin mutator, so any deploy/ module imported here would bypass mutation instrumentation.
 
-import { mkdtempSync, rmSync } from "node:fs";
+import { afterAll } from "bun:test";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { ownTemp } from "../../dev/own-temp.ts";
 
 const REPO_ROOT = resolve(import.meta.dirname, "../..");
 
@@ -38,10 +39,16 @@ if (!process.env.ERGA_NO_REAL_ERGA) {
 
 // Nor the machine's temp folder, where the gates keep their logs (dev/workflow/test-run.ts: erga-tests-<tree>.log): a
 // test that runs the gate on the clone's own tree with a fake suite wrote "FAILED (1 s)" over a passed gate's log.
-// Tests get a temp folder of their own; ERGA_GATE_TMPDIR is the machine's.
+// Tests get a temp folder of their own; ERGA_GATE_TMPDIR is the machine's. It goes at the end: `bun test` fires no
+// "exit", so after its last file; a gaps.ts worker, killed, leaves it to the next process (dev/own-temp.ts).
 if (!process.env.ERGA_GATE_TMPDIR) {
   process.env.ERGA_GATE_TMPDIR = tmpdir();
-  const own = mkdtempSync(join(tmpdir(), "erga-unit-"));
-  process.env.TMPDIR = own;
-  process.on("exit", () => rmSync(own, { recursive: true, force: true }));
+  const own = ownTemp(tmpdir(), "erga-unit-");
+  process.env.TMPDIR = own.dir;
+  process.on("exit", own.gone);
+  try {
+    afterAll(own.gone);
+  } catch {
+    // Not under `bun test` (a gaps.ts worker): "exit" removes it.
+  }
 }
