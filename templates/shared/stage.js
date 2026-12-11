@@ -291,30 +291,49 @@ export function createStage(layers, o = {}) {
   };
   addEventListener("pointerup", lift);
   addEventListener("pointercancel", lift);
-  // Scroll moves the surface; a pinch on a trackpad (or Ctrl and scroll) zooms.
+  // Scroll moves the surface; a pinch on a trackpad (or Ctrl and scroll) zooms. The pinch is taken first (capture), so
+  // that Erga, which gives a page's pinch to its viewer unless the page took it (preventDefault), leaves it here: else
+  // the camera zoomed twice, here at the fingers and there around the middle, and went on moving after they stopped.
+  const unitOf = (e) => (e.deltaMode == 1 ? 16 : e.deltaMode == 2 ? innerHeight : 1);
   addEventListener(
     "wheel",
     (e) => {
-      if (o.ignore?.(e)) return;
+      if (!(e.ctrlKey || e.metaKey) || o.ignore?.(e)) return;
       e.preventDefault();
-      const unit = e.deltaMode == 1 ? 16 : e.deltaMode == 2 ? innerHeight : 1;
-      if (e.ctrlKey || e.metaKey) zoomAt(e.clientX, e.clientY, Math.exp(-Math.max(-40, Math.min(40, e.deltaY * unit)) * 0.008));
-      else panBy(-e.deltaX * unit, -e.deltaY * unit);
+      zoomAt(e.clientX, e.clientY, Math.exp(-Math.max(-40, Math.min(40, e.deltaY * unitOf(e))) * 0.008));
+    },
+    { passive: false, capture: true }
+  );
+  addEventListener(
+    "wheel",
+    (e) => {
+      if (e.ctrlKey || e.metaKey || o.ignore?.(e)) return;
+      e.preventDefault();
+      panBy(-e.deltaX * unitOf(e), -e.deltaY * unitOf(e));
     },
     { passive: false }
   );
-  // Safari's own pinch on a trackpad. (On a touch screen the two fingers above do it.)
+  // Safari's own pinch on a trackpad (taken first too). (On a touch screen the two fingers above do it.)
   let pinched = 1;
-  addEventListener("gesturestart", (e) => {
-    e.preventDefault();
-    pinched = 1;
-  });
-  addEventListener("gesturechange", (e) => {
-    e.preventDefault();
-    if (pointers.size < 2) zoomAt(e.clientX, e.clientY, e.scale / pinched);
-    pinched = e.scale;
-  });
-  addEventListener("gestureend", (e) => e.preventDefault());
+  const first = { capture: true };
+  addEventListener(
+    "gesturestart",
+    (e) => {
+      e.preventDefault();
+      pinched = 1;
+    },
+    first
+  );
+  addEventListener(
+    "gesturechange",
+    (e) => {
+      e.preventDefault();
+      if (pointers.size < 2) zoomAt(e.clientX, e.clientY, e.scale / pinched);
+      pinched = e.scale;
+    },
+    first
+  );
+  addEventListener("gestureend", (e) => e.preventDefault(), first);
 
   const stage = {
     /** A press on the surface: answers what it does ({ move(e), up(e), cancel() }), or null for a drag that pans. */
