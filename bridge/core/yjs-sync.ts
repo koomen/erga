@@ -624,10 +624,13 @@ export class YjsDiskSync {
       }).catch(() => null);
       if (!res?.ok) continue;
       const bytes = new Uint8Array(await res.arrayBuffer());
-      this.remoteAssetHashes.set(rel, hash);
-      this.assetHashes.set(rel, assetDigest(bytes));
       await writeAtomic(abs, bytes);
       await this.stampFile(rel);
+      // (Each file's record as it lands, never before it: a stop between the two leaves a file that the next mount
+      // knows by the document's hash, isHashOf; a record of bytes the folder doesn't hold would send old ones back.)
+      this.remoteAssetHashes.set(rel, hash);
+      this.assetHashes.set(rel, assetDigest(bytes));
+      await this.saveAssets();
     }
     await this.saveAssets();
   }

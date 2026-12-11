@@ -8,7 +8,7 @@
 
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as Y from "yjs";
@@ -36,7 +36,7 @@ interface Erga {
   base: string;
   doc: Y.Doc;
   blobs: Map<string, Uint8Array>;
-  asked: { fetched: number; put: number; far: boolean };
+  asked: { fetched: number; put: number; far: boolean; held?: { rel: string; until: Promise<void> } };
   /** The document puts `bytes` at `rel`, as a blob (null: drops it). */
   put: (rel: string, bytes: Uint8Array | null) => void;
 }
@@ -56,7 +56,7 @@ async function withErga(images: number, run: (t: Erga) => Promise<void>) {
       assets(doc).set(`img/${i}.png`, sha256(image(i)));
     }
   });
-  const asked = { fetched: 0, put: 0, far: false };
+  const asked: Erga["asked"] = { fetched: 0, put: 0, far: false };
   const sockets = new Set<Bun.ServerWebSocket<unknown>>();
   doc.on("update", (u: Uint8Array, origin: unknown) => {
     const e = new Encoder();
@@ -84,6 +84,7 @@ async function withErga(images: number, run: (t: Erga) => Promise<void>) {
       if (!blob) return new Response("not found", { status: 404 });
       asked.fetched++;
       if (asked.far) await Bun.sleep(ANSWER_MS);
+      if (asked.held?.rel == p.slice("/d/big/doc/".length)) await asked.held.until;
       return new Response(new Uint8Array(blob));
     },
     websocket: {
@@ -239,11 +240,15 @@ test("a broken record of the document's hashes leaves the folder known: a new pa
 }, 20_000);
 
 test("an image that comes while mounted is in the record: the next start fetches it no more, and a folder change of it while off goes to the document", async () => {
-  await withErga(1, async ({ mount, dir, doc, put, asked }) => {
+  await withErga(1, async ({ mount, dir, base, doc, put, asked }) => {
     const s = mount();
     await s.start();
     put("img/live.png", image(70));
-    await until(() => readdirSync(join(dir, "img")).includes("live.png"), 3_000);
+    // (Its record, which comes after the file: what the next start goes by.)
+    await until(
+      () => (existsSync(join(base, "assets-doc.json")) ? readFileSync(join(base, "assets-doc.json"), "utf8") : "").includes("img/live.png"),
+      3_000
+    );
     await s.stop();
     writeFileSync(join(dir, "img", "live.png"), image(71));
     asked.fetched = 0;
@@ -259,5 +264,28 @@ test("an image that comes while mounted is in the record: the next start fetches
       inDoc: true,
       kept: [],
     });
+  });
+}, 20_000);
+
+test("each image's record is written as it lands, not after the last one: a stop in between keeps the ones that came", async () => {
+  await withErga(1, async ({ mount, base, doc, put, asked }) => {
+    const s = mount();
+    await s.start();
+    let release = () => {};
+    asked.held = { rel: "img/b.png", until: new Promise<void>((r) => (release = r)) };
+    // (In one change of the document's: one pass of the bridge's brings both.)
+    doc.transact(() => {
+      put("img/a.png", image(60));
+      put("img/b.png", image(61));
+    });
+    const record = () => (existsSync(join(base, "assets-doc.json")) ? readFileSync(join(base, "assets-doc.json"), "utf8") : "");
+    try {
+      // img/b.png's answer is held: img/a.png's record is there already.
+      await until(() => record().includes("img/a.png"), 3_000);
+      expect(record().includes("img/b.png")).toBe(false);
+    } finally {
+      release();
+      await s.stop();
+    }
   });
 }, 20_000);
