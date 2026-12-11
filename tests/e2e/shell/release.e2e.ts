@@ -136,8 +136,9 @@ journey("a release while a tab is open: the editor's files that its page names",
       });
       page.off("console", hear);
       // Before, the tab loaded again within a second (nobody typed or pointed, and the viewer has nothing to send), and
-      // again, while the browser stayed offline.
-      const loaded = await page.waitForEvent("framenavigated", { predicate: (f) => f == page.mainFrame(), timeout: 2500 }).then(
+      // again, while the browser stayed offline. (A new document, not a framenavigated: the page's own replaceState of
+      // its address is one too, and was taken for a load, 2026-12-11.)
+      const loaded = await page.waitForEvent("domcontentloaded", { timeout: 2500 }).then(
         () => true,
         () => false
       );

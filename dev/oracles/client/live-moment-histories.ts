@@ -100,12 +100,15 @@ export function momentModel(h: Moment) {
     );
   const away = (t: number) => hiddenAt(t) || t - lastInput(t) >= AWAY;
   let start: number | null = null;
+  // (Whether the page set out at the hide itself: then it has heard it, and doesn't wait for the person.)
+  let atHide = false;
   if (h.wire == "another" || h.ask == "the server refused a request" || h.ask == "a file didn't load" || away(0))
     start = Math.max(0, delay);
   else {
     const looks = [...(h.hides ? [HIDE_AT] : [])];
     for (let t = Math.max(30_000, delay); t <= MOMENT_WATCH_MS; t += 30_000) looks.push(t);
     start = looks.sort((a, b) => a - b).find((t) => away(t)) ?? null;
+    atHide = h.hides && !h.hidden && start == HIDE_AT && HIDE_AT - lastInput(HIDE_AT) < AWAY;
   }
   const before0 = ages.map((a) => -a);
   if (start == null) return { reloadAt: null, flushes: 0, reloads: before0 };
@@ -127,7 +130,8 @@ export function momentModel(h: Moment) {
     }
     // (A timer that ends as the tab is hidden ends first: the page hears the hide after it, as it hears what the person
     // does at that moment.)
-    return !(h.hidden || (h.hides && t > HIDE_AT)) && (composing || pressed || held || t - active < 2500);
+    // A page that set out at the hide has heard it already.
+    return !(h.hidden || (h.hides && (t > HIDE_AT || (atHide && t == HIDE_AT)))) && (composing || pressed || held || t - active < 2500);
   };
   let flushes = 0;
   let reloadAt: number | null = null;

@@ -130,16 +130,13 @@ journey("the Access page: users can share publicly, and who can sign in", () => 
       "Users can share via link",
       "People who aren't signed in can open share links",
     ]);
-    // No line between the page's rows. A row with one is named by its section, list and stylesheets: once in a gate
-    // (2026-12-11, at load 30) a row had one, and the cause wasn't seen.
+    // No line between the page's rows. One read: $$eval finds the rows, then reads them in a second call, and a live row
+    // put in between is no longer on the page (no section, no list, no style; twice in gates, 2026-12-11).
     expect(
-      await page.$$eval("main ol.rows > li", (ls) =>
-        ls
+      await page.evaluate(() =>
+        [...document.querySelectorAll("main ol.rows > li")]
           .filter((l) => getComputedStyle(l).borderBottomWidth != "0px" || getComputedStyle(l).borderTopWidth != "0px")
-          .map(
-            (l) =>
-              `${l.closest("section")?.className} > ${l.parentElement?.className} > ${l.className}; sheets ${document.styleSheets.length}`
-          )
+          .map((l) => `${l.closest("section")?.className} > ${l.parentElement?.className} > ${l.className}`)
       )
     ).toEqual([]);
     // The current user's "you" badge stays clear of the Last seen column even with the agent panel open.

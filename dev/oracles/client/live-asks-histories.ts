@@ -137,7 +137,8 @@ export function asksModel(h: Asks) {
   let pageAsks = 0;
   let reloads = 0;
   let sheet = OLD["style.css"];
-  for (const a of asks) {
+  // (In the order of time: a second file's miss asks at once, before the asks 10 s and a minute on.)
+  for (const a of asks.sort((x, y) => x.at - y.at)) {
     const isNew = a.at >= newFrom(h);
     if (isNew && h.answers == "error") continue;
     const version = isNew && h.changed.version ? "v2" : "v1";
