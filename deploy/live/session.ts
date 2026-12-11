@@ -97,7 +97,7 @@ async function probeStall(page: Page, stalledUrl: string) {
   };
   const health = probeAddress(stalledUrl);
   const browser = page.context().browser();
-  const [runner, fresh, same] = await Promise.all([
+  const [runner, fresh, same, script] = await Promise.all([
     timed(() => fetch(health, { redirect: "manual", signal: AbortSignal.timeout(STALL_PROBE_MS) }).then((r) => r.status)),
     timed(async () => {
       const ctx = await browser!.newContext();
@@ -108,8 +108,15 @@ async function probeStall(page: Page, stalledUrl: string) {
       }
     }),
     timed(() => visit(page.context(), `${new URL(stalledUrl).origin}/`)),
+    timed(() => page.evaluate(() => 1)),
   ]);
-  return { name: browser?.browserType().name() ?? "browser", runner, browser: browser ? fresh : null, same };
+  return {
+    name: browser?.browserType().name() ?? "browser",
+    runner,
+    browser: browser ? fresh : null,
+    same,
+    script: script && { ms: script.ms },
+  };
 }
 
 /** What a check's gotos had to do twice (gotoPage), for its line: one list per check, as checks run side by side. */

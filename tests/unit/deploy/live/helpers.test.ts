@@ -86,7 +86,23 @@ test("live page trace records main-doc status, pending nav, request failures, pa
       16_000
     )
   ).toBe(
-    " (dom=complete/38210B/iframe=0, opacity=0, doc=200(141565B), pending=https://pages.example.com/bob/doc/other.html(15000ms), reqfail=[document https://app.example.com/cy/doc:The network connection was lost.], pageerr=[ReferenceError: boom])"
+    " (dom=complete/38210B/iframe=0, opacity=0, doc=200(141565B), pending=https://pages.example.com/bob/doc/other.html(15000ms), reqfail=1[document app.example.com/cy/doc:The network connection was lost.], pageerr=[ReferenceError: boom])"
+  );
+
+  // Many failed requests with long addresses: three, each cut, and how many more, so the line's end survives its cut.
+  const long = `https://pages.example.com/${"x".repeat(200)}.js?v=${"y".repeat(100)}`;
+  const many = formatPageTrace(
+    {
+      pendingDoc: null,
+      lastDoc: null,
+      reqFailed: Array.from({ length: 7 }, () => ({ type: "script", url: long, err: "NS_BINDING_ABORTED" })),
+      pageErrors: ["E"],
+    },
+    null,
+    0
+  );
+  expect(many).toMatch(
+    /^ \(reqfail=7\[(script pages\.example\.com\/x{41}…:NS_BINDING_ABORTED; ){2}script pages\.example\.com\/x{41}…:NS_BINDING_ABORTED; \+4\], pageerr=\[E\]\)$/
   );
 
   // Exercise watchPage and watchCallback with a minimal EventEmitter-like Page stub.
@@ -262,19 +278,19 @@ test("a stall's note says whose it was: the browser's, one connection's, or the 
   );
   const ok = { status: 200, ms: 40 };
   const ok2 = { status: 302, ms: 90 };
-  expect(stallNote({ name: "firefox", runner: ok, browser: null, same: null })).toBe(
-    "stall=firefox(health: runner 200 in 40ms, fresh firefox none in 5s; / in its context none in 5s)"
+  expect(stallNote({ name: "firefox", runner: ok, browser: null, same: null, script: { ms: 3 } })).toBe(
+    "stall=firefox(health: runner 200 in 40ms, fresh firefox none in 5s; / in its context none in 5s; its script in 3ms)"
   );
   // 2026-12-11 00:22Z and 01:37Z: the Worker answered the goto in 220-300 ms; that page stayed at about:blank. A page
   // of the stalled one's own context (its cookies, its service worker) tells it from the browser's.
-  expect(stallNote({ name: "firefox", runner: ok, browser: ok2, same: null })).toBe(
-    "stall=context(health: runner 200 in 40ms, fresh firefox 302 in 90ms; / in its context none in 5s)"
+  expect(stallNote({ name: "firefox", runner: ok, browser: ok2, same: null, script: null })).toBe(
+    "stall=context(health: runner 200 in 40ms, fresh firefox 302 in 90ms; / in its context none in 5s; its script none in 5s)"
   );
-  expect(stallNote({ name: "firefox", runner: ok, browser: ok2, same: ok })).toBe(
-    "stall=connection(health: runner 200 in 40ms, fresh firefox 302 in 90ms; / in its context 200 in 40ms)"
+  expect(stallNote({ name: "firefox", runner: ok, browser: ok2, same: ok, script: { ms: 3 } })).toBe(
+    "stall=connection(health: runner 200 in 40ms, fresh firefox 302 in 90ms; / in its context 200 in 40ms; its script in 3ms)"
   );
-  expect(stallNote({ name: "webkit", runner: null, browser: null, same: null })).toBe(
-    "stall=server(health: runner none in 5s, fresh webkit none in 5s; / in its context none in 5s)"
+  expect(stallNote({ name: "webkit", runner: null, browser: null, same: null, script: { ms: 3 } })).toBe(
+    "stall=server(health: runner none in 5s, fresh webkit none in 5s; / in its context none in 5s; its script in 3ms)"
   );
 });
 
@@ -324,7 +340,9 @@ test("a stalled goto's line keeps its stall note within the cut", async () => {
       () => "",
       (e) => short(e)
     );
-    expect(line).toMatch(/stall=browser\(health: runner 200 in \d+ms, fresh browser none in 5s; \/ in its context none in 5s\)/);
+    expect(line).toMatch(
+      /stall=browser\(health: runner 200 in \d+ms, fresh browser none in 5s; \/ in its context none in 5s; its script in \d+ms\)/
+    );
     expect(line).toContain("unanswered=1");
   } finally {
     server.stop(true);

@@ -87,7 +87,10 @@ export function formatPageTrace(trace: PageTrace | null, dom: PageDomState | nul
     bits.push(`pending=${trace.pendingDoc.url}(${Math.max(0, now - trace.pendingDoc.at)}ms)`);
   }
   if (trace?.reqFailed.length) {
-    bits.push(`reqfail=[${trace.reqFailed.map((f) => `${f.type} ${f.url}:${f.err}`).join("; ")}]`);
+    // Three, each address its host and path cut short, and how many more: the line is cut at 300 characters.
+    const fails = trace.reqFailed;
+    const shown = fails.slice(0, 3).map((f) => `${f.type} ${shortAddress(f.url)}:${f.err}`);
+    bits.push(`reqfail=${fails.length}[${[...shown, ...(fails.length > 3 ? [`+${fails.length - 3}`] : [])].join("; ")}]`);
   }
   // (2026-12-10 23:01Z: the cold link's empty frame was this; the Worker had answered each of those scripts in ms.)
   // A document whose connection was lost had no answer too, and counts as one (the merger counts unanswered= as a stall).
@@ -103,6 +106,16 @@ export function formatPageTrace(trace: PageTrace | null, dom: PageDomState | nul
   }
   return bits.length ? ` (${bits.join(", ")})` : "";
 }
+
+/** An address as host and path, cut to 60 characters. */
+const shortAddress = (url: string) => {
+  let at = url;
+  try {
+    const u = new URL(url);
+    at = u.host + u.pathname;
+  } catch {}
+  return at.length > 60 ? `${at.slice(0, 59)}…` : at;
+};
 
 const waitingSince = (trace: PageTrace | null, now: number) =>
   [...(trace?.waiting?.values() ?? [])].filter((w) => now - w.at >= UNANSWERED_MS).sort((a, b) => a.at - b.at);
@@ -128,18 +141,21 @@ export interface StallProbe {
   runner: { status: number; ms: number } | null;
   browser: { status: number; ms: number } | null;
   same: { status: number; ms: number } | null;
+  /** The stalled page's own script (an evaluate of 1): none when its page's process is stuck. */
+  script: { ms: number } | null;
 }
 
 /**
  * Whose stall it was: the server's (or the network's) when the runner has no answer, the browser's when a fresh
  * context of it has none, the stalled page's own context's (its cookies, its service worker) when only a page of that
  * context has none, else one connection's. (2026-12-11 00:22Z, 01:37Z: the Worker answered the goto in 220-300 ms,
- * and the page stayed at about:blank.)
+ * and the page stayed at about:blank.) Its page's script tells a stuck page process (02:00Z: /documents stopped
+ * after its first three files, and no page of that context loaded) from a stuck network.
  */
 export function stallNote(p: StallProbe): string {
   const said = (a: StallProbe["runner"]) => (a ? `${a.status} in ${a.ms}ms` : `none in ${STALL_PROBE_MS / 1000}s`);
   const whose = !p.runner ? "server" : !p.browser ? p.name : !p.same ? "context" : "connection";
-  return `stall=${whose}(health: runner ${said(p.runner)}, fresh ${p.name} ${said(p.browser)}; / in its context ${said(p.same)})`;
+  return `stall=${whose}(health: runner ${said(p.runner)}, fresh ${p.name} ${said(p.browser)}; / in its context ${said(p.same)}; its script ${p.script ? `in ${p.script.ms}ms` : `none in ${STALL_PROBE_MS / 1000}s`})`;
 }
 
 /** How often the run's own tick comes when nothing stops it (session.ts, the pause meter). */
