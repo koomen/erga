@@ -30,10 +30,10 @@
 // A page that keeps reloading (two versions answering at once, while a
 // deploy rolls out) waits longer each time. A script whose page couldn't load
 // one of the editor's files (in the document's frame: client/shell/main.ts)
-// says so (`missed`): the page asks at once, and again later, as after a
-// connection that came back. It reloads only if the server answers with
-// another release: offline, or when the file was only one that this browser
-// didn't keep, nothing answers, and the page stays with what it shows.
+// says so (`missed`): the page asks at once, and again later. It reloads only
+// if the server answers with another release. An answer with the page's own
+// release, a while after (MISS_MS), says that the file is truly missing: the
+// script shows it. Offline nothing answers, and the page stays as it is.
 
 import { RESTORE_KEY, restored, type Saved } from "./restore";
 import type { ConnectionState, Live } from "./client";
@@ -62,6 +62,11 @@ const KEYS = { last: "erga:live:reloads" };
 const now = () => Date.now();
 const NOTE_AFTER_MS = 4000;
 const QUIET_MS = 2500;
+/**
+ * How long after a file that didn't load an answer with this page's own release says that the file is truly missing:
+ * long enough for a release that rolls out to answer (its old version may answer first).
+ */
+export const MISS_MS = 10_000;
 
 interface PageState {
   scroll: [string, number, number][];
@@ -138,10 +143,11 @@ export function mountLive(restore: () => Saved | null = restored): void {
       showNote();
     },
     check: (why) => check(why),
-    missed(why) {
+    missed(why, same) {
       console.info(`erga: ${why}: is the server on another release?`);
+      misses.push({ at: now(), same });
       check("a request failed");
-      recheckSoon();
+      for (const t of [MISS_MS, 60_000]) window.setTimeout(() => check("later"), ms(t));
     },
     signedOut(fn) {
       if (out) fn();
@@ -320,6 +326,9 @@ export function mountLive(restore: () => Saved | null = restored): void {
     recheck = [10_000, 60_000].map((ms) => window.setTimeout(() => check("later"), ms));
   }
 
+  /** The editor's files that didn't load, each with what to do once the server answers with this page's release. */
+  let misses: { at: number; same: () => void }[] = [];
+
   /** The server's release when this page last asked (a deploy's version; the dev server's start). */
   let release: string | null = null;
 
@@ -350,6 +359,11 @@ export function mountLive(restore: () => Saved | null = restored): void {
       if (theirs && theirs != mine) changed.push("page");
     }
     release = version ?? null;
+    if (changed.every((n) => n == "style.css")) {
+      const due = misses.filter((m) => now() - m.at >= ms(MISS_MS));
+      misses = misses.filter((m) => !due.includes(m));
+      for (const m of due) m.same();
+    }
     if (!changed.length) return;
     if (changed.every((n) => n == "style.css")) {
       restyle(files["style.css"]);

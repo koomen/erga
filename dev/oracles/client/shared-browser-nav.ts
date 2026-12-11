@@ -24,7 +24,7 @@ import {
   scopeViewPaths,
   usedChangedPaths,
 } from "../../../shared/browser/live-scope.ts";
-import { docRelativePath, normalizePageProblem } from "../../../shared/browser/page-problems.ts";
+import { docRelativePath, isReleaseFile, normalizePageProblem } from "../../../shared/browser/page-problems.ts";
 import { defineOracle, differs, type Observation, pass } from "../index.ts";
 
 const obsOf = (trace: readonly Observation[], checkpoint: string) => trace.find((o) => o.checkpoint === checkpoint)?.value;
@@ -237,11 +237,13 @@ defineOracle({
         resImg: 'Failed to load image "pic.png"',
         resOther: 'Failed to load file "font.woff2"',
         // (Pete's, 2026-12-10: a <link rel=modulepreload> of a script was "a stylesheet", and Erga's own release files
-        // were the page's problem. A link names a script, a stylesheet or an image by its file; a file of Erga's release,
-        // on the page's origin or under the library that imports it, is none of the page's.)
+        // were the page's problem at once. A link names a script, a stylesheet or an image by its file; a file of Erga's
+        // release is on the page's origin, or the library that imports it.)
         resPreload: 'Failed to load script "js/app.js"',
         resIcon: 'Failed to load image "icon.svg"',
-        resReleaseDropped: [null, null, null],
+        releaseFiles: [true, true, true, false, false, false, false],
+        // (On the server's own release it is the page's problem again, in the same words as any script's.)
+        resRelease: 'Failed to load script "/_erga/frame-3a2njn1k.js"',
         resSharedPartKept: 'Failed to load stylesheet "/erga/look.css"',
         resOtherOriginKept: 'Failed to load script "https://cdn.example.com/_erga/frame-1a2b.js"',
         resNotALibraryKept: 'Failed to load script "/xrga/room.js"',
@@ -391,9 +393,23 @@ defineOracle({
             normalizePageProblem({ kind: "resource", tag: "link", url: "js/app.js" }, base, pagesUrl, "index.html", own)?.message ?? "",
           resIcon:
             normalizePageProblem({ kind: "resource", tag: "link", url: "icon.svg" }, base, pagesUrl, "index.html", own)?.message ?? "",
-          resReleaseDropped: ["/_erga/frame-3a2njn1k.js", "https://pages.example.com/_erga/chunk-14207ejs.js", "/erga/room.js"].map((url) =>
-            normalizePageProblem({ kind: "resource", tag: "link", url }, base, pagesUrl, "index.html", own)
-          ),
+          // (Which files are Erga's release: the callers hold their problem back until the server answers, Live.missed.)
+          releaseFiles: [
+            "/_erga/frame-3a2njn1k.js",
+            "https://pages.example.com/_erga/chunk-14207ejs.js",
+            "/erga/room.js",
+            "/erga/look.css",
+            "https://cdn.example.com/_erga/frame-1a2b.js",
+            "/xrga/room.js",
+            "http://[::1",
+          ].map((url) => isReleaseFile(url, `https://pages.example.com${base}`)),
+          resRelease: normalizePageProblem(
+            { kind: "resource", tag: "link", url: "/_erga/frame-3a2njn1k.js" },
+            base,
+            pagesUrl,
+            "index.html",
+            own
+          )?.message,
           resSharedPartKept:
             normalizePageProblem({ kind: "resource", tag: "link", url: "/erga/look.css" }, base, pagesUrl, "index.html", own)?.message ??
             "",
