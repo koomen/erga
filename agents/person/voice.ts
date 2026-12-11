@@ -6,7 +6,7 @@
 // is sent (voice_pause_seconds), or "off" and why (no key, Google refused): the page then uses the browser's
 // recognizer.
 //
-// Google's messages were read from its docs on 2026-12-10, not yet from a live connection: `fromGoogle` takes the
+// Google's messages were read from its live-transcribe doc (2026-12-11), not yet from a live connection: `fromGoogle` takes the
 // field names in both spellings the docs use.
 
 import * as Effect from "effect/Effect";
@@ -21,10 +21,16 @@ export const CHECK_MODEL: ModelChoice = "gemini-4-hydrogen";
 
 export type Verdict = "done" | "more" | "command";
 
-/** The setup Google gets first: the model, and no activity detection of its own. */
+/** The setup Google gets first: the model, text out, the input's transcription (any language), and no activity
+ * detection of its own. Trap: without inputAudioTranscription and TEXT, Google says nothing back. */
 export const setupMessage = () =>
   JSON.stringify({
-    setup: { model: `models/${TRANSCRIBE_MODEL}`, realtimeInputConfig: { automaticActivityDetection: { disabled: true } } },
+    setup: {
+      model: `models/${TRANSCRIBE_MODEL}`,
+      generationConfig: { responseModalities: ["TEXT"] },
+      inputAudioTranscription: { languageCodes: [] },
+      realtimeInputConfig: { automaticActivityDetection: { disabled: true } },
+    },
   });
 
 const PageMessage = Schema.Union([

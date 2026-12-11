@@ -40,6 +40,8 @@ const masked = (text: string, key: string) =>
 export function joinVoice(page: Sock, o: VoiceSetup, connect: Connect) {
   page.accept();
   const key = o.key;
+  // The Workers logs: what Google did, key masked (a socket's life is otherwise one "canceled" line).
+  const log = (text: string) => console.log(`voice: ${key ? masked(text, key) : text}`.slice(0, 300));
   const say = (m: object) => {
     try {
       page.send(JSON.stringify(m, (_, v) => (key && typeof v === "string" ? masked(v, key) : v)));
@@ -48,11 +50,12 @@ export function joinVoice(page: Sock, o: VoiceSetup, connect: Connect) {
     }
   };
   const off = (reason: string, error: boolean) => {
+    if (error) log(`off: ${reason}`);
     say({ off: reason, error });
     page.close(1000, "off");
   };
   if (!key) return off(o.reason, false);
-  void relay(key, o, page, say, off, connect);
+  void relay(key, o, page, say, off, log, connect);
 }
 
 async function relay(
@@ -61,6 +64,7 @@ async function relay(
   page: Sock,
   say: (m: object) => void,
   off: (r: string, e: boolean) => void,
+  log: (text: string) => void,
   connect: Connect
 ) {
   let ready = false;
@@ -74,8 +78,12 @@ async function relay(
       );
     up.accept();
     up.send(setupMessage());
+    let heardAny = false;
     up.addEventListener("message", (e) => {
-      const heard = fromGoogle(typeof e.data == "string" ? e.data : new TextDecoder().decode(e.data as ArrayBuffer));
+      const raw = typeof e.data == "string" ? e.data : new TextDecoder().decode(e.data as ArrayBuffer);
+      const heard = fromGoogle(raw);
+      if (!heardAny) log(`Google's first message: ${raw}`);
+      heardAny = true;
       if (!heard) return;
       if ("ready" in heard) {
         ready = true;
@@ -83,6 +91,7 @@ async function relay(
       } else say(heard);
     });
     up.addEventListener("close", (e) => {
+      log(`Google closed (${e.code}${e.reason ? `: ${e.reason}` : ""})`);
       if (!ready) return off(`Google closed the connection: ${e.reason || `code ${e.code}`}`, true);
       if (e.reason) say({ error: `Google closed the connection: ${e.reason}` });
       page.close(1000, "google closed");

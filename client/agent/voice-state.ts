@@ -102,6 +102,7 @@ export type VoiceEvent =
   | { readonly t: "queue-drop"; readonly id: string }
   | { readonly t: "conversation-reset" }
   | { readonly t: "visibility"; readonly hidden: boolean }
+  | { readonly t: "g-answered" }
   | { readonly t: "g-ready"; readonly pauseMs: number }
   | { readonly t: "g-off"; readonly reason: string; readonly error: boolean }
   | { readonly t: "loud" }
@@ -143,6 +144,8 @@ export const HEALTHY_MS = 2000;
 export const CLEAN_RESTART_MS = 350;
 /** Watchdog timeout for silent WebKit zombie starts once permission has already succeeded (hasStarted). */
 export const START_TIMEOUT_MS = 4000;
+/** How long Google's engine waits for Google to answer before it uses the browser's recognizer. */
+export const READY_TIMEOUT_MS = 5000;
 /** Number of initial audio-capture retries before concluding no microphone is available on first start. */
 export const AUDIO_CAPTURE_INIT_RETRIES = 3;
 /** Stability window before firing a trigger phrase that sits only in trailing interim speech. */
@@ -340,6 +343,7 @@ export function voiceStep(
       }
       const next: VoiceState = { ...s, phase: "starting", error: null, retries: 0, hasStarted: false, lastError: null, speaking: false };
       effects.push({ t: "start-rec" });
+      if (s.engine == "google") effects.push({ t: "schedule-start-timeout", ms: READY_TIMEOUT_MS });
       return { state: next, effects };
     }
 
@@ -521,6 +525,8 @@ export function voiceStep(
     }
 
     case "start-timeout": {
+      if (s.engine == "google" && s.phase == "starting" && !s.hasStarted)
+        return voiceStep(s, { t: "g-off", reason: "Google didn't answer in 5 s", error: true }, now, makeId);
       if (s.phase != "starting" || !s.hasStarted) return { state: s, effects };
       const retries = s.retries + 1;
       const next: VoiceState = {
@@ -660,6 +666,11 @@ export function voiceStep(
 
     case "conversation-reset":
       return { state: { ...s, queue: [] }, effects };
+
+    case "g-answered":
+      // Google is ready; the mic's permission prompt may take longer than the limit.
+      effects.push({ t: "cancel-start-timeout" });
+      return { state: s, effects };
 
     case "g-ready": {
       const r = voiceStep(s, { t: "rec-start" }, now, makeId);

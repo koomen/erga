@@ -8,11 +8,17 @@ import { CHECK_MODEL, checkPrompt, fromGoogle, setupMessage, toGoogle, TRANSCRIB
 import { SETTINGS } from "../../../server/directory/index.ts";
 import { PAGE_SETTINGS } from "../../../server/admin/settings.ts";
 
-test("Google's setup names the transcription model and turns its own activity detection off", () => {
+test("Google's setup names the transcription model, asks for text and the input's transcription, and turns its own activity detection off", () => {
+  // Without inputAudioTranscription and TEXT, Google transcribes nothing: Voice Mode on erga.dev showed nothing (2026-12-11).
   expect(TRANSCRIBE_MODEL).toBe("gemini-transcribe-live-1");
   expect(CHECK_MODEL).toBe("gemini-4-hydrogen");
   expect(JSON.parse(setupMessage())).toEqual({
-    setup: { model: "models/gemini-transcribe-live-1", realtimeInputConfig: { automaticActivityDetection: { disabled: true } } },
+    setup: {
+      model: "models/gemini-transcribe-live-1",
+      generationConfig: { responseModalities: ["TEXT"] },
+      inputAudioTranscription: { languageCodes: [] },
+      realtimeInputConfig: { automaticActivityDetection: { disabled: true } },
+    },
   });
 });
 

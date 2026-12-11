@@ -7,6 +7,7 @@ import { expect, test } from "bun:test";
 import {
   CHECK_TIMEOUT_MS,
   NUDGE_MS,
+  READY_TIMEOUT_MS,
   TURN_FINAL_MS,
   endsInSend,
   hear,
@@ -185,6 +186,23 @@ test("without Google, Voice Mode falls back to the browser's recognizer: quietly
     sticky: true,
     error: true,
   });
+});
+
+test("Google silent for 5 s after voice is turned on: the browser's recognizer, saying why; Google's answer stops the clock", () => {
+  const on = run(initialVoiceState(true, "google"), [{ t: "toggle" }]);
+  expect(on.effects).toContainEqual({ t: "schedule-start-timeout", ms: READY_TIMEOUT_MS });
+  expect(READY_TIMEOUT_MS).toBe(5000);
+  const late = run(on.state, [{ t: "start-timeout" }]);
+  expect(late.state.engine).toBe("browser");
+  expect(late.state.phase).toBe("starting");
+  expect(late.effects).toContainEqual({ t: "start-rec" });
+  expect(late.effects.find((e) => e.t == "hint")).toMatchObject({
+    text: expect.stringContaining("Google didn't answer in 5 s"),
+    error: true,
+  });
+  // Google said ready; the mic's permission prompt may take longer than 5 s.
+  const answered = run(on.state, [{ t: "g-answered" }]);
+  expect(answered.effects).toContainEqual({ t: "cancel-start-timeout" });
 });
 
 test("typing in the box or turning voice off cancels the turn", () => {

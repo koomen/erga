@@ -247,6 +247,7 @@ export function mountVoice(o: VoiceOptions): VoiceControl {
         return;
       }
       if (m.ready) {
+        dispatch({ t: "g-answered" });
         try {
           await openMic();
         } catch (err) {
@@ -296,6 +297,7 @@ export function mountVoice(o: VoiceOptions): VoiceControl {
   function startRec() {
     if (state.engine == "google") return startGoogle();
     stopRec();
+    closeSocket();
     const Ctor = speechCtor();
     if (!Ctor) {
       dispatch({ t: "rec-error", code: "service-not-allowed" });

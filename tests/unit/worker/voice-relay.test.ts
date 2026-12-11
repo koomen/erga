@@ -4,7 +4,7 @@
 // connection to Google can fail: no key, a fetch that throws, an answer with no socket (a host whose fetch can't
 // upgrade), a close before Google is ready.
 
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { joinVoice, type Connect, type Sock } from "../../../worker/voice.ts";
 import type { VoiceSetup } from "../../../agents/person/voice.ts";
 
@@ -67,7 +67,8 @@ test("the key goes to Google in a header, not the address; a working connection 
   expect(keyIn(pageSaw(page))).toBe(false);
 });
 
-test("the key never reaches the page: a fetch that throws, a refusal's body, a close's reason", async () => {
+test("the key never reaches the page or the logs: a fetch that throws, a refusal's body, a close's reason", async () => {
+  const logs = spyOn(console, "log").mockImplementation(() => {});
   const thrown = new FakeSock();
   joinVoice(thrown, setup(), async () => {
     throw new Error(`fetch failed for https://example.com/ws?key=${encodeURIComponent(KEY)} (${KEY})`);
@@ -102,6 +103,18 @@ test("the key never reaches the page: a fetch that throws, a refusal's body, a c
   }
   // Masked, the reason still says what went wrong.
   expect(JSON.parse(refused.sent[0]).off).toContain("API key not valid");
+  // The Workers logs say it too, masked: Google's first message (the whole key inside the line's 300 characters)...
+  up.emit("message", { data: `{"error":"${"x".repeat(200)}${KEY}"}` });
+  // ...and a close whose reason the cut at 300 splits inside the key, 20 of its characters before the cut: masked first.
+  const up2 = new FakeSock();
+  joinVoice(new FakeSock(), setup(), async () => ({ status: 101, webSocket: up2, text: async () => "" }));
+  await settle();
+  up2.emit("close", { code: 1007, reason: `${"x".repeat(252)}${KEY}` });
+  const logged = logs.mock.calls.map((c) => String(c[0])).join("\n");
+  logs.mockRestore();
+  expect(logged).toContain("voice: off: Google refused the connection (400)");
+  expect(logged).toContain("voice: Google closed (1007: API key [the key] is not valid)");
+  expect(keyIn(logged)).toBe(false);
 });
 
 test("the key never reaches the page after Google is ready: a close's reason", async () => {
