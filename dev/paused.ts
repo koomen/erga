@@ -2,6 +2,8 @@
 // gate's whole length and marks each paused PID here; at SIGCONT the run's preload (tests/helpers/paused-note.ts) reads
 // its mark and says on stderr how long it stood still. Bun's per-test timer counts that time too, so without the line
 // a test that was in flight looks slow (2026-12-10: `fixed seed 3` "took 33 s" of a 49 s gate).
+// A wait on a paused child that says exit 145 (128 + SIGSTOP; 147 on Linux) is the pause: not a failure, never retry on it, as it
+// resumes after the gate (2026-12-11: a retry loop on it started one gaps run 4 times, and the paused ones resumed later).
 
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -28,5 +30,5 @@ export function takePauseNote(pid: number, now = Date.now(), dir = DIR): string 
   }
   rmSync(file, { force: true });
   const s = Math.round((now - mark.at) / 1000);
-  return `NOTE  paused ${s} s by a gate (${mark.by}): a test's time limit counted those ${s} s too.`;
+  return `NOTE  paused ${s} s by a gate (${mark.by}): a test's time limit counted those ${s} s too. If a shell's wait said exit 145 for it, that was the pause: not a failure, never retry on it.`;
 }

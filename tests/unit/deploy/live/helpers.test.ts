@@ -261,14 +261,20 @@ test("a stall's note says whose it was: the browser's, one connection's, or the 
     "https://ab12cd34-cy.pages.example.net/api/health"
   );
   const ok = { status: 200, ms: 40 };
-  expect(stallNote({ name: "firefox", runner: ok, browser: null })).toBe(
-    "stall=firefox(its server now, /api/health: 200 in 40ms from this runner; a fresh firefox context: no answer in 5000ms)"
+  const ok2 = { status: 302, ms: 90 };
+  expect(stallNote({ name: "firefox", runner: ok, browser: null, same: null })).toBe(
+    "stall=firefox(health: runner 200 in 40ms, fresh firefox none in 5s; / in its context none in 5s)"
   );
-  expect(stallNote({ name: "firefox", runner: ok, browser: { status: 302, ms: 90 } })).toBe(
-    "stall=connection(its server now, /api/health: 200 in 40ms from this runner; a fresh firefox context: 302 in 90ms)"
+  // 2026-12-11 00:22Z and 01:37Z: the Worker answered the goto in 220-300 ms; that page stayed at about:blank. A page
+  // of the stalled one's own context (its cookies, its service worker) tells it from the browser's.
+  expect(stallNote({ name: "firefox", runner: ok, browser: ok2, same: null })).toBe(
+    "stall=context(health: runner 200 in 40ms, fresh firefox 302 in 90ms; / in its context none in 5s)"
   );
-  expect(stallNote({ name: "webkit", runner: null, browser: null })).toBe(
-    "stall=server(its server now, /api/health: no answer in 5000ms from this runner; a fresh webkit context: no answer in 5000ms)"
+  expect(stallNote({ name: "firefox", runner: ok, browser: ok2, same: ok })).toBe(
+    "stall=connection(health: runner 200 in 40ms, fresh firefox 302 in 90ms; / in its context 200 in 40ms)"
+  );
+  expect(stallNote({ name: "webkit", runner: null, browser: null, same: null })).toBe(
+    "stall=server(health: runner none in 5s, fresh webkit none in 5s; / in its context none in 5s)"
   );
 });
 
@@ -286,4 +292,41 @@ test("a check's line says how long the run itself was paused while it ran", () =
   expect(longestPause(pauses, 0, 70_000)).toBe(16_200);
   expect(pauseNote(300)).toBe("");
   expect(pauseNote(16_200)).toBe("run paused 16.2s");
+});
+
+// 2026-12-11 01:37Z: the first stall after the probe landed had no `stall=` on its line: the line is cut at 300
+// characters (short), and the note came after the long unanswered address. It comes first now.
+test("a stalled goto's line keeps its stall note within the cut", async () => {
+  const { gotoPage, short } = await import("../../../../deploy/live/session.ts");
+  // Bound to 127.0.0.1, not every address: a port that is ours on all of them can still be another server's on
+  // 127.0.0.1, which then answers (2026-12-11, the merger's gate: "runner 400 in 2ms").
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("ok") });
+  const origin = `http://127.0.0.1:${server.port}`;
+  const url = `${origin}/bob/live-check-firefox-2026-12-11t01-37-935966-with-a-long-enough-address`;
+  const listeners = new Map<string, ((...a: unknown[]) => void)[]>();
+  const main = {};
+  const page = {
+    mainFrame: () => main,
+    frames: () => [{ url: () => "about:blank", innerText: async () => "" }],
+    evaluate: async () => ({ readyState: "complete", htmlLen: 39, hasFrame: false, opacity: null }),
+    context: () => ({ browser: () => null }),
+    on: (ev: string, fn: (...a: unknown[]) => void) => void listeners.set(ev, [...(listeners.get(ev) ?? []), fn]),
+    goto: async (u: string) => {
+      const req = { isNavigationRequest: () => true, frame: () => main, url: () => u };
+      for (const fn of listeners.get("request") ?? []) fn(req);
+      for (const w of traceOf(page as never)?.waiting?.values() ?? []) w.at -= 31_098;
+      if (traceOf(page as never)?.pendingDoc) traceOf(page as never)!.pendingDoc!.at -= 31_098;
+      throw new Error("page.goto: Timeout 30000ms exceeded.\nCall log: navigating");
+    },
+  };
+  try {
+    const line = await gotoPage(page as never, url).then(
+      () => "",
+      (e) => short(e)
+    );
+    expect(line).toMatch(/stall=browser\(health: runner 200 in \d+ms, fresh browser none in 5s; \/ in its context none in 5s\)/);
+    expect(line).toContain("unanswered=1");
+  } finally {
+    server.stop(true);
+  }
 });

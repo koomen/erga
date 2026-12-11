@@ -75,30 +75,41 @@ export async function describeFrames(page: Page): Promise<string> {
   );
   const trace = traceOf(page);
   const stalled = oldestWaiting(trace);
-  const stall = stalled ? ` ${stallNote(await probeStall(page, probeAddress(stalled.url)))}` : "";
-  return `${parts.join(" | ")}${formatPageTrace(trace, dom)}${stall}`;
+  // The note goes first: a check's line is cut at 300 characters (short), and the addresses after it are long (2026-12-11 01:37Z).
+  const stall = stalled ? `${stallNote(await probeStall(page, stalled.url))} ` : "";
+  return `${stall}${parts.join(" | ")}${formatPageTrace(trace, dom)}`;
 }
 
-/** Asks a stalled address's server (probeAddress, never the address), from this runner and from a fresh context of the page's browser (helpers.ts, stallNote). */
-async function probeStall(page: Page, url: string) {
+/** Asks a stalled address's server (helpers.ts, StallProbe): never the address itself, which may hold a one-time code. */
+async function probeStall(page: Page, stalledUrl: string) {
   const timed = async (ask: () => Promise<number>) => {
     const at = Date.now();
     const status = await Promise.race([ask(), new Promise<null>((r) => setTimeout(() => r(null), STALL_PROBE_MS))]).catch(() => null);
     return status == null ? null : { status, ms: Date.now() - at };
   };
+  const visit = async (ctx: BrowserContext, url: string) => {
+    const p = await ctx.newPage();
+    try {
+      return (await p.goto(url, { waitUntil: "commit", timeout: STALL_PROBE_MS }))?.status() ?? 0;
+    } finally {
+      void p.close().catch(() => {});
+    }
+  };
+  const health = probeAddress(stalledUrl);
   const browser = page.context().browser();
-  const [runner, fresh] = await Promise.all([
-    timed(() => fetch(url, { redirect: "manual", signal: AbortSignal.timeout(STALL_PROBE_MS) }).then((r) => r.status)),
+  const [runner, fresh, same] = await Promise.all([
+    timed(() => fetch(health, { redirect: "manual", signal: AbortSignal.timeout(STALL_PROBE_MS) }).then((r) => r.status)),
     timed(async () => {
       const ctx = await browser!.newContext();
       try {
-        return (await (await ctx.newPage()).goto(url, { waitUntil: "commit", timeout: STALL_PROBE_MS }))?.status() ?? 0;
+        return await visit(ctx, health);
       } finally {
         void ctx.close().catch(() => {});
       }
     }),
+    timed(() => visit(page.context(), `${new URL(stalledUrl).origin}/`)),
   ]);
-  return { name: browser?.browserType().name() ?? "browser", runner, browser: browser ? fresh : null };
+  return { name: browser?.browserType().name() ?? "browser", runner, browser: browser ? fresh : null, same };
 }
 
 /** What a check's gotos had to do twice (gotoPage), for its line: one list per check, as checks run side by side. */

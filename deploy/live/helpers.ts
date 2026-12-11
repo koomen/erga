@@ -89,13 +89,13 @@ export function formatPageTrace(trace: PageTrace | null, dom: PageDomState | nul
   if (trace?.reqFailed.length) {
     bits.push(`reqfail=[${trace.reqFailed.map((f) => `${f.type} ${f.url}:${f.err}`).join("; ")}]`);
   }
-  // (2026-12-10: the cold link's empty frame was this. Cloudflare's Worker logs had answered each of the page's scripts in
-  // ms, and Firefox had none of them 20 s later, so the viewer that hands the frame its page never ran.)
+  // (2026-12-10 23:01Z: the cold link's empty frame was this; the Worker had answered each of those scripts in ms.)
   // A document whose connection was lost had no answer too, and counts as one (the merger counts unanswered= as a stall).
+  // It goes first, as the stall note does: the line is cut at 300 characters, and the addresses are long.
   const unanswered = waitingSince(trace, now);
   const lost = trace?.lost ?? [];
   if (unanswered.length || lost.length)
-    bits.push(
+    bits.unshift(
       `unanswered=${unanswered.length + lost.length}(${unanswered.length ? `oldest ${now - unanswered[0]!.at}ms: ${unanswered[0]!.url}` : `connection lost: ${lost[0]}`})`
     );
   if (trace?.pageErrors.length) {
@@ -119,22 +119,27 @@ export const probeAddress = (url: string) => `${new URL(url).origin}/api/health`
 /** How long a stall probe waits for each answer. */
 export const STALL_PROBE_MS = 5000;
 
-/** What the stalled address's server answered after a stall (probeAddress): from this runner, and from a fresh context of the page's browser. */
+/**
+ * What the stalled address's server answered after a stall: its /api/health (probeAddress) from this runner and from a
+ * fresh context of the page's browser, and its home page (/) in a new page of the stalled page's own context.
+ */
 export interface StallProbe {
   name: string;
   runner: { status: number; ms: number } | null;
   browser: { status: number; ms: number } | null;
+  same: { status: number; ms: number } | null;
 }
 
 /**
- * Whose stall it was (2026-12-10 23:01Z, 2026-12-11 00:22Z: the Worker had answered Firefox in ms, or was never
- * asked): the browser's when only a fresh context of it has no answer, one connection's when both answer, the
- * server's (or the network's) when neither does.
+ * Whose stall it was: the server's (or the network's) when the runner has no answer, the browser's when a fresh
+ * context of it has none, the stalled page's own context's (its cookies, its service worker) when only a page of that
+ * context has none, else one connection's. (2026-12-11 00:22Z, 01:37Z: the Worker answered the goto in 220-300 ms,
+ * and the page stayed at about:blank.)
  */
 export function stallNote(p: StallProbe): string {
-  const said = (a: StallProbe["runner"]) => (a ? `${a.status} in ${a.ms}ms` : `no answer in ${STALL_PROBE_MS}ms`);
-  const whose = p.browser ? "connection" : p.runner ? p.name : "server";
-  return `stall=${whose}(its server now, /api/health: ${said(p.runner)} from this runner; a fresh ${p.name} context: ${said(p.browser)})`;
+  const said = (a: StallProbe["runner"]) => (a ? `${a.status} in ${a.ms}ms` : `none in ${STALL_PROBE_MS / 1000}s`);
+  const whose = !p.runner ? "server" : !p.browser ? p.name : !p.same ? "context" : "connection";
+  return `stall=${whose}(health: runner ${said(p.runner)}, fresh ${p.name} ${said(p.browser)}; / in its context ${said(p.same)})`;
 }
 
 /** How often the run's own tick comes when nothing stops it (session.ts, the pause meter). */

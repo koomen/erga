@@ -393,7 +393,9 @@ test("pauseHeavyJobs really SIGSTOPs and SIGCONT-resumes a live subprocess witho
       if (done) break;
       said += new TextDecoder().decode(value);
     }
-    expect(said).toMatch(/^NOTE {2}paused \d+ s by a gate \(bun erga test: a branch\): a test's time limit counted those \d+ s too\.\n/);
+    expect(said).toMatch(
+      /^NOTE {2}paused \d+ s by a gate \(bun erga test: a branch\): a test's time limit counted those \d+ s too\. If a shell's wait said exit 145 for it, that was the pause: not a failure, never retry on it\.\n/
+    );
     errs.releaseLock();
   } finally {
     try {
@@ -408,7 +410,7 @@ test("a paused run's note says how long and by what, one time", () => {
   const d = dir();
   markPaused(4242, "bun erga test: a branch", 1_000, d);
   expect(takePauseNote(4242, 50_400, d)).toBe(
-    "NOTE  paused 49 s by a gate (bun erga test: a branch): a test's time limit counted those 49 s too."
+    "NOTE  paused 49 s by a gate (bun erga test: a branch): a test's time limit counted those 49 s too. If a shell's wait said exit 145 for it, that was the pause: not a failure, never retry on it."
   );
   expect(takePauseNote(4242, 60_000, d)).toBeNull();
   expect(takePauseNote(4243, 60_000, d)).toBeNull();
@@ -499,6 +501,12 @@ test("pauseHeavyJobs logs cooperative yielding slots once and pauses unslotted t
   expect(events).toEqual(["SIGSTOP:8002"]);
   expect(logs.some((l) => l.includes("Cooperative gaps job during gate (yielded): 8001"))).toBe(true);
   expect(logs.some((l) => l.includes("Paused 1 unslotted heavy process(es) during gate: 8002"))).toBe(true);
+  // 2026-12-11: a retry loop took a paused child's exit 145 for a failure and started its gaps run 4 times.
+  expect(
+    logs.some((l) =>
+      l.endsWith("A wait that says exit 145 for a paused child is the pause: not a failure, never retry on it; it resumes after the gate.")
+    )
+  ).toBe(true);
   guard.resume();
   expect(events).toEqual(["SIGSTOP:8002", "SIGCONT:8002"]);
 });
