@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Design board</title>
+<link rel="stylesheet" href="/erga/erga.css">
+<meta name="erga-api" content="api.js">
+<script type="module" src="/erga/board/board.js"></script>
+<style>
+  /* A board of UI mocks. The board (main.board) has its title in an h1 (the document's name), and holds rows (section.row, each with an id and a title in its h2), and
+     a row holds frames (figure.frame, each with an id): the frame's name in its figcaption, and the mock in its
+     div.screen. Nothing is placed by hand: the rows stack, and the frames of a row stand side by side, with the same
+     gaps everywhere. Add, take out or resize a frame, and the board makes room.
+       A frame's size is its class: phone (390 x 844), tablet (820 x 1180) or laptop (1440 x 900). A frame of its own
+       size has none of them, and its size in its style: style="--w: 480px; --h: 320px".
+     The mock is plain HTML: its words are text to type in, as in any document. Its look is the mock kit below: a
+     p.status, h1 to h3, p, p.btn (and p.btn.quiet), p.field, div.card, ul.list, span.chip, div.art (a picture's
+     place), div.split with an aside.side, p.muted. A mock with class="screen dark" is dark.
+     The board's ground and names follow erga.css's tokens (--bg, --ink, --muted, --line, --accent): light and dark
+     follow the reader's system, and data-theme="dark" on <html> holds dark. The mocks keep their own colours.
+     /erga/board/board.js moves the camera (a drag or the wheel moves, a pinch zooms) and, in the editor, shows the
+     tools that add, resize and delete frames. api.js has those edits, which the tools and agents use. */
+  html { height: 100%; overflow: hidden; background: color-mix(in srgb, var(--ink) 6%, var(--bg)); cursor: grab;
+    touch-action: none; overscroll-behavior: none; -webkit-tap-highlight-color: transparent; }
+  html.stage-pan, html.stage-pan * { cursor: grabbing !important; }
+  body { position: fixed; inset: 0; overflow: hidden; overflow: clip; background: none; margin: 0;
+    -webkit-user-select: none; user-select: none; }
+  [data-erga-editing] body :is(h1, h2, h3, h4, p, li, figcaption) { -webkit-user-select: text; user-select: text; cursor: text; }
+
+  /* The board: rows under each other, frames side by side, each with its name over it. */
+  .board { position: absolute; left: 0; top: 0; width: max-content; transform-origin: 0 0; display: flex;
+    flex-direction: column; align-items: flex-start; gap: 200px; padding: 0; font: 400 15px/1.45 var(--erga-ui); }
+  .board > h1 { margin: 0 0 -80px; color: var(--ink); font: 700 64px/1.1 var(--display); letter-spacing: -.02em; white-space: nowrap; }
+  .row { position: relative; display: flex; align-items: flex-start; gap: 96px; padding-top: 104px; }
+  .row > h2 { position: absolute; left: 0; top: 0; margin: 0; white-space: nowrap; color: var(--ink);
+    font: 600 40px/1.2 var(--display); letter-spacing: -.01em; }
+  .frame { flex: none; margin: 0; display: flex; flex-direction: column; gap: 16px; }
+  .frame > figcaption { min-height: 1.4em; color: var(--muted); font: 500 20px/1.4 var(--erga-ui); white-space: nowrap; }
+  .frame { --w: 800px; --h: 600px; }
+  .frame.phone { --w: 390px; --h: 844px; --r: 48px; }
+  .frame.tablet { --w: 820px; --h: 1180px; --r: 28px; }
+  .frame.laptop { --w: 1440px; --h: 900px; --r: 14px; }
+
+  /* The mock kit. */
+  .screen { box-sizing: border-box; width: var(--w); height: var(--h); overflow: hidden; overflow: clip;
+    border-radius: var(--r, 16px); display: flex; flex-direction: column; gap: 16px; padding: 28px;
+    background: #fff; color: #16181d; font: 400 17px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+    box-shadow: 0 0 0 1px rgb(0 0 0 / .07), 0 12px 40px -12px rgb(0 0 0 / .22); --tint: #e9572f; --soft: #f4f2ef; --quiet: #6c6f78; }
+  .phone .screen { padding: 18px 24px 34px; }
+  .screen.dark { background: #15171c; color: #f2f2f4; --soft: #23262d; --quiet: #9a9daa; }
+  .screen :is(h1, h2, h3, p, ul) { margin: 0; }
+  .screen h1 { font-size: 34px; line-height: 1.15; font-weight: 700; letter-spacing: -.02em; }
+  .screen h2 { font-size: 24px; line-height: 1.2; font-weight: 650; }
+  .screen h3 { font-size: 17px; font-weight: 650; }
+  .screen .muted { color: var(--quiet); }
+  .screen .status { display: flex; justify-content: space-between; font-size: 15px; font-weight: 600; padding: 0 8px; }
+  .screen .btn { align-self: stretch; padding: 15px 20px; border-radius: 14px; text-align: center; font-weight: 600;
+    background: var(--tint); color: #fff; }
+  .screen .btn.quiet { background: var(--soft); color: inherit; }
+  .screen .field { padding: 14px 16px; border-radius: 12px; border: 1px solid color-mix(in srgb, currentColor 16%, transparent); color: var(--quiet); }
+  .screen .card { display: flex; flex-direction: column; gap: 6px; padding: 18px; border-radius: 16px; background: var(--soft); }
+  .screen .list { list-style: none; padding: 0; display: flex; flex-direction: column; }
+  .screen .list li { padding: 14px 2px; border-bottom: 1px solid color-mix(in srgb, currentColor 10%, transparent); }
+  .screen .chip { display: inline-block; padding: 3px 10px; border-radius: 99px; background: var(--soft); font-size: 13px; font-weight: 600; }
+  .screen .art { flex: 1; min-height: 120px; border-radius: 22px;
+    background: radial-gradient(circle at 30% 30%, #ffd08a, transparent 55%), radial-gradient(circle at 75% 70%, #e9572f, transparent 60%), #f6e3d4; }
+  .screen .art.band { flex: none; height: 380px; }
+  .screen .card .art { flex: none; height: 150px; min-height: 0; border-radius: 12px; margin-bottom: 6px; }
+  .screen .split { flex: 1; display: flex; gap: 32px; min-height: 0; }
+  .screen .side { width: 220px; display: flex; flex-direction: column; gap: 6px; padding-right: 24px;
+    border-right: 1px solid color-mix(in srgb, currentColor 10%, transparent); }
+  .screen .side p { padding: 8px 12px; border-radius: 10px; }
+  .screen .side p.on { background: var(--soft); font-weight: 600; }
+  .screen .split > div { flex: 1; display: flex; flex-direction: column; gap: 20px; }
+  .screen .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 20px; }
+  .screen .grow { flex: 1; }
+</style>
+</head>
+<body>
+<main class="board">
+  <h1>Tern: trips with friends</h1>
+  <section class="row" id="r1">
+    <h2>Onboarding</h2>
+    <figure class="frame phone" id="f1">
+      <figcaption>Welcome</figcaption>
+      <div class="screen">
+        <p class="status"><span>9:41</span><span>●●●</span></p>
+        <div class="art"></div>
+        <h1>Plan trips together</h1>
+        <p class="muted">One place for the dates, the bookings and the ideas everyone sends in the group chat.</p>
+        <p class="btn">Get started</p>
+        <p class="btn quiet">I have an account</p>
+      </div>
+    </figure>
+    <figure class="frame phone" id="f2">
+      <figcaption>Sign in</figcaption>
+      <div class="screen">
+        <p class="status"><span>9:41</span><span>●●●</span></p>
+        <h1>Welcome back</h1>
+        <p class="muted">Sign in to see your trips.</p>
+        <p class="field">Email</p>
+        <p class="field">Password</p>
+        <p class="btn">Sign in</p>
+        <p class="grow"></p>
+        <p class="muted" style="text-align: center">New here? Make an account</p>
+      </div>
+    </figure>
+    <figure class="frame phone" id="f3">
+      <figcaption>Your trip</figcaption>
+      <div class="screen">
+        <p class="status"><span>9:41</span><span>●●●</span></p>
+        <p><span class="chip">June 12 – 19</span></p>
+        <h1>Lisbon with friends</h1>
+        <ul class="list">
+          <li><b>Fri</b> · Flight lands 10:40</li>
+          <li><b>Fri</b> · Check in at the flat</li>
+          <li><b>Sat</b> · Tram 28 and the castle</li>
+          <li><b>Sun</b> · Day trip to Sintra</li>
+        </ul>
+        <div class="card"><h3>4 ideas to vote on</h3><p class="muted">Maya added a fado night.</p></div>
+      </div>
+    </figure>
+  </section>
+  <section class="row" id="r2">
+    <h2>Trips on a big screen</h2>
+    <figure class="frame laptop" id="f4">
+      <figcaption>Trips, desktop</figcaption>
+      <div class="screen">
+        <div class="split">
+          <aside class="side">
+            <h3>Tern</h3>
+            <p class="on">Trips</p>
+            <p>Ideas</p>
+            <p>Bookings</p>
+            <p>Friends</p>
+          </aside>
+          <div>
+            <h1>Trips</h1>
+            <p class="muted">Two coming up, and one you're still deciding on.</p>
+            <div class="cards">
+              <div class="card"><div class="art"></div><h3>Lisbon with friends</h3><p class="muted">June 12 – 19 · 5 people</p></div>
+              <div class="card"><div class="art"></div><h3>Kyoto in autumn</h3><p class="muted">November · 2 people</p></div>
+              <div class="card"><div class="art"></div><h3>A weekend by the sea</h3><p class="muted">Dates to pick · 4 people</p></div>
+            </div>
+            <h2>Ideas from the group</h2>
+            <ul class="list">
+              <li><b>Fado night in Alfama</b> · Maya · 3 votes</li>
+              <li><b>Surf lesson in Cascais</b> · Leo · 2 votes</li>
+              <li><b>Pastéis de nata tour</b> · Sam · 4 votes</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </figure>
+    <figure class="frame tablet" id="f5">
+      <figcaption>Your trip, tablet</figcaption>
+      <div class="screen">
+        <p class="status"><span>9:41</span><span>●●●</span></p>
+        <div class="art band"></div>
+        <p><span class="chip">June 12 – 19</span> <span class="chip">5 people</span></p>
+        <h1>Lisbon with friends</h1>
+        <ul class="list">
+          <li><b>Friday</b> · Flight lands 10:40, then check in at the flat</li>
+          <li><b>Saturday</b> · Tram 28 and the castle</li>
+          <li><b>Sunday</b> · Day trip to Sintra</li>
+        </ul>
+        <div class="cards">
+          <div class="card"><h3>Ideas</h3><p class="muted">4 to vote on</p></div>
+          <div class="card"><h3>Bookings</h3><p class="muted">Flat, flights, a dinner</p></div>
+        </div>
+      </div>
+    </figure>
+    <figure class="frame" id="f6" style="--w: 480px; --h: 300px">
+      <figcaption>Invite card</figcaption>
+      <div class="screen dark">
+        <p><span class="chip">Invite</span></p>
+        <h2>Maya asked you to join Lisbon with friends</h2>
+        <p class="muted">June 12 – 19 · 4 people going</p>
+        <p class="btn">Join the trip</p>
+      </div>
+    </figure>
+  </section>
+</main>
+</body>
+</html>

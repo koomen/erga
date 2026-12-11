@@ -243,6 +243,19 @@ page's `<style>`. People draw on it by hand with the page's own edits
 them). Use them too (`call_edit`): one call adds a whole diagram, and you
 place the boxes, not the lines.
 
+For UI mocks (screens of an app or a site), start from the `design-board`
+template. It holds one `<main class="board">`: its title in an `h1`, then rows
+(`<section class="row" id="r1">`, its title in an `h2`), and in a row the
+frames (`<figure class="frame phone" id="f1">`: the frame's name in a
+`figcaption`, the mock in a `div.screen`). A frame's size is its class
+(`phone`, `tablet`, `laptop`), or none and `style="--w: 480px; --h: 300px"`.
+Nothing is placed by hand: the page lays the rows and frames out, and makes
+room for a change. Write a mock with the page's mock kit (its `<style>` lists
+it) and put its words in text blocks (`h1`, `p`, `li`), which people type in.
+Add, resize, move and delete frames and rows with the page's own edits
+(`api.js`: `add_frame`, `set_frame`, `move_frame`, `delete_frame`, `add_row`,
+`delete_row`); change the words with erga/text's.
+
 A spreadsheet from the `spreadsheet` template holds one
 `<table class="sheet" data-name="Sheet1">` for each sheet. Each `<td>` holds
 what was typed: a value, or a formula (`=SUM(B2:B9)`). A result is never in

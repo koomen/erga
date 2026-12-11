@@ -76,6 +76,8 @@ const PRESSES: Record<string, number> = {
   "tests/e2e/shell/panels.e2e.ts": 1,
   // (A drag on a canvas: it draws a box, pulls an arrow out of a dot, moves the camera.)
   "tests/e2e/templates/canvas.e2e.ts": 1,
+  // (Drags on a design board, in the page's frame: one moves the camera, one a frame's corner, half off the frame.)
+  "tests/e2e/templates/board.e2e.ts": 2,
   // (A drag on a stop of the talk, in the page's frame: from a point of the stop that is off its text.)
   "tests/e2e/templates/talk.e2e.ts": 1,
   "tests/e2e/templates/templates.e2e.ts": 3,

@@ -17,7 +17,7 @@ of test time in all, 316 s at 11Z; X1's is below). The stillness law's two pictu
 (tests/e2e/viewer/frames.ts): 1.3 s of canvas's time, 1.9 s each of panels' and open's. `bun run test`
 names each file that is over its budget, `bun erga test` says so in a WARN line, and the run fails when it takes more
 than 60 seconds. tests/unit/dev/suite.test.ts holds this map to the files: a file with no row fails, and the budgets sum
-to 362.5 seconds at most (360 until 2026-12-11 19Z: G1's steps for a long thread's place and the agent service's pane
+to 364 seconds at most (362.5 until T8, the Design Board's journey, 2026-12-11; 360 until 2026-12-11 19Z: G1's steps for a long thread's place and the agent service's pane
 took its median to 30.7 s; the browser tests' step then took 52 to 56 s of the 60).
 
 Measured (2026-11-10, 10 runs with no failure): 436 browser tests in 28 files, 186 s of test time, 35 to 36 s for the
@@ -127,6 +127,7 @@ The rules:
 | T4 | `tests/e2e/templates/typst.e2e.ts` | A Typst paper is not typeset; a key in it does not reach its file, or an agent's edit does not show; its PDF does not download; a reader gets the pencil; the paper does not run on a plain server; the paper loads Erga's text editor. | 3 |
 | T5 | `tests/e2e/templates/talk.e2e.ts` | A talk on a canvas does not move its camera to a stop, or leaves it away from one; the strip, a drag or an agent's edit changes the wrong stop, or the source keeps no trace of it; the talk does not get Erga's text editor beside its own. | 3 |
 | T7 | `tests/e2e/templates/spreadsheet.e2e.ts` | A spreadsheet shows a wrong result, saves a result or loses a typed cell, misses an agent's edit, lets a reader edit, does not run on a plain server, or loads Erga's text editor. | 2 |
+| T8 | `tests/e2e/templates/board.e2e.ts` | A design board's mocks overlap, or keep no even gaps after a frame is added or resized; words typed in a mock are lost at a reload; the board does not get Erga's text editor beside its own tools; on a phone it does not open on a frame, or a drag does not move it. | 1.5 |
 | D1 | `tests/e2e/documents/list.e2e.ts` | A person cannot make, find, archive or delete a document, or find and save a scratch one; the list shows old rows. | 10.5 |
 | D2 | `tests/e2e/documents/tree.e2e.ts` | A page or folder cannot be made, renamed, moved or deleted; the tree shows old rows; files dragged onto the tree go nowhere. | 13.5 |
 | A1 | `tests/e2e/access/sign-in.e2e.ts` | A person cannot sign in, or a person who may not, can. A new server's setup page does not open its rows, or does not take its GitHub app. | 11 |
