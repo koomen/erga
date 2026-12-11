@@ -1,6 +1,6 @@
-// The re-render law's judge (dev/oracles/rerender/law.ts) on records made by hand: what it allows, what it names.
+// The re-render law's judge (dev/rerender/law.ts) on records made by hand: what it allows, what it names.
 import { describe, expect, test } from "bun:test";
-import { judge, type Ran, type Seen, type Step } from "../../../dev/oracles/rerender/law";
+import { judge, type Ran, type Seen, type Step } from "../../../dev/rerender/law";
 
 const at = (y = 900, top = "Paragraph 13.") => ({ y, top });
 const ran = (step: Step, from: number, seen: Seen[] = [], more: Partial<Ran> = {}): Ran => ({

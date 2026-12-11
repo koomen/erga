@@ -1,0 +1,277 @@
+// The law of re-renders: which of a person's or the world's events may make the document they view or edit render
+// again (a new document in the tab or in its frame, a large part of the page replaced, a blank frame painted, the page
+// no longer where they were), and which may only change it in place. Everything else may cause none.
+// Pure: the browser driver (./run.ts) records what the tab showed (./recorder.ts); `judge` says what broke the law.
+// On demand, not in the suite (a history takes 20 to 60 s): the merger runs it for a branch that touches reloads or
+// patches (client/shell, client/live, client/viewer, page-runtime's reader and room, zoom), and the hourly watch runs one
+// random history.
+// Why a law that guards no loss (the second): Pete's report of 2026-12-10, a document that renders again and nobody can
+// say why; the release reload that took dictated words (the first law) was found by it.
+
+/** What happens to the open document: one step of a history. */
+export type Step =
+  | { readonly k: "type"; readonly text: string } // the person types in the page (editing)
+  | { readonly k: "dictate"; readonly text: string } // the person dictates: text comes with no keys (the Mac's dictation, a phone's voice keyboard)
+  | { readonly k: "compose"; readonly text: string } // the person composes with an input method (IME): each word, then its commit
+  | { readonly k: "select"; readonly n: number } // the person selects with Shift+ArrowLeft, n times: keys that change no text
+  | { readonly k: "enter" } // the person presses Enter (a new block)
+  | { readonly k: "agentText" } // an agent changes a line of text of the shown page (a tool call)
+  | { readonly k: "agentStyle" } // an agent changes the page's stylesheet
+  | { readonly k: "agentScript" } // an agent changes the page's script
+  | { readonly k: "otherText" } // another tab of a person types in the same page
+  | { readonly k: "diskText" } // the file changes on disk (a local agent, an editor)
+  | { readonly k: "release" } // a new release of Erga's code, which the open page's code can still talk to
+  | { readonly k: "releaseWire" } // a new release that the open page's code can no longer talk to (another WIRE)
+  | { readonly k: "releaseStyle" } // a release that changes only Erga's stylesheet
+  | { readonly k: "hide" } // the person leaves the tab (another tab, another app): it is hidden
+  | { readonly k: "show" } // and comes back to it
+  | { readonly k: "zoom"; readonly dir: "in" | "out" | "reset" }
+  | { readonly k: "panel" } // the agent's panel opens or closes
+  | { readonly k: "reload" } // the person reloads the tab
+  | { readonly k: "restart" } // the server restarts with the same code (a deploy cuts the document's room off)
+  | { readonly k: "offline" }
+  | { readonly k: "online" }
+  | { readonly k: "idle" }; // nothing: time passes
+
+/** What the recorder saw, with the time it saw it (ms). */
+export type Seen =
+  | {
+      readonly e: "load";
+      readonly t: number;
+      readonly where: "shell" | "page" | "aux";
+      readonly nav: string;
+      readonly path: string;
+      readonly keep: boolean;
+      /** The page's script, as it ran in this document (the test page's `window.__widget`). */
+      readonly script?: number;
+    }
+  | { readonly e: "nodes"; readonly t: number; readonly where: "page"; readonly removed: number; readonly path: string }
+  | { readonly e: "said"; readonly t: number; readonly reason: string }
+  /** The tab's own document was asked for: the moment a reload starts, before the new document is there. */
+  | { readonly e: "nav"; readonly t: number }
+  /** A line the shell showed at the foot of the page ("Erga was updated"). */
+  | { readonly e: "note"; readonly t: number; readonly text: string };
+
+/** One step as it ran: its window [from, to), what was seen in it, the blank frames painted, where the page was before and after. */
+export interface Ran {
+  readonly step: Step;
+  readonly from: number;
+  readonly to: number;
+  readonly seen: readonly Seen[];
+  /** Painted frames in which the document's area was one flat colour (no document), of `frames` painted in the step. */
+  readonly blank: number;
+  readonly frames: number;
+  readonly before: Place | null;
+  readonly after: Place | null;
+  /** The times of the person's input of any kind (keys, dictated text, compositions), up to this step's end. */
+  readonly keys: readonly number[];
+}
+/** The page's scroll, and the start of the text at the top of the window. */
+export type Place = { readonly y: number; readonly top: string };
+
+/** A re-render kind, as Pete would see it. */
+export type Kind =
+  | "tab reload"
+  | "page reload"
+  | "page replaced in place"
+  | "blank flash"
+  | "lost place"
+  | "lost text"
+  | "no reload"
+  | "no word why";
+
+/** What each step may cause, at most one time each. A release's reload is judged apart (`judge`). */
+const MAY: Record<Step["k"], readonly Kind[]> = {
+  type: [],
+  dictate: [],
+  compose: [],
+  select: [],
+  enter: [],
+  agentText: [],
+  agentStyle: [],
+  agentScript: ["page reload"],
+  otherText: [],
+  diskText: [],
+  release: [],
+  releaseWire: [],
+  releaseStyle: [],
+  hide: [],
+  show: [],
+  zoom: [],
+  panel: [],
+  reload: ["tab reload", "blank flash"],
+  restart: [],
+  offline: [],
+  online: [],
+  idle: [],
+};
+
+/** Steps whose own nature scrolls the page: their place is judged by the text at the top alone, not the scroll. */
+const MOVES: ReadonlySet<Step["k"]> = new Set(["zoom", "panel", "enter", "type", "dictate", "compose", "select"]);
+
+/** No reload for a release within this long of the person's last input (client/live/live.ts, QUIET_MS; less a frame). */
+export const QUIET_MS = 2400;
+/** A reload's request comes this long at most before its document. */
+const NAV_MS = 3000;
+/** A large removal this close to a page's load is that load's. */
+const NEAR_LOAD_MS = 1500;
+
+/** The first law: a release's reload never takes the person's edit, nor the tab they are using. */
+export const RELEASE_WAITS = {
+  id: "rerender.release-waits-for-the-person",
+  statement:
+    "A new release of Erga that the open page's code can still talk to never reloads a tab the person is using: it " +
+    "reloads it once the tab is hidden (or after 10 minutes with no input, which the client oracle holds). One that the " +
+    "page's code can no longer talk to reloads it, but never while the person's edit is in flight: not within 2.5 s " +
+    "of their last input of any kind (a key; text with no key, as dictation, a phone's voice keyboard or a paste from " +
+    "the menu give it; an input method's composition). Either way it does reload, and every word the person typed, " +
+    "dictated or composed reaches the file.",
+  authority: "client/live/live.ts",
+} as const;
+
+/** The second: every re-render has a cause on the list. */
+export const ONLY_FOR_A_REASON = {
+  id: "rerender.only-for-a-reason",
+  statement:
+    "The document you view or edit renders again only for a reason you can name. Your own reload reloads the tab, and " +
+    "puts you back where you were. A change to the page's script (by you, an agent or another person) reloads the " +
+    "page one time, behind the one you see, where you were, with no blank frame. A new release of Erga reloads the tab " +
+    "one time, where you were, and the page says \"Erga was updated\". Everything else - typing, dictating, Enter, an " +
+    "agent's or another person's change to text or style, a change on disk, the server restarting, a release of " +
+    "Erga's stylesheet alone, zoom, the agent's panel, leaving the tab and coming back, going offline and back, time " +
+    "passing - changes the page in place: no tab or page reload, no large part of the page replaced, no blank frame, " +
+    "and the page stays where you were.",
+  authority: "dev/rerender/law.ts",
+} as const;
+
+export const LAWS = [RELEASE_WAITS, ONLY_FOR_A_REASON] as const;
+
+export interface Broken {
+  readonly law: (typeof LAWS)[number]["id"];
+  readonly at: number;
+  readonly step: Step;
+  readonly kind: Kind;
+  readonly detail: string;
+  /** What Erga's code said as it reloaded (erga-reload reasons), if anything. */
+  readonly said: readonly string[];
+}
+
+type Found = { kind: Kind; detail: string; t: number; path?: string; script?: number };
+
+/**
+ * The kinds of re-render one step's record shows. `all`: everything seen in the history, so that a page's load at the
+ * end of one step and its removals at the start of the next are one.
+ */
+export function kinds(r: Ran, all: readonly Seen[] = r.seen): Found[] {
+  const out: Found[] = [];
+  const shell = r.seen.filter((s) => s.e == "load" && s.where == "shell");
+  for (const s of r.seen) {
+    if (s.e == "load" && s.where == "shell") out.push({ kind: "tab reload", detail: `${s.nav} ${s.path}`, t: s.t });
+    // (The page's loads as the tab boots are part of the tab's reload.)
+    // (One reload of the page is a few documents: the frame's blank start, the page, the loader's own reload of it.)
+    else if (
+      s.e == "load" &&
+      s.where == "page" &&
+      !shell.length &&
+      s.path != "blank" &&
+      !out.some((o) => o.kind == "page reload" && o.path == s.path)
+    )
+      out.push({
+        kind: "page reload",
+        detail: `${s.nav} ${s.keep ? "swap " : ""}${s.path}`,
+        t: s.t,
+        path: s.path,
+        ...(s.script == null ? {} : { script: s.script }),
+      });
+    else if (s.e == "nodes" && !shell.length && !all.some((l) => l.e == "load" && l.where == "page" && Math.abs(l.t - s.t) < NEAR_LOAD_MS))
+      out.push({ kind: "page replaced in place", detail: `${s.removed} elements removed at once`, t: s.t });
+  }
+  if (r.blank) out.push({ kind: "blank flash", detail: `${r.blank} painted frame(s) with no document`, t: r.from });
+  const b = r.before,
+    a = r.after;
+  if (b?.top && !a) out.push({ kind: "lost place", detail: `${JSON.stringify(b)} -> no document`, t: r.to });
+  else if (b?.top && a && (b.top != a.top || (!MOVES.has(r.step.k) && Math.abs(b.y - a.y) > 4)))
+    out.push({ kind: "lost place", detail: `${JSON.stringify(b)} -> ${JSON.stringify(a)}`, t: r.to });
+  return out;
+}
+
+/** Judges a whole history: every re-render must have an allowed cause, and a release's reload its moment. */
+export function judge(history: readonly Ran[]): Broken[] {
+  const broken: Broken[] = [];
+  const all = history.flatMap((r) => r.seen);
+  /** A release the tab hasn't reloaded for yet: one its code can talk to ("quiet"), or not ("urgent"). */
+  let pending: null | { kind: "quiet" | "urgent"; at: number } = null;
+  /** The tab is hidden; and was, at some step while a release waited. */
+  let hidden = false,
+    away = false;
+  /** The page's script as the page last loaded with it. */
+  let script: number | undefined;
+  history.forEach((r, at) => {
+    const k0 = r.step.k;
+    if (k0 == "release" && !pending) pending = { kind: "quiet", at };
+    if (k0 == "releaseWire") pending = { kind: "urgent", at };
+    if (k0 == "hide") hidden = true;
+    if (k0 == "show") hidden = false;
+    if (pending && hidden) away = true;
+    const said = r.seen.flatMap((s) => (s.e == "said" ? [s.reason] : []));
+    const fail = (law: Broken["law"], kind: Kind, detail: string) => broken.push({ law, at, step: r.step, kind, detail, said });
+    const used = new Map<Kind, number>();
+    let releaseReload = false;
+    for (const k of kinds(r, all)) {
+      if (k.kind == "tab reload") {
+        // The person's own reload, one time; and no release is left for it.
+        const mine = MAY[k0].includes("tab reload") && !used.get("tab reload");
+        used.set("tab reload", (used.get("tab reload") ?? 0) + 1);
+        const release = pending;
+        pending = null;
+        away = false;
+        if (mine) continue;
+        if (!release || releaseReload) {
+          fail(ONLY_FOR_A_REASON.id, k.kind, releaseReload ? `a second reload in one step: ${k.detail}` : k.detail);
+          continue;
+        }
+        releaseReload = true;
+        if (release.kind == "quiet" && !hidden)
+          fail(RELEASE_WAITS.id, k.kind, "a release the page's code can talk to reloaded a tab the person is using");
+        else if (!hidden) {
+          // (The moment the reload began: the tab's request for its document, else the new document.)
+          const began = Math.max(...all.filter((s) => s.e == "nav" && s.t <= k.t && k.t - s.t < NAV_MS).map((s) => s.t), -Infinity);
+          const t = Number.isFinite(began) ? began : k.t;
+          const last = Math.max(0, ...r.keys.filter((x) => x <= t));
+          if (t - last < QUIET_MS) fail(RELEASE_WAITS.id, k.kind, `a release's reload ${t - last} ms after the person's input`);
+        }
+        const next = history[at + 1]?.seen ?? [];
+        if (![...r.seen, ...next].some((s) => s.e == "note" && s.t >= k.t && /Erga was updated/.test(s.text)))
+          fail(ONLY_FOR_A_REASON.id, "no word why", "a release's reload, and the page did not say \"Erga was updated\"");
+        continue;
+      }
+      if (k.kind == "page reload") {
+        // A script's change reloads the page one time, with the new script; any other page reload has no cause.
+        const fresh = k.script == null || k.script != script;
+        if (k.script != null) script = k.script;
+        if (MAY[k0].includes(k.kind) && fresh && !used.get(k.kind)) {
+          used.set(k.kind, 1);
+          continue;
+        }
+        fail(ONLY_FOR_A_REASON.id, k.kind, used.get(k.kind) ? `a second page reload in one step: ${k.detail}` : k.detail);
+        continue;
+      }
+      // (A tab's reload paints its boot: no blank frame of its own to judge. The place it puts back is judged.)
+      if (k.kind == "blank flash" && (used.get("tab reload") || releaseReload)) continue;
+      if (MAY[k0].includes(k.kind)) continue;
+      fail(ONLY_FOR_A_REASON.id, k.kind, (used.get("tab reload") || releaseReload ? "after a tab reload: " : "") + k.detail);
+    }
+  });
+  const p = pending as null | { kind: "quiet" | "urgent"; at: number };
+  const end = history.length - 1;
+  if (p && (p.kind == "urgent" || away))
+    broken.push({
+      law: RELEASE_WAITS.id,
+      at: end,
+      step: history[end]!.step,
+      kind: "no reload",
+      detail: p.kind == "urgent" ? "a release the page's code can't talk to never reloaded the tab" : "a hidden tab never reloaded for the release",
+      said: [],
+    });
+  return broken;
+}

@@ -1,24 +1,26 @@
 #!/usr/bin/env bun
-// bun dev/oracles/rerender/run.ts [--view] [--fixed <name>|all] [--random <runs>] [--seed <n>] [--length <n>]
+// bun dev/rerender/run.ts [--view] [--fixed <name>|all] [--random <runs>] [--seed <n>] [--length <n>]
 //                                  [--mutant <name>|all] [--out <dir>]
 // The re-render oracle (./law.ts) in a real browser: a test server, a document in the editor (or the viewer with
 // --view), and histories of steps (typing, an agent's edits, another person's, a change on disk, a release, zoom, the
 // agent's panel, a reload, offline). The recorder (./recorder.ts) sees every new document, large replacement, blank
 // frame and lost place; `judge` names each one that had no allowed cause. Headless Chromium, a throwaway profile.
-// Not in `bun run test`: a history takes 20 to 60 s. --mutant plants a fault in Erga's code (MUTANTS, below), runs,
-// and takes it out again: the oracle must catch it.
+// Not in `bun run test`: a history takes 20 to 60 s. --mutant plants a fault of MUTANTS (below) in a copy of the
+// repository, and runs this there: the oracle must catch it. The working tree is never changed. A run is red (exit 1)
+// when the law breaks or when the driver itself failed a step.
 
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
-import { editor } from "../../../tests/e2e/helpers/editor";
-import { ROOT } from "../../../tests/e2e/helpers/env";
-import { agentClosed, settle, until } from "../../../tests/e2e/helpers/fixtures";
-import { newToken } from "../../../tests/e2e/helpers/new-token";
-import { startServer, type Server } from "../../../tests/e2e/helpers/server";
-import { idOf, runTool } from "../../../tests/e2e/helpers/tools";
-import { inDoc } from "../../../tests/e2e/viewer/viewer";
+import { editor } from "../../tests/e2e/helpers/editor";
+import { ROOT } from "../../tests/e2e/helpers/env";
+import { agentClosed, settle, until } from "../../tests/e2e/helpers/fixtures";
+import { newToken } from "../../tests/e2e/helpers/new-token";
+import { startServer, type Server } from "../../tests/e2e/helpers/server";
+import { idOf, runTool } from "../../tests/e2e/helpers/tools";
+import { inDoc } from "../../tests/e2e/viewer/viewer";
 import { judge, LAWS, ONLY_FOR_A_REASON, RELEASE_WAITS, type Ran, type Step } from "./law.ts";
 import { blanks, docPage, place, record, type Raw } from "./recorder.ts";
 
@@ -44,11 +46,22 @@ const FIXED: Record<string, Step[]> = {
   ],
   // The page's look and code: style in place, a script reloads the page behind the one shown.
   code: [{ k: "agentStyle" }, { k: "idle" }, { k: "agentScript" }, { k: "type", text: " after" }, { k: "idle" }],
-  // The first law's histories: a release lands while the person's edit is in flight, by each kind of input.
+  // The first law's histories. A release the page's code can talk to: no reload while the person works in the tab;
+  // one once they leave it, and the page says why when they come back.
+  quiet: [
+    { k: "type", text: " one" },
+    { k: "release" },
+    { k: "type", text: " two three" },
+    { k: "idle" },
+    { k: "idle" },
+    { k: "type", text: " four" },
+  ],
+  away: [{ k: "type", text: " one" }, { k: "release" }, { k: "idle" }, { k: "hide" }, { k: "show" }, { k: "type", text: " back" }],
+  // One the page's code can't talk to, landing while the person's edit is in flight, by each kind of input.
   // Dictation: text with no keys.
   dictation: [
     { k: "dictate", text: " one" },
-    { k: "release" },
+    { k: "releaseWire" },
     { k: "dictate", text: " two three four five" },
     { k: "dictate", text: " six seven eight" },
     { k: "idle" },
@@ -57,18 +70,18 @@ const FIXED: Record<string, Step[]> = {
   // An input method: compositions, then commits.
   composition: [
     { k: "compose", text: " one" },
-    { k: "release" },
+    { k: "releaseWire" },
     { k: "compose", text: " two three four" },
     { k: "compose", text: " five six" },
     { k: "idle" },
     { k: "idle" },
   ],
   // Keys that change no text: the person selects, word by word.
-  selecting: [{ k: "type", text: " one" }, { k: "release" }, { k: "select", n: 24 }, { k: "idle" }, { k: "idle" }],
+  selecting: [{ k: "type", text: " one" }, { k: "releaseWire" }, { k: "select", n: 24 }, { k: "idle" }, { k: "idle" }],
   // Keys that type.
   release: [
     { k: "type", text: " one" },
-    { k: "release" },
+    { k: "releaseWire" },
     { k: "type", text: " two three four five" },
     { k: "type", text: " six seven eight" },
     { k: "idle" },
@@ -105,7 +118,10 @@ const VIEW_STEPS = new Set<Step["k"]>([
   "agentScript",
   "diskText",
   "release",
+  "releaseWire",
   "releaseStyle",
+  "hide",
+  "show",
   "zoom",
   "panel",
   "reload",
@@ -136,7 +152,9 @@ function randomHistory(seed: number, n: number): Step[] {
     { k: "otherText" },
     { k: "diskText" },
     { k: "release" },
+    { k: "releaseWire" },
     { k: "releaseStyle" },
+    { k: "hide" },
     { k: "zoom", dir: "in" },
     { k: "zoom", dir: "out" },
     { k: "zoom", dir: "reset" },
@@ -151,6 +169,9 @@ function randomHistory(seed: number, n: number): Step[] {
   let offline = false;
   for (let i = 0; i < n; i++) {
     let s = pool[Math.floor(rnd() * pool.length)];
+    // (A person who leaves the tab comes back to it next.)
+    if (out[out.length - 1]?.k == "hide") s = { k: "show" };
+    else if (s.k == "show") s = { k: "idle" };
     // (Offline, only what a person can do offline; and back online before the end.)
     if (offline && !["type", "dictate", "compose", "enter", "zoom", "panel", "idle", "offline"].includes(s.k)) s = { k: "online" };
     if (s.k == "offline") {
@@ -159,6 +180,7 @@ function randomHistory(seed: number, n: number): Step[] {
     } else if (s.k == "online") offline = false;
     out.push(s);
   }
+  if (out[out.length - 1]?.k == "hide") out.push({ k: "show" });
   if (offline) out.push({ k: "online" });
   return out;
 }
@@ -188,20 +210,18 @@ type Mutant = { file: string; from: string; to: string; law: string; catches: st
 const MUTANTS: Record<string, Mutant> = {
   // The fix of 2026-12-11 taken out: an edit with no key holds no release reload.
   "edit-holds-none": {
-    file: "client/shell/main.ts",
-    from: `if (kind == "edit") {
-        live((l) => l.activity());`,
-    to: `if (kind == "edit") {`,
+    file: "client/shell/reload-state.ts",
+    from: `if (kind == "edit") return { holds: true, chrome: "hide" };`,
+    to: `if (kind == "edit") return { holds: false, chrome: "hide" };`,
     law: RELEASE_WAITS.id,
     catches: "tab reload",
     history: "dictation",
   },
   // A key holds no release reload either.
   "key-holds-none": {
-    file: "client/shell/main.ts",
-    from: `if (kind == "key") {
-        live((l) => l.activity());`,
-    to: `if (kind == "key") {`,
+    file: "client/shell/reload-state.ts",
+    from: `if (kind == "key") return { holds: true, chrome: "key" };`,
+    to: `if (kind == "key") return { holds: false, chrome: "key" };`,
     law: RELEASE_WAITS.id,
     catches: "tab reload",
     history: "selecting",
@@ -223,6 +243,33 @@ const MUTANTS: Record<string, Mutant> = {
     law: RELEASE_WAITS.id,
     catches: "tab reload",
     history: "release",
+  },
+  // A release the page can talk to reloads the tab the person is using (as before release-quiet).
+  "release-not-patient": {
+    file: "client/live/release-state.ts",
+    from: `const isAway = (a: Away) => a.hidden || a.idle >= AWAY_MS;`,
+    to: `const isAway = (_a: Away) => true;`,
+    law: RELEASE_WAITS.id,
+    catches: "tab reload",
+    history: "quiet",
+  },
+  // A hidden tab is not looked at again: the release never comes.
+  "hidden-never-reloads": {
+    file: "client/live/release-state.ts",
+    from: `const isAway = (a: Away) => a.hidden || a.idle >= AWAY_MS;`,
+    to: `const isAway = (a: Away) => a.idle >= AWAY_MS;`,
+    law: RELEASE_WAITS.id,
+    catches: "no reload",
+    history: "away",
+  },
+  // The reloaded page says nothing.
+  "no-word-why": {
+    file: "client/live/live.ts",
+    from: `session.set(KEYS.updated, "1");`,
+    to: ``,
+    law: ONLY_FOR_A_REASON.id,
+    catches: "no word why",
+    history: "away",
   },
   // A page reload in the frame itself, not behind the one shown.
   "reload-in-place": {
@@ -262,7 +309,8 @@ interface Ctx {
   raw: Raw[];
   keys: number[];
   n: { agent: number; disk: number; style: number; script: number; release: number; other: number };
-  release: { full: boolean; style: number };
+  /** The release the server answers with: Erga's code renamed (`full`), with another WIRE (`wire`), its stylesheet alone. */
+  release: { full: boolean; wire: number; style: number };
   other?: Page;
   panel: boolean;
   /** A step took the caret from the page (a reload, the panel): the next key puts it back first. */
@@ -402,9 +450,7 @@ async function act(c: Ctx, s: Step) {
       return rest(c, 1200);
     case "agentScript":
       await tool(c, "widget.js", WIDGET(c.n.script).trim(), WIDGET(++c.n.script).trim());
-      await until(async () => (await inDoc<number>(c.page, "window.__widget")) == c.n.script, 15_000, "the new script runs").catch(
-        () => {}
-      );
+      await until(async () => (await inDoc<number>(c.page, "window.__widget")) == c.n.script, 15_000, "the new script runs");
       await rest(c, 1200);
       c.lostCaret = true;
       return;
@@ -432,6 +478,18 @@ async function act(c: Ctx, s: Step) {
     case "release":
       c.release.full = true;
       return;
+    case "releaseWire":
+      c.release.full = true;
+      c.release.wire = 1;
+      return;
+    case "hide":
+      await c.page.evaluate(`__rrHide(true)`);
+      // (Time for a reload that a hidden tab takes: it starts at once.)
+      return rest(c, 2500, 15_000);
+    case "show":
+      await c.page.evaluate(`__rrHide(false)`);
+      await ready(c);
+      return rest(c, 1500);
     case "releaseStyle":
       c.release.style++;
       return rest(c, 1500);
@@ -506,7 +564,7 @@ async function setup(browser: Browser, server: Server, decoder: Page): Promise<C
     raw,
     keys: [],
     n: { agent: 0, disk: 0, style: 0, script: 0, release: 0, other: 0 },
-    release: { full: false, style: 0 },
+    release: { full: false, wire: 0, style: 0 },
     panel: false,
     shots: option("--out") ?? join(ROOT, ".e2e", "rerender", String(Date.now())),
   };
@@ -522,7 +580,7 @@ async function setup(browser: Browser, server: Server, decoder: Page): Promise<C
     // (The server may be down: a restart.)
     const r = await route.fetch().catch(() => null);
     if (!r) return route.abort();
-    const body = (await r.json()) as { files: Record<string, string>; version: string };
+    const body = (await r.json()) as { files: Record<string, string>; version: string; wire: number };
     const files = { ...body.files };
     for (const [k, v] of Object.entries(files)) {
       if (c.release.full && k != "style.css") files[k] = renamed(v, "next1");
@@ -530,7 +588,7 @@ async function setup(browser: Browser, server: Server, decoder: Page): Promise<C
     }
     await route.fulfill({
       response: r,
-      json: { ...body, version: `${body.version}-r${c.release.style}${c.release.full ? "f" : ""}`, files },
+      json: { ...body, version: `${body.version}-r${c.release.style}${c.release.full ? "f" : ""}`, files, wire: body.wire + c.release.wire },
     });
   });
   await context.route(/\/_erga\/[^/]*-(next1|style\d+)\.[a-z]+$/, async (route) => {
@@ -542,6 +600,10 @@ async function setup(browser: Browser, server: Server, decoder: Page): Promise<C
   });
   c.page.on("framenavigated", (f) => {
     if (f == c.page.mainFrame()) c.release.full = false;
+  });
+  // (The tab's request for its own document: when a reload began.)
+  c.page.on("request", (q) => {
+    if (q.isNavigationRequest() && q.frame() == c.page.mainFrame()) c.raw.push({ e: "nav", t: Date.now() });
   });
   await agentClosed(c.page);
   await openDoc(c);
@@ -559,16 +621,17 @@ async function history(browser: Browser, server: Server, decoder: Page, name: st
       mkdirSync(c.shots, { recursive: true });
       await c.page.screenshot({ path: join(c.shots, `${name}-0-start.png`) });
     }
+    // (The windows tile: each step's starts where the one before ended, so that nothing seen falls between.)
+    let from = Date.now();
     for (const step of steps) {
       const before = await place(c.page);
-      const from = Date.now();
       let b = { blank: 0, frames: 0 } as Awaited<ReturnType<typeof blanks>>;
       try {
         b = await blanks(c.page, c.decoder, () => act(c, step));
+        if (!b.frames) errors.push(`${step.k}: no frame painted: blank frames not judged`);
       } catch (e) {
         errors.push(`${step.k}: ${(e as Error).message.split("\n")[0]}`);
       }
-      const to = Date.now();
       if (b.first) {
         mkdirSync(c.shots, { recursive: true });
         writeFileSync(join(c.shots, `${name}-${ran.length}-${step.k}-blank.jpg`), Buffer.from(b.first, "base64"));
@@ -577,16 +640,10 @@ async function history(browser: Browser, server: Server, decoder: Page, name: st
         mkdirSync(c.shots, { recursive: true });
         await c.page.screenshot({ path: join(c.shots, `${name}-${ran.length + 1}-${step.k}.png`) }).catch(() => {});
       }
-      ran.push({
-        step,
-        from,
-        to,
-        seen: c.raw.filter((s) => s.t >= from && s.t < to),
-        blank: b.blank,
-        before,
-        after: await place(c.page),
-        keys: [...c.keys],
-      });
+      const after = await place(c.page);
+      const to = Date.now();
+      ran.push({ step, from, to, seen: c.raw.filter((s) => s.t >= from && s.t < to), blank: b.blank, frames: b.frames, before, after, keys: [...c.keys] });
+      from = to;
     }
   } finally {
     await c.context.close().catch(() => {});
@@ -605,7 +662,7 @@ async function history(browser: Browser, server: Server, decoder: Page, name: st
     const lost = pieces.filter((p) => !text().includes(p));
     if (lost.length)
       broken.push({
-        law: RELEASE_WAITS.id,
+        law: steps.some((s) => s.k == "release" || s.k == "releaseWire") ? RELEASE_WAITS.id : ONLY_FOR_A_REASON.id,
         at: steps.length - 1,
         step: steps[steps.length - 1],
         kind: "lost text",

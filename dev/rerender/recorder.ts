@@ -1,6 +1,7 @@
 // What a tab shows of its document's re-renders, recorded from outside Erga's code: each new document in the tab or
 // in one of its frames (a load, a reload, a swap), each large DOM replacement in the document's page, the shell's
-// erga-reload reasons (only to explain, never to judge), and per step the painted frames with no document (a blank
+// erga-reload reasons (only to explain, never to judge), the line the shell shows at the page's foot ("Erga was
+// updated"), and per step the painted frames with no document (a blank
 // flash) and the page's scroll. Installed in every frame of the browser context before any of Erga's scripts runs.
 
 import type { BrowserContext, Page } from "playwright-core";
@@ -18,7 +19,8 @@ function install(swapNodes: number) {
   // (The navigation entry is there once the document has started; the page's own path then too.)
   const started = () => {
     const nav = (performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined)?.type ?? "?";
-    note({ e: "load", where: kind(), nav, path: at(), keep: /[?&]erga-keep=/.test(location.search) });
+    const script = (window as any).__widget;
+    note({ e: "load", where: kind(), nav, path: at(), keep: /[?&]erga-keep=/.test(location.search), ...(typeof script == "number" ? { script } : {}) });
   };
   if (document.readyState == "loading") document.addEventListener("DOMContentLoaded", started, { once: true });
   else started();
@@ -26,6 +28,19 @@ function install(swapNodes: number) {
     addEventListener("message", (m) => {
       if (m.data?.type == "erga-reload") note({ e: "said", reason: String(m.data.reason ?? "") });
     });
+    new MutationObserver((list) => {
+      for (const r of list)
+        for (const n of r.addedNodes) if ((n as Element).classList?.contains("erga-live-note")) note({ e: "note", text: n.textContent ?? "" });
+    }).observe(document, { childList: true, subtree: true });
+    // The person leaves the tab and comes back (headless Chromium never hides a tab: the driver says so, as the
+    // browser would, with the document's visibility and its event).
+    let hidden = false;
+    Object.defineProperty(document, "visibilityState", { get: () => (hidden ? "hidden" : "visible"), configurable: true });
+    Object.defineProperty(document, "hidden", { get: () => hidden, configurable: true });
+    (window as any).__rrHide = (h: boolean) => {
+      hidden = h;
+      document.dispatchEvent(new Event("visibilitychange"));
+    };
     return;
   }
   if (kind() != "page") return;
