@@ -179,7 +179,7 @@ export function buildFullStack() {
           modified: d.modified ?? d.created,
           role: d.role,
           held: d.held,
-          shared: d.shared,
+          shares: d.shares,
           pages: d.pages,
         })),
       fetch: async (doc, request) => {

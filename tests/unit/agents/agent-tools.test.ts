@@ -600,8 +600,8 @@ test("ls says who a document is shared with, to its owner only; the list marks i
   const asAda = await p.tool<{ access?: Access }>("ls", { document: id }, "Ada");
   expect([asAda.status, asAda.result?.access]).toEqual([200, undefined]);
   const row = (await p.docs()).split(/<li[ >]/).find((li) => li.includes(`/${p.login}/untitled"`)) ?? "";
-  expect(row).toContain(">Shared<");
-  expect(row).toContain(`class="act share"`);
+  expect(row).toContain(`<button type="button" class="sh share" data-id="${id}"`);
+  expect(row).toContain(`aria-label="Sharing: ada. Open Share for `);
 });
 
 test("scratch documents follow delete_docs_after_hours: one made while it is 7 goes after 7 hours; while it is never, one is never deleted, and the pages say so", async () => {

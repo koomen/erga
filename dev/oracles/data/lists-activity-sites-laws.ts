@@ -77,7 +77,7 @@ function modelRequests(plan: ReqHistory): { steps: unknown[]; extra: Record<stri
     steps,
     extra: {
       maxOpenEnforced: true,
-      homeSharedCount: 1,
+      homeNames: 0,
       nanSearchSafe: true,
       archiveViewsOk: true,
       futureExcludedInActive: true,
@@ -163,11 +163,12 @@ defineOracle<ReqHistory, ReqHistory, { steps: unknown[]; extra: Record<string, u
           maxOpenEnforced = true;
         }
 
-        // Lists: HOME_OWNER shared count, archive/scratch views, search URL/escaping/NaN limit
+        // Lists: HOME_OWNER's row names nobody, archive/scratch views, search URL/escaping/NaN limit
         await dir.add({ id: "home1111", owner: HOME_OWNER, title: "Home", slug: HOME_SLUG, created: 10, expires: null });
         await sql.run("INSERT INTO permissions (doc_id, login, role, granted) VALUES ('home1111', 'ada', 'editor', 1)");
         const rootList = await dir.lists.list("root");
-        const homeSharedCount = rootList.find((d) => d.id === "home1111")?.shared ?? -1;
+        // (The homepage's row names nobody, whoever has a permission on it.)
+        const homeNames = rootList.find((d) => d.id === "home1111")?.shares.people.length ?? -1;
 
         let nanSearchSafe = true;
         try {
@@ -259,7 +260,7 @@ defineOracle<ReqHistory, ReqHistory, { steps: unknown[]; extra: Record<string, u
 
         observe("extra", {
           maxOpenEnforced,
-          homeSharedCount,
+          homeNames,
           nanSearchSafe,
           archiveViewsOk,
           futureExcludedInActive: activeToday.people.length === 0,

@@ -15,6 +15,9 @@
 //   - an opening lists a document only while its share with everyone stands;
 //   - a share taken away takes what it gave alone: the document stays, with its role, by the other share;
 //   - each document is there by its own shares and its own link alone, one row each, whatever the others have;
+//   - a row says who has the document only as far as its reader may know: who may share it (its owner, and an editor
+//     by name while editors may share) sees everyone it is shared with by name; anyone else sees its owner alone;
+//     both see everyone's role and the link's, while those count;
 //   - a scratch document is on its owner's scratch list alone, whoever it is shared with and whoever holds its link.
 
 import { Arbitrary, Schema } from "effect";
@@ -44,6 +47,8 @@ const Op = Schema.Union([
   Schema.Struct({ t: Schema.Literal("stray"), id: Id, who: Who }),
   // An admin: whether users may share by link (off deletes every link); whether anyone may sign in.
   Schema.Struct({ t: Schema.Literal("sharing"), on: Schema.Boolean }),
+  // The owner: whether the document's editors may share it.
+  Schema.Struct({ t: Schema.Literal("editors"), id: Id, on: Schema.Boolean }),
   Schema.Struct({ t: Schema.Literal("signIn"), anyone: Schema.Boolean }),
   // Someone moves a document into their archive, or back.
   Schema.Struct({ t: Schema.Literal("archive"), id: Id, who: Who, on: Schema.Boolean }),
@@ -59,7 +64,8 @@ const top = (roles: (Grant | null | undefined | false)[]) =>
 /**
  * After a step: whether it was done, and each reader's list (`id:role`, `+held` for one there with no permission of
  * their own), their archive, their list where the deploy keeps link sharing off, and the scratch list of each of them
- * and of the owner.
+ * and of the owner. `shares`: who has each document on their list, as its row says it to them
+ * (`id:people|everyone's role|the link's`), and `lockedShares` where the deploy keeps link sharing off.
  */
 interface Seen {
   ok: boolean;
@@ -67,6 +73,8 @@ interface Seen {
   archived: Record<Reader, string[]>;
   locked: Record<Reader, string[]>;
   scratch: Record<Reader | "alice", string[]>;
+  shares: Record<Reader | "alice", string[]>;
+  lockedShares: Record<Reader | "alice", string[]>;
 }
 
 function model(plan: History): { steps: Seen[]; reached: Set<string> } {
@@ -105,6 +113,34 @@ function model(plan: History): { steps: Seen[]; reached: Set<string> } {
     Object.fromEntries(
       READERS.map((who) => [who, IDS.map((id) => row(id, who, links, inArchive)).filter((r) => r != null)])
     ) as Seen["list"];
+  const editorsOff = new Set<string>();
+  /** Who has a document, as its row says it to `who`. */
+  const told = (id: string, who: Reader | "alice", links: boolean) => {
+    const p = perms.get(id)!;
+    const own = who == "alice" ? null : p.get(who);
+    const role = top([own, links && holders.get(id)?.has(who) ? p.get("/s") : null, org && p.get("*")]);
+    const sharer = who == "alice" || (role == "editor" && own == "editor" && !editorsOff.has(id));
+    const others = READERS.filter((r) => r != who && p.has(r));
+    if (who != "alice" && others.length)
+      reached.add(
+        sharer
+          ? "who-may-share-sees-the-others"
+          : own == "editor"
+            ? "an-editor-who-may-not-share-sees-the-owner-alone"
+            : role == "editor"
+              ? "an-editor-by-everyones-share-or-the-link-sees-the-owner-alone"
+              : own == "commenter"
+                ? "a-commenter-by-name-sees-the-owner-alone"
+                : "a-reader-sees-the-owner-alone"
+      );
+    const people = [...(who == "alice" ? [] : ["alice=owner"]), ...(sharer ? others.map((r) => `${r}=${p.get(r)}`) : [])];
+    return `${id}:${people.join(",")}|${(org && p.get("*")) || ""}|${(links && p.get("/s")) || ""}`;
+  };
+  const shares = (links: boolean) =>
+    ({
+      alice: IDS.filter((id) => id != SCRATCH).map((id) => told(id, "alice", links)),
+      ...Object.fromEntries(READERS.map((who) => [who, IDS.filter((id) => row(id, who, links) != null).map((id) => told(id, who, links))])),
+    }) as Seen["shares"];
   const sharedWithAll = (id: string) => id != SCRATCH && perms.get(id)!.has("*");
   /** The roles of the links that someone holds, of documents that are on their list by the link alone. */
   const heldRoles = (who: string) =>
@@ -156,6 +192,9 @@ function model(plan: History): { steps: Seen[]; reached: Set<string> } {
     } else if (op.t == "stray") {
       seen.add(`${op.id}:${op.who}`);
       if (!perms.get(op.id)!.has("*") && !perms.get(op.id)!.has(op.who)) reached.add("an-opening-without-the-share-lists-nothing");
+    } else if (op.t == "editors") {
+      if (op.on) editorsOff.delete(op.id);
+      else editorsOff.add(op.id);
     } else if (op.t == "sharing") {
       if (!op.on) {
         if (IDS.some((id) => READERS.some((who) => listedByLink(who, id)))) reached.add("link-sharing-off-off-the-list");
@@ -184,6 +223,8 @@ function model(plan: History): { steps: Seen[]; reached: Set<string> } {
       archived: lists(true, true),
       locked,
       scratch: { bob: [], cy: [], alice: [`${SCRATCH}:owner`] },
+      shares: shares(true),
+      lockedShares: shares(false),
     });
   }
   return { steps, reached };
@@ -405,6 +446,40 @@ defineOracle<History, History, Seen[]>({
           ],
         },
       },
+      {
+        // Cy is a commenter by name beside Bob, an editor by name: her row names the owner alone.
+        name: "a-commenter-by-name-is-told-the-owner-alone",
+        enters: ["a-commenter-by-name-sees-the-owner-alone"],
+        history: {
+          ops: [
+            { t: "share", id: "aaaaaaaa", to: "bob", role: "editor" },
+            { t: "share", id: "aaaaaaaa", to: "cy", role: "commenter" },
+          ],
+        },
+      },
+      {
+        // Bob is an editor by name and Cy a viewer: Bob's row names Cy, Cy's names the owner alone. The owner turns
+        // off editors' sharing: Bob's names the owner alone, and Cy's still does when everyone is an editor. Both see
+        // everyone's role and the link's. Another document, shared with Cy alone, names nobody of this one.
+        name: "a-row-names-the-others-only-to-who-may-share",
+        enters: [
+          "who-may-share-sees-the-others",
+          "a-reader-sees-the-owner-alone",
+          "an-editor-who-may-not-share-sees-the-owner-alone",
+          "an-editor-by-everyones-share-or-the-link-sees-the-owner-alone",
+        ],
+        history: {
+          ops: [
+            { t: "share", id: "aaaaaaaa", to: "bob", role: "editor" },
+            { t: "share", id: "aaaaaaaa", to: "cy", role: "viewer" },
+            { t: "editors", id: "aaaaaaaa", on: false },
+            { t: "editors", id: "aaaaaaaa", on: true },
+            { t: "share", id: "aaaaaaaa", to: "*", role: "editor" },
+            { t: "link", id: "aaaaaaaa", role: "commenter", reset: false },
+            { t: "share", id: "bbbbbbbb", to: "cy", role: "editor" },
+          ],
+        },
+      },
     ],
     // Random histories that start with two readers, one of them holding a link that gives more than the other's share.
     constructed: [
@@ -446,6 +521,11 @@ defineOracle<History, History, Seen[]>({
     "an-opening-without-the-share-lists-nothing",
     "everyones-share-gone-the-held-link-stays",
     "the-link-gone-everyones-share-stays",
+    "who-may-share-sees-the-others",
+    "a-reader-sees-the-owner-alone",
+    "a-commenter-by-name-sees-the-owner-alone",
+    "an-editor-who-may-not-share-sees-the-owner-alone",
+    "an-editor-by-everyones-share-or-the-link-sees-the-owner-alone",
   ],
   model: (plan) => model(plan).steps,
   reached: (plan) => model(plan).reached,
@@ -475,6 +555,14 @@ defineOracle<History, History, Seen[]>({
           }
           return out.sort();
         };
+        /** Who has each document on someone's list, as its row says it to them. */
+        const told = async (on: Directory, who: Reader | "alice") =>
+          (await on.lists.list(who))
+            .map(
+              (d) =>
+                `${d.id}:${d.shares.people.map((p) => `${p.login}=${p.role}`).join(",")}|${d.shares.everyone ?? ""}|${d.shares.link ?? ""}`
+            )
+            .sort();
         for (const [i, op] of plan.ops.entries()) {
           const ok =
             op.t == "share"
@@ -489,11 +577,13 @@ defineOracle<History, History, Seen[]>({
                       ? await done(
                           sql.run("INSERT OR IGNORE INTO everyone_visits (doc_id, login, opened) VALUES (?1, ?2, 1)", op.id, op.who)
                         )
-                      : op.t == "sharing"
-                        ? await done(dir.setPublicSharing(admin, op.on))
-                        : op.t == "signIn"
-                          ? await done(dir.setSignIn(admin, op.anyone ? "anyone" : "people"))
-                          : await done(dir.lists.archive(op.id, op.who, op.on));
+                      : op.t == "editors"
+                        ? await done(dir.setEditorsShare(alice, { id: op.id, owner: "alice" }, op.on))
+                        : op.t == "sharing"
+                          ? await done(dir.setPublicSharing(admin, op.on))
+                          : op.t == "signIn"
+                            ? await done(dir.setSignIn(admin, op.anyone ? "anyone" : "people"))
+                            : await done(dir.lists.archive(op.id, op.who, op.on));
           // The same database where the deploy keeps link sharing off (read afresh: it remembers no setting).
           const locked = new Directory(sql, { ...OPTIONS, locked: { public_sharing: false } });
           const each = async (of: (who: Reader) => Promise<string[]>) => {
@@ -507,6 +597,8 @@ defineOracle<History, History, Seen[]>({
             archived: await each((who) => rows(dir, who, "archived")),
             locked: await each((who) => rows(locked, who)),
             scratch: { ...(await each((who) => rows(dir, who, "scratch"))), alice: await rows(dir, "alice", "scratch") },
+            shares: { ...(await each((who) => told(dir, who))), alice: await told(dir, "alice") },
+            lockedShares: { ...(await each((who) => told(locked, who))), alice: await told(locked, "alice") },
           } satisfies Seen);
         }
       },
@@ -533,6 +625,44 @@ defineOracle<History, History, Seen[]>({
       law: LAW,
       history: "a-share-gone-leaves-what-the-other-gave",
       corrupt: says(7, (s) => ({ ...s, list: { ...s.list, cy: [] } })),
+    },
+    {
+      // Cy, a viewer, reads on her row that Bob is an editor.
+      name: "catches-a-readers-row-naming-the-others",
+      law: LAW,
+      history: "a-row-names-the-others-only-to-who-may-share",
+      corrupt: says(1, (s) => ({ ...s, shares: { ...s.shares, cy: ["aaaaaaaa:alice=owner,bob=editor||"] } })),
+    },
+    {
+      // Cy, a commenter by name, reads on her row that Bob is an editor.
+      name: "catches-a-commenter-by-name-naming-the-others",
+      law: LAW,
+      history: "a-commenter-by-name-is-told-the-owner-alone",
+      corrupt: says(1, (s) => ({ ...s, shares: { ...s.shares, cy: ["aaaaaaaa:alice=owner,bob=editor||"] } })),
+    },
+    {
+      // Bob, an editor who may not share, reads on his row that Cy is a viewer.
+      name: "catches-an-editor-who-may-not-share-naming-the-others",
+      law: LAW,
+      history: "a-row-names-the-others-only-to-who-may-share",
+      corrupt: says(2, (s) => ({ ...s, shares: { ...s.shares, bob: ["aaaaaaaa:alice=owner,cy=viewer||"] } })),
+    },
+    {
+      // Cy, an editor by everyone's share, reads on her row that Bob is an editor.
+      name: "catches-an-editor-by-everyones-share-naming-the-others",
+      law: LAW,
+      history: "a-row-names-the-others-only-to-who-may-share",
+      corrupt: says(4, (s) => ({ ...s, shares: { ...s.shares, cy: ["aaaaaaaa:alice=owner,bob=editor|editor|"] } })),
+    },
+    {
+      // Cy's row of another document, hers to share, names Bob, who has only the first.
+      name: "catches-a-row-naming-another-documents-people",
+      law: LAW,
+      history: "a-row-names-the-others-only-to-who-may-share",
+      corrupt: says(6, (s) => ({
+        ...s,
+        shares: { ...s.shares, cy: s.shares.cy.map((r) => (r.startsWith("bbbbbbbb") ? "bbbbbbbb:alice=owner,bob=editor||" : r)) },
+      })),
     },
     {
       // An opening from before the share, kept by another document's share, lists the document.

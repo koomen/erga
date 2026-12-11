@@ -155,7 +155,10 @@ journey("the Access page: users can share publicly, and who can sign in", () => 
     const refused = await share(root, closed.id, "/s", "viewer");
     expect([refused.status, refused.error]).toEqual([403, expect.stringContaining("Link sharing is off on this server")]);
     await page.goto(`${root}/documents`);
-    await page.click(`button.share[data-id="${closed.id}"]`);
+    // The row's Shared cell is its Share button: Enter on it opens the dialog.
+    const cell = page.locator(`button.share[data-id="${closed.id}"]`);
+    await cell.focus();
+    await page.keyboard.press("Enter");
     await soon(orgRow).toBe("Everyone on this server | none | Off");
     expect([await page.isVisible("#share .people li"), await page.isVisible("#share .link-off")]).toEqual([true, true]);
     // She gives everyone on the server a view: Cy, who is on no line of the list, opens it at its address, signed in.
@@ -164,6 +167,8 @@ journey("the Access page: users can share publicly, and who can sign in", () => 
     await soon(orgRow).toBe(
       "Everyone on this server | viewer | Everyone who can sign in to this server can view, at the document's address"
     );
+    // The row behind the dialog follows: its cell says who has the document now.
+    await soon(() => cell.getAttribute("aria-label")).toContain("everyone on this server can view");
     await soon(() => signedIn(closed.address)).toBe(200);
     await soon(() => listed(closed)).toBe("row");
     expect(await stranger(closed.address)).toBe(302);

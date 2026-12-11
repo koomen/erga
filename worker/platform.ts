@@ -252,7 +252,7 @@ export const platform = (env: Env, ctx?: ExecutionContext): Platform => {
               modified: d.modified ?? d.created,
               role: d.role,
               held: d.held,
-              shared: d.shared,
+              shares: d.shares,
               pages: d.pages,
               ...(path != null ? { path } : (d.modified == null || d.scratch) && d.expires != null ? { expires: d.expires } : {}),
             };

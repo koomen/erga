@@ -135,7 +135,9 @@ journey("a person's documents", () => {
     id.theirs = await bo.make();
     await bo.share(id.theirs, p.login, "viewer");
     await expect.poll(() => shown(page)).toBe("2 documents | Untitled | Minutes");
-    expect(await page.innerText(`li[data-live="doc:${id.theirs}"] .note`)).toBe(`${bo.login} · view only`);
+    expect(await page.getAttribute(`li[data-live="doc:${id.theirs}"] .sh`, "aria-label")).toBe(
+      `Sharing: owned by ${bo.login}. You can view.`
+    );
 
     // The focus stays where it was while a row changes: on the same control of the new row.
     await page.focus(`li[data-live="doc:${id.Minutes}"] a.doc`);

@@ -70,6 +70,19 @@ export const roleMay = (role: Role | null, action: Action): boolean => role != n
  */
 export const mayShare = (doc: { editorsShare: boolean } | null, role: Role | null, own: Role | null): boolean =>
   role == "owner" || (role == "editor" && own == "editor" && !!doc?.editorsShare);
+/**
+ * Who has a document, as a row of someone's list says it to them (Lists.list). `people`: the owner first, then by
+ * login, never the person themself: everyone with a permission by name for who may share the document (mayShare);
+ * for anyone else its owner alone, so nobody learns from their list who else a document is shared with. `everyone`:
+ * the role of everyone who can sign in, while that share counts; `link`: the share link's, while users may share by
+ * link; `signedOut`: the link opens it, to view, also for people who are not signed in (the admins' switch).
+ */
+export interface Shares {
+  people: { login: string; role: Role }[];
+  everyone: Role | null;
+  link: Role | null;
+  signedOut: boolean;
+}
 /** What someone who may not share a document is told. */
 export const noShare = (doc: { editorsShare: boolean } | null): string =>
   doc?.editorsShare
