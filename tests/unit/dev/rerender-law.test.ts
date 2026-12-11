@@ -106,6 +106,8 @@ describe("the re-render law", () => {
     expect(judge(away)).toEqual([]);
     // (It says nothing: no word why.)
     expect(kinds(judge(away.map((r, i) => (i == 3 ? { ...r, seen: [] } : r))))).toEqual([[2, "no word why"]]);
+    // (The history ends with the tab hidden: no person back to say it to.)
+    expect(judge(away.slice(0, 3))).toEqual([]);
     // (Hidden, and it never came.)
     expect(kinds(judge([...away.slice(0, 2), ran({ k: "hide" }, 2000, [], { to: 6000 }), ran({ k: "show" }, 6000)]))).toEqual([
       [3, "no reload"],

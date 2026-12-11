@@ -18,7 +18,7 @@ import { editor } from "../../tests/e2e/helpers/editor";
 import { ROOT } from "../../tests/e2e/helpers/env";
 import { agentClosed, settle, until } from "../../tests/e2e/helpers/fixtures";
 import { newToken } from "../../tests/e2e/helpers/new-token";
-import { startServer, type Server } from "../../tests/e2e/helpers/server";
+import { descendants, startServer, type Server } from "../../tests/e2e/helpers/server";
 import { idOf, runTool } from "../../tests/e2e/helpers/tools";
 import { inDoc } from "../../tests/e2e/viewer/viewer";
 import { AWAY_MS, judge, LAWS, LOOK_MS, ONLY_FOR_A_REASON, RELEASE_WAITS, type Ran, type Step } from "./law.ts";
@@ -387,6 +387,7 @@ async function caret(c: Ctx) {
   });
   if (!at) throw new Error("no paragraph in the window to click");
   const k = box.w / at.w;
+  c.keys.push(Date.now());
   await c.page.mouse.click(box.l + at.x * k, box.t + at.y * k);
   await settle(c.page);
 }
@@ -519,6 +520,7 @@ async function act(c: Ctx, s: Step) {
       await c.page.keyboard.press(s.dir == "in" ? "ControlOrMeta+Equal" : s.dir == "out" ? "ControlOrMeta+Minus" : "ControlOrMeta+Digit0");
       return rest(c);
     case "panel":
+      key();
       await c.page.click(c.panel ? "#agent-close" : "#agent-fab");
       c.panel = !c.panel;
       await rest(c);
@@ -736,7 +738,7 @@ async function history(browser: Browser, server: Server, decoder: Page, name: st
 }
 
 function report(r: Awaited<ReturnType<typeof history>>) {
-  const head = `${r.broken.length ? "BROKEN" : "ok    "} ${r.name}: ${r.steps.map((s) => s.k).join(" ")}`;
+  const head = `${r.broken.length ? "BROKEN" : r.errors.length ? "FAILED" : "ok    "} ${r.name}: ${r.steps.map((s) => s.k).join(" ")}`;
   const lines = [head];
   for (const b of r.broken)
     lines.push(
@@ -828,13 +830,15 @@ async function mutant(name: string): Promise<boolean> {
   if (!was.includes(m.from)) throw new Error(`mutant ${name}: its line is not in ${m.file}`);
   const copy = mkdtempSync(join(tmpdir(), "erga-rerender-"));
   let child: ChildProcess | undefined;
-  // (The run in the copy is its own process group: it, its server, its build and its browser go together.)
+  // (The run in the copy, and all under it: its server and Vite are process groups of their own, its browser too.)
   const kill = () => {
-    try {
-      if (child?.pid) process.kill(-child.pid, "SIGKILL");
-    } catch {
-      /* gone already */
-    }
+    if (!child?.pid) return;
+    for (const pid of [child.pid, ...descendants(child.pid)])
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        /* gone already */
+      }
   };
   const gone = () => {
     kill();

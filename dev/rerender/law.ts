@@ -267,9 +267,11 @@ export function judge(history: readonly Ran[], o: { awayMs?: number; lookMs?: nu
           fail(RELEASE_WAITS.id, k.kind, "a release the page's code can talk to reloaded a tab the person is using");
         else if (!hidden && t - last < QUIET_MS)
           fail(RELEASE_WAITS.id, k.kind, `a release's reload ${t - last} ms after the person's input`);
-        // (The new page says it as its document is read, or once the person is back: before the tab's next load.)
+        // (The new page says it as its document is read, or once the person is back: before the tab's next load. A tab
+        // hidden to the history's end has no person back to say it to.)
         const until = Math.min(...shells.filter((x) => x > k.t), Infinity);
-        if (!all.some((s) => s.e == "note" && s.t >= t && s.t < until && /Erga was updated/.test(s.text)))
+        const back = !hidden || turns.some((x) => x.t > t && !x.hidden);
+        if (back && !all.some((s) => s.e == "note" && s.t >= t && s.t < until && /Erga was updated/.test(s.text)))
           fail(ONLY_FOR_A_REASON.id, "no word why", 'a release\'s reload, and the page did not say "Erga was updated"');
         continue;
       }
