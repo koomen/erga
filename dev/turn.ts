@@ -452,11 +452,8 @@ export function heavyProcessesToPause(o: {
     const tLock = activeLock(o.dir, "tests", isAlive);
     if (tLock) protect.add(tLock.pid);
     for (const h of liveSlotHolders(o.dir, "live", isAlive)) protect.add(h.pid);
-    for (const kind of ["gaps", "check"] as const) {
-      for (const h of liveSlotHolders(o.dir, kind, isAlive)) {
-        if (h.yields) protect.add(h.pid);
-      }
-    }
+    // (A gaps run in its slot is paused like the rest: yielding, it ran on the faults in hand through the gate.)
+    for (const h of liveSlotHolders(o.dir, "check", isAlive)) if (h.yields) protect.add(h.pid);
   }
   for (const pid of protect) addDescendants(pid, excluded);
   // A run that waits in the tests' queue uses nothing: paused, an agent's shell lost it (exit 143). It and its callers stay.
@@ -583,14 +580,12 @@ export function pauseHeavyJobs(o: {
 
   const sweep = () => {
     if (resumed) return;
-    for (const kind of ["gaps", "check"] as const) {
-      for (const h of liveSlotHolders(o.dir, kind, o.isAlive)) {
-        if (!h.yields || loggedCoop.has(h.pid)) continue;
-        loggedCoop.add(h.pid);
-        o.log(
-          `NOTE  Cooperative ${kind} job during gate (${h.active === false ? "yielded" : "yielding"}): ${h.pid} (${h.command.slice(0, 80)})`
-        );
-      }
+    for (const h of liveSlotHolders(o.dir, "check", o.isAlive)) {
+      if (!h.yields || loggedCoop.has(h.pid)) continue;
+      loggedCoop.add(h.pid);
+      o.log(
+        `NOTE  Cooperative check job during gate (${h.active === false ? "yielded" : "yielding"}): ${h.pid} (${h.command.slice(0, 80)})`
+      );
     }
     const entries = parsePsTable(readPs());
     const { roots, pids } = heavyProcessesToPause({ entries, selfPid: process.pid, dir: o.dir, isAlive: o.isAlive });
@@ -611,7 +606,7 @@ export function pauseHeavyJobs(o: {
       // A root with no parent (pid 1) may be what a run that ended left behind: it is named, to be found and stopped.
       const desc = newRoots.map((r) => `${r.pid} (${r.args.slice(0, 80)})${r.ppid == 1 ? " [no parent: left behind?]" : ""}`).join(", ");
       o.log(
-        `NOTE  Paused ${fresh.length} unslotted heavy process(es) during gate: ${desc}. A wait that says exit 145 for a paused child is the pause: not a failure, never retry on it; it resumes after the gate.`
+        `NOTE  Paused ${fresh.length} heavy process(es) during gate: ${desc}. A wait that says exit 145 for a paused child is the pause: not a failure, never retry on it; it resumes after the gate.`
       );
     }
   };

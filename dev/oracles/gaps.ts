@@ -14,6 +14,8 @@
 // every law that does by a fixed case (`killers`), which shows the laws with no catch of their own, and apart the laws
 // that caught it only by a random history (`byChance`: another run may not).
 
+import { awakeTimeout, stoppedSince } from "./gaps-pause";
+import { sourceMapLookup } from "./gaps-sourcemap";
 import { progressLine } from "./gaps-progress";
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -154,52 +156,6 @@ function posToLineCol(lineStarts: number[], pos: number): { line: number; col: n
   }
   const lineIdx = Math.max(0, hi);
   return { line: lineIdx + 1, col: pos - lineStarts[lineIdx]! + 1 };
-}
-
-const VLQ = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-/** A source map's `mappings` as a lookup: a 1-based line and column of the output to the same of the source. */
-export function sourceMapLookup(mappings: string): (at: { line: number; col: number }) => { line: number; col: number } {
-  // Per output line, its segments [output col, source line, source col], all 0-based, in order.
-  const lines: [number, number, number][][] = [];
-  let srcLine = 0;
-  let srcCol = 0;
-  for (const text of mappings.split(";")) {
-    const segs: [number, number, number][] = [];
-    let outCol = 0;
-    for (const seg of text.split(",")) {
-      if (!seg) continue;
-      const v: number[] = [];
-      let n = 0;
-      let shift = 0;
-      for (const ch of seg) {
-        const d = VLQ.indexOf(ch);
-        n += (d & 31) << shift;
-        shift += 5;
-        if (d & 32) continue;
-        v.push(n & 1 ? -(n >>> 1) : n >>> 1);
-        n = 0;
-        shift = 0;
-      }
-      outCol += v[0]!;
-      if (v.length < 4) continue;
-      srcLine += v[2]!;
-      srcCol += v[3]!;
-      segs.push([outCol, srcLine, srcCol]);
-    }
-    lines.push(segs);
-  }
-  return ({ line, col }) => {
-    // The last segment at or before the column; else the line's first; else the nearest line above that has one.
-    for (let l = line - 1; l >= 0; l--) {
-      const segs = lines[l] ?? [];
-      if (segs.length === 0) continue;
-      const before = segs.filter((s) => s[0] <= col - 1);
-      const seg = l === line - 1 ? (before.at(-1) ?? segs[0]!) : segs.at(-1)!;
-      return { line: seg[1] + 1, col: seg[2] + 1 + (l === line - 1 ? Math.max(0, col - 1 - seg[0]) : 0) };
-    }
-    return { line: 1, col: 1 };
-  };
 }
 
 /** Transforms one TypeScript source file into a single mutant-switched JS string with zero AST duplication. */
@@ -748,15 +704,15 @@ class PersistentWorker {
     if (this.queued.length > 0) return Promise.resolve({ timedOut: false, json: this.queued.shift() });
     if (this.dead) return Promise.resolve({ timedOut: false, crashed: true });
     return new Promise((done) => {
-      const timer = setTimeout(() => {
+      const timer = awakeTimeout(timeoutMs, () => {
         if (this.pending) {
           this.pending = null;
           this.kill();
           done({ timedOut: true });
         }
-      }, timeoutMs);
+      });
       this.pending = (res) => {
-        clearTimeout(timer);
+        timer.stop();
         done(res);
       };
     });
@@ -1066,7 +1022,14 @@ async function runCoordinator(): Promise<void> {
             }
             const wasFresh = fresh;
             fresh = false;
+            const t0 = Date.now();
             const res = await w.request(req, singleTimeoutMs);
+            // A gate stopped the run meanwhile: the answer may be the pause's. The fault runs again, in a new worker.
+            if (stoppedSince(t0)) {
+              w.kill();
+              attempt = -1;
+              continue;
+            }
             if (!res.timedOut && !res.crashed && res.json?.result) {
               const result = res.json.result as SiteResult;
               const retryFresh = !wasFresh && attempt == 0 && (res.json.dirty || (hasLazyCache && result.status === "survived"));
@@ -1115,8 +1078,13 @@ async function runCoordinator(): Promise<void> {
             results.set(id, ready.timedOut ? { id, status: "timeout" } : { id, status: "killed", killedBy: "load-crash" });
             continue;
           }
+          const t0 = Date.now();
           const res = await w.request({ op: "test", id, caseIds: [], full: true }, timeoutMs);
           w.kill();
+          if (stoppedSince(t0)) {
+            loadIds.push(id);
+            continue;
+          }
           results.set(
             id,
             res.json?.result
