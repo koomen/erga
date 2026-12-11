@@ -3,6 +3,7 @@
 
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { failureOf } from "../../../deploy/cli/flow";
 import { takeLock } from "../../../dev/workflow/jobs";
@@ -388,4 +389,11 @@ test("testRun starts pauseHeavy guard before the suite and always resumes on pas
     },
   });
   expect(order).toEqual(["pause", "suite-throw", "resume"]);
+});
+
+test("a unit test's temp folder is its own: a gate's log there (erga-tests-<tree>.log) is never a test's", () => {
+  // 2026-12-11: a deploy test ran the tests' gate on the clone's own HEAD with a fake failing suite, and wrote
+  // "FAILED (1 s)" over the passed gate's log of that tree (tests/helpers/no-real-erga.ts).
+  expect(process.env.ERGA_GATE_TMPDIR).toBeTruthy();
+  expect(tmpdir()).not.toBe(process.env.ERGA_GATE_TMPDIR);
 });

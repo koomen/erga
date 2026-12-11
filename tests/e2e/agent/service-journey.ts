@@ -24,13 +24,16 @@ export async function runServicePaneChecks(tab: Tab, s: Server): Promise<void> {
     };
     if (path == "/auth/login" || path.startsWith("/connect/"))
       return route.fulfill({ status: 200, contentType: "text/html", body: "<title>The service</title>The service's own page" });
-    if (path == "/api/runs/run-2/events")
+    if (path == "/api/runs/run-2/events") {
+      // The run is over once its events are out: until then the thread has it (the pane asks once more as it closes the window).
+      goesOn = false;
       return route.fulfill({
         status: 200,
         contentType: "text/event-stream",
         headers: cors,
         body: `data: ${JSON.stringify({ type: "CUSTOM", name: "run", value: { status: "done", result: { status: "done", reply: "Added three meetings." } } })}\n\n`,
       });
+    }
     if (path == "/api/turn") asked = true;
     const body =
       path == "/me"
@@ -138,7 +141,6 @@ export async function runServicePaneChecks(tab: Tab, s: Server): Promise<void> {
     win = await opened;
     goesOn = true;
     await expect.poll(() => win.isClosed(), { message: "the pane closes the window once the service goes on" }).toBe(true);
-    goesOn = false;
     await expect
       .poll(
         () =>
