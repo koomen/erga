@@ -668,7 +668,7 @@ async function once(
       ),
       check(
         "editors-share",
-        "Bob, an editor by name, shares a document; not while its owner's switch is off, and his open card says so",
+        "Bob, an editor by name, shares a document; not while its owner's switch is off, and his open card says so; its row names the others to its owner, and the owner alone to a viewer",
         () => checkEditorsShare(frameDeps)
       ),
       check("grant-cap", "A grant cannot outlive the server's sign-in length (sign_in_days)", () =>

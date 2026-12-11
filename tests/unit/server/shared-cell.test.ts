@@ -1,8 +1,10 @@
 // The documents list's Shared cell (server/pages/documents.ts sharedCell): what a row's cell says, to the eye and as
 // one sentence, for each kind of row. Who is in `shares` is Lists.list's (dev/oracles/data/listed-laws.ts).
 import { expect, test } from "bun:test";
-import { documentsPage } from "../../../server/pages/documents.ts";
+import { documentsPage, facesOf } from "../../../server/pages/documents.ts";
+import type { Directory } from "../../../server/directory/index.ts";
 import type { Listed, Session } from "../../../server/platform.ts";
+import { person, server } from "../../helpers/app.ts";
 
 const session = { login: "ada", name: "Ada" } as unknown as Session;
 const doc = (title: string, more: Partial<Listed> = {}): Listed => ({
@@ -21,8 +23,8 @@ const doc = (title: string, more: Partial<Listed> = {}): Listed => ({
   ...more,
 });
 /** The cell of the one row of a list: its opening tag's label, and its words (tags out). */
-const cell = (d: Listed, everyone: string | null = null) => {
-  const html = documentsPage(session, [d], 2, null, "documents", [], everyone);
+const cell = (d: Listed, everyone: string | null = null, pictures: Record<string, string> = {}) => {
+  const html = documentsPage(session, [d], 2, null, "documents", [], { everyone, pictures });
   const at = html.indexOf('class="sh');
   const whole = html.slice(html.lastIndexOf("<", at), html.indexOf("<time", at));
   return {
@@ -119,13 +121,60 @@ test("someone else's document: its owner first, your own role at the end, and no
 test("a name is text, never markup", () => {
   const c = cell(
     doc("A<b>", { shares: { people: people(['x"><i>', "viewer"], ["<i>", "viewer"]), everyone: "viewer", link: null, signedOut: false } }),
-    "<u>org"
+    "<u>org",
+    { 'x"><i>': 'https://avatars.example.com/"><s>' }
   );
-  expect(c.html).not.toMatch(/<i>|<u>|<b>|<</);
+  expect(c.html).not.toMatch(/<i>|<u>|<b>|<s>|<</);
   // Also a face's initial, and the owner in the sentence.
   const theirs = cell(
     doc("B", { owner: "<s>", role: "viewer", shares: { people: people(["<s>", "owner"]), everyone: null, link: null, signedOut: false } })
   );
   expect(theirs.html).not.toMatch(/<s>|<</);
   expect(theirs.label).toBe("Sharing: owned by &lt;s&gt;. You can view.");
+});
+
+test("a face has the person's picture on their initial, in the stack and on the card; one with no picture has the initial alone", () => {
+  const picture = "https://avatars.githubusercontent.com/u/7";
+  const c = cell(
+    doc("Launch", { shares: { people: people(["maya", "editor"], ["sam", "viewer"]), everyone: null, link: null, signedOut: false } }),
+    null,
+    {
+      maya: picture,
+    }
+  );
+  const img = `M<img src="${picture}" alt="" loading="lazy" draggable="false" referrerpolicy="no-referrer" data-erga-fallback></span>`;
+  expect(c.html.split(img).length - 1).toBe(2);
+  expect(c.html.split("<img").length - 1).toBe(2);
+  expect(c.words).toBe("M S M maya Can edit S sam Can view");
+});
+
+test("the pictures read are those of the people that the rows name, and none is read for rows that name nobody", async () => {
+  const asked: string[][] = [];
+  const dir = {
+    users: { avatars: async (logins: string[]) => (asked.push(logins), { maya: "p" }) },
+  } as unknown as Directory;
+  const named = doc("Launch", {
+    shares: { people: people(["maya", "editor"], ["sam", "viewer"]), everyone: null, link: null, signedOut: false },
+  });
+  expect(await facesOf(dir, [named, doc("Weekly")])).toEqual({ everyone: null, pictures: { maya: "p" } });
+  expect(await facesOf(dir, [doc("Weekly")])).toEqual({ everyone: null, pictures: {} });
+  expect(asked).toEqual([["maya", "sam"]]);
+});
+
+test("on the server, the list has the picture of a person that a row names, and of nobody else", async () => {
+  const s = server();
+  const [ada, bob] = [await person(s, "ada"), await person(s, "bob")];
+  const id = await ada.make();
+  expect((await ada.share(id, "bob", "viewer")).status).toBe(200);
+  const picture = (n: number) => `https://avatars.githubusercontent.com/u/${n}`;
+  await s.sql.run("UPDATE users SET avatar = ?1 WHERE login = 'ada'", picture(1));
+  await s.sql.run("UPDATE users SET avatar = ?1 WHERE login = 'bob'", picture(2));
+  /** The pictures in the document's Shared cell on someone's list. */
+  const pictures = (list: string) => {
+    const row = list.split(/<li[ >]/).find((li) => li.includes(`data-live="doc:${id}"`)) ?? "";
+    return row.slice(row.indexOf('class="sh'), row.indexOf("<time")).match(/<img src="[^"]*"/g);
+  };
+  // Ada's row names Bob, in the stack and on the card; Bob's names its owner.
+  expect(pictures(await ada.docs())).toEqual([`<img src="${picture(2)}"`, `<img src="${picture(2)}"`]);
+  expect(pictures(await bob.docs())).toEqual([`<img src="${picture(1)}"`, `<img src="${picture(1)}"`]);
 });

@@ -15,7 +15,7 @@ export {
   TIMES_SCRIPT,
   withEdit,
 } from "./chrome.ts";
-export { documentsPage, documentsRows, everyoneOf } from "./documents.ts";
+export { documentsPage, documentsRows, facesOf } from "./documents.ts";
 export { readerPage, readerVersion } from "./reader.ts";
 export { scratchMakeTip, scratchSave } from "./scratch.ts";
 export { hasAgent } from "./agent.ts";

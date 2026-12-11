@@ -52,7 +52,7 @@ import { newDoc, scratchDoc } from "./make.ts";
 import { adopt, mayTry, openSignedOut, without } from "./link-reader.ts";
 import { loadingFile, serveParentFetchFile } from "./pages-origin.ts";
 import { locating, viewAddress, viewPublic } from "./view.ts";
-import { documentsPage, everyoneOf, inlineScript, notFound, OWN_ACCOUNT, page, signInFirst } from "../pages/index.ts";
+import { documentsPage, facesOf, inlineScript, notFound, OWN_ACCOUNT, page, signInFirst } from "../pages/index.ts";
 import { call, ctx, fromWeb, html, plainJson, text, type Route as HttpRoute } from "../http.ts";
 import { DOC_HEADERS, routeAt, routeFor, type RouteRow } from "../../contracts/http/index.ts";
 
@@ -184,10 +184,10 @@ const listDocuments = (view: ListView) =>
         view == "documents" ? platform.directory.requests.waiting(session.login) : [],
       ])
     );
-    const everyone = yield* call(() => everyoneOf(platform.directory, docs));
+    const faces = yield* call(() => facesOf(platform.directory, docs));
     // The browser keeps the list for Back, for this person only: it shows at once, and follows what changed since (its
     // rows are live: server/news/). Any other visit asks the server again.
-    return html(documentsPage(session, docs, Date.now(), hours, view, asks, everyone), 200, {
+    return html(documentsPage(session, docs, Date.now(), hours, view, asks, faces), 200, {
       "Cache-Control": "private, no-cache",
       Vary: "Cookie",
     });

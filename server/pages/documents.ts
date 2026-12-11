@@ -16,17 +16,33 @@ import { addressOf, HOME_ADDRESS, HOME_OWNER } from "../../document/model/names.
 
 const CAN: Record<Role, string> = { owner: "Owner", editor: "Can edit", commenter: "Can comment", viewer: "Can view" };
 const can = (role: Role) => CAN[role].toLowerCase();
-/** A person's face: their initial on their colour, as the editor's presence stack has it (shared/author.ts). */
-const face = (login: string, more = "") =>
-  `<span class="f${more}" style="--c:${colorFor(login)}">${esc(login.charAt(0).toUpperCase())}</span>`;
+/**
+ * A person's face, as the editor's presence stack has it: their picture on their initial in their colour
+ * (shared/author.ts), which shows where they have none or it doesn't load (client/common/img-fallback.ts).
+ */
+const face = (login: string, picture: string | undefined, more = "") =>
+  `<span class="f${more}" style="--c:${colorFor(login)}">${esc(login.charAt(0).toUpperCase())}${
+    picture ? `<img src="${esc(picture)}" alt="" loading="lazy" draggable="false" referrerpolicy="no-referrer" data-erga-fallback>` : ""
+  }</span>`;
 /** "a", "a and b", "a, b and c". */
 const names = (all: string[]) => (all.length < 2 ? all.join("") : `${all.slice(0, -1).join(", ")} and ${all.at(-1)}`);
 
-/** What the server calls the share with everyone: the organization's name where it has one (organizationOf). */
-export type Everyone = string | null;
-/** It, for the rows of `docs`: read only when one of them has that share. */
-export const everyoneOf = async (dir: Directory, docs: Listed[]): Promise<Everyone> =>
-  docs.some((d) => d.shares.everyone) ? ((await organizationOf(dir))?.name ?? null) : null;
+/**
+ * What the Shared cells draw that their rows don't carry: what the server calls the share with everyone (the
+ * organization's name where it has one, organizationOf), and the pictures of the people that the rows name.
+ */
+export interface Faces {
+  everyone: string | null;
+  pictures: Record<string, string>;
+}
+/** They, for the rows of `docs`: each read only when a row has such a share, and no picture of anyone that no row names. */
+export const facesOf = async (dir: Directory, docs: Listed[]): Promise<Faces> => {
+  const named = docs.flatMap((d) => d.shares.people.map((p) => p.login));
+  return {
+    everyone: docs.some((d) => d.shares.everyone) ? ((await organizationOf(dir))?.name ?? null) : null,
+    pictures: named.length ? await dir.users.avatars(named) : {},
+  };
+};
 
 /**
  * A row's Shared cell: who can open the document, as far as the person whose list it is may know (Listed.shares), by
@@ -36,7 +52,7 @@ export const everyoneOf = async (dir: Directory, docs: Listed[]): Promise<Everyo
  * its role (none: can view). Hover or focus shows each with their role (the card); a screen reader hears the same as
  * one sentence. On the person's own document the cell is the row's Share button, and an empty one offers Share.
  */
-function sharedCell(d: Listed, everyone: Everyone): string {
+function sharedCell(d: Listed, { everyone, pictures }: Faces): string {
   if (d.owner == HOME_OWNER) return `<div class="sh"></div>`;
   const mine = d.role == "owner";
   const { people, link, signedOut } = d.shares;
@@ -65,7 +81,7 @@ function sharedCell(d: Listed, everyone: Everyone): string {
   const stack =
     people
       .slice(0, 3)
-      .map((p, i) => face(p.login, `${p.role == "owner" ? " owner" : ""}${i == 2 ? " w3" : ""}`))
+      .map((p, i) => face(p.login, pictures[p.login], `${p.role == "owner" ? " owner" : ""}${i == 2 ? " w3" : ""}`))
       .join("") +
     (people.length > 3 ? `<span class="more wid">+${people.length - 3}</span>` : "") +
     (people.length > 2 ? `<span class="more nar">+${people.length - 2}</span>` : "");
@@ -74,7 +90,7 @@ function sharedCell(d: Listed, everyone: Everyone): string {
   const card =
     people
       .slice(0, 4)
-      .map((p) => line(face(p.login), esc(p.login), p.role))
+      .map((p) => line(face(p.login, pictures[p.login]), esc(p.login), p.role))
       .join("") +
     (people.length > 4 ? `<span class="pop-more">and ${people.length - 4} more · ${people.length} people</span>` : "") +
     (all ? line(`<span class="g org">${ICON.org}</span>`, everyoneName, all) : "") +
@@ -96,7 +112,7 @@ function sharedCell(d: Listed, everyone: Everyone): string {
  * One document's row on the list: the full page's, and the one an open list fetches when the row changes
  * (server/news/: data-live is its key, data-sort its place, the latest edit first).
  */
-export function docRow(session: Session, d: Listed, now: number, hours: number | null, view: ListView, everyone: Everyone): string {
+export function docRow(session: Session, d: Listed, now: number, hours: number | null, view: ListView, faces: Faces): string {
   const left = d.expires != null ? Math.max(1, Math.ceil((d.expires - now) / 3600000)) : null;
   const mine = d.role == "owner";
   const note =
@@ -138,7 +154,7 @@ export function docRow(session: Session, d: Listed, now: number, hours: number |
   // The whole row opens the document (the link stretches over it); its buttons sit on top.
   return `  <li data-live="doc:${esc(d.id)}" data-sort="${d.modified}">
     <div class="name">${twist}<a class="doc" href="${esc(withEdit(link(addressOf(d), session)))}"><span class="title">${esc(d.title)}</span></a>${note}</div>
-    ${sharedCell(d, everyone)}
+    ${sharedCell(d, faces)}
     <time datetime="${when}">${timeAgo(d.modified, now, "en-US", "UTC")}</time>
     <div class="acts">${move}${
       mine
@@ -161,7 +177,7 @@ export function documentsPage(
   view: ListView = "documents",
   /** The requests for access to the person's documents that wait for an answer (server/directory/requests.ts). */
   asks: AccessRequest[] = [],
-  everyone: Everyone = null
+  faces: Faces = { everyone: null, pictures: {} }
 ): string {
   // Each request: who asks, for which document, and the owner's two answers (client/inline/documents.ts: share_document).
   const asking = asks.length
@@ -172,7 +188,7 @@ export function documentsPage(
         )
         .join("")}</ul>`
     : "";
-  const rows = docs.map((d) => docRow(session, d, now, hours, view, everyone)).join("\n");
+  const rows = docs.map((d) => docRow(session, d, now, hours, view, faces)).join("\n");
   const count = plural(docs.length, "document");
   const [title, empty] =
     view == "scratch"
@@ -241,9 +257,9 @@ export const documentsRows =
       platform.docs.list(session.login, { ids, view }),
       platform.directory.config.get("delete_docs_after_hours"),
     ]);
-    const everyone = await everyoneOf(platform.directory, docs);
+    const faces = await facesOf(platform.directory, docs);
     const now = Date.now();
     const out: Record<string, LiveRow> = Object.fromEntries(keys.map((k) => [k, null]));
-    for (const d of docs) out[`doc:${d.id}`] = { html: docRow(session, d, now, hours, view, everyone), sort: d.modified };
+    for (const d of docs) out[`doc:${d.id}`] = { html: docRow(session, d, now, hours, view, faces), sort: d.modified };
     return out;
   };
