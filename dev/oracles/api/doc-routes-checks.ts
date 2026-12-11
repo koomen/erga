@@ -57,7 +57,8 @@ export async function runDocRoutesCase(kind: DocRoutesCase): Promise<boolean> {
         "DELETE /scratch 405 Allow: GET, HEAD, POST"
       );
 
-      // 1b. A share link's page (/s/#<token>): the same for everyone, signed in or not, since no server sees the token;
+      // 1b. A share link's page (/s/#<token>): the same for everyone, since no server sees the token, but for its word
+      // that someone is signed in (its script asks as them only then: signed out it asks nothing the server refuses);
       // never kept; its script, and the sign-in that comes back to it, hidden until the script shows it. Only at /s/.
       const [rLinkIn, rLinkOut] = await Promise.all([
         s.fetch("/s/", { headers: { Cookie: ada.cookie } }),
@@ -66,7 +67,15 @@ export async function runDocRoutesCase(kind: DocRoutesCase): Promise<boolean> {
       const [linkIn, linkOut] = await Promise.all([rLinkIn.text(), rLinkOut.text()]);
       // (Each answer's script has its own nonce.)
       const part = (html: string) => html.slice(html.indexOf("<main"), html.indexOf("</main>")).replace(/ nonce="[^"]*"/g, "");
-      check(rLinkIn.status === 200 && rLinkOut.status === 200 && part(linkIn) === part(linkOut), "/s/ answers everyone the same");
+      const SAYS = '<span id="open-link" role="status" data-signed-in ';
+      check(
+        rLinkIn.status === 200 &&
+          rLinkOut.status === 200 &&
+          part(linkIn).includes(SAYS) &&
+          !linkOut.includes("data-signed-in") &&
+          part(linkIn).replace(SAYS, '<span id="open-link" role="status" ') === part(linkOut),
+        "/s/ answers everyone the same, but for whether someone is signed in"
+      );
       check(/\bno-store\b/.test(rLinkOut.headers.get("cache-control") ?? ""), "/s/ is never kept");
       check(
         part(linkOut).includes('<span id="open-link" role="status"') &&
@@ -75,7 +84,7 @@ export async function runDocRoutesCase(kind: DocRoutesCase): Promise<boolean> {
           part(linkOut).includes('"ls"'),
         "/s/ has its status line, its hidden sign-in back to /s/, and the script that sends the token to ls"
       );
-      // (POST /s/ is the link's page alone, signed out: dev/oracles/security/link-reader-laws.ts.)
+      // (POST /s/ is the link's page alone, signed out: dev/oracles/security/link-reader-cookie-laws.ts.)
       const rLinkPost = await runDocRoutes(new Request(`${ROOT}/s/`, { method: "POST", body: "a-token" }), pAda);
       check(
         rLinkPost.status === 403 && (await rLinkPost.text()).includes("Only this site's own pages may do this."),

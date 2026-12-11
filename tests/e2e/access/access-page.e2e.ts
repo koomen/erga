@@ -325,11 +325,17 @@ journey("the Access page: users can share publicly, and who can sign in", () => 
     await soon(reads).toBe(true);
     await saved("signed-out reading on");
     // Signed out, the link opens the document at its own address, to view: no editor, and no agent of the page's.
+    // On the way the link's page asks nothing that is refused: the console has no error.
+    const said: string[] = [];
+    const hear = (m: { type(): string; text(): string }) => void (m.type() == "error" && said.push(m.text()));
+    page.on("console", hear);
     await page.context().addCookies([out]);
     await page.goto(made.result!.link);
     await page.waitForURL((u) => u.pathname == closed.address);
     expect(page.url()).toBe(root + closed.address);
     await soon(() => page.locator("#frame").count()).toBe(1);
+    page.off("console", hear);
+    expect(said).toEqual([]);
     expect(await page.locator('meta[name="erga-base"], meta[name="erga-llm-token"]').count()).toBe(0);
     expect(await direct()).toBe(200);
     // The link is to edit: where the pencil is, the bar offers the sign-in for that, back to this address.

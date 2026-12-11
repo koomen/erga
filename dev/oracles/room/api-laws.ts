@@ -359,6 +359,34 @@ defineOracle<PermHistory, PermHistory, Observation[]>({
         ],
       },
       {
+        // Each role goes through with whether its person may comment: all but the viewer, whatever the browser claimed.
+        name: "each-role-is-told-whether-it-may-comment",
+        enters: ["forged-access-stripped"],
+        build: () => [
+          {
+            op: "setPermissions",
+            list: [
+              { login: "ada", role: "owner" },
+              { login: "bo", role: "editor" },
+              { login: "cal", role: "commenter" },
+            ],
+            atOffset: 5_000,
+          },
+          { op: "authorizeUser", login: "ada", forgedAccess: "none" },
+          { op: "authorizeUser", login: "bo", forgedAccess: "none" },
+          { op: "authorizeUser", login: "cal", forgedAccess: "none" },
+          {
+            op: "setPermissions",
+            list: [
+              { login: "ada", role: "owner" },
+              { login: "cal", role: "viewer" },
+            ],
+            atOffset: 20_000,
+          },
+          { op: "authorizeUser", login: "cal", forgedAccess: "edit" },
+        ],
+      },
+      {
         // The database has no share with everyone (migration 0010 deleted it, and told no host): the host's copy from
         // before, which has it, gives Cal nothing, at the first request and after.
         name: "a-copy-from-before-the-migration-gives-nobody-a-role",
@@ -394,6 +422,12 @@ defineOracle<PermHistory, PermHistory, Observation[]>({
         trace.map((o) =>
           o.checkpoint === "step:0" ? { ...o, value: { op: "authorizePass", status: 200, whoStripped: true, accessStripped: true } } : o
         ),
+    },
+    {
+      name: "catches-a-commenter-not-told-they-may-comment",
+      law: "room.permissions-and-revocation",
+      history: "each-role-is-told-whether-it-may-comment",
+      corrupt: (trace) => trace.map((o) => (o.checkpoint === "step:3" ? { ...o, value: { ...(o.value as object), comments: false } } : o)),
     },
     {
       // The copy from before the migration has the share with everyone: Cal is no editor by it.

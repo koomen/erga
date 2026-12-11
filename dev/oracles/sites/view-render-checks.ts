@@ -1,4 +1,6 @@
 // Deep rendering, role metadata isolation, scratch, ETag, HEAD, and activity checks for server/documents/view.ts.
+// Survivors: render, the agent without its `roleMay(role, "open")`: a page is made for someone signed in only when the
+// document gave them a role (address refuses the rest), and every role may open.
 import { HOME_OWNER } from "../../../document/model/names.ts";
 import { forgetDecisions, viewAddress } from "../../../server/documents/view.ts";
 import { BUILD_HEADER, CHECK_HEADER } from "../../../server/live.ts";
@@ -203,8 +205,9 @@ export async function runViewRenderChecks(): Promise<boolean> {
       !htmlViewerEdit.includes('href="/ada/plain-doc?edit"') &&
         !htmlViewerEdit.includes("erga-base") &&
         htmlViewerEdit.includes(`allow="${PAGE_ALLOW}"`) &&
-        htmlViewerEdit.includes('id="agent-fab"'),
-      "viewer with ?edit gets no edit button/base, stays PAGE_ALLOW, and still gets agent panel"
+        htmlViewerEdit.includes('id="agent-fab"') &&
+        !htmlViewerEdit.includes("&quot;commenter&quot;"),
+      "viewer with ?edit gets no edit button/base and nothing of the comments, stays PAGE_ALLOW, and still gets agent panel"
     );
 
     // 3. Editor (non-owner): has erga-base, NO erga-share, NO erga-gated, NO scratchSave
@@ -219,8 +222,9 @@ export async function runViewRenderChecks(): Promise<boolean> {
       htmlEditor.includes("erga-base") &&
         !htmlEditor.includes("erga-share") &&
         !htmlEditor.includes("erga-gated") &&
-        !htmlEditor.includes("Save to your documents list."),
-      "editor gets erga-base but not erga-share/erga-gated/scratchSave"
+        !htmlEditor.includes("Save to your documents list.") &&
+        !htmlEditor.includes("&quot;commenter&quot;"),
+      "editor gets erga-base but not erga-share/erga-gated/scratchSave, and not the commenter's page"
     );
 
     const viewerCfgOf = (src: string) => {
@@ -287,7 +291,8 @@ export async function runViewRenderChecks(): Promise<boolean> {
       "view session omits erga-person and erga-ver (live) while keeping tree"
     );
 
-    // The homepage's quiet view, signed out, also caches exact decision shape (role="viewer", pages) in edge cache!
+    // The homepage's quiet view, signed out, is kept in the edge cache with no role, whatever the host said: nobody is
+    // signed in, so a role there would be nobody's (and a later reader of it would give a stranger what it names).
     hOauth.setViewHandler(async () => ({
       role: "viewer",
       ver: "v2",
@@ -303,7 +308,7 @@ export async function runViewRenderChecks(): Promise<boolean> {
     const cfgPub = viewerCfgOf(htmlPub);
     const pubEdgeKey = `https://app.example/_erga-cache/view/_home?who=`;
     const pubEdgeBody = hOauth.edgeStore.map.get(pubEdgeKey)
-      ? ((await hOauth.edgeStore.map.get(pubEdgeKey)!.clone().json()) as { d: { role: string } })
+      ? ((await hOauth.edgeStore.map.get(pubEdgeKey)!.clone().json()) as { d: object })
       : null;
     check(
       rPub !== null &&
@@ -315,10 +320,11 @@ export async function runViewRenderChecks(): Promise<boolean> {
         !htmlPub.includes("ergaLayoutEarly") &&
         cfgPub.iconBase === "/_home/" &&
         htmlPub.includes("/_home/fav.ico") &&
-        pubEdgeBody?.d.role === "viewer" &&
+        !!pubEdgeBody &&
+        !("role" in pubEdgeBody.d) &&
         hOauth.activityAdds.length === 1 &&
         hOauth.activityAdds[0]![0] === null,
-      "the homepage's signed-out view emits erga-llm-token, signed-out corner, public iconFiles, no agent, cached viewer role, and null-login view activity"
+      "the homepage's signed-out view emits erga-llm-token, signed-out corner, public iconFiles, no agent, a kept decision with no role, and null-login view activity"
     );
 
     // A share link's reader, signed out: the same page with no token for the Document LLM API, and no decision kept.

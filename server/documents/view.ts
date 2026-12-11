@@ -64,13 +64,16 @@ import { colorFor } from "../../shared/author.ts";
 /** How long a decision (who may see what at an address) is kept: as long as the directory keeps who's an admin (users.ts). */
 export const DECISION_MS = 10_000;
 
-/** What someone may see at an address: the document, its name, their role, the version viewers see and the file it is. */
-interface Decision {
+/**
+ * What is seen at an address: the document, its name, the version viewers see and the file it is. For someone who isn't
+ * signed in this is all of it, and it has no role: there is nobody for a role to be of (a share link's role is theirs
+ * once they sign in), so nothing can read one for them.
+ */
+interface Seen {
   id: string;
   owner: string;
   slug: string;
   title: string;
-  role: Role | null;
   ver: string;
   file: string;
   /** The page's own address under the document's ("" for its own page). */
@@ -83,8 +86,16 @@ interface Decision {
   scratch?: { expires: number | null };
 }
 
+/** What someone signed in may see at an address: the same, with their role on the document. */
+interface Decision extends Seen {
+  role: Role | null;
+}
+
+/** Nobody is signed in: no session, and no role (the type lets none be written for them). */
+const NOBODY = { session: null, role: null } as const;
+
 /** Decisions in this isolate: key -> when, and what. */
-const decisions = new Map<string, { at: number; d: Decision }>();
+const decisions = new Map<string, { at: number; d: Seen }>();
 /** Documents whose permissions or lifecycle changed, and when: a decision made before (here or kept at the edge) no longer holds. */
 const changed = new Map<string, number>();
 /** Addresses whose document mapping changed (delete, create, rename), and when. */
@@ -172,12 +183,12 @@ interface DecisionStamp {
   rowAddrEpoch: number;
 }
 
-async function keptDecision(platform: Platform, key: string, reqAddr: string | null): Promise<Decision | null> {
-  const mine = decisions.get(key);
+async function keptDecision<D extends Seen>(platform: Platform, key: string, reqAddr: string | null): Promise<D | null> {
+  const mine = decisions.get(key) as { at: number; d: D } | undefined;
   if (mine && Date.now() - mine.at < DECISION_MS) return mine.d;
   const hit = await platform.edge.cache?.match(key).catch(() => undefined);
   if (!hit) return null;
-  const kept = (await hit.json().catch(() => null)) as { at: number; d: Decision } | null;
+  const kept = (await hit.json().catch(() => null)) as { at: number; d: D } | null;
   if (!kept) return null;
   const invalidAt = Math.max(
     allChanged,
@@ -190,7 +201,7 @@ async function keptDecision(platform: Platform, key: string, reqAddr: string | n
   return kept.d;
 }
 
-function keepDecision(platform: Platform, key: string, d: Decision, stamp: DecisionStamp): void {
+function keepDecision(platform: Platform, key: string, d: Seen, stamp: DecisionStamp): void {
   if (
     allEpoch != stamp.all ||
     (docEpoch.get(d.id) ?? 0) != stamp.doc ||
@@ -387,7 +398,7 @@ async function address(
   const url = new URL(request.url);
   const key = decisionKey(url, whoKey(session));
   const reqAddr = first != "d" && OWNER.test(first) ? normAddress(`/${first}/${second}`) : null;
-  let d = await keptDecision(platform, key, reqAddr);
+  let d = await keptDecision<Decision>(platform, key, reqAddr);
   let answer: ViewAnswer | null = null;
   if (!d) {
     const stampAll = allEpoch;
@@ -446,7 +457,7 @@ async function address(
   const canonical = `${addressOf(d)}${suffix(d.canonical)}`;
   if (!samePath(url.pathname, canonical) && !samePath(url.pathname, `${canonical}/`))
     return redirect(canonical + url.search, 302, { "Cache-Control": "no-store" });
-  return render(platform, request, session, d, null);
+  return render(platform, request, { session, role: d.role }, d, null);
 }
 
 /**
@@ -470,7 +481,7 @@ async function publicView(
   // Kept as a signed-in person's is: a busy public document asks neither the database nor the document.
   const key = decisionKey(url, "");
   const reqAddr = normAddress(`/${first}/${second}`);
-  let d = await keptDecision(platform, key, reqAddr);
+  let d = await keptDecision<Seen>(platform, key, reqAddr);
   // By its share link: asked each time, and never kept (the key is nobody's: a kept one would open for anyone).
   let byLink: Role | null = null;
   if (!d) {
@@ -502,7 +513,6 @@ async function publicView(
       owner: row.owner,
       slug: row.slug,
       title: row.title,
-      role: "viewer",
       ver: answer.ver,
       file: answer.file,
       canonical: answer.canonical ?? "",
@@ -513,7 +523,7 @@ async function publicView(
   const canonical = `${addressOf(d)}${suffix(d.canonical)}`;
   if (!samePath(url.pathname, canonical) && !samePath(url.pathname, `${canonical}/`))
     return redirect(canonical + url.search, 302, { "Cache-Control": "no-store" });
-  return render(platform, request, null, d, byLink);
+  return render(platform, request, NOBODY, d, byLink);
 }
 
 /**
@@ -552,16 +562,18 @@ async function digestOf(text: string): Promise<string> {
 async function render(
   platform: Platform,
   request: Request,
-  session: Session | null,
-  d: Decision,
+  /** Who is signed in, with their role on the document; or nobody, who has none (`byLink` is for the sign-in's offer). */
+  who: { session: Session; role: Role | null } | typeof NOBODY,
+  d: Seen,
   byLink: Role | null
 ): Promise<HttpServerResponse.HttpServerResponse> {
   const url = new URL(request.url);
   const dir = platform.directory;
-  const canEdit = !!session && !session.agent && roleMay(d.role, "edit");
+  const { session, role } = who;
+  const canEdit = !!session && !session.agent && roleMay(role, "edit");
   const editing = canEdit && url.searchParams.has("edit");
   // Someone who may comment and not edit: the comments alone, on the page (client/viewer/comment.ts).
-  const canComment = !canEdit && !!session && !session.agent && roleMay(d.role, "comment");
+  const canComment = !canEdit && !!session && !session.agent && roleMay(role, "comment");
   // Send feedback, in the menu on the avatar: while the setting is on.
   const gated = platform.signIn?.mode == "gate";
   const [admin, feedback, feedbackContext, repo] = session
@@ -588,7 +600,7 @@ async function render(
   // Where the pencil is, for a share link's reader who isn't signed in: what signing in gives, if more than reading.
   const edit = canEdit ? editButton(withEdit(link(here, session)), false) : signInTo(byLink, url.pathname + url.search);
   // Everyone signed in who may open it has their agent here.
-  const agent = hasAgent(session) && roleMay(d.role, "open");
+  const agent = hasAgent(session) && roleMay(role, "open");
   // Someone signed out: the page's token, for its model where the owner lets all viewers call it (agents/page-llm.ts).
   // Made at the start of a half hour, so the page, and its ETag, stay the same for a while. None for a share link's
   // reader: the Document LLM API is for people who signed in, and for a public document's visitors.
@@ -629,7 +641,7 @@ async function render(
         }
       : {}),
     // A scratch document, for its owner: Save, with how long an unsaved one stays (the setting; none if this one stays).
-    ...(canEdit && d.role == "owner" && d.scratch
+    ...(canEdit && role == "owner" && d.scratch
       ? { scratch: { hours: d.scratch.expires == null ? null : await platform.directory.config.get("delete_docs_after_hours") } }
       : {}),
   });

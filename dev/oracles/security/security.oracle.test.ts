@@ -15,5 +15,6 @@ import "./agent-auth-fixes-laws.ts";
 import "./isolate-caches-laws.ts";
 import "./reader-recheck-laws.ts";
 import "./link-reader-laws.ts";
+import "./link-reader-cookie-laws.ts";
 import "./asset-corner-laws.ts";
 import "./members-front-laws.ts";

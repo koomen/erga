@@ -356,8 +356,26 @@ const realParticipantsTarget: OracleTarget<ParticipantsOps> = {
         socks.add(ws);
         participants.join(ws, ws.tab);
       }
+      // And fy's page that only watches (it joins no room), which asked for the comments too: it goes as cy's does.
+      const fyWs = makeSock({
+        id: "t-fy",
+        readOnly: true,
+        epoch: null,
+        person: { id: "fy", name: "fy" },
+        events: true,
+        watch: true,
+        comments: true,
+        who: { login: "fy" },
+      });
+      socks.add(fyWs);
       await participants.permissionsChanged(async (w) =>
-        w.login === "bo" || w.login === "cy" ? newRole : w.login === "di" ? "commenter" : w.login === "ed" ? "viewer" : "owner"
+        w.login === "bo" || w.login === "cy" || w.login === "fy"
+          ? newRole
+          : w.login === "di"
+            ? "commenter"
+            : w.login === "ed"
+              ? "viewer"
+              : "owner"
       );
       const cutsBeforeDone = cutCalls;
       participants.done(boAgent);
@@ -384,6 +402,7 @@ const realParticipantsTarget: OracleTarget<ParticipantsOps> = {
         commenterClosedCode: cyWs!.closedCode,
         keptCommenterClosedCode: diWs!.closedCode,
         viewerClosedCode: edWs!.closedCode,
+        watcherClosedCode: fyWs.closedCode,
         entryCanEdit: boEntry.canEdit(),
         agentCanEdit: boAgent.canEdit(),
         doneCutVersion: cutCalls === cutsBeforeDone + 1,
@@ -447,6 +466,7 @@ defineOracle<
     commenterClosedCode: plan.newRole === "none" ? 4403 : 4408,
     keptCommenterClosedCode: null,
     viewerClosedCode: null,
+    watcherClosedCode: plan.newRole === "none" ? 4403 : 4408,
     entryCanEdit: false,
     agentCanEdit: false,
     doneCutVersion: true,

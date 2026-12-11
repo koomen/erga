@@ -210,15 +210,21 @@ const openLink = Effect.gen(function* () {
 });
 
 /**
- * A share link's page, /s/#<token>, the same for everyone: the part after "#" reaches no server, so the page's script
- * sends the token (client/inline/open-link.ts) and goes on to the document. Signed out, it opens the document to view
- * where the admins let it (POST: openLink); else it offers the sign-in, which comes back here.
+ * A share link's page, /s/#<token>: the part after "#" reaches no server, so the page's script sends the token
+ * (client/inline/open-link.ts) and goes on to the document. The page says whether someone is signed in: its script
+ * opens the link as theirs then (ls), and else asks with no sign-in (POST: openLink), never as someone the server
+ * would refuse. Signed out, it opens the document to view where the admins let it; else it offers the sign-in, which
+ * comes back here.
  */
-const shareLink = Effect.flatMap(ctx, ({ request }) => (request.method == "POST" ? openLink : Effect.sync(sharePage)));
-const sharePage = () =>
+const shareLink = Effect.gen(function* () {
+  const { request, platform } = yield* ctx;
+  if (request.method == "POST") return yield* openLink;
+  return sharePage(!!(yield* call(() => platform.sessionOf(request))));
+});
+const sharePage = (signedIn: boolean) =>
   page(
     "Share link",
-    `<span id="open-link" role="status" data-none="This share link isn't whole. Open it again from where you got it." data-sign-in="Sign in to open this document.">Opening the document…</span></p>
+    `<span id="open-link" role="status"${signedIn ? " data-signed-in" : ""} data-none="This share link isn't whole. Open it again from where you got it." data-sign-in="Sign in to open this document.">Opening the document…</span></p>
 <p class="ways"><a class="new" id="open-link-sign-in" href="/auth/sign-in?next=%2Fs%2F" hidden>Sign in</a>${inlineScript("open-link")}`,
     200
   );
