@@ -273,6 +273,9 @@ interface Ctx {
 async function openDoc(c: Ctx) {
   await c.page.goto(VIEW ? c.address : `${c.address}?edit`);
   await ready(c);
+  // (The viewer's page shows before its loader has finished: it loads once more as the tab's worker takes it, 0.1 to
+  // 0.5 s later. That is the opening, not the first step's.)
+  await rest(c, 800);
   // Down the page a way, and the caret in the paragraph at the top of the window.
   await inDoc(c.page, `scrollTo(0, 900)`);
   if (!VIEW) await caret(c);
@@ -549,6 +552,8 @@ async function history(browser: Browser, server: Server, decoder: Page, name: st
   const c = await setup(browser, server, decoder);
   const ran: Ran[] = [];
   const errors: string[] = [];
+  /** What the tab did as the document opened, before the first step. */
+  const boot = c.raw.map((x) => ({ ...x }));
   try {
     if (args.includes("--shots")) {
       mkdirSync(c.shots, { recursive: true });
@@ -608,7 +613,7 @@ async function history(browser: Browser, server: Server, decoder: Page, name: st
         said: [],
       });
   }
-  return { name, steps, ran, broken, errors };
+  return { name, steps, ran, broken, errors, boot };
 }
 
 function report(r: Awaited<ReturnType<typeof history>>) {
