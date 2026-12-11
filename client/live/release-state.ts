@@ -8,9 +8,13 @@
 //   idle --ask, too soon after the last check--> waiting --timer--> checking
 //   any --reloading--> reloading                               (the page goes: no more checks)
 //
-// The reload, once the code is stale: at a safe moment.
+// The reload, once the code is stale. A release the page's code can still work with waits until the person is away
+// (the tab hidden, or no input for AWAY_MS): an open page is not taken from under them for it. One it can't work with
+// (`urgent`: another WIRE, or the page's requests fail) goes at the first safe moment.
 //
-//   current --stale--> delay --timer--> quiet <--timer, blocked--> quiet
+//   current --stale, here, not urgent--> waiting --look, away--> delay;  waiting --look, here--> waiting
+//   current --stale, away or urgent--> delay;  waiting --stale, urgent--> delay
+//   delay --timer--> quiet <--timer, blocked--> quiet
 //   quiet --timer, not blocked--> calm --idle--> flushing --flushed--> reloading
 //   calm --idle, blocked--> quiet;  flushing --flushed, not all, or blocked--> quiet
 
@@ -72,11 +76,28 @@ export function checkStep(s: CheckState, e: CheckEvent, gapMs = MIN_GAP_MS): { s
   }
 }
 
-export type ReloadState = "current" | "delay" | "quiet" | "calm" | "flushing" | "reloading";
+/** A page that waits for a release looks this often whether the person is away. */
+export const LOOK_MS = 30_000;
+/** Away: no input from the person for this long (or the tab hidden). */
+export const AWAY_MS = 10 * 60_000;
+
+/** Whether the person is away: the tab `hidden`, or no input for `idle` ms. */
+export interface Away {
+  hidden: boolean;
+  idle: number;
+}
+const isAway = (a: Away) => a.hidden || a.idle >= AWAY_MS;
+
+export type ReloadState = "current" | "waiting" | "delay" | "quiet" | "calm" | "flushing" | "reloading";
 
 export type ReloadEvent =
-  /** The page's code is stale. `delay`: how long a page that reloaded a moment ago waits first. */
-  | { type: "stale"; delay: number }
+  /**
+   * The page's code is stale. `delay`: how long a page that reloaded a moment ago waits first. `urgent`: the page's code
+   * can no longer work with the server's.
+   */
+  | ({ type: "stale"; delay: number; urgent: boolean } & Away)
+  /** A waiting page looks again whether the person is away. */
+  | ({ type: "look" } & Away)
   /** `blocked`: the person types, composes, drags or holds the mouse button, or a script holds the page. */
   | { type: "timer"; blocked: boolean }
   /** The browser is idle. */
@@ -84,14 +105,26 @@ export type ReloadEvent =
   /** What the page holds went to the server (`ok`), or couldn't yet. */
   | { type: "flushed"; ok: boolean; blocked: boolean };
 
-export type ReloadEffect = { do: "wait"; ms: number } | { do: "whenIdle" } | { do: "flush" } | { do: "reload" };
+export type ReloadEffect =
+  | { do: "wait"; ms: number }
+  | { do: "look"; ms: number }
+  | { do: "whenIdle" }
+  | { do: "flush" }
+  | { do: "reload" };
 
 export function reloadStep(s: ReloadState, e: ReloadEvent): { state: ReloadState; effects: ReloadEffect[] } {
   const same = { state: s, effects: [] };
   const quiet = (ms: number): { state: ReloadState; effects: ReloadEffect[] } => ({ state: "quiet", effects: [{ do: "wait", ms }] });
   switch (e.type) {
     case "stale":
-      return s == "current" ? { state: "delay", effects: [{ do: "wait", ms: Math.max(0, e.delay) }] } : same;
+      if (s != "current" && !(s == "waiting" && e.urgent)) return same;
+      if (e.urgent || isAway(e)) return { state: "delay", effects: [{ do: "wait", ms: Math.max(0, e.delay) }] };
+      return { state: "waiting", effects: [{ do: "look", ms: Math.max(LOOK_MS, e.delay) }] };
+    case "look":
+      if (s != "waiting") return same;
+      return isAway(e)
+        ? { state: "delay", effects: [{ do: "wait", ms: 0 }] }
+        : { state: "waiting", effects: [{ do: "look", ms: LOOK_MS }] };
     case "timer":
       if (s != "delay" && s != "quiet") return same;
       return e.blocked ? quiet(400) : { state: "calm", effects: [{ do: "whenIdle" }] };
