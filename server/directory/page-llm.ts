@@ -40,7 +40,9 @@ export const PAGE_LLM_LIMITS = {
  * OpenRouter's, read on 2026-11-19: https://ai.google.dev/gemini-api/docs/pricing (Standard; where the page says a
  * price rises on a date, the price after it: Argon and Carbon on 2026-12-01, 3.8 Flash on 2027-01-01), and
  * https://openrouter.ai/moonshotai/kimi-k3 and /deepseek/deepseek-v4-pro (OpenRouter chooses among providers with
- * their own prices: the highest on the page). Grok has no price here: its name is an alias for xAI's newest model,
+ * their own prices: the highest on the page). Gemini Flash-Lite is Google's alias gemini-flash-lite-latest, which
+ * the page doesn't price: it counts at the newest Flash-Lite's, Gemini 3.5 Flash-Lite (read on 2026-12-11 at
+ * https://aistudio.google.com/docs/pricing, where the page above now leads). Grok has no price here: its name is an alias for xAI's newest model,
  * whose page names none, so it counts at the highest (HIGHEST).
  */
 export const PAGE_LLM_PRICES: Record<string, { input: number; output: number }> = {
@@ -63,6 +65,7 @@ export const PAGE_LLM_PRICES: Record<string, { input: number; output: number }> 
   "gemini-4-hydrogen": { input: 1.5, output: 7.5 },
   "gemini-4-neon": { input: 3, output: 15 },
   "gemini-4-carbon": { input: 4, output: 20 },
+  "gemini-flash-lite": { input: 0.3, output: 2.5 },
   "kimi-k3": { input: 4.5, output: 22.5 },
   "deepseek-v4-pro": { input: 1.95, output: 3.9 },
 };
