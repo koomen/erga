@@ -19,6 +19,8 @@ import {
 
 const jsonRes = (body: unknown) => new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
 const RELOADS_AT = "erga:live:reloads";
+const GONE = "/api/gone";
+const REFUSES = "/api/refuses";
 /** The page learns that its code is stale this long after it loaded. */
 const STALE_AT = 5000;
 
@@ -42,12 +44,17 @@ const withPage = <T>(
       pollMs: 600_000,
       withIdle: opts.idle ?? false,
       preQueue: opts.early,
-      fetchImpl: async () =>
-        jsonRes({
-          version: "v1",
-          wire: (opts.wire ?? "another") == "same" ? WIRE : WIRE + 1,
-          files: { "main.js": `/_erga/main-${opts.build()}.js` },
-        }),
+      // (The page's own requests: an API that is gone a moment (a deploy's restart), or one that refuses its call.)
+      fetchImpl: async (input) =>
+        String(input) == GONE
+          ? new Response("", { status: 502 })
+          : String(input) == REFUSES
+            ? new Response("", { status: 404 })
+            : jsonRes({
+                version: "v1",
+                wire: (opts.wire ?? "another") == "same" ? WIRE : WIRE + 1,
+                files: { "main.js": `/_erga/main-${opts.build()}.js` },
+              }),
     },
     async (env) => {
       const script = env.doc.createElement("script");
@@ -78,9 +85,9 @@ export const MomentSchema = Schema.Struct({
   /**
    * Why the page asked the server: the tab shown again; a request of the page failed as a server gone for a moment
    * fails (no answer, a 5xx: a deploy's restart); or an API refused the page's call (400, 404: its code can't talk to the
-   * server).
+   * server); or one of the editor's files didn't load (its code can't run).
    */
-  ask: Schema.Literals(["shown", "a request failed", "the server refused a request"]),
+  ask: Schema.Literals(["shown", "a request failed", "the server refused a request", "a file didn't load"]),
   /** How long the person did nothing before the page learned it is stale (from the page's load): away at 10 minutes. */
   quiet: Schema.Literals(["a moment", "9.5 minutes", "10 minutes"]),
   /** The person leaves the tab 20 s after the page learned it is stale. */
@@ -150,7 +157,8 @@ export function momentModel(h: Moment) {
     );
   const away = (t: number) => hiddenAt(t) || t - lastInput(t) >= AWAY;
   let start: number | null = null;
-  if (h.wire == "another" || h.ask == "the server refused a request" || away(0)) start = Math.max(0, delay);
+  if (h.wire == "another" || h.ask == "the server refused a request" || h.ask == "a file didn't load" || away(0))
+    start = Math.max(0, delay);
   else {
     const looks = [...(h.hides ? [HIDE_AT] : [])];
     for (let t = Math.max(30_000, delay); t <= MOMENT_WATCH_MS; t += 30_000) looks.push(t);
@@ -278,7 +286,10 @@ export async function momentDrive(h: Moment): Promise<ReturnType<typeof momentMo
     }
     await to(0);
     build = "22222222";
-    api.check(h.ask);
+    // (As the page meets it: its own request answered, a script that says a file didn't load.)
+    if (h.ask == "shown") api.check(h.ask);
+    else if (h.ask == "a file didn't load") api.missed("a chunk didn't load", "https://pages.example.com/_erga/chunk-11111111.js");
+    else await (env.win.fetch as typeof fetch)(h.ask == "a request failed" ? GONE : REFUSES);
     await env.flushMicrotasks(20);
     await env.advance(0);
     await env.flushMicrotasks(20);
@@ -783,6 +794,7 @@ export const momentFixed = named<Moment>("moment", [
   ["a-refused-request-goes-while-shown", WAITS, moment([], { wire: "same", ask: "the server refused a request" })],
   // (A deploy's restart: a request with no answer, or a 5xx, while the person is here. The release still waits.)
   ["a-server-gone-for-a-moment-waits-while-shown", HELD, moment([], { wire: "same", ask: "a request failed" })],
+  ["a-file-that-didnt-load-goes-while-shown", WAITS, moment([], { wire: "same", ask: "a file didn't load" })],
   ["a-release-the-code-can-work-with-goes-in-a-hidden-tab", WAITS, moment([at(-1000, "keydown")], { wire: "same", hidden: true })],
   ["waits-for-the-typing-to-end", WAITS, moment([at(-1000, "keydown")])],
   ["two-and-a-half-seconds-after-the-last-key", WAITS, moment([at(-2100, "keydown")])],
