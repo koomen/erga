@@ -4,7 +4,7 @@
 //   - client/common/edit-phase.ts
 //   - client/common/comment-box-state.ts
 //
-// Survivors (reload-state.ts, 2026-12-11): none; gaps.ts plants 87 faults and all 87 are caught.
+// Survivors (reload-state.ts, 2026-12-11): none; gaps.ts plants 82 faults and all 82 are caught.
 
 import { Arbitrary, Schema } from "effect";
 import {
@@ -244,7 +244,7 @@ defineOracle({
   law: {
     id: "reload-loop-guard",
     statement:
-      "reload-state allows at most MAX_RELOADS retries inside RELOAD_WINDOW_MS before stopping once and refusing further asks until reset; a reload for a new version of the page's files is no retry: it goes at once, also right after another reload, and only more than MAX_RENDERS (10) of them in a row, each within RELOAD_WINDOW_MS of the reload before with no input of the person between (a page that writes its own file as it loads), stop it; the person's input clears that count and never the retries; pageForNav follows navigation only while editing; every input of the person in the page, a key or an edit with no key (dictation, a paste from the menu), and their reading (a scroll, the wheel, a touch), holds a release's reload of the tab, and a focus does not.",
+      "reload-state allows at most MAX_RELOADS retries inside RELOAD_WINDOW_MS before stopping once and refusing further asks until reset; a reload for a new version of the page's files is no retry: it goes at once, also right after another reload, and only more than MAX_RENDERS (10) of them in a row, each within RELOAD_WINDOW_MS of the reload before with no input of the person between (a page that writes its own file as it loads), stop it; the person's input clears that count and never the retries, and a new version clears neither (a frame that asks again and for new versions in turn stops while the person types); pageForNav follows navigation only while editing; every input of the person in the page, a key or an edit with no key (dictation, a paste from the menu), and their reading (a scroll, the wheel, a touch), holds a release's reload of the tab, and a focus does not.",
     authority: "client/shell/reload-state.ts",
   },
   arbitrary: Arbitrary.schema(ReloadHistorySchema),
@@ -280,6 +280,26 @@ defineOracle({
         }),
       },
       {
+        // (Read from the code, 2026-12-11: a new version cleared the retries and the person's input the new versions,
+        // so a frame that asked for both in turn while the person typed reloaded for ever.)
+        name: "retries-and-news-in-turn-stop-while-the-person-types",
+        enters: ["counting", "stopped", "refused"],
+        build: (): ReloadHistory => ({
+          steps: [
+            { dt: 0, kind: "reload" },
+            { dt: 300, kind: "news" },
+            { dt: 0, kind: "activity" },
+            { dt: 300, kind: "reload" },
+            { dt: 300, kind: "news" },
+            { dt: 0, kind: "activity" },
+            { dt: 300, kind: "reload" },
+            { dt: 300, kind: "news" },
+          ],
+          navs: [{ editing: true, cur: "index.html", nav: "", def: "index.html" }],
+          acts: ["edit"],
+        }),
+      },
+      {
         name: "burst-stop-refuse-and-reset",
         enters: ["counting", "window-reset", "stopped", "refused", "reset"],
         build: (): ReloadHistory => ({
@@ -310,7 +330,7 @@ defineOracle({
     let lastAt = Number.NEGATIVE_INFINITY;
     let renders = 0;
     let now = 10_000;
-    const st = (): ReloadState => (phase === "idle" ? { phase, renders } : { phase, tries, lastAt, renders });
+    const st = (): ReloadState => ({ phase, tries, lastAt, renders });
     const trace: { state: ReloadState; effects: ReloadEffect[] }[] = [];
     for (const s of h.steps) {
       now += s.dt;
@@ -321,7 +341,8 @@ defineOracle({
       else {
         const quiet = now - lastAt >= 15_000;
         if (s.kind === "news") renders = quiet ? 1 : renders + 1;
-        tries = s.kind === "news" ? (renders > 10 ? 10 : 0) : quiet ? 1 : tries + 1;
+        if (quiet) tries = 0;
+        tries = s.kind === "news" ? (renders > 10 ? 10 : tries) : tries + 1;
         const loop = s.kind === "news" ? renders > 10 : tries > 2;
         if (loop && s.kind === "reload") tries = 2;
         phase = loop ? "stopped" : "counting";

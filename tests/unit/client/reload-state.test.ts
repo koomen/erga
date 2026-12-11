@@ -103,7 +103,7 @@ test("a reload for each new version of the page's files goes at once and is neve
   const news = (now: number): ReloadEvent => ({ type: "reload", now, news: true });
   const r = run({ type: "reload", now: t0, news: false }, news(t0 + 300), news(t0 + 600), news(t0 + 900), news(t0 + 1200));
   expect(r.effects).toEqual(["reload", "reload", "reload", "reload", "reload"]);
-  expect(r.state).toEqual({ phase: "counting", tries: 0, lastAt: t0 + 1200, renders: 4 });
+  expect(r.state).toEqual({ phase: "counting", tries: 1, lastAt: t0 + 1200, renders: 4 });
   // (After one, a page made from the text that still doesn't match: the retries of a burst.)
   const after = run(
     news(t0),
@@ -140,4 +140,24 @@ test("the person's input clears the count of new versions, not the retries: a pa
     { type: "reload", now: 2000, news: false }
   );
   expect(r.effects).toEqual(["reload", "reload", "stop"]);
+});
+
+test("a frame that asks again and for new versions in turn, with the person's input between, stops as a loop", () => {
+  // (Read from the code, 2026-12-11: a new version cleared the retries, and the person's input the new versions, so
+  // the two in turn reloaded the page for ever while the person typed.)
+  const news = (now: number): ReloadEvent => ({ type: "reload", now, news: true });
+  const retry = (now: number): ReloadEvent => ({ type: "reload", now, news: false });
+  const r = run(retry(1000), news(1300), { type: "activity" }, retry(1600), news(1900), { type: "activity" }, retry(2200), news(2500));
+  expect(r.effects).toEqual(["reload", "reload", "reload", "reload", "stop", "refuse"]);
+});
+
+test("a retry between new versions doesn't start their count again: a page that writes its own file stops all the same", () => {
+  const news = (now: number): ReloadEvent => ({ type: "reload", now, news: true });
+  const steps: ReloadEvent[] = [];
+  for (let i = 0; i < 11; i++) {
+    steps.push(news(1000 + i * 600));
+    if (i == 5) steps.push({ type: "reload", now: 1300 + i * 600, news: false });
+  }
+  const r = run(...steps);
+  expect(r.effects).toEqual([...Array(11).fill("reload"), "stop"]);
 });
