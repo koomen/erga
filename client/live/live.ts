@@ -401,10 +401,10 @@ export function mountLive(restore: () => Saved | null = restored): void {
     // them (one that doesn't come is truly missing: loading again would not bring it).
     if (changed.every((n) => n == "style.css") && misses.length && misses.every((m) => now() - m.at >= ms(MISS_MS))) {
       if ((await Promise.all(misses.map((m) => comes(m.url)))).every(Boolean)) {
-        // (The misses stay until the page goes: a page with one is broken, and loads again at the next quiet moment.)
-        // (Nothing else: a new stylesheet in place would only change the look of a page about to go.)
+        // (A page with a miss is broken: it loads again at the next quiet moment, as for a release it can't talk to.
+        // Nothing else: a new stylesheet in place would only change the look of a page about to go.)
         console.info("erga: an editor file that didn't load comes now: this page reloads at the next quiet moment");
-        reloadSoon();
+        reloadGo({ type: "stale", delay: loopDelay(), urgent: true, ...away() });
         return;
       }
     }

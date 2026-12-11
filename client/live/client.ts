@@ -58,6 +58,15 @@ export function live(fn: (l: Live) => void): void {
   else (window.ergaLiveQueue ??= []).push(fn);
 }
 
+/**
+ * A script of Erga's that an `import()` couldn't load (`e`, its error): a missed file, at the address the error names
+ * (Chrome's and Firefox's say it); else, as any failed request, the server is asked.
+ */
+export function importMissed(why: string, e: unknown): void {
+  const url = /https?:\/\/\S+/.exec(e instanceof Error ? e.message : String(e))?.[0];
+  live((l) => (url ? l.missed(why, url) : l.check("a request failed")));
+}
+
 /** The delay before attempt `n` (from 0) to reconnect: 0.5 s, doubling to 10 s, with jitter, so a restarted server isn't hit by every tab at once. */
 export const backoff = (n: number) => ms(Math.min(10_000, 500 * 2 ** n) * (0.75 + Math.random() * 0.5));
 
