@@ -10,7 +10,7 @@ import { ErgaDaemon } from "../../../bridge/core/daemon.ts";
 import { eventLogPath } from "../../../bridge/core/daemon-io.ts";
 import { PROBLEMS_FILE } from "../../../bridge/core/problems.ts";
 import { writePinnedOrigin } from "../../../bridge/core/updater.ts";
-import { managedBaseDir } from "../../../bridge/core/yjs-sync.ts";
+import { managedBaseDir } from "../../../bridge/core/doc-paths.ts";
 import { withSpawnStub } from "./daemon-io-checks.ts";
 import {
   createStubDriver,

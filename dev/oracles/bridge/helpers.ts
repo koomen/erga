@@ -267,6 +267,8 @@ export async function withVirtualWebSocket<T>(
 }
 
 const sha1Short = (bytes: Uint8Array) => createHash("sha1").update(bytes).digest("hex").slice(0, 16);
+/** A blob's name in Erga's blob store, and its hash in the document (room.ts, putBlob): its sha-256. */
+export const sha256Hex = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 
 /** In-memory Erga document room supporting GET /api/start, /api/files/*, and WS /api/room. */
 export class VirtualYjsRoom {
@@ -328,7 +330,8 @@ export class VirtualYjsRoom {
   setAsset(path: string, bytes: Uint8Array): void {
     this.binaryFiles.set(path, bytes.slice());
     this.doc.transact(() => {
-      assets(this.doc).set(path, sha1Short(bytes));
+      // (As Erga keeps it: a blob by its sha-256 when the document has a blob store, else the room's short digest.)
+      assets(this.doc).set(path, this.blobs ? sha256Hex(bytes) : sha1Short(bytes));
     }, "server");
   }
 
@@ -413,7 +416,7 @@ export class VirtualYjsRoom {
           this.doc.transact(() => files(this.doc).delete(rel), "server");
           this.setAsset(rel, bytes);
         }
-        return new Response("ok", { status: 200 });
+        return Response.json({ ok: true, path: rel, ...(assets(this.doc).has(rel) ? { hash: assets(this.doc).get(rel) } : {}) });
       }
       if (method == "DELETE") {
         const status = this.deleteStatus;

@@ -41,7 +41,8 @@
 import { Arbitrary, Schema } from "effect";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { managedBaseDir, managedDocDir, stamp, YjsDiskSync, type SyncProblem } from "../../../bridge/core/yjs-sync.ts";
+import { stamp, YjsDiskSync, type SyncProblem } from "../../../bridge/core/yjs-sync.ts";
+import { managedBaseDir, managedDocDir } from "../../../bridge/core/doc-paths.ts";
 import { assets, folders, TEXT_MAX } from "../../../document/model/content.ts";
 import { defineOracle, differs, pass, scheduleFrom } from "../index.ts";
 import { pumpUnsynced, runSyncDiskAndAdoptChecks } from "./bridge-sync-disk-checks.ts";
@@ -153,7 +154,7 @@ type SyncScenario = typeof SyncScenarioSchema.Type;
 
 defineOracle({
   id: "bridge-sync-files-and-boundaries",
-  owns: ["bridge/core/yjs-sync.ts"],
+  owns: ["bridge/core/yjs-sync.ts", "bridge/core/folder-files.ts"],
   law: {
     id: "bridge.sync.files_and_boundaries",
     statement:

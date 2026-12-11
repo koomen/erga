@@ -9,7 +9,8 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, typ
 import { join } from "node:path";
 import { ErgaDaemon } from "../../../bridge/core/daemon.ts";
 import { eventLogPath } from "../../../bridge/core/daemon-io.ts";
-import { managedBaseDir, YjsDiskSync, type SyncProblem } from "../../../bridge/core/yjs-sync.ts";
+import { YjsDiskSync, type SyncProblem } from "../../../bridge/core/yjs-sync.ts";
+import { managedBaseDir } from "../../../bridge/core/doc-paths.ts";
 import { type AgentDriver, type AgentHandle, DriverEvents } from "../../../bridge/drivers/stdio.ts";
 import { ergaWith } from "../../helpers/erga-doc.ts";
 import { until } from "../../helpers/until.ts";

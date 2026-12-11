@@ -82,7 +82,8 @@ import type {
   UnmountResult,
 } from "./daemon-types.ts";
 import { retryStep, type Failing, type RetryEvent } from "./mount-retry.ts";
-import { managedBaseDir, managedDocDir, stamp, YjsDiskSync, type SyncProblem } from "./yjs-sync.ts";
+import { stamp, YjsDiskSync, type SyncProblem } from "./yjs-sync.ts";
+import { managedBaseDir, managedDocDir } from "./doc-paths.ts";
 
 const CLIENT_NAME = "Erga Bridge";
 

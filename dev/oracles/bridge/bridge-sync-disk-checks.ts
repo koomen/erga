@@ -3,13 +3,15 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as Y from "yjs";
-import { managedBaseDir, managedDocDir, YjsDiskSync, type SyncProblem } from "../../../bridge/core/yjs-sync.ts";
+import { YjsDiskSync, type SyncProblem } from "../../../bridge/core/yjs-sync.ts";
+import { managedBaseDir, managedDocDir } from "../../../bridge/core/doc-paths.ts";
 import { encodeStart } from "../../../contracts/room/socket.ts";
 import { assets, files, folders, TEXT_MAX } from "../../../document/model/content.ts";
 import { settleTurns, waitFsHops, withControlledIntervals } from "./bridge-sync-net-checks.ts";
 import {
   createVirtualWatcher,
   flushTurns,
+  sha256Hex,
   VirtualYjsRoom,
   withControlledTimers,
   withFetchStub,
@@ -679,6 +681,9 @@ export async function runSyncDiskAndAdoptChecks(): Promise<void> {
     room.setAsset("match-their.bin", matchTheirBytes);
     room.setAsset("conflict.bin", conflictRemoteBytes);
     room.setAsset("clash.md", new Uint8Array([1, 2, 0, 3]));
+    // Changed offline; the document's is as at the last sync by its blob hash (assets-doc.json).
+    const offlineWas = new Uint8Array([5, 6, 7, 8]);
+    room.setAsset("offline.bin", offlineWas);
     room.setText("big.md", `${"a".repeat(520 * 1024)}\nremote-end`);
     room.setText("same-theirs.md", "identical-to-remote");
     room.setText("same-base.md", "remote-updated");
@@ -695,8 +700,10 @@ export async function runSyncDiskAndAdoptChecks(): Promise<void> {
         "match-their.bin": "0000000000000000",
         "conflict.bin": "1111111111111111",
         "stale.bin": "2222222222222222",
+        "offline.bin": sha1_16(offlineWas),
       })
     );
+    writeFileSync(join(base, "assets-doc.json"), JSON.stringify({ "offline.bin": sha256Hex(offlineWas) }));
     writeFileSync(join(base, "text", "big.md"), `${"a".repeat(520 * 1024)}\n`);
     writeFileSync(join(base, "text", "same-base.md"), "old-base");
     writeFileSync(join(base, "text", "drop-mount.html"), '<div class="old">a</div>\n<p>aaa bbb</p>');
@@ -706,6 +713,7 @@ export async function runSyncDiskAndAdoptChecks(): Promise<void> {
     writeFileSync(join(dir, "same.bin"), sameBaseBytes);
     writeFileSync(join(dir, "match-their.bin"), matchTheirBytes);
     writeFileSync(join(dir, "conflict.bin"), conflictLocalBytes);
+    writeFileSync(join(dir, "offline.bin"), new Uint8Array([5, 6, 7, 9]));
     writeFileSync(join(dir, "clash.md"), "local text vs remote binary");
     writeFileSync(join(dir, "big.md"), `local-start\n${"a".repeat(520 * 1024)}\n`);
     writeFileSync(join(dir, "same-theirs.md"), "identical-to-remote");
@@ -740,8 +748,16 @@ export async function runSyncDiskAndAdoptChecks(): Promise<void> {
             await settleTurns(sync.start(), "adopt edges start");
             await flushTurns(4);
             assert(
-              putPaths.length === 1 && putPaths[0]!.endsWith("/api/files/text-in-bin.bin") && !files(room.doc).has("text-in-bin.bin"),
-              `only text-in-bin.bin uploaded as binary; got puts=${JSON.stringify(putPaths)}`
+              putPaths.length === 2 &&
+                putPaths.some((u) => u.endsWith("/api/files/text-in-bin.bin")) &&
+                !files(room.doc).has("text-in-bin.bin"),
+              `puts=${JSON.stringify(putPaths)}`
+            );
+            assert(
+              sync.merged.includes("offline.bin") &&
+                !sync.kept.some((k) => k.startsWith("offline.bin")) &&
+                room.binaryFiles.get("offline.bin")?.[3] === 9,
+              "offline.bin uploaded, not kept aside"
             );
             assert(!getPaths.some((u) => u.endsWith("/doc/match-their.bin")), "match-their.bin skips GET download via assetHashes hit");
             assert(
