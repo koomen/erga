@@ -12,9 +12,9 @@ import { mountPageFrame } from "./page-frame";
 import { pageForNav } from "./reload-state";
 import { mountCommentBox } from "../common/comment-box";
 import { isMac, type Keys } from "../../shared/browser/app-keys";
-import { describeProblem } from "./problems";
+import { describeProblem, ergaFileMissed } from "./problems";
 import { mountProblemHold } from "./problem-hold";
-import { normalizePageProblem, releaseFile } from "../../shared/browser/page-problems";
+import { normalizePageProblem } from "../../shared/browser/page-problems";
 import { colorFor, type Author } from "../../shared/author";
 import { isPage, pageUrl, resolvePage } from "../../document/model/pages";
 import { live } from "../live/client";
@@ -377,12 +377,7 @@ const TITLE_NOT_SAVED = {
         if (comes == "no") say();
         else if (comes == "maybe") window.setTimeout(() => shell.uploads.awaits(path) == "maybe" && say(), ms(3000));
       };
-      // One of Erga's release files didn't load: Erga's problem, never the page's (no alert, no agent to fix it). The tab
-      // asks the server, and loads again for another release, or on its own release once the file comes (live.ts);
-      // offline (no answer), nothing happens.
-      const erga = raw.kind == "resource" ? releaseFile(raw.url, pagesOrigin, base) : null;
-      if (erga) return live((l) => l.missed(`the page's editor file ${erga} didn't load`, erga));
-      show();
+      if (!ergaFileMissed(raw, base, pagesOrigin)) show();
     },
     onSave: edits("page"),
     onAlert: (event) => shell.alerts.fromPage(event),

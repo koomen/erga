@@ -2,6 +2,19 @@
 // watch, page-runtime/inline/page-problems.ts, tells the viewer each), in words: each is an alert (shared/browser/alerts.ts).
 
 import { fileKind, releaseFile } from "../../shared/browser/page-problems";
+import { live } from "../live/client";
+
+/**
+ * One of Erga's release files didn't load, the page says (`raw`, in its folder `base`): Erga's problem, never the
+ * page's (no alert, no agent to fix it). live.ts hears of the file on the tab's pages origin (`pagesOrigin`), whatever
+ * folder the page names, and asks for it itself (pageMissed): the page's word alone never reloads the tab
+ * (oracle-layout, 2026-12-11). True when it was one.
+ */
+export function ergaFileMissed(raw: RawProblem, base: string, pagesOrigin: string): boolean {
+  const erga = raw.kind == "resource" ? releaseFile(raw.url, pagesOrigin, base) : null;
+  if (erga) live((l) => l.pageMissed(`the page's editor file ${erga} didn't load`, erga));
+  return !!erga;
+}
 
 /** Something wrong with the document that the user can see, and how the agent could fix it. */
 export interface PageProblem {

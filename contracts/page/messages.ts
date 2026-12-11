@@ -210,8 +210,9 @@ export function decodePageKeys(sent: unknown): PageKeys | null {
 /** Decodes an untrusted `erga-problem` payload, or null. */
 export function decodePageProblem(m: Record<string, unknown>): { problem: PageProblem; base: string } | null {
   // (The page's folder, on the pages origin: a path, never an address of its own. "0/", ".evil.example/" or
-  // "//evil.example/" after the origin would name another server: oracle-layout, 2026-12-11.)
-  if (!isObj(m.problem) || typeof m.base != "string" || !/^\/(?![/\\])/.test(m.base)) return null;
+  // "//evil.example/" after the origin would name another server: oracle-layout, 2026-12-11. No control characters: the
+  // address parser drops a tab or a newline, and "/<tab>/evil.example/" is "//evil.example/".)
+  if (!isObj(m.problem) || typeof m.base != "string" || !/^\/(?![/\\])[^\x00-\x1f\x7f]*$/.test(m.base)) return null;
   const p = m.problem;
   const base = m.base.slice(0, 2000);
   if (p.kind == "resource") {

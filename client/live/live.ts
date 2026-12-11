@@ -41,6 +41,9 @@
 // now, the page reloads at a quiet moment, as for a release (a page whose
 // script didn't load never runs it). A file of Erga's is no problem of the
 // page's: nothing shows. Offline nothing answers, and the page stays as it is.
+// The page in the frame may say so too, and its word is no proof (a
+// document's own script can say it of any file): the tab asks for the file
+// itself (`pageMissed`), and only a file it doesn't find is a miss.
 
 import { RESTORE_KEY, restored, type Saved } from "./restore";
 import type { ConnectionState, Live } from "./client";
@@ -157,6 +160,9 @@ export function mountLive(restore: () => Saved | null = restored): void {
       misses.push({ at: now(), url });
       check("a request failed");
       for (const t of [MISS_MS, 60_000]) window.setTimeout(() => check("later"), ms(t));
+    },
+    pageMissed(why, url) {
+      void comes(url).then((there) => (there ? check("a request failed") : api.missed(why, url)));
     },
     signedOut(fn) {
       if (out) fn();

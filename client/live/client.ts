@@ -38,6 +38,14 @@ export interface Live {
    */
   missed(why: string, url: string): void;
   /**
+   * The page says that one of the editor's files (at `url`) didn't load in it: true or not, as a document's own script
+   * can say it of any file (as it could ask for it itself). The tab asks for the file: if it doesn't come, that is a miss the tab saw
+   * (`missed`); if it comes, the page's word only asks the server, as a failed request does, and never reloads the tab
+   * on its own release (oracle-layout, 2026-12-11: a document's script said so of a present file after each load, and
+   * every reader's tab loaded again, and again).
+   */
+  pageMissed(why: string, url: string): void;
+  /**
    * `fn` runs when the server says that this browser is signed out (a 401 to a page made for someone signed in), one
    * time; at once if it said so before. From then on the page says "Sign in", and nothing asks the server again by
    * itself: each owner of a loop stops it here.

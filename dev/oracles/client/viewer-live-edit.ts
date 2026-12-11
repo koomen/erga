@@ -13,6 +13,9 @@
 //   - `?? ""` after the erga-pages meta (1): the document's page always has that meta (server/documents/view.ts).
 //   - `if (!pill) return` (1): the first change makes the pill, and no timer runs before a change.
 //   - `text ?? ""` (1): a browser shows a textContent of null as "", and the pill is hidden then.
+//   - (by hand, oracle-layout 2026-12-11) the pages origin joined to the page's folder as releaseFile's origin: the folder
+//     that comes here is a path ("/…", no control character: decodePageProblem refuses any other), so the origin of
+//     the two joined is the pages origin all the same. tests/unit/client/problems.test.ts holds the other three callers.
 //   - `typeof e.data != "string"` (1): JSON.parse of what is no text fails, and the catch below drops it.
 //   - `if (want == active) return` (1): a start of a socket that runs, or a stop of one that is stopped, does nothing
 //     (shared/socket-phase.ts).
@@ -195,6 +198,7 @@ defineOracle({
     const k = h.kind;
     const paused = k == "commenting-pauses-live";
     const ended = k == "close-4404-deleted" || k == "close-4403-unshared";
+    const noisy = !paused && (h.queueProblemOffline || (!ended && k != "edit-race-while-patch-in-flight"));
     const patchAndCss = k == "patch-html-and-css-ok" || k == "patch-html-ok-css-unused" || k == "patch-html-ok-css-reload";
     return {
       // The watch socket: one as the page opens, one more when the editor closes again. None for a commenter.
@@ -252,7 +256,10 @@ defineOracle({
       endedNote:
         k == "close-4404-deleted" ? DELETED_NOTE : k == "close-4403-unshared" ? "This document is no longer shared with you." : null,
       socketStoppedOnEdit: true,
-      offOrigin: [],
+      // The page's word that one of Erga's files didn't load (see the drive's noise) is only that, of the file on the pages
+      // origin, at the page's folder; one whose folder names another server is nothing.
+      liveSaid: noisy ? ["pageMissed"] : [],
+      liveMissed: noisy ? [`${PAGES}_erga/frame-aaaa1111.js`] : [],
     };
   },
   targets: [
@@ -324,6 +331,14 @@ defineOracle({
             // tab is told of a file on the pages origin, or nothing (oracle-layout, 2026-12-11).
             for (const base of [".evil.example/", "@evil.example/", "0/", "//evil.example/"])
               env.dispatchPageMessage({ type: "erga-problem", base, problem: { kind: "resource", tag: "script", url: "_erga/x.js" } });
+            // The page says one of Erga's files didn't load in it: true or not (a document's own script can say it),
+            // it is the page's word (pageMissed: the tab asks for the file itself), never a miss the tab saw (missed),
+            // which would reload the page of a file that is there.
+            env.dispatchPageMessage({
+              type: "erga-problem",
+              base: "/d/",
+              problem: { kind: "resource", tag: "script", url: "../_erga/frame-aaaa1111.js" },
+            });
             env.dispatchPageMessage({ type: "erga-unknown" });
           };
           const problemsSent = (from: number) =>
@@ -514,7 +529,8 @@ defineOracle({
             clearedDocCache: env.clearedDocCache,
             endedNote: goneConn?.note ?? null,
             socketStoppedOnEdit,
-            offOrigin: env.liveMissed.filter((u) => new URL(u).origin != new URL(PAGES).origin),
+            liveMissed: [...new Set(env.liveMissed)],
+            liveSaid: [...new Set(env.liveSaid)],
           });
         } finally {
           env.teardown();

@@ -135,11 +135,11 @@ export function viewerLive(base: string): void {
     }
     if (m.type == "erga-problem" && !editing()) {
       const pagesUrl = document.querySelector<HTMLMetaElement>('meta[name="erga-pages"]')?.content ?? "";
-      // One of Erga's release files didn't load (the editor's, into the page): Erga's, never reported as the page's. The
-      // tab asks the server, and loads again once a release or the file comes (as main.ts does).
+      // One of Erga's release files didn't load (the editor's, into the page), the page says: Erga's, never reported as the
+      // page's. The tab asks for the file itself: the page's word alone never reloads it (live.ts's pageMissed).
       const p = m.problem;
       const erga = p.kind == "resource" ? releaseFile(p.url, new URL(pagesUrl, location.href).origin, m.base) : null;
-      if (erga) return live((l) => l.missed(`the page's editor file ${erga} didn't load`, erga));
+      if (erga) return live((l) => l.pageMissed(`the page's editor file ${erga} didn't load`, erga));
       const norm = normalizePageProblem(m.problem, m.base, pagesUrl, currentPage(), OWN);
       if (!norm) return;
       const frame = JSON.stringify({ type: "problem", ...norm });

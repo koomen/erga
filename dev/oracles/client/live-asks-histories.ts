@@ -80,6 +80,12 @@ export const AsksSchema = Schema.Struct({
     }),
     /** A script says that one of the editor's files didn't load in the page. */
     Schema.Struct({ what: Schema.Literal("missed") }),
+    /**
+     * The page says that one of the editor's files didn't load in it (`pageMissed`): true or not, a document's own
+     * script can say it, as each load of the page would. `there`: the file is there when the tab asks for it itself;
+     * else it isn't, at that ask (then as `file` says).
+     */
+    Schema.Struct({ what: Schema.Literal("page"), there: Schema.Boolean }),
     Schema.Struct({
       what: Schema.Literal("request"),
       to: Schema.Literals(["api", "page", "elsewhere"]),
@@ -108,8 +114,15 @@ const newFrom = (h: Asks) => (h.answers == "old first" ? reasonAt(h) + ROLLS_OUT
  * page's own release, 10 s or more after the miss, has it ask for the file again, and reload when it comes (Pete's,
  * 2026-12-11: a chunk that the old version, still answering as a release rolled out, didn't have), once every file
  * that didn't load comes. A file the server truly lacks, or an ask with no answer, reloads nothing (loading again would
- * not bring it). The file is asked for without the person's cookies, ever (an Erga file is anyone's).
+ * not bring it). The file is asked for without the person's cookies, ever (an Erga file is anyone's). The page's word
+ * that a file didn't load is a request that failed, each time: it reloads for another release only, never for its own
+ * (oracle-layout, 2026-12-11: a document's script said so of a present file, and every reader's tab reloaded, again
+ * and again). The tab asks for that file itself: when it isn't there, the page's word is a miss as a script of Erga's
+ * says it.
  */
+/** A file that didn't load, as the tab saw it: told so by a script of Erga's, or by the page, when the tab's own ask fails. */
+const missedOf = (by: Asks["by"]) => by.what == "missed" || (by.what == "page" && !by.there);
+
 export function asksModel(h: Asks) {
   const at = reasonAt(h);
   const asks: { at: number; strong: boolean }[] = [];
@@ -119,11 +132,13 @@ export function asksModel(h: Asks) {
   if (by.what == "poll") for (let t = at; t <= at + WATCH_MS; t += pollMs(h)) asks.push({ at: t, strong: false });
   else if (by.what == "shown") {
     if (by.hiddenMs > 30_000) asks.push({ at, strong: false });
-  } else if (by.what == "missed" || by.what == "connection") {
-    if (by.what == "missed" || (by.was == "down" && by.now == "up"))
+  } else if (by.what == "page" && by.there) {
+    asks.push({ at, strong: true });
+  } else if (by.what == "missed" || by.what == "page" || by.what == "connection") {
+    if (missedOf(by) || (by.what == "connection" && by.was == "down" && by.now == "up"))
       asks.push({ at, strong: true }, { at: at + 10_000, strong: false }, { at: at + 60_000, strong: false });
     // (A second file that didn't load asks once more, as strongly.)
-    if (by.what == "missed" && h.file == "one of two comes") asks.push({ at, strong: true });
+    if (missedOf(by) && h.file == "one of two comes") asks.push({ at, strong: true });
   } else {
     const failed =
       typeof by.answer == "number"
@@ -151,7 +166,7 @@ export function asksModel(h: Asks) {
       if (isNew && h.changed.page) stale.push("page");
     }
     seen = version;
-    const comes = by.what == "missed" && h.file == "comes" && stale.every((n) => n == "style.css") && a.at - at >= MISS_MS;
+    const comes = missedOf(by) && h.file == "comes" && stale.every((n) => n == "style.css") && a.at - at >= MISS_MS;
     if (comes) {
       reloads = 1;
       break;
@@ -198,6 +213,10 @@ export async function asksDrive(h: Asks): Promise<ReturnType<typeof asksModel>> 
   let pageAsks = 0;
   let heard = 0;
   let cookies = 0;
+  /** The files that didn't load that the tab asked for. */
+  const fileAsked = new Set<string>();
+  /** The browser's copy of each file's first answer: what an ask that doesn't go past it (`cache: "reload"`) gets. */
+  const kept = new Map<string, number>();
   const answer = by.what == "request" && typeof by.answer == "number" ? new Response("", { status: by.answer }) : null;
   const failure = by.what == "request" && typeof by.answer == "string" ? Object.assign(new Error("no answer"), { name: by.answer }) : null;
   return await withLiveEnv(
@@ -225,10 +244,18 @@ export async function asksDrive(h: Asks): Promise<ReturnType<typeof asksModel>> 
           return new Response("", { headers: { "x-erga-build": isNew && h.changed.page ? "build-2" : "build-1" } });
         }
         if (String(input) == MISSED || String(input) == MISSED_TOO) {
+          const first = !fileAsked.has(String(input));
+          fileAsked.add(String(input));
           // (The file is asked for as anyone would: never with the person's cookies.)
           if (init?.credentials != "omit") cookies++;
-          if (h.file == "no answer") throw new TypeError("Failed to fetch");
-          return new Response("", { status: String(input) == MISSED && h.file != "gone" ? 200 : 404 });
+          const was = kept.get(String(input));
+          if (was != null && init?.cache != "reload") return new Response("", { status: was });
+          if (h.file == "no answer" && !(by.what == "page" && (by.there || first))) throw new TypeError("Failed to fetch");
+          // (The page said it didn't load: the tab's own first ask doesn't find it either, unless it's there.)
+          const status =
+            by.what == "page" && (by.there || first) ? (by.there ? 200 : 404) : String(input) == MISSED && h.file != "gone" ? 200 : 404;
+          kept.set(String(input), status);
+          return new Response("", { status });
         }
         if (failure) throw failure;
         return answer!;
@@ -280,6 +307,11 @@ export async function asksDrive(h: Asks): Promise<ReturnType<typeof asksModel>> 
         before = asks;
         api.missed("an editor file didn't load", MISSED);
         if (h.file == "one of two comes") api.missed("another editor file didn't load", MISSED_TOO);
+      } else if (by.what == "page") {
+        await to(at);
+        before = asks;
+        api.pageMissed("the page's editor file didn't load", MISSED);
+        if (!by.there && h.file == "one of two comes") api.pageMissed("another of the page's editor files didn't load", MISSED_TOO);
       } else {
         await to(at);
         before = asks;
@@ -521,6 +553,20 @@ export const asksFixed = named<Asks>("asks", [
     asks({ what: "missed" }, { frame: true }, { answers: "old first" }),
   ],
   ["an-editor-file-missed-in-a-new-release", RELOADS, asks({ what: "missed" }, { main: true })],
+  // (oracle-layout, 2026-12-11: a document's own script said, after each load, that a present file of Erga's didn't
+  // load, and every reader's tab loaded again, 10 s later, then 20, 40, 80 s…: to the owner, a signed-in reader, and
+  // one by a share link, signed in or not. A load that doesn't reload for it ends the loop.)
+  ["the-page-says-a-present-editor-file-didnt-load-reloads-nothing", [], asks({ what: "page", there: true }, { version: false })],
+  [
+    "the-page-says-a-present-editor-file-didnt-load-to-a-reader-signed-out-reloads-nothing",
+    [],
+    asks({ what: "page", there: true }, { version: false }, { signedIn: false, meta: false }),
+  ],
+  ["the-page-says-a-present-file-didnt-load-in-a-new-release", RELOADS, asks({ what: "page", there: true }, { main: true })],
+  // (Pete's chunk of 2026-12-11, as the page says it: the tab's own ask doesn't find it either, and once it comes, the
+  // tab loads again.)
+  ["the-page-says-a-missing-file-didnt-load-reloads-once-it-comes", RELOADS, asks({ what: "page", there: false }, { version: false })],
+  ["the-page-says-a-file-the-server-lacks-didnt-load-reloads-nothing", [], asks({ what: "page", there: false }, {}, { file: "gone" })],
   ["a-connection-back-up-asks-again-later", RELOADS, asks(down("down", "up"), { main: true }, { answers: "old first" })],
   ["a-connection-back-up-asks-for-the-page-too", RELOADS, asks(down("down", "up"), { page: true, version: false })],
   ["a-connection-back-up-to-a-server-that-fails", [], asks(down("down", "up"), { main: true }, { answers: "error" })],

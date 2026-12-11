@@ -22,6 +22,8 @@ export const RELOADS_AT = "erga:live:reloads";
 export const GONE = "/api/gone";
 export const SILENT = "/api/silent";
 export const REFUSES = "/api/refuses";
+/** A file of Erga's that is there (the page may say it didn't load). */
+export const THERE = "https://pages.example.com/_erga/chunk-22222222.js";
 /** The page learns that its code is stale this long after it loaded. */
 export const STALE_AT = 5000;
 
@@ -53,11 +55,13 @@ export const withPage = <T>(
             ? Promise.reject(new TypeError("Failed to fetch"))
             : String(input) == REFUSES
               ? new Response("", { status: 404 })
-              : jsonRes({
-                  version: "v1",
-                  wire: (opts.wire ?? "another") == "same" ? WIRE : WIRE + 1,
-                  files: { "main.js": `/_erga/main-${opts.build()}.js` },
-                }),
+              : String(input) == THERE
+                ? new Response("", { status: 200 })
+                : jsonRes({
+                    version: "v1",
+                    wire: (opts.wire ?? "another") == "same" ? WIRE : WIRE + 1,
+                    files: { "main.js": `/_erga/main-${opts.build()}.js` },
+                  }),
     },
     async (env) => {
       const script = env.doc.createElement("script");

@@ -2,7 +2,7 @@
 // (page-runtime/inline/page-problems.ts): an error thrown in Erga's own code is not the page's problem.
 
 import { expect, test } from "bun:test";
-import { describeProblem, isOwnError } from "../../../client/shell/problems";
+import { describeProblem, ergaFileMissed, isOwnError } from "../../../client/shell/problems";
 import { mountProblemHold } from "../../../client/shell/problem-hold";
 import { normalizePageProblem, releaseFile } from "../../../shared/browser/page-problems";
 import type { Raise } from "../../../shared/browser/alerts";
@@ -138,4 +138,57 @@ test("a file of Erga's release is on the pages origin, whatever folder the page 
     }
   expect(releaseFile("/_erga/x.js", ORIGIN, "0/")).toBe(`${ORIGIN}/_erga/x.js`);
   expect(releaseFile("https://evil.example/_erga/x.js", ORIGIN, "/")).toBeNull();
+});
+
+// The editor's side of it (main.ts's onProblem): live.ts hears of a file of Erga's on the pages origin only, whatever
+// folder the page names, and only as the page's word (pageMissed: the tab asks for the file itself, and a present file
+// never reloads it), never as a miss the tab saw.
+test("the page's word that a file of Erga's didn't load: live.ts hears of the file on the pages origin, as the page's word", () => {
+  const told: string[] = [];
+  const g = globalThis as { window?: unknown };
+  const was = g.window;
+  g.window = {
+    ergaLive: {
+      pageMissed: (_: string, url: string) => told.push(`page ${url}`),
+      missed: (_: string, url: string) => told.push(`missed ${url}`),
+    },
+  };
+  try {
+    for (const base of [".evil.example/", "@evil.example/", "0/", "//evil.example/", "/\\evil.example/", "https://evil.example/", ""])
+      for (const url of ["/_erga/x.js", "_erga/x.js", "../_erga/x.js"])
+        ergaFileMissed({ kind: "resource", tag: "script", url }, base, ORIGIN);
+    expect(told.filter((t) => !t.startsWith(`page ${ORIGIN}/`))).toEqual([]);
+    told.length = 0;
+    expect(ergaFileMissed({ kind: "resource", tag: "script", url: "../../_erga/chunk-76kp15ar.js" }, BASE, ORIGIN)).toBe(true);
+    expect(ergaFileMissed({ kind: "resource", tag: "img", url: "pic.png" }, BASE, ORIGIN)).toBe(false);
+    expect(ergaFileMissed({ kind: "script", message: "x", file: `${ORIGIN}/_erga/x.js`, line: 1 }, BASE, ORIGIN)).toBe(false);
+    expect(told).toEqual([`page ${ORIGIN}/_erga/chunk-76kp15ar.js`]);
+  } finally {
+    g.window = was;
+  }
+});
+
+// Each caller gives releaseFile the pages origin alone, and the page's folder apart (oracle-layout's survivors,
+// 2026-12-11): a file of Erga's at its full address is Erga's in any folder, also one that would name another server
+// after the origin; and a name in the page's folder is in that folder, never at the origin's root.
+test("a file of Erga's is resolved at the page's folder on the pages origin, never at the origin joined to the folder", () => {
+  const erga = `${ORIGIN}/_erga/x.js`;
+  for (const base of ["0/", ".evil.example/"]) {
+    expect(releaseFile(erga, ORIGIN, base)).toBe(erga);
+    expect(describeProblem({ kind: "resource", tag: "script", url: erga }, base, ORIGIN)).toBeNull();
+    expect(normalizePageProblem({ kind: "resource", tag: "script", url: erga }, base, `${ORIGIN}${BASE}`, "index.html", OWN)).toBeNull();
+  }
+  expect(releaseFile("_erga/x.js", ORIGIN, "/t/")).toBeNull();
+  expect(releaseFile("../_erga/x.js", ORIGIN, "/t/")).toBe(erga);
+  const told: string[] = [];
+  const g = globalThis as { window?: unknown };
+  const was = g.window;
+  g.window = { ergaLive: { pageMissed: (_: string, url: string) => told.push(url) } };
+  try {
+    expect(ergaFileMissed({ kind: "resource", tag: "script", url: erga }, "0/", ORIGIN)).toBe(true);
+    expect(ergaFileMissed({ kind: "resource", tag: "script", url: "_erga/x.js" }, "/t/", ORIGIN)).toBe(false);
+    expect(told).toEqual([erga]);
+  } finally {
+    g.window = was;
+  }
 });

@@ -86,6 +86,13 @@ test("decodeFromPage: validates editor messages (problem, save, key, pointer, ac
     problem: { kind: "script", message: "Boom", file: "app.js", line: 12, stack: "trace" },
   });
   expect(decodeFromPage({ type: "erga-problem", base: "/", problem: { kind: "resource", tag: "", url: "x" } })).toBeNull();
+  // The page's folder is a path, with no control character the address parser would drop ("/<tab>/evil.example/" is
+  // "//evil.example/").
+  for (const base of ["/\t/evil.example/", "/\n/evil.example/", "/d\x00/", "/d/\x7f", "0/", "//evil.example/"])
+    expect(decodeFromPage({ type: "erga-problem", base, problem: { kind: "resource", tag: "script", url: "/_erga/x.js" } })).toBeNull();
+  expect(
+    decodeFromPage({ type: "erga-problem", base: "/d/ é/", problem: { kind: "resource", tag: "script", url: "/_erga/x.js" } })?.type
+  ).toBe("erga-problem");
 
   expect(decodeFromPage({ type: "erga-save", at: "saving" })).toEqual({ type: "erga-save", at: "saving" });
   expect(decodeFromPage({ type: "erga-save", at: "deleted" })).toBeNull();

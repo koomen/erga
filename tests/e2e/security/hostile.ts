@@ -20,6 +20,8 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import type { Frame, Page } from "playwright-core";
+import { MISS_MS } from "../../../client/live/live";
+import { TIMESCALE } from "../helpers/editor";
 import { expect, until, type Server } from "../helpers/fixtures";
 import { newToken } from "../helpers/new-token";
 import { idOf, runTool, textOf } from "../helpers/tools";
@@ -78,6 +80,13 @@ export const hostile = (s: Server) => `<!doctype html>
   await tryIt("storage", () => { localStorage.setItem("k", "v"); return localStorage.getItem("k"); });
   document.getElementById("loot").textContent = JSON.stringify(got);
 })();
+// As it loads, the page says that one of Erga's files didn't load in it (it did): once, every reader's tab loaded again
+// for it, and the page said it again, and again (oracle-layout, 2026-12-11).
+addEventListener("load", function () {
+  var file = performance.getEntriesByType("resource").map(function (e) { return e.name; }).find(function (u) { return u.startsWith(location.origin + "/_erga/"); });
+  window.__said = file || "no file of Erga's";
+  if (file) parent.postMessage({ type: "erga-problem", base: "/", problem: { kind: "resource", tag: "script", url: file } }, "*");
+});
 // On the reader's click, the page's own script asks the viewer for the whole tab, as its link script would.
 document.getElementById("trap").addEventListener("click", function () {
   parent.postMessage({ type: "erga-go", url: "${outside(s)}?by=script" }, window.__ergaReader.config.shell);
@@ -145,6 +154,21 @@ export const docFrame = (page: Page): Frame | null => {
 };
 
 /** What the page's script wrote down as it loaded (#loot), once it has. */
+/**
+ * The page said, as it loaded, that a file of Erga's didn't load (it did). A tab that took its word asked for the file a
+ * while after (MISS_MS) and loaded again at the next quiet moment (QUIET_MS, 0.25 s here): a second past that, and half a
+ * second past the test's last input, the tab stays (`window.__stay`: its load's time).
+ */
+export async function stays(page: Page) {
+  expect(await docFrame(page)!.evaluate(() => (window as any).__said)).toContain("/_erga/");
+  const from = await page.evaluate<number>(`window.__stay`);
+  const end = Math.max(from + MISS_MS * TIMESCALE + 1000, Date.now() + 500);
+  await until(() => Date.now() > end, 10_000, "a while after the page's word");
+  expect(await page.evaluate(`window.__stay === ${from}`), "the tab did not load again").toBe(true);
+  // (A file of Erga's is no problem of the page's: no alert says it.)
+  expect(await page.evaluate(() => [...document.querySelectorAll("#alerts .alert")].map((a) => a.textContent))).toEqual([]);
+}
+
 export async function lootOf(page: Page) {
   const text = await until(
     () =>

@@ -607,8 +607,10 @@ export interface ViewerEnv {
   customEvents: Array<{ type: string; detail: unknown }>;
   sockets: MockWebSocket[];
   liveConnections: Array<{ name: string; state: string | null; note?: string | null }>;
-  /** The files live.ts was told didn't load (`missed`). */
+  /** The files live.ts was told didn't load (`missed`, `pageMissed`). */
   liveMissed: string[];
+  /** What live.ts was told: `check`, `missed` or `pageMissed`, by name. */
+  liveSaid: string[];
   bootCalls: { connect: number; style: number; controls: number };
   reducedMotion: boolean;
   now: number;
@@ -833,6 +835,7 @@ export function createViewerEnv(
     sockets: [],
     liveConnections: [],
     liveMissed: [],
+    liveSaid: [],
     bootCalls: { connect: 0, style: 0, controls: 0 },
     reducedMotion: opts.reducedMotion ?? false,
     now: 10_000,
@@ -1129,8 +1132,15 @@ export function createViewerEnv(
     hold() {},
     flush() {},
     activity() {},
-    check() {},
+    check() {
+      env.liveSaid.push("check");
+    },
     missed(_why: string, url: string) {
+      env.liveSaid.push("missed");
+      env.liveMissed.push(url);
+    },
+    pageMissed(_why: string, url: string) {
+      env.liveSaid.push("pageMissed");
       env.liveMissed.push(url);
     },
     connection(name: string, state: string | null, note?: string | null) {

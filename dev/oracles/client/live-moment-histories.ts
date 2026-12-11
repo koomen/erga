@@ -5,7 +5,7 @@
 
 import { Schema } from "effect";
 import { loadLive } from "./live-asks-histories.ts";
-import { GONE, heardOnTheWayDown, named, REFUSES, RELOADS_AT, SILENT, STALE_AT, withPage } from "./live-kept-histories.ts";
+import { GONE, heardOnTheWayDown, named, REFUSES, RELOADS_AT, SILENT, STALE_AT, THERE, withPage } from "./live-kept-histories.ts";
 // ================================================================ moment
 
 const AGES = {
@@ -28,9 +28,16 @@ export const MomentSchema = Schema.Struct({
    * Why the page asked the server: the tab shown again; a request of the page failed as a server gone for a moment
    * fails (no answer, a 5xx: a deploy's restart); or an API refused the page's call (400, 404: its code can't talk to the
    * server); or a request of the page's had no answer (offline, or a server gone); or one of the editor's files didn't
-   * load (its code can't run).
+   * load (its code can't run); or the page says one didn't, and the tab finds it (the page's word: no reason).
    */
-  ask: Schema.Literals(["shown", "a request failed", "the server refused a request", "no answer", "a file didn't load"]),
+  ask: Schema.Literals([
+    "shown",
+    "a request failed",
+    "the server refused a request",
+    "no answer",
+    "a file didn't load",
+    "the page says a present file didn't load",
+  ]),
   /** How long the person did nothing before the page learned it is stale (from the page's load): away at 10 minutes. */
   quiet: Schema.Literals(["a moment", "9.5 minutes", "10 minutes"]),
   /** The person leaves the tab 20 s after the page learned it is stale. */
@@ -225,6 +232,7 @@ export async function momentDrive(h: Moment): Promise<ReturnType<typeof momentMo
     // (As the page meets it: its own request answered, a script that says a file didn't load.)
     if (h.ask == "shown") api.check(h.ask);
     else if (h.ask == "a file didn't load") api.missed("a chunk didn't load", "https://pages.example.com/_erga/chunk-11111111.js");
+    else if (h.ask == "the page says a present file didn't load") api.pageMissed("the page's chunk didn't load", THERE);
     else
       await (env.win.fetch as typeof fetch)(h.ask == "a request failed" ? GONE : h.ask == "no answer" ? SILENT : REFUSES).catch(() => null);
     await env.flushMicrotasks(20);
@@ -276,6 +284,25 @@ export const momentFixed = named<Moment>("moment", [
   // (A deploy's restart: a request with no answer, or a 5xx, while the person is here. The release still waits.)
   ["a-server-gone-for-a-moment-waits-while-shown", HELD, moment([], { wire: "same", ask: "a request failed" })],
   ["a-request-with-no-answer-waits-while-shown", HELD, moment([], { wire: "same", ask: "no answer" })],
+  // (The gate of 2026-12-11, seed -5334613817277773: a script holds the page, and the tab is hidden; the look that the
+  // hide starts finds it hidden, and free.)
+  [
+    "held-by-a-script-goes-as-the-tab-is-hidden",
+    WAITS,
+    moment([{ at: 14_900, stopped: false, what: "hold" }], {
+      wire: "same",
+      ask: "a request failed",
+      recent: "one",
+      quiet: "9.5 minutes",
+      hides: true,
+      flush: "sent",
+    }),
+  ],
+  [
+    "the-page-s-word-of-a-present-file-waits-while-shown",
+    HELD,
+    moment([], { wire: "same", ask: "the page says a present file didn't load" }),
+  ],
   ["a-file-that-didnt-load-goes-while-shown", WAITS, moment([], { wire: "same", ask: "a file didn't load" })],
   ["a-release-the-code-can-work-with-goes-in-a-hidden-tab", WAITS, moment([at(-1000, "keydown")], { wire: "same", hidden: true })],
   ["waits-for-the-typing-to-end", WAITS, moment([at(-1000, "keydown")])],

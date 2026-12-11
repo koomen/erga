@@ -469,7 +469,20 @@ defineOracle({
           decodeFromPage({ type: "erga-problem", base: "b", problem: { kind: "bad" } }) === null &&
           // A page's folder is a path on the pages origin, never an address of its own: after the origin, these name
           // another server, which the tab would ask for Erga's file (oracle-layout, 2026-12-11).
-          [".evil.example/", "@evil.example/", "0/", "//evil.example/", "/\\evil.example/", "https://evil.example/", ""].every(
+          [
+            ".evil.example/",
+            "@evil.example/",
+            "0/",
+            "//evil.example/",
+            "/\\evil.example/",
+            "https://evil.example/",
+            "",
+            "/\t/evil.example/",
+            "/\n/evil.example/",
+            "/d/\r",
+            "/d\x00/",
+            "/d/\x7f",
+          ].every(
             (base) =>
               decodeFromPage({ type: "erga-problem", base, problem: { kind: "resource", tag: "script", url: "/_erga/x.js" } }) === null
           ) &&

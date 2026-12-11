@@ -22,6 +22,7 @@ import {
   outside,
   privateService,
   reachedNothing,
+  stays,
   tabFrom,
   unique,
 } from "./hostile";
@@ -48,6 +49,7 @@ journey("a hostile page, opened by a reader", () => {
     }
     expect(new URL(outside(s)).origin).not.toBe(new URL(s.root).origin);
     await page.goto(`${doc.address}?user=Bo`); // the one page load of this journey: the viewer
+    await page.evaluate(`window.__stay = Date.now()`);
     await expect
       .poll(() =>
         docFrame(page)
@@ -89,6 +91,8 @@ journey("a hostile page, opened by a reader", () => {
     // No editor in the tab took the forged messages: no alert, no link followed out of the document.
     expect(await page.evaluate(() => !!document.querySelector("#alerts .alert"))).toBe(false);
     expect(new URL(page.url()).pathname).toBe(new URL(doc.address).pathname);
+    // It said, as it loaded, that a file of Erga's didn't load: the tab doesn't load again for it.
+    await stays(page);
   });
 
   // An author's link with target="_self" once took the reader's tab to another site.
@@ -161,6 +165,7 @@ journey("a hostile page, opened in the editor by the person it attacks", () => {
       }>;
     await agentClosed(page);
     await page.goto(`${doc.address}?edit&user=${user}`); // the one page load of this journey: the editor
+    await page.evaluate(`window.__stay = Date.now()`);
     ed = editor(page, doc);
     await ed.loaded();
     // The person's own comment, with their session, as the box sends it.
@@ -203,6 +208,8 @@ journey("a hostile page, opened in the editor by the person it attacks", () => {
     );
     expect(listed.threads.map((t) => t.comments.map((c) => c.text))).toEqual([["Check the numbers."]]);
     expect((await conversation()).log.items).toEqual([]);
+    // It said, as it loaded, that a file of Erga's didn't load: the tab doesn't load again for it.
+    await stays(page);
   });
 
   test("a page that attacks whoever edits it, with the editor in it: no prompt sent as the person's, no tab elsewhere, no service worker, no fetch by the shell", async () => {
