@@ -15,7 +15,8 @@
 //    so erga-hello never tells the new page to edit the previous page (which caused a sourceDigest mismatch loop).
 //
 // 3. What the person does in the page (erga-activity) holds a release's reload of the tab (client/live/live.ts): every
-//    input of theirs, a key or an edit that came with no key (dictation, a paste from the menu, a drop). A focus doesn't.
+//    input of theirs, a key or an edit that came with no key (dictation, a paste from the menu, a drop), and their
+//    reading (a scroll, the wheel, a touch, a press): a person who reads is not away. A focus doesn't.
 //
 // No IO here: page-frame.ts and main.ts keep the state and do what these functions return.
 
@@ -69,8 +70,9 @@ export function pageForNav(
 }
 
 /** What the shell does when the page says the person did something: whether it holds a release's reload, and the chrome's part. */
-export function activityDoes(kind: "key" | "edit" | "focus"): { holds: boolean; chrome: "key" | "hide" | null } {
+export function activityDoes(kind: "key" | "edit" | "focus" | "read"): { holds: boolean; chrome: "key" | "hide" | null } {
   if (kind == "key") return { holds: true, chrome: "key" };
   if (kind == "edit") return { holds: true, chrome: "hide" };
+  if (kind == "read") return { holds: true, chrome: null };
   return { holds: false, chrome: null };
 }

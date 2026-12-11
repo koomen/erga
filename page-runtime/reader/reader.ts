@@ -37,6 +37,9 @@ import { watchPageEdges } from "./page-edges";
 import { keepScrollBack } from "./scroll-back";
 import { watchPageHead } from "./page-head";
 
+/** The person's reading (a scroll, the wheel, a touch, a press) is told to the shell at most this often. */
+const READ_MS = 5000;
+
 /** The page's canvas, as it goes to the viewer (client/viewer/band.ts draws it). */
 type Canvas = {
   color: string;
@@ -150,6 +153,14 @@ export default function reader(C: ReaderConfig): void {
     true
   );
   addEventListener("focus", () => editing() && tell({ type: "erga-activity", kind: "focus" }), true);
+  // The person reads: a scroll, the wheel, a touch, a press, told at most every READ_MS (a release waits while they read).
+  let readAt = 0;
+  const reads = () => {
+    if (Date.now() - readAt < READ_MS) return;
+    readAt = Date.now();
+    tell({ type: "erga-activity", kind: "read" });
+  };
+  for (const type of ["scroll", "wheel", "touchmove", "pointerdown"]) addEventListener(type, reads, { capture: true, passive: true });
   const zoomedSaid = () => (window.__ergaReader?.zoomed ?? null) as Zoomed | null;
   const pinched = () => zoomedSaid()?.pinched === true;
   catchZoomGestures(

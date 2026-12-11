@@ -81,7 +81,8 @@ export type FromPage =
   | { type: "erga-uploads-ask" }
   | { type: "erga-upload-act"; path: string; action: string }
   | { type: "erga-pointer"; x: number; y: number; tap: boolean }
-  | { type: "erga-activity"; kind: "focus" | "key" | "edit"; keys?: PageKeys }
+  /** The person in the page: a key, an edit, a focus; or reading it (`read`: a scroll, the wheel, a touch, a press), at most every few seconds. */
+  | { type: "erga-activity"; kind: "focus" | "key" | "edit" | "read"; keys?: PageKeys }
   | { type: "erga-context"; path: string; context: PageContext }
   | { type: "erga-typed"; text: string }
   | { type: "erga-open"; path: string }
@@ -371,7 +372,7 @@ export function decodeFromPage(raw: unknown): FromPage | null {
       if (num(raw.x) && num(raw.y)) return { type: "erga-pointer", x: raw.x, y: raw.y, tap: raw.tap === true };
       return null;
     case "erga-activity": {
-      if (raw.kind !== "focus" && raw.kind !== "key" && raw.kind !== "edit") return null;
+      if (raw.kind !== "focus" && raw.kind !== "key" && raw.kind !== "edit" && raw.kind !== "read") return null;
       const keys = raw.kind == "key" ? decodePageKeys(raw.keys) : null;
       return { type: "erga-activity", kind: raw.kind, ...(keys ? { keys } : {}) };
     }

@@ -8,6 +8,7 @@
 // copy made at load.
 
 import { decodeFromPage } from "../../contracts/page/messages";
+import { live } from "../live/client";
 import { pageAddress } from "../../document/model/pages";
 
 /** The document's page `path` as the address names it: "" for the document's own, a folder for its index. */
@@ -135,6 +136,10 @@ export function mountNav(iconBase?: string): void {
       }
       case "erga-hello":
         tellAddress();
+        return;
+      // (The person reads the page: a release waits, as for keys: client/live/live.ts.)
+      case "erga-activity":
+        live((l) => l.activity());
         return;
       case "erga-go": {
         // A link that leaves the document (reader.ts): an address outside Erga always gets a new tab.
