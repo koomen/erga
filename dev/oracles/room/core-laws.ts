@@ -95,6 +95,19 @@ defineOracle<RoomHistory, RoomHistory, Observation[]>({
         ],
       },
       {
+        // A tab types loose text at the start of a file that the server wrote whole: Yjs gives the text the old
+        // text, taken out by that write, as its origin, and the room put it in a paragraph as a block's that was
+        // taken out while it typed. It is the tab's own, typed as such.
+        name: "loose-text-typed-at-the-start-of-a-file-written-whole-stays",
+        enters: ["flushed-converged"],
+        build: () => [
+          { op: "connect", peer: "dee", readOnly: false, epochMode: "none" },
+          { op: "serverAs", peer: "bo", canEdit: true, path: "index.html", text: "<p>s1</p>" },
+          { op: "tabEdit", peer: "dee", path: "index.html", kind: "prepend", text: "B", spoofVictim: false },
+          { op: "flush" },
+        ],
+      },
+      {
         name: "server-refused-push-guards-and-self-move",
         enters: ["server-refused", "push-refused", "push-stale", "push-binary", "move-self-noop"],
         build: () => [
