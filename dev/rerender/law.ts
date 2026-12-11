@@ -132,8 +132,9 @@ export const RELEASE_WAITS = {
   id: "rerender.release-waits-for-the-person",
   statement:
     "A new release of Erga that the open page's code can still talk to never reloads a tab the person is using: it " +
-    "reloads it once the tab is hidden (or after 10 minutes with no input, which the client oracle holds). One that the " +
-    "page's code can no longer talk to reloads it, but never while the person's edit is in flight: not within 2.5 s " +
+    "reloads it once the tab is hidden (or after 10 minutes with no input, which the client oracle holds); a server " +
+    "gone for a moment meanwhile (a deploy's restart: no answer, a 5xx) changes nothing. One that the page's code can " +
+    "no longer talk to (another WIRE, an API that refuses the page's call, a file of the page's that is gone) reloads it, but never while the person's edit is in flight: not within 2.5 s " +
     "of their last input of any kind (a key; text with no key, as dictation, a phone's voice keyboard or a paste from " +
     "the menu give it; an input method's composition). Either way it does reload, and every word the person typed, " +
     "dictated or composed reaches the file.",
@@ -261,7 +262,8 @@ export function judge(history: readonly Ran[], o: { awayMs?: number; lookMs?: nu
         const t = Number.isFinite(began) ? began : k.t;
         reloads.push(t);
         const hidden = hiddenAt(t);
-        const last = Math.max(0, ...r.keys.filter((x) => x <= t));
+        // (The person's last input, or the tab's last load before it, as the tab counts: a viewer may have no input.)
+        const last = Math.max(history[0]!.from, ...shells.filter((x) => x < t), ...r.keys.filter((x) => x <= t));
         if (release.kind == "quiet" && !hidden && t - last < awayMs)
           fail(RELEASE_WAITS.id, k.kind, "a release the page's code can talk to reloaded a tab the person is using");
         else if (!hidden && t - last < QUIET_MS)

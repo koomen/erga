@@ -401,8 +401,8 @@ const tool = async (c: Ctx, path: string, oldText: string, newText: string) => {
   const r = await runTool(c.server.root, "edit", { document: c.id, path, edits: [{ oldText, newText }] }, { token: c.token });
   if (!r.ok) throw new Error(`edit ${path}: ${r.error}`);
 };
-/** No new record for `ms`, for up to `max`. */
-async function rest(c: Ctx, ms = 900, max = 8000) {
+/** No new record for `ms`, for up to `max`; and a reload of the tab begun meanwhile, done (its loads in this step). */
+async function rest(c: Ctx, ms = 900, max = 8000, again = true): Promise<void> {
   const end = Date.now() + max;
   let n = c.raw.length,
     since = Date.now();
@@ -414,6 +414,11 @@ async function rest(c: Ctx, ms = 900, max = 8000) {
     } else if (Date.now() - since >= ms) break;
   }
   await settle(c.page).catch(() => {});
+  const nav = c.raw.filter((r) => r.e == "nav").pop();
+  if (again && nav && !c.raw.some((r) => r.e == "load" && r.where == "shell" && r.t >= nav.t)) {
+    await ready(c).catch(() => {});
+    return rest(c, 900, 8000, false);
+  }
 }
 
 async function act(c: Ctx, s: Step) {

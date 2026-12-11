@@ -188,6 +188,9 @@ describe("the re-render law", () => {
   test("with no input, the person's time away counts from the page's load", () => {
     const viewer = [ran({ k: "release" }, 100_000), ran({ k: "idle" }, 101_000), ran({ k: "idle" }, 104_000)];
     expect(judge(viewer, { awayMs: 60_000, lookMs: 3000 })).toEqual([]);
+    // (A quiet release that reloads the shown tab at once breaks the law, with no input too.)
+    const atOnce = [ran({ k: "release" }, 100_000), ran({ k: "idle" }, 101_000, [tab(102_000), updated(102_100)])];
+    expect(kinds(judge(atOnce, { awayMs: 60_000, lookMs: 3000 }))).toEqual([[1, "tab reload"]]);
     const long = [...viewer, ran({ k: "idle" }, 170_000)];
     expect(kinds(judge(long, { awayMs: 60_000, lookMs: 3000 }))).toEqual([[3, "no reload"]]);
   });
