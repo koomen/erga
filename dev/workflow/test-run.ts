@@ -131,8 +131,13 @@ export async function testRun(o: {
 }): Promise<TestRun> {
   const git = (...args: string[]) => sh(["git", ...args], { cwd: o.clone });
   const say = (r: TestRun) => {
-    if (r.state == "passed") o.log(`PASS  The tests passed on ${o.what}.`);
-    else o.log(`FAIL  ${(gateRefusal(r, o.what) ?? "").split("\n")[0]} The log: ${r.log}`);
+    if (r.state == "passed") {
+      o.log(`PASS  The tests passed on ${o.what}.`);
+      // Journeys over their budget (tests/e2e/run.ts says so in the log): growth that a READY report names.
+      const over =
+        existsSync(r.log ?? "") && /^over their budget \(tests\/e2e\/COVERAGE\.md\): (.+)$/m.exec(readFileSync(r.log!, "utf8"))?.[1];
+      if (over) o.log(`WARN  Over their budget (tests/e2e/COVERAGE.md; say so in the READY report): ${over}`);
+    } else o.log(`FAIL  ${(gateRefusal(r, o.what) ?? "").split("\n")[0]} The log: ${r.log}`);
     return r;
   };
   let initialFailedEnd: string | undefined;

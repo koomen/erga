@@ -397,3 +397,21 @@ test("a unit test's temp folder is its own: a gate's log there (erga-tests-<tree
   expect(process.env.ERGA_GATE_TMPDIR).toBeTruthy();
   expect(tmpdir()).not.toBe(process.env.ERGA_GATE_TMPDIR);
 });
+
+test("a pass with journeys over their budget says so in a WARN line, for the READY report", async () => {
+  const w = world();
+  const over = "tests/e2e/templates/slides.e2e.ts: 4.1 s of 1.5 s, tests/e2e/shell/open.e2e.ts: 16.9 s of 7.5 s";
+  const slow: Suite = (_, log) => (writeFileSync(log, `over their budget (tests/e2e/COVERAGE.md): ${over}\nall passing (50 s)\n`), null);
+  const said: string[] = [];
+  expect((await testRun({ dir: w.dir, clone: w.clone, tree: w.tree, what: "feature", log: (l) => said.push(l), suite: slow })).state).toBe(
+    "passed"
+  );
+  expect(said.filter((l) => l.startsWith("WARN"))).toEqual([
+    `WARN  Over their budget (tests/e2e/COVERAGE.md; say so in the READY report): ${over}`,
+  ]);
+  // Within its budgets: no WARN.
+  const v = world();
+  const quiet: string[] = [];
+  await testRun({ dir: v.dir, clone: v.clone, tree: v.tree, what: "feature", log: (l) => quiet.push(l), suite: passing() });
+  expect(quiet.filter((l) => l.startsWith("WARN"))).toEqual([]);
+});
