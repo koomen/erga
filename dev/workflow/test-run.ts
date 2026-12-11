@@ -11,7 +11,7 @@
 // Trap: the key is the tree, not the commit. A branch's merge has no commit before the merge: its tree comes from
 // git merge-tree (observe.ts, mergeTree), and is the tree of the commit that `git merge --squash` then makes.
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { loadavg } from "node:os";
 import { join } from "node:path";
@@ -229,6 +229,9 @@ export async function testRun(o: {
       if (had.state == "passed" || !o.rerun || (initialFailedEnd !== undefined && (had.ended ?? had.started) != initialFailedEnd))
         return (o.log(`      The tests ran on this tree before (${runPath(o.dir, o.tree)}).`), say(had));
       rmSync(runPath(o.dir, o.tree), { force: true });
+      // The failed run's log stays beside the rerun's, which starts empty at the same address: the failure's only text.
+      const failedLog = logFile.replace(/\.log$/, "-failed.log");
+      if (had.log && existsSync(had.log)) copyFileSync(had.log, failedLog);
       const ts = new Date().toISOString();
       o.log(`NOTE  Rerunning failed tree ${key} (--rerun; previous failure logged).`);
       recordTelemetry(o.dir, {
@@ -242,7 +245,7 @@ export async function testRun(o: {
         prevEnded: had.ended ?? null,
         prevFailed: had.failed,
         prevNote: had.note ?? null,
-        prevLog: had.log,
+        prevLog: existsSync(failedLog) ? failedLog : had.log,
       });
     }
     const baseTree = o.baseTree ?? treeOf(o.clone, "origin/main");

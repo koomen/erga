@@ -132,7 +132,7 @@ async function checkRequestsBoundaries(): Promise<void> {
 async function checkListsBoundaries(): Promise<void> {
   const sql = memory();
   const published: News[][] = [];
-  const dir = new Directory(sql, { admins: ["root"] });
+  const dir = new Directory(sql, { admins: ["root"], credentialSecret: "the-oracle's" });
   const lists = new Lists(
     sql,
     dir.users,
@@ -155,14 +155,42 @@ async function checkListsBoundaries(): Promise<void> {
 
   const noHomeList = await lists.list("ROOT");
   check(noHomeList.map((d) => d.id).join(",") === "ldoc0001,ldoc0003,ldoc0002", "list must order by COALESCE(modified, created) DESC");
-  check(noHomeList[0]!.shared === 0, "owner-only doc has shared === 0");
+  check(noHomeList[0]!.shares.people.length === 0, "an owner-only document's row names no one");
 
   // Add non-owner permissions (named + '*') and verify shared excludes owner
   await sql.run("INSERT INTO permissions (doc_id, login, role, granted) VALUES ('ldoc0001', 'ada', 'editor', 1)");
   await sql.run("INSERT INTO permissions (doc_id, login, role, granted) VALUES ('ldoc0001', '*', 'viewer', 1)");
   const afterShare = await lists.list("root", { ids: ["ldoc0001", "not-valid-id", "ldoc0002"] });
   check(afterShare.map((d) => d.id).join(",") === "ldoc0001,ldoc0002", "ids filter drops invalid IDs and matches valid ones");
-  check(afterShare[0]!.shared === 2 && afterShare[0]!.role === "owner", "shared counts non-owner permissions including '*'");
+  check(afterShare[0]!.role === "owner", "the owner's row says owner");
+
+  // Who has it, as a row says it: never its reader; the owner first, then by login; "*" and the link are no people.
+  await sql.run("INSERT INTO permissions (doc_id, login, role, granted) VALUES ('ldoc0001', 'zed', 'viewer', 1)");
+  await sql.run("INSERT INTO permissions (doc_id, login, role, granted) VALUES ('ldoc0001', 'bob', 'commenter', 1)");
+  const names = async (who: string) => {
+    const s = (await lists.list(who, { ids: ["ldoc0001"] }))[0]!.shares;
+    return `${s.people.map((p) => `${p.login}=${p.role}`).join(",")}|${s.everyone}|${s.link}`;
+  };
+  check((await names("root")) === "ada=editor,bob=commenter,zed=viewer|viewer|null", "the owner's row: everyone by name, by login");
+  check((await names("ada")) === "root=owner,bob=commenter,zed=viewer|viewer|null", "an editor's row: the owner first, then by login");
+  check((await names("zed")) === "root=owner|viewer|null", "a viewer's row: the owner alone");
+  check((await names("bob")) === "root=owner|viewer|null", "a commenter's row: the owner alone");
+  await sql.run("DELETE FROM permissions WHERE doc_id = 'ldoc0001' AND login IN ('zed', 'bob')");
+  // The link's role: only while users may share by link; signedOut: only with the admins' switch, and only with a link.
+  const link = async (id = "ldoc0001") => {
+    const s = (await lists.list("root", { ids: [id] }))[0]!.shares;
+    return `${s.link}|${s.signedOut}`;
+  };
+  await dir.setPublicSharing(root, true);
+  check((await link()) === "null|false", "no link: the row says none");
+  await dir.share(root, "ldoc0001", "/s", "commenter");
+  check((await link()) === "commenter|false", "a link: its role");
+  await dir.config.set(root, "signed_out_links", true);
+  check((await link()) === "commenter|true", "signed-out reading on: the row says so");
+  check((await link("ldoc0002")) === "null|false", "a document with no link is not open to the signed-out");
+  await dir.share(root, "ldoc0001", "/s", null);
+  await dir.config.set(root, "signed_out_links", false);
+  await dir.setPublicSharing(root, false);
 
   // HOME_OWNER splicing for admin: newest (at === 0), middle (at === 2), oldest (at < 0), plus ids filter
   await dir.add({ id: "home0001", owner: HOME_OWNER, title: "Home", slug: HOME_SLUG, created: 250, expires: null });
@@ -172,7 +200,11 @@ async function checkListsBoundaries(): Promise<void> {
   const midHome = await lists.list("root");
   check(midHome.map((d) => d.id).join(",") === "ldoc0001,ldoc0003,home0001,ldoc0002", "home spliced in middle by created/modified");
   const hMid = midHome.find((d) => d.id === "home0001")!;
-  check(hMid.role === "editor" && hMid.shared === 1, "admin home row gets role=editor and non-owner shared count");
+  check(hMid.role === "editor", "admin home row gets role=editor");
+  check(
+    JSON.stringify(hMid.shares) === '{"people":[],"everyone":null,"link":null,"signedOut":false}',
+    "the homepage's row says no one has it"
+  );
 
   // Equal timestamp splice: home0001(300) ties ldoc0003(300) and stays AFTER ldoc0003 (strict `<`, not `<=`)
   await sql.run("UPDATE documents SET modified = NULL, created = 300 WHERE id = 'home0001'");

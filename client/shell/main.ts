@@ -15,6 +15,7 @@ import { isMac, type Keys } from "../../shared/browser/app-keys";
 import { describeProblem } from "./problems";
 import { mountProblemHold } from "./problem-hold";
 import { isReleaseFile, normalizePageProblem } from "../../shared/browser/page-problems";
+import { ASSET_PREFIX } from "../../shared/assets";
 import { colorFor, type Author } from "../../shared/author";
 import type { Attachment } from "../../shared/attach";
 import { isPage, pageUrl, resolvePage } from "../../document/model/pages";
@@ -337,6 +338,8 @@ const TITLE_NOT_SAVED = {
   // this page (with the token that opens the document's files there).
   const pagesUrl = document.querySelector<HTMLMetaElement>('meta[name="erga-pages"]')?.content ?? "";
   const pagesOrigin = new URL(pagesUrl, location.href).origin;
+  /** A build of Erga's (under /_erga/) didn't load in the page now shown (onProblem). */
+  let buildsMissed = false;
   const page = (shell.page = mountPageFrame({
     frame: () => window.ergaFrames.frame,
     origin: pagesOrigin,
@@ -362,26 +365,34 @@ const TITLE_NOT_SAVED = {
     // still broken after, it says so again). Also reports runtime problems to the host for agent attribution, and
     // holds back transient popups right after an agent's save (problem-hold.ts).
     onProblem: (raw, base) => {
-      // One of Erga's release files didn't load: no page problem. The tab asks the server, and loads again only for
-      // another release (offline, it stays).
-      if (raw.kind == "resource" && isReleaseFile(raw.url, pagesOrigin + base))
-        return live((l) => l.missed(`the page's editor file ${raw.url} didn't load`));
-      const p = describeProblem(raw, base, pagesOrigin);
-      if (!p) return;
-      const ownPrefix = new URL(".", import.meta.url).href;
-      const norm = normalizePageProblem(raw, base, pagesUrl, shell.pagePath, ownPrefix);
-      if (norm) socket.sendProblem(norm);
-      const paths = [norm?.path, shell.pagePath].filter((x): x is string => !!x);
-      const say = () => shell.problemHold.enqueue(p.key, paths, { ...p, kind: "error", source: "page", once: true, life: "page" });
-      // A file of the document that the page couldn't load may be on its way (an upload): then it is no problem. One
-      // the document doesn't have at all may be an upload whose element came before its record: a moment tells.
-      const files = new URL(pagesUrl, location.href);
-      const url = raw.kind == "resource" && URL.canParse(raw.url, pagesOrigin + base) ? new URL(raw.url, pagesOrigin + base) : null;
-      if (!url || url.origin != files.origin || !url.pathname.startsWith(files.pathname)) return say();
-      const path = decodeURIComponent(url.pathname.slice(files.pathname.length));
-      const comes = shell.uploads.awaits(path);
-      if (comes == "no") say();
-      else if (comes == "maybe") window.setTimeout(() => shell.uploads.awaits(path) == "maybe" && say(), ms(3000));
+      const show = () => {
+        const p = describeProblem(raw, base, pagesOrigin);
+        if (!p) return;
+        const ownPrefix = new URL(".", import.meta.url).href;
+        const norm = normalizePageProblem(raw, base, pagesUrl, shell.pagePath, ownPrefix);
+        if (norm) socket.sendProblem(norm);
+        const paths = [norm?.path, shell.pagePath].filter((x): x is string => !!x);
+        const say = () => shell.problemHold.enqueue(p.key, paths, { ...p, kind: "error", source: "page", once: true, life: "page" });
+        // A file of the document that the page couldn't load may be on its way (an upload): then it is no problem. One
+        // the document doesn't have at all may be an upload whose element came before its record: a moment tells.
+        const files = new URL(pagesUrl, location.href);
+        const url = raw.kind == "resource" && URL.canParse(raw.url, pagesOrigin + base) ? new URL(raw.url, pagesOrigin + base) : null;
+        if (!url || url.origin != files.origin || !url.pathname.startsWith(files.pathname)) return say();
+        const path = decodeURIComponent(url.pathname.slice(files.pathname.length));
+        const comes = shell.uploads.awaits(path);
+        if (comes == "no") say();
+        else if (comes == "maybe") window.setTimeout(() => shell.uploads.awaits(path) == "maybe" && say(), ms(3000));
+      };
+      // One of Erga's release files didn't load: the tab asks the server. It loads again for another release; on its
+      // own release the file is truly missing, and the page's problem says so; offline (no answer), nothing shows.
+      // A library's address (/erga/room.js) is one line that imports its build (server/pages/assets.ts, serveLibrary):
+      // when a build of this page's didn't load either, that is the one problem, and the library's would say it twice.
+      if (raw.kind == "resource" && isReleaseFile(raw.url, pagesOrigin + base)) {
+        const library = !new URL(raw.url, pagesOrigin + base).pathname.startsWith(ASSET_PREFIX);
+        if (!library) buildsMissed = true;
+        return live((l) => l.missed(`the page's editor file ${raw.url} didn't load`, () => (library && buildsMissed) || show()));
+      }
+      show();
     },
     onSave: edits("page"),
     onAlert: (event) => shell.alerts.fromPage(event),
@@ -389,6 +400,7 @@ const TITLE_NOT_SAVED = {
     onUploadAct: (path, action) => shell.uploads.act(path, action),
     onUploadsAsk: () => shell.uploads.asked(),
     onLoad: () => {
+      buildsMissed = false;
       shell.problemHold.clear();
       shell.alerts.loaded();
       // (The page's editor is new: it says its edits' state again.)

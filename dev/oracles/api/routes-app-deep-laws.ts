@@ -154,7 +154,17 @@ function makeRoutePlatform(
           : { bytes: new TextEncoder().encode(siteFiles[path]), type: path.endsWith(".html") ? "text/html; charset=utf-8" : "text/plain" },
     }),
     docs: {
-      list: async () => [{ id: DOC_ID, title: "Notes", owner: "ada", slug: "notes", role: "owner", modified: 1000 }],
+      list: async () => [
+        {
+          id: DOC_ID,
+          title: "Notes",
+          owner: "ada",
+          slug: "notes",
+          role: "owner",
+          modified: 1000,
+          shares: { people: [], everyone: null, link: null, signedOut: false },
+        },
+      ],
       fetch: opts.docFetch ?? (async () => new Response("<h1>hi</h1>", { status: 200, headers: { "content-type": "text/html" } })),
     },
     directory: dir,

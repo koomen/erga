@@ -5,6 +5,7 @@
 import { forgetDrafts } from "../common/agent-panel";
 import { fastClick } from "../common/fast-click";
 import { findRows } from "../common/find-rows";
+import { imgFallback } from "../common/img-fallback";
 import { liveList } from "../common/live-rows";
 import { shareList } from "../common/share-list";
 import type { ToolArgs, ToolName, ToolResult } from "../../contracts/tools/index";
@@ -26,6 +27,8 @@ export interface DocsConfig {
 export default function docs(c: DocsConfig): void {
   // Times in the reader's own language and zone, and a question before deleting.
   times();
+  // A face's picture that doesn't load goes, and the initial under it shows: in a row that comes later too.
+  imgFallback(document);
   // (New: the picker comes with the page's bars, server/pages/bars.ts.)
   // The chevrons, Share and the share card's buttons act as the press starts (client/common/fast-click.ts). Delete keeps its click.
   fastClick(document, "button.twist, button.share, #share .copy, #share .done");

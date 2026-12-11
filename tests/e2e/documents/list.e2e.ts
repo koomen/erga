@@ -135,7 +135,9 @@ journey("a person's documents", () => {
     id.theirs = await bo.make();
     await bo.share(id.theirs, p.login, "viewer");
     await expect.poll(() => shown(page)).toBe("2 documents | Untitled | Minutes");
-    expect(await page.innerText(`li[data-live="doc:${id.theirs}"] .note`)).toBe(`${bo.login} · view only`);
+    expect(await page.getAttribute(`li[data-live="doc:${id.theirs}"] .sh`, "aria-label")).toBe(
+      `Sharing: owned by ${bo.login}. You can view.`
+    );
 
     // The focus stays where it was while a row changes: on the same control of the new row.
     await page.focus(`li[data-live="doc:${id.Minutes}"] a.doc`);
@@ -680,6 +682,11 @@ journey("the admin: / opens the documents, ⌘K finds Erga's pages, the Home pag
     expect(order).not.toContain("Documents");
     // The logo on /documents itself goes to /documents too.
     expect(await page.getAttribute(".erga-crumbs .erga-brand", "href")).toBe("/documents");
+    // Documents alone in the breadcrumbs, as a document's own crumb: erga › comes with the pointer.
+    const brand = () => page.evaluate(() => getComputedStyle(document.querySelector(".erga-crumbs .erga-brand")!).opacity);
+    await expect.poll(brand).toBe("0");
+    await page.locator(".erga-crumbs .erga-here").hover();
+    await expect.poll(brand).toBe("1");
   });
 
   test("⌘K opens the quick search with Erga's pages and the admin ones; typing narrows it, ↓ and Enter open one, Escape closes it", async () => {

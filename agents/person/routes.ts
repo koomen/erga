@@ -15,6 +15,9 @@ import { AgentApi, AGENT_SIGN_IN, routeFor, STREAM, type RouteRow } from "../../
 import { apiHandler, call, ctx, fromWeb, json, toWeb, type Route } from "../../server/http.ts";
 import type { Platform } from "../../server/platform.ts";
 import { docOf } from "./sessions.ts";
+import { CHECK_MODEL, runCheck } from "./voice.ts";
+import { keyFor, MODELS } from "../models.ts";
+import * as Redacted from "effect/Redacted";
 
 /** Someone signed in, in person (in a browser: for their own agent panel, which is no agent's). */
 const personOf = (platform: Platform, request: Request) =>
@@ -209,5 +212,31 @@ export const ROUTES: readonly RouteRow<(a: Asked) => Route>[] = [
     action: "A local agent bridges prompts and streamed responses for the person's panel",
     domain: "none",
     exempt: AGENT_SIGN_IN,
+  },
+  {
+    method: "GET",
+    path: "/api/agent/voice",
+    // Voice Mode on Google (./voice.ts): a WebSocket that the server joins to its own to Google, with the Google key
+    // that runs Gemini 4 Hydrogen for this person. The page never has the key.
+    run: (a) =>
+      Effect.gen(function* () {
+        if (a.request.headers.get("upgrade")?.toLowerCase() != "websocket")
+          return json({ error: "Connect with a WebSocket upgrade." }, 426);
+        const [cfg, pauseSeconds] = yield* call(() =>
+          Promise.all([a.platform.agentSettings(a.me.login), a.platform.directory.config.get("voice_pause_seconds")])
+        );
+        const key = "missing" in cfg ? null : keyFor(cfg, CHECK_MODEL);
+        return fromWeb(
+          a.platform.voiceSocket({
+            key: key ? Redacted.value(key) : null,
+            reason: "missing" in cfg ? cfg.missing : `${MODELS[CHECK_MODEL].label} has no key to run it now`,
+            pauseSeconds,
+            check: (text, last) => ("missing" in cfg ? Promise.resolve({ error: cfg.missing }) : runCheck(cfg, text, last)),
+          })
+        );
+      }),
+    action: "Voice Mode: the person's speech, transcribed by Google",
+    domain: "none",
+    exempt: STREAM,
   },
 ];

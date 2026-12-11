@@ -1,0 +1,124 @@
+// Voice Mode on Google (client/agent/voice.ts, engine "google"): the page's socket (/api/agent/voice,
+// ./routes.ts) and the server's own to Google's Live API (worker/voice.ts joins them), with gemini-transcribe-live-1. The page never holds the key:
+// it sends only its audio while the person speaks, "start" and "end" (Erga ends the turn: Google's own activity
+// detection is off), and "check": the text so far, for Gemini 4 Hydrogen to say whether the person is done. Google's
+// answers come back as the text heard, interim or final. The first message says "ready" with the pause before a turn
+// is sent (voice_pause_seconds), or "off" and why (no key, Google refused): the page then uses the browser's
+// recognizer.
+//
+// Google's messages were read from its docs on 2026-12-10, not yet from a live connection: `fromGoogle` takes the
+// field names in both spellings the docs use.
+
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import { AiError, LanguageModel } from "effect/ai";
+import { type AgentConfig, languageModel } from "../models.ts";
+import type { ModelChoice } from "../../shared/models.ts";
+
+export const TRANSCRIBE_MODEL = "gemini-transcribe-live-1";
+export const CHECK_MODEL: ModelChoice = "gemini-4-hydrogen";
+
+export type Verdict = "done" | "more" | "command";
+
+/** The setup Google gets first: the model, and no activity detection of its own. */
+export const setupMessage = () =>
+  JSON.stringify({
+    setup: { model: `models/${TRANSCRIBE_MODEL}`, realtimeInputConfig: { automaticActivityDetection: { disabled: true } } },
+  });
+
+const PageMessage = Schema.Union([
+  Schema.Struct({ audio: Schema.String }),
+  Schema.Struct({ start: Schema.Literal(true) }),
+  Schema.Struct({ end: Schema.Literal(true) }),
+  Schema.Struct({ check: Schema.Struct({ seq: Schema.Finite, text: Schema.String, last: Schema.String }) }),
+]);
+const readPage = Schema.decodeUnknownOption(Schema.fromJsonString(PageMessage));
+const readJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
+
+/** The page's message as Google's realtime input; null for anything else (a check is the server's own). */
+export function toGoogle(raw: string): string | null {
+  const m = Option.getOrNull(readPage(raw));
+  if (!m || "check" in m) return null;
+  const input =
+    "audio" in m
+      ? { audio: { data: m.audio, mimeType: "audio/pcm;rate=16000" } }
+      : "start" in m
+        ? { activityStart: {} }
+        : { activityEnd: {} };
+  return JSON.stringify({ realtimeInput: input });
+}
+
+/** The page's check, if its message is one. */
+export const checkOf = (raw: string) => {
+  const m = Option.getOrNull(readPage(raw));
+  return m && "check" in m ? m.check : null;
+};
+
+type Obj = Record<string, unknown>;
+const field = (o: unknown, camel: string, snake: string): unknown =>
+  o && typeof o == "object" ? ((o as Obj)[camel] ?? (o as Obj)[snake]) : undefined;
+const textOf = (o: unknown) => {
+  const t = field(o, "text", "text");
+  return typeof t == "string" ? t : null;
+};
+
+/** Google's message as the page needs it: ready (setup done), or the text heard; null for the rest. */
+export function fromGoogle(raw: string): { ready: true } | { text: string; final: boolean } | null {
+  const m = Option.getOrNull(readJson(raw));
+  if (field(m, "setupComplete", "setup_complete") !== undefined) return { ready: true };
+  const content = field(m, "serverContent", "server_content");
+  const final = textOf(field(content, "inputTranscription", "input_transcription"));
+  if (final != null) return { text: final, final: true };
+  const interim = textOf(field(content, "interimInputTranscription", "interim_input_transcription"));
+  return interim != null ? { text: interim, final: false } : null;
+}
+
+/** What the check is asked: one word for the person's words so far, with the end of the agent's last message. */
+export const checkPrompt = (text: string, last: string) => `A person is speaking a request to an AI agent. Erga sends it when they are done.
+Decide from their words so far whether they have finished. Answer with one word:
+done: the request is complete; send it now.
+more: they paused mid-thought; more is coming.
+command: the words end with "send" (or "send prompt") said to send the request, not as part of a sentence.
+
+The end of the agent's last message: «${last.slice(-500)}»
+The person's words so far: «${text}»`;
+
+/** The check's answer as a verdict, or null for any other answer. */
+export function verdictOf(answer: string): Verdict | null {
+  const word = answer
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z]+$/, "");
+  return word == "done" || word == "more" || word == "command" ? word : null;
+}
+
+/** Asks Gemini 4 Hydrogen (with the least thinking) whether the person is done; or the exact error. */
+export const runCheck = (cfg: AgentConfig, text: string, last: string): Promise<{ verdict: Verdict } | { error: string }> =>
+  Effect.runPromise(
+    LanguageModel.generateText({ prompt: checkPrompt(text, last) }).pipe(
+      Effect.provide(languageModel({ ...cfg, effort: "low" }, CHECK_MODEL)),
+      Effect.map((r) => {
+        const verdict = verdictOf(r.text);
+        return verdict ? { verdict } : { error: `Gemini 4 Hydrogen answered “${r.text.trim().slice(0, 80)}”, not done, more or command.` };
+      }),
+      Effect.catch((e: unknown) =>
+        Effect.succeed({ error: AiError.isAiError(e) ? e.reason.message : e instanceof Error ? e.message : String(e) })
+      )
+    )
+  );
+
+declare module "../../server/platform.ts" {
+  interface Platform {
+    /** The page's voice socket, joined to the server's own to Google (worker/voice.ts). */
+    voiceSocket(o: VoiceSetup): Response;
+  }
+}
+
+export interface VoiceSetup {
+  /** The Google key that runs the check (the person's own, else the server's); null: why there's none. */
+  key: string | null;
+  reason: string;
+  pauseSeconds: number;
+  check(text: string, last: string): Promise<{ verdict: Verdict } | { error: string }>;
+}

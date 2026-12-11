@@ -527,6 +527,10 @@ export async function checkRoutesDeep(): Promise<void> {
   const rEvOk = await run("GET", "/api/agent/events", { upgrade: "WebSocket" });
   assertEq(rEvOk.status, 200, "events ws 200");
   assertEq(wsFetchHeaders[0]?.["x-erga-login"], "ada", "events forwards lowercased x-erga-login");
+  // /api/agent/voice: a WebSocket only (agents/person/voice.ts): 426 without the upgrade, before any key is read.
+  const rVoice426 = await run("GET", "/api/agent/voice");
+  assertEq(rVoice426.status, 426, "voice without upgrade 426");
+  assertEq(await rVoice426.json(), { error: "Connect with a WebSocket upgrade." }, "voice 426 body");
 
   const bridgeRowRes = toWeb(
     await Effect.runPromise(

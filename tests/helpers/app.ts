@@ -209,6 +209,7 @@ export function server(o: ServerOptions = {}) {
       throw new Error("no person's agent in the tests' server");
     },
     agentSettings: async () => ({ missing: "no key in the tests" }),
+    voiceSocket: () => new Response("No sockets to Google in the tests.", { status: 501 }),
     edge: { cache: null, background: (work) => void work.catch(() => {}), siteRecheckMs: 0 },
     docs: {
       create: (doc, files, index, opts) => host(doc).create(doc.owner, doc.id, files, index, opts),
@@ -241,7 +242,7 @@ export function server(o: ServerOptions = {}) {
           modified: d.modified ?? d.created,
           role: d.role,
           held: d.held,
-          shared: d.shared,
+          shares: d.shares,
           pages: d.pages,
           ...(d.modified == null && d.expires != null ? { expires: d.expires } : {}),
         })),

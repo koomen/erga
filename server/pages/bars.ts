@@ -39,10 +39,14 @@ const SEP_EDIT = `<span class="erga-sep edit-only" aria-hidden="true">›</span>
 /**
  * The breadcrumbs' bar: the wordmark, then each step (`steps`, made already), a caret before each. The wordmark goes
  * to your documents at `home` (someone signed out: to its homepage). There is one bar, viewing and editing (.chrome,
- * .chrome-nav and the ids: the editor's names for it and its parts). `editor`: with the editor's own title too.
+ * .chrome-nav and the ids: the editor's names for it and its parts). `editor`: with the editor's own title too. The
+ * trail before where you are folds away until the pointer or the keys come to the bar (CRUMBS_FOLD).
  */
 const crumbsBar = (session: Session | null, home: string, steps: string[], editor = false, editOnly = false, last = "") =>
-  `<nav class="erga-crumbs erga-bar erga-bar-l${editor ? ' chrome chrome-nav" id="nav-documents' : ""}" aria-label="Breadcrumbs"><a class="erga-brand${editor ? ' nav-brand" id="nav-brand' : ""}" href="${esc(link(`${home}${session ? "/documents" : "/"}`, session))}" draggable="false"><span>${WORDMARK}</span></a>${steps.map((s) => (editOnly ? SEP_EDIT : SEP) + s).join("")}${editor ? (editOnly ? SEP_EDIT : "") + EDITOR_TITLE : ""}${last}</nav>`;
+  `<nav class="erga-crumbs erga-bar erga-bar-l${editor ? ' chrome chrome-nav" id="nav-documents' : ""}" aria-label="Breadcrumbs"><a class="erga-brand${editor ? ' nav-brand" id="nav-brand' : ""}" href="${esc(link(`${home}${session ? "/documents" : "/"}`, session))}" draggable="false"><span>${WORDMARK}</span></a>${steps.map((s) => (editOnly ? SEP_EDIT : SEP) + s).join("")}${editor ? (editOnly ? SEP_EDIT : "") + EDITOR_TITLE : ""}${last}</nav>${steps.length || editor ? CRUMBS_FOLD : ""}`;
+
+/** The trail before where you are, out of sight until the pointer or the keys come to the bar (client/inline/crumbs.ts). */
+const CRUMBS_FOLD = inlineScript("crumbs");
 
 /** The last crumb, out of sight until the frame shows a page of the document other than its own: that page's name. */
 const SUB_CRUMB = `<span class="erga-sep erga-sub-sep" aria-hidden="true" hidden>›</span><span class="erga-sub" aria-current="page" hidden><span></span></span>`;

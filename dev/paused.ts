@@ -1,5 +1,5 @@
 // A gate's pause, told to the run that it paused. pauseHeavyJobs (dev/turn.ts) SIGSTOPs other heavy test runs for the
-// gate's whole length and marks each paused PID here; at SIGCONT the run's preload (tests/helpers/paused-note.ts) reads
+// gate's whole length and marks each paused PID here; at SIGCONT the run (tests/helpers/paused-note.ts: bun test's preload, and tests/e2e/run.ts) reads
 // its mark and says on stderr how long it stood still. Bun's per-test timer counts that time too, so without the line
 // a test that was in flight looks slow (2026-12-10: `fixed seed 3` "took 33 s" of a 49 s gate).
 // A wait on a paused child that says exit 145 (128 + SIGSTOP; 147 on Linux) is the pause: not a failure, never retry on it, as it

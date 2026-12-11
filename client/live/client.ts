@@ -29,10 +29,11 @@ export interface Live {
   check(why: string): void;
   /**
    * One of the editor's files didn't load: the server may be on another release (the release before's files are gone,
-   * or it rolls out a new one), or the browser is offline. Asks the server now and again later, as after a connection
-   * that came back; the page reloads only for another release in an answer.
+   * or it rolls out a new one), or the browser is offline. Asks the server now and again later; the page reloads for
+   * another release in an answer. `same` runs once an answer, MISS_MS or more after, names this page's own release
+   * (the file is truly missing); never with no answer (offline).
    */
-  missed(why: string): void;
+  missed(why: string, same: () => void): void;
   /**
    * `fn` runs when the server says that this browser is signed out (a 401 to a page made for someone signed in), one
    * time; at once if it said so before. From then on the page says "Sign in", and nothing asks the server again by

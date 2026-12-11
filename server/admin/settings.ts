@@ -25,6 +25,8 @@ export const PAGE_SETTINGS = {
   agents: ["agent_daily_tokens"],
   llmApi: ["document_llm_api"],
   llmApiOn: ["document_llm_guests", "document_llm_daily_usd", "document_llm_max_tokens"],
+  /** Agents and models: Voice Mode. */
+  voice: ["voice_pause_seconds"],
   feedback: ["feedback", "feedback_context"],
 } as const;
 /** Settings with a control of their own: the Access page's switches, the Sign-in page's radio, and the Agents and models page's choice and models' boxes. */
@@ -66,12 +68,14 @@ function valueInput(e: ConfigEntry, never: boolean): string {
     return `<select class="mode" name="mode" aria-label="${esc(e.label ?? e.key)}: ${some.toLowerCase()}, or ${none.toLowerCase()}"${locked ? " disabled" : ""}><option value="after"${off ? "" : " selected"}>${some}</option><option value="never"${off ? " selected" : ""}>${none}</option></select>
       <span class="amount"${off ? " hidden" : ""}><input class="input" type="number" step="1" min="1" ${attrs} data-kind="number-or-never" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore value="${esc(String(off ? (e.default ?? 24) : e.value))}"${off ? "" : " required"}>${unit ? `<span class="unit">${unit}</span>` : ""}</span>`;
   }
-  return `<span class="amount"><input class="input" type="number" step="${unit == "US$" ? "0.01" : "1"}" min="0" ${attrs} data-kind="number" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore value="${esc(String(e.value))}" required>${unit ? `<span class="unit">${unit}</span>` : ""}</span>`;
+  return `<span class="amount"><input class="input" type="number" step="${unit == "US$" ? "0.01" : unit == "seconds" ? "0.1" : "1"}" min="0" ${attrs} data-kind="number" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore value="${esc(String(e.value))}" required>${unit ? `<span class="unit">${unit}</span>` : ""}</span>`;
 }
 
-/** The unit of a number setting, from the end of its key: "_hours", "_days", "_mb", "_gb", "_tokens". */
+/** The unit of a number setting, from the end of its key: "_hours", "_days", "_mb", "_gb", "_tokens", "_seconds". */
 const unitOf = (key: string) =>
-  ({ hours: "hours", days: "days", mb: "MB", gb: "GB", usd: "US$", tokens: "tokens" })[key.slice(key.lastIndexOf("_") + 1)] ?? "";
+  ({ hours: "hours", days: "days", mb: "MB", gb: "GB", usd: "US$", tokens: "tokens", seconds: "seconds" })[
+    key.slice(key.lastIndexOf("_") + 1)
+  ] ?? "";
 
 /** How a setting is set: "switch" saves as soon as it changes; "typed" saves when typing pauses or focus leaves. */
 const controlOf = (e: ConfigEntry): "switch" | "typed" => (typeof e.default == "boolean" || e.choices?.length ? "switch" : "typed");

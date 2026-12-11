@@ -1,7 +1,9 @@
 // The documents list page (/documents): a person's documents, latest edit first.
 
 import type { Listed, LiveRow, LiveRows, Session } from "../platform.ts";
-import type { AccessRequest, ListView } from "../directory/index.ts";
+import { type AccessRequest, type Directory, type ListView, organizationOf } from "../directory/index.ts";
+import type { Role } from "../../document/model/access.ts";
+import { colorFor } from "../../shared/author.ts";
 import { asset, assetScripts } from "./assets.ts";
 import { appPage, ICON, link, withEdit } from "./chrome.ts";
 import { homeButton, pageBars } from "./bars.ts";
@@ -12,24 +14,113 @@ import { inlineScript, inlineStyle } from "./inline.ts";
 import { plural, timeAgo } from "../../shared/time.ts";
 import { addressOf, HOME_ADDRESS, HOME_OWNER } from "../../document/model/names.ts";
 
-/** Who a document is shared with, as its row in the list says it (the owner's own view). */
-function sharedNote(d: Listed): string {
-  if (!d.shared) return "";
-  return `<span class="note shared" title="Shared with ${d.shared} besides you">Shared</span>`;
+const CAN: Record<Role, string> = { owner: "Owner", editor: "Can edit", commenter: "Can comment", viewer: "Can view" };
+const can = (role: Role) => CAN[role].toLowerCase();
+/**
+ * A person's face, as the editor's presence stack has it: their picture on their initial in their colour
+ * (shared/author.ts), which shows where they have none or it doesn't load (client/common/img-fallback.ts).
+ */
+const face = (login: string, picture: string | undefined, more = "") =>
+  `<span class="f${more}" style="--c:${colorFor(login)}">${esc(login.charAt(0).toUpperCase())}${
+    picture ? `<img src="${esc(picture)}" alt="" loading="lazy" draggable="false" referrerpolicy="no-referrer" data-erga-fallback>` : ""
+  }</span>`;
+/** "a", "a and b", "a, b and c". */
+const names = (all: string[]) => (all.length < 2 ? all.join("") : `${all.slice(0, -1).join(", ")} and ${all.at(-1)}`);
+
+/**
+ * What the Shared cells draw that their rows don't carry: what the server calls the share with everyone (the
+ * organization's name where it has one, organizationOf), and the pictures of the people that the rows name.
+ */
+export interface Faces {
+  everyone: string | null;
+  pictures: Record<string, string>;
+}
+/** They, for the rows of `docs`: each read only when a row has such a share, and no picture of anyone that no row names. */
+export const facesOf = async (dir: Directory, docs: Listed[]): Promise<Faces> => {
+  const named = docs.flatMap((d) => d.shares.people.map((p) => p.login));
+  return {
+    everyone: docs.some((d) => d.shares.everyone) ? ((await organizationOf(dir))?.name ?? null) : null,
+    pictures: named.length ? await dir.users.avatars(named) : {},
+  };
+};
+
+/**
+ * A row's Shared cell: who can open the document, as far as the person whose list it is may know (Listed.shares), by
+ * reach. People: faces, the owner's first and apart on a document that is not theirs, three and then "+N" (two on a
+ * phone); never the person themself. Then two fixed places, so each lines up down the list: everyone in the
+ * organization, and the share link (a globe where it opens for people who are not signed in), each with the mark of
+ * its role (none: can view). Hover or focus shows each with their role (the card); a screen reader hears the same as
+ * one sentence. On the person's own document the cell is the row's Share button, and an empty one offers Share.
+ */
+function sharedCell(d: Listed, { everyone, pictures }: Faces): string {
+  if (d.owner == HOME_OWNER) return `<div class="sh"></div>`;
+  const mine = d.role == "owner";
+  const { people, link, signedOut } = d.shares;
+  const all = d.shares.everyone;
+  const everyoneName = everyone ? `Everyone in ${esc(everyone)}` : "Everyone on this server";
+  const mark = (role: Role) =>
+    role == "editor" ? `<span class="rm">${ICON.edit}</span>` : role == "commenter" ? `<span class="rm">${ICON.comment}</span>` : "";
+  const linkIcon = `<span class="g ${signedOut ? "pub" : "link"}">${signedOut ? ICON.globe : ICON.link}`;
+  const open = mine
+    ? `<button type="button" class="sh share${people.length || all || link ? "" : " private"}" data-id="${esc(d.id)}" data-title="${esc(d.title)}" data-address="${esc(addressOf(d))}"`
+    : `<div class="sh" tabindex="0" role="group"`;
+  const close = mine ? "</button>" : "</div>";
+  if (mine && !people.length && !all && !link)
+    return `${open} aria-label="Private: only you. Share ${esc(d.title)}"><span class="sh-add">${ICON.share}Share</span>${close}`;
+  const others = people.filter((p) => p.role != "owner").map((p) => esc(p.login));
+  const said = [
+    ...(mine ? [] : [`owned by ${esc(d.owner)}`]),
+    ...(others.length > 3
+      ? [`${mine ? "" : "shared with "}${others.length} people, including ${names(others.slice(0, 3))}`]
+      : others.length
+        ? [`${mine ? "" : "shared with "}${names(others)}`]
+        : []),
+    ...(all ? [`${everyoneName.charAt(0).toLowerCase()}${everyoneName.slice(1)} ${can(all)}`] : []),
+    ...(link ? [`anyone with the link ${can(link)}${signedOut ? ", signed in or not" : ""}`] : []),
+  ].join(", ");
+  const stack =
+    people
+      .slice(0, 3)
+      .map((p, i) => face(p.login, pictures[p.login], `${p.role == "owner" ? " owner" : ""}${i == 2 ? " w3" : ""}`))
+      .join("") +
+    (people.length > 3 ? `<span class="more wid">+${people.length - 3}</span>` : "") +
+    (people.length > 2 ? `<span class="more nar">+${people.length - 2}</span>` : "");
+  const line = (icon: string, who: string, role: Role) =>
+    `<span class="pr">${icon}<span class="pn">${who}</span><span class="pl">${CAN[role]}</span></span>`;
+  const card =
+    people
+      .slice(0, 4)
+      .map((p) => line(face(p.login, pictures[p.login]), esc(p.login), p.role))
+      .join("") +
+    (people.length > 4 ? `<span class="pop-more">and ${people.length - 4} more · ${people.length} people</span>` : "") +
+    (all ? line(`<span class="g org">${ICON.org}</span>`, everyoneName, all) : "") +
+    (link ? line(`${linkIcon}</span>`, "Anyone with the link", link) : "") +
+    (mine
+      ? signedOut
+        ? `<span class="pop-foot">No sign-in needed to view</span>`
+        : ""
+      : `<span class="pop-foot">You <b>${can(d.role)}</b></span>`);
+  return `${open} aria-label="Sharing: ${said}. ${mine ? `Open Share for ${esc(d.title)}` : `You ${can(d.role)}`}." aria-describedby="who-${esc(d.id)}">
+      <span class="stack">${stack}</span>
+      <span class="slot">${all ? `<span class="g org">${ICON.org}${mark(all)}</span>` : ""}</span>
+      <span class="slot">${link ? `${linkIcon}${mark(link)}</span>` : ""}</span>
+      <span class="pop" role="tooltip" id="who-${esc(d.id)}">${card}</span>
+    ${close}`;
 }
 
 /**
  * One document's row on the list: the full page's, and the one an open list fetches when the row changes
  * (server/news/: data-live is its key, data-sort its place, the latest edit first).
  */
-export function docRow(session: Session, d: Listed, now: number, hours: number | null, view: ListView): string {
+export function docRow(session: Session, d: Listed, now: number, hours: number | null, view: ListView, faces: Faces): string {
   const left = d.expires != null ? Math.max(1, Math.ceil((d.expires - now) / 3600000)) : null;
   const mine = d.role == "owner";
   const note =
     d.owner == HOME_OWNER
       ? `<span class="note" title="The default homepage (/_home): every admin may edit it">Homepage</span>`
       : !mine
-        ? `<span class="note" title="Shared with you by ${esc(d.owner)}">${esc(d.owner)} · ${d.role == "editor" ? "can edit" : d.role == "commenter" ? "can comment" : "view only"}</span>`
+        ? // (Someone else's: who owns it and what you may do is in its Shared cell.)
+          ""
         : d.path != null
           ? `<span class="note" title="${esc(d.path)}">On disk</span>`
           : left != null && view == "scratch"
@@ -62,12 +153,12 @@ export function docRow(session: Session, d: Listed, now: number, hours: number |
       : `<button type="button" class="act move" aria-label="${tip} ${esc(d.title)}" data-tip="${tip}" data-op="${op}" data-id="${esc(d.id)}">${icon}</button>`;
   // The whole row opens the document (the link stretches over it); its buttons sit on top.
   return `  <li data-live="doc:${esc(d.id)}" data-sort="${d.modified}">
-    <div class="name">${twist}<a class="doc" href="${esc(withEdit(link(addressOf(d), session)))}"><span class="title">${esc(d.title)}</span></a>${note}${mine ? sharedNote(d) : ""}</div>
+    <div class="name">${twist}<a class="doc" href="${esc(withEdit(link(addressOf(d), session)))}"><span class="title">${esc(d.title)}</span></a>${note}</div>
+    ${sharedCell(d, faces)}
     <time datetime="${when}">${timeAgo(d.modified, now, "en-US", "UTC")}</time>
     <div class="acts">${move}${
       mine
-        ? `<button type="button" class="act share" aria-label="Share ${esc(d.title)}" data-tip="Share" data-id="${esc(d.id)}" data-title="${esc(d.title)}" data-address="${esc(addressOf(d))}">${ICON.share}</button>
-    <form data-title="${esc(d.title)}"${d.path != null ? " data-disk" : ""}><input type="hidden" name="id" value="${esc(d.id)}"><button class="act delete" aria-label="${label}" data-tip="${remove}">${ICON.delete}</button></form>`
+        ? `<form data-title="${esc(d.title)}"${d.path != null ? " data-disk" : ""}><input type="hidden" name="id" value="${esc(d.id)}"><button class="act delete" aria-label="${label}" data-tip="${remove}">${ICON.delete}</button></form>`
         : ""
     }</div>
   </li>`;
@@ -85,7 +176,8 @@ export function documentsPage(
   hours: number | null,
   view: ListView = "documents",
   /** The requests for access to the person's documents that wait for an answer (server/directory/requests.ts). */
-  asks: AccessRequest[] = []
+  asks: AccessRequest[] = [],
+  faces: Faces = { everyone: null, pictures: {} }
 ): string {
   // Each request: who asks, for which document, and the owner's two answers (client/inline/documents.ts: share_document).
   const asking = asks.length
@@ -96,7 +188,7 @@ export function documentsPage(
         )
         .join("")}</ul>`
     : "";
-  const rows = docs.map((d) => docRow(session, d, now, hours, view)).join("\n");
+  const rows = docs.map((d) => docRow(session, d, now, hours, view, faces)).join("\n");
   const count = plural(docs.length, "document");
   const [title, empty] =
     view == "scratch"
@@ -126,7 +218,7 @@ export function documentsPage(
     </div>
   </header>
   ${asking}<p class="none" id="documents-none" role="status" hidden></p>
-  <div class="labels" aria-hidden="true"${docs.length ? "" : " hidden"}><span>Name</span><span>Edited</span><span></span></div>
+  <div class="labels" aria-hidden="true"${docs.length ? "" : " hidden"}><span>Name</span><span>Shared</span><span>Edited</span><span></span></div>
   <ol class="rows" data-live-kind="doc" data-live-view="${view == "documents" ? view : `documents-${view}`}" data-live-at="${now}"${docs.length ? "" : " hidden"}>\n${rows}\n  </ol>
   <p class="empty"${docs.length ? " hidden" : ""}>${empty}</p>
 </main>
@@ -165,8 +257,9 @@ export const documentsRows =
       platform.docs.list(session.login, { ids, view }),
       platform.directory.config.get("delete_docs_after_hours"),
     ]);
+    const faces = await facesOf(platform.directory, docs);
     const now = Date.now();
     const out: Record<string, LiveRow> = Object.fromEntries(keys.map((k) => [k, null]));
-    for (const d of docs) out[`doc:${d.id}`] = { html: docRow(session, d, now, hours, view), sort: d.modified };
+    for (const d of docs) out[`doc:${d.id}`] = { html: docRow(session, d, now, hours, view, faces), sort: d.modified };
     return out;
   };

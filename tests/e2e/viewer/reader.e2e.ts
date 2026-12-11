@@ -76,6 +76,45 @@ journey("a reader opens a document with several pages", () => {
     owner = view.parts;
   });
 
+  // Pete: "erga › Documents ›" shows only while the pointer or the keys are on the breadcrumbs.
+  test("the breadcrumbs show the document's crumb alone; erga › Documents › come on hover and on Tab, the title not moving; a screen reader has the whole trail", async () => {
+    /** The opacity of erga, Documents and the document's crumb, and where its words start. */
+    const fold = () =>
+      page.evaluate(() => {
+        const t = document.querySelector(".erga-crumbs > .erga-here > span")!;
+        return [".erga-brand", ".erga-crumbs > .erga-crumb"]
+          .map((q) => getComputedStyle(document.querySelector(q)!).opacity)
+          .concat(String(t.getBoundingClientRect().left));
+      });
+    await pointerOnPage(page, 600, 400);
+    const x = (await fold())[2];
+    await expect.poll(fold, { message: "at rest" }).toEqual(["0", "0", x]);
+    expect(await page.locator(".erga-crumbs").ariaSnapshot()).toMatch(/link "Erga"[\s\S]*link "Documents"/);
+    // The words' place in each frame while erga › Documents › come.
+    await page.evaluate(() => {
+      const xs: number[] = ((window as any).__xs = []),
+        t = document.querySelector(".erga-crumbs > .erga-here > span")!;
+      const f = () => (xs.push(t.getBoundingClientRect().left), xs.length < 30 && requestAnimationFrame(f));
+      requestAnimationFrame(f);
+    });
+    const title = (await page.locator(".erga-crumbs > .erga-here").boundingBox())!;
+    await page.mouse.move(title.x + title.width / 2, title.y + title.height / 2);
+    await expect.poll(fold, { message: "on hover" }).toEqual(["1", "1", x]);
+    await expect.poll(() => page.evaluate(() => (window as any).__xs.length)).toBe(30);
+    expect([...new Set(await page.evaluate(() => (window as any).__xs.map(String)))], "the title in every frame").toEqual([x]);
+    await pointerOnPage(page, 600, 400);
+    await expect.poll(fold, { message: "the pointer gone" }).toEqual(["0", "0", x]);
+    // Tab into the bar: erga › Documents › with the focus ring, till the focus goes.
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    // (The page's frame comes first: Tab goes through it to the bar.)
+    for (let i = 0; i < 6 && !(await page.evaluate(() => !!document.activeElement?.closest(".erga-crumbs"))); i++)
+      await page.keyboard.press("Tab");
+    expect(await page.evaluate(() => document.activeElement?.matches(".erga-brand:focus-visible"))).toBe(true);
+    await expect.poll(fold, { message: "on Tab" }).toEqual(["1", "1", x]);
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await expect.poll(fold, { message: "the focus gone" }).toEqual(["0", "0", x]);
+  });
+
   test("a link opens the other page in the frame: the address follows, and the viewer does not load again", async () => {
     await page.evaluate(() => {
       (window as any).__same = true;

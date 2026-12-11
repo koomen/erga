@@ -149,8 +149,8 @@ test("sharing: editors, viewers and anyone with the link", async () => {
   expect(await dir.access({ login: "dee" }, one)).toBeNull();
   // Shared documents are on the list of whoever they're shared with, with their role.
   expect((await dir.lists.list("bo")).map((d) => [d.id, d.role])).toEqual([["aaaaaaaa", "editor"]]);
-  // And each listed document says how many it's shared with, besides its owner.
-  expect((await dir.lists.list("ada")).map((d) => d.shared)).toEqual([2]);
+  // And each listed document says to its owner who it's shared with.
+  expect((await dir.lists.list("ada")).map((d) => d.shares.people.length)).toEqual([2]);
   // Only the owner may share, and the owner's own permission can't change.
   await expect(dir.share({ login: "bo" }, one.id, "dee", "editor")).rejects.toBeInstanceOf(NotAllowed);
   await expect(dir.share({ login: "ada" }, one.id, "ada", "viewer")).rejects.toBeInstanceOf(NotAllowed);

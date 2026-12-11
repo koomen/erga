@@ -26,7 +26,9 @@
 //     and a second touch sets the same mark.
 //   - the two guards of inUse (2): no address gives a path outside /_erga/, and such a path is in the list but
 //     never looked up: the server names only files under /_erga/.
-//   - the names of the reasons "later", "loaded" (2), "shown" and "every minute" (5): only "a request failed" and
+//   - `>=` of MISS_MS as `>` (1): the ask MISS_MS after a miss answers a moment after its timer, so its answer is
+//     always more than MISS_MS after the miss.
+//   - the names of the reasons "later" (2), "loaded" (2), "shown" and "every minute" (6): only "a request failed" and
 //     "reconnected" change a check, and a check for "loaded" runs before the page knows any release.
 //   - the console line's words (2): the oracle does not read the console.
 //   - `version ?? null` (1): undefined is "not known yet" too.

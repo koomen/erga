@@ -128,6 +128,11 @@ export function mountNav(iconBase?: string): void {
       case "erga-hello":
         tellAddress();
         return;
+      // The pointer is on the page: off the breadcrumbs (client/inline/crumbs.ts), which the browser doesn't always tell
+      // (the page is another site's process).
+      case "erga-pointer":
+        nav?.classList.remove("erga-over");
+        return;
       // (The person reads the page: a release waits, as for keys: client/live/live.ts.)
       case "erga-activity":
         live((l) => l.activity());

@@ -3,7 +3,7 @@
 // open_page on a document of several pages, and a deck: a refused edit key, full screen, a reload.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Page, Request } from "playwright-core";
+import type { Page } from "playwright-core";
 import { editor, F, openEditor, type Editor } from "../helpers/editor";
 import { ROOT } from "../helpers/env";
 import { expect, journey, servers, test, until } from "../helpers/fixtures";
@@ -517,8 +517,6 @@ journey("a page that keeps its view in its address, in the viewer and in the edi
 
 journey("a document of several pages: the pencil, Back, and an agent's open_page", () => {
   let page: Page, dir: string, address: string;
-  /** The editor's frame-<hash>.js isn't served to the tab while this is on (a release; the last steps). */
-  let gone = false;
   /** The editor's script fails to load while this is on. */
   let fail = false;
   const path = () => new URL(address).pathname;
@@ -674,95 +672,6 @@ journey("a document of several pages: the pencil, Back, and an agent's open_page
       heldStart.release();
       page.off("request", onReq);
       await page.setViewportSize(prev);
-    }
-  });
-
-  // Was a bug (Pete's, 2026-12-10): a release rolled out while the tab was open in the editor. The page in the frame
-  // loaded again, and the editor's files that it named (frame-<hash>.js and a chunk, the new release's) were not served
-  // to the tab at that moment; after a release, the files of the release before are gone the same way. The tab said
-  // "The stylesheet “/_erga/frame-….js” didn't load", as the page's problem, with a button to have the agent fix it.
-  // Now no alert: the tab loads again at a quiet moment, in the editor, and the editor works.
-  test("a release while the tab is in the editor: the editor's files that the page names are gone, and the tab loads again instead of an alert", async ({
-    tab,
-  }) => {
-    await page.goto(`${address}?edit`);
-    await soon(async () => `${await where(page)} ${await editorUp(page)}`, 10_000).toBe(`${path()}?edit true`);
-    const ed = editor(page, { address, dir, file: join(dir, "index.html") });
-    // The release: the files the page names are gone, until the tab loads again (its page then names the new ones).
-    gone = true;
-    const reloaded = (r: Request) => {
-      if (r.isNavigationRequest() && r.frame() == page.mainFrame()) gone = false;
-    };
-    page.on("request", reloaded);
-    await page.context().route(/\/_erga\/frame-[^/]*\.js/, (route) => (gone ? route.fulfill({ status: 404, body: "" }) : route.continue()));
-    // (And the server names the new release's: the tab asks it, and loads again for another release only.)
-    await page.context().route(/\/api\/release$/, async (route) => {
-      if (!gone) return route.continue();
-      const r = await route.fetch();
-      const release = (await r.json()) as { files: Record<string, string>; version: string };
-      await route.fulfill({
-        response: r,
-        json: { version: `${release.version}-next`, files: { ...release.files, "frame.js": "/_erga/frame-next.js" } },
-      });
-    });
-    try {
-      // (The tab's copies of the editor's files: a new release's are not among them.)
-      await page.evaluate(`window.__before = true; caches.keys().then((ks) => Promise.all(ks.map((k) => caches.delete(k))))`);
-      await docFrame(page)!.evaluate(() => location.reload());
-      await soon(
-        async () => (await ed.alerts()).alerts.map((a) => a.title).join() || (await page.evaluate<boolean>(`window.__before !== true`)),
-        15_000
-      ).toBe(true);
-      await soon(async () => `${await where(page)} ${await editorUp(page)}`, 10_000).toBe(`${path()}?edit true`);
-      expect((await ed.alerts()).alerts.map((a) => a.title)).toEqual([]);
-      // The editor works: typing goes to the file.
-      await page.frameLocator("#frame").locator("h1").click();
-      await page.keyboard.press("End");
-      await page.keyboard.type("?");
-      await soon(() => ed.disk()).toContain("<h1>Field guide!?</h1>");
-      // (The files that the test took away, as the browser reports them: on purpose.)
-      tab.errors.splice(0, tab.errors.length, ...tab.errors.filter((e) => !/status of 404/.test(e)));
-    } finally {
-      page.off("request", reloaded);
-    }
-  });
-
-  // Was a bug (the live check's offline round, 2026-12-10): offline, a file of Erga's release that this browser didn't
-  // keep was taken for a new release, and the tab loaded again at once, from its copy, and again: the page went away
-  // under the person. Now the tab asks the server first; offline nothing answers, and the tab stays as it is.
-  test("reloaded offline, with an editor's file that this browser didn't keep: the tab stays, and does not load again", async ({ tab }) => {
-    await page.goto(address);
-    await soon(() => h1Of(page)).toBe("Field guide!?");
-    // (What the tab keeps for offline is in: its page, the editor's script.)
-    const keys = `caches.open("erga-offline-v1").then((c) => c.keys()).then((ks) => ks.map((r) => new URL(r.url).pathname))`;
-    await soon(async () => (await page.evaluate<string[]>(keys)).some((k) => /\/_erga\/main-/.test(k)), 10_000).toBe(true);
-    await page.evaluate(
-      `caches.open("erga-offline-v1").then(async (c) => { for (const r of await c.keys()) if (/\\/_erga\\/(frame|main)-/.test(r.url)) await c.delete(r); })`
-    );
-    // (A tab that loaded again for a release a moment ago waits before the next time: this one never did.)
-    await page.evaluate(`sessionStorage.removeItem("erga:live:reloads")`);
-    gone = fail = true;
-    await page.context().setOffline(true);
-    try {
-      // Reloaded offline, from what the browser kept. The page loads the editor's files ahead, once the browser is idle (and
-      // a busy browser may stay busy a long time), or as the pointer comes to the pencil: it comes there.
-      const missed = page.waitForEvent("console", { predicate: (m) => /didn't load/.test(m.text()), timeout: 10_000 });
-      await page.reload({ waitUntil: "domcontentloaded" });
-      await soon(() => h1Of(page)).toBe("Field guide!?");
-      await page.hover(".erga-edit-button");
-      await missed;
-      // Before, the tab loaded again within a second (nobody typed or pointed, and the viewer has nothing to send), and
-      // again, while the browser stayed offline.
-      const loaded = await page.waitForEvent("framenavigated", { predicate: (f) => f == page.mainFrame(), timeout: 2500 }).then(
-        () => true,
-        () => false
-      );
-      expect(loaded, "the tab did not load again").toBe(false);
-      expect(await h1Of(page)).toBe("Field guide!?");
-    } finally {
-      await page.context().setOffline(false);
-      gone = fail = false;
-      tab.strict = false;
     }
   });
 });

@@ -251,6 +251,17 @@ export const SETTINGS = {
     },
     choices: ["server", "own"],
   }),
+  voice_pause_seconds: setting<number>({
+    label: "Pause before a voice turn is sent",
+    description: "Seconds of silence before Voice Mode sends what a person said, once Gemini 4 Hydrogen agrees they're done.",
+    values: "Seconds from 0.5 to 5, in tenths. Voice Mode reads it each time it connects; it needs a Google Gemini key.",
+    default: 1,
+    parse: (v) => {
+      if (typeof v != "number" || !Number.isFinite(v) || v < 0.5 || v > 5)
+        throw new ConfigError({ message: "must be a number of seconds from 0.5 to 5" });
+      return Math.round(v * 10) / 10;
+    },
+  }),
   agent_daily_tokens: setting<number | null>({
     label: "Daily token limit for each user",
     description: "The most tokens one user's agent can use each day on the server's keys, or no limit.",

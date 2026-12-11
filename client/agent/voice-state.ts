@@ -2,6 +2,13 @@
 // and the spoken `"send prompt"` trigger parser (`parseVoiceTrigger`). No DOM or browser globals here, so every
 // transition, backoff curve, queue rule and punctuation quirk tests directly in bun:test.
 //
+// Two engines. "google": the server relays the mic to Google's gemini-transcribe-live-1 (agents/person/voice.ts) and
+// Erga ends the turn: the meter (`hear`) says loud and quiet; at TURN_FINAL_MS of quiet the activity ends at Google,
+// its final text comes and the check (Gemini 4 Hydrogen) is asked whether the person is done; at the pause (the
+// voice_pause_seconds setting) the turn is sent if it said "done". "command": the text ends in "send", said to send
+// it: it goes at once, without the word. "send prompt" always sends. "browser": the browser's Web Speech, where only
+// "send prompt" sends; Voice Mode falls back to it when the server has no Google key or Google refuses (`g-off`).
+//
 // Phases:
 //   unsupported   browser lacks SpeechRecognition / webkitSpeechRecognition (never a silent no: click shows a hint)
 //   off           disabled; mic closed
@@ -13,6 +20,11 @@
 //   error         terminal mic failure (not-allowed, unavailable speech service, mic missing on init, or repeated network errors); tap retries
 
 export type VoicePhase = "unsupported" | "off" | "starting" | "listening" | "transcribing" | "restarting" | "paused" | "error";
+
+export type VoiceEngine = "google" | "browser";
+export type Verdict = "done" | "more" | "command";
+/** The turn's timers: final text at Google, the pause, the hint after "more", the check's time limit. */
+export type TurnTimer = "final" | "send" | "nudge" | "check";
 
 export type VoiceErrorCode = "not-allowed" | "service-not-allowed" | "audio-capture" | "network-fatal";
 
@@ -52,6 +64,16 @@ export interface VoiceState {
   /** True while the recognizer is actively picking up the user's voice (soundstart/speechstart or incoming words). */
   readonly speaking: boolean;
   readonly error: { readonly code: VoiceErrorCode; readonly message: string } | null;
+  readonly engine: VoiceEngine;
+  /** The pause before a turn is sent (voice_pause_seconds, from the server as the socket opens). */
+  readonly pauseMs: number;
+  /** An activity is open at Google: the person is speaking, or was less than TURN_FINAL_MS ago. */
+  readonly talking: boolean;
+  /** The pause has passed since the person last spoke. */
+  readonly silent: boolean;
+  /** The check of this turn's text: asked (number `seq`), or its answer. */
+  readonly check: { readonly seq: number; readonly verdict: Verdict | "asked" | "failed" } | null;
+  readonly checks: number;
 }
 
 export type VoiceEvent =
@@ -79,7 +101,15 @@ export type VoiceEvent =
   | { readonly t: "queue-send-now"; readonly id: string }
   | { readonly t: "queue-drop"; readonly id: string }
   | { readonly t: "conversation-reset" }
-  | { readonly t: "visibility"; readonly hidden: boolean };
+  | { readonly t: "visibility"; readonly hidden: boolean }
+  | { readonly t: "g-ready"; readonly pauseMs: number }
+  | { readonly t: "g-off"; readonly reason: string; readonly error: boolean }
+  | { readonly t: "loud" }
+  | { readonly t: "quiet" }
+  | { readonly t: "g-text"; readonly text: string; readonly final: boolean }
+  | { readonly t: "turn-due"; readonly timer: TurnTimer }
+  | { readonly t: "verdict"; readonly seq: number; readonly verdict: Verdict }
+  | { readonly t: "check-failed"; readonly seq: number; readonly error: string };
 
 export type VoiceEffect =
   | { readonly t: "start-rec" }
@@ -95,7 +125,11 @@ export type VoiceEffect =
   | { readonly t: "cancel-speech-idle" }
   | { readonly t: "set-input"; readonly value: string; readonly draft: string | null }
   | { readonly t: "dispatch-prompt"; readonly text: string }
-  | { readonly t: "hint"; readonly text: string; readonly sticky: boolean; readonly error?: boolean };
+  | { readonly t: "hint"; readonly text: string; readonly sticky: boolean; readonly error?: boolean }
+  | { readonly t: "activity"; readonly on: boolean }
+  | { readonly t: "ask-check"; readonly seq: number; readonly text: string }
+  | { readonly t: "schedule-turn"; readonly timer: TurnTimer; readonly ms: number }
+  | { readonly t: "cancel-turn" };
 
 const ARMED = new Set<VoicePhase>(["starting", "listening", "transcribing", "restarting", "paused"]);
 const ACTIVE = new Set<VoicePhase>(["starting", "listening", "transcribing"]);
@@ -115,6 +149,43 @@ export const AUDIO_CAPTURE_INIT_RETRIES = 3;
 export const INTERIM_TRIGGER_MS = 700;
 /** Decay window after incoming speech results before settling the speaking animation back to calm. */
 export const SPEECH_IDLE_MS = 650;
+/** Quiet before the activity ends at Google and its final text is asked for (or the pause, if sooner). */
+export const TURN_FINAL_MS = 600;
+/** The check's time limit: later, nothing is sent and "send prompt" still sends. */
+export const CHECK_TIMEOUT_MS = 1500;
+/** After "more" and the pause, this much more quiet before the hint to say "send". */
+export const NUDGE_MS = 3000;
+
+/** The loudness meter: the room's noise floor, and whether the mic hears speech now. */
+export interface Meter {
+  readonly floor: number;
+  readonly loud: boolean;
+  /** Frames in a row that disagree with `loud`. */
+  readonly run: number;
+}
+export const QUIET_METER: Meter = { floor: 0.003, loud: false, run: 0 };
+
+/**
+ * One frame's loudness (RMS, 0..1): two frames over 3× the floor (and over 0.01) are loud; two under it, quiet. The
+ * floor follows a quieter frame at once and a louder one slowly: a hum becomes the floor in a second or two, and the
+ * valleys between a person's words keep it low while they talk.
+ */
+export function hear(m: Meter, rms: number): Meter {
+  const over = rms > Math.max(0.01, m.floor * 3);
+  const floor = Math.max(0.001, rms < m.floor ? (m.floor + rms) / 2 : m.floor + (rms - m.floor) * 0.01);
+  if (over == m.loud) return { floor, loud: m.loud, run: 0 };
+  return m.run + 1 >= 2 ? { floor, loud: over, run: 0 } : { floor, loud: m.loud, run: m.run + 1 };
+}
+
+/** The text before a last spoken "send" (or "send prompt"), or null when the text doesn't end in one. */
+export function endsInSend(text: string): string | null {
+  const m = /(?:^|[\s,.;:!?—–-])send(?:[\s,-]+prompt)?[\s.!?,;:]*$/i.exec(text);
+  if (!m) return null;
+  return text
+    .slice(0, m.index)
+    .replace(/[\s,;—–-]+$/, "")
+    .trim();
+}
 
 export const isArmed = (phase: VoicePhase): boolean => ARMED.has(phase);
 
@@ -148,7 +219,7 @@ export function parseVoiceTrigger(text: string): TriggerMatch | null {
 /** Exponential backoff for rapid restarts or transient errors: 400 ms, 800 ms, 1.6 s, 3.2 s, capped at 5 s. */
 export const nextBackoff = (retries: number): number => Math.min(5000, 400 * 2 ** Math.max(0, retries - 1));
 
-export const initialVoiceState = (supported: boolean): VoiceState => ({
+export const initialVoiceState = (supported: boolean, engine: VoiceEngine = "browser"): VoiceState => ({
   phase: supported ? "off" : "unsupported",
   committed: "",
   interim: "",
@@ -165,7 +236,16 @@ export const initialVoiceState = (supported: boolean): VoiceState => ({
   consumedThrough: 0,
   speaking: false,
   error: null,
+  engine,
+  pauseMs: 1000,
+  talking: false,
+  silent: false,
+  check: null,
+  checks: 0,
 });
+
+/** No turn in progress (the socket closed, voice off, the box edited, a turn sent). */
+const NO_TURN = { talking: false, silent: false, check: null } as const;
 
 let seq = 0;
 const defaultId = () => `v${++seq}`;
@@ -201,6 +281,27 @@ export function voiceStep(
     const value = joinSpeech(next.committed, next.interim);
     effects.push({ t: "set-input", value, draft: next.committed || null });
   };
+  /** Google's turn stops: its timers go (the browser engine has none). */
+  const endTurn = () => {
+    if (s.engine == "google") effects.push({ t: "cancel-turn" });
+  };
+  const askCheck = (next: VoiceState, text: string): VoiceState => {
+    const seq = next.checks + 1;
+    effects.push({ t: "ask-check", seq, text }, { t: "schedule-turn", timer: "check", ms: CHECK_TIMEOUT_MS });
+    return { ...next, check: { seq, verdict: "asked" }, checks: seq };
+  };
+  const sendTurn = (next: VoiceState, text: string): VoiceState => {
+    effects.push({ t: "cancel-turn" });
+    let out = enqueueOrDispatch({ ...next, ...NO_TURN, committed: "", interim: "" }, text, effects, makeId);
+    out = { ...out, phase: out.committed ? "transcribing" : "listening" };
+    syncInput(out);
+    return out;
+  };
+  const failCheck = (next: VoiceState, seq: number, error: string): VoiceState => {
+    const said = /[.!?]$/.test(error.trim()) ? error.trim() : `${error.trim()}.`;
+    effects.push({ t: "hint", text: `Voice couldn't tell if you're done: ${said} Say “send prompt” to send.`, sticky: true, error: true });
+    return { ...next, check: { seq, verdict: "failed" } };
+  };
 
   switch (ev.t) {
     case "toggle": {
@@ -224,7 +325,9 @@ export function voiceStep(
           hasStarted: false,
           lastError: null,
           speaking: false,
+          ...NO_TURN,
         };
+        endTurn();
         effects.push(
           { t: "cancel-restart" },
           { t: "cancel-interim-trigger" },
@@ -347,7 +450,9 @@ export function voiceStep(
           lastError: null,
           speaking: false,
           error: { code: errCode, message },
+          ...NO_TURN,
         };
+        endTurn();
         effects.push(
           { t: "cancel-restart" },
           { t: "cancel-interim-trigger" },
@@ -401,7 +506,9 @@ export function voiceStep(
         lastStartedAt: null,
         lastError: code,
         speaking: false,
+        ...NO_TURN,
       };
+      endTurn();
       effects.push(
         { t: "cancel-interim-trigger" },
         { t: "cancel-speech-idle" },
@@ -423,7 +530,9 @@ export function voiceStep(
         lastStartedAt: null,
         lastError: "start-timeout",
         speaking: false,
+        ...NO_TURN,
       };
+      endTurn();
       effects.push(
         { t: "cancel-interim-trigger" },
         { t: "cancel-speech-idle" },
@@ -447,7 +556,9 @@ export function voiceStep(
         retries,
         lastStartedAt: null,
         speaking: false,
+        ...NO_TURN,
       };
+      endTurn();
       effects.push(
         { t: "cancel-interim-trigger" },
         { t: "cancel-speech-idle" },
@@ -469,7 +580,16 @@ export function voiceStep(
       if (!isArmed(s.phase)) return { state: s, effects };
       if (ev.hidden) {
         const merged = joinSpeech(s.committed, s.interim);
-        const next: VoiceState = { ...s, phase: "paused", committed: merged, interim: "", lastStartedAt: null, speaking: false };
+        const next: VoiceState = {
+          ...s,
+          phase: "paused",
+          committed: merged,
+          interim: "",
+          lastStartedAt: null,
+          speaking: false,
+          ...NO_TURN,
+        };
+        endTurn();
         effects.push(
           { t: "cancel-restart" },
           { t: "cancel-interim-trigger" },
@@ -492,12 +612,21 @@ export function voiceStep(
       effects.push({ t: "cancel-interim-trigger" });
       const phase: VoicePhase =
         s.phase == "listening" || s.phase == "transcribing" ? (ev.value.trim() ? "transcribing" : "listening") : s.phase;
-      return { state: { ...s, committed: ev.value, interim: "", phase }, effects };
+      endTurn();
+      return { state: { ...s, committed: ev.value, interim: "", phase, silent: false, check: null }, effects };
     }
 
     case "manual-send": {
       effects.push({ t: "cancel-interim-trigger" });
-      const next: VoiceState = { ...s, committed: "", interim: "", phase: s.phase == "transcribing" ? "listening" : s.phase };
+      endTurn();
+      const next: VoiceState = {
+        ...s,
+        committed: "",
+        interim: "",
+        phase: s.phase == "transcribing" ? "listening" : s.phase,
+        silent: false,
+        check: null,
+      };
       return { state: next, effects };
     }
 
@@ -531,5 +660,102 @@ export function voiceStep(
 
     case "conversation-reset":
       return { state: { ...s, queue: [] }, effects };
+
+    case "g-ready": {
+      const r = voiceStep(s, { t: "rec-start" }, now, makeId);
+      return { state: ACTIVE.has(s.phase) ? { ...r.state, pauseMs: ev.pauseMs } : r.state, effects: r.effects };
+    }
+
+    case "g-off": {
+      if (!isArmed(s.phase) || s.engine != "google") return { state: s, effects };
+      // No Google key is a server's choice: no hint (the Agents and models page says it). Google's refusal says why.
+      const why = ev.reason.trim().replace(/[.!?]+$/, "");
+      effects.push({ t: "cancel-turn" });
+      if (ev.error)
+        effects.push({
+          t: "hint",
+          text: `Voice uses the browser's speech recognition: ${why}. Say “send prompt” to send.`,
+          sticky: true,
+          error: true,
+        });
+      effects.push({ t: "start-rec" });
+      return { state: { ...s, ...NO_TURN, engine: "browser", phase: "starting" }, effects };
+    }
+
+    case "loud": {
+      if (!ACTIVE.has(s.phase) || s.engine != "google") return { state: s, effects };
+      // Talking again: the turn's timers go, and an answer to an old question means nothing.
+      effects.push({ t: "cancel-turn" });
+      if (!s.talking) effects.push({ t: "activity", on: true });
+      return { state: { ...s, ...NO_TURN, talking: true, speaking: true }, effects };
+    }
+
+    case "quiet": {
+      if (!ACTIVE.has(s.phase) || !s.talking) return { state: s, effects };
+      effects.push(
+        { t: "schedule-turn", timer: "final", ms: Math.min(TURN_FINAL_MS, s.pauseMs) },
+        { t: "schedule-turn", timer: "send", ms: s.pauseMs }
+      );
+      return { state: { ...s, speaking: false }, effects };
+    }
+
+    case "g-text": {
+      if (!ACTIVE.has(s.phase)) return { state: s, effects };
+      let next: VoiceState = ev.final ? { ...s, committed: joinSpeech(s.committed, ev.text), interim: "" } : { ...s, interim: ev.text };
+      const match = ev.final ? parseVoiceTrigger(next.committed) : null;
+      if (match) {
+        // "send prompt" sends as it always has, with no check; an open activity keeps its timers.
+        next = enqueueOrDispatch({ ...next, committed: match.remainder, check: null, silent: false }, match.prompt, effects, makeId);
+      } else if (ev.final && !next.talking && next.committed.trim()) {
+        next = askCheck(next, next.committed);
+      }
+      next = { ...next, phase: joinSpeech(next.committed, next.interim) ? "transcribing" : "listening" };
+      syncInput(next);
+      return { state: next, effects };
+    }
+
+    case "turn-due": {
+      if (!ACTIVE.has(s.phase) || s.engine != "google") return { state: s, effects };
+      const text = joinSpeech(s.committed, s.interim);
+      switch (ev.timer) {
+        case "final":
+          if (!s.talking) return { state: s, effects };
+          effects.push({ t: "activity", on: false });
+          return { state: { ...s, talking: false }, effects };
+        case "send": {
+          if (s.talking) return { state: s, effects };
+          const next: VoiceState = { ...s, silent: true };
+          if (!text.trim()) return { state: next, effects };
+          if (!s.check) return { state: askCheck(next, text), effects };
+          if (s.check.verdict == "done") return { state: sendTurn(next, text), effects };
+          if (s.check.verdict == "more") effects.push({ t: "schedule-turn", timer: "nudge", ms: NUDGE_MS });
+          return { state: next, effects };
+        }
+        case "nudge":
+          effects.push({ t: "hint", text: "Say “send” when you're done.", sticky: false });
+          return { state: s, effects };
+        case "check":
+          if (s.check?.verdict != "asked") return { state: s, effects };
+          return { state: failCheck(s, s.check.seq, `The check took longer than ${CHECK_TIMEOUT_MS / 1000} s.`), effects };
+      }
+      return { state: s, effects };
+    }
+
+    case "verdict": {
+      if (!ACTIVE.has(s.phase) || s.talking || s.check?.seq != ev.seq || s.check.verdict != "asked") return { state: s, effects };
+      const text = joinSpeech(s.committed, s.interim);
+      const rest = ev.verdict == "command" ? endsInSend(text) : null;
+      if (rest != null) return { state: sendTurn(s, rest), effects };
+      // "command" for a text that doesn't end in "send" is only "done".
+      const verdict: Verdict = ev.verdict == "command" ? "done" : ev.verdict;
+      const next: VoiceState = { ...s, check: { seq: ev.seq, verdict } };
+      if (s.silent && verdict == "done") return { state: sendTurn(next, text), effects };
+      if (s.silent && verdict == "more") effects.push({ t: "schedule-turn", timer: "nudge", ms: NUDGE_MS });
+      return { state: next, effects };
+    }
+
+    case "check-failed":
+      if (s.check?.seq != ev.seq || s.check.verdict != "asked") return { state: s, effects };
+      return { state: failCheck(s, ev.seq, ev.error), effects };
   }
 }

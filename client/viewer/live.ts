@@ -135,15 +135,18 @@ export function viewerLive(base: string): void {
     }
     if (m.type == "erga-problem" && !editing()) {
       const pagesUrl = document.querySelector<HTMLMetaElement>('meta[name="erga-pages"]')?.content ?? "";
-      // One of Erga's release files didn't load (the editor's, into the page): no page problem; the tab asks the server
-      // whether it is on another release (as main.ts does).
-      const p = m.problem;
-      if (p.kind == "resource" && isReleaseFile(p.url, new URL(pagesUrl, location.href).origin + m.base))
-        return live((l) => l.missed(`the page's editor file ${p.url} didn't load`));
       const norm = normalizePageProblem(m.problem, m.base, pagesUrl, currentPage(), OWN);
       if (!norm) return;
-      const frame = JSON.stringify({ type: "problem", ...norm });
-      if (!sock.send(frame) && queuedProblems.length < 10) queuedProblems.push(frame);
+      const report = () => {
+        const frame = JSON.stringify({ type: "problem", ...norm });
+        if (!sock.send(frame) && queuedProblems.length < 10) queuedProblems.push(frame);
+      };
+      // One of Erga's release files didn't load (the editor's, into the page): the tab asks the server whether it is on
+      // another release, and reports it only on its own release (as main.ts does).
+      const p = m.problem;
+      if (p.kind == "resource" && isReleaseFile(p.url, new URL(pagesUrl, location.href).origin + m.base))
+        return live((l) => l.missed(`the page's editor file ${p.url} didn't load`, report));
+      report();
     }
   });
   // Who writes (shown only when a hard reload is required): a small pill at the top, then "Updated now", then gone.

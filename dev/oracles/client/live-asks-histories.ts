@@ -4,7 +4,7 @@
 
 import { Schema } from "effect";
 import type { Live } from "../../../client/live/client.ts";
-import { mountLive } from "../../../client/live/live.ts";
+import { MISS_MS, mountLive } from "../../../client/live/live.ts";
 import { FakeElement, type FakeDocument, type LiveHarness, withLiveEnv } from "./live-dom-harness.ts";
 
 const jsonRes = (body: unknown, status = 200) =>
@@ -95,7 +95,8 @@ const newFrom = (h: Asks) => (h.answers == "old first" ? reasonAt(h) + ROLLS_OUT
  * place; any other change of a file it uses, or of its inline code, reloads it; an answer that fails does nothing. A
  * 401 to the page's own request, made as the signed-in person, signs the page out. A script whose page couldn't load
  * one of the editor's files (Pete's, 2026-12-10) has it ask as a connection back up does: it reloads only for another
- * release in an answer, never when no answer comes (offline: the live check's round of 2026-12-10).
+ * release in an answer, never when no answer comes (offline: the live check's round of 2026-12-10). An answer with the
+ * page's own release, 10 s or more after the miss, says once that the file is truly missing (`missing`).
  */
 export function asksModel(h: Asks) {
   const at = reasonAt(h);
@@ -121,6 +122,7 @@ export function asksModel(h: Asks) {
   let seen = "v1";
   let pageAsks = 0;
   let reloads = 0;
+  let missing = 0;
   let sheet = OLD["style.css"];
   for (const a of asks) {
     const isNew = a.at >= newFrom(h);
@@ -135,6 +137,7 @@ export function asksModel(h: Asks) {
       if (isNew && h.changed.page) stale.push("page");
     }
     seen = version;
+    if (by.what == "missed" && stale.every((n) => n == "style.css") && a.at - at >= MISS_MS) missing = 1;
     if (!stale.length) continue;
     if (stale.every((n) => n == "style.css")) {
       sheet = NEW_STYLE;
@@ -151,6 +154,7 @@ export function asksModel(h: Asks) {
     gave,
     heard: signedOut ? 1 : 0,
     late: signedOut ? 1 : 0,
+    missing,
   };
 }
 
@@ -175,6 +179,7 @@ export async function asksDrive(h: Asks): Promise<ReturnType<typeof asksModel>> 
   let asks = 0;
   let pageAsks = 0;
   let heard = 0;
+  let missing = 0;
   const answer = by.what == "request" && typeof by.answer == "number" ? new Response("", { status: by.answer }) : null;
   const failure = by.what == "request" && typeof by.answer == "string" ? Object.assign(new Error("no answer"), { name: by.answer }) : null;
   return await withLiveEnv(
@@ -249,7 +254,7 @@ export async function asksDrive(h: Asks): Promise<ReturnType<typeof asksModel>> 
       } else if (by.what == "missed") {
         await to(at);
         before = asks;
-        api.missed("an editor file didn't load");
+        api.missed("an editor file didn't load", () => missing++);
       } else {
         await to(at);
         before = asks;
@@ -265,7 +270,7 @@ export async function asksDrive(h: Asks): Promise<ReturnType<typeof asksModel>> 
       let late = 0;
       api.signedOut(() => late++);
       const sheets = env.doc.head.querySelectorAll('link[rel="stylesheet"]').map((l) => l.href);
-      return { asked, pageAsks, reloads: env.reloaded, sheets, gave, heard, late };
+      return { asked, pageAsks, reloads: env.reloaded, sheets, gave, heard, late, missing };
     }
   );
 }
@@ -469,7 +474,8 @@ export const asksFixed = named<Asks>("asks", [
   ["shown-after-more-than-half-a-minute", RELOADS, asks({ what: "shown", hiddenMs: 30_001 }, { frame: true })],
   ["shown-after-half-a-minute", [], asks({ what: "shown", hiddenMs: 30_000 }, { main: true })],
   ["an-editor-file-missed-offline-reloads-nothing", [], asks({ what: "missed" }, { main: true }, { answers: "error" })],
-  ["an-editor-file-missed-with-the-same-release-reloads-nothing", [], asks({ what: "missed" }, {}, { answers: "new" })],
+  ["an-editor-file-missed-on-the-same-release-is-missing-after-a-while", [], asks({ what: "missed" }, {}, { answers: "new" })],
+  ["an-editor-file-missed-with-a-new-stylesheet-alone-is-missing", ["live:asked-and-restyled"], asks({ what: "missed" }, { style: true })],
   [
     "an-editor-file-missed-as-a-release-rolls-out-asks-again-later",
     RELOADS,

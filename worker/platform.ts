@@ -27,6 +27,7 @@ import type { Env } from "./env";
 import { counted } from "./timing";
 import { ERGA } from "../server/sites/index.ts";
 import { agentSettingsFrom } from "../agents/models";
+import { voiceSocket } from "./voice";
 import { documentOf } from "./objects/document-stub";
 import { blobsOf } from "./blobs";
 import { kvCache, type EdgeCache } from "./kv-cache";
@@ -207,6 +208,7 @@ export const platform = (env: Env, ctx?: ExecutionContext): Platform => {
     news: env.NEWS.getByName("news"),
     personAgent: (login: string) => env.AGENTS.getByName(login),
     agentSettings: (login?: string) => agentSettingsFrom(env, env.DB ? directoryOf(env) : null, login),
+    voiceSocket,
     edge: {
       cache: edgeCache(env),
       background: (work) => {
@@ -252,7 +254,7 @@ export const platform = (env: Env, ctx?: ExecutionContext): Platform => {
               modified: d.modified ?? d.created,
               role: d.role,
               held: d.held,
-              shared: d.shared,
+              shares: d.shares,
               pages: d.pages,
               ...(path != null ? { path } : (d.modified == null || d.scratch) && d.expires != null ? { expires: d.expires } : {}),
             };

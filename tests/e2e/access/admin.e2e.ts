@@ -37,8 +37,9 @@ const own = await servers.of("admin", {
 const looks = (page: Page, sel: { left: string; right: string }) =>
   page.evaluate((sel) => {
     const look = (s: string) => {
+      // (The folded breadcrumbs' glass is behind their words: client/inline/bars.css, .erga-fold.)
       const el = document.querySelector(s)!,
-        c = getComputedStyle(el),
+        c = getComputedStyle(el, el.matches(".erga-fold") && getComputedStyle(el, "::before").content != "none" ? "::before" : null),
         r = el.getBoundingClientRect();
       return {
         background: c.backgroundImage + " " + c.backgroundColor,

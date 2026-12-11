@@ -41,7 +41,14 @@ journey("a document's page calls the model: its owner, the admin's limits, then 
   let page: Page, admin: Page;
   let doc: Awaited<ReturnType<typeof newDoc>>;
   test.afterAll(async () => {
-    for (const key of ["document_llm_api", "document_llm_daily_usd", "document_llm_guests", "document_llm_max_tokens", "signed_out_links"])
+    for (const key of [
+      "document_llm_api",
+      "document_llm_daily_usd",
+      "document_llm_guests",
+      "document_llm_max_tokens",
+      "signed_out_links",
+      "voice_pause_seconds",
+    ])
       await resetSetting(s, key);
   });
 
@@ -114,6 +121,12 @@ journey("a document's page calls the model: its owner, the admin's limits, then 
     await most.locator("input[name=value]").fill("2000");
     await most.locator("input[name=value]").blur();
     await expect.poll(() => setting(s, "document_llm_max_tokens")).toBe(2000);
+    // Voice mode, on the same page: the pause before a voice turn is sent, 1 second at first, in tenths.
+    const pause = row(admin, "voice_pause_seconds");
+    expect([await pause.locator("input[name=value]").inputValue(), await pause.locator(".unit").innerText()]).toEqual(["1", "seconds"]);
+    await pause.locator("input[name=value]").fill("1.5");
+    await pause.locator("input[name=value]").blur();
+    await expect.poll(() => setting(s, "voice_pause_seconds")).toBe(1.5);
     expect(await usage(admin)).toContain(`Today: ${usd(cost)} of the daily limit of $5.00 (${before.limitUsed})`);
     // The admin sets the next cent above today's cost. With no cost before, that is one cent: what 20,000 of Haiku
     // 5.5's output tokens cost ($0.50 for a million).

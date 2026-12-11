@@ -4,7 +4,21 @@
 
 import { addressOf, HOME_OWNER } from "../../document/model/names.ts";
 import type { Role } from "../../document/model/access.ts";
-import { ANYONE, type DocFound, type DocRow, fromRow, ID, LINK, type News, RANK, type Row, type Sql } from "./model.ts";
+import {
+  ANYONE,
+  type DocFound,
+  type DocRow,
+  fromRow,
+  ID,
+  isPerson,
+  LINK,
+  mayShare,
+  type News,
+  RANK,
+  type Row,
+  type Shares,
+  type Sql,
+} from "./model.ts";
 import { type Actor, NotAllowed, type Users } from "./users.ts";
 
 /** One of a person's lists: /documents, their archive (/documents/archived), or the scratch documents (/documents/scratch). */
@@ -17,7 +31,7 @@ export class Lists {
     /** Tells the open pages that show these rows (Directory.publish). */
     private publish: (news: News[]) => Promise<void>,
     /** Whether a share with everyone counts now (not everyone may sign in), and a share link (users may share by link). */
-    private counts: { org(): Promise<boolean>; sharing(): Promise<boolean> }
+    private counts: { org(): Promise<boolean>; sharing(): Promise<boolean>; signedOutLinks(): Promise<boolean> }
   ) {}
 
   /**
@@ -25,8 +39,8 @@ export class Lists {
    * a permission of their own on; those whose share link they hold, while users may share by link; and those shared
    * with everyone on the server that they opened, while not everyone may sign in (`held`: on the list with no
    * permission of their own). `role`: what they may do with it, the best of their own permission, everyone's
-   * while not everyone may sign in, and the link's if they hold it (Directory.access says the same). `shared`: how
-   * many permissions besides the owner's it has ("*" counts as one). With `ids`, only those of them. Those they
+   * while not everyone may sign in, and the link's if they hold it (Directory.access says the same). `shares`: who
+   * has it, as far as this person may know (Shares). With `ids`, only those of them. Those they
    * archived are apart (an archive is on their own permission, so nothing that is only held is in it), and their
    * own scratch ones that still exist, archived or not (`view`: only those; else none of them, nor anyone else's: a
    * scratch document is on no list but its owner's scratch list, whoever it is shared with).
@@ -34,7 +48,7 @@ export class Lists {
   async list(
     login: string,
     o: { ids?: readonly string[]; view?: ListView } = {}
-  ): Promise<(DocRow & { role: Role; shared: number; held: boolean })[]> {
+  ): Promise<(DocRow & { role: Role; held: boolean; shares: Shares })[]> {
     const { ids, view = "documents" } = o;
     const which =
       view == "scratch"
@@ -42,11 +56,12 @@ export class Lists {
         : `d.scratch = 0 AND p.archived IS ${view == "archived" ? "NOT NULL" : "NULL"}`;
     const only = ids ? ids.filter((id) => ID.test(id)) : null;
     if (only && !only.length) return [];
-    const [org, links] = await Promise.all([this.counts.org(), this.counts.sharing()]);
-    type Found = Row & { shared: number } & Record<"own" | "anyone" | "link", Role | null>;
+    const [org, links, signedOut] = await Promise.all([this.counts.org(), this.counts.sharing(), this.counts.signedOutLinks()]);
+    type Found = Row & { perms: string } & Record<"own" | "anyone" | "link", Role | null>;
     const rows = await this.sql.all<Found>(
       `SELECT d.*, p.role AS own, a.role AS anyone, l.role AS link,
-         (SELECT COUNT(*) FROM permissions q WHERE q.doc_id = d.id AND q.role != 'owner') AS shared
+         (SELECT json_group_array(json_array(login, role)) FROM
+           (SELECT q.login, q.role FROM permissions q WHERE q.doc_id = d.id ORDER BY q.role = 'owner' DESC, q.login)) AS perms
        FROM documents d
          LEFT JOIN permissions p ON p.doc_id = d.id AND p.login = ?1
          LEFT JOIN permissions a ON a.doc_id = d.id AND a.login = '${ANYONE}'
@@ -62,22 +77,34 @@ export class Lists {
       ...(only ?? [])
     );
     const top = (roles: (Role | null | false)[]) => roles.filter((r): r is Role => !!r).sort((x, y) => RANK[y] - RANK[x])[0]!;
-    const listed = rows.map((r) => ({
-      ...fromRow(r),
-      role: top([r.own, org && r.anyone, links && r.link]),
-      shared: Number(r.shared),
-      held: !r.own,
-    }));
+    const me = login.toLowerCase();
+    const listed = rows.map((r) => {
+      const doc = fromRow(r);
+      const role = top([r.own, org && r.anyone, links && r.link]);
+      const all = JSON.parse(r.perms) as [string, Role][];
+      const sharer = mayShare(doc, role, r.own);
+      const link = (links && all.find(([who]) => who == LINK)?.[1]) || null;
+      const shares: Shares = {
+        people: all
+          .filter(([who, its]) => isPerson(who) && who != me && (sharer || its == "owner"))
+          .map(([who, its]) => ({ login: who, role: its })),
+        everyone: org ? r.anyone : null,
+        link,
+        signedOut: signedOut && !!link,
+      };
+      return { ...doc, role, held: !r.own, shares };
+    });
     // An admin's list has the default homepage too, to edit (homeRole); no permission of theirs archives it.
     if (view != "documents" || listed.some((d) => d.owner == HOME_OWNER) || !(await this.users.isAdmin(login))) return listed;
-    const [home] = await this.sql.all<Row & { shared: number }>(
-      `SELECT d.*, (SELECT COUNT(*) FROM permissions q WHERE q.doc_id = d.id AND q.role != 'owner') AS shared
-       FROM documents d WHERE d.owner = ?1${only ? ` AND d.id IN (${only.map((_, i) => `?${i + 2}`).join(", ")})` : ""}`,
+    const [home] = await this.sql.all<Row>(
+      `SELECT d.* FROM documents d WHERE d.owner = ?1${only ? ` AND d.id IN (${only.map((_, i) => `?${i + 2}`).join(", ")})` : ""}`,
       HOME_OWNER,
       ...(only ?? [])
     );
     if (!home) return listed;
-    const row = { ...fromRow(home), role: "editor" as Role, shared: Number(home.shared), held: false };
+    // The homepage is every admin's to edit and nobody's to share: its row says no one.
+    const none: Shares = { people: [], everyone: null, link: null, signedOut: false };
+    const row = { ...fromRow(home), role: "editor" as Role, held: false, shares: none };
     const at = listed.findIndex((d) => (d.modified ?? d.created) < (row.modified ?? row.created));
     return at < 0 ? [...listed, row] : [...listed.slice(0, at), row, ...listed.slice(at)];
   }

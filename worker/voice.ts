@@ -1,0 +1,107 @@
+// The page's voice socket joined to the server's own to Google's Live API (agents/person/voice.ts says what goes
+// each way): a WebSocketPair for the page, and fetch's upgrade to Google (on Cloudflare, and on celld on AWS, whose
+// fetch upgrades too: worker/browser.ts reaches its Chrome so). A host whose fetch gives no socket, or that can't
+// reach Google, gets "off": the page uses the browser's own speech.
+//
+// The key goes to Google in a header, and every message to the page has it masked: a refusal's body, a close's
+// reason, an error's message or the check's error may name it (tests/unit/worker/voice-relay.test.ts). Trap: mask a
+// text before cutting it short; a cut through the key leaves a part that no mask finds. Mask each text before
+// JSON.stringify: after it, a JSON-escaped key in a text is escaped twice and no mask finds it, yet the page reads it back.
+
+import { checkOf, fromGoogle, setupMessage, toGoogle, type VoiceSetup } from "../agents/person/voice";
+
+const LIVE = "https://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
+
+/** The part of a WebSocket the relay uses (Cloudflare's, with accept()). */
+export interface Sock {
+  accept(): void;
+  send(data: string): void;
+  close(code?: number, reason?: string): void;
+  addEventListener(type: "message" | "close", f: (e: { data?: unknown; code?: number; reason?: string }) => void): void;
+}
+/** Opens the socket to Google: fetch, with its upgrade. */
+export type Connect = (
+  url: string,
+  init: { headers: Record<string, string> }
+) => Promise<{ status: number; webSocket?: Sock | null; text(): Promise<string> }>;
+
+/** The page's socket, joined to one of the server's own to Google. */
+export function voiceSocket(o: VoiceSetup): Response {
+  const [client, page] = Object.values(new WebSocketPair());
+  joinVoice(page as unknown as Sock, o, (url, init) => fetch(url, init) as ReturnType<Connect>);
+  return new Response(null, { status: 101, webSocket: client });
+}
+
+/** `text` with the key in it, as it is, address-encoded or JSON-escaped, replaced. */
+const masked = (text: string, key: string) =>
+  [key, encodeURIComponent(key), JSON.stringify(key).slice(1, -1)].reduce((t, k) => t.replaceAll(k, "[the key]"), text);
+
+/** Joins the page's socket (accepted here) to Google's, through `connect`. */
+export function joinVoice(page: Sock, o: VoiceSetup, connect: Connect) {
+  page.accept();
+  const key = o.key;
+  const say = (m: object) => {
+    try {
+      page.send(JSON.stringify(m, (_, v) => (key && typeof v === "string" ? masked(v, key) : v)));
+    } catch {
+      /* the page left */
+    }
+  };
+  const off = (reason: string, error: boolean) => {
+    say({ off: reason, error });
+    page.close(1000, "off");
+  };
+  if (!key) return off(o.reason, false);
+  void relay(key, o, page, say, off, connect);
+}
+
+async function relay(
+  key: string,
+  o: VoiceSetup,
+  page: Sock,
+  say: (m: object) => void,
+  off: (r: string, e: boolean) => void,
+  connect: Connect
+) {
+  let ready = false;
+  try {
+    const res = await connect(LIVE, { headers: { Upgrade: "websocket", "x-goog-api-key": key } });
+    const up = res.webSocket;
+    if (!up)
+      return off(
+        `Google refused the connection (${res.status}): ${masked(await res.text(), key).slice(0, 300) || "this server's fetch gave no socket"}`,
+        true
+      );
+    up.accept();
+    up.send(setupMessage());
+    up.addEventListener("message", (e) => {
+      const heard = fromGoogle(typeof e.data == "string" ? e.data : new TextDecoder().decode(e.data as ArrayBuffer));
+      if (!heard) return;
+      if ("ready" in heard) {
+        ready = true;
+        say({ ready: true, pause: o.pauseSeconds });
+      } else say(heard);
+    });
+    up.addEventListener("close", (e) => {
+      if (!ready) return off(`Google closed the connection: ${e.reason || `code ${e.code}`}`, true);
+      if (e.reason) say({ error: `Google closed the connection: ${e.reason}` });
+      page.close(1000, "google closed");
+    });
+    page.addEventListener("message", (e) => {
+      const raw = typeof e.data == "string" ? e.data : "";
+      const check = checkOf(raw);
+      if (check) return void o.check(check.text, check.last).then((r) => say({ seq: check.seq, ...r }));
+      const input = toGoogle(raw);
+      if (input && ready) up.send(input);
+    });
+    page.addEventListener("close", () => {
+      try {
+        up.close(1000, "page closed");
+      } catch {
+        /* already closed */
+      }
+    });
+  } catch (e) {
+    off(`Couldn't reach Google: ${e instanceof Error ? e.message : String(e)}`, true);
+  }
+}

@@ -7,7 +7,7 @@
 import type { AgentMode } from "../gate/core.ts";
 import type { AuthStorage, Grant, Grants, SignIn } from "./identity/index.ts";
 import type { SiteObject } from "./sites/index.ts";
-import { type Directory, type ListView, type Route, type Who } from "./directory/index.ts";
+import { type Directory, type ListView, type Route, type Shares, type Who } from "./directory/index.ts";
 import type { Role } from "../document/model/access.ts";
 import type { RestoreResult, VersionsState } from "../document/history/versions.ts";
 import type { FileList, NameAnswer, TreeAnswer, TreeState } from "../document/api/http.ts";
@@ -71,8 +71,8 @@ export interface Listed {
   role: Role;
   /** On the list by its share link, or by the share with everyone, which the person opened: no permission of their own (so no archive of theirs). */
   held: boolean;
-  /** How many it's shared with besides its owner (everyone on the server counts as one, and so does the share link). */
-  shared?: number;
+  /** Who has it, as far as the person whose list it is may know. */
+  shares: Shares;
   /** How many pages it has; null or missing if not counted yet. */
   pages?: number | null;
 }

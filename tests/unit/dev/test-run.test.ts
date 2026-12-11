@@ -331,6 +331,8 @@ test("--rerun clears a cached failed tree, logs the rerun, and never re-runs a p
   expect(rerun.state).toBe("passed");
   expect(p.count.runs).toBe(1);
   expect(said.some((l) => l.includes("--rerun; previous failure logged"))).toBe(true);
+  // The failed run's log stays, beside the rerun's (2026-12-11: two reruns wrote over the only text of a flaky failure).
+  expect(readFileSync(first.log!.replace(/\.log$/, "-failed.log"), "utf8")).toBe(flakyOut);
 
   // A passed tree never re-runs, even with --rerun.
   expect((await testRun({ ...base, rerun: true, log: () => {}, suite: p })).state).toBe("passed");
@@ -346,6 +348,7 @@ test("--rerun clears a cached failed tree, logs the rerun, and never re-runs a p
     ["rerun", null, null, null],
     ["gate", true, null, true],
   ]);
+  expect(events.find((e) => e.kind == "rerun").prevLog).toBe(first.log!.replace(/\.log$/, "-failed.log"));
 });
 
 test("testRun starts pauseHeavy guard before the suite and always resumes on pass, failure, or throw", async () => {
