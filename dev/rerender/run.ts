@@ -401,8 +401,8 @@ const tool = async (c: Ctx, path: string, oldText: string, newText: string) => {
   const r = await runTool(c.server.root, "edit", { document: c.id, path, edits: [{ oldText, newText }] }, { token: c.token });
   if (!r.ok) throw new Error(`edit ${path}: ${r.error}`);
 };
-/** No new record for `ms`, for up to `max`; and a reload of the tab begun meanwhile, done (its loads in this step). */
-async function rest(c: Ctx, ms = 900, max = 8000, again = true): Promise<void> {
+/** No new record for `ms`, for up to `max`. */
+async function rest(c: Ctx, ms = 900, max = 8000): Promise<void> {
   const end = Date.now() + max;
   let n = c.raw.length,
     since = Date.now();
@@ -414,11 +414,6 @@ async function rest(c: Ctx, ms = 900, max = 8000, again = true): Promise<void> {
     } else if (Date.now() - since >= ms) break;
   }
   await settle(c.page).catch(() => {});
-  const nav = c.raw.filter((r) => r.e == "nav").pop();
-  if (again && nav && !c.raw.some((r) => r.e == "load" && r.where == "shell" && r.t >= nav.t)) {
-    await ready(c).catch(() => {});
-    return rest(c, 900, 8000, false);
-  }
 }
 
 async function act(c: Ctx, s: Step) {
@@ -689,7 +684,15 @@ async function history(browser: Browser, server: Server, decoder: Page, name: st
         mkdirSync(c.shots, { recursive: true });
         await c.page.screenshot({ path: join(c.shots, `${name}-${ran.length + 1}-${step.k}.png`) }).catch(() => {});
       }
-      const after = await place(c.page);
+      let after = await place(c.page);
+      // (A reload of the tab that began as the step ended, its document gone or just in: the step waits for it whole,
+      // the tab's load, the page's and the page's swap, so that no part of it falls in the next step.)
+      const nav = c.raw.filter((r) => r.e == "nav" && r.t >= from).pop();
+      if ((before && !after) || (nav && Date.now() - nav.t < 3000)) {
+        await ready(c).catch(() => {});
+        await rest(c, 2500, 10_000);
+        after = await place(c.page);
+      }
       const to = Date.now();
       ran.push({
         step,
