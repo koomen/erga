@@ -59,7 +59,7 @@ import {
   type Run,
 } from "./session.ts";
 import { loadLive, PEOPLE, type Person, refusal, setPending } from "./setup.ts";
-import { machineActive, takeSlot, waitUntilClear } from "../../dev/turn.ts";
+import { machineActive, SlotWaitTooLong, takeSlot, waitUntilClear } from "../../dev/turn.ts";
 import { recordLoadSpike, recordTelemetry } from "../../dev/workflow/telemetry.ts";
 
 const TYPES: Record<string, BrowserType> = { chromium, firefox, webkit };
@@ -731,16 +731,13 @@ export async function liveChecks(host: string, o: { browsers: string[]; only: st
     limit: 1,
     what: `bun erga live ${host}`,
     log: () => console.log(`waiting for the other round of bun erga live ${host} to end: two at once undo each other's settings`),
-    maxWaitMs: SERVER_WAIT_MS,
+    giveUpMs: SERVER_WAIT_MS,
   }).catch((e) => {
     liveSlot.free();
-    throw e;
+    throw e instanceof SlotWaitTooLong
+      ? new Error(`Another round of bun erga live ${host} still runs after ${SERVER_WAIT_MS / 60_000} min: this one stops.`)
+      : e;
   });
-  if (serverTurn.waitedMs >= SERVER_WAIT_MS) {
-    serverTurn.free();
-    liveSlot.free();
-    throw new Error(`Another round of bun erga live ${host} still runs after ${SERVER_WAIT_MS / 60_000} min: this one stops.`);
-  }
   let waitedMs = liveSlot.waitedMs + serverTurn.waitedMs;
   let t0 = Date.now();
   let started = new Date(t0).toISOString();

@@ -20,6 +20,7 @@ import {
   machineActive,
   parsePsTable,
   pauseHeavyJobs,
+  SlotWaitTooLong,
   takeSlot,
   takeTurn,
   waitUntilClear,
@@ -126,6 +127,35 @@ test("takeSlot caps concurrent heavy jobs in FIFO order and reaps dead processes
   expect(s2.waitedMs).toBeGreaterThan(0);
   s2.free();
   expect(activeSlots(d, "gaps")).toEqual([]);
+});
+
+test("takeSlot never hands a live holder's slot to a waiter: it takes over only from a dead pid", async () => {
+  // 2026-12-11: a waiter took the gaps slot after 120 s while its holder ran on, and five gaps runs held it at once.
+  const d = dir();
+  const folder = join(d, "jobs", "gaps.slots");
+  mkdirSync(folder, { recursive: true });
+  const holder = 4_000_001;
+  const running = new Set([holder]);
+  writeFileSync(
+    join(folder, "000000000000001-holder.json"),
+    JSON.stringify({ pid: holder, pidStart: "x", command: "gaps 1", started: "2026-01-01T00:00:00Z", active: true })
+  );
+  const isAlive = (pid: number) => pid == process.pid || running.has(pid);
+  let got = false;
+  const waiting = takeSlot({ dir: d, kind: "gaps", limit: 1, what: "gaps 2", log: () => {}, pollMs: 5, parents: [], isAlive }).then((t) => {
+    got = true;
+    return t;
+  });
+  const end = Date.now() + 300;
+  while (Date.now() < end && !got) await Bun.sleep(10);
+  expect(got).toBe(false);
+  // A waiter with a limit gives up (and leaves the queue); it never takes the slot.
+  const late = takeSlot({ dir: d, kind: "gaps", limit: 1, what: "gaps 3", log: () => {}, pollMs: 5, parents: [], isAlive, giveUpMs: 30 });
+  expect(await late.catch((e) => e)).toBeInstanceOf(SlotWaitTooLong);
+  running.delete(holder);
+  const t = await waiting;
+  expect(activeSlots(d, "gaps").map((h) => h.command)).toEqual(["gaps 2"]);
+  t.free();
 });
 
 test("waitUntilClear and takeTurn yield to active live slots and skip ancestor locks", async () => {

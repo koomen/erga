@@ -1,6 +1,7 @@
 // Machine-wide coordination of heavy jobs across all worktrees, via `.erga/jobs/` in the main clone:
 //   - `takeTurn`: one `bun run test` at a time (`tests.lock`, FIFO `tests.queue/`), yielding first to active `live` slots.
-//   - `takeSlot`: bounded FIFO concurrency slots (`<kind>.slots/`): `live` (max 3), `gaps` (max 1), `check` (max 2).
+//   - `takeSlot`: bounded FIFO concurrency slots (`<kind>.slots/`): `live` (max 3), `gaps` (max 1), `check` (max 2). A
+//     real queue: a waiter never takes a live holder's slot, however long it waits; a dead holder's slot is freed.
 //   - `waitUntilClear`: yields before starting when higher-priority locks/slots are held by a non-ancestor process.
 //   - `pauseHeavyJobs`: branch-independent SIGSTOP/SIGCONT gate guard for unslotted/non-yielding heavy test or gaps.ts
 //     processes (with a crash-safe watchdog so even SIGKILL resumes every paused PID within 1 s).
@@ -181,9 +182,18 @@ export async function waitUntilClear(o: {
   }
 }
 
+/** takeSlot's wait ran past its `giveUpMs`, with the holders before it still alive. */
+export class SlotWaitTooLong extends Error {
+  constructor(kind: string, ms: number) {
+    super(`the ${kind} slot is still held after ${Math.round(ms / 60_000)} min`);
+  }
+}
+
 /**
- * Acquires one of at most `limit` concurrent FIFO slots for `kind` under `<dir>/jobs/<kind>.slots/`.
- * A child of an existing holder of `kind` inherits the slot with zero wait.
+ * Acquires one of at most `limit` concurrent FIFO slots for `kind` under `<dir>/jobs/<kind>.slots/`. It waits for as long
+ * as the holders before it live (2026-12-11: a takeover after 120 s let five gaps runs hold the one slot at once).
+ * A child of an existing holder of `kind` inherits the slot with zero wait. `giveUpMs`: it stops waiting, and throws
+ * SlotWaitTooLong, after that long.
  */
 export async function takeSlot(o: {
   dir: string;
@@ -191,7 +201,7 @@ export async function takeSlot(o: {
   limit: number;
   what: string;
   log: (line: string) => void;
-  maxWaitMs?: number;
+  giveUpMs?: number;
   pollMs?: number;
   parents?: number[];
   yields?: boolean;
@@ -230,7 +240,6 @@ export async function takeSlot(o: {
     if (!freed) writeState(active);
   };
   const limit = Math.max(1, o.limit);
-  const maxWaitMs = o.maxWaitMs ?? 120_000;
   let said = -1;
   try {
     for (;;) {
@@ -251,10 +260,11 @@ export async function takeSlot(o: {
         rmSync(p, { force: true });
       }
       const rank = live.indexOf(mine);
-      if (rank < 0 || rank < limit || Date.now() - t0 >= maxWaitMs) {
+      if (rank < 0 || rank < limit) {
         writeState(true);
         return { waitedMs: Date.now() - t0, free, setActive };
       }
+      if (o.giveUpMs != null && Date.now() - t0 >= o.giveUpMs) throw new SlotWaitTooLong(o.kind, o.giveUpMs);
       const place = rank - limit + 1;
       if (place != said) {
         o.log(`waiting for ${o.kind} slot: place ${place} in queue (limit ${limit} at once on this machine)`);

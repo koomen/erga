@@ -104,7 +104,6 @@ const checkSlot = coordinated
       limit: 2,
       what: "bun dev/check.ts --no-limit",
       log: console.log,
-      maxWaitMs: 120_000,
       yields: true,
     })
   : { waitedMs: 0, free() {}, setActive(_active: boolean) {} };
