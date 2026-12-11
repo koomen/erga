@@ -25,7 +25,7 @@ export type ToyHttpRes = {
 };
 
 export const TOY_ORIGIN = "http://localhost";
-const TOY_MCP_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"] as const;
+export const TOY_MCP_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"] as const;
 const TOY_KINDS = ["skill", "documents", "read", "edit", "page", "settings", "people"] as const;
 const ROLE_ALLOWS: Record<ToyDocRole, string> = { owner: "oersdc", editor: "oersc", commenter: "oc", viewer: "o", none: "" };
 const ACT_CODE: Record<ToyAction, string> = { open: "o", edit: "e", rename: "r", share: "s", delete: "d", comment: "c" };

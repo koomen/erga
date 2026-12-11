@@ -9,12 +9,17 @@ import {
   authHistoryArb,
   type DocObs,
   docOpsArb,
+  type McpObs,
+  mcpArb,
   realAuthTarget,
   realDocOpsTarget,
+  realMcpTarget,
   type StepObs,
   toyAuthTarget,
   toyDocOpsTarget,
+  toyMcpTarget,
 } from "./drivers.ts";
+import { TOY_MCP_VERSIONS } from "./toy.ts";
 
 // ============================================================================
 // Oracle 1: AGENTS.md Rule 1 & Dynamic Authorization Lifecycle
@@ -379,6 +384,117 @@ defineOracle({
 // Oracle 3: MCP Streamable HTTP Protocol & REST/MCP Tool Parity
 // ============================================================================
 
-// ============================================================================
-// Oracle 4: Route Pattern Dispatch (`contracts/http/routes.ts`) & Pages-Origin API Refusal
-// ============================================================================
+defineOracle({
+  id: "api.mcp-protocol-and-parity",
+  owns: ["server/api.ts"],
+  law: {
+    id: "mcp-protocol",
+    statement:
+      "MCP Streamable HTTP (/mcp) admits only live agent tokens (401 resource_metadata for signed-out/browser/revoked), rejects non-POST with 405 Allow: POST, enforces JSON-RPC 2.0 parse/invalid/method/notification/batch rules, negotiates supported protocolVersion with listChanged:false, formats string vs object tool outputs cleanly, and preserves exact tool-list parity with GET /api/tools including anthropic/alwaysLoad metadata.",
+    authority: "server/api.ts (mcp, rpc, contentOf, unauthorized)",
+  },
+  arbitrary: mcpArb,
+  histories: {
+    fixedSeeds: [0, 1],
+    runs: 40,
+    constructed: [
+      {
+        name: "browser-cookie-blocked-401",
+        enters: ["mcp-token-only-401"],
+        build: () => ({ caller: "adaBrowser", req: { kind: "ping" } }),
+      },
+      {
+        name: "get-mcp-405",
+        enters: ["mcp-method-405"],
+        build: () => ({ caller: "adaDocsTok", req: { kind: "http_method", method: "GET" } }),
+      },
+      { name: "parse-error-32700", enters: ["mcp-parse-error"], build: () => ({ caller: "adaDocsTok", req: { kind: "parse_error" } }) },
+      {
+        name: "notification-202",
+        enters: ["mcp-notification-202"],
+        build: () => ({ caller: "adaDocsTok", req: { kind: "notification", method: "notifications/initialized", nullId: false } }),
+      },
+      { name: "batch-mixed", enters: ["mcp-batch-mixed"], build: () => ({ caller: "adaDocsTok", req: { kind: "batch_mixed" } }) },
+      {
+        name: "admin-rest-mcp-parity",
+        enters: ["mcp-rest-parity"],
+        build: () => ({ caller: "adaAdminTok", req: { kind: "tools_list_parity" } }),
+      },
+      {
+        name: "doc-token-initialize-fallback",
+        enters: ["mcp-init-negotiated"],
+        build: () => ({ caller: "adaDocTok", req: { kind: "initialize", protocolVersion: "1999-01-01" } }),
+      },
+      {
+        name: "call-skill-raw-string",
+        enters: ["mcp-skill-raw-text"],
+        build: () => ({ caller: "adaDocsTok", req: { kind: "tools_call", name: "skill", badArgs: false } }),
+      },
+      {
+        name: "call-forbidden-op-isError",
+        enters: ["mcp-tool-call-error"],
+        build: () => ({ caller: "adaDocTok", req: { kind: "tools_call", name: "settings", badArgs: false } }),
+      },
+    ],
+  },
+  states: [
+    "mcp-token-only-401",
+    "mcp-method-405",
+    "mcp-parse-error",
+    "mcp-notification-202",
+    "mcp-batch-mixed",
+    "mcp-rest-parity",
+    "mcp-init-negotiated",
+    "mcp-skill-raw-text",
+    "mcp-tool-call-error",
+  ],
+  model: (plan) => {
+    let out!: McpObs;
+    toyMcpTarget.drive(plan, (_cp, v) => {
+      out = v as McpObs;
+    });
+    return out;
+  },
+  reached: (plan, trace) => {
+    const out = new Set<string>();
+    const obs = trace.find((o) => o.checkpoint === "mcp")?.value as McpObs | undefined;
+    if (!obs) return out;
+    if (obs.status === 401 && obs.hasResourceMeta) out.add("mcp-token-only-401");
+    if (obs.status === 405 && obs.allowPost) out.add("mcp-method-405");
+    if (obs.status === 400 && obs.rpcErrorCode === -32700) out.add("mcp-parse-error");
+    if (obs.status === 202) out.add("mcp-notification-202");
+    if (plan.req.kind === "batch_mixed" && obs.batchLen === 2) out.add("mcp-batch-mixed");
+    if (plan.req.kind === "tools_list_parity" && obs.toolsParity) out.add("mcp-rest-parity");
+    if (plan.req.kind === "initialize" && obs.protocolVersion === TOY_MCP_VERSIONS[0] && obs.listChanged === false)
+      out.add("mcp-init-negotiated");
+    if (plan.req.kind === "tools_call" && plan.req.name === "skill" && obs.toolIsError === false && obs.toolRawText === true)
+      out.add("mcp-skill-raw-text");
+    if (plan.req.kind === "tools_call" && obs.toolIsError === true) out.add("mcp-tool-call-error");
+    return out;
+  },
+  targets: [realMcpTarget, toyMcpTarget],
+  check: (_plan, trace, expected) =>
+    differs(
+      "mcp-protocol",
+      "mcp",
+      trace.find((o) => o.checkpoint === "mcp")?.value,
+      expected,
+      "MCP response diverged from protocol model"
+    ) ?? pass,
+  differential: { against: ["real", "toy"] },
+  calibrations: [
+    {
+      name: "catches-browser-admitted-to-mcp",
+      law: "mcp-protocol",
+      history: "browser-cookie-blocked-401",
+      corrupt: (t) => t.map((o) => ({ ...o, value: { status: 200 } })),
+    },
+    {
+      name: "catches-rest-mcp-tool-drift",
+      law: "mcp-protocol",
+      history: "admin-rest-mcp-parity",
+      corrupt: (t) => t.map((o) => ({ ...o, value: { ...(o.value as McpObs), toolsParity: false } })),
+    },
+  ],
+  determinism: true,
+});

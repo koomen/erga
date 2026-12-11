@@ -9,6 +9,7 @@ import "./routes-app-deep-laws.ts";
 import "./ops-docs-files-laws.ts";
 import "./opened-laws.ts";
 import "./ops-flags-laws.ts";
+import "./ops-docs-shared-deep-laws.ts";
 import "./ops-admin-comments-laws.ts";
 import "./ops-deploys-pub-deep-laws.ts";
 import "./admin-pages-laws.ts";

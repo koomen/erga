@@ -8,6 +8,7 @@ import {
   disposeServer,
   getAuthFixture,
   getDocOpsFixture,
+  getMcpFixture,
   projectToolList,
   resetAuthFixture,
   setupBaseToy,
@@ -687,5 +688,197 @@ export const toyDocOpsTarget: OracleTarget<DocOpsHistory> = {
       uploadOk,
       ...(uploadKeptIndex !== undefined ? { uploadKeptIndex } : {}),
     });
+  },
+};
+
+// ---------------------------------------------------------------- Oracle 3: MCP Protocol & Parity
+
+const McpCaller = Schema.Literals(["signedOut", "adaBrowser", "adaDocTok", "adaDocsTok", "adaAdminTok", "revokedTok"]);
+const McpRequestKind = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("http_method"), method: Schema.Literals(["GET", "DELETE"]) }),
+  Schema.Struct({ kind: Schema.Literal("parse_error") }),
+  Schema.Struct({ kind: Schema.Literal("invalid_rpc"), id: Schema.NullOr(Schema.Int) }),
+  Schema.Struct({
+    kind: Schema.Literal("notification"),
+    method: Schema.Literals(["notifications/initialized", "ping"]),
+    nullId: Schema.Boolean,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("initialize"),
+    protocolVersion: Schema.Literals(["2025-06-18", "2025-03-26", "2024-11-05", "1999-01-01"]),
+  }),
+  Schema.Struct({ kind: Schema.Literal("ping") }),
+  Schema.Struct({ kind: Schema.Literal("tools_list_parity") }),
+  Schema.Struct({
+    kind: Schema.Literal("tools_call"),
+    name: Schema.Literals(["skill", "whoami", "settings", "list_documents", "no_such_tool"]),
+    badArgs: Schema.Boolean,
+  }),
+  Schema.Struct({ kind: Schema.Literal("unknown_method") }),
+  Schema.Struct({ kind: Schema.Literal("batch_mixed") }),
+]);
+
+export const McpHistorySchema = Schema.Struct({ caller: McpCaller, req: McpRequestKind });
+export type McpHistory = typeof McpHistorySchema.Type;
+export const mcpArb = Arbitrary.schema(McpHistorySchema);
+
+export type McpObs = {
+  readonly status: number;
+  readonly hasResourceMeta?: boolean;
+  readonly invalidToken?: boolean;
+  readonly allowPost?: boolean;
+  readonly rpcErrorCode?: number;
+  readonly protocolVersion?: string;
+  readonly listChanged?: boolean;
+  readonly serverName?: string;
+  readonly toolsParity?: boolean;
+  readonly alwaysLoadMap?: Record<string, boolean>;
+  readonly toolIsError?: boolean;
+  readonly toolRawText?: boolean;
+  readonly batchLen?: number;
+};
+
+function buildMcpPayload(req: McpHistory["req"]): { method: string; body: string } {
+  if (req.kind === "http_method") return { method: req.method, body: "" };
+  if (req.kind === "parse_error") return { method: "POST", body: "{not json" };
+  if (req.kind === "invalid_rpc")
+    return { method: "POST", body: JSON.stringify({ jsonrpc: "2.0", ...(req.id !== null ? { id: req.id } : {}) }) };
+  if (req.kind === "notification")
+    return { method: "POST", body: JSON.stringify({ jsonrpc: "2.0", method: req.method, ...(req.nullId ? { id: null } : {}) }) };
+  if (req.kind === "initialize")
+    return {
+      method: "POST",
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: req.protocolVersion } }),
+    };
+  if (req.kind === "ping") return { method: "POST", body: JSON.stringify({ jsonrpc: "2.0", id: "p1", method: "ping" }) };
+  if (req.kind === "tools_list_parity") return { method: "POST", body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }) };
+  if (req.kind === "tools_call")
+    return {
+      method: "POST",
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: { name: req.name, arguments: req.badArgs ? [1, 2] : {} },
+      }),
+    };
+  if (req.kind === "unknown_method") return { method: "POST", body: JSON.stringify({ jsonrpc: "2.0", id: 4, method: "resources/list" }) };
+  return {
+    method: "POST",
+    body: JSON.stringify([
+      { jsonrpc: "2.0", method: "notifications/initialized" },
+      { jsonrpc: "2.0", id: 10, method: "ping" },
+      { jsonrpc: "2.0", id: 11, method: "nope/x" },
+    ]),
+  };
+}
+
+export const realMcpTarget: OracleTarget<McpHistory> = {
+  name: "real",
+  kind: "real",
+  async drive(plan, observe) {
+    const { s, adaCookie, docTok, docsTok, adminTok, revTok } = await getMcpFixture();
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+      ...(plan.caller === "signedOut"
+        ? signedOut()
+        : plan.caller === "adaBrowser"
+          ? { Cookie: adaCookie }
+          : {
+              Authorization: `Bearer ${plan.caller === "adaDocTok" ? docTok : plan.caller === "adaDocsTok" ? docsTok : plan.caller === "adaAdminTok" ? adminTok : revTok}`,
+            }),
+    };
+    const { method, body } = buildMcpPayload(plan.req);
+    const r = await s.fetch("/mcp", { method, headers, ...(method === "POST" ? { body } : {}) });
+    const www = r.headers.get("www-authenticate") ?? "";
+    const out: Record<string, unknown> = { status: r.status };
+    if (r.status === 401) {
+      out.hasResourceMeta = www.includes("resource_metadata=");
+      if (www.includes('error="invalid_token"')) out.invalidToken = true;
+    }
+    if (r.status === 405) out.allowPost = r.headers.get("allow") === "POST";
+    if (r.status === 200 || r.status === 400) {
+      const j = (await r.json().catch(() => null)) as any;
+      if (Array.isArray(j)) out.batchLen = j.length;
+      else if (j?.error) out.rpcErrorCode = j.error.code;
+      else if (plan.req.kind === "initialize" && j?.result) {
+        out.protocolVersion = j.result.protocolVersion;
+        out.listChanged = j.result.capabilities?.tools?.listChanged;
+        out.serverName = j.result.serverInfo?.name;
+      } else if (plan.req.kind === "tools_list_parity" && j?.result?.tools) {
+        const restJson = (await (await s.fetch("/api/tools", { headers })).json()) as { tools: any[] };
+        out.toolsParity =
+          JSON.stringify(projectToolList(j.result.tools.map((t: any) => ({ name: t.name, parameters: t.inputSchema })))) ===
+          JSON.stringify(projectToolList(restJson.tools));
+        out.alwaysLoadMap = Object.fromEntries(
+          j.result.tools
+            .map((t: any) => [t.name, Boolean(t._meta?.["anthropic/alwaysLoad"])])
+            .sort((a: [string, boolean], b: [string, boolean]) => a[0].localeCompare(b[0]))
+        );
+      } else if (plan.req.kind === "tools_call" && j?.result) {
+        out.toolIsError = Boolean(j.result.isError);
+        if (!j.result.isError) {
+          const txt = String(j.result.content?.[0]?.text ?? "");
+          out.toolRawText = !txt.startsWith("{") && !txt.startsWith('"');
+        }
+      }
+    }
+    observe("mcp", out);
+  },
+};
+
+export const toyMcpTarget: OracleTarget<McpHistory> = {
+  name: "toy",
+  kind: "toy",
+  drive(plan, observe) {
+    const toy = setupBaseToy();
+    const gDoc = toy.mintGrant({ kind: "browser", login: "ada" }, "document", "docaaaa1").grant!.id;
+    const gDocs = toy.mintGrant({ kind: "browser", login: "ada" }, "documents").grant!.id;
+    const gAdmin = toy.mintGrant({ kind: "browser", login: "ada" }, "admin").grant!.id;
+    const gRev = toy.mintGrant({ kind: "browser", login: "ada" }, "documents").grant!.id;
+    toy.revokeGrant(gRev);
+    const p: ToyPrincipal =
+      plan.caller === "signedOut"
+        ? { kind: "signedOut" }
+        : plan.caller === "adaBrowser"
+          ? { kind: "browser", login: "ada" }
+          : {
+              kind: "token",
+              grantId:
+                plan.caller === "adaDocTok" ? gDoc : plan.caller === "adaDocsTok" ? gDocs : plan.caller === "adaAdminTok" ? gAdmin : gRev,
+            };
+    const { method, body } = buildMcpPayload(plan.req);
+    const r = toy.httpApi({ principal: p, method, path: "/mcp", rawBody: body });
+    const out: Record<string, unknown> = { status: r.status };
+    if (r.status === 401) {
+      out.hasResourceMeta = true;
+      if (r.invalidToken) out.invalidToken = true;
+    }
+    if (r.status === 405) out.allowPost = true;
+    if ((r.status === 200 || r.status === 400) && r.body) {
+      const j = r.body as any;
+      if (Array.isArray(j)) out.batchLen = j.length;
+      else if (j.error) out.rpcErrorCode = j.error.code;
+      else if (plan.req.kind === "initialize" && j.result) {
+        out.protocolVersion = j.result.protocolVersion;
+        out.listChanged = j.result.listChanged;
+        out.serverName = j.result.serverInfo?.name;
+      } else if (plan.req.kind === "tools_list_parity" && j.result?.tools) {
+        const restTools = (
+          toy.httpApi({ principal: p, method: "GET", path: "/api/tools" }).body as { tools: { name: string; ops: string[] }[] }
+        ).tools;
+        out.toolsParity = JSON.stringify(projectToolList(j.result.tools)) === JSON.stringify(projectToolList(restTools));
+        out.alwaysLoadMap = Object.fromEntries(
+          j.result.tools
+            .map((t: any) => [t.name, Boolean(t.alwaysLoad)])
+            .sort((a: [string, boolean], b: [string, boolean]) => a[0].localeCompare(b[0]))
+        );
+      } else if (plan.req.kind === "tools_call" && j.result) {
+        out.toolIsError = Boolean(j.result.isError);
+        if (!j.result.isError) out.toolRawText = Boolean(j.result.rawText);
+      }
+    }
+    observe("mcp", out);
   },
 };

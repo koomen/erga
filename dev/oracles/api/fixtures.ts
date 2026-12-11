@@ -137,3 +137,26 @@ export function getDocOpsFixture() {
     return { s, adaCookie, adaDocs: adaDocs.token, bobDocs: bobDocs.token, adaDocA: adaDocA.token, adaDocB: adaDocB.token };
   })());
 }
+
+let cachedMcpFixture: Promise<{
+  s: RealServer;
+  adaCookie: string;
+  docTok: string;
+  docsTok: string;
+  adminTok: string;
+  revTok: string;
+}> | null = null;
+
+export function getMcpFixture() {
+  return (cachedMcpFixture ??= (async () => {
+    const { s, adaCookie, docA } = await setupBaseReal();
+    const [tDoc, tDocs, tAdmin, tRev] = await Promise.all([
+      mint(s, adaCookie, { label: "m-doc", scope: "document", doc: docA.id }),
+      mint(s, adaCookie, { label: "m-docs", scope: "documents" }),
+      mint(s, adaCookie, { label: "m-admin", scope: "admin" }),
+      mint(s, adaCookie, { label: "m-rev", scope: "documents" }),
+    ]);
+    await s.platform.grants.revoke("ada", tRev.id);
+    return { s, adaCookie, docTok: tDoc.token, docsTok: tDocs.token, adminTok: tAdmin.token, revTok: tRev.token };
+  })());
+}
