@@ -74,9 +74,10 @@ export const MomentSchema = Schema.Struct({
   /**
    * The server as the page is about to reload: it answers; it has no answer at the first try (offline: the reload
    * would get the browser's copy of the page from before the release; the hunt's seeds 10005, 10016 and 10028,
-   * 2026-12-11), then answers; or it never answers.
+   * 2026-12-11), then answers; it never answers; it answers 401 (a sign-in that lapsed, behind a company's sign-in:
+   * an answer of the server's own, and the reload lands on the sign-in); or 500 or 503 (a server in trouble: no answer).
    */
-  reach: Schema.Literals(["answers", "not at first", "never"]),
+  reach: Schema.Literals(["answers", "not at first", "never", "401", "500", "503"]),
   /** What the person and the page's scripts do, in ms after the page learned that it is stale (negative: before). */
   does: Schema.Array(
     Schema.Struct({
@@ -161,7 +162,8 @@ export function momentModel(h: Moment) {
     atHide = h.hides && !h.hidden && start == HIDE_AT && HIDE_AT - lastInput(HIDE_AT) < AWAY;
   }
   const before0 = ages.map((a) => -a);
-  if (start == null) return { reloadAt: null, flushes: 0, reloads: before0 };
+  // (The page's ask before it reloads signs nobody out: a 401 there is the server's answer, and the reload shows the sign-in.)
+  if (start == null) return { reloadAt: null, flushes: 0, reloads: before0, signedOut: 0 };
   const idleAt = (t: number) => (!hiddenAt(t) && h.idle == "busy" ? 1000 : 0);
   const busyAt = (t: number) => {
     let active = Number.NEGATIVE_INFINITY;
@@ -200,7 +202,7 @@ export function momentModel(h: Moment) {
     }
     if (h.flush != "nothing") flushes++;
     tries++;
-    const reached = h.reach == "answers" || (h.reach == "not at first" && tries > 1);
+    const reached = h.reach == "answers" || h.reach == "401" || (h.reach == "not at first" && tries > 1);
     if (h.flush == "hangs") t += 12_000;
     else if (!reached || h.flush == "fails" || (h.flush == "not yet" && flushes == 1)) t += 2000;
     else {
@@ -209,13 +211,22 @@ export function momentModel(h: Moment) {
     }
   }
   const before = ages.map((a) => -a);
-  return { reloadAt, flushes, reloads: reloadAt == null ? before : [...before.slice(-5), reloadAt] };
+  return { reloadAt, flushes, reloads: reloadAt == null ? before : [...before.slice(-5), reloadAt], signedOut: 0 };
 }
 
 export async function momentDrive(h: Moment): Promise<ReturnType<typeof momentModel>> {
   let build = "11111111";
   let reaches = 0;
-  const reach = () => (++reaches > 1 ? h.reach != "never" : h.reach == "answers");
+  const reach = () =>
+    h.reach == "401"
+      ? 401
+      : h.reach == "500"
+        ? 500
+        : h.reach == "503"
+          ? 503
+          : h.reach == "never" || (h.reach == "not at first" && ++reaches == 1)
+            ? null
+            : 200;
   return await withPage({ has: build, build: () => build, idle: h.idle != "no api", wire: h.wire, reach }, async (env) => {
     const g = globalThis as unknown as { requestIdleCallback?: unknown };
     const onTheWayDown = heardOnTheWayDown();
@@ -236,7 +247,13 @@ export async function momentDrive(h: Moment): Promise<ReturnType<typeof momentMo
 
     await loadLive();
     await env.flushMicrotasks();
+    // (The person was signed in when the page loaded.)
+    const account = env.doc.createElement("div");
+    account.setAttribute("data-erga-account", "in");
+    env.doc.body.append(account);
     const api = env.api();
+    let signedOut = 0;
+    api.signedOut(() => signedOut++);
     let held = false;
     let flushes = 0;
     api.hold(() => null);
@@ -319,7 +336,7 @@ export async function momentDrive(h: Moment): Promise<ReturnType<typeof momentMo
     }
     await to(MOMENT_WATCH_MS);
     const reloads = (JSON.parse(env.storage.get(RELOADS_AT) ?? "[]") as number[]).map((t) => t - stale);
-    return { reloadAt, flushes, reloads };
+    return { reloadAt, flushes, reloads, signedOut };
   });
 }
 
@@ -447,6 +464,11 @@ export const momentFixed = named<Moment>("moment", [
   // 10028, 2026-12-11.)
   ["waits-for-the-server-to-answer-then-reloads", WAITS, moment([], { reach: "not at first" })],
   ["never-while-the-server-has-no-answer", HELD, moment([], { reach: "never" })],
+  // (Behind a company's sign-in, a tab whose sign-in lapsed: the server's 401 is its answer, and the reload lands on the
+  // sign-in. A 503 is no answer.)
+  ["a-401-is-an-answer-it-reloads", WAITS, moment([], { reach: "401" })],
+  ["never-while-the-server-answers-503", HELD, moment([], { reach: "503" })],
+  ["never-while-the-server-answers-500", HELD, moment([], { reach: "500" })],
   ["never-while-the-save-does-not-end", HELD, moment([], { flush: "hangs", hidden: true })],
   ["a-tab-that-reloaded-a-moment-ago-waits", WAITS, moment([at(14_900, "keydown")], { recent: "one" })],
   ["longer-after-two-reloads", WAITS, moment([at(36_000, "keydown")], { recent: "two" })],

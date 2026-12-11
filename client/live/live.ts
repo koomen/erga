@@ -495,11 +495,11 @@ export function mountLive(restore: () => Saved | null = restored): void {
         else requestIdleCallback(idle, { timeout: 1000 });
       } else if (f.do == "flush") {
         // (And the server answers: offline, a reload would get the browser's copy of the page from before the release,
-        // and the new page would load again on reconnect. navigator.onLine can say online while the network is down.)
+        // and the new page would load again on reconnect. navigator.onLine can say online while the network is down.
+        // Any answer of the server's own counts, a 401 too (a sign-in that lapsed: the reload lands on the sign-in);
+        // a 5xx is none. The browser's own fetch: the page's would sign it out, or ask again, for this one's answer.)
         const answers = () =>
-          nativeFetch("/api/release", { cache: "no-store", credentials: "same-origin", headers: { "X-Erga-Check": "reach" } }).then(
-            (r) => r.ok
-          );
+          nativeFetch("/api/release", { cache: "no-store", headers: { "X-Erga-Check": "reach" } }).then((r) => r.status < 500);
         void Promise.all(
           [...flushes, answers].map((fn) =>
             Promise.race([fn().catch(() => false), new Promise<boolean>((r) => setTimeout(() => r(false), 10_000))])
