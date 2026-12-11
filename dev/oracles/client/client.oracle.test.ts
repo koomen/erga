@@ -20,3 +20,4 @@ import "./parent-fetch-offline-laws.ts";
 import "./shared-socket-offline-laws.ts";
 import "./shared-coalesce-laws.ts";
 import "./shared-http-machine-laws.ts";
+import "./live-retry-laws.ts";

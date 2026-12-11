@@ -22,6 +22,8 @@ journey("a release while a tab is open: the editor's files that its page names",
   let lost = false;
   /** The agent's panel's script (person-agent-<hash>.js, the tab's own) isn't served while this is on. */
   let lostAgent = false;
+  /** Live.js (live-<hash>.js) answers 404 to the next ask for it while this is on, once. */
+  let lostLive = false;
   const path = () => new URL(address).pathname;
 
   test("a document open in the viewer", async ({ tab }) => {
@@ -35,6 +37,11 @@ journey("a release while a tab is open: the editor's files that its page names",
     await ctx.route(/\/_erga\/person-agent-[^/]*\.js/, (route) =>
       lostAgent ? route.fulfill({ status: 404, body: "" }) : route.continue()
     );
+    await ctx.route(/\/_erga\/live-[^/]*\.js/, (route) => {
+      if (!lostLive) return route.continue();
+      lostLive = false;
+      return route.fulfill({ status: 404, body: "" });
+    });
     // (And the server names the new release's while `released`: the tab asks it, and loads again for another release only.)
     await ctx.route(/\/api\/release$/, async (route) => {
       if (!released) return route.continue();
@@ -237,6 +244,27 @@ journey("a release while a tab is open: the editor's files that its page names",
       await soon(() => h1Of(page)).toBe("Field guide?!");
     } finally {
       lostAgent = false;
+      tab.errors.splice(0, tab.errors.length, ...tab.errors.filter((e) => !/status of 404/.test(e)));
+    }
+  });
+  // Was a bug (the live check "Offline reload", twice on 2026-12-11): a file that live.js needs (a chunk it shares with
+  // the viewer's script) didn't load on a connection the network broke, and nothing loaded it again: live.js is what
+  // would. The viewer never ran, so the browser kept nothing for offline. Now the tab loads again by itself.
+  test("live.js doesn't load as the tab opens: the tab loads again by itself, and its scripts run", async ({ tab }) => {
+    const asks: string[] = [];
+    const ask = (r: Request) => void (/\/_erga\/live-[^/]*\.js/.test(r.url()) && asks.push(r.url()));
+    page.on("request", ask);
+    // (As a new browser has it: no copy of the release's files kept.)
+    await page.evaluate(`caches.keys().then((ks) => Promise.all(ks.map((k) => caches.delete(k))))`);
+    lostLive = true;
+    try {
+      await page.goto(address);
+      await soon(() => page.evaluate<boolean>(`!!window.ergaLive`).catch(() => false), 10_000).toBe(true);
+      expect(asks.length, "live.js asked for again, by the page loaded again").toBe(2);
+      await soon(() => h1Of(page)).toBe("Field guide?!");
+    } finally {
+      lostLive = false;
+      page.off("request", ask);
       tab.errors.splice(0, tab.errors.length, ...tab.errors.filter((e) => !/status of 404/.test(e)));
     }
   });

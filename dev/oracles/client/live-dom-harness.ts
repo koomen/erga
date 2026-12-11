@@ -405,6 +405,10 @@ export async function withLiveEnv<T>(
         if (storageThrow || v.length > storageRejectAbove) throw new Error("QuotaExceededError");
         storage.set(k, v);
       },
+      removeItem: (k: string) => {
+        if (storageThrow) throw new Error("storage disabled");
+        storage.delete(k);
+      },
     };
 
     const scrollCalls: [number, number][] = [];

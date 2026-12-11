@@ -45,6 +45,7 @@
 // document's own script can say it of any file): the tab asks for the file
 // itself (`pageMissed`), and only a file it doesn't find is a miss.
 
+import { retried } from "../common/module-retry";
 import { RESTORE_KEY, restored, type Saved } from "./restore";
 import type { ConnectionState, Live } from "./client";
 import {
@@ -757,6 +758,8 @@ export function mountLive(restore: () => Saved | null = restored): void {
   // The page's calls from before this loaded (live-client.ts), now that all of this is set up: a connection that went down
   // and came back meanwhile rechecks (recheck, above), which wasn't there yet when they ran mid-way.
   window.ergaLive = api;
+  // (It runs: a later failure to load it starts with the first wait again, client/inline/own-files.ts.)
+  retried("live");
   for (const fn of window.ergaLiveQueue?.splice(0) ?? [])
     try {
       fn(api);

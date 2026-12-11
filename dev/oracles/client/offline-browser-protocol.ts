@@ -1,7 +1,7 @@
 // Protocol oracle for shared/browser/offline.ts:
 //   - keepWrite sign-out race MUST return false after undo so offline-sw.ts does not call prune() -> caches.open(OFFLINE_CACHE)
 //     and recreate the cache right after sign-out deleted it.
-//   - keepOffline retries transient registration errors while online (backoff [250, 750]), falls back to getRegistration("/"),
+//   - keepOffline retries transient registration errors while online (backoff [250, 750, 2000, 5000, 10000]: a connection the network broke can take seconds to come back), falls back to getRegistration("/"),
 //     filters loaded() resources, deduplicates erga-keep messages, and resets dedup on controllerchange to a new active worker.
 //   - keepParentFetchPage reuses OFFLINE_CACHE or fetches online with PF/PAGE headers, preserves authentic head & strips content-length,
 //     and fails closed on offline miss / non-ok / missing head / sign-out race.
@@ -374,7 +374,7 @@ defineOracle<{ scenario: OfflineScenario }, { scenario: OfflineScenario }, null>
             const offlineFail = await keepOffline(SHELL_URL);
             const offlineOk = noSw === false && offlineFail === false && regAttempts == 1 && delays.length == 0 && fallbackUsed;
 
-            // 3. Online retries with backoff [250, 750] (3 attempts total), falls back to getRegistration("/"), clears SIGNED_OUT,
+            // 3. Online retries with backoff [250, 750, 2000, 5000, 10000] (6 attempts total), falls back to getRegistration("/"), clears SIGNED_OUT,
             //    filters loaded() resources, deduplicates across load & same-worker pfWatch, and resets dedup when controllerchange switches worker!
             // Also verify readyState == "complete" does NOT attach a load listener and empty urls/pf omits those keys.
             const completeLoads: any[] = [];
@@ -502,8 +502,8 @@ defineOracle<{ scenario: OfflineScenario }, { scenario: OfflineScenario }, null>
                 loadOpts[0]?.once === true &&
                 started === true &&
                 !env.dbs.has(SIGNED_OUT) &&
-                regAttempts == 3 &&
-                delays.join(",") == "250,750" &&
+                regAttempts == 6 &&
+                delays.join(",") == "250,750,2000,5000,10000" &&
                 regScopes[0] == `${WORKER_PATH}@/` &&
                 noneWhileNull &&
                 firstMsg?.type == "erga-keep" &&

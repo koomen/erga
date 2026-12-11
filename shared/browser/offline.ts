@@ -46,7 +46,8 @@ export async function keepOffline(page: string): Promise<boolean> {
   const sw = navigator.serviceWorker;
   if (!sw) return false;
   let got: ServiceWorkerRegistration | undefined;
-  const backoff = [250, 750];
+  // (A connection the network broke, as with net::ERR_QUIC_PROTOCOL_ERROR, can take seconds to come back: about 18 s in all.)
+  const backoff = [250, 750, 2000, 5000, 10000];
   for (let i = 0; i <= backoff.length; i++) {
     got = await sw.register(WORKER_PATH, { scope: "/" }).catch(() => undefined);
     if (got || !navigator.onLine) break;
