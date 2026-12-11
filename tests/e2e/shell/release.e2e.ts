@@ -259,8 +259,16 @@ journey("a release while a tab is open: the editor's files that its page names",
     lostLive = true;
     try {
       await page.goto(address);
-      await soon(() => page.evaluate<boolean>(`!!window.ergaLive`).catch(() => false), 10_000).toBe(true);
-      expect(asks.length, "live.js asked for again, by the page loaded again").toBe(2);
+      // (Live.js asked for again, by the page loaded again; then it runs: it asks the server, as a stand-in never does.)
+      await soon(() => asks.length, 10_000).toBe(2);
+      await soon(async () => {
+        const asked = page.waitForRequest(/\/api\/release$/, { timeout: 1000 }).then(
+          () => true,
+          () => false
+        );
+        await page.evaluate(`window.ergaLive?.check("a test")`).catch(() => {});
+        return await asked;
+      }, 10_000).toBe(true);
       await soon(() => h1Of(page)).toBe("Field guide?!");
     } finally {
       lostLive = false;
