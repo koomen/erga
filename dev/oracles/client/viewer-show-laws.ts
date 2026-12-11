@@ -19,6 +19,13 @@
 //     null is "object", a falsy value is no digests), and the server sends an object of digests with each change's
 //     paths (document/api/view.ts). A page that keeps part of the digests diffs more files as changed, never fewer.
 //   - `&& e.by` dropped (1): an author of "" clears the name the pill would show; the pill is client.viewer.live's.
+//   - (the merger's S9, 2026-12-11) an answer's reload to `s.wanted`, not `s.shown`: they differ at an answer only while
+//     the tab is hidden. (While the editor is open an answer reloads nothing; and in the 2 s after a reload no ask is
+//     made, and every answer to one before it is covered.) The hidden frame then loads the newer version, and the
+//     version shows again as the tab shows: one patch more of the same text, nothing a person sees.
+//   - (the merger's S10) the frame's own load (nav) leaves `shown` as it was: it clears `changed` all the same, so the
+//     next show() skips to the version wanted with no effect, and no answer or ask reads `shown` before it. Every
+//     history does the same as with the line.
 
 import { Arbitrary, Schema } from "effect";
 import { RELOAD_GAP_MS, showStart, showStep, type ShowEffect, type ShowEvent, type ShowState } from "../../../client/viewer/show-state.ts";
