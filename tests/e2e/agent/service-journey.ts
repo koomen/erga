@@ -1,6 +1,7 @@
 // The agent service's pane (client/agent/service-panel.ts) inside tests/e2e/agent/turn.e2e.ts: a service that can't
-// be reached and Try again, the Connect card and its window (at the admin's connect address, with no opener), then a
-// run that needs a connection: its card, its window, and the run that goes on. No service runs: the browser's requests to it are answered here.
+// be reached and Try again, the Connect card and its window (at the admin's connect address, with no opener), a run
+// that needs a connection (its card, its window, and the run that goes on), then the admin's test of the connection
+// on /admin/agents. No service runs: the browser's requests to it are answered here.
 import { openEditor } from "../helpers/editor";
 import { expect, type Server, type Tab } from "../helpers/fixtures";
 import { owner, resetSetting } from "../page-model/model";
@@ -192,6 +193,23 @@ export async function runServicePaneChecks(tab: Tab, s: Server): Promise<void> {
     // (The line is folded behind its turn's "worked" line: its words, as the page holds them.)
     expect(await card(), "the card is a line now").toEqual(["ConnectedGoogle"]);
     expect(tab.errors.filter((e) => !/Failed to load resource/.test(e))).toEqual([]);
+
+    // An admin's change to the service's settings shows on this open page when the person comes back to it.
+    await owner(s, "set_setting", { key: "agent_service_name", value: "Helper" });
+    await tab.page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect
+      .poll(async () => (await pane()).box, { message: "the open pane takes the service's new name, with no reload" })
+      .toBe("Ask Helper…");
+
+    // The admin's page tests the connection from this browser, in plain words, and names what is missing.
+    await tab.page.goto(`${s.root}/admin/agents`);
+    const tested = () => tab.page.locator(".service-test .hint").innerText();
+    await tab.page.click("#service-test");
+    await expect
+      .poll(tested, { message: "the service answers: the test says so, and names the deploy's missing trust" })
+      .toBe(
+        "Helper answers, allows this Erga, and knows you as ada. This Erga's deploy trusts no app, so Erga asks each person to approve Helper."
+      );
   } finally {
     for (const key of ["embedded_agent", "agent_service_name", "agent_service_connect", "agent_service_url"]) await resetSetting(s, key);
   }

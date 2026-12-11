@@ -284,8 +284,8 @@ export const SETTINGS = {
     parse: modelList,
   }),
   embedded_agent: setting<EmbeddedAgentMode>({
-    label: "Embedded agent",
-    description: "Whether the sidebar agent pane runs Erga's built-in agent or connects to an external agent service.",
+    label: "Who answers",
+    description: "Erga's own agent, or an agent service that your organization runs.",
     values:
       '"builtin": Erga\'s built-in agent (default). "service": an external agent service configured by agent_service_kind and agent_service_url.',
     default: "builtin",
@@ -297,8 +297,8 @@ export const SETTINGS = {
     choices: [...EMBEDDED_AGENT_MODES],
   }),
   agent_service_kind: setting<AgentServiceKind>({
-    label: "Agent service: protocol",
-    description: "Which external agent-service adapter the sidebar pane uses when Embedded agent is set to service.",
+    label: "Kind of service",
+    description: "The product that runs the service.",
     values: `One of: ${AGENT_SERVICE_KINDS.join(", ")}.`,
     default: "quartermaster",
     parse: (v) => {
@@ -309,8 +309,8 @@ export const SETTINGS = {
     choices: [...AGENT_SERVICE_KINDS],
   }),
   agent_service_url: setting<string>({
-    label: "Agent service: address",
-    description: "Base origin of the external agent service (the service must allow this server's origin via CORS with credentials).",
+    label: "Address",
+    description: "Where the service lives. It must be on the same site as this Erga and must allow this Erga to call it.",
     values: 'An https:// origin with no path (or http://localhost / http://127.0.0.1 for local testing), or "" for none.',
     placeholder: "https://agents.example.com",
     default: "",
@@ -323,9 +323,9 @@ export const SETTINGS = {
     },
   }),
   agent_service_connect: setting<string>({
-    label: "Agent service: connect address",
+    label: "Connect address",
     description:
-      "The service's page that signs a person in and gives the service its access to their documents here. The pane's Connect button opens it; with none, it opens the service's sign-in page.",
+      "The service's page that signs a person in and gives the service its access to their documents here. The sidebar's Connect button opens it; with none, it opens the service's sign-in page.",
     values: 'An https:// address of a page at the service\'s own address, or "" for none.',
     placeholder: "https://agents.example.com/connect",
     default: "",
@@ -338,8 +338,8 @@ export const SETTINGS = {
     },
   }),
   agent_service_name: setting<string>({
-    label: "Agent service: name",
-    description: "Display name shown in the sidebar agent pane, button tooltip, and input placeholder.",
+    label: "Name",
+    description: "What people see in the sidebar.",
     values: 'Plain text up to 60 characters, or "": "Agent service".',
     placeholder: "Quartermaster",
     default: "",
@@ -352,8 +352,8 @@ export const SETTINGS = {
     },
   }),
   agent_service_logo: setting<string>({
-    label: "Agent service: logo",
-    description: "Image shown on the agent's round button when using an external agent service.",
+    label: "Logo",
+    description: "The picture on the sidebar's round button.",
     values: 'An https:// image URL, a data:image/... URL (PNG, JPEG, WebP or SVG), or "": Erga\'s mark.',
     placeholder: "https://agents.example.com/logo.svg",
     default: "",

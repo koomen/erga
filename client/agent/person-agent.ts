@@ -57,6 +57,7 @@ import { mountLayout } from "./layout";
 import { mountPicker, type PickerOption } from "./agent-picker";
 import { showLogo, showName } from "../common/agent-logo";
 import { createServiceAdapter, openServiceWindow, servicePanel, type ServicePanel } from "./service-panel";
+import { context, feedbackContext, mountDialogs, store, VERBS } from "./panel-parts";
 import { CONNECT_CARD } from "./service-connect";
 import type { AgentServiceThreadSummary } from "./service-adapter";
 import { mountTurn, type TurnFacts } from "./turn-summary";
@@ -73,62 +74,6 @@ mountLayout($("agent"), !!DOC);
 const inThread = (path: string) => (DOC ? `${path}${path.includes("?") ? "&" : "?"}doc=${encodeURIComponent(DOC)}` : path);
 /** A request to the agent's API about this page's thread, as whoever this tab is. */
 const call = (path: string, init?: RequestInit) => fetch(asUser(inThread(path)), { ...init, credentials: "same-origin" });
-const store = {
-  get: (k: string) => {
-    try {
-      return localStorage.getItem(k);
-    } catch {
-      return null;
-    }
-  },
-  set: (k: string, v: string | null) => {
-    try {
-      if (v) localStorage.setItem(k, v);
-      else localStorage.removeItem(k);
-    } catch {
-      /* private window */
-    }
-  },
-};
-
-const VERBS: Record<string, [string, string]> = {
-  read: ["Reading", "Read"],
-  edit: ["Editing", "Edited"],
-  document_api: ["Reading the page's edits", "Read the page's edits"],
-  call_edit: ["Editing the page", "Edited the page"],
-  write: ["Writing", "Wrote"],
-  ls: ["Listing", "Listed"],
-  grep: ["Searching", "Searched"],
-  view_page: ["Looking at the page", "Looked at the page"],
-  page: ["Looking at the page", "Looked at the page"],
-  documents: ["Listing the documents", "Listed the documents"],
-  eval_in_page: ["Running code in the page", "Ran code in the page"],
-  page_log: ["Reading the live page", "Read the live page"],
-  page_input: ["Acting on the page", "Acted on the page"],
-  settings: ["Reading the settings", "Read the settings"],
-  set_setting: ["Changing", "Changed"],
-  people: ["Reading the users", "Read the users"],
-  set_user: ["Changing the users:", "Changed the users:"],
-  set_access: ["Changing who can sign in:", "Changed who can sign in:"],
-  sign_in: ["Reading how people sign in", "Read how people sign in"],
-  set_sign_in: ["Changing sign-in:", "Changed sign-in:"],
-  set_publishing: ["Changing the document's domain", "Changed the document's domain"],
-  publish_document: ["Publishing the document", "Published the document"],
-  run_command: ["Running command", "Ran command"],
-  read_file: ["Reading", "Read"],
-  view_file: ["Reading", "Read"],
-  edit_file: ["Editing", "Edited"],
-  replace_file_content: ["Editing", "Edited"],
-  multi_replace_file_content: ["Editing", "Edited"],
-  write_file: ["Writing", "Wrote"],
-  write_to_file: ["Writing", "Wrote"],
-  list_dir: ["Listing", "Listed"],
-  find_by_name: ["Finding", "Found"],
-  grep_search: ["Searching", "Searched"],
-  search_web: ["Searching the web", "Searched the web"],
-  read_url_content: ["Reading page", "Read page"],
-  call_mcp_tool: ["Calling tool", "Called tool"],
-};
 
 /** Its host, for someone who may edit it (meta erga-base): the agent's edits there, which Undo takes back. */
 const BASE = document.querySelector<HTMLMetaElement>('meta[name="erga-base"]')?.content ?? null;
@@ -424,32 +369,6 @@ function noKeyLinks() {
     e.preventDefault();
     window.dispatchEvent(new Event(CONNECT_AGENT));
   });
-}
-
-/** The page note: what the person has open (the breadcrumbs, the document's address; in the editor, the selection), so "this" means something. */
-function context(): string | null {
-  const trail = [...document.querySelectorAll(".erga-crumbs > :not(.erga-brand, .erga-sep)")]
-    .map((e) => e.textContent?.trim())
-    .filter(Boolean)
-    .join(" › ");
-  const doc = document.querySelector<HTMLMetaElement>('meta[name="erga-address"]')?.content;
-  const page = document.querySelector<HTMLMetaElement>('meta[name="erga-page"]')?.content;
-  const editor = window.ergaPage as { agentContext?: () => string | null } | undefined;
-  const editing = document.body.classList.contains("erga-editing") ? editor?.agentContext?.() : null;
-  return `Open: ${trail || document.title} (${location.pathname}).${doc ? ` The document ${doc}${page ? `, its file ${page}` : ""}${editing ? ", in the editor" : ""}.` : ""}${editing ? `\n${editing}` : ""}`;
-}
-
-/** What the editor's menu knows of the account (meta erga-account, server/documents/view.ts): {} on any other page. */
-const accountMeta = (): Record<string, unknown> =>
-  JSON.parse(document.querySelector<HTMLMetaElement>('meta[name="erga-account"]')?.content ?? "{}");
-
-/**
- * The editor's context for a feedback (shared/feedback-context.ts), while the server asks for it (the setting
- * feedback_context): it goes with each message, and the agent's send_feedback keeps the last one.
- */
-function feedbackContext(): object | undefined {
-  if (!accountMeta().feedbackContext || !document.body.classList.contains("erga-editing")) return undefined;
-  return (window.ergaPage as { feedbackContext?: () => object } | undefined)?.feedbackContext?.();
 }
 
 /** Sends a message, with the tab's own id for it (sends.ts): Try again sends it again with the same id. */
@@ -816,7 +735,7 @@ const loader = createAgentLoader({
     updateThreadChrome(null, null, false);
     showLogo(a.logo ?? null);
     showName(a.service!.name);
-    const nextKey = `${a.service!.kind}\n${a.service!.url}\n${a.service!.name}`;
+    const nextKey = serviceKeyOf(a);
     if (!service || serviceKey != nextKey) {
       service?.destroy();
       serviceKey = nextKey;
@@ -989,8 +908,17 @@ function begin() {
   begun = true;
   events.start();
 }
-const serviceAgain = () => {
-  if (service && (serviceSignIn || serviceRetry)) void service.load();
+/** The service's settings in `a`, as one text; "": no service. */
+const serviceKeyOf = (a: AgentState) => (a.service ? [a.service.kind, a.service.url, a.service.name, a.service.connect].join("\n") : "");
+// The person is back at the tab: an admin's change to the service's settings shows now, with no reload (asked only
+// of a service's pane, or one that is off); else a pane that waits for the service asks it again.
+const serviceAgain = async () => {
+  if (!service && !off) return;
+  const a = await call("/api/agent?fresh")
+    .then((r) => r.json() as Promise<AgentState>)
+    .catch(() => null);
+  if (a && serviceKeyOf(a) != serviceKey) void load(0, true);
+  else if (service && (serviceSignIn || serviceRetry)) void service.load();
 };
 window.addEventListener("focus", serviceAgain);
 window.addEventListener("online", serviceAgain);
@@ -1123,34 +1051,5 @@ window.ergaAgentPanel = {
   },
 };
 
-// Settings (client/agent/settings-dialog.ts), Send feedback (client/agent/feedback-dialog.ts) and Keyboard shortcuts
-// (client/common/shortcuts-dialog.ts): dialogs on any page, each loaded the first time it's asked for. The account
-// menu's Settings and Send feedback, and any link to "#settings", "#feedback" or "#shortcuts" (the quick search's),
-// open them; so does an address that ends with one. A key saved or removed in Settings
-// gives the agent other models: the panel reads them again. Send feedback opens only where the server offers it (the
-// setting feedback): its link is in the account menu (server/pages/account-menu.ts), or among the editor's (meta
-// erga-account, server/documents/view.ts).
-const feedbackOn = () => !!document.querySelector('.erga-account-menu a[href="#feedback"]') || "feedback" in accountMeta();
-const DIALOGS: Record<string, () => void> = {
-  "#settings": () => void import("./settings-dialog").then((m) => m.openSettings()),
-  "#feedback": () => void (feedbackOn() && import("./feedback-dialog").then((m) => m.openFeedback())),
-  "#shortcuts": () => void import("../common/shortcuts-dialog").then((m) => m.toggleShortcuts()),
-};
-const openDialog = (hash: string) => {
-  if (location.hash == hash) history.replaceState(history.state, "", location.pathname + location.search);
-  DIALOGS[hash]();
-};
-document.addEventListener(
-  "click",
-  (e) => {
-    const a = (e.target as Element | null)?.closest?.("a[href]");
-    const hash = a && new URL((a as HTMLAnchorElement).href, location.href).hash;
-    if (!hash || !DIALOGS[hash] || e.metaKey || e.ctrlKey) return;
-    e.preventDefault();
-    openDialog(hash);
-  },
-  true
-);
-window.addEventListener("hashchange", () => DIALOGS[location.hash] && openDialog(location.hash));
-if (DIALOGS[location.hash]) openDialog(location.hash);
+mountDialogs();
 window.addEventListener("erga:agent-keys", () => void load(0, true));

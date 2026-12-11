@@ -10,6 +10,9 @@
 // it is: refused, the value stays, with the server's reason under it. The daily token limit's row is a setting row:
 // settings.ts saves it, and it shows only when the server provides keys.
 
+import type { AgentState } from "../../contracts/http/agent";
+import { serviceTestLine } from "../agent/service-connect";
+import { createServiceAdapter } from "../agent/service-panel";
 import { post, runTool, say } from "../common/admin-post";
 import { saveMark } from "../common/admin-save";
 import { autosave } from "../common/autosave";
@@ -199,13 +202,29 @@ export default function adminAgents(): void {
   liveList(list, { wire: (row) => (wire(row), agentsFresh(), times()) }, window.ergaView?.signal);
   // The Document LLM API's models' row too: a key's change changes it, and the setting's own.
   liveList(llmModels, { wire: llmFresh }, window.ergaView?.signal);
-  // Sidebar agent mode: show external agent-service rows only when embedded_agent is "service".
+  // Sidebar agent mode: show external agent-service rows, and the test of the connection, only when embedded_agent is "service".
   const embeddedSection = document.querySelector<HTMLElement>("section.embedded-agent");
+  const test = embeddedSection?.querySelector<HTMLElement>(".service-test");
   const syncServiceRows = () => {
     const sel = embeddedSection?.querySelector<HTMLSelectElement>("#set-embedded_agent");
     const rows = embeddedSection?.querySelector<HTMLElement>("ol.service-only");
     if (sel && rows) rows.hidden = sel.value != "service";
+    if (sel && test) test.hidden = sel.value != "service";
   };
+  // Test the connection: this browser asks the service who it is, as the sidebar does, with the settings as saved.
+  test?.querySelector("button")?.addEventListener("click", async () => {
+    const line = test.querySelector(".hint")!;
+    line.textContent = "Testing…";
+    const state = (await fetch("/api/agent?fresh").then((r) => r.json())) as AgentState;
+    const s = state.service;
+    line.textContent = s
+      ? serviceTestLine(s, await createServiceAdapter(s.kind, s.url, s.name).identify(), {
+          site: location.origin,
+          connectSet: !!embeddedSection?.querySelector<HTMLInputElement>("#set-agent_service_connect")?.value.trim(),
+          trusted: test.dataset.trusted == "1",
+        })
+      : (state.reason ?? "No agent service is set.");
+  });
   embeddedSection?.addEventListener("change", (e) => {
     if ((e.target as Element | null)?.id == "set-embedded_agent") syncServiceRows();
   });
