@@ -14,8 +14,9 @@ import { decodeFromPage } from "../../contracts/page/messages";
 import { live } from "../live/client";
 import { liveSocket } from "../live/socket";
 import { DELETED_NOTE } from "../../contracts/room/socket";
-import { diffDigests, normalizePagePath, scopeViewPaths } from "../../shared/browser/live-scope";
+import { normalizePagePath } from "../../shared/browser/live-scope";
 import { normalizePageProblem, releaseFile } from "../../shared/browser/page-problems";
+import { showStart, showStep, type ShowEffect, type ShowEvent } from "./show-state";
 import { DONE_MS, QUIET_MS, writerName, writerStep, writerText, type WriterEvent, type WriterPhase } from "../common/writer-phase";
 
 const OWN = new URL(".", import.meta.url).href;
@@ -24,27 +25,45 @@ export function viewerLive(base: string): void {
   // (The version is in a meta, not an argument: the page's build is its scripts, server/live.ts.)
   const ver = document.querySelector<HTMLMetaElement>('meta[name="erga-ver"]')!.content;
   const currentPage = () => normalizePagePath(document.querySelector<HTMLMetaElement>('meta[name="erga-page"]')?.content);
-  let shown = ver,
-    wanted = ver,
-    navGen = 0,
-    // The files that changed since the version shown; null: not known (a greet without digests, or >100 files).
-    changed: Set<string> | null = new Set(),
-    // Content digests of the document's files at `wanted` (for exact diffing across reconnects / exiting Edit mode).
-    lastDigests: Record<string, string> | null = null,
-    pendingBy = "",
+  let state = showStart(ver),
     asks = 0,
-    last = 0,
     timer: ReturnType<typeof setTimeout> | undefined;
   // (erga-commenting: a commenter's page shows each change in place itself, client/viewer/comment.ts.)
   const editing = () => document.body.classList.contains("erga-editing") || document.body.classList.contains("erga-commenting");
-  /** Records the viewer's current document version without reloading the frame. */
-  function advanceVersion(to: string): HTMLMetaElement | null {
-    shown = to;
-    return document.querySelector<HTMLMetaElement>('meta[name="erga-pages"]');
+  const pagesMeta = () => document.querySelector<HTMLMetaElement>('meta[name="erga-pages"]');
+  const env = () => ({ now: Date.now(), hidden: document.hidden, editing: editing(), page: currentPage(), pages: !!pagesMeta() });
+  /** One event into the state (./show-state.ts), and its effects done. */
+  function step(e: ShowEvent) {
+    const next = showStep(state, e);
+    state = next.state;
+    for (const f of next.effects) effect(f);
   }
-  const noteWriter = (by: string) => {
-    if (by && !editing()) writer({ type: "change", by: writerName(by.slice(0, 200)) });
-  };
+  const fileAnswer = (r: unknown) => (r === "skip" || r === "restyled" ? r : null);
+  function effect(f: ShowEffect) {
+    if (f.do == "forget") return void ergaFrames.invalidateVer?.();
+    clearTimeout(timer);
+    if (f.do == "wait") {
+      timer = setTimeout(() => step({ type: "show", env: env() }), f.ms);
+      return;
+    }
+    if (f.do == "reload") {
+      if (f.by) writer({ type: "change", by: writerName(f.by.slice(0, 200)) });
+      return ergaFrames.reload("?erga-v=" + f.ver);
+    }
+    const files = pagesMeta()!.content;
+    const answered = (reload: boolean) => step({ type: "answer", n: f.n, nav: f.nav, by: f.by, reload, env: env() });
+    if (f.do == "check") {
+      void askFrame({ type: "erga-files", paths: f.paths, files }, "erga-files-done", fileAnswer).then((r) => answered(r == "reload"));
+      return;
+    }
+    // This page changed (with files of its own, maybe): patch its HTML in place, and check the files.
+    void Promise.all([
+      askFrame({ type: "erga-patch", page: f.page, files }, "erga-patch-done", (r) => (r === "patched" ? r : null)),
+      f.assets.length
+        ? askFrame({ type: "erga-files", paths: f.assets, files }, "erga-files-done", fileAnswer)
+        : Promise.resolve<"skip">("skip"),
+    ]).then(([patched, checked]) => answered(patched == "reload" || checked == "reload"));
+  }
   /** Sends a request to the frame and waits for its matching response (fallback `"reload"` on timeout). */
   function askFrame<R extends string>(
     msg: Record<string, unknown>,
@@ -69,70 +88,14 @@ export function viewerLive(base: string): void {
       ergaFrames.send({ ...msg, id });
     });
   }
-  /** Loads, patches, or restyles the version wanted if it affects this page: now, or once the last reload is 2 s old. */
-  function show() {
-    if (wanted == shown || document.hidden || editing()) return;
-    const scoped = scopeViewPaths(currentPage(), changed ? [...changed] : null);
-    if (scoped.action == "skip") {
-      changed = new Set();
-      pendingBy = "";
-      advanceVersion(wanted);
-      return;
-    }
-    const wait = last + 2000 - Date.now();
-    clearTimeout(timer);
-    if (wait > 0) {
-      timer = setTimeout(show, wait);
-      return;
-    }
-    const targetVer = wanted;
-    const by = pendingBy;
-    const gen = navGen;
-    pendingBy = "";
-    changed = new Set();
-    const pages = advanceVersion(targetVer);
-    const reload = () => {
-      if (editing() || navGen != gen) return;
-      last = Date.now();
-      noteWriter(by);
-      ergaFrames.reload("?erga-v=" + targetVer);
-    };
-    if (scoped.action == "reload" || !pages) return reload();
-    if (scoped.action == "check") {
-      void askFrame({ type: "erga-files", paths: scoped.paths, files: pages.content }, "erga-files-done", (r) =>
-        r === "skip" || r === "restyled" ? r : null
-      ).then((result) => {
-        if (result == "reload") reload();
-      });
-      return;
-    }
-    // Active page changed (with optional accompanying non-HTML assets): check assets and patch HTML in place.
-    const page = currentPage();
-    void Promise.all([
-      askFrame({ type: "erga-patch", page, files: pages.content }, "erga-patch-done", (r) => (r === "patched" ? r : null)),
-      scoped.assets.length
-        ? askFrame({ type: "erga-files", paths: scoped.assets, files: pages.content }, "erga-files-done", (r) =>
-            r === "skip" || r === "restyled" ? r : null
-          )
-        : Promise.resolve<"skip">("skip"),
-    ]).then(([patchResult, assetResult]) => {
-      if (patchResult == "reload" || assetResult == "reload") reload();
-    });
-  }
-  document.addEventListener("visibilitychange", show);
+  document.addEventListener("visibilitychange", () => step({ type: "show", env: env() }));
   // In-frame navigation loaded a fresh page from the server: drop pending paths from the previous page.
   const queuedProblems: string[] = [];
   addEventListener("message", (e) => {
     if (!ergaFrames.from(e)) return;
     const m = decodeFromPage(e.data);
     if (!m) return;
-    if (m.type == "erga-nav") {
-      navGen++;
-      changed = new Set();
-      pendingBy = "";
-      shown = wanted;
-      return;
-    }
+    if (m.type == "erga-nav") return step({ type: "nav" });
     if (m.type == "erga-problem" && !editing()) {
       const pagesUrl = document.querySelector<HTMLMetaElement>('meta[name="erga-pages"]')?.content ?? "";
       // One of Erga's release files didn't load (the editor's, into the page), the page says: Erga's, never reported as the
@@ -186,36 +149,8 @@ export function viewerLive(base: string): void {
     message(e) {
       if (typeof e.data != "string") return;
       try {
-        const m = JSON.parse(e.data) as {
-          type?: string;
-          ver?: string;
-          by?: string;
-          paths?: string[];
-          digests?: Record<string, string | null>;
-        };
-        if (m.type == "view" && m.ver) {
-          const fullDigests =
-            !Array.isArray(m.paths) && m.digests && typeof m.digests == "object" ? (m.digests as Record<string, string>) : null;
-          if (m.ver != wanted) {
-            ergaFrames.invalidateVer?.();
-            const by = typeof m.by == "string" ? m.by : "";
-            const paths = Array.isArray(m.paths) ? m.paths : diffDigests(lastDigests, fullDigests);
-            changed = changed && paths ? new Set([...changed, ...paths]) : null;
-            if (by) pendingBy = by;
-          }
-          if (fullDigests) {
-            lastDigests = { ...fullDigests };
-          } else if (Array.isArray(m.paths) && m.digests && lastDigests) {
-            for (const [p, d] of Object.entries(m.digests)) {
-              if (d == null) delete lastDigests[p];
-              else lastDigests[p] = d;
-            }
-          } else if (!Array.isArray(m.paths)) {
-            lastDigests = null;
-          }
-          wanted = m.ver;
-          show();
-        }
+        const m = JSON.parse(e.data) as { type?: string; ver?: string; by?: unknown; paths?: unknown; digests?: unknown };
+        if (m.type == "view" && m.ver) step({ type: "view", ver: m.ver, by: m.by, paths: m.paths, digests: m.digests, env: env() });
       } catch {
         /* not ours */
       }
