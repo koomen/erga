@@ -3,6 +3,7 @@
 // of slides follows; and an image dropped on a slide is a box there.
 import { dragTo, onDisk } from "../helpers/drops";
 import { expect, journey, servers, test, type Page } from "../helpers/fixtures";
+import { stillAfter } from "../viewer/frames";
 import {
   atStep,
   bar,
@@ -89,37 +90,64 @@ journey("the Slides template: a new deck", () => {
     expect(await inPage<boolean>(page, `!document.querySelector("deck-editor")`)).toBe(true);
   });
 
-  test("viewing, ⌘+ draws the slide larger, and its window keeps its size; the wheel goes to the picture's edges and no further; ⌘0 puts it back", async () => {
-    /** The slide's width on the screen, the page's window, and the picture's bottom and right edges against the window's. */
-    const look = async () => {
-      const slide = (await showing())?.[0]?.w ?? 0;
-      const shell = await page.evaluate(() => {
-        const r = document.getElementById("frame")!.getBoundingClientRect();
-        return {
-          scale: (window as any).ergaFrames.scale() as number,
-          bottom: Math.round(r.bottom - innerHeight) || 0,
-          right: Math.round(r.right - innerWidth) || 0,
-        };
-      });
-      return {
-        slide: Math.round(slide * shell.scale),
-        vw: await inPage<number>(page, "innerWidth"),
-        bottom: shell.bottom,
-        right: shell.right,
-      };
+  test("viewing, ⌘+ draws the slide larger in the same window; on a side where the slide is smaller than its window it stays in the middle, and where it is larger the wheel moves it to the slide's edge and no further; each time the input stops, nothing on the screen changes; ⌘0 puts it back", async () => {
+    /** The slide and its place in the tab, [left, top, right, bottom] px, and the page's window's width. */
+    const where = async () => {
+      const v = (await showing())![0];
+      const at = await page.evaluate(
+        ([x, y, w, h]) => {
+          const f = document.getElementById("frame")!.getBoundingClientRect(),
+            st = document.documentElement.style,
+            css = (n: string) => parseFloat(st.getPropertyValue(n)) || 0,
+            k = css("--erga-zoom") || 1,
+            l = f.left - css("--erga-x"),
+            t = f.top - css("--erga-y");
+          return {
+            k,
+            place: [l, t, l + f.width / k, t + f.height / k],
+            slide: [f.left + x * k, f.top + y * k, f.left + (x + w) * k, f.top + (y + h) * k],
+          };
+        },
+        [v.x, v.y, v.w, v.h]
+      );
+      return { ...at, vw: await inPage<number>(page, "innerWidth") };
     };
-    const start = await look();
+    const mid = (a: number[], i: 0 | 1) => Math.round((a[i] + a[i + 2]) / 2),
+      size = (a: number[], i: 0 | 1) => a[i + 2] - a[i];
+    const start = await where(),
+      at = { x: mid(start.place, 0), y: mid(start.place, 1) },
+      zoomed = async (k: number) => expect.poll(async () => (await where()).k).toBe(k);
+    // 110%: wider than its window, not taller. Down, it stays in the middle; across, the wheel moves it to its edge.
     await page.keyboard.press("ControlOrMeta+Equal");
+    await zoomed(1.1);
+    const wide = await where();
+    expect(wide.vw).toBe(start.vw);
+    expect([size(wide.slide, 0) > size(wide.place, 0), size(wide.slide, 1) < size(wide.place, 1)]).toEqual([true, true]);
+    expect(mid(wide.slide, 1)).toBe(mid(wide.place, 1));
+    expect(
+      await stillAfter(page, [
+        { swipe: { x: 0, y: 300 }, at },
+        { swipe: { x: 3000, y: 0 }, at },
+      ])
+    ).toEqual({ pixels: 0, places: [] });
+    const right = await where();
+    expect([Math.round(right.slide[2] - right.place[2]), mid(right.slide, 1)]).toEqual([0, mid(wide.place, 1)]);
+    // Larger both ways: the wheel takes it down to the slide's bottom, not the empty part of its window below it.
     await page.keyboard.press("ControlOrMeta+Equal");
-    await expect.poll(async () => (await look()).slide).toBe(Math.round(start.slide * 1.25));
-    expect((await look()).vw).toBe(start.vw);
-    await page.mouse.move(600, 400);
-    await page.mouse.wheel(0, 3000);
-    await expect.poll(async () => (await look()).bottom).toBe(0);
-    for (let i = 0; i < 5; i++) await page.mouse.wheel(600, 0);
-    await expect.poll(async () => (await look()).right).toBe(0);
+    await zoomed(1.25);
+    expect(size((await where()).slide, 1)).toBeGreaterThan(size(wide.place, 1));
+    expect(await stillAfter(page, [{ swipe: { x: 0, y: 3000 }, at }])).toEqual({ pixels: 0, places: [] });
+    const down = await where();
+    expect(Math.abs(Math.round(down.slide[3] - down.place[3]))).toBe(0);
+    // 80%: in the middle, across and down.
     await page.keyboard.press("ControlOrMeta+0");
-    await expect.poll(look).toEqual(start);
+    await zoomed(1);
+    expect(await stillAfter(page, [{ key: "Minus" }, { key: "Minus" }, { pinch: 2, at }])).toEqual({ pixels: 0, places: [] });
+    const small = await where();
+    expect(small.k).toBeLessThan(1);
+    expect([mid(small.slide, 0), mid(small.slide, 1)]).toEqual([mid(small.place, 0), mid(small.place, 1)]);
+    await page.keyboard.press("ControlOrMeta+0");
+    await expect.poll(async () => JSON.stringify(await where())).toBe(JSON.stringify(start));
     await expect.poll(fits).toBe(true);
   });
 

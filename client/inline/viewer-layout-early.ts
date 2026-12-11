@@ -7,6 +7,7 @@
 import { layoutVars, load, NARROW, sideOf, windowView } from "../agent/layout";
 import { pageDoc, panelOpen } from "../common/agent-panel";
 import { clampZoom } from "../../shared/browser/zoom";
+import { TOP_ROOM } from "../../shared/browser/top-room";
 
 export default function viewerLayoutEarly(): void {
   try {
@@ -31,13 +32,14 @@ export default function viewerLayoutEarly(): void {
         Number(localStorage.getItem("erga:zoom:v1:" + document.querySelector<HTMLMetaElement>('meta[name="erga-doc"]')!.content) || 1)
       );
       if (z != 1) {
-        const narrow = (document.documentElement.clientWidth || innerWidth) < NARROW;
-        document.documentElement.style.setProperty("--erga-zoom", String(z));
-        // (Editing on wide screens keeps its 100% width; narrow phones reflow to fill screen width: shared/browser/zoom.ts.)
-        const keepWidth = document.body.classList.contains("erga-editing") && !narrow;
-        document.documentElement.style.setProperty("--erga-lay-w", keepWidth ? "1" : String(z));
-        if (keepWidth) document.documentElement.style.setProperty("--erga-x", `${((1 - z) / 2) * 100}%`);
-        document.documentElement.style.setProperty("--erga-lay-h", String(z));
+        // (As a column page, as most are: its 100% width, magnified around its middle, its top under the bars below
+        // 100%: shared/browser/zoom.ts.)
+        const s = document.documentElement.style;
+        s.setProperty("--erga-zoom", String(z));
+        s.setProperty("--erga-lay-w", "1");
+        s.setProperty("--erga-x", `${((1 - z) / 2) * 100}%`);
+        s.setProperty("--erga-lay-h", String(Math.min(1, z)));
+        if (z < 1) s.setProperty("--erga-y", `${TOP_ROOM * (1 - z)}px`);
         document.documentElement.classList.add("erga-zoomed");
       }
     } catch {}

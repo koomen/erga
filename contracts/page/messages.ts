@@ -86,6 +86,11 @@ export type FromPage =
   | { type: "erga-typed"; text: string }
   | { type: "erga-open"; path: string }
   | { type: "erga-pan"; dx: number; dy: number }
+  /**
+   * Where the page's content is, px of the page from its top left (shared/browser/zoom.ts, Band): its text, when it is
+   * one column (null: it is not), and what its body shows (a deck's slide).
+   */
+  | { type: "erga-edges"; text: PageEdges | null; slide: PageEdges | null }
   | { type: "erga-zooms"; on: boolean }
   | { type: "erga-zoom-key"; dir: 1 | -1 | "reset" }
   | { type: "erga-zoom"; zoom: { step: 1 | -1 } | { by: number }; x?: number; y?: number }
@@ -155,6 +160,18 @@ export type ToPage =
 
 const isObj = (v: unknown): v is Record<string, unknown> => v != null && typeof v == "object" && !Array.isArray(v);
 const num = (v: unknown): v is number => typeof v == "number" && Number.isFinite(v);
+
+/** Edges in a page: px from its top left. */
+export type PageEdges = { l: number; t: number; r: number; b: number };
+
+/** Edges a page sent: null as it is, undefined when they are no edges. */
+function edgesOf(v: unknown): PageEdges | null | undefined {
+  if (v === null) return null;
+  const e = v as Partial<Record<keyof PageEdges, unknown>> | undefined,
+    near = (n: unknown): n is number => num(n) && Math.abs(n) < 100000;
+  if (e && near(e.l) && near(e.t) && near(e.r) && near(e.b) && e.r > e.l && e.b >= e.t) return { l: e.l, t: e.t, r: e.r, b: e.b };
+  return undefined;
+}
 const str = (v: unknown, max: number): string | null => (typeof v == "string" ? v.slice(0, max) : null);
 
 /** Validates an `erga-nav` path sent by the frame: "" (root page) or a clean document-relative .html path, else null. */
@@ -374,6 +391,11 @@ export function decodeFromPage(raw: unknown): FromPage | null {
       return null;
     case "erga-zooms":
       return { type: "erga-zooms", on: raw.on === true };
+    case "erga-edges": {
+      const text = edgesOf(raw.text),
+        slide = edgesOf(raw.slide);
+      return text === undefined || slide === undefined ? null : { type: "erga-edges", text, slide };
+    }
     case "erga-zoom-key":
       if (raw.dir === 1 || raw.dir === -1 || raw.dir === "reset") return { type: "erga-zoom-key", dir: raw.dir };
       return null;

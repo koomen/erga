@@ -10,11 +10,25 @@
 // the screen (zoomAim; page-runtime/reader/reader.ts scrolls it there). A page that zooms itself (window.ergaZoom: a
 // canvas's camera) gets the gestures instead.
 //
+// A column page (most documents: its text is one column, whose edges the page says: Band) is only magnified, viewing
+// and editing alike, and never laid out again: what shows when a pinch rests is what showed as it ended. Larger than
+// 100%, its text stays where it is across while it fits in the place (a pinch keeps the point under the fingers only up
+// and down), and when it is wider, the pinch and the wheel move it no further than the text's edges; past the page's end
+// the wheel moves its picture up and down, so that its every part shows. Smaller, it sits in the middle, its top under
+// the bars, and its window is that much taller, so that it reaches the place's bottom. (No page's frame is told that
+// a pinch goes on, with will-change: the browser would draw it again when the pinch stops.)
+//
+// A deck (a page that fits itself: its slide, whose edges it says, Band) is only magnified too. On each axis, a slide
+// smaller than its place sits in the place's middle, and a pinch keeps it there; larger, the pinch keeps the point under
+// the fingers, and the wheel moves it that way, to the slide's edges and no further. At 100% it is where the page put it.
+//
 // Trap: the browser's own pinch (the whole window larger: visualViewport.scale)
 // has no way back from a script. While the window is zoomed so, a pinch stays
 // the browser's (catchZoomGestures' `when`), or nobody could pinch back out to
 // the bars; and a wheel that can't be cancelled is a pinch the browser has
 // already: zooming the page with it too would zoom twice.
+
+import { TOP_ROOM } from "./top-room";
 
 export const MIN_ZOOM = 0.5,
   MAX_ZOOM = 2;
@@ -60,7 +74,7 @@ export type Zoomed = {
   pinched: boolean;
   /** No zoom now (full screen): the keys and gestures are the browser's. */
   off: boolean;
-  /** What of its layout the page keeps (Keep): drawn larger than its place, the wheel moves it (erga-pan). */
+  /** What of its layout the page keeps (Keep): drawn larger than its place, the wheel moves it (erga-pan); a column page, also past its end. */
   keep: Keep;
   /** The part of the page that shows on the screen: from `left` to `right`, px of the page's window, after the zoom. */
   shows: Shows;
@@ -91,17 +105,24 @@ export type Point = { x: number; y: number };
  * is laid out again, so that it scrolls down as always (editing). Wider than its place, it moves across (`x`); narrower,
  * it sits in the middle. "all": a page that fits itself to its window (a deck's slide: erga/steps says so), which laid
  * out again would only fit itself again: its picture is larger or smaller, moved `x`, `y`; larger than its place, it
- * covers it and the wheel moves around in it; smaller, it sits in the middle.
+ * covers it and the wheel moves around in it; smaller, it sits in the middle. "column": a page whose text is one column
+ * (`Band`): only magnified, never laid out again (above).
  */
-export type Keep = "none" | "width" | "all";
+export type Keep = "none" | "width" | "all" | "column";
+
+/** The edges of a column page's text (across: `t` and `b` are not used), or of a deck's slide: px of the page at 100%, from its top left. */
+export type Band = { l: number; t: number; r: number; b: number };
+
+/** The least room between a column page's text and its place's edges, as the wheel moves it across: px. */
+export const GUTTER = 24;
 
 /**
  * What of its layout the page keeps: a deck keeps all of it; editing keeps its 100% width on wide windows so the
  * readers' layout stays fixed, while on narrow phones (`narrow`) it reflows (`"none"`) so zoomed-out pages fill the
  * screen width instead of floating in a narrow strip.
  */
-export function keepFor(o: { fits: boolean; editing: boolean; narrow: boolean }): Keep {
-  return o.fits ? "all" : o.editing && !o.narrow ? "width" : "none";
+export function keepFor(o: { fits: boolean; column: boolean; editing: boolean; narrow: boolean }): Keep {
+  return o.fits ? "all" : o.column ? "column" : o.editing && !o.narrow ? "width" : "none";
 }
 
 /** The levels the page's frame is laid out for: its place's width (`w`) and height (`h`), divided by these. */
@@ -114,8 +135,8 @@ export type Lay = { w: number; h: number };
  * that the page's point under the pinch's point `at` stays there.
  */
 export type Zoom =
-  | { phase: "still"; keep: Keep; level: number; x: number; y: number }
-  | { phase: "pinching"; keep: Keep; level: number; lay: number; x: number; y: number; at: Point };
+  | { phase: "still"; keep: Keep; band: Band | null; level: number; x: number; y: number }
+  | { phase: "pinching"; keep: Keep; band: Band | null; level: number; lay: number; x: number; y: number; at: Point };
 
 export type ZoomEvent =
   /** A zoom, around the point `at` of the page's place (null: its middle), which is `w` by `h` px. */
@@ -124,8 +145,8 @@ export type ZoomEvent =
   | { type: "to"; level: number; w: number; h: number }
   /** The wheel, on a page that keeps its width or fits itself: its picture moves `dx`, `dy` px the other way. */
   | { type: "pan"; dx: number; dy: number; w: number; h: number }
-  /** What of its layout the page keeps now (a page came, or said it fits itself; the editor opened or closed). */
-  | { type: "keep"; keep: Keep; w: number; h: number }
+  /** What of its layout the page keeps now (a page came, or said it fits itself or where its column is; the editor opened or closed). */
+  | { type: "keep"; keep: Keep; band: Band | null; w: number; h: number }
   /** Back to 100%. */
   | { type: "reset" }
   /** REST_MS after the pinch's last move. */
@@ -143,21 +164,116 @@ export const REST_MS = 160;
 /** The levels the page is laid out for, across and down. */
 export function layOf(s: Zoom): Lay {
   const lay = s.phase == "pinching" ? s.lay : s.level;
+  if (s.keep == "column") return { w: 1, h: Math.min(1, s.level) };
   return s.keep == "all" ? { w: 1, h: 1 } : s.keep == "width" ? { w: 1, h: lay } : { w: lay, h: lay };
 }
 
-/** A still state: its picture moved `x` (a page that keeps its width) and `y` (one that fits itself) within its place (`w` by `h`); else at 0. */
-function still(keep: Keep, level: number, x: number, y: number, w: number, h: number): Zoom {
-  const within = (v: number, size: number) => {
-    const sz = Number.isFinite(size) && size > 0 ? size : 0;
-    const val = Number.isFinite(v) ? v : 0;
-    return level >= 1 ? Math.min(0, Math.max(sz * (1 - level), val)) : (sz * (1 - level)) / 2;
-  };
-  return { phase: "still", keep, level, x: keep == "none" ? 0 : within(x, w), y: keep == "all" ? within(y, h) : 0 };
+/**
+ * Where a deck's picture sits on one axis (`v`: x or y) at `level`, for its slide from `a` to `b` (px of the page; null:
+ * all of it) in a place `size` px long: smaller than the place, the slide in its middle; larger, within its edges.
+ */
+function deckAxis(v: number, level: number, a: number | null, b: number | null, size: number): number {
+  const sz = Number.isFinite(size) && size > 0 ? size : 0,
+    lo = a ?? 0,
+    hi = b ?? sz;
+  if ((hi - lo) * level <= sz) return sz / 2 - ((lo + hi) / 2) * level;
+  return Math.min(-lo * level, Math.max(sz - hi * level, Number.isFinite(v) ? v : 0));
+}
+
+/** Where a deck's picture is at `level`, around `x`, `y`, in a place `w` by `h` px: deckAxis, across and down. */
+const deckAt = (band: Band | null, level: number, x: number, y: number, w: number, h: number) =>
+  level == 1
+    ? { x: 0, y: 0 }
+    : { x: deckAxis(x, level, band?.l ?? null, band?.r ?? null, w), y: deckAxis(y, level, band?.t ?? null, band?.b ?? null, h) };
+
+/** A still state: its picture moved `x` (a page that keeps its width, within its place `w` by `h`; a deck: deckAt); else at 0. */
+function still(keep: Keep, band: Band | null, level: number, x: number, y: number, w: number, h: number): Zoom {
+  if (keep == "all") return { phase: "still", keep, band, level, ...deckAt(band, level, x, y, w, h) };
+  const sz = Number.isFinite(w) && w > 0 ? w : 0,
+    v = Number.isFinite(x) ? x : 0,
+    across = level >= 1 ? Math.min(0, Math.max(sz * (1 - level), v)) : (sz * (1 - level)) / 2;
+  return { phase: "still", keep, band: null, level, x: keep == "none" ? 0 : across, y: 0 };
+}
+
+const num = (n: number) => (Number.isFinite(n) ? n : 0);
+
+/** Where a column page's picture sits across (`x`) at `level`, in a place `w` px wide: zoom.ts, above. */
+function across(x: number, level: number, band: Band, w: number): number {
+  if (level <= 1) return (w * (1 - level)) / 2;
+  const mid = (band.l + band.r) / 2,
+    lo = w - GUTTER - band.r * level,
+    hi = GUTTER - band.l * level;
+  // (The text fits: where its middle is at 100%, inside the place's edges. Wider: within its edges.)
+  return lo >= hi ? Math.min(lo, Math.max(hi, mid * (1 - level))) : Math.min(hi, Math.max(lo, x));
+}
+
+/** Where a column page's picture sits up and down (`y`) at `level`, in a place `h` px tall: zoom.ts, above. */
+function upDown(y: number, level: number, h: number): number {
+  return level < 1 ? Math.min(TOP_ROOM * (1 - level), Math.max(0, y)) : Math.min(0, Math.max(h * (1 - level), y));
+}
+
+/** A column page's zoom (zoomStep, for keep "column"). */
+function columnStep(s: Zoom, e: Exclude<ZoomEvent, { type: "keep" }>): { state: Zoom; effects: ZoomEffect[] } {
+  const none = { state: s, effects: [] },
+    band = s.band!;
+  const at = (level: number, x: number, y: number, w: number, h: number) => ({
+    keep: s.keep,
+    band,
+    level,
+    x: across(x, level, band, w),
+    // (Smaller than 100%: its top under the bars.)
+    y: level < 1 ? TOP_ROOM * (1 - level) : upDown(y, level, h),
+  });
+  switch (e.type) {
+    case "zoom": {
+      const level = applyZoom(s.level, e.by),
+        step = "step" in e.by;
+      if (level == s.level && (!step || s.phase == "still")) return none;
+      const w = num(e.w),
+        h = num(e.h),
+        // (A key keeps the line at the window's top where it is, as a page at its top keeps its top.)
+        p = !step && e.at ? { x: num(e.at.x), y: num(e.at.y) } : { x: w / 2, y: step ? 0 : h / 2 },
+        k = level / s.level,
+        next = at(level, p.x - (p.x - s.x) * k, p.y - (p.y - s.y) * k, w, h);
+      if (step) return { state: { phase: "still", ...next }, effects: ["draw", "save", "say"] };
+      return { state: { phase: "pinching", ...next, lay: 1, at: p }, effects: ["draw", "wait"] };
+    }
+    case "to": {
+      const level = clampZoom(e.level),
+        k = level / s.level,
+        w = num(e.w),
+        h = num(e.h);
+      if (level == s.level && s.phase == "still") return none;
+      return {
+        state: { phase: "still", ...at(level, w / 2 - (w / 2 - s.x) * k, s.y * k, w, h) },
+        effects: ["draw", "save"],
+      };
+    }
+    case "pan": {
+      if (s.phase != "still") return none;
+      const x = s.level > 1 ? across(s.x - num(e.dx), s.level, band, num(e.w)) : s.x,
+        y = upDown(s.y - num(e.dy), s.level, num(e.h));
+      return x == s.x && y == s.y ? none : { state: { ...s, x, y }, effects: ["draw"] };
+    }
+    case "reset":
+      return s.phase == "still" && s.level == 1
+        ? none
+        : { state: { phase: "still", keep: s.keep, band, level: 1, x: 0, y: 0 }, effects: ["draw", "save", "say"] };
+    case "rest": {
+      if (s.phase != "pinching") return none;
+      // (Where it is: nothing moves at rest, but near 100%, which is 100%.)
+      const one = Math.abs(s.level - 1) < SNAP;
+      return {
+        state: { phase: "still", keep: s.keep, band, level: one ? 1 : s.level, x: one ? 0 : s.x, y: one ? 0 : s.y },
+        effects: ["draw", "save"],
+      };
+    }
+  }
 }
 
 export function zoomStep(s: Zoom, e: ZoomEvent): { state: Zoom; effects: ZoomEffect[] } {
   const none = { state: s, effects: [] };
+  if (s.keep == "column" && s.band && e.type != "keep") return columnStep(s, e);
   switch (e.type) {
     case "zoom": {
       const level = applyZoom(s.level, e.by),
@@ -171,8 +287,10 @@ export function zoomStep(s: Zoom, e: ZoomEvent): { state: Zoom; effects: ZoomEff
         k = level / s.level,
         x = at.x - (at.x - s.x) * k,
         y = at.y - (at.y - s.y) * k;
-      if (step) return { state: still(s.keep, level, x, y, w, h), effects: ["draw", "save", "say"] };
-      return { state: { phase: "pinching", keep: s.keep, level, lay: layOf(s).h, x, y, at }, effects: ["draw", "wait"] };
+      if (step) return { state: still(s.keep, s.band, level, x, y, w, h), effects: ["draw", "save", "say"] };
+      // (A deck: its slide where it fits, in the middle.)
+      const p = s.keep == "all" ? deckAt(s.band, level, x, y, w, h) : { x, y };
+      return { state: { phase: "pinching", keep: s.keep, band: s.band, level, lay: layOf(s).h, ...p, at }, effects: ["draw", "wait"] };
     }
     case "to": {
       const level = clampZoom(e.level),
@@ -181,7 +299,7 @@ export function zoomStep(s: Zoom, e: ZoomEvent): { state: Zoom; effects: ZoomEff
         h = Number.isFinite(e.h) ? e.h : 0;
       if (level == s.level && s.phase == "still") return none;
       return {
-        state: still(s.keep, level, w / 2 - (w / 2 - s.x) * k, h / 2 - (h / 2 - s.y) * k, w, h),
+        state: still(s.keep, s.band, level, w / 2 - (w / 2 - s.x) * k, h / 2 - (h / 2 - s.y) * k, w, h),
         effects: ["draw", "save"],
       };
     }
@@ -189,21 +307,29 @@ export function zoomStep(s: Zoom, e: ZoomEvent): { state: Zoom; effects: ZoomEff
       if (s.keep == "none" || s.phase != "still") return none;
       const dx = Number.isFinite(e.dx) ? e.dx : 0,
         dy = Number.isFinite(e.dy) ? e.dy : 0;
-      const next = still(s.keep, s.level, s.x - dx, s.y - dy, e.w, e.h);
+      const next = still(s.keep, s.band, s.level, s.x - dx, s.y - dy, e.w, e.h);
       return next.x == s.x && next.y == s.y ? none : { state: next, effects: ["draw"] };
     }
     case "keep": {
-      // (Around the middle.)
-      if (e.keep == s.keep) return none;
-      const w = Number.isFinite(e.w) ? e.w : 0,
-        h = Number.isFinite(e.h) ? e.h : 0;
-      return { state: still(e.keep, s.level, (w * (1 - s.level)) / 2, (h * (1 - s.level)) / 2, w, h), effects: ["draw"] };
+      const band = e.keep == "column" || e.keep == "all" ? e.band : null;
+      if (e.keep == s.keep && JSON.stringify(band) == JSON.stringify(s.band)) return none;
+      const w = num(e.w),
+        h = num(e.h);
+      // (A column page: at its top, its text where it is across; the others around the middle.)
+      if (e.keep == "column" && band) {
+        const level = s.level,
+          was = s.keep == "column";
+        const x = across(was ? s.x : (w * (1 - level)) / 2, level, band, w),
+          y = level < 1 ? TOP_ROOM * (1 - level) : was ? upDown(s.y, level, h) : 0;
+        return { state: { phase: "still", keep: "column", band, level, x, y }, effects: ["draw"] };
+      }
+      return { state: still(e.keep, band, s.level, (w * (1 - s.level)) / 2, (h * (1 - s.level)) / 2, w, h), effects: ["draw"] };
     }
     case "reset":
-      return s.phase == "still" && s.level == 1 ? none : { state: still(s.keep, 1, 0, 0, 0, 0), effects: ["draw", "save", "say"] };
+      return s.phase == "still" && s.level == 1 ? none : { state: still(s.keep, s.band, 1, 0, 0, 0, 0), effects: ["draw", "save", "say"] };
     case "rest":
       return s.phase == "pinching"
-        ? { state: still(s.keep, Math.abs(s.level - 1) < SNAP ? 1 : s.level, s.x, s.y, e.w, e.h), effects: ["draw", "save"] }
+        ? { state: still(s.keep, s.band, Math.abs(s.level - 1) < SNAP ? 1 : s.level, s.x, s.y, e.w, e.h), effects: ["draw", "save"] }
         : none;
   }
 }
@@ -217,7 +343,8 @@ export function zoomStep(s: Zoom, e: ZoomEvent): { state: Zoom; effects: ZoomEff
 export function zoomAim(s: Zoom, next: Zoom, w: number, h: number): Omit<ZoomAim, "type"> | null {
   const was = layOf(s),
     now = layOf(next);
-  if ((was.w == now.w && was.h == now.h) || s.keep == "all" || next.keep == "all") return null;
+  if ((was.w == now.w && was.h == now.h) || s.keep == "all" || next.keep == "all" || s.keep == "column" || next.keep == "column")
+    return null;
   const at = s.phase == "pinching" ? s.at : { x: w / 2, y: h / 2 };
   return { x: (at.x - s.x) / s.level, y: (at.y - s.y) / s.level, to: at.y / next.level, w: w / now.w, top: s.phase != "pinching" };
 }

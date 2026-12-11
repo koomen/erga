@@ -10,6 +10,7 @@ import { newToken } from "../helpers/new-token";
 import { runTool, textOf } from "../helpers/tools";
 import { bars, docFrame, docShows, editorUp, GLASS, inDoc, openViewer, site, styled, viewing, where, type Box } from "./viewer";
 import { clickInPage, clickOn, pointerOnPage } from "../helpers/press";
+import { stillAfter } from "./frames";
 import { pagesFetch } from "../helpers/pages-fetch";
 
 const s = await servers.main();
@@ -255,12 +256,17 @@ journey("a reader opens a document with several pages", () => {
     await page.locator(".erga-crumbs").click({ position: { x: 4, y: 4 } });
     await page.keyboard.press("ControlOrMeta+Minus");
     await expect.poll(look).toEqual({ ...start, scale: 1.1, level: "110%" });
-    // A pinch on the trackpad over the page: ctrl with the wheel, in small steps.
-    await page.mouse.move(600, 600);
-    await page.keyboard.down("Control");
-    for (let i = 0; i < 5; i++) await page.mouse.wheel(0, -10);
-    await page.keyboard.up("Control");
+    // A pinch on the trackpad over the page: ctrl with the wheel, in small steps. As it rests (the level is said),
+    // nothing changes on the screen: the page is not laid out again.
+    const own = () => inDoc<number[]>(page, "[innerWidth, innerHeight, scrollY]");
+    const was = await own();
+    expect(await stillAfter(page, [{ pinch: -10, steps: 5, at: { x: 600, y: 600 } }]), "the stillness law").toEqual({
+      pixels: 0,
+      places: [],
+    });
     await expect.poll(async () => (await look()).scale).toBeGreaterThan(1.5);
+    await expect.poll(() => page.evaluate(() => document.getElementById("zoom-said")!.textContent)).toBe("Zoom 181%");
+    expect(await own(), "the page's window").toEqual(was);
     expect(await look()).toMatchObject({ bar: start.bar, window: 1 });
     await page.keyboard.press("ControlOrMeta+0");
     await expect.poll(look).toEqual(start);
@@ -323,18 +329,21 @@ journey("a reader opens a document with several pages", () => {
     await expect.poll(level).toBe(null);
   });
 
-  test("on a touch screen, two fingers spread on the page zoom the document, not the window; at rest it is laid out again", async () => {
+  test("on a touch screen, two fingers spread on the page zoom the document, not the window; at rest its page keeps its width", async () => {
     const cdp = await page.context().newCDPSession(page);
     await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
     const look = () =>
       page.evaluate(() => ({ scale: Math.round((window as any).ergaFrames.scale() * 100) / 100, window: visualViewport!.scale }));
     expect(await look()).toEqual({ scale: 1, window: 1 });
+    const said = await page.evaluate(() => document.getElementById("zoom-said")!.textContent);
     // Two fingers on the page, spread to 1.6 times as far apart, then pinched back out past 100% without oscillation.
     await cdp.send("Input.synthesizePinchGesture", { x: 600, y: 450, scaleFactor: 1.6, relativeSpeed: 1600, gestureSourceType: "touch" });
     // (The synthetic pinch loses a part of its spread on the way.)
     await expect.poll(async () => (await look()).scale).toBeGreaterThan(1.3);
     expect((await look()).window).toBe(1);
-    await expect.poll(() => docFrame(page)!.evaluate<number>("innerWidth")).toBeLessThan(900);
+    const width = await docFrame(page)!.evaluate<number>("innerWidth");
+    await expect.poll(() => page.evaluate(() => document.getElementById("zoom-said")!.textContent)).not.toBe(said);
+    expect(await docFrame(page)!.evaluate<number>("innerWidth")).toBe(width);
     await cdp.send("Input.synthesizePinchGesture", { x: 600, y: 450, scaleFactor: 0.45, relativeSpeed: 1600, gestureSourceType: "touch" });
     await expect.poll(async () => (await look()).scale).toBeLessThan(0.95);
     await page.keyboard.press("ControlOrMeta+0");

@@ -42,5 +42,3 @@ html.erga-zoomed body #frame {
   clip-path: var(--erga-clip, none);
 }
 html.erga-zoomed.erga-whole body #frame { width: calc(100% / var(--erga-lay-w)); }
-/* A pinch is going on: the frame keeps its picture and only scales it, until the pinch rests. */
-html.erga-zooming #frame { will-change: transform; }

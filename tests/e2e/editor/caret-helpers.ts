@@ -131,7 +131,7 @@ export async function wordAndEnd(ed: Editor, selector: string, word: string) {
  * for it yet (its window is about to get its new size, client/viewer/zoom.ts). A page that fits itself keeps
  * its layout.
  */
-export const SETTLED_ZOOM = `(() => { const z = window.__ergaReader?.zoomed; if (!z) return 1; return z.keep == "all" || (z.zoom == z.lay.h && (z.keep == "width" || Math.abs(innerWidth - z.shows.right) <= 1)) ? z.zoom : 0; })()`;
+export const SETTLED_ZOOM = `(() => { const z = window.__ergaReader?.zoomed; if (!z) return 1; return z.keep == "all" || (z.keep == "column" && z.lay.h == Math.min(1, z.zoom)) || (z.zoom == z.lay.h && (z.keep == "width" || Math.abs(innerWidth - z.shows.right) <= 1)) ? z.zoom : 0; })()`;
 
 /**
  * The document's zoom, once the page is laid out for it (SETTLED_ZOOM) and its window has its frame's height: the
