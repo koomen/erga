@@ -265,7 +265,7 @@ A file you delete there is deleted for everyone. What changes while the bridge i
         if (restarting) return;
         restarting = true;
         setTimeout(() => {
-          void daemon.stop({ exiting: true }).finally(() => {
+          void daemon.stop({ exiting: true, updating: true }).finally(() => {
             const nextCmd = installedCommand() ?? self;
             const child = Bun.spawn([nextCmd.command, ...nextCmd.prefix, "daemon", "--server", server], {
               cwd: process.cwd(),

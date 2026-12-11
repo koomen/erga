@@ -8,7 +8,7 @@
 // clear the queue on `reset`/`unbind` so frames from a previous thread never leak into a new one.
 
 import type { LogEvent } from "../../contracts/http/agent-log.ts";
-import { parseToBridge, type FromBridge, type ToBridge } from "../../contracts/bridge/protocol.ts";
+import { BRIDGE_UPDATING, parseToBridge, type FromBridge, type ToBridge } from "../../contracts/bridge/protocol.ts";
 import { PING, PONG } from "../../contracts/room/socket.ts";
 import { BRIDGE_VERSION } from "./updater.ts";
 
@@ -192,7 +192,8 @@ export class ErgaBridgeClient {
     }
   }
 
-  stop(): void {
+  /** `updating`: the daemon restarts for an update (BRIDGE_UPDATING), which Erga's panels say. */
+  stop(updating = false): void {
     this.closed = true;
     this.queued = [];
     this.busyDocs.clear();
@@ -206,7 +207,7 @@ export class ErgaBridgeClient {
       this.timer = null;
     }
     try {
-      this.ws?.close(1000, "closed");
+      this.ws?.close(updating ? BRIDGE_UPDATING : 1000, updating ? "updating" : "closed");
     } catch {
       /* ignore */
     }

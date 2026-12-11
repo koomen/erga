@@ -31,8 +31,10 @@ import { createAgentLoader, retryPost } from "./agent-sync";
 import { COALESCE_DEBOUNCE_MS, COALESCE_MAX_WAIT_MS, createCoalescer } from "../../shared/coalesce";
 import { AGENT_CONNECTED, CONNECT_AGENT } from "../common/agent-prompt";
 import { asUser } from "../common/tools";
+import { ms } from "../../shared/browser/timescale";
 import {
   blockedStep,
+  CONNECTION_NOTICE_MS,
   connectionStep,
   draftScope,
   draftStep,
@@ -215,8 +217,8 @@ let hasEmbeddedModels = false;
 const RECONNECTED_MS = 3_000;
 const disconnectedReason = (): string | null => (!service && conn.at == "disconnected" ? `${conn.label} is disconnected` : null);
 function renderBanner() {
-  $("agent-fab").classList.toggle("disconnected", conn.at == "disconnected");
-  const isDisc = conn.at == "disconnected" && !conn.dismissed;
+  $("agent-fab").classList.toggle("disconnected", conn.at == "disconnected" && conn.shown);
+  const isDisc = conn.at == "disconnected" && conn.shown && !conn.dismissed;
   const isRe = conn.at == "reconnected";
   if (!isDisc && !isRe) {
     banner.hidden = true;
@@ -235,9 +237,10 @@ function renderBanner() {
   body.className = "b-body";
   const title = document.createElement("span");
   title.className = "b-title";
-  title.textContent = isDisc ? `Disconnected from ${label}` : `Reconnected to ${label}`;
+  const updating = conn.at == "disconnected" && conn.updating;
+  title.textContent = updating ? `Updating ${label} connection…` : isDisc ? `Disconnected from ${label}` : `Reconnected to ${label}`;
   body.append(title);
-  if (isDisc) {
+  if (isDisc && !updating) {
     const detail = document.createElement("span");
     detail.className = "b-detail";
     if (hasEmbeddedModels) {
@@ -265,12 +268,16 @@ function syncConnection(ev: ConnectionEvent) {
   if (res.effect?.t == "cancel-clear") {
     clearTimeout(connTimer);
     connTimer = 0;
-  } else if (res.effect?.t == "schedule-clear") {
+  } else if (res.effect) {
+    const next = res.effect.t == "schedule-show" ? ({ t: "show" } as const) : ({ t: "reconnected-timeout" } as const);
     clearTimeout(connTimer);
-    connTimer = window.setTimeout(() => {
-      connTimer = 0;
-      syncConnection({ t: "reconnected-timeout" });
-    }, RECONNECTED_MS);
+    connTimer = window.setTimeout(
+      () => {
+        connTimer = 0;
+        syncConnection(next);
+      },
+      next.t == "show" ? ms(CONNECTION_NOTICE_MS) : RECONNECTED_MS
+    );
   }
   renderBanner();
 }
@@ -700,6 +707,7 @@ function applyState(m: Partial<AgentState>) {
     choice: on ? (m.choice ?? null) : null,
     label: on ? (m.model ?? null) : null,
     disconnected: on && !!m.disconnected,
+    updating: on && !!m.updating,
   });
   applyThreadState(on ? m.thread : "embedded", m.log, on ? m.choice : null, on ? m.model : null, on && !!m.disconnected);
   if (!on || m.models) sweepDrafts(on ? m.models! : []);
@@ -821,6 +829,7 @@ const loader = createAgentLoader({
       choice: a.enabled ? (a.choice ?? null) : null,
       label: a.enabled ? (a.model ?? null) : null,
       disconnected: !!a.disconnected,
+      updating: !!a.updating,
     });
     applyThreadState(a.thread, l, a.enabled ? a.choice : null, a.enabled ? a.model : null, !!a.disconnected);
     // (Off may be the server out of reach: only its own menu says that an agent left.)

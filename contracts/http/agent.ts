@@ -77,6 +77,8 @@ export const AgentState = Schema.Struct({
   choice: Schema.optional(Schema.NullOr(Schema.String)),
   thread: Schema.optional(Schema.String),
   disconnected: Schema.optional(Schema.Boolean),
+  /** The disconnected agent's bridge restarts for an update (it said so as it closed: BRIDGE_UPDATING). */
+  updating: Schema.optional(Schema.Boolean),
   models: Schema.optional(Schema.Array(AgentModelOption)),
   log: Schema.optional(LogCodec),
   service: Schema.optional(AgentServiceConfig),

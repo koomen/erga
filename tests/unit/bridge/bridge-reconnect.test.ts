@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { activeBridge, bridgeStep, EMPTY_BRIDGES, threadKeyFor } from "../../../agents/person/bridge.ts";
 import { PersonAgents } from "../../../agents/person/sessions.ts";
+import { BRIDGE_UPDATING } from "../../../contracts/bridge/protocol.ts";
 import { ErgaBridgeClient } from "../../../bridge/core/bridge-client.ts";
 import { createAcpDriver } from "../../../bridge/drivers/acp.ts";
 import type { DriverEvent } from "../../../bridge/drivers/stdio.ts";
@@ -347,5 +348,33 @@ rl.on("line", (line) => {
     await handle.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a bridge that closes to restart for an update leaves its agent 'updating' in the panel; any other close does not", async () => {
+  const platform = fakePlatform({
+    agentSettings: async () => ({ missing: "no API keys configured" }),
+    directory: { route: async (id: string) => ({ id, owner: "ada", test: false }), users: { isAdmin: async () => false } },
+  });
+  const agents = new PersonAgents({ sql: sqliteChat(), platform });
+  const origin = "http://localhost:4400";
+  const info = { login: "ada", grantId: "g1", label: "Erga Bridge", onlyDoc: null, origin };
+  for (const [code, updating] of [
+    [BRIDGE_UPDATING, true],
+    [1000, undefined],
+  ] as const) {
+    const sock = agents.joinBridge(
+      info,
+      () => {},
+      () => {}
+    );
+    await sock.message(
+      JSON.stringify({ type: "hello", id: "cc-1", agent: "claude-code", label: "Claude Code", doc: "doc1", attached: true })
+    );
+    await sock.message(JSON.stringify({ type: "bind", doc: "doc1", attached: true }));
+    await sock.close(code);
+    const state = await agents.agentState("ada", "doc1", origin);
+    expect(state).toMatchObject({ disconnected: true, model: "Claude Code" });
+    expect((state as { updating?: boolean }).updating).toBe(updating);
   }
 });

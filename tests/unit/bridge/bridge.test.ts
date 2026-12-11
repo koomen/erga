@@ -1005,6 +1005,7 @@ test("ErgaDaemon connects ACP agents, defers updates during active turns, and re
     expect(logged.every((e) => !Number.isNaN(Date.parse(String(e.at))))).toBe(true);
     expect(logged.map((e) => e.ev).filter((ev) => !String(ev).startsWith("erga_"))).toEqual([
       "start",
+      "mount",
       "connect",
       "prompt",
       "update",

@@ -16,20 +16,14 @@
 // 5. Keep the event log (~/.erga/state/bridge.log): each message, turn end, connect
 //    and disconnect, with its time and no message text.
 
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync, type watch } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { realpath, rm } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import type { ToBridge } from "../../contracts/bridge/protocol.ts";
 import { formatProblemNotice } from "../../shared/problem-hold.ts";
-import {
-  attachConnectionId,
-  canRestoreAttachedTarget,
-  sanitizeAttachForDisk,
-  type AttachDelivery,
-  type AttachTarget,
-} from "../attach/detect.ts";
-import { createAttachedHandle, defaultAttachIO, type AttachedHandle, type AttachIO } from "../attach/driver.ts";
+import { attachConnectionId, canRestoreAttachedTarget, sanitizeAttachForDisk, type AttachTarget } from "../attach/detect.ts";
+import { createAttachedHandle, defaultAttachIO, type AttachedHandle } from "../attach/driver.ts";
 import { createAcpDriver } from "../drivers/acp.ts";
 import { detectAgents, resolveAgentPreset } from "../drivers/presets.ts";
 import type { AgentDriver, AgentHandle, DriverEvent, McpServerSpec } from "../drivers/stdio.ts";
@@ -74,6 +68,17 @@ import {
   type UpdateState,
 } from "./updater.ts";
 import { PROBLEMS_FILE } from "./problems.ts";
+import type {
+  ConnectAgentRequest,
+  ConnectAgentResult,
+  DaemonOptions,
+  NeedsAuthResult,
+  OpenDocumentRequest,
+  OpenDocumentResult,
+  PersistedMount,
+  PersistedState,
+  UnmountResult,
+} from "./daemon-types.ts";
 import { managedBaseDir, managedDocDir, stamp, YjsDiskSync, type SyncProblem } from "./yjs-sync.ts";
 
 const CLIENT_NAME = "Erga Bridge";
@@ -114,154 +119,9 @@ interface AgentConnection {
   busy: boolean;
 }
 
-interface PersistedMount {
-  origin: string;
-  docId: string;
-}
-
-interface PersistedConnection {
-  id: string;
-  origin: string;
-  agent: string;
-  acp?: string;
-  label: string;
-  docId: string | null;
-  cwd: string;
-  addDirs?: string[];
-  autoApprove?: boolean;
-  model?: string;
-  sessionId: string;
-  threadId: string;
-  attached?: boolean;
-  attach?: AttachTarget;
-}
-
-interface PersistedState {
-  mounts: PersistedMount[];
-  connections: PersistedConnection[];
-}
-
-export interface OpenDocumentRequest {
-  origin?: string;
-  document?: string;
-  create?: boolean;
-  title?: string;
-  slug?: string;
-  template?: string;
-  fromDir?: string;
-  connect?: boolean;
-  agent?: string;
-  acp?: string;
-  label?: string;
-  cwd?: string;
-  model?: string;
-  autoApprove?: boolean;
-  attach?: AttachTarget;
-  nonBlockingAuth?: boolean;
-}
-
-export interface ConnectAgentRequest {
-  id?: string;
-  origin?: string;
-  document?: string;
-  agent?: string;
-  acp?: string;
-  label?: string;
-  cwd?: string;
-  resumeId?: string;
-  threadId?: string;
-  model?: string;
-  autoApprove?: boolean;
-  attach?: AttachTarget;
-  reconnect?: boolean;
-  nonBlockingAuth?: boolean;
-}
-
-export type NeedsAuthResult = {
-  ok: false;
-  needsAuth: true;
-  origin: string;
-  verificationUri: string;
-  verificationUriComplete: string;
-  userCode: string;
-  message: string;
-};
-
-export type OpenDocumentResult =
-  | {
-      ok: true;
-      origin: string;
-      docId: string;
-      url: string;
-      dir: string;
-      /** What `dir` is, and how to use it: the agent that ran the command reads it. */
-      note: string;
-      /** What this mount took from the folder: the files that changed while the document was not mounted. */
-      merged: string[];
-      /** What it could not merge: each file as it is now named, beside its own. It never syncs. */
-      kept: string[];
-      title: string;
-      files: string[];
-      copiedFrom?: string;
-      connection?: { id: string; agent: string; label: string; sessionId: string; threadId: string };
-    }
-  | NeedsAuthResult;
-
-export type ConnectAgentResult =
-  | {
-      ok: true;
-      id: string;
-      origin: string;
-      agent: string;
-      label: string;
-      sessionId: string;
-      threadId: string;
-      cwd: string;
-      docId: string | null;
-      attached?: boolean;
-      delivery?: AttachDelivery;
-      waitCommand?: string;
-      url?: string;
-      dir?: string;
-      /** What `dir` is, and how to use it: the agent that ran the command reads it. */
-      note?: string;
-      /** As `open` answers them: what the mount took from the folder, and what it kept aside. */
-      merged?: string[];
-      kept?: string[];
-    }
-  | NeedsAuthResult;
-
-/** What an unmount did with the mount's folder. */
-export type UnmountResult =
-  | { ok: false }
-  | {
-      ok: true;
-      dir: string;
-      /** Where the folder went, or the files of it that Erga holds. */
-      trash?: string;
-      /** The files that stay in the folder: Erga does not hold them as they are there. */
-      kept: string[];
-      /** Why the folder stays, or files of it. */
-      why?: string;
-    };
-
-export interface DaemonOptions {
-  version?: string;
-  home?: string;
-  defaultOrigin?: string;
-  selfCmd?: { command: string; prefix: readonly string[] };
-  driverFactory?: (req: ConnectAgentRequest) => AgentDriver;
-  attachIO?: AttachIO;
-  attachPollMs?: number;
-  attachLivenessMs?: number;
-  watch?: typeof watch;
-  problemHoldMs?: number;
-  pollEveryMs?: number;
-  log?: (line: string) => void;
-  onRestart?: (nextVersion: string) => void;
-}
-
 const mountKey = (origin: string, docId: string) => `${origin}\n${docId}`;
+/** How many saved mounts a start restores at once. */
+const MOUNTS_AT_ONCE = 3;
 const hostSlug = () =>
   hostname()
     .replace(/[^a-zA-Z0-9-]+/g, "")
@@ -278,6 +138,8 @@ export class ErgaDaemon {
   private readonly log: (line: string) => void;
   private mounts = new Map<string, MountedDoc>();
   private openingMounts = new Map<string, Promise<MountedDoc>>();
+  /** The saved mounts that a start still restores: they stay in bindings.json meanwhile (a restart then loses none). */
+  private restoring: PersistedMount[] = [];
   private connections = new Map<string, AgentConnection>();
   private pendingAuth = new Map<string, PendingOAuthLoopback>();
   private updateState: UpdateState;
@@ -458,6 +320,7 @@ export class ErgaDaemon {
   }
 
   private async ensureMount(origin: string, docRef: string, opts: { interactive?: boolean } = {}): Promise<MountedDoc> {
+    const t0 = performance.now();
     const meta = await resolveDocument(origin, CLIENT_NAME, docRef, { interactive: opts.interactive ?? false });
     const key = mountKey(origin, meta.id);
     const existing = this.mounts.get(key);
@@ -484,7 +347,16 @@ export class ErgaDaemon {
           onProblem: (problem) => void this.syncProblem(origin, meta.id, problem),
           onCodeProblem: (notice) => void this.deliverProblemNotice(origin, meta.id, notice),
         });
-        await sync.start();
+        await sync.start().catch((e) => {
+          this.event("mount_failed", undefined, {
+            doc: meta.id,
+            ms: Math.round(performance.now() - t0),
+            why: String(e instanceof Error ? e.message : e).slice(0, 200),
+          });
+          throw e;
+        });
+        // (How long each mount took, and where: the log is the only place it shows, the daemon's output goes nowhere.)
+        this.event("mount", undefined, { doc: meta.id, ms: Math.round(performance.now() - t0), ...sync.took });
         if (this.stopped) {
           await sync.stop({ exiting: this.stopExiting }).catch(() => {});
           throw new Error("Daemon stopped");
@@ -608,10 +480,11 @@ export class ErgaDaemon {
       throw new Error(`Not signed in to ${origin}. Run erga-bridge login.`);
     }
 
-    const mount = req.document ? await this.ensureMount(origin, req.document, { interactive: !req.nonBlockingAuth }) : undefined;
+    const mount =
+      req.document && !req.restored ? await this.ensureMount(origin, req.document, { interactive: !req.nonBlockingAuth }) : undefined;
     const attach = req.attach;
     const cwd = attach ? resolve(attach.cwd) : req.cwd ? resolve(req.cwd) : (mount?.dir ?? process.cwd());
-    const addDirs = mount && resolve(cwd) != resolve(mount.dir) ? [mount.dir] : [];
+    const addDirs = req.restored?.addDirs ?? (mount && resolve(cwd) != resolve(mount.dir) ? [mount.dir] : []);
 
     let id: string;
     let agentId: string;
@@ -659,7 +532,7 @@ export class ErgaDaemon {
     }
 
     const threadId = req.threadId || handle.sessionId || crypto.randomUUID();
-    const docId = mount?.docId ?? null;
+    const docId = req.restored ? req.restored.docId : (mount?.docId ?? null);
     const attached = Boolean(attach);
 
     const client = new ErgaBridgeClient({
@@ -1035,7 +908,8 @@ export class ErgaDaemon {
     lock?.release();
   }
 
-  async stop(opts: { exiting?: boolean } = {}): Promise<void> {
+  /** `updating`: it stops to start again on a new version: Erga's panels say "Updating … connection…" meanwhile. */
+  async stop(opts: { exiting?: boolean; updating?: boolean } = {}): Promise<void> {
     if (this.stopPromise) return this.stopPromise;
     this.stopPromise = (async () => {
       this.stopped = true;
@@ -1050,7 +924,7 @@ export class ErgaDaemon {
         this.setConnBusy(c, false);
         c.unsubEvent();
         c.unsubClose();
-        c.client.stop();
+        c.client.stop(opts.updating);
         await c.handle.close().catch(() => {});
       }
       this.connections.clear();
@@ -1076,7 +950,10 @@ export class ErgaDaemon {
     try {
       mkdirSync(dirname(p), { recursive: true, mode: 0o700 });
       const data: PersistedState = {
-        mounts: [...this.mounts.values()].map((m) => ({ origin: m.origin, docId: m.docId })),
+        mounts: [
+          ...[...this.mounts.values()].map((m) => ({ origin: m.origin, docId: m.docId })),
+          ...this.restoring.filter((r) => !this.mounts.has(mountKey(r.origin, r.docId))),
+        ],
         connections: [...this.connections.values()].map((c) => ({
           id: c.id,
           origin: c.origin,
@@ -1101,6 +978,11 @@ export class ErgaDaemon {
     }
   }
 
+  /**
+   * Brings back what the daemon before saved: first the attached agents (the person's agent pane says "Disconnected"
+   * until each is back), then the mounts, MOUNTS_AT_ONCE at a time (a large document's took up to 2 min, and held up
+   * every other), then the agents that the bridge runs itself, which work in their mounts.
+   */
   private async restoreBindings(): Promise<void> {
     const p = this.bindingsPath();
     if (!existsSync(p)) return;
@@ -1110,36 +992,45 @@ export class ErgaDaemon {
     } catch {
       return;
     }
-    for (const m of saved?.mounts ?? []) {
-      if (this.stopped) return;
-      await this.ensureMount(m.origin, `/d/${m.docId}`, { interactive: false }).catch((e) =>
-        this.log(`restore mount ${m.docId} skipped: ${e instanceof Error ? e.message : e}`)
-      );
-    }
+    const connections = saved?.connections ?? [];
+    this.restoring = [...(saved?.mounts ?? [])];
     const attachIO = this.opts.attachIO ?? defaultAttachIO;
-    for (const c of saved?.connections ?? []) {
+    for (const c of connections) {
       if (this.stopped) return;
-      if (c.attached) {
-        // Attached live sessions NEVER respawn as ACP duplicates on daemon restart.
-        if (!canRestoreAttachedTarget(c.attach)) continue;
-        const alive = c.attach.hcTerminalId
-          ? await attachIO
-              .probeHc(c.attach.hcTerminalId, c.attach.hcSocket)
-              .then((i) => Boolean(i && i.state == "live" && i.exitCode == null))
-          : !c.attach.pid || attachIO.isPidAlive(c.attach.pid);
-        if (!alive) continue;
-        await this.connectAgent({
-          id: c.id,
-          origin: c.origin,
-          ...(c.docId ? { document: `/d/${c.docId}` } : {}),
-          label: c.label,
-          threadId: c.threadId,
-          attach: c.attach,
-          reconnect: true,
-          nonBlockingAuth: true,
-        }).catch((e) => this.log(`re-attach ${c.id} skipped: ${e instanceof Error ? e.message : e}`));
-        continue;
-      }
+      // Attached live sessions NEVER respawn as ACP duplicates on daemon restart.
+      if (!c.attached || !canRestoreAttachedTarget(c.attach)) continue;
+      const alive = c.attach.hcTerminalId
+        ? await attachIO
+            .probeHc(c.attach.hcTerminalId, c.attach.hcSocket)
+            .then((i) => Boolean(i && i.state == "live" && i.exitCode == null))
+        : !c.attach.pid || attachIO.isPidAlive(c.attach.pid);
+      if (!alive) continue;
+      await this.connectAgent({
+        id: c.id,
+        origin: c.origin,
+        label: c.label,
+        threadId: c.threadId,
+        attach: c.attach,
+        reconnect: true,
+        nonBlockingAuth: true,
+        restored: { docId: c.docId, addDirs: c.addDirs },
+      }).catch((e) => this.log(`re-attach ${c.id} skipped: ${e instanceof Error ? e.message : e}`));
+    }
+    const queue = [...this.restoring];
+    await Promise.all(
+      Array.from({ length: MOUNTS_AT_ONCE }, async () => {
+        for (let m = queue.shift(); m && !this.stopped; m = queue.shift()) {
+          await this.ensureMount(m.origin, `/d/${m.docId}`, { interactive: false }).catch((e) =>
+            this.log(`restore mount ${m.docId} skipped: ${e instanceof Error ? e.message : e}`)
+          );
+          this.restoring = this.restoring.filter((r) => r != m);
+        }
+      })
+    );
+    this.restoring = [];
+    for (const c of connections) {
+      if (this.stopped) return;
+      if (c.attached) continue;
       await this.connectAgent({
         id: c.id,
         origin: c.origin,

@@ -176,6 +176,8 @@ export class YjsDiskSync {
   readonly merged: string[] = [];
   /** What this mount could not merge: each file as it is now named, beside its own. */
   readonly kept: string[] = [];
+  /** How long `start` took at each step (ms), and the size of the room's state it fetched: for the daemon's log. */
+  readonly took = { fetchMs: 0, diskMs: 0, socketMs: 0, bytes: 0 };
   /** Tracks save-time syntax checks (`.erga-problems.json`) and server-pushed runtime problems. */
   private readonly problems: DocProblemTracker;
 
@@ -226,13 +228,18 @@ export class YjsDiskSync {
     mkdirSync(this.opts.dir, { recursive: true });
     const { dev, ino } = statSync(this.opts.dir);
     this.root = { dev, ino };
+    let t = performance.now();
+    const lap = () => Math.round(-t + (t = performance.now()));
     try {
       await this.fetchStart();
+      this.took.fetchMs = lap();
       await this.adoptDisk();
       await this.snapshotStamps();
       this.bindDoc(this.doc);
       this.startWatching();
+      this.took.diskMs = lap();
       await this.connectSocket();
+      this.took.socketMs = lap();
       this.setStatus("synced");
     } catch (e) {
       await this.stop();
@@ -370,6 +377,7 @@ export class YjsDiskSync {
 
   private async fetchStart(): Promise<void> {
     const { hello, state } = await this.askStart();
+    this.took.bytes = state.length;
     Y.applyUpdate(this.doc, state, this.REMOTE);
     this.remoteBase.clear();
     for (const [p, t] of files(this.doc)) this.remoteBase.set(p, t.toString());

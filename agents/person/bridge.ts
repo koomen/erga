@@ -13,6 +13,7 @@
 // wipes the active conversation into an empty thread.
 
 import {
+  BRIDGE_UPDATING,
   bridgeIdOf,
   EMBEDDED_THREAD,
   isLocalChoice,
@@ -53,6 +54,8 @@ export interface DisconnectedBridge {
   readonly label: string;
   readonly threadId: string;
   readonly attached?: boolean;
+  /** Its bridge closed to restart for an update (BRIDGE_UPDATING). */
+  readonly updating?: boolean;
   readonly disconnectedAt: number;
 }
 
@@ -124,7 +127,8 @@ export type BridgeEvent =
     }
   | { readonly on: "unbind"; readonly id: string; readonly doc: string; readonly now?: number }
   | { readonly on: "reset"; readonly id: string; readonly doc: string | null; readonly nextThreadId: string }
-  | { readonly on: "disconnect"; readonly id: string; readonly now?: number }
+  /** `code`: the socket's close code, the server's or the bridge's own (BRIDGE_UPDATING: it restarts for an update). */
+  | { readonly on: "disconnect"; readonly id: string; readonly now?: number; readonly code?: number }
   | { readonly on: "dismiss"; readonly id: string }
   | { readonly on: "select"; readonly doc: string | null; readonly choice: string };
 
@@ -389,6 +393,7 @@ export function bridgeStep(state: BridgeState, ev: BridgeEvent): BridgeStepResul
           label: bridgeLabelFor(had, doc),
           threadId: bridgeThreadId(had, doc),
           ...(had.attached ? { attached: true } : {}),
+          ...(ev.code == BRIDGE_UPDATING ? { updating: true } : {}),
           disconnectedAt: at,
         };
       };
@@ -407,6 +412,7 @@ export function bridgeStep(state: BridgeState, ev: BridgeEvent): BridgeStepResul
             label: had.label,
             threadId: had.threadId,
             ...(had.attached ? { attached: true } : {}),
+            ...(ev.code == BRIDGE_UPDATING ? { updating: true } : {}),
             disconnectedAt: at,
           };
         }

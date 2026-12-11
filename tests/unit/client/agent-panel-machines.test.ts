@@ -200,38 +200,53 @@ test("shouldAutoFocusAgent skips auto-focus on touch FAB taps while keeping desk
 });
 
 test("connectionStep tracks connect -> disconnect -> dismiss/remind -> reconnect -> timeout and manual switch", () => {
+  const sync = (disconnected: boolean, updating?: boolean) =>
+    ({ t: "sync", choice: "local:agy-1", label: "Antigravity", disconnected, ...(updating ? { updating } : {}) }) as const;
+  const down = { at: "disconnected", choice: "local:agy-1", label: "Antigravity" } as const;
   // Connect to local agent.
-  let r = connectionStep(IDLE_CONNECTION, { t: "sync", choice: "local:agy-1", label: "Antigravity", disconnected: false });
+  let r = connectionStep(IDLE_CONNECTION, sync(false));
   expect(r).toEqual({ state: { at: "connected", choice: "local:agy-1", label: "Antigravity" }, effect: null });
 
-  // Disconnect keeps notice visible; dismiss hides it; remind brings it back.
-  r = connectionStep(r.state, { t: "sync", choice: "local:agy-1", label: "Antigravity", disconnected: true });
-  expect(r).toEqual({
-    state: { at: "disconnected", choice: "local:agy-1", label: "Antigravity", dismissed: false },
-    effect: null,
-  });
+  // A disconnect shows nothing for a while (a bridge's socket drops for 1-2 s at each release): back by then, it never showed.
+  r = connectionStep(r.state, sync(true));
+  expect(r).toEqual({ state: { ...down, dismissed: false, shown: false, updating: false }, effect: { t: "schedule-show" } });
+  r = connectionStep(r.state, sync(false));
+  expect(r).toEqual({ state: { at: "connected", choice: "local:agy-1", label: "Antigravity" }, effect: { t: "cancel-clear" } });
+
+  // Down for longer: the notice shows; dismiss hides it; remind brings it back.
+  r = connectionStep(r.state, sync(true));
+  r = connectionStep(r.state, { t: "show" });
+  expect(r).toEqual({ state: { ...down, dismissed: false, shown: true, updating: false }, effect: null });
   r = connectionStep(r.state, { t: "dismiss" });
-  expect(r.state).toEqual({ at: "disconnected", choice: "local:agy-1", label: "Antigravity", dismissed: true });
+  expect(r.state).toEqual({ ...down, dismissed: true, shown: true, updating: false });
   // Repeated disconnect sync preserves dismissed flag for the same bridge.
-  r = connectionStep(r.state, { t: "sync", choice: "local:agy-1", label: "Antigravity", disconnected: true });
-  expect(r.state).toEqual({ at: "disconnected", choice: "local:agy-1", label: "Antigravity", dismissed: true });
+  r = connectionStep(r.state, sync(true));
+  expect(r).toEqual({ state: { ...down, dismissed: true, shown: true, updating: false }, effect: null });
   r = connectionStep(r.state, { t: "remind" });
-  expect(r.state).toEqual({ at: "disconnected", choice: "local:agy-1", label: "Antigravity", dismissed: false });
+  expect(r.state).toEqual({ ...down, dismissed: false, shown: true, updating: false });
 
   // Reconnect flashes reconnected banner and schedules auto-clear; duplicate sync keeps it.
-  r = connectionStep(r.state, { t: "sync", choice: "local:agy-1", label: "Antigravity", disconnected: false });
+  r = connectionStep(r.state, sync(false));
   expect(r).toEqual({
     state: { at: "reconnected", choice: "local:agy-1", label: "Antigravity" },
     effect: { t: "schedule-clear" },
   });
-  r = connectionStep(r.state, { t: "sync", choice: "local:agy-1", label: "Antigravity", disconnected: false });
+  r = connectionStep(r.state, sync(false));
   expect(r).toEqual({ state: { at: "reconnected", choice: "local:agy-1", label: "Antigravity" }, effect: null });
   r = connectionStep(r.state, { t: "reconnected-timeout" });
   expect(r).toEqual({ state: { at: "connected", choice: "local:agy-1", label: "Antigravity" }, effect: null });
 
+  // A bridge that restarts for an update says so; a reminder (Send while it's down) shows the notice at once.
+  r = connectionStep(r.state, sync(true, true));
+  expect(r).toEqual({ state: { ...down, dismissed: false, shown: false, updating: true }, effect: { t: "schedule-show" } });
+  r = connectionStep(r.state, { t: "remind" });
+  expect(r).toEqual({ state: { ...down, dismissed: false, shown: true, updating: true }, effect: { t: "cancel-clear" } });
+  // A late timer changes nothing.
+  expect(connectionStep(r.state, { t: "show" }).state).toEqual(r.state);
+
   // Manual switch to embedded model clears disconnected or reconnected state and cancels timer.
-  r = connectionStep(r.state, { t: "sync", choice: "local:agy-1", label: "Antigravity", disconnected: true });
-  r = connectionStep(r.state, { t: "sync", choice: "local:agy-1", label: "Antigravity", disconnected: false });
+  r = connectionStep(r.state, sync(false));
+  r = connectionStep(r.state, sync(true));
   r = connectionStep(r.state, { t: "sync", choice: "sonnet", label: "Claude Sonnet", disconnected: false });
   expect(r).toEqual({ state: IDLE_CONNECTION, effect: { t: "cancel-clear" } });
 
@@ -393,7 +408,15 @@ test("switching from a disconnected local bridge to external service mode clears
     label: "Erga live check",
     disconnected: true,
   });
-  expect(disc.state).toEqual({ at: "disconnected", choice: "local:bridge-1", label: "Erga live check", dismissed: false });
+  expect(disc.state).toEqual({
+    at: "disconnected",
+    choice: "local:bridge-1",
+    label: "Erga live check",
+    dismissed: false,
+    shown: false,
+    updating: false,
+  });
+  // (Its notice's timer goes too.)
   const cleared = connectionStep(disc.state, { t: "sync", choice: null, label: null, disconnected: false });
-  expect(cleared).toEqual({ state: IDLE_CONNECTION, effect: null });
+  expect(cleared).toEqual({ state: IDLE_CONNECTION, effect: { t: "cancel-clear" } });
 });

@@ -501,7 +501,7 @@ export class PersonAgents {
     }
     const prev = this.bridgesOf(login);
     const had = prev.bridges.find((b) => b.id == bridgeId);
-    const res = bridgeStep(prev, { on: "disconnect", id: bridgeId, now: Date.now() });
+    const res = bridgeStep(prev, { on: "disconnect", id: bridgeId, now: Date.now(), code });
     this.setBridgeState(login, res.state);
     if (had) {
       for (const d of had.docs) this.clearLocalBusy(login, d, bridgeId, bridgeThreadId(had, d));
@@ -556,6 +556,7 @@ export class PersonAgents {
         choice: localChoice(disc.id),
         thread: localThreadKey(disc.id, disc.threadId),
         disconnected: true as const,
+        updating: disc.updating,
         models,
         log,
       };
@@ -1113,12 +1114,12 @@ export class PersonAgents {
   }
 
   /** Handles close/error on a hibernatable bridge WebSocket. */
-  bridgeClosed(sockId: string): Promise<void> {
+  bridgeClosed(sockId: string, code?: number): Promise<void> {
     const run = () => {
       this.ensureBridges();
       this.bridgeCheckedAt.delete(sockId);
       const found = this.sockToBridge.get(sockId);
-      return found ? this.disconnectBridge(found.login, found.id, sockId) : Promise.resolve();
+      return found ? this.disconnectBridge(found.login, found.id, sockId, code) : Promise.resolve();
     };
     return this.bridgeGates.has(sockId) ? this.gateBridge(sockId, async () => ({ done: run() })) : run();
   }
@@ -1128,11 +1129,11 @@ export class PersonAgents {
     info: BridgeInfo,
     send: (text: string) => void,
     close: (code?: number, reason?: string) => void
-  ): { message(text: string): Promise<void>; close(): Promise<void> } {
+  ): { message(text: string): Promise<void>; close(code?: number): Promise<void> } {
     const entry: BridgeSocketEntry = { sockId: crypto.randomUUID(), info, send, close };
     return {
       message: (raw: string) => this.bridgeMessage(entry, raw),
-      close: () => this.bridgeClosed(entry.sockId),
+      close: (code?: number) => this.bridgeClosed(entry.sockId, code),
     };
   }
 

@@ -236,20 +236,43 @@ export function pickerStep(s: PickerState, ev: PickerEvent): { readonly state: P
   }
 }
 
-/** Connection notice state for a local ACP agent in the panel (client/agent/person-agent.ts). */
+/**
+ * Connection notice state for a local agent in the panel (client/agent/person-agent.ts). A disconnect shows its notice
+ * only after a while (`shown`, CONNECTION_NOTICE_MS): a bridge's socket drops for a second or two at each release, and
+ * the pane said "Disconnected" each time. `updating`: the bridge restarts for an update (it said so as it closed).
+ */
 export type ConnectionState =
   | { readonly at: "none" }
   | { readonly at: "connected"; readonly choice: string; readonly label: string }
-  | { readonly at: "disconnected"; readonly choice: string; readonly label: string; readonly dismissed: boolean }
+  | {
+      readonly at: "disconnected";
+      readonly choice: string;
+      readonly label: string;
+      readonly dismissed: boolean;
+      readonly shown: boolean;
+      readonly updating: boolean;
+    }
   | { readonly at: "reconnected"; readonly choice: string; readonly label: string };
 
 export type ConnectionEvent =
-  | { readonly t: "sync"; readonly choice: string | null; readonly label: string | null; readonly disconnected: boolean }
+  | {
+      readonly t: "sync";
+      readonly choice: string | null;
+      readonly label: string | null;
+      readonly disconnected: boolean;
+      readonly updating?: boolean;
+    }
   | { readonly t: "dismiss" }
   | { readonly t: "remind" }
+  /** The wait before a disconnect's notice ended. */
+  | { readonly t: "show" }
   | { readonly t: "reconnected-timeout" };
 
-export type ConnectionEffect = { readonly t: "schedule-clear" } | { readonly t: "cancel-clear" };
+/** The owner's one timer: "schedule-show" (CONNECTION_NOTICE_MS, then "show"), "schedule-clear" (then "reconnected-timeout"), or none. */
+export type ConnectionEffect = { readonly t: "schedule-show" } | { readonly t: "schedule-clear" } | { readonly t: "cancel-clear" };
+
+/** How long an agent is disconnected before the panel says so (ms, before the page's timescale). */
+export const CONNECTION_NOTICE_MS = 5_000;
 
 export const IDLE_CONNECTION: ConnectionState = { at: "none" };
 
@@ -264,7 +287,12 @@ export function connectionStep(
     return { state: s, effect: null };
   }
   if (ev.t == "remind") {
-    if (s.at == "disconnected" && s.dismissed) return { state: { ...s, dismissed: false }, effect: null };
+    if (s.at == "disconnected" && (s.dismissed || !s.shown))
+      return { state: { ...s, dismissed: false, shown: true }, effect: s.shown ? null : { t: "cancel-clear" } };
+    return { state: s, effect: null };
+  }
+  if (ev.t == "show") {
+    if (s.at == "disconnected" && !s.shown) return { state: { ...s, shown: true }, effect: null };
     return { state: s, effect: null };
   }
   if (ev.t == "reconnected-timeout") {
@@ -272,17 +300,19 @@ export function connectionStep(
     return { state: s, effect: null };
   }
   if (!isLocalChoiceId(ev.choice) || !ev.choice) {
-    return { state: IDLE_CONNECTION, effect: s.at == "reconnected" ? { t: "cancel-clear" } : null };
+    return { state: IDLE_CONNECTION, effect: s.at == "reconnected" || s.at == "disconnected" ? { t: "cancel-clear" } : null };
   }
   const label = ev.label || "Local agent";
+  const updating = !!ev.updating;
   if (ev.disconnected) {
-    const dismissed = s.at == "disconnected" && s.choice == ev.choice ? s.dismissed : false;
+    if (s.at == "disconnected" && s.choice == ev.choice) return { state: { ...s, label, updating }, effect: null };
     return {
-      state: { at: "disconnected", choice: ev.choice, label, dismissed },
-      effect: s.at == "reconnected" ? { t: "cancel-clear" } : null,
+      state: { at: "disconnected", choice: ev.choice, label, dismissed: false, shown: false, updating },
+      effect: { t: "schedule-show" },
     };
   }
   if (s.at == "disconnected" && s.choice == ev.choice) {
+    if (!s.shown) return { state: { at: "connected", choice: ev.choice, label }, effect: { t: "cancel-clear" } };
     return { state: { at: "reconnected", choice: ev.choice, label }, effect: { t: "schedule-clear" } };
   }
   if (s.at == "reconnected" && s.choice == ev.choice) {
@@ -290,7 +320,7 @@ export function connectionStep(
   }
   return {
     state: { at: "connected", choice: ev.choice, label },
-    effect: s.at == "reconnected" ? { t: "cancel-clear" } : null,
+    effect: s.at == "reconnected" || s.at == "disconnected" ? { t: "cancel-clear" } : null,
   };
 }
 

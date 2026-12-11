@@ -6,6 +6,9 @@ import * as Schema from "effect/Schema";
 import type { Log, LogEvent } from "../http/agent-log.ts";
 import type { Attachment } from "../../shared/attach.ts";
 
+/** The close code of a bridge that restarts for an update: the panel says "Updating … connection…", not "Disconnected". */
+export const BRIDGE_UPDATING = 4012;
+
 /** Prefix for a connected local agent in the panel's model/agent dropdown. */
 export const LOCAL_PREFIX = "local:";
 export const EMBEDDED_THREAD = "embedded";

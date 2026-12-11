@@ -206,7 +206,7 @@ export class PersonAgent extends DurableObject<Env> implements PersonAgentObject
 
   async webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {
     const att = ws.deserializeAttachment() as AgentSocketAttachment | null;
-    if (att?.kind == "bridge") await this.agents.bridgeClosed(att.sockId);
+    if (att?.kind == "bridge") await this.agents.bridgeClosed(att.sockId, code);
     this.closeSocket(ws, code, reason);
   }
 
