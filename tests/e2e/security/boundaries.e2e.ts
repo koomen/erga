@@ -23,6 +23,7 @@ import {
   privateService,
   reachedNothing,
   stays,
+  tabAsks,
   tabFrom,
   unique,
 } from "./hostile";
@@ -31,7 +32,7 @@ const s = await servers.main();
 
 // The page's blocked attempts print errors of their own (CORS, security errors): these two journeys' tabs are not strict.
 journey("a hostile page, opened by a reader", () => {
-  let page: Page, doc: Awaited<ReturnType<typeof hostileDoc>>, here: string;
+  let page: Page, doc: Awaited<ReturnType<typeof hostileDoc>>, here: string, asked: string[];
   const frame = () => page.frameLocator("#frame");
 
   // A page's script once sent the whole tab to a site that looked like Erga's sign-in.
@@ -48,6 +49,7 @@ journey("a hostile page, opened by a reader", () => {
       expect(shared.status, `${login}: ${role}`).toBe(200);
     }
     expect(new URL(outside(s)).origin).not.toBe(new URL(s.root).origin);
+    asked = tabAsks(page);
     await page.goto(`${doc.address}?user=Bo`); // the one page load of this journey: the viewer
     await page.evaluate(`window.__stay = Date.now()`);
     await expect
@@ -92,7 +94,7 @@ journey("a hostile page, opened by a reader", () => {
     expect(await page.evaluate(() => !!document.querySelector("#alerts .alert"))).toBe(false);
     expect(new URL(page.url()).pathname).toBe(new URL(doc.address).pathname);
     // It said, as it loaded, that a file of Erga's didn't load: the tab doesn't load again for it.
-    await stays(page);
+    await stays(page, asked);
   });
 
   // An author's link with target="_self" once took the reader's tab to another site.
@@ -107,7 +109,7 @@ journey("a hostile page, opened by a reader", () => {
 });
 
 journey("a hostile page, opened in the editor by the person it attacks", () => {
-  let page: Page, ed: ReturnType<typeof editor>, user: string;
+  let page: Page, ed: ReturnType<typeof editor>, user: string, asked: string[];
   /**
    * A click in the heading's text. Not past its end: the comment's card sits beside the text there while the page is
    * wide (the agent pane moves), and a click on the card puts the keys in its reply box.
@@ -164,6 +166,7 @@ journey("a hostile page, opened in the editor by the person it attacks", () => {
         log: { items: { kind: string; text?: string }[] };
       }>;
     await agentClosed(page);
+    asked = tabAsks(page);
     await page.goto(`${doc.address}?edit&user=${user}`); // the one page load of this journey: the editor
     await page.evaluate(`window.__stay = Date.now()`);
     ed = editor(page, doc);
@@ -209,7 +212,7 @@ journey("a hostile page, opened in the editor by the person it attacks", () => {
     expect(listed.threads.map((t) => t.comments.map((c) => c.text))).toEqual([["Check the numbers."]]);
     expect((await conversation()).log.items).toEqual([]);
     // It said, as it loaded, that a file of Erga's didn't load: the tab doesn't load again for it.
-    await stays(page);
+    await stays(page, asked);
   });
 
   test("a page that attacks whoever edits it, with the editor in it: no prompt sent as the person's, no tab elsewhere, no service worker, no fetch by the shell", async () => {

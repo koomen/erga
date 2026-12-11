@@ -20,7 +20,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import type { Frame, Page } from "playwright-core";
-import { MISS_MS } from "../../../client/live/live";
+import { MISS_MS } from "../../../client/live/release-state";
 import { TIMESCALE } from "../helpers/editor";
 import { expect, until, type Server } from "../helpers/fixtures";
 import { newToken } from "../helpers/new-token";
@@ -153,14 +153,23 @@ export const docFrame = (page: Page): Frame | null => {
   );
 };
 
-/** What the page's script wrote down as it loaded (#loot), once it has. */
+/** The addresses the tab itself asks for (not its frames), from now on: `stays` reads them. */
+export function tabAsks(page: Page): string[] {
+  const asked: string[] = [];
+  page.on("request", (r) => r.frame() == page.mainFrame() && asked.push(r.url()));
+  return asked;
+}
+
 /**
- * The page said, as it loaded, that a file of Erga's didn't load (it did). A tab that took its word asked for the file a
- * while after (MISS_MS) and loaded again at the next quiet moment (QUIET_MS, 0.25 s here): a second past that, and half a
- * second past the test's last input, the tab stays (`window.__stay`: its load's time).
+ * The page said, as it loaded, that a file of Erga's didn't load (it did). The tab asked for the file itself (`asked`:
+ * tabAsks). A tab that took its word asked for it again a while after (MISS_MS) and loaded again at the next quiet
+ * moment (QUIET_MS, 0.25 s here): a second past that, and half a second past the test's last input, the tab stays
+ * (`window.__stay`: its load's time).
  */
-export async function stays(page: Page) {
-  expect(await docFrame(page)!.evaluate(() => (window as any).__said)).toContain("/_erga/");
+export async function stays(page: Page, asked: string[]) {
+  const said = await docFrame(page)!.evaluate<string>(() => (window as any).__said);
+  expect(said).toContain("/_erga/");
+  expect(asked, "the tab asked for the file itself").toContain(said);
   const from = await page.evaluate<number>(`window.__stay`);
   const end = Math.max(from + MISS_MS * TIMESCALE + 1000, Date.now() + 500);
   await until(() => Date.now() > end, 10_000, "a while after the page's word");
@@ -169,6 +178,7 @@ export async function stays(page: Page) {
   expect(await page.evaluate(() => [...document.querySelectorAll("#alerts .alert")].map((a) => a.textContent))).toEqual([]);
 }
 
+/** What the page's script wrote down as it loaded (#loot), once it has. */
 export async function lootOf(page: Page) {
   const text = await until(
     () =>

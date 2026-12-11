@@ -50,7 +50,11 @@ import type { ConnectionState, Live } from "./client";
 import {
   CHECK_START,
   checkStep,
+  addMiss,
+  askAgain,
   isStrong,
+  MISS_MS,
+  type Misses,
   REFUSED,
   MIN_GAP_MS,
   reloadStep,
@@ -73,11 +77,6 @@ const KEYS = { last: "erga:live:reloads", updated: "erga:live:updated" };
 const now = () => Date.now();
 const NOTE_AFTER_MS = 4000;
 const QUIET_MS = 2500;
-/**
- * How long after a file that didn't load an answer with this page's own release says that the file is truly missing:
- * long enough for a release that rolls out to answer (its old version may answer first).
- */
-export const MISS_MS = 10_000;
 const UPDATED_MS = 6000;
 
 interface PageState {
@@ -157,9 +156,11 @@ export function mountLive(restore: () => Saved | null = restored): void {
     check: (why) => check(why),
     missed(why, url) {
       console.info(`erga: ${why}: is the server on another release?`);
-      misses.push({ at: now(), url });
+      const had = misses;
+      misses = addMiss(misses, url, now());
       check("a request failed");
-      for (const t of [MISS_MS, 60_000]) window.setTimeout(() => check("later"), ms(t));
+      // (A miss heard before, or one past the list's end, sets no more timers.)
+      if (misses != had) for (const t of [MISS_MS, 60_000]) window.setTimeout(() => check("later"), ms(t));
     },
     pageMissed(why, url) {
       void comes(url).then((there) => (there ? check("a request failed") : api.missed(why, url)));
@@ -363,8 +364,8 @@ export function mountLive(restore: () => Saved | null = restored): void {
     recheck = [10_000, 60_000].map((ms) => window.setTimeout(() => check("later"), ms));
   }
 
-  /** The editor's files that didn't load: when, and the file's address. */
-  let misses: { at: number; url: string }[] = [];
+  /** The editor's files that didn't load, by address: when each first didn't (release-state.ts). */
+  let misses: Misses = new Map();
 
   /** Whether a file of Erga's that didn't load comes now (asked past the browser's copies). */
   const comes = (url: string) =>
@@ -405,8 +406,10 @@ export function mountLive(restore: () => Saved | null = restored): void {
     release = version ?? null;
     // On this page's own release, a while after the misses: their files again. All come, the page loads again to run
     // them (one that doesn't come is truly missing: loading again would not bring it).
-    if (changed.every((n) => n == "style.css") && misses.length && misses.every((m) => now() - m.at >= ms(MISS_MS))) {
-      if ((await Promise.all(misses.map((m) => comes(m.url)))).every(Boolean)) {
+    // (Each asked a while after its own miss; the page goes once every one has come.)
+    const again = askAgain(misses, now(), ms(MISS_MS));
+    if (changed.every((n) => n == "style.css") && again.length) {
+      if ((await Promise.all(again.map(comes))).every(Boolean) && again.length == misses.size) {
         // (A page with a miss is broken: it loads again at the next quiet moment, as for a release it can't talk to.
         // Nothing else: a new stylesheet in place would only change the look of a page about to go.)
         console.info("erga: an editor file that didn't load comes now: this page reloads at the next quiet moment");
@@ -422,7 +425,7 @@ export function mountLive(restore: () => Saved | null = restored): void {
     // The page's code can no longer work with the server's (another WIRE; an API refused its call; one of its files
     // didn't load, also when a later look finds the release): it reloads at the next quiet moment. Else it waits until
     // the person is away: a server gone for a moment (a deploy's restart) is no reason to take the page from them.
-    const urgent = wire != WIRE || why == REFUSED || misses.length > 0;
+    const urgent = wire != WIRE || why == REFUSED || misses.size > 0;
     console.info(
       `erga: a new release (${changed.join(", ")}): this page reloads ${urgent ? "at the next quiet moment" : "when the tab is hidden or idle"}`
     );

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { ConsoleMessage, Page, Request } from "playwright-core";
 import { editor, TIMESCALE } from "../helpers/editor";
 import { expect, journey, servers, test, until } from "../helpers/fixtures";
-import { MISS_MS } from "../../../client/live/live";
+import { MISS_MS } from "../../../client/live/release-state";
 import { asTester, docFrame, editorUp, fixtureWith, h1Of, soon, where } from "./shell";
 
 const s = await servers.main();

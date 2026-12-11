@@ -4,7 +4,8 @@
 
 import { Schema } from "effect";
 import type { Live } from "../../../client/live/client.ts";
-import { MISS_MS, mountLive } from "../../../client/live/live.ts";
+import { mountLive } from "../../../client/live/live.ts";
+import { MISS_MS } from "../../../client/live/release-state.ts";
 import { FakeElement, type FakeDocument, type LiveHarness, withLiveEnv } from "./live-dom-harness.ts";
 
 const jsonRes = (body: unknown, status = 200) =>

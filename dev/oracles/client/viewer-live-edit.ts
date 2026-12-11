@@ -63,6 +63,15 @@ const WRITING = "Ada is writing… (on)";
 const UPDATED = "Updated now";
 const filesAsk = (id: number, ...paths: string[]) => ({ type: "erga-files", paths, files: PAGES, id });
 const patchAsk = (id: number) => ({ type: "erga-patch", page: "guide.html", files: PAGES, id });
+/** A file of the page's own (`path`; "" on another site) that didn't load: the page's problem. */
+const imageFrame = (path: string, url: string) => ({
+  type: "problem",
+  kind: "resource",
+  path,
+  line: 0,
+  message: `Failed to load image "${url}"`,
+  page: "guide.html",
+});
 const problemFrame = (message: string, line: number) => ({
   type: "problem",
   kind: "script",
@@ -251,7 +260,10 @@ defineOracle({
           : null,
       // The first 10 problems of the frame's own page, kept until the socket opens; then each as it comes.
       queuedProblems: h.queueProblemOffline && !paused ? Array.from({ length: 10 }, (_, i) => problemFrame(`Err ${i}`, i + 1)) : [],
-      onlineProblems: !ended && !paused && k != "edit-race-while-patch-in-flight" ? [problemFrame("OnlineErr", 9)] : [],
+      onlineProblems:
+        !ended && !paused && k != "edit-race-while-patch-in-flight"
+          ? [problemFrame("OnlineErr", 9), imageFrame("img/pic.png", "img/pic.png"), imageFrame("", "https://cdn.example.com/_erga/lib.js")]
+          : [],
       clearedDocCache: ended ? 1 : 0,
       endedNote:
         k == "close-4404-deleted" ? DELETED_NOTE : k == "close-4403-unshared" ? "This document is no longer shared with you." : null,
@@ -506,6 +518,10 @@ defineOracle({
           if (ws && ws.readyState == 1 && !env.doc.body.classList.contains("erga-editing")) {
             noise();
             problem("OnlineErr", 9);
+            // A file of the page's own that didn't load, and one of another site's: the page's problems, as they come,
+            // never a file of Erga's for live.ts to ask for.
+            for (const url of ["img/pic.png", "https://cdn.example.com/_erga/lib.js"])
+              env.dispatchPageMessage({ type: "erga-problem", base: "/", problem: { kind: "resource", tag: "img", url } });
           }
           const onlineProblems = problemsSent(sentBeforeOnline);
 

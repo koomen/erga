@@ -146,3 +146,27 @@ export function reloadStep(s: ReloadState, e: ReloadEvent): { state: ReloadState
       return e.blocked ? quiet(400) : { state: "reloading", effects: [{ do: "reload" }] };
   }
 }
+
+// The files of Erga's that didn't load (live.ts's `missed`): by address, each with when it first didn't, at most
+// MAX_MISSES of them. A page can say any address, again and again (a document's own script): one more time is no new
+// miss, and its list stays small. Each is asked for again a while after its own miss, whatever came after it: a page
+// that says a new address every few seconds keeps no other file from being asked for (oracle-layout, 2026-12-11).
+
+/**
+ * How long after a file that didn't load an answer with this page's own release says that the file is truly missing:
+ * long enough for a release that rolls out to answer (its old version may answer first).
+ */
+export const MISS_MS = 10_000;
+/** At most this many files that didn't load are kept; more are no news. */
+export const MAX_MISSES = 16;
+export type Misses = ReadonlyMap<string, number>;
+
+/** `url` didn't load `at`: a new miss, unless it is known, or the list is full. */
+export function addMiss(m: Misses, url: string, at: number): Misses {
+  return m.has(url) || m.size >= MAX_MISSES ? m : new Map(m).set(url, at);
+}
+
+/** The files to ask for again `now`: each `waitMs` or more after its own miss. */
+export function askAgain(m: Misses, now: number, waitMs: number): string[] {
+  return [...m].filter(([, at]) => now - at >= waitMs).map(([url]) => url);
+}
