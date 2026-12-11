@@ -3,7 +3,7 @@
 //
 //   - GET /api/release: the address of each of the editor's files, as the client
 //     build named them by their content's hash (client/build.ts, manifest.json),
-//     and the release ({ files: { "page.js": "/_erga/main-<hash>.js", ... }, version });
+//     and the release ({ files: { "page.js": "/_erga/main-<hash>.js", ... }, version, wire });
 //   - every HTML page of the site's own gets live.js, and a meta erga-build:
 //     a digest of the page's inline scripts (and the scripts it names), so a
 //     page can tell when the server now makes it with other code;
@@ -20,6 +20,7 @@ import { ReleaseApi } from "../contracts/http/server.ts";
 import { apiHandler, ctx, CurrentPlatform, type Route } from "./http.ts";
 import { assetManifest, scriptTag } from "./pages/index.ts";
 import { hex, sha256 } from "../shared/bytes.ts";
+import { WIRE } from "../shared/assets.ts";
 
 export const CHECK_HEADER = "x-erga-check";
 export const BUILD_HEADER = "x-erga-build";
@@ -33,6 +34,7 @@ const releaseGroup = HttpApiBuilder.group(ReleaseApi, "build", (h) =>
       Effect.succeed({
         files: assetManifest()?.files ?? {},
         version: p.deploy.version ?? `boot-${(boot ||= crypto.randomUUID().slice(0, 8))}`,
+        wire: WIRE,
       })
     )
   )

@@ -79,6 +79,13 @@ export interface SharedPart {
 export const sharedBuildOf = (path: string) =>
   path.startsWith(SHARED_BUILDS) ? (/^([0-9a-f]{64})\/[^/]+$/.exec(path.slice(SHARED_BUILDS.length))?.[1] ?? null) : null;
 
+/**
+ * The version of what an open page and the server say to each other (the API, the room's messages, the files' names).
+ * Raise it when a change means a page with the code of before can no longer work with the server: an open page then
+ * reloads for the release at its first quiet moment, not when the person is away (client/live/release-state.ts).
+ */
+export const WIRE = 1;
+
 /** A hashed file's address without its hash ("/_erga/main-1a2b3c4d.js" → "/_erga/main.js"): the same for every build of it, distinct across extensions. */
 export const stemOf = (url: string) => url.replace(/-[a-z0-9]+(\.[a-z0-9]+)$/i, "$1");
 
