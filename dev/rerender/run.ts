@@ -268,8 +268,8 @@ const MUTANTS: Record<string, Mutant> = {
   // The page doesn't tell the shell that the person reads: the release reloads the tab under their eyes.
   "reading-not-told": {
     file: "page-runtime/reader/reader.ts",
-    from: `for (const type of ["scroll", "wheel", "touchmove", "pointerdown"]) addEventListener(`,
-    to: `for (const type of []) addEventListener(`,
+    from: `tellReading(window, () => tell({ type: "erga-activity", kind: "read" }));`,
+    to: ``,
     law: RELEASE_WAITS.id,
     catches: "tab reload",
     history: "readerScrolls",
@@ -871,7 +871,11 @@ async function mutant(name: string): Promise<boolean> {
     }
     const results = JSON.parse(readFileSync(json, "utf8")) as { broken: { law: string; kind: string }[]; errors: string[] }[];
     const caught = results.some((r) => r.broken.some((b) => b.law == m.law && b.kind == m.catches));
-    console.log(`mutant ${name}: ${caught ? "CAUGHT" : "SURVIVED"} (expects ${m.law}: ${m.catches})`);
+    // (A history the driver couldn't finish, past its time or stuck, says nothing of the mutant: no verdict, not caught.)
+    const unfinished = !caught && results.some((r) => r.errors.length);
+    console.log(
+      `mutant ${name}: ${caught ? "CAUGHT" : unfinished ? "NO VERDICT (the history did not finish)" : "SURVIVED"} (expects ${m.law}: ${m.catches})`
+    );
     return caught;
   } finally {
     for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.off(sig, stop);

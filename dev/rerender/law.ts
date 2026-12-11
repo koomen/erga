@@ -265,8 +265,10 @@ export function judge(history: readonly Ran[], o: { awayMs?: number; lookMs?: nu
         const last = Math.max(history[0]!.from, ...shells.filter((x) => x < t), ...r.keys.filter((x) => x <= t));
         if (release.kind == "quiet" && !hidden && t - last < awayMs)
           fail(RELEASE_WAITS.id, k.kind, "a release the page's code can talk to reloaded a tab the person is using");
-        else if (!hidden && t - last < QUIET_MS)
-          fail(RELEASE_WAITS.id, k.kind, `a release's reload ${t - last} ms after the person's input`);
+        // (The quiet moment counts from input alone: a page's load is none, and a tab with no input has one at once.)
+        const input = Math.max(...r.keys.filter((x) => x <= t), -Infinity);
+        if (release.kind == "urgent" && !hidden && t - input < QUIET_MS)
+          fail(RELEASE_WAITS.id, k.kind, `a release's reload ${t - input} ms after the person's input`);
         // (The new page says it as its document is read, or once the person is back: before the tab's next load. A tab
         // hidden to the history's end has no person back to say it to.)
         const until = Math.min(...shells.filter((x) => x > k.t), Infinity);

@@ -197,6 +197,22 @@ describe("the re-render law", () => {
     expect(kinds(judge(long, { awayMs: 60_000, lookMs: 3000 }))).toEqual([[3, "no reload"]]);
   });
 
+  test("a release's reload, judged from the person's input and the tab's own loads", () => {
+    const o = { awayMs: 60_000, lookMs: 3000 };
+    // (An urgent release, no input ever: a reload a moment after the page's load is no reload under the person's keys.)
+    const soon = [ran({ k: "releaseWire" }, 0), ran({ k: "idle" }, 1000, [tab(1500), updated(1600)])];
+    expect(judge(soon, o)).toEqual([]);
+    // (The person's own reload starts the time away again: a quiet release that reloads the shown tab soon after it is
+    // a break, though the history began long before.)
+    const mine = [
+      ran({ k: "idle" }, 0),
+      ran({ k: "reload" }, 70_000, [tab(70_000)]),
+      ran({ k: "release" }, 71_000),
+      ran({ k: "idle" }, 72_000, [tab(73_000), updated(73_100)]),
+    ];
+    expect(kinds(judge(mine, o))).toEqual([[3, "tab reload"]]);
+  });
+
   test("the due time of a release that never came: each of its parts", () => {
     const o = { awayMs: 60_000, lookMs: 3000 };
     const noReload = (h: Ran[], opts: Parameters<typeof judge>[1] = o) => kinds(judge(h, opts)).filter(([, k]) => k == "no reload").length;
