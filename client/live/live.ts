@@ -163,7 +163,9 @@ export function mountLive(restore: () => Saved | null = restored): void {
       if (misses != had) for (const t of [MISS_MS, 60_000]) window.setTimeout(() => check("later"), ms(t));
     },
     pageMissed(why, url) {
-      void comes(url).then((there) => (there ? check("a request failed") : api.missed(why, url)));
+      // (Only an answer that the file isn't there is a miss. No answer is no word of it: a page can wait until the
+      // browser is offline to say a present file didn't load (oracle-layout, 2026-12-11).)
+      void answer(url).then((status) => (status == 404 || status == 410 ? api.missed(why, url) : check("a request failed")));
     },
     signedOut(fn) {
       if (out) fn();
@@ -368,11 +370,12 @@ export function mountLive(restore: () => Saved | null = restored): void {
   let misses: Misses = new Map();
 
   /** Whether a file of Erga's that didn't load comes now (asked past the browser's copies). */
-  const comes = (url: string) =>
+  const answer = (url: string) =>
     nativeFetch(url, { cache: "reload", credentials: "omit" }).then(
-      (r) => r.ok,
-      () => false
+      (r) => r.status,
+      () => null
     );
+  const comes = (url: string) => answer(url).then((status) => status != null && status >= 200 && status < 300);
 
   /** The server's release when this page last asked (a deploy's version; the dev server's start). */
   let release: string | null = null;

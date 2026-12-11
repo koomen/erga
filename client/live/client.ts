@@ -39,10 +39,11 @@ export interface Live {
   missed(why: string, url: string): void;
   /**
    * The page says that one of the editor's files (at `url`) didn't load in it: true or not, as a document's own script
-   * can say it of any file (as it could ask for it itself). The tab asks for the file: if it doesn't come, that is a miss the tab saw
-   * (`missed`); if it comes, the page's word only asks the server, as a failed request does, and never reloads the tab
-   * on its own release (oracle-layout, 2026-12-11: a document's script said so of a present file after each load, and
-   * every reader's tab loaded again, and again).
+   * can say it of any file (as it could ask for it itself). The tab asks for the file: an answer that it isn't there
+   * (404, 410) is a miss the tab saw (`missed`); else (the file, no answer, any other answer) the page's word only asks
+   * the server, as a failed request does, and never reloads the tab on its own release (oracle-layout, 2026-12-11: a
+   * document's script said so of a present file after each load, or once the browser was offline, and every reader's
+   * tab loaded again).
    */
   pageMissed(why: string, url: string): void;
   /**

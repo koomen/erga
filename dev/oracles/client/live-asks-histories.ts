@@ -83,10 +83,11 @@ export const AsksSchema = Schema.Struct({
     Schema.Struct({ what: Schema.Literal("missed") }),
     /**
      * The page says that one of the editor's files didn't load in it (`pageMissed`): true or not, a document's own
-     * script can say it, as each load of the page would. `there`: the file is there when the tab asks for it itself;
-     * else it isn't, at that ask (then as `file` says).
+     * script can say it, as each load of the page would. `finds`: what the tab's own ask for the file gets: the file;
+     * an answer that it isn't there (then later asks as `file` says); or no answer (the page waited until the browser
+     * was offline: oracle-layout, 2026-12-11; later asks as `file` says).
      */
-    Schema.Struct({ what: Schema.Literal("page"), there: Schema.Boolean }),
+    Schema.Struct({ what: Schema.Literal("page"), finds: Schema.Literals(["it", "nothing", "no answer"]) }),
     Schema.Struct({
       what: Schema.Literal("request"),
       to: Schema.Literals(["api", "page", "elsewhere"]),
@@ -122,7 +123,7 @@ const newFrom = (h: Asks) => (h.answers == "old first" ? reasonAt(h) + ROLLS_OUT
  * says it.
  */
 /** A file that didn't load, as the tab saw it: told so by a script of Erga's, or by the page, when the tab's own ask fails. */
-const missedOf = (by: Asks["by"]) => by.what == "missed" || (by.what == "page" && !by.there);
+const missedOf = (by: Asks["by"]) => by.what == "missed" || (by.what == "page" && by.finds == "nothing");
 
 export function asksModel(h: Asks) {
   const at = reasonAt(h);
@@ -133,7 +134,7 @@ export function asksModel(h: Asks) {
   if (by.what == "poll") for (let t = at; t <= at + WATCH_MS; t += pollMs(h)) asks.push({ at: t, strong: false });
   else if (by.what == "shown") {
     if (by.hiddenMs > 30_000) asks.push({ at, strong: false });
-  } else if (by.what == "page" && by.there) {
+  } else if (by.what == "page" && by.finds != "nothing") {
     asks.push({ at, strong: true });
   } else if (by.what == "missed" || by.what == "page" || by.what == "connection") {
     if (missedOf(by) || (by.what == "connection" && by.was == "down" && by.now == "up"))
@@ -251,10 +252,19 @@ export async function asksDrive(h: Asks): Promise<ReturnType<typeof asksModel>> 
           if (init?.credentials != "omit") cookies++;
           const was = kept.get(String(input));
           if (was != null && init?.cache != "reload") return new Response("", { status: was });
-          if (h.file == "no answer" && !(by.what == "page" && (by.there || first))) throw new TypeError("Failed to fetch");
-          // (The page said it didn't load: the tab's own first ask doesn't find it either, unless it's there.)
-          const status =
-            by.what == "page" && (by.there || first) ? (by.there ? 200 : 404) : String(input) == MISSED && h.file != "gone" ? 200 : 404;
+          // (The page said it didn't load: the tab's own first ask finds what `finds` says, every ask if "it".)
+          const page = by.what == "page" && (by.finds == "it" || first) ? by.finds : null;
+          if (page == "no answer" || (page == null && h.file == "no answer")) throw new TypeError("Failed to fetch");
+          // (A server may say the second file is gone for good: 410.)
+          const status = page
+            ? page == "it"
+              ? 200
+              : String(input) == MISSED
+                ? 404
+                : 410
+            : String(input) == MISSED && h.file != "gone"
+              ? 200
+              : 404;
           kept.set(String(input), status);
           return new Response("", { status });
         }
@@ -312,7 +322,8 @@ export async function asksDrive(h: Asks): Promise<ReturnType<typeof asksModel>> 
         await to(at);
         before = asks;
         api.pageMissed("the page's editor file didn't load", MISSED);
-        if (!by.there && h.file == "one of two comes") api.pageMissed("another of the page's editor files didn't load", MISSED_TOO);
+        if (by.finds == "nothing" && h.file == "one of two comes")
+          api.pageMissed("another of the page's editor files didn't load", MISSED_TOO);
       } else {
         await to(at);
         before = asks;
@@ -557,17 +568,26 @@ export const asksFixed = named<Asks>("asks", [
   // (oracle-layout, 2026-12-11: a document's own script said, after each load, that a present file of Erga's didn't
   // load, and every reader's tab loaded again, 10 s later, then 20, 40, 80 s…: to the owner, a signed-in reader, and
   // one by a share link, signed in or not. A load that doesn't reload for it ends the loop.)
-  ["the-page-says-a-present-editor-file-didnt-load-reloads-nothing", [], asks({ what: "page", there: true }, { version: false })],
+  ["the-page-says-a-present-editor-file-didnt-load-reloads-nothing", [], asks({ what: "page", finds: "it" }, { version: false })],
   [
     "the-page-says-a-present-editor-file-didnt-load-to-a-reader-signed-out-reloads-nothing",
     [],
-    asks({ what: "page", there: true }, { version: false }, { signedIn: false, meta: false }),
+    asks({ what: "page", finds: "it" }, { version: false }, { signedIn: false, meta: false }),
   ],
-  ["the-page-says-a-present-file-didnt-load-in-a-new-release", RELOADS, asks({ what: "page", there: true }, { main: true })],
+  ["the-page-says-a-present-file-didnt-load-in-a-new-release", RELOADS, asks({ what: "page", finds: "it" }, { main: true })],
   // (Pete's chunk of 2026-12-11, as the page says it: the tab's own ask doesn't find it either, and once it comes, the
   // tab loads again.)
-  ["the-page-says-a-missing-file-didnt-load-reloads-once-it-comes", RELOADS, asks({ what: "page", there: false }, { version: false })],
-  ["the-page-says-a-file-the-server-lacks-didnt-load-reloads-nothing", [], asks({ what: "page", there: false }, {}, { file: "gone" })],
+  ["the-page-says-a-missing-file-didnt-load-reloads-once-it-comes", RELOADS, asks({ what: "page", finds: "nothing" }, { version: false })],
+  ["the-page-says-a-file-the-server-lacks-didnt-load-reloads-nothing", [], asks({ what: "page", finds: "nothing" }, {}, { file: "gone" })],
+  // (oracle-layout, 2026-12-11: a document's script waited until the browser was offline, then said a present file
+  // didn't load. The tab's own ask had no answer, which counted as a miss, and once online again every signed-in tab
+  // loaded again. No answer is no word that the file isn't there.)
+  [
+    "the-page-says-two-files-didnt-load-one-comes-reloads-nothing",
+    [],
+    asks({ what: "page", finds: "nothing" }, {}, { file: "one of two comes" }),
+  ],
+  ["the-page-says-a-file-didnt-load-while-offline-reloads-nothing", [], asks({ what: "page", finds: "no answer" }, { version: false })],
   ["a-connection-back-up-asks-again-later", RELOADS, asks(down("down", "up"), { main: true }, { answers: "old first" })],
   ["a-connection-back-up-asks-for-the-page-too", RELOADS, asks(down("down", "up"), { page: true, version: false })],
   ["a-connection-back-up-to-a-server-that-fails", [], asks(down("down", "up"), { main: true }, { answers: "error" })],
