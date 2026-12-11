@@ -11,7 +11,7 @@
 // Trap: the key is the tree, not the commit. A branch's merge has no commit before the merge: its tree comes from
 // git merge-tree (observe.ts, mergeTree), and is the tree of the commit that `git merge --squash` then makes.
 
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { loadavg } from "node:os";
 import { join } from "node:path";
@@ -175,6 +175,9 @@ export async function testRun(o: {
   const key = o.tree.slice(0, 12);
   markErgaNoIndex(o.clone, o.dir);
   const logFile = join(tmpdir(), `erga-tests-${key}.log`);
+  // A failure's screens (.e2e/artifacts: screen.txt, the page's tree as it failed) stay beside the log: the run's folder goes.
+  const screens = join(tmpdir(), `erga-tests-${key}-artifacts`);
+  const failedScreens = join(tmpdir(), `erga-tests-${key}-failed-artifacts`);
   const dir = join(scratchRoot(), `erga-tests-${key}-${process.pid}`);
   let run: TestRun = {
     tree: o.tree,
@@ -232,6 +235,10 @@ export async function testRun(o: {
       // The failed run's log stays beside the rerun's, which starts empty at the same address: the failure's only text.
       const failedLog = logFile.replace(/\.log$/, "-failed.log");
       if (had.log && existsSync(had.log)) copyFileSync(had.log, failedLog);
+      if (existsSync(screens)) {
+        rmSync(failedScreens, { recursive: true, force: true });
+        renameSync(screens, failedScreens);
+      }
       const ts = new Date().toISOString();
       o.log(`NOTE  Rerunning failed tree ${key} (--rerun; previous failure logged).`);
       recordTelemetry(o.dir, {
@@ -286,6 +293,11 @@ export async function testRun(o: {
       const failedRun: TestRun = { ...run, state: "failed", failed, note, ended: new Date().toISOString() };
       recordGate(failedRun, out, false);
       return say(failedRun);
+    }
+    rmSync(screens, { recursive: true, force: true });
+    if (existsSync(join(dir, ".e2e/artifacts"))) {
+      cpSync(join(dir, ".e2e/artifacts"), screens, { recursive: true });
+      o.log(`      The failure's screens: ${screens}`);
     }
     const failedRun = end({ state: "failed", failed, note });
     recordGate(failedRun, out, true);

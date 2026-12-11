@@ -27,7 +27,7 @@ import {
   welcome,
   where,
 } from "./shell";
-import { views } from "../viewer/frames";
+import { stillAfter, views, type Input } from "../viewer/frames";
 
 const s = await servers.main();
 
@@ -768,6 +768,20 @@ journey("a deck in the editor", () => {
     await ed.page.evaluate(() => document.exitFullscreen());
     await soon(runs).toBe(true);
     expect(await said()).toEqual(["standby", "edit"]);
+  });
+
+  test("a pinch, a swipe and the keys on the deck: each time the input stops, nothing on the screen changes", async () => {
+    const r = await ed.eval<{ x: number; y: number }>(
+      `(() => { const r = document.getElementById("frame").getBoundingClientRect(); return { x: r.left + r.width * 0.3, y: r.top + r.height * 0.5 }; })()`
+    );
+    for (const history of [
+      [{ pinch: -4, at: r }],
+      [{ swipe: { x: 80, y: 40 }, at: r }],
+      [{ key: "Equal" }, { pinch: 4, steps: 3, at: r }],
+    ] satisfies Input[][])
+      expect(await stillAfter(ed.page, history), JSON.stringify(history)).toEqual({ pixels: 0, places: [] });
+    await ed.press("ControlOrMeta+Digit0");
+    await soon(() => ed.eval<string>(`document.documentElement.style.getPropertyValue("--erga-zoom") || "1"`)).toBe("1");
   });
 
   test("at slide 3, a reload of the tab opens the editor at slide 3; the tab's address says #3", async ({ tab }) => {

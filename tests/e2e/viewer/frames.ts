@@ -237,3 +237,116 @@ export async function views(page: Page, act: () => Promise<void>): Promise<Views
     ...(kept ? { kept } : {}),
   };
 }
+
+/** One input of a history: a trackpad's pinch (ctrl with the wheel, in small steps) at a point, a zoom key, a swipe. */
+export type Input =
+  | { pinch: number; steps?: number; at: { x: number; y: number } }
+  | { key: "Equal" | "Minus" | "Digit0" }
+  | { swipe: { x: number; y: number }; at: { x: number; y: number } };
+
+/** Plays a history in the tab, at a person's pace: a pinch's steps a frame apart. */
+export async function play(page: Page, history: Input[]) {
+  for (const i of history) {
+    if ("key" in i) await page.keyboard.press(`ControlOrMeta+${i.key}`);
+    else if ("pinch" in i) {
+      await page.mouse.move(i.at.x, i.at.y);
+      await page.keyboard.down("Control");
+      for (let n = 0; n < (i.steps ?? 6); n++) {
+        await page.mouse.wheel(0, i.pinch);
+        // (A frame apart, as a trackpad's steps come.)
+        await page.evaluate(() => new Promise(requestAnimationFrame));
+      }
+      await page.keyboard.up("Control");
+    } else {
+      await page.mouse.move(i.at.x, i.at.y);
+      for (let n = 0; n < 4; n++) await page.mouse.wheel(i.swipe.x / 4, i.swipe.y / 4);
+    }
+  }
+}
+
+/**
+ * The stillness law (the ui-verification plan's first pilot): after a history's last input, the pictures of the
+ * document 100 ms and 600 ms later are the same, pixel for pixel, and the document's frame has the same place and scale
+ * on every animation frame between. (100 ms, not 200: a pinch rests 160 ms after its last move (shared/browser/zoom.ts,
+ * REST_MS), so a picture at 200 ms is after what the rest changes, and the law held on main.) Answers what broke it: the pixels that differ, and the frame's other places.
+ * (The picture is the document's frame in the window, below Erga's bars, without its toast.)
+ */
+export async function stillAfter(page: Page, history: Input[]): Promise<{ pixels: number; places: string[]; kept?: string }> {
+  await play(page, history);
+  await page.evaluate(() => {
+    // (Not Erga's toast over it, which says a key's level and fades.)
+    const hide = document.createElement("style");
+    hide.id = "still-law";
+    hide.textContent = "#toast { visibility: hidden !important; }";
+    document.head.append(hide);
+    const w = window as any,
+      t0 = (w.__stillT0 = performance.now()),
+      f = document.getElementById("frame")!;
+    w.__still = [];
+    (function log() {
+      const t = performance.now() - t0;
+      if (t > 620) return;
+      const r = f.getBoundingClientRect(),
+        a = new DOMMatrix(getComputedStyle(f).transform).a;
+      w.__still.push({ t, at: [r.left, r.top, r.width, r.height, a].map((n) => Math.round(n * 100) / 100).join(" ") });
+      requestAnimationFrame(log);
+    })();
+  });
+  const shot = async (at: number) => {
+    await page.waitForFunction((at) => performance.now() - (window as any).__stillT0 >= at, at, { polling: "raf" });
+    const { width, height } = page.viewportSize()!;
+    const r = await page.evaluate(() => {
+      const b = document.getElementById("frame")!.getBoundingClientRect();
+      return { l: b.left, t: b.top, r: b.right, b: b.bottom };
+    });
+    const x = Math.max(0, Math.floor(r.l)),
+      y = Math.max(64, Math.floor(r.t));
+    return (
+      await page.screenshot({
+        clip: { x, y, width: Math.min(width, Math.ceil(r.r)) - x, height: Math.min(height, Math.ceil(r.b)) - y },
+        animations: "allow",
+        caret: "initial",
+      })
+    ).toString("base64");
+  };
+  const early = await shot(100),
+    late = await shot(600);
+  await page.waitForFunction(() => performance.now() - (window as any).__stillT0 > 630, null, { polling: "raf" });
+  const log = await page.evaluate(() => {
+    document.getElementById("still-law")?.remove();
+    return (window as any).__still as { t: number; at: string }[];
+  });
+  const between = log.filter((e) => e.t >= 100 && e.t <= 600).map((e) => e.at);
+  const pixels =
+    early == late
+      ? 0
+      : await page.evaluate(
+          async ([a, b]) => {
+            const data = async (b64: string) => {
+              const img = new Image();
+              img.src = `data:image/png;base64,${b64}`;
+              await img.decode();
+              const c = document.createElement("canvas");
+              c.width = img.width;
+              c.height = img.height;
+              const g = c.getContext("2d", { willReadFrequently: true })!;
+              g.drawImage(img, 0, 0);
+              return g.getImageData(0, 0, img.width, img.height).data;
+            };
+            const [p, q] = await Promise.all([data(a), data(b)]);
+            if (p.length != q.length) return -1;
+            let n = 0;
+            for (let i = 0; i < p.length; i += 4) if (p[i] != q[i] || p[i + 1] != q[i + 1] || p[i + 2] != q[i + 2]) n++;
+            return n;
+          },
+          [early, late]
+        );
+  const places = [...new Set(between)].length > 1 ? [...new Set(between)] : [];
+  if (!pixels) return { pixels, places };
+  // (The two pictures, in the journeys' artifacts, which a failed run keeps.)
+  const kept = join(".e2e", "artifacts", "still", String(Date.now()));
+  mkdirSync(join(ROOT, kept), { recursive: true });
+  writeFileSync(join(ROOT, kept, "100ms.png"), Buffer.from(early, "base64"));
+  writeFileSync(join(ROOT, kept, "600ms.png"), Buffer.from(late, "base64"));
+  return { pixels, places, kept };
+}

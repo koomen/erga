@@ -33,10 +33,9 @@ import { catchZoomGestures, zoomKey, type ZoomAim, type Zoomed } from "../../sha
 import { makeErgaLLM, type LlmAnswer, type LlmOp } from "../../contracts/page/llm";
 import { makeErgaPage } from "../../contracts/page/address";
 import { handPortToWorker, watchParentFetchPort } from "./parent-fetch";
+import { watchPageEdges } from "./page-edges";
 import { watchPageHead } from "./page-head";
-
-/** The person's reading (a scroll, the wheel, a touch, a press) is told to the shell at most this often. */
-const READ_MS = 5000;
+import { tellReading } from "./reading";
 
 /** The page's canvas, as it goes to the viewer (client/viewer/band.ts draws it). */
 type Canvas = {
@@ -151,14 +150,7 @@ export default function reader(C: ReaderConfig): void {
     true
   );
   addEventListener("focus", () => editing() && tell({ type: "erga-activity", kind: "focus" }), true);
-  // The person reads: a scroll, the wheel, a touch, a press, told at most every READ_MS (a release waits while they read).
-  let readAt = 0;
-  const reads = () => {
-    if (Date.now() - readAt < READ_MS) return;
-    readAt = Date.now();
-    tell({ type: "erga-activity", kind: "read" });
-  };
-  for (const type of ["scroll", "wheel", "touchmove", "pointerdown"]) addEventListener(type, reads, { capture: true, passive: true });
+  tellReading(window, () => tell({ type: "erga-activity", kind: "read" }));
   const zoomedSaid = () => (window.__ergaReader?.zoomed ?? null) as Zoomed | null;
   const pinched = () => zoomedSaid()?.pinched === true;
   catchZoomGestures(
@@ -184,16 +176,23 @@ export default function reader(C: ReaderConfig): void {
   }
   new ResizeObserver(keepAim).observe(view);
   addEventListener("resize", keepAim);
-  // Panning a zoomed page that keeps all or width of its layout.
+  // Panning a zoomed page that keeps all or width of its layout; a column page's picture, too, past its end.
   addEventListener(
     "wheel",
     (e) => {
       const z = zoomedSaid();
-      if (e.ctrlKey || e.defaultPrevented || !z || z.keep == "none" || z.zoom <= 1) return;
+      if (e.ctrlKey || e.defaultPrevented || !z || z.keep == "none" || z.zoom == 1) return;
       const k = e.deltaMode == 1 ? 16 : 1,
         dx = (e.deltaX || (e.shiftKey ? e.deltaY : 0)) * k,
         dy = e.shiftKey ? 0 : e.deltaY * k;
-      if (z.keep == "width" && (!dx || Math.abs(dy) > Math.abs(dx))) return;
+      if (z.keep == "column" && Math.abs(dy) > Math.abs(dx)) {
+        // (Up and down, the page scrolls; at its top or its end, its picture moves.)
+        if (dy > 0 ? scrollY + innerHeight < root.scrollHeight - 1 : scrollY > 0) return;
+        e.preventDefault();
+        return tell({ type: "erga-pan", dx: 0, dy: Math.max(-4999, Math.min(4999, dy)) });
+      }
+      if (z.zoom < 1) return;
+      if ((z.keep == "width" || z.keep == "column") && (!dx || Math.abs(dy) > Math.abs(dx))) return;
       e.preventDefault();
       tell({ type: "erga-pan", dx, dy: z.keep == "all" ? dy : 0 });
     },
@@ -317,6 +316,7 @@ export default function reader(C: ReaderConfig): void {
     /* as many as the tab has */
   }
   tell({ type: "erga-hello", deep: entries > 1 });
+  watchPageEdges(tell, root);
   // The page's head, for the viewer: its title, icon and name (page-head.ts).
   const pageHead = watchPageHead(tell);
   // The page stops dead at its top and bottom, and a pinch on it is the document's zoom, not the browser's (above).
@@ -936,8 +936,10 @@ export default function reader(C: ReaderConfig): void {
       window.__ergaReader!.zoomed = e.data;
       root.classList.toggle("erga-vv-pinched", e.data.pinched === true);
       if (!view.isConnected) root.append(view);
-      if (typeof e.data.lay?.h == "number" && e.data.lay.h != lay) {
-        lay = e.data.lay.h;
+      // (A column page keeps its room at every level: nothing in it moves.)
+      const h = e.data.keep == "column" ? 1 : e.data.lay?.h;
+      if (typeof h == "number" && h != lay) {
+        lay = h;
         zoomRoom();
       }
     } else if (type == "erga-zoom-aim" && [e.data.x, e.data.y, e.data.to, e.data.w].every(Number.isFinite)) {

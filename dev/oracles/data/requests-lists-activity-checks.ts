@@ -169,12 +169,12 @@ async function checkListsBoundaries(): Promise<void> {
   await sql.run("INSERT INTO permissions (doc_id, login, role, granted) VALUES ('ldoc0001', 'bob', 'commenter', 1)");
   const names = async (who: string) => {
     const s = (await lists.list(who, { ids: ["ldoc0001"] }))[0]!.shares;
-    return `${s.people.map((p) => `${p.login}=${p.role}`).join(",")}|${s.everyone}|${s.link}`;
+    return `${s.people.map((p) => `${p.login}=${p.role}`).join(",")}|${s.everyone}|${s.link}|${s.sharers}`;
   };
-  check((await names("root")) === "ada=editor,bob=commenter,zed=viewer|viewer|null", "the owner's row: everyone by name, by login");
-  check((await names("ada")) === "root=owner,bob=commenter,zed=viewer|viewer|null", "an editor's row: the owner first, then by login");
-  check((await names("zed")) === "root=owner|viewer|null", "a viewer's row: the owner alone");
-  check((await names("bob")) === "root=owner|viewer|null", "a commenter's row: the owner alone");
+  check((await names("root")) === "ada=editor,bob=commenter,zed=viewer|viewer|null|you", "the owner's row: everyone by name, by login");
+  check((await names("ada")) === "root=owner,bob=commenter,zed=viewer|viewer|null|you", "an editor's row: the owner first, then by login");
+  check((await names("zed")) === "root=owner|viewer|null|editors", "a viewer's row: the owner alone, and that its editors may share it");
+  check((await names("bob")) === "root=owner|viewer|null|editors", "a commenter's row: the owner alone");
   await sql.run("DELETE FROM permissions WHERE doc_id = 'ldoc0001' AND login IN ('zed', 'bob')");
   // The link's role: only while users may share by link; signedOut: only with the admins' switch, and only with a link.
   const link = async (id = "ldoc0001") => {
@@ -202,7 +202,7 @@ async function checkListsBoundaries(): Promise<void> {
   const hMid = midHome.find((d) => d.id === "home0001")!;
   check(hMid.role === "editor", "admin home row gets role=editor");
   check(
-    JSON.stringify(hMid.shares) === '{"people":[],"everyone":null,"link":null,"signedOut":false}',
+    JSON.stringify(hMid.shares) === '{"people":[],"everyone":null,"link":null,"signedOut":false,"sharers":"owner"}',
     "the homepage's row says no one has it"
   );
 

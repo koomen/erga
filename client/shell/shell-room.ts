@@ -171,7 +171,7 @@ export class ShellRoom {
       this.greet(hello);
       if (this.canPersist) this.persist();
     }
-    if (this.roomPort) this.sendStart(this.roomPort);
+    if (this.livePort) this.sendStart(this.livePort);
   }
 
   /** Tells a port of the start, one time: its bytes while they are the newest this has of the room, else that there is none. */
@@ -467,6 +467,10 @@ export class ShellRoom {
     // (It was open, and never the frame's: the trap above.)
     if (this.roomPort && unheard) this.roomPort.postMessage({ type: "open" });
     if (this.roomPort) this.roomPort.postMessage({ type: "close", code });
+    // (The frame's socket closed with it, and opens again after a wait of its own, which may end after the next
+    // socket's hello: the room's messages wait for its "attach", its ask for what the frame has among them. Else they
+    // went to the closed socket, and what was typed offline never reached the room.)
+    this.roomPort = null;
     if (this.presence.length) {
       this.presence = [];
       this.opts.onPresence();

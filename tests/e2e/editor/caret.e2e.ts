@@ -376,7 +376,8 @@ journey("the caret and a selection on a board that pans", () => {
             seen = [now()];
           new MutationObserver(() => {
             if (now() != seen.at(-1)) seen.push(now());
-            if (now() == "1.25 1.25") done(seen);
+            // (A column page keeps its frame one window high: shared/browser/zoom.ts, Keep.)
+            if (now() == "1.25 1") done(seen);
           }).observe(document.documentElement, { attributes: true, attributeFilter: ["style"] });
         })
     );

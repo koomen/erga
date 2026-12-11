@@ -11,6 +11,7 @@ import { pointerOnPage, pressOn } from "../helpers/press";
 import { ergaScripts } from "../templates/templates";
 import { agentPrompt } from "../../../client/common/agent-prompt";
 import { atRest, soon } from "./shell";
+import { stillAfter, type Input } from "../viewer/frames";
 
 const s = await servers.main();
 
@@ -264,7 +265,7 @@ journey("the panels and the bars over a page", () => {
     expect((await zoomed()).height).toBeCloseTo(start.height, 0);
   });
 
-  test("editing, a pinch zooms around the pointer and the page keeps its width, the point still under the pointer as it rests; the wheel moves it across to its edge and down to its bottom; the keys reach 50% and 200%, under the bars", async () => {
+  test("editing, a pinch zooms around the pointer and the page keeps its width and its height, the point still under the pointer as it rests; the wheel moves it down to its bottom, and across until its text's edge is 24 px inside the window; the keys reach 50% and 200%, under the bars", async () => {
     /** The page as drawn against its place (the window beside the agent's pane): 0 where it ends at the place's edge. */
     const edges = () =>
       ed.eval<{ left: number; right: number }>(`(() => {
@@ -291,13 +292,17 @@ journey("the panels and the bars over a page", () => {
     })()`),
     });
     const width = await place();
-    // At 150%, where this short page has room to scroll: the page keeps its width (the readers' layout), magnified
-    // around the middle, as tall as its place.
+    /** The page's window: as tall as its place at 100%, at every level above it. */
+    const innerTall = await ed.frame<number>("innerHeight");
+    // At 150%, where this short page has room to scroll: the page keeps its width (the readers' layout) and its
+    // height, magnified around its text's middle.
     for (let i = 0; i < 3; i++) await ed.press("ControlOrMeta+Equal");
     await soon(scale).toBe(1.5);
-    await soon(tall).toBe(height);
     expect(await inner()).toBe(width);
-    expect(await edges()).toEqual({ left: -width / 4, right: width / 4 });
+    expect(await ed.frame<number>("innerHeight")).toBe(innerTall);
+    const at150 = await edges();
+    expect(Math.abs(at150.left + width / 4), "the text's middle stays where it is").toBeLessThan(width / 20);
+    expect(at150.right - at150.left).toBe(width / 2);
     // From here on, each time the page's window gets another size: its height.
     await ed.frame(`(() => {
       const seen = (window.__laid = []);
@@ -317,12 +322,12 @@ journey("the panels and the bars over a page", () => {
     // (The level as the page is drawn now, during the pinch.)
     await soon(() => ed.frame<number>("window.ergaFrame?.zoom ?? 1")).toBeCloseTo(1.5 * Math.exp(0.21), 2);
     expect(Math.abs((await lede()) - y), "the lede, during the pinch").toBeLessThan(3);
-    // It rests: the page's window gets its new height, once, with the lede where it was on the screen; its width stays.
-    await soon(tall).toBe(height);
-    await soon(async () => Math.abs((await lede()) - y)).toBeLessThan(3);
+    // It rests: the lede where it was on the screen; the page's window keeps its size.
+    await soon(() => ed.eval<string>(`document.getElementById("zoom-said").textContent`)).toBe("Zoom 185%");
+    expect(Math.abs((await lede()) - y)).toBeLessThan(3);
     expect(await inner()).toBe(width);
-    // (The observer says the first height too.)
-    expect(await ed.frame<number>(`new Set(window.__laid).size`), "the page's heights: before the pinch, and after it").toBe(2);
+    // (The observer says the first height only.)
+    expect(await ed.frame<number>(`new Set(window.__laid).size`), "the page's heights: the one before the pinch").toBe(1);
     // And on, to the least: the pinch stops at 50%.
     for (let i = 0; i < 3; i++) await page.mouse.wheel(0, 49.5);
     await page.keyboard.up("Control");
@@ -335,12 +340,18 @@ journey("the panels and the bars over a page", () => {
     await ed.press("ControlOrMeta+Digit0");
     for (let i = 0; i < 6; i++) await ed.press("ControlOrMeta+Equal");
     await soon(zoomAction).toBe("200%");
-    await soon(tall).toBe(height);
     await pointerOnPage(page, p.x, y);
     await page.mouse.wheel(0, 20000);
     await soon(() => ed.frame<boolean>(`scrollY > 0 && scrollY + innerHeight >= document.documentElement.scrollHeight - 1`)).toBe(true);
     await page.mouse.wheel(4000, 0);
-    await soon(edges).toEqual({ left: -width, right: 0 });
+    /** The text's right edge, as drawn, against the place's right edge. */
+    const textRight = async () =>
+      (await ed.frameAt()).x +
+      (await ed.frame<number>(
+        `Math.max(...[...${F}.body.querySelectorAll("p, li, h1, h2, h3")].map((e) => e.getBoundingClientRect().right)) * (window.ergaFrame?.zoom ?? 1)`
+      )) -
+      (await ed.eval<number>(`innerWidth - (parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--frame-r")) || 0)`));
+    await soon(async () => Math.round(await textRight())).toBe(-24);
 
     // The keys, down to the least and back to 100%: the bars stay where they are, at their size.
     for (let i = 0; i < 10; i++) await ed.press("ControlOrMeta+Minus");
@@ -350,6 +361,52 @@ journey("the panels and the bars over a page", () => {
     await soon(scale).toBe(1);
     await soon(zoomAction).toBe(null);
     expect(await edges()).toEqual({ left: 0, right: 0 });
+  });
+
+  test("a column page is only magnified: a pinch rests with nothing on the screen changing; at 50% the page reaches the window's bottom; at 200% the wheel brings its last line into sight", async () => {
+    /** The page's window: its size, and where it is scrolled to. */
+    const own = () => ed.frame<number[]>("[innerWidth, innerHeight, scrollY]");
+    const was = await own();
+    // A trackpad's pinch on the lede, a swipe, a key, a pinch out: each time the input stops, nothing changes on the
+    // screen (the stillness law: tests/e2e/viewer/frames.ts).
+    const p = await pointOn("p.lede", 0.25);
+    await pointerOnPage(page, p.x, p.y);
+    for (const history of [
+      [{ pinch: -3.5, at: p }],
+      [{ swipe: { x: 60, y: 0 }, at: p }, { key: "Equal" }],
+      [{ pinch: 3.5, steps: 3, at: p }],
+    ] satisfies Input[][])
+      expect(await stillAfter(page, history), JSON.stringify(history)).toEqual({ pixels: 0, places: [] });
+    await soon(() => ed.eval<string>(`document.getElementById("zoom-said").textContent`)).toMatch(/^Zoom \d+%$/);
+    expect(await own(), "the page's window").toEqual(was);
+    // At 50%, the page's picture goes down to the window's bottom: nothing below it is cut off.
+    await ed.press("ControlOrMeta+Digit0");
+    for (let i = 0; i < 5; i++) await ed.press("ControlOrMeta+Minus");
+    await soon(zoomAction).toBe("50%");
+    await soon(() =>
+      ed.eval<number>(`Math.round(innerHeight - document.getElementById("frame").getBoundingClientRect().bottom)`)
+    ).toBeLessThanOrEqual(0);
+    // At 200%, the wheel down to the end: the page's last line is in sight, under the bars.
+    await ed.press("ControlOrMeta+Digit0");
+    for (let i = 0; i < 6; i++) await ed.press("ControlOrMeta+Equal");
+    await soon(zoomAction).toBe("200%");
+    await pointerOnPage(page, p.x, p.y);
+    for (let i = 0; i < 4; i++) await page.mouse.wheel(0, 5000);
+    const last = async () => {
+      const f = await ed.frameAt();
+      const r = await ed.frame<{ top: number; bottom: number }>(`(() => {
+        const k = window.ergaFrame?.zoom ?? 1, r = [...${F}.body.querySelectorAll("p, li, h1, h2, h3")].at(-1).getBoundingClientRect();
+        return { top: r.top * k, bottom: r.bottom * k };
+      })()`);
+      return { top: f.y + r.top, bottom: f.y + r.bottom };
+    };
+    const height = await ed.eval<number>("innerHeight");
+    await soon(async () => {
+      const l = await last();
+      return l.top >= 56 && l.bottom <= height;
+    }).toBe(true);
+    await ed.press("ControlOrMeta+Digit0");
+    await soon(scale).toBe(1);
   });
 
   test("a window the browser zoomed itself keeps its pinch in the editor: a pinch out brings the bars back, and the next one zooms the page", async () => {
@@ -420,15 +477,18 @@ journey("the panels and the bars over a page", () => {
     await ed.loaded();
     expect(await ed.eval<boolean>(`document.body.classList.contains("agent-open")`), "loaded again, the agent stays open").toBe(true);
     await clickOn("#agent-close");
-    // The zoom is kept for the document across a reload; zoomed out on a phone in Edit mode, #frame stays full-width (keep: none).
+    // The zoom is kept for the document across a reload; zoomed out on a phone in Edit mode, the page keeps its 100%
+    // line breaks, smaller, in the middle (a column page: shared/browser/zoom.ts).
     await soon(scale).toBeCloseTo(1.1, 2);
     await ed.press("ControlOrMeta+Minus");
     await ed.press("ControlOrMeta+Minus");
     await soon(scale).toBeCloseTo(0.9, 2);
     expect(
-      await ed.eval<number>(`Math.round(document.getElementById("frame").getBoundingClientRect().width)`),
-      "on a phone zoomed out in Edit mode, the page fills the screen width"
-    ).toBe(390);
+      await ed.eval<number[]>(
+        `(() => { const r = document.getElementById("frame").getBoundingClientRect(); return [Math.round(r.left), Math.round(r.width)]; })()`
+      ),
+      "on a phone zoomed out in Edit mode, the page is smaller, in the middle"
+    ).toEqual([20, 351]);
     await ed.press("ControlOrMeta+Digit0");
     await soon(scale).toBe(1);
     await soon(() => ed.frame<number>("innerWidth")).toBe(390);

@@ -15,7 +15,7 @@ import {
   type ZoomEvent,
 } from "../../../shared/browser/zoom";
 
-const still: Zoom = { phase: "still", keep: "none", level: 1, x: 0, y: 0 };
+const still: Zoom = { phase: "still", keep: "none", band: null, level: 1, x: 0, y: 0 };
 const W = 1000,
   H = 800;
 /** The state after the events, and the effects of the last one. */
@@ -83,7 +83,7 @@ test("the keys step through the browser's levels to 50% and 200%, around the mid
 });
 
 test("a page that fits itself keeps its layout: its picture grows around the middle, the wheel moves it to its edges; smaller, it sits in the middle", () => {
-  const fit = zoomStep(still, { type: "keep", keep: "all", w: W, h: H });
+  const fit = zoomStep(still, { type: "keep", keep: "all", band: null, w: W, h: H });
   expect(fit).toEqual({ state: { ...still, keep: "all" }, effects: ["draw"] });
   const big = after(fit.state, key(1), key(1)).state;
   expect(big).toMatchObject({ phase: "still", keep: "all", level: 1.25 });
@@ -100,16 +100,50 @@ test("a page that fits itself keeps its layout: its picture grows around the mid
   const corner = drawnAt(pinched, { x: 200, y: 160 });
   expect([corner.x, corner.y].map((v) => Math.round(v * 1000) / 1000)).toEqual([0, 0]);
   // Smaller: in the middle, and the wheel does nothing.
-  const small = after(still, { type: "keep", keep: "all", w: W, h: H }, key(-1), key(-1)).state;
+  const small = after(still, { type: "keep", keep: "all", band: null, w: W, h: H }, key(-1), key(-1)).state;
   expect(small).toMatchObject({ phase: "still", keep: "all", level: 0.8 });
   expect([small.x, small.y].map(Math.round)).toEqual([100, 80]);
   // A page that doesn't fit itself has no pan.
   expect(zoomStep(after(still, key(1)).state, { type: "pan", dx: 10, dy: 0, w: W, h: H }).effects).toEqual([]);
 });
 
+test("a deck's slide smaller than its place sits in its middle, across and down; larger on a side, the wheel moves it that way only, to the slide's edge", () => {
+  // A 16:9 slide, 1000 by 562.5 px, in the middle of a place 1000 by 800: empty above and below it.
+  const slide = { l: 0, t: 118.75, r: 1000, b: 681.25 },
+    deck = after(still, { type: "keep", keep: "all", band: slide, w: W, h: H }).state;
+  expect(deck).toMatchObject({ keep: "all", band: slide, level: 1, x: 0, y: 0 });
+  /** Where the slide is drawn in the place. */
+  const drawn = (s: Zoom) => ({
+    l: s.x + slide.l * s.level,
+    t: s.y + slide.t * s.level,
+    r: s.x + slide.r * s.level,
+    b: s.y + slide.b * s.level,
+  });
+  // 125%: wider than the place, not taller. Down, it stays in the middle, and the wheel does not move it that way.
+  const wide = after(deck, key(1), key(1)).state;
+  expect(wide.level).toBe(1.25);
+  expect((drawn(wide).t + drawn(wide).b) / 2).toBeCloseTo(H / 2, 6);
+  expect(after(wide, { type: "pan", dx: 0, dy: 300, w: W, h: H }).effects).toEqual([]);
+  const across = after(wide, { type: "pan", dx: 5000, dy: 5000, w: W, h: H }).state;
+  expect([drawn(across).r, across.y]).toEqual([W, wide.y]);
+  // A pinch at the place's top left: across, its point stays; down, the slide stays in the middle, and at rest nothing moves.
+  const pinched = after(wide, ...pinch({ x: 0, y: 0 }, 1.03, 3)).state;
+  expect((drawn(pinched).t + drawn(pinched).b) / 2).toBeCloseTo(H / 2, 6);
+  const rested = after(pinched, { type: "rest", w: W, h: H }).state;
+  expect([rested.x, rested.y]).toEqual([pinched.x, pinched.y]);
+  // 150%: taller too. The wheel moves it down until the slide's bottom is at the place's, not the empty part below it.
+  const tall = after(deck, { type: "to", level: 1.5, w: W, h: H }).state;
+  const down = after(tall, { type: "pan", dx: 0, dy: 5000, w: W, h: H }).state;
+  expect(drawn(down).b).toBeCloseTo(H, 6);
+  expect(drawn(after(tall, { type: "pan", dx: 0, dy: -5000, w: W, h: H }).state).t).toBeCloseTo(0, 6);
+  // 80%: in the middle, across and down.
+  const small = after(deck, key(-1), key(-1)).state;
+  expect([(drawn(small).l + drawn(small).r) / 2, (drawn(small).t + drawn(small).b) / 2]).toEqual([W / 2, H / 2]);
+});
+
 test("editing, the page keeps its width: only its height is laid out again, it moves across, and the level stays", () => {
   const zoomed = after(still, key(1), key(1)).state;
-  const edit = zoomStep(zoomed, { type: "keep", keep: "width", w: W, h: H });
+  const edit = zoomStep(zoomed, { type: "keep", keep: "width", band: null, w: W, h: H });
   // Its width stays (the readers' layout); its window is shorter by the level, so it fills the place's height.
   expect(edit.state).toMatchObject({ phase: "still", keep: "width", level: 1.25, x: -125, y: 0 });
   expect(layOf(edit.state)).toEqual({ w: 1, h: 1.25 });
@@ -124,18 +158,18 @@ test("editing, the page keeps its width: only its height is laid out again, it m
   expect(drawnAt(pinched, { x: (100 + 250) / 1.5, y: 0 }).x).toBeCloseTo(100, 6);
   expect(pinched.y).toBe(0);
   // Back to viewing: laid out again at the same level, and zoomAim anchors across none <-> width reflows.
-  const back = zoomStep(more, { type: "keep", keep: "none", w: W, h: H }).state;
+  const back = zoomStep(more, { type: "keep", keep: "none", band: null, w: W, h: H }).state;
   expect(layOf(back)).toEqual({ w: 1.5, h: 1.5 });
   expect(zoomAim(zoomed, edit.state, W, H)).toMatchObject({ w: W, top: true });
   expect(zoomAim(more, back, W, H)).toMatchObject({ w: W / 1.5, top: true });
 });
 
 test("keepFor reflows editing on narrow phones so zoomed-out documents fill screen width, while keeping width on desktop and all on decks", () => {
-  expect(keepFor({ fits: true, editing: false, narrow: true })).toBe("all");
-  expect(keepFor({ fits: true, editing: true, narrow: false })).toBe("all");
-  expect(keepFor({ fits: false, editing: false, narrow: false })).toBe("none");
-  expect(keepFor({ fits: false, editing: true, narrow: false })).toBe("width");
-  expect(keepFor({ fits: false, editing: true, narrow: true })).toBe("none");
+  expect(keepFor({ fits: true, column: false, editing: false, narrow: true })).toBe("all");
+  expect(keepFor({ fits: true, column: false, editing: true, narrow: false })).toBe("all");
+  expect(keepFor({ fits: false, column: false, editing: false, narrow: false })).toBe("none");
+  expect(keepFor({ fits: false, column: false, editing: true, narrow: false })).toBe("width");
+  expect(keepFor({ fits: false, column: false, editing: true, narrow: true })).toBe("none");
 });
 
 test("a wheel with ctrl: a mouse's notch is a step, a trackpad's pinch a small factor, and a huge delta is held", () => {
@@ -144,4 +178,48 @@ test("a wheel with ctrl: a mouse's notch is a step, a trackpad's pinch a small f
   expect(wheelZoom({ deltaY: -1.5, deltaMode: 0 })).toEqual({ by: Math.exp(0.015) });
   expect(wheelZoom({ deltaY: 400.5, deltaMode: 0 })).toEqual({ by: Math.exp(-0.5) });
   expect(wheelZoom({ deltaY: 0, deltaMode: 0 })).toBe(null);
+});
+
+test("a column page is only magnified: its text stays put across while it fits, a pinch rests where it ended, below 100% it sits in the middle under the bars, and past the page's end the wheel moves its picture", () => {
+  const rest: ZoomEvent = { type: "rest", w: W, h: H };
+  // Its text from 300 to 700: 400 px wide, in the middle of a place 1000 px wide.
+  const col = after(still, { type: "keep", keep: "column", band: { l: 300, t: 0, r: 700, b: 2000 }, w: W, h: H }).state;
+  expect(col).toMatchObject({ keep: "column", level: 1, x: 0, y: 0 });
+  expect(keepFor({ fits: false, column: true, editing: false, narrow: true })).toBe("column");
+  expect(keepFor({ fits: true, column: true, editing: true, narrow: false })).toBe("all");
+  // A pinch over the left of the text: the text's middle stays where it is across; the point under the pointer stays
+  // only up and down. It rests where it ended, laid out as it was: never again.
+  const at = { x: 350, y: 200 };
+  const pinched = after(col, ...pinch(at, 1.1, 5)).state;
+  expect(drawnAt(pinched, { x: 500, y: 0 }).x).toBeCloseTo(500, 6);
+  expect(drawnAt(pinched, at).y).toBeCloseTo(200, 6);
+  const rested = after(pinched, rest);
+  expect(rested.state).toEqual({ phase: "still", keep: "column", band: pinched.band, level: pinched.level, x: pinched.x, y: pinched.y });
+  expect(layOf(pinched)).toEqual({ w: 1, h: 1 });
+  expect(layOf(rested.state)).toEqual({ w: 1, h: 1 });
+  expect(zoomAim(pinched, rested.state, W, H)).toBe(null);
+  // At 200% (the most), a wider text (100 to 900) is wider than its place: the wheel moves it across until its edge
+  // is 24 px inside, no further. The narrower one stays where it is.
+  const big = after(
+    col,
+    { type: "keep", keep: "column", band: { l: 100, t: 0, r: 900, b: 2000 }, w: W, h: H },
+    { type: "to", level: 3, w: W, h: H }
+  ).state;
+  expect(big.level).toBe(2);
+  const right = after(big, { type: "pan", dx: 5000, dy: 0, w: W, h: H }).state;
+  expect(right.x + 900 * 2).toBe(W - 24);
+  const left = after(big, { type: "pan", dx: -5000, dy: 0, w: W, h: H }).state;
+  expect(left.x + 100 * 2).toBe(24);
+  const fits = after(col, { type: "to", level: 2, w: W, h: H });
+  expect(after(fits.state, { type: "pan", dx: 300, dy: 0, w: W, h: H }).effects).toEqual([]);
+  // Up and down (the wheel past the page's end): as far as the picture's bottom, and back to its top.
+  expect(after(big, { type: "pan", dx: 0, dy: 5000, w: W, h: H }).state.y).toBe(H * (1 - 2));
+  expect(after(big, { type: "pan", dx: 0, dy: -5000, w: W, h: H }).state.y).toBe(0);
+  // Below 100%: in the middle, its top under the bars, its window taller so that it reaches the place's bottom.
+  const small = after(col, key(-1), key(-1), key(-1), key(-1), key(-1)).state;
+  expect(small).toMatchObject({ level: 0.5, x: W / 4, y: 28 });
+  expect(layOf(small)).toEqual({ w: 1, h: 0.5 });
+  expect(after(small, { type: "pan", dx: 0, dy: 100, w: W, h: H }).state.y).toBe(0);
+  // ⌘0: back to 100%, where it was.
+  expect(after(big, { type: "reset" }).state).toMatchObject({ level: 1, x: 0, y: 0 });
 });

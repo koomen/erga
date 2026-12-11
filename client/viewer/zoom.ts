@@ -41,6 +41,7 @@ import {
   zoomFactor,
   zoomKey,
   zoomStep,
+  type Band,
   type Point,
   type Zoom,
   type ZoomAim,
@@ -58,9 +59,12 @@ export function mountZoom(): void {
   } catch {}
   const editing = () => document.body.classList.contains("erga-editing") && !document.body.classList.contains("erga-closing");
   // (What it keeps, and its place across: keep(), as it starts.)
-  let zoom: Zoom = { phase: "still", keep: "none", level: saved, x: 0, y: 0 },
+  let zoom: Zoom = { phase: "still", keep: "none", band: null, level: saved, x: 0, y: 0 },
     // The page fits itself (a deck: erga/steps says so).
     fits = false,
+    // Its text is a column, from here to there across, and its slide, where it shows (the page says so: erga-edges).
+    column: Band | null = null,
+    slide: Band | null = null,
     rest = 0,
     // A change of the layout waits a screen frame after the page heard its aim (erga-zoom-aim), so that the page has
     // it before its window gets the new size.
@@ -134,7 +138,7 @@ export function mountZoom(): void {
         : null
     );
     root.classList.toggle("erga-zoomed", !plain);
-    root.classList.toggle("erga-zooming", shown && zoom.phase == "pinching");
+    // (No will-change while a pinch goes on: the browser would draw the page again as the pinch rests.)
     root.classList.toggle("erga-vv-pinched", windowZoomed());
     // (The page zooms itself: a test sees it here.)
     root.classList.toggle("erga-page-zooms", zoomsItself);
@@ -207,7 +211,13 @@ export function mountZoom(): void {
   const phone = matchMedia("(max-width: 759.98px)");
   function keep() {
     const p = place();
-    send({ type: "keep", keep: keepFor({ fits, editing: editing(), narrow: phone.matches }), w: p.width, h: p.height });
+    send({
+      type: "keep",
+      keep: keepFor({ fits, column: !!column, editing: editing(), narrow: phone.matches }),
+      band: fits ? slide : column,
+      w: p.width,
+      h: p.height,
+    });
   }
   phone.addEventListener("change", keep);
 
@@ -277,10 +287,15 @@ export function mountZoom(): void {
       sizes.disconnect();
       sizes.observe(frame());
       fits = false;
+      column = slide = null;
       keep();
       draw();
     } else if (m.type == "erga-steps") {
       fits = m.on;
+      keep();
+    } else if (m.type == "erga-edges") {
+      column = m.text;
+      slide = m.slide;
       keep();
     } else if (m.type == "erga-pan") {
       const p = place();

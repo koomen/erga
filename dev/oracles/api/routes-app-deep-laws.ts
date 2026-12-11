@@ -162,7 +162,7 @@ function makeRoutePlatform(
           slug: "notes",
           role: "owner",
           modified: 1000,
-          shares: { people: [], everyone: null, link: null, signedOut: false },
+          shares: { people: [], everyone: null, link: null, signedOut: false, sharers: "you" },
         },
       ],
       fetch: opts.docFetch ?? (async () => new Response("<h1>hi</h1>", { status: 200, headers: { "content-type": "text/html" } })),

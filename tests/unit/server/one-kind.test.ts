@@ -61,7 +61,7 @@ test("the documents list: a chevron only for more than one page, or pages not co
     modified: 1,
     role: "owner",
     held: false,
-    shares: { people: [], everyone: null, link: null, signedOut: false },
+    shares: { people: [], everyone: null, link: null, signedOut: false, sharers: "you" },
     pages,
   });
   const html = documentsPage(session, [row("aaaaaaaa", "Taxes", 1), row("bbbbbbbb", "Site", 3), row("cccccccc", "Old", null)], 2, null);
