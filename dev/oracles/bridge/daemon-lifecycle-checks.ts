@@ -50,8 +50,11 @@ export async function runDaemonLifecycleChecks(): Promise<void> {
     roomR.setText("r.md", "line1\nline2-remote\n");
     const roomK = new VirtualYjsRoom("doc-k");
     roomK.setAsset("pic.bin", new Uint8Array([0, 1, 2, 3, 255]));
+    // (doc-r2, doc-r3: with doc-r, the mounts that a restore starts at once: MOUNTS_AT_ONCE, daemon.ts.)
     const rooms = new Map([
       ["doc-r", roomR],
+      ["doc-r2", new VirtualYjsRoom("doc-r2")],
+      ["doc-r3", new VirtualYjsRoom("doc-r3")],
       ["doc-k", roomK],
     ]);
     const bundleBytes = new TextEncoder().encode("// v3\n");
@@ -83,6 +86,8 @@ export async function runDaemonLifecycleChecks(): Promise<void> {
             }
             return Response.json({ docName: { id: "doc-r", owner: "ada", slug: "rest", title: "Restored" } });
           }
+          const more = url.pathname.match(/^\/d\/(doc-r[23])\/api\/doc$/)?.[1];
+          if (more) return Response.json({ docName: { id: more, owner: "ada", slug: more, title: more } });
           if (url.pathname === "/d/doc-k/api/doc") {
             docKFetches++;
             return Response.json({ docName: { id: "doc-k", owner: "ada", slug: "kept", title: "Kept" } });
@@ -97,6 +102,8 @@ export async function runDaemonLifecycleChecks(): Promise<void> {
           let holdRoomOpen: (() => void) | null = null;
           let holdBridgeOpen: (() => void) | null = null;
           let roomWsOpens = 0;
+          /** The room sockets that `holdRoomOpen` holds now. */
+          let held = 0;
           const router = makeBridgeRouter(rooms);
 
           await withVirtualWebSocket(
@@ -112,9 +119,10 @@ export async function runDaemonLifecycleChecks(): Promise<void> {
                   };
                   return;
                 }
-                if (u.pathname.startsWith("/d/doc-r/api/room")) {
+                if (/^\/d\/doc-r[23]?\/api\/room/.test(u.pathname)) {
                   roomWsOpens++;
                   if (holdRoomOpen) {
+                    held++;
                     const prev = holdRoomOpen;
                     holdRoomOpen = () => {
                       prev();
@@ -630,6 +638,8 @@ export async function runDaemonLifecycleChecks(): Promise<void> {
                 JSON.stringify({
                   mounts: [
                     { origin, docId: "doc-r" },
+                    { origin, docId: "doc-r2" },
+                    { origin, docId: "doc-r3" },
                     { origin, docId: "doc-k" },
                   ],
                   connections: [
@@ -660,7 +670,11 @@ export async function runDaemonLifecycleChecks(): Promise<void> {
                   ],
                 })
               );
+              // (The first MOUNTS_AT_ONCE mounts are held at their room's socket, each one truly started; a stop then
+              // starts no other. It was a race: the wait ended at once, and the stop came before or after doc-k's start
+              // as the machine's load had it: connected-agents' gate, 2026-12-11.)
               const docKBefore = docKFetches;
+              held = 0;
               holdRoomOpen = () => {};
               const dStopRM = new ErgaDaemon({
                 home,
@@ -670,8 +684,7 @@ export async function runDaemonLifecycleChecks(): Promise<void> {
                 log: () => {},
               });
               const pStartRM = dStopRM.start();
-              await waitUntil(() => holdRoomOpen !== null, "restoreBindings paused in 1st mount");
-              await flushTurns(4);
+              await waitUntil(() => held == 3, "restoreBindings holds its first three mounts");
               const pStopRM = dStopRM.stop();
               const relRM = holdRoomOpen;
               holdRoomOpen = null;
@@ -680,7 +693,7 @@ export async function runDaemonLifecycleChecks(): Promise<void> {
               await pStopRM;
               assert(
                 docKFetches === docKBefore,
-                `stopped mid-restoreBindings mount loop skips 2nd mount: docKFetches=${docKFetches - docKBefore}`
+                `stopped mid-restoreBindings starts no mount after its first three: docKFetches=${docKFetches - docKBefore}`
               );
 
               // Now pause during connection loop (mounts: []) so 1st probeHc runs and 2nd MUST NOT run!
