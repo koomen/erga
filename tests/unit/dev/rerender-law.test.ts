@@ -205,6 +205,13 @@ describe("the re-render law", () => {
     // (An urgent release, no input ever: a reload a moment after the page's load is no reload under the person's keys.)
     const soon = [ran({ k: "releaseWire" }, 0), ran({ k: "idle" }, 1000, [tab(1500), updated(1600)])];
     expect(judge(soon, o)).toEqual([]);
+    // (A tab the person left: an urgent release goes at once, though they typed a moment before.)
+    const left = [
+      ran({ k: "type", text: "x" }, 0, [], { keys: [500] }),
+      ran({ k: "releaseWire" }, 1000, [], { keys: [500] }),
+      ran({ k: "hide" }, 1500, [{ e: "nav", t: 2000 }, tab(2300), updated(2400)], { keys: [500] }),
+    ];
+    expect(judge(left, o)).toEqual([]);
     // (The person's own reload starts the time away again: a quiet release that reloads the shown tab soon after it is
     // a break, though the history began long before.)
     const mine = [

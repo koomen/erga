@@ -19,6 +19,8 @@
 //   - the tab's loads with a page's (`||` in `shells`) (1): a page's own load comes after its tab's, and the person's
 //     input after both.
 //   - the count of a step's own tab reload, `- 1` for `+ 1` (1): it is read only as zero or not.
+//   - by hand (oracle-layout, 2026-12-11): `release.kind == "urgent" && ` dropped from the quiet moment's check (1): a
+//     release the page can talk to is held to the away time first, which is longer.
 
 /** What happens to the open document: one step of a history. */
 export type Step =
