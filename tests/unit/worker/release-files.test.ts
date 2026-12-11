@@ -9,10 +9,22 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { HAVE_SQL, KEEP_MS, releaseFileStatements } from "../../../deploy/hosts/cloudflare/deployer/release-files";
-import { assetsOf } from "../../../worker/release-files";
 import type { Env } from "../../../worker/env";
 
 const MIGRATION = readFileSync(join(import.meta.dir, "../../../server/migrations/0014_release_files.sql"), "utf8");
+// The Worker's platform, where it serves the static files, as it runs: its templates are the build's (import.meta.glob,
+// which only Vite knows), and none here.
+Bun.plugin({
+  name: "platform-without-vite",
+  setup(build) {
+    build.onLoad({ filter: /\/worker\/platform\.ts$/ }, (args) => ({
+      contents: readFileSync(args.path, "utf8").replace("import.meta.glob(", "((..._: unknown[]) => ({}))("),
+      loader: "ts",
+    }));
+  },
+});
+const { platform } = await import("../../../worker/platform");
+
 const b64 = (text: string) => Buffer.from(text).toString("base64");
 
 /** A database with the table, as D1's binding gives it to the Worker (prepare, bind, first). */
@@ -36,11 +48,17 @@ const version = (own: Record<string, string>, binding: unknown) =>
         new URL(r.url).pathname in own ? new Response(own[new URL(r.url).pathname]) : new Response("Not found", { status: 404 }),
     },
     DB: binding,
+    NEWS: { getByName: () => ({}) },
+    OWN: { getByName: () => ({}) },
   }) as unknown as Env;
 
 const deploy = (run: (sql: string, ...p: (string | number)[]) => unknown, db: Database, files: Record<string, string>, now: number) => {
   const have = new Set((db.query(HAVE_SQL).all() as { path: string }[]).map((r) => r.path));
-  for (const [sql, ...params] of releaseFileStatements(files, have, now)) run(sql, ...params);
+  for (const [sql, ...params] of releaseFileStatements(files, have, now)) {
+    // (D1 refuses a statement of more than 100 parameters: SQLite here takes them.)
+    expect(params.length).toBeLessThanOrEqual(100);
+    run(sql, ...params);
+  }
 };
 
 test("as a release rolls out, the old version answers the new release's chunk, and the new version the old one's", async () => {
@@ -54,7 +72,7 @@ test("as a release rolls out, the old version answers the new release's chunk, a
   const old = version(OLD, binding),
     next = version(NEW, binding);
   const get = async (env: Env, path: string) => {
-    const r = await assetsOf(env, new Request(`https://erga.example.com${path}`));
+    const r = await platform(env).assets(new Request(`https://erga.example.com${path}`));
     return `${r.status} ${r.headers.get("content-type") ?? ""} ${await r.text()}`;
   };
   expect(await get(old, "/_erga/chunk-76kp15ar.js")).toBe("200 text/javascript; charset=utf-8 new chunk");

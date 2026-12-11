@@ -87,6 +87,7 @@ describe("on Cloudflare", () => {
     const { mock, clock, cf, from } = await instance();
     const before = bindingsOf(mock.state, "erga-next");
     const database = databaseOf(mock.state, "erga-next").uuid;
+    const said = databaseOf(mock.state, "erga-next").statements.length;
     const { log, failed } = await run(spec, { ...release, version: version(SHA2) }, { cloudflare: cf }, clock);
     expect(failed).toBeNull();
     expect(log.map((l) => l.replace(/: done.*$/, ": done"))).toEqual([
@@ -99,6 +100,13 @@ describe("on Cloudflare", () => {
       "Wait for its health...",
       "Wait for its health: done",
     ]);
+    // A deploy from a machine puts the editor's files in the database too, before the Worker that names them: while it
+    // rolls out, the version before answers them from there (deploy/hosts/cloudflare/deployer/release-files.ts).
+    const kept = databaseOf(mock.state, "erga-next")
+      .statements.slice(said)
+      .filter((s) => s.startsWith("INSERT INTO release_files"));
+    expect(kept.length).toBeGreaterThan(10);
+    expect(log[3]).toContain(`; ${kept.length} new of the editor's files in the database`);
     expect(log[1]).toContain(`already up to date; restore point: version `);
     expect(log[1]).toContain(`(release ${version(SHA1)})`);
     expect(log.at(-1)).toBe(`Wait for its health: done, release ${version(SHA2)}, healthy (db ok 1 ms, documents ok 2 ms)`);
