@@ -164,6 +164,14 @@ export async function checkOffline(c: FrameCheckDeps): Promise<FrameCheckOk> {
   offCtx.on("requestfailed", (req) => {
     if (req.url().startsWith(c.origin)) netErrors.push(`${new URL(req.url()).pathname}:${req.failure()?.errorText ?? "failed"}`);
   });
+  // The app's worker script, asked for and answered (a failure says whether the editor never asked or the network refused).
+  const swScript: string[] = [];
+  offCtx.on("request", (req) => {
+    if (req.url() == `${c.origin}/erga-sw.js`) swScript.push("asked");
+  });
+  offCtx.on("response", (res) => {
+    if (res.url() == `${c.origin}/erga-sw.js`) swScript.push(String(res.status()));
+  });
   try {
     const page = (await c.signIn(offCtx, "ada", d.address)).page;
     const pageErrors: string[] = [];
@@ -207,11 +215,13 @@ export async function checkOffline(c: FrameCheckDeps): Promise<FrameCheckOk> {
               installing: r.installing?.state ?? null,
             })),
             pf: frames?.pfFetched?.length ?? -1,
+            // Whether the editor (client/shell/main.ts, which registers the worker) ran: it sets ergaPage.
+            editor: `${"ergaPage" in window ? "ran" : "not run"} ${document.body.className}`,
           };
         })
         .catch(() => null);
       return fail(
-        `offline caches did not populate (appOk=${st.appOk}, loaderOk=${st.loaderOk}, keys=${JSON.stringify(st.keys)}, sw=${JSON.stringify(swDiag)}, net=${JSON.stringify(netErrors.slice(0, 6))}, err=${JSON.stringify(pageErrors.slice(0, 4))})`
+        `offline caches did not populate (appOk=${st.appOk}, loaderOk=${st.loaderOk}, keys=${JSON.stringify(st.keys)}, sw=${JSON.stringify(swDiag)}, swScript=${swScript.join(",") || "none"}, net=${JSON.stringify(netErrors.slice(0, 6))}, err=${JSON.stringify(pageErrors.slice(0, 4))})`
       );
     }
     await offCtx.setOffline(true);
