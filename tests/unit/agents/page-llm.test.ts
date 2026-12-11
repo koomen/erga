@@ -55,8 +55,8 @@ test("signed-out visitors (login ip:...) count together, apart from the signed-i
   expect(await llm.used(t)).toEqual({ requests: 3, tokens: 300 });
 });
 
-test("the cost estimate: each model has its price, but Grok (an alias, with no price of its own); a model with no known price counts at the highest", () => {
-  expect(Object.keys(MODELS).filter((m) => !PAGE_LLM_PRICES[m])).toEqual(["grok"]);
+test("the cost estimate: each model has its price, but Gemini Flash-Lite and Grok (aliases, with no price of their own); a model with no known price counts at the highest", () => {
+  expect(Object.keys(MODELS).filter((m) => !PAGE_LLM_PRICES[m])).toEqual(["gemini-flash-lite", "grok"]);
   expect(costOf("grok", 1_000_000, 1_000_000)).toBe(96);
   expect(costOf("gemini-4-neon", 1_000_000, 1_000_000)).toBe(18);
   expect(costOf("haiku", 1_000_000, 1_000_000)).toBeCloseTo(0.6);

@@ -51,6 +51,9 @@ export const MODELS = {
   "gemini-4-hydrogen": { provider: "google", id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen" },
   "gemini-4-neon": { provider: "google", id: "gemini-4-neon", label: "Gemini 4 Neon" },
   "gemini-4-carbon": { provider: "google", id: "gemini-4-carbon", label: "Gemini 4 Carbon" },
+  // Not by size: Voice Mode's turn check (agents/person/voice.ts), last so that a Google key's first model, a person's
+  // agent's when none other can run, stays Gemini 3.8 Flash. An alias, with no price of its own.
+  "gemini-flash-lite": { provider: "google", id: "gemini-flash-lite-latest", label: "Gemini Flash-Lite" },
   "kimi-k3": { provider: "openrouter", id: "moonshotai/kimi-k3", label: "Kimi K3" },
   "deepseek-v4-pro": { provider: "openrouter", id: "deepseek/deepseek-v4-pro", label: "DeepSeek V4 Pro" },
   grok: { provider: "openrouter", id: "~x-ai/grok-latest", label: "Grok" },

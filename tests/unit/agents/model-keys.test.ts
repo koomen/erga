@@ -67,6 +67,7 @@ test("the models a person can use, for each key setup", () => {
     "gemini-4-hydrogen:server",
     "gemini-4-neon:server",
     "gemini-4-carbon:server",
+    "gemini-flash-lite:server",
   ]);
 });
 
