@@ -1,11 +1,11 @@
-// Histories of `client.live.release-and-reload` (./live-runtime.ts), each with its model: the moment a page whose code
-// is stale reloads ("moment"), and what it keeps as it goes and the next page puts back ("kept").
+// Histories of `client.live.release-and-reload` (./live-runtime.ts), each with its model: what a page whose code is
+// stale keeps as it goes and the next page puts back ("kept"); and the page the histories run in, for these and for the
+// moment it reloads (./live-moment-histories.ts).
 
 import { Schema } from "effect";
 import { mountLive } from "../../../client/live/live.ts";
 import { WIRE } from "../../../shared/assets.ts";
 import { RESTORE_KEY, type restored, type restoredFor, type Saved } from "../../../client/live/restore.ts";
-import { loadLive } from "./live-asks-histories.ts";
 import {
   type FakeDocument,
   FakeDetailsElement,
@@ -18,15 +18,18 @@ import {
 } from "./live-dom-harness.ts";
 
 const jsonRes = (body: unknown) => new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
-const RELOADS_AT = "erga:live:reloads";
+export const RELOADS_AT = "erga:live:reloads";
+export const GONE = "/api/gone";
+export const SILENT = "/api/silent";
+export const REFUSES = "/api/refuses";
 /** The page learns that its code is stale this long after it loaded. */
-const STALE_AT = 5000;
+export const STALE_AT = 5000;
 
 /**
  * A page that uses the main.js of the build `has`, and a server whose release names the main.js of `build()`. `wire`:
  * whether the page's code can still work with that server's ("same"), or not, which reloads it while the person is here.
  */
-const withPage = <T>(
+export const withPage = <T>(
   opts: {
     has: string;
     build: () => string;
@@ -42,12 +45,19 @@ const withPage = <T>(
       pollMs: 600_000,
       withIdle: opts.idle ?? false,
       preQueue: opts.early,
-      fetchImpl: async () =>
-        jsonRes({
-          version: "v1",
-          wire: (opts.wire ?? "another") == "same" ? WIRE : WIRE + 1,
-          files: { "main.js": `/_erga/main-${opts.build()}.js` },
-        }),
+      // (The page's own requests: an API that is gone a moment (a deploy's restart), or one that refuses its call.)
+      fetchImpl: async (input) =>
+        String(input) == GONE
+          ? new Response("", { status: 502 })
+          : String(input) == SILENT
+            ? Promise.reject(new TypeError("Failed to fetch"))
+            : String(input) == REFUSES
+              ? new Response("", { status: 404 })
+              : jsonRes({
+                  version: "v1",
+                  wire: (opts.wire ?? "another") == "same" ? WIRE : WIRE + 1,
+                  files: { "main.js": `/_erga/main-${opts.build()}.js` },
+                }),
     },
     async (env) => {
       const script = env.doc.createElement("script");
@@ -57,154 +67,9 @@ const withPage = <T>(
     }
   );
 
-// ================================================================ moment
-
-const AGES = {
-  none: [],
-  one: [5000],
-  two: [100_000, 5000],
-  "a quarter of an hour": [900_000, 5000],
-  "long ago": [1_200_000],
-  many: [2_400_000, 2_200_000, 2_000_000, 1_800_000, 1_600_000, 1_400_000, 1_200_000],
-} as const;
-
-export const MomentSchema = Schema.Struct({
-  kind: Schema.Literal("moment"),
-  /** The reloads for a release that this tab made before (a deploy that rolls out answers from two versions). */
-  recent: Schema.Literals(["none", "one", "two", "a quarter of an hour", "long ago", "many"]),
-  hidden: Schema.Boolean,
-  /** The server's WIRE: the page's code can still work with it ("same": it waits until the person is away), or not. */
-  wire: Schema.Literals(["same", "another"]),
-  /**
-   * Why the page asked the server: the tab shown again; a request of the page failed as a server gone for a moment
-   * fails (no answer, a 5xx: a deploy's restart); or an API refused the page's call (400, 404: its code can't talk to the
-   * server).
-   */
-  ask: Schema.Literals(["shown", "a request failed", "the server refused a request"]),
-  /** How long the person did nothing before the page learned it is stale (from the page's load): away at 10 minutes. */
-  quiet: Schema.Literals(["a moment", "9.5 minutes", "10 minutes"]),
-  /** The person leaves the tab 20 s after the page learned it is stale. */
-  hides: Schema.Boolean,
-  /** The browser has no idle callback; or says at once that it is idle; or is busy, and says so after the longest wait. */
-  idle: Schema.Literals(["no api", "at once", "busy"]),
-  /** What the page holds for the server: nothing; sent; sent at the second try; a save that fails; one that never ends. */
-  flush: Schema.Literals(["nothing", "sent", "not yet", "fails", "hangs"]),
-  /** What the person and the page's scripts do, in ms after the page learned that it is stale (negative: before). */
-  does: Schema.Array(
-    Schema.Struct({
-      at: Schema.Literals([-2100, -1000, 0, 300, 1100, 2900, 5000, 13_000, 14_900, 16_000, 36_000]),
-      /** The page's own handler stops the event where it happens: it never comes back up to the window. */
-      stopped: Schema.Boolean,
-      what: Schema.Literals([
-        "keydown",
-        "input",
-        "wheel",
-        "touchmove",
-        "keys in a frame",
-        "pointerdown",
-        "pointerup",
-        "pointercancel",
-        "blur",
-        "compositionstart",
-        "compositionend",
-        "hold",
-        "let go",
-      ]),
-    })
-  ).check(Schema.isMaxLength(6)),
-});
-export type Moment = typeof MomentSchema.Type;
-
-const MOMENT_WATCH_MS = 60_000;
-const QUIET = { "a moment": 0, "9.5 minutes": 570_000, "10 minutes": 600_000 } as const;
-const HIDE_AT = 20_000;
-const AWAY = 600_000;
-const inOrder = (h: Moment) => [...h.does].sort((a, b) => a.at - b.at);
-
-/**
- * A stale page whose code can still work with the server's waits while the person is here: in a tab that is shown, with
- * their input in the last 10 minutes (counted from the page's load; reading counts, as the frame tells it). It looks
- * again every 30 s (or after the delay below), and at once when the tab is hidden; away, it goes on. One whose code
- * can't work with the server (another WIRE, or an API refused its call) goes on at once; a server gone for a moment
- * (no answer, a 5xx) is no such reason. Then it reloads at the
- * first safe moment. It first waits out the delay of a tab that reloaded in the last quarter
- * of an hour (20 s after the last of one, 40 s of two). Then it looks every 0.4 s: not while the person composes,
- * holds the pointer down, did anything in the last 2.5 s, or a script holds the page (a hidden tab is always free); then
- * once the browser is idle and the person still isn't busy; then once what the page holds is on the server (2 s
- * later again if not; a save that doesn't end counts as not, after 10 s). What the person does counts also when the
- * page's own handler stops the event.
- */
-export function momentModel(h: Moment) {
-  const does = inOrder(h);
-  const ages: readonly number[] = AGES[h.recent];
-  const fresh = ages.filter((a) => a < 900_000);
-  const delay = fresh.length ? Math.min(600_000, 10_000 * 2 ** fresh.length) - fresh[fresh.length - 1]! : 0;
-  const hiddenAt = (t: number) => h.hidden || (h.hides && t >= HIDE_AT);
-  const loaded = -(STALE_AT + QUIET[h.quiet]);
-  const lastInput = (t: number) =>
-    Math.max(
-      loaded,
-      ...does
-        .filter((d) => d.at < t && !["pointerup", "pointercancel", "blur", "compositionstart", "hold", "let go"].includes(d.what))
-        .map((d) => d.at)
-    );
-  const away = (t: number) => hiddenAt(t) || t - lastInput(t) >= AWAY;
-  let start: number | null = null;
-  if (h.wire == "another" || h.ask == "the server refused a request" || away(0)) start = Math.max(0, delay);
-  else {
-    const looks = [...(h.hides ? [HIDE_AT] : [])];
-    for (let t = Math.max(30_000, delay); t <= MOMENT_WATCH_MS; t += 30_000) looks.push(t);
-    start = looks.sort((a, b) => a - b).find((t) => away(t)) ?? null;
-  }
-  const before0 = ages.map((a) => -a);
-  if (start == null) return { reloadAt: null, flushes: 0, reloads: before0 };
-  const idleAt = (t: number) => (!hiddenAt(t) && h.idle == "busy" ? 1000 : 0);
-  const busyAt = (t: number) => {
-    let active = Number.NEGATIVE_INFINITY;
-    let pressed = false;
-    let composing = false;
-    let held = false;
-    for (const d of does) {
-      if (d.at >= t) break;
-      if (d.what == "pointerdown") pressed = true;
-      if (d.what == "pointerup" || d.what == "pointercancel" || d.what == "blur") pressed = false;
-      if (d.what == "compositionstart") composing = true;
-      if (d.what == "compositionend") composing = false;
-      if (d.what == "hold") held = true;
-      if (d.what == "let go") held = false;
-      if (!["pointerup", "pointercancel", "blur", "compositionstart", "hold", "let go"].includes(d.what)) active = d.at;
-    }
-    return !hiddenAt(t) && (composing || pressed || held || t - active < 2500);
-  };
-  let flushes = 0;
-  let reloadAt: number | null = null;
-  for (let t = start; t <= MOMENT_WATCH_MS; ) {
-    if (busyAt(t)) {
-      t += 400;
-      continue;
-    }
-    const idleMs = idleAt(t);
-    t += idleMs;
-    if (t > MOMENT_WATCH_MS) break;
-    if (idleMs && busyAt(t)) {
-      t += 400;
-      continue;
-    }
-    if (h.flush != "nothing") flushes++;
-    if (h.flush == "fails" || (h.flush == "not yet" && flushes == 1)) t += 2000;
-    else if (h.flush == "hangs") t += 12_000;
-    else {
-      reloadAt = t;
-      break;
-    }
-  }
-  const before = ages.map((a) => -a);
-  return { reloadAt, flushes, reloads: reloadAt == null ? before : [...before.slice(-5), reloadAt] };
-}
-
-type Hears = (ev: unknown) => void;
+export type Hears = (ev: unknown) => void;
 /** The window's listeners that hear an event on its way down: the only ones that hear one the page's own handler stops. */
-function heardOnTheWayDown(): Map<string, Hears[]> {
+export function heardOnTheWayDown(): Map<string, Hears[]> {
   const g = globalThis as unknown as { addEventListener: (type: string, fn: Hears, opts?: boolean | { capture?: boolean }) => void };
   const heard = new Map<string, Hears[]>();
   const listen = g.addEventListener;
@@ -213,88 +78,6 @@ function heardOnTheWayDown(): Map<string, Hears[]> {
     listen(type, fn, opts);
   };
   return heard;
-}
-
-export async function momentDrive(h: Moment): Promise<ReturnType<typeof momentModel>> {
-  let build = "11111111";
-  return await withPage({ has: build, build: () => build, idle: h.idle != "no api", wire: h.wire }, async (env) => {
-    const g = globalThis as unknown as { requestIdleCallback?: unknown };
-    const onTheWayDown = heardOnTheWayDown();
-    if (h.idle != "no api") {
-      const whenIdle = (fn: () => void, opts?: { timeout?: number }) => setTimeout(fn, h.idle == "busy" ? (opts?.timeout ?? 50) : 0);
-      g.requestIdleCallback = whenIdle;
-      env.win.requestIdleCallback = whenIdle;
-    }
-    const stale = env.nowMs() + STALE_AT + QUIET[h.quiet];
-    const ages: readonly number[] = AGES[h.recent];
-    if (ages.length) env.storage.set(RELOADS_AT, JSON.stringify(ages.map((a) => stale - a)));
-    let reloadAt: number | null = null;
-    const reload = env.location.reload;
-    env.location.reload = () => {
-      reloadAt = env.nowMs() - stale;
-      reload();
-    };
-
-    await loadLive();
-    await env.flushMicrotasks();
-    const api = env.api();
-    let held = false;
-    let flushes = 0;
-    api.hold(() => null);
-    api.hold(() => {
-      throw new Error("a broken hold");
-    });
-    api.hold(() => (held ? "a drag" : null));
-    if (h.flush != "nothing")
-      api.flush(() => {
-        flushes++;
-        if (h.flush == "fails") return Promise.reject(new Error("offline"));
-        if (h.flush == "hangs") return new Promise<boolean>(() => {});
-        return Promise.resolve(h.flush == "sent" || flushes > 1);
-      });
-    if (h.hidden) env.doc.visibilityState = "hidden";
-
-    // (In steps of 0.1 s, each with time for a save's answer to arrive: a reload is seen at the moment it happens.)
-    const to = async (t: number) => {
-      while (env.nowMs() < stale + t) {
-        await env.advance(Math.min(100, stale + t - env.nowMs()));
-        await env.flushMicrotasks(20);
-      }
-    };
-    const act = ({ what, stopped }: Moment["does"][number]) => {
-      if (what == "keys in a frame") api.activity();
-      else if (what == "hold") held = true;
-      else if (what == "let go") held = false;
-      else if (stopped) for (const fn of onTheWayDown.get(what) ?? []) fn({ type: what });
-      else env.win.dispatchEvent({ type: what });
-    };
-    const does = inOrder(h);
-    // (The person's long quiet: nothing happens in it.)
-    await env.advance(QUIET[h.quiet]);
-    await env.flushMicrotasks(20);
-    for (const d of does.filter((d) => d.at < 0)) {
-      await to(d.at);
-      act(d);
-    }
-    await to(0);
-    build = "22222222";
-    api.check(h.ask);
-    await env.flushMicrotasks(20);
-    await env.advance(0);
-    await env.flushMicrotasks(20);
-    const hide = { at: HIDE_AT, what: "hide the tab", stopped: false } as const;
-    const later = [...does.filter((d) => d.at >= 0), ...(h.hides ? [hide] : [])].sort((a, b) => a.at - b.at);
-    for (const d of later) {
-      await to(d.at);
-      if (d.what == "hide the tab") {
-        env.doc.visibilityState = "hidden";
-        env.doc.dispatchEvent({ type: "visibilitychange" });
-      } else act(d);
-    }
-    await to(MOMENT_WATCH_MS);
-    const reloads = (JSON.parse(env.storage.get(RELOADS_AT) ?? "[]") as number[]).map((t) => t - stale);
-    return { reloadAt, flushes, reloads };
-  });
 }
 
 // ================================================================ kept
@@ -353,6 +136,8 @@ export const KeptSchema = Schema.Struct({
       holds: Schema.Literals(["a little", "a lot", "to the brim", "nothing", "throws"]),
       /** Kept for a reload by hand too. */
       every: Schema.Boolean,
+      /** `every` is a question, asked as the page goes (before, it answers the other way). */
+      asked: Schema.Boolean,
       /** Asked before live.js loaded. */
       early: Schema.Boolean,
     })
@@ -596,9 +381,11 @@ export async function keptDrive(h: Kept): Promise<Omit<ReturnType<typeof keptMod
     if (h.storage == "none") env.storageThrow = true;
   };
   let release = "11111111";
+  let going = false;
+  const every = (k: Kept["keeps"][number]) => (k.asked ? () => (going ? k.every : !k.every) : k.every);
   const early = h.keeps
     .filter((k) => k.early)
-    .map((k) => (l: ReturnType<LiveHarness["api"]>) => l.keep(k.name, say(k), { everyReload: k.every }));
+    .map((k) => (l: ReturnType<LiveHarness["api"]>) => l.keep(k.name, say(k), { everyReload: every(k) }));
 
   // The page that goes.
   const went = await withPage({ has: release, build: () => release, early }, async (env) => {
@@ -623,7 +410,7 @@ export async function keptDrive(h: Kept): Promise<Omit<ReturnType<typeof keptMod
     }[h.focus];
     mountLive(() => null);
     await env.flushMicrotasks();
-    for (const k of h.keeps.filter((k) => !k.early)) env.api().keep(k.name, say(k), { everyReload: k.every });
+    for (const k of h.keeps.filter((k) => !k.early)) env.api().keep(k.name, say(k), { everyReload: every(k) });
     await env.advance(STALE_AT);
     if (h.leave == "a release") {
       release = "22222222";
@@ -632,6 +419,7 @@ export async function keptDrive(h: Kept): Promise<Omit<ReturnType<typeof keptMod
       await env.advance(0);
       await env.flushMicrotasks(20);
     }
+    going = true;
     env.win.dispatchEvent({ type: "pagehide" });
     return { reloads: env.reloaded, tab: new Map(env.storage) };
   });
@@ -747,83 +535,8 @@ export async function keptDrive(h: Kept): Promise<Omit<ReturnType<typeof keptMod
 
 // ================================================================ the histories that are always run
 
-const moment = (does: Moment["does"], rest: Partial<Moment> = {}): Moment => ({
-  kind: "moment",
-  recent: "none",
-  hidden: false,
-  wire: "another",
-  ask: "shown",
-  quiet: "a moment",
-  hides: false,
-  idle: "no api",
-  flush: "nothing",
-  does,
-  ...rest,
-});
-const named = <H>(prefix: string, list: readonly [string, readonly string[], H][]) =>
+export const named = <H>(prefix: string, list: readonly [string, readonly string[], H][]) =>
   list.map(([name, enters, history]) => ({ name: `${prefix}-${name}`, enters, history }));
-
-const WAITS = ["live:waited"];
-const HELD = ["live:held-back"];
-const at = (t: Moment["does"][number]["at"], what: Moment["does"][number]["what"], stopped = false) => ({ at: t, what, stopped });
-
-export const momentFixed = named<Moment>("moment", [
-  ["nothing-in-the-way", WAITS, moment([])],
-  ["a-release-the-code-can-work-with-waits-while-the-tab-is-shown", HELD, moment([], { wire: "same" })],
-  // (Reading: the frame tells the shell of a scroll as `keys in a frame` does, through `activity`.)
-  ["reader-scrolls", HELD, moment([at(-1000, "keys in a frame"), at(13_000, "keys in a frame")], { wire: "same", quiet: "10 minutes" })],
-  ["away-ten-minutes-a-release-goes-while-shown", WAITS, moment([], { wire: "same", quiet: "10 minutes" })],
-  ["away-ten-minutes-on-the-next-look", WAITS, moment([], { wire: "same", quiet: "9.5 minutes" })],
-  ["the-person-leaves-the-tab-the-release-goes-at-once", WAITS, moment([at(-1000, "keydown")], { wire: "same", hides: true })],
-  ["a-refused-request-goes-while-shown", WAITS, moment([], { wire: "same", ask: "the server refused a request" })],
-  // (A deploy's restart: a request with no answer, or a 5xx, while the person is here. The release still waits.)
-  ["a-server-gone-for-a-moment-waits-while-shown", HELD, moment([], { wire: "same", ask: "a request failed" })],
-  ["a-release-the-code-can-work-with-goes-in-a-hidden-tab", WAITS, moment([at(-1000, "keydown")], { wire: "same", hidden: true })],
-  ["waits-for-the-typing-to-end", WAITS, moment([at(-1000, "keydown")])],
-  ["two-and-a-half-seconds-after-the-last-key", WAITS, moment([at(-2100, "keydown")])],
-  ...(["input", "wheel", "touchmove", "keys in a frame"] as const).map((what): [string, string[], Moment] => [
-    `waits-after-${what.replaceAll(" ", "-")}`,
-    WAITS,
-    moment([at(-1000, what)]),
-  ]),
-  ["never-while-the-pointer-is-down", HELD, moment([at(-1000, "pointerdown")])],
-  ...(["pointerup", "pointercancel", "blur"] as const).map((what): [string, string[], Moment] => [
-    `the-pointer-is-let-go-by-${what}`,
-    WAITS,
-    moment([at(-2100, "pointerdown"), at(300, what)]),
-  ]),
-  ["a-click-counts-as-something-done", WAITS, moment([at(-1000, "pointerdown"), at(0, "pointerup")])],
-  ["never-while-composing", HELD, moment([at(-1000, "compositionstart")])],
-  ["a-key-that-the-page-s-own-handler-stops", WAITS, moment([at(-1000, "keydown", true)])],
-  ["a-press-that-the-page-s-own-handler-stops", HELD, moment([at(-1000, "pointerdown", true)])],
-  ["a-release-that-the-page-s-own-handler-stops", WAITS, moment([at(-2100, "pointerdown"), at(300, "pointerup", true)])],
-  ["a-composition-that-the-page-s-own-handler-stops", HELD, moment([at(-1000, "compositionstart", true)])],
-  [
-    "a-composition-s-end-that-the-page-s-own-handler-stops",
-    WAITS,
-    moment([at(-1000, "compositionstart"), at(1100, "compositionend", true)]),
-  ],
-  ["two-and-a-half-seconds-after-the-composition", WAITS, moment([at(-1000, "compositionstart"), at(1100, "compositionend")])],
-  ["never-while-a-script-holds-the-page", HELD, moment([at(-1000, "hold")])],
-  ["once-the-script-lets-go", WAITS, moment([at(-1000, "hold"), at(2900, "let go")])],
-  [
-    "a-hidden-tab-does-not-wait-for-the-person",
-    WAITS,
-    moment([at(-1000, "pointerdown"), at(-1000, "hold"), at(-1000, "compositionstart")], { hidden: true, idle: "busy" }),
-  ],
-  ["a-busy-browser-is-waited-for", WAITS, moment([], { idle: "busy" })],
-  ["typing-while-the-browser-was-busy", WAITS, moment([at(300, "keydown")], { idle: "busy" })],
-  ["an-idle-browser-says-so-at-once", WAITS, moment([at(-1000, "wheel")], { idle: "at once" })],
-  ["what-the-page-holds-goes-first", WAITS, moment([], { flush: "sent" })],
-  ["sent-at-the-second-try", WAITS, moment([], { flush: "not yet" })],
-  ["never-while-the-save-fails", HELD, moment([], { flush: "fails" })],
-  ["never-while-the-save-does-not-end", HELD, moment([], { flush: "hangs", hidden: true })],
-  ["a-tab-that-reloaded-a-moment-ago-waits", WAITS, moment([at(14_900, "keydown")], { recent: "one" })],
-  ["longer-after-two-reloads", WAITS, moment([at(36_000, "keydown")], { recent: "two" })],
-  ["a-reload-a-quarter-of-an-hour-ago-does-not-count", WAITS, moment([], { recent: "a quarter of an hour" })],
-  ["reloads-long-ago-do-not-count", WAITS, moment([], { recent: "long ago", flush: "sent" })],
-  ["the-tab-remembers-its-last-five-reloads", WAITS, moment([], { recent: "many" })],
-]);
 
 const field = (type: Field["type"], rest: Partial<Field> = {}): Field => ({
   type,
@@ -852,12 +565,13 @@ const kept = (rest: Partial<Kept> = {}): Kept => ({
   storage: "plenty",
   ...rest,
 });
-const keeps = (holds: Kept["keeps"][number]["holds"], name: Kept["keeps"][number]["name"] = "editor", every = false, early = false) => ({
-  name,
-  holds,
-  every,
-  early,
-});
+const keeps = (
+  holds: Kept["keeps"][number]["holds"],
+  name: Kept["keeps"][number]["name"] = "editor",
+  every = false,
+  early = false,
+  asked = false
+) => ({ name, holds, every, early, asked });
 const BACK = ["live:put-back"];
 const DROPPED = ["live:put-back", "live:keepers-dropped"];
 const all = (rest: Partial<Field>) => [
@@ -995,6 +709,18 @@ export const keptFixed = named<Kept>("kept", [
     kept({ leave: "by hand", load: "navigate", fields: [field("text")], keeps: [keeps("a little", "editor", true)] }),
   ],
   ["a-reload-by-hand-of-a-page-that-keeps-nothing", [], kept({ leave: "by hand", fields: [field("text")], keeps: [keeps("a little")] })],
+  // (Pete's admin page, 2026-12-11: the agent's keeper asks by hand only beside the editor; elsewhere a box the server
+  // has on came back off.)
+  [
+    "asked-as-the-page-goes-yes",
+    BACK,
+    kept({ leave: "by hand", fields: [field("checkbox")], keeps: [keeps("a little", "agent", true, false, true)] }),
+  ],
+  [
+    "asked-as-the-page-goes-no",
+    [],
+    kept({ leave: "by hand", fields: [field("checkbox")], keeps: [keeps("a little", "agent", false, false, true)] }),
+  ],
   ["a-release-s-reload-in-a-hidden-tab-says-so-once-shown", [], kept({ comes: "hidden" })],
   ["a-gone-connection-s-note-takes-the-place-of-the-update-s", [], kept({ gone: true })],
   ["hidden-with-a-gone-connection-one-line", [], kept({ gone: true, comes: "hidden" })],

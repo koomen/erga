@@ -450,18 +450,20 @@ journey("two people on one page", () => {
       3000,
       "#people hides on a phone"
     );
-    const phoneBars = await a.page.evaluate(() => {
-      const nav = document.getElementById("nav-documents")!.getBoundingClientRect();
-      const top = document.querySelector(".chrome-top")!.getBoundingClientRect();
-      return {
-        navBeforeTop: nav.right <= top.left - 7,
-        brandHidden: getComputedStyle(document.getElementById("nav-brand")!).display == "none",
-        titleW: Math.round(document.getElementById("doc-title")!.getBoundingClientRect().width),
-      };
-    });
-    expect(phoneBars.navBeforeTop).toBe(true);
-    expect(phoneBars.brandHidden).toBe(true);
-    expect(phoneBars.titleW).toBeGreaterThan(30);
+    // (The breadcrumbs drop what doesn't fit once they have measured the new room: client/common/quick.ts.)
+    await expect
+      .poll(() =>
+        a.page.evaluate(() => {
+          const nav = document.getElementById("nav-documents")!.getBoundingClientRect();
+          const top = document.querySelector(".chrome-top")!.getBoundingClientRect();
+          return {
+            navBeforeTop: nav.right <= top.left - 7,
+            brandHidden: document.getElementById("nav-brand")!.offsetWidth <= 1,
+            titleIn: Math.round(document.getElementById("doc-title")!.getBoundingClientRect().width) > 30,
+          };
+        })
+      )
+      .toEqual({ navBeforeTop: true, brandHidden: true, titleIn: true });
     await a.page.setViewportSize({ width: 780, height: 760 });
     await a.page.mouse.move(200, 600);
     const rest = await atRest(a, 5);

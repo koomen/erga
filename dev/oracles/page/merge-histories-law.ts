@@ -326,24 +326,7 @@ const HELD: Record<string, Case> = {
       ],
     },
   },
-};
-
-const KNOWN: Record<string, Case & { wrong: string }> = {
-  // "<p>the then there</p>\n<p>these</p>\n<p>this that than thin tin</p>\n<p>ten tens</p>\n" + "<p>these</p>\n<p>this that than thin tin ten tens</p>\n" + "<p>these</p>\n<p>this that than thin B0 ten tens</p>\n"
-  "a-word-she-typed-off-the-network-where-both-joined-the-lines": {
-    path: "once",
-    history: {
-      lines: [3, 1, 5, 2],
-      pool: "alike",
-      shared: [
-        { t: "join", line: 2 },
-        { t: "unline", line: 3 },
-      ],
-      room: [],
-      back: [{ t: "change", line: 3, at: 4 }],
-    },
-    wrong: "lost back B0, back back tin",
-  },
+  // The pairing vote of the agreed text (merge.ts, agreedSlice; the review of rebaseOnce, 2026-12-10).
   // "<p>a</p>\n<p>b</p>\n<p>a b c a a</p>\n<p>b a b c</p>\n" + "<p>a</p>\n<p>b</p>\n<p>a b c a a b a b c</p>\n" + "<p>a</p>\n<p>b</p>\n<p>a b c a a B2 a b c</p>\n"
   "a-word-she-typed-off-the-network-where-she-joined-and-cut-the-lines-again": {
     path: "once",
@@ -358,7 +341,6 @@ const KNOWN: Record<string, Case & { wrong: string }> = {
         { t: "change", line: 2, at: 5 },
       ],
     },
-    wrong: "lost back B2",
   },
   // "<p>the then</p>\n<p>there</p>\n<p>these</p>\n<p>this</p>\n" + "<p>the S0 R0</p>\n<p>there</p>\n<p>these</p>\n<p>this</p>\n" + "<p>the S0 then</p>\n<p>there</p>\n<p>these</p>\n<p>this</p>\n"
   "a-word-that-both-have-and-the-base-has-not": {
@@ -370,7 +352,6 @@ const KNOWN: Record<string, Case & { wrong: string }> = {
       room: [{ t: "change", line: 0, at: 2 }],
       back: [],
     },
-    wrong: "twice shared S0",
   },
   // "<p>a b a</p>\n" + "<p>a R0 as0</p>\n" + "<p>a b as0</p>\n"
   "letters-that-both-have-at-a-words-end": {
@@ -382,7 +363,117 @@ const KNOWN: Record<string, Case & { wrong: string }> = {
       room: [{ t: "change", line: 3, at: 4 }],
       back: [],
     },
-    wrong: "twice shared s0",
+  },
+  // "<p>the</p>\n<p>then</p>\n" + "<p>the R0</p>\n" + "<p>then</p>\n"
+  "the-rooms-typed-word-beside-a-word-taken-out": {
+    path: "once",
+    history: {
+      lines: [1, 1],
+      pool: "alike",
+      shared: [],
+      room: [
+        { t: "change", line: 3, at: 5 },
+        { t: "join", line: 2 },
+      ],
+      back: [{ t: "unline", line: 2 }],
+    },
+  },
+  // "<p>one</p>\n" + "<p>R0 S0</p>\n" + "<p>S0 one</p>\n"
+  "a-word-that-both-put-in-before-a-word-that-the-room-changed": {
+    path: "once",
+    history: {
+      lines: [1],
+      pool: "apart",
+      shared: [{ t: "add", line: 0, at: 0 }],
+      room: [
+        { t: "add", line: 0, at: 0 },
+        { t: "drop", line: 4, at: 2 },
+      ],
+      back: [],
+    },
+  },
+  // "<p>one</p>\n<p>two</p>\n" + "<p>one two</p>\n" + "<p>two</p>\n"
+  "a-line-that-the-other-took-out-where-the-room-joined-it-to-the-next": {
+    path: "once",
+    history: {
+      lines: [1, 1],
+      pool: "apart",
+      shared: [],
+      room: [{ t: "join", line: 4 }],
+      back: [{ t: "unline", line: 4 }],
+    },
+  },
+  // "<p>one</p>\n" + "<p>S0</p>\n" + "<p>one S0</p>\n"
+  "a-word-that-the-room-took-out-before-a-word-that-both-put-in": {
+    path: "once",
+    history: {
+      lines: [1],
+      pool: "apart",
+      shared: [{ t: "add", line: 0, at: 5 }],
+      room: [{ t: "drop", line: 0, at: 2 }],
+      back: [],
+    },
+  },
+  // "<p>one two</p>\n" + "<p>R0 twos0</p>\n" + "<p>oneb0 twos0</p>\n"
+  "letters-that-both-typed-beside-a-word-that-the-room-changed-and-the-other-typed-on": {
+    path: "once",
+    history: {
+      lines: [2],
+      pool: "apart",
+      shared: [{ t: "letters", line: 3, at: 1 }],
+      room: [{ t: "change", line: 3, at: 0 }],
+      back: [{ t: "letters", line: 0, at: 2 }],
+    },
+  },
+  // "<p>the</p>\n<p>then there these this</p>\n<p>that than thin tin</p>\n" + "...<p>that than R0 tin</p>\n" + "...<p>than tin</p>\n"
+  "a-word-that-the-room-changed-between-two-that-the-other-took-out": {
+    path: "once",
+    history: {
+      lines: [1, 4, 4],
+      pool: "alike",
+      shared: [],
+      room: [{ t: "change", line: 2, at: 2 }],
+      back: [
+        { t: "drop", line: 2, at: 4 },
+        { t: "drop", line: 2, at: 4 },
+      ],
+    },
+  },
+};
+
+const KNOWN: Record<string, Case & { wrong: string }> = {
+  // "<p>one two three four five</p>\n<p>six seven</p>\n" + "<p>R0x R0y</p>\n<p>one two four five six seven</p>\n" + "<p>one four fiveb1 six seven</p>\n"
+  "a-word-she-took-out-comes-back-where-the-room-moved-the-words-to-the-next-line": {
+    path: "once",
+    history: {
+      lines: [5, 2],
+      pool: "apart",
+      shared: [
+        { t: "join", line: 0 },
+        { t: "drop", line: 2, at: 2 },
+      ],
+      room: [{ t: "line", line: 4, words: 1 }],
+      back: [
+        { t: "drop", line: 4, at: 1 },
+        { t: "letters", line: 3, at: 2 },
+      ],
+    },
+    wrong: "back back two",
+  },
+  // "<p>the then there</p>\n<p>these</p>\n<p>this that than thin tin</p>\n<p>ten tens</p>\n" + "<p>these</p>\n<p>this that than thin tin ten tens</p>\n" + "<p>these</p>\n<p>this that than thin B0 ten tens</p>\n"
+  "a-word-she-typed-off-the-network-where-both-joined-the-lines": {
+    path: "once",
+    history: {
+      lines: [3, 1, 5, 2],
+      pool: "alike",
+      shared: [
+        { t: "join", line: 2 },
+        { t: "unline", line: 3 },
+      ],
+      room: [],
+      back: [{ t: "change", line: 3, at: 4 }],
+    },
+    wrong: "lost back B0, back back tin",
   },
   // "<p>a</p>\n<p>b</p>\n<p>a</p>\n<p>b</p>\n" + "<p>a</p>\n<p>b</p>\n<p>S0 b</p>\n" + "<p>a</p>\n<p>b</p>\n<p>S0</p>\n<p>b</p>\n"
   "a-word-that-both-have-beside-a-line-that-the-room-joined": {
@@ -434,21 +525,6 @@ const KNOWN: Record<string, Case & { wrong: string }> = {
       back: [{ t: "join", line: 0 }],
     },
     wrong: "back room two",
-  },
-  // "<p>the</p>\n<p>then</p>\n" + "<p>the R0</p>\n" + "<p>then</p>\n"
-  "the-rooms-typed-word-beside-a-word-taken-out": {
-    path: "once",
-    history: {
-      lines: [1, 1],
-      pool: "alike",
-      shared: [],
-      room: [
-        { t: "change", line: 3, at: 5 },
-        { t: "join", line: 2 },
-      ],
-      back: [{ t: "unline", line: 2 }],
-    },
-    wrong: "lost room R0, back back the, stranger R0n",
   },
   // "<p>the</p>\n<p>then there these this</p>\n<p>that than thin tin</p>\n" + "<p>the</p>\n<p>then there these this</p>\n<p>that than R0 tin</p>\n" + "<p>the</p>\n<p>then there these this</p>\n<p>than tin</p>\n"
   "her-typed-word-in-a-line-where-the-agent-took-two-words-out": {
@@ -511,6 +587,57 @@ const KNOWN: Record<string, Case & { wrong: string }> = {
 
 const p = (...lines: string[]) => lines.map((l) => `<p>${l}</p>\n`).join("");
 const TEXTS: Record<string, { base: string; room: string; back: string; want?: string; keeps?: string[]; html?: true; path?: Path }> = {
+  // The pairing vote's parts (document/model/agreed.ts), each a case that fails without it. A word of the one is not the
+  // other's typed on where the two are two words of the base:
+  "a-word-of-the-base-that-she-typed-after-is-not-the-rooms-other-word": {
+    base: p("the then"),
+    room: p("the", "then"),
+    back: p("the B0"),
+    want: p("the", "B0"),
+  },
+  // a word of the base that one text alone has is in it one time:
+  "letters-that-each-typed-on-a-word-that-she-took-the-word-before-out-of": {
+    base: p("one two three four five"),
+    room: p("one twor0 three four five"),
+    back: p("twob1 three four five"),
+    want: p("twob1r0 three four five"),
+  },
+  // the words of the base that one text alone has go in in the base's order:
+  "a-word-that-she-took-out-after-a-word-that-the-room-changed": {
+    base: p("the then"),
+    room: p("R0 then"),
+    back: p("the"),
+    want: p("R0"),
+  },
+  // a word typed on is the nearest word taken out there, the longest:
+  "letters-she-typed-on-a-word-after-a-word-that-both-put-in": {
+    base: p("the then there"),
+    room: p("S0 then"),
+    back: p("S0 thenb0"),
+    want: p("S0 thenb0"),
+  },
+  // no vote where the room has no word of the base there, nor one of hers:
+  "a-word-that-the-room-changed-where-both-put-a-line-in-before-it": {
+    base: p("the", "then", "there", "these"),
+    room: p("S0x S0y", "R0", "there", "these"),
+    back: p("S0x S0y", "the", "there", "these"),
+    want: p("S0x S0y", "R0", "there", "these"),
+  },
+  // The pairing vote (merge.ts, agreedSlice): a word of the base is not one with letters taken out ("tin" is not "thin").
+  // And no vote where the room moved all the line's words to the next: her letters stay. The text as main merges it
+  // (KNOWN has what is wrong in it, "two" back where she took it out); with the vote, "b1" was lost.
+  "letters-she-typed-where-the-room-moved-the-words-to-the-next-line": {
+    base: p("one two three four five", "six seven"),
+    room: p("R0x R0y", "one two four five six seven"),
+    back: p("one four fiveb1 six seven"),
+    want: "<p>R0x R0yb1 six seven</p>\n<p>one two four five </p>\n",
+  },
+  "a-word-of-another-line-is-not-a-word-of-the-base-with-a-letter-taken-out": {
+    base: p("the then there these", "this that", "than thin", "tin ten"),
+    room: p("R0x", "the then there these this that", "tin ten"),
+    back: p("theb0 then there these this that", "tin", "ten"),
+    keeps: ["tin"],
+  },
   // Both have the two paragraphs joined (she pressed Backspace at the second one's start; the room stored it and lost
   // its history), and the base has not. Off the network she typed one word more.
   // She typed a word after the paragraph's last word; the page (an agent's write, a page that comes back, a file)
@@ -751,7 +878,7 @@ const TEXTS: Record<string, { base: string; room: string; back: string; want?: s
  * gets wrong today. One that it gets right goes out of the list; one that it gets wrong goes in only with the reason.
  */
 const WRONG = new Set(
-  "5o 5w 6o 6w 6f 9w 11o 11w 18o 18w 19o 19w 21f 30o 30w 33w 36o 36w 37o 37w 40o 40w 49o 49w 52o 52w 54o 58o 58w 67o 67w 68o 68w 68f 74o 74w 76o 76w 80o 80w 81o 81w 86o 86w 87o 87w 89o 89w 92o 92w 92f 96w 98o 98w 101w 104o 104w 106w 110o 110w 112o 112w 115o 115w 117o 117w 123o 123w 125o 125w 126o 127o 127w 129o 129w 133o 133w 134o 139w 141o 141w 145o 145w 146w 151o 151w 157w 158o 158w 159o 161o 161w 162o 162w 166o 166w 170o 170w 173w 179o 180o 180w 183o 183w 185o 185w 187w 187f 188o 188w 190o 190w 192o 192w 196o 199o 199w 208o 208w 211o 211w 211f 212o 212w 223w 223f 225o 225w 226o 226w 227w 230o 230w 237o 237w 246w 250o 250w 252o 252w 254o 254w 263o 263w 264o 264w 264f 265w 269o 269w 275o 275w 276w 287o 287w 288w 292o 292w 293o 293w 296o 296w 298o 298w 302o 302w 302f 308o 313o 313w 314o 314w 317o 322w 325o 325w 325f 327o 327w 333o 335o 335w 336o 336w 341o 341w 346o 346w 351o 351w 351f 354o 354w 360o 360w 362o 362w 365o 365w 370w 374w 378o 378w 382o 382w 383o 383w 386o 386w 386f 390o 390w 392o 392w 394o 394w 397w 409o 409w 415o 415w 417o 417w 417f 423o 423w 424o 424w 425o 425w 426o 426w 431o 431w 432o 432w 439o 439w 439f 445w 448w 450o 450w 453w 455o 455w 466o 466w 470w 475o 475w 476o 476w 476f 478o 478w 478f 479o 479w 479f 480o 480w 485o 485w 486o 486w 496o 496w 496f 497o 497w 500o 500w 506o 506w 507w 517w 524o 525o 525w 529w 531o 531w 537o 537w 538o 538w 540o 540w 541o 541w 542o 542w 554w 558o 561o 561w 561f 562o 563o 563w 565o 565w 565f 568o 572o 572w 572f 577o 577w 578o 578w 579o 582o 582w 586o 586w 586f 589o 591o 591w 591f 602o 607w 608o 608w 620o 620w 621o 621w 624o 624w 626o 626w 631o 632w 639o 639w 647o 647w 648w 651w 653o 653w 660o 660w 661o 661w 664o 667o 670w 672o 672w 675o 675w 679o 679w 681o 681w 682o 682w 690o 690w 691o 692w 699o 699w 712o 712w 712f 723o 723w 726o 726w 730o 732o 733o 733w 735o 739o 739w 743o 743w 745o 745w 747o 747w 751o 751w 751f 756o 756w 757o 757w 757f 766o 768o 768w 769o 773o 773w 774o 774w 777o 777w 777f 779o 779w 780o 780w 781o 781w 783o 783w 790o 790w 792o 792w 794o 794w 796o 796w 800w 806o 807o 807w 808o 808w 808f 812w 818o 818w 820o 820w 820f 823w 825f 826o 826w 827o 827w 834o 834w 834f 842w 845o 845w 845f 848o 850o 850w 852o 852w 852f 857o 857w 858o 858w 858f 862o 862w 862f 863o 863w 864o 864w 866o 866w 868o 868w 869o 869w 880o 882o 883w 884o 884w 885o 885w 892w 894o 894w 898o 898w 903o 903w 904o 904w 907w 913w 915o 925o 925w 926o 926w 926f 931o 931w 932w 936o 954o 957w 960o 960w 970o 974o 974w 974f 976o 976w 981o 981w 982o 982w 983o 985o 985w 986w 991w 995o 995w".split(
+  "5o 6o 6w 6f 9w 11w 18o 18w 19o 19w 21f 30o 30w 33w 36o 36w 37o 37w 40w 49o 49w 52o 52w 54o 58o 58w 67o 67w 68o 68w 68f 74w 76o 76w 80o 80w 81w 86o 86w 87o 87w 89o 89w 92o 92w 92f 96w 98o 98w 101w 104o 104w 106w 110w 112w 115w 117w 123o 123w 125o 125w 127w 129o 129w 133o 133w 134o 139w 141o 145o 145w 146w 151o 151w 157w 158o 158w 161o 161w 162o 162w 166o 166w 170o 170w 173w 179o 180o 180w 183w 185o 185w 187w 187f 188o 188w 190o 190w 192o 192w 196o 199w 208o 208w 211o 211w 211f 212o 212w 223w 223f 225o 225w 226o 226w 227w 230o 230w 237o 237w 246w 250w 252o 252w 254o 254w 263w 264o 264w 264f 265w 269o 269w 275o 275w 276w 287o 287w 292w 293o 293w 296o 296w 298o 298w 302o 302w 302f 308o 313w 314o 314w 317o 322w 325o 325w 325f 327o 327w 335o 335w 336o 336w 341o 341w 346o 346w 351o 351w 351f 354w 360o 360w 362o 362w 365o 365w 370w 374w 378o 378w 382o 382w 383o 383w 386o 386w 386f 390o 390w 392w 394o 394w 397w 409o 409w 415o 415w 417o 417w 417f 423o 423w 424o 424w 425o 425w 426o 426w 431o 431w 432w 439o 439w 439f 445w 448w 450o 450w 453w 455o 455w 466o 466w 470w 475w 476o 476w 476f 478o 478w 478f 479o 479w 479f 480o 480w 485o 485w 486o 486w 496o 496w 496f 497w 500o 500w 506o 506w 507w 517w 524o 525w 529w 531w 537o 537w 538o 538w 540w 541o 541w 542w 554w 558o 561o 561w 561f 562o 563o 563w 565o 565w 565f 572o 572w 572f 577o 577w 578o 578w 579o 582o 582w 586w 586f 591o 591w 591f 602o 607w 608o 608w 620o 621o 621w 624w 626o 626w 631o 632w 639o 639w 647o 647w 648w 651w 653w 660o 660w 661o 664o 667o 670w 672o 672w 675w 679o 679w 681o 681w 682o 690o 690w 692w 699o 699w 712o 712w 712f 723o 723w 726o 726w 732o 733o 733w 739o 739w 743o 743w 745w 747o 747w 751o 751w 751f 756o 756w 757o 757w 757f 766o 768o 768w 769o 773o 773w 774w 777o 777w 777f 779o 779w 780o 780w 781o 781w 783o 783w 790o 790w 792w 794o 794w 796o 796w 800w 806o 807o 807w 808o 808w 808f 812w 818o 818w 820o 820w 820f 823w 825f 826w 827o 827w 834o 834w 834f 842w 845o 845w 845f 850w 852o 852w 852f 857w 858o 858w 858f 862o 862w 862f 863w 864w 866o 866w 868w 869o 869w 880o 882o 883w 884w 885o 885w 892w 894o 894w 898o 898w 903o 903w 904o 904w 907w 913w 915o 925o 925w 926o 926w 926f 931w 932w 954o 957w 960o 960w 974o 974w 974f 976o 976w 981o 981w 982o 982w 983o 985o 985w 986w 991w 995o 995w".split(
     " "
   )
 );

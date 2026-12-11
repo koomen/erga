@@ -8,7 +8,7 @@ import { asset, assetScripts } from "./assets.ts";
 import { appPage, ICON, link, withEdit } from "./chrome.ts";
 import { homeButton, pageBars } from "./bars.ts";
 import { esc } from "../../shared/html.ts";
-import { newDocButton, PLUS } from "./templates.ts";
+import { NEW_DOC_STYLE, newDocButton, newDocMenu, PLUS } from "./templates.ts";
 import { scratchMakeTip } from "./scratch.ts";
 import { inlineScript, inlineStyle } from "./inline.ts";
 import { plural, timeAgo } from "../../shared/time.ts";
@@ -245,7 +245,7 @@ export function documentsPage(
   return appPage(
     title,
     inlineStyle("documents") + inlineStyle("scratch"),
-    `${pageBars(session, trail, { documents: homeButton(link(HOME_ADDRESS, session)) })}<main>
+    `${pageBars(session, trail, { documents: homeButton(link(HOME_ADDRESS, session)) })}${NEW_DOC_STYLE}${newDocMenu((path) => link(path, session))}${inlineScript("new-doc")}<main>
   <header>
     <div><div class="heading"><h1>${title}</h1>${others.map(([to, label]) => `<a class="other-list" href="${esc(link(to, session))}">${label}</a>`).join("")}</div><p class="sub" id="documents-count"${docs.length ? "" : " hidden"}>${count}</p></div>
     <div class="make">

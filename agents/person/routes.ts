@@ -14,6 +14,7 @@ import { HttpApiBuilder } from "effect/http-api";
 import { AgentApi, AGENT_SIGN_IN, routeFor, STREAM, type RouteRow } from "../../contracts/http/index.ts";
 import { apiHandler, call, ctx, fromWeb, json, toWeb, type Route } from "../../server/http.ts";
 import type { Platform } from "../../server/platform.ts";
+import { agentServiceConnect } from "../../shared/agent-service.ts";
 import { docOf } from "./sessions.ts";
 import { CHECK_MODEL, runCheck } from "./voice.ts";
 import { keyFor, MODELS } from "../models.ts";
@@ -56,11 +57,12 @@ const agentGroup = HttpApiBuilder.group(AgentApi, "panel", (h) =>
           const cfg = a.platform.directory?.config;
           const mode = cfg ? await cfg.get("embedded_agent", { fresh }) : "builtin";
           if (cfg && mode == "service") {
-            const [kind, url, name, logo] = await Promise.all([
+            const [kind, url, name, logo, connect] = await Promise.all([
               cfg.get("agent_service_kind", { fresh }),
               cfg.get("agent_service_url", { fresh }),
               cfg.get("agent_service_name", { fresh }),
               cfg.get("agent_service_logo", { fresh }),
+              cfg.get("agent_service_connect", { fresh }),
             ]);
             if (!url)
               return {
@@ -70,7 +72,13 @@ const agentGroup = HttpApiBuilder.group(AgentApi, "panel", (h) =>
               };
             return {
               enabled: true as const,
-              service: { kind, url, name: name || "Agent service" },
+              service: {
+                kind,
+                url,
+                name: name || "Agent service",
+                emails: await a.platform.directory.identities.emailsOf(a.me.login),
+                connect: agentServiceConnect(url, connect),
+              },
               ...(logo ? { logo } : {}),
             };
           }
@@ -217,7 +225,7 @@ export const ROUTES: readonly RouteRow<(a: Asked) => Route>[] = [
     method: "GET",
     path: "/api/agent/voice",
     // Voice Mode on Google (./voice.ts): a WebSocket that the server joins to its own to Google, with the Google key
-    // that runs Gemini 4 Hydrogen for this person. The page never has the key.
+    // that runs Gemini Flash-Lite for this person. The page never has the key.
     run: (a) =>
       Effect.gen(function* () {
         if (a.request.headers.get("upgrade")?.toLowerCase() != "websocket")

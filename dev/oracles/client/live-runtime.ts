@@ -13,7 +13,7 @@
 // back while a newer one was down (said).
 // Imported by dev/oracles/client/machines-laws.ts.
 //
-// Survivors: 512 of the 566 faults that gaps.ts plants in client/live/live.ts are caught.
+// Survivors: 626 of the 707 faults that gaps.ts plants in client/live/live.ts are caught (88.5%, 2026-12-11).
 //   - text joined with `+` (6): the tool's fault changes only a sum of numbers, so these run as written.
 //   - `return false`, `return {}` and `return 0` as undefined (3): the caller asks only whether it is true, spreads
 //     it (nothing adds nothing), or does not read it.
@@ -26,11 +26,15 @@
 //     and a second touch sets the same mark.
 //   - the two guards of inUse (2): no address gives a path outside /_erga/, and such a path is in the list but
 //     never looked up: the server names only files under /_erga/.
-//   - `>=` of MISS_MS as `>` (1): the ask MISS_MS after a miss answers a moment after its timer, so its answer is
+//   - `>=` of MISS_MS as `>` (2): the ask MISS_MS after a miss answers a moment after its timer, so its answer is
 //     always more than MISS_MS after the miss.
+//   - the refetch's `cache: "reload"` and `credentials: "omit"` (2): the histories' fetch does not read its options;
+//     the browser's does (tests/e2e/shell/release.e2e.ts, Pete's chunk).
+//   - the misses' guard `changed.every(style.css only) &&`, dropped or its `==` swapped (2): with any other change
+//     the page reloads for the release anyway, the same reload.
 //   - the names of the reasons "later" (2), "loaded" (2), "shown" and "every minute" (6): only "a request failed" and
 //     "reconnected" change a check, and a check for "loaded" runs before the page knows any release.
-//   - the console line's words (2): the oracle does not read the console.
+//   - the console lines' words (3): the oracle does not read the console.
 //   - `version ?? null` (1): undefined is "not known yet" too.
 //   - `|| "[]"` (2): JSON.parse of "" throws, and the catch leaves the empty list.
 //   - loopDelay with no reload before (1): the result is not a number, and a timer set for that fires at once, as

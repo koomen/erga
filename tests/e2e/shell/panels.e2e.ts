@@ -112,7 +112,8 @@ journey("the panels and the bars over a page", () => {
         navRight: nav.right, topLeft: top.left,
         titleWidth: Math.round(title.width),
         titleIn: title.right <= nav.right + 0.5 && title.left >= nav.left - 0.5,
-        brandHidden: getComputedStyle(brand).display == "none",
+        // (Out of sight, not out of a screen reader's trail: client/common/quick.ts.)
+        brandHidden: brand.offsetWidth <= 1,
       };
     })()`);
 
@@ -366,21 +367,34 @@ journey("the panels and the bars over a page", () => {
   test("a column page is only magnified: a pinch rests with nothing on the screen changing; at 50% the page reaches the window's bottom; at 200% the wheel brings its last line into sight", async () => {
     /** The page's window: its size, and where it is scrolled to. */
     const own = () => ed.frame<number[]>("[innerWidth, innerHeight, scrollY]");
+    // (Scrolled part of the way down, once the last test's zoom back to 100% has taken the page back to its end.)
+    await soon(async () => (await own())[2]).toBe(await ed.frame<number>("document.documentElement.scrollHeight - innerHeight"));
+    await ed.frame("(scrollTo(0, 102), 0)");
     const was = await own();
-    // A trackpad's pinch on the lede, a swipe, a key, a pinch out: each time the input stops, nothing changes on the
-    // screen (the stillness law: tests/e2e/viewer/frames.ts).
+    /** Where the lede is drawn, down the tab. */
+    const lede = async () =>
+      Math.round((await ed.frameAt()).y + (await ed.frame<number>(`${F}.querySelector("p.lede").getBoundingClientRect().top`)));
+    const ledeWas = await lede();
+    // A trackpad's pinches on the lede: each time the input stops, nothing changes on the screen (the stillness law:
+    // tests/e2e/viewer/frames.ts).
     const p = await pointOn("p.lede", 0.25);
     await pointerOnPage(page, p.x, p.y);
-    for (const history of [
-      [{ pinch: -3.5, at: p }],
-      [{ swipe: { x: 60, y: 0 }, at: p }, { key: "Equal" }],
-      [{ pinch: 3.5, steps: 3, at: p }],
-    ] satisfies Input[][])
+    // 100% sticks: a pinch of 3.5% stays at exactly 100%; pinches through it, down and back up, go on smoothly.
+    for (const [history, side] of [
+      [[{ pinch: -3.5, steps: 1, at: p }], 0],
+      [[{ pinch: 3.5, at: p }], -1],
+      [[{ pinch: -3.5, steps: 9, at: p }], 1],
+    ] satisfies [Input[], number][]) {
       expect(await stillAfter(page, history), JSON.stringify(history)).toEqual({ pixels: 0, places: [] });
+      expect(Math.sign((await scale()) - 1), JSON.stringify(history)).toBe(side);
+      // Above 100%, never laid out again: the page's window is as it was, also after a pinch below 100% (where it is
+      // taller: see 50%, below), so the text is where it was.
+      if (side >= 0) expect(await own(), "the page's window").toEqual(was);
+    }
     await soon(() => ed.eval<string>(`document.getElementById("zoom-said").textContent`)).toMatch(/^Zoom \d+%$/);
-    expect(await own(), "the page's window").toEqual(was);
-    // At 50%, the page's picture goes down to the window's bottom: nothing below it is cut off.
     await ed.press("ControlOrMeta+Digit0");
+    await soon(lede).toBe(ledeWas);
+    // At 50%, the page's picture goes down to the window's bottom: nothing below it is cut off.
     for (let i = 0; i < 5; i++) await ed.press("ControlOrMeta+Minus");
     await soon(zoomAction).toBe("50%");
     await soon(() =>
@@ -501,16 +515,9 @@ journey("the panels and the bars over a page", () => {
   });
 
   test("phone: quick actions open by default, Erga logo hidden for wider title; avatar toggles only account menu; page tap closes cards only", async () => {
-    const allActions = expect.arrayContaining([
-      "btn-new",
-      "btn-full",
-      "btn-settings",
-      "btn-edit",
-      "btn-agent-share",
-      "btn-documents",
-      "me",
-    ]);
+    const allActions = expect.arrayContaining(["btn-full", "btn-settings", "btn-edit", "btn-agent-share", "btn-documents", "me"]);
     await soon(async () => (await look()).shown).toEqual(allActions);
+    expect((await look()).shown).not.toContain("btn-new");
     await soon(async () => {
       const l = await look();
       return {

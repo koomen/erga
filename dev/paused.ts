@@ -9,7 +9,8 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const DIR = join(tmpdir(), "erga-paused");
+// (The machine's temp folder, also in a unit test, which has one of its own: tests/helpers/no-real-erga.ts.)
+const DIR = join(process.env.ERGA_GATE_TMPDIR ?? tmpdir(), "erga-paused");
 
 /** Marks a PID as paused now by `by` (a gate). */
 export function markPaused(pid: number, by: string, at = Date.now(), dir = DIR): void {

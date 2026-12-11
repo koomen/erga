@@ -30,9 +30,10 @@ export function subCrumb(path: string, name: string): string | null {
 
 export function mountNav(iconBase?: string): void {
   const meta = (name: string) => document.querySelector<HTMLMetaElement>('meta[name="' + name + '"]');
-  // The last crumb (server/pages/bars.ts, SUB_CRUMB): the page shown, when it isn't the document's own, by the name its
+  // The last crumb (server/pages/bars.ts, subCrumb): the page shown, when it isn't the document's own, by the name its
   // head says (erga-head). Until the head of a page just opened says it, the crumb stays as it was: the frame still
-  // shows the last page until then.
+  // shows the last page until then. The document's pages open from the last crumb (client/viewer/tree.ts): on another
+  // of its pages, the document's crumb is a link to its own page, and its caret goes.
   const nav = document.querySelector<HTMLElement>(".erga-crumbs"),
     sub = nav?.querySelector<HTMLElement>(".erga-sub"),
     subSep = nav?.querySelector<HTMLElement>(".erga-sub-sep");
@@ -42,22 +43,30 @@ export function mountNav(iconBase?: string): void {
     sub.hidden = subSep.hidden = label == null;
     nav.classList.toggle("erga-in-page", label != null);
     // (The document's own crumb is where you are only on its own page.)
-    for (const here of nav.querySelectorAll(".erga-here:not(.erga-sub)"))
+    for (const here of nav.querySelectorAll(".erga-here:not(.erga-sub), #doc-title")) {
       if (label == null) here.setAttribute("aria-current", "page");
       else here.removeAttribute("aria-current");
+      if (!here.matches(".erga-tree-btn, #doc-title")) continue;
+      if (label == null) here.removeAttribute("role");
+      else here.setAttribute("role", "link");
+      here.setAttribute("aria-label", here.textContent + (label == null ? ": its pages" : ""));
+      // (The editor's title says it itself: client/shell/naming.ts.)
+      if (here.id) continue;
+      if (label == null) here.setAttribute("aria-expanded", "false");
+      else here.removeAttribute("aria-expanded");
+    }
     if (label == null) return;
     sub.firstElementChild!.textContent = label;
+    if (sub.matches(".erga-tree-btn")) sub.setAttribute("aria-label", `${label}: the document's pages`);
     sub.toggleAttribute("data-long", label.length > 6);
   };
-  // The document's title, on another of its pages, goes to its own page (its caret still opens its pages: tree.ts); the
-  // editor's title does the same (client/shell/naming.ts). A press on the caret, or the keyboard's, is the caret's.
+  // The document's title, on another of its pages, goes to its own page; the editor's title does the same
+  // (client/shell/naming.ts).
   nav?.addEventListener(
     "click",
     (e) => {
       const title = (e.target as Element).closest?.(".erga-here:not(.erga-sub)");
       if (!title || !nav.classList.contains("erga-in-page") || document.body.classList.contains("erga-editing")) return;
-      const caret = title.querySelector(".erga-caret");
-      if (caret && (e.detail == 0 || e.clientX >= caret.getBoundingClientRect().left)) return;
       e.preventDefault();
       e.stopPropagation();
       location.assign(meta("erga-address")!.content + location.search);
@@ -128,11 +137,6 @@ export function mountNav(iconBase?: string): void {
       }
       case "erga-hello":
         tellAddress();
-        return;
-      // The pointer is on the page: off the breadcrumbs (client/inline/crumbs.ts), which the browser doesn't always tell
-      // (the page is another site's process).
-      case "erga-pointer":
-        nav?.classList.remove("erga-over");
         return;
       // (What the person does in the page holds a release as the editor's does: activityDoes, client/live/live.ts.)
       case "erga-activity":

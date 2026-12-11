@@ -773,7 +773,7 @@ journey("the Erga domain", () => {
       p.evaluate(() => {
         const r = document.querySelector("erga-controls")?.shadowRoot;
         return {
-          clone: r?.querySelector(".erga-new-clone")?.getAttribute("href") ?? null,
+          clone: r?.querySelector(".erga-view-buttons .erga-clone-button")?.getAttribute("href") ?? null,
           edit: r?.querySelector(".erga-edit-button")?.getAttribute("href") ?? null,
           account: (r?.querySelector(".erga-account") as HTMLElement | null)?.dataset.ergaAccount ?? null,
           inBody: !!document.body.querySelector("erga-controls"),
@@ -797,7 +797,7 @@ journey("the Erga domain", () => {
     const ada = await (await get(main, "/_home?user=Ada")).text();
     expect(frameOf(ada)).toBe(id);
     expect(ada).not.toContain("erga-edit-button");
-    expect(ada).toContain("erga-new-clone");
+    expect(ada).toContain("erga-clone-button");
     // Edit is for an admin (the dev server's own person).
     expect(await (await get(main, "/_home")).text()).toContain('erga-edit-button"');
     const made = await get(main, `/new?from=${id}&user=Ada`);

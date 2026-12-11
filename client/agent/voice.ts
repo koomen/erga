@@ -247,6 +247,7 @@ export function mountVoice(o: VoiceOptions): VoiceControl {
         return;
       }
       if (m.ready) {
+        dispatch({ t: "g-answered" });
         try {
           await openMic();
         } catch (err) {
@@ -264,7 +265,7 @@ export function mountVoice(o: VoiceOptions): VoiceControl {
       } else if (typeof m.off == "string") off(m.off, !!m.error);
       else if (typeof m.text == "string") dispatch({ t: "g-text", text: m.text, final: !!m.final });
       else if (typeof m.seq == "number")
-        dispatch(m.verdict ? { t: "verdict", seq: m.seq, verdict: m.verdict } : { t: "check-failed", seq: m.seq, error: String(m.error) });
+        dispatch(m.verdict ? { t: "verdict", seq: m.seq, verdict: m.verdict } : { t: "check-failed", seq: m.seq });
       else if (typeof m.error == "string") o.hint(m.error, true, true);
     };
     s.onclose = () => {
@@ -296,6 +297,7 @@ export function mountVoice(o: VoiceOptions): VoiceControl {
   function startRec() {
     if (state.engine == "google") return startGoogle();
     stopRec();
+    closeSocket();
     const Ctor = speechCtor();
     if (!Ctor) {
       dispatch({ t: "rec-error", code: "service-not-allowed" });

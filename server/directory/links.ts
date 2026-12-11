@@ -10,6 +10,7 @@
 
 import { randomToken, sha256Hex } from "../../shared/bytes.ts";
 import { KeyBox } from "./api-keys.ts";
+import type { Role } from "../../document/model/access.ts";
 import { ANYONE, LINK, type Sql, type Statement } from "./model.ts";
 import { NotAllowed } from "./users.ts";
 
@@ -114,9 +115,16 @@ export class Links {
     return r ? { doc: r.doc_id, hash } : null;
   }
 
-  /** Whether `held` is its document's link now. */
-  async live(held: LinkHeld): Promise<boolean> {
-    return (await this.sql.all("SELECT 1 FROM share_links WHERE doc_id = ?1 AND hash = ?2", held.doc, held.hash)).length > 0;
+  /** The role that `held` gives whoever holds it, if it is its document's link now (the permission under LINK); else null. */
+  async live(held: LinkHeld): Promise<Role | null> {
+    const [r] = await this.sql.all<{ role: Role }>(
+      `SELECT p.role FROM share_links l JOIN permissions p ON p.doc_id = l.doc_id AND p.login = ?3
+       WHERE l.doc_id = ?1 AND l.hash = ?2`,
+      held.doc,
+      held.hash,
+      LINK
+    );
+    return r?.role ?? null;
   }
 
   /**

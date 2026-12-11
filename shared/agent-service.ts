@@ -26,6 +26,25 @@ export function validAgentServiceUrl(raw: string): { value: string } | { problem
   return { value: s };
 }
 
+/**
+ * Validates the service's connect address: its page that signs a person in and gives the service its access to
+ * their documents here ("https://host/path", or http://localhost / http://127.0.0.1 for local testing), or "" for none.
+ */
+export function validAgentServiceConnect(raw: string): { value: string } | { problem: string } {
+  const s = raw.trim();
+  if (!s) return { value: "" };
+  if (s.length > 300) return { problem: "must be at most 300 characters" };
+  const url = URL.canParse(s) ? new URL(s) : null;
+  const loopback = url?.protocol == "http:" && (url.hostname == "localhost" || url.hostname == "127.0.0.1");
+  if (!url || (url.protocol != "https:" && !loopback) || url.username || url.password)
+    return { problem: "must be a page's address: https://host/path (or http://localhost / http://127.0.0.1)" };
+  return { value: s };
+}
+
+/** The connect address that the pane gets: `connect` when it is a page of the service at `url`, else none (""). */
+export const agentServiceConnect = (url: string, connect: string): string =>
+  URL.canParse(connect) && new URL(connect).origin == url ? connect : "";
+
 /** Validates an external agent service display name (trimmed, <= 60 chars, no control characters). */
 export function validAgentServiceName(raw: string): { value: string } | { problem: string } {
   const s = raw.trim();

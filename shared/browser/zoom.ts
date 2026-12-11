@@ -34,10 +34,23 @@ export const MIN_ZOOM = 0.5,
   MAX_ZOOM = 2;
 /** The browser's own steps, for the keys and the mouse wheel. */
 const STEPS = [0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
-/** A pinch that rests this close to 100% is 100%. */
-const SNAP = 0.04;
-
 export const clampZoom = (z: number) => (Number.isFinite(z) ? Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, z)) : 1);
+
+/**
+ * A pinch sticks at 100%: its level holds at exactly 1 while the fingers spread or close 10% in all (5% each way,
+ * in the log of their ratio), then goes on from 1, smoothly. 10%: more than a pinch's jitter as the fingers lift
+ * (2-3%), so a pinch that ends near 100% rests at 100%; less than a slow pinch's tenth of a second, so it never
+ * feels stuck. The pinch keeps its own measure (`raw`: the log of the fingers' ratio, with the detent in it).
+ */
+export const DETENT = Math.log(1.1) / 2;
+export const detentLevel = (raw: number) => clampZoom(Math.exp(Math.sign(raw) * Math.max(0, Math.abs(raw) - DETENT)));
+export const detentRaw = (level: number) => {
+  const u = Math.log(clampZoom(level));
+  return u == 0 ? 0 : u + Math.sign(u) * DETENT;
+};
+/** A pinch's measure after `by` more, from `s`: it stops at the levels' ends, so a pinch back turns at once. */
+const pinchRaw = (s: Zoom, by: number) =>
+  Math.min(detentRaw(MAX_ZOOM), Math.max(detentRaw(MIN_ZOOM), (s.phase == "pinching" ? s.raw : detentRaw(s.level)) + Math.log(by)));
 
 /** The next step in (1) or out (-1) from `z`, which may be between steps (after a pinch). */
 export function stepZoom(z: number, dir: 1 | -1): number {
@@ -136,7 +149,7 @@ export type Lay = { w: number; h: number };
  */
 export type Zoom =
   | { phase: "still"; keep: Keep; band: Band | null; level: number; x: number; y: number }
-  | { phase: "pinching"; keep: Keep; band: Band | null; level: number; lay: number; x: number; y: number; at: Point };
+  | { phase: "pinching"; keep: Keep; band: Band | null; level: number; lay: number; raw: number; x: number; y: number; at: Point };
 
 export type ZoomEvent =
   /** A zoom, around the point `at` of the page's place (null: its middle), which is `w` by `h` px. */
@@ -226,9 +239,10 @@ function columnStep(s: Zoom, e: Exclude<ZoomEvent, { type: "keep" }>): { state: 
   });
   switch (e.type) {
     case "zoom": {
-      const level = applyZoom(s.level, e.by),
-        step = "step" in e.by;
-      if (level == s.level && (!step || s.phase == "still")) return none;
+      const step = "step" in e.by,
+        raw = "by" in e.by ? pinchRaw(s, e.by.by) : 0,
+        level = "by" in e.by ? detentLevel(raw) : applyZoom(s.level, e.by);
+      if (step ? level == s.level && s.phase == "still" : s.phase == "pinching" && raw == s.raw) return none;
       const w = num(e.w),
         h = num(e.h),
         // (A key keeps the line at the window's top where it is, as a page at its top keeps its top.)
@@ -236,7 +250,7 @@ function columnStep(s: Zoom, e: Exclude<ZoomEvent, { type: "keep" }>): { state: 
         k = level / s.level,
         next = at(level, p.x - (p.x - s.x) * k, p.y - (p.y - s.y) * k, w, h);
       if (step) return { state: { phase: "still", ...next }, effects: ["draw", "save", "say"] };
-      return { state: { phase: "pinching", ...next, lay: 1, at: p }, effects: ["draw", "wait"] };
+      return { state: { phase: "pinching", ...next, lay: 1, raw, at: p }, effects: ["draw", "wait"] };
     }
     case "to": {
       const level = clampZoom(e.level),
@@ -261,12 +275,8 @@ function columnStep(s: Zoom, e: Exclude<ZoomEvent, { type: "keep" }>): { state: 
         : { state: { phase: "still", keep: s.keep, band, level: 1, x: 0, y: 0 }, effects: ["draw", "save", "say"] };
     case "rest": {
       if (s.phase != "pinching") return none;
-      // (Where it is: nothing moves at rest, but near 100%, which is 100%.)
-      const one = Math.abs(s.level - 1) < SNAP;
-      return {
-        state: { phase: "still", keep: s.keep, band, level: one ? 1 : s.level, x: one ? 0 : s.x, y: one ? 0 : s.y },
-        effects: ["draw", "save"],
-      };
+      // (Where it is: nothing moves at rest. Near 100% it is 100% already: the detent.)
+      return { state: { phase: "still", keep: s.keep, band, level: s.level, x: s.x, y: s.y }, effects: ["draw", "save"] };
     }
   }
 }
@@ -276,9 +286,10 @@ export function zoomStep(s: Zoom, e: ZoomEvent): { state: Zoom; effects: ZoomEff
   if (s.keep == "column" && s.band && e.type != "keep") return columnStep(s, e);
   switch (e.type) {
     case "zoom": {
-      const level = applyZoom(s.level, e.by),
-        step = "step" in e.by;
-      if (level == s.level && (!step || s.phase == "still")) return none;
+      const step = "step" in e.by,
+        raw = "by" in e.by ? pinchRaw(s, e.by.by) : 0,
+        level = "by" in e.by ? detentLevel(raw) : applyZoom(s.level, e.by);
+      if (step ? level == s.level && s.phase == "still" : s.phase == "pinching" && raw == s.raw) return none;
       // The page's point under `at` stays there: its distance from the picture's corner grows with the level.
       const w = Number.isFinite(e.w) ? e.w : 0,
         h = Number.isFinite(e.h) ? e.h : 0,
@@ -290,7 +301,7 @@ export function zoomStep(s: Zoom, e: ZoomEvent): { state: Zoom; effects: ZoomEff
       if (step) return { state: still(s.keep, s.band, level, x, y, w, h), effects: ["draw", "save", "say"] };
       // (A deck: its slide where it fits, in the middle.)
       const p = s.keep == "all" ? deckAt(s.band, level, x, y, w, h) : { x, y };
-      return { state: { phase: "pinching", keep: s.keep, band: s.band, level, lay: layOf(s).h, ...p, at }, effects: ["draw", "wait"] };
+      return { state: { phase: "pinching", keep: s.keep, band: s.band, level, lay: layOf(s).h, raw, ...p, at }, effects: ["draw", "wait"] };
     }
     case "to": {
       const level = clampZoom(e.level),
@@ -328,9 +339,7 @@ export function zoomStep(s: Zoom, e: ZoomEvent): { state: Zoom; effects: ZoomEff
     case "reset":
       return s.phase == "still" && s.level == 1 ? none : { state: still(s.keep, s.band, 1, 0, 0, 0, 0), effects: ["draw", "save", "say"] };
     case "rest":
-      return s.phase == "pinching"
-        ? { state: still(s.keep, s.band, Math.abs(s.level - 1) < SNAP ? 1 : s.level, s.x, s.y, e.w, e.h), effects: ["draw", "save"] }
-        : none;
+      return s.phase == "pinching" ? { state: still(s.keep, s.band, s.level, s.x, s.y, e.w, e.h), effects: ["draw", "save"] } : none;
   }
 }
 
@@ -351,9 +360,10 @@ export function zoomAim(s: Zoom, next: Zoom, w: number, h: number): Omit<ZoomAim
 
 /**
  * Takes the zoom gestures in window `win` from the browser and hands them to `to`, with where they happened: ctrl with
- * the wheel, and on a Mac's Safari its pinch (gesture events, which on a touch screen are the pinch that zooms the
- * screen itself, left alone), while `when` holds for the gesture (null: one that zooms nothing). A page that takes a
- * ctrl-wheel itself (a map: preventDefault) keeps it.
+ * the wheel, and on a Mac's Safari its pinch (gesture events), while `when` holds for the gesture (null: one that zooms
+ * nothing). On a touch screen (a phone's Safari) the gesture events are taken too, but zoom nothing: the touches zoom
+ * (client/viewer/zoom.ts, page-runtime/reader/reader.ts), and a pinch left to Safari is its own: below its least zoom,
+ * it shows the tabs. A page that takes a ctrl-wheel itself (a map: preventDefault) keeps it.
  */
 export function catchZoomGestures(
   win: Window,
@@ -381,7 +391,8 @@ export function catchZoomGestures(
     },
     { passive: false }
   );
-  if (!("GestureEvent" in win) || navigator.maxTouchPoints > 0) return stop;
+  if (!("GestureEvent" in win)) return stop;
+  const touch = navigator.maxTouchPoints > 0;
   const pinch: ZoomBy = { by: 1 };
   let last = 1;
   on("gesturestart", (e) => {
@@ -394,7 +405,7 @@ export function catchZoomGestures(
     if (e.defaultPrevented || !when(pinch)) return;
     e.preventDefault();
     const g = e as Event & { scale?: number; clientX?: number; clientY?: number };
-    if (!g.scale || !Number.isFinite(g.scale) || g.scale <= 0) return;
+    if (touch || !g.scale || !Number.isFinite(g.scale) || g.scale <= 0) return;
     to({ by: g.scale / last }, { clientX: g.clientX ?? 0, clientY: g.clientY ?? 0 });
     last = g.scale;
   });

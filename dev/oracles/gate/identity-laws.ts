@@ -62,6 +62,7 @@ defineOracle<
     expectedMode: { mode: string; at: string | null; access: boolean; alb: boolean; priv: boolean; providers: string[] } | null;
     expectedDays: number | null;
     expectedReasonNull: boolean;
+    expectedEff: string;
     expectedAssigned: string | null;
     expectedGroup: { kind: string; value: string } | null;
   }
@@ -90,10 +91,22 @@ defineOracle<
         inGroup: false,
         domainMatch: false,
       })),
-      con("alb-gate-and-sso-github-blocked", ["mode-ok", "username-null"], () => ({
+      con("alb-gate-and-sso-github-is-email", ["mode-ok", "username-assigned"], () => ({
         modeKind: "gateSsoAlb",
         frontHours: 25,
         usernameRule: "github",
+        waysKind: "ssoOnly",
+        signIn: "people",
+        groupKind: "none",
+        verified: true,
+        inGroup: false,
+        domainMatch: false,
+      })),
+      // With single sign-on a stored choose names nobody: the address's prefix does.
+      con("sso-choose-is-email", ["mode-access", "username-assigned"], () => ({
+        modeKind: "gateSsoAccess",
+        frontHours: null,
+        usernameRule: "choose",
         waysKind: "ssoOnly",
         signIn: "people",
         groupKind: "none",
@@ -222,7 +235,7 @@ defineOracle<
         inGroup: false,
         domainMatch: false,
       })),
-      con("alb-hours-that-are-no-hours", ["mode-ok", "username-null"], () => ({
+      con("alb-hours-that-are-no-hours", ["mode-ok", "username-assigned"], () => ({
         modeKind: "gateSsoAlb",
         frontHours: -24,
         usernameRule: "github",
@@ -233,7 +246,7 @@ defineOracle<
         inGroup: false,
         domainMatch: false,
       })),
-      con("retired-gate-key-with-alb-sso", ["mode-ok", "username-null"], () => ({
+      con("retired-gate-key-with-alb-sso", ["mode-ok", "username-assigned"], () => ({
         modeKind: "retiredGateKeyWithAlbSso",
         frontHours: null,
         usernameRule: "github",
@@ -415,7 +428,7 @@ defineOracle<
                 : plan.waysKind === "ssoOnly"
                   ? ["sso"]
                   : plan.waysKind === "mixedGoogleSso"
-                    ? ["google", "sso"]
+                    ? ["sso", "google"]
                     : [];
         // The group the conditions read, as a server with that rule and that group gives it (usernameFacts): the one
         // group, only while the rule that is set is group; with single sign-on, never.
@@ -445,6 +458,10 @@ defineOracle<
                 ...(plan.inGroup ? { groups: ["workspace:example.org"] } : {}),
               };
         const name = assigned(plan.usernameRule, f, vouched);
+        // A person whom another provider vouched for (an admin's test sign-in with a provider that is off) is named by
+        // no rule: the rules' conditions are of the server's one way in.
+        const elsewhere = { ...vouched, provider: prov === "google" ? "github" : "google" };
+        if (assigned(plan.usernameRule, f, elsewhere) !== null) throw new Error("assigned named a person of another provider");
         // With single sign-on a group says nothing of a username (no server's facts have one there: usernameFacts).
         if (
           sso &&
@@ -456,7 +473,7 @@ defineOracle<
         const reasonTextOk =
           reason === null ||
           (reason.length > 0 &&
-            (plan.waysKind !== "ssoOnly" || plan.usernameRule !== "github" || reason.includes("single sign-on")) &&
+            (plan.waysKind !== "ssoOnly" || reason.includes("single sign-on")) &&
             (plan.usernameRule !== "email" ||
               plan.waysKind === "ssoOnly" ||
               (f.group
@@ -466,7 +483,7 @@ defineOracle<
         observe("usernames", {
           reasonNull: reason === null,
           reasonTextOk,
-          effMatches: eff === (reason ? "choose" : plan.usernameRule),
+          eff,
           assigned: name,
           labelsOk: !!RULE_LABEL.github && !!RULE_ABOUT.email && !!RULE_ENDS.github && !!RULE_ENDS.email,
         });
@@ -502,11 +519,14 @@ defineOracle<
           : plan.modeKind === "conflictOidc"
             ? 30
             : null;
-    const reasonNull =
-      plan.usernameRule === "choose" ||
-      (plan.usernameRule === "github" && plan.waysKind === "githubOnly") ||
-      (plan.usernameRule === "email" &&
-        (plan.waysKind === "ssoOnly" || (plan.waysKind === "googleOnly" && plan.signIn === "group" && plan.groupKind === "workspace")));
+    // With single sign-on the rule is always email, whatever is set: the admin is offered no other.
+    const sso = plan.waysKind === "ssoOnly";
+    const reasonNull = sso
+      ? plan.usernameRule === "email"
+      : plan.usernameRule === "choose" ||
+        (plan.usernameRule === "github" && plan.waysKind === "githubOnly") ||
+        (plan.usernameRule === "email" && plan.waysKind === "googleOnly" && plan.signIn === "group" && plan.groupKind === "workspace");
+    const expectedEff = sso ? "email" : reasonNull ? plan.usernameRule : "choose";
     const expectedGroup =
       plan.waysKind === "ssoOnly" || plan.signIn !== "group" || plan.groupKind === "none"
         ? null
@@ -514,12 +534,12 @@ defineOracle<
           ? { kind: "workspace", value: "example.org" }
           : { kind: "github_org", value: "acme" };
     let expectedAssigned: string | null = null;
-    if (reasonNull && plan.usernameRule === "github") expectedAssigned = "ada-l";
-    else if (reasonNull && plan.usernameRule === "email" && plan.verified) {
-      if (plan.waysKind === "ssoOnly") expectedAssigned = "ada-l";
+    if (expectedEff === "github") expectedAssigned = "ada-l";
+    else if (expectedEff === "email" && plan.verified) {
+      if (sso) expectedAssigned = "ada-l";
       else if (plan.waysKind === "googleOnly" && plan.inGroup && plan.domainMatch) expectedAssigned = "ada-l";
     }
-    return { modeThrows, expectedMode, expectedDays, expectedReasonNull: reasonNull, expectedAssigned, expectedGroup };
+    return { modeThrows, expectedMode, expectedDays, expectedReasonNull: reasonNull, expectedEff, expectedAssigned, expectedGroup };
   },
   check: (_plan, trace, expected) => {
     const m = trace.find((o) => o.checkpoint === "mode")?.value as Record<string, any>;
@@ -535,7 +555,7 @@ defineOracle<
       }) ??
       differs("identity.mode-usernames", "usernames.reasonNull", u?.reasonNull, expected.expectedReasonNull) ??
       differs("identity.mode-usernames", "usernames.reasonTextOk", u?.reasonTextOk, true) ??
-      differs("identity.mode-usernames", "usernames.effMatches", u?.effMatches, true) ??
+      differs("identity.mode-usernames", "usernames.eff", u?.eff, expected.expectedEff) ??
       differs("identity.mode-usernames", "usernames.assigned", u?.assigned, expected.expectedAssigned) ??
       differs("identity.mode-usernames", "usernames.labelsOk", u?.labelsOk, true) ??
       pass

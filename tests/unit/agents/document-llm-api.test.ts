@@ -199,7 +199,14 @@ test("the Agents and models page: the Document LLM API's section; unauthenticate
   const models = async () => boxes(await llmRow());
   expect(html).toContain("No model yet: set a provider's key above.");
   await s.platform.directory.credentials.set(root, "google", "AIzaSyExampleExampleExampleExampleExamp");
-  expect(await models()).toEqual(["gemini-3.8-flash", "gemini-4-argon", "gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon"]);
+  expect(await models()).toEqual([
+    "gemini-3.8-flash",
+    "gemini-4-argon",
+    "gemini-4-hydrogen",
+    "gemini-4-neon",
+    "gemini-4-carbon",
+    "gemini-flash-lite",
+  ]);
   await config.set(root, "agent_models_off", ["gemini-4-neon"]);
   await config.set(root, "document_llm_models", ["gemini-3.8-flash", "gemini-4-neon", "gpt-6-luna"]);
   expect(await models()).toEqual([
@@ -208,6 +215,7 @@ test("the Agents and models page: the Document LLM API's section; unauthenticate
     "gemini-4-hydrogen:off",
     "gemini-4-neon",
     "gemini-4-carbon:off",
+    "gemini-flash-lite:off",
   ]);
   // (One line, Google's; the row holds the setting: a save keeps a ticked model with no box, OpenAI's with no key.)
   const row = await llmRow();
@@ -222,10 +230,24 @@ test("the Agents and models page: the Document LLM API's section; unauthenticate
   const live = async (view: string, key: string) =>
     ((await (await s.fetch(`/api/news/rows?view=${view}&keys=${key}`)).json()) as { rows: Record<string, { html: string }> }).rows[key]
       .html;
-  const now = ["gemini-3.8-flash:off", "gemini-4-argon", "gemini-4-hydrogen:off", "gemini-4-neon:off", "gemini-4-carbon:off"];
+  const now = [
+    "gemini-3.8-flash:off",
+    "gemini-4-argon",
+    "gemini-4-hydrogen:off",
+    "gemini-4-neon:off",
+    "gemini-4-carbon:off",
+    "gemini-flash-lite:off",
+  ];
   expect(boxes(await live("agents-llm-models", "setting:document_llm_models"))).toEqual(now);
   const google = await live("agents", "apikey:google");
-  expect(boxes(google)).toEqual(["gemini-3.8-flash:off", "gemini-4-argon", "gemini-4-hydrogen", "gemini-4-neon:off", "gemini-4-carbon"]);
+  expect(boxes(google)).toEqual([
+    "gemini-3.8-flash:off",
+    "gemini-4-argon",
+    "gemini-4-hydrogen",
+    "gemini-4-neon:off",
+    "gemini-4-carbon",
+    "gemini-flash-lite",
+  ]);
   expect(google).toContain(`<span class="label">Agent models</span>`);
   // (The row holds its provider's models that are off: a save from a row with no box keeps them off.)
   expect(google).toContain(`data-listed="gemini-3.8-flash gemini-4-neon"`);

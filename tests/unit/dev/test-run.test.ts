@@ -3,6 +3,7 @@
 
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { failureOf } from "../../../deploy/cli/flow";
 import { takeLock } from "../../../dev/workflow/jobs";
@@ -388,4 +389,74 @@ test("testRun starts pauseHeavy guard before the suite and always resumes on pas
     },
   });
   expect(order).toEqual(["pause", "suite-throw", "resume"]);
+});
+
+test("a unit test's temp folder is its own: a gate's log there (erga-tests-<tree>.log) is never a test's", () => {
+  // 2026-12-11: a deploy test ran the tests' gate on the clone's own HEAD with a fake failing suite, and wrote
+  // "FAILED (1 s)" over the passed gate's log of that tree (tests/helpers/no-real-erga.ts).
+  expect(process.env.ERGA_GATE_TMPDIR).toBeTruthy();
+  expect(tmpdir()).not.toBe(process.env.ERGA_GATE_TMPDIR);
+});
+
+test("a pass with journeys over their budget says so in a WARN line, for the READY report", async () => {
+  const w = world();
+  const over = "tests/e2e/templates/slides.e2e.ts: 4.1 s of 1.5 s, tests/e2e/shell/open.e2e.ts: 16.9 s of 7.5 s";
+  const slow: Suite = (_, log) => (writeFileSync(log, `over their budget (tests/e2e/COVERAGE.md): ${over}\nall passing (50 s)\n`), null);
+  const said: string[] = [];
+  expect((await testRun({ dir: w.dir, clone: w.clone, tree: w.tree, what: "feature", log: (l) => said.push(l), suite: slow })).state).toBe(
+    "passed"
+  );
+  expect(said.filter((l) => l.startsWith("WARN"))).toEqual([
+    `WARN  Over their budget (tests/e2e/COVERAGE.md; say so in the READY report): ${over}`,
+  ]);
+  // Within its budgets: no WARN.
+  const v = world();
+  const quiet: string[] = [];
+  await testRun({ dir: v.dir, clone: v.clone, tree: v.tree, what: "feature", log: (l) => quiet.push(l), suite: passing() });
+  expect(quiet.filter((l) => l.startsWith("WARN"))).toEqual([]);
+});
+
+test("at a load of 60 or more the gate waits before its tests, up to its limit, and its record says how long", async () => {
+  // 2026-12-11: of 433 gates, the 21 that started at a one-minute load of 60 or more failed 24% of the time, against 9 to 17%.
+  const w = world();
+  const loads = [72, 65, 61, 40];
+  const said: string[] = [];
+  const p = passing();
+  const run = await testRun({
+    dir: w.dir,
+    clone: w.clone,
+    tree: w.tree,
+    what: "feature",
+    log: (l) => said.push(l),
+    suite: p,
+    load: () => loads.shift() ?? 40,
+    loadPollMs: 5,
+  });
+  expect(run.state).toBe("passed");
+  expect(loads).toEqual([]);
+  expect(said.filter((l) => l.includes("load"))).toEqual([
+    "NOTE  The machine's one-minute load is 72: the gate waits for it to fall under 60 (at most 3 min).",
+  ]);
+  const gate = readFileSync(telemetryPath(w.dir), "utf8")
+    .trim()
+    .split("\n")
+    .map((l) => JSON.parse(l))
+    .find((e) => e.kind == "gate");
+  expect(gate.waitedForLoadMs).toBeGreaterThan(0);
+  expect(gate.load1m).toBe(40);
+
+  // It never waits past its limit: a load that stays up, and the tests run anyway.
+  const v = world();
+  const high = await testRun({
+    dir: v.dir,
+    clone: v.clone,
+    tree: v.tree,
+    what: "feature",
+    log: () => {},
+    suite: passing(),
+    load: () => 90,
+    loadPollMs: 5,
+    loadWaitMaxMs: 30,
+  });
+  expect(high.state).toBe("passed");
 });

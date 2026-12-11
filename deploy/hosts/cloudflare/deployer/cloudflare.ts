@@ -17,6 +17,7 @@ import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import { Cloudflare } from "./cloudflare-api";
+import { HAVE_SQL, releaseFileStatements } from "./release-files";
 import { DeployError, EACH_MINUTE, tried, Unhealthy } from "../../../deployer/http";
 import { NoTable, type Sql } from "../../../deployer/instance";
 import type { Step } from "../../../deployer/job";
@@ -574,16 +575,28 @@ export const uploadLarge = (cf: Cloudflare, acc: string, bucket: string, large: 
     return large.length ? `${large.length} large shared file${large.length == 1 ? "" : "s"} in the bucket ${bucket} (${sent} new)` : "";
   });
 
-// The static assets: the large shared parts into the bucket, then the manifest, then each bucket Cloudflare asks for.
+// The static assets: the large shared parts into the bucket, then the manifest, then each bucket Cloudflare asks for;
+// and the editor's files into the database, for the version that answers while this one rolls out (release-files.ts).
 const assets = (run: CloudflareRun) => {
   const files = servedAssets(run.release);
   const worker = run.spec.target.worker;
   return Effect.gen(function* () {
     const large = yield* uploadLarge(run.cf, accountOf(run), bucketName(worker, "FILES"), run.release.large ?? []);
     run.carry.assetsJwt = yield* uploadAssets(run.cf, accountOf(run), worker, files);
-    return `${Object.keys(files).length} files${large ? `; ${large}` : ""}`;
+    const kept = yield* Effect.flatMap(Clock.currentTimeMillis, (now) => tried(() => keepReleaseFiles(run, files, now)));
+    return `${Object.keys(files).length} files; ${kept}${large ? `; ${large}` : ""}`;
   });
 };
+
+/** Puts the release's files that the database lacks there (release-files.ts): what it did. */
+async function keepReleaseFiles(run: CloudflareRun, files: Record<string, Uint8Array>, now: number): Promise<string> {
+  const db = await reach(run);
+  const have = new Set((await db.query(HAVE_SQL, [], "read the editor's files that the database keeps")).map((r) => String(r.path)));
+  const b64 = Object.fromEntries(Object.entries(files).map(([p, bytes]) => [p, Base64.encode(bytes)]));
+  const statements = releaseFileStatements(b64, have, now);
+  for (const [sql, ...params] of statements) await db.query(sql, params, "keep the editor's files in the database");
+  return `${statements.filter(([sql]) => sql.startsWith("INSERT")).length} new of the editor's files in the database`;
+}
 
 // The Worker: modules, bindings (from the build's config, made the target's own), its Durable Objects, and its Cron Trigger.
 const worker = (run: CloudflareRun) =>

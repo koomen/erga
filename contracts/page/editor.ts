@@ -268,6 +268,8 @@ export interface Controls {
 export interface Slash {
   update(filter: string | null): void;
   key(e: KeyboardEvent): boolean;
+  /** The shell's zoom changed: the menu goes to the caret again, at its own size. */
+  zoomed(): void;
   dark(on: boolean): void;
   remove(): void;
 }

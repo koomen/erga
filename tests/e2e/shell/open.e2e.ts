@@ -3,7 +3,7 @@
 // open_page on a document of several pages, and a deck: a refused edit key, full screen, a reload.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Page } from "playwright-core";
+import type { Frame, Page } from "playwright-core";
 import { editor, F, openEditor, type Editor } from "../helpers/editor";
 import { ROOT } from "../helpers/env";
 import { expect, journey, servers, test, until } from "../helpers/fixtures";
@@ -827,5 +827,131 @@ journey("a deck in the editor", () => {
     }).toEqual({ below: true, toTheEnd: true });
     expect(await slides.frame<string>(`getComputedStyle(${F}.documentElement).paddingTop`)).toBe("0px");
     expect(await slides.frame<string>(`getComputedStyle(${F}.documentElement).paddingBottom`)).toBe("0px");
+  });
+});
+
+// Pete's (10 Dec): a long document opened in the editor, scrolled at once, went back to its top a few seconds later.
+// The page comes from the loader's location.reload(), so the browser restored the loader's place (0, 0) at the page's
+// load event, which a picture or a web font can hold back for seconds: a place that a script set before then (the
+// page's own, a find, a link to a part) went, and only input that scrolled stopped the browser (page-view.ts, initView).
+journey("a long page whose load event comes late: the place before it stays", () => {
+  let page: Page, frame: Frame;
+  /** A copy of the long page with a picture that the test holds (so its load event waits), open in the editor. */
+  const openLate = async (hash = "") => {
+    const { address } = await fixtureWith(s, "long", {
+      "index.html": readFileSync(join(ROOT, "tests/e2e/fixtures/long/index.html"), "utf8").replace(
+        "</main>",
+        '<img id="late" src="late.svg" width="10" height="10" alt=""></main>'
+      ),
+      "late.svg": '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>',
+    });
+    const picture = await holdLoads(page, new RegExp(`/d/${await idOf(address)}/files/late\\.svg`));
+    await page.goto(`${address}?edit${hash}`, { waitUntil: "commit" });
+    frame = (await until(
+      async () => {
+        const f = docFrame(page);
+        const up = await f
+          ?.evaluate(
+            () =>
+              document.readyState != "loading" &&
+              !!document.getElementById("p41") &&
+              getComputedStyle(document.documentElement).visibility == "visible"
+          )
+          .catch(() => false);
+        return up ? f! : null;
+      },
+      10_000,
+      "the page shows, before its load event"
+    ))!;
+    expect(await frame.evaluate(() => document.readyState), "the picture holds the load event").toBe("interactive");
+    // Each frame the page paints, its place: from here to the end of the step.
+    await frame.evaluate(() => {
+      const w = window as any;
+      w.__places = [];
+      (function log() {
+        w.__places.push(scrollY);
+        requestAnimationFrame(log);
+      })();
+    });
+    return picture;
+  };
+  /** The picture comes, the page's load event, the editor's start, then 20 frames: the places the page painted since `from`. */
+  const placesAfterLoad = async (picture: { release: () => void }, from: number) => {
+    picture.release();
+    await until(() => editorUp(page), 10_000, "the editor starts");
+    return frame.evaluate(async (from) => {
+      await new Promise((r) => (document.readyState == "complete" ? r(0) : addEventListener("load", r, { once: true })));
+      await new Promise((r) => {
+        let n = 20;
+        const f = () => (--n ? requestAnimationFrame(f) : r(0));
+        f();
+      });
+      // (The same document: one that loaded again has no list.)
+      return ((window as any).__places as number[]).slice(from);
+    }, from);
+  };
+  const rest = async () => {
+    let last = -1;
+    await until(
+      async () => {
+        const was = last;
+        last = await frame.evaluate(() => new Promise<number>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(scrollY)))));
+        return was == last;
+      },
+      5000,
+      "the scroll rests"
+    );
+    return last;
+  };
+
+  test("a script puts the page down before its load event: through the load and the editor's start, it stays there", async ({ tab }) => {
+    page = tab.page;
+    await asTester(page);
+    const picture = await openLate();
+    const at = await frame.evaluate(() => {
+      scrollTo(0, 1200);
+      return { y: scrollY, painted: (window as any).__places.length };
+    });
+    expect(at.y).toBe(1200);
+    const places = await placesAfterLoad(picture, at.painted);
+    expect(places.length, "the same page, painted on").toBeGreaterThan(20);
+    expect(
+      places.filter((y) => Math.abs(y - 1200) > 1),
+      "every frame shows the place"
+    ).toEqual([]);
+  });
+
+  test("the wheel before the load event (the browser's own input): through the load and the editor's start, the page stays there", async () => {
+    const picture = await openLate();
+    const box = await page.evaluate(() => document.getElementById("frame")!.getBoundingClientRect().toJSON());
+    await pointerOnPage(page, box.left + box.width / 2, box.top + 400);
+    for (let i = 0; i < 6; i++) await page.mouse.wheel(0, 200);
+    const y = await rest();
+    expect(y).toBeGreaterThan(600);
+    const painted = await frame.evaluate(() => (window as any).__places.length);
+    const places = await placesAfterLoad(picture, painted);
+    expect(
+      places.filter((p) => Math.abs(p - y) > 1),
+      "every frame shows the place"
+    ).toEqual([]);
+  });
+
+  test("a link to a part (#s3) opens the page at that part, also when its load event comes late", async () => {
+    const picture = await openLate("#s3");
+    await placesAfterLoad(picture, 0);
+    const top = await frame.evaluate(() => document.getElementById("s3")!.getBoundingClientRect().top);
+    expect(top, "the part's heading at the window's top").toBeGreaterThanOrEqual(-1);
+    expect(top).toBeLessThan(80);
+  });
+
+  test("the person scrolls, then loads the tab again: the page opens where it was", async () => {
+    const box = await page.evaluate(() => document.getElementById("frame")!.getBoundingClientRect().toJSON());
+    await pointerOnPage(page, box.left + box.width / 2, box.top + 400);
+    for (let i = 0; i < 4; i++) await page.mouse.wheel(0, 200);
+    const y = await rest();
+    await page.reload();
+    await until(() => editorUp(page), 10_000, "the editor starts again");
+    frame = docFrame(page)!;
+    expect(Math.abs((await rest()) - y), `the place (${y})`).toBeLessThanOrEqual(1);
   });
 });

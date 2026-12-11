@@ -57,6 +57,8 @@ test("signed-out visitors (login ip:...) count together, apart from the signed-i
 
 test("the cost estimate: each model has its price, but Grok (an alias, with no price of its own); a model with no known price counts at the highest", () => {
   expect(Object.keys(MODELS).filter((m) => !PAGE_LLM_PRICES[m])).toEqual(["grok"]);
+  // Gemini Flash-Lite, an alias Google prices nowhere, at its newest Flash-Lite's: Gemini 3.5 Flash-Lite.
+  expect(costOf("gemini-flash-lite", 1_000_000, 1_000_000)).toBeCloseTo(2.8);
   expect(costOf("grok", 1_000_000, 1_000_000)).toBe(96);
   expect(costOf("gemini-4-neon", 1_000_000, 1_000_000)).toBe(18);
   expect(costOf("haiku", 1_000_000, 1_000_000)).toBeCloseTo(0.6);

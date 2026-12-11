@@ -28,9 +28,10 @@ export {
   accountMarkup,
   accountOf,
   OWN_ACCOUNT,
+  signInUrl,
   withAccount,
 } from "./account-menu.ts";
-export { NEW_DOC_STYLE, newDocMenu, type Template, templateById, TEMPLATES } from "./templates.ts";
+export { type Template, templateById, TEMPLATES } from "./templates.ts";
 export { inlineCall, inlineScript, inlineStyle } from "./inline.ts";
 export { CLEAR_PATH, serveClear, serveParentFetchLoader, serveParentFetchWorker, serveWorker, WORKER_PATH } from "./worker.ts";
 export { SHARED_DOCUMENT, serveShared, sharedParts, sharedPathOf, sharedText } from "./shared.ts";

@@ -5,6 +5,7 @@ import { dragTo, onDisk } from "../helpers/drops";
 import { expect, journey, servers, test, type Page } from "../helpers/fixtures";
 import { pointerOnPage } from "../helpers/press";
 import { idOf, runTool } from "../helpers/tools";
+import { stillAfter, type Input } from "../viewer/frames";
 import {
   clickAway,
   editorReady,
@@ -205,11 +206,31 @@ journey("the Canvas template: a diagram by hand, a dropped image, an agent's edi
     const [was, b1] = [await camera(), await box("b1")];
     await drag([b1.x + 75, b1.y + 32], [b1.x + 155, b1.y + 72]);
     await expect.poll(camera).toEqual({ x: was.x + 80, y: was.y + 40, zoom: was.zoom });
+    // A pinch is the canvas's own: the point under the fingers stays there, and when they stop, nothing on the screen
+    // changes (the stillness law: tests/e2e/viewer/frames.ts).
+    const at = { x: 700, y: 450 },
+      // (The surface's point there: px of the surface, from the camera's own matrix and the frame's place in the tab. At
+      // 100% the camera is drawn at whole px, so the point is known to half a px each way.)
+      under = async () => {
+        const f = await page.evaluate(() => document.getElementById("frame")!.getBoundingClientRect().toJSON());
+        const m = await inPage<number[]>(
+          page,
+          `(({ a, e, f }) => [a, e, f])(new DOMMatrix(getComputedStyle(document.querySelector(".canvas")).transform))`
+        );
+        return [(at.x - f.left - m[1]) / m[0], (at.y - f.top - m[2]) / m[0]];
+      };
+    for (const history of [[{ pinch: -4, at }], [{ pinch: 4, steps: 3, at }]] satisfies Input[][]) {
+      const [zoom, before] = [(await camera()).zoom, await under()];
+      expect(await stillAfter(page, history), JSON.stringify(history)).toEqual({ pixels: 0, places: [] });
+      expect((await camera()).zoom).not.toBe(zoom);
+      const after = await under();
+      expect(Math.hypot(after[0] - before[0], after[1] - before[1]), JSON.stringify({ before, after })).toBeLessThan(1);
+    }
+    const pinched = (await camera()).zoom;
     await page.keyboard.press("ControlOrMeta+Equal");
-    await expect.poll(async () => (await camera()).zoom).toBeGreaterThan(was.zoom);
+    await expect.poll(async () => (await camera()).zoom).toBeGreaterThan(pinched);
     await expect.poll(() => inPage<string>(page, "location.hash")).toMatch(/^#@-?\d+,-?\d+,[\d.]+$/);
     expect(await things()).toEqual(source);
-
     // A level kept for this document from before its page zoomed itself: Erga drops it when the page says so, and the
     // next load is drawn at 100% from its first frame, with no jump at the page's load.
     const key = "erga:zoom:v1:" + (await page.evaluate(() => document.querySelector<HTMLMetaElement>('meta[name="erga-doc"]')!.content));

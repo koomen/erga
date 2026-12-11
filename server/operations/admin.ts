@@ -28,6 +28,7 @@ import {
   providerOf,
   PROVIDERS,
   RULE_ENDS,
+  ruleNow,
   usernameFacts,
   type UsernameFacts,
   whyNot,
@@ -77,7 +78,13 @@ export const ADMIN_OPERATIONS: Operation[] = [
       const facts = platform ? await usernameFacts(platform) : null;
       const inEffect = (e: ConfigEntry) => {
         const why = facts && e.key == "usernames" ? whyNot(e.value as UsernameRule, facts) : null;
-        return why ? { inEffect: "choose", note: `Not in effect now (${why}): new users choose their usernames.` } : {};
+        const now = why && ruleNow(e.value as UsernameRule, facts!);
+        return now
+          ? {
+              inEffect: now,
+              note: `Not in effect now (${why}): new users ${now == "email" ? "get their email prefix" : "choose their usernames"}.`,
+            }
+          : {};
       };
       return {
         settings: settings.map((e) => ({ ...entryOf(e), ...inEffect(e) })),

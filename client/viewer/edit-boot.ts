@@ -104,6 +104,13 @@ export function mountEditBoot(scripts: string[], built: Record<string, string>):
   }
   const edit = (on: boolean) => dispatch({ type: "edit", on, motion: !matchMedia("(prefers-reduced-motion: reduce)").matches });
   window.ergaShell = { ready: () => dispatch({ type: "ready" }) };
+  // The pencil glides left while the editor's own actions open out to its right (client/inline/viewer.css, .edit-group):
+  // a press on it holds the pointer, so it is the pencil's click even when the pencil has moved from under it by the
+  // time the button comes up.
+  document.addEventListener("pointerdown", (e) => {
+    const a = (e.target as Element | null)?.closest?.(".erga-edit-button");
+    if (a && !e.button) a.setPointerCapture(e.pointerId);
+  });
   document.addEventListener("click", (e) => {
     const a = (e.target as Element | null)?.closest?.(".erga-edit-button");
     if (!a || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;

@@ -534,7 +534,7 @@ test("L6 pure evaluators catch stale kit, planned-UI status rules, mobile-quick-
     makeComp({
       kind: "quick-bar",
       props: {
-        actions: ["new", "edit", "docs"],
+        actions: ["full", "edit", "docs"],
         hasAccount: true,
         accountSignedOut: false,
         accountInitial: "A",

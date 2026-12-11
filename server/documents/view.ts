@@ -49,6 +49,7 @@ import {
   OWN_ACCOUNT,
   page,
   scriptTag,
+  signInUrl,
   viewerPage,
   withEdit,
 } from "../pages/index.ts";
@@ -445,7 +446,7 @@ async function address(
   const canonical = `${addressOf(d)}${suffix(d.canonical)}`;
   if (!samePath(url.pathname, canonical) && !samePath(url.pathname, `${canonical}/`))
     return redirect(canonical + url.search, 302, { "Cache-Control": "no-store" });
-  return render(platform, request, session, d, false);
+  return render(platform, request, session, d, null);
 }
 
 /**
@@ -471,7 +472,7 @@ async function publicView(
   const reqAddr = normAddress(`/${first}/${second}`);
   let d = await keptDecision(platform, key, reqAddr);
   // By its share link: asked each time, and never kept (the key is nobody's: a kept one would open for anyone).
-  let byLink = false;
+  let byLink: Role | null = null;
   if (!d) {
     const stampAll = allEpoch;
     const stampReqAddr = addressEpoch.get(reqAddr) ?? 0;
@@ -515,6 +516,15 @@ async function publicView(
   return render(platform, request, null, d, byLink);
 }
 
+/**
+ * Sign in to edit, or to comment: the role of the share link that someone reads by, signed out (link-reader.ts, adopt).
+ * On a phone "Sign in" alone, which leaves the document's title its room (client/inline/bars.css).
+ */
+const signInTo = (role: Role | null, here: string) =>
+  roleMay(role, "comment")
+    ? `<a class="erga-sign-in-to" href="${esc(signInUrl(here))}">Sign in<span> to ${roleMay(role, "edit") ? "edit" : "comment"}</span></a>`
+    : "";
+
 /** What the editor's menu on your avatar needs to know that the document doesn't: the links it offers. */
 const accountMeta = (session: Session, admin: boolean, feedback: boolean, feedbackContext: boolean) => {
   const links = {
@@ -544,7 +554,7 @@ async function render(
   request: Request,
   session: Session | null,
   d: Decision,
-  byLink: boolean
+  byLink: Role | null
 ): Promise<HttpServerResponse.HttpServerResponse> {
   const url = new URL(request.url);
   const dir = platform.directory;
@@ -575,7 +585,8 @@ async function render(
   const imageFiles = `${url.origin}${address}/`;
   const clone = link(`/new?from=${d.id}`, session);
   const here = pageAddress(d.file) ? `${address}/${pageAddress(d.file).split("/").map(encodeURIComponent).join("/")}` : address;
-  const edit = canEdit ? editButton(withEdit(link(here, session)), false) : "";
+  // Where the pencil is, for a share link's reader who isn't signed in: what signing in gives, if more than reading.
+  const edit = canEdit ? editButton(withEdit(link(here, session)), false) : signInTo(byLink, url.pathname + url.search);
   // Everyone signed in who may open it has their agent here.
   const agent = hasAgent(session) && roleMay(d.role, "open");
   // Someone signed out: the page's token, for its model where the owner lets all viewers call it (agents/page-llm.ts).

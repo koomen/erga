@@ -471,13 +471,17 @@ test("the gate inside, on a new server: the setup page's link passes the organiz
   expect(rowsOf(html)).toEqual(["deployer done", "admin next open"]);
   expect(html).toContain("Ready (at <code>aaaaaaaaaaaa</code>)");
   expect(deployer.asked).toEqual(["w".repeat(40), TOKEN]);
-  // The button: her account is new, so she names it, and comes back as the admin. The page is closed then.
+  // The button: her account is new, named by her address's prefix with no step, and she comes back as the admin.
+  // The page is closed then.
   b.trail.length = 0;
   await b.go(`${ORIGIN}/setup/admin`, { method: "POST", headers: FORM_POST, body: "" });
-  expect(b.trail).toEqual([`${SHELL}/setup/admin`, `${SHELL}/auth/sign-in`, `${SHELL}/auth/sso`, `${SHELL}/auth/username`]);
-  b.trail.length = 0;
-  await b.go(`${ORIGIN}/auth/username`, { method: "POST", headers: FORM_POST, body: "username=ada" });
-  expect(b.trail.slice(0, 3)).toEqual([`${SHELL}/auth/username`, `${SHELL}/setup/admin`, `${SHELL}/`]);
+  expect(b.trail.slice(0, 5)).toEqual([
+    `${SHELL}/setup/admin`,
+    `${SHELL}/auth/sign-in`,
+    `${SHELL}/auth/sso`,
+    `${SHELL}/setup/admin`,
+    `${SHELL}/`,
+  ]);
   expect(await directory.users.isAdmin("ada")).toBe(true);
   expect((await b.go(`${ORIGIN}/setup`)).status).toBe(410);
 });
@@ -495,15 +499,19 @@ test("behind Cloudflare Access, on a new server: Access's proof opens the setup 
   let html = await page.text();
   expect(rowsOf(html)).toEqual(["deployer next open", "admin next"]);
   expect(html).toContain("You are signed in with your organization's sign-in, as <b>ada@example.com</b>.");
-  // The token and the button, as with an issuer: her account is new, so she names it, and comes back as the admin.
+  // The token and the button, as with an issuer: her account is new, named by her address's prefix, and she comes
+  // back as the admin.
   html = await (await b.go(`${ORIGIN}/setup/deployer`, { method: "POST", headers: FORM_POST, body: `token=${TOKEN}` })).text();
   expect([rowsOf(html), deployer.asked]).toEqual([["deployer done", "admin next open"], [TOKEN]]);
   b.trail.length = 0;
   await b.go(`${ORIGIN}/setup/admin`, { method: "POST", headers: FORM_POST, body: "" });
-  expect(b.trail).toEqual([`${SHELL}/setup/admin`, `${SHELL}/auth/sign-in`, `${SHELL}/auth/sso`, `${SHELL}/auth/username`]);
-  b.trail.length = 0;
-  await b.go(`${ORIGIN}/auth/username`, { method: "POST", headers: FORM_POST, body: "username=ada" });
-  expect(b.trail.slice(0, 3)).toEqual([`${SHELL}/auth/username`, `${SHELL}/setup/admin`, `${SHELL}/`]);
+  expect(b.trail.slice(0, 5)).toEqual([
+    `${SHELL}/setup/admin`,
+    `${SHELL}/auth/sign-in`,
+    `${SHELL}/auth/sso`,
+    `${SHELL}/setup/admin`,
+    `${SHELL}/`,
+  ]);
   expect(await directory.users.isAdmin("ada")).toBe(true);
   expect((await b.go(`${ORIGIN}/setup`)).status).toBe(410);
 });

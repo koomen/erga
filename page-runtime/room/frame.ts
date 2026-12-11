@@ -242,6 +242,7 @@ function setZoom(m: Zoomed) {
   shows = m.shows;
   controls?.queue();
   comments?.queue();
+  slash?.zoomed();
 }
 
 /**

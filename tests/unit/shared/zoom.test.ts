@@ -3,6 +3,10 @@
 
 import { expect, test } from "bun:test";
 import {
+  catchZoomGestures,
+  DETENT,
+  detentLevel,
+  detentRaw,
   keepFor,
   layOf,
   MAX_ZOOM,
@@ -12,6 +16,7 @@ import {
   zoomStep,
   type Point,
   type Zoom,
+  type ZoomBy,
   type ZoomEvent,
 } from "../../../shared/browser/zoom";
 
@@ -55,11 +60,6 @@ test("a pinch scales the picture around the pointer, the page's point under it i
   expect(zoomAim(zoomStep(still, key(1)).state, zoomStep(zoomStep(still, key(1)).state, pinch(at, 1.1, 1)[0]).state, W, H)).toBe(null);
 });
 
-test("a pinch that rests near 100% is 100%", () => {
-  const near = after(still, ...pinch({ x: 10, y: 10 }, 1.01, 3)).state;
-  expect(zoomStep(near, { type: "rest", w: W, h: H }).state).toEqual(still);
-});
-
 test("the keys step through the browser's levels to 50% and 200%, around the middle; ⌘0 goes back to 100%", () => {
   const one = zoomStep(still, key(1));
   expect(one).toEqual({ state: { ...still, level: 1.1 }, effects: ["draw", "save", "say"] });
@@ -71,8 +71,9 @@ test("the keys step through the browser's levels to 50% and 200%, around the mid
   expect(after(most.state, ...Array.from({ length: 30 }, () => key(-1))).state).toEqual({ ...still, level: MIN_ZOOM });
   // After a pinch, between two levels: the next level, and ⌘0 from anywhere.
   const pinched = after(still, ...pinch({ x: 200, y: 100 }, 1.03, 20), { type: "rest", w: W, h: H }).state;
-  expect(pinched.level).toBeCloseTo(1.806, 3);
-  expect(zoomStep(pinched, key(1)).state.level).toBe(2);
+  // (The pinch's 1.03^20, less the 100% detent's half.)
+  expect(pinched.level).toBeCloseTo(1.03 ** 20 / Math.sqrt(1.1), 9);
+  expect(zoomStep(pinched, key(1)).state.level).toBe(1.75);
   expect(zoomStep(pinched, { type: "reset" })).toEqual({ state: still, effects: ["draw", "save", "say"] });
   expect(zoomStep(still, { type: "reset" }).effects).toEqual([]);
   // A level picked in the menu: at once, around the middle, saved; the same one again does nothing.
@@ -222,4 +223,67 @@ test("a column page is only magnified: its text stays put across while it fits, 
   expect(after(small, { type: "pan", dx: 0, dy: 100, w: W, h: H }).state.y).toBe(0);
   // ⌘0: back to 100%, where it was.
   expect(after(big, { type: "reset" }).state).toMatchObject({ level: 1, x: 0, y: 0 });
+});
+
+test("a pinch sticks at 100%: its level holds at exactly 1 for the detent's width of the fingers' travel, rises and falls with them elsewhere, without a jump at either edge, the same way in and out", () => {
+  // The curve: the pinch's own measure (the log of the fingers' ratio, with the detent in it) to the level.
+  const raws = Array.from({ length: 401 }, (_, i) => -0.3 + (i * 0.6) / 400),
+    levels = raws.map(detentLevel);
+  for (let i = 1; i < levels.length; i++) {
+    expect(levels[i]).toBeGreaterThanOrEqual(levels[i - 1]);
+    // (Continuous: a small move of the fingers never moves the level by more.)
+    expect(Math.abs(Math.log(levels[i] / levels[i - 1]))).toBeLessThanOrEqual(raws[i] - raws[i - 1] + 1e-12);
+  }
+  expect(raws.filter((r, i) => levels[i] === 1).every((r) => Math.abs(r) <= DETENT)).toBe(true);
+  for (const r of [0, DETENT / 2, -DETENT, DETENT]) expect(detentLevel(r)).toBe(1);
+  for (const r of [0.05, 0.12, 0.25]) expect(detentLevel(r) * detentLevel(-r)).toBeCloseTo(1, 12);
+  for (const level of [0.6, 0.95, 1.05, 1.7]) expect(detentLevel(detentRaw(level))).toBeCloseTo(level, 12);
+  // The width: 10% of the fingers' spread, in all, holds at 100%.
+  expect(Math.exp(2 * DETENT)).toBeCloseTo(1.1, 12);
+
+  // A pinch out of 90%, in steps of 1%, to past 100% and back: the page's level follows, holds at exactly 1, then goes on.
+  const at = { x: 300, y: 200 };
+  let z = after(still, { type: "to", level: 0.9, w: W, h: H }).state;
+  const out: number[] = [];
+  for (let i = 0; i < 30; i++) out.push((z = zoomStep(z, pinch(at, 1.01, 1)[0]).state).level);
+  const back: number[] = [];
+  for (let i = 0; i < 30; i++) back.push((z = zoomStep(z, pinch(at, 1 / 1.01, 1)[0]).state).level);
+  expect(out.filter((l) => l === 1).length).toBeGreaterThanOrEqual(9);
+  for (let i = 1; i < out.length; i++) expect(out[i] / out[i - 1]).toBeLessThanOrEqual(1.01 + 1e-9);
+  expect(back.at(-1)).toBeCloseTo(0.9, 9);
+  // At rest in the detent, the level is exactly 1 (the page is laid out for it again: zoomAim keeps it still).
+  let mid = after(still, { type: "to", level: 0.9, w: W, h: H }).state;
+  while (mid.level < 1) mid = zoomStep(mid, pinch(at, 1.01, 1)[0]).state;
+  mid = zoomStep(mid, pinch(at, 1.01, 1)[0]).state;
+  expect(mid.level).toBe(1);
+  const rested = zoomStep(mid, { type: "rest", w: W, h: H }).state;
+  expect(rested).toEqual(still);
+});
+
+test("on a phone, Safari's own pinch (its gesture events) is taken from it, so a pinch below 100% never shows its tabs; the touches zoom, once", () => {
+  const was = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { value: { maxTouchPoints: 5 }, configurable: true });
+  try {
+    const win = Object.assign(new EventTarget(), { GestureEvent: class {} }) as unknown as Window,
+      zooms: ZoomBy[] = [];
+    let mine = true;
+    const stop = catchZoomGestures(
+      win,
+      (z) => zooms.push(z),
+      () => mine
+    );
+    const gesture = (type: string, scale: number) => {
+      const e = Object.assign(new Event(type, { cancelable: true }), { scale, clientX: 100, clientY: 100 });
+      win.dispatchEvent(e);
+      return e.defaultPrevented;
+    };
+    expect([gesture("gesturestart", 1), gesture("gesturechange", 0.6), gesture("gestureend", 0.6)]).toEqual([true, true, true]);
+    expect(zooms).toEqual([]);
+    // A window Safari has zoomed itself (when: false): its pinch is Safari's, for the way back.
+    mine = false;
+    expect(gesture("gesturestart", 1)).toBe(false);
+    stop();
+  } finally {
+    if (was) Object.defineProperty(globalThis, "navigator", was);
+  }
 });

@@ -30,11 +30,18 @@ export interface AgentServiceApproval {
 
 /**
  * Result of checking who the browser is signed in as at the external service. `unreachable`: the service gave no
- * answer at all (it is down, or the network is), so asking again may work: the pane offers Try again.
+ * answer at all (it is down, or the network is), so asking again may work: the pane offers Try again. `other`: the
+ * service knows the browser as this account, which is not the Erga person's (service-connect.ts, asPerson).
  */
 export type AgentServiceIdentity =
   | { readonly ok: true; readonly user: string; readonly displayName?: string }
-  | { readonly ok: false; readonly reason: string; readonly signInUrl?: string; readonly unreachable?: true };
+  | {
+      readonly ok: false;
+      readonly reason: string;
+      readonly signInUrl?: string;
+      readonly unreachable?: true;
+      readonly other?: string;
+    };
 
 /**
  * A connection that a run needs and only the person can make, on a page of the service (its connect address): an

@@ -3,6 +3,7 @@
 //
 // The agent runs on the scripted model (agents/models.ts): a message with `@script [steps]` plays the tool calls and
 // the answers that it lists. No model is in the loop.
+import type { Frame } from "playwright-core";
 import { expect, settle, until, type Page, type Server } from "../helpers/fixtures";
 import { newToken } from "../helpers/new-token";
 import { runTool, textOf } from "../helpers/tools";
@@ -416,3 +417,27 @@ export const PANEL_STATES = `(() => {
     if (seen[seen.length - 1] !== open) seen.push(open);
   }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ["class", "hidden"] });
 })()`;
+
+/**
+ * A new release (the server names another frame.js) while the tab is in the editor: it loads again at the next quiet
+ * moment, as live.ts does it. Resolves when the new page has started.
+ */
+export async function reloadForRelease(page: Page): Promise<void> {
+  let released = true;
+  await page.context().route(/\/api\/release$/, async (route) => {
+    if (!released) return route.continue();
+    const r = await route.fetch();
+    const { files, version } = (await r.json()) as { files: Record<string, string>; version: string };
+    await route.fulfill({ response: r, json: { version: `${version}-next`, files: { ...files, "frame.js": "/_erga/frame-next.js" } } });
+  });
+  const done = (f: Frame) => {
+    if (f != page.mainFrame()) return;
+    released = false;
+    page.off("framenavigated", done);
+  };
+  page.on("framenavigated", done);
+  await page.evaluate(`window.__beforeReload = true; ergaLive.check("a test")`);
+  await expect
+    .poll(() => page.evaluate<boolean>(`!window.__beforeReload && !!window.ergaPage`).catch(() => false), { timeout: 10_000 })
+    .toBe(true);
+}

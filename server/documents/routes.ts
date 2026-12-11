@@ -5,7 +5,7 @@
 // in D1) and the documents themselves (Durable Objects).
 //
 //   /new                       a blank document for you, in the editor (signs you in first); /new?template=<id> one from
-//                              a template; /new?from=<id> a copy of a document you may open (the viewer's Clone)
+//                              a template; /new?from=<id> a copy of a document you may open (the bars' Clone)
 //   /documents                      your documents, latest edit first (archive, delete and share are operations: POST /api/tools/<name>)
 //   /documents/archived             the documents you archived, the same rows (unarchive is an operation too)
 //   /documents/scratch              your scratch documents that still exist, the same rows (save is an operation too)
@@ -260,12 +260,12 @@ export const PAGES: readonly RouteRow<HttpRoute>[] = [
     tool: "list_documents",
   },
   // In the editor (signs you in first); ?template=<id> one from a template; ?from=<id> a copy of a document,
-  // ?from=<id> of another you may open (the viewer's Clone).
+  // ?from=<id> of another you may open (the bars' Clone).
   {
     method: "GET",
     path: "/new",
     run: Effect.suspend(() => newDoc),
-    action: "Make a document: blank, from a template, or a copy (Documents, New; the viewer's Clone)",
+    action: "Make a document: blank, from a template, or a copy (Documents, New; the bars' Clone)",
     domain: "document",
     tool: "create_document",
   },

@@ -74,8 +74,9 @@ html:is(.page-light, .page-dark) body .chrome { --bg: var(--band); }
 /* (The bar is the page's own, server/pages/bars.ts: over its rules in client/inline/viewer.css, which come later in the page.) */
 body.erga-editing .erga-crumbs.erga-bar.chrome-nav { transition: opacity var(--show-ms) var(--ease), left var(--agent-ms) var(--agent-ease); }
 body.erga-editing.chrome-hidden .erga-crumbs.erga-bar.chrome-nav { transition-duration: var(--hide-ms), var(--agent-ms); }
-/* (The editor's title takes the room left of the controls, main.ts navRoom: the bar has no width limit of its own on a wide window.) */
-@media (min-width: 760px) { body.erga-editing .erga-crumbs.erga-bar.chrome-nav { max-width: none; } }
+/* (The editor's title takes the room left of the controls, main.ts navRoom; the bar ends before them, as viewing, with a
+   page's name after the title too: client/common/quick.ts, --nav-room.) */
+@media (min-width: 760px) { body.erga-editing .erga-crumbs.erga-bar.chrome-nav { max-width: var(--nav-room, none); } }
 /* (Documents, editing: the editor's hover, a tint, not the page's fade.) */
 body.erga-editing .erga-crumbs a.nav-back:hover { opacity: 1; }
 .chrome-nav[hidden] { display: none; }

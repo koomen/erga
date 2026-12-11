@@ -4,15 +4,25 @@
 // voice_pause_seconds, on the Agents and models page.
 
 import { expect, test } from "bun:test";
+import { MODELS } from "../../../shared/models.ts";
 import { CHECK_MODEL, checkPrompt, fromGoogle, setupMessage, toGoogle, TRANSCRIBE_MODEL, verdictOf } from "../../../agents/person/voice.ts";
 import { SETTINGS } from "../../../server/directory/index.ts";
 import { PAGE_SETTINGS } from "../../../server/admin/settings.ts";
 
-test("Google's setup names the transcription model and turns its own activity detection off", () => {
+test("Google's setup names the transcription model, asks for text and the input's transcription, and turns its own activity detection off", () => {
+  // Without inputAudioTranscription and TEXT, Google transcribes nothing: Voice Mode on erga.dev showed nothing (2026-12-11).
   expect(TRANSCRIBE_MODEL).toBe("gemini-transcribe-live-1");
-  expect(CHECK_MODEL).toBe("gemini-4-hydrogen");
+  // The check is Gemini Flash-Lite: Gemini 4 Hydrogen took 1.5–24.5 s or "high demand", and once called an
+  // incomplete sentence done (2026-12-11).
+  expect(CHECK_MODEL).toBe("gemini-flash-lite");
+  expect(MODELS[CHECK_MODEL]).toEqual({ provider: "google", id: "gemini-flash-lite-latest", label: "Gemini Flash-Lite" });
   expect(JSON.parse(setupMessage())).toEqual({
-    setup: { model: "models/gemini-transcribe-live-1", realtimeInputConfig: { automaticActivityDetection: { disabled: true } } },
+    setup: {
+      model: "models/gemini-transcribe-live-1",
+      generationConfig: { responseModalities: ["TEXT"] },
+      inputAudioTranscription: { languageCodes: [] },
+      realtimeInputConfig: { automaticActivityDetection: { disabled: true } },
+    },
   });
 });
 
@@ -50,6 +60,15 @@ test("the check asks for one word, and its answer is read as done, more or comma
   expect(verdictOf(" More.\n")).toBe("more");
   expect(verdictOf("COMMAND")).toBe("command");
   expect(verdictOf("I think they are finished")).toBeNull();
+});
+
+test("the check never sees the period Google puts at a pause, and is told that a request left open is more", () => {
+  // Real Google, mid-sentence pause (2026-12-11): the final "Let's move security phase two." got "done" 5 times in 5
+  // from Gemini Flash-Lite, and the half sentence was sent; with no period and the examples, "more" 5 times in 5.
+  const p = checkPrompt("Let's move security phase two.", "");
+  expect(p).toContain("«Let's move security phase two»");
+  expect(p).toContain("«Move the review» more");
+  expect(checkPrompt("What time is it?", "")).toContain("«What time is it?»");
 });
 
 test("voice_pause_seconds: 1 s at first, seconds from 0.5 to 5 in tenths, on the Agents and models page", () => {

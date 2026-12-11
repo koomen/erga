@@ -703,4 +703,44 @@ export async function checkAccountsSecurityBoundaries(): Promise<void> {
       "under `anyone` everybody signs in, and a new account is not listed"
     );
   }
+
+  // 7. On a members-only (single sign-on) server a new member's first sign-in makes their account at once, named by
+  // their address's prefix, whatever the usernames rule says: no username step. A name that is taken asks.
+  {
+    const dir = new Directory(memory(), { admins: ["koomen"], providers: ["sso"] });
+    const platform = { ...makePlatform(dir), signIn: { mode: "gate", devLogin: null } } as unknown as Platform;
+    const req = new Request(`${ORIGIN}/auth/sso`);
+    const member = (sub: string, email: string): Vouched => ({
+      provider: "sso",
+      subject: sub,
+      handle: email,
+      name: null,
+      emails: [{ email, verified: true }],
+    });
+    const first = await runOn(vouchedSignIn(platform, req, member("sub-ana", "Ana.B@example.com"), "/docs", {}), req, platform);
+    check(
+      "identity" in first && first.next === undefined && (await dir.identities.find("sso", "sub-ana"))?.login === "ana-b",
+      "with single sign-on a new member's first sign-in makes the account of their address's prefix, with no username step"
+    );
+    const taken = await runOn(vouchedSignIn(platform, req, member("sub-ana-2", "ana.b@other.example"), "/docs", {}), req, platform);
+    check(
+      "identity" in taken && taken.next === "/auth/username" && (await dir.identities.find("sso", "sub-ana-2")) === null,
+      "with single sign-on a prefix that an account holds goes to the username step, and makes no account"
+    );
+    // Neither a deploy's own default (SERVER_DEFAULTS) nor a rule stored before changes it: always the prefix.
+    for (const [sub, set] of [
+      ["sub-cy", "default"],
+      ["sub-dee", "stored"],
+    ] as const) {
+      const preset = new Directory(memory(), { admins: ["koomen"], providers: ["sso"], defaults: { usernames: "choose" } });
+      if (set == "stored") await preset.config.set(ADMIN, "usernames", "choose");
+      const presetPlatform = { ...platform, directory: preset } as unknown as Platform;
+      const email = `${sub.slice(4)}@example.com`;
+      const end = await runOn(vouchedSignIn(presetPlatform, req, member(sub, email), "/docs", {}), req, presetPlatform);
+      check(
+        "identity" in end && end.next === undefined && (await preset.identities.find("sso", sub))?.login === sub.slice(4),
+        `with single sign-on a ${set} usernames rule of choose still names a new member by their address's prefix`
+      );
+    }
+  }
 }

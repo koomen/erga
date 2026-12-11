@@ -7,11 +7,14 @@ import type { LogEvent, LogItem } from "../../contracts/http/agent-log";
 import type { AgentServiceKind } from "../../shared/agent-service";
 import { quartermasterAdapter } from "./quartermaster";
 import {
+  asPerson,
   CONNECT_CARD,
   connectCard,
   connectionCard,
   connectionLine,
   connectStep,
+  switchCard,
+  viaConnect,
   type ConnectEvent,
   type ConnectState,
 } from "./service-connect";
@@ -45,10 +48,36 @@ export interface ServicePanelHooks {
   open(url: string): ServiceWindow | null;
 }
 
-/** The window, as the panel needs it: whether the person closed it, and its close. */
+/** The window, as the panel needs it: whether the person closed it, and its close (the browser's does nothing: openServiceWindow). */
 export interface ServiceWindow {
   readonly closed: boolean;
   close(): void;
+}
+
+/**
+ * The browser's window for a page of the service: a small one, with no opener.
+ *
+ * Trap: the page in a window that has an opener can send the opener's tab to an address of its choice
+ * (`opener.location = …`), and that page is the service's, then its sign-in provider's, then wherever those send the
+ * person. So the window opens empty, loses its opener, and only then goes to the page. The price: the panel still
+ * sees the person close the window (`closed`), but it cannot close the window itself: without the opener, `close()`
+ * does nothing in Chromium (but an error in the console) and in WebKit; it works in Firefox. So `close` here does
+ * nothing, in every browser, and the window stays until the person, or the service's own page, closes it. A hidden
+ * frame as the opener keeps `close()` and stops the page in Chromium and WebKit, but not in Firefox
+ * (`opener.top.location`). Each of these was run, 2026-12; tests/e2e/agent/service-journey.ts holds the attempts.
+ * Null: the browser opened no window.
+ */
+export function openServiceWindow(url: string): ServiceWindow | null {
+  const win = window.open("about:blank", "_blank", "popup,width=520,height=640");
+  if (!win) return null;
+  win.opener = null;
+  win.location.replace(url);
+  return {
+    get closed() {
+      return win.closed;
+    },
+    close() {},
+  };
 }
 
 /** How often the panel asks the service (who the browser is; whether it runs again), while the window is open. */
@@ -78,10 +107,15 @@ export function createServiceAdapter(kind: AgentServiceKind, baseUrl: string, na
   }
 }
 
+/**
+ * `emails`: the Erga person's verified addresses (service-connect.ts, asPerson); `connect`: the service's connect
+ * address, or "" (viaConnect).
+ */
 export function servicePanel(
   adapter: AgentServiceAdapter,
   doc: string | null,
   hooks: ServicePanelHooks,
+  { emails, connect }: { readonly emails: readonly string[]; readonly connect: string },
   pollMs = CONNECT_POLL_MS
 ): ServicePanel {
   let user: string | null = null;
@@ -94,7 +128,7 @@ export function servicePanel(
   /** The connection cards that the log shows, by their id. */
   const cards = new Map<string, AgentServiceConnection>();
   const card = (c: AgentServiceConnection) => {
-    const item = connectionCard(adapter.name, c);
+    const item = connectionCard(adapter.name, c, connect);
     cards.set(item.id, c);
     return item;
   };
@@ -224,8 +258,12 @@ export function servicePanel(
     detach();
     hooks.off(conn.reason, conn.at == "unreachable" ? undefined : conn.signIn, conn.at == "unreachable");
     // Not signed in, with a page to sign in on: the Connect card is all the pane shows.
-    if (conn.at == "signed-out" && conn.signIn && before.at != "connecting") hooks.items([connectCard(adapter.name)], false);
+    if (conn.at == "signed-out" && conn.signIn && before.at != "connecting")
+      hooks.items([conn.other ? switchCard(adapter.name, conn.other, emails[0]) : connectCard(adapter.name, !!connect)], false);
   }
+
+  /** Who the browser is at the service, for this pane: nobody, when it is not the Erga person. */
+  const identity = async () => asPerson(viaConnect(await adapter.identify(), connect), emails, adapter.name, adapter.baseUrl);
 
   const tick = () => new Promise((done) => setTimeout(done, pollMs));
 
@@ -237,7 +275,7 @@ export function servicePanel(
       if (conn.at != "connecting") break;
       // The person closed the window: one more ask, as they may have signed in before they closed it.
       if (win?.closed) await step({ t: "window-closed" });
-      await step({ t: "identity", id: await adapter.identify() });
+      await step({ t: "identity", id: await identity() });
     }
     return conn.at == "connected";
   }
@@ -276,7 +314,7 @@ export function servicePanel(
     adapter,
 
     async load() {
-      await step({ t: "identity", id: await adapter.identify() });
+      await step({ t: "identity", id: await identity() });
     },
 
     async send(text, page, id) {

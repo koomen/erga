@@ -296,7 +296,7 @@ async function inBrowser(
                 try {
                   const [a, b] = [await context.newPage(), await context.newPage()];
                   for (const p of [a, b]) {
-                    await p.goto(`${run.origin}/documents`, { waitUntil: "domcontentloaded" });
+                    await gotoPage(p, `${run.origin}/documents`);
                     if (run.l.mode == "open" && (await p.locator("a.provider.oidc").count())) {
                       await p.click("a.provider.oidc", { noWaitAfter: true });
                       await until(() => new URL(p.url()).origin == run.issuer);
@@ -323,7 +323,7 @@ async function inBrowser(
                       const u = new URL(a.url());
                       if (u.origin != run.origin || u.pathname != "/oauth2/idpresponse")
                         return fail(`superseded tab ended at ${maskCallbackUrl(a.url())}`);
-                      await a.goto(`${run.origin}/documents`, { waitUntil: "domcontentloaded" });
+                      await gotoPage(a, `${run.origin}/documents`);
                       if (!(await backAt(run, a, "/documents"))) return fail(`superseded tab reload ended at ${maskCallbackUrl(a.url())}`);
                       return pass(
                         "newer tab signed in; superseded ALB nonce callback refused cleanly and /documents opened with session cookie"
@@ -660,7 +660,7 @@ async function once(
       // (After the browsers: Firefox signs Bob out one time, which would end this check's Bob too.)
       check(
         "share-link",
-        "A share link opens the document for Bob at its own address and puts it on his list, and a reset undoes both; signed out, it opens only where the admins let it; shared with everyone, it is on his list once he opens it",
+        "A share link opens the document for Bob at its own address and puts it on his list, and a reset undoes both; signed out, it opens only where the admins let it, and a link to edit offers the sign-in to edit; shared with everyone, it is on his list once he opens it",
         () => checkShareLink(frameDeps)
       ),
       check("share-dialog", "ada's Share dialog makes, copies, resets and ends a document's share link, as the server has it", () =>

@@ -11,11 +11,10 @@ import { appPage, type Crumb, link } from "./chrome.ts";
 import { html, NO_STORE } from "../http.ts";
 import { inlineScript, inlineStyle } from "./inline.ts";
 import { ACCOUNT_SLOT } from "./account-menu.ts";
-import { NEW_DOC_STYLE, newDocButton, newDocMenu } from "./templates.ts";
 import { agentPanel } from "./agent.ts";
 
-/** Connect an agent's icon, as the editor's (client/editor.html, #btn-agent-share). */
-export const AGENT_ICON = `<svg viewBox="0 0 24 24" aria-hidden="true"><g transform="translate(12 12) scale(1.12) translate(-12 -11.5)" stroke-width="1.4"><rect x="3.5" y="9" width="10.5" height="8.5" rx="3"/><path d="M8.75 9V6.5"/><circle cx="8.75" cy="5.5" r="1"/><circle cx="6.75" cy="13.25" r=".9" fill="currentColor" stroke="none"/><circle cx="10.75" cy="13.25" r=".9" fill="currentColor" stroke="none"/><path d="M2 12.5v1.5M15.5 12.5v1.5"/><path d="M18.75 3.5v6M15.75 6.5h6"/></g></svg>`;
+/** Connect an agent's icon, as the editor's (client/editor.html, #btn-agent-share): a robot drawn on Share's person (EDIT_GROUP's #btn-share), its head, body and plus in the same places. */
+export const AGENT_ICON = `<svg viewBox="0 0 24 24" aria-hidden="true"><g transform="translate(12 12) scale(1.0714) translate(-12.5 -12)" stroke-width="1.4933"><rect class="head" x="6" y="5" width="7" height="7" rx="2"/><path d="M9.5 5V3.6"/><circle cx="9.5" cy="2.9" r=".95" fill="currentColor" stroke="none"/><circle cx="8.1" cy="8.5" r=".85" fill="currentColor" stroke="none"/><circle cx="10.9" cy="8.5" r=".85" fill="currentColor" stroke="none"/><path class="body" d="M3.5 19v-2.5a2.5 2.5 0 0 1 2.5-2.5h7a2.5 2.5 0 0 1 2.5 2.5V19"/><path class="plus" d="M18.5 8v6M15.5 11h6"/></g></svg>`;
 
 /** Connect an agent, as the editor's (client/editor.html, #btn-agent-share): its dialog (client/common/connect-dialog.ts), with the bridge's and the MCP prompt for anyone who can read the page, and a prompt with a token for someone signed in. */
 export const AGENT_SHARE_BUTTON = `<button type="button" class="erga-view-button erga-agent-share" aria-label="Connect an agent" data-tip="Connect an agent">${AGENT_ICON}</button>`;
@@ -39,17 +38,27 @@ const SEP_EDIT = `<span class="erga-sep edit-only" aria-hidden="true">›</span>
 /**
  * The breadcrumbs' bar: the wordmark, then each step (`steps`, made already), a caret before each. The wordmark goes
  * to your documents at `home` (someone signed out: to its homepage). There is one bar, viewing and editing (.chrome,
- * .chrome-nav and the ids: the editor's names for it and its parts). `editor`: with the editor's own title too. The
- * trail before where you are folds away until the pointer or the keys come to the bar (CRUMBS_FOLD).
+ * .chrome-nav and the ids: the editor's names for it and its parts). `editor`: with the editor's own title too.
  */
 const crumbsBar = (session: Session | null, home: string, steps: string[], editor = false, editOnly = false, last = "") =>
-  `<nav class="erga-crumbs erga-bar erga-bar-l${editor ? ' chrome chrome-nav" id="nav-documents' : ""}" aria-label="Breadcrumbs"><a class="erga-brand${editor ? ' nav-brand" id="nav-brand' : ""}" href="${esc(link(`${home}${session ? "/documents" : "/"}`, session))}" draggable="false"><span>${WORDMARK}</span></a>${steps.map((s) => (editOnly ? SEP_EDIT : SEP) + s).join("")}${editor ? (editOnly ? SEP_EDIT : "") + EDITOR_TITLE : ""}${last}</nav>${steps.length || editor ? CRUMBS_FOLD : ""}`;
+  `<nav class="erga-crumbs erga-bar erga-bar-l${editor ? ' chrome chrome-nav" id="nav-documents' : ""}" aria-label="Breadcrumbs"><a class="erga-brand${editor ? ' nav-brand" id="nav-brand' : ""}" href="${esc(link(`${home}${session ? "/documents" : "/"}`, session))}" draggable="false"><span>${WORDMARK}</span></a>${steps.map((s) => (editOnly ? SEP_EDIT : SEP) + s).join("")}${editor ? (editOnly ? SEP_EDIT : "") + EDITOR_TITLE : ""}${last}</nav>`;
 
-/** The trail before where you are, out of sight until the pointer or the keys come to the bar (client/inline/crumbs.ts). */
-const CRUMBS_FOLD = inlineScript("crumbs");
+/** The breadcrumbs fit their room from the first paint, on a document's page (client/inline/crumbs.ts): after the bars. */
+const CRUMBS_FIT = inlineScript("crumbs");
 
-/** The last crumb, out of sight until the frame shows a page of the document other than its own: that page's name. */
-const SUB_CRUMB = `<span class="erga-sep erga-sub-sep" aria-hidden="true" hidden>›</span><span class="erga-sub" aria-current="page" hidden><span></span></span>`;
+/** The caret of the crumb that opens the document's pages. */
+const CARET = `<svg class="erga-caret" viewBox="0 0 24 24" aria-hidden="true"><path d="m8 10 4 4 4-4"/></svg>`;
+
+/**
+ * The last crumb, out of sight until the frame shows a page of the document other than its own: that page's name. Where
+ * the document's pages open (`tree`), they open from it, as from the document's crumb on its own page.
+ */
+const subCrumb = (tree: boolean) =>
+  `<span class="erga-sep erga-sub-sep" aria-hidden="true" hidden>›</span>${
+    tree
+      ? `<button type="button" class="erga-sub erga-tree-btn" aria-current="page" aria-expanded="false" aria-controls="erga-tree" hidden><span></span>${CARET}</button>`
+      : `<span class="erga-sub" aria-current="page" hidden><span></span></span>`
+  }`;
 
 /**
  * The editor's title, in the place of the page's own while someone edits (client/inline/viewer.css): it opens the
@@ -78,14 +87,15 @@ const SAVE_MARK = `<div class="save-state gone" id="save-state" data-at="saved">
 /** The document's zoom, while it isn't 100%: its level, which opens the zoom's menu (client/viewer/zoom.ts). */
 const ZOOM_BUTTON = `<button type="button" class="erga-view-button icon-btn zoom-btn" id="btn-zoom" aria-haspopup="menu" aria-controls="zoom-menu" aria-expanded="false" hidden></button>`;
 
-/** The editor's own page actions (Share, Document settings): they open out of the pencil when editing starts, and close back into it. */
-const EDIT_GROUP = `<div class="edit-group" id="edit-group"><div class="edit-group-inner"><button type="button" class="icon-btn" id="btn-share" aria-label="Share this page" data-tip="Share" aria-haspopup="dialog" aria-expanded="false" aria-controls="sharing"><svg viewBox="0 0 24 24" aria-hidden="true"><g transform="translate(12 12) scale(1.0714) translate(-12.5 -13.5)" stroke-width="1.4933"><g transform="translate(0 1.5)"><circle cx="9.5" cy="8.5" r="3.5"/><path d="M3.5 19c.6-3.2 3-5 6-5s5.4 1.8 6 5"/><path d="M18.5 8v6M15.5 11h6"/></g></g></svg></button><button type="button" class="icon-btn" id="btn-settings" aria-label="Document settings" data-tip="Document settings" aria-haspopup="dialog" aria-expanded="false" aria-controls="doc-settings"><svg viewBox="0 0 24 24" aria-hidden="true"><g transform="translate(12 12) scale(0.8523) translate(-12 -11.55)" stroke-width="1.8773"><path d="M12.22 2.75h-.44a1.75 1.75 0 0 0-1.75 1.75v.16a1.75 1.75 0 0 1-.88 1.51l-.38.22a1.75 1.75 0 0 1-1.75 0l-.13-.07a1.75 1.75 0 0 0-2.39.64l-.22.38a1.75 1.75 0 0 0 .64 2.39l.13.09a1.75 1.75 0 0 1 .88 1.5v.45a1.75 1.75 0 0 1-.88 1.52l-.13.08a1.75 1.75 0 0 0-.64 2.39l.22.38a1.75 1.75 0 0 0 2.39.64l.13-.07a1.75 1.75 0 0 1 1.75 0l.38.22a1.75 1.75 0 0 1 .88 1.51v.16a1.75 1.75 0 0 0 1.75 1.75h.44a1.75 1.75 0 0 0 1.75-1.75v-.16a1.75 1.75 0 0 1 .88-1.51l.38-.22a1.75 1.75 0 0 1 1.75 0l.13.07a1.75 1.75 0 0 0 2.39-.64l.22-.39a1.75 1.75 0 0 0-.64-2.39l-.13-.07a1.75 1.75 0 0 1-.88-1.52v-.44a1.75 1.75 0 0 1 .88-1.52l.13-.08a1.75 1.75 0 0 0 .64-2.39l-.22-.38a1.75 1.75 0 0 0-2.39-.64l-.13.07a1.75 1.75 0 0 1-1.75 0l-.38-.22a1.75 1.75 0 0 1-.88-1.51V4.5a1.75 1.75 0 0 0-1.75-1.75Z"/><circle cx="12" cy="12" r="2.75"/></g></svg></button></div></div>`;
+/** The editor's own page actions (Document settings, then Share): they open out of the pencil to its right when editing starts, and close back into it. */
+const EDIT_GROUP = `<div class="edit-group" id="edit-group"><div class="edit-group-inner"><button type="button" class="icon-btn" id="btn-settings" aria-label="Document settings" data-tip="Document settings" aria-haspopup="dialog" aria-expanded="false" aria-controls="doc-settings"><svg viewBox="0 0 24 24" aria-hidden="true"><g transform="translate(12 12) scale(0.96) translate(-12 -11.55)" stroke-width="1.6667"><path d="M12.22 2.75h-.44a1.75 1.75 0 0 0-1.75 1.75v.16a1.75 1.75 0 0 1-.88 1.51l-.38.22a1.75 1.75 0 0 1-1.75 0l-.13-.07a1.75 1.75 0 0 0-2.39.64l-.22.38a1.75 1.75 0 0 0 .64 2.39l.13.09a1.75 1.75 0 0 1 .88 1.5v.45a1.75 1.75 0 0 1-.88 1.52l-.13.08a1.75 1.75 0 0 0-.64 2.39l.22.38a1.75 1.75 0 0 0 2.39.64l.13-.07a1.75 1.75 0 0 1 1.75 0l.38.22a1.75 1.75 0 0 1 .88 1.51v.16a1.75 1.75 0 0 0 1.75 1.75h.44a1.75 1.75 0 0 0 1.75-1.75v-.16a1.75 1.75 0 0 1 .88-1.51l.38-.22a1.75 1.75 0 0 1 1.75 0l.13.07a1.75 1.75 0 0 0 2.39-.64l.22-.39a1.75 1.75 0 0 0-.64-2.39l-.13-.07a1.75 1.75 0 0 1-.88-1.52v-.44a1.75 1.75 0 0 1 .88-1.52l.13-.08a1.75 1.75 0 0 0 .64-2.39l-.22-.38a1.75 1.75 0 0 0-2.39-.64l-.13.07a1.75 1.75 0 0 1-1.75 0l-.38-.22a1.75 1.75 0 0 1-.88-1.51V4.5a1.75 1.75 0 0 0-1.75-1.75Z"/><circle cx="12" cy="12" r="2.75"/></g></svg></button><button type="button" class="icon-btn" id="btn-share" aria-label="Share this page" data-tip="Share" aria-haspopup="dialog" aria-expanded="false" aria-controls="sharing"><svg viewBox="0 0 24 24" aria-hidden="true"><g transform="translate(12 12) scale(1.0714) translate(-12.5 -13.5)" stroke-width="1.4933"><g transform="translate(0 1.5)"><circle class="head" cx="9.5" cy="8.5" r="3.5"/><path class="body" d="M3.5 19c.6-3.2 3-5 6-5s5.4 1.8 6 5"/><path class="plus" d="M18.5 8v6M15.5 11h6"/></g></g></svg></button></div></div>`;
 
 /**
  * A document's two bars, in the viewer and on a published site, as the editor's and in the same places: erga › Documents ›
  * the document (signed out: erga › the document; a published site: erga), and the buttons with who you are (`corner`).
- * Full screen only where there's a frame to fill the screen (`full`). The editor's own actions (Share, Document
- * settings) are folded into the pencil until someone edits; Clone is the New menu's last item. With more than one page, the title opens them
+ * Full screen only where there's a frame to fill the screen (`full`). The editor's own actions (Document settings,
+ * Share) are folded into the pencil until someone edits, and open out to its right; someone who can't edit has Clone
+ * (`clone`: their own copy) in the pencil's place. With more than one page, the title opens them
  * (the card after the bars: client/viewer/tree.ts). An agent sees no breadcrumbs.
  */
 export function barsHtml(o: {
@@ -94,6 +104,8 @@ export function barsHtml(o: {
   tree: boolean;
   full: boolean;
   edit: string;
+  /** /new?from=<the document>: Clone, for someone with no pencil. */
+  clone?: string;
   corner: string;
   /** The editor can open in this page: the bar has its parts too. */
   editor?: boolean;
@@ -102,31 +114,40 @@ export function barsHtml(o: {
   const mine = !!s && !s.agent;
   const tree = o.tree && !!s && o.title != null;
   const crumb = tree
-    ? `<button type="button" class="erga-here erga-tree-btn" aria-expanded="false" aria-controls="erga-tree" aria-label="${esc(o.title ?? "")}: its pages"><span>${esc(o.title ?? "")}</span><svg class="erga-caret" viewBox="0 0 24 24" aria-hidden="true"><path d="m8 10 4 4 4-4"/></svg></button>`
+    ? `<button type="button" class="erga-here erga-tree-btn" aria-expanded="false" aria-controls="erga-tree" aria-label="${esc(o.title ?? "")}: its pages"><span>${esc(o.title ?? "")}</span>${CARET}</button>`
     : `<span class="erga-here" aria-current="page"><span>${esc(o.title ?? "")}</span></span>`;
   const documents = (only = "") =>
     `<a class="erga-crumb${o.editor ? ` nav-back${only}" id="nav-back` : ""}" href="${esc(link("/documents", s))}">${o.editor ? "<span>Documents</span>" : "Documents"}</a>`;
   // (A published site has no steps; editing, the editor's own: Documents and its title, .edit-only.)
   const steps = o.title != null ? [...(mine ? [documents()] : []), crumb] : o.editor ? [documents(" edit-only")] : [];
   // A page of the document other than its own: its name, last, viewing and editing (client/viewer/nav.ts shows it).
-  const sub = o.title != null ? SUB_CRUMB : "";
+  const sub = o.title != null ? subCrumb(tree) : "";
   const card = tree ? `<div id="erga-tree" class="erga-tree-card" role="dialog" aria-label="Pages" hidden></div>` : "";
   const editor = !!o.editor;
   // On a document's page each button has the id the editor knows it by (client/shell/), and its class there too
   // (.icon-btn, client/style.css): editing, it takes the editor's focus ring and its look while its menu is open.
   const id = (button: string, name: string) =>
     button.replace(/^<(button|a) /, `<$1 id="${name}" `).replace('class="erga-view-button', 'class="erga-view-button icon-btn');
-  const actions = `${ZOOM_BUTTON}${id(newDocButton("erga-view-button"), "btn-new")}${o.full ? id(FULL_BUTTON, "btn-full") : ""}${editor ? EDIT_GROUP : ""}${o.edit.replace('class="erga-view-button', 'class="erga-view-button icon-btn')}${id(AGENT_SHARE_BUTTON, "btn-agent-share")}${mine ? id(documentsButton(link("/documents", s)), "btn-documents") : ""}`;
-  return `${s?.agent ? "" : crumbsBar(s, "", steps, editor, o.title == null, sub)}${card}${buttonsBar(actions, o.corner, editor)}`;
+  const pencil = o.edit
+    ? o.edit.replace('class="erga-view-button', 'class="erga-view-button icon-btn')
+    : o.clone
+      ? cloneButton(o.clone)
+      : "";
+  const actions = `${ZOOM_BUTTON}${o.full ? id(FULL_BUTTON, "btn-full") : ""}${pencil}${editor ? EDIT_GROUP : ""}${id(AGENT_SHARE_BUTTON, "btn-agent-share")}${mine ? id(documentsButton(link("/documents", s)), "btn-documents") : ""}`;
+  return `${s?.agent ? "" : crumbsBar(s, "", steps, editor, o.title == null, sub)}${card}${buttonsBar(actions, o.corner, editor)}${s?.agent ? "" : CRUMBS_FIT}`;
 }
 
+/** Clone, at `href` (/new?from=<id>, which asks someone signed out to sign in first): your own copy of the document. */
+const cloneButton = (href: string) =>
+  `<a href="${esc(href)}" class="erga-view-button erga-clone-button" draggable="false" aria-label="Clone" data-tip="Clone: your own copy"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8.75" y="8.75" width="10.5" height="10.5" rx="2"/><path d="M15.25 8.75v-2a2 2 0 0 0-2-2h-6.5a2 2 0 0 0-2 2v6.5a2 2 0 0 0 2 2h2"/></svg></a>`;
+
 /** The viewer's Full screen button, as the editor's (client/editor.html, #btn-full): the page's frame fills the screen (client/viewer/full.ts), where it can. */
-export const FULL_BUTTON = `<button type="button" class="erga-view-button erga-full-button" aria-label="Full screen" data-tip="Full screen"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.75 9.25v-3.5a1 1 0 0 1 1-1h3.5M14.75 4.75h3.5a1 1 0 0 1 1 1v3.5M19.25 14.75v3.5a1 1 0 0 1-1 1h-3.5M9.25 19.25h-3.5a1 1 0 0 1-1-1v-3.5"/></svg></button>`;
+export const FULL_BUTTON = `<button type="button" class="erga-view-button erga-full-button" aria-label="Full screen" data-tip="Full screen"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h5v5M20 4l-5 5M9 4H4v5M4 4l5 5M15 20h5v-5M20 20l-5-5M9 20H4v-5M4 20l5-5"/></svg></button>`;
 
 /**
  * The header of the app's own pages (appPage: Documents, Settings, the admin pages, the start page, sign-in, the error
  * pages): erga › each step of `trail` (the last is this page, in a `here` tag: the admin
- * pages' is their <h1>), and the quick actions: New document, the page's own (`actions`), Documents (`documents` puts
+ * pages' is their <h1>), and the quick actions: the page's own (`actions`), Documents (`documents` puts
  * another button in its place: Documents itself has Home page there), then who you are. `save`: with the save mark left
  * of the buttons' bar, for a page whose settings save by themselves (the admin pages). Connect an agent is on every page, before
  * Documents (`share`: a page's own, as the admin pages' with its admin token). The account corner goes in `corner`, or where the
@@ -146,9 +167,9 @@ export function pageBars(
   );
   const mine = !!session && !session.agent;
   const at = (path: string) => link(path, session);
-  const actions = `${session?.agent ? "" : newDocButton("erga-view-button")}${o.actions ?? ""}${o.share ?? AGENT_SHARE_BUTTON}${mine ? (o.documents ?? documentsButton(at("/documents"))) : ""}`;
+  const actions = `${o.actions ?? ""}${o.share ?? AGENT_SHARE_BUTTON}${mine ? (o.documents ?? documentsButton(at("/documents"))) : ""}`;
   // (The sheets before the bars, as on a document's page: server/pages/viewer.ts.)
-  return `<script>${PAGE_TONE}</script>${NEW_DOC_STYLE}${BARS_STYLE}${crumbsBar(session, "", steps)}${buttonsBar(actions, o.corner ?? ACCOUNT_SLOT, false, !!o.save)}${session?.agent ? "" : newDocMenu(at)}${session?.agent ? "" : inlineScript("new-doc")}${inlineScript("page-bars")}${o.agent === false ? "" : agentPanel(session)}`;
+  return `<script>${PAGE_TONE}</script>${BARS_STYLE}${crumbsBar(session, "", steps)}${buttonsBar(actions, o.corner ?? ACCOUNT_SLOT, false, !!o.save)}${inlineScript("page-bars")}${o.agent === false ? "" : agentPanel(session)}`;
 }
 
 /**

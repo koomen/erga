@@ -107,6 +107,9 @@ const suite: Suite = async (dir, log, opts) => {
   }
 };
 
+/** The one-minute load at which a gate waits before its tests (at most 3 min). */
+export const LOAD_WAIT_AT = 60;
+
 /**
  * The run of the tests on `tree`: its ended record, if it has one, else a new run in a scratch worktree of `clone`.
  * `commit`: a commit with that tree; without one, it makes a commit of the tree on origin/main (a branch's merge).
@@ -126,13 +129,22 @@ export async function testRun(o: {
   log: (line: string) => void;
   suite?: Suite;
   waitMs?: number;
+  /** The one-minute load, and how often and how long the gate looks at it before its tests (for the tests). */
+  load?: () => number;
+  loadPollMs?: number;
+  loadWaitMaxMs?: number;
   /** Override heavy-process pause guard (default: active for real suite runs, disabled for fake suites in unit tests). */
   pauseHeavy?: () => PauseGuard;
 }): Promise<TestRun> {
   const git = (...args: string[]) => sh(["git", ...args], { cwd: o.clone });
   const say = (r: TestRun) => {
-    if (r.state == "passed") o.log(`PASS  The tests passed on ${o.what}.`);
-    else o.log(`FAIL  ${(gateRefusal(r, o.what) ?? "").split("\n")[0]} The log: ${r.log}`);
+    if (r.state == "passed") {
+      o.log(`PASS  The tests passed on ${o.what}.`);
+      // Journeys over their budget (tests/e2e/run.ts says so in the log): growth that a READY report names.
+      const over =
+        existsSync(r.log ?? "") && /^over their budget \(tests\/e2e\/COVERAGE\.md\): (.+)$/m.exec(readFileSync(r.log!, "utf8"))?.[1];
+      if (over) o.log(`WARN  Over their budget (tests/e2e/COVERAGE.md; say so in the READY report): ${over}`);
+    } else o.log(`FAIL  ${(gateRefusal(r, o.what) ?? "").split("\n")[0]} The log: ${r.log}`);
     return r;
   };
   let initialFailedEnd: string | undefined;
@@ -165,12 +177,25 @@ export async function testRun(o: {
     }
   }
   const waitedMs = Date.now() - tWait0;
-  const load1mStart = Math.round(loadavg()[0] * 100) / 100;
   const guard: PauseGuard = o.pauseHeavy
     ? o.pauseHeavy()
     : !o.suite && !process.env.ERGA_TEST_RUN
       ? pauseHeavyJobs({ dir: o.dir, log: o.log, what: `bun erga test: ${o.what}` })
       : { pausedCount: () => 0, pausedCommands: () => [], resume() {} };
+  // At a load of LOAD_WAIT_AT or more the tests wait, with the lock and the heavy jobs paused, for at most 3 min:
+  // 2026-12-11, of 433 gates the 21 that started so failed 24% of the time, against 9 to 17% below it.
+  const loadOf = o.load ?? (o.suite || process.env.ERGA_TEST_RUN || process.env.ERGA_NO_LOAD_WAIT == "1" ? () => 0 : () => loadavg()[0]);
+  const tLoad0 = Date.now();
+  let waitedForLoadMs = 0;
+  for (let l = loadOf(); l >= LOAD_WAIT_AT && Date.now() - tLoad0 < (o.loadWaitMaxMs ?? 180_000); l = loadOf()) {
+    if (!waitedForLoadMs)
+      o.log(
+        `NOTE  The machine's one-minute load is ${Math.round(l)}: the gate waits for it to fall under ${LOAD_WAIT_AT} (at most 3 min).`
+      );
+    await Bun.sleep(o.loadPollMs ?? 10_000);
+    waitedForLoadMs = Date.now() - tLoad0;
+  }
+  const load1mStart = Math.round((o.load ? loadOf() : loadavg()[0]) * 100) / 100;
   recordLoadSpike(o.dir, { trigger: "gate:start", active: machineActive(o.dir) });
   const key = o.tree.slice(0, 12);
   markErgaNoIndex(o.clone, o.dir);
@@ -223,6 +248,7 @@ export async function testRun(o: {
       steps: parseStepSeconds(out),
       pausedHeavy: guard.pausedCommands(),
       load1m: load1mStart,
+      waitedForLoadMs,
       load1mEnd,
     });
   };

@@ -737,9 +737,9 @@ describe("the deployer's size", () => {
     expect(code).toContain("scheduled");
     expect(code).toContain("DeployerState");
     // The budget: a module that a person can read in one sitting. (With Effect in it, the module had 600,000 characters.)
-    expect(code.length).toBeLessThan(29_500);
+    expect(code.length).toBeLessThan(30_500);
     const source = readFileSync(join(ROOT, "deploy/hosts/cloudflare/deployer/worker.ts"), "utf8").split("\n");
-    expect(source.length).toBeLessThan(725);
+    expect(source.length).toBeLessThan(730);
     // Cloudflare's free plan stops a run at 50 calls.
     expect(CALLS).toBeLessThan(50);
     // The lock outlives a worst-case run (the wait for a release, upload, propagation, unhealthy) so a second tick never rolls back a running deploy.
@@ -854,5 +854,16 @@ SELECT 1`)
     );
     expect((await d1.prepare("SELECT name FROM sqlite_master WHERE name = 'pending_test'").all()).results).toHaveLength(1);
     expect((await d1.prepare("SELECT name FROM d1_migrations WHERE name = '0002_test_pending.sql'").all()).results).toHaveLength(1);
+  }, 30_000);
+
+  // Pete's (2026-12-11): as a release rolled out, a page of the new release named chunk-76kp15ar.js, and the old version,
+  // still answering, had none. The deploy puts the editor's files in the database before the Worker that names them,
+  // and the version that answers serves them from there (worker/release-files.ts).
+  test("before the Worker that names them, the deployer puts the editor's files in the database, through its binding", async () => {
+    const { d1, once } = await instance();
+    expect(await once()).toContain("Its deploy is done.");
+    const kept = (await d1.prepare("SELECT path, body FROM release_files").all()).results as { path: string; body: string }[];
+    expect(kept.length).toBeGreaterThan(0);
+    for (const { path } of kept) expect(path).toMatch(/^\/_erga\/(?!shared\/)/);
   }, 30_000);
 });

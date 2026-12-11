@@ -3,7 +3,7 @@
 // and editing alike (the editor runs in it). `inDoc` evaluates in that page.
 
 import type { Frame, Page } from "playwright-core";
-import { agentClosed, until, type Server } from "../helpers/fixtures";
+import { agentClosed, expect, until, type Server } from "../helpers/fixtures";
 import { idOf, runTool } from "../helpers/tools";
 
 /** Opens `url` in the tab at this size, as someone who keeps the agent pane closed unless `agent`. */
@@ -82,8 +82,8 @@ const PARTS = {
     left: ".erga-crumbs",
     right: ".erga-view-buttons",
     brand: ".erga-brand",
-    new: ".erga-new-btn",
     full: ".erga-full-button",
+    clone: ".erga-clone-button",
     edit: ".erga-edit-button",
     agent: ".erga-agent-share",
     documents: ".erga-documents-button",
@@ -93,15 +93,95 @@ const PARTS = {
     left: "#nav-documents",
     right: ".chrome-top",
     brand: "#nav-brand",
-    new: "#btn-new",
     full: "#btn-full",
     edit: "#btn-edit",
+    settings: "#btn-settings",
+    share: "#btn-share",
     agent: "#btn-agent-share",
     documents: "#btn-documents",
     me: ".me-slot .avatar",
   },
 };
 export const GLASS = { radius: "14px", blur: true, shadow: true };
+
+/** Records, each frame until the editor's page actions are open and still: the pencil's right edge, the group's left and right, Connect an agent's left. */
+export const recordSlide = (page: Page) =>
+  page.evaluate(() => {
+    const xs: number[][] = ((window as any).__slide = []);
+    const at = (id: string) => document.getElementById(id)!.getBoundingClientRect();
+    const f = () => {
+      xs.push([at("btn-edit").right, at("edit-group").left, at("edit-group").right, Math.round(at("btn-agent-share").left * 2) / 2]);
+      if (!document.getElementById("edit-group")!.classList.contains("settled") && xs.length < 2000) requestAnimationFrame(f);
+    };
+    requestAnimationFrame(f);
+  });
+/**
+ * The slide out of the pencil at a tenth of its speed (the browser's animations slowed): `hit` waits until it moves, and
+ * says which button a press at Share's middle would land on then, as the browser finds it ("none"; "settled": too late).
+ */
+export async function slowSlide(page: Page) {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Animation.enable");
+  await cdp.send("Animation.setPlaybackRate", { playbackRate: 0.1 });
+  return {
+    async hit() {
+      const on = await until(
+        () =>
+          page.evaluate(() => {
+            const g = document.getElementById("edit-group")!,
+              r = document.getElementById("btn-share")!.getBoundingClientRect();
+            if (!document.body.classList.contains("erga-editor-ready") || g.getBoundingClientRect().width < 40) return null;
+            if (g.classList.contains("settled")) return "settled";
+            const e = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+            return e?.closest("button, a")?.id || "none";
+          }),
+        20_000,
+        "the slide moves"
+      );
+      await cdp.send("Animation.setPlaybackRate", { playbackRate: 1 });
+      return on;
+    },
+  };
+}
+
+/**
+ * Settings and Share, open: left to right after the pencil, which went left by their width; on the way (recordSlide)
+ * the group grew from the pencil's right edge and Connect an agent never moved; Tab goes in the same order.
+ */
+export async function opensRight(page: Page, parts: Record<string, Box>, owner: Record<string, Box>) {
+  const { edit: pencil, settings, share, agent } = parts;
+  expect([pencil.r + 2, settings.r + 2, share.r + 2], "left to right").toEqual([settings.l, share.l, agent.l]);
+  expect(pencil.l).toBe(owner.edit.l - (share.r - settings.l + 2));
+  // On the way: the group grows from the pencil's right edge, and Connect an agent never moves.
+  const slide = await slideFrames(page);
+  const moving = slide.filter(([, l, r]) => r - l > 1 && r - l < share.r - settings.l);
+  expect(moving.length, "frames of the slide").toBeGreaterThan(1);
+  expect([...new Set(moving.map(([p, l]) => Math.round(l - p)))], "at the pencil's right").toEqual([2]);
+  expect([...new Set(slide.map(([, , , a]) => a))], "Connect an agent stays").toEqual([owner.agent.l]);
+  // The keys go in the same order.
+  await page.locator("#btn-full").focus();
+  const order: string[] = [];
+  for (let i = 0; i < 4; i++) order.push(await page.keyboard.press("Tab").then(() => page.evaluate(() => document.activeElement!.id)));
+  expect(order).toEqual(["btn-edit", "btn-settings", "btn-share", "btn-agent-share"]);
+  // Connect an agent's robot stands where Share's person does: its head, body and plus in the same boxes.
+  const off = await page.evaluate(() =>
+    ["head", "body", "plus"].map((part) => {
+      const [s, a] = ["#btn-share", "#btn-agent-share"].map((b) => {
+        const e = document.querySelector(`${b} .${part}`)!.getBoundingClientRect(),
+          o = document.querySelector(b)!.getBoundingClientRect();
+        return [e.left - o.left, e.top - o.top, e.width, e.height];
+      });
+      return [part, Math.max(...s.map((n, i) => Math.abs(n - a[i])))] as const;
+    })
+  );
+  expect(
+    off.filter(([, d]) => d > 0.25),
+    "parts more than 1/4 px apart"
+  ).toEqual([]);
+}
+
+/** What recordSlide recorded. */
+const slideFrames = (page: Page) => page.evaluate(() => (window as any).__slide as number[][]);
 
 /** The parts that show (each on top where it is) with their boxes, and each bar's glass. */
 export const bars = (page: Page, mode: "view" | "edit") =>
@@ -120,10 +200,8 @@ export const bars = (page: Page, mode: "view" | "edit") =>
         b: Math.round(r.bottom * 2) / 2,
       };
     }
-    // (The folded breadcrumbs' glass is behind their words: client/inline/bars.css, .erga-fold.)
     const glass = (sel: string) => {
-      const e = document.querySelector(sel)!,
-        s = getComputedStyle(e, e.matches(".erga-fold") && getComputedStyle(e, "::before").content != "none" ? "::before" : null);
+      const s = getComputedStyle(document.querySelector(sel)!);
       return { radius: s.borderTopLeftRadius, blur: s.backdropFilter.includes("blur"), shadow: s.boxShadow != "none" };
     };
     return { parts: out, glass: [glass(parts.left), glass(parts.right)] };

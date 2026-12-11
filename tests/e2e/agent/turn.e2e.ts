@@ -22,6 +22,7 @@ import {
   PANEL_STATES,
   paneOpen,
   readerLoadsAgain,
+  reloadForRelease,
   say,
   script,
   tail,
@@ -543,9 +544,13 @@ journey("a turn of the agent in the editor", () => {
     const undoRead = (r: { url(): string; method(): string }) =>
       void (r.method() == "GET" && /\/api\/undo(\?|$)/.test(r.url()) && undoReads++);
     page.on("request", undoRead);
-    await ada.eval(`window.__beforeReload = true; location.reload()`);
-    await expect.poll(() => ada.eval<boolean>(`!window.__beforeReload && !!window.ergaPage`).catch(() => false)).toBe(true);
+    // Pete's bug: a picture came back twice.
+    await paste("shot");
+    await expect.poll(chips).toHaveLength(1);
+    await reloadForRelease(page);
     expect(await paneOpen(page)).toBe(true);
+    await expect.poll(chips).toHaveLength(1);
+    await ada.eval(`document.querySelector(".file-chip button").click()`);
     await ada.loaded();
     // The page asks one time what Undo can take back (it asked as it started, and again with the conversation).
     await expect.poll(() => button(page, "agent-undo")).toMatch(/^Undo the agent's last change/);
@@ -911,7 +916,7 @@ test("no key: panel off; local bridge opens terminal, switches space, auto-expan
   await runLocalBridgeChecks(tab, off);
 });
 
-test("an agent service: Try again, one Connect button and a window that closes by itself, then a card for a connection that a run needs", async ({
+test("an agent service: Try again, one Connect button and its window with no opener, then a card for a connection that a run needs", async ({
   tab,
 }) => {
   await runServicePaneChecks(tab, off);

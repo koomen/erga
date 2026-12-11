@@ -269,7 +269,9 @@ defineOracle<ZeroCredConfig, ZeroCredConfig, ZeroCredExpected>({
             acct?.feedbackContext === true &&
             acct?.signOut === "/auth/logout" &&
             viewHtml.includes(`href="/ada/${slug}?edit"`) &&
-            viewHtml.includes(`href="/new?from=${docId}"`) &&
+            // (The owner has the pencil, so no Clone, and no bar has New document.)
+            !viewHtml.includes(`href="/new?from=${docId}"`) &&
+            !viewHtml.includes(`aria-label="New document"`) &&
             viewHtml.includes(`<meta name="erga-build" content="${viewBuild}" data-for="/ada/${slug}">`) &&
             viewHtml.includes("live.js"),
           `owner viewer shell check failed (status=${viewRes.status})`

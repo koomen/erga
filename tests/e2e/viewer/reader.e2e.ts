@@ -8,7 +8,23 @@ import { expect, journey, servers, test, until, type Page } from "../helpers/fix
 import { agentPrompt } from "../../../client/common/agent-prompt";
 import { newToken } from "../helpers/new-token";
 import { runTool, textOf } from "../helpers/tools";
-import { bars, docFrame, docShows, editorUp, GLASS, inDoc, openViewer, site, styled, viewing, where, type Box } from "./viewer";
+import {
+  bars,
+  docFrame,
+  docShows,
+  editorUp,
+  GLASS,
+  inDoc,
+  openViewer,
+  opensRight,
+  recordSlide,
+  slowSlide,
+  site,
+  styled,
+  viewing,
+  where,
+  type Box,
+} from "./viewer";
 import { clickInPage, clickOn, pointerOnPage } from "../helpers/press";
 import { stillAfter } from "./frames";
 import { pagesFetch } from "../helpers/pages-fetch";
@@ -63,57 +79,58 @@ journey("a reader opens a document with several pages", () => {
     await expect.poll(() => styled(page)).toEqual({ h1: "Spring migration", color: "rgb(180, 40, 30)", width: "608px" });
     const view = await bars(page, "view");
     expect(view.glass).toEqual([GLASS, GLASS]);
-    expect(Object.keys(view.parts)).toEqual(["left", "right", "brand", "new", "full", "edit", "agent", "documents", "me"]);
+    // Pete: "get rid of the "new document" quick action button. i never use it."
+    expect(Object.keys(view.parts)).toEqual(["left", "right", "brand", "full", "edit", "agent", "documents", "me"]);
     // The editor's places: 6px and 8px from the sides, 8px from the top, 42px high.
     expect(view.parts.left).toMatchObject({ l: 6, t: 8, b: 50 });
     expect(view.parts.right).toMatchObject({ r: 1192, t: 8, b: 50 });
-    // Clone is the New menu's last item, not a button.
-    expect(
-      await page.evaluate(() => [
-        !!document.querySelector(".erga-clone-button"),
-        document.querySelector(".erga-new-menu a:last-child b")?.textContent,
-      ])
-    ).toEqual([false, "Clone"]);
+    // No +, no New menu; Clone is for someone with no pencil.
+    expect(await page.locator(".erga-new-btn, #erga-new-menu, .erga-clone-button").count()).toBe(0);
     owner = view.parts;
   });
 
-  // Pete: "erga › Documents ›" shows only while the pointer or the keys are on the breadcrumbs.
-  test("the breadcrumbs show the document's crumb alone; erga › Documents › come on hover and on Tab, the title not moving; a screen reader has the whole trail", async () => {
-    /** The opacity of erga, Documents and the document's crumb, and where its words start. */
-    const fold = () =>
-      page.evaluate(() => {
-        const t = document.querySelector(".erga-crumbs > .erga-here > span")!;
-        return [".erga-brand", ".erga-crumbs > .erga-crumb"]
-          .map((q) => getComputedStyle(document.querySelector(q)!).opacity)
-          .concat(String(t.getBoundingClientRect().left));
-      });
-    await pointerOnPage(page, 600, 400);
-    const x = (await fold())[2];
-    await expect.poll(fold, { message: "at rest" }).toEqual(["0", "0", x]);
-    expect(await page.locator(".erga-crumbs").ariaSnapshot()).toMatch(/link "Erga"[\s\S]*link "Documents"/);
-    // The words' place in each frame while erga › Documents › come.
-    await page.evaluate(() => {
-      const xs: number[] = ((window as any).__xs = []),
-        t = document.querySelector(".erga-crumbs > .erga-here > span")!;
-      const f = () => (xs.push(t.getBoundingClientRect().left), xs.length < 30 && requestAnimationFrame(f));
-      requestAnimationFrame(f);
-    });
-    const title = (await page.locator(".erga-crumbs > .erga-here").boundingBox())!;
-    await page.mouse.move(title.x + title.width / 2, title.y + title.height / 2);
-    await expect.poll(fold, { message: "on hover" }).toEqual(["1", "1", x]);
-    await expect.poll(() => page.evaluate(() => (window as any).__xs.length)).toBe(30);
-    expect([...new Set(await page.evaluate(() => (window as any).__xs.map(String)))], "the title in every frame").toEqual([x]);
-    await pointerOnPage(page, 600, 400);
-    await expect.poll(fold, { message: "the pointer gone" }).toEqual(["0", "0", x]);
-    // Tab into the bar: erga › Documents › with the focus ring, till the focus goes.
-    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
-    // (The page's frame comes first: Tab goes through it to the bar.)
-    for (let i = 0; i < 6 && !(await page.evaluate(() => !!document.activeElement?.closest(".erga-crumbs"))); i++)
-      await page.keyboard.press("Tab");
-    expect(await page.evaluate(() => document.activeElement?.matches(".erga-brand:focus-visible"))).toBe(true);
-    await expect.poll(fold, { message: "on Tab" }).toEqual(["1", "1", x]);
-    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
-    await expect.poll(fold, { message: "the focus gone" }).toEqual(["0", "0", x]);
+  // Pete: "when space is limited ... the breadcrumbs shhould go from this: erga > Documents > Page to Page > Subpage —
+  // that should not change on hover".
+  test("the breadcrumbs: the whole trail where it fits, else erga › then Documents › go; hover and Tab change nothing; a screen reader has them all", async () => {
+    /** The crumbs that show, or where the title moved (not `x`). */
+    const trail = (x?: number) =>
+      page.evaluate((x) => {
+        const nav = document.querySelector(".erga-crumbs")!;
+        const shows = [...nav.children].filter((e) => (e as HTMLElement).offsetWidth > 1 && e.checkVisibility());
+        const at = nav.querySelector(":scope > .erga-here > span")!.getBoundingClientRect().left;
+        if (x != null && at != x) return `the title moved to ${at}`;
+        return shows.map((e) => (e.matches(".erga-brand") ? "erga" : (e as HTMLElement).innerText.trim())).join(" ");
+      }, x);
+    /** The pointer on each of `qs`, then Tab (to `qs[0]`): no change. */
+    const still = async (qs: string[], want: string) => {
+      const at = await page.evaluate(() => document.querySelector(".erga-here > span")!.getBoundingClientRect().left);
+      for (const q of qs) {
+        await page.locator(`.erga-crumbs > ${q}`).hover();
+        expect(await trail(at), `the pointer on ${q}`).toBe(want);
+      }
+      await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+      for (let i = 0; i < 20 && !(await page.evaluate(() => !!document.activeElement?.closest(".erga-crumbs"))); i++)
+        await page.keyboard.press("Tab");
+      expect(await page.evaluate((q) => document.activeElement?.matches(`.erga-crumbs > ${q}`), qs[0])).toBe(true);
+      expect(await trail(at), "the focus in the bar").toBe(want);
+      await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    };
+    const WHOLE = "erga › Documents › Field guide › Spring migration",
+      PAGE = "Field guide › Spring migration";
+    await expect.poll(() => trail(), { message: "wide" }).toBe(WHOLE);
+    await still([".erga-brand", ".erga-here"], WHOLE);
+    // 900px, the agent's panel open: about 240px.
+    const was = page.viewportSize()!;
+    await page.setViewportSize({ width: 900, height: was.height });
+    await expect.poll(() => trail(), { message: "900px wide" }).toBe(WHOLE);
+    await clickOn(page, "#agent-fab");
+    await expect.poll(() => trail(), { message: "the panel open" }).toBe(PAGE);
+    await until(() => page.evaluate(() => !document.getAnimations().some((a) => a.playState == "running")), 5000, "the bar's slide ends");
+    await still([".erga-here", ".erga-sub"], PAGE);
+    expect(await page.locator(".erga-crumbs").ariaSnapshot()).toMatch(/link "Erga"[\s\S]*link "Documents"[\s\S]*Field guide/);
+    await clickOn(page, "#agent-close");
+    await expect.poll(() => trail(), { message: "the panel closed" }).toBe(WHOLE);
+    await page.setViewportSize(was);
   });
 
   test("a link opens the other page in the frame: the address follows, and the viewer does not load again", async () => {
@@ -126,8 +143,13 @@ journey("a reader opens a document with several pages", () => {
   });
 
   // A page in a folder asked for its files at the document's root first: a 404 at every render.
-  test("the pencil opens the page shown in the editor, with its folder's stylesheet; the bars stay where they are", async () => {
+  // Pete: "have the "share" and "settings" buttons slide out to the right"
+  test("the pencil opens the page shown in the editor, with its folder's stylesheet; settings, share to its right", async () => {
+    await recordSlide(page);
+    const slow = await slowSlide(page);
     await clickOn(page, ".erga-edit-button");
+    // Mid-slide, a press on Share hits no button.
+    expect(await slow.hit()).toBe("none");
     await expect.poll(async () => `${await where(page)} ${await editorUp(page)}`).toBe(`${doc.path}/blog?edit true`);
     ed = editor(page, { address: doc.address, dir: doc.dir, file: join(doc.dir, "blog/index.html") });
     await ed.loaded();
@@ -135,11 +157,12 @@ journey("a reader opens a document with several pages", () => {
     expect(
       await ed.frame<string[]>(`(() => { const h = ${F}.querySelector("h1"); return [h.textContent, getComputedStyle(h).color]; })()`)
     ).toEqual(["The blog", "rgb(180, 40, 30)"]);
-    // (Share and Document settings open out of the pencil: the bar grows to the left.)
     await expect.poll(async () => (await bars(page, "edit")).parts.left?.l).toBe(6);
+    await expect.poll(() => page.evaluate(() => document.getElementById("edit-group")!.classList.contains("settled"))).toBe(true);
     const edit = await bars(page, "edit");
     expect(edit.glass).toEqual([GLASS, GLASS]);
-    for (const part of ["brand", "edit", "agent", "documents", "me"] as const) expect(edit.parts[part], part).toEqual(owner[part]);
+    for (const part of ["brand", "agent", "documents", "me"] as const) expect(edit.parts[part], part).toEqual(owner[part]);
+    await opensRight(page, edit.parts, owner);
     expect(edit.parts.right.r).toBe(owner.right.r);
     expect([edit.parts.left.t, edit.parts.left.b, edit.parts.right.t, edit.parts.right.b]).toEqual([8, 50, 8, 50]);
   });
@@ -528,7 +551,7 @@ journey("a reader opens a document with several pages", () => {
     await page.goto(`${doc.address}/blog`);
     await expect.poll(async () => (await styled(page))?.h1).toBe("The blog");
     // Quick actions are open by default, and the Erga logo is hidden so the document title gets full width.
-    await expect.poll(() => shown("view")).toEqual(["left", "right", "new", "full", "edit", "agent", "documents", "me"]);
+    await expect.poll(() => shown("view")).toEqual(["left", "right", "full", "edit", "agent", "documents", "me"]);
     await expect
       .poll(
         async () => {
@@ -546,11 +569,11 @@ journey("a reader opens a document with several pages", () => {
     expect((await bars(page, "view")).parts.me, "the avatar stays where it is").toEqual(me);
     await page.mouse.click((me.l + me.r) / 2, (me.t + me.b) / 2);
     expect(await page.evaluate(() => document.querySelector<HTMLElement>(".erga-account-menu")!.hidden)).toBe(true);
-    expect(await shown("view")).toEqual(["left", "right", "new", "full", "edit", "agent", "documents", "me"]);
+    expect(await shown("view")).toEqual(["left", "right", "full", "edit", "agent", "documents", "me"]);
     // ?edit opens the editor as the page loads, with quick actions open and logo hidden.
     await page.goto(`${doc.address}/blog?edit`);
     await expect.poll(async () => `${await where(page)} ${await editorUp(page)}`).toBe(`${doc.path}/blog?edit true`);
-    await expect.poll(() => shown("edit")).toEqual(["left", "right", "new", "full", "edit", "agent", "documents", "me"]);
+    await expect.poll(() => shown("edit")).toEqual(["left", "right", "full", "edit", "settings", "share", "agent", "documents", "me"]);
     const edit = (await bars(page, "edit")).parts;
     expect(edit.brand).toBeUndefined();
     expect(edit.me, "me").toEqual(atRest.me);
@@ -579,7 +602,7 @@ journey("a reader opens a document with several pages", () => {
     expect((await view("reader")).bars, "a reader").toBe(true);
     const reader = await bars(page, "view");
     expect(reader.glass).toEqual([GLASS, GLASS]);
-    expect(Object.keys(reader.parts)).toEqual(["left", "right", "brand", "new", "full", "agent", "documents", "me"]);
+    expect(Object.keys(reader.parts)).toEqual(["left", "right", "brand", "full", "clone", "agent", "documents", "me"]);
     for (const part of ["brand", "agent", "documents", "me"] as const) expect(reader.parts[part], part).toEqual(owner[part]);
     // Signed out, by its share link (where the admin lets that): the breadcrumbs are Erga › the document; the sign-in
     // circle where the avatar is.
@@ -592,7 +615,7 @@ journey("a reader opens a document with several pages", () => {
       await expect.poll(async () => (await styled(page))?.h1).toBe("Field guide");
       const out = await bars(page, "view");
       expect(out.glass).toEqual([GLASS, GLASS]);
-      expect(Object.keys(out.parts)).toEqual(["left", "right", "brand", "new", "full", "agent", "me"]);
+      expect(Object.keys(out.parts)).toEqual(["left", "right", "brand", "full", "clone", "agent", "me"]);
       expect(out.parts.me).toEqual(owner.me);
       expect(out.parts.brand).toEqual(owner.brand);
       expect(
@@ -620,7 +643,7 @@ journey("a reader opens a document with several pages", () => {
   });
 
   // Pete: on a page of the document other than its own, the breadcrumbs said only the document's title.
-  test("a page other than the document's own: a last crumb with its name (its first heading, else its <title>, else its file's name) follows the links and Back, viewing and editing; the document's title goes to its own page, its caret opens the pages", async () => {
+  test("a page other than the document's own: a last crumb with its name (its first heading, <title> or file name) follows the links and Back, viewing and editing; the pages open from it; the document's title is a link to its own page", async () => {
     const LONG = "A field guide to the owls of the northern forests, at night and in the day, with their calls";
     const made = await runTool<{ id: string; address: string }>(s.root, "create_document", {
       title: "Crumbs of a site",
@@ -646,22 +669,21 @@ journey("a reader opens a document with several pages", () => {
     await follow("Next");
     await expect.poll(sub).toEqual([LONG, true]);
     expect(await where(page)).toBe(`${at}/guide`);
-    expect(await page.evaluate(() => document.querySelector(".erga-tree-btn span")?.textContent)).toBe("Crumbs of a site");
+    const carets = () =>
+      page.$$eval(".erga-crumbs [class$=caret]", (a) => a.filter((c) => c.checkVisibility()).map((c) => c.parentElement!.textContent));
+    expect(await carets()).toEqual([LONG]);
     await follow("Next");
     await expect.poll(sub).toEqual(["Notes", false]);
     await follow("Next");
     await expect.poll(sub).toEqual(["plain-page", false]);
     await page.goBack();
     await expect.poll(sub).toEqual(["Notes", false]);
-    await clickOn(page, ".erga-tree-btn .erga-caret");
-    await until(
-      () => page.evaluate(() => !!document.querySelector('#erga-tree .et-row[data-path="index.html"]')),
-      5000,
-      "the caret opens the pages"
-    );
+    await clickOn(page, ".erga-sub");
+    await until(() => page.evaluate(() => !!document.querySelector('#erga-tree .et-row[data-path="index.html"]')), 5000, "the pages open");
     await page.keyboard.press("Escape");
-    await clickOn(page, ".erga-tree-btn span");
+    await clickOn(page, ".erga-here:not(.erga-sub)");
     await home();
+    expect(await carets()).toEqual(["Crumbs of a site"]);
     await expect.poll(sub).toBe(null);
 
     // Editing (the pencil, from the next page): the same crumb, which follows the editor's own moves between pages.
@@ -670,11 +692,12 @@ journey("a reader opens a document with several pages", () => {
     await clickOn(page, ".erga-edit-button");
     await until(() => editorUp(page), 10_000, "the editor is up");
     await expect.poll(sub).toEqual([LONG, true]);
-    await clickOn(page, "#doc-title .nav-caret");
+    await clickOn(page, ".erga-sub");
     const plain = '#pages .et-row[data-path="plain-page.html"] .et-name';
-    await until(() => page.evaluate((p) => !!document.querySelector(p), plain), 5000, "the caret opens the pages");
+    await until(() => page.evaluate((p) => !!document.querySelector(p), plain), 5000, "the pages open");
     await clickOn(page, plain);
     await expect.poll(sub).toEqual(["plain-page", false]);
+    expect(await carets()).toEqual(["plain-page"]);
     await clickOn(page, "#doc-title-text");
     await home();
     await expect.poll(sub).toBe(null);

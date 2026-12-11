@@ -5,6 +5,7 @@
 
 import { ChangeSet, MapMode, Text } from "@codemirror/state";
 import { diffLists, diffWords } from "../../shared/diff.ts";
+import { vote } from "./agreed.ts";
 
 /** The changes that turn `a` into `b`, line by line and then word by word (`byLine` false: word by word only). */
 export function changesBetween(a: string, b: string, byLine = true): ChangeSet {
@@ -872,9 +873,23 @@ function keptAround(hay: string, needle: string): boolean {
   return hay.endsWith(needle.slice(s));
 }
 
-/** Advances `base` on one overlapping cluster where both `current` and `incoming` changed it. */
+/**
+ * Advances `base` on one overlapping cluster where both `current` and `incoming` changed it: the vote of units
+ * (agreed.ts, where it gives one), where both texts have some of the cluster and the vote has no word at an end where the
+ * edits' own reading (editsAgreed) has a space or a tag there (it would glue to the word beside the cluster); else that
+ * reading.
+ */
 function agreedSlice(base: string, current: string, incoming: string): string {
-  if (current == incoming) return current;
+  const kept = editsAgreed(base, current, incoming),
+    voted = vote(base, current, incoming);
+  return current.trim() && incoming.trim() && voted !== undefined && !glues(voted, kept) ? voted : kept;
+}
+
+/** Whether a text has a word at an end where `other` has a space or a tag. */
+const glues = (s: string, other: string) => [0, -1].some((i) => other.at(i) && !WORD.test(other.at(i)!) && WORD.test(s.at(i) ?? ""));
+
+/** The agreed cluster by its edits: each place where the two differ is the base's, theirs, or nothing. */
+function editsAgreed(base: string, current: string, incoming: string): string {
   const back = changesBetween(current, base, false);
   let differ: { from: number; to: number; insert: string; both?: boolean }[] = [];
   changesBetween(current, incoming, false).iterChanges((from, to, _fb, _tb, text) => differ.push({ from, to, insert: text.toString() }));

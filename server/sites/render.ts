@@ -16,9 +16,6 @@ import {
   inlineCall,
   inlineScript,
   inlineStyle,
-  link,
-  NEW_DOC_STYLE,
-  newDocMenu,
   VIEW_STYLE,
   type Account,
 } from "../pages/index.ts";
@@ -269,10 +266,11 @@ export function siteHeader(o: { clone: string; edit: string | null; account: Acc
     tree: false,
     full: false,
     edit: o.edit ? editButton(o.edit, false) : "",
+    clone: o.clone,
     corner: accountMarkup(o.account, o.here),
   });
   // The font goes outside the shadow root: a font declared inside one isn't used. Its family has a name of Erga's own
   // (Erga Inter, client/fonts/inter.css), so its rules never take the text of a page that has an Inter of its own.
   // client/inline/bars.css includes :host selectors alongside html/body/:root, so it works directly inside the shadow root.
-  return `${crumbsFont(session, true)}<erga-controls${o.doc ? ` data-doc="${esc(o.doc)}"` : ""}><template shadowrootmode="open"><style>${inlineStyle("site-controls")}</style><div class="band"></div>${bars}${newDocMenu((path) => link(path, session), o.clone)}${VIEW_STYLE}${ACCOUNT_STYLE}${NEW_DOC_STYLE}<style>${inlineStyle("bars")}</style></template></erga-controls>${inlineScript("site-controls")}`;
+  return `${crumbsFont(session, true)}<erga-controls${o.doc ? ` data-doc="${esc(o.doc)}"` : ""}><template shadowrootmode="open"><style>${inlineStyle("site-controls")}</style><div class="band"></div>${bars}${VIEW_STYLE}${ACCOUNT_STYLE}<style>${inlineStyle("bars")}</style></template></erga-controls>${inlineScript("site-controls")}`;
 }

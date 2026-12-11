@@ -40,6 +40,8 @@ const masked = (text: string, key: string) =>
 export function joinVoice(page: Sock, o: VoiceSetup, connect: Connect) {
   page.accept();
   const key = o.key;
+  // The Workers logs: what Google did, key masked (a socket's life is otherwise one "canceled" line).
+  const log = (text: string) => console.log(`voice: ${key ? masked(text, key) : text}`.slice(0, 300));
   const say = (m: object) => {
     try {
       page.send(JSON.stringify(m, (_, v) => (key && typeof v === "string" ? masked(v, key) : v)));
@@ -48,11 +50,12 @@ export function joinVoice(page: Sock, o: VoiceSetup, connect: Connect) {
     }
   };
   const off = (reason: string, error: boolean) => {
+    if (error) log(`off: ${reason}`);
     say({ off: reason, error });
     page.close(1000, "off");
   };
   if (!key) return off(o.reason, false);
-  void relay(key, o, page, say, off, connect);
+  void relay(key, o, page, say, off, log, connect);
 }
 
 async function relay(
@@ -61,6 +64,7 @@ async function relay(
   page: Sock,
   say: (m: object) => void,
   off: (r: string, e: boolean) => void,
+  log: (text: string) => void,
   connect: Connect
 ) {
   let ready = false;
@@ -74,23 +78,47 @@ async function relay(
       );
     up.accept();
     up.send(setupMessage());
-    up.addEventListener("message", (e) => {
-      const heard = fromGoogle(typeof e.data == "string" ? e.data : new TextDecoder().decode(e.data as ArrayBuffer));
-      if (!heard) return;
-      if ("ready" in heard) {
-        ready = true;
-        say({ ready: true, pause: o.pauseSeconds });
-      } else say(heard);
-    });
-    up.addEventListener("close", (e) => {
-      if (!ready) return off(`Google closed the connection: ${e.reason || `code ${e.code}`}`, true);
-      if (e.reason) say({ error: `Google closed the connection: ${e.reason}` });
-      page.close(1000, "google closed");
-    });
+    // Google's frames come as Blobs (workerd's fetch upgrade; a string or an ArrayBuffer elsewhere), read one after
+    // another so their order holds, and the close after them. Trap: TextDecoder throws on a Blob, and a throw here
+    // loses every message without a word (2026-12-11: setupComplete never reached the page).
+    let inOrder = Promise.resolve();
+    const then = (f: () => Promise<void> | void) =>
+      (inOrder = inOrder
+        .then(f)
+        .catch((err: unknown) => log(`a message from Google couldn't be read: ${err instanceof Error ? err.message : err}`)));
+    let heardAny = false;
+    up.addEventListener("message", (e) =>
+      then(async () => {
+        const raw = typeof e.data == "string" ? e.data : await new Response(e.data as Blob | ArrayBuffer).text();
+        const heard = fromGoogle(raw);
+        if (!heardAny) log(`Google's first message: ${raw.replace(/\s+/g, " ")}`);
+        heardAny = true;
+        if (!heard) return;
+        if ("ready" in heard) {
+          ready = true;
+          say({ ready: true, pause: o.pauseSeconds });
+        } else say(heard);
+      })
+    );
+    up.addEventListener("close", (e) =>
+      then(() => {
+        log(`Google closed (${e.code}${e.reason ? `: ${e.reason}` : ""})`);
+        if (!ready) return off(`Google closed the connection: ${e.reason || `code ${e.code}`}`, true);
+        if (e.reason) say({ error: `Google closed the connection: ${e.reason}` });
+        page.close(1000, "google closed");
+      })
+    );
     page.addEventListener("message", (e) => {
       const raw = typeof e.data == "string" ? e.data : "";
       const check = checkOf(raw);
-      if (check) return void o.check(check.text, check.last).then((r) => say({ seq: check.seq, ...r }));
+      if (check) {
+        // Each answer and its time go to the logs (not the words): which way a turn went shows there.
+        const t0 = Date.now();
+        return void o.check(check.text, check.last).then((r) => {
+          log(`check ${check.seq}: ${"verdict" in r ? r.verdict : "error"} in ${Date.now() - t0} ms${"error" in r ? `: ${r.error}` : ""}`);
+          say({ seq: check.seq, ...r });
+        });
+      }
       const input = toGoogle(raw);
       if (input && ready) up.send(input);
     });

@@ -24,6 +24,7 @@ import { isModelChoice, MODELS, MODELS_OFF_AT_FIRST } from "../../shared/models.
 import {
   AGENT_SERVICE_KINDS,
   EMBEDDED_AGENT_MODES,
+  validAgentServiceConnect,
   validAgentServiceLogo,
   validAgentServiceName,
   validAgentServiceUrl,
@@ -222,7 +223,7 @@ export const SETTINGS = {
     description:
       "Changing this setting does not affect existing accounts. If a new user signs in and their default username is already taken, they'll be asked to choose a username.",
     values:
-      "How a new account gets its username. github: the GitHub username; only while GitHub is the only sign-in provider that is on. email: the part of the email address before the @ (pete@example.com: pete); only with single sign-on, or while Google is the only provider that is on, and sign_in is group with a Google Workspace as the group (a user outside that Workspace chooses). choose: each new user chooses. A rule is set only while its condition holds. A change to the sign-in or the access that would stop the rule (set_sign_in, set_access, the setting sign_in) is refused until it is sent with proceed: the rule then becomes choose. When the deploy's sign-in stops the condition, the rule stays but has no effect, and new users choose (settings says which rule is in effect).",
+      "How a new account gets its username. github: the GitHub username; only while GitHub is the only sign-in provider that is on. email: the part of the email address before the @ (pete@example.com: pete); always with single sign-on, else only while Google is the only provider that is on, and sign_in is group with a Google Workspace as the group (a user outside that Workspace chooses). choose: each new user chooses; not with single sign-on, where it is always email. A rule is set only while its condition holds. A change to the sign-in or the access that would stop the rule (set_sign_in, set_access, the setting sign_in) is refused until it is sent with proceed: the rule then becomes choose. When the deploy's sign-in stops the condition, the rule stays but has no effect, and new users choose, or with single sign-on get their email prefix (settings says which rule is in effect).",
     default: "choose",
     parse: (v) => {
       const rule = typeof v == "string" ? v.trim().toLowerCase() : v;
@@ -253,7 +254,7 @@ export const SETTINGS = {
   }),
   voice_pause_seconds: setting<number>({
     label: "Pause before a voice turn is sent",
-    description: "Seconds of silence before Voice Mode sends what a person said, once Gemini 4 Hydrogen agrees they're done.",
+    description: "Seconds of silence before Voice Mode sends what a person said, once Gemini Flash-Lite agrees they're done.",
     values: "Seconds from 0.5 to 5, in tenths. Voice Mode reads it each time it connects; it needs a Google Gemini key.",
     default: 1,
     parse: (v) => {
@@ -317,6 +318,21 @@ export const SETTINGS = {
       if (v === null) return "";
       if (typeof v != "string") throw new ConfigError({ message: "must be a string" });
       const r = validAgentServiceUrl(v);
+      if ("problem" in r) throw new ConfigError({ message: r.problem });
+      return r.value;
+    },
+  }),
+  agent_service_connect: setting<string>({
+    label: "Agent service: connect address",
+    description:
+      "The service's page that signs a person in and gives the service its access to their documents here. The pane's Connect button opens it; with none, it opens the service's sign-in page.",
+    values: 'An https:// address of a page at the service\'s own address, or "" for none.',
+    placeholder: "https://agents.example.com/connect",
+    default: "",
+    parse: (v) => {
+      if (v === null) return "";
+      if (typeof v != "string") throw new ConfigError({ message: "must be a string" });
+      const r = validAgentServiceConnect(v);
       if ("problem" in r) throw new ConfigError({ message: r.problem });
       return r.value;
     },

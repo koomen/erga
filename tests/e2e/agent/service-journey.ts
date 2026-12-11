@@ -1,6 +1,6 @@
 // The agent service's pane (client/agent/service-panel.ts) inside tests/e2e/agent/turn.e2e.ts: a service that can't
-// be reached and Try again, the Connect card and its sign-in window, then a run that needs a connection: its card,
-// its window, and the run that goes on. No service runs: the browser's requests to it are answered here.
+// be reached and Try again, the Connect card and its window (at the admin's connect address, with no opener), then a
+// run that needs a connection: its card, its window, and the run that goes on. No service runs: the browser's requests to it are answered here.
 import { openEditor } from "../helpers/editor";
 import { expect, type Server, type Tab } from "../helpers/fixtures";
 import { owner, resetSetting } from "../page-model/model";
@@ -13,6 +13,8 @@ export async function runServicePaneChecks(tab: Tab, s: Server): Promise<void> {
   let asked = false;
   let goesOn = false;
   const CONNECT = `${SERVICE}/connect/redeem/4f1c9a7e2b?p=google`;
+  // The admin's connect address: the service's page that signs the person in and gives the service its access here.
+  const FIRST = `${SERVICE}/connect/erga`;
   const REPLY = `I need your calendar. Open this link, tap Allow, then come back and tell me: ${CONNECT}`;
   await tab.page.context().route(`${SERVICE}/**`, (route) => {
     if (at == "down") return route.abort("connectionrefused");
@@ -24,13 +26,16 @@ export async function runServicePaneChecks(tab: Tab, s: Server): Promise<void> {
     };
     if (path == "/auth/login" || path.startsWith("/connect/"))
       return route.fulfill({ status: 200, contentType: "text/html", body: "<title>The service</title>The service's own page" });
-    if (path == "/api/runs/run-2/events")
+    if (path == "/api/runs/run-2/events") {
+      // The run is over once its events are out: until then the thread has it (the pane asks once more as it goes on).
+      goesOn = false;
       return route.fulfill({
         status: 200,
         contentType: "text/event-stream",
         headers: cors,
         body: `data: ${JSON.stringify({ type: "CUSTOM", name: "run", value: { status: "done", result: { status: "done", reply: "Added three meetings." } } })}\n\n`,
       });
+    }
     if (path == "/api/turn") asked = true;
     const body =
       path == "/me"
@@ -63,6 +68,7 @@ export async function runServicePaneChecks(tab: Tab, s: Server): Promise<void> {
     });
   });
   await owner(s, "set_setting", { key: "agent_service_url", value: SERVICE });
+  await owner(s, "set_setting", { key: "agent_service_connect", value: FIRST });
   await owner(s, "set_setting", { key: "agent_service_name", value: "Team Agent" });
   await owner(s, "set_setting", { key: "embedded_agent", value: "service" });
   try {
@@ -88,24 +94,57 @@ export async function runServicePaneChecks(tab: Tab, s: Server): Promise<void> {
     const CARD = { hint: "", box: "Connect to start", card: "To use Team Agent here, connect it once.", button: "Connect Team Agent" };
     await expect.poll(pane, { message: "not signed in at the service: one card, one button" }).toEqual(CARD);
 
-    // Connect opens the service's sign-in page in a window of its own. Closed without a sign-in: the card's button works again.
+    // The card says what the press gives. Connect opens the connect address (not the service's plain sign-in page)
+    // in a window of its own. Closed without a sign-in: the card's button works again.
+    expect(
+      await ed.eval<string>(`document.querySelector("#agent-log .msg-tool.asking").innerText`),
+      "the card names the access that Connect gives"
+    ).toContain("This also lets Team Agent read and edit your documents as you, until you end it in Settings.");
     let opened = tab.page.waitForEvent("popup");
     await tab.page.click("#agent-log .msg-tool.asking button");
     let win = await opened;
-    expect(win.url()).toBe(`${SERVICE}/auth/login`);
+    await win.waitForURL(FIRST);
+    // The service's page (and any page it goes on to) has no hold on the Erga tab that opened it: no opener, so no
+    // way to send the tab, or a frame of it, to an address of its choice.
+    expect(await win.evaluate(() => window.opener === null), "the window has no opener").toBe(true);
+    const here = tab.page.url();
+    const sent = await win.evaluate(() =>
+      [
+        (o: Window) => (o.location.href = "/taken"),
+        (o: Window) => o.location.replace("/taken"),
+        (o: Window) => (o.top!.location.href = "/taken"),
+        (o: Window) => (o.parent.location.href = "/taken"),
+        (o: Window) => (o.top!.frames[0].location.href = "/taken"),
+      ].map((go) => {
+        try {
+          go(window.opener as Window);
+          return "went";
+        } catch (e) {
+          return (e as Error).name;
+        }
+      })
+    );
+    expect(sent, "the opened page tries to send the Erga tab away").toEqual(Array(5).fill("TypeError"));
+    await ed.settle();
+    expect(tab.page.url(), "the Erga tab is where it was").toBe(here);
+    expect(
+      tab.page.frames().filter((f) => f.url().startsWith(SERVICE)),
+      "and so is each frame of it"
+    ).toEqual([]);
     expect((await pane()).button).toBe("Connect Team Agent (off)");
     await win.close();
     await expect.poll(pane, { message: "the window closed with nobody signed in: the card is as it was" }).toEqual(CARD);
 
-    // Signed in, in the window: the pane closes it and is ready, with nothing for the person to do.
+    // Signed in, in the window: the pane is ready, with nothing for the person to do in Erga. (The window has no
+    // opener, so this browser lets only the person or the service's own page close it.)
     opened = tab.page.waitForEvent("popup");
     await tab.page.click("#agent-log .msg-tool.asking button");
     win = await opened;
     at = "signed-in";
-    await expect.poll(() => win.isClosed(), { message: "the pane closes the window once the service knows the person" }).toBe(true);
     await expect
       .poll(pane, { message: "connected: the message box is ready" })
       .toEqual({ hint: "", box: "Ask Team Agent…", card: "", button: null });
+    if (!win.isClosed()) await win.close();
 
     // A run that needs the person's account at another product: its answer names the service's connect address, and
     // the pane shows a card for it.
@@ -123,7 +162,8 @@ export async function runServicePaneChecks(tab: Tab, s: Server): Promise<void> {
     opened = tab.page.waitForEvent("popup");
     await tab.page.click("#agent-log .msg-tool.asking button.run");
     win = await opened;
-    expect(win.url()).toBe(CONNECT);
+    await win.waitForURL(CONNECT);
+    expect(await win.evaluate(() => window.opener === null), "a connection's window has no opener").toBe(true);
     await win.close();
     await expect
       .poll(() => ed.eval<boolean>(`!document.querySelector("#agent-log .msg-tool.asking button.run")?.disabled`), {
@@ -132,13 +172,11 @@ export async function runServicePaneChecks(tab: Tab, s: Server): Promise<void> {
       .toBe(true);
     expect(await pane()).toEqual(ASKS);
 
-    // Connected, in the window: the service runs on by itself, and the pane closes the window and shows the run.
+    // Connected, in the window: the service runs on by itself, and the pane shows the run.
     opened = tab.page.waitForEvent("popup");
     await tab.page.click("#agent-log .msg-tool.asking button.run");
     win = await opened;
     goesOn = true;
-    await expect.poll(() => win.isClosed(), { message: "the pane closes the window once the service goes on" }).toBe(true);
-    goesOn = false;
     await expect
       .poll(
         () =>
@@ -150,10 +188,11 @@ export async function runServicePaneChecks(tab: Tab, s: Server): Promise<void> {
         }
       )
       .toContain("Added three meetings.");
+    if (!win.isClosed()) await win.close();
     // (The line is folded behind its turn's "worked" line: its words, as the page holds them.)
     expect(await card(), "the card is a line now").toEqual(["ConnectedGoogle"]);
     expect(tab.errors.filter((e) => !/Failed to load resource/.test(e))).toEqual([]);
   } finally {
-    for (const key of ["embedded_agent", "agent_service_name", "agent_service_url"]) await resetSetting(s, key);
+    for (const key of ["embedded_agent", "agent_service_name", "agent_service_connect", "agent_service_url"]) await resetSetting(s, key);
   }
 }

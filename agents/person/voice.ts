@@ -1,12 +1,12 @@
 // Voice Mode on Google (client/agent/voice.ts, engine "google"): the page's socket (/api/agent/voice,
 // ./routes.ts) and the server's own to Google's Live API (worker/voice.ts joins them), with gemini-transcribe-live-1. The page never holds the key:
 // it sends only its audio while the person speaks, "start" and "end" (Erga ends the turn: Google's own activity
-// detection is off), and "check": the text so far, for Gemini 4 Hydrogen to say whether the person is done. Google's
+// detection is off), and "check": the text so far, for Gemini Flash-Lite to say whether the person is done. Google's
 // answers come back as the text heard, interim or final. The first message says "ready" with the pause before a turn
 // is sent (voice_pause_seconds), or "off" and why (no key, Google refused): the page then uses the browser's
 // recognizer.
 //
-// Google's messages were read from its docs on 2026-12-10, not yet from a live connection: `fromGoogle` takes the
+// Google's messages were read from its live-transcribe doc (2026-12-11), not yet from a live connection: `fromGoogle` takes the
 // field names in both spellings the docs use.
 
 import * as Effect from "effect/Effect";
@@ -17,14 +17,21 @@ import { type AgentConfig, languageModel } from "../models.ts";
 import type { ModelChoice } from "../../shared/models.ts";
 
 export const TRANSCRIBE_MODEL = "gemini-transcribe-live-1";
-export const CHECK_MODEL: ModelChoice = "gemini-4-hydrogen";
+/** Gemini Flash-Lite: about 0.5 s a check (Gemini 4 Hydrogen took 1.5–24.5 s, or "high demand"; 2026-12-11). */
+export const CHECK_MODEL: ModelChoice = "gemini-flash-lite";
 
 export type Verdict = "done" | "more" | "command";
 
-/** The setup Google gets first: the model, and no activity detection of its own. */
+/** The setup Google gets first: the model, text out, the input's transcription (any language), and no activity
+ * detection of its own. Trap: without inputAudioTranscription and TEXT, Google says nothing back. */
 export const setupMessage = () =>
   JSON.stringify({
-    setup: { model: `models/${TRANSCRIBE_MODEL}`, realtimeInputConfig: { automaticActivityDetection: { disabled: true } } },
+    setup: {
+      model: `models/${TRANSCRIBE_MODEL}`,
+      generationConfig: { responseModalities: ["TEXT"] },
+      inputAudioTranscription: { languageCodes: [] },
+      realtimeInputConfig: { automaticActivityDetection: { disabled: true } },
+    },
   });
 
 const PageMessage = Schema.Union([
@@ -76,13 +83,15 @@ export function fromGoogle(raw: string): { ready: true } | { text: string; final
 
 /** What the check is asked: one word for the person's words so far, with the end of the agent's last message. */
 export const checkPrompt = (text: string, last: string) => `A person is speaking a request to an AI agent. Erga sends it when they are done.
-Decide from their words so far whether they have finished. Answer with one word:
-done: the request is complete; send it now.
-more: they paused mid-thought; more is coming.
+Their words come from speech-to-text, which ends each pause with a period: the end's punctuation says nothing.
+Decide from the words alone whether they have finished. Answer with one word:
+done: the request is complete; nothing it needs is missing; send it now.
+more: they paused mid-thought: the words could go on (a move without where to, an open list or clause).
 command: the words end with "send" (or "send prompt") said to send the request, not as part of a sentence.
+For example: «Move the review» more (move it where?); «Move the review to Friday» done; «Write to Sam about» more; «Write to Sam» done; «What's on this page» done.
 
 The end of the agent's last message: «${last.slice(-500)}»
-The person's words so far: «${text}»`;
+The person's words so far: «${text.replace(/[.。]\s*$/, "")}»`;
 
 /** The check's answer as a verdict, or null for any other answer. */
 export function verdictOf(answer: string): Verdict | null {
@@ -93,14 +102,14 @@ export function verdictOf(answer: string): Verdict | null {
   return word == "done" || word == "more" || word == "command" ? word : null;
 }
 
-/** Asks Gemini 4 Hydrogen (with the least thinking) whether the person is done; or the exact error. */
+/** Asks Gemini Flash-Lite (with the least thinking) whether the person is done; or the exact error. */
 export const runCheck = (cfg: AgentConfig, text: string, last: string): Promise<{ verdict: Verdict } | { error: string }> =>
   Effect.runPromise(
     LanguageModel.generateText({ prompt: checkPrompt(text, last) }).pipe(
       Effect.provide(languageModel({ ...cfg, effort: "low" }, CHECK_MODEL)),
       Effect.map((r) => {
         const verdict = verdictOf(r.text);
-        return verdict ? { verdict } : { error: `Gemini 4 Hydrogen answered “${r.text.trim().slice(0, 80)}”, not done, more or command.` };
+        return verdict ? { verdict } : { error: `Gemini Flash-Lite answered “${r.text.trim().slice(0, 80)}”, not done, more or command.` };
       }),
       Effect.catch((e: unknown) =>
         Effect.succeed({ error: AiError.isAiError(e) ? e.reason.message : e instanceof Error ? e.message : String(e) })

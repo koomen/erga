@@ -1,4 +1,4 @@
-// What a new document can start from: the templates the + button offers
+// What a new document can start from: the templates Documents' New offers
 // (the viewer's, a published site's, the editor's and the documents page's New), and /new?template=<id>
 // makes. A template is a folder of the repo, templates/<name>/: its starting files (index.html and the text files
 // beside it, which the Worker reads as text), and template.json, which says what the picker shows ({id, name,
@@ -30,23 +30,22 @@ export const templateById = (id: string | null | undefined): Template | undefine
 export const PLUS = `<svg viewBox="0 0 24 24" aria-hidden="true"><g transform="translate(12 12) scale(1.1538) translate(-12 -12)" stroke-width="1.3867"><path d="M12 5.5v13M5.5 12h13"/></g></svg>`;
 
 /**
- * The + button: `cls` gives it the look of the controls it sits with (the viewer's erga-view-button, the editor's icon-btn,
- * the documents page's pill), and `label` a word beside the + (the documents page's "New").
+ * Documents' New: the + with a word beside it (`label`), in the look of the controls it sits with (`cls`: the page's
+ * pill). It is the one way to a new document: the bars have no + (Pete never used it).
  */
 export const newDocButton = (cls: string, label = "") =>
   `<button type="button" class="${cls} erga-new-btn" aria-label="New document"${label ? "" : ` data-tip="New document"`} aria-haspopup="menu" aria-expanded="false" aria-controls="erga-new-menu">${PLUS}${esc(label)}</button>`;
 
 /**
- * The picker, one on each page (or shadow root) whatever + buttons it has:
+ * The picker, on Documents, under its New:
  * each template a link to /new?template=<id> (`href` adds what the page's
  * links keep, ?user=). /new asks someone signed out to sign in first, and
- * comes back to make it. Last, under a line, Clone, on a document's page:
- * your own copy, at `clone`.
+ * comes back to make it.
  */
-export function newDocMenu(href: (path: string) => string, clone?: string): string {
+export function newDocMenu(href: (path: string) => string): string {
   const item = (t: Template) =>
     `<a role="menuitem" href="${esc(href(`/new?template=${encodeURIComponent(t.id)}`))}" data-template="${esc(t.id)}"><b>${esc(t.name)}</b><span>${esc(t.description)}</span></a>`;
-  return `<div class="erga-new-menu" id="erga-new-menu" role="menu" aria-label="New document" data-fonts="${esc(asset("inter.css"))}" hidden><p class="erga-new-title">New document</p>${TEMPLATES.map(item).join("")}${clone ? `<hr class="erga-new-sep"><a role="menuitem" class="erga-new-clone" href="${esc(clone)}"><b>Clone</b><span>Your own copy of this document.</span></a>` : ""}</div>`;
+  return `<div class="erga-new-menu" id="erga-new-menu" role="menu" aria-label="New document" data-fonts="${esc(asset("inter.css"))}" hidden><p class="erga-new-title">New document</p>${TEMPLATES.map(item).join("")}</div>`;
 }
 
 /** The menu's look (client/inline/new-doc.css). */

@@ -299,9 +299,11 @@ test("isHeavyJobCommand and heavyProcessesToPause select unslotted heavy trees a
   );
 
   const sel = heavyProcessesToPause({ entries, selfPid: 200, dir: d, isAlive: () => true });
-  expect(sel.roots.map((r) => r.pid)).toEqual([300, 700]);
-  // Parent-first order: 300 before its workers 301 & 302; gate (200..202), yielding (400..401), live (500..501), stopped (600) excluded.
-  expect(sel.pids).toEqual([300, 301, 302, 700]);
+  // A gaps run in its slot stops too, with its workers: one that only yields runs on the faults it has in hand, and a
+  // gate with a gaps run beside it failed 22% of the time against 14% (2026-12-11, 154 busy gate starts).
+  expect(sel.roots.map((r) => r.pid)).toEqual([300, 400, 700]);
+  // Parent-first order: 300 before its workers 301 & 302; gate (200..202), live (500..501), stopped (600) excluded.
+  expect(sel.pids).toEqual([300, 301, 302, 400, 401, 700]);
 });
 
 test("pauseHeavyJobs pauses initial and mid-gate heavy jobs and resumes every PID once on resume()", async () => {
@@ -337,9 +339,9 @@ test("pauseHeavyJobs pauses initial and mid-gate heavy jobs and resumes every PI
   guard.resume();
   guard.resume(); // idempotent
   expect(events).toEqual(["mark:9003:bun erga test: a branch", "SIGSTOP:9003", "SIGCONT:9001", "SIGCONT:9002", "SIGCONT:9003"]);
-  expect(logs.some((l) => l.includes("Paused 2 unslotted heavy"))).toBe(true);
+  expect(logs.some((l) => l.includes("Paused 2 heavy"))).toBe(true);
   // A root with no parent is named as one: it may be a run's leftover (a stand-in alive 1.5 h, 2026-12-10).
-  expect(logs.find((l) => l.includes("Paused 2 unslotted heavy"))).toContain(
+  expect(logs.find((l) => l.includes("Paused 2 heavy"))).toContain(
     "9001 (bun dev/oracles/gaps.ts --oracle a.oracle.test.ts) [no parent: left behind?]"
   );
   expect(logs.some((l) => l.includes("Resumed 3 paused heavy"))).toBe(true);
@@ -505,7 +507,7 @@ test("heavyProcessesToPause leaves a run that waits in the tests' queue: it uses
   expect(res.pids).toEqual([9101, 9102]);
 });
 
-test("pauseHeavyJobs logs cooperative yielding slots once and pauses unslotted tsc/biome jobs", () => {
+test("pauseHeavyJobs pauses a gaps run in its slot, and unslotted tsc/biome jobs", () => {
   const d = dir();
   const gapsFolder = join(d, "jobs", "gaps.slots");
   mkdirSync(gapsFolder, { recursive: true });
@@ -535,9 +537,9 @@ test("pauseHeavyJobs logs cooperative yielding slots once and pauses unslotted t
     signal: (pid, sig) => events.push(`${sig}:${pid}`),
     mark: () => {},
   });
-  expect(events).toEqual(["SIGSTOP:8002"]);
-  expect(logs.some((l) => l.includes("Cooperative gaps job during gate (yielded): 8001"))).toBe(true);
-  expect(logs.some((l) => l.includes("Paused 1 unslotted heavy process(es) during gate: 8002"))).toBe(true);
+  expect(events).toEqual(["SIGSTOP:8001", "SIGSTOP:8002"]);
+  expect(logs.some((l) => l.includes("Cooperative gaps job"))).toBe(false);
+  expect(logs.some((l) => l.includes("Paused 2 heavy process(es) during gate: 8001"))).toBe(true);
   // 2026-12-11: a retry loop took a paused child's exit 145 for a failure and started its gaps run 4 times.
   expect(
     logs.some((l) =>
@@ -545,5 +547,5 @@ test("pauseHeavyJobs logs cooperative yielding slots once and pauses unslotted t
     )
   ).toBe(true);
   guard.resume();
-  expect(events).toEqual(["SIGSTOP:8002", "SIGCONT:8002"]);
+  expect(events).toEqual(["SIGSTOP:8001", "SIGSTOP:8002", "SIGCONT:8001", "SIGCONT:8002"]);
 });

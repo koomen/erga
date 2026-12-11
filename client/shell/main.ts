@@ -15,9 +15,7 @@ import { isMac, type Keys } from "../../shared/browser/app-keys";
 import { describeProblem } from "./problems";
 import { mountProblemHold } from "./problem-hold";
 import { isReleaseFile, normalizePageProblem } from "../../shared/browser/page-problems";
-import { ASSET_PREFIX } from "../../shared/assets";
 import { colorFor, type Author } from "../../shared/author";
-import type { Attachment } from "../../shared/attach";
 import { isPage, pageUrl, resolvePage } from "../../document/model/pages";
 import { live } from "../live/client";
 import { restoredFor } from "../live/restore";
@@ -58,8 +56,6 @@ interface EditorKept {
   path: string;
   pages: boolean;
   settings: boolean;
-  /** Files attached to the agent's next message. */
-  files: Attachment[];
 }
 /**
  * The editor's look, kept across a reload for the document's page to open with from its first frame (server/pages/viewer.ts,
@@ -338,8 +334,6 @@ const TITLE_NOT_SAVED = {
   // this page (with the token that opens the document's files there).
   const pagesUrl = document.querySelector<HTMLMetaElement>('meta[name="erga-pages"]')?.content ?? "";
   const pagesOrigin = new URL(pagesUrl, location.href).origin;
-  /** A build of Erga's (under /_erga/) didn't load in the page now shown (onProblem). */
-  let buildsMissed = false;
   const page = (shell.page = mountPageFrame({
     frame: () => window.ergaFrames.frame,
     origin: pagesOrigin,
@@ -383,14 +377,12 @@ const TITLE_NOT_SAVED = {
         if (comes == "no") say();
         else if (comes == "maybe") window.setTimeout(() => shell.uploads.awaits(path) == "maybe" && say(), ms(3000));
       };
-      // One of Erga's release files didn't load: the tab asks the server. It loads again for another release; on its
-      // own release the file is truly missing, and the page's problem says so; offline (no answer), nothing shows.
-      // A library's address (/erga/room.js) is one line that imports its build (server/pages/assets.ts, serveLibrary):
-      // when a build of this page's didn't load either, that is the one problem, and the library's would say it twice.
+      // One of Erga's release files didn't load: Erga's problem, never the page's (no alert, no agent to fix it). The tab
+      // asks the server, and loads again for another release, or on its own release once the file comes (live.ts);
+      // offline (no answer), nothing happens.
       if (raw.kind == "resource" && isReleaseFile(raw.url, pagesOrigin + base)) {
-        const library = !new URL(raw.url, pagesOrigin + base).pathname.startsWith(ASSET_PREFIX);
-        if (!library) buildsMissed = true;
-        return live((l) => l.missed(`the page's editor file ${raw.url} didn't load`, () => (library && buildsMissed) || show()));
+        const url = new URL(raw.url, pagesOrigin + base).href;
+        return live((l) => l.missed(`the page's editor file ${raw.url} didn't load`, url));
       }
       show();
     },
@@ -400,7 +392,6 @@ const TITLE_NOT_SAVED = {
     onUploadAct: (path, action) => shell.uploads.act(path, action),
     onUploadsAsk: () => shell.uploads.asked(),
     onLoad: () => {
-      buildsMissed = false;
       shell.problemHold.clear();
       shell.alerts.loaded();
       // (The page's editor is new: it says its edits' state again.)
@@ -481,7 +472,6 @@ const TITLE_NOT_SAVED = {
   // Your agent (server/pages/agent.ts: the page has it, viewing and editing) sits around the page where its own script
   // puts it (client/agent/layout.ts; mounted here too, for a page without that script): the editor hears of its corners.
   mountLayout($("agent"), true).corners(page.setCorners);
-  const agentPanel = () => window.ergaAgentPanel;
 
   // ---------------------------------------------------------------- shortcuts & wiring
 
@@ -522,7 +512,7 @@ const TITLE_NOT_SAVED = {
       } else if (!$("naming").hidden) shell.naming.toggleNaming(false);
       else if (!$("pages").hidden) {
         shell.naming.togglePages(false);
-        $("doc-title").focus();
+        shell.naming.opener().focus();
       }
       // (Its box had the focus: the caret goes back to the text.)
       else if (!$("sharing").hidden) {
@@ -583,20 +573,18 @@ const TITLE_NOT_SAVED = {
 
   // The page reloads by itself for a new release of the editor, once the room has this tab's edits,
   // never while you drag or compose, and comes back as it was: the page and its caret, where it was
-  // scrolled to, the cards that were open, the files attached to the next message.
-  // (The agent's draft, the pane and its layout are kept in this browser anyway.) A reload by hand comes back
+  // scrolled to, the cards that were open.
+  // (The agent's panel keeps its own: its files, in person-agent.ts; its draft, the pane and its layout in this browser.) A reload by hand comes back
   // the same way, and so does the editor's look: the document's page opens with it from its first frame,
   // before this script has loaded.
   live((l) => {
     l.flush(() => shell.naming.flushTitle());
-    l.hold(() => (agentPanel()?.files.reading ? "files are being read" : null));
     l.keep(
       "editor",
       (): EditorKept => ({
         path: shell.pagePath,
         pages: !$("pages").hidden,
         settings: !!shell.docSettings?.isOpen(),
-        files: agentPanel()?.files.files ?? [],
       }),
       { everyReload: true }
     );
@@ -622,7 +610,6 @@ const TITLE_NOT_SAVED = {
   if (back && back.path == shell.pagePath) {
     if (back.pages) requestAnimationFrame(() => shell.naming.togglePages(true));
     if (back.settings) void shell.chrome.loadSettings().then((s) => s?.toggle(true));
-    if (back.files?.length) agentPanel()?.files.restore(back.files);
   }
   // ---------------------------------------------------------------- another page
 

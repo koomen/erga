@@ -4,7 +4,7 @@
 // connection to Google can fail: no key, a fetch that throws, an answer with no socket (a host whose fetch can't
 // upgrade), a close before Google is ready.
 
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { joinVoice, type Connect, type Sock } from "../../../worker/voice.ts";
 import type { VoiceSetup } from "../../../agents/person/voice.ts";
 
@@ -37,6 +37,10 @@ const setup = (over: Partial<VoiceSetup> = {}): VoiceSetup => ({
   ...over,
 });
 const settle = () => new Promise((r) => setTimeout(r, 0));
+/** Waits for `ok`, up to 1 s. */
+async function until(ok: () => boolean) {
+  for (let i = 0; i < 100 && !ok(); i++) await settle();
+}
 /** Everything the page got, as one text: the key, or its address-encoded form, must be in none of it. */
 const pageSaw = (page: FakeSock) => page.sent.join("\n");
 const keyIn = (text: string) => text.includes(KEY) || text.includes(encodeURIComponent(KEY)) || text.includes(KEY.slice(4, 20));
@@ -55,10 +59,12 @@ test("the key goes to Google in a header, not the address; a working connection 
   expect(asked!.headers["x-goog-api-key"]).toBe(KEY);
   expect(JSON.parse(up.sent[0]).setup.model).toBe("models/gemini-transcribe-live-1");
   up.emit("message", { data: JSON.stringify({ setupComplete: {} }) });
+  await settle();
   expect(JSON.parse(page.sent.at(-1)!)).toEqual({ ready: true, pause: 1.2 });
   page.emit("message", { data: JSON.stringify({ audio: "AAAA" }) });
   expect(JSON.parse(up.sent.at(-1)!)).toEqual({ realtimeInput: { audio: { data: "AAAA", mimeType: "audio/pcm;rate=16000" } } });
   up.emit("message", { data: JSON.stringify({ serverContent: { inputTranscription: { text: "Hi." } } }) });
+  await settle();
   expect(JSON.parse(page.sent.at(-1)!)).toEqual({ text: "Hi.", final: true });
   // The check's error names the key: the page gets it masked.
   page.emit("message", { data: JSON.stringify({ check: { seq: 3, text: "Hi.", last: "" } }) });
@@ -67,7 +73,47 @@ test("the key goes to Google in a header, not the address; a working connection 
   expect(keyIn(pageSaw(page))).toBe(false);
 });
 
-test("the key never reaches the page: a fetch that throws, a refusal's body, a close's reason", async () => {
+test("Google's frames come as Blobs (workerd's fetch upgrade): read in order, ready, then the text heard", async () => {
+  const page = new FakeSock();
+  const up = new FakeSock();
+  joinVoice(page, setup(), async () => ({ status: 101, webSocket: up, text: async () => "" }));
+  await settle();
+  const blob = (m: object) => new Blob([JSON.stringify(m)]);
+  // The first frame is slower to read than the ones after it: they still reach the page after it.
+  const slow = (m: object) =>
+    new ReadableStream({ start: (c) => void setTimeout(() => (c.enqueue(new TextEncoder().encode(JSON.stringify(m))), c.close()), 20) });
+  up.emit("message", { data: slow({ setupComplete: {} }) });
+  up.emit("message", { data: blob({ serverContent: { interimInputTranscription: { text: "Add a" } } }) });
+  up.emit("message", { data: blob({ serverContent: { inputTranscription: { text: "Add a heading.", languageCode: "en" } } }) });
+  await until(() => page.sent.length == 3);
+  expect(page.sent.map((m) => JSON.parse(m))).toEqual([
+    { ready: true, pause: 1.2 },
+    { text: "Add a", final: false },
+    { text: "Add a heading.", final: true },
+  ]);
+});
+
+test("each check's answer and its time go to the logs, the key masked", async () => {
+  const logs = spyOn(console, "log").mockImplementation(() => {});
+  const page = new FakeSock();
+  const up = new FakeSock();
+  let n = 0;
+  const answers = [{ verdict: "more" as const }, { error: `This model is currently experiencing high demand (${KEY}).` }];
+  joinVoice(page, setup({ check: async () => answers[n++] }), async () => ({ status: 101, webSocket: up, text: async () => "" }));
+  await settle();
+  page.emit("message", { data: JSON.stringify({ check: { seq: 1, text: "Let's move security phase 2 to", last: "" } }) });
+  page.emit("message", { data: JSON.stringify({ check: { seq: 2, text: "Let's move security phase 2 to", last: "" } }) });
+  await settle();
+  const logged = logs.mock.calls.map((c) => String(c[0]));
+  logs.mockRestore();
+  expect(logged.find((l) => l.startsWith("voice: check 1: more in "))).toMatch(/^voice: check 1: more in \d+ ms$/);
+  expect(logged.find((l) => l.startsWith("voice: check 2: "))).toMatch(
+    /^voice: check 2: error in \d+ ms: This model is currently experiencing high demand \(\[the key\]\)\.$/
+  );
+});
+
+test("the key never reaches the page or the logs: a fetch that throws, a refusal's body, a close's reason", async () => {
+  const logs = spyOn(console, "log").mockImplementation(() => {});
   const thrown = new FakeSock();
   joinVoice(thrown, setup(), async () => {
     throw new Error(`fetch failed for https://example.com/ws?key=${encodeURIComponent(KEY)} (${KEY})`);
@@ -102,6 +148,27 @@ test("the key never reaches the page: a fetch that throws, a refusal's body, a c
   }
   // Masked, the reason still says what went wrong.
   expect(JSON.parse(refused.sent[0]).off).toContain("API key not valid");
+  // The Workers logs say it too, masked: Google's first message (the whole key inside the line's 300 characters)...
+  up.emit("message", { data: `{"error":"${"x".repeat(200)}${KEY}"}` });
+  // ...and a close whose reason the cut at 300 splits inside the key, 20 of its characters before the cut: masked first.
+  const up2 = new FakeSock();
+  joinVoice(new FakeSock(), setup(), async () => ({ status: 101, webSocket: up2, text: async () => "" }));
+  await settle();
+  up2.emit("close", { code: 1007, reason: `${"x".repeat(252)}${KEY}` });
+  await settle();
+  // ...and a frame that can't be read, whose error names the key.
+  const up3 = new FakeSock();
+  joinVoice(new FakeSock(), setup(), async () => ({ status: 101, webSocket: up3, text: async () => "" }));
+  await settle();
+  up3.emit("message", { data: new ReadableStream({ start: (c) => c.error(new Error(`bad frame for ${KEY}`)) }) });
+  await settle();
+  const logged = logs.mock.calls.map((c) => String(c[0])).join("\n");
+  logs.mockRestore();
+  expect(logged).toContain("voice: off: Google refused the connection (400)");
+  expect(logged).toContain("voice: Google closed (1007: API key [the key] is not valid)");
+  expect(logged).toContain(`voice: Google closed (1007: ${"x".repeat(252)}`);
+  expect(logged).toContain("voice: a message from Google couldn't be read: bad frame for [the key]");
+  expect(keyIn(logged)).toBe(false);
 });
 
 test("the key never reaches the page after Google is ready: a close's reason", async () => {
@@ -111,6 +178,7 @@ test("the key never reaches the page after Google is ready: a close's reason", a
   await settle();
   up.emit("message", { data: JSON.stringify({ setupComplete: {} }) });
   up.emit("close", { code: 1011, reason: `quota for ${KEY} exceeded` });
+  await settle();
   expect(page.sent.length).toBe(2);
   expect(keyIn(pageSaw(page))).toBe(false);
 });

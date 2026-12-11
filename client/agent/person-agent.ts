@@ -56,7 +56,7 @@ import { watchViewport } from "../../shared/browser/viewport";
 import { mountLayout } from "./layout";
 import { mountPicker, type PickerOption } from "./agent-picker";
 import { showLogo, showName } from "../common/agent-logo";
-import { createServiceAdapter, servicePanel, type ServicePanel } from "./service-panel";
+import { createServiceAdapter, openServiceWindow, servicePanel, type ServicePanel } from "./service-panel";
 import { CONNECT_CARD } from "./service-connect";
 import type { AgentServiceThreadSummary } from "./service-adapter";
 import { mountTurn, type TurnFacts } from "./turn-summary";
@@ -825,48 +825,53 @@ const loader = createAgentLoader({
       serviceRuns = [];
       serviceThread = null;
       stopBtn.hidden = true;
-      service = servicePanel(createServiceAdapter(a.service!.kind, a.service!.url, a.service!.name), DOC, {
-        items(items, busy) {
-          wasBusy = busy;
-          swapLog({ items, busy, undoable: 0 });
-          renderBusy();
+      service = servicePanel(
+        createServiceAdapter(a.service!.kind, a.service!.url, a.service!.name),
+        DOC,
+        {
+          items(items, busy) {
+            wasBusy = busy;
+            swapLog({ items, busy, undoable: 0 });
+            renderBusy();
+          },
+          apply(ev) {
+            talk.apply(ev);
+            if (ev.t != "text" && ev.t != "thinking") renderBusy();
+            if (ev.t == "error" && !document.body.classList.contains("agent-open"))
+              window.ergaAlerts?.raise(
+                {
+                  key: TURN_FAILED,
+                  kind: "error",
+                  source: "agent",
+                  title: `${service?.adapter.name ?? "Your agent"} stopped`,
+                  detail: ev.text,
+                  actions: [{ id: "show", label: "Show" }],
+                },
+                (action) => {
+                  if (action == "show") window.ergaAgent?.show(true);
+                }
+              );
+            if (ev.t == "tool" && ev.status != "running") window.dispatchEvent(new Event("erga:agent-tool"));
+          },
+          off(reason, signIn, retry) {
+            off = reason;
+            serviceSignIn = signIn ?? null;
+            serviceRetry = retry;
+            renderBusy();
+          },
+          runs(list, current) {
+            serviceRuns = list;
+            serviceThread = current;
+            if (current) onThread(`service:${current}`);
+            renderServicePicker();
+          },
+          activeRun(runId) {
+            stopBtn.hidden = !runId;
+          },
+          open: openServiceWindow,
         },
-        apply(ev) {
-          talk.apply(ev);
-          if (ev.t != "text" && ev.t != "thinking") renderBusy();
-          if (ev.t == "error" && !document.body.classList.contains("agent-open"))
-            window.ergaAlerts?.raise(
-              {
-                key: TURN_FAILED,
-                kind: "error",
-                source: "agent",
-                title: `${service?.adapter.name ?? "Your agent"} stopped`,
-                detail: ev.text,
-                actions: [{ id: "show", label: "Show" }],
-              },
-              (action) => {
-                if (action == "show") window.ergaAgent?.show(true);
-              }
-            );
-          if (ev.t == "tool" && ev.status != "running") window.dispatchEvent(new Event("erga:agent-tool"));
-        },
-        off(reason, signIn, retry) {
-          off = reason;
-          serviceSignIn = signIn ?? null;
-          serviceRetry = retry;
-          renderBusy();
-        },
-        runs(list, current) {
-          serviceRuns = list;
-          serviceThread = current;
-          if (current) onThread(`service:${current}`);
-          renderServicePicker();
-        },
-        activeRun(runId) {
-          stopBtn.hidden = !runId;
-        },
-        open: (url) => window.open(url, "erga-agent-service", "popup,width=520,height=640"),
-      });
+        a.service!
+      );
     }
     renderServicePicker();
     await service.load();
@@ -1026,14 +1031,16 @@ window.addEventListener("pagehide", () => {
   if (save) savePanel({ drawn: save });
 });
 
-// A new release: the page reloads at a quiet moment and comes back as it was. The draft, the panel and
-// its layout are kept anyway; this keeps the files attached to the next message.
+// A new release, or a reload by hand: the page comes back as it was. The draft, the panel and its layout are kept
+// anyway; this keeps the files attached to the next message. Only here: a second keeper of them put them back twice.
 interface Kept {
   files?: Attachment[];
 }
 live((l) => {
   l.hold(() => (voice?.armed ? "voice mode is on" : att.reading ? "files are being read" : null));
-  l.keep("agent", (): Kept => ({ files: att.files }));
+  // (By hand too, where the editor's shell is: it keeps its page by hand already. Elsewhere, an admin page's fields show
+  // the server's state, and a reload by hand that kept them would show the old ones.)
+  l.keep("agent", (): Kept => ({ files: att.files }), { everyReload: () => window.ergaPage != null });
 });
 const back = restoredFor<Kept>("agent");
 if (back?.files?.length) att.restore(back.files);
@@ -1092,12 +1099,11 @@ if (BASE) {
 
 declare global {
   interface Window {
-    /** The panel, for the editor's own "Fix with agent" buttons and its reload (client/shell/). */
+    /** The panel, for the editor's own "Fix with agent" buttons (client/shell/). */
     ergaAgentPanel?: {
       ask(text: string, context: string | null): void;
       readonly off: string | null;
       readonly busy: boolean;
-      files: typeof att;
     };
   }
 }
@@ -1115,7 +1121,6 @@ window.ergaAgentPanel = {
   get busy() {
     return log.busy;
   },
-  files: att,
 };
 
 // Settings (client/agent/settings-dialog.ts), Send feedback (client/agent/feedback-dialog.ts) and Keyboard shortcuts

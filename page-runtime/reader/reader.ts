@@ -24,7 +24,7 @@ import { sourceDigest, type ReaderConfig } from "../../shared/page-html";
 import type { ToolAsk } from "../../contracts/page/reader";
 import { editClick, linkTarget, placeOf } from "../../shared/browser/link-target";
 import { BOTTOM_ROOM, TOP_ROOM, topRoom, type Seat } from "../../shared/browser/top-room";
-import { initView, showView, viewOf, type View } from "./page-view";
+import { goToPartOnParse, initView, showView, viewOf, type View } from "./page-view";
 import { followMod, isAppShortcut, isMac } from "../../shared/browser/app-keys";
 import { FIND_HIGHLIGHT_CSS, mountPageFind } from "./page-find";
 import { mountPageFiles } from "./page-files";
@@ -34,6 +34,7 @@ import { makeErgaLLM, type LlmAnswer, type LlmOp } from "../../contracts/page/ll
 import { makeErgaPage } from "../../contracts/page/address";
 import { handPortToWorker, watchParentFetchPort } from "./parent-fetch";
 import { watchPageEdges } from "./page-edges";
+import { keepScrollBack } from "./scroll-back";
 import { watchPageHead } from "./page-head";
 import { tellReading } from "./reading";
 
@@ -317,6 +318,7 @@ export default function reader(C: ReaderConfig): void {
   }
   tell({ type: "erga-hello", deep: entries > 1 });
   watchPageEdges(tell, root);
+  keepScrollBack();
   // The page's head, for the viewer: its title, icon and name (page-head.ts).
   const pageHead = watchPageHead(tell);
   // The page stops dead at its top and bottom, and a pinch on it is the document's zoom, not the browser's (above).
@@ -434,6 +436,7 @@ export default function reader(C: ReaderConfig): void {
   let keeping = keep !== undefined,
     want: View | null = initView(window, VIEW, keeping),
     placing: HTMLStyleElement | null = null;
+  if (!keeping) goToPartOnParse(window);
   function placed() {
     if (!keeping) return;
     if (want) showView(window, want, moved);

@@ -381,6 +381,7 @@ export async function checkRoutesDeep(): Promise<void> {
     sessionOf: async () => session,
     get directory() {
       return {
+        identities: { emailsOf: async (login: string) => [`${login}@example.com`] },
         ...(cfgValues
           ? {
               config: {
@@ -602,14 +603,32 @@ export async function checkRoutesDeep(): Promise<void> {
     agent_service_url: "https://svc.example",
     agent_service_name: "",
     agent_service_logo: "",
+    agent_service_connect: "",
   };
   const rSvcDefName = (await (await run("GET", "/api/agent")).json()) as {
     enabled: boolean;
-    service: { kind: string; url: string; name: string };
+    service: { kind: string; url: string; name: string; emails: string[]; connect: string };
     logo?: string | null;
   };
   assertEq(rSvcDefName.enabled, true, "service mode enabled");
-  assertEq(rSvcDefName.service, { kind: "quartermaster", url: "https://svc.example", name: "Agent service" }, "service mode default name");
+  assertEq(
+    rSvcDefName.service,
+    { kind: "quartermaster", url: "https://svc.example", name: "Agent service", emails: ["ada@example.com"], connect: "" },
+    "service mode default name, the person's own addresses, and no connect address"
+  );
+  // The connect address goes to the pane only when it is a page of the service's own site.
+  const connectOf = async (v: string) => {
+    cfgValues.agent_service_connect = v;
+    return ((await (await run("GET", "/api/agent")).json()) as typeof rSvcDefName).service.connect;
+  };
+  assertEq(
+    await connectOf("https://svc.example/connect/erga"),
+    "https://svc.example/connect/erga",
+    "the service's own page is the connect address"
+  );
+  assertEq(await connectOf("https://other.example/connect/erga"), "", "a page of another site is no connect address");
+  assertEq(await connectOf("https://svc.example.other.example/c"), "", "a site whose name starts as the service's is another site");
+  cfgValues.agent_service_connect = "";
   assertTrue(rSvcDefName.logo == null, "service mode omits logo when empty");
 
   cfgValues.agent_service_name = "Quartermaster Pro";

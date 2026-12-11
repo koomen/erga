@@ -26,7 +26,7 @@
 
 import { Arbitrary, Schema } from "effect";
 import { mountPageFiles } from "../../../page-runtime/reader/page-files.ts";
-import { initView, readView, showView, type View, viewOf } from "../../../page-runtime/reader/page-view.ts";
+import { goToPartOnParse, initView, readView, showView, type View, viewOf } from "../../../page-runtime/reader/page-view.ts";
 import { handPortToWorker, watchParentFetchPort } from "../../../page-runtime/reader/parent-fetch.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import { withDomLock } from "./admin-dom-harness.ts";
@@ -342,7 +342,35 @@ async function runPortViewFiles(c: PortViewFilesCase): Promise<PortViewFilesObs>
       const okWrongTag = showView(fakeWin, wrongTagView, targetSet);
       check("showViewExact", okClamped === false && okWrongTag === false && targetSet.size === 4 && [...targetSet].every(Boolean));
 
-      // initView: keeping=true sets scrollRestoration="manual" & restores state; keeping=false removes storage key
+      // goToPartOnParse: a link to a part (#s%203) goes there once the page is parsed (the loader's reload doesn't), by
+      // its id, else by its name; not when something moved the page first, and not for an empty hash.
+      const into: string[] = [];
+      const partWin = (hash: string, ready: string, y: number) => {
+        let onParse: (() => void) | null = null;
+        const el = (n: string) => ({ scrollIntoView: () => into.push(n) });
+        const w = {
+          scrollX: 0,
+          scrollY: y,
+          location: { hash },
+          document: {
+            readyState: ready,
+            getElementById: (id: string) => (id == "s 3" ? el("id") : null),
+            getElementsByName: (n: string) => (n == "old" ? [el("name")] : []),
+            addEventListener: (_t: string, f: () => void) => (onParse = f),
+          },
+        } as unknown as Window;
+        goToPartOnParse(w);
+        return () => (onParse as (() => void) | null)?.();
+      };
+      const parse = partWin("#s%203", "loading", 0);
+      const early = into.length;
+      parse();
+      partWin("#old", "interactive", 0);
+      partWin("#s%203", "interactive", 40)();
+      partWin("#", "loading", 0)();
+      check("goToPart", early === 0 && into.join() === "id,name");
+
+      // initView: every load sets scrollRestoration="manual"; keeping=true restores state; keeping=false removes storage key
       storage.set("k-view", JSON.stringify(v));
       const initRes = initView(fakeWin, "k-view", c.keeping);
       if (c.keeping) {
@@ -353,7 +381,8 @@ async function runPortViewFiles(c: PortViewFilesCase): Promise<PortViewFilesObs>
             (c.stateKind == "plain" ? same(replacedState, { page: 2, filter: "open" }) : typeof replacedState === "symbol")
         );
       } else {
-        check("initViewDrop", initRes === null && !storage.has("k-view") && fakeWin.history.scrollRestoration === "auto");
+        // (Not only erga-keep: the loader's location.reload() would put a place set before the load event back to 0.)
+        check("initViewDrop", initRes === null && !storage.has("k-view") && fakeWin.history.scrollRestoration === "manual");
       }
       // The state goes back with the browser's own replaceState (same state, no title, the page's address), not with
       // one that a script has put on the page's history.
@@ -700,7 +729,7 @@ defineOracle({
   law: {
     id: "page-runtime-reader-port-view-and-files-invariants",
     statement:
-      "watchParentFetchPort throttles erga-pf-need-port at 150 ms while resetting on controllerchange and handPortToWorker transfers port to controller or ready.active; viewOf/showView/readView/initView serialize scroll & plain JSON state (<100 KB, <=40 elements), refuse a kept view of any other shape, scroll the window and each element (also <html>) back until all are within 2px, set scrollRestoration=manual and restore state with the browser's own replaceState when keeping, and drop storage when not keeping; mountPageFiles skips unused files, emits erga-files-changed for runtime-fetched files (the 500 newest), hot-swaps linked CSS without @import from the files address it is given, and reloads on overflow, @import, HTTP or network failure, CSS that no <link> names, or static media (known from an element, the resource buffer or the observer).",
+      "watchParentFetchPort throttles erga-pf-need-port at 150 ms while resetting on controllerchange and handPortToWorker transfers port to controller or ready.active; viewOf/showView/readView/initView serialize scroll & plain JSON state (<100 KB, <=40 elements), refuse a kept view of any other shape, scroll the window and each element (also <html>) back until all are within 2px, set scrollRestoration=manual on every load, go to a link's part (#id, else name) once parsed unless the page moved, restore state with the browser's own replaceState when keeping, and drop storage when not keeping; mountPageFiles skips unused files, emits erga-files-changed for runtime-fetched files (the 500 newest), hot-swaps linked CSS without @import from the files address it is given, and reloads on overflow, @import, HTTP or network failure, CSS that no <link> names, or static media (known from an element, the resource buffer or the observer).",
     authority: "page-runtime/reader/parent-fetch.ts, page-runtime/reader/page-view.ts, page-runtime/reader/page-files.ts",
   },
   arbitrary: Arbitrary.schema(PortViewFilesSchema),

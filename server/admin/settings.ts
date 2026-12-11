@@ -21,7 +21,7 @@ export const PAGE_SETTINGS = {
   documents: ["delete_docs_after_hours", "max_file_mb", "max_project_gb"],
   /** Agents and models: the sidebar agent mode, external service settings, built-in limits, and Document LLM API. */
   embeddedAgent: ["embedded_agent"],
-  agentService: ["agent_service_kind", "agent_service_url", "agent_service_name", "agent_service_logo"],
+  agentService: ["agent_service_kind", "agent_service_url", "agent_service_connect", "agent_service_name", "agent_service_logo"],
   agents: ["agent_daily_tokens"],
   llmApi: ["document_llm_api"],
   llmApiOn: ["document_llm_guests", "document_llm_daily_usd", "document_llm_max_tokens"],

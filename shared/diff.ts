@@ -97,7 +97,7 @@ export function diffLists<T>(
 const TOKENS = /\r?\n|[\p{L}\p{N}_]+|[^\S\r\n]+|[^\p{L}\p{N}_]/gu;
 
 /** A text in units: each word, line break or other character with the spaces after it (spaces at the start are a unit too). */
-function unitsOf(text: string): string[] {
+export function unitsOf(text: string): string[] {
   const units: string[] = [];
   for (const token of text.match(TOKENS) ?? [])
     if (units.length && /^[^\S\r\n]/.test(token)) units[units.length - 1] += token;
@@ -105,7 +105,7 @@ function unitsOf(text: string): string[] {
   return units;
 }
 /** A unit without the spaces after it. */
-const bare = (unit: string) => unit.replace(/(?<=[\S\r\n])[^\S\r\n]+$/, "");
+export const bare = (unit: string) => unit.replace(/(?<=[\S\r\n])[^\S\r\n]+$/, "");
 
 /**
  * The diff of two texts word by word, spaces included; undefined past `maxEdits` words. A word is the same word with

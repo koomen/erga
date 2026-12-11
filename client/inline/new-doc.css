@@ -18,8 +18,6 @@ html.page-dark .erga-new-menu { --nm-bg: #1f1f23; --nm-fg: #ececf1; --nm-soft: #
 .erga-new-menu a:hover, .erga-new-menu a:focus-visible { background: var(--nm-hover); outline: none; }
 /* Clone, under a line, on a document's page. */
 .erga-new-sep { border: 0; border-top: 1px solid var(--nm-ring); margin: 6px -6px; }
-.erga-view-button.erga-new-btn { margin: 0; padding: 0; border: 0; background-color: transparent; font: inherit; cursor: pointer; }
-.erga-view-button.erga-new-btn:hover { background-color: color-mix(in srgb, var(--chrome) 12%, transparent); }
 .erga-new-btn:focus-visible { outline: 2px solid #3b7cf0; outline-offset: 1px; }
 .erga-new-btn svg { stroke-width: 1.7; }
 .erga-new-btn[aria-expanded="true"]::after, .erga-new-btn[aria-expanded="true"]::before { display: none; }
