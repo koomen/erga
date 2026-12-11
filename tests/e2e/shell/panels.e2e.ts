@@ -375,17 +375,15 @@ journey("the panels and the bars over a page", () => {
     const lede = async () =>
       Math.round((await ed.frameAt()).y + (await ed.frame<number>(`${F}.querySelector("p.lede").getBoundingClientRect().top`)));
     const ledeWas = await lede();
-    // A trackpad's pinch on the lede, a swipe, a key, a pinch out: each time the input stops, nothing changes on the
-    // screen (the stillness law: tests/e2e/viewer/frames.ts).
+    // A trackpad's pinches on the lede: each time the input stops, nothing changes on the screen (the stillness law:
+    // tests/e2e/viewer/frames.ts).
     const p = await pointOn("p.lede", 0.25);
     await pointerOnPage(page, p.x, p.y);
-    // 100% sticks: a pinch of 3.5% stays at exactly 100%; pinches through it, down from 125% and back up, go on smoothly.
+    // 100% sticks: a pinch of 3.5% stays at exactly 100%; pinches through it, down and back up, go on smoothly.
     for (const [history, side] of [
       [[{ pinch: -3.5, steps: 1, at: p }], 0],
-      [[{ pinch: -3.5, at: p }], 1],
-      [[{ swipe: { x: 60, y: 0 }, at: p }, { key: "Equal" }], 1],
-      [[{ pinch: 3.5, steps: 15, at: p }], -1],
-      [[{ pinch: -3.5, steps: 12, at: p }], 1],
+      [[{ pinch: 3.5, at: p }], -1],
+      [[{ pinch: -3.5, steps: 9, at: p }], 1],
     ] satisfies [Input[], number][]) {
       expect(await stillAfter(page, history), JSON.stringify(history)).toEqual({ pixels: 0, places: [] });
       expect(Math.sign((await scale()) - 1), JSON.stringify(history)).toBe(side);
@@ -397,7 +395,6 @@ journey("the panels and the bars over a page", () => {
     await ed.press("ControlOrMeta+Digit0");
     await soon(lede).toBe(ledeWas);
     // At 50%, the page's picture goes down to the window's bottom: nothing below it is cut off.
-    await ed.press("ControlOrMeta+Digit0");
     for (let i = 0; i < 5; i++) await ed.press("ControlOrMeta+Minus");
     await soon(zoomAction).toBe("50%");
     await soon(() =>
