@@ -5,8 +5,10 @@
 //
 //   none --failed--> failing 1 --failed--> failing 2 (its agents are told) --failed--> failing n ...
 //        each one waits its turn of MOUNT_RETRY_MS (the last one again and again), then is tried again
-//   any --failed, gone (403, 404, 410: deleted, or no longer shared with this person)--> none: forgotten, its agents
-//        told once, its folder's files left where they are
+//   failing --failed, gone (403, 404, 410: deleted, or no longer shared) the same as a gone answer at least the last
+//        wait (60 s) before, with no other answer between--> none: forgotten, its agents told once, its folder's files
+//        left where they are. A first gone answer is a failure like any: a server that starts answers 404 for a moment,
+//        and one 404 must not forget a live document (the merger, 2026-12-11).
 //   failing --mounted | unmounted--> none
 
 /** The waits before a saved mount that failed is tried again: 5 s, 15 s, then each minute, for as long as it fails. */
@@ -29,9 +31,14 @@ export interface Failing {
   readonly tries: number;
   /** The last failure's message (at most 200 characters). */
   readonly why: string;
+  /** The gone answer (403, 404, 410) of the tries since `at` (ms), all of them: one more, the last wait on, forgets it. */
+  readonly gone?: { readonly status: number; readonly at: number };
 }
 
-export type RetryEvent = { readonly on: "failed"; readonly error: unknown } | { readonly on: "mounted" } | { readonly on: "unmounted" };
+export type RetryEvent =
+  | { readonly on: "failed"; readonly error: unknown /** When (ms). */; readonly at: number }
+  | { readonly on: "mounted" }
+  | { readonly on: "unmounted" };
 
 export type RetryEffect =
   /** Try it again after `after` ms. */
@@ -51,14 +58,17 @@ export function retryStep(
 ): { state: Failing | null; effects: RetryEffect[] } {
   if (ev.on != "failed") return { state: null, effects: [] };
   const why = String(ev.error instanceof Error ? ev.error.message : ev.error).slice(0, 200);
-  if (ev.error instanceof Refused && GONE.includes(ev.error.status))
+  const status = ev.error instanceof Refused && GONE.includes(ev.error.status) ? ev.error.status : null;
+  const since = status != null && s?.gone?.status == status ? s.gone.at : null;
+  if (status != null && since != null && ev.at - since >= waits.at(-1)!)
     return {
       state: null,
       effects: [
-        { do: "forget", status: ev.error.status },
+        { do: "forget", status },
         { do: "tell", text: GONE_TEXT },
       ],
     };
+  const gone = status == null ? {} : { gone: { status, at: since ?? ev.at } };
   const tries = (s?.tries ?? 0) + 1;
   const effects: RetryEffect[] = [{ do: "retry", after: waits[Math.min(tries, waits.length) - 1]! }];
   if (tries == 2) {
@@ -68,5 +78,5 @@ export function retryStep(
       text: `Erga Bridge can't sync this document with its folder on this computer (${why}). It tries again every ${every} s; until then the folder's files are not up to date.`,
     });
   }
-  return { state: { tries, why }, effects };
+  return { state: { tries, why, ...gone }, effects };
 }

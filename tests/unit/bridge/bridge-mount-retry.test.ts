@@ -2,8 +2,9 @@
 // server was down) is tried again with a longer wait each time, and is never given up: it stays in bindings.json, the
 // daemon's status lists it, and the agents on its document (only those) say so at its second failure. Before, it was
 // logged to nowhere and dropped from bindings.json, and the document's folder stopped syncing without a word
-// (2026-12-11). A document that is gone or no longer shared (403, 404, 410) is not tried again: it is forgotten, its
-// agents are told once, and its folder's files stay. An unmount takes a failing mount off too.
+// (2026-12-11). A document that is gone or no longer shared (403, 404, 410) on two tries at least the last wait apart
+// (60 s) is forgotten, its agents are told once, and its folder's files stay: one 404, as of a server that starts,
+// forgets nothing (the merger, 2026-12-11). An unmount takes a failing mount off too, with or without agents on it.
 
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, type watch } from "node:fs";
@@ -33,8 +34,13 @@ const io: AttachIO = {
  * A fake Erga with the document "big", whose start answers `answer()` (a status, or 200 for the document), and a
  * daemon whose saved state has big's mount and an attached agent on big and one on "other".
  */
-async function restarted(answer: () => number | Promise<number>, waits: number[], run: (t: ReturnType<typeof harness>) => Promise<void>) {
-  const t = harness(answer, waits);
+async function restarted(
+  answer: () => number | Promise<number>,
+  waits: number[],
+  run: (t: ReturnType<typeof harness>) => Promise<void>,
+  agents = true
+) {
+  const t = harness(answer, waits, agents);
   try {
     await run(t);
   } finally {
@@ -43,7 +49,7 @@ async function restarted(answer: () => number | Promise<number>, waits: number[]
   }
 }
 
-function harness(answer: () => number | Promise<number>, waits: number[]) {
+function harness(answer: () => number | Promise<number>, waits: number[], agents: boolean) {
   const doc = new Y.Doc();
   doc.transact(() => {
     roomInfo(doc).set("epoch", "ep-1");
@@ -115,7 +121,7 @@ function harness(answer: () => number | Promise<number>, waits: number[]) {
   const bindings = join(home, "state", "bindings.json");
   writeFileSync(
     bindings,
-    JSON.stringify({ mounts: [{ origin, docId: "big" }], connections: [agent("cc-big", "big"), agent("cc-other", "other")] })
+    JSON.stringify({ mounts: [{ origin, docId: "big" }], connections: agents ? [agent("cc-big", "big"), agent("cc-other", "other")] : [] })
   );
   // The folder that the mount had before the restart, with a file of the person's.
   const folder = managedDocDir(home, origin, "ada", "big");
@@ -199,17 +205,20 @@ test("a saved mount that fails after a restart is tried again with backoff, stay
   );
 }, 20_000);
 
-test("a document that is gone or no longer shared is not tried again: forgotten, told once, its folder's files left", async () => {
+test("a document that is gone or no longer shared on two tries the last wait apart is forgotten, told once, its folder's files left", async () => {
   for (const status of [403, 404, 410]) {
     await restarted(
       () => status,
-      [40],
+      [40, 300],
       async (t) => {
         mkdirSync(t.folder, { recursive: true });
         writeFileSync(join(t.folder, "notes.html"), "<p>mine</p>");
         await t.daemon.start();
-        await until(() => t.errors("big").length == 1, 3_000);
-        expect(t.errors("big")).toEqual([GONE_TEXT]);
+        await until(() => t.errors("big").includes(GONE_TEXT), 3_000);
+        // It was asked again in between, and not forgotten before the last wait (300 ms) was past since the first.
+        expect(t.asked.length).toBe(3);
+        expect(t.asked.at(-1)! - t.asked[0]! >= 300).toBe(true);
+        expect(t.errors("big").filter((e) => e == GONE_TEXT).length).toBe(1);
         expect(t.errors("other")).toEqual([]);
         expect(t.saved()).toEqual([]);
         expect(t.daemon.status().failing).toEqual([]);
@@ -226,6 +235,21 @@ test("a document that is gone or no longer shared is not tried again: forgotten,
   }
 }, 20_000);
 
+test("a 404 once, as of a server that starts, then the document: the mount is kept", async () => {
+  let n = 0;
+  await restarted(
+    () => (n++ == 0 ? 404 : 200),
+    [40],
+    async (t) => {
+      await t.daemon.start();
+      await until(() => t.daemon.status().mounts.length == 1, 3_000);
+      expect(t.saved()).toEqual(["big"]);
+      expect(t.errors("big")).toEqual([]);
+      expect(t.log().filter((e) => e.ev == "mount_gone")).toEqual([]);
+    }
+  );
+}, 20_000);
+
 test("an unmount takes a failing mount off: no try again, not saved, and its agents end", async () => {
   await restarted(
     () => 504,
@@ -238,6 +262,20 @@ test("an unmount takes a failing mount off: no try again, not saved, and its age
       expect(t.saved()).toEqual([]);
       expect(t.daemon.status().connections.map((c) => c.id)).toEqual(["cc-other"]);
     }
+  );
+}, 20_000);
+
+test("an unmount takes a failing mount with no agent on it off bindings.json too", async () => {
+  await restarted(
+    () => 504,
+    [60_000],
+    async (t) => {
+      await t.daemon.start();
+      expect(t.daemon.status().failing.map((f) => f.docId)).toEqual(["big"]);
+      expect(await t.daemon.unmountDocument("big")).toMatchObject({ ok: true, kept: [] });
+      expect(t.saved()).toEqual([]);
+    },
+    false
   );
 }, 20_000);
 
@@ -259,9 +297,9 @@ test("a mount that fails as the daemon stops is not counted as failing, and not 
   );
 }, 20_000);
 
-test("retryStep: the waits grow to the last one and stay; the agents are told at the second failure only; a gone document is forgotten", () => {
-  const fail = (s: ReturnType<typeof retryStep>["state"], error: unknown = new Error("timed out")) =>
-    retryStep(s, { on: "failed", error }, [5, 15, 60]);
+test("retryStep: the waits grow to the last one and stay; the agents are told at the second failure only; a gone document is forgotten at its second gone answer the last wait on", () => {
+  const fail = (s: ReturnType<typeof retryStep>["state"], error: unknown = new Error("timed out"), at = 0) =>
+    retryStep(s, { on: "failed", error, at }, [5, 15, 60]);
   let r = fail(null);
   expect(r).toEqual({ state: { tries: 1, why: "timed out" }, effects: [{ do: "retry", after: 5 }] });
   r = fail(r.state);
@@ -272,14 +310,26 @@ test("retryStep: the waits grow to the last one and stay; the agents are told at
   expect(fail(r.state).effects).toEqual([{ do: "retry", after: 60 }]);
   expect(retryStep(r.state, { on: "mounted" })).toEqual({ state: null, effects: [] });
   expect(retryStep(r.state, { on: "unmounted" })).toEqual({ state: null, effects: [] });
-  // Gone (403, 404, 410), at any try: forgotten, and told; any other refusal is tried again.
-  for (const status of [403, 404, 410])
-    expect(fail(r.state, new Refused("no", status))).toEqual({
+  // Gone (403, 404, 410): the first answer is a failure like any, tried again; the same answer the last wait (60) or
+  // more on forgets it, and tells; sooner, it is tried again.
+  for (const status of [403, 404, 410]) {
+    const first = fail(r.state, new Refused("no", status), 100);
+    expect(first).toEqual({ state: { tries: 4, why: "no", gone: { status, at: 100 } }, effects: [{ do: "retry", after: 60 }] });
+    const soon = fail(first.state, new Refused("no", status), 159);
+    expect(soon).toEqual({ state: { tries: 5, why: "no", gone: { status, at: 100 } }, effects: [{ do: "retry", after: 60 }] });
+    expect(fail(soon.state, new Refused("no", status), 160)).toEqual({
       state: null,
       effects: [
         { do: "forget", status },
         { do: "tell", text: GONE_TEXT },
       ],
     });
+    // Another answer between starts it over: a 504, or another gone answer.
+    const between = fail(first.state, new Error("504"), 130);
+    expect(between.state?.gone).toBeUndefined();
+    expect(fail(between.state, new Refused("no", status), 200).effects).toEqual([{ do: "retry", after: 60 }]);
+    const other = status == 404 ? 410 : 404;
+    expect(fail(first.state, new Refused("no", other), 200).state?.gone).toEqual({ status: other, at: 200 });
+  }
   expect(fail(null, new Refused("no", 401)).effects).toEqual([{ do: "retry", after: 5 }]);
 });

@@ -313,7 +313,7 @@ export class ErgaDaemon {
           if (this.stopped) return;
           void this.ensureMount(m.origin, `/d/${m.docId}`, { interactive: false }).then(
             () => this.retryMount(m, { on: "mounted" }),
-            (error) => this.retryMount(m, { on: "failed", error })
+            (error) => this.retryMount(m, { on: "failed", error, at: Date.now() })
           );
         }, f.after);
       } else if (f.do == "tell") {
@@ -1039,7 +1039,7 @@ export class ErgaDaemon {
       Array.from({ length: MOUNTS_AT_ONCE }, async () => {
         for (let m = queue.shift(); m && !this.stopped; m = queue.shift()) {
           await this.ensureMount(m.origin, `/d/${m.docId}`, { interactive: false }).catch((error) =>
-            this.retryMount(m, { on: "failed", error })
+            this.retryMount(m, { on: "failed", error, at: Date.now() })
           );
           this.restoring = this.restoring.filter((r) => r != m);
         }

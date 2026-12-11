@@ -596,9 +596,10 @@ export async function runDaemonLifecycleChecks(): Promise<void> {
                 assert(
                   st.mounts.length === 1 &&
                     st.mounts[0]!.docId === "doc-r" &&
-                    // A saved mount whose document answers 404 (gone) is not tried again, and no longer saved (bridge-mount-retry.test.ts).
-                    st.failing.length === 0 &&
-                    !readFileSync(join(home, "state", "bindings.json"), "utf8").includes("doc-missing") &&
+                    // A saved mount whose document answers 404 once is failing, and still saved: a server that starts answers 404
+                    // for a moment; only the same answer a minute on forgets it (bridge-mount-retry.test.ts).
+                    JSON.stringify(st.failing.map((f) => [f.docId, f.tries])) === JSON.stringify([["doc-missing", 1]]) &&
+                    readFileSync(join(home, "state", "bindings.json"), "utf8").includes("doc-missing") &&
                     JSON.stringify(ids) === JSON.stringify(["acp-bound", "acp-unbound", "att-codex-unbound", "att-hc-live"]) &&
                     st.connections.find((c) => c.id === "att-codex-unbound")!.docId === null &&
                     st.connections.find((c) => c.id === "acp-unbound")!.docId === null &&
