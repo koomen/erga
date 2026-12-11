@@ -39,7 +39,7 @@ const ReleaseCheckEvSchema = Schema.Struct({
   ev: Schema.Union([
     Schema.Struct({
       type: Schema.Literal("ask"),
-      why: Schema.Literals(["loaded", "later", "every minute", "a request failed", "reconnected"]),
+      why: Schema.Literals(["loaded", "later", "every minute", "a request failed", "reconnected", "the server refused a request"]),
     }),
     Schema.Struct({ type: Schema.Literal("timer") }),
     Schema.Struct({ type: Schema.Literal("done") }),

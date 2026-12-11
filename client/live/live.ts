@@ -48,6 +48,7 @@ import {
   CHECK_START,
   checkStep,
   isStrong,
+  REFUSED,
   MIN_GAP_MS,
   reloadStep,
   type CheckEvent,
@@ -412,10 +413,10 @@ export function mountLive(restore: () => Saved | null = restored): void {
       restyle(files["style.css"]);
       return;
     }
-    // The page's code can no longer work with the server's (another WIRE; one of its requests or files failed, also
-    // when a later look finds the release): it reloads
-    // at the next quiet moment. Else it waits until the person is away.
-    const urgent = wire != WIRE || why == "a request failed" || misses.length > 0;
+    // The page's code can no longer work with the server's (another WIRE; an API refused its call; one of its files
+    // didn't load, also when a later look finds the release): it reloads at the next quiet moment. Else it waits until
+    // the person is away: a server gone for a moment (a deploy's restart) is no reason to take the page from them.
+    const urgent = wire != WIRE || why == REFUSED || misses.length > 0;
     console.info(
       `erga: a new release (${changed.join(", ")}): this page reloads ${urgent ? "at the next quiet moment" : "when the tab is hidden or idle"}`
     );
@@ -679,18 +680,15 @@ export function mountLive(restore: () => Saved | null = restored): void {
 
   // ------------------------------------------------------------------ when to ask
 
-  // A request that fails as a server going away fails (no answer, a gateway's error, an API that's no longer there): ask.
+  // A request that fails as a server going away fails (no answer, a gateway's error): ask. An API that's no longer
+  // there, or that this page's code calls the old way (400, 404): ask, and a release found is urgent (REFUSED).
   window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     try {
       const r = await nativeFetch(input, init);
       if (r.status == 401 && asMe(input, init)) signedOut();
-      // (An API that answers 400 or 404 may be one this page's code calls the old way.)
-      if (
-        r.status >= 500 ||
-        ((r.status == 404 || r.status == 400) &&
-          /\/api\//.test(typeof input == "string" ? input : input instanceof URL ? input.href : input.url))
-      )
-        check("a request failed");
+      const api = /\/api\//.test(typeof input == "string" ? input : input instanceof URL ? input.href : input.url);
+      if ((r.status == 404 || r.status == 400) && api) check(REFUSED);
+      else if (r.status >= 500) check("a request failed");
       return r;
     } catch (e) {
       if ((e as Error).name != "AbortError" && (e as Error).name != "TimeoutError") check("a request failed");

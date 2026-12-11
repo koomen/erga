@@ -10,7 +10,8 @@
 //
 // The reload, once the code is stale. A release the page's code can still work with waits until the person is away
 // (the tab hidden, or no input for AWAY_MS): an open page is not taken from under them for it. One it can't work with
-// (`urgent`: another WIRE, or the page's requests fail) goes at the first safe moment.
+// (`urgent`: another WIRE, an API that refused the page's call, a file of the page's that didn't load) goes at the
+// first safe moment. A server that was gone for a moment (no answer, a 5xx) makes no release urgent.
 //
 //   current --stale, here, not urgent--> waiting --look, away--> delay;  waiting --look, here--> waiting
 //   current --stale, away or urgent--> delay;  waiting --stale, urgent--> delay
@@ -20,11 +21,18 @@
 
 /** At most one check every few seconds. */
 export const MIN_GAP_MS = 3000;
-/** The reasons that also look at the page itself: one of them wins over any other. */
-const STRONG = new Set(["a request failed", "reconnected"]);
+/**
+ * The server refused the page's own code: an API answered 400 or 404 (a call the old way). A release found then is one
+ * this page can't work with (live.ts: urgent). A server that is gone for a moment (no answer, a 5xx) is not that: a
+ * deploy's restart reloads no tab in use.
+ */
+export const REFUSED = "the server refused a request";
+/** The reasons that also look at the page itself: one of them wins over any other, and a refusal over those. */
+const STRONG = new Set(["a request failed", "reconnected", REFUSED]);
 export const isStrong = (why: string) => STRONG.has(why);
+const rank = (why: string) => (why == REFUSED ? 2 : isStrong(why) ? 1 : 0);
 /** Of two reasons for a check, the one that asks most. */
-const stronger = (have: string | null, why: string) => (have == null || (isStrong(why) && !isStrong(have)) ? why : have);
+const stronger = (have: string | null, why: string) => (have == null || rank(why) > rank(have) ? why : have);
 
 export type CheckState =
   | { at: "idle"; last: number; failures: number }

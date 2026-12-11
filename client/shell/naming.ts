@@ -238,7 +238,7 @@ export function mountNaming(shell: Shell) {
       () => {
         treeScript = null;
         // (A chunk that isn't there any more is a new release: the page asks the server, and reloads: live.ts.)
-        live((l) => l.check("a request failed"));
+        live((l) => l.missed("the pages' script didn't load", () => {}));
         throw new Error("Couldn't load the pages: check your connection and try again.");
       }
     ));
