@@ -15,7 +15,6 @@ import { isMac, type Keys } from "../../shared/browser/app-keys";
 import { describeProblem } from "./problems";
 import { mountProblemHold } from "./problem-hold";
 import { isReleaseFile, normalizePageProblem } from "../../shared/browser/page-problems";
-import { ASSET_PREFIX } from "../../shared/assets";
 import { colorFor, type Author } from "../../shared/author";
 import type { Attachment } from "../../shared/attach";
 import { isPage, pageUrl, resolvePage } from "../../document/model/pages";
@@ -338,8 +337,6 @@ const TITLE_NOT_SAVED = {
   // this page (with the token that opens the document's files there).
   const pagesUrl = document.querySelector<HTMLMetaElement>('meta[name="erga-pages"]')?.content ?? "";
   const pagesOrigin = new URL(pagesUrl, location.href).origin;
-  /** A build of Erga's (under /_erga/) didn't load in the page now shown (onProblem). */
-  let buildsMissed = false;
   const page = (shell.page = mountPageFrame({
     frame: () => window.ergaFrames.frame,
     origin: pagesOrigin,
@@ -383,14 +380,12 @@ const TITLE_NOT_SAVED = {
         if (comes == "no") say();
         else if (comes == "maybe") window.setTimeout(() => shell.uploads.awaits(path) == "maybe" && say(), ms(3000));
       };
-      // One of Erga's release files didn't load: the tab asks the server. It loads again for another release; on its
-      // own release the file is truly missing, and the page's problem says so; offline (no answer), nothing shows.
-      // A library's address (/erga/room.js) is one line that imports its build (server/pages/assets.ts, serveLibrary):
-      // when a build of this page's didn't load either, that is the one problem, and the library's would say it twice.
+      // One of Erga's release files didn't load: Erga's problem, never the page's (no alert, no agent to fix it). The tab
+      // asks the server, and loads again for another release, or on its own release once the file comes (live.ts);
+      // offline (no answer), nothing happens.
       if (raw.kind == "resource" && isReleaseFile(raw.url, pagesOrigin + base)) {
-        const library = !new URL(raw.url, pagesOrigin + base).pathname.startsWith(ASSET_PREFIX);
-        if (!library) buildsMissed = true;
-        return live((l) => l.missed(`the page's editor file ${raw.url} didn't load`, () => (library && buildsMissed) || show()));
+        const url = new URL(raw.url, pagesOrigin + base).href;
+        return live((l) => l.missed(`the page's editor file ${raw.url} didn't load`, url));
       }
       show();
     },
@@ -400,7 +395,6 @@ const TITLE_NOT_SAVED = {
     onUploadAct: (path, action) => shell.uploads.act(path, action),
     onUploadsAsk: () => shell.uploads.asked(),
     onLoad: () => {
-      buildsMissed = false;
       shell.problemHold.clear();
       shell.alerts.loaded();
       // (The page's editor is new: it says its edits' state again.)

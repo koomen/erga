@@ -39,6 +39,8 @@ const OLD = {
   "admin.js": "/_erga/admin-aaaa1111.js",
 };
 const NEW_STYLE = "/_erga/style-bbbb2222.css";
+/** The editor's file that didn't load in the page (`missed`), on the pages origin. */
+const MISSED = "https://pages.example.com/_erga/chunk-aaaa1111.js";
 /** The release changes this long after the page loaded; in a deploy that rolls out, a moment after the page asks. */
 const CHANGE_AT = 5000;
 const ROLLS_OUT_MS = 5000;
@@ -61,6 +63,8 @@ export const AsksSchema = Schema.Struct({
   }),
   /** The server has the new release; or fails, with the new release in its answer; or still answers with the old one at first. */
   answers: Schema.Literals(["new", "error", "old first"]),
+  /** A file of the editor's that didn't load (`missed`): it comes when asked again, or the server truly lacks it. */
+  file: Schema.Literals(["comes", "gone"]),
   by: Schema.Union([
     Schema.Struct({ what: Schema.Literal("poll"), every: Schema.Literals(["minute", "knob"]) }),
     Schema.Struct({ what: Schema.Literal("shown"), hiddenMs: Schema.Literals([20_000, 30_000, 30_001, 65_000]) }),
@@ -96,7 +100,9 @@ const newFrom = (h: Asks) => (h.answers == "old first" ? reasonAt(h) + ROLLS_OUT
  * 401 to the page's own request, made as the signed-in person, signs the page out. A script whose page couldn't load
  * one of the editor's files (Pete's, 2026-12-10) has it ask as a connection back up does: it reloads only for another
  * release in an answer, never when no answer comes (offline: the live check's round of 2026-12-10). An answer with the
- * page's own release, 10 s or more after the miss, says once that the file is truly missing (`missing`).
+ * page's own release, 10 s or more after the miss, has it ask for the file again, and reload when it comes (Pete's,
+ * 2026-12-11: a chunk that the old version, still answering as a release rolled out, didn't have). A file the server
+ * truly lacks reloads nothing (loading again would not bring it).
  */
 export function asksModel(h: Asks) {
   const at = reasonAt(h);
@@ -122,7 +128,6 @@ export function asksModel(h: Asks) {
   let seen = "v1";
   let pageAsks = 0;
   let reloads = 0;
-  let missing = 0;
   let sheet = OLD["style.css"];
   for (const a of asks) {
     const isNew = a.at >= newFrom(h);
@@ -137,7 +142,11 @@ export function asksModel(h: Asks) {
       if (isNew && h.changed.page) stale.push("page");
     }
     seen = version;
-    if (by.what == "missed" && stale.every((n) => n == "style.css") && a.at - at >= MISS_MS) missing = 1;
+    const comes = by.what == "missed" && h.file == "comes" && stale.every((n) => n == "style.css") && a.at - at >= MISS_MS;
+    if (comes) {
+      reloads = 1;
+      break;
+    }
     if (!stale.length) continue;
     if (stale.every((n) => n == "style.css")) {
       sheet = NEW_STYLE;
@@ -154,7 +163,6 @@ export function asksModel(h: Asks) {
     gave,
     heard: signedOut ? 1 : 0,
     late: signedOut ? 1 : 0,
-    missing,
   };
 }
 
@@ -179,7 +187,6 @@ export async function asksDrive(h: Asks): Promise<ReturnType<typeof asksModel>> 
   let asks = 0;
   let pageAsks = 0;
   let heard = 0;
-  let missing = 0;
   const answer = by.what == "request" && typeof by.answer == "number" ? new Response("", { status: by.answer }) : null;
   const failure = by.what == "request" && typeof by.answer == "string" ? Object.assign(new Error("no answer"), { name: by.answer }) : null;
   return await withLiveEnv(
@@ -206,6 +213,7 @@ export async function asksDrive(h: Asks): Promise<ReturnType<typeof asksModel>> 
           pageAsks++;
           return new Response("", { headers: { "x-erga-build": isNew && h.changed.page ? "build-2" : "build-1" } });
         }
+        if (String(input) == MISSED) return new Response("", { status: h.file == "comes" ? 200 : 404 });
         if (failure) throw failure;
         return answer!;
       },
@@ -254,7 +262,7 @@ export async function asksDrive(h: Asks): Promise<ReturnType<typeof asksModel>> 
       } else if (by.what == "missed") {
         await to(at);
         before = asks;
-        api.missed("an editor file didn't load", () => missing++);
+        api.missed("an editor file didn't load", MISSED);
       } else {
         await to(at);
         before = asks;
@@ -270,7 +278,7 @@ export async function asksDrive(h: Asks): Promise<ReturnType<typeof asksModel>> 
       let late = 0;
       api.signedOut(() => late++);
       const sheets = env.doc.head.querySelectorAll('link[rel="stylesheet"]').map((l) => l.href);
-      return { asked, pageAsks, reloads: env.reloaded, sheets, gave, heard, late, missing };
+      return { asked, pageAsks, reloads: env.reloaded, sheets, gave, heard, late };
     }
   );
 }
@@ -441,6 +449,7 @@ const asks = (by: Asks["by"], change: Partial<Asks["changed"]> = {}, rest: Parti
   signedIn: true,
   changed: { style: false, main: false, frame: false, page: false, version: true, ...change },
   answers: "new",
+  file: "comes",
   by,
   ...rest,
 });
@@ -474,8 +483,17 @@ export const asksFixed = named<Asks>("asks", [
   ["shown-after-more-than-half-a-minute", RELOADS, asks({ what: "shown", hiddenMs: 30_001 }, { frame: true })],
   ["shown-after-half-a-minute", [], asks({ what: "shown", hiddenMs: 30_000 }, { main: true })],
   ["an-editor-file-missed-offline-reloads-nothing", [], asks({ what: "missed" }, { main: true }, { answers: "error" })],
-  ["an-editor-file-missed-on-the-same-release-is-missing-after-a-while", [], asks({ what: "missed" }, {}, { answers: "new" })],
-  ["an-editor-file-missed-with-a-new-stylesheet-alone-is-missing", ["live:asked-and-restyled"], asks({ what: "missed" }, { style: true })],
+  ["an-editor-file-missed-on-the-same-release-reloads-once-it-comes", RELOADS, asks({ what: "missed" }, {}, { answers: "new" })],
+  ["an-editor-file-the-server-lacks-reloads-nothing", [], asks({ what: "missed" }, {}, { file: "gone" })],
+  ["an-editor-file-missed-with-a-new-stylesheet-alone-reloads-once-it-comes", RELOADS, asks({ what: "missed" }, { style: true })],
+  ["an-editor-file-missed-offline-asks-for-it-never", [], asks({ what: "missed" }, {}, { answers: "error" })],
+  // (The gate of 2026-12-11 08:24Z, seed 2931596481360647: the page took the new stylesheet in place just before it
+  // loaded again for the file that came. It goes as it is.)
+  [
+    "an-editor-file-that-comes-as-a-new-stylesheet-rolls-out-reloads-with-the-old-one",
+    RELOADS,
+    asks({ what: "missed" }, { style: true }, { answers: "old first", meta: false, signedIn: false }),
+  ],
   [
     "an-editor-file-missed-as-a-release-rolls-out-asks-again-later",
     RELOADS,

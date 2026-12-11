@@ -69,8 +69,8 @@ export function fileKind(tag: string, url: string): "stylesheet" | "script" | "i
  * that import them), on the page's origin (`at`: its address; the viewer relays them there): no page names one by
  * mistake. It fails as a release rolls out (the page asks one version, the file another) or after one (the release
  * before's files are gone), or the browser is offline and never kept it: the tab asks the server, and loads again
- * for another release; on its own release the file is truly missing, and it is the page's problem again (Live.missed,
- * client/live/live.ts).
+ * for another release, or on its own release once the file comes (Live.missed, client/live/live.ts). Never the page's
+ * problem: the agent can't fix it.
  */
 export function isReleaseFile(url: string, at: string): boolean {
   const u = URL.canParse(url, at) ? new URL(url, at) : null;
@@ -82,8 +82,7 @@ export function isReleaseFile(url: string, at: string): boolean {
 
 /**
  * Normalizes a raw `erga-problem` event for reporting to DocumentObject; returns null for opaque cross-origin
- * errors, ResizeObserver notices, or errors originating in Erga's own scripts (`ownPrefix`). (A file of Erga's release
- * that didn't load is the caller's to hold back: isReleaseFile.)
+ * errors, ResizeObserver notices, errors originating in Erga's own scripts (`ownPrefix`), or a file of Erga's release.
  */
 export function normalizePageProblem(
   raw: RawProblem,
@@ -93,6 +92,7 @@ export function normalizePageProblem(
   ownPrefix: string
 ): NormalizedPageProblem | null {
   if (raw.kind == "resource") {
+    if (isReleaseFile(raw.url, rootUrl(pagesUrl).origin + base)) return null;
     const what = fileKind(raw.tag, raw.url);
     const path = docRelativePath(raw.url, base, pagesUrl);
     return {

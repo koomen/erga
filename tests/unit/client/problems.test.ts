@@ -62,15 +62,18 @@ test("the browser's ResizeObserver loop notice is not the page's problem", () =>
 
 // Pete's (2026-12-10): a release rolled out while his tab was open, frame-<hash>.js and a chunk didn't load in the page,
 // and two alerts said "The stylesheet “/_erga/frame-3a2njn1k.js” didn't load", with a button to have the agent fix it.
-test("a file that didn't load: a link names a script by its file; Erga's release files are known (Live.missed holds them back)", () => {
+// And again (2026-12-11): "The script /_erga/chunk-76kp15ar.js didn't load", with "Fix with agent".
+test("a file that didn't load: a link names a script by its file, and a file of Erga's release is never the page's problem", () => {
   const link = (url: string) => describeProblem({ kind: "resource", tag: "link", url }, BASE, ORIGIN)?.title ?? null;
   expect(link("js/app.js")).toBe("The script “js/app.js” didn't load");
   expect(link("app.mjs?v=2")).toBe("The script “app.mjs” didn't load");
   expect(link("missing.css")).toBe("The stylesheet “missing.css” didn't load");
   expect(link("favicon.svg")).toBe("The image “favicon.svg” didn't load");
-  for (const url of ["/_erga/frame-3a2njn1k.js", "/_erga/chunk-14207ejs.js", `${ORIGIN}/_erga/style-1a2b.css`, "/erga/room.js"])
+  for (const url of ["/_erga/frame-3a2njn1k.js", "/_erga/chunk-76kp15ar.js", `${ORIGIN}/_erga/style-1a2b.css`, "/erga/room.js"]) {
     expect(isReleaseFile(url, ORIGIN + BASE)).toBe(true);
-  expect(link("/_erga/frame-3a2njn1k.js")).toBe("The script “/_erga/frame-3a2njn1k.js” didn't load");
+    expect(link(url)).toBeNull();
+    expect(normalizePageProblem({ kind: "resource", tag: "script", url }, BASE, `${ORIGIN}${BASE}`, "index.html", OWN)).toBeNull();
+  }
   // Erga's other shared parts, and a file at /_erga/ on another site, are no release's: the page's to fix at once.
   for (const url of ["/erga/look.css", "https://cdn.example.com/_erga/x.js"]) expect(isReleaseFile(url, ORIGIN + BASE)).toBe(false);
   expect(link("/erga/look.css")).toBe("The stylesheet “/erga/look.css” didn't load");

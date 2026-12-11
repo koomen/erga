@@ -242,8 +242,9 @@ defineOracle({
         resPreload: 'Failed to load script "js/app.js"',
         resIcon: 'Failed to load image "icon.svg"',
         releaseFiles: [true, true, true, false, false, false, false],
-        // (On the server's own release it is the page's problem again, in the same words as any script's.)
-        resRelease: 'Failed to load script "/_erga/frame-3a2njn1k.js"',
+        // (Pete's, 2026-12-11: a chunk of the frame's didn't load as a release rolled out, and it was the page's problem,
+        // with "Fix with agent". A file of Erga's release is never the page's: Erga recovers it, Live.missed.)
+        resRelease: null,
         resSharedPartKept: 'Failed to load stylesheet "/erga/look.css"',
         resOtherOriginKept: 'Failed to load script "https://cdn.example.com/_erga/frame-1a2b.js"',
         resNotALibraryKept: 'Failed to load script "/xrga/room.js"',
@@ -409,7 +410,7 @@ defineOracle({
             pagesUrl,
             "index.html",
             own
-          )?.message,
+          ),
           resSharedPartKept:
             normalizePageProblem({ kind: "resource", tag: "link", url: "/erga/look.css" }, base, pagesUrl, "index.html", own)?.message ??
             "",

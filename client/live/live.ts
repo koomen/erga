@@ -30,10 +30,13 @@
 // A page that keeps reloading (two versions answering at once, while a
 // deploy rolls out) waits longer each time. A script whose page couldn't load
 // one of the editor's files (in the document's frame: client/shell/main.ts)
-// says so (`missed`): the page asks at once, and again later. It reloads only
-// if the server answers with another release. An answer with the page's own
-// release, a while after (MISS_MS), says that the file is truly missing: the
-// script shows it. Offline nothing answers, and the page stays as it is.
+// says so (`missed`): the page asks at once, and again later, and reloads if
+// the server answers with another release. On the page's own release, a while
+// after (MISS_MS: a release that rolls out may have its old version answer a
+// request for the new one's file), it asks for the file again: when it comes
+// now, the page reloads at a quiet moment, as for a release (a page whose
+// script didn't load never runs it). A file of Erga's is no problem of the
+// page's: nothing shows. Offline nothing answers, and the page stays as it is.
 
 import { RESTORE_KEY, restored, type Saved } from "./restore";
 import type { ConnectionState, Live } from "./client";
@@ -143,9 +146,9 @@ export function mountLive(restore: () => Saved | null = restored): void {
       showNote();
     },
     check: (why) => check(why),
-    missed(why, same) {
+    missed(why, url) {
       console.info(`erga: ${why}: is the server on another release?`);
-      misses.push({ at: now(), same });
+      misses.push({ at: now(), url });
       check("a request failed");
       for (const t of [MISS_MS, 60_000]) window.setTimeout(() => check("later"), ms(t));
     },
@@ -326,8 +329,15 @@ export function mountLive(restore: () => Saved | null = restored): void {
     recheck = [10_000, 60_000].map((ms) => window.setTimeout(() => check("later"), ms));
   }
 
-  /** The editor's files that didn't load, each with what to do once the server answers with this page's release. */
-  let misses: { at: number; same: () => void }[] = [];
+  /** The editor's files that didn't load: when, and the file's address. */
+  let misses: { at: number; url: string }[] = [];
+
+  /** Whether a file of Erga's that didn't load comes now (asked past the browser's copies). */
+  const comes = (url: string) =>
+    nativeFetch(url, { cache: "reload", credentials: "omit" }).then(
+      (r) => r.ok,
+      () => false
+    );
 
   /** The server's release when this page last asked (a deploy's version; the dev server's start). */
   let release: string | null = null;
@@ -359,10 +369,16 @@ export function mountLive(restore: () => Saved | null = restored): void {
       if (theirs && theirs != mine) changed.push("page");
     }
     release = version ?? null;
-    if (changed.every((n) => n == "style.css")) {
-      const due = misses.filter((m) => now() - m.at >= ms(MISS_MS));
-      misses = misses.filter((m) => !due.includes(m));
-      for (const m of due) m.same();
+    // On this page's own release, a while after the misses: their files again. All come, the page loads again to run
+    // them (one that doesn't come is truly missing: loading again would not bring it).
+    if (changed.every((n) => n == "style.css") && misses.length && misses.every((m) => now() - m.at >= ms(MISS_MS))) {
+      if ((await Promise.all(misses.map((m) => comes(m.url)))).every(Boolean)) {
+        // (The misses stay until the page goes: a page with one is broken, and loads again at the next quiet moment.)
+        // (Nothing else: a new stylesheet in place would only change the look of a page about to go.)
+        console.info("erga: an editor file that didn't load comes now: this page reloads at the next quiet moment");
+        reloadSoon();
+        return;
+      }
     }
     if (!changed.length) return;
     if (changed.every((n) => n == "style.css")) {

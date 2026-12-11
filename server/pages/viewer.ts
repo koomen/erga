@@ -65,6 +65,9 @@ export const framesScript = (pages: string) => inlineCall("viewer-frames", pages
  */
 export const BAND_STYLE = inlineStyle("viewer-band");
 
+/** The page's own files of Erga's that don't load: Live.missed recovers them (client/inline/own-files.ts). */
+const OWN_FILES = inlineCall("own-files");
+
 /** Sets the band's colour (ergaBand(id, colour)), or the one remembered for document `id` (ergaBand(id)): client/inline/viewer-band-head.ts. */
 export const BAND_HEAD = inlineCall("viewer-band-head");
 
@@ -159,7 +162,7 @@ export function viewerPage(o: {
 ${headTags(o.head, o.title, o.file, o.iconFiles, o.imageFiles)}
 <link rel="preconnect" href="${esc(o.pages)}">${viewerPreloads}
 <meta name="erga-doc" content="${esc(o.docId)}">
-${o.meta}<script>${framesScript(o.pages)}</script>${backdrop}${crumbsFont(session, true)}${style}<style>${BAND_STYLE}</style>${editing ? opening : ""}
+${o.meta}<script>${framesScript(o.pages)}${OWN_FILES}</script>${backdrop}${crumbsFont(session, true)}${style}<style>${BAND_STYLE}</style>${editing ? opening : ""}
 <body>${o.agent ? `<script>${AGENT_LAYOUT}</script>` : ""}${editing ? editingBody : ""}
 <div class="erga-canvas" aria-hidden="true"><div></div></div>${frame}<script>${frameSrc(editing)}</script>`;
   const bars = barsHtml({

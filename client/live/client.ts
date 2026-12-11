@@ -30,10 +30,11 @@ export interface Live {
   /**
    * One of the editor's files didn't load: the server may be on another release (the release before's files are gone,
    * or it rolls out a new one), or the browser is offline. Asks the server now and again later; the page reloads for
-   * another release in an answer. `same` runs once an answer, MISS_MS or more after, names this page's own release
-   * (the file is truly missing); never with no answer (offline).
+   * another release in an answer. On its own release, MISS_MS or more after, it asks for the file (at `url`) again,
+   * and reloads at a quiet moment when it comes. Never with no answer (offline). A file of Erga's is never the page's
+   * problem: nothing shows.
    */
-  missed(why: string, same: () => void): void;
+  missed(why: string, url: string): void;
   /**
    * `fn` runs when the server says that this browser is signed out (a 401 to a page made for someone signed in), one
    * time; at once if it said so before. From then on the page says "Sign in", and nothing asks the server again by

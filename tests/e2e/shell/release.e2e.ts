@@ -1,6 +1,6 @@
 // A release while a tab is open, and the editor's files that the page names (client/live/live.ts, `missed`): gone with
 // the release before, the tab loads again instead of an alert; offline, the tab stays as it is; with the server on the
-// tab's own release, the page's problem says so.
+// tab's own release, nothing shows, and the tab loads again once the file comes.
 import { join } from "node:path";
 import type { ConsoleMessage, Page, Request } from "playwright-core";
 import { editor, TIMESCALE } from "../helpers/editor";
@@ -18,6 +18,10 @@ journey("a release while a tab is open: the editor's files that its page names",
   let released = false;
   /** The editor's main-<hash>.js fails to load while this is on (offline, a file the browser didn't keep). */
   let fail = false;
+  /** The editor's chunks aren't served to the tab while this is on (the old version answers as a release rolls out). */
+  let lost = false;
+  /** The agent's panel's script (person-agent-<hash>.js, the tab's own) isn't served while this is on. */
+  let lostAgent = false;
   const path = () => new URL(address).pathname;
 
   test("a document open in the viewer", async ({ tab }) => {
@@ -27,6 +31,10 @@ journey("a release while a tab is open: the editor's files that its page names",
     const ctx = page.context();
     await ctx.route(/\/_erga\/main-[^/]*\.js/, (route) => (fail ? route.abort() : route.continue()));
     await ctx.route(/\/_erga\/frame-[^/]*\.js/, (route) => (gone ? route.fulfill({ status: 404, body: "" }) : route.continue()));
+    await ctx.route(/\/_erga\/chunk-[^/]*\.js/, (route) => (lost ? route.fulfill({ status: 404, body: "" }) : route.continue()));
+    await ctx.route(/\/_erga\/person-agent-[^/]*\.js/, (route) =>
+      lostAgent ? route.fulfill({ status: 404, body: "" }) : route.continue()
+    );
     // (And the server names the new release's while `released`: the tab asks it, and loads again for another release only.)
     await ctx.route(/\/api\/release$/, async (route) => {
       if (!released) return route.continue();
@@ -132,16 +140,18 @@ journey("a release while a tab is open: the editor's files that its page names",
     }
   });
 
-  // An editor's file that doesn't load while the server is on this tab's release is no release, and loading the tab
-  // again would not bring it: the page's problem says so, as before (after the server answered, a while after the miss,
-  // so that a release that rolls out has time to answer). Offline (the step before), nothing answers, and nothing shows.
-  test("the server on the tab's own release, and an editor's file that still doesn't load: the page's problem says so, and the tab stays", async ({
+  // Was a bug (Pete's, 2026-12-11): a release rolled out, the frame's page loaded again and named the new release's
+  // chunk-76kp15ar.js, and the old version, still answering, didn't have it. The tab said "The script
+  // /_erga/chunk-76kp15ar.js didn't load", as the page's problem with "Fix with agent", and the editor stayed dead until
+  // he loaded the tab again. A file of Erga's is no problem of the page's: while the server lacks it, nothing shows and
+  // the tab stays (loading again would not bring it); once it comes, the tab loads again at a quiet moment, and works.
+  test("the server on the tab's own release, and a chunk of the editor's that doesn't load: no alert; once it comes, the tab loads again and the editor works", async ({
     tab,
   }) => {
     await page.goto(`${address}?edit`);
     await soon(async () => `${await where(page)} ${await editorUp(page)}`, 10_000).toBe(`${path()}?edit true`);
     const ed = editor(page, { address, dir, file: join(dir, "index.html") });
-    gone = true;
+    lost = true;
     // (When the page's files last missed, as the tab says it: "… didn't load: is the server on another release?")
     let lastMiss = 0;
     const missed = (m: ConsoleMessage) => {
@@ -151,10 +161,8 @@ journey("a release while a tab is open: the editor's files that its page names",
     try {
       await page.evaluate(`window.__before = true; caches.keys().then((ks) => Promise.all(ks.map((k) => caches.delete(k))))`);
       await docFrame(page)!.evaluate(() => location.reload());
-      // The frame's build, and only it: /erga/room.js, the line that imports it, failed with it, and says nothing more.
-      const frameOnly = [expect.stringMatching(/^The script “\/_erga\/frame-[a-z0-9]+\.js” didn't load$/)];
-      await soon(async () => (await ed.alerts()).alerts.map((a) => a.title), 15_000).toEqual(frameOnly);
-      // Every miss decided: the server answered a while (MISS_MS) after the last one.
+      await soon(() => lastMiss > 0, 15_000).toBe(true);
+      // The server answers on the tab's own release, a while (MISS_MS) after the last miss, and still lacks the chunk.
       await until(
         async () => {
           const answer = page.waitForResponse((r) => /\/api\/release$/.test(r.url()));
@@ -165,11 +173,59 @@ journey("a release while a tab is open: the editor's files that its page names",
         15_000,
         "an answer a while after the last miss"
       );
-      expect((await ed.alerts()).alerts.map((a) => a.title)).toEqual(frameOnly);
+      expect((await ed.alerts()).alerts.map((a) => a.title)).toEqual([]);
       expect(await page.evaluate<boolean>(`window.__before === true`), "the tab did not load again").toBe(true);
+      // The chunk comes (the release rolled out): at the next answer, the tab loads again, and the editor works.
+      lost = false;
+      await page.evaluate(`window.ergaLive.check("a test")`);
+      await soon(() => page.evaluate<boolean>(`window.__before !== true`).catch(() => false), 15_000).toBe(true);
+      await soon(async () => `${await where(page)} ${await editorUp(page)}`, 10_000).toBe(`${path()}?edit true`);
+      expect((await ed.alerts()).alerts.map((a) => a.title)).toEqual([]);
+      await page.frameLocator("#frame").locator("h1").click();
+      await page.keyboard.press("End");
+      await page.keyboard.type("!");
+      await soon(() => ed.disk()).toContain("<h1>Field guide?!</h1>");
     } finally {
-      gone = false;
+      lost = false;
       page.off("console", missed);
+      tab.errors.splice(0, tab.errors.length, ...tab.errors.filter((e) => !/status of 404/.test(e)));
+    }
+  });
+
+  // Was a bug (Pete's, 2026-12-11, the same rollout): a file dropped onto the agent's panel did nothing until he loaded
+  // the tab again. The tab's own scripts (the agent's panel's) that didn't load said nothing to anyone. Now the tab
+  // asks the server, as for the frame's, and loads again once the file comes: the panel works.
+  test("the agent's panel's script doesn't load as the tab opens: no alert; once it comes, the tab loads again and the panel works", async ({
+    tab,
+  }) => {
+    // (The tab's copies of the editor's files: the release's that didn't come are not among them.)
+    await page.evaluate(`caches.keys().then((ks) => Promise.all(ks.map((k) => caches.delete(k))))`);
+    // (A tab that loaded again a moment ago, as this one did in the step before, waits before the next time.)
+    await page.evaluate(`sessionStorage.removeItem("erga:live:reloads")`);
+    lostAgent = true;
+    const asked = page.waitForRequest(/\/_erga\/person-agent-[^/]*\.js/);
+    const said = page.waitForEvent("console", { predicate: (m) => /person-agent-[a-z0-9]+\.js didn't load: is the server/.test(m.text()) });
+    try {
+      await page.goto(address);
+      await soon(() => h1Of(page)).toBe("Field guide?!");
+      await asked;
+      await said;
+      await page.evaluate(`window.__before = true`);
+      expect(await page.evaluate<boolean>(`!!window.ergaAgentPanel`), "the panel's script did not run").toBe(false);
+      lostAgent = false;
+      // At the server's next answer, a while after the miss (MISS_MS), the file comes: the tab loads again.
+      await until(
+        async () => {
+          await page.evaluate(`window.ergaLive.check("a test")`).catch(() => {});
+          return await page.evaluate<boolean>(`window.__before !== true`).catch(() => false);
+        },
+        15_000,
+        "the tab loads again"
+      );
+      await soon(() => page.evaluate<boolean>(`!!window.ergaAgentPanel`).catch(() => false), 10_000).toBe(true);
+      await soon(() => h1Of(page)).toBe("Field guide?!");
+    } finally {
+      lostAgent = false;
       tab.errors.splice(0, tab.errors.length, ...tab.errors.filter((e) => !/status of 404/.test(e)));
     }
   });
