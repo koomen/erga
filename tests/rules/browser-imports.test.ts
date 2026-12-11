@@ -14,7 +14,13 @@ import { ENTRIES as BUILT } from "../../client/build.ts";
 const ROOT = resolve(import.meta.dir, "../..");
 const ENTRIES = Object.values(BUILT);
 /** Outside client/, page-runtime/, templates/shared/, shared/ and browser contracts, the files the browser may have: document/model and agent-log. */
-const ALLOWED = new Set(["document/model/content.ts", "document/model/pages.ts", "document/model/merge.ts", "contracts/http/agent-log.ts"]);
+const ALLOWED = new Set([
+  "document/model/content.ts",
+  "document/model/pages.ts",
+  "document/model/merge.ts",
+  "document/model/agreed.ts",
+  "contracts/http/agent-log.ts",
+]);
 
 /**
  * The specifiers of a file's value imports (`import type` and `export type` left out), and of its import()s (not with
