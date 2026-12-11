@@ -5,7 +5,7 @@
 
 import { expect, test } from "bun:test";
 import {
-  CHECK_TIMEOUT_MS,
+  FALLBACK_MS,
   NUDGE_MS,
   READY_TIMEOUT_MS,
   TURN_FINAL_MS,
@@ -46,6 +46,7 @@ test("a turn: speech opens the activity, 0.6 s of quiet ends it, the final text 
   const pause = run(talk.state, [{ t: "quiet" }]);
   expect(pause.effects).toContainEqual({ t: "schedule-turn", timer: "final", ms: TURN_FINAL_MS });
   expect(pause.effects).toContainEqual({ t: "schedule-turn", timer: "send", ms: 1000 });
+  expect(pause.effects).toContainEqual({ t: "schedule-turn", timer: "fallback", ms: FALLBACK_MS });
 
   const final = run(pause.state, [
     { t: "turn-due", timer: "final" },
@@ -53,7 +54,6 @@ test("a turn: speech opens the activity, 0.6 s of quiet ends it, the final text 
   ]);
   expect(final.effects).toContainEqual({ t: "activity", on: false });
   expect(asked(final.effects)).toEqual([{ t: "ask-check", seq: 1, text: "Make the header bigger." }]);
-  expect(final.effects).toContainEqual({ t: "schedule-turn", timer: "check", ms: CHECK_TIMEOUT_MS });
 
   // The check answers before the pause: nothing goes until the pause ends.
   const early = run(final.state, [{ t: "verdict", seq: 1, verdict: "done" }]);
@@ -105,54 +105,115 @@ test("send as a command goes at once without the word; send inside the sentence 
   expect(sent(run(odd.state, [{ t: "turn-due", timer: "send" }]).effects)).toEqual(["Add a footer"]);
 });
 
+test("a lone send, with nothing before it, sends nothing", () => {
+  const s = run(ready(), [
+    { t: "loud" },
+    { t: "quiet" },
+    { t: "turn-due", timer: "final" },
+    { t: "g-text", text: "Send.", final: true },
+    { t: "verdict", seq: 1, verdict: "command" },
+    { t: "turn-due", timer: "send" },
+  ]);
+  expect(sent(s.effects)).toEqual([]);
+  const said = run({ ...ready(), saySend: true }, [
+    { t: "loud" },
+    { t: "quiet" },
+    { t: "turn-due", timer: "final" },
+    { t: "g-text", text: "Send.", final: true },
+  ]);
+  expect(sent(said.effects)).toEqual([]);
+});
+
 test("saying send prompt sends at once, without asking the check", () => {
   const s = run(ready(), [{ t: "loud" }, { t: "g-text", text: "Check dark mode, send prompt.", final: true }]);
   expect(sent(s.effects)).toEqual(["Check dark mode"]);
   expect(asked(s.effects)).toEqual([]);
 });
 
-test("a check that fails or is late counts as done: the turn goes at the pause, with no note", () => {
+test("an incomplete sentence is never sent at the pause: a late check is waited for, and only done sends", () => {
+  // Pete's "Let's move security phase 2 to" (2026-12-11): the check hadn't answered by the 1 s pause, and that sent it.
+  const base = run(ready(), [
+    { t: "loud" },
+    { t: "quiet" },
+    { t: "turn-due", timer: "final" },
+    { t: "g-text", text: "Let's move security phase 2 to", final: true },
+  ]).state;
+  const atPause = run(base, [{ t: "turn-due", timer: "send" }]);
+  expect(sent(atPause.effects)).toEqual([]);
+  // It answers late: "more" keeps listening; "done" sends then.
+  expect(
+    sent(
+      run(atPause.state, [
+        { t: "verdict", seq: 1, verdict: "more" },
+        { t: "turn-due", timer: "fallback" },
+      ]).effects
+    )
+  ).toEqual([]);
+  expect(sent(run(atPause.state, [{ t: "verdict", seq: 1, verdict: "done" }]).effects)).toEqual(["Let's move security phase 2 to"]);
+});
+
+test("a check that fails, or never answers, sends nothing: Voice Mode keeps listening and says to say send", () => {
+  // Pete's decision (2026-12-11): no turn goes by itself without the check's "done".
   const base = run(ready(), [
     { t: "loud" },
     { t: "quiet" },
     { t: "turn-due", timer: "final" },
     { t: "g-text", text: "Add a footer.", final: true },
   ]).state;
-  const hints = (effects: VoiceEffect[]) => effects.filter((e) => e.t == "hint");
-  // An error before the pause: the pause sends.
-  const failed = run(base, [{ t: "check-failed", seq: 1 }]);
-  expect(sent(failed.effects)).toEqual([]);
-  const paused = run(failed.state, [{ t: "turn-due", timer: "send" }]);
-  expect(sent(paused.effects)).toEqual(["Add a footer."]);
-  expect(hints([...failed.effects, ...paused.effects])).toEqual([]);
-  // No answer yet at the pause: the pause sends; the late answer changes nothing.
-  const late = run(base, [
+  const note: VoiceEffect = { t: "hint", text: "Say “send” to send.", sticky: false };
+  // An error before the pause: the note at the pause.
+  const failed = run(base, [
+    { t: "check-failed", seq: 1 },
     { t: "turn-due", timer: "send" },
-    { t: "verdict", seq: 1, verdict: "more" },
   ]);
-  expect(sent(late.effects)).toEqual(["Add a footer."]);
-  expect(hints(late.effects)).toEqual([]);
-  // An error after the pause (the check was asked at it): sent at once.
-  const atPause = run(ready(), [
-    { t: "loud" },
-    { t: "g-text", text: "Open the menu", final: false },
-    { t: "quiet" },
-    { t: "turn-due", timer: "final" },
+  expect(failed.effects).toContainEqual(note);
+  // An error after the pause: the note at once.
+  const late = run(base, [
     { t: "turn-due", timer: "send" },
     { t: "check-failed", seq: 1 },
   ]);
-  expect(sent(atPause.effects)).toEqual(["Open the menu"]);
-  // And so is one past its 1.5 s.
-  const slow = run(ready(), [
+  expect(late.effects).toContainEqual(note);
+  // No answer: the note after 4 s of quiet; a "done" after it still sends.
+  const silent = run(base, [
+    { t: "turn-due", timer: "send" },
+    { t: "turn-due", timer: "fallback" },
+  ]);
+  expect(silent.effects).toContainEqual(note);
+  for (const r of [failed, late, silent, run(failed.state, [{ t: "turn-due", timer: "fallback" }])]) expect(sent(r.effects)).toEqual([]);
+  expect(silent.state.phase).toBe("transcribing");
+  expect(sent(run(silent.state, [{ t: "verdict", seq: 1, verdict: "done" }]).effects)).toEqual(["Add a footer."]);
+  // Saying "send" then sends it at once, without the check (it is what failed).
+  const said = run(failed.state, [
     { t: "loud" },
-    { t: "g-text", text: "Open the menu", final: false },
     { t: "quiet" },
     { t: "turn-due", timer: "final" },
-    { t: "turn-due", timer: "send" },
-    { t: "turn-due", timer: "check" },
+    { t: "g-text", text: "Send.", final: true },
   ]);
-  expect(sent(slow.effects)).toEqual(["Open the menu"]);
-  expect(hints([...atPause.effects, ...slow.effects])).toEqual([]);
+  expect(sent(said.effects)).toEqual(["Add a footer."]);
+  expect(asked(said.effects)).toEqual([]);
+});
+
+test("Google's final text without what it carries from before the activity: the box has each word once", () => {
+  // Seen on real Google: the next activity's interim "Testing 1 2 3." and its final ". Testing 1 2 3."; Pete's
+  // message came through as "3 testing 1 2 3testing 1 2 3".
+  const say = (committed: string, interim: string, final: string) =>
+    run({ ...ready(), committed }, [
+      { t: "loud" },
+      { t: "g-text", text: interim, final: false },
+      { t: "quiet" },
+      { t: "turn-due", timer: "final" },
+      { t: "g-text", text: final, final: true },
+    ]).state.committed;
+  expect(say("", "Testing 1 2 3.", ". Testing 1 2 3.")).toBe("Testing 1 2 3.");
+  expect(say("Testing 1 2 3", "testing 1 2 3", "3 testing 1 2 3testing 1 2 3")).toBe("Testing 1 2 3 testing 1 2 3");
+  // A final with more than its last interim is kept whole.
+  expect(say("", "Add a heading called Groceries to this", "Add a heading called Groceries to this page.")).toBe(
+    "Add a heading called Groceries to this page."
+  );
+  expect(say("Rename it", "", "notes.md.")).toBe("Rename it notes.md.");
+  // A sentence that goes on after a pause: Google's period at the pause goes.
+  expect(say("Let's move security phase two.", "to next", "to next week.")).toBe("Let's move security phase two to next week.");
+  expect(say("Add a footer.", "Then", "Then a header.")).toBe("Add a footer. Then a header.");
 });
 
 test("the pause comes from the server's setting; the final text is asked for at 0.6 s or at the pause, if that is sooner", () => {

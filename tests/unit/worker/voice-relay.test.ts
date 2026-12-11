@@ -93,6 +93,25 @@ test("Google's frames come as Blobs (workerd's fetch upgrade): read in order, re
   ]);
 });
 
+test("each check's answer and its time go to the logs, the key masked", async () => {
+  const logs = spyOn(console, "log").mockImplementation(() => {});
+  const page = new FakeSock();
+  const up = new FakeSock();
+  let n = 0;
+  const answers = [{ verdict: "more" as const }, { error: `This model is currently experiencing high demand (${KEY}).` }];
+  joinVoice(page, setup({ check: async () => answers[n++] }), async () => ({ status: 101, webSocket: up, text: async () => "" }));
+  await settle();
+  page.emit("message", { data: JSON.stringify({ check: { seq: 1, text: "Let's move security phase 2 to", last: "" } }) });
+  page.emit("message", { data: JSON.stringify({ check: { seq: 2, text: "Let's move security phase 2 to", last: "" } }) });
+  await settle();
+  const logged = logs.mock.calls.map((c) => String(c[0]));
+  logs.mockRestore();
+  expect(logged.find((l) => l.startsWith("voice: check 1: more in "))).toMatch(/^voice: check 1: more in \d+ ms$/);
+  expect(logged.find((l) => l.startsWith("voice: check 2: "))).toMatch(
+    /^voice: check 2: error in \d+ ms: This model is currently experiencing high demand \(\[the key\]\)\.$/
+  );
+});
+
 test("the key never reaches the page or the logs: a fetch that throws, a refusal's body, a close's reason", async () => {
   const logs = spyOn(console, "log").mockImplementation(() => {});
   const thrown = new FakeSock();

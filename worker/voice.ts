@@ -111,7 +111,14 @@ async function relay(
     page.addEventListener("message", (e) => {
       const raw = typeof e.data == "string" ? e.data : "";
       const check = checkOf(raw);
-      if (check) return void o.check(check.text, check.last).then((r) => say({ seq: check.seq, ...r }));
+      if (check) {
+        // Each answer and its time go to the logs (not the words): which way a turn went shows there.
+        const t0 = Date.now();
+        return void o.check(check.text, check.last).then((r) => {
+          log(`check ${check.seq}: ${"verdict" in r ? r.verdict : "error"} in ${Date.now() - t0} ms${"error" in r ? `: ${r.error}` : ""}`);
+          say({ seq: check.seq, ...r });
+        });
+      }
       const input = toGoogle(raw);
       if (input && ready) up.send(input);
     });

@@ -36,7 +36,8 @@ const KEY = bad
       .trim()
       .replace(/^GEMINI_API_KEY=/, "")
       .replace(/^(["'])(.*)\1$/, "$2");
-const SAID = "Add a heading called Groceries to this page.";
+// --say "<words>": other words (say's [[slnc <ms>]] makes a pause inside them).
+const SAID = argv.includes("--say") ? argv[argv.indexOf("--say") + 1] : "Add a heading called Groceries to this page.";
 const mask = (t: string) => t.replaceAll(KEY, "[the key]").replace(/AIza[0-9A-Za-z_-]{20,}/g, "[a key]");
 const say = (t: string) => console.log(mask(t));
 
@@ -135,6 +136,7 @@ try {
   say("voice turned on");
 
   const seen = { box: "", hint: "", phase: "" };
+  let seenSent = "";
   const until = Date.now() + 30_000;
   let shot = 0;
   while (Date.now() < until) {
@@ -152,28 +154,40 @@ try {
         seen[k] = now[k];
         say(`${k}: ${JSON.stringify(now[k])}`);
       }
-    if (now.sent) {
+    if (now.sent && now.sent != seenSent) {
+      seenSent = now.sent;
       say(`sent to the agent: ${now.sent}`);
-      break;
+      // --listen-on: keep listening after a turn goes (what the next words do).
+      if (!argv.includes("--listen-on")) break;
     }
     if (shot++ % 4 == 0) await page.screenshot({ path: join(out, `frame-${String(shot).padStart(3, "0")}.png`) });
     await page.waitForTimeout(500);
   }
   await page.screenshot({ path: join(out, "last.png") });
   const heard = /groceries/i.test(seen.box) || (await page.evaluate(() => /groceries/i.test(document.body.innerText)));
+  // --expect "<regex>": the one message that must go to the agent, and nothing else (with --listen-on, the whole 30 s).
+  const expected = argv.includes("--expect") ? argv[argv.indexOf("--expect") + 1] : null;
+  const sentAll = await page.evaluate(() => [...document.querySelectorAll(".msg-user")].map((m) => (m.textContent ?? "").trim()));
+  if (expected != null) say(`sent: ${JSON.stringify(sentAll)}; expected one message matching /^${expected}$/i`);
   const noted = /couldn't tell/.test(seen.hint);
   if (check) say(noted ? "a note about the check showed" : "no note about the check");
-  code = check
-    ? (await page.evaluate(() => [...document.querySelectorAll(".msg-user")].some((m) => /groceries/i.test(m.textContent ?? "")))) && !noted
-      ? 0
-      : 1
-    : bad
-      ? /Voice uses the browser's speech recognition/.test(seen.hint) || /browser/i.test(seen.hint)
+  code =
+    expected != null
+      ? sentAll.length == 1 && new RegExp(`^${expected}$`, "i").test(sentAll[0])
         ? 0
         : 1
-      : heard
-        ? 0
-        : 1;
+      : check
+        ? (await page.evaluate(() => [...document.querySelectorAll(".msg-user")].some((m) => /groceries/i.test(m.textContent ?? "")))) &&
+          !noted
+          ? 0
+          : 1
+        : bad
+          ? /Voice uses the browser's speech recognition/.test(seen.hint) || /browser/i.test(seen.hint)
+            ? 0
+            : 1
+          : heard
+            ? 0
+            : 1;
   await context.close();
 } finally {
   await browser.close();
