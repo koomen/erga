@@ -8,7 +8,9 @@
 // file outside the folder (`base`: the text, or the digest of a file that isn't text). At a mount (`adoptDisk`) a file
 // that differs from it changed while the document was not mounted: it is merged as the live sync merges, and what can't
 // be merged stays beside its file (`keepAside`, <name>.offline-<date>-<time>), which never syncs. A mount deletes
-// nothing in the document. Each change of `diskBase` and `assetHashes` goes to the record too (`setBase`, `saveAssets`).
+// nothing in the document. Each change of `diskBase` and `assetHashes` goes to the record too (`setBase`, `saveAssets`),
+// and so does the document's hash of each file that isn't text (`remoteAssetHashes`, assets-doc.json): a blob's hash is
+// its sha-256, never the bridge's digest, and without it each remount fetches every such file again.
 //
 // Trap: a file that is missing in the folder is a delete in the document only while the folder is the one that was
 // mounted (`rooted`). A folder that is gone, replaced or unreadable (the home or docs/ moved, a disk unmounted, a
@@ -172,7 +174,8 @@ export class YjsDiskSync {
   /** The mounted folder's identity: a folder at the same path with another one is not the mount. */
   private root = { dev: 0, ino: 0 };
   /** The record of `assetHashes` as it was last written (`saveAssets`). */
-  private savedAssets: string | null = null;
+  /** The records of `assetHashes` and `remoteAssetHashes` as they were last written. */
+  private saved = new Map<string, string>();
   /** What this mount took from the folder: the files that changed while the document was not mounted. */
   readonly merged: string[] = [];
   /** What this mount could not merge: each file as it is now named, beside its own. */
@@ -912,20 +915,27 @@ export class YjsDiskSync {
   }
 
   private async saveAssets(): Promise<void> {
-    const record = JSON.stringify(Object.fromEntries(this.assetHashes));
-    if (record == this.savedAssets) return;
-    await writeAtomic(join(this.opts.base, "assets.json"), record);
-    this.savedAssets = record;
+    for (const [name, hashes] of this.records()) {
+      const record = JSON.stringify(Object.fromEntries(hashes));
+      if (record == this.saved.get(name)) continue;
+      await writeAtomic(join(this.opts.base, name), record);
+      this.saved.set(name, record);
+    }
   }
+
+  /** The files that aren't text: the digest of each as the folder holds it, and the document's hash it came from. */
+  private records = () => [["assets.json", this.assetHashes] as const, ["assets-doc.json", this.remoteAssetHashes] as const];
 
   /** What the bridge last synced of this folder. False: it has no record of it (it never mounted it, or the record is gone). */
   private async loadBase(): Promise<boolean> {
-    const record = await readFile(join(this.opts.base, "assets.json"), "utf8").catch(() => null);
-    if (record == null) return false;
-    try {
-      for (const [rel, hash] of Object.entries(JSON.parse(record) as Record<string, string>)) this.assetHashes.set(rel, hash);
-    } catch {
-      return false;
+    for (const [name, hashes] of this.records()) {
+      const record = await readFile(join(this.opts.base, name), "utf8").catch(() => null);
+      if (record == null && name == "assets.json") return false;
+      try {
+        for (const [rel, hash] of Object.entries(JSON.parse(record ?? "{}") as Record<string, string>)) hashes.set(rel, hash);
+      } catch {
+        if (name == "assets.json") return false;
+      }
     }
     const texts = join(this.opts.base, "text");
     for (const rel of await walk(texts)) this.diskBase.set(rel, await readFile(join(texts, rel), "utf8"));
@@ -1002,6 +1012,7 @@ export class YjsDiskSync {
     for (const rel of await this.walkDisk()) if (!held(rel)) await rm(join(this.opts.dir, rel), { force: true });
     for (const rel of [...this.diskBase.keys()]) if (!files(this.doc).has(rel)) await this.dropBase(rel);
     for (const rel of [...this.assetHashes.keys()]) if (!held(rel)) this.assetHashes.delete(rel);
+    for (const rel of [...this.remoteAssetHashes.keys()]) if (!held(rel)) this.remoteAssetHashes.delete(rel);
     await this.saveAssets();
     if (this.merged.length) this.log(`merged what changed while unmounted: ${this.merged.join(", ")}`);
   }
@@ -1122,24 +1133,3 @@ function decodeUtf8(bytes: Uint8Array): string | null {
     return null;
   }
 }
-
-const safeSeg = (raw: string, fallback: string): string => {
-  const clean = raw.replace(/[^a-zA-Z0-9._-]+/g, "_");
-  return !clean || clean == "." || clean == ".." ? fallback : clean;
-};
-
-/** A document's own folder under `root`: <host>/<owner>/<slug>, in names that are safe on disk. */
-function docPath(root: string, origin: string, owner: string, slug: string): string {
-  const host = safeSeg(new URL(origin).host, "host");
-  const safeOwner = safeSeg(owner, "doc");
-  const safeSlug = safeSeg(slug, "untitled");
-  return join(root, host, safeOwner, safeSlug);
-}
-
-/** Computes the managed local directory path for an Erga document. */
-export const managedDocDir = (home: string, origin: string, owner: string, slug: string) =>
-  docPath(join(home, "docs"), origin, owner, slug);
-
-/** Where the bridge keeps what it last synced of a document's folder (YjsSyncOptions.base): in its state, never in the folder. */
-export const managedBaseDir = (home: string, origin: string, owner: string, slug: string) =>
-  docPath(join(home, "state", "synced"), origin, owner, slug);

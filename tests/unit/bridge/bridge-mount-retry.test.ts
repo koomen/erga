@@ -13,7 +13,7 @@ import * as Y from "yjs";
 import type { AttachIO } from "../../../bridge/attach/driver.ts";
 import { saveToken } from "../../../bridge/core/auth.ts";
 import { ErgaDaemon } from "../../../bridge/core/daemon.ts";
-import { managedDocDir } from "../../../bridge/core/yjs-sync.ts";
+import { managedDocDir } from "../../../bridge/core/doc-paths.ts";
 import { GONE_TEXT, Refused, retryStep } from "../../../bridge/core/mount-retry.ts";
 import { encodeStart } from "../../../contracts/room/socket.ts";
 import { Decoder, Encoder, readSyncMessage, writeSyncStep1 } from "../../../contracts/room/yjs.ts";

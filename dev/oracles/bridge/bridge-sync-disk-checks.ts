@@ -3,7 +3,8 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as Y from "yjs";
-import { managedBaseDir, managedDocDir, YjsDiskSync, type SyncProblem } from "../../../bridge/core/yjs-sync.ts";
+import { YjsDiskSync, type SyncProblem } from "../../../bridge/core/yjs-sync.ts";
+import { managedBaseDir, managedDocDir } from "../../../bridge/core/doc-paths.ts";
 import { encodeStart } from "../../../contracts/room/socket.ts";
 import { assets, files, folders, TEXT_MAX } from "../../../document/model/content.ts";
 import { settleTurns, waitFsHops, withControlledIntervals } from "./bridge-sync-net-checks.ts";

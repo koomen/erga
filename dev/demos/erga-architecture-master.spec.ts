@@ -47,7 +47,7 @@ export default defineDemo({
         files: ["bridge/core/yjs-sync.ts", "document/model/merge.ts"],
         exports: [
           { file: "bridge/core/yjs-sync.ts", symbol: "YjsDiskSync" },
-          { file: "bridge/core/yjs-sync.ts", symbol: "managedDocDir" },
+          { file: "bridge/core/doc-paths.ts", symbol: "managedDocDir" },
         ],
       },
       lifecycle: { states: ["absent", "mounted"], initial: "absent", canEmit: ["mounted"], canReceive: ["mounted"] },

@@ -10,7 +10,7 @@ import { saveToken } from "../../../bridge/core/auth.ts";
 import { ErgaDaemon } from "../../../bridge/core/daemon.ts";
 import { acquireDaemonLock, daemonLockPath } from "../../../bridge/core/daemon-io.ts";
 import { bridgeDir, writePinnedOrigin } from "../../../bridge/core/updater.ts";
-import { managedBaseDir, managedDocDir } from "../../../bridge/core/yjs-sync.ts";
+import { managedBaseDir, managedDocDir } from "../../../bridge/core/doc-paths.ts";
 import type { AgentDriver, AgentHandle } from "../../../bridge/drivers/stdio.ts";
 import {
   makeBridgeRouter,
