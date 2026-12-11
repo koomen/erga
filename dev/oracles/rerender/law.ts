@@ -105,14 +105,21 @@ export interface Broken {
 }
 
 /** The kinds of re-render one step's record shows. */
-export function kinds(r: Ran): { kind: Kind; detail: string; t: number }[] {
-  const out: { kind: Kind; detail: string; t: number }[] = [];
+export function kinds(r: Ran): { kind: Kind; detail: string; t: number; path?: string }[] {
+  const out: { kind: Kind; detail: string; t: number; path?: string }[] = [];
   const shell = r.seen.filter((s) => s.e == "load" && s.where == "shell");
   for (const s of r.seen) {
     if (s.e == "load" && s.where == "shell") out.push({ kind: "tab reload", detail: `${s.nav} ${s.path}`, t: s.t });
     // (The page's loads as the tab boots are part of the tab's reload.)
-    else if (s.e == "load" && s.where == "page" && !shell.length)
-      out.push({ kind: "page reload", detail: `${s.nav} ${s.keep ? "swap " : ""}${s.path}`, t: s.t });
+    // (One reload of the page is a few documents: the frame's blank start, the page, the loader's own reload of it.)
+    else if (
+      s.e == "load" &&
+      s.where == "page" &&
+      !shell.length &&
+      s.path != "blank" &&
+      !out.some((o) => o.kind == "page reload" && o.path == s.path)
+    )
+      out.push({ kind: "page reload", detail: `${s.nav} ${s.keep ? "swap " : ""}${s.path}`, t: s.t, path: s.path });
     else if (s.e == "nodes" && !shell.length && !r.seen.some((l) => l.e == "load" && l.where == "page" && Math.abs(l.t - s.t) < 1500))
       out.push({ kind: "page replaced in place", detail: `${s.removed} elements removed at once`, t: s.t });
   }

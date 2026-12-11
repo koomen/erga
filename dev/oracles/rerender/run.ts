@@ -193,8 +193,11 @@ const MUTANTS: Record<string, Mutant> = {
   // A zoom reloads the page.
   "zoom-reloads": {
     file: "client/viewer/zoom.ts",
-    from: `root.classList.toggle("erga-zoomed", !plain);`,
-    to: `(window as any).ergaFrames?.reload?.("?erga-edit"), root.classList.toggle("erga-zoomed", !plain);`,
+    from: `    const p = place();
+    send({ type: "zoom", by,`,
+    to: `    const p = place();
+    ergaFrames.reload("?erga-edit");
+    send({ type: "zoom", by,`,
     catches: "page reload",
     history: "layout",
   },
