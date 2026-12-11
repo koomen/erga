@@ -71,6 +71,12 @@ export const MomentSchema = Schema.Struct({
   idle: Schema.Literals(["no api", "at once", "busy"]),
   /** What the page holds for the server: nothing; sent; sent at the second try; a save that fails; one that never ends. */
   flush: Schema.Literals(["nothing", "sent", "not yet", "fails", "hangs"]),
+  /**
+   * The server as the page is about to reload: it answers; it has no answer at the first try (offline: the reload
+   * would get the browser's copy of the page from before the release; the hunt's seeds 10005, 10016 and 10028,
+   * 2026-12-11), then answers; or it never answers.
+   */
+  reach: Schema.Literals(["answers", "not at first", "never"]),
   /** What the person and the page's scripts do, in ms after the page learned that it is stale (negative: before). */
   does: Schema.Array(
     Schema.Struct({
@@ -113,7 +119,7 @@ const inOrder = (h: Moment) => [...h.does].sort((a, b) => a.at - b.at);
  * first safe moment. It first waits out the delay of a tab that reloaded in the last quarter
  * of an hour (20 s after the last of one, 40 s of two). Then it looks every 0.4 s: not while the person composes,
  * holds the pointer down, did anything in the last 2.5 s, or a script holds the page (a hidden tab is always free); then
- * once the browser is idle and the person still isn't busy; then once what the page holds is on the server (2 s
+ * once the browser is idle and the person still isn't busy; then once what the page holds is on the server and the server answers at all (2 s
  * later again if not; a save that doesn't end counts as not, after 10 s). What the person does counts also when the
  * page's own handler stops the event.
  */
@@ -178,6 +184,7 @@ export function momentModel(h: Moment) {
     return !(h.hidden || (h.hides && (t > HIDE_AT || (atHide && t == HIDE_AT)))) && (composing || pressed || held || t - active < 2500);
   };
   let flushes = 0;
+  let tries = 0;
   let reloadAt: number | null = null;
   for (let t = start; t <= MOMENT_WATCH_MS; ) {
     if (busyAt(t)) {
@@ -192,8 +199,10 @@ export function momentModel(h: Moment) {
       continue;
     }
     if (h.flush != "nothing") flushes++;
-    if (h.flush == "fails" || (h.flush == "not yet" && flushes == 1)) t += 2000;
-    else if (h.flush == "hangs") t += 12_000;
+    tries++;
+    const reached = h.reach == "answers" || (h.reach == "not at first" && tries > 1);
+    if (h.flush == "hangs") t += 12_000;
+    else if (!reached || h.flush == "fails" || (h.flush == "not yet" && flushes == 1)) t += 2000;
     else {
       reloadAt = t;
       break;
@@ -205,7 +214,9 @@ export function momentModel(h: Moment) {
 
 export async function momentDrive(h: Moment): Promise<ReturnType<typeof momentModel>> {
   let build = "11111111";
-  return await withPage({ has: build, build: () => build, idle: h.idle != "no api", wire: h.wire }, async (env) => {
+  let reaches = 0;
+  const reach = () => (++reaches > 1 ? h.reach != "never" : h.reach == "answers");
+  return await withPage({ has: build, build: () => build, idle: h.idle != "no api", wire: h.wire, reach }, async (env) => {
     const g = globalThis as unknown as { requestIdleCallback?: unknown };
     const onTheWayDown = heardOnTheWayDown();
     if (h.idle != "no api") {
@@ -324,6 +335,7 @@ const moment = (does: Moment["does"], rest: Partial<Moment> = {}): Moment => ({
   hides: false,
   idle: "no api",
   flush: "nothing",
+  reach: "answers",
   does,
   ...rest,
 });
@@ -431,6 +443,10 @@ export const momentFixed = named<Moment>("moment", [
   ["what-the-page-holds-goes-first", WAITS, moment([], { flush: "sent" })],
   ["sent-at-the-second-try", WAITS, moment([], { flush: "not yet" })],
   ["never-while-the-save-fails", HELD, moment([], { flush: "fails" })],
+  // (Offline, a reload gets the browser's copy of the page from before the release: the hunt's seeds 10005, 10016 and
+  // 10028, 2026-12-11.)
+  ["waits-for-the-server-to-answer-then-reloads", WAITS, moment([], { reach: "not at first" })],
+  ["never-while-the-server-has-no-answer", HELD, moment([], { reach: "never" })],
   ["never-while-the-save-does-not-end", HELD, moment([], { flush: "hangs", hidden: true })],
   ["a-tab-that-reloaded-a-moment-ago-waits", WAITS, moment([at(14_900, "keydown")], { recent: "one" })],
   ["longer-after-two-reloads", WAITS, moment([at(36_000, "keydown")], { recent: "two" })],

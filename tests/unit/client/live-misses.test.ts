@@ -35,9 +35,11 @@ async function asks(say: (t: number, missed: (url: string) => void) => void) {
       url: "https://app.example.com/doc/a",
       pollMs: 600_000,
       withIdle: false,
-      fetchImpl: async (input) => {
+      fetchImpl: async (input, init) => {
         const url = String(input);
         const at = Date.now() - start;
+        // (Whether the server answers at all, just before a reload: no check.)
+        if (new Headers(init?.headers).get("X-Erga-Check") == "reach") return new Response("");
         if (url == "/api/release") {
           checks.push(at);
           return json({ version: "v1", files: {} });

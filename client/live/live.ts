@@ -494,8 +494,16 @@ export function mountLive(restore: () => Saved | null = restored): void {
         if (document.visibilityState == "hidden" || !("requestIdleCallback" in window)) idle();
         else requestIdleCallback(idle, { timeout: 1000 });
       } else if (f.do == "flush") {
+        // (And the server answers: offline, a reload would get the browser's copy of the page from before the release,
+        // and the new page would load again on reconnect. navigator.onLine can say online while the network is down.)
+        const answers = () =>
+          nativeFetch("/api/release", { cache: "no-store", credentials: "same-origin", headers: { "X-Erga-Check": "reach" } }).then(
+            (r) => r.ok
+          );
         void Promise.all(
-          flushes.map((fn) => Promise.race([fn().catch(() => false), new Promise<boolean>((r) => setTimeout(() => r(false), 10_000))]))
+          [...flushes, answers].map((fn) =>
+            Promise.race([fn().catch(() => false), new Promise<boolean>((r) => setTimeout(() => r(false), 10_000))])
+          )
         ).then((flushed) => reloadGo({ type: "flushed", ok: !flushed.includes(false), blocked: !!blocker() }));
       } else reload();
     }

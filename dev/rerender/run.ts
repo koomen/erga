@@ -13,7 +13,7 @@ import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
+import { chromium, type Browser, type BrowserContext, type Page, type Route } from "playwright-core";
 import { MISS_MS } from "../../client/live/release-state";
 import { editor } from "../../tests/e2e/helpers/editor";
 import { ROOT } from "../../tests/e2e/helpers/env";
@@ -161,6 +161,10 @@ const FIXED: Record<string, Step[]> = {
   // Zoomed in the editor, two reloads: the second came back 5 px lower (seed 9010 of the hunt, 2026-12-11). The
   // viewer says the zoom twice as the page loads (for the page's width, then for its column), and its place had gone
   // back after the first word.
+  // In the viewer (--view): a release on the wire while an agent's script change comes, then offline. The tab's reload
+  // for the release went while offline, and the browser's copy was the page before the release; its greet on
+  // reconnect then swapped the frame (seeds 10005, 10016 and 10028 of the hunt, 2026-12-11).
+  wireScriptOffline: [{ k: "releaseWire" }, { k: "agentScript" }, { k: "offline" }, { k: "online" }, { k: "idle" }],
   zoomTwoReloads: [{ k: "zoom", dir: "in" }, { k: "reload" }, { k: "reload" }, { k: "reload" }, { k: "idle" }],
   // An agent changes the page's script three times in a row: each change reaches the page (the third was refused as a
   // reload loop: the hunt's seed 9087, 2026-12-11).
@@ -535,6 +539,8 @@ async function rest(c: Ctx, ms = 900, max = 8000): Promise<void> {
   await settle(c.page).catch(() => {});
 }
 
+const cut = (r: Route) => r.abort("internetdisconnected");
+
 async function act(c: Ctx, s: Step) {
   const key = () => c.keys.push(Date.now());
   switch (s.k) {
@@ -680,10 +686,14 @@ async function act(c: Ctx, s: Step) {
       await c.server.restart();
       return rest(c, 2500, 15_000);
     case "offline":
+      // (setOffline alone lets a page's own requests through again a moment later while its service worker stays
+      // offline: every request fails, as offline.)
       await c.context.setOffline(true);
+      await c.context.route("**", cut);
       for (const f of c.page.frames()) await f.evaluate(`(window.__sockets ?? []).forEach((s) => s.close())`).catch(() => {});
       return rest(c, 1500);
     case "online":
+      await c.context.unroute("**", cut);
       await c.context.setOffline(false);
       return rest(c, 2000);
     case "idle":

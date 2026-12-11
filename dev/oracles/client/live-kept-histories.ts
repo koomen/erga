@@ -47,6 +47,8 @@ export const withPage = <T>(
     idle?: boolean;
     wire?: "same" | "another";
     early?: ((l: ReturnType<LiveHarness["api"]>) => void)[];
+    /** Whether the server answers the page's ask before it reloads (offline: no answer). */
+    reach?: () => boolean;
   },
   fn: (env: LiveHarness) => Promise<T>
 ): Promise<T> => {
@@ -63,6 +65,13 @@ export const withPage = <T>(
         // (A change is a Request; the page may ask again by the whole address: the path is what it asks for.)
         const u = input instanceof Request ? input.url : String(input);
         const at = u.startsWith("https://app.example.com/") ? new URL(u).pathname : u;
+        // (The ask before a reload: only the server's API, past the browser's copies, says that the server answers; and
+        // a server behind sign-in answers only with the person's cookies.)
+        if (new Headers(init?.headers).get("X-Erga-Check") == "reach") {
+          if (at != "/api/release" || init?.cache != "no-store") return new Response("", { status: 200 });
+          if (!(opts.reach?.() ?? true)) return Promise.reject(new TypeError("Failed to fetch"));
+          if (init?.credentials != "same-origin") return new Response("", { status: 401 });
+        }
         return at == GONE
           ? new Response("", { status: 502 })
           : at == SILENT

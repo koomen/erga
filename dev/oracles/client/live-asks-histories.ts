@@ -235,6 +235,9 @@ export async function asksDrive(h: Asks): Promise<ReturnType<typeof asksModel>> 
       preQueue: [(l) => l.signedOut(() => heard++)],
       fetchImpl: async (input, init) => {
         const isNew = Date.now() - start >= newFrom(h);
+        // (Before a reload, whether the server answers at all: offline, the reload would get the browser's old copy.)
+        if (new Headers(init?.headers).get("X-Erga-Check") == "reach")
+          return new Response("", { status: isNew && h.answers == "error" ? 503 : 200 });
         if (String(input) == "/api/release") {
           asks++;
           const files = {
