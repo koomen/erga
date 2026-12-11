@@ -5,6 +5,7 @@
 import { expect, journey, servers, test } from "../helpers/fixtures";
 import { F, openEmpty, type Editor } from "../helpers/editor";
 import { clickOn, pointerOnPage } from "../helpers/press";
+import { play } from "../viewer/frames";
 
 const s = await servers.main();
 
@@ -137,6 +138,22 @@ journey("the format bar, the link bar, Markdown and the slash menu", () => {
   test("a link near the top of the page: its bar opens below it, clear of the top bar", async () => {
     await keys(ed, "\nsee [the site](https://example.com) ok");
     await expect.poll(() => ed.source()).toContain(`<p>see ${LINK}the site</a> ok</p>`);
+    // Was a bug (Pete's, 2026-12-11): the pointer resting on a link shows its tooltip; a pinch there zoomed the page and
+    // left the tooltip where it was on the screen. It stays under its link, 6 px below it.
+    const under = async () => {
+      const k = await ed.page.evaluate(() => (window as unknown as { ergaFrames: { scale(): number } }).ergaFrames.scale());
+      const [t, a] = (await ed.frame<number[][]>(
+        `[${F}.querySelector("erga-controls").shadowRoot.getElementById("tip"), ${F}.querySelector(${JSON.stringify(A)})].map((e) => (({ left, top, bottom }) => [left, top, bottom, e.hidden ? 1 : 0])(e.getBoundingClientRect()))`
+      ))!;
+      return t[3] ? "hidden" : `${Math.round((t[0] - a[0]) * k)} ${Math.round((t[1] - a[2]) * k)} ${k > 1.3 ? "zoomed" : "100%"}`;
+    };
+    const on = await ed.charAt(A, 2);
+    await ed.page.mouse.move(on.x, on.y);
+    await expect.poll(under).toBe("0 6 100%");
+    await play(ed.page, [{ pinch: -10, steps: 5, at: on }]);
+    await expect.poll(under).toMatch(/^-?[0-2] [4-8] zoomed$/);
+    await ed.press("ControlOrMeta+Digit0");
+    await expect.poll(under).toBe("hidden");
     const line = await boxOf(ed, SEE);
     await ed.selectChars(SEE, 3);
     await expect.poll(() => styleBar(ed)).toBe(true);
@@ -323,6 +340,25 @@ journey("the format bar, the link bar, Markdown and the slash menu", () => {
     await ed.press("Enter");
     await ed.type("/");
     await expect.poll(async () => (await menu(ed))?.length).toBe(8);
+    // Through a pinch at the caret, the menu stays at the caret: its left edge at the caret's, 6 px under the line or over it.
+    const gap = async () => {
+      const k = await ed.page.evaluate(() => (window as unknown as { ergaFrames: { scale(): number } }).ergaFrames.scale());
+      const [m, c] = (await ed.frame<number[][]>(
+        `[${F}.querySelector("erga-slash").shadowRoot.getElementById("menu").getBoundingClientRect(), ${F}.getSelection().getRangeAt(0).getBoundingClientRect()].map((r) => [r.left, r.top, r.bottom])`
+      ))!;
+      const d = (v: number) => Math.round(v * k);
+      return { k, across: d(m[0] - c[0]), under: d(m[1] - c[2]), over: d(c[1] - m[2]) };
+    };
+    const near = (g: { across: number; under: number; over: number }) =>
+      Math.abs(g.across) <= 2 && (Math.abs(g.under - 6) <= 2 || Math.abs(g.over - 6) <= 2);
+    expect(near(await gap()), JSON.stringify(await gap())).toBe(true);
+    const caret = await ed.frame<number[]>(`(({ left, top }) => [left, top])(${F}.getSelection().getRangeAt(0).getBoundingClientRect())`),
+      f = await ed.frameAt();
+    await play(ed.page, [{ pinch: -10, steps: 5, at: { x: f.x + caret![0] + 4, y: f.y + caret![1] + 4 } }]);
+    await expect.poll(async () => (await gap()).k).toBeGreaterThan(1.3);
+    await expect.poll(async () => near(await gap()) || JSON.stringify(await gap())).toBe(true);
+    await ed.press("ControlOrMeta+Digit0");
+    await expect.poll(async () => (await gap()).k).toBe(1);
     await ed.press("Escape");
     await expect.poll(() => menu(ed)).toBeNull();
     await ed.clickEnd("body > p:last-child");

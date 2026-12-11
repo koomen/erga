@@ -127,6 +127,9 @@ export function mountSlash(win: Window, o: { zoom: () => number; choose: (kind: 
       draw();
       return true;
     },
+    zoomed() {
+      if (shown) draw();
+    },
     dark(on: boolean) {
       box.classList.toggle("dark", on);
     },

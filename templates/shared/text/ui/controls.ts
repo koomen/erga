@@ -415,6 +415,8 @@ export function mountControls(
   }
   function render() {
     unzoom();
+    // (The shell's zoom changed, as a pinch goes on: the tooltip stays under its link.)
+    if (tipAt && !tip.hidden) showTip(tipAt.a, tipAt.x, tipAt.y);
     // While a word is composed, the controls stay as they are: the page is ahead of the text that they ask about,
     // and a question then (the dock's, at each letter) made the editor lock the block.
     if (page.composing) return;
@@ -769,14 +771,18 @@ export function mountControls(
   // on a link again.
   const tip = $("tip");
   let tipLink: Element | null = null,
-    tipTimer = 0;
+    tipTimer = 0,
+    // The link that the tooltip is under, and the pointer's point on it: the tooltip goes there again as the zoom changes.
+    tipAt: { a: HTMLAnchorElement; x: number; y: number } | null = null;
   const tipOff = () => {
     win.clearTimeout(tipTimer);
     tip.hidden = true;
+    tipAt = null;
   };
   function showTip(a: HTMLAnchorElement, x: number, y: number) {
     const go = a.isConnected && !pointerDown && !a.contains(win.getSelection()?.anchorNode ?? null) && openable(a.href);
     if (!go) return;
+    tipAt = { a, x, y };
     // (A link over several lines: under the line that the pointer is on.)
     const r = [...a.getClientRects()].find((r) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) ?? a.getBoundingClientRect();
     const z = o.zoom();
