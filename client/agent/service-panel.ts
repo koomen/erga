@@ -7,11 +7,13 @@ import type { LogEvent, LogItem } from "../../contracts/http/agent-log";
 import type { AgentServiceKind } from "../../shared/agent-service";
 import { quartermasterAdapter } from "./quartermaster";
 import {
+  asPerson,
   CONNECT_CARD,
   connectCard,
   connectionCard,
   connectionLine,
   connectStep,
+  switchCard,
   type ConnectEvent,
   type ConnectState,
 } from "./service-connect";
@@ -104,10 +106,12 @@ export function createServiceAdapter(kind: AgentServiceKind, baseUrl: string, na
   }
 }
 
+/** `emails`: the Erga person's verified addresses (service-connect.ts, asPerson). */
 export function servicePanel(
   adapter: AgentServiceAdapter,
   doc: string | null,
   hooks: ServicePanelHooks,
+  emails: readonly string[],
   pollMs = CONNECT_POLL_MS
 ): ServicePanel {
   let user: string | null = null;
@@ -250,8 +254,12 @@ export function servicePanel(
     detach();
     hooks.off(conn.reason, conn.at == "unreachable" ? undefined : conn.signIn, conn.at == "unreachable");
     // Not signed in, with a page to sign in on: the Connect card is all the pane shows.
-    if (conn.at == "signed-out" && conn.signIn && before.at != "connecting") hooks.items([connectCard(adapter.name)], false);
+    if (conn.at == "signed-out" && conn.signIn && before.at != "connecting")
+      hooks.items([conn.other ? switchCard(adapter.name, conn.other, emails[0]) : connectCard(adapter.name)], false);
   }
+
+  /** Who the browser is at the service, for this pane: nobody, when it is not the Erga person. */
+  const identity = async () => asPerson(await adapter.identify(), emails, adapter.name, adapter.baseUrl);
 
   const tick = () => new Promise((done) => setTimeout(done, pollMs));
 
@@ -263,7 +271,7 @@ export function servicePanel(
       if (conn.at != "connecting") break;
       // The person closed the window: one more ask, as they may have signed in before they closed it.
       if (win?.closed) await step({ t: "window-closed" });
-      await step({ t: "identity", id: await adapter.identify() });
+      await step({ t: "identity", id: await identity() });
     }
     return conn.at == "connected";
   }
@@ -302,7 +310,7 @@ export function servicePanel(
     adapter,
 
     async load() {
-      await step({ t: "identity", id: await adapter.identify() });
+      await step({ t: "identity", id: await identity() });
     },
 
     async send(text, page, id) {

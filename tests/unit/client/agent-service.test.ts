@@ -38,10 +38,12 @@ import {
 import { quartermasterAdapter } from "../../../client/agent/quartermaster.ts";
 import { servicePanel } from "../../../client/agent/service-panel.ts";
 import {
+  asPerson,
   CONNECT_CARD,
   connectCard,
   connectionCard,
   connectStep,
+  switchCard,
   type ConnectEvent,
   type ConnectState,
 } from "../../../client/agent/service-connect.ts";
@@ -284,14 +286,19 @@ describe("servicePanel adapter-agnostic controller", () => {
       activeRun: string | null;
     } = { items: null, off: null, runs: null, activeRun: null };
 
-    const panel = servicePanel(adapter, "doc123", {
-      items: (items, busy) => (seen.items = { items, busy }),
-      apply: (ev) => applied.push(ev),
-      off: (reason, signIn) => (seen.off = { reason, signIn }),
-      runs: (list, current) => (seen.runs = { list, current }),
-      activeRun: (runId) => (seen.activeRun = runId),
-      open: () => null,
-    });
+    const panel = servicePanel(
+      adapter,
+      "doc123",
+      {
+        items: (items, busy) => (seen.items = { items, busy }),
+        apply: (ev) => applied.push(ev),
+        off: (reason, signIn) => (seen.off = { reason, signIn }),
+        runs: (list, current) => (seen.runs = { list, current }),
+        activeRun: (runId) => (seen.activeRun = runId),
+        open: () => null,
+      },
+      []
+    );
 
     // 1. Unauthenticated surfaces sign-in URL.
     await panel.load();
@@ -374,14 +381,19 @@ describe("an agent service that can't be reached", () => {
       const adapter = quartermasterAdapter("https://agents.example.com", "Team Agent");
       expect(await adapter.identify()).toEqual({ ok: false, reason: "Couldn't reach Team Agent", unreachable: true });
       const offs: unknown[] = [];
-      const panel = servicePanel(adapter, "doc123", {
-        items: () => {},
-        apply: () => {},
-        off: (reason, signIn, retry) => offs.push({ reason, signIn, retry }),
-        runs: () => {},
-        activeRun: () => {},
-        open: () => null,
-      });
+      const panel = servicePanel(
+        adapter,
+        "doc123",
+        {
+          items: () => {},
+          apply: () => {},
+          off: (reason, signIn, retry) => offs.push({ reason, signIn, retry }),
+          runs: () => {},
+          activeRun: () => {},
+          open: () => null,
+        },
+        []
+      );
       await panel.load();
       expect(offs.at(-1)).toEqual({ reason: "Couldn't reach Team Agent", signIn: undefined, retry: true });
       // Signed out is not a fault of the service's: a link to sign in, no Try again.
@@ -490,6 +502,7 @@ describe("the Connect card and its sign-in window", () => {
           return win;
         },
       },
+      [],
       1
     );
     await panel.load();
@@ -672,6 +685,7 @@ describe("connection cards: a run that needs a connection", () => {
           return win;
         },
       },
+      [],
       1
     );
     // The thread's history ends on a connection: its card, after the answer.
@@ -723,6 +737,179 @@ describe("connection cards: a run that needs a connection", () => {
     expect(await panel.answer(second.id, false)).toBeNull();
     expect(applied.at(-1)).toEqual({ t: "tool", id: second.id, name: "Not connected", path: null, status: "done", detail: "Team Docs" });
     expect(opened.length).toBe(3);
+  });
+});
+
+describe("one person on both sides", () => {
+  const BASE = "https://agents.example.com";
+  const MINE = ["ada@example.com", "ada@work.example.com"];
+  const other = { ok: false as const, reason: "Team Agent is signed in as someone else", signInUrl: BASE, other: "carol@example.com" };
+
+  test("an account at the service that is none of the person's addresses is not signed in, for the pane", () => {
+    const as = (user: string, emails = MINE) => asPerson({ ok: true, user }, emails, "Team Agent", BASE);
+    expect(as("carol@example.com")).toEqual(other);
+    for (const mine of ["ada@example.com", "Ada@Work.Example.com"]) expect(as(mine)).toEqual({ ok: true, user: mine });
+    // Nothing to compare: a person with no verified address, an account that is no address.
+    expect(as("carol@example.com", [])).toEqual({ ok: true, user: "carol@example.com" });
+    expect(as("carol")).toEqual({ ok: true, user: "carol" });
+    // An answer that is no account stays as it is.
+    const down = { ok: false as const, reason: "Couldn't reach Team Agent", unreachable: true as const };
+    expect(asPerson(down, MINE, "Team Agent", BASE)).toBe(down);
+  });
+
+  test("connectStep keeps the other account through the window, until the service knows the person", () => {
+    let s = { at: "checking" } as ConnectState;
+    const go = (ev: ConnectEvent) => {
+      const r = connectStep(s, ev);
+      s = r.state;
+      return r.effects;
+    };
+    expect(go({ t: "identity", id: other })).toEqual([]);
+    expect(s).toEqual({ at: "signed-out", reason: other.reason, signIn: BASE, other: "carol@example.com" });
+    expect(go({ t: "connect" })).toEqual(["open"]);
+    expect(s).toEqual({ at: "connecting", reason: other.reason, signIn: BASE, other: "carol@example.com" });
+    expect(go({ t: "identity", id: other })).toEqual([]);
+    expect(go({ t: "window-closed" })).toEqual([]);
+    expect(s).toEqual({ at: "signed-out", reason: other.reason, signIn: BASE, other: "carol@example.com" });
+    go({ t: "connect" });
+    expect(go({ t: "identity", id: { ok: true, user: "ada@example.com" } })).toEqual(["close", "load"]);
+    expect(s).toEqual({ at: "connected", user: "ada@example.com" });
+  });
+
+  test("the panel shows no conversation of another account: a card, a window on the service, and the person's own thread after the switch", async () => {
+    const map = new Map<string, string>();
+    (globalThis as Record<string, unknown>).localStorage = {
+      getItem: (k: string) => map.get(k) ?? null,
+      setItem: (k: string, v: string) => void map.set(k, v),
+      removeItem: (k: string) => void map.delete(k),
+    };
+    let asked = 0;
+    let switchesAt = -1;
+    let loads = 0;
+    const adapter: AgentServiceAdapter = {
+      kind: "quartermaster",
+      baseUrl: BASE,
+      name: "Team Agent",
+      identify: async () => ({ ok: true, user: ++asked >= switchesAt && switchesAt > 0 ? "Ada@example.com" : "carol@example.com" }),
+      listRuns: async () => [],
+      loadThread: async () => {
+        loads++;
+        return { items: [{ kind: "assistant", text: "Ada's thread" }], activeRunId: null, pendingApprovals: [], connections: [] };
+      },
+      startRun: async () => ({ ok: false, reason: "no" }),
+      streamRun: () => ({ close() {} }),
+      sendReply: async () => ({ ok: false, reason: "no" }),
+      cancelRun: async () => {},
+    };
+    const opened: string[] = [];
+    const win = {
+      closed: false,
+      closes: 0,
+      close() {
+        this.closes++;
+        this.closed = true;
+      },
+    };
+    let items: LogItem[] = [];
+    let off: string | null = "?";
+    const panel = servicePanel(
+      adapter,
+      "doc123",
+      {
+        items: (list) => (items = list),
+        apply: () => {},
+        off: (reason) => (off = reason),
+        runs: () => {},
+        activeRun: () => {},
+        open: (url) => {
+          opened.push(url);
+          win.closed = false;
+          return win;
+        },
+      },
+      MINE,
+      1
+    );
+    await panel.load();
+    const card = switchCard("Team Agent", "carol@example.com", "ada@example.com");
+    expect(card).toMatchObject({
+      id: CONNECT_CARD,
+      status: "asking",
+      detail: "Team Agent is signed in as someone else.\nTeam Agent: carol@example.com. Erga: ada@example.com.",
+      choices: [{ label: "Switch account" }],
+    });
+    expect(items).toEqual([card]);
+    expect(off).toBe("Team Agent is signed in as someone else");
+    // Carol's thread is never read, and nothing can be sent.
+    expect(loads).toBe(0);
+    expect(await panel.send("Hello", null, "m1")).toBe("Team Agent isn't connected");
+
+    // Switch account opens the service in the window; when the service knows the browser as Ada, it closes.
+    switchesAt = asked + 3;
+    expect(await panel.answer(CONNECT_CARD, true)).toBeNull();
+    expect(opened).toEqual([BASE]);
+    expect(win.closes).toBe(1);
+    expect(off).toBeNull();
+    expect(items).toEqual([{ kind: "assistant", text: "Ada's thread" }]);
+  });
+
+  test("a sign-in as another account inside the Connect window does not connect: no thread is read, the window stays, the card names both accounts", async () => {
+    (globalThis as Record<string, unknown>).localStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
+    let asked = 0;
+    let loads = 0;
+    const win = { closed: false, closes: 0, close: () => void win.closes++ };
+    const during: { closes: number; loads: number }[] = [];
+    const adapter: AgentServiceAdapter = {
+      kind: "quartermaster",
+      baseUrl: BASE,
+      name: "Team Agent",
+      // Nobody at first; in the window the browser signs in as Carol; after three such answers the person closes the window.
+      identify: async () => {
+        if (++asked == 1) return { ok: false, reason: "Sign in to Team Agent", signInUrl: `${BASE}/auth/login` };
+        // What the pane did after the answer before this one: with Carol at the service, nothing.
+        if (asked > 2) during.push({ closes: win.closes, loads });
+        if (asked == 4) win.closed = true;
+        return { ok: true, user: "carol@example.com" };
+      },
+      listRuns: async () => [],
+      loadThread: async () => {
+        loads++;
+        return { items: [{ kind: "assistant", text: "Carol's thread" }], activeRunId: null, pendingApprovals: [], connections: [] };
+      },
+      startRun: async () => ({ ok: false, reason: "no" }),
+      streamRun: () => ({ close() {} }),
+      sendReply: async () => ({ ok: false, reason: "no" }),
+      cancelRun: async () => {},
+    };
+    let items: LogItem[] = [];
+    let off: string | null = "?";
+    const panel = servicePanel(
+      adapter,
+      "doc123",
+      {
+        items: (list) => (items = list),
+        apply: () => {},
+        off: (reason) => (off = reason),
+        runs: () => {},
+        activeRun: () => {},
+        open: () => win,
+      },
+      MINE,
+      1
+    );
+    await panel.load();
+    expect(items).toEqual([connectCard("Team Agent")]);
+    // While the window is open and the service says Carol: not connected, the window not closed, nothing read.
+    expect(await panel.answer(CONNECT_CARD, true)).toBe("");
+    expect(during.slice(0, 2)).toEqual([
+      { closes: 0, loads: 0 },
+      { closes: 0, loads: 0 },
+    ]);
+    expect(await panel.send("Hello", null, "m1")).toBe("Team Agent isn't connected");
+    expect(loads).toBe(0);
+    expect(win.closes).toBe(0);
+    expect(off).toBe("Team Agent is signed in as someone else");
+    expect(items).toEqual([switchCard("Team Agent", "carol@example.com", "ada@example.com")]);
   });
 });
 

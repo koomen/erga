@@ -70,7 +70,7 @@ const agentGroup = HttpApiBuilder.group(AgentApi, "panel", (h) =>
               };
             return {
               enabled: true as const,
-              service: { kind, url, name: name || "Agent service" },
+              service: { kind, url, name: name || "Agent service", emails: await a.platform.directory.identities.emailsOf(a.me.login) },
               ...(logo ? { logo } : {}),
             };
           }

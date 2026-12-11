@@ -16,10 +16,13 @@ export type ConnectState =
   | { readonly at: "connected"; readonly user: string }
   /** The service gave no answer: Try again. */
   | { readonly at: "unreachable"; readonly reason: string }
-  /** Not signed in at the service: the Connect card, where the service names its sign-in page. */
-  | { readonly at: "signed-out"; readonly reason: string; readonly signIn?: string }
+  /**
+   * Not signed in at the service: the Connect card, where the service names its sign-in page. With `other`, signed
+   * in there as that account, which is not the Erga person's: the Switch account card.
+   */
+  | { readonly at: "signed-out"; readonly reason: string; readonly signIn?: string; readonly other?: string }
   /** The sign-in window is open. */
-  | { readonly at: "connecting"; readonly reason: string; readonly signIn: string }
+  | { readonly at: "connecting"; readonly reason: string; readonly signIn: string; readonly other?: string }
   /** Connected, and the window is open on a connection's page (`url`). */
   | { readonly at: "adding"; readonly user: string; readonly url: string };
 
@@ -50,13 +53,18 @@ export function connectStep(s: ConnectState, ev: ConnectEvent): { state: Connect
       return {
         state: ev.id.unreachable
           ? { at: "unreachable", reason: ev.id.reason }
-          : { at: "signed-out", reason: ev.id.reason, ...(ev.id.signInUrl ? { signIn: ev.id.signInUrl } : {}) },
+          : {
+              at: "signed-out",
+              reason: ev.id.reason,
+              ...(ev.id.signInUrl ? { signIn: ev.id.signInUrl } : {}),
+              ...(ev.id.other ? { other: ev.id.other } : {}),
+            },
         effects: s.at == "adding" ? ["close"] : [],
       };
     }
     case "connect":
       return s.at == "signed-out" && s.signIn
-        ? { state: { at: "connecting", reason: s.reason, signIn: s.signIn }, effects: ["open"] }
+        ? { state: { ...s, at: "connecting", signIn: s.signIn }, effects: ["open"] }
         : { state: s, effects: [] };
     case "card":
       return s.at == "connected" ? { state: { at: "adding", user: s.user, url: ev.url }, effects: ["open"] } : { state: s, effects: [] };
@@ -64,11 +72,23 @@ export function connectStep(s: ConnectState, ev: ConnectEvent): { state: Connect
       return s.at == "adding" ? { state: { at: "connected", user: s.user }, effects: ["close", "reload"] } : { state: s, effects: [] };
     case "window-closed":
       return s.at == "connecting"
-        ? { state: { at: "signed-out", reason: s.reason, signIn: s.signIn }, effects: [] }
+        ? { state: { ...s, at: "signed-out" }, effects: [] }
         : s.at == "adding"
           ? { state: { at: "connected", user: s.user }, effects: [] }
           : { state: s, effects: [] };
   }
+}
+
+/**
+ * One person on both sides: the service's answer, as the pane takes it. The pane talks to the service as the browser,
+ * and the service works in Erga as its own account's person, so the two must be one person: an account at the
+ * service that is none of the Erga person's verified addresses is not signed in, for this pane. `page` is where the
+ * person changes the account. Not compared (the answer stands): a person with no verified address, and an account
+ * that is no address.
+ */
+export function asPerson(id: AgentServiceIdentity, emails: readonly string[], name: string, page: string): AgentServiceIdentity {
+  if (!id.ok || !emails.length || !id.user.includes("@") || emails.includes(id.user.toLowerCase())) return id;
+  return { ok: false, reason: `${name} is signed in as someone else`, signInUrl: page, other: id.user };
 }
 
 /** The Connect card's id in the pane's log: its button's answer is the person's press (service-panel.ts, connect). */
@@ -83,6 +103,17 @@ export const connectCard = (name: string): LogItem => ({
   status: "asking",
   detail: `To use ${name} here, connect it once.\nA window opens for you to sign in. Then ${name} works in your documents as you.`,
   choices: [{ id: "connect", label: `Connect ${name}`, kind: "allow" }],
+});
+
+/** The card in place of a conversation when the service knows the browser as `theirs`, not as the Erga person (`mine`). */
+export const switchCard = (name: string, theirs: string, mine: string): LogItem => ({
+  kind: "tool",
+  id: CONNECT_CARD,
+  name: "connect",
+  path: null,
+  status: "asking",
+  detail: `${name} is signed in as someone else.\n${name}: ${theirs}. Erga: ${mine}.`,
+  choices: [{ id: "connect", label: "Switch account", kind: "allow" }],
 });
 
 type ToolItem = Extract<LogItem, { kind: "tool" }>;

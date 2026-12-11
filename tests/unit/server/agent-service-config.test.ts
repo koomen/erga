@@ -31,7 +31,19 @@ test("GET /api/agent defaults to builtin, refuses missing URL in service mode, a
   const minimal = (await (await s.fetch("http://127.0.0.1/api/agent")).json()) as Record<string, unknown>;
   expect(minimal).toEqual({
     enabled: true,
-    service: { kind: "quartermaster", url: "https://agents.example.com", name: "Agent service" },
+    service: { kind: "quartermaster", url: "https://agents.example.com", name: "Agent service", emails: [] },
+  });
+
+  // The person's verified addresses go with it: the pane compares them with the account the service knows.
+  await s.dir.identities.refreshEmails("tester", {
+    provider: "sso",
+    subject: "t-1",
+    handle: "tester@example.com",
+    name: "Tester",
+    emails: [
+      { email: "Tester@Example.com", verified: true },
+      { email: "unverified@example.com", verified: false },
+    ],
   });
 
   // Custom display name and custom logo flow through to GET /api/agent.
@@ -40,7 +52,7 @@ test("GET /api/agent defaults to builtin, refuses missing URL in service mode, a
   const full = (await (await s.fetch("http://127.0.0.1/api/agent")).json()) as Record<string, unknown>;
   expect(full).toEqual({
     enabled: true,
-    service: { kind: "quartermaster", url: "https://agents.example.com", name: "Team Quartermaster" },
+    service: { kind: "quartermaster", url: "https://agents.example.com", name: "Team Quartermaster", emails: ["tester@example.com"] },
     logo: "data:image/svg+xml,<svg/>",
   });
 
@@ -72,7 +84,7 @@ test("deploy-locked embedded agent settings (SERVER_CONFIG) win over DB changes 
   const state = (await (await s.fetch("http://127.0.0.1/api/agent")).json()) as Record<string, unknown>;
   expect(state).toEqual({
     enabled: true,
-    service: { kind: "quartermaster", url: "https://locked-agents.example.com", name: "Locked Agent" },
+    service: { kind: "quartermaster", url: "https://locked-agents.example.com", name: "Locked Agent", emails: [] },
     logo: "https://locked-agents.example.com/logo.svg",
   });
 

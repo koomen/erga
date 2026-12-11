@@ -381,6 +381,7 @@ export async function checkRoutesDeep(): Promise<void> {
     sessionOf: async () => session,
     get directory() {
       return {
+        identities: { emailsOf: async (login: string) => [`${login}@example.com`] },
         ...(cfgValues
           ? {
               config: {
@@ -605,11 +606,15 @@ export async function checkRoutesDeep(): Promise<void> {
   };
   const rSvcDefName = (await (await run("GET", "/api/agent")).json()) as {
     enabled: boolean;
-    service: { kind: string; url: string; name: string };
+    service: { kind: string; url: string; name: string; emails: string[] };
     logo?: string | null;
   };
   assertEq(rSvcDefName.enabled, true, "service mode enabled");
-  assertEq(rSvcDefName.service, { kind: "quartermaster", url: "https://svc.example", name: "Agent service" }, "service mode default name");
+  assertEq(
+    rSvcDefName.service,
+    { kind: "quartermaster", url: "https://svc.example", name: "Agent service", emails: ["ada@example.com"] },
+    "service mode default name, and the person's own addresses"
+  );
   assertTrue(rSvcDefName.logo == null, "service mode omits logo when empty");
 
   cfgValues.agent_service_name = "Quartermaster Pro";

@@ -62,6 +62,8 @@ export const AgentServiceConfig = Schema.Struct({
   kind: Schema.Literals(AGENT_SERVICE_KINDS),
   url: Schema.String,
   name: Schema.String,
+  /** The signed-in person's verified addresses: the pane compares them with the account that the service knows. */
+  emails: Schema.Array(Schema.String),
 });
 export type AgentServiceConfig = typeof AgentServiceConfig.Type;
 

@@ -825,48 +825,53 @@ const loader = createAgentLoader({
       serviceRuns = [];
       serviceThread = null;
       stopBtn.hidden = true;
-      service = servicePanel(createServiceAdapter(a.service!.kind, a.service!.url, a.service!.name), DOC, {
-        items(items, busy) {
-          wasBusy = busy;
-          swapLog({ items, busy, undoable: 0 });
-          renderBusy();
+      service = servicePanel(
+        createServiceAdapter(a.service!.kind, a.service!.url, a.service!.name),
+        DOC,
+        {
+          items(items, busy) {
+            wasBusy = busy;
+            swapLog({ items, busy, undoable: 0 });
+            renderBusy();
+          },
+          apply(ev) {
+            talk.apply(ev);
+            if (ev.t != "text" && ev.t != "thinking") renderBusy();
+            if (ev.t == "error" && !document.body.classList.contains("agent-open"))
+              window.ergaAlerts?.raise(
+                {
+                  key: TURN_FAILED,
+                  kind: "error",
+                  source: "agent",
+                  title: `${service?.adapter.name ?? "Your agent"} stopped`,
+                  detail: ev.text,
+                  actions: [{ id: "show", label: "Show" }],
+                },
+                (action) => {
+                  if (action == "show") window.ergaAgent?.show(true);
+                }
+              );
+            if (ev.t == "tool" && ev.status != "running") window.dispatchEvent(new Event("erga:agent-tool"));
+          },
+          off(reason, signIn, retry) {
+            off = reason;
+            serviceSignIn = signIn ?? null;
+            serviceRetry = retry;
+            renderBusy();
+          },
+          runs(list, current) {
+            serviceRuns = list;
+            serviceThread = current;
+            if (current) onThread(`service:${current}`);
+            renderServicePicker();
+          },
+          activeRun(runId) {
+            stopBtn.hidden = !runId;
+          },
+          open: openServiceWindow,
         },
-        apply(ev) {
-          talk.apply(ev);
-          if (ev.t != "text" && ev.t != "thinking") renderBusy();
-          if (ev.t == "error" && !document.body.classList.contains("agent-open"))
-            window.ergaAlerts?.raise(
-              {
-                key: TURN_FAILED,
-                kind: "error",
-                source: "agent",
-                title: `${service?.adapter.name ?? "Your agent"} stopped`,
-                detail: ev.text,
-                actions: [{ id: "show", label: "Show" }],
-              },
-              (action) => {
-                if (action == "show") window.ergaAgent?.show(true);
-              }
-            );
-          if (ev.t == "tool" && ev.status != "running") window.dispatchEvent(new Event("erga:agent-tool"));
-        },
-        off(reason, signIn, retry) {
-          off = reason;
-          serviceSignIn = signIn ?? null;
-          serviceRetry = retry;
-          renderBusy();
-        },
-        runs(list, current) {
-          serviceRuns = list;
-          serviceThread = current;
-          if (current) onThread(`service:${current}`);
-          renderServicePicker();
-        },
-        activeRun(runId) {
-          stopBtn.hidden = !runId;
-        },
-        open: openServiceWindow,
-      });
+        a.service!.emails
+      );
     }
     renderServicePicker();
     await service.load();

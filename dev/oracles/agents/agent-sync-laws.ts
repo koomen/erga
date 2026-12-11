@@ -178,7 +178,7 @@ async function runRealLoader(plan: LoaderHistory, observe?: (cp: string, v: unkn
         if (act.outcome === "ok-log") f.resolve(jsonRes({ enabled: true, model: `m${f.id}`, log: makeLog(f.id) }));
         else if (act.outcome === "ok-nolog") f.resolve(jsonRes({ enabled: true, model: `m${f.id}` }));
         else if (act.outcome === "service")
-          f.resolve(jsonRes({ enabled: true, service: { kind: "qm", url: "https://example.com", name: `svc${f.id}` } }));
+          f.resolve(jsonRes({ enabled: true, service: { kind: "qm", url: "https://example.com", name: `svc${f.id}`, emails: [] } }));
         else if (act.outcome === "err-json") f.resolve(jsonRes({ error: `denied ${f.id}.` }, 403));
         else if (act.outcome === "err-plain") f.resolve(new Response("oops", { status: 500 }));
         else if (act.outcome === "err-503") f.resolve(new Response("down", { status: 503 }));
