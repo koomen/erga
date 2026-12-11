@@ -744,9 +744,12 @@ journey("a document of several pages: the pencil, Back, and an agent's open_page
     gone = fail = true;
     await page.context().setOffline(true);
     try {
-      // Reloaded offline, from what the browser kept: the viewer's page loads the editor into the page while it is idle.
+      // Reloaded offline, from what the browser kept. The page loads the editor's files ahead, once the browser is idle (and
+      // a busy browser may stay busy a long time), or as the pointer comes to the pencil: it comes there.
       const missed = page.waitForEvent("console", { predicate: (m) => /didn't load/.test(m.text()), timeout: 10_000 });
       await page.reload({ waitUntil: "domcontentloaded" });
+      await soon(() => h1Of(page)).toBe("Field guide!?");
+      await page.hover(".erga-edit-button");
       await missed;
       // Before, the tab loaded again within a second (nobody typed or pointed, and the viewer has nothing to send), and
       // again, while the browser stayed offline.
