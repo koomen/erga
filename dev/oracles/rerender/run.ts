@@ -1,0 +1,619 @@
+#!/usr/bin/env bun
+// bun dev/oracles/rerender/run.ts [--view] [--fixed <name>|all] [--random <runs>] [--seed <n>] [--length <n>]
+//                                  [--mutant <name>|all] [--out <dir>]
+// The re-render oracle (./law.ts) in a real browser: a test server, a document in the editor (or the viewer with
+// --view), and histories of steps (typing, an agent's edits, another person's, a change on disk, a release, zoom, the
+// agent's panel, a reload, offline). The recorder (./recorder.ts) sees every new document, large replacement, blank
+// frame and lost place; `judge` names each one that had no allowed cause. Headless Chromium, a throwaway profile.
+// Not in `bun run test`: a history takes 20 to 60 s. --mutant plants a fault in Erga's code (MUTANTS, below), runs,
+// and takes it out again: the oracle must catch it.
+
+import { spawnSync } from "node:child_process";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
+import { editor } from "../../../tests/e2e/helpers/editor";
+import { ROOT } from "../../../tests/e2e/helpers/env";
+import { agentClosed, settle, until } from "../../../tests/e2e/helpers/fixtures";
+import { newToken } from "../../../tests/e2e/helpers/new-token";
+import { startServer, type Server } from "../../../tests/e2e/helpers/server";
+import { idOf, runTool } from "../../../tests/e2e/helpers/tools";
+import { inDoc } from "../../../tests/e2e/viewer/viewer";
+import { judge, LAW, type Ran, type Step } from "./law.ts";
+import { blanks, docPage, place, record, type Raw } from "./recorder.ts";
+
+const args = process.argv.slice(2);
+const option = (name: string) => {
+  const i = args.indexOf(name);
+  return i < 0 ? undefined : args[i + 1];
+};
+const VIEW = args.includes("--view");
+
+// ------------------------------------------------------------------ histories
+
+const FIXED: Record<string, Step[]> = {
+  // Typing, an agent's text, another tab's text, the disk: all in place.
+  text: [
+    { k: "type", text: " typed" },
+    { k: "enter" },
+    { k: "type", text: "New line" },
+    { k: "agentText" },
+    { k: "diskText" },
+    { k: "otherText" },
+    { k: "idle" },
+  ],
+  // The page's look and code: style in place, a script reloads the page behind the one shown.
+  code: [{ k: "agentStyle" }, { k: "idle" }, { k: "agentScript" }, { k: "type", text: " after" }, { k: "idle" }],
+  // A release while the person types: the tab reloads only once they stop.
+  // The same, as the person dictates (text with no keys).
+  dictation: [
+    { k: "dictate", text: " one" },
+    { k: "release" },
+    { k: "dictate", text: " two three four five" },
+    { k: "dictate", text: " six seven eight" },
+    { k: "idle" },
+    { k: "idle" },
+  ],
+  release: [
+    { k: "type", text: " one" },
+    { k: "release" },
+    { k: "type", text: " two three four five" },
+    { k: "type", text: " six seven eight" },
+    { k: "idle" },
+    { k: "idle" },
+    { k: "type", text: " after" },
+  ],
+  // Erga's stylesheet alone: in place.
+  restyle: [{ k: "releaseStyle" }, { k: "idle" }, { k: "idle" }],
+  // Zoom and the panel: layout only.
+  layout: [
+    { k: "zoom", dir: "in" },
+    { k: "zoom", dir: "out" },
+    { k: "zoom", dir: "reset" },
+    { k: "panel" },
+    { k: "panel" },
+    { k: "type", text: " x" },
+  ],
+  // The person's reload, and the connection going and coming.
+  // The server restarts (a deploy of the same code): the document stays as it is.
+  restart: [{ k: "type", text: " before" }, { k: "restart" }, { k: "idle" }, { k: "type", text: " after" }, { k: "idle" }],
+  reload: [{ k: "reload" }, { k: "offline" }, { k: "type", text: " offline" }, { k: "online" }, { k: "idle" }],
+};
+const VIEW_STEPS = new Set<Step["k"]>([
+  "restart",
+  "agentText",
+  "agentStyle",
+  "agentScript",
+  "diskText",
+  "release",
+  "releaseStyle",
+  "zoom",
+  "panel",
+  "reload",
+  "offline",
+  "online",
+  "idle",
+]);
+
+/** A seeded history (mulberry32): `n` steps drawn from what the mode allows. */
+function randomHistory(seed: number, n: number): Step[] {
+  let a = seed >>> 0;
+  const rnd = () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const all: Step[] = [
+    { k: "type", text: " w" },
+    { k: "type", text: " words" },
+    { k: "enter" },
+    { k: "dictate", text: " said" },
+    { k: "agentText" },
+    { k: "agentStyle" },
+    { k: "agentScript" },
+    { k: "otherText" },
+    { k: "diskText" },
+    { k: "release" },
+    { k: "releaseStyle" },
+    { k: "zoom", dir: "in" },
+    { k: "zoom", dir: "out" },
+    { k: "zoom", dir: "reset" },
+    { k: "panel" },
+    { k: "reload" },
+    { k: "offline" },
+    { k: "restart" },
+    { k: "idle" },
+  ];
+  const pool = VIEW ? all.filter((s) => VIEW_STEPS.has(s.k)) : all;
+  const out: Step[] = [];
+  let offline = false;
+  for (let i = 0; i < n; i++) {
+    let s = pool[Math.floor(rnd() * pool.length)];
+    // (Offline, only what a person can do offline; and back online before the end.)
+    if (offline && !["type", "dictate", "enter", "zoom", "panel", "idle", "offline"].includes(s.k)) s = { k: "online" };
+    if (s.k == "offline") {
+      if (offline) s = { k: "online" };
+      offline = !offline;
+    } else if (s.k == "online") offline = false;
+    out.push(s);
+  }
+  if (offline) out.push({ k: "online" });
+  return out;
+}
+
+// ------------------------------------------------------------------ the document
+
+const PARAS = 60;
+const INDEX = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Field notes</title><link rel="stylesheet" href="style.css"></head>
+<body><main>
+<h1>Field notes</h1>
+${Array.from({ length: PARAS }, (_, i) => `<p id="p${i + 1}">Paragraph ${i + 1}. The river ran low this week and the herons came back to the shallow bank by the old mill, where the reeds grow thick.</p>`).join("\n")}
+<p id="agent">Agent line A0.</p>
+<p id="disk">Disk line D0.</p>
+<p id="other">Other line.</p>
+</main>
+<script src="widget.js"></script>
+</body></html>
+`;
+const STYLE = (n: number) =>
+  `body { font: 17px/1.5 Georgia, serif; max-width: 42rem; margin: 2rem auto; color: rgb(${20 + n}, 20, 20); }\n`;
+const WIDGET = (n: number) => `window.__widget = ${n};\n`;
+
+// ------------------------------------------------------------------ mutants: faults the oracle must catch
+
+type Mutant = { file: string; from: string; to: string; catches: string; history: string };
+const MUTANTS: Record<string, Mutant> = {
+  // Every typed change makes the page afresh (as a patch that fails would).
+  "patch-reloads": {
+    file: "page-runtime/room/change.ts",
+    from: `if (ed.unshown) requestReload(ed, "unshown");`,
+    to: `requestReload(ed, "unshown");`,
+    catches: "page reload",
+    history: "text",
+  },
+  // A release reloads the tab at once, while the person types.
+  "release-not-quiet": {
+    file: "client/live/live.ts",
+    from: `if (now() - lastActivity < QUIET_MS) return "active";`,
+    to: `if (now() - lastActivity < 0) return "active";`,
+    catches: "tab reload",
+    history: "release",
+  },
+  // A page reload in the frame itself, not behind the one shown.
+  "reload-in-place": {
+    file: "client/common/frame-swap.ts",
+    from: `if (s.at == "loading" || s.at == "placing") return { state: { at: "loading", n: s.n + 1, tries: 0 }, effects: ["replace"] };`,
+    to: `return { state: { at: "booting", n: s.n + 1, tries: 0 }, effects: ["replace"] };`,
+    catches: "blank flash",
+    history: "code",
+  },
+  // A zoom reloads the page.
+  "zoom-reloads": {
+    file: "client/viewer/zoom.ts",
+    from: `root.classList.toggle("erga-zoomed", !plain);`,
+    to: `(window as any).ergaFrames?.reload?.("?erga-edit"), root.classList.toggle("erga-zoomed", !plain);`,
+    catches: "page reload",
+    history: "layout",
+  },
+};
+
+// ------------------------------------------------------------------ the run
+
+interface Ctx {
+  server: Server;
+  browser: Browser;
+  context: BrowserContext;
+  page: Page;
+  decoder: Page;
+  address: string;
+  dir: string;
+  id: string;
+  token: string;
+  raw: Raw[];
+  keys: number[];
+  n: { agent: number; disk: number; style: number; script: number; release: number; other: number };
+  release: { full: boolean; style: number };
+  other?: Page;
+  panel: boolean;
+  /** A step took the caret from the page (a reload, the panel): the next key puts it back first. */
+  lostCaret?: boolean;
+  shots: string;
+}
+
+async function openDoc(c: Ctx) {
+  await c.page.goto(VIEW ? c.address : `${c.address}?edit`);
+  await ready(c);
+  // Down the page a way, and the caret in the paragraph at the top of the window.
+  await inDoc(c.page, `scrollTo(0, 900)`);
+  if (!VIEW) await caret(c);
+}
+
+/** The document is up: the editor on its page, or the viewer's page shown. */
+async function ready(c: Ctx) {
+  if (VIEW)
+    await until(
+      async () =>
+        (await inDoc<boolean>(
+          c.page,
+          `getComputedStyle(document.documentElement).visibility == "visible" && !!document.getElementById("p1")`
+        )) == true,
+      15_000,
+      "the page"
+    );
+  else await editor(c.page, { address: c.address, dir: c.dir, file: join(c.dir, "index.html") }).loaded();
+  await settle(c.page);
+}
+
+/** Clicks at the end of the first paragraph wholly in the window, where it is: nothing scrolls. */
+async function caret(c: Ctx) {
+  const f = await docPage(c.page);
+  const at = await f?.evaluate(() => {
+    for (const p of document.querySelectorAll("main p")) {
+      const r = p.getBoundingClientRect();
+      if (r.top < 90 || r.bottom > innerHeight - 20) continue;
+      const range = document.createRange();
+      range.selectNodeContents(p);
+      const rs = range.getClientRects();
+      const last = rs[rs.length - 1];
+      return { x: last.right - 2, y: last.top + last.height / 2, w: innerWidth };
+    }
+    return null;
+  });
+  const box = await c.page.evaluate(() => {
+    const r = document.getElementById("frame")!.getBoundingClientRect();
+    return { l: r.left, t: r.top, w: r.width };
+  });
+  if (!at) throw new Error("no paragraph in the window to click");
+  const k = box.w / at.w;
+  await c.page.mouse.click(box.l + at.x * k, box.t + at.y * k);
+  await settle(c.page);
+}
+
+const shown = (c: Ctx, text: string) =>
+  until(
+    async () => ((await inDoc<string>(c.page, `document.body?.innerText ?? ""`)) ?? "").includes(text),
+    15_000,
+    `the page shows ${text}`
+  );
+const tool = async (c: Ctx, path: string, oldText: string, newText: string) => {
+  const r = await runTool(c.server.root, "edit", { document: c.id, path, edits: [{ oldText, newText }] }, { token: c.token });
+  if (!r.ok) throw new Error(`edit ${path}: ${r.error}`);
+};
+/** No new record for `ms`, for up to `max`. */
+async function rest(c: Ctx, ms = 900, max = 8000) {
+  const end = Date.now() + max;
+  let n = c.raw.length,
+    since = Date.now();
+  while (Date.now() < end) {
+    await c.page.waitForTimeout(100).catch(() => {});
+    if (c.raw.length != n) {
+      n = c.raw.length;
+      since = Date.now();
+    } else if (Date.now() - since >= ms) break;
+  }
+  await settle(c.page).catch(() => {});
+}
+
+async function act(c: Ctx, s: Step) {
+  const key = () => c.keys.push(Date.now());
+  switch (s.k) {
+    case "type":
+    case "dictate":
+      if (c.lostCaret) await caret(c);
+      c.lostCaret = false;
+      for (const ch of s.text) {
+        key();
+        // (Keys, as a keyboard sends them; dictation, as the Mac's or a phone's: text with no key.)
+        if (s.k == "type") await c.page.keyboard.type(ch);
+        else await c.page.keyboard.insertText(ch);
+        // (At a person's pace: 8 characters a second.)
+        await c.page.waitForTimeout(120);
+      }
+      return rest(c);
+    case "enter":
+      if (c.lostCaret) await caret(c);
+      c.lostCaret = false;
+      key();
+      await c.page.keyboard.press("Enter");
+      return rest(c);
+    case "agentText":
+      await tool(c, "index.html", `Agent line A${c.n.agent}.`, `Agent line A${++c.n.agent}.`);
+      await shown(c, `A${c.n.agent}.`);
+      return rest(c);
+    case "agentStyle":
+      await tool(c, "style.css", STYLE(c.n.style).trim(), STYLE(++c.n.style).trim());
+      return rest(c, 1200);
+    case "agentScript":
+      await tool(c, "widget.js", WIDGET(c.n.script).trim(), WIDGET(++c.n.script).trim());
+      await until(async () => (await inDoc<number>(c.page, "window.__widget")) == c.n.script, 15_000, "the new script runs").catch(
+        () => {}
+      );
+      await rest(c, 1200);
+      c.lostCaret = true;
+      return;
+    case "diskText": {
+      const f = join(c.dir, "index.html");
+      writeFileSync(f, readFileSync(f, "utf8").replace(`Disk line D${c.n.disk}.`, `Disk line D${++c.n.disk}.`));
+      await shown(c, `D${c.n.disk}.`);
+      return rest(c);
+    }
+    case "otherText": {
+      if (!c.other) {
+        const ctx = await c.browser.newContext({ viewport: { width: 900, height: 700 } });
+        c.other = await ctx.newPage();
+        await agentClosed(c.other);
+        await c.other.goto(`${c.address}?edit`);
+        await editor(c.other, { address: c.address, dir: c.dir, file: join(c.dir, "index.html") }).loaded();
+      }
+      const ed = editor(c.other, { address: c.address, dir: c.dir, file: join(c.dir, "index.html") });
+      await ed.clickEnd("#other");
+      const word = ` o${++c.n.other}`;
+      await ed.type(word);
+      await shown(c, word.trim());
+      return rest(c);
+    }
+    case "release":
+      c.release.full = true;
+      return;
+    case "releaseStyle":
+      c.release.style++;
+      return rest(c, 1500);
+    case "zoom":
+      key();
+      await c.page.keyboard.press(s.dir == "in" ? "ControlOrMeta+Equal" : s.dir == "out" ? "ControlOrMeta+Minus" : "ControlOrMeta+Digit0");
+      return rest(c);
+    case "panel":
+      await c.page.click(c.panel ? "#agent-close" : "#agent-fab");
+      c.panel = !c.panel;
+      await rest(c);
+      c.lostCaret = true;
+      return;
+    case "reload":
+      key();
+      await c.page.reload();
+      await ready(c);
+      await rest(c);
+      c.lostCaret = true;
+      return;
+    case "restart":
+      // (A deploy with no new code: the server stops at once and starts again, as a Durable Object is cut off.)
+      await c.server.restart();
+      return rest(c, 2500, 15_000);
+    case "offline":
+      await c.context.setOffline(true);
+      for (const f of c.page.frames()) await f.evaluate(`(window.__sockets ?? []).forEach((s) => s.close())`).catch(() => {});
+      return rest(c, 1500);
+    case "online":
+      await c.context.setOffline(false);
+      return rest(c, 2000);
+    case "idle":
+      return rest(c, 2500, 6000);
+  }
+}
+
+async function setup(browser: Browser, server: Server, decoder: Page): Promise<Ctx> {
+  const dir = join(server.scratch, "docs", `rerender-${Date.now()}`);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "index.html"), INDEX);
+  writeFileSync(join(dir, "style.css"), STYLE(0));
+  writeFileSync(join(dir, "widget.js"), WIDGET(0));
+  const address = await server.open(dir);
+  const context = await browser.newContext({ viewport: { width: 1100, height: 800 } });
+  const raw: Raw[] = [];
+  await record(context, raw);
+  await context.addInitScript(() => {
+    if (window.top != window) return;
+    (window as any).__ergaTimescale = 0.1;
+    (window as any).__ergaLivePoll = 1000;
+  });
+  await context.addInitScript(() => {
+    const sockets: WebSocket[] = ((window as any).__sockets = []);
+    const Native = window.WebSocket;
+    window.WebSocket = class extends Native {
+      constructor(url: string | URL, protocols?: string | string[]) {
+        super(url, protocols);
+        sockets.push(this);
+      }
+    } as typeof WebSocket;
+  });
+  const c: Ctx = {
+    server,
+    browser,
+    context,
+    page: await context.newPage(),
+    decoder,
+    address,
+    dir,
+    id: await idOf(address),
+    token: (await newToken(server.root, { label: "Re-render oracle" })).token,
+    raw,
+    keys: [],
+    n: { agent: 0, disk: 0, style: 0, script: 0, release: 0, other: 0 },
+    release: { full: false, style: 0 },
+    panel: false,
+    shots: option("--out") ?? join(ROOT, ".e2e", "rerender", String(Date.now())),
+  };
+  // A release, as the tab asks for it: Erga's files under new names (the same bytes behind them), until the tab loads again.
+  const fake = new Map<string, string>();
+  const renamed = (path: string, n: string) => {
+    const to = path.replace(/-([a-z0-9]+)(\.[a-z0-9]+)$/i, `-${n}$2`);
+    fake.set(to, path);
+    return to;
+  };
+  await context.route(/\/api\/release$/, async (route) => {
+    if (!c.release.full && !c.release.style) return route.continue();
+    const r = await route.fetch();
+    const body = (await r.json()) as { files: Record<string, string>; version: string };
+    const files = { ...body.files };
+    for (const [k, v] of Object.entries(files)) {
+      if (c.release.full && k != "style.css") files[k] = renamed(v, "next1");
+      if (k == "style.css" && c.release.style) files[k] = renamed(v, `style${c.release.style}`);
+    }
+    await route.fulfill({
+      response: r,
+      json: { ...body, version: `${body.version}-r${c.release.style}${c.release.full ? "f" : ""}`, files },
+    });
+  });
+  await context.route(/\/_erga\/[^/]*-(next1|style\d+)\.[a-z]+$/, async (route) => {
+    const u = new URL(route.request().url());
+    const real = fake.get(u.pathname);
+    if (!real) return route.fulfill({ status: 404, body: "" });
+    u.pathname = real;
+    return route.fulfill({ response: await route.fetch({ url: u.href }) });
+  });
+  c.page.on("framenavigated", (f) => {
+    if (f == c.page.mainFrame()) c.release.full = false;
+  });
+  await agentClosed(c.page);
+  await openDoc(c);
+  return c;
+}
+
+async function history(browser: Browser, server: Server, decoder: Page, name: string, steps: Step[]) {
+  const c = await setup(browser, server, decoder);
+  const ran: Ran[] = [];
+  const errors: string[] = [];
+  try {
+    if (args.includes("--shots")) {
+      mkdirSync(c.shots, { recursive: true });
+      await c.page.screenshot({ path: join(c.shots, `${name}-0-start.png`) });
+    }
+    for (const step of steps) {
+      const before = await place(c.page);
+      const from = Date.now();
+      let b = { blank: 0, frames: 0 } as Awaited<ReturnType<typeof blanks>>;
+      try {
+        b = await blanks(c.page, c.decoder, () => act(c, step));
+      } catch (e) {
+        errors.push(`${step.k}: ${(e as Error).message.split("\n")[0]}`);
+      }
+      const to = Date.now();
+      if (b.first) {
+        mkdirSync(c.shots, { recursive: true });
+        writeFileSync(join(c.shots, `${name}-${ran.length}-${step.k}-blank.jpg`), Buffer.from(b.first, "base64"));
+      }
+      if (args.includes("--shots")) {
+        mkdirSync(c.shots, { recursive: true });
+        await c.page.screenshot({ path: join(c.shots, `${name}-${ran.length + 1}-${step.k}.png`) }).catch(() => {});
+      }
+      ran.push({
+        step,
+        from,
+        to,
+        seen: c.raw.filter((s) => s.t >= from && s.t < to),
+        blank: b.blank,
+        before,
+        after: await place(c.page),
+        keys: [...c.keys],
+      });
+    }
+  } finally {
+    await c.context.close().catch(() => {});
+    await c.other
+      ?.context()
+      .close()
+      .catch(() => {});
+  }
+  const broken = judge(ran);
+  // What the person typed or dictated, each piece in the file (the room writes it within a few seconds).
+  if (!VIEW) {
+    const pieces = steps.flatMap((s) => (s.k == "type" || s.k == "dictate" ? [s.text.trim()] : []));
+    const file = join(c.dir, "index.html");
+    const text = () => readFileSync(file, "utf8").replace(/<[^>]+>/g, "");
+    await until(() => pieces.every((p) => text().includes(p)), 15_000, "the text in the file").catch(() => {});
+    const lost = pieces.filter((p) => !text().includes(p));
+    if (lost.length)
+      broken.push({
+        at: steps.length - 1,
+        step: steps[steps.length - 1],
+        kind: "lost text",
+        detail: `not in the file: ${JSON.stringify(lost)}`,
+        said: [],
+      });
+  }
+  return { name, steps, ran, broken, errors };
+}
+
+function report(r: Awaited<ReturnType<typeof history>>) {
+  const head = `${r.broken.length ? "BROKEN" : "ok    "} ${r.name}: ${r.steps.map((s) => s.k).join(" ")}`;
+  const lines = [head];
+  for (const b of r.broken)
+    lines.push(`   step ${b.at + 1} (${b.step.k}): ${b.kind} — ${b.detail}${b.said.length ? ` [Erga said: ${b.said.join(", ")}]` : ""}`);
+  for (const e of r.errors) lines.push(`   driver: ${e}`);
+  return lines.join("\n");
+}
+
+async function main() {
+  if (spawnSync("bun", [join(ROOT, "client/build.ts")], { cwd: ROOT, stdio: ["ignore", "ignore", "inherit"] }).status != 0) process.exit(1);
+  const server = await startServer({});
+  const browser = await chromium.launch();
+  const decoder = await (await browser.newContext()).newPage();
+  const results: Awaited<ReturnType<typeof history>>[] = [];
+  try {
+    const fixed = option("--fixed");
+    const names = fixed == "all" ? Object.keys(FIXED) : fixed ? fixed.split(",") : [];
+    for (const n of names) {
+      const r = await history(browser, server, decoder, n, VIEW ? FIXED[n].filter((s) => VIEW_STEPS.has(s.k)) : FIXED[n]);
+      console.log(report(r));
+      results.push(r);
+    }
+    const runs = Number(option("--random") ?? 0);
+    const seed0 = Number(option("--seed") ?? Date.now() % 100000);
+    for (let i = 0; i < runs; i++) {
+      const seed = seed0 + i;
+      const r = await history(browser, server, decoder, `seed ${seed}`, randomHistory(seed, Number(option("--length") ?? 10)));
+      console.log(report(r));
+      results.push(r);
+    }
+  } finally {
+    await browser.close();
+    server.dispose();
+  }
+  const json = option("--json");
+  if (json)
+    writeFileSync(
+      json,
+      JSON.stringify(
+        results.map(({ ran, ...r }) => ({ ...r, ran: ran.map((x) => ({ ...x, keys: undefined })) })),
+        null,
+        1
+      )
+    );
+  return results;
+}
+
+/** Plants a mutant, runs its history, takes it out: whether the oracle saw what the mutant causes. */
+async function mutant(name: string): Promise<boolean> {
+  const m = MUTANTS[name];
+  const file = join(ROOT, m.file);
+  const was = readFileSync(file, "utf8");
+  if (!was.includes(m.from)) throw new Error(`mutant ${name}: its line is not in ${m.file}`);
+  writeFileSync(file, was.replace(m.from, m.to));
+  try {
+    args.push("--fixed", m.history);
+    const results = await main();
+    const caught = results.some((r) => r.broken.some((b) => b.kind == m.catches));
+    console.log(`mutant ${name}: ${caught ? "CAUGHT" : "SURVIVED"} (expects ${m.catches})`);
+    return caught;
+  } finally {
+    writeFileSync(file, was);
+    args.splice(args.indexOf("--fixed"), 2);
+  }
+}
+
+console.log(`Law: ${LAW.statement}\n`);
+const m = option("--mutant");
+if (m) {
+  const names = m == "all" ? Object.keys(MUTANTS) : m.split(",");
+  const caught: string[] = [];
+  for (const n of names) if (await mutant(n)) caught.push(n);
+  console.log(`\n${caught.length} of ${names.length} mutants caught`);
+  // (The client is built again without the mutant, for whatever runs next.)
+  spawnSync("bun", [join(ROOT, "client/build.ts")], { cwd: ROOT, stdio: "ignore" });
+  process.exit(caught.length == names.length ? 0 : 1);
+}
+const results = await main();
+process.exit(results.some((r) => r.broken.length) ? 1 : 0);
