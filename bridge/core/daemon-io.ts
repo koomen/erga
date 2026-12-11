@@ -25,6 +25,7 @@ import { ignored } from "../../document/model/pages.ts";
 import { IMAGE_TYPES, type Attachment } from "../../shared/attach.ts";
 import type { LocalAttachment } from "../drivers/stdio.ts";
 import { defaultOrigin, ergaFetch, ergaHome, normalizeOrigin, stateDir } from "./auth.ts";
+import { Refused } from "./mount-retry.ts";
 
 /**
  * What an agent learns of a mounted document's copy on disk. One text: the MCP instructions and the skill tool's
@@ -357,7 +358,7 @@ export async function resolveDocument(
       return { id: hit.id, owner: o, slug: s, title: hit.title || s };
     }
   }
-  throw new Error(`Could not find Erga document "${ref}" on ${origin} (status ${res.status}).`);
+  throw new Refused(`Could not find Erga document "${ref}" on ${origin} (status ${res.status}).`, res.status);
 }
 
 /** Copies non-ignored files from a local project folder into a document's managed directory. */

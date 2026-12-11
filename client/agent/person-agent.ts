@@ -34,8 +34,8 @@ import { asUser } from "../common/tools";
 import { ms } from "../../shared/browser/timescale";
 import {
   blockedStep,
-  CONNECTION_NOTICE_MS,
   connectionStep,
+  connectionSync,
   draftScope,
   draftStep,
   draftThreads,
@@ -276,7 +276,7 @@ function syncConnection(ev: ConnectionEvent) {
         connTimer = 0;
         syncConnection(next);
       },
-      next.t == "show" ? ms(CONNECTION_NOTICE_MS) : RECONNECTED_MS
+      res.effect.t == "schedule-show" ? ms(res.effect.after) : RECONNECTED_MS
     );
   }
   renderBanner();
@@ -710,13 +710,7 @@ function applyState(m: Partial<AgentState>) {
   loader.supersede(phase == "as-left" && !m.log);
   off = on ? null : `The agent is off: ${m.reason ?? "the server did not start it"}.`;
   renderModel(on ? { ...m, enabled: true } : null);
-  syncConnection({
-    t: "sync",
-    choice: on ? (m.choice ?? null) : null,
-    label: on ? (m.model ?? null) : null,
-    disconnected: on && !!m.disconnected,
-    updating: on && !!m.updating,
-  });
+  syncConnection(connectionSync(m));
   applyThreadState(on ? m.thread : "embedded", m.log, on ? m.choice : null, on ? m.model : null, on && !!m.disconnected);
   if (!on || m.models) sweepDrafts(on ? m.models! : []);
   window.dispatchEvent(new Event("erga:agent-state"));
@@ -832,13 +826,7 @@ const loader = createAgentLoader({
     // The editor's buttons that ask the agent (an alert's fix: client/shell/alerts.ts) follow its state.
     window.dispatchEvent(new Event("erga:agent-state"));
     renderModel(a);
-    syncConnection({
-      t: "sync",
-      choice: a.enabled ? (a.choice ?? null) : null,
-      label: a.enabled ? (a.model ?? null) : null,
-      disconnected: !!a.disconnected,
-      updating: !!a.updating,
-    });
+    syncConnection(connectionSync(a));
     applyThreadState(a.thread, l, a.enabled ? a.choice : null, a.enabled ? a.model : null, !!a.disconnected);
     // (Off may be the server out of reach: only its own menu says that an agent left.)
     if (a.enabled && a.models) sweepDrafts(a.models);

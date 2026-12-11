@@ -11,6 +11,8 @@
 // client/agent/person-agent.ts keeps the drawn panel as a page goes; sign-out forgets it. The server keeps the
 // conversation itself.
 
+import type { AgentState } from "../../contracts/http/agent";
+
 /**
  * The panel as a page drew it: the conversation's markup, the width of its column of times (the log's --time-w: the
  * lines wrap by it), the model, and the scroll place: at the end (`bottom`), or the row at the log's top (its key,
@@ -271,13 +273,28 @@ export type ConnectionEvent =
   | { readonly t: "show" }
   | { readonly t: "reconnected-timeout" };
 
-/** The owner's one timer: "schedule-show" (CONNECTION_NOTICE_MS, then "show"), "schedule-clear" (then "reconnected-timeout"), or none. */
-export type ConnectionEffect = { readonly t: "schedule-show" } | { readonly t: "schedule-clear" } | { readonly t: "cancel-clear" };
+/** The owner's one timer: "schedule-show" (`after` ms on the page's timescale, then "show"), "schedule-clear" (then "reconnected-timeout"), or none. */
+export type ConnectionEffect =
+  | { readonly t: "schedule-show"; readonly after: number }
+  | { readonly t: "schedule-clear" }
+  | { readonly t: "cancel-clear" };
 
 /** How long an agent is disconnected before the panel says so (ms, before the page's timescale). */
 export const CONNECTION_NOTICE_MS = 5_000;
 
 export const IDLE_CONNECTION: ConnectionState = { at: "none" };
+
+/** What the server's state of the panel (`s`: whole, or a part) says of its local agent's connection. */
+export const connectionSync = (s: Partial<AgentState>): ConnectionEvent => {
+  const on = s.enabled !== false;
+  return {
+    t: "sync",
+    choice: on ? (s.choice ?? null) : null,
+    label: on ? (s.model ?? null) : null,
+    disconnected: on && !!s.disconnected,
+    updating: on && !!s.updating,
+  };
+};
 
 /** Pure state machine driving the local agent disconnect/reconnect notice above the composer. */
 export function connectionStep(
@@ -311,7 +328,7 @@ export function connectionStep(
     if (s.at == "disconnected" && s.choice == ev.choice) return { state: { ...s, label, updating }, effect: null };
     return {
       state: { at: "disconnected", choice: ev.choice, label, dismissed: false, shown: false, updating },
-      effect: { t: "schedule-show" },
+      effect: { t: "schedule-show", after: CONNECTION_NOTICE_MS },
     };
   }
   if (s.at == "disconnected" && s.choice == ev.choice) {

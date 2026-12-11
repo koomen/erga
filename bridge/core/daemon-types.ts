@@ -1,10 +1,12 @@
-// What the bridge daemon (daemon.ts) is asked over its socket and answers, its options, and what it saves in
-// ~/.erga/state/bindings.json for the daemon after it (a restart, a self-update).
+// What the bridge daemon (daemon.ts) is asked over its socket and answers, its options, what it holds (its mounts and
+// agents), and what it saves in ~/.erga/state/bindings.json for the daemon after it (a restart, a self-update).
 
 import type { watch } from "node:fs";
 import type { AttachDelivery, AttachTarget } from "../attach/detect.ts";
-import type { AttachIO } from "../attach/driver.ts";
-import type { AgentDriver } from "../drivers/stdio.ts";
+import type { AttachedHandle, AttachIO } from "../attach/driver.ts";
+import type { AgentDriver, AgentHandle } from "../drivers/stdio.ts";
+import type { ErgaBridgeClient } from "./bridge-client.ts";
+import type { YjsDiskSync } from "./yjs-sync.ts";
 
 export interface PersistedMount {
   origin: string;
@@ -134,7 +136,8 @@ export type UnmountResult =
   | { ok: false }
   | {
       ok: true;
-      dir: string;
+      /** Its folder: none for a mount that never came back since the bridge started (its folder stays). */
+      dir?: string;
       /** Where the folder went, or the files of it that Erga holds. */
       trash?: string;
       /** The files that stay in the folder: Erga does not hold them as they are there. */
@@ -157,4 +160,44 @@ export interface DaemonOptions {
   pollEveryMs?: number;
   log?: (line: string) => void;
   onRestart?: (nextVersion: string) => void;
+  /** The waits before a failed saved mount is tried again (ms; the last one again and again): tests' are short. */
+  mountRetryMs?: readonly number[];
+}
+
+/** A document the daemon keeps in sync with its folder. */
+export interface MountedDoc {
+  origin: string;
+  docId: string;
+  owner: string;
+  slug: string;
+  title: string;
+  dir: string;
+  /** What the bridge last synced of the folder (yjs-sync.ts, YjsSyncOptions.base). */
+  base: string;
+  sync: YjsDiskSync;
+}
+
+/** An agent the daemon connects to Erga. */
+export interface AgentConnection {
+  id: string;
+  origin: string;
+  agent: string;
+  acp?: string;
+  label: string;
+  docId: string | null;
+  /** For unbound global bridges (`docId == null`), tracks the doc of the most recent incoming prompt. */
+  activeDocId: string | null;
+  cwd: string;
+  addDirs: string[];
+  autoApprove: boolean;
+  model?: string;
+  threadId: string;
+  attached?: boolean;
+  attach?: AttachTarget;
+  driver?: AgentDriver;
+  handle: AgentHandle | AttachedHandle;
+  unsubEvent: () => void;
+  unsubClose: () => void;
+  client: ErgaBridgeClient;
+  busy: boolean;
 }

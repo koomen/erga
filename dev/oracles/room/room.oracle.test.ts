@@ -21,3 +21,4 @@ import "../worker/core-laws.ts";
 import "../worker/objects-laws.ts";
 import "../worker/door-resets-laws.ts";
 import "../worker/room-tab-laws.ts";
+import "../worker/person-agent-laws.ts";

@@ -22,7 +22,7 @@ import { realpath, rm } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import type { ToBridge } from "../../contracts/bridge/protocol.ts";
 import { formatProblemNotice } from "../../shared/problem-hold.ts";
-import { attachConnectionId, canRestoreAttachedTarget, sanitizeAttachForDisk, type AttachTarget } from "../attach/detect.ts";
+import { attachConnectionId, canRestoreAttachedTarget, sanitizeAttachForDisk } from "../attach/detect.ts";
 import { createAttachedHandle, defaultAttachIO, type AttachedHandle } from "../attach/driver.ts";
 import { createAcpDriver } from "../drivers/acp.ts";
 import { detectAgents, resolveAgentPreset } from "../drivers/presets.ts";
@@ -69,9 +69,11 @@ import {
 } from "./updater.ts";
 import { PROBLEMS_FILE } from "./problems.ts";
 import type {
+  AgentConnection,
   ConnectAgentRequest,
   ConnectAgentResult,
   DaemonOptions,
+  MountedDoc,
   NeedsAuthResult,
   OpenDocumentRequest,
   OpenDocumentResult,
@@ -79,45 +81,10 @@ import type {
   PersistedState,
   UnmountResult,
 } from "./daemon-types.ts";
+import { retryStep, type Failing, type RetryEvent } from "./mount-retry.ts";
 import { managedBaseDir, managedDocDir, stamp, YjsDiskSync, type SyncProblem } from "./yjs-sync.ts";
 
 const CLIENT_NAME = "Erga Bridge";
-
-interface MountedDoc {
-  origin: string;
-  docId: string;
-  owner: string;
-  slug: string;
-  title: string;
-  dir: string;
-  /** What the bridge last synced of the folder (yjs-sync.ts, YjsSyncOptions.base). */
-  base: string;
-  sync: YjsDiskSync;
-}
-
-interface AgentConnection {
-  id: string;
-  origin: string;
-  agent: string;
-  acp?: string;
-  label: string;
-  docId: string | null;
-  /** For unbound global bridges (`docId == null`), tracks the doc of the most recent incoming prompt. */
-  activeDocId: string | null;
-  cwd: string;
-  addDirs: string[];
-  autoApprove: boolean;
-  model?: string;
-  threadId: string;
-  attached?: boolean;
-  attach?: AttachTarget;
-  driver?: AgentDriver;
-  handle: AgentHandle | AttachedHandle;
-  unsubEvent: () => void;
-  unsubClose: () => void;
-  client: ErgaBridgeClient;
-  busy: boolean;
-}
 
 const mountKey = (origin: string, docId: string) => `${origin}\n${docId}`;
 /** How many saved mounts a start restores at once. */
@@ -140,6 +107,8 @@ export class ErgaDaemon {
   private openingMounts = new Map<string, Promise<MountedDoc>>();
   /** The saved mounts that a start still restores: they stay in bindings.json meanwhile (a restart then loses none). */
   private restoring: PersistedMount[] = [];
+  /** The saved mounts that failed to come back (mount-retry.ts), by mountKey: each is tried again, and stays saved. */
+  private failing = new Map<string, { mount: PersistedMount; state: Failing; timer?: ReturnType<typeof setTimeout> }>();
   private connections = new Map<string, AgentConnection>();
   private pendingAuth = new Map<string, PendingOAuthLoopback>();
   private updateState: UpdateState;
@@ -316,7 +285,45 @@ export class ErgaDaemon {
         merged: m.sync.merged,
         kept: m.sync.kept,
       })),
+      failing: [...this.failing.values()].map((f) => ({ origin: f.mount.origin, docId: f.mount.docId, ...f.state })),
     };
+  }
+
+  /** The agents that work on `docId` of `origin`. */
+  private agentsOn(origin: string, docId: string): AgentConnection[] {
+    return [...this.connections.values()].filter((c) => c.origin == origin && c.docId == docId);
+  }
+
+  /** An event of a saved mount that did not come back (mount-retry.ts): its new state, and what that asks for. */
+  private retryMount(m: PersistedMount, ev: RetryEvent): void {
+    if (this.stopped) return;
+    const key = mountKey(m.origin, m.docId);
+    const was = this.failing.get(key);
+    clearTimeout(was?.timer);
+    const { state, effects } = retryStep(was?.state ?? null, ev, this.opts.mountRetryMs);
+    const now: { mount: PersistedMount; state: Failing; timer?: ReturnType<typeof setTimeout> } | undefined = state
+      ? { mount: m, state }
+      : undefined;
+    if (now) this.failing.set(key, now);
+    else this.failing.delete(key);
+    for (const f of effects) {
+      if (f.do == "retry") {
+        this.event("mount_retry", undefined, { doc: m.docId, tries: state!.tries, waitMs: f.after, why: state!.why });
+        now!.timer = setTimeout(() => {
+          if (this.stopped) return;
+          void this.ensureMount(m.origin, `/d/${m.docId}`, { interactive: false }).then(
+            () => this.retryMount(m, { on: "mounted" }),
+            (error) => this.retryMount(m, { on: "failed", error })
+          );
+        }, f.after);
+      } else if (f.do == "tell") {
+        for (const c of this.agentsOn(m.origin, m.docId)) c.client.sendEvent(m.docId, { t: "error", text: f.text });
+      } else {
+        this.event("mount_gone", undefined, { doc: m.docId, status: f.status });
+        this.restoring = this.restoring.filter((r) => r != m);
+        this.persistBindings();
+      }
+    }
   }
 
   private async ensureMount(origin: string, docRef: string, opts: { interactive?: boolean } = {}): Promise<MountedDoc> {
@@ -379,7 +386,7 @@ export class ErgaDaemon {
    */
   private async syncProblem(origin: string, docId: string, problem: SyncProblem): Promise<void> {
     this.event(problem.kind, undefined, { doc: docId });
-    const agents = [...this.connections.values()].filter((c) => c.origin == origin && c.docId == docId);
+    const agents = this.agentsOn(origin, docId);
     for (const c of agents) c.client.sendEvent(docId, { t: "error", text: problem.text });
     if (problem.kind != "mount_lost") return;
     this.mounts.delete(mountKey(origin, docId));
@@ -389,7 +396,7 @@ export class ErgaDaemon {
 
   /** Relays a persisted save/runtime problem notice into connected agent sessions bound to `(origin, docId)`. */
   private async deliverProblemNotice(origin: string, docId: string, notice: string): Promise<void> {
-    const agents = [...this.connections.values()].filter((c) => c.origin == origin && c.docId == docId);
+    const agents = this.agentsOn(origin, docId);
     for (const c of agents) {
       try {
         if (c.handle.notify) await c.handle.notify(notice);
@@ -846,21 +853,29 @@ export class ErgaDaemon {
     const mount = rawOrigin
       ? this.mounts.get(mountKey(normalizeOrigin(rawOrigin), docId))
       : [...this.mounts.values()].find((m) => m.docId == docId);
-    if (!mount) return { ok: false };
+    if (!mount) return this.unmountFailing(docId, rawOrigin);
     this.mounts.delete(mountKey(mount.origin, mount.docId));
-    let ended = 0;
-    for (const c of [...this.connections.values()]) {
-      if (c.origin == mount.origin && c.docId == mount.docId) {
-        await this.disconnectAgent(c.id);
-        ended++;
-      }
-    }
+    const agents = this.agentsOn(mount.origin, mount.docId);
+    for (const c of agents) await this.disconnectAgent(c.id);
     const left = await mount.sync.unsynced().catch(() => null);
     await mount.sync.stop().catch(() => {});
     this.persistBindings();
-    const result = await this.removeFolder(mount, left, ended > 0);
+    const result = await this.removeFolder(mount, left, agents.length > 0);
     this.event("unmount", undefined, { doc: docId, trashed: result.trash != null, kept: result.kept.length });
     return result;
+  }
+
+  /** An unmount of a saved mount that is failing to come back: it is tried no more, and not saved; its folder stays. */
+  private async unmountFailing(docId: string, rawOrigin?: string): Promise<UnmountResult> {
+    const f = [...this.failing.values()].find(
+      (f) => f.mount.docId == docId && (!rawOrigin || f.mount.origin == normalizeOrigin(rawOrigin))
+    );
+    if (!f) return { ok: false };
+    this.retryMount(f.mount, { on: "unmounted" });
+    for (const c of this.agentsOn(f.mount.origin, docId)) await this.disconnectAgent(c.id);
+    this.persistBindings();
+    this.event("unmount", undefined, { doc: docId, trashed: false, kept: 0 });
+    return { ok: true, kept: [], why: "It was not syncing (it failed since the bridge started): its folder stays where it was." };
   }
 
   /**
@@ -920,6 +935,7 @@ export class ErgaDaemon {
         clearTimeout(this.healthyTimer);
         this.healthyTimer = null;
       }
+      for (const f of this.failing.values()) clearTimeout(f.timer);
       for (const c of [...this.connections.values()]) {
         this.setConnBusy(c, false);
         c.unsubEvent();
@@ -952,7 +968,9 @@ export class ErgaDaemon {
       const data: PersistedState = {
         mounts: [
           ...[...this.mounts.values()].map((m) => ({ origin: m.origin, docId: m.docId })),
-          ...this.restoring.filter((r) => !this.mounts.has(mountKey(r.origin, r.docId))),
+          ...[...this.restoring, ...[...this.failing.values()].map((f) => f.mount)].filter(
+            (r, i, all) => !this.mounts.has(mountKey(r.origin, r.docId)) && all.indexOf(r) == i
+          ),
         ],
         connections: [...this.connections.values()].map((c) => ({
           id: c.id,
@@ -1020,8 +1038,8 @@ export class ErgaDaemon {
     await Promise.all(
       Array.from({ length: MOUNTS_AT_ONCE }, async () => {
         for (let m = queue.shift(); m && !this.stopped; m = queue.shift()) {
-          await this.ensureMount(m.origin, `/d/${m.docId}`, { interactive: false }).catch((e) =>
-            this.log(`restore mount ${m.docId} skipped: ${e instanceof Error ? e.message : e}`)
+          await this.ensureMount(m.origin, `/d/${m.docId}`, { interactive: false }).catch((error) =>
+            this.retryMount(m, { on: "failed", error })
           );
           this.restoring = this.restoring.filter((r) => r != m);
         }

@@ -26,6 +26,7 @@ import { rebaseOnce, rebaseWithDrops, withShared } from "../../document/model/me
 import { cleanPath, ignored } from "../../document/model/pages.ts";
 import { decodeStart, PING, PONG } from "../../contracts/room/socket.ts";
 import { COALESCE_DEBOUNCE_MS, COALESCE_MAX_WAIT_MS, createCoalescer, type Coalescer } from "../../shared/coalesce.ts";
+import { Refused } from "./mount-retry.ts";
 import { canSwap, LEFT, recover, writeOver } from "./write-over.ts";
 import { DocProblemTracker, type BridgeProblemEntry, type RuntimeProblemInput } from "./problems.ts";
 import {
@@ -371,7 +372,7 @@ export class YjsDiskSync {
       headers: { Authorization: `Bearer ${token}`, "User-Agent": "erga-bridge" },
       signal: AbortSignal.timeout(15_000),
     });
-    if (!res.ok) throw new Error(`GET /d/${this.opts.docId}/api/start failed (${res.status}): ${await res.text()}`);
+    if (!res.ok) throw new Refused(`GET /d/${this.opts.docId}/api/start failed (${res.status}): ${await res.text()}`, res.status);
     return decodeStart<{ epoch?: string }>(new Uint8Array(await res.arrayBuffer()));
   }
 

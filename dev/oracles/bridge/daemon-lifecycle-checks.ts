@@ -417,7 +417,7 @@ export async function runDaemonLifecycleChecks(): Promise<void> {
               assert((await dCorrupt.start()) === true && dCorrupt.status().mounts.length === 0, "corrupt bindings.json ignored");
               await dCorrupt.stop();
 
-              // (h) Full restoreBindings matrix: missing mount skipped, probeHc null / exited / live+exitCode:1 (all skipped!)
+              // (h) Full restoreBindings matrix: a missing (404) mount forgotten, probeHc null / exited / live+exitCode:1 (all skipped!)
               //     vs live+exitCode:null (restored!), dead pid skipped, unbound waiter (docId:null) restored, unbound ACP
               //     (docId:null) + doc-bound ACP restored with reconnect:true & resumeId, plus idle update immediately restarts!
               writeFileSync(
@@ -596,7 +596,9 @@ export async function runDaemonLifecycleChecks(): Promise<void> {
                 assert(
                   st.mounts.length === 1 &&
                     st.mounts[0]!.docId === "doc-r" &&
-                    rLogs.some((l) => l.includes("restore mount doc-missing skipped")) &&
+                    // A saved mount whose document answers 404 (gone) is not tried again, and no longer saved (bridge-mount-retry.test.ts).
+                    st.failing.length === 0 &&
+                    !readFileSync(join(home, "state", "bindings.json"), "utf8").includes("doc-missing") &&
                     JSON.stringify(ids) === JSON.stringify(["acp-bound", "acp-unbound", "att-codex-unbound", "att-hc-live"]) &&
                     st.connections.find((c) => c.id === "att-codex-unbound")!.docId === null &&
                     st.connections.find((c) => c.id === "acp-unbound")!.docId === null &&

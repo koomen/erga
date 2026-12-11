@@ -47,6 +47,9 @@ test("a restarted daemon re-attaches its agent before its slow document loads, l
     async fetch(req, srv) {
       const url = new URL(req.url);
       const [, , id, , what] = url.pathname.split("/");
+      // ("bad" fails to load: the server answers 504, as when the room's state took too long.)
+      if (id == "bad" && what == "doc") return Response.json({ docName: { id, owner: "ada", slug: "bad", title: id } });
+      if (id == "bad" && what == "start") return new Response("timed out", { status: 504 });
       const doc = id ? docs.get(id) : undefined;
       if (doc && what == "doc") return Response.json({ docName: { id, owner: "ada", slug: `s-${id}`, title: id } });
       if (doc && what == "start") {
@@ -100,7 +103,7 @@ test("a restarted daemon re-attaches its agent before its slow document loads, l
   writeFileSync(
     join(home, "state", "bindings.json"),
     JSON.stringify({
-      mounts: DOCS.map((docId) => ({ origin, docId })),
+      mounts: [...DOCS, "bad"].map((docId) => ({ origin, docId })),
       connections: [
         {
           id: "attach-cc",
@@ -126,6 +129,7 @@ test("a restarted daemon re-attaches its agent before its slow document loads, l
     isPidAlive: () => true,
   };
   const daemon = new ErgaDaemon({
+    mountRetryMs: [60_000],
     version: "v2",
     home,
     defaultOrigin: origin,
@@ -142,10 +146,16 @@ test("a restarted daemon re-attaches its agent before its slow document loads, l
     expect(Date.now() - t0).toBeLessThan(2_000);
     expect(fromBridge.find((m) => m.type == "hello")).toMatchObject({ id: "attach-cc", doc: "big", reconnect: true });
     // The other documents load beside the slow one, never more than three at a time.
-    await until(() => daemon.status().mounts.length == DOCS.length - 1, 5_000);
-    // A restart now would lose no mount: the ones still loading stay saved.
-    const saved = JSON.parse(readFileSync(join(home, "state", "bindings.json"), "utf8")) as { mounts: { docId: string }[] };
-    expect(saved.mounts.map((m) => m.docId).sort()).toEqual([...DOCS].sort());
+    await until(() => daemon.status().mounts.length == DOCS.length - 1 && daemon.status().failing.length == 1, 5_000);
+    // bindings.json written again now (another agent connects) names the one still loading and the one that failed: a
+    // restart then loses no mount.
+    await daemon.connectAgent({ origin, attach: { agent: "codex", delivery: "codex", sessionId: "cx-1", cwd: root, label: "Codex" } });
+    const saved = JSON.parse(readFileSync(join(home, "state", "bindings.json"), "utf8")) as {
+      mounts: { docId: string }[];
+      connections: { id: string }[];
+    };
+    expect(saved.connections.length).toBe(2);
+    expect(saved.mounts.map((m) => m.docId).sort()).toEqual([...DOCS, "bad"].sort());
     release();
     await started;
     expect(daemon.status().mounts.length).toBe(DOCS.length);
@@ -164,8 +174,8 @@ test("a restarted daemon re-attaches its agent before its slow document loads, l
     expect(log).not.toContain('tok"');
     // It stops to restart on a new version: Erga hears that, and the person's panel says "Updating … connection…".
     await daemon.stop({ exiting: true, updating: true });
-    await until(() => closed.length > 0, 3_000);
-    expect(closed).toEqual([BRIDGE_UPDATING]);
+    await until(() => closed.length == 2, 3_000);
+    expect(closed).toEqual([BRIDGE_UPDATING, BRIDGE_UPDATING]);
   } finally {
     release();
     await daemon.stop().catch(() => {});

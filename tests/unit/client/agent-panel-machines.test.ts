@@ -10,6 +10,7 @@ import {
   blockedStep,
   CLOSED_PICKER,
   connectionStep,
+  connectionSync,
   draftScope,
   draftStep,
   endedThreads,
@@ -209,7 +210,7 @@ test("connectionStep tracks connect -> disconnect -> dismiss/remind -> reconnect
 
   // A disconnect shows nothing for a while (a bridge's socket drops for 1-2 s at each release): back by then, it never showed.
   r = connectionStep(r.state, sync(true));
-  expect(r).toEqual({ state: { ...down, dismissed: false, shown: false, updating: false }, effect: { t: "schedule-show" } });
+  expect(r).toEqual({ state: { ...down, dismissed: false, shown: false, updating: false }, effect: { t: "schedule-show", after: 5_000 } });
   r = connectionStep(r.state, sync(false));
   expect(r).toEqual({ state: { at: "connected", choice: "local:agy-1", label: "Antigravity" }, effect: { t: "cancel-clear" } });
 
@@ -238,7 +239,7 @@ test("connectionStep tracks connect -> disconnect -> dismiss/remind -> reconnect
 
   // A bridge that restarts for an update says so; a reminder (Send while it's down) shows the notice at once.
   r = connectionStep(r.state, sync(true, true));
-  expect(r).toEqual({ state: { ...down, dismissed: false, shown: false, updating: true }, effect: { t: "schedule-show" } });
+  expect(r).toEqual({ state: { ...down, dismissed: false, shown: false, updating: true }, effect: { t: "schedule-show", after: 5_000 } });
   r = connectionStep(r.state, { t: "remind" });
   expect(r).toEqual({ state: { ...down, dismissed: false, shown: true, updating: true }, effect: { t: "cancel-clear" } });
   // A late timer changes nothing.
@@ -419,4 +420,31 @@ test("switching from a disconnected local bridge to external service mode clears
   // (Its notice's timer goes too.)
   const cleared = connectionStep(disc.state, { t: "sync", choice: null, label: null, disconnected: false });
   expect(cleared).toEqual({ state: IDLE_CONNECTION, effect: { t: "cancel-clear" } });
+});
+
+test("connectionSync reads the server's panel state: off says nothing, and a bridge restarting for an update says so", () => {
+  const state = { enabled: true, choice: "local:cc-1", model: "Claude Code", disconnected: true, updating: true };
+  expect(connectionSync(state)).toEqual({ t: "sync", choice: "local:cc-1", label: "Claude Code", disconnected: true, updating: true });
+  expect(connectionSync({ ...state, updating: undefined })).toEqual({
+    t: "sync",
+    choice: "local:cc-1",
+    label: "Claude Code",
+    disconnected: true,
+    updating: false,
+  });
+  expect(connectionSync({ ...state, enabled: false })).toEqual({
+    t: "sync",
+    choice: null,
+    label: null,
+    disconnected: false,
+    updating: false,
+  });
+  // A part of the state with no word of `enabled` (an update of the model alone) counts as on.
+  expect(connectionSync({ choice: "local:cc-1", model: "Claude Code" })).toEqual({
+    t: "sync",
+    choice: "local:cc-1",
+    label: "Claude Code",
+    disconnected: false,
+    updating: false,
+  });
 });
