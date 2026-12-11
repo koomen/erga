@@ -9,7 +9,7 @@
 import { ShellRoom, type EarlySocket, type SocketEvent } from "./shell-room";
 import { watchUnsaved } from "../../shared/browser/unsaved";
 import { mountPageFrame } from "./page-frame";
-import { activityDoes, pageForNav } from "./reload-state";
+import { pageForNav } from "./reload-state";
 import { mountCommentBox } from "../common/comment-box";
 import { isMac, type Keys } from "../../shared/browser/app-keys";
 import { describeProblem } from "./problems";
@@ -414,12 +414,7 @@ const TITLE_NOT_SAVED = {
     onContext: (path, context) => {
       shell.latestContext = { path, context };
     },
-    onActivity: (kind) => {
-      const does = activityDoes(kind);
-      if (does.holds) live((l) => l.activity());
-      if (does.chrome == "key") shell.chrome.keyPressed();
-      else if (does.chrome == "hide") shell.chrome.hideChrome();
-    },
+    onActivity: (chrome) => (chrome == "key" ? shell.chrome.keyPressed() : shell.chrome.hideChrome()),
     onOpen: (path) => openPage(path),
     onNav: (path) => {
       const next = pageForNav(editing(), pagePath, path, shell.info.path);
