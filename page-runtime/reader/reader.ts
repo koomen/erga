@@ -34,6 +34,7 @@ import { makeErgaLLM, type LlmAnswer, type LlmOp } from "../../contracts/page/ll
 import { makeErgaPage } from "../../contracts/page/address";
 import { handPortToWorker, watchParentFetchPort } from "./parent-fetch";
 import { watchPageEdges } from "./page-edges";
+import { keepScrollBack } from "./scroll-back";
 import { watchPageHead } from "./page-head";
 
 /** The page's canvas, as it goes to the viewer (client/viewer/band.ts draws it). */
@@ -315,6 +316,7 @@ export default function reader(C: ReaderConfig): void {
   }
   tell({ type: "erga-hello", deep: entries > 1 });
   watchPageEdges(tell, root);
+  keepScrollBack();
   // The page's head, for the viewer: its title, icon and name (page-head.ts).
   const pageHead = watchPageHead(tell);
   // The page stops dead at its top and bottom, and a pinch on it is the document's zoom, not the browser's (above).
