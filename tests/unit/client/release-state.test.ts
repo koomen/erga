@@ -5,6 +5,8 @@ import { expect, test } from "bun:test";
 import {
   CHECK_START,
   checkStep,
+  isStrong,
+  REFUSED,
   AWAY_MS,
   LOOK_MS,
   reloadStep,
@@ -153,4 +155,16 @@ test("reload: a release the page can work with waits while the person is here; h
   // A release it can't work with goes at the first safe moment, also from waiting.
   expect(reload("waiting", { type: "stale", delay: 0, urgent: true, ...here }).state).toBe("delay");
   expect(reload("current", { type: "stale", delay: 0, urgent: true, ...here }).state).toBe("delay");
+});
+
+test("check: a refusal asks most, over a server gone; and asks for the page's own code too, as a failed request does", () => {
+  const busy = check(CHECK_START, { type: "ask", why: "loaded", now: T });
+  for (const order of [
+    ["a request failed", REFUSED],
+    [REFUSED, "a request failed"],
+  ]) {
+    const asked = check(busy.state, ...order.map((why, i) => ({ type: "ask" as const, why, now: T + 10 + i })));
+    expect(check(asked.state, { type: "done", now: T + 5000 }).effects).toEqual([{ do: "run", why: REFUSED }]);
+  }
+  expect([REFUSED, "a request failed", "reconnected", "later", "shown"].map(isStrong)).toEqual([true, true, true, false, false]);
 });

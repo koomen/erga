@@ -2,7 +2,7 @@
 // keyboard; the quick actions on a phone; and the document's settings, behind the gear.
 
 import type { Settings } from "../pages/settings";
-import { live } from "../live/client";
+import { importMissed } from "../live/client";
 import { mountQuick } from "../common/quick";
 import { watchViewport } from "../../shared/browser/viewport";
 import { $, type Shell } from "./shell";
@@ -89,10 +89,10 @@ export function mountChrome(shell: Shell) {
           }) ?? null;
         return shell.docSettings;
       },
-      () => {
+      (e) => {
         settingsLoading = null;
         // (A file of the page's that didn't load: a new release, or no network.)
-        live((l) => l.missed("the settings' script didn't load", () => {}));
+        importMissed("the settings' script didn't load", e);
         return null;
       }
     ));
