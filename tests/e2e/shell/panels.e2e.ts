@@ -412,6 +412,14 @@ journey("the panels and the bars over a page", () => {
     await page.reload();
     await ed.loaded();
     expect(await ed.eval<boolean>(`document.body.classList.contains("agent-open")`), "on a phone the agent starts closed").toBe(false);
+    // Was a bug (Pete's, 2026-12-10): in a window this narrow, the agent opened, and a moment later the tab loaded again
+    // for a new release (client/live/live.ts, at the next quiet moment, with location.reload()): the agent was closed
+    // again, as on a page opened afresh. Now a tab loaded again comes back as it was, the agent open.
+    await clickOn("#agent-fab");
+    await page.reload();
+    await ed.loaded();
+    expect(await ed.eval<boolean>(`document.body.classList.contains("agent-open")`), "loaded again, the agent stays open").toBe(true);
+    await clickOn("#agent-close");
     // The zoom is kept for the document across a reload; zoomed out on a phone in Edit mode, #frame stays full-width (keep: none).
     await soon(scale).toBeCloseTo(1.1, 2);
     await ed.press("ControlOrMeta+Minus");

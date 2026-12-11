@@ -5,7 +5,9 @@
 // id, as the zoom's), and one for every page outside a document (erga:settings:v1). A document new to the person takes
 // the last document's as it is first shown, and keeps it (LAST: the one the person was on last, or opened or closed it
 // on). In this browser's localStorage, for all its tabs: the page reads it before its first paint
-// (client/inline/agent-toggle.ts; on a document's page, client/inline/viewer-layout-early.ts), with no request.
+// (client/inline/agent-toggle.ts; on a document's page, client/inline/viewer-layout-early.ts), with no request. In a
+// narrow window (a phone's) a page opens with the panel closed, as it would cover the page; opened there, it is kept for
+// the tab alone, so that the page loaded again (for a new release, or by hand) comes back with it open (NARROW_OPEN).
 // client/agent/person-agent.ts keeps the drawn panel as a page goes; sign-out forgets it. The server keeps the
 // conversation itself.
 
@@ -33,7 +35,8 @@ export interface Panel {
 const SETTINGS = "erga:settings:v1",
   LAST = "erga:agent:v1",
   OPEN = LAST + ":",
-  DRAWN = "erga:agent-panel";
+  DRAWN = "erga:agent-panel",
+  NARROW_OPEN = "erga:agent-narrow";
 
 const json = (s: Storage, k: string): unknown => {
   try {
@@ -73,6 +76,26 @@ export function panelVisit(doc: string): void {
     else localStorage.setItem(OPEN + doc, panelOpen(doc) ? "open" : "closed");
   } catch {
     /* no storage */
+  }
+}
+
+/** In a narrow window: the panel open on `doc`'s page (null: a page outside a document), kept for this tab; closed, nothing. */
+export function keepNarrow(open: boolean, doc: string | null): void {
+  try {
+    if (open) sessionStorage.setItem(NARROW_OPEN, doc ?? "");
+    else sessionStorage.removeItem(NARROW_OPEN);
+  } catch {
+    /* no storage */
+  }
+}
+
+/** Whether this page, in a narrow window, opens with the panel open: only loaded again, where it was open (keepNarrow). */
+export function narrowOpen(doc: string | null): boolean {
+  try {
+    const nav = performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined;
+    return nav?.type == "reload" && sessionStorage.getItem(NARROW_OPEN) == (doc ?? "");
+  } catch {
+    return false;
   }
 }
 

@@ -1,11 +1,21 @@
 // The agent's circle and panel (server/pages/agent.ts), after them: open as the person left it on this document, or on
 // the pages outside a document (client/common/agent-panel.ts), but closed on a phone, before the page paints; then
-// its button, the round one, Esc in the panel and ⌘J open and close it. On a phone, that is kept nowhere. It grows
+// its button, the round one, Esc in the panel and ⌘J open and close it. On a phone, that is kept for the tab's reload
+// alone (keepNarrow). It grows
 // out of its circle and shrinks back into it (client/style.css, .agent).
 
 import { keptWidth } from "../agent/layout";
 import { keptLogo, keptName, showLogo, showName } from "../common/agent-logo";
-import { pageDoc, panelVisit, restorePanel, savePanel, shouldAutoFocusAgent, type Drawn } from "../common/agent-panel";
+import {
+  keepNarrow,
+  narrowOpen,
+  pageDoc,
+  panelVisit,
+  restorePanel,
+  savePanel,
+  shouldAutoFocusAgent,
+  type Drawn,
+} from "../common/agent-panel";
 
 declare global {
   interface Window {
@@ -63,11 +73,12 @@ export default function agentToggle(): void {
   };
   const show = (open: boolean, opts?: { focus?: boolean; persist?: boolean }) => {
     set(open);
-    if (!narrow.matches) {
-      if (opts?.persist !== false) savePanel({ open }, doc);
-      // The page and the bars slide over to make room, or back (the editor's layout keeps up by itself, once it runs).
-      window.ergaLayoutEarly?.();
+    if (opts?.persist !== false) {
+      if (narrow.matches) keepNarrow(open, doc);
+      else savePanel({ open }, doc);
     }
+    // The page and the bars slide over to make room, or back (the editor's layout keeps up by itself, once it runs).
+    if (!narrow.matches) window.ergaLayoutEarly?.();
     if (open) window.dispatchEvent(new CustomEvent("erga:agent-shown", { detail: { focus: opts?.focus !== false } }));
     else fab.focus();
   };
@@ -79,7 +90,7 @@ export default function agentToggle(): void {
   body.classList.add("no-motion");
   const kept = restorePanel(doc);
   if (doc) panelVisit(doc);
-  set(!narrow.matches && kept.open);
+  set(narrow.matches ? narrowOpen(doc) : kept.open);
   // Shown from now (server/pages/agent.ts sends it hidden), and drawn before the browser paints again: never empty,
   // where the tab's last page left a conversation. (Shown first: a hidden log keeps no scroll place.)
   const logo = keptLogo();
