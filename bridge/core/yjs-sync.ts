@@ -19,13 +19,14 @@
 import { createHash } from "node:crypto";
 import { constants, existsSync, mkdirSync, statSync, watch, type FSWatcher } from "node:fs";
 import { access, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
-import { dirname, join, sep } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 import * as Y from "yjs";
 import { applyChanges, assets, files, folders, isTextPath, roomInfo } from "../../document/model/content.ts";
 import { rebaseOnce, rebaseWithDrops, withShared } from "../../document/model/merge.ts";
 import { cleanPath, ignored } from "../../document/model/pages.ts";
 import { decodeStart, PING, PONG } from "../../contracts/room/socket.ts";
 import { COALESCE_DEBOUNCE_MS, COALESCE_MAX_WAIT_MS, createCoalescer, type Coalescer } from "../../shared/coalesce.ts";
+import { canSwap, LEFT, recover, writeOver } from "./write-over.ts";
 import { DocProblemTracker, type BridgeProblemEntry, type RuntimeProblemInput } from "./problems.ts";
 import {
   Awareness,
@@ -615,7 +616,11 @@ export class YjsDiskSync {
         await rm(abs, { force: true }).catch(() => {});
         continue;
       }
-      await writeAtomic(abs, content);
+      if (!(await writeOver(this.opts.dir, abs, there, content))) {
+        this.dirty.add(rel);
+        this.scheduleDiskPass();
+        continue;
+      }
       await this.setBase(rel, content);
       await this.stampFile(rel);
     }
@@ -729,6 +734,7 @@ export class YjsDiskSync {
 
   private async applyDiskChanges(): Promise<void> {
     if (this.closed) return;
+    await this.ended();
     const targets = new Set(this.dirty);
     this.dirty.clear();
     if (this.rescan) {
@@ -783,8 +789,9 @@ export class YjsDiskSync {
         }, this.LOCAL);
         this.assetHashes.delete(rel);
         this.remoteAssetHashes.delete(rel);
-        if (merged !== text) {
-          await writeAtomic(abs, merged);
+        // (A write that the folder refused: the document's pass for the change that made `merged`, still to come, finds
+        // the agent's text there and asks for this pass again.)
+        if (merged !== text && (await writeOver(this.opts.dir, abs, bytes, merged))) {
           await this.setBase(rel, merged);
           await this.stampFile(rel);
         }
@@ -929,6 +936,9 @@ export class YjsDiskSync {
    */
   private async adoptDisk(): Promise<void> {
     const known = await this.loadBase();
+    // (Whether the folder's files swap: write-over.ts. The writes that a stopped bridge did not end.)
+    await canSwap(this.opts.dir);
+    await this.ended((await walk(this.opts.dir, true)).filter((rel) => LEFT.test(rel)).map((rel) => join(this.opts.dir, rel)));
     /** The folder's files that the document takes from here. */
     const mine = new Set<string>();
     for (const rel of await this.walkDisk()) {
@@ -1042,6 +1052,22 @@ export class YjsDiskSync {
   }
 
   /** A file of the folder that no merge can take stays, under another name beside its own: it never syncs. */
+  /** Ends the writes that did not end (write-over.ts), and the ones a kill left (`left`). */
+  private ended(left?: string[]): Promise<void> {
+    const known = (file: string, bytes: Uint8Array) => {
+      const rel = cleanPath(relative(this.opts.dir, file).split(sep).join("/")) ?? "";
+      const text = decodeUtf8(bytes);
+      return text != null && (text === this.diskBase.get(rel) || text === files(this.doc).get(rel)?.toString());
+    };
+    const keep = async (beside: string, file: string) => {
+      const kept = `${file}.offline-${stamp()}`;
+      await rename(beside, kept);
+      this.kept.push(relative(this.opts.dir, kept));
+      this.log(`a write that did not end left a text of ${file}: kept as ${kept}`);
+    };
+    return recover(this.opts.dir, known, keep, left);
+  }
+
   private async keepAside(rel: string): Promise<void> {
     const kept = `${rel}.offline-${stamp()}`;
     await rename(join(this.opts.dir, rel), join(this.opts.dir, kept));

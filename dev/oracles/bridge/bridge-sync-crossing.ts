@@ -9,11 +9,32 @@
 // file with the person's new words. And for a new file of one name that both made, with other text: before, the pass
 // that came first decided whose text stayed, and the other's was gone. And for a host that makes the document again
 // while the folder has a new file that the bridge has not read: before, the bridge removed it. Not held here: two such files that cross in
-// the room itself, before the bridge has both (Yjs keeps one). Imported by sync-laws.ts.
+// the room itself, before the bridge has both (Yjs keeps one). And for an agent's write while the bridge writes the
+// file (bridge/core/write-over.ts): before, the bridge's write went over it. The cases spy on `node:fs/promises` to
+// put the agent's write, or the folder's refusal, at one moment of the bridge's write. Imported by sync-laws.ts.
+//
+// Survivors: 120 of the 148 faults that gaps.ts plants in write-over.ts and reaches are caught (8 sites unreached).
+//   - The macOS branch of the swap's loader (1): the tests run on macOS.
+//   - The folder's ask (8): asked again, it gives the same answer, and the mount's answer is not used (each write asks);
+//     a folder that can't be written yet is held by tests/unit/bridge/bridge-swap.test.ts; a swap that can't load
+//     throws inside the ask and is caught as "no"; a text read with no encoding compares equal as text; the ask's
+//     files are there for rm.
+//   - "No swap from now on" after a refused swap (3): the next swap is refused again, and the write goes as before.
+//   - A refused swap on a name that is gone, taken as refused (1): the rename then takes the free name, as link does.
+//   - A swap back that the folder refuses (2): only a folder whose file system changes inside one write does that.
+//   - A link refused for another reason than a taken name, taken as taken (1): no test folder refuses a link.
+//   - `undefined` or the other boolean for an answer (8): a refused write and a written one end the same here (the
+//     pass after reads the text it wrote).
+//   - recover's own folder as a prefix with no "/" (1): one document's folder per case.
+//   - recover's guards (4): a text the bridge has, put back, has the document's text go over it again; a rename takes
+//     a free name as link does; after a rename nothing is beside the name, and after a swap something always is.
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { spyOn } from "bun:test";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import * as fsp from "node:fs/promises";
 import { join } from "node:path";
 import { Arbitrary, Schema } from "effect";
+import { native } from "../../../bridge/core/write-over.ts";
 import { YjsDiskSync } from "../../../bridge/core/yjs-sync.ts";
 import { files, folders } from "../../../document/model/content.ts";
 import { defineOracle, differs, pass } from "../index.ts";
@@ -31,6 +52,31 @@ import {
 const WAS = "line one\nline two\nline three\n";
 const AGENT = WAS.replace("line three", "line three AGENT");
 const BOTH = `PERSON ${AGENT}`;
+/** The agent's second change, and all three. */
+const AGENT2 = AGENT.replace("line two", "line two MORE");
+const MORE = `PERSON ${AGENT2}`;
+/** The system's swap where the folder can't swap: it can't load, the folder refuses it, or it renames (FAT). */
+const NO_SWAP = {
+  none: null,
+  refuses: () => -1,
+  renames: (a: Buffer, b: Buffer) => (renameSync(a.toString().slice(0, -1), b.toString().slice(0, -1)), 0),
+};
+/**
+ * The agent's moves around the bridge's write of a.md (write-over.ts): its text (null: it removes the file) "before"
+ * the bridge's new text swaps with the file (`file`: or takes a free name), with the watcher's word unless `unseen`, and "after" (the name has the bridge's text);
+ * `fails`: the folder refuses one time to give the text that swapped out.
+ */
+const AROUND: Record<string, { file?: string; before?: string | null; unseen?: boolean; after?: string | null; fails?: "read" }> = {
+  before: { before: AGENT },
+  "before-more": { before: AGENT2 },
+  twice: { before: AGENT, after: AGENT2 },
+  "removed-before": { before: null },
+  "before-unseen": { before: AGENT, unseen: true },
+  "removed-after": { before: AGENT, after: null },
+  "makes-while": { file: "b.md", before: "The agent's new file.\n" },
+  "makes-while-unseen": { file: "b.md", before: "The agent's new file.\n", unseen: true },
+  "read-fails": { before: AGENT, fails: "read" },
+};
 const TWO_COPIES = {
   "a.md": WAS,
   "b.md": "The person's new file.\n",
@@ -52,12 +98,55 @@ const COPY = { "a.md": WAS, "b.md": "The person's new file.\n", "b (agent copy).
  * waits longest run, "timers" every pass that waits, until none does, "flush" is the bridge's flush. "removes": the
  * agent removes the file, "person-removes": the person does, in the document. "makes": the agent makes a new file
  * b.md ("makes-unseen": with no word of the watcher; "makes-same": with the person's text), "person-makes": the person
- * does, with another text; "-image" and "-plain": a file that is not text, pic.png and v1.2/LICENSE (no ending, in a folder with a dot). `files`: the
+ * does, with another text; "-image" and "-plain": a file that is not text, pic.png and v1.2/LICENSE (no ending, in a folder with a dot).
+ * AROUND's steps put the agent's moves in the bridge's write; "killed-out" and "killed-known": a stopped bridge's write
+ * left a text beside a.md (the agent's, or the one the bridge saw), "unseen-more": the agent writes again,
+ * "writes-after-the-look": the agent writes again just after the bridge looked at a.md. `files`: the
  * document's files and the folder's, afterwards (`folder`: the folder's, where they are not the same).
  */
 const CASES = {
   "the-folders-pass-comes-first": { steps: ["agent", "person", "timers"], files: { "a.md": BOTH } },
   "the-documents-pass-comes-first": { steps: ["person", "agent", "timers"], files: { "a.md": BOTH } },
+  // The agent writes the file while the bridge writes it (write-over.ts): after the bridge's look, before its new
+  // text takes the name; once more after, over the bridge's text; in the document's pass or the folder's
+  // (steady.e2e.ts, in three gates: the bridge's write went over the agent's).
+  "the-agent-writes-while-the-documents-pass-writes": { steps: ["person", "before", "timers"], files: { "a.md": BOTH } },
+  "the-agent-writes-while-the-folders-pass-writes": { steps: ["agent", "person", "before-more", "timers"], files: { "a.md": MORE } },
+  "the-agent-writes-twice-while-the-bridge-writes": { steps: ["person", "twice", "timers"], files: { "a.md": MORE } },
+  // (Its text came out of the name, and the name is gone when it goes back: it takes the free name.)
+  "the-agent-writes-and-removes-the-file-while-the-bridge-writes": {
+    steps: ["person", "removed-after", "timers"],
+    files: { "a.md": BOTH },
+  },
+  "the-agent-removes-the-file-while-the-bridge-writes": {
+    steps: ["person", "removed-before", "timers"],
+    files: { "a.md": `PERSON ${WAS}` },
+  },
+  // The folder refuses to give the text that came out of the name: it waits beside it, and the next pass puts it back.
+  "the-folder-refuses-the-text-that-came-out": { steps: ["person", "read-fails", "timers"], files: { "a.md": BOTH } },
+  // A bridge stopped in a write (a kill): the next mount puts the agent's text that came out back, and removes a text
+  // that the bridge has.
+  "a-mount-after-a-kill-with-the-agents-text-out": { steps: ["stop", "killed-out", "start", "timers"], files: { "a.md": AGENT } },
+  "a-mount-after-a-kill-with-the-bridges-text-out": {
+    steps: ["person", "stop", "killed-known", "start", "timers"],
+    files: { "a.md": `PERSON ${WAS}` },
+  },
+  // (A write while the bridge was stopped has the name: the agent's text that came out stays beside it.)
+  "a-mount-after-a-kill-and-a-later-write": {
+    steps: ["stop", "killed-out", "unseen-more", "start", "timers"],
+    files: { "a.md": AGENT2 },
+    folder: { "a.md": AGENT2, "a.md.offline": AGENT },
+  },
+  "a-mount-after-a-kill-and-a-write-as-the-mount-looks": {
+    steps: ["stop", "killed-out", "writes-after-the-look", "start", "timers"],
+    files: { "a.md": AGENT },
+    folder: { "a.md": AGENT, "a.md.offline": AGENT2 },
+  },
+  // (The agent makes a file of the name while the bridge makes it: both stay, as when both made it.)
+  "the-agent-makes-the-file-while-the-bridge-makes-it": { steps: ["person-makes", "makes-while", "timers"], files: COPY },
+  "the-agent-makes-the-file-unseen-while-the-bridge-makes-it": { steps: ["person-makes", "makes-while-unseen", "timers"], files: COPY },
+  // (The agent's write while the bridge writes, with no word of the watcher: the bridge's own pass asks for the next.)
+  "the-agent-writes-unseen-while-the-documents-pass-writes": { steps: ["person", "before-unseen", "timers"], files: { "a.md": BOTH } },
   "a-flush-with-both-changes-waiting": { steps: ["agent", "person", "flush"], files: { "a.md": BOTH } },
   "the-documents-pass-comes-before-the-poll-has-seen-the-file": { steps: ["person", "unseen", "timers"], files: { "a.md": BOTH } },
   "two-changes-of-the-person-around-the-agents": {
@@ -182,6 +271,40 @@ const CASES = {
   "the-person-removes-the-file-alone": { steps: ["person-removes", "timers"], files: {} },
   "the-agent-makes-a-file-alone": { steps: ["makes", "timers"], files: { "a.md": WAS, "b.md": "The agent's new file.\n" } },
   "the-person-makes-a-file-alone": { steps: ["person-makes", "timers"], files: { "a.md": WAS, "b.md": "The person's new file.\n" } },
+  // Where the folder can't swap (write-over.ts): the bridge writes as before the swap, and each pass's change gets
+  // through; a kill's text goes back. The same where the swap worked at the mount and stops (another file system).
+  ...Object.fromEntries(
+    (["none", "refuses", "renames"] as const).flatMap((swap) => [
+      [`with-${swap}-swap-the-documents-pass-comes-first`, { swap, steps: ["person", "agent", "timers"], files: { "a.md": BOTH } }],
+      [`with-${swap}-swap-the-folders-pass-comes-first`, { swap, steps: ["agent", "person", "timers"], files: { "a.md": BOTH } }],
+      [
+        `with-${swap}-swap-the-person-makes-a-file`,
+        { swap, steps: ["person-makes", "timers"], files: { "a.md": WAS, "b.md": "The person's new file.\n" } },
+      ],
+      [
+        `with-${swap}-swap-a-kill-left-the-agents-text`,
+        { swap, steps: ["stop", "killed-out", "start", "timers"], files: { "a.md": AGENT } },
+      ],
+      [
+        `with-${swap}-swap-a-kill-left-the-agents-text-and-no-file`,
+        { swap, steps: ["stop", "killed-gone", "start", "timers"], files: { "a.md": AGENT } },
+      ],
+      [
+        `with-${swap}-swap-a-kill-and-a-later-write`,
+        {
+          swap,
+          steps: ["stop", "killed-out", "unseen-more", "start", "timers"],
+          files: { "a.md": AGENT2 },
+          folder: { "a.md": AGENT2, "a.md.offline": AGENT },
+        },
+      ],
+      [
+        `with-a-swap-that-${swap}-after-the-mount`,
+        { steps: [`swap-${swap}`, "person", "timers", "person", "timers"], files: { "a.md": `PERSON PERSON ${WAS}` } },
+      ],
+    ])
+  ),
+  "a-mount-after-a-kill-left-the-agents-text-and-no-file": { steps: ["stop", "killed-gone", "start", "timers"], files: { "a.md": AGENT } },
   "the-person-alone": { steps: ["person", "timers"], files: { "a.md": `PERSON ${WAS}` } },
   "the-agent-alone": { steps: ["agent", "timers"], files: { "a.md": AGENT } },
 } as const;
@@ -218,6 +341,16 @@ function drive(name: Name): Promise<Seen> {
                 onProblem: (p) => told.push(p.kind),
               });
             let sync = mount();
+            const restores: (() => void)[] = [];
+            // (The system's swap as the case has it: none (it can't load), one the folder refuses, one that renames.)
+            const { swap } = CASES[name] as { swap?: keyof typeof NO_SWAP };
+            if (swap) native.exchange = NO_SWAP[swap];
+            restores.push(() => (native.exchange = undefined));
+            // (FAT has no hard links either.)
+            if (swap == "renames") {
+              const links = spyOn(fsp, "link").mockRejectedValue(Object.assign(new Error("ENOTSUP: no links here"), { code: "ENOTSUP" }));
+              restores.push(() => links.mockRestore());
+            }
             const settled = async (work: Promise<void>, label: string) => {
               const r = await settleTurns(work, label);
               if ("error" in r) throw r.error;
@@ -229,7 +362,51 @@ function drive(name: Name): Promise<Seen> {
               const idle = () => (sync as unknown as { queue: Promise<void> }).queue;
               for (const step of CASES[name].steps) {
                 if (step == "person") room.doc.transact(() => files(room.doc).get("a.md")!.insert(0, "PERSON "), "server");
-                else if (step == "person-removes") room.doc.transact(() => files(room.doc).delete("a.md"), "server");
+                else if (step in AROUND) {
+                  const { file: name = "a.md", before, unseen, after, fails } = AROUND[step]!;
+                  const file = join(dir, name);
+                  const beside = (path: unknown) => String(path).startsWith(`${file}.`) && String(path).endsWith(".new.tmp");
+                  const { writeFile, readFile } = fsp;
+                  const writes = spyOn(fsp, "writeFile").mockImplementation(async (path, data, ...rest) => {
+                    await writeFile(path, data, ...rest);
+                    if (!beside(path)) return;
+                    writes.mockRestore();
+                    if (before === null) rmSync(file);
+                    else if (before) writeFileSync(file, before);
+                    if (before !== undefined && !unseen) watcher.emit("change", name);
+                  });
+                  const reads = spyOn(fsp, "readFile").mockImplementation((async (path: string, ...rest: []) => {
+                    if (!beside(path)) return readFile(path, ...rest);
+                    reads.mockRestore();
+                    if (after === null) rmSync(file);
+                    else if (after) writeFileSync(file, after);
+                    if (fails) throw Object.assign(new Error("EIO: the folder refuses the read"), { code: "EIO" });
+                    return readFile(path, ...rest);
+                  }) as typeof readFile);
+                  restores.push(
+                    () => writes.mockRestore(),
+                    () => reads.mockRestore()
+                  );
+                } else if (step.startsWith("swap-")) native.exchange = NO_SWAP[step.slice(5) as keyof typeof NO_SWAP];
+                else if (step == "killed-out" || step == "killed-known" || step == "killed-gone") {
+                  // (Killed after the swap: the name has the bridge's new text, which is the document's; or none.)
+                  if (step == "killed-gone") rmSync(join(dir, "a.md"));
+                  else writeFileSync(join(dir, "a.md"), step == "killed-out" ? WAS : `PERSON ${WAS}`);
+                  writeFileSync(join(dir, "a.md.4242.new.tmp"), step == "killed-known" ? WAS : AGENT);
+                } else if (step == "unseen-more") {
+                  writeFileSync(join(dir, "a.md"), AGENT2);
+                } else if (step == "writes-after-the-look") {
+                  // (The agent writes a.md again right after the next mount looked at it.)
+                  const { readFile } = fsp;
+                  const looks = spyOn(fsp, "readFile").mockImplementation((async (path: string, ...rest: []) => {
+                    const read = await readFile(path, ...rest);
+                    if (path != join(dir, "a.md")) return read;
+                    looks.mockRestore();
+                    writeFileSync(path, AGENT2);
+                    return read;
+                  }) as typeof readFile);
+                  restores.push(() => looks.mockRestore());
+                } else if (step == "person-removes") room.doc.transact(() => files(room.doc).delete("a.md"), "server");
                 else if (step == "person-makes") room.setText("b.md", "The person's new file.\n");
                 else if (step == "person-makes-deep") room.setText("v1.2/b.md", "The person's new file.\n");
                 else if (step == "person-makes-image") room.setAsset("pic.png", PNG_P);
@@ -287,6 +464,7 @@ function drive(name: Name): Promise<Seen> {
               const document = { ...texts, ...Object.fromEntries([...room.binaryFiles].map(([f, b]) => [f, bytesOf(b)])) };
               return { document, folder: Object.fromEntries(folder), emptyFolder: existsSync(join(dir, "kept/deep")), told };
             } finally {
+              for (const restore of restores) restore();
               await sync.stop();
             }
           })
@@ -297,11 +475,11 @@ function drive(name: Name): Promise<Seen> {
 
 defineOracle<{ name: Name }, { name: Name }, Seen>({
   id: "bridge.sync.crossing-changes",
-  owns: ["bridge/core/yjs-sync.ts"],
+  owns: ["bridge/core/yjs-sync.ts", "bridge/core/write-over.ts"],
   law: {
     id: "bridge.sync.crossing-changes-keep-both",
     statement:
-      "A person's change in the document and an agent's change of the same file in its folder, at other lines, are both in the document and in the folder afterwards, whichever of the bridge's two passes comes first, with the watcher's word or with none, and at a flush with both waiting. A file that one of them removed and the other changed stays in both, with the change. A new file of one name that both made, with other text, is two files in both: the document's under the name, the folder's beside it as \"<name> (agent copy).<ext>\", also for a file that is not text, and the agent's pane is told. A mount of the folder, and a host that makes the document again from its files, have a change of both one time; that host gets from the bridge the folder's own changes only, and a new file in the folder that the bridge had not read then stays and reaches the document.",
+      "A person's change in the document and an agent's change of the same file in its folder, at other lines, are both in the document and in the folder afterwards, whichever of the bridge's two passes comes first, with the watcher's word or with none, and at a flush with both waiting. A file that one of them removed and the other changed stays in both, with the change. A new file of one name that both made, with other text, is two files in both: the document's under the name, the folder's beside it as \"<name> (agent copy).<ext>\", also for a file that is not text, and the agent's pane is told. A mount of the folder, and a host that makes the document again from its files, have a change of both one time; that host gets from the bridge the folder's own changes only, and a new file in the folder that the bridge had not read then stays and reaches the document. An agent's write while the bridge writes the file, at any moment of it, is kept as for a crossing, and a later write over the bridge's text wins; a text that came out of the name and that the folder refuses to give, or that a kill left beside it, goes back at the next pass or mount, and when a later write has the name it stays beside it as a kept file.",
     authority: "bridge/core/yjs-sync.ts",
   },
   arbitrary: Arbitrary.schema(Schema.Struct({ name: Schema.Literals(NAMES) })),
