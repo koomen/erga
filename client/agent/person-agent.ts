@@ -538,7 +538,7 @@ function sizeInput() {
   }
   renderSend();
 }
-// Persistent Voice Mode (client/agent/voice.ts): waveform button, Web Speech dictation, "send prompt" trigger, and queue.
+// Persistent Voice Mode (client/agent/voice.ts): waveform button, Google's transcription (else Web Speech), turns, and queue.
 voice = mountVoice({
   pane: $("agent"),
   form: $("agent-form"),
@@ -560,6 +560,7 @@ voice = mountVoice({
   clearVoiceHint: () => {
     if (hint.dataset.voice) hideHint();
   },
+  lastReply: () => [...$("agent-log").querySelectorAll(".msg-assistant")].at(-1)?.textContent ?? "",
 });
 // (In the next frame, not in the observer's own call: the wrapper's height changes the log's, which has an observer too
 // (agent-chat.ts), and a size that an observer's call changes gives the window an error event, "ResizeObserver loop

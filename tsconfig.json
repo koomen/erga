@@ -33,5 +33,5 @@
     "shared/logo/make.ts"
   ],
   // They test Worker files with the Workers' types: tsconfig.workers.json checks them.
-  "exclude": ["tests/unit/worker/r2-blobs.test.ts", "tests/unit/worker/render-browser.test.ts"]
+  "exclude": ["tests/unit/worker/r2-blobs.test.ts", "tests/unit/worker/render-browser.test.ts", "tests/unit/worker/voice-relay.test.ts"]
 }

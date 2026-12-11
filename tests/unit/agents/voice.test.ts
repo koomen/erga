@@ -1,0 +1,63 @@
+// The server's half of Voice Mode on Google (agents/person/voice.ts): the page's socket says only "audio", "start",
+// "end" and "check"; the server sends Google its own setup (activity detection off: Erga ends the turn) with the key
+// only it holds, and passes back only the text Google heard. The pause before a turn is sent is the setting
+// voice_pause_seconds, on the Agents and models page.
+
+import { expect, test } from "bun:test";
+import { CHECK_MODEL, checkPrompt, fromGoogle, setupMessage, toGoogle, TRANSCRIBE_MODEL, verdictOf } from "../../../agents/person/voice.ts";
+import { SETTINGS } from "../../../server/directory/index.ts";
+import { PAGE_SETTINGS } from "../../../server/admin/settings.ts";
+
+test("Google's setup names the transcription model and turns its own activity detection off", () => {
+  expect(TRANSCRIBE_MODEL).toBe("gemini-transcribe-live-1");
+  expect(CHECK_MODEL).toBe("gemini-4-hydrogen");
+  expect(JSON.parse(setupMessage())).toEqual({
+    setup: { model: "models/gemini-transcribe-live-1", realtimeInputConfig: { automaticActivityDetection: { disabled: true } } },
+  });
+});
+
+test("the page's messages become Google's realtime input; anything else is dropped", () => {
+  expect(JSON.parse(toGoogle(JSON.stringify({ audio: "AAAA" })) ?? "")).toEqual({
+    realtimeInput: { audio: { data: "AAAA", mimeType: "audio/pcm;rate=16000" } },
+  });
+  expect(JSON.parse(toGoogle(JSON.stringify({ start: true })) ?? "")).toEqual({ realtimeInput: { activityStart: {} } });
+  expect(JSON.parse(toGoogle(JSON.stringify({ end: true })) ?? "")).toEqual({ realtimeInput: { activityEnd: {} } });
+  // A page can't change the setup, or send Google anything of its own.
+  expect(toGoogle(JSON.stringify({ setup: { model: "models/other" } }))).toBeNull();
+  expect(toGoogle(JSON.stringify({ audio: 5 }))).toBeNull();
+  expect(toGoogle("not json")).toBeNull();
+});
+
+test("Google's messages become the text heard, interim or final; its setup's end becomes ready", () => {
+  expect(fromGoogle(JSON.stringify({ setupComplete: {} }))).toEqual({ ready: true });
+  expect(fromGoogle(JSON.stringify({ serverContent: { interimInputTranscription: { text: "Make the" } } }))).toEqual({
+    text: "Make the",
+    final: false,
+  });
+  expect(fromGoogle(JSON.stringify({ serverContent: { inputTranscription: { text: "Make the header bigger." } } }))).toEqual({
+    text: "Make the header bigger.",
+    final: true,
+  });
+  expect(fromGoogle(JSON.stringify({ server_content: { input_transcription: { text: "Hi." } } }))).toEqual({ text: "Hi.", final: true });
+  expect(fromGoogle(JSON.stringify({ usageMetadata: {} }))).toBeNull();
+});
+
+test("the check asks for one word, and its answer is read as done, more or command", () => {
+  const p = checkPrompt("Draft the email we will send", "Here is the outline.");
+  expect(p).toContain("Draft the email we will send");
+  expect(p).toContain("Here is the outline.");
+  expect(verdictOf("done")).toBe("done");
+  expect(verdictOf(" More.\n")).toBe("more");
+  expect(verdictOf("COMMAND")).toBe("command");
+  expect(verdictOf("I think they are finished")).toBeNull();
+});
+
+test("voice_pause_seconds: 1 s at first, seconds from 0.5 to 5 in tenths, on the Agents and models page", () => {
+  const s = SETTINGS.voice_pause_seconds;
+  expect(s.default).toBe(1);
+  expect(s.parse(1.25)).toBe(1.3);
+  expect(s.parse(0.5)).toBe(0.5);
+  expect(() => s.parse(0.2)).toThrow("must be a number of seconds from 0.5 to 5");
+  expect(() => s.parse("1")).toThrow();
+  expect(PAGE_SETTINGS.voice).toEqual(["voice_pause_seconds"]);
+});

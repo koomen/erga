@@ -1,10 +1,24 @@
 // Voice Mode for the agent panel (client/agent/person-agent.ts): thin browser IO owner around `voiceStep`
 // (client/agent/voice-state.ts). Mounts the five-bar waveform toggle button (#agent-voice) between #agent-field and
-// #agent-send, and a compact queue strip above #agent-form. Uses the browser's Web Speech API
-// (SpeechRecognition / webkitSpeechRecognition) so speech streams live into #agent-input and saying "send prompt"
-// dispatches while Voice Mode stays armed until the user turns it off manually.
+// #agent-send, and a compact queue strip above #agent-form. First it tries Google (engine "google"): the mic at 16 kHz,
+// a loudness meter (`hear`) for loud and quiet, and a socket to the server (/api/agent/voice, agents/person/voice.ts),
+// which holds the key and talks to Google; the audio goes only while an activity is open, with the 0.3 s before it.
+// When the server says "off", the browser's Web Speech API (SpeechRecognition / webkitSpeechRecognition), where saying
+// "send prompt" dispatches. Either way speech streams live into #agent-input, and Voice Mode stays armed until the
+// user turns it off.
 
-import { initialVoiceState, isArmed, voiceStep, type SpeechSlice, type VoiceEffect, type VoiceEvent, type VoiceState } from "./voice-state";
+import {
+  hear,
+  initialVoiceState,
+  isArmed,
+  QUIET_METER,
+  voiceStep,
+  type SpeechSlice,
+  type TurnTimer,
+  type VoiceEffect,
+  type VoiceEvent,
+  type VoiceState,
+} from "./voice-state";
 
 interface SpeechRecognitionLike {
   continuous: boolean;
@@ -54,7 +68,34 @@ export interface VoiceOptions {
   hint(text: string, sticky?: boolean, error?: boolean): void;
   /** Clears a voice-owned sticky error hint when the user toggles or edits. */
   clearVoiceHint(): void;
+  /** The agent's last message, for the check of whether the person is done. */
+  lastReply(): string;
 }
+
+/** Frames of the mic at 16 kHz (64 ms each), and how many before speech go with it (0.3 s). */
+const FRAME = 1024;
+const PREROLL = 5;
+
+/** A frame of the mic as 16-bit PCM, in base64. */
+function pcm64(samples: Float32Array): string {
+  const out = new Int16Array(samples.length);
+  for (let i = 0; i < samples.length; i++) out[i] = Math.max(-1, Math.min(1, samples[i])) * 0x7fff;
+  const bytes = new Uint8Array(out.buffer);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin);
+}
+
+const errorCode = (err: unknown) => {
+  const name = err instanceof Error ? err.name : "";
+  return name == "NotAllowedError"
+    ? "not-allowed"
+    : name == "SecurityError"
+      ? "service-not-allowed"
+      : name == "NotFoundError"
+        ? "audio-capture"
+        : "";
+};
 
 export interface VoiceControl {
   /** True while Voice Mode is armed (listening, transcribing, restarting, starting, or paused while tab hidden). */
@@ -106,7 +147,7 @@ export function mountVoice(o: VoiceOptions): VoiceControl {
   fabVoice.innerHTML = WAVE_ICON;
   pane.append(fabVoice);
 
-  let state: VoiceState = initialVoiceState(!!speechCtor());
+  let state: VoiceState = initialVoiceState(!!speechCtor() || !!navigator.mediaDevices?.getUserMedia, "google");
   let rec: SpeechRecognitionLike | null = null;
   let restartTimer = 0;
   let startTimeoutTimer = 0;
@@ -114,8 +155,131 @@ export function mountVoice(o: VoiceOptions): VoiceControl {
   let speechIdleTimer = 0;
   let writing = false;
   let iconError = false;
+  // Google's engine: the mic, its meter, the frames before speech, the socket (ready once Google's setup is done).
+  let mic: { stream: MediaStream; ctx: AudioContext; proc: ScriptProcessorNode } | null = null;
+  let meter = QUIET_METER;
+  let preroll: string[] = [];
+  let ws: WebSocket | null = null;
+  let wsReady = false;
+  let gen = 0;
+  const turnTimers: Partial<Record<TurnTimer, number>> = {};
+
+  const up = (m: object) => {
+    if (ws?.readyState == WebSocket.OPEN) ws.send(JSON.stringify(m));
+  };
+
+  function frame(samples: Float32Array) {
+    let sum = 0;
+    for (const x of samples) sum += x * x;
+    const was = meter.loud;
+    meter = hear(meter, Math.sqrt(sum / samples.length));
+    const audio = pcm64(samples);
+    if (wsReady && meter.loud != was) dispatch({ t: meter.loud ? "loud" : "quiet" });
+    if (wsReady && state.talking) up({ audio });
+    else preroll = [...preroll, audio].slice(-PREROLL);
+  }
+
+  async function openMic() {
+    if (mic) return;
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    });
+    try {
+      const ctx = new AudioContext({ sampleRate: 16000 });
+      const proc = ctx.createScriptProcessor(FRAME, 1, 1);
+      proc.onaudioprocess = (e) => frame(e.inputBuffer.getChannelData(0));
+      ctx.createMediaStreamSource(stream).connect(proc);
+      proc.connect(ctx.destination);
+      mic = { stream, ctx, proc };
+    } catch (err) {
+      for (const t of stream.getTracks()) t.stop();
+      throw err;
+    }
+  }
+
+  function closeMic() {
+    if (!mic) return;
+    mic.proc.disconnect();
+    for (const t of mic.stream.getTracks()) t.stop();
+    void mic.ctx.close();
+    mic = null;
+    meter = QUIET_METER;
+    preroll = [];
+  }
+
+  function closeSocket() {
+    const old = ws;
+    ws = null;
+    wsReady = false;
+    if (old) {
+      old.onmessage = old.onclose = null;
+      old.close();
+    }
+  }
+
+  /** Google's engine: the socket first (no mic, and no permission prompt, while the server has no Google key), then the mic once Google is ready. */
+  function startGoogle() {
+    const mine = ++gen;
+    closeSocket();
+    const url = new URL("/api/agent/voice", location.href);
+    url.protocol = url.protocol == "https:" ? "wss:" : "ws:";
+    const s = new WebSocket(url);
+    ws = s;
+    const off = (reason: string, error: boolean) => {
+      closeSocket();
+      closeMic();
+      dispatch({ t: "g-off", reason, error });
+    };
+    s.onmessage = async (e) => {
+      let m: {
+        ready?: boolean;
+        pause?: number;
+        off?: string;
+        error?: unknown;
+        text?: string;
+        final?: boolean;
+        seq?: number;
+        verdict?: "done" | "more" | "command";
+      };
+      try {
+        m = JSON.parse(String(e.data));
+      } catch {
+        return;
+      }
+      if (m.ready) {
+        try {
+          await openMic();
+        } catch (err) {
+          if (mine != gen) return;
+          const code = errorCode(err);
+          closeSocket();
+          // A browser that can't record at 16 kHz uses its own recognizer.
+          if (code) dispatch({ t: "rec-error", code });
+          else off(`this browser can't record for Google (${err instanceof Error ? err.message : String(err)})`, true);
+          return;
+        }
+        if (mine != gen) return;
+        wsReady = true;
+        dispatch({ t: "g-ready", pauseMs: Math.round((m.pause ?? 1) * 1000) });
+      } else if (typeof m.off == "string") off(m.off, !!m.error);
+      else if (typeof m.text == "string") dispatch({ t: "g-text", text: m.text, final: !!m.final });
+      else if (typeof m.seq == "number")
+        dispatch(m.verdict ? { t: "verdict", seq: m.seq, verdict: m.verdict } : { t: "check-failed", seq: m.seq, error: String(m.error) });
+      else if (typeof m.error == "string") o.hint(m.error, true, true);
+    };
+    s.onclose = () => {
+      if (ws != s) return;
+      // The first socket closed before Google was ready: the server can't reach it here; the browser's recognizer.
+      if (!state.hasStarted) return off("the voice connection closed before Google was ready", true);
+      ws = null;
+      wsReady = false;
+      dispatch({ t: "rec-end" });
+    };
+  }
 
   function stopRec() {
+    gen++;
+    closeSocket();
     if (!rec) return;
     const old = rec;
     rec = null;
@@ -130,6 +294,7 @@ export function mountVoice(o: VoiceOptions): VoiceControl {
   }
 
   function startRec() {
+    if (state.engine == "google") return startGoogle();
     stopRec();
     const Ctor = speechCtor();
     if (!Ctor) {
@@ -193,6 +358,22 @@ export function mountVoice(o: VoiceOptions): VoiceControl {
           break;
         case "stop-rec":
           stopRec();
+          closeMic();
+          break;
+        case "activity":
+          up(fx.on ? { start: true } : { end: true });
+          if (fx.on) for (const audio of preroll) up({ audio });
+          preroll = [];
+          break;
+        case "ask-check":
+          up({ check: { seq: fx.seq, text: fx.text, last: o.lastReply() } });
+          break;
+        case "schedule-turn":
+          clearTimeout(turnTimers[fx.timer]);
+          turnTimers[fx.timer] = window.setTimeout(() => dispatch({ t: "turn-due", timer: fx.timer }), fx.ms);
+          break;
+        case "cancel-turn":
+          for (const t of Object.values(turnTimers)) clearTimeout(t);
           break;
         case "flush-rec":
           if (rec) {
@@ -321,7 +502,10 @@ export function mountVoice(o: VoiceOptions): VoiceControl {
     if (state.queue.length) dispatch({ t: "queue-drop", id: state.queue[0].id });
   });
   document.addEventListener("visibilitychange", () => dispatch({ t: "visibility", hidden: document.hidden }));
-  window.addEventListener("pagehide", () => stopRec());
+  window.addEventListener("pagehide", () => {
+    stopRec();
+    closeMic();
+  });
 
   render();
 

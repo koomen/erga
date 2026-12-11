@@ -144,6 +144,7 @@ export function buildFullStack() {
       throw new Error("no person agent in gate-app-doc composition oracle");
     },
     agentSettings: async () => ({ missing: "no key" }),
+    voiceSocket: () => new Response("No sockets to Google in the tests.", { status: 501 }),
     edge: { cache: null, background: (work) => void work.catch(() => {}), siteRecheckMs: 0 },
     docs: {
       create: (doc, files, index, opts) => slotOf(doc.id).host.create(doc.owner, doc.id, files, index, opts),
