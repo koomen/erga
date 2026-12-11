@@ -167,9 +167,9 @@ describe("the gate inside a Worker, with the organization's sign-in: an OIDC iss
         headers: { cookie: `__Host-signin=${signin}`, "sec-fetch-dest": "document" },
       });
     // (A copy of the mount's page loses the content type that its text gave it, and a browser shows no page then.)
-    const server = Bun.serve({ port: 0, fetch: () => handle(callback(), mount) });
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => handle(callback(), mount) });
     try {
-      const answer = await fetch(`http://localhost:${server.port}/`);
+      const answer = await fetch(`http://127.0.0.1:${server.port}/`);
       expect([answer.status, answer.headers.get("content-type"), await answer.text()]).toEqual([
         400,
         "text/plain;charset=utf-8",

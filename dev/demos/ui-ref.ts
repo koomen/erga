@@ -48,6 +48,7 @@ export function startUiRefServer(root = ROOT): RefServer {
   const fontNormal = readFileSync(join(root, "client/fonts/inter-latin-normal.woff2"));
   const fontItalic = readFileSync(join(root, "client/fonts/inter-latin-italic.woff2"));
   const server = Bun.serve({
+    hostname: "127.0.0.1",
     port: 0,
     fetch(req) {
       const p = new URL(req.url).pathname;

@@ -9,6 +9,9 @@
 //   (tests/e2e/helpers/press.ts). The ones listed press a place on purpose (text, a point of the page, a press held down).
 // - a route that the test takes away again (`page.unroute(...)`, `unrouteAll()`): as the last one goes, a request that
 //   the tab starts in that moment gets no answer, ever. Hold the request in the tab: `hold` (tests/e2e/helpers/hold.ts).
+// - a test's server on a port with no `hostname` (`Bun.serve({ port: 0 })`): it listens on every address, and another
+//   server can still take 127.0.0.1 at the same port and answer for it (2026-12-11: "runner 400" in the merger's gate).
+//   Name it: `hostname: "127.0.0.1"`, and ask that address. This one is checked in tests/ and dev/, with no list.
 //
 // The files that have one today are listed with their count. A listed file may not get more, and no other file may
 // get one. When you take one out, lower its number.
@@ -97,6 +100,22 @@ const MATCHERS: Record<string, number> = {
 /** The routes that a test file's text takes away again. */
 export const unroutes = (text: string): number => text.match(/\.unroute(All)?\(/g)?.length ?? 0;
 
+/** The `Bun.serve(...)` calls of the text that listen on a port and name no hostname (a unix socket has none). */
+export function wildServers(text: string): number {
+  let n = 0;
+  for (let at = text.indexOf("Bun.serve("); at >= 0; at = text.indexOf("Bun.serve(", at + 1)) {
+    let depth = 0;
+    let end = at + "Bun.serve".length;
+    for (; end < text.length; end++) {
+      if (text[end] == "(") depth++;
+      else if (text[end] == ")" && --depth == 0) break;
+    }
+    const call = text.slice(at, end + 1);
+    if (!/\bhostname\s*:/.test(call) && !/\bunix\s*[:,}]/.test(call)) n++;
+  }
+  return n;
+}
+
 const files = () =>
   Bun.spawnSync(["git", "ls-files", "--cached", "--others", "--exclude-standard", "tests"], { cwd: ROOT })
     .stdout.toString()
@@ -145,4 +164,27 @@ test("no test takes a route away again: hold the request in the tab (tests/e2e/h
 
 test("no test gets a new toMatchObject with expect.any: use toEqual on a list", () => {
   expect(over(matcherBugs, MATCHERS)).toEqual([]);
+});
+
+test("no test's server listens on every address: name its hostname", () => {
+  expect(
+    wildServers(
+      'Bun.serve({ port: 0, fetch: () => new Response("") });\nBun.serve({ hostname: "127.0.0.1", port: 0, fetch });\nBun.serve({ unix: sock, fetch });\nBun.serve({ unix, fetch });'
+    )
+  ).toBe(1);
+  const wrong: string[] = [];
+  for (const f of Bun.spawnSync(["git", "ls-files", "--cached", "--others", "--exclude-standard", "tests", "dev"], { cwd: ROOT })
+    .stdout.toString()
+    .split("\n")
+    .filter((f) => f.endsWith(".ts") && f != "tests/rules/test-habits.test.ts")) {
+    let text: string;
+    try {
+      text = readFileSync(join(ROOT, f), "utf8");
+    } catch {
+      continue;
+    }
+    const n = wildServers(text);
+    if (n) wrong.push(`${f}: ${n}`);
+  }
+  expect(wrong).toEqual([]);
 });
