@@ -415,3 +415,48 @@ test("a pass with journeys over their budget says so in a WARN line, for the REA
   await testRun({ dir: v.dir, clone: v.clone, tree: v.tree, what: "feature", log: (l) => quiet.push(l), suite: passing() });
   expect(quiet.filter((l) => l.startsWith("WARN"))).toEqual([]);
 });
+
+test("at a load of 60 or more the gate waits before its tests, up to its limit, and its record says how long", async () => {
+  // 2026-12-11: of 433 gates, the 21 that started at a one-minute load of 60 or more failed 24% of the time, against 9 to 17%.
+  const w = world();
+  const loads = [72, 65, 61, 40];
+  const said: string[] = [];
+  const p = passing();
+  const run = await testRun({
+    dir: w.dir,
+    clone: w.clone,
+    tree: w.tree,
+    what: "feature",
+    log: (l) => said.push(l),
+    suite: p,
+    load: () => loads.shift() ?? 40,
+    loadPollMs: 5,
+  });
+  expect(run.state).toBe("passed");
+  expect(loads).toEqual([]);
+  expect(said.filter((l) => l.includes("load"))).toEqual([
+    "NOTE  The machine's one-minute load is 72: the gate waits for it to fall under 60 (at most 3 min).",
+  ]);
+  const gate = readFileSync(telemetryPath(w.dir), "utf8")
+    .trim()
+    .split("\n")
+    .map((l) => JSON.parse(l))
+    .find((e) => e.kind == "gate");
+  expect(gate.waitedForLoadMs).toBeGreaterThan(0);
+  expect(gate.load1m).toBe(40);
+
+  // It never waits past its limit: a load that stays up, and the tests run anyway.
+  const v = world();
+  const high = await testRun({
+    dir: v.dir,
+    clone: v.clone,
+    tree: v.tree,
+    what: "feature",
+    log: () => {},
+    suite: passing(),
+    load: () => 90,
+    loadPollMs: 5,
+    loadWaitMaxMs: 30,
+  });
+  expect(high.state).toBe("passed");
+});
