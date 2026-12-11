@@ -18,6 +18,11 @@
 //   - no `<` after the change (1): a change is always inside a page's paragraph here.
 //   - `near >= far` as `near > far` (1): a change that brings the base no nearer leaves the merge the same.
 //   - the tag filter, since taken out (1): the text between the tags holds it.
+//   - Its line, as a change of words makes it (2 of 20; the room's and the edits' laws catch the rest): the line's
+//     start sought from after the change's first letter, and its end from before it as far back as the change is long.
+//     Each finds another line break only where a line break is in the element's text or close before the new words,
+//     and then the line is no line of current, so the change is not taken as shared and the rebase makes it: no
+//     history of 640,000 tells them apart.
 
 import { Schema } from "effect";
 import * as Y from "yjs";
@@ -166,6 +171,214 @@ export function modelMerges(h: MergeHistory): { outcomes: MergeOutcome[]; text: 
   }
   return { outcomes, text: render(actual) };
 }
+
+/** The law's fixed histories: each a bug that it held, or a case that random histories reach seldom. */
+export const MERGE_FIXED: { name: string; history: MergeHistory }[] = [
+  {
+    // The agent's change of a line to a word that another also gave it, beside a line that another added with the
+    // line's old word: the added line was read as the old one, and took the agent's word.
+    name: "a-change-both-made-leaves-the-line-another-added-with-the-old-word",
+    history: {
+      steps: [
+        { op: "writeBoth", cls: "c", word: "two" },
+        { op: "otherAppend", word: "two" },
+        { op: "other", line: 2, word: "x" },
+        { op: "writeBoth", cls: "b", word: "x" },
+      ],
+    },
+  },
+  {
+    // A search showed the agent a line that others changed, beside a line that others added after it: the two read
+    // as one change, so the shown line was not taken as seen, and the agent's write of the line as it saw it was
+    // told that its change there was not applied.
+    name: "a-searched-line-beside-a-line-others-added-is-seen",
+    history: {
+      steps: [
+        { op: "otherAppend", word: "two" },
+        { op: "otherTag", line: 2, cls: "b" },
+        { op: "grep", line: 2 },
+        { op: "otherTag", line: 2, cls: "c" },
+        { op: "writeTag", line: 2, cls: "b" },
+      ],
+    },
+  },
+  {
+    // The agent's change of a line's word to a word that others gave a line that they added after it: the diff of
+    // the two read the added line's word as the agent's, so the agent's change was taken for theirs, and lost.
+    name: "the-agents-word-beside-a-line-others-added-with-that-word-is-kept",
+    history: {
+      steps: [
+        { op: "edit", line: 2, word: "x" },
+        { op: "otherAppend", word: "blue" },
+        { op: "otherTag", line: 2, cls: "c" },
+        { op: "writeBoth", cls: "c", word: "blue" },
+      ],
+    },
+  },
+  {
+    name: "write-after-own-edit-keeps-what-others-typed",
+    history: {
+      steps: [
+        { op: "other", line: 1, word: "red" },
+        { op: "edit", line: 2, word: "blue" },
+        { op: "write", line: 0, word: "one" },
+      ],
+    },
+  },
+  {
+    name: "second-write-with-no-read-between-keeps-what-others-typed",
+    history: {
+      steps: [
+        { op: "other", line: 1, word: "red" },
+        { op: "write", line: 0, word: "one" },
+        { op: "write", line: 2, word: "two" },
+      ],
+    },
+  },
+  {
+    name: "a-search-shows-the-agent-one-line-and-a-list-of-edits-none",
+    history: {
+      steps: [
+        { op: "other", line: 1, word: "red" },
+        { op: "grep", line: 0 },
+        { op: "write", line: 0, word: "one" },
+        { op: "otherAppend", word: "x" },
+        { op: "apis" },
+        { op: "write", line: 2, word: "two" },
+      ],
+    },
+  },
+  {
+    name: "others-append-while-the-agent-writes-twice",
+    history: {
+      steps: [
+        { op: "otherAppend", word: "x" },
+        { op: "write", line: 0, word: "one" },
+        { op: "otherAppend", word: "red" },
+        { op: "write", line: 1, word: "two" },
+        { op: "write", line: 1, word: "two" },
+      ],
+    },
+  },
+  {
+    name: "edit-of-a-line-others-changed-says-changed-until-read",
+    history: {
+      steps: [
+        { op: "other", line: 0, word: "red" },
+        { op: "edit", line: 0, word: "blue" },
+        { op: "write", line: 1, word: "x" },
+        { op: "edit", line: 0, word: "blue" },
+        { op: "read" },
+        { op: "edit", line: 0, word: "blue" },
+      ],
+    },
+  },
+  {
+    name: "a-tag-both-changed-stays-the-others-and-is-not-written-later",
+    history: {
+      steps: [
+        { op: "otherTag", line: 0, cls: "b" },
+        { op: "writeTag", line: 0, cls: "c" },
+        { op: "writeTag", line: 1, cls: "c" },
+        { op: "write", line: 2, word: "two" },
+      ],
+    },
+  },
+  {
+    name: "a-write-applied-in-part-says-so",
+    history: {
+      steps: [
+        { op: "otherTag", line: 0, cls: "b" },
+        { op: "other", line: 1, word: "red" },
+        { op: "writeBoth", cls: "c", word: "two" },
+        { op: "writeBoth", cls: "c", word: "x" },
+      ],
+    },
+  },
+  {
+    name: "a-change-that-the-agent-and-others-both-made-is-made-one-time",
+    history: {
+      steps: [
+        { op: "other", line: 1, word: "two" },
+        { op: "otherTag", line: 0, cls: "b" },
+        { op: "grep", line: 2 },
+        { op: "write", line: 1, word: "two" },
+        { op: "writeBoth", cls: "b", word: "red" },
+        { op: "other", line: 2, word: "x" },
+        { op: "edit", line: 2, word: "x" },
+        { op: "write", line: 2, word: "x" },
+      ],
+    },
+  },
+  {
+    name: "a-line-of-the-agent-after-the-others-new-line-leaves-theirs-one-time",
+    history: {
+      steps: [
+        { op: "otherAppend", word: "two" },
+        { op: "other", line: 1, word: "red" },
+        { op: "otherTag", line: 2, cls: "c" },
+        { op: "grep", line: 0 },
+        { op: "writeSeen", word: "blue" },
+        { op: "otherAppend", word: "x" },
+        { op: "writeSeen", word: "one" },
+        { op: "write", line: 0, word: "two" },
+      ],
+    },
+  },
+  {
+    name: "a-line-that-a-search-showed-is-seen-and-the-others-are-not",
+    history: {
+      steps: [
+        { op: "other", line: 0, word: "two" },
+        { op: "other", line: 1, word: "red" },
+        { op: "otherTag", line: 1, cls: "b" },
+        { op: "grep", line: 1 },
+        { op: "edit", line: 1, word: "blue" },
+        { op: "write", line: 2, word: "x" },
+        { op: "writeTag", line: 1, cls: "c" },
+        { op: "edit", line: 0, word: "one" },
+      ],
+    },
+  },
+  {
+    name: "an-edit-of-every-match-then-a-write-keeps-what-others-typed",
+    history: {
+      steps: [
+        { op: "other", line: 1, word: "two" },
+        { op: "otherAppend", word: "red" },
+        { op: "editAll", cls: "b" },
+        { op: "write", line: 0, word: "blue" },
+        { op: "writeTag", line: 2, cls: "c" },
+      ],
+    },
+  },
+  {
+    name: "an-edit-of-every-match-is-not-remembered-in-a-line-that-others-changed",
+    history: {
+      steps: [
+        { op: "writeTag", line: 1, cls: "b" },
+        { op: "otherTag", line: 1, cls: "a" },
+        { op: "editAll", cls: "c" },
+        { op: "writeTag", line: 1, cls: "b" },
+        { op: "writeTag", line: 1, cls: "a" },
+      ],
+    },
+  },
+  {
+    name: "a-page-edit-then-a-write-keeps-what-others-typed",
+    history: {
+      steps: [
+        { op: "other", line: 1, word: "two" },
+        { op: "callEdit", line: 0, word: "red" },
+        { op: "write", line: 2, word: "blue" },
+        { op: "otherTag", line: 1, cls: "c" },
+        { op: "callEdit", line: 1, word: "x" },
+        { op: "callEdit", line: 2, word: "x" },
+        { op: "writeTag", line: 0, cls: "b" },
+      ],
+    },
+  },
+];
 
 /** The same history on the real operations, on a real Workspace and Y.Doc: the agent's content comes from its own memory. */
 export async function driveMerges(h: MergeHistory): Promise<{ outcomes: MergeOutcome[]; text: string }> {
@@ -404,6 +617,27 @@ export const SHARED_CASES = {
     current: "<p>We go to Lisbon in June.</p>\n<p>Then Porto.</p>\n",
     content: "<p>We go to Faro in May.</p>\n<p>We go to Lisbon in June.</p>\n<p>Then Porto.</p>\n",
     text: "<p>We go to Faro in May.</p>\n<p>We go to Lisbon in June.</p>\n<p>Then Porto.</p>\n",
+  },
+  // A word of the agent's that others gave a line they put in before: the line with it is not a line of theirs, so it
+  // is not taken for their change (merge.ts, sharedWhole), and the agent's word stays.
+  "the-agents-word-that-a-line-put-in-before-has": {
+    base: '<p class="a" id="l0">x</p>',
+    current: '<p class="a" id="l13">one two</p>\n<p class="a" id="l0">x</p>',
+    content: '<p class="a" id="l0">one two</p>',
+    text: '<p class="a" id="l13">one two</p>\n<p class="a" id="l0">one two</p>',
+  },
+  "the-agents-word-that-a-line-put-in-before-has-with-their-class": {
+    base: '<p class="a" id="l0">x</p>',
+    current: '<p class="a" id="l10">one two</p>\n<p class="b" id="l0">x</p>',
+    content: '<p class="b" id="l0">one two</p>',
+    text: '<p class="a" id="l10">one two</p>\n<p class="b" id="l0">one two</p>',
+  },
+  // Their word, made by both in the last line, which has no line break after it: the line is theirs, made one time.
+  "the-same-word-in-a-last-line-with-no-line-break-after-lines-put-in-before": {
+    base: '<p class="a" id="l0">!!</p>',
+    current: '<p class="a" id="l13">x</p>\n<p class="a" id="l10">!!</p>\n<p class="a" id="l0">one two</p>',
+    content: '<p class="a" id="l0">one two</p>',
+    text: '<p class="a" id="l13">x</p>\n<p class="a" id="l10">!!</p>\n<p class="a" id="l0">one two</p>',
   },
   // Not the same change: the agent did not have their word, so both stay, as two words (merge.ts, apart).
   "another-word-in-the-same-place-keeps-both": {

@@ -648,6 +648,24 @@ const TEXTS: Record<string, { base: string; room: string; back: string; want?: s
       { base: p("onex"), room: p("onex HERS"), back: p("onexx"), want: p("onexx HERS"), path },
     ])
   ),
+  // An agent's write of a line that the room cut, with the room's new word in the first part: the room's word, made by
+  // both, is made one time (merge.ts, sharedWhole).
+  // A line taken out by both: a change of tags, not of words, is taken as theirs as it is (merge.ts, sharedWhole), so
+  // what is left is a paragraph.
+  "a-line-taken-out-by-both-beside-a-word-the-room-took-out": {
+    base: p("a b", "a b c"),
+    room: p("b"),
+    back: p("a b c"),
+    want: p("b"),
+    path: "write",
+  },
+  "a-word-made-by-both-in-a-line-that-the-room-cut": {
+    base: p("one two"),
+    room: p("S0", "two"),
+    back: p("S0"),
+    keeps: ["S0"],
+    path: "write",
+  },
   // Only there: after a mark, or inside a word, the room's text comes first, as everywhere (merge.ts, atWordEnd).
   ...Object.fromEntries(
     (["once", "write", "whole"] as const).flatMap((path) => [

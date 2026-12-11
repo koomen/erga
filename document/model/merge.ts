@@ -798,8 +798,15 @@ function sharedWhole(base: string, current: string, incoming: string): string {
     // The text between the tags around it.
     const lo = next.lastIndexOf(">", h.from - 1) + 1,
       hi = next.indexOf("<", h.from + h.insert.length);
+    // (A change of words in an element whose line, as the change makes it, is not a line of current: the change may be
+    // another element's, read as this one, so it is not taken as shared.)
+    const line = next.slice(
+        next.lastIndexOf("\n", h.from - 1) + 1,
+        (next.indexOf("\n", h.from + h.insert.length) + 1 || next.length + 1) - 1
+      ),
+      own = /[<>]/.test(h.insert + b.slice(h.from, h.to)) || `\n${current}\n`.includes(`\n${line}\n`);
     let near = 0,
-      touched = hi < 0;
+      touched = hi < 0 || !own;
     changesBetween(next, current, false).iterChanges((from, to, _fb, _tb, text) => {
       near += to - from + text.length;
       if (from <= hi && to >= lo) touched = true;
