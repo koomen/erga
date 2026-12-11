@@ -121,9 +121,12 @@ journey("versions in the editor's settings", () => {
   test("errors show in the settings, in plain words: a restore and the older versions that the server does not give", async ({ tab }) => {
     await down(tab, /\/api\/tools\/restore_version/);
     // Restore shows on the row under the pointer, and takes a press only then. On a slow machine the list still moves
-    // after it looked steady: the pointer goes to the row where it is now, until its Restore takes a press.
+    // after it looked steady: the pointer goes to the row where it is now, until its Restore takes a press. The row is
+    // scrolled into the sheet first, as a person would: at the sheet's foot its middle can be the sheet's own edge
+    // (2026-12-11, two gates: the pointer was on #doc-settings, 1 px below the row's part that shows).
     await until(
       async () => {
+        await st.eval(`document.querySelector('#ds-list li[data-n="8"]')?.scrollIntoView({ block: "center" })`);
         const row = await st.rect(`#ds-list li[data-n="8"]`);
         if (row) await tab.page.mouse.move(row.left + 60, row.y);
         return st.eval<boolean>(`getComputedStyle(document.querySelector(${JSON.stringify(restoreOf(8))})).pointerEvents == "auto"`);

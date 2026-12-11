@@ -296,7 +296,7 @@ async function inBrowser(
                 try {
                   const [a, b] = [await context.newPage(), await context.newPage()];
                   for (const p of [a, b]) {
-                    await p.goto(`${run.origin}/documents`, { waitUntil: "domcontentloaded" });
+                    await gotoPage(p, `${run.origin}/documents`);
                     if (run.l.mode == "open" && (await p.locator("a.provider.oidc").count())) {
                       await p.click("a.provider.oidc", { noWaitAfter: true });
                       await until(() => new URL(p.url()).origin == run.issuer);
@@ -323,7 +323,7 @@ async function inBrowser(
                       const u = new URL(a.url());
                       if (u.origin != run.origin || u.pathname != "/oauth2/idpresponse")
                         return fail(`superseded tab ended at ${maskCallbackUrl(a.url())}`);
-                      await a.goto(`${run.origin}/documents`, { waitUntil: "domcontentloaded" });
+                      await gotoPage(a, `${run.origin}/documents`);
                       if (!(await backAt(run, a, "/documents"))) return fail(`superseded tab reload ended at ${maskCallbackUrl(a.url())}`);
                       return pass(
                         "newer tab signed in; superseded ALB nonce callback refused cleanly and /documents opened with session cookie"
