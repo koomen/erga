@@ -154,7 +154,7 @@ export class Directory {
     this.identities = new Identities(sql, this.users);
     this.rules = new AccessRules(sql, this.users);
     this.people = new People(sql, this.users);
-    this.lists = new Lists(sql, this.users, (news) => this.publish(news));
+    this.lists = new Lists(sql, this.users, (news) => this.publish(news), this);
     this.requests = new Requests(sql);
     this.providers = opts.providers ?? [];
     this.sso = this.providers.includes(SSO);

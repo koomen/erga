@@ -178,6 +178,7 @@ export function buildFullStack() {
           created: d.created,
           modified: d.modified ?? d.created,
           role: d.role,
+          held: d.held,
           shared: d.shared,
           pages: d.pages,
         })),

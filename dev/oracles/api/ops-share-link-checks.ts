@@ -19,12 +19,18 @@ const op = (name: string) => OPERATIONS.find((o) => o.name == name)!;
 export async function runShareLinkChecks(): Promise<void> {
   const s = server();
   try {
-    const [ada, bob, cy] = await Promise.all(["ada", "bob", "cy"].map((l) => signIn(s, l)));
+    const [ada, bob, cy, dee] = await Promise.all(["ada", "bob", "cy", "dee"].map((l) => signIn(s, l)));
     const doc = (await s.dir.add({ id: "doclnk11", owner: "ada", title: "Plan", slug: "plan", created: 1000 })).doc;
     await s.platform.docs.create(doc, { "index.html": "<h1>Plan</h1>" }, "index.html", { expires: null });
     const as = (who: { cookie: string }, name: string, args: Record<string, unknown>) => runTool(s, name, args, { cookie: who.cookie });
     const page = async (who: { cookie: string }) => (await s.fetch("/ada/plan", { headers: { Cookie: who.cookie } })).status;
     const link = async () => `${ROOT}/s/#${await s.dir.links.token(doc.id)}`;
+    /** The document's row on someone's list (/documents): none, or with or without their archive of it. */
+    const listed = async (who: { cookie: string }) => {
+      const html = await (await s.fetch("/documents", { headers: { Cookie: who.cookie } })).text();
+      const row = html.split(/<li[ >]/).find((li) => li.includes(`data-live="doc:${doc.id}"`));
+      return row == null ? "no row" : row.includes('data-op="archive_document"') ? "row, archive" : "row";
+    };
 
     // 1. The owner's page makes the link and reads it back; the link is no person in the list.
     const made = await as(ada, "share_document", { document: "plan", login: "/s", role: "viewer" });
@@ -101,6 +107,8 @@ export async function runShareLinkChecks(): Promise<void> {
     assert((await as(cy, "ls", { document: ` /s/#${token} ` })).result?.address == "/ada/plan", "as an address");
     assert((await as(cy, "ls", { document: `/s#${token}` })).result?.address == "/ada/plan", "with no slash");
     same(await s.dir.links.holders(doc.id), ["bob", "cy"], "who holds the link");
+    // Whoever holds it has the document on their list, with no archive of theirs; nobody else has it.
+    same([await listed(bob), await listed(cy), await listed(dee)], ["row", "row", "no row"], "the holders' lists");
     // (A link that is still stored while users may not share by link gives its holder nothing: the switch counts as
     // the database has it, also before the links are deleted with it.)
     const sharingStored = async (on: boolean) => {
@@ -194,6 +202,7 @@ export async function runShareLinkChecks(): Promise<void> {
     // A reset keeps the role the link has, whatever role comes with it (a dialog left open may be behind), and needs none.
     const again = await as(ada, "share_document", { document: "plan", login: "/s", role: "editor", reset_link: true });
     assert(again.result.link == (await link()) && again.result.link != first, "a new link");
+    same([await listed(bob), await listed(cy)], ["no row", "row, archive"], "off bob's list; cy's share by name stays, with its archive");
     assert((await s.dir.role(doc.id, "/s")) == "viewer", "a reset keeps the link's role, whatever role came with it");
     const plain = await as(ada, "share_document", { document: "plan", login: " /S", reset_link: true });
     assert(plain.status == 200 && plain.result.link == (await link()) && plain.result.link != again.result.link, "a reset needs no role");

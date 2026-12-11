@@ -60,6 +60,7 @@ test("the documents list: a chevron only for more than one page, or pages not co
     created: 1,
     modified: 1,
     role: "owner",
+    held: false,
     pages,
   });
   const html = documentsPage(session, [row("aaaaaaaa", "Taxes", 1), row("bbbbbbbb", "Site", 3), row("cccccccc", "Old", null)], 2, null);

@@ -46,8 +46,10 @@ export function docRow(session: Session, d: Listed, now: number, hours: number |
     d.pages == 1
       ? `<span class="twist none" aria-hidden="true"></span>`
       : `<button type="button" class="twist" aria-expanded="false" aria-controls="pages-${esc(d.id)}" aria-label="Pages of ${esc(d.title)}" data-tip="Pages" data-id="${esc(d.id)}" data-base="${esc(addressOf(d))}" data-title="${esc(d.title)}"${d.role == "owner" || d.role == "editor" ? " data-edit" : ""}>${ICON.chevron}</button>`;
-  // Archive (Unarchive on /documents/archived): each person's own, on their permission; the default homepage has none of theirs.
-  // On /documents/scratch, Save in its place (save_document), for the owner. Each takes the row off the list it is on.
+  // Archive (Unarchive on /documents/archived): each person's own, on their permission; the default homepage has none of
+  // theirs, nor a document that is here by its share link alone.
+  // On /documents/scratch, Save in its place (save_document): only the person's own are there. Each takes the row off
+  // the list it is on.
   const [op, tip, icon] =
     view == "scratch"
       ? ["save_document", "Save", ICON.save]
@@ -55,7 +57,7 @@ export function docRow(session: Session, d: Listed, now: number, hours: number |
         ? ["unarchive_document", "Unarchive", ICON.unarchive]
         : ["archive_document", "Archive", ICON.archive];
   const move =
-    d.owner == HOME_OWNER || (view == "scratch" && !mine)
+    d.owner == HOME_OWNER || d.held
       ? ""
       : `<button type="button" class="act move" aria-label="${tip} ${esc(d.title)}" data-tip="${tip}" data-op="${op}" data-id="${esc(d.id)}">${icon}</button>`;
   // The whole row opens the document (the link stretches over it); its buttons sit on top.

@@ -15,6 +15,7 @@ import "./ops-deploys-pub-deep-laws.ts";
 import "./admin-pages-laws.ts";
 import "../data/directory-laws.ts";
 import "../data/share-links-laws.ts";
+import "../data/listed-laws.ts";
 import "../data/who-shares-laws.ts";
 import "../data/people-config-laws.ts";
 import "../data/lists-activity-sites-laws.ts";

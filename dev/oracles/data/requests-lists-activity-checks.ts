@@ -133,9 +133,14 @@ async function checkListsBoundaries(): Promise<void> {
   const sql = memory();
   const published: News[][] = [];
   const dir = new Directory(sql, { admins: ["root"] });
-  const lists = new Lists(sql, dir.users, async (news) => {
-    published.push(news);
-  });
+  const lists = new Lists(
+    sql,
+    dir.users,
+    async (news) => {
+      published.push(news);
+    },
+    dir
+  );
   const root = { login: "root", admin: true };
   const ada = { login: "ada", admin: false };
   await dir.users.add(root, "ada");
@@ -186,14 +191,15 @@ async function checkListsBoundaries(): Promise<void> {
       batch: async () => {},
     },
     dir.users,
-    async () => {}
+    async () => {},
+    dir
   );
   check((await spyLists.list("ada", { ids: ["bad-id"] })).length === 0 && emptyIdsQueries === 0, "empty valid ids skips SQL query");
 
   // Newest splice via modified > 500
   await sql.run("UPDATE documents SET modified = 900 WHERE id = 'home0001'");
   const topHome = await lists.list("root");
-  check(topHome[0]!.id === "home0001", "home with highest modified splices at index 0");
+  check(topHome[0]!.id === "home0001" && topHome[0]!.held === false, "home with highest modified splices at index 0");
 
   // Oldest splice (at < 0 -> appended at end)
   await sql.run("UPDATE documents SET modified = NULL, created = 50 WHERE id = 'home0001'");
