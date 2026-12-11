@@ -15,6 +15,7 @@ import * as Schema from "effect/Schema";
 import { HttpServerResponse } from "effect/http";
 import { addressOf } from "../../document/model/names.ts";
 import { callerAddress } from "../../shared/http.ts";
+import type { Role } from "../../document/model/access.ts";
 import type { LinkHeld } from "../directory/index.ts";
 import { cookieName, cookies } from "../identity/index.ts";
 import { type Platform, whoOf } from "../platform.ts";
@@ -57,11 +58,12 @@ async function held(platform: Platform, request: Request, id: string): Promise<L
 /**
  * Whether this request, from someone who isn't signed in, reads document `id` by its share link: the browser opened
  * the link that is the document's now, and a link opens signed out on this server now. Asked of the database each time.
+ * What it gives is the link's role, which they have once they sign in (`adopt`); signed out they view only. Null: no.
  */
-export async function reads(platform: Platform, request: Request, id: string): Promise<boolean> {
+export async function reads(platform: Platform, request: Request, id: string): Promise<Role | null> {
   const link = await held(platform, request, id);
   const dir = platform.directory;
-  return !!link && (await dir.signedOutLinks({ fresh: true })) && (await dir.links.live(link));
+  return link && (await dir.signedOutLinks({ fresh: true })) ? dir.links.live(link) : null;
 }
 
 /**

@@ -660,7 +660,7 @@ async function once(
       // (After the browsers: Firefox signs Bob out one time, which would end this check's Bob too.)
       check(
         "share-link",
-        "A share link opens the document for Bob at its own address and puts it on his list, and a reset undoes both; signed out, it opens only where the admins let it; shared with everyone, it is on his list once he opens it",
+        "A share link opens the document for Bob at its own address and puts it on his list, and a reset undoes both; signed out, it opens only where the admins let it, and a link to edit offers the sign-in to edit; shared with everyone, it is on his list once he opens it",
         () => checkShareLink(frameDeps)
       ),
       check("share-dialog", "ada's Share dialog makes, copies, resets and ends a document's share link, as the server has it", () =>

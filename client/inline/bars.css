@@ -111,6 +111,10 @@ html.page-dark .erga-bar .erga-account-menu a, :host(.page-dark) .erga-bar .erga
 button.erga-view-button { margin: 0; padding: 0; border: 0; background-color: transparent; font: inherit; cursor: pointer; }
 
 /* You, at the far right of the buttons' bar, apart from the buttons. */
+/* Sign in to edit, or to comment: for a share link's reader who isn't signed in, where the pencil is (server/documents/view.ts). */
+.erga-sign-in-to { margin-left: 6px; padding: 7px 12px; border-radius: 7px; font-weight: 600; white-space: nowrap; color: #fff; background: #3b7cf0; text-decoration: none; }
+.erga-sign-in-to:hover, .erga-sign-in-to:focus-visible { background: #2f6ad8; }
+@media (max-width: 479.98px) { .erga-sign-in-to span { display: none; } }
 .me-slot { display: flex; align-items: center; margin-left: 10px; margin-right: 2px; }
 .me-slot:empty { display: none; }
 

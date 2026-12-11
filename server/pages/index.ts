@@ -28,6 +28,7 @@ export {
   accountMarkup,
   accountOf,
   OWN_ACCOUNT,
+  signInUrl,
   withAccount,
 } from "./account-menu.ts";
 export { type Template, templateById, TEMPLATES } from "./templates.ts";

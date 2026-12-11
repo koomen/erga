@@ -25,6 +25,8 @@ test("share-link is skipped where the server has neither a link nor a share with
     openListsNothing?: boolean;
     unshareKeepsRow?: boolean;
     unshareKeepsBob?: boolean;
+    /** The reader's bar offers no sign-in. */
+    offersNothing?: boolean;
   }) => {
     /** The check's mark: its document, there while it has the switch on. */
     let marked = !!o.marked;
@@ -32,6 +34,8 @@ test("share-link is skipped where the server has neither a link nor a share with
     let signedOut = !!o.signedOut;
     let made = 0;
     let link: string | null = null;
+    /** The link's role. */
+    let role = "";
     let holds = false;
     /** Whether the document has a row on Bob's list. */
     let row = false;
@@ -57,6 +61,8 @@ test("share-link is skipped where the server has neither a link nor a share with
     const anon = {
       url: () => reader.at,
       innerText: async () => (reader.at.startsWith(`${origin}/s/`) ? "Sign in to open this document." : ""),
+      $: async () =>
+        role == "editor" && anonReads() && reader.at == doc && !o.offersNothing ? { textContent: async () => "Sign in to edit" } : null,
     };
     const world = {
       get signedOut() {
@@ -100,6 +106,7 @@ test("share-link is skipped where the server has neither a link nor a share with
           return { signedOutLinks: signedOut };
         }
         if (args.role == "none") return ((link = null), (holds = row = false), {});
+        role = String(args.role);
         if (!link || args.reset_link) {
           link = `${origin}/s/#${`token${++made}`.padEnd(43, "x")}`;
           holds &&= !!o.resetKeepsBob;
@@ -150,13 +157,14 @@ test("share-link is skipped where the server has neither a link nor a share with
   const good = world({});
   expect(await checkShareLink(good.deps)).toEqual({
     ok: true,
-    note: `Bob opened it, had it on his list, and was out and off it 0 s after the reset; signed out, the link asked for a sign-in; with signed-out reading on for this check, the link opened it until the reset; ${everyone}`,
+    note: `Bob opened it, had it on his list, and was out and off it 0 s after the reset; signed out, the link asked for a sign-in; with signed-out reading on for this check, the link opened it until the reset, and as a link to edit it offered the sign-in to edit; ${everyone}`,
   });
   expect(good.calls).toEqual([
     "people",
     "share_document:viewer",
     "mark",
     "signed_out:true",
+    "share_document:editor",
     "share_document:viewer:reset",
     "share_document:*:viewer",
     "share_document:*:none",
@@ -199,7 +207,13 @@ test("share-link is skipped where the server has neither a link nor a share with
   const on = world({ signedOut: true });
   expect(await checkShareLink(on.deps)).toEqual({
     ok: true,
-    note: `Bob opened it, had it on his list, and was out and off it 0 s after the reset; signed out, the link opened it until the reset; ${everyone}`,
+    note: `Bob opened it, had it on his list, and was out and off it 0 s after the reset; signed out, the link opened it until the reset, and as a link to edit it offered the sign-in to edit; ${everyone}`,
+  });
+
+  // A link to edit whose reader is offered no sign-in fails.
+  expect(await checkShareLink(world({ signedOut: true, offersNothing: true }).deps)).toMatchObject({
+    ok: false,
+    note: `signed out, by a link to edit, the bar offered no sign-in: ${doc} ["…"]`,
   });
 
   // Shared with everyone: on his list only once he opens it, and off without the share. Where anyone may sign in

@@ -127,6 +127,14 @@ async function check(c: FrameCheckDeps, tokens: string[], turned: { on: boolean 
       await c.gotoPage(anon, link);
       if (!(await c.docFrame(anon, d.marker)) || new URL(anon.url()).pathname != d.address)
         return fail(`signed out, the link did not show the document at its address: ${await c.describeFrames(anon)}`);
+      // While it is a link to edit, the reader's bar offers the sign-in for that.
+      await c.tool("share_document", { document: d.id, login: "/s", role: "editor" });
+      await c.gotoPage(anon, c.origin + d.address);
+      const offer = await c.until(async () => (await (await anon.$(".erga-sign-in-to"))?.textContent()) || null);
+      if (offer != "Sign in to edit")
+        return fail(
+          `signed out, by a link to edit, the bar offered ${offer ? `"${offer}"` : "no sign-in"}: ${await c.describeFrames(anon)}`
+        );
 
       const next = await share(true);
       if (!next || next == link) return fail("reset_link made no new link");
@@ -141,7 +149,7 @@ async function check(c: FrameCheckDeps, tokens: string[], turned: { on: boolean 
       if (!said) return fail(`the old link's page did not say that it doesn't work: ${await c.describeFrames(page)}`);
       if (await opens()) return fail("someone who is not signed in still reads the document after its link was reset");
       const first = was ? "" : "the link asked for a sign-in; with signed-out reading on for this check, ";
-      return `Bob opened it, had it on his list, and was out and off it ${took} s after the reset; signed out, ${first}the link opened it until the reset`;
+      return `Bob opened it, had it on his list, and was out and off it ${took} s after the reset; signed out, ${first}the link opened it until the reset, and as a link to edit it offered the sign-in to edit`;
     };
     /** Everyone's part: on Bob's list once he opens it at its address, off when the share goes. */
     const byEveryone = async (): Promise<FrameCheckOk | string> => {

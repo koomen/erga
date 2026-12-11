@@ -13,6 +13,12 @@
 //   with no document is there only between the two statements of a delete; no test makes that moment.
 // - mayTry, the sweep's `|| now - t.since >= 60_000` taken out: a count whose minute is over refuses nobody (`tried`
 //   starts it again), so keeping it costs memory only.
+// - reads, `{ fresh: true }` as `{ fresh: false }`: a switch changed in this isolate is remembered at once, so only a
+//   change in another isolate, in the seconds a copy is kept, tells them apart; the tests' server is one isolate.
+// - Links.live, `r?.role ?? null` as `r?.role`: no row gives undefined for null, and each caller asks only whether it
+//   is a role that may do something; neither is.
+// - render (view.ts), the pencil taken from someone signed in who may edit: nobody here reads the page signed in; the
+//   journeys press that pencil (tests/e2e).
 
 import { Arbitrary, Schema } from "effect";
 import { Directory } from "../../../server/directory/directory.ts";
@@ -35,7 +41,7 @@ const Op = Schema.Union([
   Schema.Struct({
     t: Schema.Literal("link"),
     id: Schema.Literals(IDS),
-    role: Schema.NullOr(Schema.Literals(["editor", "viewer"])),
+    role: Schema.NullOr(Schema.Literals(["editor", "commenter", "viewer"])),
     reset: Schema.Boolean,
   }),
   // The owner's share with everyone who can sign in to this server ("*"): it opens nothing with no sign-in.
@@ -63,6 +69,9 @@ function model(plan: History): { steps: unknown[]; reached: Set<string> } {
   let sharing = true,
     signedOut = false;
   const links = new Map<string, number>();
+  /** Each link's role now, and the role it had when a browser opened it. */
+  const roles = new Map<string, string>();
+  const opened = new Map<string, string>();
   const made: { id: string; n: number }[] = [];
   const everyone = new Set<string>();
   const holders = new Map<string, Set<string>>(IDS.map((id) => [id, new Set()]));
@@ -74,6 +83,7 @@ function model(plan: History): { steps: unknown[]; reached: Set<string> } {
   const ended = new Set<string>();
   const drop = (id: string) => {
     links.delete(id);
+    roles.delete(id);
     holders.get(id)!.clear();
   };
   const held = () => IDS.map((id) => [...holders.get(id)!].sort().join());
@@ -87,6 +97,7 @@ function model(plan: History): { steps: unknown[]; reached: Set<string> } {
         links.set(op.id, made.length);
         made.push({ id: op.id, n: made.length });
       }
+      if (ok && op.role) roles.set(op.id, op.role);
       steps.push({ ok, link: links.get(op.id) ?? null });
     } else if (op.t == "everyone") {
       // (No link: made whatever the switches say, on this server where not everyone may sign in.)
@@ -113,6 +124,7 @@ function model(plan: History): { steps: unknown[]; reached: Set<string> } {
       const live = !!m && links.get(m.id) == m.n;
       const ok = live && sharing && signedOut;
       if (ok) jar!.set(m.id, m.n);
+      if (ok) opened.set(op.browser + m.id, roles.get(m.id)!);
       if (live && !ok) reached.add("a-link-opens-nothing-while-the-switch-is-off");
       if (m && !live) reached.add("an-old-link-opens-nothing");
       steps.push({ status: ok ? 200 : 401, at: ok ? `/alice/${SLUG[m.id]}` : null, cookies: jar!.size });
@@ -137,8 +149,15 @@ function model(plan: History): { steps: unknown[]; reached: Set<string> } {
           if ([...jars.values()].some((j) => j.get(op.id) === links.get(op.id))) reached.add("anothers-reading-opens-nothing");
         }
       }
+      // The page offers the sign-in with what it gives: the link's role as it is now, where that is more than reading.
+      const role = link ? roles.get(op.id)! : null;
+      const gives = role == "editor" ? "edit" : role == "commenter" ? "comment" : null;
+      if (link && op.what == "page") {
+        reached.add(gives ? "the-page-says-what-signing-in-gives" : "a-link-to-view-offers-no-more");
+        if (role != opened.get(op.browser + op.id)) reached.add("a-changed-role-shows-at-the-next-page");
+      }
       // (A link's reader gets no token of the Document LLM API.)
-      steps.push({ ok: link, ...(op.what == "page" ? { llm: false } : {}) });
+      steps.push({ ok: link, ...(op.what == "page" ? { llm: false, gives } : {}) });
     } else {
       for (const [id, n] of jar!) {
         if (n !== "other" && links.get(id) === n && sharing) {
@@ -232,7 +251,11 @@ async function world() {
       });
       jar.take(r);
       const text = await r.text();
-      return { ok: r.status == 200, status: r.status, llm: text.includes('name="erga-llm-token"'), text };
+      // What the page offers the sign-in for (it comes back to this address), if it does.
+      const offer = new RegExp(
+        `<a class="erga-sign-in-to" href="/auth/sign-in\\?next=${encodeURIComponent(`/alice/${SLUG[id]}`)}">Sign in<span> to (edit|comment)</span></a>`
+      ).exec(text);
+      return { ok: r.status == 200, status: r.status, llm: text.includes('name="erga-llm-token"'), gives: offer?.[1] ?? null, text };
     },
   };
 }
@@ -243,7 +266,7 @@ defineOracle<History, History, ReturnType<typeof model>>({
   law: {
     id: LAW,
     statement:
-      "With no sign-in, a browser reads a document's page and files exactly while the browser opened the share link that is the document's now and the admins let users share by link and let a link open signed out. A reset, a link turned off, and either switch end it at the next request; a cookie reads no other document; one browser's reading opens nothing for another; and the first page after a sign-in makes the account a holder of each link still there, and takes every such cookie.",
+      "With no sign-in, a browser reads a document's page and files exactly while the browser opened the share link that is the document's now and the admins let users share by link and let a link open signed out. A reset, a link turned off, and either switch end it at the next request; a cookie reads no other document; one browser's reading opens nothing for another; and the first page after a sign-in makes the account a holder of each link still there, and takes every such cookie. The reader's page offers the sign-in with what it gives, the link's role as it is now, and only where that is more than reading.",
     authority: "server/documents/link-reader.ts & server/documents/view.ts & server/documents/pages-origin.ts",
   },
   arbitrary: Arbitrary.schema(History),
@@ -359,6 +382,29 @@ defineOracle<History, History, ReturnType<typeof model>>({
           ],
         }),
       },
+      {
+        name: "the-readers-page-offers-what-signing-in-gives-as-the-link-is-now",
+        enters: ["the-page-says-what-signing-in-gives", "a-link-to-view-offers-no-more", "a-changed-role-shows-at-the-next-page"],
+        build: () => ({
+          ops: [
+            { t: "switch", which: "signedOut", on: true },
+            { t: "link", id: "docrd001", role: "editor", reset: false },
+            { t: "link", id: "docrd002", role: "viewer", reset: false },
+            { t: "open", browser: "b1", link: 0 },
+            { t: "open", browser: "b1", link: 1 },
+            { t: "read", browser: "b1", id: "docrd001", what: "page" },
+            { t: "read", browser: "b1", id: "docrd002", what: "page" },
+            // The owner changes the link's role under the reader: the next page says the new one.
+            { t: "link", id: "docrd001", role: "commenter", reset: false },
+            { t: "read", browser: "b1", id: "docrd001", what: "page" },
+            { t: "link", id: "docrd001", role: "viewer", reset: false },
+            { t: "read", browser: "b1", id: "docrd001", what: "page" },
+            { t: "link", id: "docrd002", role: "editor", reset: false },
+            { t: "read", browser: "b1", id: "docrd002", what: "page" },
+            { t: "read", browser: "b2", id: "docrd002", what: "page" },
+          ],
+        }),
+      },
     ],
   },
   states: [
@@ -377,6 +423,9 @@ defineOracle<History, History, ReturnType<typeof model>>({
     "not-while-sharing-is-off",
     "sign-in-makes-a-holder",
     "sign-in-with-a-stale-cookie-holds-nothing",
+    "the-page-says-what-signing-in-gives",
+    "a-link-to-view-offers-no-more",
+    "a-changed-role-shows-at-the-next-page",
   ],
   reached: (plan) => model(plan).reached,
   model: (plan) => model(plan),
@@ -426,7 +475,7 @@ defineOracle<History, History, ReturnType<typeof model>>({
               observe(`step:${i}`, { cookies: jar!.links.length });
             } else if (o.t == "read") {
               const a = await w.read(jar!, o.id, o.what);
-              observe(`step:${i}`, { ok: a.ok, ...(o.what == "page" ? { llm: a.llm } : {}) });
+              observe(`step:${i}`, { ok: a.ok, ...(o.what == "page" ? { llm: a.llm, gives: a.gives } : {}) });
             } else {
               const me = await signIn(s, o.who);
               jar!.take(await s.fetch("/documents", { headers: { Cookie: jar!.header(me.cookie) } }));
@@ -482,6 +531,24 @@ defineOracle<History, History, ReturnType<typeof model>>({
       law: LAW,
       history: "a-reset-a-link-turned-off-and-each-switch-end-it-at-the-next-request",
       corrupt: (trace) => trace.map((o) => (o.checkpoint == "step:13" ? { ...o, value: { ok: true, llm: false } } : o)),
+    },
+    {
+      name: "rejects-a-page-that-offers-editing-on-a-link-to-view",
+      law: LAW,
+      history: "the-readers-page-offers-what-signing-in-gives-as-the-link-is-now",
+      corrupt: (trace) => trace.map((o) => (o.checkpoint == "step:6" ? { ...o, value: { ok: true, llm: false, gives: "edit" } } : o)),
+    },
+    {
+      name: "rejects-a-page-that-offers-the-role-the-link-had",
+      law: LAW,
+      history: "the-readers-page-offers-what-signing-in-gives-as-the-link-is-now",
+      corrupt: (trace) => trace.map((o) => (o.checkpoint == "step:8" ? { ...o, value: { ok: true, llm: false, gives: "edit" } } : o)),
+    },
+    {
+      name: "rejects-a-page-that-offers-nothing-on-a-link-to-edit",
+      law: LAW,
+      history: "the-readers-page-offers-what-signing-in-gives-as-the-link-is-now",
+      corrupt: (trace) => trace.map((o) => (o.checkpoint == "step:5" ? { ...o, value: { ok: true, llm: false, gives: null } } : o)),
     },
     {
       name: "rejects-a-holder-by-a-stale-cookie",
