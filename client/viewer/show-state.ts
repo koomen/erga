@@ -9,7 +9,8 @@
 //   any --nav--> shown (the frame loaded the page fresh)
 //
 // An answer to an ask reloads the frame only if no reload since has shown a later ask's version, and the frame has
-// not moved to another page: a late answer to an older ask never takes the frame back to the older version.
+// not moved to another page: a late answer to an older ask never takes the frame back to the older version. One that
+// comes while the editor is open leaves the version not shown (behind), to load as the editor closes.
 
 import { diffDigests, scopeViewPaths } from "../../shared/browser/live-scope";
 
@@ -106,7 +107,9 @@ export function showStep(s: ShowState, e: ShowEvent): Next {
   if (e.type == "nav") return { state: { ...s, at: "shown", nav: s.nav + 1, changed: [], by: "", shown: s.wanted }, effects: [] };
   if (e.type == "show") return show(s, e.env, []);
   if (e.type == "answer") {
-    if (!e.reload || e.env.editing || e.nav != s.nav || e.n <= s.fresh) return { state: s, effects: [] };
+    if (!e.reload || e.nav != s.nav || e.n <= s.fresh) return { state: s, effects: [] };
+    // (Not while the editor is open: what changed is then not known, and the frame reloads as the editor closes.)
+    if (e.env.editing) return { state: { ...s, at: "behind", changed: null, fresh: s.asked }, effects: [] };
     return { state: { ...s, last: e.env.now, fresh: s.asked }, effects: [{ do: "reload", ver: s.shown, by: e.by }] };
   }
   const full = !Array.isArray(e.paths) && e.digests && typeof e.digests == "object" ? (e.digests as Record<string, string>) : null;
@@ -132,7 +135,7 @@ export function showStep(s: ShowState, e: ShowEvent): Next {
 
 /** Shows the version wanted, if it changes this page: now, or once the last reload is RELOAD_GAP_MS old. */
 function show(f: Fields, env: ShowEnv, effects: ShowEffect[]): Next {
-  if (f.wanted == f.shown) return { state: { ...f, at: "shown" }, effects };
+  if (f.wanted == f.shown && f.changed?.length === 0) return { state: { ...f, at: "shown" }, effects };
   if (env.hidden || env.editing) return { state: { ...f, at: "behind" }, effects };
   const scoped = scopeViewPaths(env.page, f.changed ? [...f.changed] : null);
   const done = { ...f, shown: f.wanted, changed: [], by: "" };

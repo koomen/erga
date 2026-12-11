@@ -26,7 +26,7 @@ import {
   writeSyncStep1,
   writeUpdate,
 } from "../../../contracts/room/yjs.ts";
-import { assets, files, roomInfo } from "../../../document/model/content.ts";
+import { assets, files, isTextPath, roomInfo } from "../../../document/model/content.ts";
 import { isText } from "../../../document/store/blobs.ts";
 
 /** Yields `turns` macrotask turns (zero fixed timer pauses). */
@@ -277,6 +277,8 @@ export class VirtualYjsRoom {
   readonly httpLog: { method: string; path: string; status: number }[] = [];
   startStatus = 200;
   uploadStatus = 200;
+  /** A document with no blob store (one on disk) keeps a text of any size as text (uploads.ts, `!blobs ||`). */
+  blobs = true;
   deleteStatus = 200;
   autoOpen = true;
 
@@ -403,7 +405,7 @@ export class VirtualYjsRoom {
                 : new Uint8Array();
         // As Erga decides a file's kind as it arrives (document/api/uploads.ts, addBytes): a text in the room, else a
         // blob that takes the text's place (room.ts, putBlob).
-        if (isText(rel, bytes)) {
+        if (isText(rel, bytes) || (!this.blobs && isTextPath(rel))) {
           this.binaryFiles.delete(rel);
           this.doc.transact(() => assets(this.doc).delete(rel), "server");
           this.setText(rel, new TextDecoder().decode(bytes));

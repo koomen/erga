@@ -139,6 +139,16 @@ defineOracle({
         },
       },
       {
+        // A script's change is asked about; the editor opens; the frame says "reload". The frame loads the version as
+        // the editor closes (a random seed of the gate's, 2026-12-11: the answer was dropped, and the frame kept the
+        // old script).
+        name: "reload-answered-while-editing",
+        enters: ["script-reload"],
+        history: {
+          steps: [{ k: "change", files: ["app.js"], says: "paths" }, { k: "edit" }, { k: "answer", i: 0, silent: false }],
+        },
+      },
+      {
         name: "edit-nav-and-silence",
         enters: ["silent-reload", "nav-ignored"],
         history: {
