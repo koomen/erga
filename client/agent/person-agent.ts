@@ -870,7 +870,7 @@ const loader = createAgentLoader({
           },
           open: openServiceWindow,
         },
-        a.service!.emails
+        a.service!
       );
     }
     renderServicePicker();

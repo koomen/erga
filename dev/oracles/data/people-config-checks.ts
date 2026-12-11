@@ -385,6 +385,38 @@ export async function checkSettingsBoundaries(): Promise<string | null> {
   await expectError(failures, () => SETTINGS.agent_service_name.parse(123), ConfigError, "agent_service_name non-string");
   await expectError(failures, () => SETTINGS.agent_service_name.parse("a".repeat(61)), ConfigError, "agent_service_name too long");
 
+  // The connect address is a page of a site, on https (or this machine): the pane sends the person's browser to it.
+  assert(
+    failures,
+    SETTINGS.agent_service_connect.parse(null) === "" &&
+      SETTINGS.agent_service_connect.parse("") === "" &&
+      SETTINGS.agent_service_connect.parse(" https://agents.example.com/connect/erga ") === "https://agents.example.com/connect/erga" &&
+      SETTINGS.agent_service_connect.parse("http://localhost:4792/connect") === "http://localhost:4792/connect" &&
+      SETTINGS.agent_service_connect.parse("http://127.0.0.1:4792/connect") === "http://127.0.0.1:4792/connect",
+    "agent_service_connect valid"
+  );
+  await expectError(failures, () => SETTINGS.agent_service_connect.parse(123), ConfigError, "agent_service_connect non-string");
+  for (const bad of [
+    "javascript:alert(1)",
+    "http://agents.example.com/connect",
+    "/connect/erga",
+    "https://user@agents.example.com/connect",
+    "https://user:pw@agents.example.com/connect",
+    "https://:pw@agents.example.com/connect",
+    `https://agents.example.com/${"c".repeat(280)}`,
+  ])
+    await expectError(
+      failures,
+      () => SETTINGS.agent_service_connect.parse(bad),
+      ConfigError,
+      `agent_service_connect refuses ${bad.slice(0, 40)}`
+    );
+  assert(
+    failures,
+    SETTINGS.agent_service_connect.parse(`https://agents.example.com/${"c".repeat(273)}`).length == 300,
+    "agent_service_connect takes 300 characters"
+  );
+
   assert(
     failures,
     SETTINGS.agent_service_logo.parse(null) === "" &&

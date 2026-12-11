@@ -91,17 +91,32 @@ export function asPerson(id: AgentServiceIdentity, emails: readonly string[], na
   return { ok: false, reason: `${name} is signed in as someone else`, signInUrl: page, other: id.user };
 }
 
+/**
+ * First Connect gives access: with the admin's connect address (the service's page that signs a person in and gives
+ * the service its access to their documents here), a person who is not signed in goes to it, not to the service's
+ * plain sign-in page: one window for both.
+ */
+export const viaConnect = (id: AgentServiceIdentity, connect: string): AgentServiceIdentity =>
+  id.ok || id.unreachable || !connect ? id : { ...id, signInUrl: connect };
+
 /** The Connect card's id in the pane's log: its button's answer is the person's press (service-panel.ts, connect). */
 export const CONNECT_CARD = "service-connect";
 
-/** The card a person who is not signed in at the service sees, in place of a conversation: one button. */
-export const connectCard = (name: string): LogItem => ({
+/**
+ * The card a person who is not signed in at the service sees, in place of a conversation: one button. `access`: its
+ * window also gives the service its access (viaConnect), and the card says so: the press is the person's consent.
+ */
+export const connectCard = (name: string, access: boolean): LogItem => ({
   kind: "tool",
   id: CONNECT_CARD,
   name: "connect",
   path: null,
   status: "asking",
-  detail: `To use ${name} here, connect it once.\nA window opens for you to sign in. Then ${name} works in your documents as you.`,
+  detail: `To use ${name} here, connect it once.\nA window opens for you to sign in. ${
+    access
+      ? `This also lets ${name} read and edit your documents as you, until you end it in Settings.`
+      : `Then ${name} works in your documents as you.`
+  }`,
   choices: [{ id: "connect", label: `Connect ${name}`, kind: "allow" }],
 });
 
@@ -118,17 +133,21 @@ export const switchCard = (name: string, theirs: string, mine: string): LogItem 
 
 type ToolItem = Extract<LogItem, { kind: "tool" }>;
 
-/** The card of a connection that a run asked for: what, "Not now" and "Connect". Its id is its address. */
-export const connectionCard = (name: string, c: AgentServiceConnection): ToolItem => ({
+/**
+ * The card of a connection that a run asked for: what, "Not now" and "Connect". Its id is its address. At the
+ * `connect` address the connection is the service's access to the person's documents here, which it had or was
+ * to have from the first Connect: "Reconnect".
+ */
+export const connectionCard = (name: string, c: AgentServiceConnection, connect: string): ToolItem => ({
   kind: "tool",
   id: `connect:${c.url}`,
   name: "connect",
   path: null,
   status: "asking",
-  detail: `${name} asks to connect:\n${c.what}`,
+  detail: c.url == connect ? `${name} has no access to your documents now.` : `${name} asks to connect:\n${c.what}`,
   choices: [
     { id: "later", label: "Not now", kind: "deny" },
-    { id: "connect", label: "Connect", kind: "allow" },
+    { id: "connect", label: c.url == connect ? "Reconnect" : "Connect", kind: "allow" },
   ],
 });
 

@@ -24,6 +24,7 @@ import { isModelChoice, MODELS, MODELS_OFF_AT_FIRST } from "../../shared/models.
 import {
   AGENT_SERVICE_KINDS,
   EMBEDDED_AGENT_MODES,
+  validAgentServiceConnect,
   validAgentServiceLogo,
   validAgentServiceName,
   validAgentServiceUrl,
@@ -317,6 +318,21 @@ export const SETTINGS = {
       if (v === null) return "";
       if (typeof v != "string") throw new ConfigError({ message: "must be a string" });
       const r = validAgentServiceUrl(v);
+      if ("problem" in r) throw new ConfigError({ message: r.problem });
+      return r.value;
+    },
+  }),
+  agent_service_connect: setting<string>({
+    label: "Agent service: connect address",
+    description:
+      "The service's page that signs a person in and gives the service its access to their documents here. The pane's Connect button opens it; with none, it opens the service's sign-in page.",
+    values: 'An https:// address of a page at the service\'s own address, or "" for none.',
+    placeholder: "https://agents.example.com/connect",
+    default: "",
+    parse: (v) => {
+      if (v === null) return "";
+      if (typeof v != "string") throw new ConfigError({ message: "must be a string" });
+      const r = validAgentServiceConnect(v);
       if ("problem" in r) throw new ConfigError({ message: r.problem });
       return r.value;
     },

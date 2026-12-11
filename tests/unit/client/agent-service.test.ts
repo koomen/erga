@@ -297,7 +297,7 @@ describe("servicePanel adapter-agnostic controller", () => {
         activeRun: (runId) => (seen.activeRun = runId),
         open: () => null,
       },
-      []
+      { emails: [], connect: "" }
     );
 
     // 1. Unauthenticated surfaces sign-in URL.
@@ -392,7 +392,7 @@ describe("an agent service that can't be reached", () => {
           activeRun: () => {},
           open: () => null,
         },
-        []
+        { emails: [], connect: "" }
       );
       await panel.load();
       expect(offs.at(-1)).toEqual({ reason: "Couldn't reach Team Agent", signIn: undefined, retry: true });
@@ -502,11 +502,11 @@ describe("the Connect card and its sign-in window", () => {
           return win;
         },
       },
-      [],
+      { emails: [], connect: "" },
       1
     );
     await panel.load();
-    expect(items).toEqual([connectCard("Team Agent")]);
+    expect(items).toEqual([connectCard("Team Agent", false)]);
     expect(items[0]).toMatchObject({ id: CONNECT_CARD, status: "asking", choices: [{ label: "Connect Team Agent" }] });
     expect(off).toBe(signedOut.reason);
 
@@ -515,7 +515,7 @@ describe("the Connect card and its sign-in window", () => {
     expect(opened).toEqual([signedOut.signInUrl]);
     win.closed = true;
     expect(await first).toBe("");
-    expect(items).toEqual([connectCard("Team Agent")]);
+    expect(items).toEqual([connectCard("Team Agent", false)]);
 
     // They sign in in the window, after the panel asked twice in vain: it closes the window and shows their conversation.
     signsInAt = asked + 3;
@@ -685,13 +685,13 @@ describe("connection cards: a run that needs a connection", () => {
           return win;
         },
       },
-      [],
+      { emails: [], connect: "" },
       1
     );
     // The thread's history ends on a connection: its card, after the answer.
     thread = { ...thread, connections: [google] };
     await panel.load();
-    const card = connectionCard("Team Agent", google);
+    const card = connectionCard("Team Agent", google, "");
     expect(card).toMatchObject({
       status: "asking",
       detail: "Team Agent asks to connect:\nGoogle",
@@ -731,7 +731,7 @@ describe("connection cards: a run that needs a connection", () => {
 
     // A run's own request shows its card as the run ends; Not now makes it a line, and opens nothing.
     expect(await panel.send("Open the team's notes", null, "m1")).toBeNull();
-    const second = connectionCard("Team Agent", docs);
+    const second = connectionCard("Team Agent", docs, "");
     const { kind: _, ...shown } = second;
     expect(applied).toContainEqual({ t: "tool", ...shown });
     expect(await panel.answer(second.id, false)).toBeNull();
@@ -827,7 +827,7 @@ describe("one person on both sides", () => {
           return win;
         },
       },
-      MINE,
+      { emails: MINE, connect: "" },
       1
     );
     await panel.load();
@@ -894,11 +894,11 @@ describe("one person on both sides", () => {
         activeRun: () => {},
         open: () => win,
       },
-      MINE,
+      { emails: MINE, connect: "" },
       1
     );
     await panel.load();
-    expect(items).toEqual([connectCard("Team Agent")]);
+    expect(items).toEqual([connectCard("Team Agent", false)]);
     // While the window is open and the service says Carol: not connected, the window not closed, nothing read.
     expect(await panel.answer(CONNECT_CARD, true)).toBe("");
     expect(during.slice(0, 2)).toEqual([

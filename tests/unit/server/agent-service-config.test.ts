@@ -31,7 +31,7 @@ test("GET /api/agent defaults to builtin, refuses missing URL in service mode, a
   const minimal = (await (await s.fetch("http://127.0.0.1/api/agent")).json()) as Record<string, unknown>;
   expect(minimal).toEqual({
     enabled: true,
-    service: { kind: "quartermaster", url: "https://agents.example.com", name: "Agent service", emails: [] },
+    service: { kind: "quartermaster", url: "https://agents.example.com", name: "Agent service", emails: [], connect: "" },
   });
 
   // The person's verified addresses go with it: the pane compares them with the account the service knows.
@@ -52,9 +52,26 @@ test("GET /api/agent defaults to builtin, refuses missing URL in service mode, a
   const full = (await (await s.fetch("http://127.0.0.1/api/agent")).json()) as Record<string, unknown>;
   expect(full).toEqual({
     enabled: true,
-    service: { kind: "quartermaster", url: "https://agents.example.com", name: "Team Quartermaster", emails: ["tester@example.com"] },
+    service: {
+      kind: "quartermaster",
+      url: "https://agents.example.com",
+      name: "Team Quartermaster",
+      emails: ["tester@example.com"],
+      connect: "",
+    },
     logo: "data:image/svg+xml,<svg/>",
   });
+
+  // The connect address (the service's page that signs a person in and gives the service its access here) goes to
+  // the pane only when it is a page of the service; an address that is no https page is refused.
+  const connectOf = async () =>
+    ((await (await s.fetch("http://127.0.0.1/api/agent")).json()) as { service: { connect: string } }).service.connect;
+  await s.dir.config.set(ADMIN, "agent_service_connect", "https://agents.example.com/keychain/erga");
+  expect(await connectOf()).toBe("https://agents.example.com/keychain/erga");
+  await s.dir.config.set(ADMIN, "agent_service_connect", "https://elsewhere.example.com/keychain/erga");
+  expect(await connectOf()).toBe("");
+  expect(s.dir.config.set(ADMIN, "agent_service_connect", "javascript:alert(1)")).rejects.toThrow();
+  await s.dir.config.set(ADMIN, "agent_service_connect", "");
 
   // /admin/agents and live row endpoints render the sidebar agent settings cleanly.
   const pageHtml = await (await s.fetch("http://127.0.0.1/admin/agents")).text();
@@ -84,7 +101,7 @@ test("deploy-locked embedded agent settings (SERVER_CONFIG) win over DB changes 
   const state = (await (await s.fetch("http://127.0.0.1/api/agent")).json()) as Record<string, unknown>;
   expect(state).toEqual({
     enabled: true,
-    service: { kind: "quartermaster", url: "https://locked-agents.example.com", name: "Locked Agent", emails: [] },
+    service: { kind: "quartermaster", url: "https://locked-agents.example.com", name: "Locked Agent", emails: [], connect: "" },
     logo: "https://locked-agents.example.com/logo.svg",
   });
 
