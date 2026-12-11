@@ -20,6 +20,7 @@ import {
 const jsonRes = (body: unknown) => new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
 const RELOADS_AT = "erga:live:reloads";
 const GONE = "/api/gone";
+const SILENT = "/api/silent";
 const REFUSES = "/api/refuses";
 /** The page learns that its code is stale this long after it loaded. */
 const STALE_AT = 5000;
@@ -48,13 +49,15 @@ const withPage = <T>(
       fetchImpl: async (input) =>
         String(input) == GONE
           ? new Response("", { status: 502 })
-          : String(input) == REFUSES
-            ? new Response("", { status: 404 })
-            : jsonRes({
-                version: "v1",
-                wire: (opts.wire ?? "another") == "same" ? WIRE : WIRE + 1,
-                files: { "main.js": `/_erga/main-${opts.build()}.js` },
-              }),
+          : String(input) == SILENT
+            ? Promise.reject(new TypeError("Failed to fetch"))
+            : String(input) == REFUSES
+              ? new Response("", { status: 404 })
+              : jsonRes({
+                  version: "v1",
+                  wire: (opts.wire ?? "another") == "same" ? WIRE : WIRE + 1,
+                  files: { "main.js": `/_erga/main-${opts.build()}.js` },
+                }),
     },
     async (env) => {
       const script = env.doc.createElement("script");
@@ -85,9 +88,10 @@ export const MomentSchema = Schema.Struct({
   /**
    * Why the page asked the server: the tab shown again; a request of the page failed as a server gone for a moment
    * fails (no answer, a 5xx: a deploy's restart); or an API refused the page's call (400, 404: its code can't talk to the
-   * server); or one of the editor's files didn't load (its code can't run).
+   * server); or a request of the page's had no answer (offline, or a server gone); or one of the editor's files didn't
+   * load (its code can't run).
    */
-  ask: Schema.Literals(["shown", "a request failed", "the server refused a request", "a file didn't load"]),
+  ask: Schema.Literals(["shown", "a request failed", "the server refused a request", "no answer", "a file didn't load"]),
   /** How long the person did nothing before the page learned it is stale (from the page's load): away at 10 minutes. */
   quiet: Schema.Literals(["a moment", "9.5 minutes", "10 minutes"]),
   /** The person leaves the tab 20 s after the page learned it is stale. */
@@ -182,7 +186,9 @@ export function momentModel(h: Moment) {
       if (d.what == "let go") held = false;
       if (!["pointerup", "pointercancel", "blur", "compositionstart", "hold", "let go"].includes(d.what)) active = d.at;
     }
-    return !hiddenAt(t) && (composing || pressed || held || t - active < 2500);
+    // (A timer that ends as the tab is hidden ends first: the page hears the hide after it, as it hears what the person
+    // does at that moment.)
+    return !(h.hidden || (h.hides && t > HIDE_AT)) && (composing || pressed || held || t - active < 2500);
   };
   let flushes = 0;
   let reloadAt: number | null = null;
@@ -289,7 +295,8 @@ export async function momentDrive(h: Moment): Promise<ReturnType<typeof momentMo
     // (As the page meets it: its own request answered, a script that says a file didn't load.)
     if (h.ask == "shown") api.check(h.ask);
     else if (h.ask == "a file didn't load") api.missed("a chunk didn't load", "https://pages.example.com/_erga/chunk-11111111.js");
-    else await (env.win.fetch as typeof fetch)(h.ask == "a request failed" ? GONE : REFUSES);
+    else
+      await (env.win.fetch as typeof fetch)(h.ask == "a request failed" ? GONE : h.ask == "no answer" ? SILENT : REFUSES).catch(() => null);
     await env.flushMicrotasks(20);
     await env.advance(0);
     await env.flushMicrotasks(20);
@@ -794,6 +801,7 @@ export const momentFixed = named<Moment>("moment", [
   ["a-refused-request-goes-while-shown", WAITS, moment([], { wire: "same", ask: "the server refused a request" })],
   // (A deploy's restart: a request with no answer, or a 5xx, while the person is here. The release still waits.)
   ["a-server-gone-for-a-moment-waits-while-shown", HELD, moment([], { wire: "same", ask: "a request failed" })],
+  ["a-request-with-no-answer-waits-while-shown", HELD, moment([], { wire: "same", ask: "no answer" })],
   ["a-file-that-didnt-load-goes-while-shown", WAITS, moment([], { wire: "same", ask: "a file didn't load" })],
   ["a-release-the-code-can-work-with-goes-in-a-hidden-tab", WAITS, moment([at(-1000, "keydown")], { wire: "same", hidden: true })],
   ["waits-for-the-typing-to-end", WAITS, moment([at(-1000, "keydown")])],
