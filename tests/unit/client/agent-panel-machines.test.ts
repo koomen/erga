@@ -17,6 +17,8 @@ import {
   IDLE_BLOCKED,
   IDLE_CONNECTION,
   isLocalChoiceId,
+  keepNarrow,
+  narrowOpen,
   panelOpen,
   panelStep,
   panelVisit,
@@ -109,6 +111,39 @@ test("open or closed is kept for each document, and one time for the pages outsi
     expect(() => panelVisit("a")).not.toThrow();
   } finally {
     g.localStorage = was;
+  }
+});
+
+test("in a narrow window the panel opened is kept for the tab: only a reload of the same page opens with it", () => {
+  const kept = new Map<string, string>(),
+    g = globalThis as { sessionStorage?: unknown },
+    was = g.sessionStorage,
+    entries = performance.getEntriesByType;
+  let nav = "reload";
+  g.sessionStorage = {
+    getItem: (k: string) => kept.get(k) ?? null,
+    setItem: (k: string, v: string) => void kept.set(k, v),
+    removeItem: (k: string) => void kept.delete(k),
+  };
+  performance.getEntriesByType = ((type: string) => (type == "navigation" ? [{ type: nav }] : [])) as unknown as typeof entries;
+  try {
+    expect(narrowOpen("a"), "nothing kept: closed").toBe(false);
+    keepNarrow(true, "a");
+    expect(narrowOpen("a"), "the same page loaded again").toBe(true);
+    expect(narrowOpen("b"), "another document's page loaded again").toBe(false);
+    expect(narrowOpen(null), "a page outside a document loaded again").toBe(false);
+    nav = "navigate";
+    expect(narrowOpen("a"), "the same document opened afresh in the tab").toBe(false);
+    nav = "back_forward";
+    expect(narrowOpen("a"), "back to it").toBe(false);
+    nav = "reload";
+    keepNarrow(false, "a");
+    expect(narrowOpen("a"), "closed again, then loaded again").toBe(false);
+    keepNarrow(true, null);
+    expect([narrowOpen(null), narrowOpen("a")], "kept outside a document: only there").toEqual([true, false]);
+  } finally {
+    g.sessionStorage = was;
+    performance.getEntriesByType = entries;
   }
 });
 

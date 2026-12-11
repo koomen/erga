@@ -48,7 +48,14 @@ const ReleaseCheckEvSchema = Schema.Struct({
   ]),
 });
 const ReleaseReloadEvSchema = Schema.Union([
-  Schema.Struct({ type: Schema.Literal("stale"), delay: Schema.Literals([-50, 0, 500, 20_000]) }),
+  Schema.Struct({
+    type: Schema.Literal("stale"),
+    delay: Schema.Literals([-50, 0, 500, 20_000, 40_000]),
+    urgent: Schema.Boolean,
+    hidden: Schema.Boolean,
+    idle: Schema.Literals([0, 599_999, 600_000]),
+  }),
+  Schema.Struct({ type: Schema.Literal("look"), hidden: Schema.Boolean, idle: Schema.Literals([0, 599_999, 600_000]) }),
   Schema.Struct({ type: Schema.Literal("timer"), blocked: Schema.Boolean }),
   Schema.Struct({ type: Schema.Literal("idle"), blocked: Schema.Boolean }),
   Schema.Struct({ type: Schema.Literal("flushed"), ok: Schema.Boolean, blocked: Schema.Boolean }),
@@ -102,6 +109,7 @@ function runRelease(
     rs = r.state;
     reloads.push(r);
     if (observe) {
+      if (rs === "waiting") observe("reach", "reload-waiting");
       if (rs === "quiet") observe("reach", "reload-quiet");
       if (rs === "calm") observe("reach", "reload-calm");
       if (rs === "flushing") observe("reach", "reload-flushing");
@@ -132,7 +140,7 @@ defineOracle<ReleaseHistory, ReleasePlan, ReturnType<typeof runRelease>>({
   law: {
     id: "client.live.release-state.law",
     statement:
-      "Check runs at most once per MIN_GAP_MS, prioritizes strong reasons over weak, backs off exponentially up to 15s on failure, and stops permanently on reloading; reload never reloads twice or while blocked/unflushed.",
+      "Check runs at most once per MIN_GAP_MS, prioritizes strong reasons over weak, backs off exponentially up to 15s on failure, and stops permanently on reloading; reload never reloads twice or while blocked/unflushed, and for a release the page can still work with only once the person is away (tab hidden, or no input for AWAY_MS).",
     authority: "client/live/release-state.ts",
   },
   arbitrary: Arbitrary.schema(ReleaseHistorySchema),
@@ -174,8 +182,8 @@ defineOracle<ReleaseHistory, ReleasePlan, ReturnType<typeof runRelease>>({
             { type: "timer", blocked: false },
             { type: "idle", blocked: false },
             { type: "flushed", ok: true, blocked: false },
-            { type: "stale", delay: -50 },
-            { type: "stale", delay: 500 },
+            { type: "stale", delay: -50, urgent: true, hidden: false, idle: 0 },
+            { type: "stale", delay: 500, urgent: true, hidden: false, idle: 0 },
             { type: "timer", blocked: true },
             { type: "timer", blocked: false },
             { type: "idle", blocked: true },
@@ -192,9 +200,55 @@ defineOracle<ReleaseHistory, ReleasePlan, ReturnType<typeof runRelease>>({
           ],
         },
       },
+      {
+        // A release the page can work with: no reload while the person is here; a look once they are away (the tab hidden,
+        // or 10 minutes with no input); one it can't work with goes at once.
+        name: "release-waits-until-away",
+        enters: ["checking", "reload-waiting", "reload-calm", "reload-flushing", "reload-done"],
+        history: {
+          checks: [{ dt: 0, ev: { type: "ask", why: "every minute" } }],
+          reloads: [
+            { type: "stale", delay: 40_000, urgent: false, hidden: false, idle: 0 },
+            { type: "timer", blocked: false },
+            { type: "look", hidden: false, idle: 0 },
+            { type: "look", hidden: false, idle: 599_999 },
+            { type: "stale", delay: 0, urgent: false, hidden: true, idle: 0 },
+            { type: "look", hidden: false, idle: 600_000 },
+            { type: "look", hidden: true, idle: 0 },
+            { type: "timer", blocked: false },
+            { type: "idle", blocked: false },
+            { type: "flushed", ok: true, blocked: false },
+          ],
+        },
+      },
+      {
+        name: "urgent-release-goes-while-here",
+        enters: ["checking", "reload-waiting", "reload-calm", "reload-flushing", "reload-done"],
+        history: {
+          checks: [{ dt: 0, ev: { type: "ask", why: "a request failed" } }],
+          reloads: [
+            { type: "stale", delay: 0, urgent: false, hidden: false, idle: 0 },
+            { type: "stale", delay: 0, urgent: true, hidden: false, idle: 0 },
+            { type: "look", hidden: true, idle: 0 },
+            { type: "timer", blocked: false },
+            { type: "idle", blocked: false },
+            { type: "flushed", ok: true, blocked: false },
+          ],
+        },
+      },
     ],
   },
-  states: ["checking", "gap-wait", "backoff", "check-reloading", "reload-quiet", "reload-calm", "reload-flushing", "reload-done"],
+  states: [
+    "checking",
+    "gap-wait",
+    "backoff",
+    "check-reloading",
+    "reload-waiting",
+    "reload-quiet",
+    "reload-calm",
+    "reload-flushing",
+    "reload-done",
+  ],
   model: (p) => runRelease(p, TOY_CHECK_START, toyCheckStep, toyReloadStep, toyIsStrong),
   targets: [
     { name: "real", kind: "real", drive: (p, obs) => void runRelease(p, CHECK_START, checkStep, reloadStep, isStrong, obs) },
@@ -225,6 +279,22 @@ defineOracle<ReleaseHistory, ReleasePlan, ReturnType<typeof runRelease>>({
                 ...o,
                 value: (o.value as { state: ReloadState; effects: ReloadEffect[] }[]).map((r, i, all) =>
                   i === all.length - 1 ? { state: "reloading", effects: [{ do: "reload" }] } : r
+                ),
+              }
+            : o
+        ),
+    },
+    {
+      name: "catches-reload-while-the-person-is-here",
+      law: "client.live.release-state.law",
+      history: "release-waits-until-away",
+      corrupt: (trace) =>
+        trace.map((o) =>
+          o.checkpoint === "reloads"
+            ? {
+                ...o,
+                value: (o.value as { state: ReloadState; effects: ReloadEffect[] }[]).map((r, i) =>
+                  i === 0 ? { state: "delay", effects: [{ do: "wait", ms: 40_000 }] } : r
                 ),
               }
             : o
