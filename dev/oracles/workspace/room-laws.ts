@@ -523,6 +523,21 @@ defineOracle<MergeHistory, MergeHistory, ReturnType<typeof modelMerges>>({
         },
       },
       {
+        // A search showed the agent a line that others changed, beside a line that others added after it: the two read
+        // as one change, so the shown line was not taken as seen, and the agent's write of the line as it saw it was
+        // told that its change there was not applied.
+        name: "a-searched-line-beside-a-line-others-added-is-seen",
+        history: {
+          steps: [
+            { op: "otherAppend", word: "two" },
+            { op: "otherTag", line: 2, cls: "b" },
+            { op: "grep", line: 2 },
+            { op: "otherTag", line: 2, cls: "c" },
+            { op: "writeTag", line: 2, cls: "b" },
+          ],
+        },
+      },
+      {
         name: "write-after-own-edit-keeps-what-others-typed",
         history: {
           steps: [

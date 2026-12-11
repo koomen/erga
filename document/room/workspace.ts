@@ -45,6 +45,15 @@ export interface EditResult {
 /** Puts the participant's caret (head null) or selection in a file, as positions that move with others' typing. */
 export type Cursor = (path: string, anchor: Y.RelativePosition, head: Y.RelativePosition | null) => void;
 
+/** How alike two lines are: the letters that they begin and end with alike. */
+function like(x: string, y: string): number {
+  let p = 0;
+  while (p < x.length && x[p] == y[p]) p++;
+  let q = 0;
+  while (q < x.length - p && q < y.length - p && x.at(-1 - q) == y.at(-1 - q)) q++;
+  return p + q;
+}
+
 export class WorkspaceError extends Schema.TaggedError<WorkspaceError>()("WorkspaceError", {
   reason: Schema.Literals([
     "outside",
@@ -173,11 +182,23 @@ export class Workspace {
       const gone = p.removed ? p.value : [];
       const came = p.added ? p.value : parts[i + 1]?.added ? parts[++i].value : [];
       const saw = came.map((_l, j) => sees(at + j));
-      // Line for line: each shown line is as it is now. New lines only: the shown ones are there. Else the lines
-      // do not pair: it has seen the change only if it was shown all of it.
-      if (gone.length == came.length) out.push(...came.map((l, j) => (saw[j] ? l : gone[j])));
-      else if (!gone.length) out.push(...came.filter((_l, j) => saw[j]));
-      else out.push(...(came.length && saw.every(Boolean) ? came : gone));
+      // Line for line: each shown line is as it is now. New lines only: the shown ones are there. Else the fewer
+      // lines pair with the one run of the others most like them, where there is one (others changed a line and put
+      // one in or took one out beside it): a shown line of a pair is as it is now, a shown new line is there, and a
+      // line taken out is gone only if it was shown all of the change. With no such run, the lines do not pair: it has
+      // seen the change only if it was shown all of it.
+      const n = Math.min(gone.length, came.length);
+      const scores = Array.from({ length: Math.abs(gone.length - came.length) + 1 }, (_x, o) =>
+        Array.from({ length: n }, (_y, j) => like(gone[gone.length > n ? o + j : j], came[came.length > n ? o + j : j])).reduce(
+          (x, y) => x + y,
+          0
+        )
+      );
+      const k = scores.indexOf(Math.max(...scores));
+      const all = came.length > 0 && saw.every(Boolean);
+      if (n && scores.lastIndexOf(scores[k]) != k) out.push(...(all ? came : gone));
+      else if (gone.length <= came.length) out.push(...came.flatMap((l, j) => (saw[j] ? [l] : j >= k && j < k + n ? [gone[j - k]] : [])));
+      else out.push(...gone.flatMap((l, g) => (g >= k && g < k + n ? [saw[g - k] ? came[g - k] : l] : all ? [] : [l])));
       at += came.length;
     }
     this.seen.set(path, out.join("\n"));

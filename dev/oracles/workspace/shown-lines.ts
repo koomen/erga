@@ -6,6 +6,13 @@
 // A case: the agent reads `base` (whole, unless `unread`); then its steps. `others` sets the file's text, as people's
 // typing would. `text` is the file at the end. The file is index.html, or `file` (one of `more`, which the agent reads
 // whole first too).
+//
+// Survivors (document/room/workspace.ts, `like` and the pairing of lines in `shown`; with the room's laws, 61 of 76
+// faults caught):
+//   - The bounds of `like`'s two loops and how it adds them (14): the score only ranks the runs that a line may pair
+//     with; a wrong pair keeps in what the agent saw a line that is no longer there, or one beside it, and a write
+//     that takes it out or keeps it changes nothing in the file.
+//   - `gone.length <= came.length` as `<` (1): with as many lines on each side, both ways pair them line for line.
 
 import { files as yFiles } from "../../../document/model/content.ts";
 import { agentOn } from "./write-merges.ts";
@@ -98,6 +105,53 @@ export const SHOWN_CASES: Record<string, Case> = {
       { write: "<p>one!</p>\n<p>two</p>\n<p>three</p>\n" },
     ],
     text: "<p>one!</p>\n<p>2</p>\n<p>2b</p>\n<p>3</p>\n",
+  },
+  // A line changed beside a line put in or taken out is one change of more lines than it had: the changed line pairs
+  // with the line most like it, so a shown one is seen, and the line beside it is as the agent saw it.
+  "a-line-put-in-before-a-shown-changed-line": {
+    base: "<p>one</p>\n<p>two</p>\n",
+    steps: [{ others: "<p>one</p>\n<p>new</p>\n<p>two!</p>\n" }, { grep: "two!" }, { write: "<p>one</p>\n<p>TWO</p>\n" }],
+    text: "<p>one</p>\n<p>new</p>\n<p>TWO</p>\n",
+  },
+  "a-line-put-in-shown-before-a-changed-line": {
+    base: "<p>one</p>\n<p>two</p>\n",
+    steps: [
+      { others: "<p>one</p>\n<p>new</p>\n<p>two!</p>\n" },
+      { grep: "new" },
+      { write: "<p>one</p>\n<p>new</p>\n<p>two</p>\n<p>end</p>\n" },
+    ],
+    text: "<p>one</p>\n<p>new</p>\n<p>two!</p>\n<p>end</p>\n",
+  },
+  "a-line-taken-out-before-a-shown-changed-line": {
+    base: "<p>one</p>\n<p>x</p>\n<p>two</p>\n",
+    steps: [{ others: "<p>one</p>\n<p>two!</p>\n" }, { grep: "two!" }, { write: "<p>one</p>\n<p>TWO</p>\n" }],
+    text: "<p>one</p>\n<p>TWO</p>\n",
+  },
+  // (Shown all of the change: the line taken out is gone for it, so a write with the line puts it in again.)
+  "a-line-taken-out-before-a-shown-changed-line-and-written-again": {
+    base: "<p>one</p>\n<p>x</p>\n<p>two</p>\n",
+    steps: [{ others: "<p>one</p>\n<p>two!</p>\n" }, { grep: "two!" }, { write: "<p>one</p>\n<p>x</p>\n<p>two!</p>\n" }],
+    text: "<p>one</p>\n<p>x</p>\n<p>two!</p>\n",
+  },
+  "a-line-taken-out-after-a-shown-changed-line-and-written-again": {
+    base: "<p>one</p>\n<p>two</p>\n<p>x</p>\n",
+    steps: [{ others: "<p>one</p>\n<p>two!</p>\n" }, { grep: "two!" }, { write: "<p>one</p>\n<p>TWO</p>\n<p>x</p>\n" }],
+    text: "<p>one</p>\n<p>TWO</p>\n<p>x</p>\n",
+  },
+  // (The line most like it by its end: the lines begin alike.)
+  "a-line-put-in-after-a-shown-changed-line": {
+    base: '<p class="a">one</p>\n',
+    steps: [{ others: '<p class="b">one</p>\n<p class="a">new</p>\n' }, { grep: 'class="b"' }, { write: '<p class="b">ONE</p>\n' }],
+    text: '<p class="b">ONE</p>\n<p class="a">new</p>\n',
+  },
+  "a-line-taken-out-before-two-changed-lines-and-one-shown": {
+    base: "<p>one</p>\n<p>x</p>\n<p>two</p>\n<p>three</p>\n",
+    steps: [
+      { others: "<p>one</p>\n<p>two!</p>\n<p>three!</p>\n" },
+      { grep: "two!" },
+      { write: "<p>one</p>\n<p>x</p>\n<p>TWO</p>\n<p>three</p>\n" },
+    ],
+    text: "<p>one</p>\n<p>TWO</p>\n<p>three!</p>\n",
   },
   "of-their-new-lines-only-the-shown-one-is-seen": {
     base: "<p>a</p>\n",
