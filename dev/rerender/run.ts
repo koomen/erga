@@ -14,6 +14,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
+import { MISS_MS } from "../../client/live/release-state";
 import { editor } from "../../tests/e2e/helpers/editor";
 import { ROOT } from "../../tests/e2e/helpers/env";
 import { agentClosed, settle, until } from "../../tests/e2e/helpers/fixtures";
@@ -145,6 +146,9 @@ const FIXED: Record<string, Step[]> = {
     { k: "idle" },
     { k: "idle" },
   ],
+  // The API answers 404 for a moment (a server that starts again), after a release the page can talk to: the release
+  // waits all the same, and what the person types meanwhile reaches the file.
+  restart404: [{ k: "release" }, { k: "type", text: " one" }, { k: "restart404", text: " two" }, { k: "idle" }, { k: "idle" }],
   zoomReload: [
     { k: "zoom", dir: "in" },
     { k: "reload" },
@@ -161,6 +165,7 @@ const FIXED: Record<string, Step[]> = {
 };
 const VIEW_STEPS = new Set<Step["k"]>([
   "restart",
+  "restart404",
   "agentText",
   "agentStyle",
   "agentScript",
@@ -386,6 +391,8 @@ interface Ctx {
   release: { full: boolean; wire: number; style: number };
   other?: Page;
   panel: boolean;
+  /** The API answers 404 (restart404). */
+  gone?: boolean;
   /** A step took the caret from the page (a reload, the panel): the next key puts it back first. */
   lostCaret?: boolean;
   shots: string;
@@ -571,6 +578,25 @@ async function act(c: Ctx, s: Step) {
       await rest(c, 1200);
       c.lostCaret = true;
       return;
+    case "restart404": {
+      // (As it comes back, for a moment shorter than the page's MISS_MS in its time: a server that starts again, not an
+      // API gone.)
+      await c.server.restart();
+      c.gone = true;
+      const end = Date.now() + 0.6 * MISS_MS * SCALE;
+      if (s.text && !VIEW) {
+        if (c.lostCaret) await caret(c);
+        c.lostCaret = false;
+        for (const ch of s.text) {
+          key();
+          await c.page.keyboard.type(ch);
+          await c.page.waitForTimeout(120);
+        }
+      }
+      await c.page.waitForTimeout(Math.max(0, end - Date.now()));
+      c.gone = false;
+      return rest(c, 2500, 15_000);
+    }
     case "diskText": {
       const f = join(c.dir, "index.html");
       // (Its text and its class: a patch that keeps either as it was shows other than a fresh load, the third law.)
@@ -740,6 +766,8 @@ async function setup(browser: Browser, server: Server, decoder: Page): Promise<C
     return route.fulfill({ response: await route.fetch({ url: u.href }) });
   });
   // (The tab's own load takes the release it was told of: its code is the new code, and talks to the server.)
+  // (A server that starts again answers its API 404 for a moment: restart404.)
+  await context.route(/\/api\//, (route) => (c.gone ? route.fulfill({ status: 404, body: "" }) : route.fallback()));
   c.page.on("framenavigated", (f) => {
     if (f != c.page.mainFrame()) return;
     c.release.full = false;
@@ -829,7 +857,9 @@ async function history(browser: Browser, server: Server, decoder: Page, name: st
     broken.push({ law: AS_FRESH.id, at: steps.length - 1, step: steps[steps.length - 1], kind: "not as fresh", detail: fresh, said: [] });
   // What the person typed or dictated, each piece in the file (the room writes it within a few seconds).
   if (!VIEW) {
-    const pieces = steps.flatMap((s) => (s.k == "type" || s.k == "dictate" || s.k == "compose" ? [s.text.trim()] : []));
+    const pieces = steps.flatMap((s) =>
+      s.k == "type" || s.k == "dictate" || s.k == "compose" ? [s.text.trim()] : s.k == "restart404" && s.text ? [s.text.trim()] : []
+    );
     const file = join(c.dir, "index.html");
     const text = () => readFileSync(file, "utf8").replace(/<[^>]+>/g, "");
     await until(() => pieces.every((p) => text().includes(p)), 15_000, "the text in the file").catch(() => {});

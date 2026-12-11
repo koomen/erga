@@ -692,14 +692,35 @@ export function mountLive(restore: () => Saved | null = restored): void {
 
   // ------------------------------------------------------------------ when to ask
 
-  // A request that fails as a server going away fails (no answer, a gateway's error): ask. An API that's no longer
-  // there, or that this page's code calls the old way (400, 404): ask, and a release found is urgent (REFUSED).
+  // A request that fails as a server going away fails (no answer, a gateway's error): ask. An API that this page's
+  // code calls the old way (400), or that's no longer there (404, once it says so again a while after): ask, and a
+  // release found is urgent (REFUSED). (A server that starts again may answer its API 404 for a moment: then the release
+  // waits for the person, as for any other: restart404.)
+  let confirming = false;
+  function refused(url: string, method: string) {
+    check("a request failed");
+    if (confirming) return;
+    confirming = true;
+    // (Asked again by the page itself, so an API truly gone is found also when the person does nothing more: the call
+    // itself if it was a GET, which asks for nothing to change; else the release, which every Erga server answers.)
+    const again = method == "GET" || method == "HEAD" ? url : "/api/release";
+    window.setTimeout(() => {
+      void nativeFetch(again, { cache: "no-store", credentials: "same-origin" })
+        .then(
+          (r) => r.status == 404 && check(REFUSED),
+          () => check("a request failed")
+        )
+        .finally(() => (confirming = false));
+    }, ms(MISS_MS));
+  }
   window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     try {
       const r = await nativeFetch(input, init);
       if (r.status == 401 && asMe(input, init)) signedOut();
-      const api = /\/api\//.test(typeof input == "string" ? input : input instanceof URL ? input.href : input.url);
-      if ((r.status == 404 || r.status == 400) && api) check(REFUSED);
+      const url = typeof input == "string" ? input : input instanceof URL ? input.href : input.url;
+      const api = /\/api\//.test(url);
+      if (r.status == 400 && api) check(REFUSED);
+      else if (r.status == 404 && api) refused(url, (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase());
       else if (r.status >= 500) check("a request failed");
       return r;
     } catch (e) {

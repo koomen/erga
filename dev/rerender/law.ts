@@ -32,6 +32,7 @@ export type Step =
   | { readonly k: "agentText" } // an agent changes a line of text of the shown page (a tool call)
   | { readonly k: "agentStyle" } // an agent changes the page's stylesheet
   | { readonly k: "agentScript" } // an agent changes the page's script
+  | { readonly k: "restart404"; readonly text?: string } // the server restarts, and answers its API 404 for a moment as it starts (the person types `text` meanwhile)
   | { readonly k: "otherText" } // another tab of a person types in the same page
   | { readonly k: "diskText" } // the file changes on disk (a local agent, an editor)
   | { readonly k: "release" } // a new release of Erga's code, which the open page's code can still talk to
@@ -107,6 +108,7 @@ const MAY: Record<Step["k"], readonly Kind[]> = {
   agentText: [],
   agentStyle: [],
   agentScript: ["page reload"],
+  restart404: [],
   otherText: [],
   diskText: [],
   release: [],

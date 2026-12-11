@@ -5,7 +5,21 @@
 
 import { Schema } from "effect";
 import { loadLive } from "./live-asks-histories.ts";
-import { GONE, heardOnTheWayDown, named, REFUSES, RELOADS_AT, SILENT, STALE_AT, THERE, withPage } from "./live-kept-histories.ts";
+import { MISS_MS } from "../../../client/live/release-state.ts";
+import {
+  A_MOMENT,
+  GONE,
+  heardOnTheWayDown,
+  NOT_THERE,
+  named,
+  THEN_OFFLINE,
+  REFUSES,
+  RELOADS_AT,
+  SILENT,
+  STALE_AT,
+  THERE,
+  withPage,
+} from "./live-kept-histories.ts";
 // ================================================================ moment
 
 const AGES = {
@@ -26,14 +40,22 @@ export const MomentSchema = Schema.Struct({
   wire: Schema.Literals(["same", "another"]),
   /**
    * Why the page asked the server: the tab shown again; a request of the page failed as a server gone for a moment
-   * fails (no answer, a 5xx: a deploy's restart); or an API refused the page's call (400, 404: its code can't talk to the
-   * server); or a request of the page's had no answer (offline, or a server gone); or one of the editor's files didn't
+   * fails (no answer, a 5xx: a deploy's restart); or an API refused the page's call (400: its code can't talk to the
+   * server); or an API isn't there (404), also when the page asks again a while later (MISS_MS), or only for a moment (a
+   * server that starts again), or for a moment and then another one isn't for good (a second 404 after the first was
+   * asked again), or it isn't, and the page's second ask has no answer, or a change's isn't (a POST: the page never
+   * sends a change again, and asks for the release instead, which is there); or a request of the page's had no answer (offline, or a server gone); or one of the editor's files didn't
    * load (its code can't run); or the page says one didn't, and the tab finds it (the page's word: no reason).
    */
   ask: Schema.Literals([
     "shown",
     "a request failed",
     "the server refused a request",
+    "an API isn't there",
+    "an API isn't there for a moment",
+    "an API isn't there for a moment, then another not at all",
+    "an API isn't there, then no answer",
+    "a change's API isn't there",
     "no answer",
     "a file didn't load",
     "the page says a present file didn't load",
@@ -82,8 +104,9 @@ const inOrder = (h: Moment) => [...h.does].sort((a, b) => a.at - b.at);
  * A stale page whose code can still work with the server's waits while the person is here: in a tab that is shown, with
  * their input in the last 10 minutes (counted from the page's load; reading counts, as the frame tells it). It looks
  * again every 30 s (or after the delay below), and at once when the tab is hidden; away, it goes on. One whose code
- * can't work with the server (another WIRE, or an API refused its call) goes on at once; a server gone for a moment
- * (no answer, a 5xx) is no such reason. Then it reloads at the
+ * can't work with the server (another WIRE, or an API refused its call) goes on at once; an API that isn't there
+ * (404) goes on once it isn't there either when the page asks again, MISS_MS later; a server gone for a moment (no
+ * answer, a 5xx, a 404 that is there when asked again) is no such reason. Then it reloads at the
  * first safe moment. It first waits out the delay of a tab that reloaded in the last quarter
  * of an hour (20 s after the last of one, 40 s of two). Then it looks every 0.4 s: not while the person composes,
  * holds the pointer down, did anything in the last 2.5 s, or a script holds the page (a hidden tab is always free); then
@@ -91,6 +114,9 @@ const inOrder = (h: Moment) => [...h.does].sort((a, b) => a.at - b.at);
  * later again if not; a save that doesn't end counts as not, after 10 s). What the person does counts also when the
  * page's own handler stops the event.
  */
+/** A second API not there comes this long after the first one's ask again. */
+const AGAIN = 1000;
+
 export function momentModel(h: Moment) {
   const does = inOrder(h);
   const ages: readonly number[] = AGES[h.recent];
@@ -115,6 +141,14 @@ export function momentModel(h: Moment) {
     const looks = [...(h.hides ? [HIDE_AT] : [])];
     for (let t = Math.max(30_000, delay); t <= MOMENT_WATCH_MS; t += 30_000) looks.push(t);
     start = looks.sort((a, b) => a - b).find((t) => away(t)) ?? null;
+    // (Not there when asked again: from then on, as a refusal.)
+    const refusedAt =
+      h.ask == "an API isn't there"
+        ? MISS_MS
+        : h.ask == "an API isn't there for a moment, then another not at all"
+          ? 2 * MISS_MS + AGAIN
+          : null;
+    if (refusedAt != null && (start == null || start > refusedAt)) start = Math.max(refusedAt, delay);
     atHide = h.hides && !h.hidden && start == HIDE_AT && HIDE_AT - lastInput(HIDE_AT) < AWAY;
   }
   const before0 = ages.map((a) => -a);
@@ -234,15 +268,35 @@ export async function momentDrive(h: Moment): Promise<ReturnType<typeof momentMo
     else if (h.ask == "a file didn't load") api.missed("a chunk didn't load", "https://pages.example.com/_erga/chunk-11111111.js");
     else if (h.ask == "the page says a present file didn't load") api.pageMissed("the page's chunk didn't load", THERE);
     else
-      await (env.win.fetch as typeof fetch)(h.ask == "a request failed" ? GONE : h.ask == "no answer" ? SILENT : REFUSES).catch(() => null);
+      await (env.win.fetch as typeof fetch)(
+        h.ask == "a request failed"
+          ? GONE
+          : h.ask == "no answer"
+            ? SILENT
+            : h.ask == "an API isn't there"
+              ? NOT_THERE
+              : h.ask == "a change's API isn't there"
+                ? new Request(`https://app.example.com${NOT_THERE}`, { method: "POST" })
+                : h.ask == "an API isn't there, then no answer"
+                  ? THEN_OFFLINE
+                  : h.ask == "an API isn't there for a moment" || h.ask == "an API isn't there for a moment, then another not at all"
+                    ? A_MOMENT
+                    : REFUSES
+      ).catch(() => null);
     await env.flushMicrotasks(20);
     await env.advance(0);
     await env.flushMicrotasks(20);
     const hide = { at: HIDE_AT, what: "hide the tab", stopped: false } as const;
-    const later = [...does.filter((d) => d.at >= 0), ...(h.hides ? [hide] : [])].sort((a, b) => a.at - b.at);
+    const second = { at: MISS_MS + AGAIN, what: "a second API not there", stopped: false } as const;
+    const later = [
+      ...does.filter((d) => d.at >= 0),
+      ...(h.hides ? [hide] : []),
+      ...(h.ask == "an API isn't there for a moment, then another not at all" ? [second] : []),
+    ].sort((a, b) => a.at - b.at);
     for (const d of later) {
       await to(d.at);
-      if (d.what == "hide the tab") {
+      if (d.what == "a second API not there") await (env.win.fetch as typeof fetch)(NOT_THERE);
+      else if (d.what == "hide the tab") {
         env.doc.visibilityState = "hidden";
         env.doc.dispatchEvent({ type: "visibilitychange" });
       } else act(d);
@@ -281,6 +335,28 @@ export const momentFixed = named<Moment>("moment", [
   ["away-ten-minutes-on-the-next-look", WAITS, moment([], { wire: "same", quiet: "9.5 minutes" })],
   ["the-person-leaves-the-tab-the-release-goes-at-once", WAITS, moment([at(-1000, "keydown")], { wire: "same", hides: true })],
   ["a-refused-request-goes-while-shown", WAITS, moment([], { wire: "same", ask: "the server refused a request" })],
+  // (An API gone: found again when the page asks, MISS_MS later, also with the person idle. One gone a moment (a server
+  // that starts again: restart404, 2026-12-11) is no reason; the person's edit meanwhile is sent before any reload.)
+  ["an-api-not-there-goes-while-shown", WAITS, moment([], { wire: "same", ask: "an API isn't there" })],
+  ["an-api-not-there-for-a-moment-waits-while-shown", HELD, moment([], { wire: "same", ask: "an API isn't there for a moment" })],
+  // (The page asks again for each refusal after the last was settled; one it can't ask again for is no proof.)
+  [
+    "then-another-api-not-there-goes-while-shown",
+    WAITS,
+    moment([], { wire: "same", ask: "an API isn't there for a moment, then another not at all" }),
+  ],
+  ["a-change-s-api-not-there-is-not-sent-again", HELD, moment([], { wire: "same", ask: "a change's API isn't there" })],
+  ["an-api-not-there-then-no-answer-waits-while-shown", HELD, moment([], { wire: "same", ask: "an API isn't there, then no answer" })],
+  [
+    "an-api-not-there-for-a-moment-the-edit-meanwhile-is-sent",
+    WAITS,
+    moment([at(300, "keydown"), at(1100, "input")], {
+      wire: "same",
+      ask: "an API isn't there for a moment",
+      flush: "not yet",
+      hides: true,
+    }),
+  ],
   // (A deploy's restart: a request with no answer, or a 5xx, while the person is here. The release still waits.)
   ["a-server-gone-for-a-moment-waits-while-shown", HELD, moment([], { wire: "same", ask: "a request failed" })],
   ["a-request-with-no-answer-waits-while-shown", HELD, moment([], { wire: "same", ask: "no answer" })],

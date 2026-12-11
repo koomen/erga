@@ -21,7 +21,14 @@ const jsonRes = (body: unknown) => new Response(JSON.stringify(body), { headers:
 export const RELOADS_AT = "erga:live:reloads";
 export const GONE = "/api/gone";
 export const SILENT = "/api/silent";
+/**
+ * An API that refuses the page's call (400); one that's gone (404, again when asked later); one gone a moment (404,
+ * then there); one gone, and then no answer at all (offline).
+ */
 export const REFUSES = "/api/refuses";
+export const NOT_THERE = "/api/not-there";
+export const A_MOMENT = "/api/gone-a-moment";
+export const THEN_OFFLINE = "/api/then-offline";
 /** A file of Erga's that is there (the page may say it didn't load). */
 export const THERE = "https://pages.example.com/_erga/chunk-22222222.js";
 /** The page learns that its code is stale this long after it loaded. */
@@ -40,28 +47,38 @@ export const withPage = <T>(
     early?: ((l: ReturnType<LiveHarness["api"]>) => void)[];
   },
   fn: (env: LiveHarness) => Promise<T>
-): Promise<T> =>
-  withLiveEnv(
+): Promise<T> => {
+  const asked = new Map<string, number>();
+  const first = (url: string) => (asked.set(url, (asked.get(url) ?? 0) + 1).get(url) ?? 0) == 1;
+  return withLiveEnv(
     {
       url: "https://app.example.com/board?task=7",
       pollMs: 600_000,
       withIdle: opts.idle ?? false,
       preQueue: opts.early,
       // (The page's own requests: an API that is gone a moment (a deploy's restart), or one that refuses its call.)
-      fetchImpl: async (input) =>
-        String(input) == GONE
+      fetchImpl: async (input) => {
+        // (A change is a Request; the page may ask again by the whole address: the path is what it asks for.)
+        const u = input instanceof Request ? input.url : String(input);
+        const at = u.startsWith("https://app.example.com/") ? new URL(u).pathname : u;
+        return at == GONE
           ? new Response("", { status: 502 })
-          : String(input) == SILENT
+          : at == SILENT
             ? Promise.reject(new TypeError("Failed to fetch"))
-            : String(input) == REFUSES
-              ? new Response("", { status: 404 })
-              : String(input) == THERE
-                ? new Response("", { status: 200 })
-                : jsonRes({
-                    version: "v1",
-                    wire: (opts.wire ?? "another") == "same" ? WIRE : WIRE + 1,
-                    files: { "main.js": `/_erga/main-${opts.build()}.js` },
-                  }),
+            : at == REFUSES
+              ? new Response("", { status: 400 })
+              : at == THEN_OFFLINE && !first(THEN_OFFLINE)
+                ? Promise.reject(new TypeError("Failed to fetch"))
+                : at == NOT_THERE || at == THEN_OFFLINE || (at == A_MOMENT && first(A_MOMENT))
+                  ? new Response("", { status: 404 })
+                  : at == THERE
+                    ? new Response("", { status: 200 })
+                    : jsonRes({
+                        version: "v1",
+                        wire: (opts.wire ?? "another") == "same" ? WIRE : WIRE + 1,
+                        files: { "main.js": `/_erga/main-${opts.build()}.js` },
+                      });
+      },
     },
     async (env) => {
       const script = env.doc.createElement("script");
@@ -70,6 +87,7 @@ export const withPage = <T>(
       return await fn(env);
     }
   );
+};
 
 export type Hears = (ev: unknown) => void;
 /** The window's listeners that hear an event on its way down: the only ones that hear one the page's own handler stops. */

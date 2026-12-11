@@ -28,6 +28,8 @@
 //     never looked up: the server names only files under /_erga/.
 //   - `>=` of MISS_MS as `>` (2): the ask MISS_MS after a miss answers a moment after its timer, so its answer is
 //     always more than MISS_MS after the miss.
+//   - the guard `if (confirming) return` of a 404's ask again (1): without it each 404 asks again on its own, and each
+//     answer does what the one ask would: only the number of requests differs.
 //   - the refetch's `cache: "reload"` and `credentials: "omit"` (2): the histories' fetch does not read its options;
 //     the browser's does (tests/e2e/shell/release.e2e.ts, Pete's chunk).
 //   - the misses' guard `changed.every(style.css only) &&`, dropped or its `==` swapped (2): with any other change
