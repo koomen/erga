@@ -21,7 +21,20 @@ import { newToken } from "../../tests/e2e/helpers/new-token";
 import { descendants, startServer, type Server } from "../../tests/e2e/helpers/server";
 import { idOf, runTool } from "../../tests/e2e/helpers/tools";
 import { inDoc } from "../../tests/e2e/viewer/viewer";
-import { AWAY_MS, judge, LAWS, LOOK_MS, ONLY_FOR_A_REASON, READ_MS, RELEASE_WAITS, type Ran, type Step } from "./law.ts";
+import {
+  AS_FRESH,
+  AWAY_MS,
+  judge,
+  LAWS,
+  type Look,
+  LOOK_MS,
+  ONLY_FOR_A_REASON,
+  READ_MS,
+  RELEASE_WAITS,
+  type Ran,
+  type Step,
+  unlike,
+} from "./law.ts";
 import { blanks, docPage, place, record, type Raw } from "./recorder.ts";
 
 const args = process.argv.slice(2);
@@ -218,7 +231,8 @@ const WIDGET = (n: number) => `window.__widget = ${n};\n`;
 
 // ------------------------------------------------------------------ mutants: faults the oracle must catch
 
-type Mutant = { file: string; from: string; to: string; law: string; catches: string; history: string };
+/** `view`: the history runs in the viewer (--view). */
+type Mutant = { file: string; from: string; to: string; law: string; catches: string; history: string; view?: boolean };
 const MUTANTS: Record<string, Mutant> = {
   // The fix of 2026-12-11 taken out: an edit with no key holds no release reload.
   "edit-holds-none": {
@@ -301,6 +315,17 @@ const MUTANTS: Record<string, Mutant> = {
     catches: "blank flash",
     history: "code",
   },
+  // A patch that keeps an element's attributes as they were: the text shows, the class doesn't.
+  "patch-keeps-attributes": {
+    file: "page-runtime/reader/viewer-patch.ts",
+    from: `          syncAttrs(lEl, nEl, true);
+          if (!patchChildren(doc, lEl, nEl)) return false;`,
+    to: `          if (!patchChildren(doc, lEl, nEl)) return false;`,
+    law: AS_FRESH.id,
+    catches: "not as fresh",
+    history: "text",
+    view: true,
+  },
   // A zoom reloads the page.
   "zoom-reloads": {
     file: "client/viewer/zoom.ts",
@@ -350,20 +375,63 @@ async function openDoc(c: Ctx) {
   if (!VIEW) await caret(c);
 }
 
-/** The document is up: the editor on its page, or the viewer's page shown. */
-async function ready(c: Ctx) {
+/** The document is up: the editor on its page, or the viewer's page shown (in the history's tab, or in `page`). */
+async function ready(c: Ctx, page = c.page) {
   if (VIEW)
     await until(
       async () =>
         (await inDoc<boolean>(
-          c.page,
+          page,
           `getComputedStyle(document.documentElement).visibility == "visible" && !!document.getElementById("p1")`
         )) == true,
       15_000,
       "the page"
     );
-  else await editor(c.page, { address: c.address, dir: c.dir, file: join(c.dir, "index.html") }).loaded();
-  await settle(c.page);
+  else await editor(page, { address: c.address, dir: c.dir, file: join(c.dir, "index.html") }).loaded();
+  await settle(page);
+}
+
+/** What the document shows (./law.ts's Look). */
+const look = (page: Page) =>
+  inDoc<Look>(
+    page,
+    `(() => {
+      const m = document.querySelector("main");
+      if (!m) return null;
+      return {
+        text: m.innerText.replace(/\\s+/g, " ").trim(),
+        shape: [...m.querySelectorAll("*")].map((e) => e.localName + (e.id ? "#" + e.id : "") + [...e.classList].map((c) => "." + c).join("")),
+        color: getComputedStyle(document.body).color,
+        script: window.__widget ?? null,
+      };
+    })()`
+  );
+
+/**
+ * The third law: the document as the history left it, and as a new tab loads it fresh, in the same mode. The two may
+ * take a while to agree (the room, a reload behind the page); how they differ, if they never do.
+ */
+async function asFresh(c: Ctx): Promise<string | null> {
+  const context = await c.browser.newContext({ viewport: { width: 1100, height: 800 } });
+  try {
+    const page = await context.newPage();
+    await agentClosed(page);
+    await page.goto(VIEW ? c.address : `${c.address}?edit`);
+    await ready(c, page);
+    let differs: string | null = "nothing to look at";
+    await until(
+      async () => {
+        const [shown, fresh] = await Promise.all([look(c.page), look(page)]);
+        differs = shown && fresh ? unlike(shown, fresh) : "nothing to look at";
+        return !differs;
+      },
+      20_000,
+      "the page as loaded fresh"
+    ).catch(() => {});
+    return differs;
+  } finally {
+    await context.close().catch(() => {});
+  }
 }
 
 /** Clicks at the end of the first paragraph wholly in the window, where it is: nothing scrolls. */
@@ -478,8 +546,13 @@ async function act(c: Ctx, s: Step) {
       return;
     case "diskText": {
       const f = join(c.dir, "index.html");
-      writeFileSync(f, readFileSync(f, "utf8").replace(`Disk line D${c.n.disk}.`, `Disk line D${++c.n.disk}.`));
-      await shown(c, `D${c.n.disk}.`);
+      // (Its text and its class: a patch that keeps either as it was shows other than a fresh load, the third law.)
+      const n = ++c.n.disk;
+      writeFileSync(
+        f,
+        readFileSync(f, "utf8").replace(/<p id="disk"[^>]*>Disk line D\d+\./, `<p id="disk" class="d${n}">Disk line D${n}.`)
+      );
+      await shown(c, `D${n}.`);
       return rest(c);
     }
     case "otherText": {
@@ -661,6 +734,7 @@ async function history(browser: Browser, server: Server, decoder: Page, name: st
   const errors: string[] = [];
   /** What the tab did as the document opened, before the first step. */
   const boot = c.raw.map((x) => ({ ...x }));
+  let fresh: string | null = null;
   try {
     if (args.includes("--shots")) {
       mkdirSync(c.shots, { recursive: true });
@@ -709,6 +783,10 @@ async function history(browser: Browser, server: Server, decoder: Page, name: st
       });
       from = to;
     }
+    fresh = await asFresh(c).catch((e) => {
+      errors.push(`as fresh: ${(e as Error).message.split("\n")[0]}`);
+      return null;
+    });
   } finally {
     await c.context.close().catch(() => {});
     await c.other
@@ -717,6 +795,8 @@ async function history(browser: Browser, server: Server, decoder: Page, name: st
       .catch(() => {});
   }
   const broken = judge(ran, { awayMs: AWAY_MS * SCALE, lookMs: LOOK_MS * SCALE, readMs: READ_MS * SCALE });
+  if (fresh)
+    broken.push({ law: AS_FRESH.id, at: steps.length - 1, step: steps[steps.length - 1], kind: "not as fresh", detail: fresh, said: [] });
   // What the person typed or dictated, each piece in the file (the room writes it within a few seconds).
   if (!VIEW) {
     const pieces = steps.flatMap((s) => (s.k == "type" || s.k == "dictate" || s.k == "compose" ? [s.text.trim()] : []));
@@ -859,7 +939,7 @@ async function mutant(name: string): Promise<boolean> {
     symlinkSync(join(ROOT, "node_modules"), join(copy, "node_modules"));
     writeFileSync(join(copy, m.file), was.replace(m.from, m.to));
     const json = join(copy, "rerender.json");
-    const run = ["bun", "dev/rerender/run.ts", "--fixed", m.history, "--json", json, ...(VIEW ? ["--view"] : [])];
+    const run = ["bun", "dev/rerender/run.ts", "--fixed", m.history, "--json", json, ...(VIEW || m.view ? ["--view"] : [])];
     const ran = spawn(run[0]!, run.slice(1), { cwd: copy, stdio: ["ignore", "inherit", "inherit"], detached: true });
     child = ran;
     const timer = setTimeout(kill, MUTANT_MS);

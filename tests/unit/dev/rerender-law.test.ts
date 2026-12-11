@@ -1,6 +1,6 @@
 // The re-render law's judge (dev/rerender/law.ts) on records made by hand: what it allows, what it names.
 import { describe, expect, test } from "bun:test";
-import { judge, QUIET_MS, type Ran, type Seen, type Step } from "../../../dev/rerender/law";
+import { judge, type Look, QUIET_MS, type Ran, type Seen, type Step, unlike } from "../../../dev/rerender/law";
 
 const at = (y = 900, top = "Paragraph 13. The ri") => ({ y, top });
 const ran = (step: Step, from: number, seen: Seen[] = [], more: Partial<Ran> = {}): Ran => ({
@@ -353,5 +353,25 @@ describe("the re-render law", () => {
     expect(kinds(judge([ran({ k: "agentText" }, 0, [nodes(400)])]))).toEqual([[0, "page replaced in place"]]);
     expect(judge([ran({ k: "agentScript" }, 0, [page(300, 1), nodes(400)])])).toEqual([]);
     expect(judge([ran({ k: "agentScript" }, 0, [page(950, 1)]), ran({ k: "idle" }, 1000, [nodes(1050)])])).toEqual([]);
+  });
+
+  test("the page as shown and loaded fresh: the same text, elements, colour and script, or what differs first", () => {
+    const fresh: Look = { text: "Field notes Disk line D2.", shape: ["h1", "p#disk.d2"], color: "rgb(21, 20, 20)", script: 1 };
+    expect(unlike(fresh, { ...fresh, shape: [...fresh.shape] })).toBeNull();
+    expect(unlike({ ...fresh, text: "Field notes Disk line D1." }, fresh)).toBe(
+      'the text at 23: "ld notes Disk line D1.", loaded fresh "ld notes Disk line D2."'
+    );
+    expect(unlike({ ...fresh, shape: ["h1", "p#disk.d1"] }, fresh)).toBe("element 1: p#disk.d1, loaded fresh p#disk.d2");
+    expect(unlike({ ...fresh, shape: ["h1"] }, fresh)).toBe("element 1: none, loaded fresh p#disk.d2");
+    expect(unlike(fresh, { ...fresh, shape: ["h1"] })).toBe("element 1: p#disk.d2, loaded fresh none");
+    expect(unlike({ ...fresh, color: "rgb(20, 20, 20)" }, fresh)).toBe("the text's colour: rgb(20, 20, 20), loaded fresh rgb(21, 20, 20)");
+    expect(unlike({ ...fresh, script: 0 }, fresh)).toBe("the page's script: 0, loaded fresh 1");
+    expect(unlike({ ...fresh, shape: ["h2", "p#disk.d2"] }, fresh)).toBe("element 0: h2, loaded fresh h1");
+    // (Twenty characters before the first difference, and forty from it.)
+    const long = "x".repeat(30) + "A" + "y".repeat(50);
+    expect(unlike({ ...fresh, text: long }, { ...fresh, text: long.replace("A", "B") })).toBe(
+      `the text at 30: "${"x".repeat(20)}A${"y".repeat(39)}", loaded fresh "${"x".repeat(20)}B${"y".repeat(39)}"`
+    );
+    expect(unlike({ ...fresh, text: "Field" }, fresh)).toBe('the text at 5: "Field", loaded fresh "Field notes Disk line D2."');
   });
 });

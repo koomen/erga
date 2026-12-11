@@ -10,7 +10,7 @@
 //
 // Survivors: 112 of the 134 faults planted in this file (comparisons, && and ||, !, numbers, + and -, each on its own)
 // are caught by tests/unit/dev/rerender-law.test.ts (83.6%, 2026-12-11). The browser check's mutants (./run.ts,
-// --mutant all) are caught 10 of 10.
+// --mutant all) are caught 11 of 11. `unlike` (the third law), by hand (gaps.ts was paused by a gate): 11 of 11.
 //   - the statement's words (3): a number or a dash in its text.
 //   - a bound at the very millisecond (15): `<` as `<=` and the like, at NEAR_LOAD_MS, NAV_MS, awayMs, QUIET_MS,
 //     RELOAD_MS, a turn of the tab, the note and the reload ending at the same moment: the recorder's times and the
@@ -94,7 +94,8 @@ export type Kind =
   | "lost place"
   | "lost text"
   | "no reload"
-  | "no word why";
+  | "no word why"
+  | "not as fresh";
 
 /** What each step may cause, at most one time each. A release's reload is judged apart (`judge`). */
 const MAY: Record<Step["k"], readonly Kind[]> = {
@@ -170,7 +171,41 @@ export const ONLY_FOR_A_REASON = {
   authority: "dev/rerender/law.ts",
 } as const;
 
-export const LAWS = [RELEASE_WAITS, ONLY_FOR_A_REASON] as const;
+/** The third: a change shown in place is shown right. */
+export const AS_FRESH = {
+  id: "rerender.as-if-loaded-fresh",
+  statement:
+    "After any history, the open document shows what its version shows loaded fresh in a new tab: the same text, the " +
+    "same elements with the same ids and classes, the same style and the same state of its script. What changed in " +
+    "place is never shown otherwise than a reload would show it.",
+  authority: "dev/rerender/law.ts",
+} as const;
+
+export const LAWS = [RELEASE_WAITS, ONLY_FOR_A_REASON, AS_FRESH] as const;
+
+/** What the document shows (./run.ts reads it): its text, its elements (`tag#id.class`), its text's colour, its script's state. */
+export interface Look {
+  readonly text: string;
+  readonly shape: readonly string[];
+  readonly color: string;
+  readonly script: number | null;
+}
+
+/** How the page as shown differs from the same version loaded fresh; null: it doesn't. */
+export function unlike(shown: Look, fresh: Look): string | null {
+  if (shown.text != fresh.text) {
+    let i = 0;
+    while (shown.text[i] == fresh.text[i]) i++;
+    const at = (t: string) => JSON.stringify(t.slice(Math.max(0, i - 20), i + 40));
+    return `the text at ${i}: ${at(shown.text)}, loaded fresh ${at(fresh.text)}`;
+  }
+  const n = Math.max(shown.shape.length, fresh.shape.length);
+  for (let i = 0; i < n; i++)
+    if (shown.shape[i] != fresh.shape[i]) return `element ${i}: ${shown.shape[i] ?? "none"}, loaded fresh ${fresh.shape[i] ?? "none"}`;
+  if (shown.color != fresh.color) return `the text's colour: ${shown.color}, loaded fresh ${fresh.color}`;
+  if (shown.script != fresh.script) return `the page's script: ${shown.script}, loaded fresh ${fresh.script}`;
+  return null;
+}
 
 export interface Broken {
   readonly law: (typeof LAWS)[number]["id"];
