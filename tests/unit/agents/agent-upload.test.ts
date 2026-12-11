@@ -4,7 +4,7 @@
 
 import { expect, setSystemTime, test } from "bun:test";
 import { pendingOf, step, WAIT_MINUTES, type Waits, type Writer } from "../../../document/api/waits";
-import { TEXT_MAX } from "../../../document/store/blobs";
+import { TEXT_MAX } from "../../../document/model/content";
 import { sha256Hex } from "../../../shared/bytes";
 import { mcp, mint, person, server, signedOut, tool, type Server } from "../../helpers/app";
 

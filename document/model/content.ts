@@ -35,6 +35,11 @@ export const roomInfo = (doc: Y.Doc) => doc.getMap<string>("room");
 /** Files the room holds as text (a Typst or LaTeX source too: people edit it live, as a page's text); anything else is an asset. */
 const TEXT = /\.(html?|md|markdown|css|js|mjs|cjs|ts|json|svg|txt|xml|csv|ya?ml|toml|typ|tex)$/i;
 export const isTextPath = (path: string) => TEXT.test(path);
+/**
+ * The most bytes a file can have and still be text: a file that arrives whole bigger than this is a blob (D5: two
+ * kinds). The bridge asks it too, so that a file in a folder is the kind Erga makes it.
+ */
+export const TEXT_MAX = 2_000_000;
 
 /** What an agent calls itself ("Pete’s agent"). Its work is attributed to its person, via it: byLine. */
 export const agentName = (owner: string) => `${owner}’s agent`;

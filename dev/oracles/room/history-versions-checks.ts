@@ -13,7 +13,8 @@ import {
 } from "../../../document/history/versions.ts";
 import type { DocumentDeps, DocumentDirectory, DocumentInfo, FileData } from "../../../document/life/document.ts";
 import { later, stop } from "../../../document/life/later.ts";
-import { TEXT_MAX, type BlobRef } from "../../../document/store/blobs.ts";
+import { TEXT_MAX } from "../../../document/model/content.ts";
+import { type BlobRef } from "../../../document/store/blobs.ts";
 import { kvOf, type KV } from "../../../document/store/storage.ts";
 import { MemoryBlobs, MemoryStorage } from "../../../tests/helpers/memory-store.ts";
 

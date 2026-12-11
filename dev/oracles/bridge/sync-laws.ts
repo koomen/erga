@@ -1,7 +1,7 @@
 // Erga Oracle for YjsDiskSync (`bridge/core/yjs-sync.ts`):
 //   - managedDocDir / managedBaseDir path traversal confinement (F8b)
 //   - bidirectional text/binary sync, '%' filenames (F9), failed binary upload not in merged (F10),
-//     TEXT_MAX growth deleting stale Y.Text (F11), offline adoptDisk merge/keepAside, bulk delete guard
+//     a text that grows large kept across a remount (F11), offline adoptDisk merge/keepAside, bulk delete guard
 //   - 4409 epoch reset + transient 503 retry recovery (F12) & deterministic scheduleFrom stop-during-token race (F7b)
 //   - a person's change and an agent's change of one file that cross, a file that one removed and the other changed,
 //     the mount's merge and the host's new start (bridge-sync-crossing.ts)
@@ -42,7 +42,7 @@ import { Arbitrary, Schema } from "effect";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { managedBaseDir, managedDocDir, stamp, YjsDiskSync, type SyncProblem } from "../../../bridge/core/yjs-sync.ts";
-import { assets, folders } from "../../../document/model/content.ts";
+import { assets, folders, TEXT_MAX } from "../../../document/model/content.ts";
 import { defineOracle, differs, pass, scheduleFrom } from "../index.ts";
 import { pumpUnsynced, runSyncDiskAndAdoptChecks } from "./bridge-sync-disk-checks.ts";
 import { runSyncNetworkAndEpochChecks, settleTurns } from "./bridge-sync-net-checks.ts";
@@ -151,7 +151,7 @@ defineOracle({
   law: {
     id: "bridge.sync.files_and_boundaries",
     statement:
-      "YjsDiskSync mirrors '%' filenames ('100%.md', 'foo%20bar.md') losslessly, excludes failed binary uploads from sync.merged while preserving the local file, deletes stale Y.Text when a text file exceeds TEXT_MAX (512 KB), and refuses deleting more than half of the document's files in one pass.",
+      "YjsDiskSync mirrors '%' filenames ('100%.md', 'foo%20bar.md') losslessly, excludes failed binary uploads from sync.merged while preserving the local file, keeps a text that grows past 512 KB in the folder and in the document across a remount (Erga's TEXT_MAX, 2 MB, decides its kind: a text up to it, a file past it), and refuses deleting more than half of the document's files in one pass.",
     authority: "bridge/core/yjs-sync.ts",
   },
   states: ["percent-filenames", "failed-binary-adopt", "text-max-growth", "bulk-delete-refused"],
@@ -254,34 +254,55 @@ defineOracle({
           }
 
           if (scenario === "text-max-growth") {
+            // A text that grows past the bridge's old 512 KB (and one past Erga's TEXT_MAX), then a remount: each stays
+            // in the folder, the first as the document's text, the second as a file in its place.
             const room = new VirtualYjsRoom("doc-1");
-            room.setText("big.txt", "small");
+            room.setText("grows.md", "small");
+            room.setText("huge.md", "small");
+            room.setText("back.md", "small");
+            const grown = "x".repeat(600 * 1024);
+            const huge = "y".repeat(TEXT_MAX + 1);
+            const mount = () =>
+              new YjsDiskSync({ origin, docId: "doc-1", dir, base, token: async () => "tok", watch: createVirtualWatcher().watch });
             await withFetchStub(
               (input, init) => room.handleFetch(input, init),
               async () => {
                 await withVirtualWebSocket(
                   { onConnect: (ws) => room.onWsConnect(ws), onSend: (ws, data) => room.onWsSend(ws, data) },
                   async () => {
-                    const sync = new YjsDiskSync({
-                      origin,
-                      docId: "doc-1",
-                      dir,
-                      base,
-                      token: async () => "tok",
-                      watch: createVirtualWatcher().watch,
-                    });
+                    const first = mount();
                     try {
-                      await startFast(sync);
+                      await startFast(first);
                       await flushTurns(4);
-                      writeFileSync(join(dir, "big.txt"), "x".repeat(513 * 1024));
-                      await sync.flush();
+                      writeFileSync(join(dir, "grows.md"), grown);
+                      writeFileSync(join(dir, "huge.md"), huge);
+                      writeFileSync(join(dir, "back.md"), huge);
+                      await first.flush();
                       await flushTurns(4);
+                      // (A file again the text it was before it grew: a text again.)
+                      writeFileSync(join(dir, "back.md"), "small");
+                      await first.flush();
+                      await flushTurns(4);
+                    } finally {
+                      await first.stop();
+                    }
+                    const again = mount();
+                    try {
+                      await startFast(again, "remount");
+                      await again.flush();
+                      await flushTurns(4);
+                      const read = (rel: string) => (existsSync(join(dir, rel)) ? readFileSync(join(dir, rel), "utf8") : null);
                       observe("result", {
-                        hasBinaryAsset: room.binaryFiles.has("big.txt"),
-                        hasStaleYText: "big.txt" in room.snapshotTexts(),
+                        grownOnDisk: read("grows.md") === grown,
+                        grownInDoc: room.snapshotTexts()["grows.md"] === grown,
+                        hugeOnDisk: read("huge.md") === huge,
+                        hugeAFile: room.binaryFiles.has("huge.md") && !("huge.md" in room.snapshotTexts()),
+                        // (A text goes to the document as a text, merged, never as an upload that takes its place.)
+                        grownSentAsText: !room.httpLog.some((r) => r.method == "PUT" && r.path == "/files/grows.md"),
+                        backInDoc: room.snapshotTexts()["back.md"] === "small" && !assets(room.doc).has("back.md"),
                       });
                     } finally {
-                      await sync.stop();
+                      await again.stop();
                     }
                   }
                 );
@@ -336,7 +357,8 @@ defineOracle({
   model: (scenario) => {
     if (scenario === "percent-filenames") return { disk100: "REMOTE-100", diskPct20: "REMOTE-20" };
     if (scenario === "failed-binary-adopt") return { uploadedToServer: false, reportedInMerged: false, keptOnDisk: true };
-    if (scenario === "text-max-growth") return { hasBinaryAsset: true, hasStaleYText: false };
+    if (scenario === "text-max-growth")
+      return { grownOnDisk: true, grownInDoc: true, hugeOnDisk: true, hugeAFile: true, grownSentAsText: true, backInDoc: true };
     return { remoteCount: 3, reportedProblem: true };
   },
   check: (_s, trace, expected) => {
@@ -346,11 +368,18 @@ defineOracle({
   determinism: false,
   calibrations: [
     {
-      name: "rejects-stale-ytext-split-brain",
+      name: "rejects-a-grown-text-lost-at-remount",
       law: "bridge.sync.files_and_boundaries",
       history: "text-max-growth",
       corrupt: (trace) =>
-        trace.map((o) => (o.checkpoint === "result" ? { ...o, value: { hasBinaryAsset: true, hasStaleYText: true } } : o)),
+        trace.map((o) =>
+          o.checkpoint === "result"
+            ? {
+                ...o,
+                value: { grownOnDisk: false, grownInDoc: false, hugeOnDisk: true, hugeAFile: true, grownSentAsText: true, backInDoc: true },
+              }
+            : o
+        ),
     },
   ],
 });

@@ -25,9 +25,9 @@ import * as Redacted from "effect/Redacted";
 import * as Schedule from "effect/Schedule";
 import { LanguageModel, Prompt } from "effect/ai";
 import { FetchHttpClient } from "effect/http";
-import { TEXT_MAX, type BlobRef, type BlobStore } from "../store/blobs.ts";
+import { type BlobRef, type BlobStore } from "../store/blobs.ts";
 import { sha256Hex } from "../../shared/bytes.ts";
-import { isTextPath } from "../model/content.ts";
+import { isTextPath, TEXT_MAX } from "../model/content.ts";
 import { io, type KV, type StoreError } from "../store/storage.ts";
 
 /** A version as the API shows it (the contract shared with the settings UI, client/pages/versions.ts, and a publish, server/sites/publishing.ts). */

@@ -3,9 +3,8 @@
 import * as Effect from "effect/Effect";
 import * as Y from "yjs";
 import { MSG_STORED, MSG_SYNC, roomMessage, writeUpdate } from "../../../contracts/room/yjs.ts";
-import { assets, authors, files, folders } from "../../../document/model/content.ts";
+import { assets, authors, files, folders, TEXT_MAX } from "../../../document/model/content.ts";
 import { Room, digest } from "../../../document/room/room.ts";
-import { TEXT_MAX } from "../../../document/store/blobs.ts";
 import {
   ADA,
   ADA_AUTHOR,

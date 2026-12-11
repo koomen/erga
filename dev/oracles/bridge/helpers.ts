@@ -27,6 +27,7 @@ import {
   writeUpdate,
 } from "../../../contracts/room/yjs.ts";
 import { assets, files, roomInfo } from "../../../document/model/content.ts";
+import { isText } from "../../../document/store/blobs.ts";
 
 /** Yields `turns` macrotask turns (zero fixed timer pauses). */
 export async function flushTurns(turns = 4): Promise<void> {
@@ -400,7 +401,16 @@ export class VirtualYjsRoom {
               : typeof raw == "string"
                 ? new TextEncoder().encode(raw)
                 : new Uint8Array();
-        this.setAsset(rel, bytes);
+        // As Erga decides a file's kind as it arrives (document/api/uploads.ts, addBytes): a text in the room, else a
+        // blob that takes the text's place (room.ts, putBlob).
+        if (isText(rel, bytes)) {
+          this.binaryFiles.delete(rel);
+          this.doc.transact(() => assets(this.doc).delete(rel), "server");
+          this.setText(rel, new TextDecoder().decode(bytes));
+        } else {
+          this.doc.transact(() => files(this.doc).delete(rel), "server");
+          this.setAsset(rel, bytes);
+        }
         return new Response("ok", { status: 200 });
       }
       if (method == "DELETE") {

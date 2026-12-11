@@ -5,7 +5,7 @@ import { join } from "node:path";
 import * as Y from "yjs";
 import { managedBaseDir, managedDocDir, YjsDiskSync, type SyncProblem } from "../../../bridge/core/yjs-sync.ts";
 import { encodeStart } from "../../../contracts/room/socket.ts";
-import { assets, files, folders } from "../../../document/model/content.ts";
+import { assets, files, folders, TEXT_MAX } from "../../../document/model/content.ts";
 import { settleTurns, waitFsHops, withControlledIntervals } from "./bridge-sync-net-checks.ts";
 import {
   createVirtualWatcher,
@@ -112,7 +112,7 @@ export async function runSyncDiskAndAdoptChecks(): Promise<void> {
   assert(emptyBase.endsWith("/state/synced/erga.example.com/doc/untitled"), `expected base fallback, got ${emptyBase}`);
 
   // 1. Live disk sync: local-edit coalescer guard (kills L323/L336 timeouts!), walk subdirs/symlinks/.env, pollDisk idle vs add/edit/delete,
-  //    watcher debounce dedup/flush/rescan/closed, writeRemoteTexts/syncRemoteAssets guards & headers, TEXT_MAX=512KB boundary,
+  //    watcher debounce dedup/flush/rescan/closed, writeRemoteTexts/syncRemoteAssets guards & headers, the TEXT_MAX boundary,
   //    EACCES stat skip, prev??existing, live dropped-change log, binary upload failures/headers/nested path, dropBase/saveAssets skip,
   //    exact 50% vs exact 5-of-9 vs >5-of-7 refused delete, and unsynced() exact retry counts & closed no-fetch
   await withTempDir("erga-sync-disk-", async (home) => {
@@ -396,12 +396,14 @@ export async function runSyncDiskAndAdoptChecks(): Promise<void> {
                     "text replacing binary deletes asset entry without removing disk file or calling syncRemoteAssets"
                   );
 
-                  // Exact TEXT_MAX (512 * 1024 bytes) stays text in applyDiskChanges (L729 <= vs <)!
-                  writeFileSync(join(dir, "exact512.txt"), "x".repeat(512 * 1024));
+                  // Exact TEXT_MAX (Erga's, 2 MB) stays text in applyDiskChanges, and goes as a text, not an upload (<= vs <)!
+                  writeFileSync(join(dir, "exact512.txt"), "x".repeat(TEXT_MAX));
                   await settleTurns(sync.flush(), "exact512 flush");
                   assert(
-                    files(room.doc).has("exact512.txt") && !assets(room.doc).has("exact512.txt"),
-                    "exact 512KB file syncs as text (<= TEXT_MAX)"
+                    files(room.doc).has("exact512.txt") &&
+                      !assets(room.doc).has("exact512.txt") &&
+                      !room.httpLog.some((r) => r.method == "PUT" && r.path == "/files/exact512.txt"),
+                    "a file of exactly TEXT_MAX syncs as text"
                   );
                   rmSync(join(dir, "exact512.txt"));
                   await settleTurns(sync.flush(), "rm exact512");
@@ -710,7 +712,7 @@ export async function runSyncDiskAndAdoptChecks(): Promise<void> {
     writeFileSync(join(dir, "same-base.md"), "old-base");
     writeFileSync(join(dir, "drop-mount.html"), '<div class="new">a</div>\n<p>aaa </span>YYY</p>');
     writeFileSync(join(dir, "removed-rem.md"), "edited-after-remote-delete");
-    writeFileSync(join(dir, "exact512.md"), "z".repeat(512 * 1024));
+    writeFileSync(join(dir, "exact512.md"), "z".repeat(TEXT_MAX));
     writeFileSync(join(dir, "text-in-bin.bin"), "plain utf8 in binary ext");
 
     const putPaths: string[] = [];
@@ -769,7 +771,7 @@ export async function runSyncDiskAndAdoptChecks(): Promise<void> {
                 files(room.doc).has("exact512.md") &&
                 room.snapshotTexts()["big.md"]?.startsWith("local-start\n") &&
                 room.snapshotTexts()["big.md"]?.endsWith("\nremote-end"),
-              "large >512KB existing text merges and exact 512KB new text adopts as text"
+              "large >512KB existing text merges and a new text of exactly TEXT_MAX adopts as text"
             );
             assert(
               adoptLogs.some((l) =>

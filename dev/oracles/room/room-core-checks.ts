@@ -23,10 +23,10 @@ import {
   roomMessage,
   writeUpdate,
 } from "../../../contracts/room/yjs.ts";
-import { assets, authors, files, folders, roomInfo } from "../../../document/model/content.ts";
+import { assets, authors, files, folders, roomInfo, TEXT_MAX } from "../../../document/model/content.ts";
 import { Room, digest, type Participant } from "../../../document/room/room.ts";
 import { isAwareness, presenceAs } from "../../../document/room/messages.ts";
-import { TEXT_MAX, type BlobRef } from "../../../document/store/blobs.ts";
+import { type BlobRef } from "../../../document/store/blobs.ts";
 import { FileStore, StateStore, StoreError, fileStoreOf, stateStoreOf, type Commit } from "../../../document/store/storage.ts";
 import type { Author } from "../../../shared/author.ts";
 import { MemoryStorage } from "../../../tests/helpers/memory-store.ts";

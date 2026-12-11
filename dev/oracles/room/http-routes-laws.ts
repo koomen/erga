@@ -7,7 +7,7 @@ import { DOC_HEADERS } from "../../../contracts/http/document.ts";
 import { DocumentHost } from "../../../document/api/host.ts";
 import type { DocumentDeps, DocumentDirectory } from "../../../document/life/document.ts";
 import type { Sockets, Tab, TabSocket } from "../../../document/room/participants.ts";
-import { TEXT_MAX } from "../../../document/store/blobs.ts";
+import { TEXT_MAX } from "../../../document/model/content.ts";
 import { KEYS } from "../../../document/store/storage.ts";
 import { sha256Hex } from "../../../shared/bytes.ts";
 import { MemoryBlobs, MemoryStorage } from "../../../tests/helpers/memory-store.ts";

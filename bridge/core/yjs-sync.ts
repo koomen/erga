@@ -21,7 +21,7 @@ import { constants, existsSync, mkdirSync, statSync, watch, type FSWatcher } fro
 import { access, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
 import * as Y from "yjs";
-import { applyChanges, assets, files, folders, isTextPath, roomInfo } from "../../document/model/content.ts";
+import { applyChanges, assets, files, folders, isTextPath, roomInfo, TEXT_MAX } from "../../document/model/content.ts";
 import { rebaseOnce, rebaseWithDrops, withShared } from "../../document/model/merge.ts";
 import { cleanPath, ignored } from "../../document/model/pages.ts";
 import { decodeStart, PING, PONG } from "../../contracts/room/socket.ts";
@@ -44,7 +44,6 @@ import {
   writeUpdate,
 } from "../../contracts/room/yjs.ts";
 
-const TEXT_MAX = 512 * 1024;
 const PING_EVERY_MS = 15_000;
 const POLL_EVERY_MS = 1_000;
 const DEBOUNCE_MS = 80;
@@ -805,13 +804,9 @@ export class YjsDiskSync {
           if (theirs) await this.syncRemoteAssets(new Set([rel]));
           else await this.writeRemoteTexts(new Set([rel]));
         } else if (this.assetHashes.get(rel) != hash) {
-          if (await this.upload(rel, bytes, hash)) {
-            if (this.diskBase.has(rel) || files(this.doc).has(rel)) {
-              await this.dropBase(rel);
-              this.remoteBase.delete(rel);
-              this.doc.transact(() => files(this.doc).delete(rel), this.LOCAL);
-            }
-          }
+          // (Erga decides the kind, and a file takes a text's place there: room.ts, putBlob. The bridge deletes no text:
+          // one that Erga kept as text, at its TEXT_MAX, is the document's file.)
+          if ((await this.upload(rel, bytes, hash)) && this.diskBase.has(rel)) await this.dropBase(rel);
         }
       }
     }

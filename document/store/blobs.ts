@@ -12,7 +12,7 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { sha256Hex } from "../../shared/bytes.ts";
-import { isTextPath } from "../model/content.ts";
+import { isTextPath, TEXT_MAX } from "../model/content.ts";
 
 /** A file's bytes as a blob: its hash (the sha256 of the bytes, hex), how many bytes, and when it was written (ms). */
 export const BlobRef = Schema.Struct({
@@ -53,9 +53,6 @@ export interface BlobStore {
  * text file's stored copy over this goes to the blob store instead.
  */
 export const OBJECT_MAX = 2_000_000;
-
-/** The most bytes a file can have and still be text: a file that arrives whole bigger than this is a blob (D5: two kinds). */
-export const TEXT_MAX = 2_000_000;
 
 /** The blob store failed (R2 didn't answer, or refused the bytes). */
 export class BlobStoreError extends Schema.TaggedError<BlobStoreError>()("BlobStoreError", { message: Schema.String }) {}

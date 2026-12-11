@@ -83,9 +83,9 @@ import {
   mapAwarenessUpdate,
 } from "../../contracts/room/yjs.ts";
 import { rebaseWithDrops, withShared, type DroppedChange } from "../model/merge";
-import { applyChanges, assets, authors, files, folders, isTextPath, roomInfo } from "../model/content";
+import { applyChanges, assets, authors, files, folders, isTextPath, roomInfo, TEXT_MAX } from "../model/content";
 import { sameAuthor, type Author } from "../../shared/author.ts";
-import { TEXT_MAX, type BlobRef } from "../store/blobs";
+import { type BlobRef } from "../store/blobs";
 import { FileStore, StateStore, StoreError } from "../store/storage";
 import { parentOf } from "../model/pages";
 import { NOTHING, nextWrites, retryIn, type Commit as Planned, type WriteEvent, type Writes } from "./writes";
