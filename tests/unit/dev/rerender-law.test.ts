@@ -195,6 +195,69 @@ describe("the re-render law", () => {
     expect(kinds(judge(long, { awayMs: 60_000, lookMs: 3000 }))).toEqual([[3, "no reload"]]);
   });
 
+  test("the due time of a release that never came: each of its parts", () => {
+    const o = { awayMs: 60_000, lookMs: 3000 };
+    const noReload = (h: Ran[], opts: Parameters<typeof judge>[1] = o) => kinds(judge(h, opts)).filter(([, k]) => k == "no reload").length;
+    // (The page hears of it on its next poll: an urgent one, the history ending before it could, is no break.)
+    const urgent = (end: number) => [ran({ k: "idle" }, 0), ran({ k: "releaseWire" }, 10_000, [], { to: end })];
+    expect(noReload(urgent(13_900))).toBe(0);
+    expect(noReload(urgent(14_100))).toBe(1);
+    // (A quiet one waits the away time and then a look, from the last input.)
+    const quiet = (end: number) => [
+      ran({ k: "type", text: "x" }, 0, [], { keys: [0] }),
+      ran({ k: "release" }, 1000, [], { keys: [0], to: end }),
+    ];
+    expect(noReload(quiet(64_000))).toBe(0);
+    expect(noReload(quiet(66_000))).toBe(1);
+    // (Without options, Erga's own times: ten minutes away, and a look.)
+    expect(noReload(quiet(600_000 + 30_000 + 2000), {})).toBe(0);
+    expect(noReload(quiet(600_000 + 30_000 + 3000), {})).toBe(1);
+    // (The person's own reload of the tab, later than any input: the time away counts from it.)
+    const reloaded = [
+      ran({ k: "idle" }, 0),
+      ran({ k: "reload" }, 50_000, [tab(50_000)]),
+      ran({ k: "release" }, 100_000, [], { to: 115_000 }),
+    ];
+    expect(noReload(reloaded)).toBe(0);
+    // (A hide too short for a reload is no moment for it; a later hide that lasts is.)
+    const shortHide = [
+      ran({ k: "type", text: "x" }, 0, [], { keys: [0] }),
+      ran({ k: "release" }, 1000, [], { keys: [0] }),
+      ran({ k: "hide" }, 5000, [], { keys: [0] }),
+      ran({ k: "show" }, 6000, [], { keys: [0], to: 20_000 }),
+    ];
+    expect(noReload(shortHide)).toBe(0);
+    const laterHide = [
+      ran({ k: "type", text: "x" }, 0, [], { keys: [0] }),
+      ran({ k: "release" }, 1000, [], { keys: [0] }),
+      ran({ k: "idle" }, 2000, [], { keys: [0] }),
+      ran({ k: "hide" }, 10_000, [], { keys: [0], to: 20_000 }),
+    ];
+    expect(noReload(laterHide)).toBe(1);
+    // (A tab that reloaded for a release a moment ago waits longer; one that reloaded long ago doesn't.)
+    const before = (ago: number[]) =>
+      ago.flatMap((a, i) => [
+        ran({ k: "releaseWire" }, 1_000_000 - a - 500, [], { keys: [] }),
+        ran({ k: "idle" }, 1_000_000 - a - 400, [tab(1_000_000 - a), updated(1_000_000 - a + 50)], { to: 1_000_000 - a + 100 + i }),
+      ]);
+    const urgentAfter = (ago: number[]) => [...before(ago), ran({ k: "releaseWire" }, 1_000_000, [], { to: 1_009_000 })];
+    expect(noReload(urgentAfter([1_200_000, 30_000]))).toBe(1);
+    expect(noReload(urgentAfter([30_000]))).toBe(1);
+    // (The wait grows no longer than ten minutes.)
+    const many = [60_000, 50_000, 40_000, 30_000, 20_000, 10_000];
+    expect(noReload([...before(many), ran({ k: "releaseWire" }, 1_000_000, [], { to: 1_600_000 })])).toBe(1);
+  });
+
+  test("a release's note counts only before the tab's next load", () => {
+    const h = [
+      ran({ k: "release" }, 0),
+      ran({ k: "hide" }, 1000, [{ e: "nav", t: 1100 }, tab(1200)]),
+      ran({ k: "reload" }, 2000, [tab(2100), updated(2200)]),
+      ran({ k: "show" }, 3000),
+    ];
+    expect(kinds(judge(h))).toEqual([[1, "no word why"]]);
+  });
+
   test("the edges: the quiet time, the frame's blank start, a page's documents, a second release, the tab shown again", () => {
     const at1500 = [ran({ k: "releaseWire" }, 0), ran({ k: "idle" }, 1000, [tab(3000), updated(3100)], { keys: [1500] })];
     expect(judge(at1500).map((x) => x.detail)).toEqual(["a release's reload 1500 ms after the person's input"]);

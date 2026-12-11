@@ -116,10 +116,9 @@ const MAY: Record<Step["k"], readonly Kind[]> = {
  */
 const MOVES: ReadonlySet<Step["k"]> = new Set(["zoom", "panel", "enter", "type", "dictate", "compose", "select"]);
 
-/** The person is away after this long with no input (client/live/release-state.ts, AWAY_MS). */
-export const AWAY_MS = 600_000;
-/** A page that waits for a release looks again this often (client/live/release-state.ts, LOOK_MS). */
-export const LOOK_MS = 30_000;
+/** The person is away after AWAY_MS with no input; a page that waits for a release looks again every LOOK_MS. */
+import { AWAY_MS, LOOK_MS } from "../../client/live/release-state.ts";
+export { AWAY_MS, LOOK_MS };
 /** No reload for a release within this long of the person's last input (client/live/live.ts, QUIET_MS; less a frame). */
 export const QUIET_MS = 2400;
 /** A reload's request comes this long at most before its document. */
