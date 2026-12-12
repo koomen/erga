@@ -42,7 +42,7 @@ export const CopyResult = Schema.Struct({
 export const VersionsListResult = Schema.Struct({
   current: VersionSchema,
   versions: Schema.Array(VersionSchema),
-  total: Schema.Number,
+  total: Schema.Int,
   pending: Schema.Boolean,
   canEdit: Schema.Boolean,
 });

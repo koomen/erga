@@ -382,7 +382,12 @@ export class Directory {
       return { doc: row!, added: true };
     };
     // Someone took the slug (or the id) at the same moment: look again, four times at most.
-    return Effect.runPromise(Effect.tryPromise({ try: once, catch: (e) => e }).pipe(Effect.retry({ times: 4, while: unique })));
+    return Effect.runPromise(
+      Effect.tryPromise(once).pipe(
+        Effect.retry({ times: 4, while: (e) => unique(e.cause) }),
+        Effect.mapError((e) => e.cause)
+      )
+    );
   }
 
   /**
@@ -503,9 +508,9 @@ export class Directory {
     };
     // Someone took the slug at the same moment: look again (four times at most), unless they asked for that one.
     const r = await Effect.runPromise(
-      Effect.tryPromise({ try: once, catch: (e) => e }).pipe(
-        Effect.retry({ times: 4, while: (e) => unique(e) && !next.explicit }),
-        Effect.mapError((e) =>
+      Effect.tryPromise(once).pipe(
+        Effect.retry({ times: 4, while: (e) => unique(e.cause) && !next.explicit }),
+        Effect.mapError(({ cause: e }) =>
           unique(e) && next.explicit ? new NameError({ message: `/${doc.owner}/${next.slug} was just taken: pick another address.` }) : e
         )
       )

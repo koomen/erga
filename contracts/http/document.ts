@@ -114,13 +114,13 @@ export const DocInfo = Schema.Struct({
   userId: Schema.String,
   /** Their picture, if they have one (their GitHub avatar). */
   avatar: Schema.optional(Schema.String),
-  writeDelay: Schema.Number,
+  writeDelay: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
   /** Whether they may edit it (false: they may only view it; their edits go nowhere). */
   canEdit: Schema.optional(Schema.Boolean),
   /** Its title and address, where the platform keeps a directory (both hosts do). */
   docName: Schema.optional(DocName),
   /** The largest file anyone can add here, in MB (an admin's setting): the editor refuses a larger one before it sends a byte. */
-  maxFileMb: Schema.optional(Schema.Number),
+  maxFileMb: Schema.optional(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
 });
 export type DocInfo = typeof DocInfo.Type;
 
@@ -170,7 +170,7 @@ export const Api = HttpApi.make("erga")
             id: Schema.String,
             value: Schema.optional(Schema.String),
             declined: Schema.optional(Schema.Boolean),
-            rank: Schema.optional(Schema.Number),
+            rank: Schema.optional(Schema.Finite),
           }),
           success: Ok,
         }).annotate(Audited, { action: "The tab answers the agent's page_log, page_input and eval_in_page with live", ...PANEL_ROW })
@@ -179,11 +179,11 @@ export const Api = HttpApi.make("erga")
       .add(
         HttpApiEndpoint.get("undoable", "/api/undo", {
           success: Schema.Struct({
-            count: Schema.Number,
-            redo: Schema.Number,
+            count: Schema.Int,
+            redo: Schema.Int,
             /** The user's own agent's last turn here: its changes Undo can still take back, its files, the version before it. */
             turn: Schema.NullOr(
-              Schema.Struct({ changes: Schema.Number, files: Schema.Array(Schema.String), version: Schema.NullOr(Schema.String) })
+              Schema.Struct({ changes: Schema.Int, files: Schema.Array(Schema.String), version: Schema.NullOr(Schema.String) })
             ),
           }),
         }).annotate(Audited, {
@@ -207,7 +207,7 @@ export const Api = HttpApi.make("erga")
       )
       /** Undoes every change of the user's own agent's last turn at once: how many it took back. */
       .add(
-        HttpApiEndpoint.post("undoTurn", "/api/undo-turn", { success: Schema.Struct({ undone: Schema.Number }) }).annotate(Audited, {
+        HttpApiEndpoint.post("undoTurn", "/api/undo-turn", { success: Schema.Struct({ undone: Schema.Int }) }).annotate(Audited, {
           action: "Undo every change of your agent's last turn at once",
           ...PANEL_ROW,
         })

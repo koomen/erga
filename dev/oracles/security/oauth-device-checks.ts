@@ -6,6 +6,7 @@ import { type Proven, withCaller } from "../../../gate/caller.ts";
 import { ASK, DEVICE_DONE } from "../../../gate/core.ts";
 import { type Route, runOn, toWeb } from "../../../server/http.ts";
 import { authorize, requestedDocumentRef } from "../../../server/identity/authorize.ts";
+import { tokensRoutes } from "../../../server/identity/tokens-page.ts";
 import { inlineScript, inlineStyle } from "../../../server/pages/index.ts";
 import type { Platform, Session } from "../../../server/platform.ts";
 
@@ -133,7 +134,30 @@ export async function checkAuthorizeSecurityBoundaries(): Promise<void> {
       return { status: resp.status, text, ask: resp.headers.get(ASK), noStore: resp.headers.get("cache-control") === "no-store" };
     };
 
-    return { send, grantsMade, seenOutcomeArgs, seenClaimArgs };
+    return { platform, send, grantsMade, seenOutcomeArgs, seenClaimArgs };
+  }
+
+  // Only a scope refusal is a form error. A failed store must end the request before there is any success answer.
+  {
+    const { platform, send } = makeHarness({});
+    const fault = new Error("grant store unavailable");
+    platform.grants.make = platform.grants.setScope = async () => {
+      throw fault;
+    };
+    const approval = await send(
+      { code_challenge: CHALLENGE, redirect_uri: "http://localhost:8123/callback", state: "failed-write" },
+      { method: "POST", body: "answer=approve&scope=documents" }
+    ).catch((e) => e === fault);
+    check(approval === true, "a failed grant write must never answer Approved");
+    for (const path of ["new", "scope"]) {
+      const req = new Request(ORIGIN + "/tokens/" + path, {
+        method: "POST",
+        headers: { origin: ORIGIN, "content-type": "application/json" },
+        body: JSON.stringify({ id: "g1", scope: "admin" }),
+      });
+      const failed = await runRoute(tokensRoutes, withCaller(req, ADMIN_CALLER), platform).catch((e) => e === fault);
+      check(failed === true, "a failed /tokens/" + path + " write must never return a grant");
+    }
   }
 
   // 2. privateHost enables /oauth/authorize even when agents="off"; fragment '#' and missing redirect rejected; https protocol verified via DEVICE_DONE

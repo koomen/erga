@@ -836,9 +836,9 @@ export class ServerConfig<S extends Settings = typeof SETTINGS> {
     };
     // Another write came in between: read again and try again, five times in all.
     await Effect.runPromise(
-      Effect.tryPromise({ try: once, catch: (e) => e }).pipe(
-        Effect.retry({ times: 4, while: (e) => e instanceof Interleaved }),
-        Effect.mapError((e) =>
+      Effect.tryPromise(once).pipe(
+        Effect.retry({ times: 4, while: (e) => e.cause instanceof Interleaved }),
+        Effect.mapError(({ cause: e }) =>
           e instanceof Interleaved ? new ConfigError({ message: `${key} is changing too often at once to save: try again.` }) : e
         )
       )

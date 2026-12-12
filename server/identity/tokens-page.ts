@@ -67,16 +67,9 @@ const newToken: Route = Effect.gen(function* () {
   );
   const expires = expiryOf(f.expires);
   if (expires == "bad") return json({ ok: false, error: "That expiry isn't a date." }, 400);
-  const made = yield* Effect.tryPromise({
-    try: () => platform.grants.make(who, f.label, { scope: (f.scope || "documents") as Scope, docId: f.doc || null, expires }),
-    catch: (e) => e,
-  }).pipe(
-    Effect.catchIf(
-      (e): e is ScopeError => e instanceof ScopeError,
-      (e) => Effect.succeed(e)
-    ),
-    Effect.orDie
-  );
+  const made = yield* Effect.tryPromise(() =>
+    platform.grants.make(who, f.label, { scope: (f.scope || "documents") as Scope, docId: f.doc || null, expires })
+  ).pipe(Effect.catch(({ cause }) => (cause instanceof ScopeError ? Effect.succeed(cause) : Effect.die(cause))));
   if (made instanceof ScopeError) return json({ ok: false, error: made.message }, 400);
   return asking(json({ ok: true, info: made }, 200, NO_STORE), `token ${made.id} ${Math.floor(made.expires / 1000)}`);
 });
@@ -98,15 +91,8 @@ const setTokenScope: Route = Effect.gen(function* () {
   const parsed = yield* call(() => request.json().catch(() => null)).pipe(Effect.map((b) => Schema.decodeUnknownOption(ScopeBody)(b)));
   if (parsed._tag != "Some" || !parsed.value.id)
     return json({ ok: false, error: "Give a grant id and scope (documents or admin)." }, 400, NO_STORE);
-  const updated = yield* Effect.tryPromise({
-    try: () => platform.grants.setScope(who, parsed.value.id, parsed.value.scope),
-    catch: (e) => e,
-  }).pipe(
-    Effect.catchIf(
-      (e): e is ScopeError => e instanceof ScopeError,
-      (e) => Effect.succeed(e)
-    ),
-    Effect.orDie
+  const updated = yield* Effect.tryPromise(() => platform.grants.setScope(who, parsed.value.id, parsed.value.scope)).pipe(
+    Effect.catch(({ cause }) => (cause instanceof ScopeError ? Effect.succeed(cause) : Effect.die(cause)))
   );
   if (updated instanceof ScopeError) return json({ ok: false, error: updated.message }, 403, NO_STORE);
   if (!updated) return json({ ok: false, error: "Grant not found." }, 404, NO_STORE);

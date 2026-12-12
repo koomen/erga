@@ -7,6 +7,8 @@
 
 import { expect, test } from "bun:test";
 import * as Schema from "effect/Schema";
+import { Api } from "../../../contracts/http/document.ts";
+import { WRITE_FILES } from "../../../contracts/tools/types.ts";
 import { agentApi } from "../../../agents/person/routes.ts";
 import { deploysRoutes } from "../../../worker/deploy-routes.ts";
 import {
@@ -27,6 +29,29 @@ import { OPERATIONS as DOCUMENT_OPERATIONS } from "../../../document/api/operati
 import { respond } from "../../../server/http.ts";
 import { OPERATIONS, runInDocument, turnDone, type Caller } from "../../../server/operations/index.ts";
 import { person, ROOT, runTool, server } from "../../helpers/app.ts";
+
+test("changelog totals count whole changes", () => {
+  const valid = Schema.is(SERVER_TOOL_SPECS.settings.result);
+  expect(valid({ total: 0, changes: [] })).toBe(true);
+  for (const total of [0.5, -1]) expect(valid({ total, changes: [] })).toBe(false);
+});
+
+test("undo and redo counts and turn changes must be whole", () => {
+  const [schema] = Api.groups.work.endpoints.undoable.success;
+  const valid = Schema.is(schema!);
+  const turn = { changes: 1, files: [], version: null };
+  const reply = { count: 1, redo: 0, turn };
+  expect(valid(reply)).toBe(true);
+  for (const patch of [{ count: 0.5 }, { redo: 0.5 }, { turn: { ...turn, changes: 0.5 } }])
+    expect(valid({ ...reply, ...patch })).toBe(false);
+});
+
+test("a tool's blob size counts whole bytes", () => {
+  const valid = Schema.is(WRITE_FILES);
+  const file = (size: number) => ({ "pic.png": { blob: "a".repeat(64), size } });
+  expect(valid(file(0))).toBe(true);
+  for (const size of [0.5, -1]) expect(valid(file(size))).toBe(false);
+});
 
 test("every server and document operation matches its contract spec 1-to-1", () => {
   expect(OPERATIONS.map((o) => o.name).sort()).toEqual(Object.keys(SERVER_TOOL_SPECS).sort());

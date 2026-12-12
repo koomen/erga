@@ -30,8 +30,9 @@ export const passes = (e: unknown) => /\((10001|10043)\)$/.test(e instanceof Err
 
 /** A call of R2: again after 250, 500 and 1000 ms while its fault passes, then the last failure as R2 gave it. */
 export const patient = <A>(call: () => Promise<A>): Effect.Effect<A, unknown> =>
-  Effect.tryPromise({ try: call, catch: (e) => e }).pipe(
-    Effect.retry({ schedule: Schedule.exponential("250 millis"), times: 3, while: passes })
+  Effect.tryPromise(call).pipe(
+    Effect.retry({ schedule: Schedule.exponential("250 millis"), times: 3, while: (e) => passes(e.cause) }),
+    Effect.mapError((e) => e.cause)
   );
 const r2 = <A>(call: () => Promise<A>) => Effect.runPromise(patient(call));
 

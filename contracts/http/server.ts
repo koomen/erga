@@ -25,7 +25,7 @@ const messageError = <const S extends number>(status: S) =>
 export const LiveRowSchema = Schema.NullOr(
   Schema.Struct({
     html: Schema.String,
-    sort: Schema.Union([Schema.Number, Schema.String]),
+    sort: Schema.Union([Schema.Finite, Schema.String]),
   })
 );
 export const NewsRowsResponse = Schema.Struct({
@@ -76,7 +76,7 @@ export const DeployViewApi = HttpApi.make("deployView").add(
 
 export const HealthCheckSchema = Schema.Struct({
   ok: Schema.Boolean,
-  ms: Schema.Number,
+  ms: Schema.Finite,
   error: Schema.optional(Schema.String),
   note: Schema.optional(Schema.String),
 });
@@ -111,7 +111,7 @@ export const ReleaseResponse = Schema.Struct({
   files: Schema.Record(Schema.String, Schema.String),
   version: Schema.String,
   /** What open pages and this server say to each other (shared/assets.ts, WIRE): another one, and a page must reload soon. */
-  wire: Schema.Number,
+  wire: Schema.Int,
 });
 export type ReleaseResponse = typeof ReleaseResponse.Type;
 

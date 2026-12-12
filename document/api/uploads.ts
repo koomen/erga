@@ -9,6 +9,7 @@
 // Trap: that PUT is open to anyone. It must answer before it reads a byte unless a write waits for exactly that hash
 // and Content-Length, read no more than the wait's size, and keep nothing but bytes of that hash.
 
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { HttpServerResponse } from "effect/http";
@@ -100,7 +101,7 @@ export const uploadsNow = async (storage: WaitStore): Promise<UploadsMessage> =>
   pendingOf(await waitsIn(storage), Date.now(), (hash) => got.get(hash));
 
 /** A file that PUT /api/files refused: the status, and what to do about it. */
-class UploadRefused extends Schema.TaggedError<UploadRefused>()("UploadRefused", { status: Schema.Number, error: Schema.String }) {}
+class UploadRefused extends Schema.TaggedError<UploadRefused>()("UploadRefused", { status: Schema.Int, error: Schema.String }) {}
 
 /** A JSON answer that no cache keeps. */
 const answer = (body: unknown, status: number) =>
@@ -240,11 +241,15 @@ export class Uploads {
       // (an agent's, a person's drop), whose write waits for the bytes (waits.ts). A document with no blob store (one on
       // disk) keeps none, so each such write waits: its bytes say, as they arrive, whether they are a text it takes.
       let kept: { size: number } | null = null;
-      if (isBlobRef(data)) {
+      if (typeof data != "string" && !(data instanceof Uint8Array)) {
+        if (!isBlobRef(data)) {
+          out.refused.push({ path, why: "Invalid file reference: give its size in whole bytes and a SHA-256 hash." });
+          continue;
+        }
         kept = blobs ? await blobs.head(data.hash) : null;
         if (!kept) {
           const none = `Erga keeps no file with the sha-256 ${data.hash}`;
-          const size = Number.isInteger(data.size) && data.size > 0;
+          const size = data.size > 0;
           const check = writer && size ? await this.mayAdd(opened, path, data.size) : null;
           if (check?.ok) waiting[path] = { hash: data.hash, size: data.size };
           else
@@ -357,15 +362,17 @@ export class Uploads {
    * have the wait's size, no more is read, and only bytes of that hash are kept. Then each such file is put as the
    * person who wrote it, if they may still edit, within the limits an upload has.
    */
-  arrive(request: Request): Promise<Response> {
-    return Effect.runPromise(
-      this.arrived(request).pipe(
-        Effect.map((done) => answer(done, 200)),
-        Effect.catchTag("UploadRefused", (e) => {
-          void request.body?.cancel().catch(() => {});
-          return Effect.succeed(answer({ ok: false, error: e.error }, e.status));
-        })
-      )
+  arrive(request: Request): Effect.Effect<Response, StoreError> {
+    return this.respond(request, this.arrived(request));
+  }
+
+  private respond(request: Request, action: Effect.Effect<Record<string, unknown>, UploadRefused | StoreError>) {
+    return action.pipe(
+      Effect.map((done) => answer(done, 200)),
+      Effect.catchTag("UploadRefused", (e) => {
+        void request.body?.cancel().catch(() => {});
+        return Effect.succeed(answer({ ok: false, error: e.error }, e.status));
+      })
     );
   }
 
@@ -492,17 +499,8 @@ export class Uploads {
    * versions): the answer says so. Refused when the file, or the project
    * with it, would pass the limits an admin sets (max_file_mb, max_project_gb).
    */
-  upload(request: Request): Promise<Response> {
-    const refused = (e: UploadRefused) => {
-      void request.body?.cancel().catch(() => {});
-      return Effect.succeed(answer({ ok: false, error: e.error }, e.status));
-    };
-    return Effect.runPromise(
-      this.uploaded(request).pipe(
-        Effect.map((done) => answer(done, 200)),
-        Effect.catchTag("UploadRefused", refused)
-      )
-    );
+  upload(request: Request): Effect.Effect<Response, StoreError> {
+    return this.respond(request, this.uploaded(request));
   }
 
   private uploaded(request: Request): Effect.Effect<Record<string, unknown>, UploadRefused | StoreError> {
@@ -516,15 +514,15 @@ export class Uploads {
           400,
           'Name the file in the address, PUT /api/files/<path>: a path inside the document, with no ".." and no part that starts with a dot.'
         );
-      const opened = yield* Effect.promise(() => self.host.room());
+      const opened = yield* io(() => self.host.room());
       if (!opened) return yield* fail(404, "There's no such document.");
       const length = request.headers.get("content-length");
       const size = Number(length);
-      if (length == null || !Number.isInteger(size) || size < 0)
+      if (length == null || !Number.isSafeInteger(size) || size < 0)
         return yield* fail(411, "Send the file's size in bytes as Content-Length.");
-      const check = yield* Effect.promise(() => self.mayAdd(opened, path, size));
+      const check = yield* io(() => self.mayAdd(opened, path, size));
       if (!check.ok) return yield* fail(check.status, check.error);
-      const info = (yield* Effect.promise(() => self.host.info()))!;
+      const info = (yield* io(() => self.host.info()))!;
       const blobs = info.disk ? null : (self.host.deps.blobs ?? null);
       const person = personOf(request.headers);
       const grant = request.headers.get("x-erga-grant");
@@ -537,9 +535,14 @@ export class Uploads {
             400,
             `${path} is ${megabytes(size)}: send its sha-256 (hex) as x-erga-sha256, so a file over ${BUFFER_MAX / MB} MB can stream.`
           );
-        const bytes = new Uint8Array(yield* Effect.promise(() => request.arrayBuffer()));
+        const bytes = new Uint8Array(
+          yield* Effect.tryPromise({
+            try: () => request.arrayBuffer(),
+            catch: () => new UploadRefused({ status: 400, error: "Could not read the uploaded file." }),
+          })
+        );
         if (bytes.length != size) return yield* fail(400, `The body had ${bytes.length} bytes, not the ${size} of its Content-Length.`);
-        const r = yield* Effect.promise(() => self.addBytes(opened, path, bytes, by));
+        const r = yield* io(() => self.addBytes(opened, path, bytes, by));
         if (!r.ok) return yield* fail(r.status, r.error);
         return {
           ok: true,
@@ -555,7 +558,7 @@ export class Uploads {
       if (path == info.index)
         return yield* fail(409, `${path} is the document's page, which is text: it can't be replaced by a file that isn't.`);
       // A big blob streams to the store, which checks the bytes against the hash: a wrong one stores nothing.
-      const there = yield* Effect.promise(() => blobs.head(given));
+      const there = yield* io(() => blobs.head(given));
       if (there) {
         if (there.size != size)
           return yield* fail(
@@ -571,7 +574,7 @@ export class Uploads {
           });
         yield* Effect.tryPromise({ try: () => blobs.put(given, request.body ?? new Uint8Array(), size), catch: why });
       }
-      const ref: BlobRef = { hash: given, size, at: Date.now() };
+      const ref: BlobRef = { hash: given, size, at: yield* Clock.currentTimeMillis };
       yield* opened.room.putBlob(path, ref, by);
       return { ok: true, path, kind: "file", size, hash: ref.hash, replaced: check.replaced };
     });

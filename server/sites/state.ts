@@ -13,14 +13,14 @@
 import * as Schema from "effect/Schema";
 
 /** The version a domain serves: whose it is, its number, and when it went live. */
-const Live = Schema.Struct({ doc: Schema.String, version: Schema.NullOr(Schema.Number), at: Schema.Number });
+const Live = Schema.Struct({ doc: Schema.String, version: Schema.NullOr(Schema.Int), at: Schema.Finite });
 export type Live = typeof Live.Type;
 
 const common = {
   /** What the domain serves now (the snapshot's); null: nothing. */
   live: Schema.NullOr(Live),
   /** Bumped whenever the domain's document changes, or goes: a run for the one before is thrown away. */
-  epoch: Schema.Number,
+  epoch: Schema.Int,
   /** A run is under way in this object (of any epoch): only one runs at a time. */
   running: Schema.Boolean,
 };
@@ -31,7 +31,7 @@ const linked = {
   /** Erga's header bar on the published site (the Erga domain only). */
   bars: Schema.Boolean,
   /** When it was linked, and by whom (byLine); null: not known (a state read from the snapshot alone). */
-  linked: Schema.NullOr(Schema.Struct({ at: Schema.Number, by: Schema.String })),
+  linked: Schema.NullOr(Schema.Struct({ at: Schema.Finite, by: Schema.String })),
   /** Who asked for the latest publish (byLine); null: nobody yet. */
   by: Schema.NullOr(Schema.String),
 };

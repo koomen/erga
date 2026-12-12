@@ -79,14 +79,9 @@ const newsGroup = HttpApiBuilder.group(NewsRowsApi, "live", (h) =>
       // The settings as the database has them now, for every view: a row is asked for because it just changed, likely
       // in another isolate, and this one's memory of the settings (some seconds old) would draw it as it was before.
       platform.directory.config.forget();
-      const rows = yield* Effect.tryPromise({ try: () => view(platform, session, keys, url.origin), catch: (e) => e }).pipe(
-        Effect.catchIf(
-          (e): e is NotAllowed => e instanceof NotAllowed,
-          (e) => Effect.fail({ status: 403 as const, error: e.message })
-        ),
-        Effect.catchIf(
-          (e): e is Exclude<typeof e, { status: 403; error: string }> => !(typeof e == "object" && e != null && "status" in e),
-          (e) => Effect.die(e)
+      const rows = yield* Effect.tryPromise(() => view(platform, session, keys, url.origin)).pipe(
+        Effect.catch(({ cause }) =>
+          cause instanceof NotAllowed ? Effect.fail({ status: 403 as const, error: cause.message }) : Effect.die(cause)
         )
       );
       return { rows };

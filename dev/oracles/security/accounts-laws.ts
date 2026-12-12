@@ -131,7 +131,7 @@ defineOracle<AccountPlan, AccountPlan, AccountObs>({
   law: {
     id: "accounts-lifecycle",
     statement:
-      "resolve binds accounts strictly by (provider, subject), never links across providers by email/login, enforces one-time keeps claim and onlyAdmins guard; usernameStep binds signed join cookie to caller subject + Origin CSRF; devSignIn rejects non-dev hosts and Object.prototype provider names. Only the one rule that is set lets a person in, at a first sign-in and at each later one: under 'group' an invite makes no account outside the group (an admin's does) and with no group only admins sign in; under 'people' the group's member makes none; and another group, another rule, or a place on the list taken away refuses an account's next sign-in.",
+      "resolve binds accounts strictly by (provider, subject), never links across providers by email/login, enforces one-time keeps claim and onlyAdmins guard; usernameStep binds signed join cookie to caller subject + Origin CSRF and never completes login after a failed write; devSignIn rejects non-dev hosts and Object.prototype provider names. Only the one rule that is set lets a person in, at a first sign-in and at each later one: under 'group' an invite makes no account outside the group (an admin's does) and with no group only admins sign in; under 'people' the group's member makes none; and another group, another rule, or a place on the list taken away refuses an account's next sign-in.",
     authority: "server/identity/accounts.ts",
   },
   arbitrary: Arbitrary.schema(AccountPlanSchema),

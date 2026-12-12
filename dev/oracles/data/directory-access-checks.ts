@@ -570,6 +570,19 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
     );
 
     // Retry on UNIQUE constraint in add & write (explicit throws NameError; non-explicit retries)
+    const fault = new Error("document store unavailable");
+    const down = new Directory(
+      {
+        ...sql,
+        batch: async () => {
+          throw fault;
+        },
+      },
+      { admins: ["admin"] }
+    );
+    const failed = await down.add({ id: "down0001", owner: "alice", title: "Not saved", created: 1 }).catch((e) => e === fault);
+    assert(failures, failed === true, "add preserves the original database failure");
+
     let failUniqueAdd = 1;
     let failUniqueWrite = 1;
     const raceSql: Sql = {

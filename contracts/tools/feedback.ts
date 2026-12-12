@@ -8,10 +8,10 @@ const STATUS = Schema.Literals(FEEDBACK_STATUSES);
 const FeedbackContextSchema = Schema.Struct({
   page: Schema.String,
   file: Schema.String,
-  line: Schema.Number,
-  column: Schema.Number,
+  line: Schema.Int,
+  column: Schema.Int,
   html: Schema.String,
-  htmlFrom: Schema.Number,
+  htmlFrom: Schema.Int,
   keys: Schema.String,
   view: Schema.String,
   problems: Schema.Array(Schema.String),

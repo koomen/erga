@@ -4,7 +4,7 @@ import * as Schema from "effect/Schema";
 import type { ToolSpec } from "./types.ts";
 
 const DeployJobSchema = Schema.Struct({
-  id: Schema.Number,
+  id: Schema.Int,
   kind: Schema.Literals(["deploy", "rollback"]),
   command: Schema.String,
   from: Schema.String,

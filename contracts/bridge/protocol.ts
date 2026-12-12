@@ -81,7 +81,7 @@ const FromBridge = Schema.Union([
     log: Struct({
       items: Schema.Array(Schema.Record(Str, Schema.Unknown)),
       busy: Bool,
-      undoable: Schema.Number,
+      undoable: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
     }) as unknown as Schema.Codec<Log>,
   }),
   Struct({ type: Literal("turn_done"), doc }),
@@ -117,11 +117,11 @@ const ToBridge = Schema.Union([
     doc: Str,
     docAddress: opt(doc),
     path: Str,
-    line: Schema.Number,
-    column: opt(Schema.Number),
+    line: Schema.Int,
+    column: opt(Schema.Int),
     message: Str,
     source: Schema.Literals(["syntax", "runtime"]),
-    savedAt: Schema.Number,
+    savedAt: Schema.Finite,
   }),
   Struct({ type: Literal("problems_clear"), doc: Str, paths: Schema.Array(Str) }),
 ]);

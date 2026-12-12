@@ -13,6 +13,7 @@
 // tool (read, edit, write, ...) with a `document` argument, run in that document's host as the person's agent. A
 // document is always named by that argument, never by the URL.
 
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { HttpServerResponse } from "effect/http";
@@ -354,9 +355,11 @@ const rpc = Effect.fnUntraced(function* (raw: unknown, ctx: ToolContext) {
       const name = String(m.params?.name ?? "");
       // One line in the server's log (wrangler tail) for each call: the tool, its time, ok or error.
       // Never its arguments: they can hold secrets.
-      const started = Date.now();
+      const started = yield* Clock.monotonicTimeNanos;
       const logged = (outcome: "ok" | "error") =>
-        Effect.sync(() => console.log(`mcp ${name.replace(/[^\w-]/g, "?").slice(0, 64)} ${Date.now() - started} ms ${outcome}`));
+        Effect.map(Clock.monotonicTimeNanos, (end) =>
+          console.log(`mcp ${name.replace(/[^\w-]/g, "?").slice(0, 64)} ${(end - started) / 1_000_000n} ms ${outcome}`)
+        );
       return yield* runNamed(name, m.params?.arguments ?? {}, ctx).pipe(
         Effect.flatMap((result) =>
           drainPendingProblems(ctx.platform, ctx.who.login, ctx.token?.id).pipe(

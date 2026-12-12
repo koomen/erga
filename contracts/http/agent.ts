@@ -121,7 +121,7 @@ export const PersonKeySchema = Schema.Struct({
   service: Schema.String,
   set: Schema.Boolean,
   last4: Schema.NullOr(Schema.String),
-  updated: Schema.NullOr(Schema.Number),
+  updated: Schema.NullOr(Schema.Finite),
   unreadable: Schema.Boolean,
   canStore: Schema.Boolean,
 });
@@ -159,7 +159,7 @@ export const ConnectedAgents = Schema.Struct({
       label: Schema.String,
       machine: Schema.NullOr(Schema.String),
       online: Schema.Boolean,
-      at: Schema.Number,
+      at: Schema.Finite,
       attached: Schema.Boolean,
       everyDoc: Schema.Boolean,
       docs: Schema.Array(Schema.Struct({ id: Schema.String, title: Schema.NullOr(Schema.String), href: Schema.NullOr(Schema.String) })),

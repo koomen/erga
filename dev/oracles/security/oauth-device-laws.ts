@@ -232,11 +232,11 @@ function evalToyAuthz(plan: AuthzPlan): AuthzStepObs[] {
 
 defineOracle<AuthzPlan, AuthzPlan, AuthzStepObs[]>({
   id: "security.oauth-authorize",
-  owns: ["server/identity/authorize.ts"],
+  owns: ["server/identity/authorize.ts", "server/identity/tokens-page.ts"],
   law: {
     id: "oauth-authorize",
     statement:
-      "/oauth/authorize returns 404 in Access mode, 405 on unsupported methods, 403 on cross-origin POST or agent/view callers, 400 on malformed POST body, enforces non-admin scope downgrade, single-use handoff claim, and deadline expiry with zero duplicate grants.",
+      "/oauth/authorize returns 404 in Access mode, 405 on unsupported methods, 403 on cross-origin POST or agent/view callers, 400 on malformed POST body, enforces non-admin scope downgrade, single-use handoff claim, and deadline expiry with zero duplicate grants. Failed grant writes cannot report approval, minting or a changed scope.",
     authority: "server/identity/authorize.ts",
   },
   arbitrary: Arbitrary.schema(AuthzPlanSchema),

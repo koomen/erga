@@ -472,18 +472,31 @@ export async function checkAccountsSecurityBoundaries(): Promise<void> {
 
     // Anyone signs in again, and the happy POST completes: verify Cache-Control: no-store & erga_join cleared
     await dir.setSignIn(ADMIN, "anyone");
-    const rHappyPost = await runRoute(
-      usernameStep,
-      withCaller(
-        new Request(`${ORIGIN}/auth/username`, {
-          method: "POST",
-          headers: { cookie: takenJoin, origin: ORIGIN, "content-type": "application/x-www-form-urlencoded" },
-          body: "username=ada2",
-        }),
-        takenCaller
-      ),
-      platform
-    );
+    const chooseName = () =>
+      runRoute(
+        usernameStep,
+        withCaller(
+          new Request(`${ORIGIN}/auth/username`, {
+            method: "POST",
+            headers: { cookie: takenJoin, origin: ORIGIN, "content-type": "application/x-www-form-urlencoded" },
+            body: "username=ada2",
+          }),
+          takenCaller
+        ),
+        platform
+      );
+    const create = dir.identities.createAccount;
+    const fault = new Error("account store unavailable");
+    try {
+      dir.identities.createAccount = async () => {
+        throw fault;
+      };
+      const failed = await chooseName().catch((e) => e === fault);
+      check(failed === true, "a failed account write must never redirect as a successful login");
+    } finally {
+      dir.identities.createAccount = create;
+    }
+    const rHappyPost = await chooseName();
     check(
       rHappyPost.status === 302 &&
         rHappyPost.headers.get("location") === "/after-taken" &&

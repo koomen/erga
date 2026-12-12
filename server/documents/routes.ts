@@ -42,6 +42,7 @@
 // Signing in, the editor's own files and the WebSockets stay with the
 // Worker.
 
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import { adminRoutes, isAdminPath } from "../admin/index.ts";
 import { ID, type ListView, OWNER, type Route, type Who } from "../directory/index.ts";
@@ -187,7 +188,7 @@ const listDocuments = (view: ListView) =>
     const faces = yield* call(() => facesOf(platform.directory, docs));
     // The browser keeps the list for Back, for this person only: it shows at once, and follows what changed since (its
     // rows are live: server/news/). Any other visit asks the server again.
-    return html(documentsPage(session, docs, Date.now(), hours, view, asks, faces), 200, {
+    return html(documentsPage(session, docs, yield* Clock.currentTimeMillis, hours, view, asks, faces), 200, {
       "Cache-Control": "private, no-cache",
       Vary: "Cookie",
     });

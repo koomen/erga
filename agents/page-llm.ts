@@ -27,6 +27,7 @@
 // the Erga domain's session.
 
 import * as Context from "effect/Context";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
@@ -167,17 +168,17 @@ const askHandler = ({ payload: ask }: { readonly payload: LlmAskBody }) =>
         providers: yield* call(() => signInChoices(platform)),
       });
     if ("off" in now) return yield* Effect.fail({ status: 403 as const, error: now.off, code: "off" as const });
+    const at = yield* Clock.currentTimeMillis;
     if (guest) {
       const site = request.headers.get("sec-fetch-site");
       if (site != null && site != "same-origin")
         return yield* Effect.fail({ status: 403 as const, error: "Forbidden", code: "error" as const });
-      if (!(yield* call(() => tokenOk(platform.secret, ask.token, ask.document, Date.now()))))
+      if (!(yield* call(() => tokenOk(platform.secret, ask.token, ask.document, at))))
         return yield* Effect.fail({ status: 403 as const, error: "Reload this page to use the Document LLM API.", code: "error" as const });
     }
     const wrong = tooBig(ask);
     if (wrong) return yield* Effect.fail({ status: 400 as const, error: wrong, code: "error" as const });
-    const pageLlm = platform.directory.pageLlm,
-      at = Date.now();
+    const pageLlm = platform.directory.pageLlm;
     const login = visitor ? visitor.login : yield* call(() => guestOf(request, platform.deploy.cloudflare));
     const [mine, guests, all, budget] = yield* call(() =>
       Promise.all([
@@ -250,7 +251,7 @@ const askHandler = ({ payload: ask }: { readonly payload: LlmAskBody }) =>
         got.error !== undefined
           ? Effect.fail(got.error)
           : !got.finished || got.reason == "error"
-            ? Effect.fail(new Error("The answer ended before it finished."))
+            ? Effect.fail("The answer ended before it finished.")
             : Effect.succeed(got)
       ),
       Effect.provide(layer),

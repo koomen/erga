@@ -246,6 +246,12 @@ defineOracle<BlobsHistory, BlobsHistory, BlobsExpected>({
         });
         if (byteRange("items=0-5", 10) !== null) throw new Error("byteRange accepted non-bytes unit");
         if (isBlobRef({ hash: "short", size: 1, at: 1 })) throw new Error("isBlobRef accepted short hash");
+        const valid = { hash: "a".repeat(64), size: 0, at: 0 };
+        if (!isBlobRef(valid)) throw new Error("empty blob rejected");
+        for (const size of [-1, 0.5, Number.NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+          if (isBlobRef({ ...valid, size })) throw new Error("invalid blob size accepted: " + size);
+        }
+        if (isBlobRef({ ...valid, at: Infinity })) throw new Error("infinite blob timestamp accepted");
 
         if (plan.ranges.length >= 12) {
           if (!isText("max.html", new Uint8Array(2_000_000)) || isText("over.html", new Uint8Array(2_000_001))) {

@@ -18,6 +18,7 @@
 // storage is the folder itself, reached through the adapter's disk link, and only the room's journal is kept here. A
 // single file on its own (`only`) is the only file such a document has.
 
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import type { DocName } from "../../contracts/http/document.ts";
 import { nameOf, UNTITLED, type NamedRow, type NamesDirectory } from "../model/names.ts";
@@ -356,7 +357,7 @@ export abstract class Document<O extends Open> {
       this.idleGo({ on: "hold" });
       return Effect.ensuring(
         work,
-        Effect.sync(() => this.idleGo({ on: "release", now: Date.now() }))
+        Effect.map(Clock.currentTimeMillis, (now) => this.idleGo({ on: "release", now }))
       );
     });
   }
@@ -447,6 +448,7 @@ export abstract class Document<O extends Open> {
       for (const [path, data] of Object.entries(files)) {
         if (isBlobRef(data)) entries.push([REF + path, data]);
         else if (typeof data == "string") entries.push([FILE + path, encoder.encode(data)]);
+        else if (!(data instanceof Uint8Array)) return yield* new StoreError({ message: `Invalid blob reference for ${path}.` });
         else if (blobs && !isText(path, data))
           entries.push([REF + path, yield* storeBlob(blobs, data).pipe(Effect.mapError((e) => new StoreError({ message: e.message })))]);
         else entries.push([FILE + path, data]);
@@ -456,7 +458,7 @@ export abstract class Document<O extends Open> {
         id,
         owner: owner.toLowerCase(),
         index,
-        created: Date.now(),
+        created: yield* Clock.currentTimeMillis,
         ...(opts.modified ? { modified: opts.modified } : {}),
         ...(opts.scratch ? { scratch: true as const } : {}),
       };

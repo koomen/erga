@@ -90,10 +90,10 @@ export interface OAuthProvider {
 /** A check's answer, or null when none came in time (8 s unless said: the request is cancelled then), or the error. */
 const answerIn = (ms: number | undefined, f: (signal: AbortSignal) => Promise<Response>) =>
   Effect.runPromise(
-    Effect.tryPromise({ try: f, catch: (e) => (e instanceof Error ? e : new Error(String(e))) }).pipe(
+    Effect.tryPromise(f).pipe(
       Effect.timeoutOption(Duration.millis(ms ?? 8000)),
       Effect.map(Option.getOrNull),
-      Effect.catch((e) => Effect.succeed(e))
+      Effect.catch(({ cause }) => Effect.succeed(cause instanceof Error ? cause : new Error(String(cause))))
     )
   );
 

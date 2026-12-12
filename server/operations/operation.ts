@@ -47,7 +47,7 @@ import { HOME_OWNER, HOME_SLUG, nameOf } from "../../document/model/names.ts";
  */
 export class OperationError extends Schema.TaggedError<OperationError>()("OperationError", {
   message: Schema.String,
-  status: Schema.Number,
+  status: Schema.Int,
   offer: Schema.optionalKey(Schema.String),
 }) {}
 

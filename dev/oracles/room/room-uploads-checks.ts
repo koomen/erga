@@ -532,6 +532,42 @@ export async function checkUploadsDeep(): Promise<void> {
     roleOf: async () => "owner",
     tell: (m) => sent.push(m),
   });
+  const broken = await handleFast(
+    directActive.upload(
+      new Request("https://example.com/api/files/broken.txt", {
+        method: "PUT",
+        headers: { [DOC_HEADERS.access]: "edit", ...adaHdrs, "content-length": "1" },
+        body: new ReadableStream({
+          start(controller) {
+            controller.error(new Error("lost connection"));
+          },
+        }),
+      })
+    )
+  );
+  assertEq(broken.status, 400, "a failed request body is an upload refusal");
+  const head = blobs.head;
+  try {
+    blobs.head = async () => {
+      throw new Error("store unavailable");
+    };
+    const result = await Effect.runPromise(
+      Effect.result(
+        directActive.upload(
+          new Request("https://example.com/api/files/broken.bin", {
+            method: "PUT",
+            headers: { [DOC_HEADERS.access]: "edit", ...adaHdrs, "content-length": String(TEXT_MAX + 1), "x-erga-sha256": "a".repeat(64) },
+          })
+        )
+      )
+    );
+    assertTrue(
+      result._tag === "Failure" && result.failure._tag === "StoreError" && result.failure.message === "store unavailable",
+      "blob lookup failure stays typed"
+    );
+  } finally {
+    blobs.head = head;
+  }
   let bufRead = false;
   const directBufMax = await handleFast(
     directActive.upload(

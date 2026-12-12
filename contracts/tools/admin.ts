@@ -5,6 +5,7 @@ import { ACTIVE_DAYS, SPANS } from "../../shared/analytics.ts";
 import { OAUTH_PROVIDERS, SIGN_IN_PROVIDERS } from "../../shared/sign-in.ts";
 import { LOGIN, ROLE_LABEL, USER_ROLES, type ToolSpec } from "./types.ts";
 
+const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 const PROVIDER = Schema.Literals(OAUTH_PROVIDERS).annotate({ description: OAUTH_PROVIDERS.join(" or ") });
 const ACCOUNT_PROVIDER = Schema.Literals(Object.keys(SIGN_IN_PROVIDERS) as ("github" | "google" | "sso")[]).annotate({
   description: `${OAUTH_PROVIDERS.join(" or ")}; sso on a server whose sign-in mode is gate (sign_in)`,
@@ -35,7 +36,7 @@ export const ConfigEntrySchema = Schema.Struct({
 });
 
 const ChangelogEntry = Schema.Struct({
-  n: Schema.Number,
+  n: Count,
   at: Schema.NullOr(Schema.String),
   by: Schema.String,
   via: Schema.optionalKey(Schema.String),
@@ -104,7 +105,7 @@ const SignInAppSchema = Schema.Struct({
 });
 
 export const AccessRuleSchema = Schema.Struct({
-  id: Schema.Number,
+  id: Schema.Int,
   who: Schema.String,
   kind: Schema.Literals(["workspace", "github_org"]),
   value: Schema.String,
@@ -127,7 +128,7 @@ export const UserEntrySchema = Schema.Struct({
 });
 
 export const PersonEntrySchema = Schema.Struct({
-  person: Schema.Number,
+  person: Schema.Int,
   waiting: Schema.Literal(true),
   provider: Schema.String,
   handle: Schema.String,
@@ -152,10 +153,10 @@ const AnalyticsPersonSchema = Schema.Struct({
   avatar: Schema.optionalKey(Schema.String),
   joined: Schema.String,
   lastSeen: Schema.NullOr(Schema.String),
-  activeDays: Schema.Number,
-  views: Schema.Number,
-  edits: Schema.Number,
-  tokens: Schema.Number,
+  activeDays: Count,
+  views: Count,
+  edits: Count,
+  tokens: Count,
 });
 
 const AnalyticsListSchema = Schema.Struct({
@@ -163,12 +164,12 @@ const AnalyticsListSchema = Schema.Struct({
   more: Schema.Boolean,
 });
 
-const TokenCounts = Schema.Struct({ input: Schema.Number, output: Schema.Number });
+const TokenCounts = Schema.Struct({ input: Count, output: Count });
 const AnalyticsDaySchema = Schema.Struct({
   date: Schema.String,
-  activePeople: Schema.Number,
-  views: Schema.Number,
-  edits: Schema.Number,
+  activePeople: Count,
+  views: Count,
+  edits: Count,
   tokens: Schema.Struct({ serverKeys: TokenCounts, ownKeys: TokenCounts }),
 });
 
@@ -192,7 +193,7 @@ export const ADMIN_TOOL_SPECS = {
     }),
     result: Schema.Union([
       Schema.Struct({
-        total: Schema.Number,
+        total: Count,
         changes: Schema.Array(ChangelogEntry),
       }),
       Schema.Struct({
@@ -200,22 +201,22 @@ export const ADMIN_TOOL_SPECS = {
         documentLlmApiUsage: Schema.Struct({
           thisMonth: Schema.Struct({
             since: Schema.NullOr(Schema.String),
-            calls: Schema.Number,
-            inputTokens: Schema.Number,
-            outputTokens: Schema.Number,
-            costUsd: Schema.Number,
+            calls: Count,
+            inputTokens: Count,
+            outputTokens: Count,
+            costUsd: Schema.Finite,
             documents: Schema.Array(
               Schema.Struct({
                 document: Schema.String,
                 title: Schema.optionalKey(Schema.String),
-                calls: Schema.Number,
-                inputTokens: Schema.Number,
-                outputTokens: Schema.Number,
-                costUsd: Schema.Number,
+                calls: Count,
+                inputTokens: Count,
+                outputTokens: Count,
+                costUsd: Schema.Finite,
               })
             ),
           }),
-          today: Schema.Struct({ costUsd: Schema.Number, limitUsd: Schema.Number, limitUsed: Schema.String }),
+          today: Schema.Struct({ costUsd: Schema.Finite, limitUsd: Schema.Finite, limitUsed: Schema.String }),
           note: Schema.String,
         }),
         apiKeys: Schema.Array(ApiKeyEntry),
@@ -318,7 +319,7 @@ export const ADMIN_TOOL_SPECS = {
       group: Schema.NullOr(AccessRuleSchema),
       suggestions: Schema.Struct({ workspaces: Schema.Array(Schema.String), orgs: Schema.Array(Schema.String) }),
       ...EveryoneSchema.fields,
-      shareLinks: Schema.Number,
+      shareLinks: Count,
       note: Schema.String,
     }),
   },
@@ -345,7 +346,7 @@ export const ADMIN_TOOL_SPECS = {
         days: Schema.Array(AnalyticsDaySchema),
         active: AnalyticsListSchema,
         newest: AnalyticsListSchema,
-        mergeFallbacks: Schema.Array(Schema.Struct({ date: Schema.String, document: Schema.String, n: Schema.Number })),
+        mergeFallbacks: Schema.Array(Schema.Struct({ date: Schema.String, document: Schema.String, n: Count })),
         note: Schema.String,
       }),
     ]),
@@ -380,7 +381,7 @@ export const ADMIN_TOOL_SPECS = {
       }),
       UserEntrySchema,
       PersonEntrySchema,
-      Schema.Struct({ removed: Schema.Struct({ person: Schema.Number }) }),
+      Schema.Struct({ removed: Schema.Struct({ person: Count }) }),
     ]),
   },
   set_access: {

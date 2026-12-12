@@ -557,6 +557,10 @@ export async function runAppBoundaryCase(kind: AppBoundaryCase): Promise<boolean
     const rAgentPath = await runApp(new Request(`${ROOT}/api/agent/bridge`), asSession(s.platform, ADA_SESSION));
     const rPageLlm = await s.fetch("/api/llm", { method: "POST", headers: signedOut(), body: "{}" });
     const rNewsExact = await s.fetch("/api/news", { headers: signedOut() });
+    const rows = "/api/news/rows?view=admins&keys=user:ada";
+    const denied = await s.fetch(rows, { headers: { Cookie: bob.cookie } });
+    check(denied.status === 403, "non-admin live admin rows must return 403");
+    check((await s.fetch(rows, { headers: { Cookie: ada.cookie } })).status === 200, "admin can read live admin rows");
     const rNewsSub = await s.fetch("/api/news/rows", { headers: signedOut() });
     const rLlms = await s.fetch("/llms.txt", { headers: signedOut() });
     const rApiBare = await runApp(new Request(`${ROOT}/api`), asSession(s.platform, null));

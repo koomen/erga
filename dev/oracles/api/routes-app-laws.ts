@@ -191,11 +191,11 @@ defineOracle({
 
 defineOracle<AppBoundaryCase | DocRoutesCase | ServerApiCase>({
   id: "api.routes-app-doc-deep",
-  owns: ["contracts/http/routes.ts", "server/app.ts", "server/documents/routes.ts", "server/api.ts"],
+  owns: ["contracts/http/routes.ts", "server/app.ts", "server/documents/routes.ts", "server/api.ts", "server/news/routes.ts"],
   law: {
     id: "api-routes-app-deep",
     statement:
-      "server/app.ts, server/documents/routes.ts, server/api.ts, and contracts/http/routes.ts enforce SW/pages-origin/custom-domain isolation, account/live/nonce injection, document viewing/blob/WS/header hardening, REST/upload/llms.txt/MCP protocol semantics, and pending problem delivery. Signed-out document redirects give the bridge command for the requested URL.",
+      "server/app.ts, server/documents/routes.ts, server/api.ts, and contracts/http/routes.ts enforce SW/pages-origin/custom-domain isolation, account/live/nonce injection, document viewing/blob/WS/header hardening, REST/upload/llms.txt/MCP protocol semantics, and pending problem delivery. Live admin rows refuse non-admins with 403. Signed-out document redirects give the bridge command for the requested URL.",
     authority: "contracts/http/routes.ts; server/app.ts; server/documents/routes.ts; server/api.ts",
   },
   histories: {

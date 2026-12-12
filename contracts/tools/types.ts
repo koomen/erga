@@ -80,7 +80,7 @@ export const WRITE_FILES = Schema.Record(
   Schema.Union([
     Schema.String,
     Schema.Struct({ base64: Schema.String }),
-    Schema.Struct({ blob: Schema.String, size: Schema.optionalKey(Schema.Finite) }),
+    Schema.Struct({ blob: Schema.String, size: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))) }),
   ])
 ).annotate({
   description:
@@ -158,7 +158,7 @@ export const TreeEntry = Schema.Struct({
   address: Schema.optionalKey(Schema.String),
   kind: Schema.optionalKey(Schema.String),
   mime: Schema.optionalKey(Schema.String),
-  size: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  size: Schema.optionalKey(Schema.NullOr(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)))),
   at: Schema.optionalKey(Schema.NullOr(Schema.String)),
   about: Schema.optionalKey(Schema.String),
 });
@@ -166,7 +166,7 @@ export const TreeEntry = Schema.Struct({
 /** A document version, as versions and restore_version answer it. */
 export const VersionSchema = Schema.Struct({
   id: Schema.String,
-  n: Schema.Number,
+  n: Schema.Int,
   at: Schema.String,
   authors: Schema.Array(Schema.String),
   description: Schema.NullOr(Schema.String),
@@ -222,7 +222,7 @@ export const PublishingSchema = Schema.Struct({
   bars: Schema.Boolean,
   state: Schema.Literals(["free", "linked", "publishing", "published", "failed"]),
   at: Schema.NullOr(Schema.String),
-  version: Schema.NullOr(Schema.Number),
+  version: Schema.NullOr(Schema.Int),
   serving: Schema.Boolean,
   error: Schema.NullOr(Schema.String),
   by: Schema.NullOr(Schema.String),
@@ -236,16 +236,16 @@ export const RefusedFileSchema = Schema.Struct({
   limit: Schema.optionalKey(
     Schema.Struct({
       setting: Schema.Literals(["max_file_mb", "max_project_gb"]),
-      value: Schema.Number,
-      used: Schema.optionalKey(Schema.Number),
+      value: Schema.Finite,
+      used: Schema.optionalKey(Schema.Finite),
     })
   ),
 });
 
 export const UnappliedChangeSchema = Schema.Struct({
   path: Schema.String,
-  from: Schema.Number,
-  to: Schema.Number,
-  line: Schema.Number,
+  from: Schema.Int,
+  to: Schema.Int,
+  line: Schema.Int,
   tag: Schema.optionalKey(Schema.String),
 });

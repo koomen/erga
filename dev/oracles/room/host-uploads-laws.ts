@@ -73,7 +73,14 @@ function makeHostDeps(
     permissions: async () => perms,
     activity: { add: async () => {}, mergeFellBack: async () => {} },
     config: {
-      get: async (k) => (k === "max_file_mb" ? (opts.maxFileMb ?? 100) : k === "max_project_gb" ? (opts.maxProjectGb ?? 5) : null),
+      get: async (k) =>
+        k === "delete_docs_after_hours"
+          ? 1
+          : k === "max_file_mb"
+            ? (opts.maxFileMb ?? 100)
+            : k === "max_project_gb"
+              ? (opts.maxProjectGb ?? 5)
+              : null,
     },
   };
   return {
@@ -148,6 +155,24 @@ const realHostHttpTarget: OracleTarget<HostHttpPlan> = {
     const missingCall = await Effect.runPromise(host.call((c) => c.tree()));
     const missingReq = await Effect.runPromise(host.handle(new Request("https://example.com/api/doc", { headers: adaHdrs })));
 
+    // An invalid reference must never become stored bytes, even on creation.
+    const invalid = await Effect.runPromise(
+      Effect.result(
+        host.create(
+          "ada",
+          "doc1",
+          {
+            "index.html": "ok",
+            "bad.bin": { hash: "a".repeat(64), size: 0.5, at: 1 },
+          },
+          "index.html",
+          { expires: null }
+        )
+      )
+    );
+    if (invalid._tag !== "Failure" || invalid.failure._tag !== "StoreError" || (await storage.get(KEYS.meta)))
+      throw new Error("creation must reject malformed blob references before saving");
+
     // A: Closed-room clean URL for >2MB HTML blob matches open room, plus HEAD /doc/, blobPointer, missing /doc/nope
     await Effect.runPromise(
       host.create(
@@ -170,6 +195,31 @@ const realHostHttpTarget: OracleTarget<HostHttpPlan> = {
     const anyoneView = await Effect.runPromise(host.view(null, { page: "", anyone: true }));
     const viewedGreet = await Effect.runPromise(host.viewed());
 
+    // The first upload is still reading when an unedited document expires. The alarm must give it another hour.
+    const head = blobs.head.bind(blobs);
+    blobs.head = async (hash) => {
+      if (hash === REAL_BIN_HASH) {
+        await Effect.runPromise(host.wake());
+        if (!(await storage.getAlarm())) throw new Error("expiry did not defer for a pending upload");
+      }
+      return head(hash);
+    };
+    try {
+      await blobs.put(REAL_BIN_HASH, REAL_BIN, REAL_BIN.length);
+      const held = await Effect.runPromise(
+        host.handle(
+          new Request("https://example.com/api/files/held.bin", {
+            method: "PUT",
+            headers: { ...adaHdrs, "content-length": String(REAL_BIN.length + 1), "x-erga-sha256": REAL_BIN_HASH },
+          })
+        )
+      );
+      if (held.status !== 400 || !(await storage.getAlarm())) throw new Error("upload not held through the blob lookup");
+    } finally {
+      blobs.head = head;
+      await storage.deleteAlarm();
+    }
+
     // B: Uploads.write multi-byte >2MB UTF-8 string stored as blob, remove index refused, remove existing works, binary index refused
     const jpRes = await Effect.runPromise(
       host.write({ "jp.html": JP_TEXT, "index.html": new Uint8Array([0xff, 0x00]), "kill.txt": "bye" }, ["index.html"], { login: "ada" })
@@ -178,6 +228,15 @@ const realHostHttpTarget: OracleTarget<HostHttpPlan> = {
 
     // C: PUT /api/files rejects forged Content-Length against existing blob size, accepts matching existing blob & new streaming blob, rejects oversized without hash / wrong body size / viewer 403 / folder collision
     await blobs.put(REAL_BIN_HASH, REAL_BIN, REAL_BIN.length);
+    const unsafe = await Effect.runPromise(
+      host.handle(
+        new Request("https://example.com/api/files/unsafe.bin", {
+          method: "PUT",
+          headers: { ...adaHdrs, "content-length": String(Number.MAX_SAFE_INTEGER + 1) },
+        })
+      )
+    );
+    if (unsafe.status !== 411) throw new Error("unsafe byte count was not rejected as an invalid length");
     const forgedRes = await Effect.runPromise(
       host.handle(
         new Request("https://example.com/api/files/forged.bin", {

@@ -92,7 +92,7 @@ export const DOCUMENT_TOOL_SPECS = {
       pastedTokens: Schema.optionalKey(Schema.Boolean),
       token: Schema.optionalKey(TokenSummary),
       tokens: Schema.optionalKey(Schema.Array(ListedToken)),
-      moreTokens: Schema.optionalKey(Schema.Number),
+      moreTokens: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
       apiKeys: Schema.optionalKey(Schema.Array(PersonKeyEntry)),
       pages: Schema.optionalKey(Schema.Array(SitePageEntry)),
     }),
@@ -113,7 +113,7 @@ export const DOCUMENT_TOOL_SPECS = {
     }),
     result: Schema.Struct({
       documents: Schema.Array(ListedDocument),
-      moreDocuments: Schema.Number,
+      moreDocuments: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
     }),
   },
   create_document: {

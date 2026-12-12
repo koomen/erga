@@ -17,8 +17,8 @@ import { isTextPath, TEXT_MAX } from "../model/content.ts";
 /** A file's bytes as a blob: its hash (the sha256 of the bytes, hex), how many bytes, and when it was written (ms). */
 export const BlobRef = Schema.Struct({
   hash: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)),
-  size: Schema.Number,
-  at: Schema.Number,
+  size: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  at: Schema.Finite,
 });
 export type BlobRef = typeof BlobRef.Type;
 

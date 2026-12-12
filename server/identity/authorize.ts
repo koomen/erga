@@ -13,6 +13,7 @@
 // nothing there (gate/core.ts, register): its client ID carries its name, which is only a label on the page and in
 // Settings (clientLabel).
 
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { allowedRedirect, clientLabel } from "../../gate/core.ts";
@@ -112,7 +113,7 @@ export const authorize: Route = Effect.gen(function* () {
   if (agents != "oauth" && !redirectAllowed) return text("This authorization request isn't valid.", 400, NO_STORE);
   const state = url.searchParams.get("state") ?? "";
   const deadlineMs = parseDeadlineMs(url.searchParams.get("expires"));
-  const now = Date.now();
+  const now = yield* Clock.currentTimeMillis;
 
   // Single-use check: Back button or second submit never creates a duplicate grant or redirects to a closed listener.
   const prior = yield* call(() => platform.grants.handoffOutcome(challenge, redirectUri, state, now));
@@ -182,15 +183,8 @@ export const authorize: Route = Effect.gen(function* () {
       : f.scope == "document" && f.doc.trim()
         ? { scope: "document" as const, docId: f.doc.trim() }
         : { scope: (admin && f.scope == "admin" ? "admin" : "documents") as "admin" | "documents" };
-    const made = yield* Effect.tryPromise({
-      try: () => platform.grants.make(who, chosenLabel, ask),
-      catch: (e) => e,
-    }).pipe(
-      Effect.catchIf(
-        (e): e is ScopeError => e instanceof ScopeError,
-        (e) => Effect.succeed(e)
-      ),
-      Effect.orDie
+    const made = yield* Effect.tryPromise(() => platform.grants.make(who, chosenLabel, ask)).pipe(
+      Effect.catch(({ cause }) => (cause instanceof ScopeError ? Effect.succeed(cause) : Effect.die(cause)))
     );
     if (made instanceof ScopeError) return html(page(session, `<p class="notice error">${esc(made.message)}</p>`), 403, NO_STORE);
     return asking(done("Approved. Go back to the app."), `code ${made.id}`);

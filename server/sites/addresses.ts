@@ -13,7 +13,7 @@
 import * as Schema from "effect/Schema";
 
 /** A rule of _redirects. */
-const Redirect = Schema.Struct({ from: Schema.String, to: Schema.String, status: Schema.Number });
+const Redirect = Schema.Struct({ from: Schema.String, to: Schema.String, status: Schema.Int });
 type Redirect = typeof Redirect.Type;
 
 /** What a publish reads of the site's files (kept with the snapshot: publishing.ts). */

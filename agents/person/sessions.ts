@@ -50,6 +50,7 @@ import * as Effect from "effect/Effect";
 import { Base64 } from "effect/encoding";
 import * as Result from "effect/Result";
 import { storeBlob, type BlobStore } from "../../document/store/blobs.ts";
+import type * as Cause from "effect/Cause";
 import * as Cache from "effect/Cache";
 import * as Exit from "effect/Exit";
 import type { DeliveredProblem, PendingProblem } from "../../shared/problem-hold.ts";
@@ -137,7 +138,7 @@ export class PersonAgents {
   private chats: ChatTables;
   private problems: PersonProblems;
   private rooms: OpenRooms;
-  private settings: Cache.Cache<string, AgentSettings, unknown>;
+  private settings: Cache.Cache<string, AgentSettings, Cause.UnknownError>;
 
   constructor(private deps: PersonAgentsDeps) {
     this.chats = new ChatTables(deps.sql);
@@ -152,7 +153,7 @@ export class PersonAgents {
       "CREATE TABLE IF NOT EXISTS bridge_dismissed (login TEXT NOT NULL, bridge_id TEXT NOT NULL, PRIMARY KEY (login, bridge_id))"
     );
     this.settings = Effect.runSync(
-      Cache.makeWith((login: string) => Effect.tryPromise({ try: () => deps.platform.agentSettings(login), catch: (e) => e }), {
+      Cache.makeWith((login: string) => Effect.tryPromise(() => deps.platform.agentSettings(login)), {
         capacity: 64,
         timeToLive: (exit) => (Exit.isSuccess(exit) ? SETTINGS_KEPT : 0),
       })
@@ -166,7 +167,7 @@ export class PersonAgents {
   private async session(login: string, doc: string | null, origin: string, name?: string, kept = false): Promise<Thread | string> {
     const cfg = await Effect.runPromise(
       (kept ? Cache.get : Cache.refresh)(this.settings, login).pipe(
-        Effect.catch((e) =>
+        Effect.catch(({ cause: e }) =>
           Effect.succeed({
             missing: `the agent's settings couldn't be read (${e instanceof Error ? e.message : String(e)}); try again in a moment`,
           })

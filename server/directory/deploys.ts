@@ -43,7 +43,7 @@ export interface DeployJob {
 const Seen = Schema.Struct({
   sha: Schema.String,
   title: Schema.String,
-  at: Schema.Number,
+  at: Schema.Finite,
   release: Schema.Literals(["released", "none", "refused"]),
   tag: Schema.optionalKey(Schema.String),
 });

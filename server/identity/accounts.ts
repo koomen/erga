@@ -185,27 +185,18 @@ export const devSignedIn = Effect.fnUntraced(function* (platform: Platform, requ
  * (everyone may there): user.
  */
 const makeAccount = (platform: Platform, username: string, v: Vouched) =>
-  Effect.tryPromise({
-    try: async () => {
-      const dir = platform.directory;
-      const { may, person } = await dir.joining(v);
-      const login = await dir.identities.createAccount(
-        username,
-        v,
-        person ? { role: person.role, waited: person.id } : may ? {} : { role: "user" }
-      );
-      // A share that waited under an address this sign-in verified is theirs now (server/directory/sharee.ts).
-      await dir.claimShares(login, v);
-      return login;
-    },
-    catch: (e) => e,
-  }).pipe(
-    Effect.catchIf(
-      (e): e is NotAllowed => e instanceof NotAllowed,
-      (e) => Effect.succeed(e)
-    ),
-    Effect.orDie
-  );
+  Effect.tryPromise(async () => {
+    const dir = platform.directory;
+    const { may, person } = await dir.joining(v);
+    const login = await dir.identities.createAccount(
+      username,
+      v,
+      person ? { role: person.role, waited: person.id } : may ? {} : { role: "user" }
+    );
+    // A share that waited under an address this sign-in verified is theirs now (server/directory/sharee.ts).
+    await dir.claimShares(login, v);
+    return login;
+  }).pipe(Effect.catch(({ cause }) => (cause instanceof NotAllowed ? Effect.succeed(cause) : Effect.die(cause))));
 
 /**
  * Someone who may not make an account here: how they signed in, and what to do. It never says who may join (no rule,

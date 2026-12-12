@@ -179,7 +179,7 @@ export class History {
     const self = this;
     return Effect.gen(function* () {
       const opened = self.host.opened();
-      const info = yield* Effect.promise(() => self.host.info());
+      const info = yield* io(() => self.host.info());
       if (!opened || !info) return null;
       yield* Effect.promise(() => self.step({ on: "cut" }));
       const c = self.cuts as Extract<Cuts, { is: "cutting" }>;
@@ -187,7 +187,7 @@ export class History {
       const grantIds = as?.grantIds ?? [...(c.takenGrants ?? [])];
       // Its edits stay pending until the version is stored: a cut that fails gives them back.
       const r = yield* Effect.gen(function* () {
-        const entries = yield* Effect.promise(() => opened.entries());
+        const entries = yield* io(() => opened.entries());
         const first = (yield* self.versions.head) == 0;
         const description = as?.description ?? (first ? "First version" : null);
         return yield* self.versions.cut(entries, info.index, authors, description, opened.folders(), grantIds);
@@ -216,7 +216,7 @@ export class History {
     return Effect.gen(function* () {
       const changes = yield* self.versions.changes(previous, version);
       // The agent's key, as it is now (an admin may have stored one since the document opened).
-      const key = yield* Effect.promise(() => self.host.deps.descriptionKey());
+      const key = yield* io(() => self.host.deps.descriptionKey()).pipe(Effect.orElseSucceed(() => ""));
       // Its tokens are the server's key's, and nobody's in the day's counts.
       const used = (input: number, output: number) =>
         self.host.deps.background(

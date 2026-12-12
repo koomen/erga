@@ -108,7 +108,7 @@ export interface DocumentOperation extends DocumentToolSpec {
 
 const text = (s: string): ToolContent[] => [{ type: "text", text: s }];
 /** Runs a workspace operation; its failure becomes the operation's error, which the caller reads. */
-const run = <T>(op: Effect.Effect<T, WorkspaceError>): T => Effect.runSync(Effect.mapError(op, (e) => new Error(e.message)));
+const run = <T>(op: Effect.Effect<T, WorkspaceError>): T => Effect.runSync(op);
 
 /**
  * A page's own API (its module, <meta name="erga-api">, described in the sandbox), if it has one. Every page has
@@ -215,7 +215,7 @@ async function editMany(c: Reach, glob: string, edits: readonly TextEdit[]): Pro
     const here = run(c.ws.peek(f));
     const mine = edits.filter((e) => here.includes(e.oldText!)).map((e) => ({ ...e, replaceAll: true }));
     if (!mine.length) continue;
-    const r = await Effect.runPromise(Effect.mapError(c.ws.edit(f, mine), (e) => new Error(e.message)));
+    const r = await Effect.runPromise(c.ws.edit(f, mine));
     c.edited(r.path, r.at);
     done.push(r.summary);
   }
@@ -320,7 +320,7 @@ const FILE_OPERATIONS: DocumentOperation[] = [
       if ((p.content == null) == (p.content_base64 == null))
         throw new Error("Give the file's content as text (content) or as bytes (content_base64): one of them.");
       if (p.content_base64 != null) return text(await writeBytes(c, p.path, p.content_base64));
-      const r = await Effect.runPromise(Effect.mapError(c.ws.write(p.path, p.content!), (e) => new Error(e.message)));
+      const r = await Effect.runPromise(c.ws.write(p.path, p.content!));
       c.edited(r.path, r.at);
       return text(r.summary);
     },

@@ -46,7 +46,7 @@ export type FromDisk =
 /** What the dev server says, as the link reads it: anything else on the socket is left alone. */
 const Reply = Schema.Struct({
   t: Schema.Literal("reply"),
-  id: Schema.Number,
+  id: Schema.Int,
   paths: Schema.optional(Schema.Array(Schema.String)),
   dirs: Schema.optional(Schema.Array(Schema.String)),
   b64: Schema.optional(Schema.NullOr(Schema.String)),

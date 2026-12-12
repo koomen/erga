@@ -18,8 +18,8 @@ export const LivePage = Schema.Struct({
   files: Schema.Array(Schema.String),
   /** How the site answers its addresses, from its files (addresses.ts). */
   site: Addresses,
-  at: Schema.Number,
-  version: Schema.NullOr(Schema.Number),
+  at: Schema.Finite,
+  version: Schema.NullOr(Schema.Int),
 });
 export type LivePage = typeof LivePage.Type;
 

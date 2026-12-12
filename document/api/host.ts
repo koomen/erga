@@ -396,14 +396,17 @@ export class DocumentHost<S extends TabSocket = TabSocket> extends Document<Serv
    * after `admit`). Viewers see the files as they are now, at /doc/.
    */
   handle(request: Request): Effect.Effect<Response, StoreError> {
-    if (isArrival(request)) return this.hold(io(() => this.uploads.arrive(request)));
+    if (isArrival(request)) return this.hold(this.uploads.arrive(request));
     return Effect.flatMap(this.authorize(request), (allowed) =>
-      allowed instanceof Response ? Effect.succeed(allowed) : io(() => this.serve(allowed))
+      allowed instanceof Response
+        ? Effect.succeed(allowed)
+        : isUpload(allowed)
+          ? this.hold(this.uploads.upload(allowed))
+          : io(() => this.serve(allowed))
     );
   }
 
   private async serve(request: Request): Promise<Response> {
-    if (isUpload(request)) return Effect.runPromise(this.hold(io(() => this.uploads.upload(request))));
     // Someone viewing it: its files straight from storage while the room isn't open, without opening it
     // (once a room closing a moment ago has written them).
     await this.settled();
