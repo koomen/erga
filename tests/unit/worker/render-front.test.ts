@@ -4,7 +4,7 @@
 // would fail. Erga answers each in process, as the person who called the tool where the viewer's own page asks,
 // and as nobody everywhere else.
 import { afterAll, expect, test } from "bun:test";
-import { rendering } from "../../../worker/render";
+import { rendering, viewersPrefetch } from "../../../worker/render";
 import { ASK, type Caller } from "../../../gate/core.ts";
 import { sessionOf } from "../../../server/identity/index.ts";
 import { calling, MANIFEST, server as app, textOf } from "../../helpers/app";
@@ -123,6 +123,22 @@ async function front(allow: string[] | null = [], content = "localhost") {
   return { s, tool, evaluate, id, pages: `https://${id}-ada.${content}`, asked, said, sockets };
 }
 
+test("the render refuses only the viewer's own prefetch of the page: all three of its headers, each 1, from the viewer, not a navigation", () => {
+  const all = { "X-Erga-Parent-Fetch": "1", "x-erga-page": "1", "x-erga-ver": "1" };
+  const theirs = { theirs: true, goes: false };
+  expect(viewersPrefetch(all, theirs)).toBe(true);
+  // Fewer headers: another request of the viewer's (keepParentFetchPage sends no x-erga-ver), which goes on.
+  for (const h of Object.keys(all)) {
+    const { [h]: _, ...rest } = all as Record<string, string>;
+    expect(viewersPrefetch(rest, theirs), `without ${h}`).toBe(false);
+    for (const [k, v] of Object.entries(rest)) expect(viewersPrefetch({ [k]: v }, theirs), `only ${k}`).toBe(false);
+    expect(viewersPrefetch({ ...all, [h]: "0" }, theirs), `${h}: 0`).toBe(false);
+  }
+  // A navigation with them, and the request of a page that isn't the viewer's (the document's own), go on.
+  expect(viewersPrefetch(all, { theirs: true, goes: true })).toBe(false);
+  expect(viewersPrefetch(all, { theirs: false, goes: false })).toBe(false);
+});
+
 /** The documents on another site than the app's, and on the app's own (a name under it). */
 const SITES = ["localhost", "pages.erga.example"];
 
@@ -145,10 +161,13 @@ for (const [browser, allow, content] of [
     expect(asked).toContainEqual({ at: `GET erga.example/d/${id}/files/style.css`, who: "ada" });
     expect(asked.filter((a) => a.at.startsWith(`GET ${pages.slice(8)}/ada/`))).toEqual([]);
     // Each said what a browser says of it: the window's page, the frame's page, the frame's CSS, the viewer's own request.
-    // (The page's file comes twice, in either order: the frame's, and the viewer's prefetch of it, client/inline/viewer-frames.ts.)
     expect(await evaluate(`fetch("/d/${id}/api/doc").then((r) => r.status)`, true)).toBe(200);
     expect(said[`GET erga.example/d/${id}`]).toEqual(["document, none"]);
-    expect(said[`GET erga.example/d/${id}/files/index.html`]).toEqual(["empty, same-origin", "null, same-origin"]);
+    expect(said[`GET erga.example/d/${id}/files/index.html`]).toEqual(["empty, same-origin"]);
+    // The frame asks for its page once each time the viewer loads: the viewer's prefetch of it is for a browser's
+    // service worker, which this browser has none of (worker/render.ts).
+    const times = (at: string) => asked.filter((a) => a.at == at).length;
+    expect(times(`GET erga.example/d/${id}/files/index.html`)).toBe(times(`GET erga.example/d/${id}`));
     expect(said[`GET erga.example/d/${id}/files/style.css`]).toEqual(["empty, same-origin"]);
     expect(said[`GET erga.example/d/${id}/api/doc`]).toEqual(["null, same-origin"]);
     // The page itself: on the document's own origin, a secure one, with the stylesheet's colour.

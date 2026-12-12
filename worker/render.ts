@@ -67,7 +67,7 @@ import {
   type StepShown,
   type ViewResult,
 } from "../shared/view-page";
-import { badRel, PAGE_HEADER } from "../shared/offline";
+import { badRel, PAGE_HEADER, PF_HEADER, VER_HEADER } from "../shared/offline";
 import { headIn, pageAgain } from "../shared/page-html";
 import { PICTURE, pictureParts } from "../shared/picture";
 import { reachable } from "./private-address";
@@ -349,6 +349,8 @@ async function renderIn(page: Page, place: Place, job: Job): Promise<ViewResult>
             ? "same-origin"
             : "cross-site"
           : null;
+      if (viewersPrefetch(e.request.headers, { theirs, goes }))
+        return target.send("Fetch.failRequest", { requestId: e.requestId, errorReason: "Aborted" });
       // (Its turn lasts until the browser has the answer.)
       return turn(async () => {
         const made = await ergaAnswer(place, job, e, { window, person: theirs ? person : null, site, served });
@@ -681,6 +683,16 @@ const AGENT_CLOSED = `if (window.top == window) try { localStorage.setItem("erga
 
 /** The page's frame in the viewer's window. */
 const FRAME_RECT = `(() => { const r = document.getElementById("frame").getBoundingClientRect(); return { x: r.x, y: r.y, height: r.height }; })()`;
+
+/**
+ * The viewer's prefetch of the frame's page (client/inline/viewer-frames.ts): a fetch of the viewer's own page (`theirs`),
+ * not a navigation (`goes`), with all three of its headers. It is for a service worker, which this browser has none of:
+ * the frame asks for its page itself, so the render refuses it. (The headers are the page's to write: they only drop a request.)
+ */
+export const viewersPrefetch = (headers: Record<string, string>, o: { theirs: boolean; goes: boolean }) => {
+  const said = new Headers(headers);
+  return o.theirs && !o.goes && [PF_HEADER, PAGE_HEADER, VER_HEADER].every((h) => said.get(h) == "1");
+};
 
 const safeDecode = (path: string | undefined) => {
   try {
