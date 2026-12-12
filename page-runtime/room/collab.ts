@@ -29,6 +29,7 @@ import {
   writeSyncStep1,
   writeUpdate,
   readSyncMessage,
+  SYNC_STEP1,
   SYNC_STEP2,
   MSG_AWARENESS,
   MSG_QUERY_AWARENESS,
@@ -59,6 +60,7 @@ import { decodeStart, MERGE_FELL_BACK, PING, PONG } from "../../contracts/room/s
 import { base64, fromBase64 } from "../../shared/bytes";
 import { sleep } from "../../shared/time";
 import { claimKept, keepReplica, readKept, textHash, type Keeper, type Kept } from "./kept";
+import { separateDrafts, survivingEdits, type Draft } from "./offline-edits";
 import { afterPause } from "./pause";
 import { SIGNED_OUT, socketStep, type PhaseEffect, type PhaseEvent, type SocketPhase } from "../../shared/socket-phase";
 import { holdsState, replicaStep, STARTING, type Replica, type ReplicaEvent } from "./replica-state";
@@ -125,6 +127,7 @@ export interface CollabOptions {
    * and what it held that the room hadn't (a tab closed offline) goes to the room once it can.
    */
   keep?: string;
+  onDraft?: Draft;
 }
 
 /** The message types, as the room sends them (document/room/room.ts). */
@@ -221,7 +224,7 @@ export class Collab {
         // While this tab is actively typing, defer any pending base write until typing pauses.
         else if (this.baseDirty.size) this.baseLater?.ask();
       }
-      if (origin === this) return;
+      if (origin === this || this.answerAfterSync) return;
       const e = new Encoder();
       e.writeUint(MSG_SYNC);
       writeUpdate(e, update);
@@ -300,8 +303,24 @@ export class Collab {
     if (k.epoch == epoch) {
       this.keptSv = k.sv;
       if (k.baseHashes) this.keptBaseHashes = k.baseHashes;
-      Y.applyUpdate(this.doc, k.update, "kept");
+      this.mergeLocal(k.update, "kept", k.sv);
     } else await this.adopt(k);
+  }
+
+  /** Both reload paths may hold the last copy of an edit the server hasn't seen. Filter it before it
+   * reaches the shared document. When the room already knows the local clocks no copy is needed. */
+  private mergeLocal(update: Uint8Array, origin: "kept" | "held", sv?: Uint8Array) {
+    const keep = this.opts.onDraft;
+    if (!keep || hasSeen(this.doc, base64(sv ?? Y.encodeStateVectorFromUpdate(update)))) return Y.applyUpdate(this.doc, update, origin);
+    const local = new Y.Doc();
+    try {
+      Y.applyUpdate(local, update);
+      const vector = Y.encodeStateVector(this.doc);
+      separateDrafts(local, Y.decodeStateVector(vector), Y.createDeleteSetFromStructStore(this.doc.store), keep);
+      Y.applyUpdate(this.doc, Y.encodeStateAsUpdate(local, vector), origin);
+    } finally {
+      local.destroy();
+    }
   }
 
   /**
@@ -325,10 +344,21 @@ export class Collab {
         const base = bases[path],
           ours = text.toString(),
           t = files(this.doc).get(path);
-        if (base == null || ours == base || !t) continue;
+        if (base == null || ours == base) continue;
+        let safe = ours;
+        if (this.opts.onDraft) {
+          try {
+            safe = survivingEdits(path, base, t?.toString(), ours, this.opts.onDraft);
+          } catch {
+            // The browser's copy has been claimed. Never publish an uncertain edit or silently lose it.
+            this.opts.onDraft(path, ours);
+            continue;
+          }
+        }
+        if (!t || safe === base) continue;
         const did = applyChanges(
           t,
-          adopted(path, base, t.toString(), ours, () => (this.fellBack = true))
+          adopted(path, base, t.toString(), safe, () => (this.fellBack = true))
         );
         inserted ||= did.inserted;
         deleted ||= did.deleted;
@@ -568,6 +598,8 @@ export class Collab {
 
   /** The socket went (or was given up on): presence of everyone else goes with it, and a new one opens a little later. */
   private closed(code: number): void {
+    // A reattached port may get a sync reply without a new request. Never answer the previous socket.
+    this.answerAfterSync = null;
     this.ws = null;
     clearInterval(this.pinger);
     removeAwarenessStates(
@@ -632,6 +664,9 @@ export class Collab {
     this.send(e.toBytes());
   }
 
+  /** On reconnect, see what disappeared before answering the room with our offline changes. */
+  private answerAfterSync: Uint8Array | null = null;
+
   private receive(data: string | ArrayBuffer): void {
     this.answered = true;
     if (typeof data == "string") {
@@ -660,7 +695,27 @@ export class Collab {
       case MSG_SYNC: {
         const reply = new Encoder();
         reply.writeUint(MSG_SYNC);
-        const kind = readSyncMessage(decoder, reply, this.doc, this);
+        const draft = this.opts.onDraft;
+        if (draft && this.live && this.phase.at === "open" && !this.phase.ready && decoder.peekUint() === SYNC_STEP1) {
+          decoder.readUint();
+          this.answerAfterSync = decoder.readBytes();
+          return;
+        }
+        const vector = this.answerAfterSync;
+        const kind = decoder.peekUint();
+        if (vector && draft && kind === SYNC_STEP2) {
+          decoder.readUint();
+          const update = decoder.readBytes();
+          this.doc.transact(() => {
+            const known = Y.decodeStateVector(vector);
+            if ([...this.doc.store.clients.keys()].some((client) => Y.getState(this.doc.store, client) > (known.get(client) ?? 0)))
+              separateDrafts(this.doc, known, Y.decodeUpdate(update).ds, draft);
+            Y.applyUpdate(this.doc, update, this);
+          }, this);
+          this.answerAfterSync = null;
+          reply.writeUint(SYNC_STEP2);
+          reply.writeBytes(Y.encodeStateAsUpdate(this.doc, vector));
+        } else readSyncMessage(decoder, reply, this.doc, this);
         if (reply.length > 1) this.send(reply.toBytes());
         if (kind == SYNC_STEP2 && this.phase.at == "open" && !this.phase.ready) {
           this.go({ type: "ready" });
@@ -911,7 +966,7 @@ export class Collab {
   merge(held: { epoch: string; update: string } | undefined): void {
     if (!held || typeof held.update != "string" || held.epoch != String(roomInfo(this.doc).get("epoch") ?? "")) return;
     try {
-      Y.applyUpdate(this.doc, fromBase64(held.update), "held");
+      this.mergeLocal(fromBase64(held.update), "held");
     } catch (e) {
       console.warn("couldn't merge the edits kept across the reload", e);
     }

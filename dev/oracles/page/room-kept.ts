@@ -20,7 +20,7 @@
 
 import { Arbitrary, Schema } from "effect";
 import * as Y from "yjs";
-import { claimKept, keepReplica, readKept, textHash } from "../../../page-runtime/room/kept.ts";
+import { claimKept, keepReplica, readKept, textHash, readDrafts, writeDraft } from "../../../page-runtime/room/kept.ts";
 import { COALESCE_DEBOUNCE_MS, COALESCE_MAX_WAIT_MS } from "../../../shared/coalesce.ts";
 import { KEPT_DB, SIGNED_OUT } from "../../../shared/offline.ts";
 import { defineOracle, differs, type Observation, pass } from "../index.ts";
@@ -478,6 +478,7 @@ defineOracle({
       claimedBases: { "index.html": "<p>v1</p>", "a.css": "body{}" },
       secondClaimNull: true,
       readAfterClaimNull: true,
+      draft: [true, true, true, true, true],
     },
     lifecycle: {
       freshText: h.initialText,
@@ -568,11 +569,12 @@ defineOracle({
             textHash("abc") !== textHash("abd") &&
             textHash("a") !== textHash("aa");
 
-          // 1b. Fresh v0 -> v2 database creation verifies all 3 stores, keyPaths, autoIncrement, and indexes
+          // 1b. Fresh v0 -> v3 database creation verifies all 4 stores, keyPaths, autoIncrement, and indexes
           const emptyRead = await readKept("none");
           const createdDb = idb.dbs.get(KEPT_DB);
           const freshDbSchemaOk =
             emptyRead === null &&
+            createdDb?.stores.get("drafts")?.indexes.get("name") === "name" &&
             createdDb?.stores.get("rooms")?.keyPath === "name" &&
             createdDb?.stores.get("updates")?.autoIncrement === true &&
             createdDb?.stores.get("updates")?.indexes.get("name") === "name" &&
@@ -581,7 +583,7 @@ defineOracle({
           idb.resetKeptConnection();
           idb.dbs.delete(KEPT_DB);
 
-          // 2. v1 -> v2 migration + readKept + claimKept
+          // 2. v1 -> v3 migration + readKept + claimKept
           const v1Doc = new Y.Doc();
           v1Doc.getText("main").insert(0, "v1-content");
           idb.seedV1(h.room, "other-room", { "index.html": "<p>v1</p>", "a.css": "body{}" }, Y.encodeStateAsUpdate(v1Doc));
@@ -591,7 +593,21 @@ defineOracle({
           const otherRoomKept = Boolean(idb.rawRoom("other-room"));
           const roomHasNoInlineBase = Boolean(rawMig) && !("base" in (rawMig ?? {}));
           const wrongEpochClaimNull = (await claimKept(h.room, "wrong-epoch")) === null;
+          // Reopen an existing v2 database. Its replica and bases must survive the upgrade,
+          // and drafts must work without clearing this person's offline data.
+          idb.resetKeptConnection();
+          const v2 = idb.dbs.get(KEPT_DB)!;
+          v2.stores.delete("drafts");
+          v2.version = 2;
+          const item = { name: h.room, id: "1", path: "index.html", text: h.edit1 };
+          const draft = [await writeDraft(item, "save")];
           const claimedBases = await claimKept(h.room, "e0");
+          draft.push(
+            (await readDrafts(h.room))?.[0]?.text === h.edit1,
+            (await readDrafts(h.room + "/another"))?.length === 0,
+            await writeDraft(item, "remove"),
+            (await readDrafts(h.room))?.length === 0
+          );
           const secondClaimNull = (await claimKept(h.room, "e0")) === null;
           const readAfterClaimNull = (await readKept(h.room)) === null;
           observe("reach", "kept-v1-migrated");
@@ -852,6 +868,7 @@ defineOracle({
               claimedBases,
               secondClaimNull,
               readAfterClaimNull,
+              draft,
             },
             lifecycle,
           });

@@ -47,15 +47,17 @@ export function textHash(text: string): string {
 const ROOMS = "rooms",
   UPDATES = "updates",
   BASES = "bases",
+  DRAFTS = "drafts",
   HASH_PATH = "";
 
 let opened: Promise<IDBDatabase | null> | null = null;
 function db(): Promise<IDBDatabase | null> {
   opened ??= new Promise((resolve) => {
     try {
-      const r = indexedDB.open(KEPT_DB, 2);
+      const r = indexedDB.open(KEPT_DB, 3);
       r.onupgradeneeded = (e) => {
         const d = r.result;
+        if (!d.objectStoreNames.contains(DRAFTS)) d.createObjectStore(DRAFTS, { keyPath: ["name", "id"] }).createIndex("name", "name");
         if (!d.objectStoreNames.contains(ROOMS)) d.createObjectStore(ROOMS, { keyPath: "name" });
         if (!d.objectStoreNames.contains(UPDATES)) d.createObjectStore(UPDATES, { autoIncrement: true }).createIndex("name", "name");
         if (!d.objectStoreNames.contains(BASES)) {
@@ -289,4 +291,28 @@ export function keepReplica(name: string, doc: Y.Doc, epoch: string, extra?: unk
       }
     },
   };
+}
+
+/** Drafts share the replica's sign-out and deletion rules, but survive an epoch change or a claim by another tab.
+ * name includes the account and document. Only the person who kept the text sees it again. */
+export interface OfflineDraft {
+  name: string;
+  id: string;
+  path: string;
+  text: string;
+}
+export function readDrafts(name: string) {
+  return withDb(async (d) => {
+    const tx = d.transaction([DRAFTS], "readonly");
+    return (await result(tx.objectStore(DRAFTS).index("name").getAll(name))) as OfflineDraft[];
+  });
+}
+export function writeDraft(draft: OfflineDraft, action: "save" | "remove") {
+  return withDb(async (d) => {
+    const tx = d.transaction([DRAFTS], "readwrite");
+    const store = tx.objectStore(DRAFTS);
+    if (action === "save") store.put(draft);
+    else store.delete([draft.name, draft.id]);
+    return done(tx);
+  });
 }

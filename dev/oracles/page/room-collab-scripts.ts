@@ -34,7 +34,19 @@ import {
   Tab,
 } from "./room-collab-room.ts";
 
-export const MODES = ["sync", "paths", "standby", "ping", "ends", "reload", "stale-hello", "two-tabs", "merge-throws"] as const;
+export const MODES = [
+  "sync",
+  "paths",
+  "standby",
+  "ping",
+  "ends",
+  "reload",
+  "stale-hello",
+  "two-tabs",
+  "offline-draft",
+  "offline-draft-sync",
+  "merge-throws",
+] as const;
 export type Script = { mode: (typeof MODES)[number] };
 
 export const EXPECTED: Record<Script["mode"], unknown> = {
@@ -96,6 +108,20 @@ export const EXPECTED: Record<Script["mode"], unknown> = {
     flushed: ["waiting", true, "waiting", "waiting", true, false, false],
   },
   "stale-hello": { log: ["up", "stale"], closed: 1, events: [] },
+  "offline-draft": [
+    ...Array.from({ length: 4 }, () => ["<p>East!</p>", "<p>East!</p>", [" for the creek."], false]),
+    ["<p>East</p>", "<p>East</p>", ["<p>East!</p><p>Bring boots for the creek.</p>"], false],
+  ],
+  "offline-draft-sync": {
+    during: 0,
+    after: 1,
+    placed: "<p>East!</p>",
+    kept: [" creek"],
+    unsolicited: 0,
+    rechecked: 0,
+    edges: ["a!bcd", "abc!d"],
+    misplaced: [],
+  },
   // The offline word is in the new history one time; the file that was deleted stays deleted, the new one is as the
   // new history has it.
   "two-tabs": { tabs: ["<p>one two</p>", "<p>one two</p>"], room: "<p>one two</p>", files: ["index.html", "new.html"], made: "n!" },
@@ -498,6 +524,159 @@ async function twoTabs(host: Host, timers: Timers) {
   return out;
 }
 
+const EDITS = "../../../page-runtime/room/offline-edits.ts";
+
+// Split the exchange so the author can type one word after the vector and one after
+// the deletions. A second exchange loses the connection before the deletions arrive.
+async function offlineDraftSync(_host: Host, timers: Timers) {
+  const room = new Room({ [PAGE]: "<p>East</p><p>Boots</p>" });
+  const kept: string[] = [];
+  const t = openTab([], { start: Promise.resolve(room.start()), onDraft: (_path, text) => kept.push(text) });
+  await idle();
+  room.accept(t.socks[0]);
+  t.c.join(ADA, PAGE, null);
+  t.editor = await started(t.c);
+  room.pump();
+  const reconnect = (wait: number) => {
+    t.socks.at(-1)!.closes(1006);
+    timers.fireByDelay(wait);
+    const next = t.socks.at(-1)!;
+    next.opens();
+    next.hears(JSON.stringify(makeHello(room.epoch)));
+    return next;
+  };
+  const ask = () => frame(R.MSG_SYNC, (e) => R.writeSyncStep1(e, room.doc));
+  const answer = () =>
+    frame(R.MSG_SYNC, (e) => {
+      e.writeUint(R.SYNC_STEP2);
+      e.writeBytes(Y.encodeStateAsUpdate(room.doc));
+    });
+  const ws = reconnect(100);
+  room.edit("<p>East</p>");
+  ws.hears(ask());
+  const type = (word: string, after: string) => {
+    const next = t.editor.replace(after, after + word);
+    t.c.push(change(t.editor, next));
+    t.editor = next;
+  };
+  type(" creek", "Boots");
+  const during = ws.sent.filter(isUpdate).length;
+  ws.hears(answer());
+  type("!", "East");
+  const after = ws.sent.filter(isUpdate).length;
+  room.socks.push(ws);
+  room.pump();
+  const placed = room.text();
+
+  // The room already has this snapshot. Do not reconstruct and scan another copy
+  // of a potentially very large document to look for unseen words.
+  const edits = { ...(await import(EDITS)) };
+  let rechecked = 0;
+  mock.module(EDITS, () => ({
+    ...edits,
+    separateDrafts() {
+      rechecked++;
+    },
+  }));
+  try {
+    t.c.merge(t.c.held()!);
+  } finally {
+    mock.module(EDITS, () => edits);
+  }
+
+  const interrupted = reconnect(100);
+  interrupted.hears(ask());
+  const next = reconnect(200);
+  next.hears(answer());
+  const unsolicited = next.sent.filter((m) => typeof m !== "string" && m[0] === R.MSG_SYNC && m[1] === R.SYNC_STEP2).length;
+  t.c.close();
+  const misplaced: string[] = [];
+  const edges = ["a!bcd", "abc!d"].map((ours) =>
+    edits.survivingEdits(PAGE, "abcd", "ad", ours, (_path: string, text: string) => misplaced.push(text))
+  );
+  return { during, after, placed, kept, unsolicited, rechecked, edges, misplaced };
+}
+
+/** The paragraph disappears while this editor is away. Reconnect, reopen or lose the room's history.
+ * Only the unrelated edit may reach the room, including in intermediate updates. */
+async function offlineDraft(host: Host, timers: Timers) {
+  const out: unknown[] = [];
+  for (const how of ["reconnect", "reopen", "reset", "held", "uncertain"]) {
+    const room = new Room({ [PAGE]: "<p>East</p><p>Bring boots</p>" });
+    const drafts: string[] = [];
+    const settle = async () => {
+      do await idle();
+      while (room.pump());
+    };
+    const close = async () => {
+      host.fire("pagehide");
+      await idle();
+      host.clear();
+      for (const e of timers.pending()) e.cleared = true;
+    };
+    const load = async () => {
+      const t = openTab([], {
+        ...(how === "held" ? {} : { keep: how }),
+        start: Promise.resolve(room.start()),
+        onDraft: (_path: string, text: string) => drafts.push(text),
+      });
+      await idle();
+      room.accept(t.socks[0]);
+      await settle();
+      t.c.join(ADA, PAGE, null);
+      t.editor = await started(t.c);
+      await settle();
+      return t;
+    };
+    let t = await load();
+    host.fire("offline");
+    room.pump();
+    const ours = "<p>East!</p><p>Bring boots for the creek.</p>";
+    const east = t.editor.replace("East", "East!");
+    t.c.push(change(t.editor, east));
+    t.c.push(change(east, ours));
+    t.editor = ours;
+    room.edit("<p>East</p>");
+    room.store();
+    const held = how === "held" ? t.c.held() : null;
+    if (how !== "reconnect") await close();
+    if (how === "reset" || how === "uncertain") room.begin();
+    let seen = false;
+    room.doc.on("update", () => {
+      seen ||= room.text().includes("creek");
+    });
+    if (how === "reconnect") {
+      const retry = timers.pending().find((e) => [100, 200, 400, 800, 1600, 2500].includes(e.delay));
+      if (retry) timers.fireByDelay(retry.delay);
+      room.accept(t.socks.at(-1)!);
+    } else if (how === "uncertain") {
+      // The old history has been claimed when comparing the edits fails. Keep a private
+      // copy of all the words and publish none, even the independent edit after East.
+      const edits = { ...(await import(EDITS)) };
+      mock.module(EDITS, () => ({
+        ...edits,
+        survivingEdits() {
+          throw new RangeError("cannot compare histories");
+        },
+      }));
+      try {
+        t = await load();
+      } finally {
+        mock.module(EDITS, () => edits);
+      }
+    } else t = await load();
+    if (held) t.c.merge(held);
+    await settle();
+    for (const socket of t.socks)
+      for (const m of socket.sent) {
+        if (typeof m !== "string" && new TextDecoder().decode(m).includes("creek")) seen = true;
+      }
+    out.push([room.text(), t.c.current(), drafts, seen]);
+    await close();
+  }
+  return out;
+}
+
 /**
  * The room lost its history while the tab was away, and the merge of what the tab kept (adopt) throws: put in for
  * this script (mock.module), so the safety net stays held whatever the real merge does (main's threw on paragraphs
@@ -571,5 +750,7 @@ export const SCRIPTS: Record<Script["mode"], (host: Host, timers: Timers) => Pro
   reload,
   "stale-hello": staleHello,
   "two-tabs": twoTabs,
+  "offline-draft": offlineDraft,
+  "offline-draft-sync": offlineDraftSync,
   "merge-throws": mergeThrows,
 };

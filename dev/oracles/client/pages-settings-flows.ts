@@ -10,7 +10,7 @@ import { type Answer, type Check, FakeDoc, gate, mountPanel, type Panel } from "
 import { makePub } from "./pages-settings.ts";
 
 type Body = Record<string, unknown>;
-type Key = "versions" | "older" | "around" | "ls" | "restore_version";
+type Key = "read" | "versions" | "older" | "around" | "ls" | "restore_version";
 
 /** A fake server that a history can make slow or unwilling: each for the next request of one kind only. */
 function script(doc: FakeDoc) {
@@ -78,6 +78,28 @@ export async function restoreScene(h: { startTotal: number; olderPresses: number
       row(T - 2)?.querySelector(".ds-meta")?.textContent == `${when} · Ada, Bo`,
       `when and who: ${row(T - 2)?.querySelector(".ds-meta")?.textContent}`
     );
+    // The first read comes in last. Never put its words under the second version's label.
+    const get = (n: number) => row(n)?.querySelector("[data-passage]");
+    check(!get(T), "Get text offered on current version");
+    const readFirst = s.hold("read");
+    s.answer("read", [{ type: "text", text: "<body><p>First choice</p></body>" }]);
+    get(T - 1)!.click();
+    s.answer("read", [{ type: "text", text: "<body><p>Second choice</p></body>" }]);
+    get(T - 2)!.click();
+    await flush();
+    const words = () => p.q("ds-words").value;
+    const reads = p.sent.filter((r) => r.name === "read").map((r) => r.body);
+    check(
+      reads.length === 2 && reads.every((r, i) => r.version === "v" + (T - 1 - i) && r.path === "index.html" && r.selector === "body"),
+      "read the chosen page and version"
+    );
+    check(words() === "Second choice", "the newer choice did not load");
+    readFirst.release();
+    await flush();
+    check(words() === "Second choice", "a late answer changed the chosen words");
+    p.inst.toggle(false);
+    check(p.q("ds-passage").hidden && words() === "", "closing Versions left earlier words on the page");
+    p.inst.toggle(true);
     check(button(T) == null && button(T - 1) != null, "Restore is on every version but the current one");
     check(p.q("ds-total").textContent == `${T} in all`, `total: ${p.q("ds-total").textContent}`);
     row(T - 1)!

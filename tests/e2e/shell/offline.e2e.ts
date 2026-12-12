@@ -157,6 +157,8 @@ journey("offline, and back; then sign-out", () => {
   });
 
   test("offline: type on, see the red x, reload, type more; nothing reaches the server", async ({ tab }) => {
+    ed.write(ed.disk().replace("</main>", "<p id='trail'>Bring boots</p></main>"));
+    await soon(() => ed.textOf("#trail")).toBe("Bring boots");
     await goOffline(ed);
     // Offline with no edit: still saved. The check of the last save stayed for a moment and faded away: there is no mark.
     await ed.settle();
@@ -203,8 +205,12 @@ journey("offline, and back; then sign-out", () => {
     await ed.press("Escape");
     await soon(() => card(ed)).toBeNull();
     expect(await mark(ed)).toBe("error");
-    // Meanwhile someone else changes the title (on disk: the room takes it in).
-    ed.write(ed.disk().replace("<h1>Field guide</h1>", "<h1>Field guide, second edition</h1>"));
+    await ed.clickEnd("#trail");
+    await ed.type(" for the creek.");
+    // A different line changed, and the whole paragraph containing the offline edit was removed.
+    ed.write(
+      ed.disk().replace("<h1>Field guide</h1>", "<h1>Field guide, second edition</h1>").replace("<p id='trail'>Bring boots</p>", "")
+    );
 
     await ed.page.reload();
     // The shell is up, and the editor on the page, from what this browser kept.
@@ -247,6 +253,21 @@ journey("offline, and back; then sign-out", () => {
     await soon(async () => (await runTool(s.root, "ls", { document: await idOf(ed.address) })).result?.title).toBe("Field notes");
     for (const once of ["Milk.", "Eggs.", "Bread.", "second edition"])
       expect(ed.disk().split(once).length, `${once} is not doubled`).toBe(2);
+    expect(ed.disk(), "the offline edit stays private until placed").not.toContain("creek");
+    const draft = tab.page.frameLocator("#frame").locator("erga-draft");
+    await draft.getByRole("button", { name: "Later" }).click();
+    await ed.page.reload();
+    await ed.loaded();
+    await draft.getByRole("button", { name: "Later" }).click();
+    await draft.getByRole("button", { name: "Review offline edit" }).click();
+    expect(await draft.locator("textarea").inputValue()).toBe(" for the creek.");
+    await ed.clickEnd("main p");
+    await draft.getByRole("button", { name: "Insert at cursor" }).click();
+    await soon(() => ed.textOf("main p")).toContain("Bread. for the creek.");
+    await ed.press("ControlOrMeta+z");
+    await soon(() => ed.textOf("main p")).toMatch(/Bread[.]$/);
+    expect(await ed.textOf("h1")).toBe("Field guide, second edition");
+    expect(await ed.frame<number>(`document.querySelectorAll("#trail").length`)).toBe(0);
     withoutOffline(tab);
     tab.strict = true;
   });

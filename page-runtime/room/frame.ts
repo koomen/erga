@@ -1,22 +1,7 @@
-// Room sync (the build's room.js, at /erga/room.js), in the document's own page: the viewer's page holds the page in its
-// frame, on the document's own origin (<id>-<owner>.<pages domain>), and the page's first script
-// (page-runtime/reader/reader.ts) loads this one into it when the viewer says "edit" (its one word, erga-mode: mode.ts). From
-// then on the page is in the document's room itself: it relays Yjs sync and awareness over the MessagePort handed to it
-// by the viewer shell (port-socket.ts), holds its own replica of the room (collab.ts), sends every edit there and
-// applies everyone else's. It keeps the page's source with its undo history (page.ts), makes the page's own edits
-// (ergaEditor.call) and gives the page's script its files (ergaEditor.file), shows the others' carets in the page's
-// text, the comments (comments.ts) and the files dropped on the page (uploads.ts: the viewer sends their bytes, and
-// each shows as on its way meanwhile, pending.ts), on the page as it is, which the pages origin served from the text
-// (shared/page-html.ts).
-//
-// The text editor is the other half (text.ts, the build's text.js): the keys, the caret, the style bar and the link
-// bar (controls.ts), the "/" menu. It loads only on a page whose text people type in:
-// a page with an editor of its own says so (ergaEditor.register: page-runtime/inline/page-editing-api.ts), and has room sync
-// alone, unless it asks for the text editor too (register({ text: true }): a deck). It asks the
-// viewer for one thing: the page loaded again (erga-reload), for a change it can't show in place; and it tells the
-// viewer its alerts (alerts.ts). When the viewer says "standby", it stops, and the page carries on as it is: its
-// replica stays in the room, with no presence there, so the next "edit" waits for nothing (the first "standby" brings
-// it into the room ahead). When the viewer says "view", it leaves the room too.
+// The editor in the page frame. The reader starts room.js in edit or standby mode. Collab owns the replica,
+// Page owns the source and undo history. This frame connects both to the shell over its MessagePort.
+// Pages with their own editor opt into text.js through ergaEditor.register({ text: true }). In standby
+// the replica stays connected with no presence. In view mode it leaves the room too.
 //
 // Trap: in the frame, a `setTimeout` can wait for seconds in a tab that isn't in front. Code that must run soon after
 // an edit here (the replica kept in IndexedDB, the page in the copy) runs at once, and joins what comes meanwhile.
@@ -68,6 +53,7 @@ import { servedText } from "./served";
 import { agentLabel } from "../../shared/attribution";
 import { afterPause } from "./pause";
 import { carried, carry, finishCarry, reloadProblem, type Carry } from "./carry";
+import { insertPassage, recovery } from "./recovery";
 import { pageTone } from "./tone";
 import { fileHandle, filePathOf, type FileHandle } from "./file-handle";
 import type {} from "../../contracts/page/reader";
@@ -107,6 +93,7 @@ let textHalf: TextRuntime | null = null;
 /** The page with its source, while it is edited; `editor`: its text editor, where the page takes typing. */
 let page: Page | null = null;
 let editor: TextEditor | null = null;
+let drafts: ReturnType<typeof recovery> | null = null;
 let controls: Controls | null = null;
 let comments: Comments | null = null;
 /** Tells the viewer's save mark of the edits that are not on the server yet (unsaved.ts). */
@@ -158,13 +145,27 @@ window.addEventListener("message", (e: MessageEvent) => {
   if (e.source != window.parent || e.origin != SHELL) return;
   if (e.data?.type == "erga-mode") setMode(e.data as EditMode);
   else if (e.data?.type == "erga-zoomed") setZoom(e.data as Zoomed);
-  else if (e.data?.type == "erga-leave") leave();
+  else if (e.data?.type === "erga-passage") {
+    const { path, text } = e.data;
+    const ok =
+      state.phase === "editing" &&
+      !state.mode.comment &&
+      state.mode.path === path &&
+      editor &&
+      page &&
+      !page.readOnly &&
+      typeof text === "string" &&
+      insertPassage(editor, text);
+    e.ports[0]?.postMessage(!!ok);
+  } else if (e.data?.type == "erga-leave") leave();
   else if (e.data?.type == "erga-reload-stop") send({ type: "reload-stopped" });
   // The key that follows a link, held with the focus in the viewer (input.ts hears the page's own keys).
   else if (e.data?.type == "erga-mod")
     document.documentElement.toggleAttribute("data-erga-mod", e.data.on === true && editing()?.mode == "edit");
   else if (e.data?.type == "erga-out") {
     signedOut = true;
+    drafts?.clear();
+    drafts = null;
     collab?.signedOut();
   } else if (e.data?.type == "erga-notes") setNotes(e.data.notes);
   else if (e.data?.type == "erga-corners") setCorners(e.data.corners);
@@ -353,6 +354,7 @@ function join(run: number) {
   const relayPort = window.__ergaReader?.roomPort ?? null;
   // (With the start's answer, if the shell has it: the editor opens from the room's state before the socket is up.)
   const relay = relayPort ? makePortSocket(relayPort) : null;
+  drafts = own && !m.comment && !signedOut ? recovery(m.doc, m.me.user) : null;
   const c = (collab = new Collab({
     ...(relay ? { createSocket: relay.create, start: relay.start } : {}),
     url: () => "ws://erga-relay.invalid/room",
@@ -388,6 +390,7 @@ function join(run: number) {
     // (Standing by, the page stays: it leaves the room, and the viewer's next word joins it afresh.)
     onStale: () => (editing()?.mode == "edit" ? location.reload() : send({ type: "view" })),
     ...(own ? { keep: m.doc } : {}),
+    ...(drafts ? { onDraft: drafts.keep } : {}),
   }));
   if (signedOut) c.signedOut();
   // (No presence yet: the editor brings it as it goes on the page.)
@@ -544,6 +547,7 @@ function edit(c: Collab, m: Editing, back: Carry | null, served: string | null) 
           // A commenter has the comments alone: no caret, no style bar, and a "Comment" button at the selection.
           // (So has a page with an editor of its own: the caret and the bars are the text editor's.)
           if (!m.comment && T && editor) {
+            if (drafts) unwatch.push(drafts.mount(editor, () => !!page && !page.readOnly && state.phase === "editing"));
             unwatch.push(T.drawCaret(window as Window & typeof globalThis, () => zoom, { watchMoves, listenAsEditor }));
             const made = T.mountControls(window, editor, {
               place: () => placeOf(window, reader),
@@ -1053,6 +1057,7 @@ function watchPage() {
 /** The page's tone (tone.ts): the editor's parts on the page take their dark look on a dark page. */
 const tone = pageTone(window, (dark) => {
   controls?.dark(dark);
+  drafts?.dark(dark);
   pending.dark(dark);
   signsDark(dark);
   slash?.dark(dark);

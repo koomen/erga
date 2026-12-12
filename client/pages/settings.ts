@@ -48,6 +48,7 @@ import {
   visibleVersions,
 } from "./versions";
 import { lsAtMount, runTool } from "../common/tools";
+import { analyzeHtml } from "../../shared/manuscript";
 import { esc } from "../../shared/html";
 import { timeAgo } from "../../shared/time";
 import { EDITORS_READ_VERSIONS } from "../../document/model/content";
@@ -136,10 +137,13 @@ html.page-dark body .ds-error { color: #ff9d94; }
   font: 600 12px var(--font-text); padding: 5px 11px; border-radius: 7px; cursor: pointer; white-space: nowrap;
   border: 1px solid var(--panel-border); background: var(--bg); color: var(--fg); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
 }
+.ds-get {right:80px}
+#ds-words {width:100%;box-sizing:border-box;font:14px/1.45 var(--font-text);color:var(--fg);background:var(--bg);border:1px solid var(--panel-border);border-radius:7px;padding:8px;resize:vertical}
+#ds-passage {margin:8px 0;font-size:13px;line-height:1.5}
 .ds-list li:hover .ds-restore, .ds-restore:focus-visible, .ds-restore.busy { opacity: 1; pointer-events: auto; }
 .ds-list li:hover .ds-restore:hover { border-color: color-mix(in srgb, var(--chrome) 45%, var(--panel-border)); }
 .ds-restore:focus-visible { outline: 2px solid var(--caret); outline-offset: 1px; }
-@media (hover: none) { .ds-restore { opacity: 1; pointer-events: auto; position: static; transform: none; grid-column: 3; grid-row: 1 / span 2; align-self: center; } .ds-list li:has(.ds-restore) .ds-tags { display: none; } }
+@media (hover: none) { .ds-restore { opacity: 1; pointer-events: auto; position: static; transform: none; grid-column: 3; grid-row: 1 / span 2; align-self: center; } .ds-list li:has(.ds-restore) .ds-tags { display: none; } .ds-list li .ds-get {grid-row:3;grid-column:2/4;justify-self:start} }
 .ds-list .ds-n { grid-row: span 2; }
 .ds-list .ds-desc { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-strong, var(--fg)); font-size: 13px; }
 .ds-list .ds-meta { grid-column: 2 / span 2; font-size: 11.5px; color: var(--chrome); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -252,6 +256,13 @@ function mount(host: SettingsHost): Settings {
 ${PUBLISHING_HTML}    <section class="ds-history" aria-labelledby="ds-history-title">
       <h3 id="ds-history-title">Versions <small id="ds-total"></small></h3>
       <p class="ds-restored" id="ds-restored" role="status" hidden><span></span> <button type="button" class="ds-quiet" id="ds-undo">Undo</button></p>
+      <div id="ds-passage" hidden>
+        <label for="ds-words" id="ds-from"></label>
+        <textarea id="ds-words" rows="5" readonly aria-label="Earlier text"></textarea>
+        <button type="button" class="ds-quiet" id="ds-insert">Insert selection at cursor</button>
+        <button type="button" class="ds-quiet" id="ds-cancel">Cancel</button>
+        <div role="status" id="ds-status-words"></div>
+      </div>
       <ol class="ds-list" id="ds-list" aria-label="Recent versions"></ol>
       <p class="ds-error" id="ds-hist-error" role="alert"></p>
       <p class="ds-foot" id="ds-foot" hidden><span id="ds-foot-text"></span><button type="button" class="ds-quiet" id="ds-older">Show older versions</button></p>
@@ -536,7 +547,77 @@ ${PUBLISHING_HTML}    <section class="ds-history" aria-labelledby="ds-history-ti
       render();
     }
   }
+  // Only send the words explicitly selected by the editor to the page. Never run an earlier page's scripts.
+  const pane = $("ds-passage"),
+    words = $<HTMLTextAreaElement>("ds-words"),
+    status = $("ds-status-words"),
+    insert = $<HTMLButtonElement>("ds-insert");
+  let request = 0;
+  function closePassage() {
+    request++;
+    pane.hidden = true;
+    words.value = "";
+  }
+  $("ds-cancel").onclick = closePassage;
+  insert.onmousedown = (e) => e.preventDefault();
+  async function passage(version: string) {
+    const path = shownPage()?.path;
+    if (!path) {
+      histError.textContent = "Open a page to get its earlier text.";
+      return;
+    }
+    const seq = ++request;
+    pane.hidden = false;
+    $("ds-from").textContent = "Select words from " + version + " to insert here.";
+    words.value = "";
+    status.textContent = "Loading earlier text…";
+    insert.disabled = true;
+    try {
+      const items = await runTool("read", { document: host.docId, path, version, selector: "body" });
+      if (seq !== request) return;
+      const body = items.find((i) => i.type === "text")?.text ?? "";
+      words.value = analyzeHtml(body)
+        .units.map((u) => u.runs.map((r) => r.text).join(""))
+        .filter(Boolean)
+        .join("\n\n");
+      status.textContent = words.value ? "" : "No editable text on this page in that version.";
+      insert.disabled = !words.value;
+      words.focus();
+      insert.onclick = () => {
+        const text = words.value.slice(words.selectionStart, words.selectionEnd);
+        if (!text) {
+          status.textContent = "Select the words you want first.";
+          return;
+        }
+        const { port1, port2 } = new MessageChannel();
+        insert.disabled = true;
+        const finish = (ok: boolean) => {
+          port1.close();
+          if (seq !== request) return;
+          if (ok) {
+            toggle(false);
+            return;
+          }
+          status.textContent = "Click in an editable paragraph, then try again.";
+          insert.disabled = false;
+        };
+        const timer = setTimeout(() => finish(false), 3000);
+        port1.onmessage = (e) => {
+          clearTimeout(timer);
+          finish(e.data === true);
+        };
+        if (!window.ergaFrames.send({ type: "erga-passage", path, text }, [port2])) {
+          clearTimeout(timer);
+          finish(false);
+        }
+      };
+    } catch (e) {
+      if (seq === request) status.textContent = "Couldn't read this version. " + (e as Error).message;
+    }
+  }
   list.addEventListener("click", (e) => {
+    const get = (e.target as Element).closest<HTMLElement>("[data-passage]");
+    if (get) return void passage(get.dataset.passage!);
     const b = (e.target as Element).closest<HTMLElement>("[data-restore]");
     if (b) void restore(b.dataset.restore!);
   });
@@ -550,6 +631,7 @@ ${PUBLISHING_HTML}    <section class="ds-history" aria-labelledby="ds-history-ti
   function render() {
     const data = vstate.data;
     if (!data) {
+      closePassage();
       const hadListFocus = !!(document.activeElement as HTMLElement | null)?.closest?.("#ds-list");
       histError.textContent = loadError ? `Couldn't load the versions: ${loadError}` : "";
       const emptyHtml = loadError
@@ -572,7 +654,7 @@ ${PUBLISHING_HTML}    <section class="ds-history" aria-labelledby="ds-history-ti
       const edit =
         v.id == current.id || !data.canEdit
           ? ""
-          : `<button type="button" class="ds-restore${restoring == v.id ? " busy" : ""}" data-restore="${esc(v.id)}" aria-label="Restore version ${v.n}: make a copy of it the current version" title="Make a copy of version ${v.n} the current version. The version of now stays in the list.">${restoring == v.id ? "Restoring…" : "Restore"}</button>`;
+          : `<button type="button" class="ds-restore${restoring == v.id ? " busy" : ""}" data-restore="${esc(v.id)}" aria-label="Restore version ${v.n}: make a copy of it the current version" title="Make a copy of version ${v.n} the current version. The version of now stays in the list.">${restoring == v.id ? "Restoring…" : "Restore"}</button><button type="button" class="ds-restore ds-get" data-passage="${esc(v.id)}" aria-label="Get text from version ${v.n}">Get text</button>`;
       return `<li data-n="${v.n}"><span class="ds-n">v${v.n}</span><span class="ds-desc">${desc(v)}</span><span class="ds-tags">${tags}</span><span class="ds-meta" title="${esc(new Date(v.at).toLocaleString())}">${esc(whoWhen(v))}</span>${edit}</li>`;
     };
     const hidden = d == null || vs.length <= 5 ? 0 : vs[4].n - vs[5].n - 1;
@@ -640,6 +722,7 @@ ${PUBLISHING_HTML}    <section class="ds-history" aria-labelledby="ds-history-ti
     host.anchor.setAttribute("aria-expanded", String(open));
     host.onToggle(open);
     if (!open) {
+      closePassage();
       clearInterval(ticker);
       return;
     }

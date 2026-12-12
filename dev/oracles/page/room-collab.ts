@@ -598,12 +598,12 @@ const LAW = "room-collab-sync-edits-presence-and-offline-keep";
 
 defineOracle<History>({
   id: "page.room-collab",
-  owns: ["page-runtime/room/collab.ts"],
+  owns: ["page-runtime/room/collab.ts", "page-runtime/room/offline-edits.ts"],
   law: {
     id: LAW,
     statement:
-      "A tab's replica and the room end with the same text, each edit in it one time, across a lost connection, a page loaded again, a page made anew and a room that lost its history. The editor gets each remote change and none of its own, and a session logs no warning or error. A replica is in the room for the others only once it is present; one presence shows per person, from the tab used last. Close codes end, reload or refuse as they say.",
-    authority: "page-runtime/room/collab.ts",
+      "Across reloads and lost connections the tab and room agree. On reconnect, wait for deletions before answering that connection. Publish each surviving edit once. Keep words with no clear place as private drafts. The editor gets each remote change and none of its own, and a session logs no warning or error. A replica is in the room for the others only once it is present; one presence shows per person, from the tab used last. Close codes end, reload or refuse as they say.",
+    authority: "page-runtime/room/collab.ts, page-runtime/room/offline-edits.ts",
   },
   arbitrary: Arbitrary.schema(Schema.Union([SessionSchema, PresenceSchema])) as Arbitrary.Arbitrary<History>,
   states: ["session", "opened-offline", "history-reset", "remade", "away", "presence", ...MODES],

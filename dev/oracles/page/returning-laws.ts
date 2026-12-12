@@ -13,6 +13,7 @@ import {
 import { defineOracle, differs, type Observation, pass, violation } from "../index.ts";
 import { TOY_STARTING, toyHoldsState, toyReplicaStep } from "./toy.ts";
 import "./room-kept.ts";
+import "./room-drafts.ts";
 import "./room-collab.ts";
 
 const obsOf = (trace: readonly Observation[], checkpoint: string) => trace.find((o) => o.checkpoint === checkpoint)?.value;

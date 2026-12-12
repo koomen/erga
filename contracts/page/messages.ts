@@ -119,6 +119,7 @@ export type FromPage =
 export type ToPage =
   | EditMode
   | ToolAsk
+  | { type: "erga-passage"; path: string; text: string }
   | { type: "erga-mod"; on: boolean }
   | { type: "erga-out" }
   | { type: "erga-reload-stop" }

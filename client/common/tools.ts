@@ -3,7 +3,7 @@
 // from contracts/tools/ (type-only import, so zero bytes of Effect enter the browser bundles). And who a tab is in
 // local development (`asUser`), for every request of the front end.
 
-import type { ToolArgs, ToolName, ToolResult } from "../../contracts/tools/index";
+import type { DocumentToolArgs, DocumentHostToolSpecs, ToolArgs, ToolName, ToolResult } from "../../contracts/tools/index";
 
 /**
  * `path` as whoever this tab is. In local development the page's ?user= says who is signed in (only the dev server
@@ -24,10 +24,15 @@ export type ToolRunner = <K extends ToolName>(
 ) => Promise<ToolResult<K>>;
 
 /** Runs operation `name` with `args`: its result; the server's error (with its HTTP `status`), or a line about the network, as an Error. */
-export async function runTool<K extends ToolName>(
+export function runTool(
+  name: "read",
+  args: DocumentToolArgs<"read"> & { document: string }
+): Promise<DocumentHostToolSpecs["read"]["result"]["Type"]>;
+export function runTool<K extends ToolName>(
   name: K,
   ...rest: Record<string, never> extends ToolArgs<K> ? [args?: ToolArgs<K>] : [args: ToolArgs<K>]
-): Promise<ToolResult<K>> {
+): Promise<ToolResult<K>>;
+export async function runTool(name: ToolName | "read", ...rest: unknown[]): Promise<unknown> {
   const args = rest[0] ?? {};
   const r = await fetch(asUser("/api/tools/" + encodeURIComponent(name)), {
     method: "POST",
@@ -41,7 +46,7 @@ export async function runTool<K extends ToolName>(
       // A page's button that does it another way (server/operations/operation.ts, OperationError).
       ...(body.offer ? { offer: String(body.offer) } : {}),
     });
-  return body.result as ToolResult<K>;
+  return body.result;
 }
 
 /** How long ago another part's `ls` may have gone out for a part to share it: the parts of one page mount a few ms apart. */
