@@ -56,6 +56,9 @@ const RetryEventSchema = Schema.Union([
     grow: Schema.Literals([0, 2000]),
     slow: Schema.Boolean,
   }),
+  /** A page loaded afresh whose HTML all came ("interactive"), and an image or a frame of it still loads, for good:
+   * people read it already. Never a load of the page here. */
+  Schema.Struct({ type: Schema.Literal("waits") }),
   /** Live.js runs (the page loaded again, and it came). */
   Schema.Struct({ type: Schema.Literal("run") }),
 ]);
@@ -119,7 +122,7 @@ defineOracle({
   law: {
     id: "client-live-load-again-when-live-did-not-load",
     statement:
-      "A page whose live.js didn't load, or whose own HTML stopped coming (8 s with no new element, still loading), loads again by itself after 1 s, 4 s and 15 s, three times in a row at most, not while the browser is offline and never in a tab without storage; only once the person has been 3 s without a key or the pointer, no script holds the page, and the editor says its edits are on the server; another file of Erga's that didn't load never loads the page from here; a page whose elements keep coming never; once live.js runs, the count starts over.",
+      "A page whose live.js didn't load, or whose own HTML stopped coming (8 s with no new element, still loading), loads again by itself after 1 s, 4 s and 15 s, three times in a row at most, not while the browser is offline and never in a tab without storage; only once the person has been 3 s without a key or the pointer, no script holds the page, and the editor says its edits are on the server; another file of Erga's that didn't load never loads the page from here; a page whose elements keep coming, or whose HTML all came and an image or frame of it still loads, never; once live.js runs, the count starts over.",
     authority: "client/inline/own-files.ts",
   },
   arbitrary: Arbitrary.schema(RetryHistorySchema),
@@ -129,7 +132,7 @@ defineOracle({
     fixed: [
       {
         name: "three-fail-then-stop-run-clears",
-        enters: ["stopped", "cleared", "offline", "other", "no-storage", "busy", "cut", "slow"],
+        enters: ["stopped", "cleared", "offline", "other", "no-storage", "busy", "cut", "slow", "waits"],
         history: {
           events: [
             failing("none", false),
@@ -164,16 +167,18 @@ defineOracle({
             cut(0),
             { type: "run" },
             cut(2000, true, false),
+            { type: "waits" },
           ],
         },
       },
     ],
   },
-  states: ["stopped", "cleared", "offline", "other", "no-storage", "busy", "cut", "slow"],
+  states: ["stopped", "cleared", "offline", "other", "no-storage", "busy", "cut", "slow", "waits"],
   reached(plan: RetryHistory) {
     const r = new Set<string>();
     let tries = 0;
     for (const e of plan.events) {
+      if (e.type == "waits") r.add("waits");
       if (e.type == "cut") {
         if (e.slow) r.add("slow");
         else if (e.online && e.storage && tries < RETRY_WAITS.length) r.add("cut"), tries++;
@@ -214,7 +219,7 @@ defineOracle({
               // Each event is a page loaded afresh (the listeners of the one before gone), all there unless it is cut.
               env.win.listeners.clear();
               env.doc.body.replaceChildren();
-              env.doc.readyState = e.type == "cut" ? "loading" : "complete";
+              env.doc.readyState = e.type == "cut" ? "loading" : e.type == "waits" ? "interactive" : "complete";
               ownFiles();
               // What of the page still comes, `t` ms in: its elements, and its end.
               const comes = (t: number) => {
@@ -222,11 +227,12 @@ defineOracle({
                 if (e.slow ? t % SLOW_GAP == 0 && t < SLOW_END : t < e.grow) env.doc.body.append(env.doc.createElement("p"));
                 if (e.slow && t == SLOW_END) env.doc.readyState = "complete";
               };
-              if (e.type == "cut") {
+              if (e.type == "cut" || e.type == "waits") {
+                // (Live.js not there: in a cut page it never comes; in one that waits, nothing here needs it.)
                 delete env.win.ergaLive;
                 delete env.win.ergaLiveQueue;
-                env.navigator.onLine = e.online;
-                env.storageThrow = !e.storage;
+                env.navigator.onLine = e.type == "waits" || e.online;
+                env.storageThrow = e.type == "cut" && !e.storage;
               } else if (e.type == "run") {
                 // (A page loaded again: no live.js of the page before.)
                 delete env.win.ergaLive;

@@ -250,7 +250,7 @@ export class FakeDocument extends FakeEventTarget {
   scrollingElement: FakeElement;
   activeElement: FakeElement | null = null;
   visibilityState: "visible" | "hidden" = "visible";
-  readyState: "loading" | "complete" = "complete";
+  readyState: "loading" | "interactive" | "complete" = "complete";
 
   constructor() {
     super();
@@ -309,7 +309,7 @@ export async function withLiveEnv<T>(
     url?: string;
     fetchImpl: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
     onLine?: boolean;
-    readyState?: "loading" | "complete";
+    readyState?: "loading" | "interactive" | "complete";
     visibility?: "visible" | "hidden";
     withIdle?: boolean;
     pollMs?: number;
