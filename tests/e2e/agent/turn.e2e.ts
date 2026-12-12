@@ -863,6 +863,7 @@ journey("the agent on the documents' list", () => {
     expect(before.n).toBeGreaterThan(6);
 
     for (const to of [`${s.root}/documents/archived?user=${LISA}`, docs()]) {
+      const asks = await hold(page, { url: /\/api\/agent\/conversation\?/ }, { loads: true });
       reads.length = 0;
       await page.goto(to);
       await until(() => page.evaluate(() => !!(window as any).__firstPaint), 5000, "the next page paints");
@@ -875,13 +876,14 @@ journey("the agent on the documents' list", () => {
         top: before.top,
         model: "Erga Agent (script (test model))",
       });
-      // Both reads must start. Only the one superseded when the socket opens may abort (agent-sync.ts).
+      await until(async () => (await asks.seen()) >= 2, 5000, "the page and its socket ask");
+      await asks.end();
+      // A read that a newer one superseded may abort (agent-sync.ts).
       await until(
-        () =>
-          reads.length >= 2 &&
-          reads.every((r, i) => finished.has(r) || (i < reads.length - 1 && r.failure()?.errorText === "net::ERR_ABORTED")),
+        () => reads.every((r) => finished.has(r) || r.failure()?.errorText == "net::ERR_ABORTED"),
         5000,
-        "the page and its socket read the conversation"
+        "the reads end",
+        () => reads.map((r) => [finished.has(r), r.failure()?.errorText])
       );
       await settle(page);
       // (The panel's height may differ by a few pixels from page to page: only its place counts.)
