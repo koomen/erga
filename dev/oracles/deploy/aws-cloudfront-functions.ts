@@ -3,6 +3,14 @@
 //      and `refused()` itself catches every forbidden cloudfront-js-2.0 construct.
 //   2. AWS inline pages-loader CloudFront Function fits strictly under 10,240 B with refused()==0,
 //      serves only public loader & /erga-sw.js, returns 403 on direct files and rogue SW with zero origin hits.
+//
+// Survivors in refused() and settled() (gate/build.ts), 10 of the faults that gaps.ts plants there: each changes
+// nothing for code that parses.
+//   - settled's `if (!p)` (3): an await always has a parent.
+//   - settled's "ForInStatement" and "ForOfStatement" (4): a declarator in such a head has no value to await.
+//   - settled's assignment test without its type or without `key == "right"` (2): only an assignment has the
+//     operator "=", and an await is never the left side of one.
+//   - `.normalize()` without `prop?.type == "Identifier"` (1): a member that is not computed has a name.
 
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -47,7 +55,8 @@ interface AwsFnObs {
   readonly validSettledAwaitClean: boolean;
 }
 
-const FORBIDDEN_SNIPPETS: Record<AwsFnConfig["forbiddenProbe"], { code: string; expected: string }> = {
+/** What cloudfront-js-2.0 refuses, each with the name refused() gives it (the plan's probe names its state only). */
+const FORBIDDEN_SNIPPETS: Record<string, { code: string; expected: string }> = {
   spread: { code: "const x = [...a];", expected: "spread" },
   destructuring: { code: "const { a } = obj;", expected: "destructuring" },
   "optional-chaining": { code: "const x = obj?.a;", expected: "?." },
@@ -56,10 +65,20 @@ const FORBIDDEN_SNIPPETS: Record<AwsFnConfig["forbiddenProbe"], { code: string; 
   "bare-catch": { code: "try { f(); } catch {}", expected: "catch {}" },
   "unsettled-await": { code: "async function f(){ return g(await h()); }", expected: "an await inside an expression" },
   normalize: { code: "const s = x.normalize();", expected: ".normalize()" },
+  rest: { code: "function f(...a) {}", expected: "rest" },
+  "default-parameter": { code: "function f(a = 1) {}", expected: "a default parameter" },
+  "nullish-assign": { code: "a ??= b;", expected: "??=" },
+  "or-assign": { code: "a ||= b;", expected: "||=" },
+  "and-assign": { code: "a &&= b;", expected: "&&=" },
+  "await-in-loop-head": { code: "async function f(){ for (let i = await g(); i < 1; i++) {} }", expected: "an await inside an expression" },
+  "await-in-compound-assign": { code: "async function f(){ let a = 0; a += await g(); }", expected: "an await inside an expression" },
+  "await-in-chained-assign": { code: "async function f(){ let a, b; a = b = await g(); }", expected: "an await inside an expression" },
 };
+/** Every probe gives its own name and no other, in each run: so each is a fixed case. */
+const everyProbeNamed = () => Object.values(FORBIDDEN_SNIPPETS).every((p) => refused(p.code).join("|") == p.expected);
 
 const VALID_CF_JS =
-  "async function ok(f){ const a = await f(); let b; b = await f(); await f(); for (let i = 0; i < 1; i++) { const c = await f(); } return await f(); }";
+  "async function ok(f){ const a = await f(); let b; b = await f(); await f(); for (let i = 0; i < 1; i++) { const c = await f(); } try { b.a.other(); } catch (e) {} const normalize = 0; b[normalize]; return await f(); }";
 
 const BUILT_CACHE = new Map<string, { allUnderLimit: boolean; allRefusedZero: boolean }>();
 
@@ -171,8 +190,7 @@ defineOracle<AwsFnConfig, AwsFnConfig, AwsFnObs>({
           };
           if (mutant === -1) BUILT_CACHE.set(key, built);
         }
-        const probe = FORBIDDEN_SNIPPETS[plan.forbiddenProbe];
-        const refusedLabelMatches = refused(probe.code).includes(probe.expected);
+        const refusedLabelMatches = everyProbeNamed();
         const validSettledAwaitClean = refused(VALID_CF_JS).length === 0;
         observe("obs", { ...built, refusedLabelMatches, validSettledAwaitClean } satisfies AwsFnObs);
       },

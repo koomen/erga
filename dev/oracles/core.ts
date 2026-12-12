@@ -317,7 +317,7 @@ export async function evaluateOnce<H, P, E>(
       ok: false,
       trace: effectiveTrace,
       reached: new Set(),
-      failure: { kind: "check-error", classKey: "check-error", message, cause: err },
+      failure: { kind: "check-error", classKey: "check-error", law: spec.law.id, message, cause: err },
     };
   }
   if (!verdict.ok) {

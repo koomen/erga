@@ -100,6 +100,8 @@ describe("dev/oracles evaluation, law-latch shrinking, replay, and dual-target",
     const res = await evaluateOnce(spec, spec.targets[0]!.drive, 1);
     expect(res.ok).toBe(false);
     expect(res.failure?.kind).toBe("check-error");
+    expect(res.failure?.classKey).toBe("check-error");
+    expect(res.failure?.law).toBe("reads-a-field");
     expect(res.failure?.message).toStartWith("check threw: ");
     expect(res.failure?.cause).toBeInstanceOf(TypeError);
   });
