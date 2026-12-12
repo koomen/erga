@@ -10,6 +10,7 @@ import { markCard, markOf, marksSeen, marksShown, markThere, watchMark } from ".
 import { idOf, runTool } from "../helpers/tools";
 import { GRACE_MS } from "../../../shared/browser/unsaved";
 import { act, openCard } from "../documents/tree-rows";
+import { barOpacity } from "../viewer/viewer";
 import { soon } from "./shell";
 
 const s = await servers.main();
@@ -178,6 +179,8 @@ journey("offline, and back; then sign-out", () => {
     await ed.clickEnd("main p");
     await ed.type(" Eggs.");
     await soon(() => mark(ed), 10_000).toBe("error");
+    // Typing fades the breadcrumbs, but the bar carrying the red x stays solid.
+    await soon(() => barOpacity(ed.page)).toEqual(["0.55", "1"]);
     // The mark is left of the buttons' bar: it touches the bar's left side, outside it.
     expect(
       await ed.eval<boolean>(`(() => {

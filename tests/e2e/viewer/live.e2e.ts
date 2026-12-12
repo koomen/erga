@@ -401,6 +401,9 @@ journey("a reader's open page shows an agent's change", () => {
     await otherTab.close();
     expect(edited, "no frame with another view, none without the page").toMatchObject({ moved: [], empty: 0 });
     expect(await view(), "the same page: its camera, its pane, its place").toEqual(["translate(140px, 110px)", 420, "#place", true]);
+    // Only the side pane scrolled. Both bars fade even though the page itself stayed at the top.
+    expect(await inDoc<number>(page, "scrollY")).toBe(0);
+    await expect.poll(() => barOpacity(page)).toEqual(["0.55", "0.55"]);
     // Loaded again by the person: Erga brings back what the browser holds (the pane's scroll, the address). The
     // board's camera is two variables of the page's script: it starts again (templates/AGENTS.md).
     await page.reload();
