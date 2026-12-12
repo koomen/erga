@@ -149,7 +149,7 @@ export type RouteKind =
   | "determinism";
 
 export interface FailureDetail {
-  readonly kind: "violation" | "driver-error" | "missed-reach" | "undeclared-reach" | "model-error" | "data-error";
+  readonly kind: "violation" | "driver-error" | "missed-reach" | "undeclared-reach" | "model-error" | "check-error" | "data-error";
   readonly classKey: string;
   readonly law?: string;
   readonly checkpoint?: string;
@@ -307,7 +307,19 @@ export async function evaluateOnce<H, P, E>(
     };
   }
 
-  const verdict = spec.check(plan, effectiveTrace, expected);
+  // (A check that throws is its law's failure: bun fails the test on the throw, and the fault tool names the law.)
+  let verdict: ReturnType<typeof spec.check>;
+  try {
+    verdict = spec.check(plan, effectiveTrace, expected);
+  } catch (err) {
+    const message = `check threw: ${err instanceof Error ? err.message : String(err)}`;
+    return {
+      ok: false,
+      trace: effectiveTrace,
+      reached: new Set(),
+      failure: { kind: "check-error", classKey: "check-error", message, cause: err },
+    };
+  }
   if (!verdict.ok) {
     const cause = verdict.cause !== undefined ? verdict.cause : driverError;
     return {

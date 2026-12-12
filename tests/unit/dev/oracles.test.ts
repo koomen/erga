@@ -88,6 +88,22 @@ describe("dev/oracles evaluation, law-latch shrinking, replay, and dual-target",
     expect(res.failure?.cause).toBeInstanceOf(Error);
   });
 
+  test("a check that throws is a failure with its own kind, never a throw of the run", async () => {
+    const spec: OracleSpec<number, number, number> = {
+      id: "test:check-throws",
+      law: { id: "reads-a-field", statement: "the check reads a field of the result", authority: "self-test" },
+      histories: {},
+      model: (n) => n,
+      targets: [{ name: "nothing", kind: "real", drive: (_n, observe) => observe("result", null) }],
+      check: (_n, trace) => ((trace[0]!.value as { size: number }).size == 0 ? pass : pass),
+    };
+    const res = await evaluateOnce(spec, spec.targets[0]!.drive, 1);
+    expect(res.ok).toBe(false);
+    expect(res.failure?.kind).toBe("check-error");
+    expect(res.failure?.message).toStartWith("check threw: ");
+    expect(res.failure?.cause).toBeInstanceOf(TypeError);
+  });
+
   test("law-latch shrinking stays on the initial failing law and Effect replay token reproduces it", async () => {
     // n >= 20 breaks law-big; 1 <= n <= 5 breaks law-small.
     // A naive shrinker starting at n=25 would shrink down to n=1 and switch to law-small!
