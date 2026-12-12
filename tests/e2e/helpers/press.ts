@@ -193,7 +193,9 @@ export async function pointerOnPage(page: Page, x: number, y: number) {
             f = document.getElementById("frame"),
             r = f?.getBoundingClientRect();
           return {
-            under: el ? `<${el.tagName.toLowerCase()} id="${el.id}" class="${el.getAttribute("class") ?? ""}">` : null,
+            under: el
+              ? `<${el.tagName.toLowerCase()} id="${el.id}" class="${el.getAttribute("class") ?? ""}"> ${el.textContent?.slice(0, 60)}`
+              : null,
             frame: r ? [r.left, r.top, r.width, r.height].map(Math.round) : null,
             transform: f ? getComputedStyle(f).transform : null,
             html: document.documentElement.className,

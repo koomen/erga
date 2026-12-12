@@ -231,7 +231,10 @@ journey("a page that comes made from the text before the room's", () => {
     tab,
   }) => {
     const page = tab.page;
-    await asTester(page);
+    // (The editor's timers at ten times real time: with the start held, its welcome says "The document is still
+    // opening" over the page after 3 s of theirs, client/shell/opening.ts. At the tests' tenth, 0.3 s: a pointer that
+    // came later, under load, was on the welcome, not the page, twice in the gate on 2026-12-12.)
+    await asTester(page, 10);
     const { dir, address } = await fixtureWith(s, "long", {});
     // The editor's start and its socket wait: the page shows, made from the text as it is now.
     const start = await holdLoads(page, /\/api\/start\b/);
