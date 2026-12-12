@@ -36,7 +36,7 @@ type DeepRunScenario =
   | { readonly kind: "quiet-watch" }
   | { readonly kind: "multi-turn-hooks" }
   | { readonly kind: "tool-errors-and-schema" }
-  | { readonly kind: "multi-call-approve"; readonly approve: boolean }
+  | { readonly kind: "multi-call"; readonly answer: "approve" | "deny" | "access-failure" }
   | { readonly kind: "limits-and-refit" }
   | { readonly kind: "resume-states"; readonly cut: boolean }
   | { readonly kind: "resume-off-and-idle" }
@@ -50,7 +50,7 @@ defineOracle<DeepRunScenario>({
   law: {
     id: "AGENTS-RUN-02",
     statement:
-      "startLoop upholds hook pairing & usage accounting, schema tidying & validation, multi-call approve/deny semantics, limit/refit/setModel/off guards, resume recovery across all call states (including Object.prototype IDs), and provider cut-short/error handling. Distinct Gemini IDs keep their own arguments and signatures. Review or role failures run nothing. A failed access check ends the turn without retrying the queued prompt. An inferred op survives changed tools and restart, and a started call never runs twice. A malformed call runs nothing. Its correction names only offered tools and stays within the request limit.",
+      "startLoop upholds hook pairing & usage accounting, schema tidying & validation, multi-call approve/deny semantics, limit/refit/setModel/off guards, resume recovery across all call states (including Object.prototype IDs), and provider cut-short/error handling. Distinct Gemini IDs keep their own arguments and signatures. Review or role failures run nothing. A failed access check sends no model request, cancels queued prompts and marks every unrun call as an error for the model. An inferred op survives changed tools and restart, and a started call never runs twice. A malformed call runs nothing. Its correction names only offered tools and stays within the request limit.",
     authority: "agents/run.ts",
   },
   histories: {
@@ -59,8 +59,9 @@ defineOracle<DeepRunScenario>({
       { name: "quiet-watch", history: { kind: "quiet-watch" } },
       { name: "multi-turn-hooks", history: { kind: "multi-turn-hooks" } },
       { name: "tool-errors-and-schema", history: { kind: "tool-errors-and-schema" } },
-      { name: "multi-call-approve", history: { kind: "multi-call-approve", approve: true } },
-      { name: "multi-call-deny", history: { kind: "multi-call-approve", approve: false } },
+      { name: "multi-call-approve", history: { kind: "multi-call", answer: "approve" } },
+      { name: "multi-call-deny", history: { kind: "multi-call", answer: "deny" } },
+      { name: "multi-call-access-failure", history: { kind: "multi-call", answer: "access-failure" } },
       { name: "limits-and-refit", history: { kind: "limits-and-refit" } },
       { name: "resume-cut", history: { kind: "resume-states", cut: true } },
       { name: "resume-not-cut", history: { kind: "resume-states", cut: false } },
@@ -79,6 +80,7 @@ defineOracle<DeepRunScenario>({
     "tool-errors-and-schema",
     "multi-call-approve",
     "multi-call-deny",
+    "multi-call-access-failure",
     "limits-and-refit",
     "resume-cut",
     "resume-not-cut",
@@ -333,8 +335,9 @@ defineOracle<DeepRunScenario>({
           return;
         }
 
-        if (s.kind === "multi-call-approve") {
-          observe("reach", s.approve ? "multi-call-approve" : "multi-call-deny");
+        if (s.kind === "multi-call") {
+          observe("reach", `multi-call-${s.answer}`);
+          let accessFailed = false;
           const realFetch = globalThis.fetch;
           let turnNo = 0;
           const seenBodies: Record<string, unknown>[] = [];
@@ -390,7 +393,12 @@ defineOracle<DeepRunScenario>({
               store: null,
               meta: {},
               tag: "page",
-              hooks: { about: (n) => (n === "wipe" ? "/wipe/path" : null) },
+              hooks: {
+                about: (n) => (n === "wipe" ? "/wipe/path" : null),
+                refresh: async () => {
+                  if (accessFailed) throw new Error("role lookup failed");
+                },
+              },
             });
             loop.start(cfg, "sys", tools);
             const evs: LogEvent[] = [];
@@ -415,8 +423,32 @@ defineOracle<DeepRunScenario>({
             loop.prompt("Go", null, []);
             await withDeadline(askP, "multi-call-ask");
             const wrongIdRes = loop.answer("wrong-id", true);
-            const rightIdRes = loop.answer("c1", s.approve);
+            accessFailed = s.answer === "access-failure";
+            const rightIdRes = loop.answer("c1", s.answer !== "deny");
             await withDeadline(doneP, "multi-call-done");
+            if (accessFailed) {
+              if (turnNo !== 1) throw new Error("failed access check sent another model request");
+              // Only a fresh prompt after recovery may send the unrun calls' results.
+              accessFailed = false;
+              const idle = waitIdle(loop, "access recovered");
+              loop.prompt("What happened?", null, []);
+              await idle;
+              type Result = { type: string; tool_use_id: string; is_error?: boolean };
+              const messages = (seenBodies[1]?.messages ?? []) as { content: Result[] }[];
+              const results = messages.flatMap((m) => m.content).filter((p) => p.type === "tool_result");
+              for (const id of ["c1", "c2"]) {
+                if (!results.some((r) => r.tool_use_id === id && r.is_error === true))
+                  throw new Error(`missing error result for unrun call ${id}`);
+              }
+              // The same check can fail before a new prompt reaches the model.
+              accessFailed = true;
+              const blocked = waitIdle(loop, "access failed before the prompt");
+              loop.prompt("Go again", null, []);
+              await blocked;
+              if (seenBodies.length !== 2) throw new Error("failed access check sent a model request for a queued prompt");
+              observe("result", { ok: rightIdRes && !ran.length && results.length === 2 });
+              return;
+            }
             const errEvs = evs.filter((e) => e.t === "tool" && e.status === "error");
             const turn2Msgs = (seenBodies[1]?.messages as { content?: { cache_control?: unknown }[] }[] | undefined) ?? [];
             const cachedFirst = turn2Msgs[0]?.content?.some((c) => c.cache_control != null) ?? false;
@@ -427,7 +459,7 @@ defineOracle<DeepRunScenario>({
               rightIdRes &&
               !cachedFirst &&
               cachedLast &&
-              (s.approve
+              (s.answer === "approve"
                 ? JSON.stringify(ran) === '["c1","c2"]' &&
                   errEvs.length === 0 &&
                   evs.some((e) => e.t === "tool" && e.id === "c1" && e.status === "done" && e.path === "/wipe/path")
