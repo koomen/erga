@@ -4,6 +4,8 @@
 // sessionId (Target.attachToTarget, flatten). Only what view_page needs (worker/render.ts), in the calls
 // @cloudflare/puppeteer made for it.
 
+import * as Effect from "effect/Effect";
+
 /** Cloudflare's browser binding: its fetch answers the calls below on any host. */
 export interface BrowserBinding {
   fetch(input: string, init?: RequestInit): Promise<Response>;
@@ -208,22 +210,26 @@ export class Page {
 
   /** Opens `url` and waits for its load event; throws after `timeoutMs`. */
   async goto(url: string, timeoutMs: number): Promise<void> {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      await Promise.race([
-        (async () => {
-          const r = await this.send("Page.navigate", { url });
-          if (r.errorText) throw new Error(`${r.errorText} at ${url}`);
-          if (r.loaderId && !this.loads.has(r.loaderId)) await new Promise<void>((done) => (this.waiting = { loader: r.loaderId, done }));
-        })(),
-        new Promise((_, fail) => {
-          timer = setTimeout(() => fail(new Error(`Navigation timeout of ${timeoutMs} ms exceeded`)), timeoutMs);
+    const navigate = Effect.tryPromise(async (signal) => {
+      const r = await this.send("Page.navigate", { url });
+      if (signal.aborted) return;
+      if (r.errorText) throw new Error(`${r.errorText} at ${url}`);
+      if (r.loaderId && !this.loads.has(r.loaderId)) await new Promise<void>((done) => (this.waiting = { loader: r.loaderId, done }));
+    });
+    await Effect.runPromise(
+      navigate.pipe(
+        Effect.mapError((e) => e.cause),
+        Effect.timeoutOrElse({
+          duration: timeoutMs,
+          orElse: () => Effect.fail(new Error(`Navigation timeout of ${timeoutMs} ms exceeded`)),
         }),
-      ]);
-    } finally {
-      clearTimeout(timer);
-      this.waiting = null;
-    }
+        Effect.ensuring(
+          Effect.sync(() => {
+            this.waiting = null;
+          })
+        )
+      )
+    );
   }
 
   /**

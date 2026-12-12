@@ -12,6 +12,8 @@ import type { LogEvent } from "../../../contracts/http/agent-log";
 import { fromBase64 } from "../../../shared/bytes";
 import { pictureSize } from "../../../shared/picture";
 import { pngOf } from "../../helpers/png";
+import type { Clock } from "effect/Clock";
+import { withTestTime } from "../../helpers/test-time";
 import { until } from "../../helpers/until";
 
 // One stub for the file: Effect's fetch client keeps the fetch it first sees, so each test sets `answer`.
@@ -171,43 +173,50 @@ test("a turn on Opus in fast mode: the request, the streamed text and thinking, 
   expect(loop.model).toBe("Opus 5.5 fast");
 });
 
-test("Opus 5.5 at normal speed has no fast mode; an API error shows in the transcript in the API's words, and the run ends", async () => {
-  requests.length = 0;
-  answer = () => Response.json({ type: "error", error: { type: "overloaded_error", message: "Overloaded" } }, { status: 529 });
-  const events: LogEvent[] = [];
-  const loop = startLoop({
-    cfg: { own: {}, server: { anthropic: Redacted.make("sk-test") }, mode: "server", off: [], model: "opus", effort: "medium" },
-    stored: null,
-    store: null,
-    meta: {},
-    tag: "page",
-    hooks: { about: () => null },
-    retryMs: 1,
-  });
-  loop.start(loop.cfg!, "You help admins.", []);
-  const done = new Promise<void>((resolve) =>
-    loop.subscribe((ev) => {
-      events.push(ev);
-      if (ev.t == "busy" && !ev.busy) resolve();
-    })
-  );
-  loop.prompt("Hi", null, []);
-  await done;
-  expect(requests[0].body.model).toBe("claude-opus-5-5");
-  expect(requests[0].body.speed).toBeUndefined();
-  expect(requests[0].headers.get("anthropic-beta") ?? "").not.toContain("fast-mode");
-  const error = events.find((e) => e.t == "error") as { text: string } | undefined;
-  // An overload may pass: the loop asked three times, then the run ended, and the panel says how to go on.
-  expect(requests.length).toBe(3);
-  expect(error?.text).toBe('Internal provider error: Overloaded. The agent asked 3 times. Say "go on" to try again.');
-  expect(loop.log.busy).toBe(false);
-});
+test("Opus 5.5 at normal speed has no fast mode; an API error shows in the transcript in the API's words, and the run ends", () =>
+  withTestTime(async ({ clock, sleeping, advance }) => {
+    requests.length = 0;
+    answer = () => Response.json({ type: "error", error: { type: "overloaded_error", message: "Overloaded" } }, { status: 529 });
+    const events: LogEvent[] = [];
+    const loop = startLoop({
+      cfg: { own: {}, server: { anthropic: Redacted.make("sk-test") }, mode: "server", off: [], model: "opus", effort: "medium" },
+      stored: null,
+      store: null,
+      meta: {},
+      tag: "page",
+      hooks: { about: () => null },
+      clock,
+    });
+    loop.start(loop.cfg!, "You help admins.", []);
+    const done = new Promise<void>((resolve) =>
+      loop.subscribe((ev) => {
+        events.push(ev);
+        if (ev.t == "busy" && !ev.busy) resolve();
+      })
+    );
+    loop.prompt("Hi", null, []);
+    for (const [i, delay] of [500, 1000].entries()) {
+      await sleeping(delay);
+      await advance(delay - 1);
+      expect(requests.length).toBe(i + 1);
+      await advance(1);
+    }
+    await done;
+    expect(requests[0].body.model).toBe("claude-opus-5-5");
+    expect(requests[0].body.speed).toBeUndefined();
+    expect(requests[0].headers.get("anthropic-beta") ?? "").not.toContain("fast-mode");
+    const error = events.find((e) => e.t == "error") as { text: string } | undefined;
+    // An overload may pass: the loop asked three times, then the run ended, and the panel says how to go on.
+    expect(requests.length).toBe(3);
+    expect(error?.text).toBe('Internal provider error: Overloaded. The agent asked 3 times. Say "go on" to try again.');
+    expect(loop.log.busy).toBe(false);
+  }));
 
 /**
  * A loop on Opus with the server's key, and its events; `turn` sends a message and waits for the run's end. `side`: its
  * system prompt, tools and store, when the test is about them.
  */
-function opus(stored: StoredChat | null = null, side: { prompt?: string; tools?: AgentTool[]; store?: ChatStore } = {}) {
+function opus(stored: StoredChat | null = null, side: { clock?: Clock; prompt?: string; tools?: AgentTool[]; store?: ChatStore } = {}) {
   requests.length = 0;
   const events: LogEvent[] = [];
   const loop = startLoop({
@@ -217,7 +226,7 @@ function opus(stored: StoredChat | null = null, side: { prompt?: string; tools?:
     meta: {},
     tag: "page",
     hooks: { about: () => null },
-    retryMs: 1,
+    clock: side.clock,
   });
   loop.start(loop.cfg!, side.prompt ?? "You help.", side.tools ?? []);
   loop.subscribe((ev) => void events.push(ev));
@@ -314,19 +323,37 @@ function cut(text: string | null, end?: object) {
 }
 const OVERLOADED = { type: "error", error: { type: "overloaded_error", message: "Overloaded" }, request_id: "req_1" };
 
-test("an overload that passes: the loop asks again, and the turn goes on with no error", async () => {
-  const { loop, turn, errors } = opus();
-  // First the HTTP answer 529; then an error at the start of the stream, before any text; then the answer.
-  const answers: (() => Response | Promise<Response>)[] = [
-    () => Response.json(OVERLOADED, { status: 529 }),
-    () => cut(null, OVERLOADED),
-    () => sse([{ type: "text", text: "Here." }], "end_turn"),
-  ];
-  answer = () => answers.shift()!() as Response;
-  expect(errors(await turn("Hi"))).toEqual([]);
-  expect(requests.length).toBe(3);
-  expect(loop.log.items.at(-1)).toMatchObject({ kind: "assistant", text: "Here." });
-});
+test("an overload that passes: the loop asks again, and the turn goes on with no error", () =>
+  withTestTime(async ({ clock, sleeping, advance }) => {
+    const { loop, turn, errors } = opus(null, { clock });
+    // First the HTTP answer 529; then an error at the start of the stream, before any text; then the answer.
+    const answers: (() => Response | Promise<Response>)[] = [
+      () => Response.json(OVERLOADED, { status: 529 }),
+      () => cut(null, OVERLOADED),
+      () => sse([{ type: "text", text: "Here." }], "end_turn"),
+    ];
+    answer = () => answers.shift()!() as Response;
+    const result = turn("Hi");
+    for (const delay of [500, 1000]) {
+      await sleeping(delay);
+      await advance(delay);
+    }
+    expect(errors(await result)).toEqual([]);
+    expect(requests.length).toBe(3);
+    expect(loop.log.items.at(-1)).toMatchObject({ kind: "assistant", text: "Here." });
+  }));
+
+test("reset interrupts a pending model retry", () =>
+  withTestTime(async ({ clock, sleeping, advance }) => {
+    const { loop } = opus(null, { clock });
+    answer = () => Response.json(OVERLOADED, { status: 529 });
+    loop.prompt("Hi", null, []);
+    await sleeping(500);
+    await loop.reset();
+    await advance(1500);
+    expect(requests.length).toBe(1);
+    expect(loop.log.busy).toBe(false);
+  }));
 
 test("an answer that stops in the middle ends the turn with a reason, never in silence", async () => {
   const { loop, turn, errors } = opus();

@@ -50,6 +50,7 @@
 // "Cannot perform I/O on behalf of a different Durable Object". Keep it in the object (`browsers`), never in a module
 // variable.
 
+import * as Effect from "effect/Effect";
 import { ASK } from "../gate/core";
 import type { RenderJob } from "../document/life/document";
 import { addressOf } from "../document/model/names";
@@ -194,37 +195,39 @@ async function render(server: RenderServer, mine: ReturnType<typeof browsers>, j
   // Each step, from the connection to the page's close, is in the RENDER_MS limit: a step that never answers (the
   // browser's socket, a script that never yields) can't keep the render, and its connection, in use for ever.
   let page: Page | null = null;
-  let over = false;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<ViewResult>((done) => {
-    timer = setTimeout(
-      () => done({ errors: [], error: `The render took more than ${RENDER_MS / 1000} s: the page's script may never yield.` }),
-      RENDER_MS
-    );
-  });
-  const work = async () => {
+  const work = Effect.tryPromise(async (signal) => {
     const b = await mine.use();
+    signal.throwIfAborted();
     how = b.how;
     opened = Date.now();
     const context = await mine.context(b.browser, job.by);
     if (signedOut) await b.browser.send("Storage.setCookies", { cookies: [signedOut], browserContextId: context });
+    signal.throwIfAborted();
     const made = await b.browser.newPage(context);
-    if (over) {
+    if (signal.aborted) {
       await closed(made);
       throw new Error("The render was over before its page opened.");
     }
     page = made;
     return renderIn(made, place, job);
-  };
+  });
   try {
-    const doing = work();
-    doing.catch(() => {}); // after the limit, its error goes nowhere
-    return await Promise.race([doing, late]);
-  } catch (e) {
-    return { errors: [], error: `The server's browser couldn't render the page: ${(e as Error).message}` };
+    return await Effect.runPromise(
+      work.pipe(
+        Effect.catch((e) =>
+          Effect.succeed({
+            errors: [],
+            error: `The server's browser couldn't render the page: ${e.cause instanceof Error ? e.cause.message : String(e.cause)}`,
+          })
+        ),
+        Effect.timeoutOrElse({
+          duration: RENDER_MS,
+          orElse: () =>
+            Effect.succeed({ errors: [], error: `The render took more than ${RENDER_MS / 1000} s: the page's script may never yield.` }),
+        })
+      )
+    );
   } finally {
-    over = true;
-    clearTimeout(timer);
     if (page) await closed(page);
     mine.done();
     const end = Date.now();
@@ -244,7 +247,7 @@ async function render(server: RenderServer, mine: ReturnType<typeof browsers>, j
 }
 
 /** Closes a page; the render goes on after CLOSE_MS without an answer. */
-const closed = (page: Page) => Promise.race([page.close().catch(() => {}), new Promise((r) => setTimeout(r, CLOSE_MS))]);
+const closed = (page: Page) => Effect.runPromise(Effect.tryPromise(() => page.close()).pipe(Effect.ignore, Effect.timeoutOption(CLOSE_MS)));
 
 /**
  * The page's frame: its target, when it's on another site (its own process), else its execution context in the

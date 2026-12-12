@@ -199,7 +199,7 @@ export class History {
       self.countEdits(authors);
       if (r.previous && !as) self.host.deps.background(Effect.runPromise(self.describe(r.version, r.previous, info)));
       return r.version;
-    });
+    }).pipe(Effect.withSpan("History.cutVersion"));
   }
 
   /** A version's edits, one for each of its authors that's a person ("koomen", "koomen, via their agent"), in the day's counts. */

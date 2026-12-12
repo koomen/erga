@@ -642,7 +642,7 @@ export class Room {
 
   /** Writes everything: the journal, and every file whose text storage doesn't have yet. */
   get flush(): Effect.Effect<void> {
-    return Semaphore.withPermit(this.turn, this.write(true));
+    return Semaphore.withPermit(this.turn, this.write(true)).pipe(Effect.withSpan("Room.flush"));
   }
 
   /**

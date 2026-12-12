@@ -6,6 +6,7 @@ import type { AgentConfig } from "../../../agents/models.ts";
 import { type AgentTool, argumentsSchema, resultImage, resultText, startLoop, toolMessage } from "../../../agents/run.ts";
 import type { LogEvent } from "../../../contracts/http/agent-log.ts";
 import { DEFAULT_MODEL, MODELS } from "../../../shared/models.ts";
+import { withTestTime } from "../../../tests/helpers/test-time";
 import { objectSql } from "../../../tests/helpers/memory-sql.ts";
 import { defineOracle, differs, pass, scheduleFrom, type Verdict } from "../index.ts";
 import { runAgentRunDeepChecks } from "./run-deep-checks.ts";
@@ -732,41 +733,46 @@ defineOracle<DeepRunScenario>({
             model: "sonnet",
             effort: "medium",
           };
-          const loop = startLoop({ cfg, stored: null, store: null, meta: {}, tag: "page", hooks: { about: () => null }, retryMs: 1 });
-          loop.start(cfg, "sys", []);
-          const runPrompt = async (q: string) => {
-            const evs: LogEvent[] = [];
-            const off = loop.subscribe((e) => evs.push(e));
-            const p = waitIdle(loop, q);
-            loop.prompt(q, null, []);
-            await p;
-            off();
-            return evs;
-          };
-          const eLen = await runPrompt("p1");
-          const eFilter = await runPrompt("p2");
-          const ePause = await runPrompt("p3");
-          const eDrop = await runPrompt("p4");
-          const eMidErr = await runPrompt("p5");
-          const eAuth = await runPrompt("p6");
-          const tRetry0 = Date.now();
-          const eRetry = await runPrompt("p7");
-          const retryElapsed = Date.now() - tRetry0;
-          const errOf = (evs: LogEvent[]) => evs.find((e) => e.t === "error")?.text ?? "";
-          const ok =
-            calls === 9 &&
-            errOf(eLen).includes("length limit") &&
-            errOf(eFilter).includes("declined") &&
-            ePause.some((e) => e.t === "text" && e.delta === "part1") &&
-            ePause.some((e) => e.t === "text" && e.delta === "part2") &&
-            errOf(ePause) === "" &&
-            errOf(eDrop).includes("closed before its answer ended") &&
-            errOf(eMidErr).includes("Busy") &&
-            errOf(eAuth).includes("API key") &&
-            eRetry.some((e) => e.t === "text" && e.delta === "retried") &&
-            errOf(eRetry) === "" &&
-            retryElapsed < 250;
-          observe("result", { ok });
+          await withTestTime(async ({ clock, sleeping, advance }) => {
+            const loop = startLoop({ cfg, stored: null, store: null, meta: {}, tag: "page", hooks: { about: () => null }, clock });
+            loop.start(cfg, "sys", []);
+            const runPrompt = async (q: string) => {
+              const evs: LogEvent[] = [];
+              const off = loop.subscribe((e) => evs.push(e));
+              const p = waitIdle(loop, q);
+              loop.prompt(q, null, []);
+              await p;
+              off();
+              return evs;
+            };
+            const eLen = await runPrompt("p1");
+            const eFilter = await runPrompt("p2");
+            const ePause = await runPrompt("p3");
+            const eDrop = await runPrompt("p4");
+            const eMidErr = await runPrompt("p5");
+            const eAuth = await runPrompt("p6");
+            const pending = runPrompt("p7");
+            await sleeping(500);
+            await advance(499);
+            const before = calls;
+            await advance(1);
+            const eRetry = await pending;
+            const errOf = (evs: LogEvent[]) => evs.find((e) => e.t === "error")?.text ?? "";
+            const ok =
+              calls === 9 &&
+              errOf(eLen).includes("length limit") &&
+              errOf(eFilter).includes("declined") &&
+              ePause.some((e) => e.t === "text" && e.delta === "part1") &&
+              ePause.some((e) => e.t === "text" && e.delta === "part2") &&
+              errOf(ePause) === "" &&
+              errOf(eDrop).includes("closed before its answer ended") &&
+              errOf(eMidErr).includes("Busy") &&
+              errOf(eAuth).includes("API key") &&
+              eRetry.some((e) => e.t === "text" && e.delta === "retried") &&
+              errOf(eRetry) === "" &&
+              before === 8;
+            observe("result", { ok });
+          });
         } finally {
           globalThis.fetch = realFetch;
         }

@@ -12,6 +12,7 @@
 // The sessions are the Promise edge (the person's object calls them: agents/person/sessions.ts); a run is a fiber,
 // so Stop interrupts it, after the tool call that runs (a tool call is never cut in the middle).
 
+import * as Clock from "effect/Clock";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -112,8 +113,8 @@ export interface LoopOptions {
   /** The tag a message's context goes in ("<editor>" in a document, "<page>" on the admin pages). */
   tag: string;
   hooks: LoopHooks;
-  /** Base exponential backoff delay (ms) before retrying a passing model error (defaults to 500). */
-  retryMs?: number;
+  /** The clock of the run, including waits between model calls. */
+  clock?: Clock.Clock;
 }
 
 /** The model's side: its prompt and tools, once there are settings (`start`). */
@@ -367,7 +368,7 @@ export function startLoop(opts: LoopOptions): AgentLoop {
       );
       hooks.toolEnded?.();
       toolEnded(call.id, call.name, out, isError);
-    }).pipe(Effect.uninterruptible);
+    }).pipe(Effect.withSpan("Agent.tool"), Effect.uninterruptible);
 
   /** The calls of the last turn that have no result yet. */
   const open = () => {
@@ -428,8 +429,9 @@ export function startLoop(opts: LoopOptions): AgentLoop {
         );
       });
       yield* ask.pipe(
+        Effect.withSpan("Agent.request"),
         Effect.retry({
-          schedule: Schedule.exponential(`${opts.retryMs ?? 500} millis`),
+          schedule: Schedule.exponential("500 millis"),
           times: TRIES - 1,
           while: (e) => !shown && passing(e),
         }),
@@ -500,6 +502,7 @@ export function startLoop(opts: LoopOptions): AgentLoop {
         }
       }
       const calls = yield* turn(s, c).pipe(
+        Effect.withSpan("Agent.turn"),
         Effect.catch((text) =>
           Effect.sync(() => {
             emit({ t: "error", text: text || "The request failed." });
@@ -569,7 +572,7 @@ export function startLoop(opts: LoopOptions): AgentLoop {
         }
         return;
       case "start":
-        run = Effect.runFork(runLoop);
+        run = Effect.runFork(opts.clock ? Effect.provideService(runLoop, Clock.Clock, opts.clock) : runLoop);
         return;
       case "unqueue":
         void checkpoints.unqueue(steering);

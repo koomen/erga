@@ -116,4 +116,4 @@ export const deploy = (spec: Read, release: Release, ports: Ports): Effect.Effec
       }
     }
     if (job.at == "failed") return yield* new DeployError({ message: job.why });
-  });
+  }).pipe(Effect.withSpan("Deploy.run"));

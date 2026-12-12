@@ -12,6 +12,7 @@ import { type ChatStore, CUT, type StoredChat } from "../../../agents/checkpoint
 import { type AgentConfig, MODELS, type ModelChoice, TRIES } from "../../../agents/models.ts";
 import { type AgentTool, argumentsSchema, MAX_STEPS, resultText, startLoop } from "../../../agents/run.ts";
 import type { LogEvent } from "../../../contracts/http/agent-log.ts";
+import { withTestTime } from "../../../tests/helpers/test-time";
 import { objectSql } from "../../../tests/helpers/memory-sql.ts";
 
 function assert(cond: unknown, msg: string): asserts cond {
@@ -413,22 +414,27 @@ export async function runAgentRunDeepChecks(anthropicSse: SseHelper): Promise<vo
         headers: { "content-type": "application/json" },
       });
     }) as unknown as typeof fetch,
-    async () => {
-      const lRetry = startLoop({
-        cfg: cfgOwnAnt,
-        stored: null,
-        store: null,
-        meta: {},
-        tag: "page",
-        hooks: { about: () => null },
-        retryMs: 1,
-      });
-      lRetry.start(cfgOwnAnt, "sys", []);
-      const pR = waitIdle(lRetry, "exhaust-retries", 1_000);
-      lRetry.prompt("hi", null, []);
-      await pR;
-      assert(retryCalls === TRIES, `exhausted passing errors retry exactly TRIES (${TRIES}) times, got ${retryCalls}`);
-    }
+    () =>
+      withTestTime(async ({ clock, sleeping, advance }) => {
+        const lRetry = startLoop({
+          cfg: cfgOwnAnt,
+          stored: null,
+          store: null,
+          meta: {},
+          tag: "page",
+          hooks: { about: () => null },
+          clock,
+        });
+        lRetry.start(cfgOwnAnt, "sys", []);
+        const pR = waitIdle(lRetry, "exhaust-retries", 1_000);
+        lRetry.prompt("hi", null, []);
+        for (const delay of [500, 1000]) {
+          await sleeping(delay);
+          await advance(delay);
+        }
+        await pR;
+        assert(retryCalls === TRIES, `exhausted passing errors retry exactly TRIES (${TRIES}) times, got ${retryCalls}`);
+      })
   );
 
   // Tool without `op`, null params to `asks`, errors:"all" reporting BOTH missing fields, Error.message without "Error: ", and mid-run key removal stopping loop!

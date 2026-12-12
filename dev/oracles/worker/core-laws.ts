@@ -11,7 +11,8 @@
 //
 // Survivors: all 52 faults that gaps.ts plants in worker/d1.ts are caught.
 
-import { Arbitrary, Schema } from "effect";
+import { withTestTime } from "../../../tests/helpers/test-time";
+import { Arbitrary, Schema, type Clock } from "effect";
 import { SANDBOX_MAIN } from "../../../document/api/page-api.ts";
 import type { Directory } from "../../../server/directory/index.ts";
 import { locating, viewAddress, viewPublic } from "../../../server/documents/view.ts";
@@ -39,7 +40,8 @@ type SandboxMod = {
             }
           ) => { getEntrypoint: () => { fetch: (url: string, init: RequestInit) => Promise<Response> } };
         }
-      | undefined
+      | undefined,
+    clock?: Clock.Clock
   ) => (code: string, call: unknown) => Promise<unknown>;
 };
 
@@ -208,36 +210,36 @@ async function runTimingAndSandbox(c: TimingSandboxCase): Promise<TimingSandboxO
     let seenMethod = "";
     let seenBody = "";
 
-    const origSetTimeout = globalThis.setTimeout;
-    let capturedTimeoutMs = -1;
-    if (c.sandboxMode == "timeout") {
-      globalThis.setTimeout = ((fn: () => void, ms?: number) => {
-        capturedTimeoutMs = ms ?? -1;
-        queueMicrotask(fn);
-        return 0 as unknown as ReturnType<typeof setTimeout>;
-      }) as typeof setTimeout;
-    }
-
-    try {
-      const sb = sandboxOf({
-        get(key, factory) {
-          seenKey = key;
-          seenConfig = factory();
-          return {
-            getEntrypoint: () => ({
-              fetch: async (url, init) => {
-                seenUrl = url;
-                seenMethod = init.method ?? "";
-                seenBody = String(init.body ?? "");
-                if (c.sandboxMode == "timeout") return new Promise<Response>(() => {});
-                if (c.sandboxMode == "ok") return Response.json({ ok: true, value: { edited: true } });
-                if (c.sandboxMode == "err-msg") return Response.json({ ok: false, error: "bad page op" });
-                return Response.json({ ok: false });
-              },
-            }),
-          };
+    let aborted = false;
+    await withTestTime(async ({ clock, sleeping, advance }) => {
+      const sb = sandboxOf(
+        {
+          get(key, factory) {
+            seenKey = key;
+            seenConfig = factory();
+            return {
+              getEntrypoint: () => ({
+                fetch: async (url, init) => {
+                  seenUrl = url;
+                  seenMethod = init.method ?? "";
+                  seenBody = String(init.body ?? "");
+                  if (c.sandboxMode == "timeout")
+                    return new Promise<Response>((_, reject) => {
+                      init.signal?.addEventListener("abort", () => {
+                        aborted = true;
+                        reject(new Error("aborted"));
+                      });
+                    });
+                  if (c.sandboxMode == "ok") return Response.json({ ok: true, value: { edited: true } });
+                  if (c.sandboxMode == "err-msg") return Response.json({ ok: false, error: "bad page op" });
+                  return Response.json({ ok: false });
+                },
+              }),
+            };
+          },
         },
-      });
+        clock
+      );
 
       const configOk = () =>
         seenKey === expectedKey &&
@@ -255,18 +257,22 @@ async function runTimingAndSandbox(c: TimingSandboxCase): Promise<TimingSandboxO
         const out = (await sb(code, payload)) as { edited?: boolean };
         sandboxBehaviorExact = configOk() && out?.edited === true;
       } else {
-        try {
-          await sb(code, payload);
-        } catch (e) {
-          const msg = e instanceof Error ? e.message : "";
-          if (c.sandboxMode == "err-msg") sandboxBehaviorExact = configOk() && msg === "bad page op";
-          else if (c.sandboxMode == "err-default") sandboxBehaviorExact = configOk() && msg === "it failed";
-          else sandboxBehaviorExact = configOk() && capturedTimeoutMs === 5_000 && msg === "it took over 5 s";
+        const message = sb(code, payload).then(
+          () => "",
+          (e) => (e instanceof Error ? e.message : "")
+        );
+        if (c.sandboxMode == "timeout") {
+          await sleeping(5000);
+          await advance(4999);
+          if (aborted) throw new Error("early abort");
+          await advance(1);
         }
+        const msg = await message;
+        if (c.sandboxMode == "err-msg") sandboxBehaviorExact = configOk() && msg === "bad page op";
+        else if (c.sandboxMode == "err-default") sandboxBehaviorExact = configOk() && msg === "it failed";
+        else sandboxBehaviorExact = configOk() && aborted && msg === "it took over 5 s";
       }
-    } finally {
-      globalThis.setTimeout = origSetTimeout;
-    }
+    });
   }
 
   return {
@@ -322,7 +328,7 @@ defineOracle({
   law: {
     id: "worker-core-timing-and-sandbox-invariants",
     statement:
-      "tallied/counted isolates AsyncLocalStorage request counts, formats singular/plural Server-Timing entries, records duration even on throws, and works outside tallied; slowQueryLine returns null below 500 ms and formats rounded sql duration, >1 attempts, collapsed SQL capped at 200 chars; sandboxOf refuses missing LOADER, hashes code into page-api:<sha256>, enforces globalOutbound:null network isolation, forwards errors, and times out after 5 s.",
+      "tallied/counted isolates AsyncLocalStorage request counts, formats singular/plural Server-Timing entries, records duration even on throws, and works outside tallied; slowQueryLine returns null below 500 ms and formats rounded sql duration, >1 attempts, collapsed SQL capped at 200 chars; sandboxOf refuses missing LOADER, hashes code into page-api:<sha256>, enforces globalOutbound:null network isolation, forwards errors, and aborts its fetch after 5 s.",
     authority: "worker/timing.ts, worker/sandbox.ts",
   },
   arbitrary: Arbitrary.schema(TimingSandboxSchema),

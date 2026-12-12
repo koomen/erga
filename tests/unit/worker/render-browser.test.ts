@@ -4,47 +4,8 @@
 import { afterEach, beforeEach, expect, jest, test } from "bun:test";
 import { browsers } from "../../../worker/browser";
 import { step, type Hold, type HoldEvent } from "../../../worker/browser-hold";
-import { connect, type BrowserBinding } from "../../../worker/cdp";
-
-/** A socket that answers each call: with `fail`'s error for those methods, else an empty result (ids for the few that need one). */
-function socket(fail: string[] = []) {
-  const listeners: Record<string, ((e: any) => void)[]> = {};
-  const ws = {
-    closed: false,
-    accept() {},
-    addEventListener(type: string, f: (e: any) => void) {
-      (listeners[type] ??= []).push(f);
-    },
-    send(text: string) {
-      const m = JSON.parse(text);
-      const result = { targetId: "t1", sessionId: "s1", browserContextId: "c1" };
-      const reply = fail.includes(m.method) ? { id: m.id, error: { message: `no ${m.method}` } } : { id: m.id, result };
-      queueMicrotask(() => {
-        for (const f of listeners.message ?? []) f({ data: JSON.stringify(reply) });
-      });
-    },
-    close() {
-      ws.closed = true;
-      for (const f of listeners.close ?? []) f({});
-    },
-  };
-  return ws;
-}
-
-function binding(fail: string[] = []) {
-  const made: ReturnType<typeof socket>[] = [];
-  const b: BrowserBinding = {
-    fetch: async (input) => {
-      const url = new URL(input);
-      if (url.pathname == "/v1/sessions") return Response.json({ sessions: [] });
-      if (url.pathname == "/v1/devtools/browser") return Response.json({ sessionId: `x${made.length}` });
-      const ws = socket(fail);
-      made.push(ws);
-      return Object.assign(new Response(null), { webSocket: ws });
-    },
-  };
-  return { b, made };
-}
+import { connect } from "../../../worker/cdp";
+import { binding } from "../../helpers/browser-binding";
 
 beforeEach(() => jest.useFakeTimers());
 afterEach(() => jest.useRealTimers());
