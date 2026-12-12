@@ -6,6 +6,9 @@
 //     with the same class, so the audit is found under any key.
 //   - `audit._tag == "Some" ? { ...at, ...audit.value } : at` as always the first (1): an endpoint with no audit has
 //     no `value`, and a spread of nothing adds nothing, so the row is `at` either way.
+//   - server/api.ts upload, the endings of its text files matched with their case, or anywhere in the name (2, by
+//     hand): the document decides a file's kind by its path itself, so NOTES.MD is read back as text and
+//     data.json.bin as a file kept whole either way.
 
 import { Arbitrary, Schema } from "effect";
 import { auditOf, DOCUMENT_ACTIONS, HTTP_APIS, pathPattern, routeAt, routeFor, type Action } from "../../../contracts/http/index.ts";
@@ -495,6 +498,10 @@ const ApiEdgeSchema = Schema.Struct({
     "mcp_wrong_jsonrpc_version",
     "upload_dead_template_rejected",
     "upload_uppercase_multipart_accepted",
+    "space_body_whoami",
+    "mcp_batch_of_one",
+    "mcp_fraction_id_kept",
+    "mcp_tool_json_indented",
   ]),
 });
 type ApiEdge = typeof ApiEdgeSchema.Type;
@@ -512,7 +519,14 @@ function modelApiEdge(c: ApiEdge) {
       return { status: 400, okFalse: true };
     case "empty_post_no_cl_whoami":
     case "empty_post_no_cl_skill":
+    case "space_body_whoami":
       return { status: 200, ok: true };
+    case "mcp_batch_of_one":
+      return { status: 200, answers: 1 };
+    case "mcp_fraction_id_kept":
+      return { status: 200, code: -32600, id: 1.5 };
+    case "mcp_tool_json_indented":
+      return { status: 200, indented: true };
     case "mcp_empty_batch":
     case "mcp_object_id_nullified":
     case "mcp_array_id_nullified":
@@ -602,11 +616,37 @@ const realApiEdgeTarget: OracleTarget<ApiEdge> = {
         return;
       }
 
-      if (c.kind === "empty_post_no_cl_whoami" || c.kind === "empty_post_no_cl_skill") {
-        const tool = c.kind === "empty_post_no_cl_whoami" ? "whoami" : "skill";
-        const r = await s.fetch(`/api/tools/${tool}`, { method: "POST", headers: { Authorization: `Bearer ${adaDocs}` } });
+      if (c.kind === "empty_post_no_cl_whoami" || c.kind === "empty_post_no_cl_skill" || c.kind === "space_body_whoami") {
+        const tool = c.kind === "empty_post_no_cl_skill" ? "skill" : "whoami";
+        const r = await s.fetch(`/api/tools/${tool}`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${adaDocs}` },
+          // (A body of spaces only is no arguments, as an empty one.)
+          ...(c.kind === "space_body_whoami" ? { body: " \n " } : {}),
+        });
         const b = (await r.json().catch(() => ({}))) as { ok?: boolean };
         observe("res", { status: r.status, ok: r.ok && b.ok === true });
+        return;
+      }
+
+      if (c.kind === "mcp_batch_of_one" || c.kind === "mcp_tool_json_indented") {
+        const call = { jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "whoami", arguments: {} } };
+        const r = await s.fetch("/mcp", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${adaDocs}`, "Content-Type": "application/json" },
+          body: JSON.stringify(c.kind === "mcp_batch_of_one" ? [{ jsonrpc: "2.0", id: 7, method: "ping" }] : call),
+        });
+        const j = (await r.json()) as unknown;
+        if (c.kind === "mcp_batch_of_one") observe("res", { status: r.status, answers: Array.isArray(j) ? j.length : "not a batch" });
+        else {
+          // An operation's answer is its JSON on indented lines, in the first text item.
+          const text = (j as { result?: { content?: { text?: string }[] } }).result?.content?.[0]?.text ?? "";
+          const whole = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))(text);
+          observe("res", {
+            status: r.status,
+            indented: whole._tag == "Some" && text === JSON.stringify(whole.value, null, 2) && text.includes("\n"),
+          });
+        }
         return;
       }
 
@@ -614,13 +654,15 @@ const realApiEdgeTarget: OracleTarget<ApiEdge> = {
         const body =
           c.kind === "mcp_empty_batch"
             ? "[]"
-            : c.kind === "mcp_null_id_responds"
-              ? JSON.stringify({ jsonrpc: "2.0", id: null, method: "ping" })
-              : c.kind === "mcp_object_id_nullified"
-                ? JSON.stringify({ jsonrpc: "2.0", id: { bad: 1 }, method: "ping" })
-                : c.kind === "mcp_array_id_nullified"
-                  ? JSON.stringify({ jsonrpc: "2.0", id: [1], method: "ping" })
-                  : JSON.stringify({ jsonrpc: "1.0", id: 1, method: "ping" });
+            : c.kind === "mcp_fraction_id_kept"
+              ? JSON.stringify({ jsonrpc: "2.0", id: 1.5 })
+              : c.kind === "mcp_null_id_responds"
+                ? JSON.stringify({ jsonrpc: "2.0", id: null, method: "ping" })
+                : c.kind === "mcp_object_id_nullified"
+                  ? JSON.stringify({ jsonrpc: "2.0", id: { bad: 1 }, method: "ping" })
+                  : c.kind === "mcp_array_id_nullified"
+                    ? JSON.stringify({ jsonrpc: "2.0", id: [1], method: "ping" })
+                    : JSON.stringify({ jsonrpc: "1.0", id: 1, method: "ping" });
         const r = await s.fetch("/mcp", {
           method: "POST",
           headers: { Authorization: `Bearer ${adaDocs}`, "Content-Type": "application/json" },
@@ -669,7 +711,7 @@ defineOracle({
   law: {
     id: "http-mcp-strict",
     statement:
-      "Document-scoped token default op runs first offered op (save_document); non-admin admin-kind calls fail 403 before op lookup; malformed percent-encoding fails 400 JSON; empty POST without Content-Length succeeds 200; MCP enforces JSON-RPC 2.0 (empty batch -32600, id:null response, invalid id -> null, jsonrpc:'2.0'); /api/upload rejects dead template field and parses Content-Type case-insensitively.",
+      "Document-scoped token default op runs first offered op (save_document); non-admin admin-kind calls fail 403 before op lookup; malformed percent-encoding fails 400 JSON; empty POST without Content-Length succeeds 200; MCP enforces JSON-RPC 2.0 (empty batch -32600, a batch of one answered as a batch, id:null response, invalid id -> null, a fraction id kept, jsonrpc:'2.0') and gives an operation's answer as indented JSON; a body of spaces only is no arguments; /api/upload rejects dead template field and parses Content-Type case-insensitively.",
     authority: "server/api.ts; JSON-RPC 2.0 §§4-6; RFC 9110 §8.3.1",
   },
   arbitrary: Arbitrary.schema(ApiEdgeSchema),
@@ -693,6 +735,10 @@ defineOracle({
         "mcp_wrong_jsonrpc_version",
         "upload_dead_template_rejected",
         "upload_uppercase_multipart_accepted",
+        "space_body_whoami",
+        "mcp_batch_of_one",
+        "mcp_fraction_id_kept",
+        "mcp_tool_json_indented",
       ] as const
     ).map((kind) => ({ name: kind, enters: [kind], build: () => ({ kind }) })),
   },
@@ -712,6 +758,10 @@ defineOracle({
     "mcp_wrong_jsonrpc_version",
     "upload_dead_template_rejected",
     "upload_uppercase_multipart_accepted",
+    "space_body_whoami",
+    "mcp_batch_of_one",
+    "mcp_fraction_id_kept",
+    "mcp_tool_json_indented",
   ],
   model: modelApiEdge,
   reached: (c) => new Set([c.kind]),
