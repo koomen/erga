@@ -17,7 +17,7 @@
 import { asked, emptyLog, lastLine, reduce, showsWork, type Log, type LogEvent, type LogItem } from "../../contracts/http/agent-log";
 import type { FileRef } from "../../shared/attach";
 import { fileChip } from "./attach-ui";
-import { sendStep, type SendEvent, type SendState } from "./sends";
+import { messageLabel, sendStep, type SendEvent, type SendState } from "./sends";
 import { esc } from "../../shared/html";
 import { markdown } from "./markdown";
 import {
@@ -212,8 +212,8 @@ export function chat(opts: ChatOptions): Chat {
 
   /** A message of yours: its text, and what was attached, as chips (thumbnails for images); its time. */
   function userMessage(el: HTMLElement, text: string, files: FileRef[] | undefined, at: number | undefined, id?: string) {
-    if (id?.startsWith("watch-"))
-      el.append(Object.assign(document.createElement("span"), { className: "msg-watch", textContent: "Watch Mode" }));
+    const label = messageLabel(id);
+    if (label) el.append(Object.assign(document.createElement("span"), { className: "msg-watch", textContent: label }));
     if (at != null) el.dataset.time = clock.format(at);
     if (text) el.append(text);
     if (!files?.length) return;

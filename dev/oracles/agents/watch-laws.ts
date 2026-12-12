@@ -173,11 +173,12 @@ defineOracle<readonly Action[]>({
 // A tagged comment has already started a turn. Only untagged posts take the Watch Mode path.
 defineOracle<Scenario>({
   id: "agents.watch-page",
-  owns: ["client/agent/watch.ts", "page-runtime/reader/watch.ts", "page-runtime/room/page.ts"],
+  owns: ["client/agent/sends.ts", "client/agent/watch.ts", "page-runtime/reader/watch.ts", "page-runtime/room/page.ts"],
   law: {
     id: "AGENTS-WATCH-02",
     authority: "client/agent/watch.ts",
-    statement: "All settled edits go directly to the agent with a quiet option. Saves preserve intact words. A posted comment goes once.",
+    statement:
+      "Settled edits and replies reach the agent once with a quiet option. The pane labels them Watch Mode and leaves ordinary chat unmarked. Saves preserve intact words.",
   },
   histories: {
     fixed: (
@@ -189,7 +190,7 @@ defineOracle<Scenario>({
     const sent = ["send Friday"];
     switch (s) {
       case "direct":
-        return ["record", ...sent];
+        return ["record", ...sent, "label Watch Mode", "restored Watch Mode", "chat null", "selection null"];
       case "collaborator":
         return ["record", "timer 900", "timer 60000", "record", "record", "timer 900", "send Friday after the review.", "new prefix"];
       case "two-saves":
@@ -225,7 +226,7 @@ defineOracle<Scenario>({
       case "tagged":
         return ["send @agent go"];
       case "reply":
-        return [...sent, "When?\nComment: Choose one.\nAgent: The date?"];
+        return [...sent, "label Watch Mode", "When?\nComment: Choose one.\nAgent: The date?"];
       default:
         return [];
     }

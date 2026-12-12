@@ -127,9 +127,9 @@ export function step(s: WatchState, e: WatchEvent): { state: WatchState; effects
     if (!job) return { state: s, effects };
     const { change } = job;
     const { key, added, before, after, removed } = change;
-    if (e.type == "expire" && job.at == "unfinished") jobs.delete(key);
-    else if (e.type == "pause" && job.at == "typing") {
-      jobs.delete(key);
+    // Each ticket has one timer. A pause consumes it and can only schedule an expiry.
+    jobs.delete(key);
+    if (e.type == "pause") {
       // Removing one of three identical letters is a spelling repair. A number can be an answer.
       const typo = /^\p{L}$/u.test(added) && removed === added + added && (before.endsWith(added) || after.startsWith(added));
       if (trailsOff(added) && !suffix(after).trim()) {

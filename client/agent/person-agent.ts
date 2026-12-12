@@ -21,6 +21,7 @@
 import { chat, END, type Place } from "./agent-chat";
 import { classify, fileRefs, type Attachment } from "../../shared/attach";
 import { attachments } from "./attach-ui";
+import { messageId } from "./sends";
 import { canSend, type SendPath } from "./send-gate";
 import { turnEnded, type Log, type LogEvent } from "../../contracts/http/agent-log";
 import type { AgentState } from "../../contracts/http/agent";
@@ -380,8 +381,7 @@ function noKeyLinks() {
 
 /** Sends a message, with the tab's own id for it (sends.ts): Try again sends it again with the same id. */
 function ask(text: string, ctx: string | null, files: Attachment[] = []) {
-  // The same id follows a message from its pending bubble to its saved conversation.
-  const id = (ctx?.startsWith("Watch Mode sent ") ? "watch-" : "") + crypto.randomUUID();
+  const id = messageId(ctx);
   if (service) {
     if (files.length) showHint("File attachments aren't sent to external agent services yet.");
     const post = () =>

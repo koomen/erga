@@ -2,6 +2,7 @@
 // so the trace distinguishes a leak out of the page from the shell ignoring an edit after closing.
 import { ChangeSet } from "@codemirror/state";
 import { mountSimEditor } from "../page/input-sim.ts";
+import { messageId, messageLabel } from "../../../client/agent/sends.ts";
 import { mountWatch } from "../../../client/agent/watch.ts";
 import { watchTyping } from "../../../page-runtime/reader/watch.ts";
 
@@ -205,6 +206,12 @@ export function watchPage(s: Scenario) {
     });
     const pane = mountWatch({ before() {} } as HTMLButtonElement, (text, message) => {
       trace.push("send " + text);
+      if (s == "direct" || s == "reply") trace.push("label " + messageLabel(messageId(message)));
+      if (s == "direct") {
+        trace.push("restored " + messageLabel("watch-saved"));
+        trace.push("chat " + messageLabel(messageId(null)));
+        trace.push("selection " + messageLabel(messageId("Selection: Watch Mode sent a possible message.")));
+      }
       if (
         !message.startsWith("Watch Mode sent a possible message.") ||
         !message.includes("ordinary editing") ||

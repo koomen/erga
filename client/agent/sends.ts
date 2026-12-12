@@ -3,6 +3,15 @@
 // never by text (the server cuts a long message; two tabs may send the same words). agent-chat.ts keeps one state for
 // each message and does what `sendStep` returns.
 
+// The id follows a pending message into the saved transcript, where the page context is gone.
+const WATCH_PREFIX = "watch-";
+export function messageId(context: string | null) {
+  return (context?.startsWith("Watch Mode sent ") ? WATCH_PREFIX : "") + crypto.randomUUID();
+}
+export function messageLabel(id?: string) {
+  return id?.startsWith(WATCH_PREFIX) ? "Watch Mode" : null;
+}
+
 /**
  * - pending: on its way, dimmed;
  * - failed: "Not sent", with Try again;
