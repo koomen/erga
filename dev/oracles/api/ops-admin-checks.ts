@@ -240,6 +240,17 @@ export async function runAdminSettingsDeepChecks(): Promise<void> {
     assert(!("about" in noPlat), "about omitted without platform");
     const noPlatUser = noPlat.settings.find((x) => x.key === "usernames")!;
     assert(!("inEffect" in noPlatUser), "no inEffect without platform");
+
+    // settings changes: 100 of them at most, whatever is asked.
+    for (let i = 0; i < 100; i++) await runOperation(adminOp("set_setting"), { key: "feedback", value: i % 2 == 1 }, adaWeb);
+    const histMost = (await runOperation(adminOp("settings"), { changes: true, limit: 5000 }, adaWeb)) as {
+      total: number;
+      changes: unknown[];
+    };
+    assert(
+      histMost.total > 100 && histMost.changes.length === 100,
+      `settings changes lists 100 at most (${histMost.changes.length} of ${histMost.total})`
+    );
   } finally {
     await disposeServer(s);
   }

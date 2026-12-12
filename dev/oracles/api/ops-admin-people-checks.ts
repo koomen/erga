@@ -1,6 +1,9 @@
 // Deep behavioral checks for server/operations/admin.ts wired into ops-admin-comments-laws.ts: sign_in and
 // set_sign_in, people, analytics, set_user and set_access (who can sign in: the one rule, the one group, the list).
 // Those of settings and set_setting, and the helpers, are in ops-admin-checks.ts.
+// Survivors (faults planted by hand that change no answer): in analytics, a negative offset passed on (SQLite reads
+// a negative OFFSET as 0); in people, the group as the last rule (the directory holds one rule at most: setting the
+// group deletes every rule first, server/directory/access.ts).
 
 import { Directory, KIND_LABEL, ROLE_LABEL } from "../../../server/directory/index.ts";
 import { RULE_ENDS, type AuthOps } from "../../../server/identity/index.ts";
@@ -311,6 +314,13 @@ export async function runAdminSignInPeopleAccessChecks(): Promise<void> {
       personRole.person === addedPerson.person.person && personRole.role === "admin" && personRole.waiting === true,
       "set_user role person"
     );
+    // A person named with a login too: the person's role is the one set, and the answer is the person.
+    const personAndLogin = (await runOperation(
+      setUserOp,
+      { action: "role", person: addedPerson.person.person, login: "bob", role: "admin" },
+      baseCaller
+    )) as { person?: number; role: string };
+    assert(personAndLogin.person === addedPerson.person.person, "set_user role takes the person when a login is named too");
 
     // Add an existing user (bob has verified google email) -> returns { user } without { person }
     await s.dir.identities.link("bob", {
@@ -630,6 +640,11 @@ export async function runAdminSignInPeopleAccessChecks(): Promise<void> {
     assert(!badPubMsg.ok && badPubMsg.message === "public needs on: true or false.", "set_access public exact error");
     const badAccAct = await safe(() => runOperation(setAccessOp, { action: "nope" }, adaGo));
     assert(!badAccAct.ok && badAccAct.message === "action: sign_in, group, public or signed_out.", "set_access bad action exact error");
+
+    // analytics: a list gives 50 people at most, whatever is asked.
+    for (let i = 0; i < 51; i++) await s.dir.users.signedIn(`n${i}`, `N ${i}`, { create: true });
+    const aMost = (await runOperation(analyticsOp, { list: "newest", limit: 5000 }, baseCaller)) as { people: unknown[]; more: boolean };
+    assert(aMost.people.length === 50 && aMost.more === true, `analytics lists 50 people at most (${aMost.people.length})`);
   } finally {
     await disposeServer(s);
   }
