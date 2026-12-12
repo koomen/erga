@@ -346,10 +346,13 @@ describe("dev/oracles/gaps AST instrumentation and CLI", () => {
       '  const more = name + ("x" + name) + sum;',
       "  return text + more;",
       "}",
+      "export const next = (n: number): number => n + 1;",
+      "export const twice = (n: number): number => 2 + n + n;",
     ].join("\n");
     const { sites } = await instrumentFile("join.ts", src);
-    // (Line 5 joins two names: whether they are text is not known before the run, so it stays a site.)
-    expect(sites.filter((s) => s.op === "arithmetic-step").map((s) => s.line)).toEqual([2, 5]);
+    // (Line 5 joins two names: whether they are text is not known before the run, so it stays a site. A number
+    // written out joins no text: lines 7 and 8, the last with its two +.)
+    expect(sites.filter((s) => s.op === "arithmetic-step").map((s) => s.line)).toEqual([2, 5, 7, 8, 8]);
   });
 
   test.concurrent("new mutation operators (nullish, ternary, string, array), monotonic mapLine, and owns auto-discovery", async () => {
