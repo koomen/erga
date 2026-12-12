@@ -785,7 +785,7 @@ defineOracle<StorageCrash, StorageCrash, Record<string, boolean>>({
   law: {
     id: "DATA.STORAGE.JOURNAL_FILESTORE_ACID",
     statement:
-      "Crashing at any storage put/delete step during Journal.compact or Journal.commit never loses committed updates; crashing at any put/delete step during FileStore text<->blob transitions, copy, or remove never loses previously committed file contents, never diverges in-memory RefIndex from storage, and never resurrects deleted files.",
+      "Crashing at any storage put/delete step during Journal.compact or Journal.commit never loses committed updates; crashing at any put/delete step during FileStore text<->blob transitions, copy, or remove never loses previously committed file contents, never diverges in-memory RefIndex from storage (a failed put of a new blob lists no file), and never resurrects deleted files.",
     authority: "document/store/storage.ts; document/store/blobs.ts",
   },
   arbitrary: Arbitrary.schema(StorageCrashSchema),
@@ -853,6 +853,7 @@ defineOracle<StorageCrash, StorageCrash, Record<string, boolean>>({
     blobToTextFaultPreservesCommitted: true,
     copyOverBlobFaultPreservesTarget: true,
     removeNoResurrection: true,
+    failedPutListsNothing: true,
   }),
   targets: [
     {
@@ -1010,12 +1011,24 @@ defineOracle<StorageCrash, StorageCrash, Record<string, boolean>>({
           if (afterClean.live !== null || afterClean.cold !== null) removeNoResurrection = false;
         }
 
+        // 6. A blob put at a new path that fails at its first write lists no file there, live as after a restart.
+        const stNew = new FaultyStorage();
+        const fsNew = fileStoreOf(stNew, { touch: async () => {} }, { blobs: new MemoryBlobs() });
+        stNew.arm(1);
+        const refNew = await Effect.runPromise(refOf(enc.encode(newBlobText), 1000));
+        await Effect.runPromise(fsNew.putBlob!(plan.fileName, refNew)).catch(() => {});
+        stNew.arm(null);
+        const coldNew = fileStoreOf(stNew, { touch: async () => {} }, { blobs: new MemoryBlobs() });
+        const failedPutListsNothing =
+          (await Effect.runPromise(fsNew.list)).length === 0 && (await Effect.runPromise(coldNew.list)).length === 0;
+
         observe("checks", {
           compactAllFaultsRecoverCommitted,
           textToBlobFaultPreservesCommitted,
           blobToTextFaultPreservesCommitted,
           copyOverBlobFaultPreservesTarget,
           removeNoResurrection,
+          failedPutListsNothing,
         });
       },
     },
