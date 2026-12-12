@@ -147,21 +147,6 @@ export function settings(p: Page) {
      * are in (`versions` false: for someone who gets none).
      */
     async open(versions = true) {
-      await until(
-        () =>
-          p.evaluate(() => {
-            const g = document.getElementById("btn-settings"),
-              r = g?.getBoundingClientRect();
-            return (
-              !!r?.width &&
-              document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.closest("#btn-settings") == g &&
-              // (The controls are dim on purpose while a person types, client/shell/chrome.ts: the gear works.)
-              (getComputedStyle(g!.closest(".chrome")!).opacity == "1" || document.body.classList.contains("chrome-hidden"))
-            );
-          }),
-        10_000,
-        "the gear can be clicked"
-      );
       if (!(await s.isOpen())) await s.clickOn("#btn-settings");
       await until(() => s.isOpen(), 5_000, "the settings open");
       if (versions) await until(() => p.evaluate(() => !!document.querySelector("#ds-list li[data-n]")), 5_000, "the versions load");

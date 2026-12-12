@@ -440,7 +440,8 @@ defineOracle({
           decodeFromPage({ type: "erga-zooms", on: true })?.type === "erga-zooms" &&
           decodeFromPage({ type: "erga-zoom-key", dir: "reset" })?.type === "erga-zoom-key" &&
           decodeFromPage({ type: "erga-key", keys: { key: "k", metaKey: true } })?.type === "erga-key" &&
-          decodeFromPage({ type: "erga-pointer", x: 1, y: 2, tap: true })?.type === "erga-pointer" &&
+          (decodeFromPage({ type: "erga-pointer", x: 1, y: 2, tap: true, toolbar: true }) as { toolbar: boolean })?.toolbar === true &&
+          (decodeFromPage({ type: "erga-pointer", x: 1, y: 2, toolbar: "true" }) as { toolbar: boolean })?.toolbar === false &&
           decodeFromPage({ type: "erga-activity", kind: "key", keys: { key: "a" } })?.type === "erga-activity" &&
           decodeFromPage({ type: "erga-activity", kind: "read" })?.type === "erga-activity" &&
           decodeFromPage({ type: "erga-reload", reason: "sync" })?.type === "erga-reload" &&

@@ -127,16 +127,11 @@ button { font: inherit; color: inherit; }
 }
 .chrome-bottom > * { pointer-events: auto; }
 
-/* While you type the controls fade to a quiet 55%, and stay where a click reaches them; any deliberate mouse movement or
-   keyboard focus brings them back. The status line at the bottom goes out of sight (on touch, it stays at 55% too). */
-body.chrome-hidden .chrome { opacity: 0.55; transition-duration: var(--hide-ms); }
-body.chrome-hidden .chrome-bottom { opacity: 0; }
+/* While typing, the status line hides (on touch it fades). The header follows typing and scrolling
+   in client/inline/viewer.css and client/viewer/header.ts. A failed save stays visible. */
+body.chrome-hidden .chrome-bottom { opacity: 0; transition-duration: var(--hide-ms); }
 body.chrome-hidden .chrome-bottom > * { pointer-events: none; }
-body.chrome-hidden .chrome:focus-within { opacity: 1; }
-/* A save failure is never hidden. */
-body.chrome-hidden .chrome-bottom:has(.status.error) { opacity: 1; }
-/* (And the buttons' bar, while the save mark left of it is the red x: client/inline/bars.css.) */
-body.chrome-hidden .chrome-top:has(.save-state[data-at="error"]) { opacity: 1; }
+body.chrome-hidden .chrome-bottom:is(:focus-within, :has(.status.error)) { opacity: 1; }
 
 .icon-btn {
   position: relative;

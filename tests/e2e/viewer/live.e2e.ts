@@ -12,7 +12,7 @@ import { newToken } from "../helpers/new-token";
 import { clickInPage, pointerOnPage } from "../helpers/press";
 import { idOf, runTool, textOf } from "../helpers/tools";
 import { moved, painted, still, views, watch, type Spot } from "./frames";
-import { docFrame, inDoc, openViewer, signIn, viewing } from "./viewer";
+import { barOpacity, docFrame, inDoc, openViewer, signIn, viewing } from "./viewer";
 
 const s = await servers.main();
 
@@ -120,9 +120,22 @@ journey("a reader's open page shows an agent's change", () => {
     await clickInPage(page, page.frameLocator("#frame").getByRole("link", { name: "Second" }));
     await expect.poll(shown).toContain("Paragraph 80.");
     await expect.poll(() => new URL(page.url()).pathname).toBe(`${path}/second`);
+    // Right after navigation Chrome can still send a wheel to the outer tab. Wait for the new
+    // page to hear the pointer first, then for the viewer to hear the scroll before checking its bars.
+    const heardY = () => page.evaluate(() => (window as any).heardY);
+    const glass = () => barOpacity(page);
+    await wheel(450, 360, 0, 480);
+    await expect.poll(heardY).toBeGreaterThan(0);
+    await expect.poll(glass).toEqual(["0.55", "0.55"]);
+    await page.mouse.move(110, 73);
+    await expect.poll(glass).toEqual(["1", "1"]);
+    await pointerOnPage(page, 450, 360);
+    await expect.poll(glass).toEqual(["0.55", "0.55"]);
+    await page.mouse.wheel(0, -1200);
+    await expect.poll(heardY).toBe(0);
+    await expect.poll(glass).toEqual(["1", "1"]);
     await docFrame(page)!.evaluate(`scrollTo(0, 1200)`);
-    // The viewer has heard where the reader is (the page tells it as it scrolls).
-    await expect.poll(() => page.evaluate(() => (window as any).heardY)).toBe(1200);
+    await expect.poll(heardY).toBe(1200);
     const before = await frameAt();
     await inDoc(page, "window.__secondStay = true");
     // (No pill while nobody writes: not for the version that the page hears as it opens.)

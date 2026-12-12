@@ -71,9 +71,6 @@ html:is(.page-light, .page-dark) body .chrome { --bg: var(--band); }
    sit just here). */
 /* Its bar starts 14px right of a panel on the left (or 6px from the window's edge); the text inside where it was without one. */
 .chrome-nav { left: max(6px, var(--safe-l), calc(var(--frame-l) - 2px)); padding: 3.5px 8px; transition: opacity var(--show-ms) var(--ease), left var(--agent-ms) var(--agent-ease); }
-/* (The bar is the page's own, server/pages/bars.ts: over its rules in client/inline/viewer.css, which come later in the page.) */
-body.erga-editing .erga-crumbs.erga-bar.chrome-nav { transition: opacity var(--show-ms) var(--ease), left var(--agent-ms) var(--agent-ease); }
-body.erga-editing.chrome-hidden .erga-crumbs.erga-bar.chrome-nav { transition-duration: var(--hide-ms), var(--agent-ms); }
 /* (The editor's title takes the room left of the controls, main.ts navRoom; the bar ends before them, as viewing, with a
    page's name after the title too: client/common/quick.ts, --nav-room.) */
 @media (min-width: 760px) { body.erga-editing .erga-crumbs.erga-bar.chrome-nav { max-width: var(--nav-room, none); } }
@@ -111,9 +108,6 @@ body.erga-editing .erga-crumbs a.nav-back:hover { opacity: 1; }
 .chrome-bottom { transition: opacity var(--show-ms) var(--ease), padding var(--agent-ms) var(--agent-ease); padding-left: var(--cb-l); padding-right: var(--cb-r); }
 /* The buttons' bar and its cards keep clear of a panel on the right, 14px from it, as the breadcrumbs' bar on the left. */
 .chrome-top { right: max(8px, var(--safe-r), calc(var(--frame-r) - 2px)); padding: 0 5px 0 7.5px; transition: opacity var(--show-ms) var(--ease), right var(--agent-ms) var(--agent-ease); }
-/* (The bar is the page's own, server/pages/bars.ts: over its rules in client/inline/viewer.css, which come later in the page.) */
-body.erga-editing .erga-view-buttons.erga-bar.chrome-top { transition: opacity var(--show-ms) var(--ease), right var(--agent-ms) var(--agent-ease); }
-body.erga-editing.chrome-hidden .erga-view-buttons.erga-bar.chrome-top { transition-duration: var(--hide-ms), var(--agent-ms); }
 /* The agent's circle and panel (#agent) are client/style.css's: every page has them. */
 
 /* (Resizing and docking the agent are every page's: client/styles/agent.css.) */

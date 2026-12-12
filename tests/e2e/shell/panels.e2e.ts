@@ -537,7 +537,16 @@ journey("the panels and the bars over a page", () => {
   });
 
   test("phone: quick actions open by default, Erga logo hidden for wider title; avatar toggles only account menu; page tap closes cards only", async () => {
-    const allActions = expect.arrayContaining(["btn-full", "btn-settings", "btn-edit", "btn-agent-share", "btn-documents", "me"]);
+    await soon(() => ed.eval<string>('getComputedStyle(document.querySelector(".chrome-top")).opacity')).toBe("0.55");
+    const allActions = expect.arrayContaining([
+      "btn-minimize",
+      "btn-full",
+      "btn-settings",
+      "btn-edit",
+      "btn-agent-share",
+      "btn-documents",
+      "me",
+    ]);
     await soon(async () => (await look()).shown).toEqual(allActions);
     expect((await look()).shown).not.toContain("btn-new");
     await soon(async () => {
@@ -562,7 +571,7 @@ journey("the panels and the bars over a page", () => {
     const sheet = await atRest(page, "#doc-settings");
     await page.mouse.click(390 / 2, sheet.y / 2 + 40);
     await soon(() => ed.eval<boolean>(`!!document.querySelector("#doc-settings:not([hidden])")`)).toBe(false);
-    expect((await look()).shown).toEqual(allActions);
+    await soon(async () => (await look()).shown).toEqual(allActions);
     // Phone agent composer: placeholders stay single-line and unclipped, multi-line typing expands, and the backdrop veils #frame.
     await ed.eval(`window.ergaAgent.show(true, { focus: false })`);
     await soon(() => ed.eval<boolean>(`document.body.classList.contains("agent-open")`)).toBe(true);

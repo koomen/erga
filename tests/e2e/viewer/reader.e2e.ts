@@ -10,6 +10,7 @@ import { newToken } from "../helpers/new-token";
 import { runTool, textOf } from "../helpers/tools";
 import {
   bars,
+  headerJourney,
   docFrame,
   docShows,
   editorUp,
@@ -545,10 +546,9 @@ journey("a reader opens a document with several pages", () => {
     expect(await ed.textOf("h1")).toBe("The blog");
   });
 
-  test("on a phone, quick actions stay open and Erga logo hides; avatar toggles only the account menu; the editor's bar is the same", async () => {
+  test("Minimize stays with one document across reloads. Hover and tap reveal its bars.", async () => {
     const shown = async (mode: "view" | "edit") => Object.keys((await bars(page, mode)).parts);
-    await page.setViewportSize({ width: 390, height: 844 });
-    await page.goto(`${doc.address}/blog`);
+    await headerJourney(page, `${doc.address}/blog`, s);
     await expect.poll(async () => (await styled(page))?.h1).toBe("The blog");
     // Quick actions are open by default, and the Erga logo is hidden so the document title gets full width.
     await expect.poll(() => shown("view")).toEqual(["left", "right", "full", "edit", "agent", "documents", "me"]);

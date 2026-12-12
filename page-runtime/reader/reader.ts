@@ -24,6 +24,7 @@ import { BOTTOM_ROOM, TOP_ROOM, topRoom, type Seat } from "../../shared/browser/
 import { goToPartOnParse, initView, keptView, showView, viewOf, type View } from "./page-view";
 import { followMod, isAppShortcut, isMac } from "../../shared/browser/app-keys";
 import { FIND_HIGHLIGHT_CSS, mountPageFind } from "./page-find";
+import { watchHeader } from "./page-header";
 import { mountPageFiles } from "./page-files";
 import { patchDocumentHtml } from "./viewer-patch";
 import { catchZoomGestures, zoomKey, type ZoomAim, type Zoomed } from "../../shared/browser/zoom";
@@ -586,45 +587,7 @@ export default function reader(C: ReaderConfig): void {
     head.append(s);
   }
   if (EDITS.test(location.search)) load();
-  // The fade: where the page is scrolled to, and the pointer over it, at most once a frame.
-  let scrolled: string | null = null,
-    pointer: { x: number; y: number } | null = null;
-  function report() {
-    // (Out of sight, on its way to its view: the viewer hears where it is once it is there.)
-    if (keeping) return;
-    // (A page's camera moves as a scroll does: whether it zooms itself may have changed with it.)
-    zooms();
-    const at = scrollX + "," + scrollY;
-    if (at !== scrolled) {
-      scrolled = at;
-      tell({ type: "erga-scroll", y: Math.max(0, Math.round(scrollY)), sx: scrollX, sy: scrollY });
-    }
-  }
-  addEventListener("scroll", report, { passive: true });
-  document.addEventListener("scroll", () => zooms(), { passive: true });
-  document.addEventListener(
-    "pointermove",
-    (e) => {
-      if (e.pointerType != "mouse") return;
-      if (!pointer)
-        requestAnimationFrame(() => {
-          tell({ type: "erga-pointer", x: pointer!.x, y: pointer!.y });
-          pointer = null;
-        });
-      pointer = { x: e.clientX, y: e.clientY };
-    },
-    { capture: true, passive: true }
-  );
-  // (On the window, first: the text guard, after this script, keeps a press on the text from the page's handlers.)
-  addEventListener(
-    "pointerdown",
-    (e) => {
-      if (e.pointerType != "mouse") tell({ type: "erga-pointer", x: e.clientX, y: e.clientY, tap: true });
-      // Editing, a press on the page is one anywhere in the viewer: what it has open closes.
-      if (editing()) tell({ type: "erga-press" });
-    },
-    { capture: true, passive: true }
-  );
+  const header = watchHeader(tell, editing, () => keeping, zooms);
   // Links, read as Erga addresses (shared/browser/link-target.ts). To another of the document's pages: in this frame,
   // even when the link names it by its Erga address or says "_top". Out of the document: a new tab, unless the link
   // names its own target; "_self" takes the whole tab for an address of this Erga (another site: a new tab, always). A ⌘-, Ctrl- or Shift-click, or the middle button: a new tab, at
@@ -845,7 +808,7 @@ export default function reader(C: ReaderConfig): void {
         band = c;
         tell({ type: "erga-band", color: c });
       }
-      if (c != null) report();
+      if (c != null) header.report();
       // The page's place in its own address (#3: templates/AGENTS.md), for the tab's address.
       if (location.hash != hash) {
         hash = location.hash;
@@ -952,6 +915,9 @@ export default function reader(C: ReaderConfig): void {
       back.moved();
       if (!view.isConnected) root.append(view);
       aimAt(e.data as ZoomAim);
+    } else if (type == "erga-header" && typeof e.data.minimized == "boolean") {
+      window.__ergaReader!.minimized = e.data.minimized;
+      dispatchEvent(new Event("erga-header"));
     }
     // The viewer's word on comments (page-runtime/room/frame.ts hears it too, once it's loaded): kept for the editor.
     else if (type == "erga-comments") window.__ergaReader!.comments = e.data;
@@ -999,7 +965,8 @@ export default function reader(C: ReaderConfig): void {
     }
     // Viewer module booted after this page started: resend visual, hash, nav and head state.
     else if (type == "erga-sync") {
-      band = seatSaid = zoomsSaid = scrolled = hash = null;
+      band = seatSaid = zoomsSaid = hash = null;
+      header.again();
       // (The seat is said with the room, which is measured only when it may have changed: so it is measured again. Was
       // a bug: a page that fills its window, up before the viewer, was asked and did not say its seat. Its frame stayed
       // under the bars, and they covered its first line.)

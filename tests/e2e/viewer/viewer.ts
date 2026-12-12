@@ -4,6 +4,7 @@
 
 import type { Frame, Page } from "playwright-core";
 import { agentClosed, expect, until, type Server } from "../helpers/fixtures";
+import { clickOn } from "../helpers/press";
 import { idOf, runTool } from "../helpers/tools";
 
 /** Opens `url` in the tab at this size, as someone who keeps the agent pane closed unless `agent`. */
@@ -258,4 +259,75 @@ export async function site(server: Server) {
   });
   if (!w.ok || w.result.refused.length) throw new Error(`the site's pages: ${w.status} ${w.error ?? JSON.stringify(w.result.refused)}`);
   return { dir, address, id, path };
+}
+
+export const barOpacity = (page: Page) =>
+  page.evaluate(() => [...document.querySelectorAll(".erga-bar")].map((b) => getComputedStyle(b).opacity));
+
+/** The same bars, first with a mouse, then on a phone. Each assertion waits for the glass and buttons to arrive. */
+export async function headerJourney(page: Page, url: string, server: Server) {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Animation.enable");
+  await cdp.send("Animation.setPlaybackRate", { playbackRate: 6 });
+  const state = () =>
+    page.evaluate(() => {
+      const opacity = (sel: string) => getComputedStyle(document.querySelector(sel)!).opacity;
+      const min = document.getElementById("btn-minimize")!;
+      const face = document.querySelector<HTMLElement>(".me-slot .avatar.me") ?? document.querySelector<HTMLElement>(".erga-account-btn")!;
+      const at = (el: Element) => {
+        const b = el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2));
+      };
+      return [opacity(".erga-crumbs"), opacity(".quick"), at(min), at(face)];
+    });
+  const closed = ["0", "0", false, true],
+    open = ["1", "1", true, true];
+  await clickOn(page, "#btn-minimize");
+  await expect.poll(state).toEqual(closed);
+  await page.locator("#me .avatar.me").hover();
+  await expect.poll(state).toEqual(open);
+  await page.locator("#btn-full").hover();
+  await page.mouse.move(480, 260);
+  await expect.poll(state).toEqual(closed);
+  await page.locator("#me .avatar.me").hover();
+  await expect.poll(state).toEqual(open);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+  const tap = async (sel: string) => {
+    const b = (await page.locator(sel).boundingBox())!;
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: b.x + b.width / 2, y: b.y + b.height / 2 }] });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  };
+  // A different document opens with its bars. The original keeps its own choice.
+  await page.goto((await server.fixture("long")).address);
+  await docShows(page, "Long notes");
+  await expect.poll(state).toEqual(open);
+  // A faded button must take the very first touch, without any mouse move or avatar tap.
+  await docFrame(page)!.evaluate("scrollTo(0, 480)");
+  await expect.poll(() => barOpacity(page)).toEqual(["0.55", "0.55"]);
+  await tap("#btn-full");
+  await expect.poll(() => page.evaluate(() => !!document.fullscreenElement)).toBe(true);
+  await expect.poll(() => barOpacity(page)).toEqual(["1", "1"]);
+  await page.evaluate(() => document.exitFullscreen());
+  await page.goto(url);
+  await docShows(page, "The blog");
+  await expect.poll(state).toEqual(closed);
+  await tap(".erga-account-btn");
+  await expect.poll(state).toEqual(open);
+  await tap(".erga-account-arrow");
+  await page.locator(".erga-account-menu").waitFor();
+  await tap(".erga-account-btn");
+  await expect.poll(state).toEqual(closed);
+  expect(await page.isVisible(".erga-account-menu")).toBe(false);
+  await tap(".erga-account-btn");
+  await expect.poll(state).toEqual(open);
+  await tap("#frame");
+  await expect.poll(state).toEqual(closed);
+  await tap(".erga-account-btn");
+  await expect.poll(state).toEqual(open);
+  await tap("#btn-minimize");
+  await expect.poll(() => page.getAttribute("#btn-minimize", "aria-label")).toBe("Minimize");
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+  await cdp.send("Animation.setPlaybackRate", { playbackRate: 1 });
+  await cdp.detach();
 }

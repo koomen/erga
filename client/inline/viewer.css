@@ -1,6 +1,5 @@
 /* A document's page (server/pages/viewer.ts) and a published site's controls (server/sites/render.ts): the controls upper
-   right, and the breadcrumbs upper left, in two glass bars (client/inline/bars.css). They never fade as the page scrolls:
-   it goes under their glass. */
+   right, and the breadcrumbs upper left, in two glass bars (client/inline/bars.css). A document's bars fade on scroll and fold into the avatar (viewer/header.ts). */
 
 /* The two bars are one element each, viewing and editing (server/pages/bars.ts): the editor adds nothing of its own to
    the page for them. Trap: never move `#erga-editor` in the page after it is made: its parts start again. */
@@ -193,3 +192,42 @@ html.page-dark .erga-find-btn { color: #9a9aa4; }
   .erga-find-input { flex: 1; width: auto; }
 }
 @media print { .erga-find { display: none !important; } }
+
+/* A document's bars. While folded the right bar's glass moves on its own layer, leaving the real
+   avatar and its menu in place. The quick actions keep their width, so no page or crumb reflows. */
+body[data-header] { --fold: 280ms cubic-bezier(.22,.78,.2,1); --fade: opacity 200ms ease; }
+body.chrome-hidden[data-translucent] { --fade: opacity var(--hide-ms) ease; }
+html body[data-header] .erga-crumbs.erga-bar-l {
+  transform-origin: calc(100vw - max(6px, env(safe-area-inset-left), var(--frame-l, 0px) - 2px) - max(8px, env(safe-area-inset-right), var(--frame-r, 0px) - 2px) - 23px) center;
+  transition: transform var(--fold), var(--fade), left var(--agent-ms, 560ms) cubic-bezier(.45,0,.15,1);
+}
+html body[data-header] .erga-view-buttons.erga-bar-r { transition: var(--fade), right var(--agent-ms, 560ms) cubic-bezier(.45,0,.15,1); }
+body[data-header=revealed] #btn-minimize svg { transform: scaleX(-1); }
+body[data-header] .erga-account-arrow {
+  position: absolute; top: calc(100% + 6px); right: 3px; border-radius: 50%;
+  border: 1px solid color-mix(in srgb, var(--fg) 14%, transparent); color: var(--fg); background: var(--glass-pg); box-shadow: var(--glass-shadow);
+}
+body[data-translucent] .erga-bar [data-tip]::after, body[data-translucent] .erga-bar [data-tip]::before { opacity: 0; }
+body[data-header] .erga-account-arrow::after { display: none; }
+body[data-header]:has(.me-slot [aria-expanded=true]) .erga-account-arrow { display: none; }
+html body:is([data-header=minimized],[data-header=revealed]) .erga-view-buttons.erga-bar-r {
+  background: none; border-color: transparent; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none;
+}
+body[data-header=expanded] .erga-bar-r::before { visibility: hidden; }
+html body[data-header] .erga-bar-r::before {
+  content: ""; position: absolute; inset: 0; height: auto; z-index: -1; pointer-events: none;
+  transform-origin: calc(100% - 23px) center;
+}
+body[data-header] .erga-bar-r .quick { display: flex; align-items: center; gap: 2px; transform-origin: calc(100% + 27px) center; }
+body[data-header] .erga-bar-r::before, body[data-header] .erga-bar-r .quick { transition: transform var(--fold), opacity 210ms ease; }
+html body[data-translucent] :is(.erga-bar-l,.erga-bar-r):not(:has(.save-state[data-at=error])) { opacity: .55; }
+html body[data-header=minimized] .erga-bar-l, body[data-header=minimized] .erga-bar-r::before, body[data-header=minimized] .quick {
+  transform: scale(.04,.45); opacity: 0; pointer-events: none;
+}
+body[data-header=minimized] .erga-bar-r { pointer-events: none; }
+body[data-header=minimized] .me-slot :is(.erga-account-btn,.avatar.me)::before { display:none; }
+body[data-header=minimized] .erga-bar-r > :is(.people,.save-state), body[data-header=minimized] :is(.me-slot .agent-badge,#erga-writer) { visibility: hidden; }
+body[data-header] .me-slot :is(.erga-account-btn,.avatar.me) { pointer-events: auto; }
+@media (prefers-reduced-motion: reduce) {
+  html body[data-header] .erga-crumbs.erga-bar-l, html body[data-header] .erga-view-buttons.erga-bar-r, body[data-header] .erga-bar-r::before, body[data-header] .erga-bar-r .quick { transform: none; transition: opacity 120ms; }
+}

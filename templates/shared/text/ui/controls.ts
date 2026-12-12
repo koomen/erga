@@ -31,6 +31,12 @@ const STYLE = `
 :host { all: initial; }
 ${LOOK}
 ${CARD}
+.fmt, .dock { transition: scale 280ms cubic-bezier(.22,.78,.2,1), opacity 210ms ease; }
+:is(.fmt,.dock)[inert] { scale: .05; opacity: 0; animation: none; pointer-events: none; }
+@media (prefers-reduced-motion: reduce) {
+  :is(.fmt,.dock)[inert] { scale: none; }
+  .fmt,.dock { transition: opacity 120ms; }
+}
 .fmt { padding: 4px; border-radius: 10px; transform: translate(-50%, calc(-100% - 8px)); }
 .fmt.below { transform: translate(-50%, 8px); }
 [hidden] { display: none !important; }
@@ -278,6 +284,18 @@ export function mountControls(
     linkRemove = fmt.querySelector<HTMLButtonElement>("[data-link=remove]")!;
   const coarse = win.matchMedia("(pointer: coarse)"),
     still = win.matchMedia("(prefers-reduced-motion: reduce)");
+  // Keep the selection and the bar's own placement while it folds toward the avatar.
+  function header() {
+    const folded = !!win.__ergaReader?.minimized;
+    for (const el of [fmt, dock]) {
+      if (el.inert == folded) continue;
+      // Scale around the fixed anchor, before the selection bar's translate and the shell's zoom.
+      if (!el.hidden) el.style.transformOrigin = win.innerWidth * o.zoom() - 30 - el.offsetLeft + "px " + (29 - el.offsetTop) + "px";
+      el.inert = folded;
+    }
+  }
+  header();
+  win.addEventListener("erga-header", header);
   let pointerDown = false,
     queued = false,
     morphing = false;
@@ -884,6 +902,7 @@ export function mountControls(
       queue();
     },
     remove() {
+      win.removeEventListener("erga-header", header);
       win.clearTimeout(noteTimer);
       win.clearTimeout(tipTimer);
       for (const [t, type] of watched) t.removeEventListener(type, queue, true);

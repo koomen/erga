@@ -14,6 +14,7 @@ import { mountComment, type Commenter } from "./comment";
 import { mountEditBoot } from "./edit-boot";
 import { mountFind } from "./find";
 import { mountFull } from "./full";
+import { mountHeader } from "./header";
 import { viewerLive } from "./live";
 import { mountNav } from "./nav";
 import { mountTree } from "./tree";
@@ -84,6 +85,7 @@ export function mountViewer(): void {
     if (!window.ergaLayout) window.ergaLayoutEarly?.();
   });
   mountViewerBars();
+  mountHeader();
   mountSelect();
   mountNav(config.iconBase);
   mountLlm(docId);

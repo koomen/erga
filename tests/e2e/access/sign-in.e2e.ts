@@ -646,11 +646,11 @@ journey("a new person signs in, uses the account corner, signs out and signs in"
       ada
     );
     await soon(async () => (await people()).length).toBe(1);
-    // The controls, left to right up to her avatar: full screen, edit, then the editor's own out of it to its right
+    // The controls, left to right up to her avatar: minimize, full screen, edit, then the editor's own out of it to its right
     // (document settings, share), share with an agent, Documents. No new document (+): Pete never used it.
     expect(
       await page.evaluate(() => [...document.querySelectorAll(".chrome-top .icon-btn:not([hidden])")].map((e) => e.id).join(" "))
-    ).toBe("btn-full btn-edit btn-settings btn-share btn-agent-share btn-documents");
+    ).toBe("btn-minimize btn-full btn-edit btn-settings btn-share btn-agent-share btn-documents");
     await page.keyboard.press("Escape");
   });
 

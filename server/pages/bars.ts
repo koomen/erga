@@ -73,8 +73,8 @@ const EDITOR_TITLE = `<button type="button" class="nav-title" id="doc-title" ari
  * here, left of the bar, the save mark between them and the bar, and their own avatar's slot, which the editor fills
  * (client/shell/people.ts).
  */
-const buttonsBar = (actions: string, corner: string, editor = false, save = editor) =>
-  `<div class="erga-view-buttons erga-bar erga-bar-r chrome chrome-top">${editor ? `<div class="people" id="people" aria-label="Who's here"></div>` : ""}${save ? SAVE_MARK : ""}<div class="quick" id="quick"><div class="quick-inner">${actions}</div></div><div class="me-slot">${corner}</div>${editor ? `<div class="me-slot" id="me" aria-label="You"></div>` : ""}</div>`;
+const buttonsBar = (actions: string, corner: string, editor = false, save = editor, arrow = "") =>
+  `<div class="erga-view-buttons erga-bar erga-bar-r chrome chrome-top">${editor ? `<div class="people" id="people" aria-label="Who's here"></div>` : ""}${save ? SAVE_MARK : ""}<div class="quick" id="quick"><div class="quick-inner">${actions}</div></div><div class="me-slot">${corner}</div>${editor ? `<div class="me-slot" id="me" aria-label="You"></div>` : ""}${arrow}</div>`;
 
 /**
  * The save mark, left of the buttons' bar and touching it, outside its glass: a gray circle that turns (saving; three
@@ -133,16 +133,19 @@ export function barsHtml(o: {
     : o.clone
       ? cloneButton(o.clone)
       : "";
-  const actions = `${ZOOM_BUTTON}${o.full ? id(FULL_BUTTON, "btn-full") : ""}${pencil}${editor ? EDIT_GROUP : ""}${id(AGENT_SHARE_BUTTON, "btn-agent-share")}${mine ? id(documentsButton(link("/documents", s)), "btn-documents") : ""}`;
-  return `${s?.agent ? "" : crumbsBar(s, "", steps, editor, o.title == null, sub)}${card}${buttonsBar(actions, o.corner, editor)}${s?.agent ? "" : CRUMBS_FIT}`;
+  const actions = `${ZOOM_BUTTON}${o.full ? MINIMIZE + id(FULL_BUTTON, "btn-full") : ""}${pencil}${editor ? EDIT_GROUP : ""}${id(AGENT_SHARE_BUTTON, "btn-agent-share")}${mine ? id(documentsButton(link("/documents", s)), "btn-documents") : ""}`;
+  return `${s?.agent ? "" : crumbsBar(s, "", steps, editor, o.title == null, sub)}${card}${buttonsBar(actions, o.corner, editor, editor, o.full ? ACCOUNT_ARROW : "")}${s?.agent ? "" : CRUMBS_FIT}`;
 }
 
 /** Clone, at `href` (/new?from=<id>, which asks someone signed out to sign in first): your own copy of the document. */
 const cloneButton = (href: string) =>
   `<a href="${esc(href)}" class="erga-view-button erga-clone-button" draggable="false" aria-label="Clone" data-tip="Clone: your own copy"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8.75" y="8.75" width="10.5" height="10.5" rx="2"/><path d="M15.25 8.75v-2a2 2 0 0 0-2-2h-6.5a2 2 0 0 0-2 2v6.5a2 2 0 0 0 2 2h2"/></svg></a>`;
 
+const MINIMIZE = `<button type="button" id="btn-minimize" class="erga-view-button icon-btn" aria-label="Minimize" data-tip="Minimize"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16M13 5l7 7-7 7"/></svg></button>`;
+const ACCOUNT_ARROW = `<button type="button" class="erga-view-button erga-account-arrow" aria-label="Account menu" aria-haspopup="true" hidden>${CARET}</button>`;
+
 /** The viewer's Full screen button, as the editor's (client/editor.html, #btn-full): the page's frame fills the screen (client/viewer/full.ts), where it can. */
-export const FULL_BUTTON = `<button type="button" class="erga-view-button erga-full-button" aria-label="Full screen" data-tip="Full screen"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h5v5M20 4l-5 5M9 4H4v5M4 4l5 5M15 20h5v-5M20 20l-5-5M9 20H4v-5M4 20l5-5"/></svg></button>`;
+export const FULL_BUTTON = `<button type="button" class="erga-view-button erga-full-button" aria-label="Full screen" data-tip="Full screen"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H5.5A1.5 1.5 0 0 0 4 5.5V9M15 4h3.5A1.5 1.5 0 0 1 20 5.5V9M20 15v3.5a1.5 1.5 0 0 1-1.5 1.5H15M9 20H5.5A1.5 1.5 0 0 1 4 18.5V15"/></svg></button>`;
 
 /**
  * The header of the app's own pages (appPage: Documents, Settings, the admin pages, the start page, sign-in, the error

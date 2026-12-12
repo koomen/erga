@@ -56,6 +56,13 @@ journey("the format bar, the link bar, Markdown and the slash menu", () => {
       b = await ed.charAt("p", 10);
     await ed.drag(a.x, a.y, b.x + 6, b.y);
     await expect.poll(() => styleBar(ed)).toBe(true);
+    // The same selection and its controls survive a trip into the avatar.
+    const opacity = () => bar<string>(ed, 'getComputedStyle(C.getElementById("fmt")).opacity');
+    await clickOn(ed.page, "#btn-minimize");
+    await expect.poll(opacity).toBe("0");
+    await ed.page.locator("#me .avatar.me").hover();
+    await expect.poll(opacity).toBe("1");
+    await clickOn(ed.page, "#btn-minimize");
     await ed.clickIn("erga-controls", "#fmt [data-style=strong]");
     await expect.poll(() => ed.source()).toContain("<p>Hello <strong>brave</strong> world</p>");
     await ed.shows("Hello [brave] world");

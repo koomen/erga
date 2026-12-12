@@ -114,7 +114,7 @@ export function mountQuick(o: {
 function navLeft(nav: HTMLElement): number {
   const slide = nav.getAnimations().find((a) => (a as CSSTransition).transitionProperty == "left");
   const to = parseFloat(String((slide?.effect as KeyframeEffect | undefined)?.getKeyframes().at(-1)?.left));
-  return Number.isFinite(to) ? to : nav.getBoundingClientRect().left;
+  return Number.isFinite(to) ? to : parseFloat(getComputedStyle(nav).left);
 }
 
 /**

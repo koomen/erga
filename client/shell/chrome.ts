@@ -1,5 +1,5 @@
-// The quiet chrome: the controls go out of sight while you type and come back as the pointer moves; the on-screen
-// keyboard; the quick actions on a phone; and the document's settings, behind the gear.
+// Typing fades the controls. The viewer combines this signal with scroll and pointer proximity.
+// Also the on-screen keyboard, the quick actions on a phone and the document's settings behind the gear.
 
 import type { Settings } from "../pages/settings";
 import { importMissed } from "../live/client";
@@ -16,15 +16,19 @@ export function mountChrome(shell: Shell) {
   let anchor: { x: number; y: number; t: number } | null = null;
   let lastKeyAt = 0;
   function hideChrome() {
-    if (chromeHidden || shell.docSettings?.isOpen() || !$("sharing").hidden || !$("naming").hidden || !$("account").hidden) return;
-    chromeHidden = true;
-    anchor = null;
-    document.body.classList.add("chrome-hidden");
+    if (shell.docSettings?.isOpen() || !$("sharing").hidden || !$("naming").hidden || !$("account").hidden) return;
+    if (!chromeHidden) {
+      chromeHidden = true;
+      anchor = null;
+      document.body.classList.add("chrome-hidden");
+    }
+    window.dispatchEvent(new Event("erga-typing"));
   }
   function showChrome() {
     if (!chromeHidden) return;
     chromeHidden = false;
     document.body.classList.remove("chrome-hidden");
+    window.dispatchEvent(new Event("erga-typing"));
   }
   function pointerMoved(e: MouseEvent) {
     if (!chromeHidden) return;

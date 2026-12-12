@@ -80,7 +80,7 @@ export type FromPage =
   | { type: "erga-upload"; files: PageUploadFile[]; point?: { x: number; y: number } }
   | { type: "erga-uploads-ask" }
   | { type: "erga-upload-act"; path: string; action: string }
-  | { type: "erga-pointer"; x: number; y: number; tap: boolean }
+  | { type: "erga-pointer"; x: number; y: number; tap: boolean; toolbar: boolean }
   /** The person in the page: a key, an edit, a focus; or reading it (`read`: a scroll, the wheel, a touch, a press), at most every few seconds. */
   | { type: "erga-activity"; kind: "focus" | "key" | "edit" | "read"; keys?: PageKeys }
   | { type: "erga-context"; path: string; context: PageContext }
@@ -130,6 +130,7 @@ export type ToPage =
   | { type: "erga-upload-remove"; path: string }
   | { type: "erga-leave" }
   | { type: "erga-focus" }
+  | { type: "erga-header"; minimized: boolean }
   | { type: "erga-room"; px: number; inset: unknown }
   | { type: "erga-address"; address: string }
   | { type: "erga-hash"; hash: string }
@@ -375,7 +376,8 @@ export function decodeFromPage(raw: unknown): FromPage | null {
         return { type: "erga-upload-act", path: raw.path.slice(0, 500), action: raw.action.slice(0, 20) };
       return null;
     case "erga-pointer":
-      if (num(raw.x) && num(raw.y)) return { type: "erga-pointer", x: raw.x, y: raw.y, tap: raw.tap === true };
+      if (num(raw.x) && num(raw.y))
+        return { type: "erga-pointer", x: raw.x, y: raw.y, tap: raw.tap === true, toolbar: raw.toolbar === true };
       return null;
     case "erga-activity": {
       if (raw.kind !== "focus" && raw.kind !== "key" && raw.kind !== "edit" && raw.kind !== "read") return null;

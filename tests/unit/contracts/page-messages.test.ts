@@ -108,6 +108,7 @@ test("decodeFromPage: validates editor messages (problem, save, key, pointer, ac
     x: 50,
     y: 80,
     tap: false,
+    toolbar: false,
   });
   expect(decodeFromPage({ type: "erga-pointer", x: Number.POSITIVE_INFINITY, y: 0 })).toBeNull();
 

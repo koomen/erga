@@ -43,6 +43,7 @@ declare global {
       zoomed?: unknown;
       /** The viewer's last word on comments (erga-comments: shown or hidden), for the editor as it loads. */
       comments?: unknown;
+      minimized?: boolean;
       /** The page tools are here: they answer each ask, those that waited for them first. */
       tools?(answer: (ask: ToolAsk) => void): void;
     };
