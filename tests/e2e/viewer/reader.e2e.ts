@@ -22,6 +22,7 @@ import {
   slowSlide,
   site,
   styled,
+  tabOrder,
   viewing,
   where,
   type Box,
@@ -148,7 +149,7 @@ journey("a reader opens a document with several pages", () => {
     const check = await recordSlide(page, "open");
     const slow = await slowSlide(page);
     await clickOn(page, ".erga-edit-button");
-    expect(await slow.hit()).toBe("none");
+    expect(await slow.hit()).toEqual({ pointerEvents: "none", hit: "none" });
     await expect.poll(async () => `${await where(page)} ${await editorUp(page)}`).toBe(`${doc.path}/blog?edit true`);
     ed = editor(page, { address: doc.address, dir: doc.dir, file: join(doc.dir, "blog/index.html") });
     await ed.loaded();
@@ -227,6 +228,7 @@ journey("a reader opens a document with several pages", () => {
     await page.locator("#btn-edit").click();
     await expect.poll(async () => `${await where(page)} ${await viewing(page)}`).toBe(`${doc.path}/blog true`);
     await check();
+    await tabOrder(page, "view");
     await page.setViewportSize(size);
     await expect.poll(() => page.getAttribute(".erga-edit-button", "aria-pressed")).toBe("false");
     expect(await page.evaluate(() => (window as any).__same)).toBe(true);

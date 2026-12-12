@@ -136,10 +136,8 @@ export async function recordSlide(page: Page, direction: "open" | "close") {
     ).toEqual([]);
   };
 }
-/**
- * The opening of the bar at a tenth of its speed (the browser's animations slowed): `hit` waits until it moves, and
- * says which button a press at Share's middle would land on then, as the browser finds it ("none"; "settled": too late).
- */
+/** Slow the opening so we can check both the CSS pointer guard and what a press would hit.
+ * An inert group alone can hide a missing pointer guard from elementFromPoint. */
 export async function slowSlide(page: Page) {
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("Animation.enable");
@@ -150,11 +148,12 @@ export async function slowSlide(page: Page) {
         () =>
           page.evaluate(() => {
             const g = document.getElementById("edit-group")!,
-              r = document.getElementById("btn-share")!.getBoundingClientRect();
+              share = document.getElementById("btn-share")!,
+              r = share.getBoundingClientRect();
             if (!document.body.classList.contains("erga-editor-ready") || g.getBoundingClientRect().width < 40) return null;
             if (g.classList.contains("settled")) return "settled";
             const e = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-            return e?.closest("button, a")?.id || "none";
+            return { pointerEvents: getComputedStyle(share).pointerEvents, hit: e?.closest("button, a")?.id || "none" };
           }),
         20_000,
         "the slide moves"
@@ -165,6 +164,16 @@ export async function slowSlide(page: Page) {
   };
 }
 
+/** Tab skips the hidden edit actions after returning to View. */
+export async function tabOrder(page: Page, mode: "edit" | "view") {
+  const expected = mode == "edit" ? ["btn-edit", "btn-settings", "btn-share", "btn-agent-share"] : ["btn-edit", "btn-agent-share"];
+  await page.locator("#btn-full").focus();
+  for (const id of expected) {
+    await page.keyboard.press("Tab");
+    expect(await page.evaluate(() => document.activeElement!.id)).toBe(id);
+  }
+}
+
 /**
  * Settings and Share, open: left to right after the pencil, which went left by their width; Tab goes in the same order.
  */
@@ -172,11 +181,7 @@ export async function opensRight(page: Page, parts: Record<string, Box>, owner: 
   const { edit: pencil, settings, share, agent } = parts;
   expect([pencil.r + 2, settings.r + 2, share.r + 2], "left to right").toEqual([settings.l, share.l, agent.l]);
   expect(pencil.l).toBe(owner.edit.l - (share.r - settings.l + 2));
-  // The keys go in the same order.
-  await page.locator("#btn-full").focus();
-  const order: string[] = [];
-  for (let i = 0; i < 4; i++) order.push(await page.keyboard.press("Tab").then(() => page.evaluate(() => document.activeElement!.id)));
-  expect(order).toEqual(["btn-edit", "btn-settings", "btn-share", "btn-agent-share"]);
+  await tabOrder(page, "edit");
   // Connect an agent's robot stands where Share's person does: its head, body and plus in the same boxes.
   const off = await page.evaluate(() =>
     ["head", "body", "plus"].map((part) => {
@@ -358,6 +363,16 @@ export async function headerJourney(page: Page, url: string, server: Server) {
   await tap(".erga-account-btn");
   await expect.poll(padding).toBe(full);
   expect(await last()).toBeCloseTo(bottom, 0);
+  // At the top of a long page, revealing the bars must push the first line back down without scrolling.
+  await docFrame(page)!.evaluate("scrollTo(0, 0)");
+  const first = () => docFrame(page)!.evaluate(() => [scrollY, document.querySelector("h1")!.getBoundingClientRect().top]);
+  const [, top] = await first();
+  await tap(".erga-account-btn");
+  await expect.poll(padding).toBe(0);
+  expect(await first()).toEqual([0, top - full]);
+  await tap(".erga-account-btn");
+  await expect.poll(padding).toBe(full);
+  expect(await first()).toEqual([0, top]);
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await page.goto(url);
   await docShows(page, "The blog");
