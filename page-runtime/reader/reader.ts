@@ -1,10 +1,7 @@
-// The script that goes first into a document's page, before the page's own (server/pages/reader.ts, readerPage). It
-// tells the viewer by postMessage what it needs: where the page is scrolled to and where the pointer is (the fade), its
-// background (the band and the canvas around the frame), and which of the document's pages it shows. It follows the
-// viewer's asks (the editor), and sends links that leave the
-// document to the viewer, which opens them. `C`: the viewer's origin, where the document's files are, and the editor's
-// half for whoever may edit.
-//
+// Runs before the document’s own scripts (server/pages/reader.ts). Tells the viewer about scroll, pointer,
+// background, steps and page changes. Handles the viewer’s requests and routes external links through it.
+// C holds the viewer origin, file addresses and, for editors, the editor scripts.
+
 // Trap: an element's load event never comes to the window, though its error event does (the browser stops a load at the
 // document). A listener for an image that loads is on the document.
 //
