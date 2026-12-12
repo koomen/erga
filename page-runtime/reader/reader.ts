@@ -846,7 +846,7 @@ export default function reader(C: ReaderConfig): void {
         tell({ type: "erga-band", color: c });
       }
       if (c != null) report();
-      // The page's place in its own address (#3: agents/document/PROMPT.md, rule 11), for the tab's address.
+      // The page's place in its own address (#3: templates/AGENTS.md), for the tab's address.
       if (location.hash != hash) {
         hash = location.hash;
         tell({ type: "erga-hash", hash, push });

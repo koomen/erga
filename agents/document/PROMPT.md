@@ -1,32 +1,4 @@
-# Writing Erga documents
-
-Rules for an agent creating or editing an Erga document so that people
-can keep editing it by hand in the page editor. A document is a folder of
-files (or, opened from disk, a single file). Pages are its `.html` files:
-`index.html` is the home page, and every other page has its own
-address (`blog/post.html` at `/<owner>/<slug>/blog/post`, `blog/index.html`
-at `/<owner>/<slug>/blog`). Everything else (CSS, JS, images, fonts, data)
-is shared assets, which any page may use. Users see pages; you see files.
-
-## How the editor sees a page
-
-The editor shows the page as it renders, and lets people type straight into
-its text. It decides what is editable by parsing the source, not the
-rendered page:
-
-- A *unit* is an element whose content is text and inline elements only
-  (`a`, `b`, `strong`, `em`, `i`, `code`, `span`, `mark`, `sub`, `sup`, `s`,
-  `u`, `small`, `kbd`, `abbr`, `time`, `br`, ...). Units are what people type
-  into: paragraphs, headings, list items, table cells, captions, blockquote
-  paragraphs, `pre` blocks, and leaf `div`s.
-- An element with block children (`div`, `section`, `article`, `ul`, ...) is
-  a container: the editor walks into it and finds units inside.
-- App logic is never editable: `script`, `style`, `template`, `svg`, `math`,
-  `canvas`, `iframe`, `button`, form controls, media. Inside a unit, these
-  stay working widgets.
-- When the page loads, every unit's rendered text must match its source text
-  exactly. A unit that doesn't match (a script changed it, or its markup is
-  malformed) is locked, and clicking it explains why.
+## Editing a page
 
 A page's text has edits of its own, the ones a user makes in the editor:
 `read` with op `document_api` lists them (type, replace, split, block kinds, styles, links,
@@ -36,112 +8,21 @@ a page's text: they keep the HTML as a user's editing would. Edit the
 source (`edit`, and `edit` op `write`) for what they can't do: layout, styles, scripts,
 attributes, new elements of other kinds.
 
-## Rules
+Offer an edit for each action a page adds, such as moving a card or
+deleting a row. People use the page controls and agents call the same
+edits. See “A page’s own edits” below.
 
-1. **Write well-formed HTML.** Close every element you open, in order, and
-   never leave a stray end tag. The browser silently repairs bad markup, the
-   rendered text no longer lines up with the file, and the paragraph locks.
-   Write explicit `</p>` and `</li>` even where HTML allows leaving them out.
+## Keeping the view
 
-2. **Keep prose in plain, semantic elements.** Use `h1`–`h6`, `p`, `ul`/`ol`/
-   `li`, `blockquote`, `table`, `figure`/`figcaption`, `pre`/`code`, with
-   inline `strong`, `em`, `code` and `a` for styling. Put text directly in a
-   leaf element rather than mixing loose text and blocks in one container:
-   `<div><p>One</p> loose text <p>Two</p></div>` leaves "loose text" uneditable.
+Use `history.replaceState` so changing the view adds no history entry.
+A slide that builds in parts names the part too. For example, `#3.2`
+opens the second part of slide 3 and `#3` opens its first part.
 
-3. **Style with CSS classes, not structure.** Add classes and stylesheets
-   freely; they don't affect editing. Don't wrap words in extra block
-   elements to position them, and don't put text in CSS (`content:` in
-   `::before`/`::after`) that people would expect to edit.
-
-4. **Mark what people shouldn't edit by hand with `data-erga-noedit`.** Put
-   the attribute on any element whose text is generated, computed, or kept
-   in step with something else (a total, a summary of data, a build stamp, a
-   table a script fills in):
-
-   ```html
-   <p>Total: <span data-erga-noedit>42</span> items.</p>
-   <section data-erga-noedit>
-     <h2>Generated summary</h2>
-     <p>Kept in step with data.json.</p>
-   </section>
-   ```
-
-   The element and everything inside it are never editable on the page; the
-   rest of the paragraph still is. Clicking it tells the user to ask the
-   agent. The attribute has no effect on how the page looks or behaves.
-
-   A `contenteditable` element of the page's own is text like any other: the
-   editor saves what people type in it. For a scratch field the page keeps for
-   itself (a note that is not saved, an input a script reads), add the mark:
-   the page's own editing then works as written, and the editor never saves it.
-
-   ```html
-   <div contenteditable data-erga-noedit>Type a test sentence here.</div>
-   ```
-
-5. **Never let scripts rewrite manuscript text.** Text a script changes no
-   longer matches the source, so its unit locks. Give a script its own
-   target: an empty `div` or `span` (empty elements aren't units), an `svg`
-   or `canvas`, or an element marked `data-erga-noedit`. Don't fill an empty
-   `<p>` or heading from a script: those are units even while empty.
-
-6. **Use relative URLs for the document's own files.** Write `style.css`,
-   `images/chart.png`, `./data.json`, never `/style.css`. The editor serves
-   the folder under its own path, and so may a published site. Link pages to
-   each other the same way (`about.html`, `../index.html`, `blog/`): each page
-   renders at its own file's path. Link other documents by their address
-   (`/<owner>/<slug>`).
-
-7. **Keep the page free of errors.** The editor announces script errors and
-   files that fail to load (stylesheets, scripts, images) to whoever is
-   editing. Check with `page` (op `view_page`) that a change leaves none behind.
-
-8. **Give the page an explicit background colour** on `body` or `html`. The
-   editor's floating controls take their colours from it, light or dark.
-
-9. **Leave `data-erga*` alone.** Apart from `data-erga-noedit`, the editor owns
-   every `data-erga` attribute and `erga-` element and class; never write them
-   into a document.
-
-10. **Give a page its own edits.** A page can have its own API: the edits
-    it offers beyond typing (add a card, delete a row, move a node of a
-    tree), in a module of its own files. In the editor, the page's script
-    draws buttons for them, and a click calls one with
-    `window.ergaEditor.call`. Agents call the same edits with `edit` op `call_edit`.
-    Erga runs the module, makes its answer one change, one undo step, and
-    refuses any that would break the page. An edit shows in the same frame
-    as the click or drop, as a typed letter does: the script calls
-    `ergaEditor.call` at once in the event's handler, and never changes the
-    page itself to show the edit. Offer them when you make such a page, or
-    when someone asks to make one editable. See "A page's own edits" below.
-
-11. **Keep a page's place in its address.** A page that shows one part at a
-    time (a slide, a tab, a step) writes the part to its own `location.hash`
-    and opens at the part the hash names. Erga keeps the hash in the tab's
-    address, so a reload, the editor's own reload of the page, and a link
-    all open at that part. It works the same outside Erga. Use
-    `history.replaceState`, so each step adds no entry to the history.
-
-    ```js
-    function show(i) { /* show part i */ history.replaceState(null, "", "#" + (i + 1)); }
-    show(location.hash.slice(1) - 1 || 0);
-    ```
-
-    A slide that builds up in parts names the part too: `#3.2` is the second
-    part of slide 3, and `#3` its first.
-
-    A view that the user moves by hand (a canvas's camera, a map) goes in
-    the address too, once it rests: `#@1280,640,0.5` is the camera at that
-    point and zoom (in a talk, `#3@1280,640,0.5`: stop 3, with the camera
-    there). The page loads again for each change to
-    its script: Erga brings back what the browser holds (the address, each
-    scroll position, `history.state`), and the user sees the old page until
-    the new one shows the same view. A view that only a script's variables
-    hold is lost: with the view in the address, the user stays where they
-    were. The canvas template's camera does it (`/erga/stage.js`); give a
-    page with a camera of its own the same. A change to a linked stylesheet
-    loads nothing again.
+When a camera or map comes to rest, save the point and zoom in the same
+way, as in `#@1280,640,0.5` or `#3@1280,640,0.5` for a talk. See the
+canvas template’s `/erga/stage.js`. Erga restores the address, scroll
+positions and `history.state` across a script reload. Linked stylesheets
+update in place.
 
 ## Presentations (erga/steps)
 
@@ -191,7 +72,6 @@ of a step, for a slide that builds up in parts. A page with a view of all its
 steps gives `overview(on)` (it shows or leaves that view, and answers whether
 it shows: the bar then has a button for it) and `away()` (true while the page
 shows something other than its current step: back then goes to that step).
-Keep the step in the address (rule 11).
 
 A deck from the `slides` template holds one `<section class="slide">` for
 each slide, as children of `<body>`. Each element directly in a slide is a
@@ -371,7 +251,7 @@ that page, and no text there is typed in by Erga: the page's script makes
 each change with the page's own edits and files. A page that has its own
 editor and also wants Erga's text editor in its text (a deck's boxes) says
 `register({ text: true })`. A page that registers nothing has the text
-editor. For a part of a page, use `data-erga-noedit` (rule 4).
+editor. For a part of a page, use `data-erga-noedit`.
 
 A page whose source is a text file beside it (a Typst paper's
 `main.typ`, a table's `data.csv`) edits that file key by key:
@@ -398,7 +278,7 @@ How to write the controls:
   `document.documentElement.hasAttribute("data-erga-editing")` (and again
   on the window's `erga-editing` event), so the source holds only what
   readers see. Put them in elements of their own, never inside a paragraph
-  or heading (rule 5).
+  or heading.
 - After an edit the page may render again, so draw the controls in a
   function you can run more than once, and run it on a `MutationObserver` as
   well as at the start. Handle clicks with one listener on `document`.

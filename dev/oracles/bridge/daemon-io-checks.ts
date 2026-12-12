@@ -13,6 +13,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
+import guide from "../../../templates/AGENTS.md" with { type: "text" };
 import { installedCommand, selfCommand } from "../../../bridge/core/cli.ts";
 import {
   acquireDaemonLock,
@@ -67,6 +68,7 @@ export async function runDaemonIoChecks(): Promise<void> {
     "localCopyNote formats title, url, dir, and LOCAL_COPY_RULES"
   );
 
+  assert(note.split(guide.trim()).length === 2, "open, connect and the mounted agent get the template guide once");
   const sysNoMount = buildSystemPrompt("https://erga.example.com");
   assert(sysNoMount.includes("https://erga.example.com") && sysNoMount.includes("No document is mounted"), "unmounted system prompt");
   const sysMount = buildSystemPrompt("https://erga.example.com", {

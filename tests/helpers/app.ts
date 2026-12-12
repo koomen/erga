@@ -51,9 +51,9 @@ function textFiles(dir: string, under = ""): Record<string, string> {
 let templates: Record<string, Record<string, string>> | null = null;
 const templatesOf = () =>
   (templates ??= Object.fromEntries(
-    readdirSync(TEMPLATES_DIR)
-      .filter((t) => t != "shared")
-      .map((t) => {
+    readdirSync(TEMPLATES_DIR, { withFileTypes: true })
+      .filter((t) => t.isDirectory() && t.name != "shared")
+      .map(({ name: t }) => {
         const { "template.json": _, ...files } = textFiles(join(TEMPLATES_DIR, t));
         return [t, files];
       })

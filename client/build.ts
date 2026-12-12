@@ -137,7 +137,7 @@ export async function inlineCode(): Promise<string> {
   }
   return `// Made by client/build.ts from client/inline/ and templates/: don't edit it, edit those.
 // For server/pages/inline.ts: each script is the text of a function, each style the text of a stylesheet.
-// For server/pages/templates.ts: the templates, in the picker's order.
+// The template picker and the page guide shared by the agent prompt and the MCP manual.
 
 export const SCRIPTS = {
 ${scripts.join("\n")}
@@ -148,6 +148,7 @@ ${styles.join("\n")}
 } as const;
 
 export const TEMPLATES = ${JSON.stringify(templates(), null, 2)};
+export const PAGE_GUIDE = ${JSON.stringify(readFileSync(join(ROOT, "templates/AGENTS.md"), "utf8").trim())};
 `;
 }
 

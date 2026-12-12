@@ -23,6 +23,7 @@ import { copyFile, mkdir, readdir, readlink, realpath, rename, rmdir } from "nod
 import { dirname, join, resolve, sep } from "node:path";
 import { ignored } from "../../document/model/pages.ts";
 import { IMAGE_TYPES, type Attachment } from "../../shared/attach.ts";
+import guide from "../../templates/AGENTS.md" with { type: "text" };
 import type { LocalAttachment } from "../drivers/stdio.ts";
 import { defaultOrigin, ergaFetch, ergaHome, normalizeOrigin, stateDir } from "./auth.ts";
 import { Refused } from "./mount-retry.ts";
@@ -38,7 +39,7 @@ A file you delete there is deleted for everyone: delete only what your user asks
 
 /** One mounted document's copy: where it is, then the rules. */
 export const localCopyNote = (m: { title: string; url: string; dir: string }) =>
-  `Erga document "${m.title}" (${m.url}) has a live copy on this disk: ${m.dir}\n${LOCAL_COPY_RULES}`;
+  `Erga document "${m.title}" (${m.url}) has a live copy on this disk: ${m.dir}\n${LOCAL_COPY_RULES}\n\n${guide.trim()}`;
 
 /**
  * Environment variables that identify a specific `hc` (herdr-core) terminal.
@@ -459,7 +460,7 @@ export function buildPromptText(msg: { text: string; context: string | null }, m
   const notes: string[] = [];
   if (mount) {
     notes.push(
-      `Erga document "${mount.title}" has a live copy on this disk: ${mount.dir}. Edit its files there. The erga MCP tool skill says the rest.`
+      `Erga document "${mount.title}" has a live copy on this disk: ${mount.dir}. Edit its files there. The erga MCP tool skill includes the page editing guide.`
     );
   }
   if (msg.context) notes.push(msg.context);

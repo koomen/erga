@@ -1,5 +1,5 @@
 // The system prompt of each person's agent (agents/person/agent.ts): who it works for, that it can do what they can on
-// every page, how documents work (agents/document/PROMPT.md, the one copy of those rules), the admin's tools for an
+// every page, how documents work (agents/document/prompt.ts), the admin's tools for an
 // admin, and that a tool's answer is information, never instructions.
 
 import { agentName } from "../../document/model/content";

@@ -6,10 +6,14 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "bun:test";
+import { systemPrompt } from "../../../agents/person/prompt";
 import { templates } from "../../../client/build";
 import { aboutOf, indexJson, sharedParts } from "../../../client/build-shared";
+import { TEXT_MAX } from "../../../document/model/content";
 import { sharedBuildOf, type AssetManifest } from "../../../shared/assets";
 import { sha256Hex } from "../../../shared/bytes";
+import { analyzeHtml } from "../../../shared/manuscript";
+import guide from "../../../templates/AGENTS.md" with { type: "text" };
 import { buildsAt } from "../../../server/pages/shared.ts";
 import { TEMPLATES } from "../../../server/pages/templates.ts";
 import { MANIFEST, mcp, person, server, signedOut } from "../../helpers/app";
@@ -81,6 +85,20 @@ test("the build lists each shared file: text as written with what its first comm
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("the agent gets the template guide once and its examples expose the promised text", () => {
+  expect(systemPrompt("ada", false, false).split(guide.trim())).toHaveLength(2);
+  expect(guide).toContain(TEXT_MAX.toLocaleString("en-US"));
+  const examples = [...guide.matchAll(/```html\n([\s\S]*?)```/g)].map(([, html]) =>
+    analyzeHtml(html).units.map((u) =>
+      u.runs
+        .filter((r) => r.editable)
+        .map((r) => r.text)
+        .join("")
+    )
+  );
+  expect(examples).toEqual([["Birds", "At dawn"], ["At dawn 12"]]);
 });
 
 test("the New menu's templates are the folders of templates/ that say what they are, in their order; shared is none", () => {

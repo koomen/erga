@@ -1,13 +1,9 @@
-// What every agent's prompt says of documents (agents/person/prompt.ts): the document's rules (PROMPT.md), what a
-// document is, and how its pages and addresses go together.
-
+// The common page guide comes from templates/AGENTS.md alongside the template list (client/build.ts).
+// The person agent also gets the details of templates and page APIs.
+import { PAGE_GUIDE } from "../../.build/inline-code.ts";
 import documentPrompt from "./PROMPT.md" with { type: "text" };
 
-/**
- * How to write documents the page editor can keep editing by hand
- * (agents/document/PROMPT.md, the one copy of these rules), appended to the system prompt.
- */
-export const DOCUMENT_RULES = documentPrompt.trim();
+export const DOCUMENT_RULES = `${PAGE_GUIDE}\n\n${documentPrompt.trim()}`;
 
 /** What a document is, to an agent: one folder of files (users see pages, agents see files), for an agent's prompt. */
 export const FILES_PROMPT = `A document is a folder of files. Pages are its .html files (index.html is
@@ -27,11 +23,11 @@ the extension: about.html is /<owner>/<slug>/about, blog/post.html is
 /<owner>/<slug>/blog/post, and blog/index.html is /<owner>/<slug>/blog (blog.html, if
 there is one, wins over blog/index.html). Link pages to each other with relative links
 ("post.html", "../about.html", "blog/"): each page renders at its own file's path, so
-relative links and assets resolve as they would on disk, here and anywhere the files go.
+relative links resolve as they would on disk, here and anywhere the files go.
 A link to another document or to Erga itself is its address: /<owner>/<slug> or
 https://<erga host>/<owner>/<slug>. Erga opens it in a new tab (target="_self" opens it
 in this one). Write no target="_top": a page's frame can't use it outside Erga's viewer.
 A ⌘-click (Ctrl-click) or middle click on any link opens it in a new tab, at a page's
-public address. Assets stay relative: never "/style.css".
+public address.
 Styles and scripts the pages share can live in one file they all link to. A page's
 address with ?edit opens it in the editor (/<owner>/<slug>/blog?edit).`;

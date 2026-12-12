@@ -389,7 +389,7 @@ journey("a reader's open page shows an agent's change", () => {
     expect(edited, "no frame with another view, none without the page").toMatchObject({ moved: [], empty: 0 });
     expect(await view(), "the same page: its camera, its pane, its place").toEqual(["translate(140px, 110px)", 420, "#place", true]);
     // Loaded again by the person: Erga brings back what the browser holds (the pane's scroll, the address). The
-    // board's camera is two variables of the page's script: it starts again (agents/document/PROMPT.md, rule 11).
+    // board's camera is two variables of the page's script: it starts again (templates/AGENTS.md).
     await page.reload();
     await expect.poll(view).toEqual(["", 420, "#place", false]);
   });

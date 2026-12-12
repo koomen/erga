@@ -24,7 +24,7 @@ export type Typing = { from: number; to: number; shown: number; author: TypingAg
 
 /**
  * A part the page edits itself: `contenteditable` (not "false") in a part marked `data-erga-noedit`. The browser edits
- * it as the page wrote it, and the editor never saves it (agents/document/PROMPT.md, rule 4). Without the mark, the
+ * it as the page wrote it, and the editor never saves it (templates/AGENTS.md). Without the mark, the
  * page's own editable box is text like any other, and the editor saves it.
  */
 export const pageOwnBox = (el: Element): boolean =>

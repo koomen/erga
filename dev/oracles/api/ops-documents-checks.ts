@@ -4,6 +4,7 @@ import { ADMIN_OFF, ANYONE, modelOff } from "../../../server/directory/index.ts"
 import { accessOf, addFile, DOCUMENT_OPERATIONS, guideFor, viewersOf } from "../../../server/operations/documents.ts";
 import { OperationError, runOperation, type Caller, type Operation } from "../../../server/operations/operation.ts";
 import { DEFAULT_PAGE_LLM_MODEL, MODELS } from "../../../shared/models.ts";
+import guide from "../../../templates/AGENTS.md" with { type: "text" };
 import { ROOT, server } from "../../../tests/helpers/app.ts";
 import { disposeServer } from "./fixtures.ts";
 
@@ -54,6 +55,7 @@ export async function runDocumentsGuideWhoamiListChecks(): Promise<void> {
         gAdmin.includes("curl -fsSL"),
       "guideFor admin unlocked"
     );
+    assert(gAdmin.split(guide.trim()).length === 2, "the manual includes the template guide once");
     assert(!gAdmin.includes("no admin power") && !gAdmin.includes("one document only"), "guideFor admin omits locked/onlyDoc");
 
     const gNoOrigin = await guideFor({
