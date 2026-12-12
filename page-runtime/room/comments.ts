@@ -33,6 +33,7 @@ import {
   type Effect,
   type Thread,
 } from "./comments-state";
+import { messageHTML } from "../../shared/browser/mentions";
 import { KEPT, LOOK } from "../../shared/browser/look";
 import type { Shows } from "../../shared/browser/zoom";
 import { ms } from "../../shared/browser/timescale";
@@ -108,6 +109,7 @@ ${LOOK}
 .t { color: var(--soft); font-size: 12px; }
 .sp { flex: 1; }
 .msg { margin: 4px 0 10px 30px; font-size: 13.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.mention { background: color-mix(in srgb, var(--caret) 14%, transparent); color: var(--link); border-radius: 5px; padding: 1px 4px; }
 .dim .msg:last-child { margin-bottom: 0; }
 /* Sent, not answered yet. */
 .msg.pending { color: var(--soft); }
@@ -685,7 +687,7 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
   /** The text a card sent, as it shows until the server answers. */
   const pendingHTML = (card: string, who: boolean) =>
     card in state.sending
-      ? (who ? whoHTML(o.me, undefined, "sending…", false) : "") + `<p class="msg pending">${esc(state.sending[card])}</p>`
+      ? (who ? whoHTML(o.me, undefined, "sending…", false) : "") + `<p class="msg pending">${messageHTML(state.sending[card])}</p>`
       : "";
   /** One comment: as it is, with ✎ on one's own (not an agent's); its edit's box; or its edit on its way, pending. */
   function commentHTML(c: Comment, first: boolean, on: boolean) {
@@ -695,9 +697,9 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
           ...(c.edited_at ? { edited: c.edited_at } : {}),
           ...(edit && c.by == o.me && !c.via ? { edit: c.id } : {}),
         });
-    if (key in state.sending) return who(false) + `<p class="msg pending">${esc(state.sending[key])}</p>`;
+    if (key in state.sending) return who(false) + `<p class="msg pending">${messageHTML(state.sending[key])}</p>`;
     if (state.editing?.comment == c.id) return who(false) + slotHTML(key, true);
-    return who(true) + `<p class="msg">${esc(c.text)}</p>`;
+    return who(true) + `<p class="msg">${messageHTML(c.text)}</p>`;
   }
   /** The person's agent, asked in this thread with @erga: at work, or why it didn't start. */
   const agentHTML = (t: Thread) => {

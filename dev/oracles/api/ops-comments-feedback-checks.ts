@@ -2,7 +2,7 @@
 
 import { COMMENT_ACTIONS } from "../../../contracts/tools/index.ts";
 import type { Comment, CommentAnswer, CommentCall, Thread } from "../../../document/api/comments.ts";
-import { ANYONE, FEEDBACK_MAX, type FeedbackRow } from "../../../server/directory/index.ts";
+import { ANYONE, FEEDBACK_MAX, LINK, type FeedbackRow } from "../../../server/directory/index.ts";
 import { agentTask, asksAgent, COMMENT_OPERATIONS } from "../../../server/operations/comments.ts";
 import { FEEDBACK_OPERATIONS, pageOf as feedbackPageOf, WITH_CONTEXT } from "../../../server/operations/feedback.ts";
 import { OperationError, runOperation, type Caller, type Operation } from "../../../server/operations/operation.ts";
@@ -41,6 +41,49 @@ function makeThread(comments: Comment[], quote = ""): Thread {
     created_by: "ada",
     comments,
   };
+}
+
+export async function runMentionChecks(): Promise<void> {
+  const s = server();
+  const { dir } = s;
+  try {
+    const owner = { login: "zoe" };
+    const { doc } = await dir.add({ id: "doc12345", owner: owner.login, title: "Trip", slug: "trip", created: 1 });
+    for (const login of ["zoe", "ada", "bob", "cy", "dan", "eli"]) await dir.users.signedIn(login, login, { create: true });
+    await dir.share(owner, doc.id, "ada", "editor");
+    await dir.share(owner, doc.id, "bob", "commenter");
+    await dir.share(owner, doc.id, "cy", "viewer");
+    await dir.share(owner, doc.id, "pending@example.com", "editor");
+    await dir.share(owner, doc.id, LINK, "editor");
+    // The account check must never receive a pending address or a collective grant, even if it would reject it.
+    const allowed = dir.users.allowed.bind(dir.users);
+    dir.users.allowed = (login) => {
+      assert(![LINK, ANYONE, "pending@example.com"].includes(login), "looked up a non-account: " + login);
+      return allowed(login);
+    };
+    const read = (login: string, onlyDoc?: string) =>
+      runOperation(findOp(COMMENT_OPERATIONS, "mention_people"), { document: doc.id }, { dir, who: { login, onlyDoc } });
+    const check = async (login: string, editors: string[]) => {
+      const actual = await read(login);
+      const expected = [{ login: "zoe", role: "owner" }, ...editors.map((login) => ({ login, role: "editor" }))];
+      assert(JSON.stringify(actual) === JSON.stringify({ people: expected }), "unexpected mention list: " + JSON.stringify(actual));
+    };
+    for (const login of ["zoe", "ada", "bob"]) await check(login, ["ada"]);
+    for (const denied of [() => read("cy"), () => read("dan"), () => read("zoe", "doc99999")]) {
+      const r = await safe(denied);
+      assert(!r.ok && r.status === 403, "mention lookup without comment access");
+    }
+    await dir.share(owner, doc.id, ANYONE, "editor");
+    await check("dan", ["ada"]);
+    await dir.share(owner, doc.id, "ada", "viewer");
+    await check("bob", []);
+    await dir.share(owner, doc.id, "eli", "editor");
+    await check("bob", ["eli"]);
+    await dir.users.unlist({ login: "tester", admin: true }, "eli");
+    await check("bob", []);
+  } finally {
+    await disposeServer(s);
+  }
 }
 
 export async function runCommentsDeepChecks(): Promise<void> {

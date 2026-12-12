@@ -14,7 +14,8 @@
 // comes with their session: their @erga runs at once, and the answer says so (`agent`: working, or why not).
 // A document's page never writes comments directly: it uses the shell's narrow bridge (list, resolve, reopen only).
 
-import type { DocRow } from "../directory/index.ts";
+import * as Effect from "effect/Effect";
+import { LOGIN, type DocRow } from "../directory/index.ts";
 import type { Anchor, Comment, CommentAnswer, CommentCall, Thread } from "../../document/api/comments.ts";
 import { addressOf } from "../../document/model/names.ts";
 import type { AgentNote } from "../../shared/attribution.ts";
@@ -106,6 +107,19 @@ function anchorOf(a: unknown): Anchor | null {
 }
 
 export const COMMENT_OPERATIONS: Operation[] = [
+  {
+    ...COMMENT_TOOL_SPECS.mention_people,
+    run: async (args, caller) => {
+      const doc = await findDocument(caller, args.document, "comment");
+      const grants = await caller.dir.permissions(doc.id);
+      // Only accounts with their own grant. Never expand link or everyone grants, or expose pending email addresses.
+      const named = grants.filter((p) => (p.role == "owner" || p.role == "editor") && LOGIN.test(p.login));
+      const editors = await Effect.runPromise(
+        Effect.filter(named, (p) => Effect.promise(() => caller.dir.users.allowed(p.login)), { concurrency: 6 })
+      );
+      return { people: editors.map(({ login, role }) => ({ login, role })) };
+    },
+  },
   {
     ...COMMENT_TOOL_SPECS.comments,
     run: async (args, caller) => {

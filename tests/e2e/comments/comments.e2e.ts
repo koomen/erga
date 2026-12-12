@@ -60,6 +60,13 @@ journey("comments in the editor", () => {
     // The box is the window's, not the page's (the page's scripts can't reach it), in the card's place for it.
     await boxFocused(ed, "Comment");
     expect(await ed.comments<number>(`C.querySelectorAll("textarea").length`)).toBe(0);
+    await ed.type("@");
+    await ed.press("Enter");
+    expect((await theBox(ed))!.value).toBe("@agent ");
+    await ed.type("@");
+    await ed.press("Escape");
+    expect((await theBox(ed))!.value).toBe("@agent @");
+    await ed.press("ControlOrMeta+a");
     await ed.type("Or five?");
     const one = (await theBox(ed))!;
     expect(one.value).toBe("Or five?");
@@ -321,9 +328,13 @@ journey("comments in the editor", () => {
     await ed.clickIn("erga-controls", "[data-act=comment]");
     await boxFocused(ed, "Comment");
     expect((await theBox(ed))!.rect).toEqual(await slotOnScreen(ed));
+    await ed.type("@");
+    await tab.page.locator("erga-comment-box [role=option]").filter({ hasText: "tester" }).click();
+    await boxFocused(ed, "Comment");
+    expect((await theBox(ed))!.value).toBe("@[tester] ");
     await ed.type("Or five?");
     await ed.press("Enter");
-    await expect.poll(() => cards(ed)).toEqual(["T tester now Or five?"]);
+    await expect.poll(() => cards(ed)).toEqual(["T tester now @tester Or five?"]);
     // The sheet: the window's width, at its bottom.
     const sheet = () =>
       ed.comments<number[]>(
@@ -349,7 +360,7 @@ journey("comments in the editor", () => {
     `);
     const word = await ed.charAt("p", 37);
     await ed.click(word.x, word.y);
-    await expect.poll(() => cards(ed)).toEqual(["T tester now Or five?"]);
+    await expect.poll(() => cards(ed)).toEqual(["T tester now @tester Or five?"]);
     expect(await sheet()).toEqual([0, 0, 0]);
   });
 
@@ -369,7 +380,11 @@ journey("comments in the editor", () => {
     const word = await ed.charAt("p", TEXT.indexOf("Lisbon") + 2);
     await ed.click(word.x, word.y);
     await clickBox(ed, "Reply");
-    await page.keyboard.insertText(asked);
+    await ed.type("@");
+    await ed.press("ArrowDown");
+    await ed.press("Tab");
+    expect((await theBox(ed))!.value).toBe("@erga ");
+    await page.keyboard.insertText(asked.slice("@erga ".length));
     await ed.press("Enter");
     const card = async () => (await cards(ed))?.find((c) => c.includes("June, then.")) ?? "";
     // The box went with the person's session: the agent starts at once, and the thread says so.
@@ -573,6 +588,9 @@ journey("comments in the viewer", () => {
   test("a commenter sees the owner's comment, selects text, presses Comment, and sends a comment", async ({ tab }) => {
     const page = tab.page;
     expect((await runTool(s.root, "share_document", { document: id, login: ada, role: "commenter" })).error).toBeUndefined();
+    const editorLogin = unique("maya");
+    expect((await runTool(s.root, "whoami", {}, { user: editorLogin })).ok).toBe(true);
+    expect((await runTool(s.root, "share_document", { document: id, login: editorLogin, role: "editor" })).ok).toBe(true);
     await page.reload();
     ed = editor(page, { address, dir: "", file: "" });
     await until(() => ed.frame<boolean>("!!window.ergaFrame?.page"), 10_000, "the comments are up");
@@ -605,15 +623,22 @@ journey("comments in the viewer", () => {
     // The Comment button shows at the selection; a click opens the box, and Enter sends.
     await ed.clickIn("erga-comments", "#cbtn");
     await boxFocused(ed, "Comment");
+    await page.keyboard.type("@");
+    const choices = page.locator("erga-comment-box [role=option]");
+    await expect.poll(() => choices.allTextContents()).toEqual(["@agentAgent", "@ergaAgent", "@testerOwner", "@" + editorLogin + "Editor"]);
+    await page.keyboard.type("ma");
+    await expect.poll(() => choices.count()).toBe(1);
+    await page.keyboard.press("Enter");
     await page.keyboard.type("June is cheaper?");
     await page.keyboard.press("Enter");
     await until(async () => (await cards(ed))?.some((c) => c.includes("June is cheaper?")), 5000, "her comment shows");
+    expect(await ed.comments<string>('C.querySelector(".mention").innerText')).toBe("@" + editorLogin);
     // (The card shows before the server has the comment: the server's list is read until it has it.)
     await expect
       .poll(async () => (await threadsOf(s.root, id)).map((t) => [t.quote, t.comments[0].by, t.comments[0].text]).sort())
       .toEqual(
         [
-          ["Lisbon in May", ada, "June is cheaper?"],
+          ["Lisbon in May", ada, `@[${editorLogin}] June is cheaper?`],
           ["Trip", "tester", "A better title?"],
         ].sort()
       );

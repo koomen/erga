@@ -160,6 +160,7 @@ this one, and nothing ${owner} said in another.
   call it again unless they ask.
 
 Comments: a document's threads, each on a page (and on some of its text), beside the text.
+- read op mention_people lists the owner and named editors. @[login] in a comment names a person, even @[agent].
 - read op comments lists the open threads, each with its comments, who wrote each, and how
   ("via their agent"); all: true adds the resolved and hidden ones.
 - edit op comment: add (a new thread on a page; quote: the words it's on, exactly as in

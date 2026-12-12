@@ -158,7 +158,7 @@ export async function checkAgentsToolsBoundaries(): Promise<void> {
   check(
     !skillKind.description.includes("Ops:") &&
       readClosed.description ===
-        "Reads a document: a file, its files, a search, its versions, its comments. Ops: read, ls, grep, versions, document_api, comments." &&
+        "Reads a document: a file, its files, a search, its versions, its comments. Ops: read, ls, grep, versions, document_api, comments, mention_people." &&
       readClosed.loose === true,
     "single-op kind omits Ops:, multi-op kind appends exact Ops list, and Kind sets loose:true"
   );

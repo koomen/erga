@@ -37,6 +37,15 @@ export const ThreadSchema = Schema.Struct({
 export const AgentNoteSchema = Schema.Union([Schema.Struct({ working: Schema.Literal(true) }), Schema.Struct({ reason: Schema.String })]);
 
 export const COMMENT_TOOL_SPECS = {
+  mention_people: {
+    name: "mention_people",
+    label: "Find editors",
+    activity: "finding editors",
+    ui: "Comment or reply: type @",
+    description: "Lists the owner and named editors to mention as @[login] in comments.",
+    parameters: Schema.Struct({ document: DOCUMENT }),
+    result: Schema.Struct({ people: Schema.Array(Schema.Struct({ login: Schema.String, role: Schema.Literals(["owner", "editor"]) })) }),
+  },
   comments: {
     name: "comments",
     label: "Read comments",

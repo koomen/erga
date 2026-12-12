@@ -10,8 +10,10 @@
 // the page itself could have sent it.
 
 import { decodeFromPage } from "../../contracts/page/messages";
+import { messageHTML } from "../../shared/browser/mentions";
 import { LOOK } from "../../shared/browser/look";
 import { initial, step, type Ask, type BoxEvent, type Effect } from "./comment-box-state";
+import * as mentions from "./mention-state";
 import { runTool } from "./tools";
 
 /** Where the page's card has its place for the box: px of the page's window. */
@@ -26,18 +28,31 @@ const STYLE = `
 ${LOOK}
 .reply { position: absolute; display: flex; align-items: flex-end; gap: 6px; box-sizing: border-box; pointer-events: auto; background: var(--bg);
   border: 1px solid var(--rule); border-radius: 9px; padding: 5px 5px 5px 10px; }
+.menu { position: absolute; left: -1px; right: -1px; box-sizing: border-box; padding: 4px; overflow-y: auto; overscroll-behavior: contain;
+  background: var(--bg); border: 1px solid var(--panel-border); border-radius: 9px; box-shadow: var(--shadow); }
+.menu [role=option] { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 9px; min-height: 36px;
+  cursor: pointer; border-radius: 6px; user-select: none; line-height: 18px; overflow-wrap: anywhere; }
+.menu [aria-selected=true] { background: color-mix(in srgb, var(--caret) 14%, transparent); color: var(--link); }
+.menu [role=option]:hover { color: var(--link); }
+.menu small { color: var(--soft); font-size: 12px; flex: none; }
+@media (pointer: coarse) { .menu [role=option] { min-height: 44px; } }
 .reply[hidden] { display: none; }
 .reply:focus-within { border-color: var(--caret); }
 .reply.busy { opacity: 0.6; }
-textarea { flex: 1; min-width: 0; border: 0; outline: none; resize: none; background: transparent; color: var(--fg); font: 13px/18px var(--font);
+.draft { position: relative; flex: 1; min-width: 0; }
+textarea, .marks { display: block; width: 100%; border: 0; outline: none; resize: none; background: transparent; color: var(--fg); font: 13px/18px var(--font);
   box-sizing: border-box; padding: 3px 0; margin: 0; height: 24px; max-height: 160px; }
+.marks { position: absolute; inset: 0; height: 100%; overflow: hidden; pointer-events: none; color: transparent;
+  white-space: pre-wrap; overflow-wrap: break-word; }
+.marks .mention { background: color-mix(in srgb, var(--caret) 18%, transparent); border-radius: 5px; }
+textarea { position: relative; }
 textarea::placeholder { color: var(--chrome); }
 button { border: 0; padding: 0; font: inherit; cursor: pointer; display: grid; place-items: center; flex: none; }
 button:focus-visible { outline: 2px solid var(--caret); outline-offset: 1px; }
 .go { width: 24px; height: 24px; border-radius: 6px; background: var(--rule); color: var(--soft); }
 .reply.has .go { background: var(--caret); color: #fff; }
 svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-@media (pointer: coarse) { textarea { font-size: 16px; line-height: 22px; padding: 1px 0; } }
+@media (pointer: coarse) { textarea, .marks { font-size: 16px; line-height: 22px; padding: 1px 0; } }
 `;
 
 const LABEL = { add: "Comment", reply: "Reply", edit: "Edit your comment" } as const;
@@ -71,19 +86,81 @@ function askOf(m: Record<string, unknown>): { ask: Ask | null; place: Place | nu
 export function mountCommentBox(doc: string, page: () => string, on: () => boolean = () => true) {
   const host = document.createElement("erga-comment-box");
   const root = host.attachShadow({ mode: "open" });
-  root.innerHTML = `<style>${STYLE}</style><div class="c" id="c"><div class="reply" id="box" hidden><textarea rows="1" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore></textarea><button type="button" class="go" aria-label="Send (Enter)" title="Send  Enter"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V6M6.5 11.5 12 6l5.5 5.5"/></svg></button></div></div>`;
+  root.innerHTML = `<style>${STYLE}</style><div class="c" id="c"><div class="reply" id="box" hidden>
+    <div class="draft">
+      <div class="marks" aria-hidden="true"></div>
+      <textarea rows="1" aria-autocomplete="list" aria-controls="mentions" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore></textarea>
+    </div>
+    <button type="button" class="go" aria-label="Send (Enter)" title="Send  Enter"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V6M6.5 11.5 12 6l5.5 5.5"/></svg></button>
+    <div class="menu" role="listbox" aria-label="Mentions" id="mentions" hidden></div>
+  </div></div>`;
   const look = root.getElementById("c")!,
     box = root.getElementById("box")!,
+    menu = root.getElementById("mentions")!,
+    marks = box.querySelector<HTMLElement>(".marks")!,
     area = box.querySelector("textarea")!;
+
+  // Only the backgrounds show through the textarea. The native control keeps the caret, selection and spelling.
+  area.addEventListener("scroll", () => {
+    marks.scrollTop = area.scrollTop;
+  });
 
   let state = initial;
   let place: Place | null = null;
   /** The height last told to the page. */
   let told = 0;
 
+  let list = mentions.initial;
+
+  function suggest(event: mentions.Event) {
+    const { state: next, effect } = mentions.step(list, event);
+    if (next === list) return;
+    list = next;
+    const options = list.kind == "open" ? list.options : [];
+    menu.hidden = !options.length;
+    // Append the people when they arrive. Keep an agent row under a finger that's already tapping it.
+    if (event.type != "move" && event.type != "loaded") menu.replaceChildren();
+    for (let i = menu.children.length; i < options.length; i++) {
+      const { login, role } = options[i];
+      const row = document.createElement("div"),
+        label = document.createElement("small");
+      row.id = "mention-" + i;
+      row.setAttribute("role", "option");
+      label.textContent = { agent: "Agent", owner: "Owner", editor: "Editor" }[role];
+      row.append("@" + login, label);
+      row.onclick = () => suggest({ type: "pick", index: i });
+      menu.append(row);
+    }
+    const selected = list.kind == "open" ? (menu.children[list.index] as HTMLElement) : null;
+    if (selected) {
+      for (const row of menu.children) row.setAttribute("aria-selected", String(row == selected));
+      area.setAttribute("aria-activedescendant", selected.id);
+      const y = selected.offsetTop;
+      if (y < menu.scrollTop) menu.scrollTop = y;
+      else if (y + selected.offsetHeight > menu.scrollTop + menu.clientHeight)
+        menu.scrollTop = y + selected.offsetHeight - menu.clientHeight;
+    } else area.removeAttribute("aria-activedescendant");
+    if (effect?.do == "read") {
+      runTool("mention_people", { document: doc }).then(
+        (r) => suggest({ type: "loaded", request: effect.request, people: r.people }),
+        () => suggest({ type: "loaded", request: effect.request, people: [] })
+      );
+    } else if (effect?.do == "insert") {
+      const space = /[\s.,!?;:)]/.test(area.value.charAt(effect.end)) ? "" : " ";
+      area.setRangeText(effect.text + space, effect.start, effect.end, "end");
+      area.focus();
+      grow();
+    }
+  }
+
+  function closeList() {
+    if (list.kind == "open") suggest({ type: "close" });
+  }
+
   function send(e: BoxEvent) {
     const next = step(state, e);
     state = next.state;
+    if (!state.ask || state.busy.includes(state.ask.card)) closeList();
     // (Shown before its effects: a box out of sight takes no focus, and has no height.)
     box.hidden = !state.ask || !place;
     for (const f of next.effects) run(f);
@@ -94,6 +171,7 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
 
   function run(f: Effect) {
     if (f.do == "fill") {
+      closeList();
       area.value = f.text;
       grow();
     } else if (f.do == "focus") {
@@ -137,6 +215,8 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
   function grow() {
     area.style.height = "";
     area.style.height = Math.min(160, area.scrollHeight) + "px";
+    marks.innerHTML = area.value.includes("@") ? messageHTML(area.value, true) + "\n" : "";
+    marks.scrollTop = area.scrollTop;
     box.classList.toggle("has", !!area.value.trim());
   }
 
@@ -172,7 +252,17 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
     // Only over the frame's place: never over the window's bars, the agent's panel, or a page that is hidden.
     host.style.clipPath = `inset(${v.top}px ${innerWidth - v.right}px ${innerHeight - v.bottom}px ${v.left}px)`;
     host.style.visibility = ergaFrames.frame.checkVisibility({ visibilityProperty: true }) ? "" : "hidden";
+    if (marks.hasChildNodes()) marks.style.width = area.clientWidth + "px";
     const h = box.offsetHeight;
+    if (!menu.hidden) {
+      // The comment sheet on a phone sits just above the keyboard. Open into the larger visible space.
+      const vv = window.visualViewport;
+      const above = top - Math.max(v.top, vv?.offsetTop ?? 0) - 5;
+      const below = Math.min(v.bottom, vv ? vv.offsetTop + vv.height : innerHeight) - top - h - 5;
+      menu.style.top = below >= above ? "calc(100% + 5px)" : "";
+      menu.style.bottom = below < above ? "calc(100% + 5px)" : "";
+      menu.style.maxHeight = Math.max(0, Math.min(230, Math.max(above, below))) + "px";
+    }
     if (h != told) {
       told = h;
       tell({ type: "erga-comment-height", card: ask.card, height: h });
@@ -238,6 +328,23 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
     const k = e as KeyboardEvent;
     k.stopPropagation();
     if (k.isComposing) return;
+    if (list.kind == "open" && (list.options.length || !list.people) && !k.shiftKey && !k.ctrlKey && !k.metaKey && !k.altKey) {
+      if (k.key == "Escape") {
+        k.preventDefault();
+        closeList();
+        return;
+      }
+      if (!menu.hidden && (k.key == "ArrowDown" || k.key == "ArrowUp")) {
+        k.preventDefault();
+        suggest({ type: "move", by: k.key == "ArrowDown" ? 1 : -1 });
+        return;
+      }
+      if (k.key == "Tab" || k.key == "Enter") {
+        k.preventDefault();
+        suggest({ type: "pick", index: list.index });
+        return;
+      }
+    }
     if (k.key == "Enter" && !k.shiftKey) {
       k.preventDefault();
       send({ type: "send", text: area.value });
@@ -246,7 +353,15 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
       send({ type: "cancel" });
     }
   });
-  area.addEventListener("input", () => grow());
+  area.addEventListener("input", (e) => {
+    grow();
+    if ((e as InputEvent).isComposing || area.selectionStart != area.selectionEnd) closeList();
+    else suggest({ type: "input", text: area.value, end: area.selectionStart });
+  });
+  area.addEventListener("blur", closeList);
+  area.addEventListener("selectionchange", () => {
+    if (list.kind == "open" && (area.selectionStart != list.end || area.selectionEnd != list.end)) closeList();
+  });
   box.querySelector("button")!.addEventListener("click", () => send({ type: "send", text: area.value }));
   box.addEventListener("mousedown", (e) => {
     if (e.target != area) e.preventDefault();

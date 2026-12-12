@@ -13,7 +13,7 @@ import { defineOracle, differs, type OracleTarget, pass, violation } from "../in
 import { disposeServer } from "./fixtures.ts";
 import { runAdminSetSettingAndUsernamesChecks, runAdminSettingsDeepChecks } from "./ops-admin-checks.ts";
 import { runAdminMemoryCheck, runAdminSignInPeopleAccessChecks, runAdminSsoRuleChecks } from "./ops-admin-people-checks.ts";
-import { runCommentsDeepChecks, runFeedbackDeepChecks } from "./ops-comments-feedback-checks.ts";
+import { runCommentsDeepChecks, runFeedbackDeepChecks, runMentionChecks } from "./ops-comments-feedback-checks.ts";
 import { runDeploysDeepChecks, runPublishingDeepChecks, withFastPublishClock } from "./ops-deploys-pub-checks.ts";
 
 const op = (name: string) => OPERATIONS.find((o) => o.name === name)!;
@@ -637,22 +637,23 @@ defineOracle({
   determinism: false,
 });
 
-defineOracle<"comments-deep" | "feedback-deep">({
+defineOracle<"mentions" | "comments-deep" | "feedback-deep">({
   id: "api.ops-comments-feedback-deep-laws",
   owns: ["server/operations/comments.ts", "server/operations/feedback.ts"],
   law: {
     id: "ops-comments-feedback-deep",
     statement:
-      "Comments enforce own-thread resolve/reopen for non-editors, anchor/quote precedence, exact 10k length, and @erga agentPrompt dispatch (never on via or edit); feedback enforces auth 401, context toggle, page precedence, and answerOf formatting.",
+      "Only callers who can comment may see mention choices, limited to the owner and named editors with server access. Comments enforce own-thread resolve/reopen for non-editors, anchor/quote precedence, exact 10k length, and @erga agentPrompt dispatch (never on via or edit); feedback enforces auth 401, context toggle, page precedence, and answerOf formatting.",
     authority: "server/operations/comments.ts; server/operations/feedback.ts",
   },
   histories: {
     enumerated: [
+      { name: "mentions", history: "mentions" },
       { name: "comments-deep", history: "comments-deep" },
       { name: "feedback-deep", history: "feedback-deep" },
     ],
   },
-  states: ["comments-deep", "feedback-deep"],
+  states: ["mentions", "comments-deep", "feedback-deep"],
   model: () => ({ ok: true as const }),
   reached: (c) => new Set([c]),
   targets: [
@@ -660,7 +661,8 @@ defineOracle<"comments-deep" | "feedback-deep">({
       name: "real",
       kind: "real",
       async drive(c, observe) {
-        if (c === "comments-deep") await runCommentsDeepChecks();
+        if (c === "mentions") await runMentionChecks();
+        else if (c === "comments-deep") await runCommentsDeepChecks();
         else await runFeedbackDeepChecks();
         observe("res", { ok: true as const });
       },

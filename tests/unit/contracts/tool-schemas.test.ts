@@ -60,7 +60,9 @@ test("GET /api/tools and MCP's tools/list: the few agents' tools, each loaded at
   };
   expect(mcp.result.tools.map((t) => t.name)).toEqual(KINDS.map((k) => k.name));
   // The read tool's first line names its ops, for an MCP app that shows only that line.
-  expect(mcp.result.tools.find((t) => t.name == "read")!.description).toMatch(/Ops: read, ls, grep, versions, document_api, comments\.$/);
+  expect(mcp.result.tools.find((t) => t.name == "read")!.description).toMatch(
+    /Ops: read, ls, grep, versions, document_api, comments, mention_people\.$/
+  );
   expect(notObjects(mcp.result.tools.map((t) => ({ name: t.name, schema: t.inputSchema })))).toEqual([]);
   // Claude Code loads the tools every agent uses at once, not behind its tool search; the admins' wait for a search.
   expect(mcp.result.tools.filter((t) => t._meta?.["anthropic/alwaysLoad"] === true).map((t) => t.name)).toEqual([

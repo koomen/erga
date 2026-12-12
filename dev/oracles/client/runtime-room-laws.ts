@@ -6,6 +6,7 @@
 //   - page-runtime/room/change.ts (real-only)
 //   - page-runtime/room/comments.ts (real-only)
 
+import { messageHTML } from "../../../shared/browser/mentions.ts";
 import { EditorState } from "@codemirror/state";
 import { Arbitrary, Schema } from "effect";
 import * as Y from "yjs";
@@ -892,11 +893,11 @@ type CommentVisibilityHistory = typeof CommentVisibilitySchema.Type;
 
 defineOracle<CommentVisibilityHistory, CommentVisibilityHistory, null>({
   id: "page-runtime.room.comments",
-  owns: ["page-runtime/room/comments.ts"],
+  owns: ["page-runtime/room/comments.ts", "shared/browser/mentions.ts"],
   law: {
     id: "page-runtime.room.comments.visibility",
     statement:
-      "An anchored comment (card, highlight, active box, draft, commenter button, and click target) shows iff comments are shown and its anchor element has visible content (covering hidden, until-found, display:none, hidden ancestors, collapsed <details>, closed <dialog>/[popover], visibility:hidden/collapse, content-visibility:hidden, opacity:0, display:contents, zero rects, and detached nodes); unanchored comments still show; runtime hiding/showing reacts live without polling or mutating comment data.",
+      "An anchored comment (card, highlight, active box, draft, commenter button, and click target) shows iff comments are shown and its anchor element has visible content (covering hidden, until-found, display:none, hidden ancestors, collapsed <details>, closed <dialog>/[popover], visibility:hidden/collapse, content-visibility:hidden, opacity:0, display:contents, zero rects, and detached nodes); unanchored comments still show; chips mark standalone agent tags and bracketed people in escaped text; runtime hiding/showing reacts live without polling or mutating comment data.",
     authority: "page-runtime/room/comments.ts",
   },
   arbitrary: Arbitrary.schema(CommentVisibilitySchema),
@@ -952,7 +953,9 @@ defineOracle<CommentVisibilityHistory, CommentVisibilityHistory, null>({
             quote: "Target text",
             anchor,
             created_by: "ada",
-            comments: [{ id: "c1", by: "ada", text: "Note", at: "2026-12-09T10:00:00Z" }],
+            comments: [
+              { id: "c1", by: "ada", text: "<b> @agent @[agent] @[ada] (@ERGA) x@erga @agent-x @erga.com", at: "2026-12-09T10:00:00Z" },
+            ],
           },
           ...(plan.unanchored
             ? [
@@ -999,6 +1002,20 @@ defineOracle<CommentVisibilityHistory, CommentVisibilityHistory, null>({
         }
 
         const cardIds = env.cards().map((c) => c.dataset.thread ?? "");
+        const anchored = env.cards().find((c) => c.dataset.thread === "t1");
+        if (anchored) {
+          const html = anchored.innerHTML;
+          if (
+            !html.includes("&lt;b&gt;") ||
+            !html.includes('title="Person">@[agent]</span>') ||
+            !html.includes('title="Agent">@agent</span>') ||
+            !html.includes('title="Person">@ada</span>') ||
+            !messageHTML("@[ada]", true).includes('title="Person">@[ada]</span>') ||
+            html.match(/class="mention"/g)?.length !== 4 ||
+            !html.includes("x@erga @agent-x @erga.com")
+          )
+            throw new Error("Only whole agent tags and bracketed people become chips in escaped comments: " + html);
+        }
         const hasAnchoredCard = cardIds.includes("t1");
         const hasPageCard = cardIds.includes("t-page");
         const dimRanges = env.highlights.get("erga-comment")?.size ?? 0;
