@@ -783,111 +783,7 @@ defineOracle<FlowScenario, FlowScenario>({
 });
 
 // ============================================================================
-// Oracle 2: Open-Mode Setup Rejects Same-Zone / Unknown-Zone Pages Domains
-// ============================================================================
-
-const OpenDomainSchema = Schema.Struct({
-  caseKind: Schema.Literals(["distinct-zone", "same-zone-parent", "unknown-zone"]),
-  appSub: Schema.Literals(["app", "erga", "notes"]),
-});
-type OpenDomain = typeof OpenDomainSchema.Type;
-
-function domainCaseOf(plan: OpenDomain): { appHost: string; pages: string; zones: string[] } {
-  const appHost = `${plan.appSub}.example.com`;
-  const zones = ["example.com", "pages-host.example.net"];
-  switch (plan.caseKind) {
-    case "distinct-zone":
-      return { appHost, pages: "pages-host.example.net", zones };
-    case "same-zone-parent":
-      return { appHost, pages: "example.com", zones };
-    case "unknown-zone":
-      return { appHost, pages: "unowned.example.org", zones };
-  }
-}
-
-defineOracle<OpenDomain, OpenDomain, { accepted: boolean }>({
-  id: "deploy.domain.separate-zone-open-setup",
-  owns: ["deploy/own/plan.ts"],
-  law: {
-    id: "DEPLOY.DOMAIN.SEPARATE_ZONE_OPEN",
-    statement:
-      "Open-mode setup (`pagesProblem`) accepts a distinct registrable domain in the account's zones and rejects same-zone or unowned domains on Cloudflare.",
-    authority: "deploy/own/plan.ts",
-  },
-  arbitrary: Arbitrary.schema(OpenDomainSchema),
-  histories: {
-    fixedSeeds: [0, 1],
-    runs: 18,
-    constructed: [
-      {
-        name: "distinct-zone-cf",
-        enters: ["distinct-zone"],
-        build: () => ({ caseKind: "distinct-zone", appSub: "app" }),
-      },
-      {
-        name: "same-zone-cf",
-        enters: ["same-zone-parent"],
-        build: () => ({ caseKind: "same-zone-parent", appSub: "erga" }),
-      },
-      {
-        name: "unknown-zone-cf",
-        enters: ["unknown-zone"],
-        build: () => ({ caseKind: "unknown-zone", appSub: "notes" }),
-      },
-    ],
-  },
-  states: ["distinct-zone", "same-zone-parent", "unknown-zone"],
-  reached: (plan) => [plan.caseKind],
-  determinism: true,
-  model: (plan) => {
-    const c = domainCaseOf(plan);
-    return { accepted: specDocumentsDomain({ appHost: c.appHost, pagesDomain: c.pages, zones: c.zones }).accepted };
-  },
-  targets: [
-    {
-      name: "real",
-      kind: "real",
-      drive(plan, observe) {
-        const c = domainCaseOf(plan);
-        const a = { ...noAnswers(c.appHost), where: "cloudflare" as const, signIn: "" as const, pages: c.pages };
-        const problem = pagesProblem(a, c.zones);
-        observe("accepted", problem === null);
-      },
-    },
-    {
-      name: "toy",
-      kind: "toy",
-      drive(plan, observe) {
-        const c = domainCaseOf(plan);
-        observe("accepted", specDocumentsDomain({ appHost: c.appHost, pagesDomain: c.pages, zones: c.zones }).accepted);
-      },
-    },
-  ],
-  differential: {
-    against: ["real", "toy"],
-    project: (trace) => trace.find((o) => o.checkpoint === "accepted")?.value,
-  },
-  check: (_plan, trace, expected) =>
-    differs("DEPLOY.DOMAIN.SEPARATE_ZONE_OPEN", "accepted", trace.find((o) => o.checkpoint === "accepted")?.value, expected.accepted) ??
-    pass,
-  calibrations: [
-    {
-      name: "catches-same-zone-accepted",
-      law: "DEPLOY.DOMAIN.SEPARATE_ZONE_OPEN",
-      history: "same-zone-cf",
-      corrupt: (trace) => trace.map((o) => (o.checkpoint === "accepted" ? { ...o, value: true } : o)),
-    },
-    {
-      name: "catches-distinct-zone-rejected",
-      law: "DEPLOY.DOMAIN.SEPARATE_ZONE_OPEN",
-      history: "distinct-zone-cf",
-      corrupt: (trace) => trace.map((o) => (o.checkpoint === "accepted" ? { ...o, value: false } : o)),
-    },
-  ],
-});
-
-// ============================================================================
-// Oracle 3: Setup Rejects Every Same-Registrable-Domain Configuration
+// Oracle 2: Setup Rejects Every Same-Registrable-Domain Configuration, and a Domain That Is No Zone of the Account
 // ============================================================================
 
 /** The public suffixes of two labels that setup knows: a name under one is a site of its own. "com" stands for the rest. */
@@ -910,6 +806,10 @@ interface DomainRuleObs {
   readonly distinctDomainAccepted: boolean;
   /** An app on its site's own name (corp.co.uk) is a site apart from another name under the same suffix. */
   readonly apexAppAccepted: boolean;
+  /** The pages take a whole domain of the account: not a domain outside it, not a name under one, and none with no zones read. */
+  readonly unownedRejected: boolean;
+  readonly zoneChildRejected: boolean;
+  readonly noZonesRejected: boolean;
 }
 
 /** An app under the suffix, its site, and another site under the same suffix. */
@@ -917,6 +817,7 @@ const suffixDomains = (suffix: DomainRule["suffix"]) => ({
   app: `erga.corp.${suffix}`,
   base: `corp.${suffix}`,
   distinct: `pages-corp.${suffix}`,
+  unowned: `other-corp.${suffix}`,
 });
 
 defineOracle<DomainRule, DomainRule, DomainRuleObs>({
@@ -925,7 +826,7 @@ defineOracle<DomainRule, DomainRule, DomainRuleObs>({
   law: {
     id: "DEPLOY.DOMAIN.SEPARATE_REGISTRABLE",
     statement:
-      "Setup requires the documents' domain to be a separate registrable domain from the app and rejects every same-site configuration (child pages.<app>, sibling pages.<base>, parent <base>, exact host, multi-label eTLD+1 siblings, and same-site defaults) in both OAuth and SSO modes.",
+      "Setup requires the documents' domain to be a separate registrable domain from the app and rejects every same-site configuration (child pages.<app>, sibling pages.<base>, parent <base>, exact host, multi-label eTLD+1 siblings, and same-site defaults) in both OAuth and SSO modes; the domain is a whole domain of the Cloudflare account, so one outside the account, a name under one of its domains, and any domain while no zone is read are rejected.",
     authority: "deploy/own/plan.ts",
   },
   arbitrary: Arbitrary.schema(DomainRuleSchema),
@@ -948,6 +849,9 @@ defineOracle<DomainRule, DomainRule, DomainRuleObs>({
     defaultNotSameSite: true,
     distinctDomainAccepted: true,
     apexAppAccepted: true,
+    unownedRejected: true,
+    zoneChildRejected: true,
+    noZonesRejected: true,
   }),
   targets: [
     {
@@ -964,6 +868,9 @@ defineOracle<DomainRule, DomainRule, DomainRuleObs>({
           defaultNotSameSite: !specDocumentsDomain({ appHost: d.app, pagesDomain: "shared", zones }).accepted,
           distinctDomainAccepted: specDocumentsDomain({ appHost: d.app, pagesDomain: d.distinct, zones }).accepted,
           apexAppAccepted: specDocumentsDomain({ appHost: d.base, pagesDomain: d.distinct, zones }).accepted,
+          unownedRejected: !specDocumentsDomain({ appHost: d.app, pagesDomain: d.unowned, zones }).accepted,
+          zoneChildRejected: !specDocumentsDomain({ appHost: d.app, pagesDomain: `docs.${d.distinct}`, zones }).accepted,
+          noZonesRejected: !specDocumentsDomain({ appHost: d.app, pagesDomain: d.distinct, zones: [] }).accepted,
         } satisfies DomainRuleObs);
       },
     },
@@ -984,6 +891,9 @@ defineOracle<DomainRule, DomainRule, DomainRuleObs>({
           defaultNotSameSite: pagesOf(baseAns) === "" && pagesOf(baseAns) !== "shared",
           distinctDomainAccepted: pagesProblem({ ...baseAns, pages: d.distinct }, zones) === null,
           apexAppAccepted: pagesProblem({ ...baseAns, host: d.base, pages: d.distinct }, zones) === null,
+          unownedRejected: checkRejected(d.unowned),
+          zoneChildRejected: checkRejected(`docs.${d.distinct}`),
+          noZonesRejected: pagesProblem({ ...baseAns, pages: d.distinct }, []) !== null,
         } satisfies DomainRuleObs);
       },
     },

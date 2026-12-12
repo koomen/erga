@@ -594,11 +594,8 @@ export function specDocumentsDomain(input: SpecDomainSetupInput): SpecDomainSetu
   if (!appSite || !pagesSite) {
     return { accepted: false, reason: "invalid-host" };
   }
-  const inZone = input.zones.some((z) => {
-    const zl = z.toLowerCase();
-    return pages === zl || pages.endsWith(`.${zl}`);
-  });
-  if (!inZone) {
+  // (A whole domain of the account: a name under one of its zones is not one, deploy/own/plan.ts pagesProblem.)
+  if (!input.zones.some((z) => pages === z.toLowerCase())) {
     return { accepted: false, reason: "not-in-zones" };
   }
   if (appSite === pagesSite) {
