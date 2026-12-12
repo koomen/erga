@@ -1,5 +1,9 @@
 // Deep behavioral & adversarial oracle for server/operations/shared.ts.
-import { Redacted } from "effect";
+// Survivors (faults planted by hand that change no answer): in lsShared, `/^\/+$/` as `/^\/$/` (the replace after it
+// takes every slash from a path of slashes), and a folder's last slash left on (cleanFilePath takes it); in kindOf,
+// the file's address asked before the library (no part is both: a library has no sha-256, and a file's address is
+// named by one, shared/assets.ts); in copyShared, findDocument with the caller's open document though to_document is
+// named (the open one is taken only when no document is named).
 import type { FileData } from "../../../document/life/document.ts";
 import { OperationError, type Caller } from "../../../server/operations/operation.ts";
 import { copyShared, grepShared, lsShared, readShared, sharedTool } from "../../../server/operations/shared.ts";
@@ -16,180 +20,34 @@ async function expectOpErr(fn: () => Promise<unknown>, status: number, needle?: 
   }
 }
 
-function makeDocCaller(
-  overrides: {
-    login?: string;
-    name?: string;
-    origin?: string;
-    here?: string;
-    onlyDoc?: string;
-    via?: string;
-    isAdmin?: boolean;
-    actsAsAdmin?: boolean;
-    accessMode?: boolean;
-    mayDelete?: boolean;
-    mayOpen?: boolean;
-    mayShare?: boolean;
-    sharing?: boolean;
-    doc?: { id: string; owner: string; slug: string; title: string; scratch?: boolean; titleSet?: boolean; expires?: number | null };
-    docsList?: Record<string, unknown>[];
-    searchResult?: { documents: Record<string, unknown>[]; total: number };
-    grants?: {
-      id: string;
-      label: string;
-      scope: string;
-      docId?: string | null;
-      expires: number;
-      created: number;
-      lastUsed: number | null;
-    }[];
-    grantsTotal?: number;
-    revokeOk?: boolean;
-    token?: { id: string; label: string; scope: string; docId?: string | null; expires: number };
-    deleteResult?: boolean;
-    renameResult?: { ok: true } | { ok: false; error: string };
-    writeResult?: {
-      written: string[];
-      refused: { path: string; why: string }[];
-      waiting?: { path: string; sha256: string; size: number }[];
-    };
-    paths?: string[];
-    makeDocFails?: boolean;
-    llmEnabled?: boolean;
-    llmGuests?: boolean;
-    llmModels?: string[];
-    llmSetting?: { on: boolean; model: string; who: "signed_in" | "all" };
-    agentCfg?: unknown;
-    onWrite?: (files: Record<string, FileData>, remove: string[]) => void;
-    onRemove?: (id: string) => void;
-    onShare?: (login: string, role: string | null) => void;
-    onLlmSet?: (s: { on: boolean; model: string; who: string }) => void;
-  } = {}
-): Caller {
-  const doc = overrides.doc ?? {
-    id: "doc1",
-    owner: "ada",
-    slug: "notes",
-    title: "Notes",
-    scratch: false,
-    titleSet: false,
-    expires: null,
-  };
+/** A caller who owns one document (/ada/notes, id doc1), on a platform whose documents hold `paths` and answer a write with `writeResult`. */
+function makeDocCaller(o: {
+  origin?: string;
+  here?: string;
+  paths: string[];
+  writeResult: { written: string[]; refused: { path: string; why: string }[] };
+  onWrite: (files: Record<string, FileData>) => void;
+}): Caller {
+  const doc = { id: "doc1", owner: "ada", slug: "notes", title: "Notes", scratch: false, titleSet: false, expires: null };
   const dir = {
-    get: async (id: string) => (id === doc.id ? doc : null),
     openAs: async (_who: unknown, _kind: string, ref: string) =>
-      ref === doc.id || ref === doc.slug
-        ? { doc, role: overrides.mayDelete === false ? "editor" : "owner", shares: overrides.mayDelete !== false }
-        : null,
-    find: async (_owner: string, slug: string) => (slug === doc.slug ? doc : null),
-    route: async (id: string) => (id === doc.id ? { id: doc.id, owner: doc.owner } : null),
-    may: async (_who: unknown, action: string) =>
-      action === "delete"
-        ? (overrides.mayDelete ?? true)
-        : action === "open"
-          ? (overrides.mayOpen ?? true)
-          : action === "share"
-            ? (overrides.mayShare ?? true)
-            : true,
-    sharing: async () => overrides.sharing ?? true,
-    signedOutLinks: async () => false,
-    org: async () => false,
-    links: { token: async () => null, holders: async () => [] },
-    remove: async (id: string) => overrides.onRemove?.(id),
-    share: async (_who: unknown, _id: string, login: string, role: string | null) => overrides.onShare?.(login, role),
-    permissions: async () => [
-      { login: "bob", role: "editor", granted: 1000, grantedBy: "ada", grantedVia: "web" },
-      { login: "*", role: "viewer", granted: 2000 },
-    ],
-    requests: {
-      ask: async () => {},
-      waiting: async () => [{ login: "carol", asked: 3000 }],
-    },
-    users: {
-      isAdmin: async () => overrides.isAdmin ?? false,
-      actsAsAdmin: async () => overrides.actsAsAdmin ?? false,
-      allowed: async (l: string) => l !== "bob",
-      avatars: async () => ({ bob: "https://example.com/bob.png" }),
-    },
-    lists: {
-      search: async () => overrides.searchResult ?? { documents: [{ id: "d1" }], total: 5 },
-      archive: async () => {},
-    },
-    personKeys: {
-      list: async () => [{ name: "anthropic", label: "Anthropic", set: true, last4: "1234", updated: 1000, unreadable: true }],
-      clear: async (_w: unknown, name: string) => ({ name, label: "Anthropic" }),
-    },
-    pageLlm: {
-      setting: async () => overrides.llmSetting ?? { on: true, model: "haiku", who: "all" },
-      set: async (_id: string, s: { on: boolean; model: string; who: string }) => overrides.onLlmSet?.(s),
-    },
-    config: {
-      get: async (k: string) =>
-        k === "document_llm_api"
-          ? (overrides.llmEnabled ?? true)
-          : k === "document_llm_guests"
-            ? (overrides.llmGuests ?? false)
-            : k === "document_llm_models"
-              ? (overrides.llmModels ?? ["haiku"])
-              : k === "delete_docs_after_hours"
-                ? 24
-                : null,
-    },
-    deploys: { repo: async () => "github.com/example/erga" },
-    add: async (row: Record<string, unknown>) =>
-      overrides.makeDocFails ? { doc: null, added: false } : { doc: { ...doc, ...row }, added: true },
+      ref === doc.id || ref === doc.slug ? { doc, role: "owner", shares: true } : null,
   };
   const platform = {
-    signIn: overrides.accessMode ? { mode: "gate", at: "inside", sso: { idp: "access" } } : { mode: "oauth" },
-    deploy: { domains: [] },
-    site: () => ({ status: async () => ({ state: "free", doc: null, bars: false, live: null, error: null, by: null }) }),
     directory: dir,
-    agentSettings: async () =>
-      overrides.agentCfg ?? {
-        own: {},
-        server: { anthropic: Redacted.make("sk-ant") },
-        mode: "server",
-        off: [],
-        model: "haiku",
-        effort: "medium",
-      },
-    grants: {
-      list: async () => ({
-        grants: overrides.grants ?? [{ id: "t1", label: "CLI", scope: "all", docId: "doc1", expires: 9000, created: 1000, lastUsed: 2000 }],
-        total: overrides.grantsTotal ?? 4,
-      }),
-      revoke: async () => overrides.revokeOk ?? true,
-    },
     docs: {
-      list: async () =>
-        overrides.docsList ?? [
-          { id: "doc1", title: "Alpha", owner: "ada", slug: "alpha", role: "owner", modified: 5000, expires: 9000, path: "/tmp/a" },
-          { id: "doc2", title: "Beta", owner: "ada", slug: "beta", role: "editor", modified: 4000 },
-        ],
-      create: async () => !overrides.makeDocFails,
-      seed: async () => true,
-      keep: async () => {},
-      rename: async () => overrides.renameResult ?? { ok: true },
-      delete: async () => overrides.deleteResult ?? true,
-      paths: async () => overrides.paths ?? ["index.html", "old.css"],
-      write: async (_d: unknown, files: Record<string, FileData>, remove: string[]) => {
-        overrides.onWrite?.(files, remove);
-        return overrides.writeResult ?? { written: Object.keys(files), refused: [] };
+      paths: async () => o.paths,
+      write: async (_d: unknown, files: Record<string, FileData>) => {
+        o.onWrite(files);
+        return o.writeResult;
       },
-      fetch: async () => new Response(JSON.stringify({ ok: true, content: [{ type: "text", text: "ok" }] }), { status: 200 }),
     },
   } as unknown as Platform;
   return {
     dir: dir as unknown as Caller["dir"],
-    who: {
-      login: overrides.login ?? "ada",
-      ...(overrides.onlyDoc ? { onlyDoc: overrides.onlyDoc } : {}),
-      ...(overrides.via ? { via: overrides.via } : {}),
-    },
-    ...(overrides.name ? { name: overrides.name } : {}),
-    ...(overrides.origin !== undefined ? (overrides.origin ? { origin: overrides.origin } : {}) : { origin: "https://erga.example" }),
-    ...(overrides.here ? { here: overrides.here } : {}),
-    ...(overrides.token ? { token: overrides.token as Caller["token"] } : {}),
+    who: { login: "ada" },
+    ...(o.origin !== undefined ? (o.origin ? { origin: o.origin } : {}) : { origin: "https://erga.example" }),
+    ...(o.here ? { here: o.here } : {}),
     platform,
   };
 }
@@ -204,7 +62,7 @@ defineOracle<SharedDeepCase>({
   law: {
     id: "API-SHARED-DEEP-01",
     statement:
-      "lsShared, readShared, grepShared, copyShared, and sharedTool uphold directory/glob filtering, byte/match caps, blob deduplication, read-only guards, and reject Object.prototype keys as 404 without asset fetches.",
+      "lsShared, readShared, grepShared, copyShared, and sharedTool uphold directory/glob filtering (a folder is its whole name; braces are a glob), byte/match caps, blob deduplication, read-only guards, name as replaced only the files that were there, and reject Object.prototype keys as 404 without asset fetches.",
     authority: "server/operations/shared.ts",
   },
   histories: {
@@ -278,6 +136,10 @@ defineOracle<SharedDeepCase>({
             const lsSlash = lsShared({ path: "///" }, cNoOrig);
             const lsUi = lsShared({ path: "ui", glob: "*.css" }, c);
             const lsMissing = await expectOpErr(async () => lsShared({ path: "nope" }, c), 404);
+            // The start of a folder's name is no folder.
+            const lsNameStart = await expectOpErr(async () => lsShared({ path: "u" }, c), 404, "no folder u ");
+            // A path with braces is a glob: either name.
+            const rBraces = await readShared({ path: "ui/{theme.css,extra.txt}" }, c);
             const rLib = await readShared({ path: "libs/room.js" }, c);
             const rBin = await readShared({ path: "assets/font.woff2" }, c);
             const rTxt = await readShared({ path: "/ui/theme.css", offset: 1, limit: 1 }, c);
@@ -293,6 +155,10 @@ defineOracle<SharedDeepCase>({
               lsUi.entries.length === 1 &&
               lsUi.entries[0]?.path === "ui/theme.css" &&
               lsMissing &&
+              lsNameStart &&
+              rBraces[0]?.type === "text" &&
+              rBraces[0].text.includes("[ui/theme.css]") &&
+              rBraces[0].text.includes("[ui/extra.txt]") &&
               rLib[0]?.type === "text" &&
               rLib[0].text.includes("can't be copied") &&
               rBin[0]?.type === "text" &&
@@ -338,6 +204,8 @@ defineOracle<SharedDeepCase>({
             const c = makeSharedCaller();
             const noDst = await expectOpErr(() => copyShared({ from: "ui/theme.css" }, c), 400);
             const noSrc = await expectOpErr(() => copyShared({ from: "nope", to_document: "/ada/notes" }, c), 404);
+            // The start of a part's name is no part and no folder.
+            const noNameStart = await expectOpErr(() => copyShared({ from: "ui/theme", to_document: "/ada/notes" }, c), 404);
             // Copy with existing blob in store (head hit)
             blobHit = true;
             const rHit = await copyShared({ from: "assets/font.woff2", to: "vendor", to_document: "/ada/notes" }, c);
@@ -361,13 +229,14 @@ defineOracle<SharedDeepCase>({
             const ok =
               noDst &&
               noSrc &&
+              noNameStart &&
               hitFile?.hash === "5".repeat(64) &&
               rHit.from.address === "/erga/shared" &&
               rawFile instanceof Uint8Array &&
               rRaw.written.length > 0 &&
               rFail &&
               !("libs/room.js" in writtenFiles) &&
-              rAll.replaced.includes("ui/theme.css") &&
+              rAll.replaced.join() === "ui/theme.css" &&
               (rAll.refused?.some((r) => r.path === "locked.bin") ?? false);
             observe("result", { ok });
             return;
