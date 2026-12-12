@@ -52,6 +52,21 @@ test("Google's messages become the text heard, interim or final; its setup's end
   expect(fromGoogle(JSON.stringify({ usageMetadata: {} }))).toBeNull();
 });
 
+test("a transcription that can't be speech (a model's markdown) is dropped, final or interim; a spoken one stays", () => {
+  // Pete's box, Voice Mode on while he said nothing (2026-12-12, erga.koomen.dev): Google's transcription was this.
+  const pete =
+    '*   *Draft 1 (Mental):* "I want to make a tool that helps people learn to code. It should be easy to use fo *   *Draft 1 (Mental):* "I want to change the dropdown menu on the settings page. The dropdown menu on the settings page is';
+  const heard = (text: string, final: boolean) =>
+    fromGoogle(JSON.stringify({ serverContent: { [final ? "inputTranscription" : "interimInputTranscription"]: { text } } }));
+  expect(heard(pete, true)).toEqual({ dropped: pete.length, final: true });
+  expect(heard("*   *Draft 1", false)).toEqual({ dropped: 12, final: false });
+  expect(heard("**Thinking**\nThe user", true)).toEqual({ dropped: 21, final: true });
+  expect(heard("Make it `code`.", true)).toEqual({ dropped: 15, final: true });
+  // Spoken punctuation, numbers, quotes and dashes stay.
+  for (const said of ['Move phase 2 to Q3, then "ship" it — 50% done.', "It's 3:15 (roughly); go!", "Email sam@example.com"])
+    expect(heard(said, true)).toEqual({ text: said, final: true });
+});
+
 test("the check asks for one word, and its answer is read as done, more or command", () => {
   const p = checkPrompt("Draft the email we will send", "Here is the outline.");
   expect(p).toContain("Draft the email we will send");

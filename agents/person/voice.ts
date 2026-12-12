@@ -70,15 +70,25 @@ const textOf = (o: unknown) => {
   return typeof t == "string" ? t : null;
 };
 
-/** Google's message as the page needs it: ready (setup done), or the text heard; null for the rest. */
-export function fromGoogle(raw: string): { ready: true } | { text: string; final: boolean } | null {
+/**
+ * What a transcript of speech never holds: markdown and code (asterisks, backticks, brackets, braces, angle brackets) and
+ * line breaks. Google's transcriber is a generative model: once, with Voice Mode on and nobody speaking, its
+ * transcription was a model's draft ("*   *Draft 1 (Mental):* …", 2026-12-12), and it went into the box and to the agent.
+ */
+const NOT_SPEECH = /[*`\n{}[\]<>]/;
+
+/**
+ * Google's message as the page needs it: ready (setup done), the text heard, or a text that can't be speech (`dropped`:
+ * its length, for the logs; it never reaches the page); null for the rest.
+ */
+export function fromGoogle(raw: string): { ready: true } | { text: string; final: boolean } | { dropped: number; final: boolean } | null {
   const m = Option.getOrNull(readJson(raw));
   if (field(m, "setupComplete", "setup_complete") !== undefined) return { ready: true };
   const content = field(m, "serverContent", "server_content");
   const final = textOf(field(content, "inputTranscription", "input_transcription"));
-  if (final != null) return { text: final, final: true };
-  const interim = textOf(field(content, "interimInputTranscription", "interim_input_transcription"));
-  return interim != null ? { text: interim, final: false } : null;
+  const text = final ?? textOf(field(content, "interimInputTranscription", "interim_input_transcription"));
+  if (text == null) return null;
+  return NOT_SPEECH.test(text) ? { dropped: text.length, final: final != null } : { text, final: final != null };
 }
 
 /** What the check is asked: one word for the person's words so far, with the end of the agent's last message. */

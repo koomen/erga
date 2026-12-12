@@ -97,7 +97,13 @@ async function relay(
         if ("ready" in heard) {
           ready = true;
           say({ ready: true, pause: o.pauseSeconds });
-        } else say(heard);
+        } else if ("dropped" in heard)
+          // (Its length, not its words.)
+          log(`Google's ${heard.final ? "final" : "interim"} couldn't be speech (${heard.dropped} characters): dropped`);
+        else {
+          if (heard.final) log(`Google's final: ${heard.text.length} characters`);
+          say(heard);
+        }
       })
     );
     up.addEventListener("close", (e) =>

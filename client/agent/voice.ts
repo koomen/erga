@@ -12,7 +12,9 @@ import {
   hear,
   initialVoiceState,
   isArmed,
+  NO_BAND,
   QUIET_METER,
+  voiceBand,
   voiceStep,
   type SpeechSlice,
   type TurnTimer,
@@ -152,6 +154,7 @@ export function mountVoice(o: VoiceOptions): VoiceControl {
   // Google's engine: the mic, its meter, the frames before speech, the socket (ready once Google's setup is done).
   let mic: { stream: MediaStream; ctx: AudioContext; proc: ScriptProcessorNode } | null = null;
   let meter = QUIET_METER;
+  let band = NO_BAND;
   let preroll: string[] = [];
   let ws: WebSocket | null = null;
   let wsReady = false;
@@ -163,10 +166,10 @@ export function mountVoice(o: VoiceOptions): VoiceControl {
   };
 
   function frame(samples: Float32Array) {
-    let sum = 0;
-    for (const x of samples) sum += x * x;
     const was = meter.loud;
-    meter = hear(meter, Math.sqrt(sum / samples.length));
+    const [rms, next] = voiceBand(samples, band);
+    band = next;
+    meter = hear(meter, rms);
     const audio = pcm64(samples);
     if (wsReady && meter.loud != was) dispatch({ t: meter.loud ? "loud" : "quiet" });
     if (wsReady && state.talking) up({ audio });
@@ -198,6 +201,7 @@ export function mountVoice(o: VoiceOptions): VoiceControl {
     void mic.ctx.close();
     mic = null;
     meter = QUIET_METER;
+    band = NO_BAND;
     preroll = [];
   }
 

@@ -12,6 +12,8 @@ import {
   endsInSend,
   hear,
   initialVoiceState,
+  NO_BAND,
+  voiceBand,
   QUIET_METER,
   voiceStep,
   type Meter,
@@ -287,10 +289,11 @@ test("endsInSend: the text before a last spoken send or send prompt, else null",
   expect(endsInSend("send it to Ana")).toBeNull();
 });
 
-test("hear: loud after two loud frames over the room's noise floor, quiet after two quiet ones", () => {
+test("hear: loud after three loud frames over the room's noise floor, quiet after two quiet ones", () => {
   let m: Meter = QUIET_METER;
   for (let i = 0; i < 20; i++) m = hear(m, 0.002);
   expect(m.loud).toBe(false);
+  m = hear(m, 0.05);
   m = hear(m, 0.05);
   expect(m.loud).toBe(false);
   m = hear(m, 0.05);
@@ -303,4 +306,53 @@ test("hear: loud after two loud frames over the room's noise floor, quiet after 
   let room: Meter = QUIET_METER;
   for (let i = 0; i < 60; i++) room = hear(room, 0.02);
   expect(room.loud).toBe(false);
+});
+
+test("silence in, nothing typed: a quiet room never opens an activity, and the agent at work (its edits, its status) never writes the box", () => {
+  // Pete's report (2026-12-12): with Voice Mode on and him silent, the box filled. The page's own part: a quiet mic's
+  // frames keep the meter quiet, so no audio goes to Google; and nothing but Google's text or the person's own typing
+  // writes the box.
+  let m = QUIET_METER;
+  for (let i = 0; i < 400; i++) m = hear(m, 0.002 + (i % 7) * 0.0003);
+  expect(m.loud).toBe(false);
+  const busy = { busy: true, asking: false, off: null, readingFiles: 0, files: 0 };
+  const r = run(ready(), [
+    { t: "agent-status", ...busy },
+    { t: "agent-status", ...busy, busy: false },
+    { t: "visibility", hidden: true },
+    { t: "visibility", hidden: false },
+  ] as VoiceEvent[]);
+  expect([r.state.committed, r.state.interim]).toEqual(["", ""]);
+  expect(r.effects.filter((e) => e.t == "activity" || e.t == "ask-check" || e.t == "dispatch-prompt" || e.t == "set-input")).toEqual([]);
+});
+
+/** The mic as the page hears it: frames of 1024 samples at 16 kHz, through the voice band and the meter. */
+function opens(sound: (i: number) => number, seconds: number) {
+  let m = QUIET_METER,
+    band = NO_BAND,
+    rms = 0,
+    opened = false;
+  const quiet = (i: number) => Math.sin(i * 12.9898) * 0.002;
+  const at = (i: number) => (i < 16000 ? quiet(i) : i < 16000 * (1 + seconds) ? sound(i - 16000) + quiet(i) : quiet(i));
+  for (let f = 0; f < (16000 * (2 + seconds)) / 1024; f++) {
+    [rms, band] = voiceBand(
+      Float32Array.from({ length: 1024 }, (_, j) => at(f * 1024 + j)),
+      band
+    );
+    m = hear(m, rms);
+    opened ||= m.loud;
+  }
+  return opened;
+}
+
+test("a hum or a click never opens an activity: only a sound in the voice band that lasts (0.2 s) does", () => {
+  // Pete's phantom turns (2026-12-12): any sound over the room's floor for 2 frames (0.13 s) opened an activity, and
+  // its audio went to Google. A mains hum (120 Hz, loud: in Chrome the browser's gain raised one), a knock and a key's
+  // click (a 0.1 s burst) must not; a voice must.
+  const hum = (i: number) => Math.sin((2 * Math.PI * 120 * i) / 16000) * 0.5;
+  const click = (i: number) => (i < 1600 ? Math.sin(i * 78.233) * 0.4 * Math.exp(-i / 400) : 0);
+  const thud = (i: number) => Math.sin((2 * Math.PI * 60 * i) / 16000) * 0.8 * Math.exp(-i / 2000);
+  const voice = (i: number) =>
+    [220, 440, 660, 880, 1320, 2200].reduce((a, hz, k) => a + Math.sin((2 * Math.PI * hz * i) / 16000) * (0.05 / (k + 1)), 0);
+  expect([opens(hum, 2), opens(click, 0.1), opens(thud, 0.3), opens(voice, 0.5)]).toEqual([false, false, false, true]);
 });

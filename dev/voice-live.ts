@@ -12,6 +12,9 @@
 //                                                     a person does; the spoken words are expected in the box
 //     ... --check error | --check late                the turn check answers with an error, or never: the turn is
 //                                                     expected to go to the agent at the pause, with no note
+//     ... --wav <path>                                the mic plays this file instead (silence, a hum, clicks): for the
+//                                                     whole 30 s no activity is expected to open, the box to stay empty
+//                                                     and nothing to go to the agent
 //
 // The key is read from the file and goes only into the page's key field: it is never printed. Every line printed is
 // masked too.
@@ -42,10 +45,12 @@ const mask = (t: string) => t.replaceAll(KEY, "[the key]").replace(/AIza[0-9A-Za
 const say = (t: string) => console.log(mask(t));
 
 const out = mkdtempSync(join(tmpdir(), "voice-live-"));
-const wav = join(out, "speech.wav");
+const sound = argv.includes("--wav") ? argv[argv.indexOf("--wav") + 1] : null;
+const wav = sound ?? join(out, "speech.wav");
 // 16-bit PCM at 48 kHz: the sentence once, then 40 s of silence (Chrome loops the file).
-const made = spawnSync("say", ["-o", wav, "--data-format=LEI16@48000", `[[slnc 1500]] ${SAID} [[slnc 40000]]`]);
-if (made.status) throw new Error(`say: ${made.stderr}`);
+const made = sound ? null : spawnSync("say", ["-o", wav, "--data-format=LEI16@48000", `[[slnc 1500]] ${SAID} [[slnc 40000]]`]);
+if (made?.status) throw new Error(`say: ${made.stderr}`);
+let opened = 0;
 
 const server = await startServer();
 // --chrome: Google Chrome itself (headless, a throwaway profile), whose browser speech can start, as a person's does.
@@ -91,6 +96,7 @@ try {
     ws.on("framereceived", (f) => say(`  ${Date.now() - t0} ms server → page: ${String(f.payload).slice(0, 300)}`));
     ws.on("framesent", (f) => {
       const p = String(f.payload);
+      if (p.includes('"start":true')) opened++;
       if (!p.includes('"audio"')) say(`  ${Date.now() - t0} ms page → server: ${p.slice(0, 200)}`);
     });
     ws.on("close", () => say(`  ${Date.now() - t0} ms voice socket closed`));
@@ -136,7 +142,8 @@ try {
   say("voice turned on");
 
   const seen = { box: "", hint: "", phase: "" };
-  let seenSent = "";
+  let seenSent = "",
+    typed = false;
   const until = Date.now() + 30_000;
   let shot = 0;
   while (Date.now() < until) {
@@ -149,6 +156,7 @@ try {
         sent: [...document.querySelectorAll(".msg-user")].map((m) => m.textContent).join(" | "),
       };
     });
+    typed ||= !!now.box;
     for (const k of ["box", "hint", "phase"] as const)
       if (now[k] != seen[k]) {
         seen[k] = now[k];
@@ -171,8 +179,12 @@ try {
   if (expected != null) say(`sent: ${JSON.stringify(sentAll)}; expected one message matching /^${expected}$/i`);
   const noted = /couldn't tell/.test(seen.hint);
   if (check) say(noted ? "a note about the check showed" : "no note about the check");
-  code =
-    expected != null
+  if (sound) say(`activities opened: ${opened}; anything typed: ${typed}; sent: ${JSON.stringify(sentAll)}`);
+  code = sound
+    ? opened == 0 && !typed && sentAll.length == 0
+      ? 0
+      : 1
+    : expected != null
       ? sentAll.length == 1 && new RegExp(`^${expected}$`, "i").test(sentAll[0])
         ? 0
         : 1

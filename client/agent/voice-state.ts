@@ -171,16 +171,42 @@ export interface Meter {
 }
 export const QUIET_METER: Meter = { floor: 0.003, loud: false, run: 0 };
 
+/** The voice band's filter: four high-passes at 400 Hz, one after another (each one's last input and output). */
+export type Band = readonly number[];
+export const NO_BAND: Band = [0, 0, 0, 0, 0, 0, 0, 0];
+/** A first-order high-pass at 400 Hz, at 16 kHz: RC / (RC + dt). */
+const HIGH_PASS = 1 / (1 + (2 * Math.PI * 400) / 16000);
+
 /**
- * One frame's loudness (RMS, 0..1): two frames over 3× the floor (and over 0.01) are loud; two under it, quiet. The
- * floor follows a quieter frame at once and a louder one slowly: a hum becomes the floor in a second or two, and the
- * valleys between a person's words keep it low while they talk.
+ * One frame's loudness in the voice band (RMS, 0..1): above 400 Hz, where a voice's harmonics are, and not a hum (mains
+ * at 50 to 120 Hz, a hundredth of it left even when the browser's gain raises it), a thud or a fan. Trap: plain RMS
+ * let any sound open an activity, and Google's transcriber made text of what it heard: Pete's phantom turns
+ * (2026-12-12).
+ */
+export function voiceBand(samples: Float32Array, band: Band): [number, Band] {
+  const b = [...band];
+  let sum = 0;
+  for (let x of samples) {
+    for (let k = 0; k < b.length; k += 2) {
+      const y = HIGH_PASS * (b[k + 1] + x - b[k]);
+      b[k] = x;
+      b[k + 1] = x = y;
+    }
+    sum += x * x;
+  }
+  return [Math.sqrt(sum / samples.length), b];
+}
+
+/**
+ * One frame's loudness (voiceBand's RMS): three frames in a row over 3× the floor (and over 0.01) are loud, 0.19 s, so
+ * a click or a knock never is; two under it, quiet. The floor follows a quieter frame at once and a louder one slowly: a
+ * hum becomes the floor in a second or two, and the valleys between a person's words keep it low while they talk.
  */
 export function hear(m: Meter, rms: number): Meter {
   const over = rms > Math.max(0.01, m.floor * 3);
   const floor = Math.max(0.001, rms < m.floor ? (m.floor + rms) / 2 : m.floor + (rms - m.floor) * 0.01);
   if (over == m.loud) return { floor, loud: m.loud, run: 0 };
-  return m.run + 1 >= 2 ? { floor, loud: over, run: 0 } : { floor, loud: m.loud, run: m.run + 1 };
+  return m.run + 1 >= (over ? 3 : 2) ? { floor, loud: over, run: 0 } : { floor, loud: m.loud, run: m.run + 1 };
 }
 
 /** The text before a last spoken "send" (or "send prompt"), or null when the text doesn't end in one. */
