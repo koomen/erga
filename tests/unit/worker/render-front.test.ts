@@ -36,8 +36,8 @@ afterAll(stopBrowser);
  */
 async function front(allow: string[] | null = [], content = "localhost") {
   const asked: { at: string; who: string | null }[] = [];
-  /** What each request said it is for, and from where (Sec-Fetch-Dest and Sec-Fetch-Site), by its `at`. */
-  const said: Record<string, string> = {};
+  /** What the requests for each `at` said they are for, and from where (Sec-Fetch-Dest and Sec-Fetch-Site), sorted. */
+  const said: Record<string, string[]> = {};
   /** The sockets that the app accepted (at the test's own address: the server in memory has none): who asked, and what came. */
   const sockets: { who: string | null; origin: string | null; got: unknown[] }[] = [];
   const s = app({
@@ -50,7 +50,9 @@ async function front(allow: string[] | null = [], content = "localhost") {
           const who = (await sessionOf(server.platform, request))?.login ?? null;
           const at = `${request.method} ${url.host}${url.pathname}`;
           asked.push({ at, who });
-          said[at] = `${request.headers.get("sec-fetch-dest")}, ${request.headers.get("sec-fetch-site")}`;
+          said[at] = [
+            ...new Set([...(said[at] ?? []), `${request.headers.get("sec-fetch-dest")}, ${request.headers.get("sec-fetch-site")}`]),
+          ].sort();
           // The test's own address for a body: its bytes back, with what an app's answer may carry for a gate and a cookie.
           if (url.pathname.endsWith("/test/body"))
             return Response.json(
@@ -143,11 +145,12 @@ for (const [browser, allow, content] of [
     expect(asked).toContainEqual({ at: `GET erga.example/d/${id}/files/style.css`, who: "ada" });
     expect(asked.filter((a) => a.at.startsWith(`GET ${pages.slice(8)}/ada/`))).toEqual([]);
     // Each said what a browser says of it: the window's page, the frame's page, the frame's CSS, the viewer's own request.
+    // (The page's file comes twice, in either order: the frame's, and the viewer's prefetch of it, client/inline/viewer-frames.ts.)
     expect(await evaluate(`fetch("/d/${id}/api/doc").then((r) => r.status)`, true)).toBe(200);
-    expect(said[`GET erga.example/d/${id}`]).toBe("document, none");
-    expect(said[`GET erga.example/d/${id}/files/index.html`]).toBe("empty, same-origin");
-    expect(said[`GET erga.example/d/${id}/files/style.css`]).toBe("empty, same-origin");
-    expect(said[`GET erga.example/d/${id}/api/doc`]).toBe("null, same-origin");
+    expect(said[`GET erga.example/d/${id}`]).toEqual(["document, none"]);
+    expect(said[`GET erga.example/d/${id}/files/index.html`]).toEqual(["empty, same-origin", "null, same-origin"]);
+    expect(said[`GET erga.example/d/${id}/files/style.css`]).toEqual(["empty, same-origin"]);
+    expect(said[`GET erga.example/d/${id}/api/doc`]).toEqual(["null, same-origin"]);
     // The page itself: on the document's own origin, a secure one, with the stylesheet's colour.
     expect(
       await evaluate(
