@@ -170,6 +170,9 @@ for (const [browser, allow, content] of [
     expect(times(`GET erga.example/d/${id}/files/index.html`)).toBe(times(`GET erga.example/d/${id}`));
     expect(said[`GET erga.example/d/${id}/files/style.css`]).toEqual(["empty, same-origin"]);
     expect(said[`GET erga.example/d/${id}/api/doc`]).toEqual(["null, same-origin"]);
+    // The page's own fetch with the viewer's prefetch headers is not the viewer's: it goes on (worker/render.ts, viewersPrefetch).
+    const prefetchy = `{ "x-erga-parent-fetch": "1", "x-erga-page": "1", "x-erga-ver": "1" }`;
+    expect(await evaluate(`fetch("style.css", { headers: ${prefetchy} }).then((r) => r.status, String)`)).toBe(200);
     // The page itself: on the document's own origin, a secure one, with the stylesheet's colour.
     expect(
       await evaluate(
