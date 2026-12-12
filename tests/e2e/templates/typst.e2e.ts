@@ -27,10 +27,13 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
   /** Clicks one of the paper's elements (the locator reaches into its shadow root). */
   const click = (selector: string, n = 0) => clickInPage(page, page.frameLocator("#frame").locator(`[data-typeset] ${selector}`).nth(n));
   const bar = () => paper<string>(`r.querySelector(".bar").textContent`);
-  /** How the paper is laid out: its window's width, the engine's picture (its size in points) and the layout's kind. */
+  /**
+   * How the paper is laid out: its window's width, the engine's picture (its size in points), the layout's kind, and
+   * how far under its window's top the paper begins (px of the page: under what Erga's bars cover).
+   */
   const laidOut = () =>
-    paper<{ window: number; picture: string; wide: boolean }>(
-      `({ window: innerWidth, picture: r.querySelector(".master svg").getAttribute("viewBox"), wide: r.querySelector(".ts").classList.contains("wide") })`
+    paper<{ window: number; picture: string; wide: boolean; top: number }>(
+      `({ window: innerWidth, picture: r.querySelector(".master svg").getAttribute("viewBox"), wide: r.querySelector(".ts").classList.contains("wide"), top: Math.round(r.querySelector(".paper").getBoundingClientRect().top + scrollY) })`
     );
   /**
    * One of the paper's elements as the tab draws it, in px of the screen: its box in the page, at the scale and the
@@ -133,21 +136,29 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     ).toBe("%PDF-");
   });
 
-  test("zoomed, the paper is only magnified, as a document is: the keys and the level's menu, its bar at its own size, and a key at 150% in the block that was clicked", async () => {
+  test("zoomed, the paper is only magnified, as a document is: the keys and the level's menu, its bar at its own size, a key at 150% in the block that was clicked, and the agent's panel beside it", async () => {
     // (Line by line again: one column in the window.)
     await click('.erga-choice[data-id="line"]');
     await expect.poll(() => paper<boolean>(`r.querySelector(".panes").dataset.mode == "line" && !r.querySelector(".ts.split")`)).toBe(true);
     await typeset();
     wideLayout = await laidOut();
     const before = { paper: await drawn(".paper"), bar: await drawn(".bar") };
-    /** At a level: the paper is that much larger around its middle, with the lines it had; its bar is where and as large as it was. */
-    const magnified = async (shown: string | null, k: number) => {
+    /**
+     * At a level: the paper is that much larger around its middle, with the lines it had; its bar is where and as large
+     * as it was (`was`: both at 100%).
+     */
+    const magnified = async (shown: string | null, k: number, was = before) => {
       await expect.poll(level).toBe(shown);
-      await expect.poll(async () => (await drawn(".paper")).width).toBe(Math.round(before.paper.width * k));
+      await expect.poll(async () => (await drawn(".paper")).width).toBe(Math.round(was.paper.width * k));
+      await expect.poll(() => drawn(".bar"), { message: `at ${shown}, the paper's bar` }).toEqual(was.bar);
+      // (The page has heard the level, and with it what Erga's bars cover, which it takes at its next frame.)
+      await paper(`new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))`);
       expect(await laidOut(), `at ${shown}, the paper is not laid out or typeset again`).toEqual(wideLayout);
       // (While it fits in the window: in the middle. Wider: within the window's edges.)
-      if (before.paper.width * k <= 1100 - 48) expect((await drawn(".paper")).middle).toBe(before.paper.middle);
-      await expect.poll(() => drawn(".bar"), { message: `at ${shown}, the paper's bar` }).toEqual(before.bar);
+      if (was.paper.width * k <= 1100 - 48)
+        await expect
+          .poll(async () => (await drawn(".paper")).middle, { message: `at ${shown}, the paper's middle` })
+          .toBe(was.paper.middle);
     };
     // ⌘+ three times, with the keys in the page: 150%.
     for (let i = 0; i < 3; i++) await zoomKey("Equal");
@@ -173,6 +184,14 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     await expect.poll(file).toContain("Now $x^2$ Large.!\n");
     await expect.poll(() => paper<boolean>(`r.querySelector(".master svg").textContent.includes("Large.!")`)).toBe(true);
     expect((await drawn(".paper")).middle).toBe(across);
+    // A key at the block's start, which is out of sight at the left: the paper comes across, with the caret in sight.
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.press("ArrowLeft");
+    await page.keyboard.type(" ");
+    await expect.poll(file).toContain("\n Write in Typst here");
+    await expect
+      .poll(async () => (await onScreen(".strip .mk")).x, { message: "the caret's mark, px from the window's left edge" })
+      .toBeGreaterThanOrEqual(24);
     // The level's menu: 75%. Then a key down, and ⌘0.
     await page.click("#btn-zoom");
     await page.click('#zoom-menu [data-level="0.75"]');
@@ -181,10 +200,45 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     await magnified("67%", 0.67);
     await zoomKey("Digit0");
     await magnified(null, 1);
-    // (125%: for the reader's step.)
     await zoomKey("Equal");
     await zoomKey("Equal");
     await magnified("125%", 1.25);
+    // The agent's panel opens over the paper, which at 125% is wider than the part that the panel leaves clear: the
+    // paper's left edge comes to that part's, with the 24 px that a document keeps beside its text, and the paper's
+    // bar to its middle.
+    await page.click("#agent-fab");
+    /** The part that the panel leaves clear, in px of the screen: its left edge and its middle. */
+    const clear = async () => {
+      const left = await page.evaluate(() => document.getElementById("agent")!.getBoundingClientRect().right + 16);
+      return { left, middle: (left + 1100) / 2 };
+    };
+    await expect
+      .poll(
+        async () => {
+          const part = await clear();
+          return [Math.round((await onScreen(".paper")).x) - part.left, (await drawn(".bar")).middle - part.middle];
+        },
+        { message: "the panel opened at 125%: the paper's left edge and its bar's middle, from the clear part's" }
+      )
+      .toEqual([24, 0]);
+    // At 100% the paper and its bar are in that part's middle. From there too the paper is only magnified, about
+    // that middle.
+    const { middle } = await clear();
+    const beside = { paper: { ...before.paper, middle }, bar: { ...before.bar, middle } };
+    await zoomKey("Digit0");
+    await magnified(null, 1, beside);
+    await zoomKey("Equal");
+    await zoomKey("Equal");
+    await magnified("125%", 1.25, beside);
+    // The panel closed: the paper is in the window's middle again. (125%: for the reader's step.)
+    await page.click("#agent-close");
+    await magnified("125%", 1.25);
+    // Side by side, two panes fill the window, with no one column: the window is magnified as it is, from its left
+    // edge, as any page that is not one column.
+    await clickDrawn('.erga-choice[data-id="side"]');
+    await expect
+      .poll(() => drawn(".ts"), { message: "side by side at 125%, the paper's window" })
+      .toEqual({ middle: Math.round((1100 * 1.25) / 2), width: 1100 * 1.25, bottom: 800 });
   });
 
   test("a reader gets the typeset paper with the PDF alone, at the level it was left at; on a narrow window too it is only magnified", async ({

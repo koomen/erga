@@ -39,6 +39,7 @@ import {
   clampZoom,
   keepFor,
   layOf,
+  padOf,
   pictureOf,
   REST_MS,
   zoomAim,
@@ -84,10 +85,10 @@ export function mountZoom(): void {
   /** The browser has the whole window zoomed (its own pinch): a pinch stays the browser's (zoom.ts, the trap). */
   const windowZoomed = () => (window.visualViewport?.scale ?? 1) > 1.01;
   const button = () => document.getElementById("btn-zoom");
-  /** What the agent's panel covers of a frame over the whole window, at its sides (client/agent/layout.ts): nothing in full screen. */
+  /** What the agent's panel covers of the frame at its sides (client/agent/layout.ts; zoom.ts, padOf). */
   const pads = (): Pad => {
     const px = (name: string) => parseFloat(root.style.getPropertyValue(name)) || 0;
-    return root.classList.contains("erga-whole") && !full() ? { l: px("--frame-l"), r: px("--frame-r") } : { l: 0, r: 0 };
+    return padOf(root.classList.contains("erga-whole"), full(), px("--frame-l"), px("--frame-r"));
   };
   /** The frame's box on the screen, from the zoom it is drawn at now (its laid-out size, scaled and moved). */
   const box = () => {

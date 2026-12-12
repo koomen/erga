@@ -11,6 +11,7 @@ import {
   layOf,
   MAX_ZOOM,
   MIN_ZOOM,
+  padOf,
   pictureOf,
   wheelZoom,
   zoomAim,
@@ -226,6 +227,14 @@ test("a column page is only magnified: its text stays put across while it fits, 
   expect(after(big, { type: "reset" }).state).toMatchObject({ level: 1, x: 0, y: 0 });
 });
 
+test("the agent's panel covers the sides of a frame over the whole window alone, and nothing in full screen", () => {
+  expect(padOf(true, false, 412, 0)).toEqual({ l: 412, r: 0 });
+  expect(padOf(true, false, 0, 396)).toEqual({ l: 0, r: 396 });
+  // (A document's frame is beside the panel. In full screen the frame is over it.)
+  expect(padOf(false, false, 412, 396)).toEqual({ l: 0, r: 0 });
+  expect(padOf(true, true, 412, 396)).toEqual({ l: 0, r: 0 });
+});
+
 test("the frame's picture: a page laid out again shows in its whole place; a column page over the whole window, only beside the agent's panel, where its point at the panel's edge stays", () => {
   const frame = { w: 1100, h: 800, pad: { l: 400, r: 0 } };
   // A page laid out again at 150% (its window is 733 px wide), moved 100 px to the left: all of its place shows it,
@@ -241,6 +250,14 @@ test("the frame's picture: a page laid out again shows in its whole place; a col
   expect(at.x + 400 * 1.5).toBe(400);
   expect(at.clip).toEqual(at.shows);
   expect(at.shows).toEqual({ left: 400, right: (1100 + 200) / 1.5, top: 100, bottom: (800 + 150) / 1.5 });
+  // The panel at the right: nothing shows under it either, and a page that is laid out again is told so.
+  const right = { w: 1100, h: 800, pad: { l: 0, r: 400 } };
+  const beside = pictureOf({ keep: "column", level: 1.5, lay: { w: 1, h: 1 }, x: -100, y: 0, ...right });
+  expect(beside.x).toBe(-100);
+  expect(beside.clip).toEqual(beside.shows);
+  expect(beside.shows).toEqual({ left: 100 / 1.5, right: (1100 - 400 + 100) / 1.5, top: 0, bottom: 800 / 1.5 });
+  const again = pictureOf({ keep: "none", level: 1.5, lay: { w: 1.5, h: 1.5 }, x: 0, y: 0, ...right });
+  expect([again.clip.right, again.shows.right]).toEqual([1100 / 1.5, 700 / 1.5]);
   // With no panel a column page's picture is where the state says, as a document's frame is.
   expect(pictureOf({ keep: "column", level: 2, lay: { w: 1, h: 1 }, x: -550, y: 0, w: 1100, h: 800, pad: { l: 0, r: 0 } })).toEqual({
     x: -550,

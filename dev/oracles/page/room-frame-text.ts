@@ -126,7 +126,7 @@ export const TEXT_EXPECTED: Record<TextMode, Record<string, unknown>> = {
   },
   "text-viewer-words-pan-and-full-screen": {
     room4: [["true", 1], "12px", ["14px", "24px"], "30px", "0px", "0px", "0px", ["403px", "5px"], ["", ""], ["", "12px"], ["", ""]],
-    pan: [2, 0, [[-248, 0]], 1, [28, 0], 2, 2],
+    pan: [2, 0, [[-248, 0]], 1, [28, 0], 2, 2, 2],
     full: [
       [null, 0],
       ["true", 1],
@@ -616,6 +616,12 @@ async function play(mode: TextMode, timers: Timers): Promise<Record<string, unkn
       zoomed(2, -500, 10);
       arrow(at("Hello") + 4);
       pan.push(pans().at(-1));
+      // (The focus in a page's own editor, in a shadow root: that editor brings the page across, this one never.)
+      const focus = h().doc.activeElement;
+      h().doc.activeElement = h().html.children.find((c) => c.shadowRoot)!;
+      arrow(at("Hello") + 5);
+      pan.push(pans().length);
+      h().doc.activeElement = focus;
       // (A while after the key, the caret's move is not the key's.)
       await s.elapse(300);
       h().caret(at("Hello") + 1);

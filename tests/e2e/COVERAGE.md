@@ -17,7 +17,7 @@ of test time in all, 316 s at 11Z; X1's is below). The stillness law's two pictu
 (tests/e2e/viewer/frames.ts): 1.3 s of canvas's time, 1.9 s each of panels' and open's. `bun run test`
 names each file that is over its budget, `bun erga test` says so in a WARN line, and the run fails when it takes more
 than 60 seconds. tests/unit/dev/suite.test.ts holds this map to the files: a file with no row fails, and the budgets sum
-to 367.5 seconds at most (366 until T4's steps for the zoom of a paper, 2026-12-12, 364 until Watch Mode in E1, 2026-12-12, 362.5 until T8, the Design Board's journey, 2026-12-11; 360 until 2026-12-11 19Z: G1's steps for a long thread's place and the agent service's pane
+to 369 seconds at most (367.5 until T4's steps for the agent's panel over a zoomed paper, 2026-12-12, 366 until T4's steps for the zoom of a paper, 2026-12-12, 364 until Watch Mode in E1, 2026-12-12, 362.5 until T8, the Design Board's journey, 2026-12-11; 360 until 2026-12-11 19Z: G1's steps for a long thread's place and the agent service's pane
 took its median to 30.7 s; the browser tests' step then took 52 to 56 s of the 60).
 
 E1 gained 2 seconds for Watch Mode on 2026-12-12. The step took 1.81 s in Chrome, including opening the agent,
@@ -99,6 +99,10 @@ T4's budget is 4.5 (2026-12-12) since its steps for the document's zoom of a pap
 ⌘0 with the paper's size and layout at each level, a click and a key at 150%, and a narrow window for the reader
 (the zoom's step 0.9 s, the reader's 0.3 s; T4 took 3.9 s alone with them). The 1.5 s are new: the budgets' sum is
 367.5.
+T4's budget is 6 (2026-12-12, later) since the zoom's step also opens the agent's panel over the paper at 125%, zooms
+beside it and closes it, types at the start of a block at 200% and goes side by side: faults in the viewer's part for
+the panel, in the caret that brings the page across and in the column that the paper names passed every test before
+(the zoom's step 2.1 s; T4 took 4.9 s alone). The 1.5 s are new: the budgets' sum is 369.
 
 The rules:
 
@@ -134,7 +138,7 @@ The rules:
 | T1 | `tests/e2e/templates/templates.e2e.ts` | A template makes a broken document; a new Document is not empty with the caret in its title, or has another look on a plain server; a deck does not step or leaves full screen in a bad state; an image dropped on a deck lands away from the pointer, or covers the text; a presentation does not run on a plain server. | 10 |
 | T2 | `tests/e2e/templates/canvas.e2e.ts` | A canvas loses a box, an arrow or a move made by hand or by an agent; a dropped image lands away from the pointer; a reader gets the tools, or cannot move the camera; the canvas does not run on a plain server; the canvas loads Erga's text editor. | 4.5 |
 | T3 | `tests/e2e/templates/slides.e2e.ts` | A new deck does not open in its editor with boxes to type in; a slide cannot be added; Present does not take the window, or does not come back; the list of slides shows old words; an image dropped on a slide lands away from the pointer; the deck does not get Erga's text editor beside its own. | 4.5 |
-| T4 | `tests/e2e/templates/typst.e2e.ts` | A Typst paper is not typeset or its document title fails to follow the heading before or after a manual override; a key in it does not reach its file, or an agent's edit does not show; its PDF does not download; a reader gets the pencil; the paper does not run on a plain server; the paper loads Erga's text editor. The document's zoom lays a paper out or typesets it again, scales its bar, or puts a key at a level in the wrong block; a level is not kept over a load. | 4.5 |
+| T4 | `tests/e2e/templates/typst.e2e.ts` | A Typst paper is not typeset or its document title fails to follow the heading before or after a manual override; a key in it does not reach its file, or an agent's edit does not show; its PDF does not download; a reader gets the pencil; the paper does not run on a plain server; the paper loads Erga's text editor. The document's zoom lays a paper out or typesets it again, scales its bar, or puts a key at a level in the wrong block; a level is not kept over a load. Zoomed, the paper is under the agent's panel or not in the middle of the part beside it, a key out of sight does not bring the paper across, or Side by side is cut to one pane. | 6 |
 | T5 | `tests/e2e/templates/talk.e2e.ts` | A talk on a canvas does not move its camera to a stop, or leaves it away from one; the strip, a drag or an agent's edit changes the wrong stop, or the source keeps no trace of it; the talk does not get Erga's text editor beside its own. | 3 |
 | T7 | `tests/e2e/templates/spreadsheet.e2e.ts` | A spreadsheet shows a wrong result, saves a result or loses a typed cell, misses an agent's edit, lets a reader edit, does not run on a plain server, or loads Erga's text editor. | 2 |
 | T8 | `tests/e2e/templates/board.e2e.ts` | A design board's mocks overlap, or keep no even gaps after a frame is added or resized; words typed in a mock are lost at a reload; the board does not get Erga's text editor beside its own tools; on a phone it does not open on a frame, or a drag does not move it. | 1.5 |

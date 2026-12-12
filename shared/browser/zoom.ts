@@ -351,6 +351,12 @@ export function zoomStep(s: Zoom, e: ZoomEvent): { state: Zoom; effects: ZoomEff
 
 /** What the agent's panel covers at the sides of a frame over the whole window (the page keeps clear of it itself): px of the screen. */
 export type Pad = { l: number; r: number };
+/**
+ * What the panel covers of a frame, of the room it takes at each side (`l`, `r`): that room of a frame over the whole
+ * window (`whole`); nothing of any other frame, which is beside the panel, and nothing in full screen (`full`), where
+ * the frame is over the panel.
+ */
+export const padOf = (whole: boolean, full: boolean, l: number, r: number): Pad => (whole && !full ? { l, r } : { l: 0, r: 0 });
 
 /**
  * The picture of the page's frame, `w` by `h` px at 100%, of which the panel covers `pad`: how far it is moved across
