@@ -20,6 +20,7 @@ import { MANIFEST, ROOT, server } from "../../../tests/helpers/app.ts";
 import { defineOracle, differs, type OracleTarget, pass, violation } from "../index.ts";
 import { disposeServer } from "./fixtures.ts";
 import { runDocumentsCreateSaveShareWriteChecks, runDocumentsGuideWhoamiListChecks } from "./ops-documents-checks.ts";
+import { runDocumentsEdgeChecks } from "./ops-documents-edge-checks.ts";
 import { runEditorDeepChecks, runSharedDeepChecks } from "./ops-editor-shared-checks.ts";
 import { runOperationCoreChecks } from "./ops-operation-checks.ts";
 import { runEditorsShareChecks } from "./ops-editors-share-checks.ts";
@@ -664,7 +665,7 @@ defineOracle({
   determinism: false,
 });
 
-defineOracle<"op" | "docs-a" | "docs-b" | "editor" | "shared" | "links" | "sharers" | "opened">({
+defineOracle<"op" | "docs-a" | "docs-b" | "docs-c" | "editor" | "shared" | "links" | "sharers" | "opened">({
   id: "api.ops-docs-files-deep",
   owns: ["server/operations/operation.ts", "server/operations/documents.ts", "server/operations/editor.ts", "server/operations/shared.ts"],
   law: {
@@ -674,12 +675,12 @@ defineOracle<"op" | "docs-a" | "docs-b" | "editor" | "shared" | "links" | "share
     authority: "server/operations/operation.ts; server/operations/documents.ts; server/operations/editor.ts; server/operations/shared.ts",
   },
   histories: {
-    enumerated: (["op", "docs-a", "docs-b", "editor", "shared", "links", "sharers", "opened"] as const).map((h) => ({
+    enumerated: (["op", "docs-a", "docs-b", "docs-c", "editor", "shared", "links", "sharers", "opened"] as const).map((h) => ({
       name: h,
       history: h,
     })),
   },
-  states: ["op", "docs-a", "docs-b", "editor", "shared", "links", "sharers", "opened"],
+  states: ["op", "docs-a", "docs-b", "docs-c", "editor", "shared", "links", "sharers", "opened"],
   model: () => ({ ok: true as const }),
   reached: (c) => new Set([c]),
   targets: [
@@ -690,6 +691,7 @@ defineOracle<"op" | "docs-a" | "docs-b" | "editor" | "shared" | "links" | "share
         if (c === "op") await runOperationCoreChecks();
         else if (c === "docs-a") await runDocumentsGuideWhoamiListChecks();
         else if (c === "docs-b") await runDocumentsCreateSaveShareWriteChecks();
+        else if (c === "docs-c") await runDocumentsEdgeChecks();
         else if (c === "editor") await runEditorDeepChecks();
         else if (c === "links") await runShareLinkChecks();
         else if (c === "sharers") await runEditorsShareChecks();

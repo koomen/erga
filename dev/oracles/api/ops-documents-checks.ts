@@ -7,7 +7,7 @@ import { DEFAULT_PAGE_LLM_MODEL, MODELS } from "../../../shared/models.ts";
 import { ROOT, server } from "../../../tests/helpers/app.ts";
 import { disposeServer } from "./fixtures.ts";
 
-const docOp = (name: string): Operation => {
+export const docOp = (name: string): Operation => {
   const found = DOCUMENT_OPERATIONS.find((o) => o.name === name);
   if (!found) throw new Error(`missing doc op ${name}`);
   return found;
@@ -15,11 +15,11 @@ const docOp = (name: string): Operation => {
 
 const askText = (op: Operation, args: Record<string, unknown>): string | null => op.asks!(args);
 
-function assert(cond: unknown, msg: string): asserts cond {
+export function assert(cond: unknown, msg: string): asserts cond {
   if (!cond) throw new Error(msg);
 }
 
-async function safe(
+export async function safe(
   fn: () => Promise<unknown>
 ): Promise<{ ok: true; value: unknown } | { ok: false; status: number | null; message: string }> {
   try {
