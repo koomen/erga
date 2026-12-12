@@ -11,6 +11,7 @@ import "../page/empty-blocks-laws.ts";
 import "../page/inline-laws.ts";
 import "../page/history-laws.ts";
 import "../page/reload-place-laws.ts";
+import "../page/find-place-laws.ts";
 import "../page/text-laws.ts";
 import "../page/shell-laws.ts";
 import "../page/tools-laws.ts";
