@@ -237,6 +237,31 @@ journey("two people on one page", () => {
     expect(await a.textOf("#p21")).toMatch(/ Mine and more$/);
     expect(await a.source()).toContain(" Mine and more</p>");
     still(await reading(), false);
+
+    // The edit is inside the viewport, between the first visible line and the line being typed.
+    // Check every frame: putting the line back afterwards still makes it jump twice.
+    const line = await watchView(a, wordTop("p21", "Mine"));
+    const near = '<p id="near">Nearby</p>';
+    cy.insertBefore('<p id="p21">', near);
+    await until(async () => (await a.count("#near")) == 1, 3000, "the paragraph above the cursor appears");
+    await a.settle();
+    cy.delete(cy.str().indexOf(near), near.length);
+    await until(async () => (await a.count("#near")) == 0, 3000, "the paragraph above the cursor disappears");
+    still(await line(), false);
+    await a.compose(["に", "にほ", "にほん"], "日本", async () => {
+      cy.insertBefore("Up and the light went flat.", "North ");
+      await until(async () => (await a.textOf("#p22")).startsWith("North "), 3000, "another paragraph changes");
+    });
+    await a.press("z");
+    expect(await a.textOf("#p21")).toMatch(/ Mine and more日本z$/);
+    await agree(a, b, (t) => t.includes(" Mine and more日本z</p>"), "both see the word followed by the next key");
+    await a.compose(["e"], "é", async () => {
+      cy.insertBefore("Came up and the light went flat.", "South ");
+      await until(async () => (await a.source()).includes("South Came up"), 3000, "change in the same paragraph");
+    });
+    await a.press("w");
+    expect(await a.textOf("#p21")).toMatch(/^South Came.*Mine and more日本zéw$/);
+    await agree(a, b, (t) => t.includes("South Came") && t.includes(" Mine and more日本zéw</p>"), "both edits kept");
   });
 
   test("edits on disk above and below the view, to the text, the structure and the styles: the view does not move, and the page does not load again", async () => {

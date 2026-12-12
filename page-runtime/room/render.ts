@@ -190,6 +190,8 @@ function checkView(ed: EditorCore, start = false): void {
   const want = new DOMParser().parseFromString(src(ed), "text/html").body;
   const skip = (n: Node) =>
     own.owned.has(n) ||
+    // Only this block has the keyboard's draft. The commit checks it against the file again.
+    n == ed.composing?.el ||
     (n.nodeType == 1 &&
       ((n as Element).classList.contains("erga-locked") || (n as Element).hasAttribute(M.NO_EDIT_ATTR) || pageOwnBox(n as Element)));
   for (let i = 0; i < 100; i++) {
@@ -342,6 +344,7 @@ export function verify(ed: EditorCore, unit: M.Unit, initial = false): boolean {
   if (ed.headless && !ed.doc) return !!unit;
   const el = elOf(ed, unit);
   if (!el || el.classList.contains("erga-locked")) return false;
+  if (ed.composing?.el == el) return false;
   let ok = shows(ed, unit, el);
   if (!ok && ed.doc?.createTreeWalker) {
     if (initial) {
@@ -503,8 +506,12 @@ function reconcile(ed: EditorCore, changes: ChangeSet, oldUnits: M.Unit[], oldSr
   if (texts) {
     for (const id of texts) {
       const u = ed.units[id];
-      setTexts(ed, u, html);
       const el = elOf(ed, u);
+      if (ed.composing && el && ed.composing.el == el) {
+        ed.composing.phase = "changed";
+        continue;
+      }
+      setTexts(ed, u, html);
       if (el && !shows(ed, u, el)) {
         if (!redraw(ed, u, el)) {
           requestReload(ed, "mismatch");
@@ -661,20 +668,28 @@ function textChanges(ed: EditorCore, changes: ChangeSet, oldSrc: string, html: s
 }
 
 /**
- * Makes a change to the page with the reader's view held still: the text at the top of the window stays where it is,
+ * A writer holds the line being typed. A reader holds the top line. Keep it still in the very same frame,
  * however much changes above it. (Chrome's scroll anchoring does this too, but not when the element it holds on to is
  * replaced, and not every browser has it: it is off meanwhile, so the two don't both move the page.)
  */
-export function keepView(ed: EditorCore, change: () => void, changes: ChangeSet | null): void {
+export function keepView(ed: EditorCore, change: () => void, changes: ChangeSet, hadFocus: boolean): void {
   const win = ed.win,
     doc = ed.doc,
     root = doc?.documentElement;
-  if (ed.headless || !win || !root || ed.rendering || win.scrollY <= 0) {
+  if (ed.headless || !win || !root || ed.rendering) {
+    change();
+    return;
+  }
+  const sel = ed.state.selection.main;
+  const caret = hadFocus && sel.empty ? sel.head : null;
+  const top = caret == null ? null : textTop(ed, caret);
+  const writing = caret != null && top != null && top >= 0 && top < win.innerHeight ? { pos: caret, top } : null;
+  if (!writing && win.scrollY <= 0) {
     change();
     return;
   }
   const start = firstShown(ed);
-  const text = stillHeld(ed) ?? topText(ed, start);
+  const text = writing ?? stillHeld(ed) ?? topText(ed, start);
   const held: { el: Element; top: number }[] = [];
   for (let i = start; i < ed.units.length; i++) {
     const el = elOf(ed, ed.units[i]);
@@ -698,12 +713,12 @@ export function keepView(ed: EditorCore, change: () => void, changes: ChangeSet 
   } finally {
     ed.viewBefore = null;
     const live = !ed.rendering && ed.doc == doc;
-    const pos = live && text ? (changes ? changes.mapPos(text.pos, 1, MapMode.TrackDel) : text.pos) : null;
+    const pos = live && text ? changes.mapPos(text.pos, writing ? -1 : 1, MapMode.TrackDel) : null;
     const top = pos == null ? null : textTop(ed, pos);
     const keep = !live || top != null ? null : held.find((h) => h.el.isConnected);
     const d = top != null ? top - text!.top : keep ? keep.el.getBoundingClientRect().top - keep.top : 0;
-    if (Math.abs(d) >= 0.5) win.scrollBy(0, d);
-    ed.heldText = pos != null && top != null ? { pos, top: text!.top, scrollY: win.scrollY } : null;
+    if (Math.abs(d) >= 0.5) win.scrollBy({ top: d, behavior: "instant" });
+    ed.heldText = !writing && pos != null && top != null ? { pos, top: text!.top, scrollY: win.scrollY } : null;
     root.style.overflowAnchor = before;
     if (!styled && !root.getAttribute("style")) root.removeAttribute("style");
   }

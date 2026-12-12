@@ -109,7 +109,7 @@ function createHost(ed: EditorCore): EditorHost {
     get composing() {
       return ed.composing;
     },
-    set composing(on: boolean) {
+    set composing(on: EditorHost["composing"]) {
       ed.composing = on;
     },
     get leftText() {
@@ -344,15 +344,22 @@ export class Page {
       }
       return () => null;
     });
-    carrySrc(ed, changes, tr.startState.doc, tr.newDoc);
-    ed.state = tr.state;
-    ed.typedSpan = stepTypedSpan(ed.typedSpan, { kind: "external", changes });
-    mapMarks(ed, changes);
-    // (Read first: a change that replaces the block with the caret takes the focus with it, and this puts it back.)
+    // Measure before moving either the source or the DOM. A replaced block may also lose focus.
     const hadFocus = hasFocus(ed);
-    keepView(ed, () => applyChanges(ed, tr, oldUnits, oldSrc, true), changes);
+    keepView(
+      ed,
+      () => {
+        carrySrc(ed, changes, tr.startState.doc, tr.newDoc);
+        ed.state = tr.state;
+        ed.typedSpan = stepTypedSpan(ed.typedSpan, { kind: "external", changes });
+        mapMarks(ed, changes);
+        applyChanges(ed, tr, oldUnits, oldSrc, true);
+        if (hadFocus) syncDOMSelection(ed, true);
+      },
+      changes,
+      hadFocus
+    );
     moved?.();
-    if (hadFocus) syncDOMSelection(ed, true);
     changed(ed);
     notify(ed, { docChanged: true, selectionSet: false, rendered: false, changes, remote: true });
     if (ed.staleSince == null && ed.unshown) ed.staleSince = oldSrc;

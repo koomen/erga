@@ -37,7 +37,6 @@ export function createTextEditor(host: EditorHost): TextEditor & { readonly ts: 
     // (They wait for the page to have the focus: the caller hands them over, handOver.)
     holding: held.length > 0,
     killed: "",
-    composeEl: null,
     pendingInputEl: null,
   };
   return {
@@ -52,7 +51,7 @@ export function createTextEditor(host: EditorHost): TextEditor & { readonly ts: 
       return host.hasFocus();
     },
     get composing() {
-      return host.composing;
+      return !!host.composing;
     },
     focus: () => host.focus(),
     leaveText: () => host.leaveText(),
