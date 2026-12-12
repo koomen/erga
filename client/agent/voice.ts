@@ -103,7 +103,7 @@ export interface VoiceControl {
   /** True while this module is writing to #agent-input programmatically. */
   readonly writing: boolean;
   /** Syncs current agent busy/asking/off/attachment state into the state machine and refreshes voice chrome. */
-  sync(status: { busy: boolean; asking: boolean; off: string | null; readingFiles: number; files: number }): void;
+  sync(status: { placeholder: string; busy: boolean; asking: boolean; off: string | null; readingFiles: number; files: number }): void;
   /** Notifies the state machine that the user edited #agent-input manually. */
   inputEdited(value: string): void;
   /** Notifies the state machine that the user submitted #agent-input manually (stays armed). */
@@ -430,6 +430,7 @@ export function mountVoice(o: VoiceOptions): VoiceControl {
     }
   }
 
+  let idlePlaceholder = input.placeholder;
   let lastRender = "";
   function render() {
     const armed = isArmed(state.phase);
@@ -437,7 +438,7 @@ export function mountVoice(o: VoiceOptions): VoiceControl {
     const speaking = armed && state.speaking;
     const isErr = state.phase == "error";
     const head = state.queue[0];
-    const renderKey = `${state.phase}|${busy}|${speaking}|${state.agentOff ?? ""}|${state.agentAsking}|${state.agentBusy}|${state.lastError ?? ""}|${state.retries >= 2}|${state.readingFiles > 0}|${state.queue.length}|${head?.text ?? ""}`;
+    const renderKey = `${idlePlaceholder}|${state.phase}|${busy}|${speaking}|${state.agentOff ?? ""}|${state.agentAsking}|${state.agentBusy}|${state.lastError ?? ""}|${state.retries >= 2}|${state.readingFiles > 0}|${state.queue.length}|${head?.text ?? ""}`;
     if (renderKey == lastRender) return;
     lastRender = renderKey;
     if (isErr != iconError) {
@@ -466,7 +467,7 @@ export function mountVoice(o: VoiceOptions): VoiceControl {
               ? "Waiting for mic…"
               : "Reconnecting voice…"
             : "Listening…";
-    }
+    } else input.placeholder = idlePlaceholder;
 
     fab.classList.toggle("voice-on", armed);
     fab.setAttribute("aria-label", armed ? "Open the agent (voice mode is on)" : "Open the agent (⌘J)");
@@ -518,7 +519,8 @@ export function mountVoice(o: VoiceOptions): VoiceControl {
     get writing() {
       return writing;
     },
-    sync(status) {
+    sync({ placeholder, ...status }) {
+      idlePlaceholder = placeholder;
       dispatch({ t: "agent-status", ...status });
     },
     inputEdited(value) {

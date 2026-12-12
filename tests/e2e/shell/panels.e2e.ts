@@ -624,8 +624,15 @@ journey("the panels and the bars over a page", () => {
         `({ phase: document.getElementById("agent-voice").dataset.voice, starts: window.__voiceStub.log.starts, hintHidden: document.getElementById("agent-hint").hidden })`
       )
     ).toEqual({ phase: "listening", starts: 2, hintHidden: true });
-    await pressOn(page, "#agent-voice");
-    await soon(() => ed.eval<string>(`document.getElementById("agent-voice").dataset.voice`)).toBe("off");
+    // Space stops recording but leaves keyboard focus on the waveform.
+    await page.locator("#agent-voice").press("Space");
+    await soon(() =>
+      ed.eval(`(() => {
+      const b = document.getElementById("agent-voice"), css = getComputedStyle(b);
+      return { phase: b.dataset.voice, pressed: b.ariaPressed, focus: b.matches(":focus-visible"),
+        neutralRing: css.outlineColor === css.color && !b.getAnimations().length, placeholder: document.getElementById("agent-input").placeholder };
+    })()`)
+    ).toEqual({ phase: "off", pressed: "false", focus: true, neutralRing: true, placeholder: "Ask the agent…" });
     await ed.eval(`window.__voiceStub.restore()`);
     await ed.eval(`window.ergaAgent.show(false)`);
     await soon(() => ed.eval<boolean>(`document.body.classList.contains("agent-open")`)).toBe(false);

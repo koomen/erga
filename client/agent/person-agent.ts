@@ -334,7 +334,6 @@ function renderBusy() {
         : service
           ? `Ask ${service.adapter.name}…`
           : "Ask the agent…";
-  if (input.placeholder != placeholder) input.placeholder = placeholder;
   // (Drawn again only when it changed: the key field below it keeps what's typed.)
   // (Not signed in at the service: its Connect card says so, in the log.)
   if (off && !serviceSignIn) {
@@ -357,7 +356,7 @@ function renderBusy() {
     }
     if (!service) noKeyLinks();
   } else if (hint.dataset.off) hideHint();
-  voice?.sync({ busy, asking, off: off ?? disc, readingFiles: att.reading, files: att.files.length });
+  voice?.sync({ placeholder, busy, asking, off: off ?? disc, readingFiles: att.reading, files: att.files.length });
 }
 
 /**

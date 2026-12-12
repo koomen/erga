@@ -249,6 +249,8 @@ body.layout-dragging, body.layout-dragging * { cursor: grabbing !important; user
 .agent-attach svg { width: 19px; height: 19px; }
 /* Voice Mode (client/agent/voice.ts): five-bar waveform toggle in Erga's dark gray / active blue button theme, and its queue strip. */
 .agent-voice { flex: none; height: 38px; width: 34px; border-radius: 10px; border: 1px solid transparent; color: var(--chrome-hover); }
+/* Keep keyboard focus visible without the blue that means recording. */
+.agent-voice[aria-pressed="false"]:focus-visible { outline-color: currentColor; transition: none; }
 .agent-voice svg { width: 19px; height: 19px; stroke-width: 1.75; }
 .agent-voice[data-voice="listening"],
 .agent-voice[data-voice="transcribing"],
