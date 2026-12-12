@@ -19,7 +19,7 @@ import * as Fiber from "effect/Fiber";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { type AiError, LanguageModel, Prompt, Tool, type Response, type Toolkit } from "effect/ai";
+import { LanguageModel, Prompt, Tool, type Response } from "effect/ai";
 import { fileRefs, messageContent, type Attachment } from "../shared/attach";
 import { noMarks } from "../shared/page-report";
 import { emptyLog, reduce, stamp, type Log, type LogEvent } from "../contracts/http/agent-log";
@@ -230,11 +230,11 @@ function tidy(v: unknown): unknown {
 }
 
 /** The tools as the model gets them: each one's JSON Schema; the loop runs them, never the model's toolkit. */
-function toolkitOf(tools: AgentTool[]): Toolkit.WithHandler<Record<string, Tool.Any>> {
+function toolkitOf(tools: AgentTool[]) {
   const byName = Object.fromEntries(
-    tools.map((t) => [t.name, Tool.dynamic(t.name, { description: t.description, parameters: argumentsSchema(t.parameters) as never })])
+    tools.map((t) => [t.name, Tool.dynamic(t.name, { description: t.description, parameters: argumentsSchema(t.parameters) })] as const)
   );
-  return { tools: byName as never, handle: () => Effect.die("the loop runs the tools") };
+  return { tools: byName, handle: () => Effect.die("the loop runs the tools") };
 }
 
 const CACHED = { anthropic: { cacheControl: { type: "ephemeral" } } } as const;
@@ -407,7 +407,7 @@ export function startLoop(opts: LoopOptions): AgentLoop {
       const ask = Effect.suspend(() => {
         parts.length = 0;
         asked++;
-        return (stream as Stream.Stream<Response.AnyPart, AiError.AiError, LanguageModel.LanguageModel>).pipe(
+        return stream.pipe(
           Stream.runForEach((part) =>
             Effect.sync(() => {
               parts.push(part);
@@ -448,7 +448,7 @@ export function startLoop(opts: LoopOptions): AgentLoop {
       if (cut) return yield* Effect.fail(cut);
       // (A paused turn goes on with the next request.)
       return finish.reason == "pause" || answer.some((m) => typeof m.content != "string" && m.content.some((p) => p.type == "tool-call"));
-    }) as Effect.Effect<boolean, string>;
+    });
 
   /**
    * A run: turns and their tool calls, until the model is done and no message waits. Its answer: the call it ended at,

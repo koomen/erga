@@ -20,13 +20,7 @@ export class DeployError extends Schema.TaggedError<DeployError>()("DeployError"
  * The release went up, but its own health row says that it fails, or it wrote none (the live step): what a rollback undoes by
  * itself. A DeployError still, so whatever shows a refusal shows this one too.
  */
-export class Unhealthy extends DeployError {
-  readonly why: string;
-  constructor(message: string, why: string) {
-    super({ message });
-    this.why = why;
-  }
-}
+export class Unhealthy extends DeployError.extend<Unhealthy>("Unhealthy")({ why: Schema.String }) {}
 
 /** Calls as an Effect: what they throw is a DeployError, in its own words. */
 export const tried = <A>(body: () => Promise<A>): Effect.Effect<A, DeployError> =>

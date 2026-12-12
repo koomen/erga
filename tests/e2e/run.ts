@@ -23,6 +23,7 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { availableParallelism, loadavg } from "node:os";
 import { join, resolve } from "node:path";
+import { typecheck } from "../../dev/typecheck";
 import { Glob } from "bun";
 import { ergaDir } from "../../deploy/cli/config";
 import { ownTemp } from "../../dev/own-temp";
@@ -211,7 +212,6 @@ env.ERGA_BUILT = "1";
 const workerBuildP = skipE2e || process.env.ERGA_TEST_SERVER == "dev" ? Promise.resolve(null) : buildWorkerAsync();
 /** Loads Vite's configuration, as `vite dev` does. */
 const VITE_CONFIG = ["node", "--no-experimental-webstorage", "-e", "import('vite').then((v) => v.resolveConfig({}, 'serve'))"];
-const tsc = ["tsconfig.json", "tsconfig.workers.json", "tsconfig.browser.json"].map((p) => ["node_modules/.bin/tsc", "-p", p]);
 const unit = async (): Promise<Step> => {
   const t = Date.now();
   // The gate model's check, first: its files are the longest. Green oracles run beside unit tests.
@@ -232,7 +232,7 @@ const afterWorkerBuild = async (): Promise<Step | null> => {
 };
 const [fmt, typeStep, unitRes, browserRes] = await Promise.all([
   formatStep ?? Promise.resolve(null),
-  e2eOnly ? Promise.resolve(null) : fast(step("typecheck", tsc, VITE_CONFIG)),
+  e2eOnly ? Promise.resolve(null) : fast(step("typecheck", typecheck, VITE_CONFIG)),
   e2eOnly ? Promise.resolve(null) : unit(),
   afterWorkerBuild(),
 ]);

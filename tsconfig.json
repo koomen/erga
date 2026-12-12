@@ -17,7 +17,33 @@
     "resolveJsonModule": true,
     "allowImportingTsExtensions": true,
     "skipLibCheck": true,
-    "types": ["bun"]
+    "types": ["bun"],
+    "plugins": [
+      {
+        "name": "@effect/language-service",
+        "diagnosticSeverity": {
+          "unstableApiUsage": "off",
+          "floatingEffect": "error",
+          "missingStarInYieldEffectGen": "error",
+          "promiseInEffectSuccess": "error",
+          "lazyPromiseInEffectSync": "error",
+          "effectInVoidSuccess": "error",
+          "returnEffectInGen": "error",
+          "unsafeEffectTypeAssertion": "error",
+          "globalDateInEffect": "warning",
+          "globalTimersInEffect": "warning",
+          "globalFetchInEffect": "warning",
+          "promiseAllInEffect": "warning",
+          "promiseRaceInEffect": "warning",
+          "schemaSyncInEffect": "warning",
+          "abortControllerInEffect": "warning",
+          "globalRandomInEffect": "warning",
+          "overriddenSchemaConstructor": "error"
+        },
+        "includeSuggestionsInTsc": false,
+        "ignoreEffectWarningsInTscExitCode": true
+      }
+    ]
   },
   "include": [
     "shared/text-imports.d.ts",

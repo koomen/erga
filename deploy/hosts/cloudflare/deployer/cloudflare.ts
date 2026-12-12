@@ -647,13 +647,15 @@ const live = (run: CloudflareRun) =>
     const h = yield* settledHealth(db, want, run.waitMs ?? (ticking ? 180_000 : 900_000), run.carry.rowAt);
     if (h.healthy) return `release ${want}, healthy (${h.summary})`;
     if (h.healthy === false)
-      return yield* Effect.fail(new Unhealthy(`Release ${want} is deployed to ${name}, but its health check fails: ${h.why}`, h.why));
+      return yield* Effect.fail(
+        new Unhealthy({ message: `Release ${want} is deployed to ${name}, but its health check fails: ${h.why}`, why: h.why })
+      );
     if (ticking)
       return yield* Effect.fail(
-        new Unhealthy(
-          `Release ${want} is deployed to ${name}, but it wrote no health row in 3 minutes (${h.why}): its scheduled run fails.`,
-          h.why
-        )
+        new Unhealthy({
+          message: `Release ${want} is deployed to ${name}, but it wrote no health row in 3 minutes (${h.why}): its scheduled run fails.`,
+          why: h.why,
+        })
       );
     return yield* new DeployError({
       message: `Release ${want} is deployed to ${name}, but its first health row has not come yet (${h.why}). Cloudflare can take up to 15 minutes to start a new Cron Trigger. Look again in a few minutes: bun erga status`,

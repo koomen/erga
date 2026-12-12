@@ -238,6 +238,7 @@ test("isHeavyJobCommand and heavyProcessesToPause select unslotted heavy trees a
   expect(isHeavyJobCommand("bun -b test tests/unit/a.test.ts")).toBe(true);
   expect(isHeavyJobCommand("bun run check")).toBe(true);
   expect(isHeavyJobCommand("bun run typecheck")).toBe(true);
+  expect(isHeavyJobCommand("node_modules/.bin/effect-tsgo tsc -p .")).toBe(true);
   expect(isHeavyJobCommand("bun run build")).toBe(true);
   expect(isHeavyJobCommand("bun client/build.ts --inline")).toBe(true);
   expect(isHeavyJobCommand("bunx tsc --noEmit")).toBe(true);

@@ -12,6 +12,7 @@
 // did not run. The unit tests stop at the time limit (LIMIT_MS): a file that did not end is named as not run. On
 // 2026-12-01 the limit stopped 74 of 112 files of one change, the rules' tests among them: so a push has no limit.
 
+import { typecheck } from "./typecheck";
 import { existsSync, rmSync } from "node:fs";
 import { availableParallelism, loadavg } from "node:os";
 import { join } from "node:path";
@@ -167,9 +168,7 @@ try {
       viteLoaded = config || !existsSync(join(ROOT, ".cloudflare/types"));
       const loaded = viteLoaded ? await run(VITE_CONFIG) : { ok: true, out: "" };
       if (!loaded.ok) return loaded;
-      const rs = await Promise.all(
-        ["tsconfig.json", "tsconfig.workers.json", "tsconfig.browser.json"].map((p) => run(["node_modules/.bin/tsc", "-p", p]))
-      );
+      const rs = await Promise.all(typecheck.map(run));
       return {
         ok: rs.every((r) => r.ok),
         out: rs

@@ -297,7 +297,7 @@ describe("AWS's API with the role's keys", () => {
     const { aws } = fakeAws();
     const refused = await failure(aws.putObject(shape.bucket, "fleet/state.db", new Uint8Array(1), "put a file beside the releases"));
     expect(refused).toBeInstanceOf(AwsRefusal);
-    expect((refused as AwsRefusal).code).toBe("AccessDenied");
+    expect(refused).toMatchObject({ code: "AccessDenied" });
     expect(refused.message).toBe("AWS refused to put a file beside the releases (403: AccessDenied).");
     const down = new Aws({ id: "AKIDEXAMPLE", secret: "a-secret-key" }, REGION, async () => Promise.reject(new Error("socket closed")));
     const none = await failure(down.putObject(shape.bucket, "releases/x.tgz", new Uint8Array(1), "put the release"));

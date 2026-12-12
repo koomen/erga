@@ -19,13 +19,7 @@ export interface AwsKeys {
 }
 
 /** A call that AWS refused: `code` is AWS's own name of the refusal (ParameterNotFound, AccessDeniedException). */
-export class AwsRefusal extends DeployError {
-  readonly code: string;
-  constructor(message: string, status: number, code: string) {
-    super({ message, status });
-    this.code = code;
-  }
-}
+export class AwsRefusal extends DeployError.extend<AwsRefusal>("AwsRefusal")({ code: Schema.String }) {}
 
 const text = new TextEncoder();
 const sha256 = async (bytes: Uint8Array<ArrayBuffer>) => Hex.encode(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)));
@@ -134,11 +128,11 @@ export class Aws {
         const said = refused._tag == "Some" ? refused.value : {};
         const code = (said.__type ?? "").split("#").at(-1) ?? "";
         const why = said.message ?? said.Message ?? "";
-        return yield* new AwsRefusal(
-          `AWS refused to ${what} (${[r.status, code, why.slice(0, 300)].filter(Boolean).join(": ")}).`,
-          r.status,
-          code
-        );
+        return yield* new AwsRefusal({
+          message: `AWS refused to ${what} (${[r.status, code, why.slice(0, 300)].filter(Boolean).join(": ")}).`,
+          status: r.status,
+          code,
+        });
       }
       return yield* Schema.decodeUnknownEffect(Schema.fromJsonString(schema))(body || "{}").pipe(
         Effect.mapError(
@@ -165,7 +159,11 @@ export class Aws {
       // S3 answers in XML: its name of the refusal, and nothing else of its answer.
       const body = yield* Effect.promise(() => r.text().catch(() => ""));
       const code = /<Code>([A-Za-z0-9]+)<\/Code>/.exec(body)?.[1] ?? "";
-      return yield* new AwsRefusal(`AWS refused to ${what} (${[r.status, code].filter(Boolean).join(": ")}).`, r.status, code);
+      return yield* new AwsRefusal({
+        message: `AWS refused to ${what} (${[r.status, code].filter(Boolean).join(": ")}).`,
+        status: r.status,
+        code,
+      });
     });
   }
 }

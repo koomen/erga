@@ -83,7 +83,8 @@ export interface AwsRun {
 }
 
 /** From the machine step on, the instance may run the new release: a failure there goes back to the release before. */
-const goesBack = <A>(effect: Effect.Effect<A, DeployError>) => Effect.mapError(effect, (e) => new Unhealthy(e.message, e.message));
+const goesBack = <A>(effect: Effect.Effect<A, DeployError>) =>
+  Effect.mapError(effect, (e) => new Unhealthy({ message: e.message, why: e.message }));
 
 const bucket = (run: AwsRun) =>
   Effect.map(

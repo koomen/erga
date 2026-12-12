@@ -397,11 +397,11 @@ export function isHeavyJobCommand(args: string): boolean {
     return /^(?:-\S+\s+)*(?:tsc|tsgo|biome|vitest|e2e)(?:\s|$)/.test(rest);
   }
   if (bin == "node") {
-    return /node_modules\/(?:\.bin\/(?:e2e|vitest|tsc|tsgo|biome)|(?:e2e|vitest)\/|typescript\/bin\/tsc(?:\s|$)|@typescript\/[^/\s]+\/lib\/tsc(?:\s|$)|@biomejs\/[^/\s]+\/biome(?:\s|$))/.test(
+    return /node_modules\/(?:\.bin\/(?:e2e|vitest|tsc|tsgo|effect-tsgo|biome)|(?:e2e|vitest)\/|typescript\/bin\/tsc(?:\s|$)|@typescript\/[^/\s]+\/lib\/tsc(?:\s|$)|@biomejs\/[^/\s]+\/biome(?:\s|$))/.test(
       rest
     );
   }
-  return bin == "vitest" || bin == "e2e" || bin == "tsc" || bin == "tsgo" || bin == "biome";
+  return bin == "vitest" || bin == "e2e" || bin == "tsc" || bin == "tsgo" || bin == "effect-tsgo" || bin == "biome";
 }
 
 /**

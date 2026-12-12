@@ -6,6 +6,10 @@ import { describe, expect, test } from "bun:test";
 import * as Effect from "effect/Effect";
 import { decodeSpec } from "../../../deploy/deployer/spec";
 
+import * as Schema from "effect/Schema";
+import { DeployError, Unhealthy } from "../../../deploy/deployer/http";
+import { AwsRefusal } from "../../../deploy/hosts/aws/deployer/aws-api";
+
 const ACCOUNT = "0123456789abcdef0123456789abcdef";
 const SECRETS = ["SESSION_SECRET", "SECRETS_KEY", "GITHUB_CLIENT_SECRET"];
 
@@ -180,4 +184,13 @@ describe("an instance's spec", () => {
     expect(() => decode(null)).toThrow();
     expect(() => decode("{}")).toThrow();
   });
+});
+
+test("deployment failures keep the rollback reason and provider code through their schemas", () => {
+  const health = Schema.decodeUnknownSync(Unhealthy)({ _tag: "DeployError", message: "failed", status: 0, why: "offline" });
+  const refused = Schema.decodeUnknownSync(AwsRefusal)({ _tag: "DeployError", message: "refused", status: 403, code: "AccessDenied" });
+  expect(health).toBeInstanceOf(DeployError);
+  expect(refused).toBeInstanceOf(DeployError);
+  expect(Schema.encodeSync(Unhealthy)(health)).toMatchObject({ why: "offline" });
+  expect(Schema.encodeSync(AwsRefusal)(refused)).toMatchObject({ status: 403, code: "AccessDenied" });
 });
