@@ -3,7 +3,7 @@ import { Arbitrary, Schema } from "effect";
 import { defineOracle, differs, pass } from "../index.ts";
 import { initial, step, type ListenState, type ListenEvent, type Change } from "../../../client/agent/listen-state.ts";
 
-const action = Schema.Literals(["on", "off", "type", "pause", "done", "more", "ignore", "failed", "late", "comment", "undo"]);
+const action = Schema.Literals(["on", "off", "type", "correct", "pause", "done", "more", "ignore", "failed", "late", "comment", "undo"]);
 type Action = typeof action.Type;
 const question = "When should we launch?";
 const answer = "Friday, after the review.";
@@ -36,6 +36,8 @@ defineOracle<readonly Action[]>({
         history: ["on", ...history(8), "pause", "more", ...history(answer.length - 8), "pause", "done", "done", "pause"],
       },
       { name: "ordinary-prose", history: ["on", "type", "pause", "ignore", "done"] },
+      { name: "fix-a-typo", history: ["on", "correct", "pause", "ignore", "done"] },
+      { name: "old-verdict-during-next-check", history: ["on", "type", "pause", "type", "pause", "late", "done"] },
       { name: "retracted", history: ["on", "type", "pause", "type", "late", "pause", "off", "on", "done"] },
       { name: "independent-comment", history: ["on", "type", "pause", "comment", "done", "done"] },
       { name: "failed-check", history: ["on", "type", "pause", "failed", "done", "type", "pause", "done"] },
@@ -90,8 +92,8 @@ defineOracle<readonly Action[]>({
         text = "";
         checking = waiting = false;
       }
-      if (a == "type") {
-        text += answer[n++ % answer.length];
+      if (a == "type" || a == "correct") {
+        text = a == "correct" ? "d" : text + answer[n++ % answer.length];
         waiting = true;
         checking = false;
       }
@@ -154,6 +156,11 @@ defineOracle<readonly Action[]>({
             const added = answer[n++ % answer.length]!;
             dispatch({ type: "change", change: { ...change(added), before: question + "\n" + left.replace(/ $/, "\u00a0") } });
             left += added;
+          } else if (a == "correct") {
+            // Correct "goodd" to "good" by replacing its last two letters.
+            left += "goo";
+            dispatch({ type: "change", change: { ...change("d"), before: question + "\n" + left, removed: "dd" } });
+            left += "d";
           } else if (a == "comment") dispatch({ type: "change", change: change("Yes.", "c" + i) });
           else if (a == "pause") {
             if (latest) dispatch({ type: "pause", change: latest });
@@ -209,7 +216,8 @@ defineOracle<readonly Action[]>({
       difference: "wrong check or turn",
       history: "answer-below-question",
       corrupt: (trace) => {
-        trace[0] = { checkpoint: "turns", value: [] };
+        const turns = trace[0]!.value as string[];
+        trace[0] = { checkpoint: "turns", value: [...turns, turns.find((line) => line.includes(" send "))] };
         return trace;
       },
     },
