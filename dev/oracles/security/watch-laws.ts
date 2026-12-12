@@ -43,7 +43,7 @@ defineOracle<Scenario>({
     ],
   },
   model: (s) => {
-    const answer = ["record", "check When? Friday", "send Friday"];
+    const answer = ["record", "send Friday"];
     if (typeof s == "object") {
       const trusted = s.source == "editor";
       if (s.event == "keydown") return trusted ? ["record", "undo"] : answer;
@@ -61,8 +61,8 @@ defineOracle<Scenario>({
     {
       name: "real",
       kind: "real",
-      async drive(s, observe) {
-        observe("input", await watchPage(s));
+      drive(s, observe) {
+        observe("input", watchPage(s));
       },
     },
   ],

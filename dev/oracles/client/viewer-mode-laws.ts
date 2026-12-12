@@ -12,7 +12,7 @@ defineOracle<boolean>({
     id: law,
     authority: "client/agent/watch.ts",
     statement:
-      "The minimized agent shows the eye exactly while Watch Mode is on. It pulses only while checking, independent of Voice Mode.",
+      "The minimized agent shows the eye exactly while Watch Mode is on. It pulses only while typing settles, independent of Voice Mode.",
   },
   histories: {
     enumerated: [
@@ -21,7 +21,7 @@ defineOracle<boolean>({
     ],
   },
   model: (voice) =>
-    ["off", "on", "typing", "checking", "on", "off", "on", "off"].map((phase) => {
+    ["off", "on", "typing", "on", "on", "off", "on", "off"].map((phase) => {
       const watch = phase != "off";
       return [
         watch,
@@ -31,7 +31,7 @@ defineOracle<boolean>({
         voice,
         watch,
         voice,
-        String(phase == "checking"),
+        String(phase == "typing"),
       ];
     }),
   targets: [
@@ -68,13 +68,7 @@ defineOracle<boolean>({
           for (const [key, value] of Object.entries(env)) Object.defineProperty(globalThis, key, { value, configurable: true });
           const markVoice = modeMarker("voice", "<svg></svg>");
           markVoice(voice, voice);
-          const watch = mountWatch(
-            send as unknown as HTMLButtonElement,
-            async () => Response.json({ verdict: "ignore" }),
-            () => "",
-            () => {},
-            () => {}
-          );
+          const watch = mountWatch(send as unknown as HTMLButtonElement, () => {});
           const toggle = () => doc.getElementById("agent-watch")!.onclick!({});
           const read = () => [
             pane.children.some((c) => c.className == "agent-fab-watch" && c.dataset.on == "true" && c.innerHTML.includes("<circle")),

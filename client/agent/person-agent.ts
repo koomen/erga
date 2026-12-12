@@ -380,9 +380,10 @@ function noKeyLinks() {
 
 /** Sends a message, with the tab's own id for it (sends.ts): Try again sends it again with the same id. */
 function ask(text: string, ctx: string | null, files: Attachment[] = []) {
+  // The same id follows a message from its pending bubble to its saved conversation.
+  const id = (ctx?.startsWith("Watch Mode sent ") ? "watch-" : "") + crypto.randomUUID();
   if (service) {
     if (files.length) showHint("File attachments aren't sent to external agent services yet.");
-    const id = crypto.randomUUID();
     const post = () =>
       void service!.send(text, ctx, id).then((err) => {
         if (err) talk.failed(id, err);
@@ -393,7 +394,6 @@ function ask(text: string, ctx: string | null, files: Attachment[] = []) {
     renderBusy();
     return;
   }
-  const id = crypto.randomUUID();
   const page = feedbackContext();
   const post = () => void postMessage(id, { text, context: ctx, files, id, page }, files.length > 0);
   talk.pending(id, text, fileRefs(files), post);
@@ -488,17 +488,11 @@ voice = mountVoice({
   lastReply,
 });
 const watch = DOC
-  ? mountWatch(
-      send,
-      call,
-      lastReply,
-      (text, ctx) => {
-        const why = gate("editor", text);
-        if (why) showHint(why);
-        else ask(text, ctx);
-      },
-      (reason) => showHint(reason, false, true)
-    )
+  ? mountWatch(send, (text, ctx) => {
+      const why = gate("editor", text);
+      if (why) showHint(why);
+      else ask(text, ctx);
+    })
   : null;
 
 // (In the next frame, not in the observer's own call: the wrapper's height changes the log's, which has an observer too

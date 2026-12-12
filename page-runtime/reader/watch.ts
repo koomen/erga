@@ -44,7 +44,7 @@ export function watchTyping(shell: string, editing: () => boolean) {
     // The first newline on the left and last on the right separate the neighboring blocks.
     const prev = blocks[line - 1]?.textContent?.slice(-600).replaceAll("\n", " ") ?? "";
     const next = blocks[line + 1]?.textContent?.slice(0, 600).replaceAll("\n", " ") ?? "";
-    // The pane can hold a fragment for 60s after the pause and the check. Keep no text here.
+    // The pane can hold a fragment for 60s after the pause. Keep no text here.
     positions.set(line, { offset: left.toString().length + added.length, until: Date.now() + 70_000 });
     send({ line, before: prev + "\n" + left.toString(), removed: r.toString(), added, after: right.toString() + "\n" + next });
   }

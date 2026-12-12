@@ -240,8 +240,10 @@ defineOracle<DeepRunScenario>({
               : [{ thinking: ["private"], text, more: "]" }];
             loop.prompt("@script " + JSON.stringify(steps), context, []);
             await idle;
-            const instructed = JSON.stringify(loop.messages[0]).includes("call no tools and output only [NO_REPLY]");
-            if (instructed !== (context === optional)) throw new Error("Only possible messages need the no-reply instruction");
+            const prompt = JSON.stringify(loop.messages[0]);
+            for (const instruction of ["call no tools and output only [NO_REPLY]", "respond normally"]) {
+              if (prompt.includes(instruction) !== (context === optional)) throw new Error("Wrong Watch Mode instruction: " + instruction);
+            }
             return visible;
           };
           // Only a response without a tool can be silent. A mixed response must still show the agent's work.

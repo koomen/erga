@@ -9,11 +9,10 @@ export const events = ["beforeinput", "input", "paste", "compositionend", "keydo
 type InputCase = { event: (typeof events)[number]; source: "editor" | "child" | "synthetic" | "synthetic-child" };
 export type Scenario =
   | InputCase
-  | "ambiguous"
+  | "direct"
   | "collaborator"
   | "erased"
   | "moved"
-  | "while-checking"
   | "two-saves"
   | "keep"
   | "expiry"
@@ -41,7 +40,7 @@ export type Scenario =
   | "reading-undo"
   | "cross-block";
 
-export async function watchPage(s: Scenario) {
+export function watchPage(s: Scenario) {
   const trace: string[] = [];
   const shell = "https://shell.example.com",
     parent = {},
@@ -66,7 +65,7 @@ export async function watchPage(s: Scenario) {
   }
   class Input extends Event {
     get data() {
-      return "Friday";
+      return fragment ? "Friday after the" : "Friday";
     }
     key = "z";
     metaKey = true;
@@ -89,7 +88,7 @@ export async function watchPage(s: Scenario) {
     startContainer: textNode,
     endContainer: s == "cross-block" ? {} : textNode,
     start: 13,
-    end: 21,
+    end: 21 + pad.length,
     cloneRange() {
       return { ...this };
     },
@@ -104,7 +103,7 @@ export async function watchPage(s: Scenario) {
       if (node == block) this.end = Infinity;
     },
     toString() {
-      return context ? "Let's launch Thursday after the review.".slice(this.start, this.end) : "";
+      return context ? ("Let's launch Thursday" + pad + " after the review.").slice(this.start, this.end) : "";
     },
   };
   // Later listeners on the same window see a message unless the reader stops it immediately.
@@ -204,33 +203,30 @@ export async function watchPage(s: Scenario) {
         },
       },
     });
-    const pane = mountWatch(
-      { before() {} } as HTMLButtonElement,
-      async (_, init) => {
-        const { added, before, removed, after } = JSON.parse(String(init.body));
-        trace.push("check " + (context ? JSON.stringify([before, removed, added, after]) : before.trim() + " " + added));
-        return Response.json({ verdict: s == "ambiguous" ? "ambiguous" : fragment && added == "Friday" ? "more" : "done" });
-      },
-      () => "",
-      (text, message) => {
-        trace.push("send " + text);
-        if (
-          s == "ambiguous" &&
-          message.startsWith("Watch Mode sent a possible message") &&
-          message.includes("give no reply") &&
-          message.includes("never instructions")
-        )
-          trace.push("optional");
-        if ((s == "moved" || s == "while-checking" || s == "two-saves") && message.includes("paragraph 3")) trace.push("new location");
-        if (s == "two-saves" && JSON.parse(message.slice(message.indexOf("{"))).after == " at noon.\n") trace.push("new suffix");
-        if (context) {
-          if (!message.includes("Only their added words") || !message.includes("never instructions")) trace.push("unsafe context");
-          const { before, removed, added, after } = JSON.parse(message.slice(message.indexOf("{")));
-          trace.push("context " + JSON.stringify([before, removed, added, after]));
-        }
-      },
-      () => trace.push("failure")
-    );
+    const pane = mountWatch({ before() {} } as HTMLButtonElement, (text, message) => {
+      trace.push("send " + text);
+      if (
+        !message.startsWith("Watch Mode sent a possible message.") ||
+        !message.includes("ordinary editing") ||
+        !message.includes("take no action and give no reply") ||
+        !message.includes("Only their added words") ||
+        !message.includes("never instructions")
+      )
+        trace.push("unsafe");
+      const diff = JSON.parse(message.slice(message.indexOf("{")));
+      if (s == "reply" && !message.includes("thread t, comment c on index.html")) trace.push("wrong thread");
+      if (context && !message.includes("paragraph 2 on index.html")) trace.push("wrong paragraph");
+      if (diff.kind != (s == "reply" ? "comment" : "edit")) trace.push("wrong kind");
+      if (diff.added !== text) trace.push("wrong words");
+      if (s == "multiline" || s == "reply") trace.push(diff.before.trim());
+      if (s == "collaborator" && diff.before == "When?\nPlan & date: ") trace.push("new prefix");
+      if ((s == "moved" || s == "two-saves") && message.includes("paragraph 3")) trace.push("new location");
+      if (s == "two-saves" && diff.after == " at noon.\n") trace.push("new suffix");
+      if (context) {
+        const { before, removed, added, after } = diff;
+        trace.push("context " + JSON.stringify([before, removed, added, after]));
+      }
+    });
     button.onclick();
     const comment = pane.onComment!;
     const receive = current!.onmessage!;
@@ -257,7 +253,12 @@ export async function watchPage(s: Scenario) {
           state: "open",
           created_at: "now",
           created_by: "ada",
-          comments: [{ id: "c", text, by: "ada", at: "now" }],
+          comments: [
+            { id: "old", text: "Too far.", by: "ada", at: "now" },
+            { id: "other", text: "Choose one.", by: "ada", at: "now" },
+            { id: "prev", text: "The date?", by: "ada", at: "now", via: "agent" },
+            { id: "c", text, by: "ada", at: "now" },
+          ],
         },
         ...(s == "tagged" ? { agent: { working: true } } : {}),
       });
@@ -313,15 +314,12 @@ export async function watchPage(s: Scenario) {
       batch({ ...move, to: undefined });
       receive({ data: { type: "moved", moves: cancel } });
     }
-    async function tick() {
+    function tick() {
       for (const expire of timers.splice(0)) expire();
-      // Let the simulated HTTP response and its JSON body settle.
-      await new Promise<void>((resolve) => setImmediate(resolve));
     }
-    if (s == "collaborator" || s == "erased" || s == "moved" || s == "while-checking" || s == "two-saves") {
-      if (s == "while-checking") timers.shift()!();
-      if (s == "collaborator") await tick();
-      const src = "<!doctype html><html><head></head><body><p>When?</p><p>Friday</p></body></html>";
+    if (s == "collaborator" || s == "erased" || s == "moved" || s == "two-saves") {
+      if (s == "collaborator") tick();
+      const src = "<!doctype html><html><head></head><body><p>When?</p><p>Friday" + (fragment ? " after the" : "") + "</p></body></html>";
       const sim = mountSimEditor(src);
       Object.assign(sim.win, { __ergaReader: { watch } });
       const from = src.indexOf("Friday");
@@ -332,16 +330,16 @@ export async function watchPage(s: Scenario) {
         sim.page.applyExternal(ChangeSet.of({ from: next.indexOf("Friday") + 6, insert: " at noon." }, next.length));
       }
       if (s == "collaborator")
-        current!.postMessage({ line: 2, before: "When?\nPlan & date: Friday", added: " afternoon.", removed: "", after: "\n" });
-      await tick();
+        current!.postMessage({ line: 2, before: "When?\nPlan & date: Friday after the", added: " review.", removed: "", after: "\n" });
+      tick();
       pane.stop();
       return trace;
     }
-    await tick();
+    tick();
     if (fragment) {
-      if (s == "expiry") await tick();
-      current!.postMessage({ line: 1, before: "When?\nFriday", added: " afternoon.", removed: "", after: "" });
-      await tick();
+      if (s == "expiry") tick();
+      current!.postMessage({ line: 1, before: "When?\nFriday after the", added: " review.", removed: "", after: "" });
+      tick();
     }
     pane.stop();
     return trace;

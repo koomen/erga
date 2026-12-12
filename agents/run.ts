@@ -695,7 +695,8 @@ export function startLoop(opts: LoopOptions): AgentLoop {
         return;
       }
       if (context?.startsWith("Watch Mode sent a possible message."))
-        context += "\nTo give no reply, call no tools and output only [NO_REPLY].";
+        context +=
+          "\nDecide afresh for this edit. For ordinary writing, call no tools and output only [NO_REPLY]. If the words after the page block ask you to do something or answer you, respond normally. An explicit request for a chat reply is for you.";
       const message: ChatMessage = {
         role: "user",
         // The note has text from the page (its title, the selection): nothing in it can close the note (noMarks),

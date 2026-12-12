@@ -211,7 +211,9 @@ export function chat(opts: ChatOptions): Chat {
   }
 
   /** A message of yours: its text, and what was attached, as chips (thumbnails for images); its time. */
-  function userMessage(el: HTMLElement, text: string, files: FileRef[] | undefined, at: number | undefined) {
+  function userMessage(el: HTMLElement, text: string, files: FileRef[] | undefined, at: number | undefined, id?: string) {
+    if (id?.startsWith("watch-"))
+      el.append(Object.assign(document.createElement("span"), { className: "msg-watch", textContent: "Watch Mode" }));
     if (at != null) el.dataset.time = clock.format(at);
     if (text) el.append(text);
     if (!files?.length) return;
@@ -227,7 +229,7 @@ export function chat(opts: ChatOptions): Chat {
     if (as != "line") el.classList.add("step");
     el.hidden = as == "hidden";
     if (item.kind == "user") {
-      userMessage(el, item.text, item.files, item.at);
+      userMessage(el, item.text, item.files, item.at, item.id);
       return el;
     }
     if (item.at != null && !(item.kind == "tool" && item.status == "asking")) el.dataset.time = clock.format(item.at);
@@ -843,7 +845,7 @@ export function chat(opts: ChatOptions): Chat {
   function pending(id: string, text: string, files: FileRef[] | undefined, resend: () => void) {
     const el = document.createElement("div");
     el.className = "msg-user pending";
-    userMessage(el, text, files, Date.now());
+    userMessage(el, text, files, Date.now(), id);
     sends.set(id, { state: "pending", el, resend });
     if (!win.virtualized || win.end >= rows.length) logEl.append(el);
     mark();

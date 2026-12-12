@@ -129,26 +129,20 @@ journey("typing on a page", () => {
     await expect.poll(async () => (await ed.count("li li li")) == 1 && (await editable(ed))).toBe(true);
   });
 
-  test("Watch Mode waits for a complete answer below the question and leaves the unsent chat draft alone", async ({ tab }) => {
+  test("Watch Mode sends each settled paragraph straight to the agent and keeps the chat draft", async ({ tab }) => {
     const { page } = tab;
     await ed.clickEnd("h2");
     await ed.type("?");
     await ed.press("Enter");
     await ed.openAgent();
     await page.keyboard.insertText("draft");
+    const turns: { text: string; context: string }[] = [];
     const checks: string[] = [];
-    const turns: string[] = [];
-    let message = "";
-    await page.route("**/api/agent/watch?*", (r) => {
-      const { before, added, after } = r.request().postDataJSON();
-      checks.push(before + added + after);
-      return r.fulfill({ json: { verdict: added == "The launch date." ? "done" : "ignore" } });
-    });
     page.on("request", (r) => {
-      if (r.method() == "POST" && new URL(r.url()).pathname == "/api/agent") {
-        turns.push(r.postDataJSON().text);
-        message = r.postDataJSON().context;
-      }
+      if (r.method() != "POST") return;
+      const path = new URL(r.url()).pathname;
+      if (path == "/api/agent/watch") checks.push(path);
+      if (path == "/api/agent") turns.push(r.postDataJSON());
     });
     const watch = page.getByRole("button", { name: "Watch Mode", exact: true });
     // Even a capture listener in the document must never see the shell's private port.
@@ -181,19 +175,20 @@ journey("typing on a page", () => {
     await ed.press("ArrowRight");
     await ed.type("The launch date.");
     await ed.frame(`document.body.dispatchEvent(new KeyboardEvent("keydown", {bubbles:true, metaKey:true, key:"z"}))`);
-    expect(checks).toEqual([]);
+    expect(turns).toEqual([]);
     await ed.clickEnd("h1");
     await ed.type(" update");
-    await expect.poll(() => checks.length).toBe(2);
+    await expect.poll(() => turns.length).toBe(2);
     await originalTimer.evaluate((real) => {
       window.setTimeout = real;
     });
-    await expect.poll(() => page.locator(".msg-user").allTextContents()).toEqual(["The launch date."]);
+    await expect.poll(() => page.locator(".msg-user:not(.pending) .msg-watch").allTextContents()).toEqual(["Watch Mode", "Watch Mode"]);
     expect(await ed.frame<boolean>("window.__leaked")).toBe(false);
-    expect(checks).toHaveLength(2);
-    expect(checks.some((text) => text.startsWith("What changed?\nThe launch date.\nFaster builds"))).toBe(true);
-    expect(message).toContain("Faster builds");
-    expect(turns).toEqual(["The launch date."]);
+    expect(checks).toEqual([]);
+    expect(turns.map((t) => t.text)).toEqual(["The launch date.", " update"]);
+    expect(turns[0]!.context).toContain("What changed?");
+    expect(turns[0]!.context).toContain("Faster builds");
+    for (const t of turns) expect(t.context).toContain("give no reply");
     expect(await page.locator("#agent-input").inputValue()).toBe("draft");
     await watch.click();
     expect(await watch.getAttribute("aria-pressed")).toBe("false");
