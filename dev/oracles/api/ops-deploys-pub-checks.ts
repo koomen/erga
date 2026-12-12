@@ -1,4 +1,6 @@
 // Deep behavioral checks for server/operations/{deploys,publishing}.ts wired into ops-admin-comments-laws.ts.
+// Survivors: in deploy, the latest release found by its tag for a commit's name too (`latest.tag == wanted` with no
+// `byTag`) changes no answer: a tag is vX.Y.Z and a commit's name is hex digits, so neither is ever the other.
 
 import type { DeployJob, DeployState } from "../../../server/directory/index.ts";
 import { DEPLOY_OPERATIONS } from "../../../server/operations/deploys.ts";
@@ -441,6 +443,23 @@ export async function runDeploysDeepChecks(): Promise<void> {
   assert(
     !fail409.ok && fail409.status === 409 && fail409.message === RELEASE_FAILED.replace("this commit", shaFailed.slice(0, 12)),
     "releaseFailed 409"
+  );
+
+  // A commit's name is a whole tag (vX.Y.Z) or 7 to 40 hex digits, without the spaces around it.
+  for (const commit of ["v1.2", "bb2222"]) {
+    const bad = await safe(() => runOperation(deployOp, { action: "deploy", commit }, makeCaller()));
+    assert(!bad.ok && bad.status === 400 && bad.message.includes("is not a commit's name"), `"${commit}" is not a commit's name`);
+  }
+  const depSpaced = (await runOperation(deployOp, { action: "deploy", commit: " bb222222 " }, makeCaller())) as { commit: string };
+  assert(depSpaced.commit === shaReady, "the spaces around a commit's name are gone");
+
+  // The version that runs is said first, whatever GitHub has of its release.
+  const liveNone = await safe(() =>
+    runOperation(deployOp, { action: "deploy", commit: shaNone.slice(0, 8) }, makeCaller({ version: shaNone.slice(0, 12) }))
+  );
+  assert(
+    !liveNone.ok && liveNone.message.includes(`runs ${shaNone.slice(0, 12)} already`),
+    "the running version is said before its release"
   );
 }
 
