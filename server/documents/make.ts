@@ -3,7 +3,7 @@
 
 import * as Effect from "effect/Effect";
 import type { FileData } from "../../document/life/document.ts";
-import { pageCount, titleOf } from "../../document/model/pages.ts";
+import { pageCount, documentTitle } from "../../document/model/pages.ts";
 import { type DocRow, ID, newDocId, type Who } from "../directory/index.ts";
 import { addressOf, UNTITLED } from "../../document/model/names.ts";
 import { type Platform, whoOf } from "../platform.ts";
@@ -124,15 +124,17 @@ export async function makeDoc(
   const hours = kept || opts.unedited ? null : await platform.directory.config.get("delete_docs_after_hours");
   const expires = kept ? null : opts.unedited ? created + opts.unedited : hours == null ? null : created + hours * HOUR;
   const index = opts.index ?? "index.html";
-  const page = files[index];
-  const pageText = typeof page == "string" ? page : page instanceof Uint8Array ? new TextDecoder().decode(page) : "";
+  const read = (path: string) => {
+    const file = files[path];
+    return typeof file == "string" ? file : file instanceof Uint8Array ? new TextDecoder().decode(file) : null;
+  };
   for (let tries = 0; tries < (opts.id ? 1 : 5); tries++) {
     const id = opts.id ?? newDocId();
     const { doc, added } = await platform.directory.add({
       id,
       owner,
       pages: pageCount(Object.keys(files)),
-      ...(opts.title?.trim() ? { title: opts.title, titleSet: true } : { title: titleOf(pageText) ?? UNTITLED }),
+      ...(opts.title?.trim() ? { title: opts.title, titleSet: true } : { title: documentTitle(read(index) ?? "", read) ?? UNTITLED }),
       // A scratch one's address is its random id until it's saved (save_document); the default homepage's, until it takes /_home.
       ...(opts.scratch || opts.atId ? { slug: id, slugSet: true } : opts.slug?.trim() ? { slug: opts.slug, slugSet: true } : {}),
       ...(opts.scratch ? { scratch: true } : {}),

@@ -772,7 +772,7 @@ defineOracle<"run", "run", { ok: boolean }>({
   law: {
     id: "workspace.life-document-deep",
     statement:
-      "Document record caching, updateInfo writes, blob/batch creation, link/addRow fields, keep/wake/destroy hooks, phase current/settled/shutDown guards, directory sync/pageText matrix, and idle-close recovery hold across every branch.",
+      "Document record caching, updateInfo writes, blob/batch creation, link/addRow fields, keep/wake/destroy hooks, phase current/settled/shutDown guards, directory titles from HTML or the live or saved Typst source, and idle-close recovery hold across every branch.",
     authority: "document/life/document.ts",
   },
   histories: { fixed: [{ name: "all-life-document-deep", history: "run" }] },

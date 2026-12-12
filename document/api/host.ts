@@ -25,7 +25,7 @@ import { Document, type DocumentDeps, type DocumentInfo, type FileData, type Ope
 import { personOf, viaOf, type Asker, type Person, type Role } from "../model/access.ts";
 import { assets, files as texts } from "../model/content.ts";
 import { namingFor, type Naming } from "../model/names.ts";
-import { cleanRel, pageCandidates, resolvePage, titleOf } from "../model/pages.ts";
+import { cleanRel, pageCandidates, resolvePage, documentTitle } from "../model/pages.ts";
 import { openRoom, type Opened } from "../room/open.ts";
 import { Participants, type Sockets, type TabSocket } from "../room/participants.ts";
 import { blobPointer, isBlobRef, type BlobRef } from "../store/blobs.ts";
@@ -188,7 +188,7 @@ export class DocumentHost<S extends TabSocket = TabSocket> extends Document<Serv
     openRef = opened;
     const { room } = opened;
     // Its name from its record once the directory has said it; a rename goes to the directory, and what it answers is kept.
-    const named = namingFor(deps.directory, info.id, () => titleOf(room.text(info.index) ?? ""));
+    const named = namingFor(deps.directory, info.id, () => documentTitle(room.text(info.index) ?? "", (path) => room.text(path)));
     const remember = (name: DocName) => Effect.promise(() => this.rememberName(name));
     const naming: Naming = {
       get: () =>

@@ -12,7 +12,7 @@ type Initial = Parameters<typeof mountPagesTree>[1]["initial"];
 
 export function mountTree(script: string, id: string, base: string, query: string): void {
   // (The title is in a meta, not an argument: it follows the first heading, and the page's build is its scripts.)
-  const title = document.querySelector<HTMLMetaElement>('meta[name="erga-title"]')?.content ?? "";
+  const titleMeta = document.querySelector<HTMLMetaElement>('meta[name="erga-title"]');
   const buttons = [...document.querySelectorAll<HTMLButtonElement>(".erga-tree-btn")];
   const card = document.getElementById("erga-tree");
   if (!buttons.length || !card) return;
@@ -20,6 +20,7 @@ export function mountTree(script: string, id: string, base: string, query: strin
   const button = () => buttons.find((b) => b.matches(".erga-sub") == !!b.closest(".erga-in-page")) ?? buttons[0];
   const key = "erga:docs-tree:" + id;
   let tree: TreeHandle | null = null;
+  if (titleMeta) new MutationObserver(() => tree?.setRootTitle(titleMeta.content)).observe(titleMeta, { attributeFilter: ["content"] });
   // The tree's script, and its answer kept for the tab (key): both read once the page is idle, the answer again
   // behind as the pointer or focus comes to the crumb. A click mounts the tree from them, whole, in its own task.
   let scriptIn = false;
@@ -48,6 +49,7 @@ export function mountTree(script: string, id: string, base: string, query: strin
   };
   function mount() {
     const t = window.ergaTree!;
+    const title = titleMeta?.content ?? "";
     let initial: Initial = null;
     try {
       initial = JSON.parse(sessionStorage.getItem(key) || "null");

@@ -9,6 +9,8 @@
 import { decodeFromPage } from "../../contracts/page/messages";
 import { asUser } from "../common/tools";
 import { mountCommentBox } from "../common/comment-box";
+import type { DocName, Hello } from "../../contracts/http/document";
+import { showDocumentTitle } from "./nav";
 import { live } from "../live/client";
 
 export type Commenter = { user: string; name: string; color: string; avatar?: string };
@@ -36,7 +38,10 @@ export function mountComment(base: string, me: Commenter): void {
       url: () =>
         `${location.protocol == "https:" ? "wss:" : "ws:"}//${location.host}${asUser(`${base}/api/room?events=1&shell=1&relay=1&comments=1`)}`,
       relay: true,
-      onEvent: () => {},
+      onEvent(msg) {
+        const name = msg.type == "hello" ? (msg as Hello).info.docName : msg.type == "name" ? (msg.name as DocName) : null;
+        if (name) showDocumentTitle(name);
+      },
       onPresence: () => {},
       onStatus: () => {},
     });

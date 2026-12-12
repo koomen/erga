@@ -10,7 +10,7 @@
 import { decodeFromPage } from "../../contracts/page/messages";
 import { live } from "../live/client";
 import { activityDoes } from "../shell/reload-state";
-import { pageAddress } from "../../document/model/pages";
+import { pageAddress, viewerTitle } from "../../document/model/pages";
 
 /** The document's page `path` as the address names it: "" for the document's own, a folder for its index. */
 const suffix = (file: string) => {
@@ -28,8 +28,35 @@ export function subCrumb(path: string, name: string): string | null {
   return at ? name || at.slice(at.lastIndexOf("/") + 1) : null;
 }
 
+const meta = (name: string) => document.querySelector<HTMLMetaElement>('meta[name="' + name + '"]');
+
+/** The first response, a rename and a later frame head all use the same rule for the tab. */
+function showTabTitle() {
+  const doc = meta("erga-title");
+  if (doc)
+    document.title = viewerTitle(
+      meta("erga-page")?.content ?? "",
+      { title: document.documentElement.dataset.pageTitle },
+      doc.content,
+      doc.dataset.set == "true"
+    );
+}
+
+export function showDocumentTitle(name: { title: string; titleSet: boolean }) {
+  const doc = meta("erga-title");
+  if (!doc) return;
+  doc.content = name.title;
+  doc.dataset.set = String(name.titleSet);
+  showTabTitle();
+  const crumb = document.querySelector<HTMLElement>(".erga-crumbs .erga-here:not(.erga-sub)");
+  if (crumb?.firstElementChild) {
+    crumb.firstElementChild.textContent = name.title;
+    if (crumb.matches(".erga-tree-btn"))
+      crumb.setAttribute("aria-label", name.title + (pageAddress(meta("erga-page")?.content ?? "") ? "" : ": its pages"));
+  }
+}
+
 export function mountNav(iconBase?: string): void {
-  const meta = (name: string) => document.querySelector<HTMLMetaElement>('meta[name="' + name + '"]');
   // The last crumb (server/pages/bars.ts, subCrumb): the page shown, when it isn't the document's own, by the name its
   // head says (erga-head). Until the head of a page just opened says it, the crumb stays as it was: the frame still
   // shows the last page until then. The document's pages open from the last crumb (client/viewer/tree.ts): on another
@@ -95,7 +122,7 @@ export function mountNav(iconBase?: string): void {
     history.replaceState({ ...history.state, ergaPage: path || undefined }, "", here + location.search + location.hash);
     document.querySelector(".erga-view-buttons a[aria-pressed]")?.setAttribute("href", ergaWithEdit(here, true));
   };
-  // The page's head (reader.ts): the tab's title is the page's own <title>, else the document's (erga-title); its icon is
+  // The page's head (reader.ts): the tab follows viewerTitle; its icon is
   // the page's, else Erga's (the one the page came with).
   const erga = document.querySelector<HTMLLinkElement>('link[rel="icon"]')?.cloneNode() as HTMLLinkElement | undefined;
   // Back: the tab's hash changed by itself (typed in the address bar, Back, a link to it), so the page goes there.
@@ -112,8 +139,8 @@ export function mountNav(iconBase?: string): void {
         ergaShowPage(m.path);
         return;
       case "erga-head": {
-        document.documentElement.dataset.pageTitle = m.title.toLowerCase() == "untitled" ? "" : m.title;
-        document.title = document.documentElement.dataset.pageTitle || meta("erga-title")?.content || document.title;
+        document.documentElement.dataset.pageTitle = m.title;
+        showTabTitle();
         showSub(m.name);
         const link = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
         if (m.icon) {

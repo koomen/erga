@@ -1,4 +1,4 @@
-// Oracle for client/viewer/live.ts (`client.viewer.live`). It holds the fix of the reload race.
+// Oracle for client/viewer/live.ts (`client.viewer.live`). It holds the fixes for the reload race and stale tab titles.
 // Imported by dev/oracles/client/viewer-laws.ts.
 //
 // Survivors: 214 of the 227 faults that gaps.ts plants in live.ts are caught.
@@ -87,7 +87,7 @@ defineOracle({
   law: {
     id: "viewer-live-updates-and-race-safety",
     statement:
-      "viewerLive watches <base>/api/room?watch=view (a ping as it opens), scopes version updates (skip/check/patch/reload) and reloads only on the frame's word or its 3 s of silence, diffs digests across reconnects, throttles reloads by 2s, names the writer for QUIET_MS and says 'Updated now' for DONE_MS, pauses in hidden tabs and edit/comment mode, sends the frame's own page problems in the document's terms (at most 10 kept while offline, flushed on connect), clears cache on 4403/4404, and never reloads the frame after entering edit/comment mode or navigating away while an async frame check is in flight.",
+      "viewerLive watches <base>/api/room?watch=view (a ping as it opens), follows document renames on the root while keeping a subpage’s own title, scopes version updates (skip/check/patch/reload) and reloads only on the frame's word or its 3 s of silence, diffs digests across reconnects, throttles reloads by 2s, names the writer for QUIET_MS and says 'Updated now' for DONE_MS, pauses in hidden tabs and edit/comment mode, sends the frame's own page problems in the document's terms (at most 10 kept while offline, flushed on connect), clears cache on 4403/4404, and never reloads the frame after entering edit/comment mode or navigating away while an async frame check is in flight.",
     authority: "client/viewer/live.ts",
   },
   arbitrary: Arbitrary.schema(LiveHistorySchema),
@@ -213,6 +213,7 @@ defineOracle({
       // The watch socket: one as the page opens, one more when the editor closes again. None for a commenter.
       sockets: paused ? [] : [WATCH, WATCH],
       connections: paused ? [] : ["view"],
+      titles: paused ? [] : ["Reconnected", "Renamed", "Guide", "Renamed again"],
       firstFrame: paused ? null : PING,
       reloads:
         k == "check-css-reload" || k == "patch-html-ok-css-reload" || k == "patch-timeout-reloads" || k == "odd-socket-messages"
@@ -283,6 +284,7 @@ defineOracle({
           docId: "d-live",
           ver: "v1",
           page: "guide.html",
+          title: "Old",
           pagesOrigin: PAGES,
           fakeTimers: true,
           mockWs: true,
@@ -366,6 +368,22 @@ defineOracle({
             for (let i = 0; i < 12; i++) problem(`Err ${i}`, i + 1);
           }
           ws?.emitOpen();
+          const titles: string[] = [];
+          if (ws) {
+            const page = env.doc.querySelector('meta[name="erga-page"]')!;
+            const name = (title: string) => ws.emitMessage(JSON.stringify({ type: "name", name: { title, titleSet: true } }));
+            page.content = "index.html";
+            env.doc.documentElement.dataset.pageTitle = "Old";
+            view({ ver: "v1", name: { title: "Reconnected", titleSet: true } });
+            titles.push(env.doc.title);
+            name("Renamed");
+            titles.push(env.doc.title);
+            page.content = "guide.html";
+            env.doc.documentElement.dataset.pageTitle = "Guide";
+            env.doc.title = "Guide";
+            name("Renamed again");
+            titles.push(env.doc.title, env.doc.querySelector('meta[name="erga-title"]')!.content);
+          }
           const firstFrame = ws?.sent[0] ?? null;
           const queuedProblems = problemsSent(0);
 
@@ -535,6 +553,7 @@ defineOracle({
           observe("live", {
             sockets: env.sockets.map((s) => s.url),
             connections: [...new Set(env.liveConnections.map((c) => c.name))],
+            titles,
             firstFrame,
             reloads: env.reloads,
             asks: env.sent.map((s) => s.msg),

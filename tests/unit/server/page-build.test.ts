@@ -9,6 +9,7 @@ import type { Session } from "../../../server/platform.ts";
 
 const pageOf = (title: string, live: string, o: { editing: boolean; agent: boolean }) => {
   const { before, after } = viewerPage({
+    titleSet: false,
     title,
     head: {},
     file: "index.html",

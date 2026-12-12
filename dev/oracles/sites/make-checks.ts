@@ -425,6 +425,9 @@ export async function runMakeCheckCase(kind: MakeCheckCase): Promise<boolean> {
       "Uint8Array page decoded for titleOf, custom index preserved, unedited skips config.get"
     );
 
+    const paper = await makeDoc(h.platform, "ada", { "index.html": '<main data-typeset="main.typ"></main>', "main.typ": "= Results" }, {});
+    check(paper?.title === "Results" && !paper.titleSet, "a copy of a paper starts with the source title and follows it");
+
     const dUntitled = await makeDoc(h.platform, "ada", { "index.html": "<p>no heading</p>" }, { title: "   ", slug: "custom-slug" });
     const dTitled = await makeDoc(h.platform, "ada", { "index.html": "<h1>Ignored</h1>" }, { title: "Explicit", slug: "   " });
     check(

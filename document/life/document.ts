@@ -28,7 +28,7 @@ import { isBlobRef, isText, storeBlob, type BlobRef, type BlobStore } from "../s
 import { io, StoreError } from "../store/storage.ts";
 
 import { KEYS, type Storage } from "../store/storage.ts";
-import { titleOf } from "../model/pages.ts";
+import { documentTitle, paperPath } from "../model/pages.ts";
 import { throttle } from "../../shared/time.ts";
 import { later } from "./later.ts";
 import { idleStep, RESTING, type Idle, type IdleEvent } from "./idle.ts";
@@ -515,11 +515,11 @@ export abstract class Document<O extends Open> {
   private async addRow(): Promise<NamedRow | null> {
     const info = await this.readInfo();
     if (!info) return null;
-    const text = await this.pageText(info);
+    const title = await this.pageTitle(info);
     const { doc } = await this.directory.add({
       id: info.id,
       owner: info.owner,
-      title: (text && titleOf(text)) || UNTITLED,
+      title: title || UNTITLED,
       ...(info.disk ? { slug: info.disk.slug, slugSet: true } : {}),
       created: info.created,
       modified: info.modified ?? null,
@@ -564,10 +564,9 @@ export abstract class Document<O extends Open> {
   private async syncDirectory(fromDisk = false): Promise<void> {
     const info = await this.readInfo();
     if (!info) return;
-    const text = await this.pageText(info, fromDisk);
     const r = await this.directory.edited(info.id, {
       modified: info.modified ?? null,
-      pageTitle: text != null ? titleOf(text) : null,
+      pageTitle: await this.pageTitle(info, fromDisk),
     });
     if (r) await this.rememberName(nameOf(r.doc));
     if (r?.renamed) (await this.current())?.renamed(nameOf(r.doc));
@@ -584,22 +583,29 @@ export abstract class Document<O extends Open> {
   }
 
   /**
-   * The page's text: from the room while it's open (storage has it a little
+   * The page's title: from the room while it's open (storage has it a little
    * later), else from storage. For a document on disk, from disk only when
    * `fromDisk` (the dev server is connected); else only from its room, since
    * reading disk waits for the dev server, which may be linking it just then.
    */
-  private async pageText(info: DocumentInfo, fromDisk = false): Promise<string | null> {
-    const open = this.opened?.text(info.index);
-    if (open != null) return open;
+  private async pageTitle(info: DocumentInfo, fromDisk = false): Promise<string | null> {
+    const room = this.opened;
+    const open = room?.text(info.index);
+    if (room && open != null) return documentTitle(open, (path) => room.text(path));
+    let storage = this.storage;
     if (info.disk) {
       if (!fromDisk || !this.deps.disk) return null;
-      const bytes = await this.deps.disk.storage(info.disk.only ? info.index : null).get<Uint8Array>(FILE + info.index);
+      storage = this.deps.disk.storage(info.disk.only ? info.index : null);
+    } else await this.settled();
+    const read = async (path: string) => {
+      const bytes = await storage.get<Uint8Array>(FILE + path);
       return bytes ? new TextDecoder().decode(bytes) : null;
-    }
-    await this.settled();
-    const bytes = await this.storage.get<Uint8Array>(FILE + info.index);
-    return bytes ? new TextDecoder().decode(bytes) : null;
+    };
+    const html = await read(info.index);
+    if (!html) return null;
+    const path = paperPath(html);
+    const paper = path && !info.disk?.only ? await read(path) : null;
+    return documentTitle(html, () => paper);
   }
 
   /**

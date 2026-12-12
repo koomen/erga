@@ -35,6 +35,7 @@ class SpyDoc extends Document<SpyOpen> {
   quietFlag = true;
   madeMaps: Map<string, Uint8Array | BlobRef>[] = [];
   closedCbCount = 0;
+  paper: string | null = null;
   pageHtml: string | null = "<h1>Hello</h1>";
   openDelay: (() => Promise<void>) | null = null;
   closeDelay: (() => Promise<void>) | null = null;
@@ -68,7 +69,7 @@ class SpyDoc extends Document<SpyOpen> {
         }
         return true;
       },
-      text: (path: string) => (path === "index.html" ? self.pageHtml : null),
+      text: (path: string) => (path === "index.html" ? self.pageHtml : path === "main.typ" ? self.paper : null),
       renamed: (n) => {
         o.renames.push(n);
       },
@@ -576,6 +577,20 @@ export async function runLifeDocumentDeepChecks(): Promise<void> {
     await hMiss.doc.doTouch();
     await until(() => hMiss.stats().editedCalls.length === 1, 300);
     assert(hMiss.stats().editedCalls[0]!.pageTitle === "AfterMiss", "failed touch() on missing doc did not consume throttle window");
+
+    // A Typst edit changes the source alone. While open the live paper wins, once closed the saved paper wins.
+    const paper = makeHarness();
+    const wrapper = '<title>Untitled paper</title><main data-typeset="main.typ"></main>';
+    const files = { "index.html": wrapper, "main.typ": '#set document(title: "Saved")\n= First' };
+    await Effect.runPromise(paper.doc.create("ada", "paper", files, "index.html", { expires: null }));
+    await Effect.runPromise(paper.doc.diskConnected());
+    paper.doc.pageHtml = wrapper;
+    paper.doc.paper = "= The *live* paper <sec>";
+    await Effect.runPromise(paper.doc.reopen());
+    await paper.doc.doTouch();
+    await until(() => paper.stats().editedCalls.length === 2, 300);
+    const titles = paper.stats().editedCalls.map((c) => c.pageTitle);
+    assert(titles[0] === "Saved" && titles[1] === "The live paper", `Typst directory titles: ${JSON.stringify(titles)}`);
 
     // (b) Open non-disk doc: touch() syncs directory with modified + room title, updates info.name, calls o.renamed ONLY when r.renamed===true, tolerates r===null!
     const hSync = makeHarness();

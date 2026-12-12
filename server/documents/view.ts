@@ -74,6 +74,7 @@ interface Seen {
   owner: string;
   slug: string;
   title: string;
+  titleSet: boolean;
   ver: string;
   file: string;
   /** The page's own address under the document's ("" for its own page). */
@@ -440,6 +441,7 @@ async function address(
       owner: name.owner,
       slug: name.slug,
       title: name.title,
+      titleSet: name.titleSet,
       role: answer.role,
       ver: answer.ver,
       file: answer.file,
@@ -513,6 +515,7 @@ async function publicView(
       owner: row.owner,
       slug: row.slug,
       title: row.title,
+      titleSet: row.titleSet,
       ver: answer.ver,
       file: answer.file,
       canonical: answer.canonical ?? "",
@@ -613,6 +616,7 @@ async function render(
     (canEdit ? `<meta name="erga-base" content="/d/${d.id}">${accountMeta(session!, admin, feedback, feedbackContext)}` : "");
   const shell = viewerPage({
     title: d.title,
+    titleSet: d.titleSet,
     head: d.head ?? {},
     file: d.file,
     iconFiles,

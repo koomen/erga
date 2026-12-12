@@ -6,6 +6,7 @@ import {
   baseName,
   cleanRel,
   cleanTreePath,
+  documentTitle,
   encodePath,
   ignored,
   joinPath,
@@ -20,6 +21,7 @@ import {
   slugify,
   TreeError,
   titleOf,
+  viewerTitle,
 } from "../../../document/model/pages.ts";
 import { toyIsPage } from "./toy.ts";
 
@@ -111,6 +113,15 @@ export function probeRealPagesHelpers(files: readonly string[]) {
     titleH1: titleOf("<title>T</title><h1>One &amp; &#x2605; &#65;</h1>"),
     titleTag: titleOf("<title>Notes &nbsp; more</title><h2>Two</h2>"),
     titleUntitledFallback: titleOf("<title>Untitled</title><h3>Slide &#9999999;</h3>"),
+    paper: documentTitle('<main data-typeset="papers/a.typ"></main>', (p) =>
+      p == "papers/a.typ" ? "#set document(title: [A study])\n= Other" : null
+    ),
+    noPaper: documentTitle('<title>Fallback</title><main data-typeset="main.typ"></main>', () => null),
+    outside: documentTitle('<main data-typeset="../a.typ"></main>', () => "= Outside"),
+    customTab: viewerTitle("index.html", { title: "Custom" }, "Heading", false),
+    paperTab: viewerTitle("index.html", { title: "Untitled paper" }, "Draft", false),
+    namedTab: viewerTitle("index.html", { title: "Old" }, "New", true),
+    subTab: viewerTitle("notes/index.html", { title: "Notes" }, "New", true),
     titleNone: titleOf("<title>Untitled</title><p>Body</p>"),
   };
 }
@@ -158,6 +169,13 @@ export function expectedPagesHelpers(files: readonly string[]) {
     titleH1: "One & ★ A",
     titleTag: "Notes more",
     titleUntitledFallback: "Slide &#9999999;",
+    paper: "A study",
+    noPaper: "Fallback",
+    outside: null,
+    customTab: "Custom",
+    paperTab: "Draft",
+    namedTab: "New",
+    subTab: "Notes",
     titleNone: null,
   };
 }

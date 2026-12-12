@@ -31,6 +31,8 @@ export interface ViewState {
 
 /** What a viewer watcher hears as it connects: the document's version and (when small enough) each file's digest. */
 export interface ViewGreet {
+  /** A rename can leave every file unchanged while the reader was disconnected. */
+  name?: DocName;
   ver: string;
   digests?: Record<string, string>;
 }
@@ -76,7 +78,7 @@ export interface ViewOptions {
   /** The first change after a quiet while: a viewer's answer kept meanwhile is out of date. */
   changedAfterQuiet?: () => void;
   /** The document's page and where it is, now (null: no document): the version viewers see is worked out from it. */
-  info: () => Promise<{ index: string; disk?: unknown } | null>;
+  info: () => Promise<{ index: string; disk?: unknown; name?: DocName } | null>;
   /** Tells the open viewers' pages the version they should show, the files that changed since the last time, and their new digests (null when deleted). */
   tell: (ver: string, paths?: string[], digests?: Record<string, string | null>) => void;
   /** Min interval between viewer broadcasts (defaults to TELL_EVERY_MS = 2000; tests may shorten). */
@@ -207,7 +209,8 @@ export class DocumentView {
   async currentGreet(): Promise<ViewGreet | null> {
     const state = await this.currentState();
     if (!state) return null;
-    return state.paths.length <= DIGESTS_MAX ? { ver: state.ver, digests: state.digests } : { ver: state.ver };
+    const name = (await this.o.info())?.name;
+    return { ver: state.ver, ...(name ? { name } : {}), ...(state.paths.length <= DIGESTS_MAX ? { digests: state.digests } : {}) };
   }
 
   private async currentState(): Promise<ViewState | null> {

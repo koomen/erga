@@ -1,5 +1,6 @@
 // The document's title and address, the naming card that renames it, and the pages card with its tree.
 
+import { showDocumentTitle } from "../viewer/nav";
 import { treeFiles } from "./tree-files";
 import type { DocName, Hello } from "../../contracts/http/document";
 import { pageAddress, pageUrl, slugify } from "../../document/model/pages";
@@ -89,7 +90,8 @@ export function mountNaming(shell: Shell) {
       () => false
     );
     inflight = run.finally(() => {
-      if (inflight === run) inflight = null;
+      inflight = null;
+      if (pending && pending !== sending) void flushTitle();
     });
     return inflight;
   }
@@ -100,9 +102,7 @@ export function mountNaming(shell: Shell) {
     titleBtn.hidden = false;
     titleBtn.setAttribute("aria-label", pageAddress(shell.pagePath) ? n.title : `${n.title}: its pages`);
     titleBtn.title = `${location.host}${n.address}`;
-    // The tab's title is the page's own, if it has one (client/viewer/nav.ts); else the document's.
-    document.querySelector<HTMLMetaElement>('meta[name="erga-title"]')?.setAttribute("content", n.title);
-    document.title = document.documentElement.dataset.pageTitle || n.title;
+    showDocumentTitle(n);
     tree?.setRootTitle(n.title);
     if (n.address) tree?.setBase(n.address);
     // The editor's own address is the page's, with ?edit (without, it's the viewer, which the pencil, blue while editing, goes back to).

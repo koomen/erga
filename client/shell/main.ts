@@ -275,7 +275,7 @@ const TITLE_NOT_SAVED = {
   /** The host's endpoints, as this person. */
   const api = (path: string) => `${BASE}${path}${as}`;
 
-  document.title = document.documentElement.dataset.pageTitle || (info.docName?.title ?? shell.pagePath);
+  if (!info.docName) document.title = document.documentElement.dataset.pageTitle || shell.pagePath;
 
   const tab = Math.random().toString(36).slice(2, 10);
   Object.assign(shell, {

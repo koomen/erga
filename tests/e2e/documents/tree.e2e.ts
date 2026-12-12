@@ -440,6 +440,11 @@ journey("a project's tree in the editor", () => {
   test("a new title shows at once, and goes to the server as an edit does: the card asks for the address only; refused, the card says why with what was typed, and the title stays", async ({
     tab,
   }) => {
+    const other = await page.context().newPage();
+    const reader = await page.context().newPage();
+    await agentClosed(other);
+    await Promise.all([up(other, doc.base), reader.goto(doc.base)]);
+    await page.bringToFront();
     const title = () => js(page, `document.getElementById("doc-title-text").textContent`);
     const naming = () =>
       js(
@@ -464,6 +469,11 @@ journey("a project's tree in the editor", () => {
     await expect.poll(async () => (await doc.name()).title).toBe("Field notes");
     await expect.poll(naming).toEqual(["Field notes", "settings", `"settings" is reserved: pick another address.`]);
     expect(await title()).toBe("Field notes");
+    await expect
+      .poll(() => Promise.all([page.title(), other.title(), reader.title()]))
+      .toEqual(["Field notes", "Field notes", "Field notes"]);
+    expect(await reader.locator(".erga-here > span").first().textContent()).toBe("Field notes");
+    await Promise.all([other.close(), reader.close()]);
     expect(asked).toEqual([{ document: doc.id, slug: "settings" }]);
     page.off("request", ask);
     await clickOn(page, "#naming-cancel");

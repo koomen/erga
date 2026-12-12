@@ -14,6 +14,7 @@ afterAll(() => useAssets(null));
 
 const frameOf = (editable: boolean, editing = false) => {
   const { before, after } = viewerPage({
+    titleSet: false,
     title: "T",
     head: {},
     file: "index.html",

@@ -16,6 +16,7 @@ import { liveSocket } from "../live/socket";
 import { DELETED_NOTE } from "../../contracts/room/socket";
 import { normalizePagePath } from "../../shared/browser/live-scope";
 import { normalizePageProblem, releaseFile } from "../../shared/browser/page-problems";
+import { showDocumentTitle } from "./nav";
 import { showStart, showStep, type ShowEffect, type ShowEvent } from "./show-state";
 import { DONE_MS, QUIET_MS, writerName, writerStep, writerText, type WriterEvent, type WriterPhase } from "../common/writer-phase";
 
@@ -149,7 +150,15 @@ export function viewerLive(base: string): void {
     message(e) {
       if (typeof e.data != "string") return;
       try {
-        const m = JSON.parse(e.data) as { type?: string; ver?: string; by?: unknown; paths?: unknown; digests?: unknown };
+        const m = JSON.parse(e.data) as {
+          type?: string;
+          name?: { title: string; titleSet: boolean };
+          ver?: string;
+          by?: unknown;
+          paths?: unknown;
+          digests?: unknown;
+        };
+        if ((m.type == "name" || m.type == "view") && m.name) showDocumentTitle(m.name);
         if (m.type == "view" && m.ver) step({ type: "view", ver: m.ver, by: m.by, paths: m.paths, digests: m.digests, env: env() });
       } catch {
         /* not ours */

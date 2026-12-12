@@ -8,7 +8,8 @@
 // hears the frame through `ergaFrames` (framesScript).
 
 import { FAVICON_LINK } from "../../shared/logo/logo.ts";
-import { headUrl, tabTitle, type PageHead } from "../../shared/page-head.ts";
+import { viewerTitle } from "../../document/model/pages.ts";
+import { headUrl, type PageHead } from "../../shared/page-head.ts";
 import type { Session } from "../platform.ts";
 import { asset, assetScripts, editorShell, styleTag } from "./assets.ts";
 import { inlineCall, inlineFunction, inlineScript, inlineStyle } from "./inline.ts";
@@ -94,6 +95,7 @@ export const VIEW_STYLE = `<style>${inlineStyle("viewer")}</style>`;
  */
 export function viewerPage(o: {
   title: string;
+  titleSet: boolean;
   /** The page's head's details, from its own <head> (shared/page-head.ts). */
   head: PageHead;
   /** The page's file, which the head's relative addresses are relative to. */
@@ -159,7 +161,7 @@ export function viewerPage(o: {
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
-${headTags(o.head, o.title, o.file, o.iconFiles, o.imageFiles)}
+${headTags(o.head, o.title, o.titleSet, o.file, o.iconFiles, o.imageFiles)}
 <link rel="preconnect" href="${esc(o.pages)}">${viewerPreloads}
 <meta name="erga-doc" content="${esc(o.docId)}">
 ${o.meta}<script>${framesScript(o.pages)}${OWN_FILES}</script>${backdrop}${crumbsFont(session, true)}${style}<style>${BAND_STYLE}</style>${editing ? opening : ""}
@@ -201,18 +203,18 @@ ${editing ? "" : opening + editingBody}${VIEW_STYLE}${NEW_DOC_STYLE}${BARS_STYLE
 }
 
 /**
- * The viewer's own head, from the page's: the tab's title (the page's <title>, else the document's), its icon (Erga's,
+ * The viewer's own head, from the page's: the tab's title (viewerTitle), its icon (Erga's,
  * unless the page names one), and what a link's preview reads (description, og:*). The page is in a frame, so a browser
- * and a link's preview see only these. `erga-title` is the document's title, for the tab when the page has none
+ * and a link's preview see only these. `erga-title` is the document's title, with its override flag
  * (client/viewer/nav.ts follows the page's head as it changes).
  */
-function headTags(head: PageHead, docTitle: string, file: string, iconFiles: string, imageFiles: string): string {
-  const title = tabTitle(head, docTitle);
+function headTags(head: PageHead, docTitle: string, titleSet: boolean, file: string, iconFiles: string, imageFiles: string): string {
+  const title = viewerTitle(file, head, docTitle, titleSet);
   const icon = head.icon ? headUrl(head.icon, file, iconFiles) : null;
   const image = head.image ? headUrl(head.image, file, imageFiles) : null;
   return [
     `<title>${esc(title)}</title>`,
-    `<meta name="erga-title" content="${esc(docTitle)}">`,
+    `<meta name="erga-title" content="${esc(docTitle)}" data-set="${titleSet}">`,
     icon ? `<link rel="icon" href="${esc(icon)}">` : FAVICON_LINK,
     `<meta property="og:title" content="${esc(title)}">`,
     ...(head.description

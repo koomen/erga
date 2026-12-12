@@ -23,7 +23,7 @@
 // the tree's UI), so it holds only plain functions and the operations' shape.
 
 import { decodeEntities } from "../../shared/html.ts";
-import type { PageHead } from "../../shared/page-head.ts";
+import { tabTitle, type PageHead } from "../../shared/page-head.ts";
 
 /** One entry in the tree: a page (.html), any other file, or a folder. */
 export interface TreeEntry {
@@ -315,4 +315,30 @@ export function titleOf(text: string): string | null {
   const named = title && clean(title[1]),
     heading = /<h([2-6])\b[^>]*>([\s\S]*?)<\/h\1>/i.exec(text);
   return (h1 && clean(h1[1])) || (named && named.toLowerCase() != "untitled" ? named : null) || (heading && clean(heading[2])) || null;
+}
+
+/** A typeset paper keeps its text beside the page. Only read a file within this document. */
+export function paperPath(html: string): string | null {
+  const path = /<[a-z][^<>]*\sdata-typeset\s*=\s*["']([^"'<>:]+\.typ)["']/i.exec(html)?.[1];
+  return path && !path.startsWith("/") ? cleanRel(path) : null;
+}
+
+/** The paper's title as in templates/shared/typst/engine.js, falling back to the wrapper when the source has none. */
+export function documentTitle(html: string, read: (path: string) => string | null): string | null {
+  const path = paperPath(html);
+  const src = path && read(path);
+  if (src) {
+    const set = /#set\s+document\([^)]*\btitle:\s*(?:"([^"]*)"|\[([^\]]*)\])/.exec(src);
+    const heading = /^=[ \t]+(.+)$/m.exec(src)?.[1];
+    const title = set ? (set[1] ?? set[2]) : heading?.replace(/<[\w:.-]+>\s*$/, "").replace(/[*_`#$\\]/g, "");
+    if (title?.trim()) return title.replace(/\s+/g, " ").trim().slice(0, 120);
+  }
+  return titleOf(html);
+}
+
+/** An explicit document name wins on its own page. A subpage keeps its title.
+ * The Typst template's initial title is a placeholder for the title in its source. */
+export function viewerTitle(file: string, head: PageHead, title: string, titleSet: boolean): string {
+  if (!pageAddress(file) && (titleSet || head.title == "Untitled paper")) return title;
+  return tabTitle(head, title);
 }

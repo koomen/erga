@@ -51,7 +51,16 @@ export async function runViewRenderChecks(): Promise<boolean> {
       expires: null,
     });
     const plainDoc = (
-      await hOauth.dir.add({ id: "vrnd3333", owner: "ada", title: "Plain", slug: "plain-doc", slugSet: true, created: 1, expires: null })
+      await hOauth.dir.add({
+        id: "vrnd3333",
+        owner: "ada",
+        title: "Plain",
+        titleSet: true,
+        slug: "plain-doc",
+        slugSet: true,
+        created: 1,
+        expires: null,
+      })
     ).doc;
     // Shared with everyone, which opens nothing signed out; the default homepage does.
     await hOauth.dir.share({ login: "ada" }, plainDoc.id, "*", "viewer");
@@ -171,7 +180,7 @@ export async function runViewRenderChecks(): Promise<boolean> {
       ver: "v2",
       file: "index.html",
       canonical: "",
-      head: { icon: "fav.ico" },
+      head: { icon: "fav.ico", title: "Original" },
       quiet: false,
     }));
     currentRole = "owner";
@@ -184,6 +193,7 @@ export async function runViewRenderChecks(): Promise<boolean> {
     const accOauth = JSON.parse(/name="erga-account" content="([^"]+)"/.exec(htmlOauthOwner)![1]!.replaceAll("&quot;", '"'));
     check(
       hOauth.repoCalls === 0 &&
+        htmlOauthOwner.includes("<title>Plain</title>") &&
         htmlOauthOwner.includes('href="/ada/plain-doc?edit"') &&
         !htmlOauthOwner.includes("erga-gated") &&
         !htmlOauthOwner.includes("Save to your documents list.") &&

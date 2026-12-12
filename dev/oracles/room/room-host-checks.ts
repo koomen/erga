@@ -331,6 +331,7 @@ export async function checkHostLifecycleAndCold(): Promise<void> {
   assertEq(admEdit.room.title, undefined, "rename slug only does not set room.title");
   await Effect.runPromise(host.call((c) => c.rename({ id: "ada", name: "Ada" }, { title: "FromRename" })));
   assertEq(admEdit.room.title, "FromRename", "rename title sets room.title");
+  assertEq((await Effect.runPromise(host.viewed()))?.name?.title, "FromRename", "a reconnecting reader hears the current name");
   const renClear = await Effect.runPromise(host.call((c) => c.rename({ id: "ada", name: "Ada" }, { title: "" })));
   assertEq(admEdit.room.title, "", "rename clear title sets room.title to empty");
   assertTrue(renClear?.ok === true && renClear.name.title === "Start", "naming passes room h1 as fallback pageTitle");
