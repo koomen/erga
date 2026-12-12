@@ -2,3 +2,4 @@
 
 import "./viewer-live-edit.ts";
 import "./viewer-show-laws.ts";
+import "./viewer-mode-laws.ts";

@@ -135,7 +135,8 @@ export async function watchPage(s: Scenario) {
     getSelection: () => ({ focusNode: textNode, focusOffset: 6, rangeCount: 1, getRangeAt: () => range }),
     document: {
       body: Object.assign(body, { classList: { contains: (name: string) => name == "erga-editing" && s != "closed" } }),
-      createElement: () => button,
+      createElement: (tag: string) => (tag == "button" ? button : { dataset: {}, setAttribute() {} }),
+      getElementById: () => ({ append() {}, classList: { toggle() {}, contains: () => false }, setAttribute() {} }),
       querySelector: () => null,
       querySelectorAll: () => [{ textContent: "When?" }, block],
     },

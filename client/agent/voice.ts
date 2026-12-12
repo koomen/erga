@@ -7,6 +7,7 @@
 // "send prompt" dispatches. Either way speech streams live into #agent-input, and Voice Mode stays armed until the
 // user turns it off.
 
+import { modeMarker } from "../common/agent-logo";
 import {
   hear,
   initialVoiceState,
@@ -54,12 +55,10 @@ const speechCtor = (): SpeechRecognitionCtor | null => {
 };
 
 export interface VoiceOptions {
-  pane: HTMLElement;
   form: HTMLElement;
   field: HTMLElement;
   input: HTMLTextAreaElement;
   sendBtn: HTMLButtonElement;
-  fab: HTMLElement;
   /** Sends a prompt through the panel's existing ask() pipeline. */
   send(text: string): void;
   /** Called whenever speech updates #agent-input, with the committed draft for localStorage. */
@@ -116,7 +115,7 @@ const WAVE_ICON = `<svg class="voice-wave" viewBox="0 0 24 24" aria-hidden="true
 const WAVE_ERR_ICON = `<svg class="voice-wave" viewBox="0 0 24 24" aria-hidden="true"><path class="bar b1" d="M4 10.5v3"/><path class="bar b2" d="M8 7v10"/><path class="bar b3" d="M12 4v16"/><path class="bar b4" d="M16 7v10"/><path class="bar b5" d="M20 10.5v3"/><path d="M3.5 3.5 20.5 20.5"/></svg>`;
 
 export function mountVoice(o: VoiceOptions): VoiceControl {
-  const { pane, form, field, input, sendBtn, fab } = o;
+  const { form, field, input, sendBtn } = o;
 
   const queueEl = document.createElement("div");
   queueEl.className = "agent-voice-queue";
@@ -140,12 +139,7 @@ export function mountVoice(o: VoiceOptions): VoiceControl {
   btn.innerHTML = WAVE_ICON;
   sendBtn.before(btn);
 
-  // Lower-left sub-icon on the collapsed agent FAB: blue circle with the animated waveform while Voice Mode stays on.
-  const fabVoice = document.createElement("span");
-  fabVoice.className = "agent-fab-voice";
-  fabVoice.setAttribute("aria-hidden", "true");
-  fabVoice.innerHTML = WAVE_ICON;
-  pane.append(fabVoice);
+  const markVoice = modeMarker("voice", WAVE_ICON);
 
   let state: VoiceState = initialVoiceState(!!speechCtor() || !!navigator.mediaDevices?.getUserMedia, "google");
   let rec: SpeechRecognitionLike | null = null;
@@ -467,10 +461,7 @@ export function mountVoice(o: VoiceOptions): VoiceControl {
             : "Voice Mode is listening…";
     } else input.placeholder = idlePlaceholder;
 
-    fab.classList.toggle("voice-on", armed);
-    fab.setAttribute("aria-label", armed ? "Open the agent (Voice Mode is on)" : "Open the agent (⌘J)");
-    fabVoice.dataset.voiceOn = String(armed);
-    fabVoice.dataset.speaking = String(speaking);
+    markVoice(armed, speaking);
 
     if (state.queue.length > 0) {
       queueEl.hidden = false;

@@ -14,11 +14,35 @@ export function keptName(): string | null {
   }
 }
 
+function labelButton(fab: HTMLElement, name: string | null) {
+  const voice = fab.classList.contains("voice-on");
+  const watch = fab.classList.contains("watch-on");
+  const status = voice && watch ? "Voice Mode and Watch Mode are on" : voice ? "Voice Mode is on" : watch ? "Watch Mode is on" : "";
+  fab.setAttribute("aria-label", `Open ${name ?? "the agent"} (${status || "⌘J"})`);
+  fab.setAttribute("title", [name ?? "Agent", status, "⌘J"].filter(Boolean).join("  "));
+}
+
+/** A badge outside the glass so the circle never clips it. The two controls own their own mode states. */
+export function modeMarker(mode: "voice" | "watch", icon: string) {
+  const fab = document.getElementById("agent-fab")!;
+  const badge = document.createElement("span");
+  badge.className = "agent-fab-" + mode;
+  badge.setAttribute("aria-hidden", "true");
+  badge.innerHTML = icon;
+  document.getElementById("agent")!.append(badge);
+  return (on: boolean, active: boolean) => {
+    if (badge.dataset.active != String(active)) badge.dataset.active = String(active);
+    if (badge.dataset.on == String(on)) return;
+    badge.dataset.on = String(on);
+    fab.classList.toggle(mode + "-on", on);
+    labelButton(fab, keptName());
+  };
+}
+
 /** Updates button tooltip, aria-labels, and composer placeholder for `name` (null: Erga's default). */
 export function showName(name: string | null): void {
   const fab = document.getElementById("agent-fab");
-  fab?.setAttribute("aria-label", `Open ${name ?? "the agent"} (⌘J)`);
-  fab?.setAttribute("title", `${name ?? "Agent"}  ⌘J`);
+  if (fab) labelButton(fab, name);
   const input = document.getElementById("agent-input");
   input?.setAttribute("placeholder", `Ask ${name ?? "the agent"}…`);
   input?.setAttribute("aria-label", `Message ${name ?? "the agent"}`);

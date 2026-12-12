@@ -1,5 +1,6 @@
 // The posting tab alone sees both its editor's typing and its own successful comments.
 // A check can finish after a correction, a reset or a switch off. Only step decides whether to send.
+import { modeMarker } from "../common/agent-logo";
 import type { ToolResult } from "../../contracts/tools";
 import type { WatchBody } from "../../contracts/http/agent";
 import { initial, step, type Change, type WatchState, type WatchEvent } from "./watch-state";
@@ -22,6 +23,7 @@ export function mountWatch(
   button.setAttribute("aria-label", button.title);
   button.setAttribute("aria-description", "Watch your edits and comments for messages to the agent.");
   send.before(button);
+  const markWatch = modeMarker("watch", button.innerHTML);
   let state: WatchState = initial;
   let port: MessagePort | undefined;
   const timers = new Map<string, number>();
@@ -29,7 +31,6 @@ export function mountWatch(
   function connect() {
     port?.close();
     const on = state.at == "on";
-    button.setAttribute("aria-pressed", String(on));
     if (!on) {
       port = undefined;
       for (const timer of timers.values()) clearTimeout(timer);
@@ -105,12 +106,21 @@ export function mountWatch(
         );
       }
     }
-    button.toggleAttribute("data-checking", state.at == "on" && [...state.jobs.values()].some((j) => j.at == "checking"));
+    render();
+  }
+  function render() {
+    const current = state;
+    const on = current.at == "on";
+    const checking = on && [...current.jobs.values()].some((j) => j.at == "checking");
+    button.setAttribute("aria-pressed", String(on));
+    button.toggleAttribute("data-checking", checking);
+    markWatch(on, checking);
   }
   button.onclick = () => dispatch({ type: state.at == "off" ? "on" : "off" });
   window.addEventListener("message", (e) => {
     if (state.at == "on" && e.data?.type == "erga-hello" && ergaFrames.from(e)) connect();
   });
+  render();
   connect();
   return {
     stop: () => dispatch({ type: "off" }),

@@ -467,12 +467,10 @@ function sizeInput() {
 const lastReply = () => [...$("agent-log").querySelectorAll(".msg-assistant")].at(-1)?.textContent ?? "";
 // Persistent Voice Mode (client/agent/voice.ts): waveform button, Google's transcription (else Web Speech), turns, and queue.
 voice = mountVoice({
-  pane: $("agent"),
   form: $("agent-form"),
   field,
   input,
   sendBtn: send,
-  fab: $("agent-fab"),
   send: (text) => {
     sendPrompt(text);
   },

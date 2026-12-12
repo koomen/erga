@@ -635,6 +635,35 @@ journey("the panels and the bars over a page", () => {
         `({ phase: document.getElementById("agent-voice").dataset.voice, starts: window.__voiceStub.log.starts, hintHidden: document.getElementById("agent-hint").hidden })`
       )
     ).toEqual({ phase: "listening", starts: 2, hintHidden: true });
+    // Each mode keeps its own corner of the minimized button. Reduced motion makes these transitions immediate.
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    const markers = () =>
+      page.evaluate(() => {
+        const fab = document.getElementById("agent-fab")!;
+        const rect = fab.getBoundingClientRect();
+        return [...document.querySelectorAll(".agent-fab-voice, .agent-fab-watch")]
+          .filter((el) => getComputedStyle(el).opacity == "1")
+          .map((el) => {
+            const r = el.getBoundingClientRect();
+            const icon = el.querySelector("circle") ? "eye" : el.querySelector(".voice-wave") ? "wave" : "?";
+            const side = r.right <= rect.left + rect.width / 2 ? "left" : r.left >= rect.right - rect.width / 2 ? "right" : "overlap";
+            return [icon, side, r.width, r.height, r.bottom <= innerHeight, getComputedStyle(el).pointerEvents];
+          });
+      });
+    const wave = ["wave", "left", 22, 22, true, "none"];
+    const eye = ["eye", "right", 22, 22, true, "none"];
+    async function collapsed(expected: (string | number | boolean)[][], label: string) {
+      await page.keyboard.press("ControlOrMeta+j");
+      await soon(() => page.locator("#agent-fab").getAttribute("aria-expanded")).toBe("false");
+      expect(await markers()).toEqual(expected);
+      expect(await page.locator("#agent-fab").getAttribute("aria-label")).toBe("Open the agent (" + label + ")");
+      await page.keyboard.press("ControlOrMeta+j");
+      expect(await markers()).toEqual([]);
+    }
+    await collapsed([wave], "Voice Mode is on");
+    await page.locator("#agent-watch").press("Space");
+    await collapsed([wave, eye], "Voice Mode and Watch Mode are on");
+    await page.emulateMedia({ reducedMotion: null });
     // Space stops recording but leaves keyboard focus on the waveform.
     await page.locator("#agent-voice").press("Space");
     await soon(() =>
@@ -644,6 +673,11 @@ journey("the panels and the bars over a page", () => {
         neutralRing: css.outlineColor === css.color && !b.getAnimations().length, placeholder: document.getElementById("agent-input").placeholder };
     })()`)
     ).toEqual({ phase: "off", pressed: "false", focus: true, neutralRing: true, placeholder: "Ask the agent…" });
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await collapsed([eye], "Watch Mode is on");
+    await page.locator("#agent-watch").press("Space");
+    await collapsed([], "⌘J");
+    await page.emulateMedia({ reducedMotion: null });
     await ed.eval(`window.__voiceStub.restore()`);
     await ed.eval(`window.ergaAgent.show(false)`);
     await soon(() => ed.eval<boolean>(`document.body.classList.contains("agent-open")`)).toBe(false);
