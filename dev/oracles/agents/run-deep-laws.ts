@@ -4,6 +4,7 @@ import { ChatTables, tableStore } from "../../../agents/chat-store.ts";
 import { ASK_LOST, type ChatMessage, type ChatStore, CUT, STOPPED, STOPPED_SHOWN, type StoredChat } from "../../../agents/checkpoint.ts";
 import type { AgentConfig } from "../../../agents/models.ts";
 import { type AgentTool, argumentsSchema, resultImage, resultText, startLoop, toolMessage } from "../../../agents/run.ts";
+import { allTools } from "../../../agents/tools.ts";
 import type { LogEvent } from "../../../contracts/http/agent-log.ts";
 import { DEFAULT_MODEL, MODELS } from "../../../shared/models.ts";
 import { withTestTime } from "../../../tests/helpers/test-time";
@@ -31,7 +32,7 @@ function withDeadline<T>(p: Promise<T>, label: string, ms = 200): Promise<T> {
 function anthropicSse(opts: {
   text?: string;
   thinking?: string;
-  tools?: { id: string; name: string; input: Record<string, unknown> }[];
+  tools?: { id: string; name: string; input: Record<string, unknown> | string }[];
   stopReason?: string;
   error?: { type: string; message: string };
   dropBeforeFinish?: boolean;
@@ -102,7 +103,7 @@ function anthropicSse(opts: {
       `event: content_block_delta\ndata: ${JSON.stringify({
         type: "content_block_delta",
         index: idx,
-        delta: { type: "input_json_delta", partial_json: JSON.stringify(tc.input) },
+        delta: { type: "input_json_delta", partial_json: typeof tc.input === "string" ? tc.input : JSON.stringify(tc.input) },
       })}\n\n`,
       `event: content_block_stop\ndata: ${JSON.stringify({ type: "content_block_stop", index: idx })}\n\n`
     );
@@ -134,16 +135,17 @@ type DeepRunScenario =
   | { readonly kind: "limits-and-refit" }
   | { readonly kind: "resume-states"; readonly cut: boolean }
   | { readonly kind: "resume-off-and-idle" }
+  | { readonly kind: "parallel-tools" | "bad-json" | "corrected-json" }
   | { readonly kind: "provider-faults" }
   | { readonly kind: "deep-contracts" };
 
 defineOracle<DeepRunScenario>({
   id: "agents.run.lifecycle-and-faults",
-  owns: ["agents/run.ts"],
+  owns: ["agents/run.ts", "agents/models.ts"],
   law: {
     id: "AGENTS-RUN-02",
     statement:
-      "startLoop upholds hook pairing & usage accounting, schema tidying & validation, multi-call approve/deny semantics, limit/refit/setModel/off guards, resume recovery across all call states (including Object.prototype IDs), and provider cut-short/error handling.",
+      "startLoop upholds hook pairing & usage accounting, schema tidying & validation, multi-call approve/deny semantics, limit/refit/setModel/off guards, resume recovery across all call states (including Object.prototype IDs), and provider cut-short/error handling. Distinct Gemini IDs keep their own arguments and signatures. A malformed call runs nothing. Its correction names only offered tools and stays within the request limit.",
     authority: "agents/run.ts",
   },
   histories: {
@@ -157,6 +159,9 @@ defineOracle<DeepRunScenario>({
       { name: "resume-cut", history: { kind: "resume-states", cut: true } },
       { name: "resume-not-cut", history: { kind: "resume-states", cut: false } },
       { name: "resume-off-and-idle", history: { kind: "resume-off-and-idle" } },
+      { name: "corrected-json", history: { kind: "corrected-json" } },
+      { name: "bad-json", history: { kind: "bad-json" } },
+      { name: "parallel-tools", history: { kind: "parallel-tools" } },
       { name: "provider-faults", history: { kind: "provider-faults" } },
       { name: "deep-contracts", history: { kind: "deep-contracts" } },
     ],
@@ -171,6 +176,9 @@ defineOracle<DeepRunScenario>({
     "resume-cut",
     "resume-not-cut",
     "resume-off-and-idle",
+    "parallel-tools",
+    "bad-json",
+    "corrected-json",
     "provider-faults",
     "deep-contracts",
   ],
@@ -181,7 +189,7 @@ defineOracle<DeepRunScenario>({
       kind: "real",
       drive: async (s, observe) => {
         const scriptCfg: AgentConfig = { own: {}, server: {}, mode: "server", off: [], model: "script", effort: "medium" };
-        const waitIdle = (loop: ReturnType<typeof startLoop>, label: string) =>
+        const waitIdle = (loop: ReturnType<typeof startLoop>, label: string, ms?: number) =>
           withDeadline(
             new Promise<void>((resolve, reject) => {
               let busyEvents = 0;
@@ -198,7 +206,8 @@ defineOracle<DeepRunScenario>({
                 }
               });
             }),
-            label
+            label,
+            ms
           );
 
         if (s.kind === "deep-contracts") {
@@ -731,9 +740,100 @@ defineOracle<DeepRunScenario>({
           return;
         }
 
+        if (s.kind === "parallel-tools" || s.kind === "bad-json" || s.kind === "corrected-json") {
+          observe("reach", s.kind);
+          const parallel = s.kind === "parallel-tools";
+          const corrected = s.kind === "corrected-json";
+          const cfg: AgentConfig = { ...scriptCfg, model: "gemini-flash-lite", own: { google: Redacted.make("test") } };
+          const realFetch = globalThis.fetch;
+          const prompts: string[] = [],
+            calls: string[] = [];
+          const loop = startLoop({ cfg, stored: null, store: null, meta: {}, tag: "page", hooks: { about: () => null } });
+          loop.start(
+            cfg,
+            "sys",
+            ["people", "settings"].map((name) => {
+              const tool = allTools().find((t) => t.name === name)!;
+              return {
+                name,
+                description: tool.description,
+                parameters: tool.parameters,
+                execute: async (id, params) => {
+                  calls.push([id, name, params.op].join("/"));
+                  return { content: [{ type: "text", text: "ok" }] };
+                },
+              };
+            })
+          );
+          const call = (id: string, name: string, args: string) => ({
+            tool_calls: [
+              { id, type: "function", function: { name, arguments: args }, extra_content: { google: { thought_signature: id + "-sig" } } },
+            ],
+          });
+          const people = '{"op":"people"}',
+            settings = '{"op":"sign_in"}';
+          // The first two unindexed chunks are the real Gemini reads. Also
+          // split another call across continuations with and without its ID.
+          const reads = [
+            call("a", "people", people),
+            call("b", "settings", settings),
+            call("c", "settings", '{"op"'),
+            { tool_calls: [{ function: { arguments: ":" } }] },
+            { tool_calls: [{ id: "c", function: { arguments: '"settings"}' } }] },
+          ];
+          const unknown = "untrusted_model_text";
+          const invalid = [call("a", "people", people), call("b", corrected ? "settings" : unknown, people + settings)];
+          const replies = parallel
+            ? [reads]
+            : corrected
+              ? [invalid, [call("d", "settings", settings)]]
+              : [[{ content: "Checking." }, ...invalid], invalid];
+          globalThis.fetch = (async (input, init) => {
+            const body = (await new Request(input, init).json()) as { messages: unknown };
+            prompts.push(JSON.stringify(body.messages));
+            const deltas = replies.shift();
+            const chunk = (delta: object, finish_reason: string | null) =>
+              "data: " +
+              JSON.stringify({ id: "turn", created: 1, model: cfg.model, choices: [{ index: 0, delta, finish_reason }] }) +
+              "\n\n";
+            return new Response(
+              (deltas ?? [{ content: "done" }]).map((d) => chunk(d, null)).join("") +
+                chunk({}, deltas ? "tool_calls" : "stop") +
+                "data: [DONE]\n\n",
+              { headers: { "content-type": "text/event-stream" } }
+            );
+          }) as typeof fetch;
+          try {
+            const idle = waitIdle(loop, s.kind, 4000);
+            loop.prompt("Read access and sign-in", null, []);
+            await idle;
+            const next = prompts[1] ?? "";
+            const ok = parallel
+              ? prompts.length === 2 &&
+                calls.join(",") === "a/people/people,b/settings/sign_in,c/settings/settings" &&
+                ["a", "b", "c"].every((id) => next.includes(id + "-sig"))
+              : next.includes(corrected ? "arguments for settings" : "arguments for the tool") &&
+                !next.includes(unknown) &&
+                next.includes("one JSON object") &&
+                !next.includes("a-sig") &&
+                (corrected
+                  ? prompts.length === 3 && calls.join() === "d/settings/sign_in" && !prompts[2].includes("one JSON object")
+                  : prompts.length === 2 && calls.length === 0);
+            observe("result", { ok });
+          } finally {
+            globalThis.fetch = realFetch;
+          }
+          return;
+        }
+
         // provider-faults: length, content-filter, pause continuation, dropped stream, mid-stream error after shown, 401 auth error
         observe("reach", "provider-faults");
         const realFetch = globalThis.fetch;
+        const overloaded = () =>
+          new Response(JSON.stringify({ type: "error", error: { type: "overloaded_error", message: "Overloaded" } }), {
+            status: 529,
+            headers: { "content-type": "application/json" },
+          });
         const responses: (() => Response)[] = [
           () =>
             new Response(anthropicSse({ text: "half", stopReason: "max_tokens" }), { headers: { "content-type": "text/event-stream" } }),
@@ -751,13 +851,15 @@ defineOracle<DeepRunScenario>({
               status: 401,
               headers: { "content-type": "application/json" },
             }),
-          () =>
-            new Response(JSON.stringify({ type: "error", error: { type: "overloaded_error", message: "Overloaded" } }), {
-              status: 529,
-              headers: { "content-type": "application/json" },
-            }),
+          overloaded,
           () =>
             new Response(anthropicSse({ text: "retried", stopReason: "end_turn" }), { headers: { "content-type": "text/event-stream" } }),
+          overloaded,
+          overloaded,
+          () =>
+            new Response(anthropicSse({ tools: [{ id: "last", name: "settings", input: "{}{}" }] }), {
+              headers: { "content-type": "text/event-stream" },
+            }),
         ];
         let calls = 0;
         globalThis.fetch = (async () => {
@@ -798,9 +900,18 @@ defineOracle<DeepRunScenario>({
             const before = calls;
             await advance(1);
             const eRetry = await pending;
+            // The third response has malformed arguments. No fourth request for a correction.
+            const exhausted = runPrompt("p8");
+            for (const delay of [500, 1000]) {
+              await sleeping(delay);
+              await advance(delay);
+            }
+            const last = await exhausted;
             const errOf = (evs: LogEvent[]) => evs.find((e) => e.t === "error")?.text ?? "";
             const ok =
-              calls === 9 &&
+              calls === 12 &&
+              errOf(last).includes("Invalid parameters for tool 'settings'") &&
+              errOf(last).includes("asked 3 times") &&
               errOf(eLen).includes("length limit") &&
               errOf(eFilter).includes("declined") &&
               ePause.some((e) => e.t === "text" && e.delta === "part1") &&

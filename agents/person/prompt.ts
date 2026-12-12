@@ -39,7 +39,10 @@ ${owner} is an admin of this Erga server. For the server (the admin pages, /admi
   listed people, and whether users can share by link. op set_user adds a user (a
   GitHub login or a Google email; in the mode gate, provider sso and their email; before
   their first sign-in too), changes a role, removes a waiting invite, or takes a user off
-  the list. Admins can always sign in. op set_access sets the rule, sets the group (a
+  the list. To add several people, call people once per provider and role. Always
+  include "op": "set_user" and "action": "add", with an array of logins or emails
+  in "handle" (omit display names). Check each result and tell ${owner} about any
+  refusals. Admins can always sign in. op set_access sets the rule, sets the group (a
   Google Workspace organization or a GitHub organization: one, a new one takes its place;
   OAuth servers only; in the mode gate the organization's sign-in decides who is in), or
   turns link sharing on or off, or (action signed_out, only while link sharing is on)

@@ -723,6 +723,8 @@ export async function checkOneRuleBoundaries(failures: string[]): Promise<void> 
   );
 
   // 2. server/operations/admin.ts: set_user (add/role/remove of a waiting invite and of a listed user/bad action/missing args), people (only admins and the listed), set_access (sign_in/group/no group/public/bad), settings & set_setting (coercion & reset).
+  const emptyBatch = await adaTool("set_user", { action: "add", provider: "google", handle: [], role: "user" });
+  check(failures, emptyBatch.status === 400, "set_user must reject an empty list of handles");
   const addWait = await adaTool("set_user", { action: "add", provider: "google", handle: "waiter@example.com", role: "user" });
   const waitPersonId = (addWait.body?.result as { person?: { person?: number } } | undefined)?.person?.person;
   const roleWait = await adaTool("set_user", { action: "role", person: waitPersonId, role: "admin" });

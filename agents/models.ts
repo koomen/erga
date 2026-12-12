@@ -14,7 +14,7 @@ import { AiError, LanguageModel, type Prompt, type Response } from "effect/ai";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 import type { AnthropicLanguageModel } from "@effect/ai-anthropic";
 import type { OpenAiLanguageModel } from "@effect/ai-openai";
-import type { OpenAiLanguageModel as CompatLanguageModel } from "@effect/ai-openai-compat";
+import type { OpenAiClient as CompatClient, OpenAiLanguageModel as CompatLanguageModel } from "@effect/ai-openai-compat";
 import type { OpenRouterLanguageModel } from "@effect/ai-openrouter";
 import { CREDENTIALS, type Credentials, type PersonKeys } from "../server/directory/index.ts";
 import {
@@ -280,12 +280,48 @@ const openrouter = (model: string, config: OpenRouterConfig, apiKey: Redacted.Re
     )
   );
 
+// Trap: Gemini can stream a separate, unindexed tool_calls[0] for each call. The
+// compat adapter appends arguments by index (defaulting to position in the chunk).
+// Give each ID its own slot for this response. A delta without an ID continues
+// the call at its wire index, or its position when the index is absent.
+function geminiCalls(client: CompatClient.Service): CompatClient.Service {
+  return {
+    ...client,
+    createResponseStream: (request) =>
+      Effect.map(client.createResponseStream(request), ([response, stream]) => {
+        const ids = new Map<string, number>(),
+          slots = new Map<number, number>();
+        let next = 0;
+        return [
+          response,
+          Stream.map(stream, (event) => {
+            if (event === "[DONE]" || !("choices" in event)) return event;
+            const choices = event.choices.map((choice) => {
+              const calls = choice.delta?.tool_calls;
+              if (!calls?.length) return choice;
+              const tool_calls = calls.map((call, position) => {
+                const wire = call.index ?? position;
+                const index = (call.id ? ids.get(call.id) : slots.get(wire)) ?? next++;
+                if (call.id) ids.set(call.id, index);
+                slots.set(wire, index);
+                return { ...call, index };
+              });
+              return { ...choice, delta: { ...choice.delta, tool_calls } };
+            });
+            return { ...event, choices };
+          }),
+        ];
+      }),
+  };
+}
+
 /** Google Gemini on Effect AI's OpenAI-compatible Chat Completions provider. */
 const google = (model: string, config: CompatConfig, apiKey: Redacted.Redacted<string>): Layer.Layer<LanguageModel.LanguageModel> =>
   Layer.unwrap(
     Effect.promise(() => import("@effect/ai-openai-compat")).pipe(
       Effect.map(({ OpenAiClient, OpenAiLanguageModel }) =>
         OpenAiLanguageModel.layer({ model, config }).pipe(
+          Layer.updateService(OpenAiClient.OpenAiClient, geminiCalls),
           Layer.provide(OpenAiClient.layer({ apiKey, apiUrl: GEMINI_API })),
           Layer.provide(fetchLayer)
         )

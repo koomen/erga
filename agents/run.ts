@@ -20,7 +20,7 @@ import * as Fiber from "effect/Fiber";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { LanguageModel, Prompt, Tool, type Response } from "effect/ai";
+import { AiError, LanguageModel, Prompt, Tool, type Response } from "effect/ai";
 import { fileRefs, messageContent, type Attachment } from "../shared/attach";
 import { noMarks } from "../shared/page-report";
 import { emptyLog, reduce, stamp, type Log, type LogEvent } from "../contracts/http/agent-log";
@@ -395,7 +395,7 @@ export function startLoop(opts: LoopOptions): AgentLoop {
   const turn = (s: ModelSide, c: AgentConfig): Effect.Effect<boolean, string> =>
     Effect.gen(function* () {
       const parts: Response.AnyPart[] = [];
-      /** Text or thinking of this turn is in the transcript: the model is not asked for it again. */
+      /** Text or thinking of this turn is in the transcript: only invalid arguments can trigger a retry now. */
       let shown = false;
       let asked = 0;
       // Another prompt or tool list than the thinking so far was made under (a deploy): that thinking stays out from here on.
@@ -414,36 +414,58 @@ export function startLoop(opts: LoopOptions): AgentLoop {
         else return;
         shown = true;
       };
-      const prompt = promptOf(s, messages, choice, bound.from);
-      const stream = s.tools.length
-        ? LanguageModel.streamText({ prompt, toolkit: toolkitOf(s.tools), disableToolCallResolution: true, toolCallValidation: "deferred" })
-        : LanguageModel.streamText({ prompt });
-      const ask = Effect.suspend(() => {
-        parts.length = 0;
-        asked++;
-        return stream.pipe(
-          Stream.runForEach((part) =>
-            Effect.sync(() => {
-              parts.push(part);
-              if (!optional) show(part);
-            })
-          ),
-          Effect.provide(languageModel(c, choice)),
-          // An error in the middle of the answer comes as a part of it, not as a failure.
-          Effect.andThen(
-            Effect.suspend((): Effect.Effect<void, unknown> => {
-              const failed = parts.find((p) => p.type == "error");
-              return failed ? Effect.fail(failed.error) : Effect.void;
-            })
-          )
-        );
-      });
-      yield* ask.pipe(
+      // The provider parses arguments before any call runs. Discard the whole
+      // failed response and ask once with a correction, even after visible text.
+      const from = bound.from;
+      const ask = (history: readonly ChatMessage[]) =>
+        Effect.suspend(() => {
+          parts.length = 0;
+          asked++;
+          const prompt = promptOf(s, history, choice, from);
+          const stream = s.tools.length
+            ? LanguageModel.streamText({
+                prompt,
+                toolkit: toolkitOf(s.tools),
+                disableToolCallResolution: true,
+                toolCallValidation: "deferred",
+              })
+            : LanguageModel.streamText({ prompt });
+          return stream.pipe(
+            Stream.runForEach((part) =>
+              Effect.sync(() => {
+                parts.push(part);
+                if (!optional) show(part);
+              })
+            ),
+            Effect.provide(languageModel(c, choice)),
+            // An error in the middle of the answer comes as a part of it, not as a failure.
+            Effect.andThen(
+              Effect.suspend((): Effect.Effect<void, unknown> => {
+                const failed = parts.find((p) => p.type == "error");
+                return failed ? Effect.fail(failed.error) : Effect.void;
+              })
+            )
+          );
+        });
+      const invalid = (e: unknown) => (AiError.isAiError(e) && e.reason._tag == "ToolParameterValidationError" ? e.reason : null);
+      yield* ask(messages).pipe(
         Effect.withSpan("Agent.request"),
         Effect.retry({
           schedule: Schedule.exponential("500 millis"),
           times: TRIES - 1,
-          while: (e) => !shown && passing(e),
+          while: (e) => !shown && !invalid(e) && passing(e),
+        }),
+        Effect.catch((e) => {
+          const error = invalid(e);
+          if (!error || asked >= TRIES) return Effect.fail(e);
+          const name = s.tools.some((t) => t.name == error.toolName) ? error.toolName : "the tool";
+          return ask([
+            ...messages,
+            {
+              role: "user",
+              content: `The arguments for ${name} were invalid. No calls from that response ran. Retry with exactly one JSON object per tool call, no trailing text. Use separate calls for separate operations.`,
+            },
+          ]);
         }),
         // A defect too (a bug, a provider's surprise): the person sees what went wrong, and the run ends.
         Effect.catchCause((cause) => Effect.fail(modelError(Cause.squash(cause), asked)))

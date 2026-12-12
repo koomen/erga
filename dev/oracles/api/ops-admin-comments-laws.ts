@@ -364,7 +364,7 @@ defineOracle<"settings" | "set-setting" | "sign-in-people-access">({
   law: {
     id: "ops-admin-deep",
     statement:
-      "Admin operations cover settings changelog/usage/keys/usernames-inEffect/about, set_setting asks/ruleApplies/keepsUsernames/JSON-retry, clear_api_key, sign_in/set_sign_in gate+oauth, people filtering, analytics spans, set_user/set_access validation, and single sign-on's refusal of the rule and the group.",
+      "Admin operations cover settings changelog/usage/keys/usernames-inEffect/about, set_setting asks/ruleApplies/keepsUsernames/JSON-retry, clear_api_key, sign_in/set_sign_in gate+oauth, people filtering, analytics spans, set_user batch approval and per-account results, set_user/set_access validation, and single sign-on's refusal of the rule and the group.",
     authority: "server/operations/admin.ts",
   },
   histories: {

@@ -287,6 +287,22 @@ export async function runAdminSignInPeopleAccessChecks(): Promise<void> {
     );
     assert(!emptyHandle.ok && emptyHandle.status === 400, "set_user add empty handle");
 
+    const handles = ["amy@example.com", "bad email", "bea@example.com"];
+    const batch = { action: "add", provider: "google", role: "user", handle: handles };
+    for (const role of ["user", "admin"]) {
+      const question = askText(setUserOp, { ...batch, role });
+      assert(question === `Add 3 users with the role ${role}: amy@example.com, bad email, bea@example.com`, `wrong approval: ${question}`);
+    }
+    const added = (await runOperation(setUserOp, batch, baseCaller)) as { results: { handle: string; error?: string }[] };
+    assert(
+      added.results.map((r) => r.handle).join() === handles.join() && !!added.results[1].error,
+      "set_user reports each result in order"
+    );
+    const listed = (await runOperation(peopleOp, {}, baseCaller)) as { users: { handle?: string; role: string }[] };
+    assert(
+      handles.every((h, i) => listed.users.some((u) => u.handle === h && u.role === "user") === (i !== 1)),
+      "one refusal does not lose the other users"
+    );
     // Add waiting invite (via mcp so addedVia is populated!)
     const adaVia: Caller = { ...baseCaller, who: { login: "ada", admin: true, via: "mcp" } };
     const addedPerson = (await runOperation(
@@ -358,6 +374,20 @@ export async function runAdminSignInPeopleAccessChecks(): Promise<void> {
           ...(note ? { note } : {}),
         }),
       }) as Directory;
+    // A directory failure is not an individual refusal. Never attempt the next account.
+    const broken = noteDir();
+    const failure = new Error("directory unavailable");
+    const attempted: unknown[] = [];
+    broken.addUser = async (_by, { handle }) => {
+      attempted.push(handle);
+      if (attempted.length === 2) throw failure;
+      return { note: "already listed" };
+    };
+    const stopped = await safe(() => runOperation(setUserOp, batch, { ...baseCaller, dir: broken }));
+    assert(
+      !stopped.ok && stopped.err === failure && attempted.join() === handles.slice(0, 2).join(),
+      "batch must stop and propagate directory failures"
+    );
     const withNote = (await runOperation(
       setUserOp,
       { action: "add", provider: "google", handle: "bob@example.com", role: "user" },

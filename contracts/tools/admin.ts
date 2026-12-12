@@ -139,6 +139,12 @@ export const PersonEntrySchema = Schema.Struct({
   addedVia: Schema.optionalKey(Schema.String),
 });
 
+const Added = Schema.Struct({
+  user: Schema.optionalKey(UserEntrySchema),
+  person: Schema.optionalKey(PersonEntrySchema),
+  note: Schema.optionalKey(Schema.String),
+});
+
 const SIGN_IN_RULE = Schema.Literals(["anyone", "group", "people"]);
 const EveryoneSchema = Schema.Struct({
   signIn: SIGN_IN_RULE,
@@ -364,7 +370,12 @@ export const ADMIN_TOOL_SPECS = {
           "add (provider, handle, role; before they ever signed in too), role (role), remove (person: deletes a waiting invite; login: takes a user off the list of people who can sign in, their account stays)",
       }),
       provider: Schema.optionalKey(ACCOUNT_PROVIDER),
-      handle: Schema.optionalKey(Schema.String.annotate({ description: "add: the account's login (github), or its email (google, sso)" })),
+      handle: Schema.optionalKey(
+        Schema.Union([Schema.String, Schema.Array(Schema.String).check(Schema.isMinLength(1))]).annotate({
+          description:
+            "add: login (github) or email (google, sso). For several accounts with the same provider and role, send one array of handles. Check each result for an error.",
+        })
+      ),
       login: Schema.optionalKey(LOGIN),
       person: Schema.optionalKey(PERSON),
       role: Schema.optionalKey(
@@ -375,10 +386,9 @@ export const ADMIN_TOOL_SPECS = {
     }),
     result: Schema.Union([
       Schema.Struct({
-        user: Schema.optionalKey(UserEntrySchema),
-        person: Schema.optionalKey(PersonEntrySchema),
-        note: Schema.optionalKey(Schema.String),
+        results: Schema.Array(Schema.Struct({ handle: Schema.String, ...Added.fields, error: Schema.optionalKey(Schema.String) })),
       }),
+      Added,
       UserEntrySchema,
       PersonEntrySchema,
       Schema.Struct({ removed: Schema.Struct({ person: Count }) }),

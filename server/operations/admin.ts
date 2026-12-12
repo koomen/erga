@@ -9,6 +9,7 @@ import {
   ConfigError,
   type Directory,
   KIND_LABEL,
+  NotAllowed,
   organizationOf,
   type Person,
   ROLE_LABEL,
@@ -283,6 +284,8 @@ export const ADMIN_OPERATIONS: Operation[] = [
   {
     ...ADMIN_TOOL_SPECS.set_user,
     asks: (args) => {
+      if (args.action == "add" && Array.isArray(args.handle))
+        return `Add ${args.handle.length} users with the role ${said(args.role)}: ${args.handle.join(", ")}`;
       const whom = said(args.handle ?? args.login ?? `person ${args.person}`);
       if (args.action == "add") return `Add the user ${whom} with the role ${said(args.role ?? "none")}`;
       if (args.action == "remove")
@@ -292,16 +295,28 @@ export const ADMIN_OPERATIONS: Operation[] = [
     run: async (args, { dir, who, platform }) => {
       const action = args.action;
       if (action == "add") {
-        const r = await dir.addUser(
-          who,
-          { provider: need(args, "provider", action), handle: need(args, "handle", action) },
-          roleValue(need(args, "role", action))
-        );
-        return {
-          ...(r.user ? { user: userOf(r.user) } : {}),
-          ...(r.person ? { person: personOf(r.person) } : {}),
-          ...(r.note ? { note: r.note } : {}),
+        const provider = need(args, "provider", action);
+        const handles = need<string | string[]>(args, "handle", action);
+        const role = roleValue(need(args, "role", action));
+        const add = async (handle: string) => {
+          const r = await dir.addUser(who, { provider, handle }, role);
+          return {
+            ...(r.user ? { user: userOf(r.user) } : {}),
+            ...(r.person ? { person: personOf(r.person) } : {}),
+            ...(r.note ? { note: r.note } : {}),
+          };
         };
+        if (!Array.isArray(handles)) return add(handles);
+        const results = [];
+        for (const handle of handles) {
+          try {
+            results.push({ handle, ...(await add(handle)) });
+          } catch (e) {
+            if (!(e instanceof NotAllowed)) throw e;
+            results.push({ handle, error: e.message });
+          }
+        }
+        return { results };
       }
       if (action == "role") {
         const role = need(args, "role", action);
