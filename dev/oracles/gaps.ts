@@ -15,7 +15,8 @@
 // that caught it only by a random history (`byChance`: another run may not).
 
 import { awakeTimeout, stoppedSince } from "./gaps-pause";
-import { sourceMapLookup } from "./gaps-sourcemap";
+import { lineIndexOf, posToLineCol, sourceMapLookup } from "./gaps-sourcemap";
+import { refusal } from "./deploy-sandbox";
 import { progressLine, whyGone } from "./gaps-progress";
 import { readFileSync, realpathSync, writeFileSync, writeSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -139,24 +140,6 @@ function containsAwaitOrYield(node: EstreeNode): boolean {
     if (containsAwaitOrYield(child)) return true;
   }
   return false;
-}
-
-function lineIndexOf(text: string): number[] {
-  const starts = [0];
-  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) starts.push(i + 1);
-  return starts;
-}
-
-function posToLineCol(lineStarts: number[], pos: number): { line: number; col: number } {
-  let lo = 0;
-  let hi = lineStarts.length - 1;
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1;
-    if (lineStarts[mid]! <= pos) lo = mid + 1;
-    else hi = mid - 1;
-  }
-  const lineIdx = Math.max(0, hi);
-  return { line: lineIdx + 1, col: pos - lineStarts[lineIdx]! + 1 };
 }
 
 /** Transforms one TypeScript source file into a single mutant-switched JS string with zero AST duplication. */
@@ -843,6 +826,15 @@ async function runCoordinator(): Promise<void> {
     process.exit(2);
   }
 
+  // Deploy code takes a fault only inside the sandbox (deploy-sandbox.ts): asked here, and again for an oracle's own files.
+  const sandboxOrStop = () => {
+    const why = refusal(targetFiles, oracleArg, process.env.ERGA_DEPLOY_SANDBOX);
+    if (why) {
+      console.error(why);
+      process.exit(2);
+    }
+  };
+  sandboxOrStop();
   const started = new Date().toISOString();
   const oraclePath = realpathSync(resolve(oracleArg));
   const idEnv: Record<string, string> = oracleIds.length > 0 ? { ERGA_GAPS_ID: oracleIds.join(",") } : {};
@@ -920,6 +912,7 @@ async function runCoordinator(): Promise<void> {
         process.exit(2);
       }
       targetFiles.push(...owned);
+      sandboxOrStop();
     }
 
     const targetsMap: Record<string, string> = {};

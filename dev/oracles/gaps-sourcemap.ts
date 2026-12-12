@@ -1,4 +1,5 @@
-// A source map's `mappings`, read for gaps.ts: where a fault's place in the built code is in the source.
+// A source map's `mappings`, read for gaps.ts: where a fault's place in the built code is in the source. And a
+// position in a text as a line and a column.
 
 const VLQ = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
@@ -44,4 +45,24 @@ export function sourceMapLookup(mappings: string): (at: { line: number; col: num
     }
     return { line: 1, col: 1 };
   };
+}
+
+/** Where each line of a text starts. */
+export function lineIndexOf(text: string): number[] {
+  const starts = [0];
+  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) starts.push(i + 1);
+  return starts;
+}
+
+/** A position in a text as its 1-based line and column, by the lines' starts. */
+export function posToLineCol(lineStarts: number[], pos: number): { line: number; col: number } {
+  let lo = 0;
+  let hi = lineStarts.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (lineStarts[mid]! <= pos) lo = mid + 1;
+    else hi = mid - 1;
+  }
+  const lineIdx = Math.max(0, hi);
+  return { line: lineIdx + 1, col: pos - lineStarts[lineIdx]! + 1 };
 }

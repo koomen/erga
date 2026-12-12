@@ -11,14 +11,16 @@
 //   - HOME is an empty folder, and the environment holds no cloud or GitHub credential.
 // It checks itself first: a request to the outside and a read of a denied file must both fail, or the command does
 // not run. Names still resolve (DNS); only the connection is refused.
+// gaps.ts refuses a file of deploy/, and an oracle of dev/oracles/deploy/, anywhere else (refusal): it knows the
+// sandbox by a file that only the sandbox keeps it from reading (ERGA_DEPLOY_SANDBOX), not by a variable alone.
 //
 // Trap: `(local ip "localhost:*")` matches every outbound socket, since its local end is this machine. Allow outbound
 // by the remote end only. Trap: ps is setuid, which a sandbox refuses to start, and gaps.ts asks it for its parent
 // processes (dev/turn.ts: the machine's slot, the gate's pause). /bin/ps alone runs outside the sandbox.
 
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 
 const HOME_SECRETS = [
   "Library/Preferences/cloudflare",
@@ -69,6 +71,28 @@ ${under(ERGA_STATE.map((p) => join(erga, p)))})
 (allow process-exec (literal "/bin/ps") (with no-sandbox))
 `;
 
+const REPO = resolve(import.meta.dir, "../..");
+
+/**
+ * Why gaps.ts plants no fault in these files with this oracle here, or null. `probe` is the file that the sandbox
+ * names (ERGA_DEPLOY_SANDBOX): inside, a read of it is refused (EPERM); a file that is read, or is not there, is no sandbox.
+ */
+export function refusal(
+  files: string[],
+  oracle: string,
+  probe: string | undefined,
+  read: (path: string) => unknown = readFileSync
+): string | null {
+  const at = (p: string) => relative(REPO, resolve(p));
+  if (!at(oracle).startsWith("dev/oracles/deploy/") && !files.some((f) => at(f).startsWith("deploy/"))) return null;
+  try {
+    if (probe) read(probe);
+  } catch (e) {
+    if ((e as { code?: string }).code == "EPERM") return null;
+  }
+  return "gaps.ts plants no fault in deploy code outside the sandbox: a fault there can ask the real network or read a real login. Run: bun dev/oracles/deploy-sandbox.ts bun dev/oracles/gaps.ts <files> --oracle <oracle>";
+}
+
 if (import.meta.main) {
   const command = process.argv.slice(2);
   const stop = (why: string): never => {
@@ -89,6 +113,7 @@ if (import.meta.main) {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) if (v != null && !CREDENTIAL.test(k) && k != "XDG_CONFIG_HOME") env[k] = v;
   env.HOME = join(temp, "home");
+  env.ERGA_DEPLOY_SANDBOX = join(probe, "file");
   env.PATH = `${dirname(process.execPath)}:${env.PATH ?? ""}`;
   const inside = (cmd: string[], quiet: boolean) =>
     Bun.spawn(["/usr/bin/sandbox-exec", "-f", join(temp, "rules.sb"), ...cmd], {
