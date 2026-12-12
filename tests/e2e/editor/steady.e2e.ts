@@ -20,6 +20,16 @@ import {
 
 const s = await servers.main();
 
+const fullOnNextSave = (ed: Editor) =>
+  ed.frame(`{
+      const store = Storage.prototype.setItem;
+      Storage.prototype.setItem = function(k,v) {
+        if (!k.startsWith("erga:carry:")) return store.call(this,k,v);
+        Storage.prototype.setItem = store;
+        throw new DOMException("full","QuotaExceededError");
+      };
+    }`);
+
 journey("a page with parts of its own: keys go where the caret is", () => {
   let ed: Editor;
 
@@ -240,6 +250,21 @@ journey("a page with parts of its own: keys go where the caret is", () => {
     await show();
     await expect.poll(() => ed.disk(), { timeout: DISK_MS }).toMatch(/<p id="last">[^<]*ZY67<\/p>/);
   });
+
+  test("when the tab cannot keep the editor for a reload, the page stays, the next keys go in once and Undo works", async () => {
+    await ed.clickEnd("#own");
+    const before = await ed.textOf("#own");
+    const start = await ed.frame<number>("performance.timeOrigin");
+    await ed.type(" keep");
+    await fullOnNextSave(ed);
+    await ed.frame(`ergaFrame.page.render()`);
+    for (const key of "123") await ed.page.keyboard.press(key);
+    await expect.poll(async () => (await ed.alerts()).alerts.map((a) => a.title), { timeout: 1800 }).toContain("This page stayed open");
+    expect(await ed.frame<number>("performance.timeOrigin")).toBe(start);
+    await expect.poll(() => ed.textOf("#own")).toBe(before + " keep123");
+    await ed.press("ControlOrMeta+z");
+    await expect.poll(() => ed.textOf("#own")).toBe(before);
+  });
 });
 
 journey("a deck that changes on disk and by an agent while the person types", () => {
@@ -274,6 +299,8 @@ journey("a deck that changes on disk and by an agent while the person types", ()
     await until(() => ed.frame<boolean>(`ergaFrame.collab.current().includes("the disk edits")`), DISK_MS, "the room has the edit on disk");
     // The person types on while the page loads.
     await ed.type(" two");
+    // The first snapshot fit, but adding the last keys exceeds the quota.
+    await fullOnNextSave(ed);
     // (From now on the page loads at once, and the viewer waits as long as it does.)
     await ed.eval(`window.setTimeout = window.__setTimeout`);
     load.release();

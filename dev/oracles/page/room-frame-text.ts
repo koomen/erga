@@ -76,6 +76,9 @@ export const TEXT_EXPECTED: Record<TextMode, Record<string, unknown>> = {
     view: [1, 100],
     focused: [1, 2, 2],
     undo: [true, true, true],
+    refused: [false, true, true, true],
+    privateAlert: [true, "Show typed text", false],
+    overflow: ["abc", "d", true, true],
   },
   "text-files-go-in-at-the-caret": {
     inWord: [true, [[[["files/spec-2.pdf", null]], false]], 0],
@@ -139,7 +142,8 @@ export const TEXT_EXPECTED: Record<TextMode, Record<string, unknown>> = {
   "text-agent-at-work-and-the-pill": {
     elsewhere: [1, null],
     waits: [1, "Page changes will show when Agent finishes · Refresh now", 2, null],
-    now: [2, true, 3, null],
+    now: [2, true, 2, 3, null],
+    cancelled: [3, null, 4, false, null],
   },
 };
 
@@ -780,11 +784,41 @@ async function play(mode: TextMode, timers: Timers): Promise<Record<string, unkn
       change();
       await s.elapse(300);
       const now: unknown[] = [asked(), pill() !== null];
+      // The browser still owns the unfinished word. Even Refresh now must wait for confirmation or cancellation.
+      h().caret(at("Hello") + 3);
+      h().fireDoc("compositionstart", { data: "" });
       h().part("erga-controls", "refresh-pill")!.click();
       await settle();
+      now.push(asked());
+      h().fireDoc("compositionend", { data: "" });
+      await settle();
       now.push(asked(), pill());
+      await stop();
+      // Leave and return before the 300 ms check. The old wait must not bring its button back.
+      bot(0, true);
+      change();
+      await s.elapse(0);
+      await s.word({ mode: "standby" });
+      await s.word({});
+      h().flushRafs();
+      await s.elapse(300);
+      const cancelled: unknown[] = [asked(), pill()];
+
+      // A refresh waiting for a word is cancelled when the viewer stops a reload requested
+      // meanwhile. Finishing the word must not restart that cancelled reload.
+      change();
+      await s.elapse(0);
+      h().caret(at("Hello") + 3);
+      h().fireDoc("compositionstart", { data: "" });
+      h().part("erga-controls", "refresh-pill")!.click();
+      h().frame()!.page!.render();
+      await settle();
+      await stop();
+      h().fireDoc("compositionend", { data: "" });
+      await settle();
+      cancelled.push(asked(), h().frame()!.reloading, pill());
       await s.word("view");
-      return { elsewhere, waits, now };
+      return { elsewhere, waits, now, cancelled };
     }
 
     // The page can't show a change in place (a script came): it loads again. The keys typed from then on are the
@@ -853,8 +887,66 @@ async function play(mode: TextMode, timers: Timers): Promise<Record<string, unkn
     h().key("z", MOD);
     await s.sync(port2, room);
     undo.push(h().shown() === D.replace("!abc", ""), textOf(room) === h().shown());
+
+    // A full tab must not replace the page or consume the key held while it waited to save.
+    h().caret(at("World"));
+    const before = textOf(room);
+    h().win.sessionStorage.setItem = () => {
+      throw new Error("full");
+    };
+    h().frame()!.page!.render();
+    h().type("k");
+    await settle();
+    const refused = [h().frame()!.reloading, told("erga-reload").length === 0, h().shown() === before.replace("World", "kWorld")];
+    h().key("z", MOD);
+    refused.push(h().shown() === before);
+
+    // A new script makes this page read-only. Its queued word can be shown locally but the
+    // alert reaching the viewer (logged in full) must contain none of the word.
+    remote(port2, room, () =>
+      files(room)
+        .get(PAGE)!
+        .insert(at("</body>", textOf(room)), SCRIPT)
+    );
+    await flushMicrotasks(20);
+    h().type("orchard");
+    await settle();
+    const alerts = told("erga-alert");
+    const privateAlert = [
+      h().frame()!.page!.readOnly,
+      alerts.at(-1)?.alert.actions?.[0]?.label,
+      JSON.stringify(alerts).includes("orchard"),
+    ];
+
+    // The first snapshot fits with "a". When "b" won't fit too, the arriving page already
+    // holds "c". Another document's reader in the same tab must get none of those keys.
+    await s.next(textOf(room));
+    await s.boot(room, "ep-t2");
+    h().caret(at("World"));
+    h().frame()!.page!.render();
+    h().type("a");
+    await settle();
+    const peer = (pathname: string, key: string) => ({ location: { pathname }, __ergaReader: { keys: { held: [held(key)] } } });
+    const other = peer(`/d/doc2/${PAGE}`, "d"),
+      arriving = peer(h().win.location.pathname, "c");
+    h().win.parent.frames = [h().win, other, arriving];
+    h().win.sessionStorage.setItem = () => {
+      throw new Error("full");
+    };
+    h().type("b");
+    s.say({ type: "erga-leave" });
+    const queued = arriving.__ergaReader.keys.held;
+    const overflow: unknown[] = [
+      [...carry().held, ...queued].map((k) => k.key).join(""),
+      other.__ergaReader.keys.held.map((k) => k.key).join(""),
+    ];
+    const expected = textOf(room).replace("World", "abcWorld");
+    await s.next(textOf(room));
+    const port3 = await s.boot(room, "ep-t2", {}, queued);
+    await s.sync(port3, room);
+    overflow.push(h().shown() === expected, textOf(room) === expected);
     await s.word("view");
-    return { asked, handed, left, once, came, view, focused, undo };
+    return { asked, handed, left, once, came, view, focused, undo, refused, privateAlert, overflow };
   } finally {
     s.close();
   }

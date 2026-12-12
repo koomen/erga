@@ -70,7 +70,7 @@ export function checkCarryCheckMovesBoundaries(): string | null {
       removeItem: (k: string) => void store.delete(k),
     };
     if (carried("index.html") !== null) return fail("carried empty storage");
-    carry({ path: "index.html", state: { ok: 1 }, view: null, focus: false });
+    if (!carry({ path: "index.html", state: { ok: 1 }, view: null, focus: false })) return fail("reload blocked after saving");
     if (carried("other.html") !== null || store.size !== 0) return fail("carried mismatch must still remove key");
     // Throwing sessionStorage (private mode) must not throw
     g.sessionStorage = {
@@ -84,7 +84,7 @@ export function checkCarryCheckMovesBoundaries(): string | null {
         throw new Error("denied");
       },
     };
-    carry({ path: "index.html", state: null, view: null });
+    if (carry({ path: "index.html", state: null, view: null }) !== false) return fail("reload allowed after storage refused");
     if (carried("index.html") !== null) return fail("carried private mode");
   } finally {
     g.location = origLoc;

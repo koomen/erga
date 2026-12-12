@@ -126,6 +126,7 @@ export type Handle = {
   page: {
     state: { doc: { toString(): string }; selection: { main: { head: number; anchor: number } } };
     readOnly: boolean;
+    render(): void;
     undo(): boolean;
     redo(): boolean;
     domAtPos(pos: number): { node: SimNode; offset: number } | null;

@@ -31,8 +31,8 @@ export type FrameEvent =
   | { type: "failed"; run: number }
   /** The editor asks for the page made afresh from the text. */
   | { type: "reload" }
-  /** The viewer refused another reload (reload-loop guard): keep the page as it is. */
-  | { type: "reload-stopped" }
+  /** Storage refused the snapshot or the viewer refused a reload loop. Keep the page as it is. */
+  | { type: "reload-stopped"; storage?: boolean }
   /** The room has this editor's edits (or the wait for them ended). */
   | { type: "flushed"; run: number };
 
