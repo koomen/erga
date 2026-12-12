@@ -13,3 +13,4 @@ import "./tools-laws.ts";
 import "./client-laws.ts";
 import "./agent-sync-laws.ts";
 import "./watch-laws.ts";
+import "./watch-note.ts";

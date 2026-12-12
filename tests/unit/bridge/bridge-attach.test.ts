@@ -557,6 +557,21 @@ test("ErgaDaemon attaches live sessions, mirrors pane & terminal-typed turns, su
     expect(paneEvents.some((e) => e.t == "text" && e.delta == "CORAL-742")).toBe(true);
     expect(paneEvents.some((e) => e.t == "text" && e.delta == "Old reply")).toBe(false);
 
+    const context =
+      'Watch Mode sent the person’s paragraph 6 on index.html.\n{"before":"When?","removed":"May","added":"Friday","after":""}';
+    ws.send(JSON.stringify({ type: "prompt", doc: "doc1", text: "Friday", context }));
+    await until(() => hcSent.length == 2);
+    expect(hcSent[1]).toEqual({ terminalId: "t1", text: "[erga-pane] Friday\n\n" + context });
+    appendFileSync(
+      ccTranscript,
+      JSON.stringify({ type: "user", message: { content: hcSent[1]!.text } }) +
+        "\n" +
+        JSON.stringify({ type: "assistant", message: { stop_reason: "end_turn", content: [{ type: "text", text: "Noted" }] } }) +
+        "\n"
+    );
+    await until(() => fromBridge.filter((m) => m.type == "turn_done" && m.doc == "doc1").length == 2);
+    expect(fromBridge.some((m) => m.type == "event" && (m.ev as { t?: string }).t == "user")).toBe(false);
+
     // 3. Terminal-typed turn -> mirrored into Erga's pane WITH its user bubble, tool call, and reply!
     const beforeCount = fromBridge.length;
     appendFileSync(

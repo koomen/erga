@@ -716,7 +716,9 @@ export class ErgaDaemon {
       const text = conn.attached ? msg.text : buildPromptText(msg, mount);
       // (steer: the agent works, so the message joins its turn.)
       this.event("prompt", conn, { chars: msg.text.length, files: attachments.length, steer: conn.busy });
-      await conn.handle.prompt({ text, rawText: msg.text, attachments });
+      // Attached terminals already have their own page context. Watch Mode carries a specific edit or comment.
+      const context = conn.attached && msg.context?.startsWith("Watch Mode sent ") ? msg.context : null;
+      await conn.handle.prompt({ text, rawText: msg.text, context, attachments });
       return;
     }
 

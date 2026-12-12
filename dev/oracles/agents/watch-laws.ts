@@ -116,7 +116,7 @@ defineOracle<readonly Action[]>({
           checking = false;
           if (a == "done") results.push(i + " send " + text);
           if (a == "failed") results.push(i + " failed " + text);
-          if (a != "more") text = "";
+          if (a != "more" && (a != "ignore" || text.endsWith("."))) text = "";
         }
       }
       results.push([waiting ? "typing" : checking ? "checking" : text ? "unfinished" : "idle", comments].join("/"));
@@ -140,6 +140,7 @@ defineOracle<readonly Action[]>({
             state = next.state;
             for (const fx of next.effects) {
               const c = fx.change;
+              if (fx.type == "keep") continue;
               if (fx.type == "wait") {
                 latest = c;
                 continue;
@@ -238,11 +239,21 @@ defineOracle<Scenario>({
     statement: "Check edits only while editing. Deliver each posted comment once, including a tagged one.",
   },
   histories: {
+    fixed: (["keep", "expiry", "multiline"] as const).map((history) => ({ name: history, history })),
     enumerated: (["typing", "locked", "reading", "closed", "tagged", "reply"] as const).map((history) => ({ name: history, history })),
   },
   model: (s) => {
     const sent = ["check When? Friday", "send Friday"];
     switch (s) {
+      case "multiline":
+        return ["record", "check Schedule Launch When? Friday", "send Friday"];
+      case "keep":
+      case "expiry": {
+        const first = ["record", "timer 900", "check When? Friday", "timer 60000", "record", "timer 900"];
+        return s == "keep"
+          ? [...first, "check When? Friday afternoon.", "send Friday afternoon."]
+          : [...first, "check When?\nFriday  afternoon.", "send  afternoon."];
+      }
       case "typing":
         return ["record", ...sent];
       case "closed":

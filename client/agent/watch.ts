@@ -87,14 +87,17 @@ export function mountWatch(
     state = next.state;
     if (changed) connect();
     for (const { type, change: c } of next.effects) {
-      if (type == "wait") {
+      if (type == "wait" || type == "keep") {
         clearTimeout(timers.get(c.key));
         timers.set(
           c.key,
-          window.setTimeout(() => {
-            timers.delete(c.key);
-            dispatch({ type: "pause", change: c });
-          }, 900)
+          window.setTimeout(
+            () => {
+              timers.delete(c.key);
+              dispatch({ type: type == "wait" ? "pause" : "expire", change: c });
+            },
+            type == "wait" ? 900 : 60_000
+          )
         );
       } else if (type == "check") void check(c);
       else if (type == "failed") hint(reason || "Watch Mode couldn't check this change. Send it in chat.");

@@ -126,7 +126,7 @@ export async function runDaemonCoreChecks(): Promise<void> {
               let setModelOk = true;
               const customHandles: {
                 sessionId: string;
-                prompts: { text: string; rawText?: string; attachments?: readonly unknown[] }[];
+                prompts: Parameters<AgentHandle["prompt"]>[0][];
                 answers: { callId: string; approve: boolean; choice?: string }[];
                 emit: (ev: DriverEvent) => void;
                 close: () => void;
@@ -151,7 +151,7 @@ export async function runDaemonCoreChecks(): Promise<void> {
                   const clL = new Set<() => void>();
                   const rec = {
                     sessionId,
-                    prompts: [] as { text: string; rawText?: string; attachments?: readonly unknown[] }[],
+                    prompts: [] as Parameters<AgentHandle["prompt"]>[0][],
                     answers: [] as { callId: string; approve: boolean; choice?: string }[],
                     emit: (e: DriverEvent) => {
                       for (const fn of [...evL]) fn(e);
@@ -470,7 +470,7 @@ export async function runDaemonCoreChecks(): Promise<void> {
                     type: "prompt",
                     doc: "doc-1",
                     text: "fix bug",
-                    context: "line 5",
+                    context: "Watch Mode sent an edit on line 5",
                     files: [
                       { name: "clip.txt", kind: "text", mimeType: "text/plain", data: "abc", size: 3 },
                       { name: "shot.png", kind: "image", mimeType: "image/png", data: Buffer.from([9, 8]).toString("base64"), size: 2 },
@@ -479,11 +479,12 @@ export async function runDaemonCoreChecks(): Promise<void> {
                 );
                 await waitUntil(() => h0.prompts.length === 1, "prompt delivered to ACP handle");
                 assert(
-                  h0.prompts[0]!.text.includes("line 5") &&
+                  h0.prompts[0]!.text.includes("Watch Mode sent an edit on line 5") &&
+                    !h0.prompts[0]!.context &&
                     h0.prompts[0]!.text.includes("fix bug") &&
                     h0.prompts[0]!.attachments?.length === 2 &&
                     readEvents().some((e) => e.ev === "prompt" && e.steer === true),
-                  "prompt stages attachments, formats mount+context, logs prompt with steer:true"
+                  "ACP gets Watch Mode context only in the prompt, with attachments and steer:true"
                 );
 
                 wsBridge1Live.serverSendText(
@@ -672,7 +673,7 @@ export async function runDaemonCoreChecks(): Promise<void> {
                 handleHasNotify = true;
                 handleHasSetModel = true;
 
-                // Attached waiter & hc connections: status attached+delivery, bind attached:true, waitCommand only for waiter, raw prompt text, /wait & /reply (explicit + omitted text!), ambiguous 2-attached error, re-attach unbinds old!
+                // Attached waiter and hc sessions use different delivery paths.
                 const waiterTarget: AttachTarget = {
                   agent: "claude-code",
                   delivery: "waiter",
@@ -704,7 +705,9 @@ export async function runDaemonCoreChecks(): Promise<void> {
                 assert(readFileSync(bindFile, "utf8").includes('"attached": true'), "bindings.json persists attached");
 
                 const wsAtt = router.bridgeSockets.at(-1)!;
-                wsAtt.serverSendText(JSON.stringify({ type: "prompt", doc: "doc-1", text: "hello waiter", context: "ctx" }));
+                const context =
+                  'Watch Mode sent the person’s paragraph 6 on index.html.\n{"before":"When?","removed":"May","added":"Friday","after":""}';
+                wsAtt.serverSendText(JSON.stringify({ type: "prompt", doc: "doc-1", text: "Friday", context }));
                 await flushTurns(4);
                 const waitRes = await postJson<{ ok: boolean; kind: string; text: string; rawText: string; id: string }>("/wait", {
                   id: attRes.id,
@@ -713,10 +716,11 @@ export async function runDaemonCoreChecks(): Promise<void> {
                 assert(
                   waitRes.ok === true &&
                     waitRes.kind === "prompt" &&
-                    waitRes.rawText === "hello waiter" &&
+                    waitRes.rawText === "Friday" &&
+                    waitRes.text === "[erga-pane] Friday\n\n" + context &&
                     !waitRes.text.includes("has a live copy on this disk") &&
                     waitRes.id === attRes.id,
-                  "attached waiter receives raw text (not buildPromptText)"
+                  "attached waiter keeps Watch Mode location and diff"
                 );
                 const replyRes = await postJson<{ ok: boolean; id: string }>("/reply", { id: attRes.id, text: "waiter reply!" });
                 assert(
@@ -734,15 +738,21 @@ export async function runDaemonCoreChecks(): Promise<void> {
                   "POST /reply with omitted text defaults to empty string"
                 );
 
-                // Implicit single-attached lookup (id=undefined) succeeds for replyAttached AND waitAttachedPrompt (kills L898, L902-903!)
+                // A single attached agent needs no id.
                 const impRep = daemon.replyAttached(undefined, "implicit reply");
                 assert(impRep.ok === true && impRep.id === attRes.id, "implicit replyAttached picks single attached");
-                wsAtt.serverSendText(JSON.stringify({ type: "prompt", doc: "doc-1", text: "implicit wait", context: null }));
+                wsAtt.serverSendText(
+                  JSON.stringify({ type: "prompt", doc: "doc-1", text: "implicit wait", context: "Selected paragraph on page 2" })
+                );
                 await flushTurns(4);
                 const impWaitR = await settleTurns(daemon.waitAttachedPrompt(undefined, { timeoutMs: 200 }), "impWait", 250);
                 assert(
                   "value" in impWaitR && impWaitR.value.ok && impWaitR.value.id === attRes.id,
                   "implicit waitAttachedPrompt picks single attached"
+                );
+                assert(
+                  impWaitR.value.kind === "prompt" && impWaitR.value.text === "[erga-pane] implicit wait",
+                  "plain attached chat excludes page context"
                 );
 
                 // Second attached session (hc delivery -> NO waitCommand!) makes implicit wait/reply ambiguous!

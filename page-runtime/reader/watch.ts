@@ -34,7 +34,8 @@ export function watchTyping(shell: string, editing: () => boolean) {
     right.setEnd(block, block.childNodes.length);
     const blocks = document.querySelectorAll("[data-erga-text]");
     const line = Array.prototype.indexOf.call(blocks, block);
-    const prev = blocks[line - 1]?.textContent?.slice(-500) ?? "";
+    // The first newline separates nearby context from the editable block, even for multiline text.
+    const prev = blocks[line - 1]?.textContent?.slice(-500).replaceAll("\n", " ") ?? "";
     send({ line, before: prev + "\n" + left.toString(), removed: r.toString(), added, after: right.toString() });
   }
   window.addEventListener(

@@ -483,6 +483,7 @@ export async function runAttachDriverDetectChecks(): Promise<void> {
   assert(
     formatPanePrompt({ rawText: "  hello  " }) === "[erga-pane] hello" &&
       formatPanePrompt({ rawText: "   " }) === "[erga-pane]" &&
+      formatPanePrompt({ rawText: "Friday", context: "Watch Mode sent a reply." }) === "[erga-pane] Friday\n\nWatch Mode sent a reply." &&
       formatPanePrompt({
         rawText: "look",
         attachments: [{ name: "a.txt", type: "text/plain", kind: "text", data: "x" }],

@@ -7,6 +7,9 @@ export const events = ["beforeinput", "input", "paste", "compositionend", "keydo
 type InputCase = { event: (typeof events)[number]; source: "editor" | "child" | "synthetic" | "synthetic-child" };
 export type Scenario =
   | InputCase
+  | "keep"
+  | "expiry"
+  | "multiline"
   | "typing"
   | "page"
   | "origin"
@@ -39,6 +42,7 @@ export async function watchPage(s: Scenario) {
   const messages = new EventTarget();
   const NativeEvent = Event;
   let current: Port | undefined;
+  const fragment = s == "keep" || s == "expiry";
   const timers: (() => void)[] = [];
   const button = { setAttribute() {}, toggleAttribute() {}, onclick() {} };
   class Port {
@@ -138,7 +142,7 @@ export async function watchPage(s: Scenario) {
       createElement: (tag: string) => (tag == "button" ? button : { dataset: {}, setAttribute() {} }),
       getElementById: () => ({ append() {}, classList: { toggle() {}, contains: () => false }, setAttribute() {} }),
       querySelector: () => null,
-      querySelectorAll: () => [{ textContent: "When?" }, block],
+      querySelectorAll: () => [{ textContent: s == "multiline" ? "Schedule\nLaunch\nWhen?" : "When?" }, block],
     },
     window: reader,
     ergaFrames: {
@@ -160,14 +164,20 @@ export async function watchPage(s: Scenario) {
     });
     // The shell has its own window. Its message listener must not replace the page's.
     Object.defineProperty(globalThis, "window", {
-      value: { addEventListener: messages.addEventListener.bind(messages), setTimeout: (fn: () => void) => timers.push(fn) },
+      value: {
+        addEventListener: messages.addEventListener.bind(messages),
+        setTimeout(fn: () => void, ms: number) {
+          if (fragment) trace.push("timer " + ms);
+          return timers.push(fn);
+        },
+      },
     });
     const pane = mountWatch(
       { before() {} } as HTMLButtonElement,
       async (_, init) => {
         const { added, before } = JSON.parse(String(init.body));
         trace.push("check " + before.trim() + " " + added);
-        return Response.json({ verdict: "done" });
+        return Response.json({ verdict: fragment && added == "Friday" ? "more" : "done" });
       },
       () => "",
       (text) => trace.push("send " + text),
@@ -232,9 +242,17 @@ export async function watchPage(s: Scenario) {
         if (s.event == "message") type();
       } else type();
     }
-    for (const expire of timers) expire();
-    // Let the simulated HTTP response and its JSON body settle.
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    async function tick() {
+      for (const expire of timers.splice(0)) expire();
+      // Let the simulated HTTP response and its JSON body settle.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+    await tick();
+    if (fragment) {
+      if (s == "expiry") await tick();
+      current!.postMessage({ line: 1, before: "When?\nFriday", added: " afternoon.", removed: "", after: "" });
+      await tick();
+    }
     pane.stop();
     return trace;
   } finally {

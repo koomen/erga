@@ -1,9 +1,10 @@
 // Opt in only. bun dev/watch-live.ts --key-file <path>. A disposable local Erga and headless Chrome.
 // Like voice-live, the key goes only into Settings. No tracing, recording or printing the field.
 import { strict as assert } from "node:assert";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { chromium } from "playwright-core";
+import { idOf, runTool } from "../tests/e2e/helpers/tools";
 import { startServer } from "../tests/e2e/helpers/server";
 
 const flag = process.argv.indexOf("--key-file");
@@ -68,8 +69,10 @@ try {
       })
     );
     if (n < 2) assert.equal(sent.before.trim(), "When should we launch?");
+    assert(r.ok(), body.reason ?? "Watch Mode check failed");
     assert.equal(body.verdict, expected);
     await page.locator("#agent-watch:not([data-checking])").waitFor();
+    return sent;
   };
   const place = async (n: number) => {
     await doc.locator("p[data-erga-text]").nth(n).click();
@@ -81,7 +84,11 @@ try {
   assert.equal(turns.length, 0);
   await judge(() => page.keyboard.type(" review."), "done");
   await page.locator(".msg-user").first().waitFor();
-  await page.locator(".msg-assistant").first().waitFor();
+  await page.locator(".msg-assistant:visible, .msg-error:visible").first().waitFor({ timeout: 45_000 });
+  if (!(await page.locator(".msg-assistant:visible").count())) {
+    const error = await page.locator(".msg-error:visible").first().innerText();
+    throw new Error("Agent reply failed: " + (error.match(/quota|rate limit|429|503|timeout|overloaded|unavailable/i)?.[0] ?? "unknown"));
+  }
   assert.deepEqual(turns, ["Friday, after the review."]);
   await place(2);
   await page.keyboard.press("ArrowLeft");
@@ -119,6 +126,45 @@ try {
   assert.equal(posted.filter((text) => text.includes("@agent Tell me what changed.")).length, 1);
   assert.equal(posted.filter((text) => text.includes("@agent What does this mean?")).length, 1);
   console.log("PASS: one answer, no prose or typo, one comment and one reply, one tag each with Watch Mode on and off");
+  // A save of the preceding list item while a note is unfinished must not turn its ending into a new request.
+  mkdirSync(join(server.scratch, "list"));
+  const list = join(server.scratch, "list", "index.html");
+  writeFileSync(
+    list,
+    "<!doctype html><html><head><title>List</title></head><body><h3>In flight</h3><ul><li>Header changes in progress.</li><li>Watch Mode is live. </li></ul></body></html>"
+  );
+  const listAddress = await server.open(list);
+  await page.goto(listAddress + "?edit");
+  await page.waitForSelector("#agent-watch", { state: "attached" });
+  if (!(await page.evaluate(() => document.body.classList.contains("agent-open")))) await page.click("#agent-fab");
+  await page.click("#agent-watch");
+  const item = doc.locator("li[data-erga-text]").last();
+  await item.click();
+  await page.keyboard.press("End");
+  assert(await item.evaluate((el) => el.contains(getSelection()?.focusNode ?? null)), "caret in the list item");
+  const opening = "we should indicate on the little e icon when the agent is minimized that ";
+  const middle = "watch mode is enabled, the same way we do for ";
+  const end = "voice mode";
+  await judge(() => page.keyboard.type(opening), "more");
+  const saved = await runTool(server.root, "edit", {
+    document: await idOf(listAddress),
+    path: "index.html",
+    edits: [{ oldText: "Header changes in progress.", newText: "Header changes are ready." }],
+  });
+  assert(saved.ok, saved.error ?? "save failed");
+  await doc.getByText("Header changes are ready.").waitFor();
+  await item.click();
+  await page.keyboard.press("End");
+  assert(await item.evaluate((el) => el.contains(getSelection()?.focusNode ?? null)), "caret in the list item");
+  const partial = await judge(() => page.keyboard.type(middle), "more");
+  assert.equal(partial.added, opening + middle);
+  assert.equal(turns.length, 3);
+  const full = await judge(() => page.keyboard.type(end), "done");
+  assert(full.before.includes("Header changes are ready."));
+  assert.equal(full.added, opening + middle + end);
+  await page.locator(".msg-user").first().waitFor();
+  assert.deepEqual(turns.slice(3), [opening + middle + end]);
+  console.log("PASS: one complete inline note across a concurrent save and two pauses");
   code = 0;
 } catch (e) {
   console.error(

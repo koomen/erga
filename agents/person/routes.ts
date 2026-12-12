@@ -54,7 +54,8 @@ const control = (what: "reset" | "model" | "approve" | "deny", model?: string, c
 
 const watchPrompt = (change: WatchBody) => `Classify a person's latest change in a shared document. Reply with exactly one word.
 done = the added words are clearly meant for the AI assistant AND complete. Include direct requests, decisions and terse answers just under a question or in a reply to the assistant. No name or punctuation required.
-more = a message to the assistant is unfinished, trails off or stops inside a word or clause.
+more = a possible message is unfinished, trails off or stops inside a word or clause. Never mark an incomplete clause done, even after a clear request.
+In a project list, "we should" followed by a specific change to the product is a request. A comparison ending in "the same way we do for" still needs its object.
 ignore = everything else, including typo fixes, ordinary prose, draft questions, notes to other people, and uncertain intent. A mention like @[alex] or @[agent] addresses a person.
 Examples: after "Which design should we use?" adding "The second one" is done, "The one with the" is more.
 "Please shorten this section" is done. "The review ended on Friday." in a report is ignore.

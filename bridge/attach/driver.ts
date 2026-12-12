@@ -73,6 +73,7 @@ export type WaitResult =
 export function formatPanePrompt(input: { rawText: string; context?: string | null; attachments?: readonly LocalAttachment[] }): string {
   const body = input.rawText.trim();
   const parts: string[] = [body ? `[erga-pane] ${body}` : "[erga-pane]"];
+  if (input.context) parts.push(input.context);
   if (input.attachments?.length) {
     for (const att of input.attachments) {
       parts.push(attachmentNote(att));
@@ -247,10 +248,15 @@ class LiveAttachedHandle extends DriverEvents implements AttachedHandle {
     for (const ev of res.events) this.emit(ev);
   }
 
-  async prompt(input: { text: string; rawText?: string; attachments?: readonly LocalAttachment[] }): Promise<void> {
+  async prompt(input: {
+    text: string;
+    rawText?: string;
+    context?: string | null;
+    attachments?: readonly LocalAttachment[];
+  }): Promise<void> {
     if (this.closed) throw new Error("Attached session is closed.");
     const rawText = input.rawText ?? input.text;
-    const deliveredText = formatPanePrompt({ rawText, attachments: input.attachments });
+    const deliveredText = formatPanePrompt({ rawText, context: input.context, attachments: input.attachments });
     await this.deliver(deliveredText, rawText);
   }
 
