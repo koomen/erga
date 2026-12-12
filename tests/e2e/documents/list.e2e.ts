@@ -312,7 +312,8 @@ journey("a person's documents", () => {
     await clickOn(page, "a.other-list");
     await page.waitForURL(/\/documents\/archived$/);
     expect(await page.innerText("h1")).toBe("Archived");
-    expect(await shown(page)).toBe("1 document | Tax notes 2026");
+    // (The row went at once, and its archive may still be on its way: the open archive takes it in when it lands.)
+    await expect.poll(() => shown(page)).toBe("1 document | Tax notes 2026");
   });
 
   test("in the archive too, a document's name lines up with a project's; the owner deletes one after a question; a shared one has Unarchive but no Delete", async () => {
