@@ -386,3 +386,82 @@ test("loud frames open an activity only in a row: loud and quiet frames by turns
     expect(m.loud).toBe(false);
   }
 });
+
+test("a dropped text makes the check that its words went into stale: its answer sends nothing, and what remains is asked again", () => {
+  // The merger's probe (2026-12-12): "Rename the file to" (the check: more), then a sound whose interim was "Draft 1 I
+  // want to make a tool"; at the pause the check was asked with both; then the final was dropped, and the check's "done"
+  // sent "Rename the file to", on an answer for a text that was gone.
+  const first = run(ready(), [
+    { t: "loud" },
+    { t: "g-text", text: "Rename the file to", final: false },
+    { t: "quiet" },
+    { t: "turn-due", timer: "final" },
+    { t: "g-text", text: "Rename the file to", final: true },
+  ]);
+  const one = asked(first.effects)[0] as { seq: number };
+  const more = run(first.state, [
+    { t: "verdict", seq: one.seq, verdict: "more" },
+    { t: "turn-due", timer: "send" },
+  ]);
+  const sound = run(more.state, [
+    { t: "loud" },
+    { t: "g-text", text: "Draft 1 I want to make a tool", final: false },
+    { t: "quiet" },
+    { t: "turn-due", timer: "final" },
+    { t: "turn-due", timer: "send" },
+  ]);
+  const two = asked(sound.effects)[0] as { seq: number; text: string };
+  expect(two.text).toBe("Rename the file to Draft 1 I want to make a tool");
+  const dropped = run(sound.state, [{ t: "g-dropped" }]);
+  expect(asked(dropped.effects)).toEqual([{ t: "ask-check", seq: two.seq + 1, text: "Rename the file to" }]);
+  const late = run(dropped.state, [{ t: "verdict", seq: two.seq, verdict: "done" }]);
+  expect(sent(late.effects)).toEqual([]);
+  // The answer for what remains decides: "more" sends nothing.
+  expect(sent(run(late.state, [{ t: "verdict", seq: two.seq + 1, verdict: "more" }]).effects)).toEqual([]);
+  // Before the pause, a dropped text leaves no check behind: the pause asks with what remains.
+  const early = run(more.state, [
+    { t: "loud" },
+    { t: "g-text", text: "Draft 1", final: false },
+    { t: "quiet" },
+    { t: "turn-due", timer: "final" },
+    { t: "g-dropped" },
+  ]);
+  expect([early.state.check, asked(early.effects)]).toEqual([null, []]);
+  expect(asked(run(early.state, [{ t: "turn-due", timer: "send" }]).effects).map((e) => (e as { text: string }).text)).toEqual([
+    "Rename the file to",
+  ]);
+  // With nothing before it, the check asked with the dropped words alone is gone, and nothing is asked again.
+  const alone = run(ready(), [
+    { t: "loud" },
+    { t: "g-text", text: "Draft 1 I want", final: false },
+    { t: "quiet" },
+    { t: "turn-due", timer: "final" },
+    { t: "turn-due", timer: "send" },
+  ]);
+  expect(asked(alone.effects).length).toBe(1);
+  const gone = run(alone.state, [{ t: "g-dropped" }]);
+  expect([gone.state.check, asked(gone.effects)]).toEqual([null, []]);
+});
+
+test("a dropped text with no interim of its own leaves the check alone: its answer still sends", () => {
+  const r = run(ready(), [
+    { t: "loud" },
+    { t: "quiet" },
+    { t: "turn-due", timer: "final" },
+    { t: "g-text", text: "Rename this page.", final: true },
+    { t: "g-dropped" },
+  ]);
+  const check = asked(r.effects)[0] as { seq: number };
+  const done = run(r.state, [
+    { t: "verdict", seq: check.seq, verdict: "done" },
+    { t: "turn-due", timer: "send" },
+  ]);
+  expect(sent(done.effects)).toEqual(["Rename this page."]);
+});
+
+test("a dropped text while Voice Mode is off changes nothing", () => {
+  const off = initialVoiceState(true, "google");
+  const r = voiceStep(off, { t: "g-dropped" }, 10_000);
+  expect(r.state).toBe(off);
+  expect(r.effects).toEqual([]);
+});

@@ -801,7 +801,11 @@ export function voiceStep(
 
     case "g-dropped": {
       if (!ACTIVE.has(s.phase)) return { state: s, effects };
-      const next: VoiceState = { ...s, interim: "", phase: joinSpeech(s.committed, "") ? "transcribing" : "listening" };
+      // A check asked with the dropped words is stale: its answer counts for nothing. After the pause, what remains
+      // is asked again; before it, the pause asks.
+      let next: VoiceState = { ...s, interim: "", phase: joinSpeech(s.committed, "") ? "transcribing" : "listening" };
+      if (s.interim.trim()) next = { ...next, check: null };
+      if (s.interim.trim() && s.silent && !s.talking && s.committed.trim()) next = askCheck(next, s.committed);
       syncInput(next);
       return { state: next, effects };
     }
