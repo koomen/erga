@@ -119,6 +119,17 @@ journey("who may sign in, on a server of its own", () => {
       shown.push((await page.innerHTML("main")).replaceAll(address, "ADDRESS").replaceAll(encodeURIComponent(address), "ADDRESS"));
     }
     expect(shown[1]).toBe(shown[0]);
+    // The help comes first in Markdown, but people see it below both sign-in buttons.
+    const misplaced = [];
+    for (const size of [{ width: 360, height: 740 }, page.viewportSize()!]) {
+      await page.setViewportSize(size);
+      const { helpTop, buttonsBottom } = await page.evaluate(() => ({
+        helpTop: document.querySelector(".agent-help")!.getBoundingClientRect().top,
+        buttonsBottom: Math.max(...Array.from(document.querySelectorAll("a.provider"), (a) => a.getBoundingClientRect().bottom)),
+      }));
+      if (helpTop < buttonsBottom) misplaced.push({ width: size.width, helpTop, buttonsBottom });
+    }
+    expect(misplaced, "help above or overlapping a sign-in button").toEqual([]);
     // The GitHub button signs in (local development's sign-in) and comes back to the address asked for.
     await page.click("a.provider.github");
     await page.waitForURL(`${root}/nobody/nothing-here`);
