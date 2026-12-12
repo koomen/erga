@@ -497,7 +497,15 @@ export function startLoop(opts: LoopOptions): AgentLoop {
       if (side && hooks.refresh) {
         const refreshed = yield* Effect.tryPromise(() => hooks.refresh!(side!)).pipe(Effect.result);
         if (refreshed._tag === "Failure") {
+          // A queued prompt would immediately restart this failed turn. Keep it in the
+          // transcript, but require a new request before trying again.
+          const cancelled = steering.splice(0);
+          for (const call of openCalls(messages)) {
+            messages = [...messages, toolMessage(call.id, call.name, failure(NOT_RUN), true)];
+            toolEnded(call.id, call.name, failure("Not run."), true);
+          }
           emit({ t: "error", text: "Could not check your current access. Please try again." });
+          if (cancelled.length) yield* Effect.promise(() => checkpoints.unqueue(cancelled));
           return null;
         }
       }

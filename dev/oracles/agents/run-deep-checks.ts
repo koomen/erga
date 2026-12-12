@@ -8,7 +8,7 @@
 
 import { Redacted, Schema } from "effect";
 import { ChatTables, tableStore } from "../../../agents/chat-store.ts";
-import { type ChatStore, CUT, type StoredChat, STOPPED } from "../../../agents/checkpoint.ts";
+import { type ChatStore, CUT, openCalls, type StoredChat, STOPPED } from "../../../agents/checkpoint.ts";
 import { type AgentConfig, MODELS, type ModelChoice, TRIES } from "../../../agents/models.ts";
 import { type AgentTool, argumentsSchema, MAX_STEPS, resultText, startLoop } from "../../../agents/run.ts";
 import type { LogEvent } from "../../../contracts/http/agent-log.ts";
@@ -1091,6 +1091,25 @@ export async function runApprovalChecks(cfg: AgentConfig): Promise<void> {
     loop.start(cfg, "sys", [stored ? { ...tool, inferOp: () => "promote" } : tool]);
     return loop;
   };
+  // Fail only once so an accidental automatic retry fails the law without spinning forever.
+  let reads = 0;
+  const failed = start(null, async () => {
+    if (++reads === 1) throw new Error("role lookup failed");
+  });
+  try {
+    const idle = waitIdle(failed, "failed access check with a queued prompt");
+    failed.prompt('@script [{"text":"must not run"}]', null, []);
+    await idle;
+    const saved = await store.load();
+    assert(saved && !saved.state.running && !saved.state.queued.length && reads === 1, "a failed access check must not retry the prompt");
+    assert(
+      saved.log.some((i) => i.kind === "user") && saved.log.some((i) => i.kind === "error"),
+      "keep the prompt and access error visible"
+    );
+  } finally {
+    await failed.reset();
+  }
+
   const loop = start(null);
   const idle = waitIdle(loop, "failed review then a valid question");
   loop.prompt('@script [{"tool":"people","args":{"person":1}},{"tool":"people","args":{"person":2}},{"text":"done"}]', null, []);
@@ -1134,6 +1153,11 @@ export async function runApprovalChecks(cfg: AgentConfig): Promise<void> {
   assert(
     !executed.length && denied.log.items.some((i) => i.kind === "error" && i.text.includes("check your current access")),
     "a role lookup failure stops even an approved call"
+  );
+
+  assert(
+    !openCalls(denied.messages).length && !denied.log.items.some((i) => i.kind === "tool" && i.status === "asking"),
+    "a failed access check closes the approved call without leaving work for the next prompt"
   );
 
   const resumed = start(structuredClone(pending));

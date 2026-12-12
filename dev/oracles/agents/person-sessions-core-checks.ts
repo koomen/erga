@@ -45,6 +45,7 @@ export function makeCorePlatform(opts: MockPlatformOpts = {}): Platform {
   return {
     secret: "test-secret",
     signIn: { mode: "gate" },
+    deploy: { deployer: null },
     agentSettings: async () => (typeof opts.cfg === "function" ? opts.cfg() : (opts.cfg ?? defaultCfg)),
     docs: {
       fetch: async (_doc: unknown, req: Request) =>
@@ -160,7 +161,8 @@ export async function runCoreSessionsCase(kind: CoreSessionsCase): Promise<boole
     });
     const pa = new PersonAgents({ sql: objectSql(), platform });
     const panel = makePanelWaiter(pa, "https://erga.example/api/agent/events", "ada");
-    const requests: { system: { text: string }[]; tools: { name: string }[] }[] = [];
+    type Tool = { name: string; input_schema: { properties: { op: { enum: string[] } } } };
+    const requests: { system: { text: string }[]; tools: Tool[] }[] = [];
     const net = globalThis.fetch;
     try {
       globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -175,11 +177,17 @@ export async function runCoreSessionsCase(kind: CoreSessionsCase): Promise<boole
         check(requests.length === 1, "one model request per turn");
         const { system, tools } = requests.pop()!;
         check(system.some((p) => p.text.includes("settings op test_connection")) === role, "instructions reflect the current role");
-        check(tools.some((t) => t.name === "settings") === role, "tools reflect the current role");
+        const settings = tools.find((t) => t.name === "settings");
+        check(!!settings === role, "tools reflect the current role");
+        if (settings) check(settings.input_schema.properties.op.enum.includes("deploy"), "promotion lists even a blocked deploy");
       }
     } finally {
-      globalThis.fetch = net;
       panel.leave();
+      try {
+        await pa.clearConversation("ada", null);
+      } finally {
+        globalThis.fetch = net;
+      }
     }
     return true;
   }

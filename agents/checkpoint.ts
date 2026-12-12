@@ -237,7 +237,7 @@ export class Checkpoints {
     await this.step();
   }
 
-  /** A new conversation was asked (agents/turn.ts): the messages sent before it are no longer waiting, so a restart doesn't answer them. */
+  /** A reset or a failed access check cancels pending messages so a restart cannot answer them. */
   unqueue(messages: readonly ChatMessage[]): Promise<void> {
     this.state.queued = this.state.queued.filter((m) => !messages.includes(m));
     this.state.running = this.state.queued.length > 0;

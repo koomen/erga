@@ -50,7 +50,7 @@ defineOracle<DeepRunScenario>({
   law: {
     id: "AGENTS-RUN-02",
     statement:
-      "startLoop upholds hook pairing & usage accounting, schema tidying & validation, multi-call approve/deny semantics, limit/refit/setModel/off guards, resume recovery across all call states (including Object.prototype IDs), and provider cut-short/error handling. Distinct Gemini IDs keep their own arguments and signatures. Review or role failures run nothing. An inferred op survives changed tools and restart, and a started call never runs twice. A malformed call runs nothing. Its correction names only offered tools and stays within the request limit.",
+      "startLoop upholds hook pairing & usage accounting, schema tidying & validation, multi-call approve/deny semantics, limit/refit/setModel/off guards, resume recovery across all call states (including Object.prototype IDs), and provider cut-short/error handling. Distinct Gemini IDs keep their own arguments and signatures. Review or role failures run nothing. A failed access check ends the turn without retrying the queued prompt. An inferred op survives changed tools and restart, and a started call never runs twice. A malformed call runs nothing. Its correction names only offered tools and stays within the request limit.",
     authority: "agents/run.ts",
   },
   histories: {
