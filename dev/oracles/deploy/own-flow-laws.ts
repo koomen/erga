@@ -810,6 +810,11 @@ interface DomainRuleObs {
   readonly unownedRejected: boolean;
   readonly zoneChildRejected: boolean;
   readonly noZonesRejected: boolean;
+  /**
+   * An app under the pages' own domain shares it, also where the two are sites apart: only a domain that is itself a
+   * public suffix (an account that holds co.uk) shows it.
+   */
+  readonly appUnderPagesRejected: boolean;
 }
 
 /** An app under the suffix, its site, and another site under the same suffix. */
@@ -852,6 +857,7 @@ defineOracle<DomainRule, DomainRule, DomainRuleObs>({
     unownedRejected: true,
     zoneChildRejected: true,
     noZonesRejected: true,
+    appUnderPagesRejected: true,
   }),
   targets: [
     {
@@ -871,6 +877,7 @@ defineOracle<DomainRule, DomainRule, DomainRuleObs>({
           unownedRejected: !specDocumentsDomain({ appHost: d.app, pagesDomain: d.unowned, zones }).accepted,
           zoneChildRejected: !specDocumentsDomain({ appHost: d.app, pagesDomain: `docs.${d.distinct}`, zones }).accepted,
           noZonesRejected: !specDocumentsDomain({ appHost: d.app, pagesDomain: d.distinct, zones: [] }).accepted,
+          appUnderPagesRejected: !specDocumentsDomain({ appHost: d.app, pagesDomain: plan.suffix, zones: [plan.suffix] }).accepted,
         } satisfies DomainRuleObs);
       },
     },
@@ -894,6 +901,7 @@ defineOracle<DomainRule, DomainRule, DomainRuleObs>({
           unownedRejected: checkRejected(d.unowned),
           zoneChildRejected: checkRejected(`docs.${d.distinct}`),
           noZonesRejected: pagesProblem({ ...baseAns, pages: d.distinct }, []) !== null,
+          appUnderPagesRejected: pagesProblem({ ...baseAns, pages: plan.suffix }, [plan.suffix]) !== null,
         } satisfies DomainRuleObs);
       },
     },

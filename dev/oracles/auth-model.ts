@@ -598,7 +598,10 @@ export function specDocumentsDomain(input: SpecDomainSetupInput): SpecDomainSetu
   if (!input.zones.some((z) => pages === z.toLowerCase())) {
     return { accepted: false, reason: "not-in-zones" };
   }
-  if (appSite === pagesSite) {
+  // (An app under the pages' own domain shares it, also where the two are sites apart: a domain that is a public suffix.)
+  const app = input.appHost.trim().toLowerCase();
+  const under = input.zones.map((z) => z.toLowerCase()).filter((z) => app === z || app.endsWith(`.${z}`));
+  if (appSite === pagesSite || under.sort((x, y) => y.length - x.length)[0] === pages) {
     return { accepted: false, reason: "same-registrable-domain" };
   }
   return { accepted: true, reason: "ok" };
