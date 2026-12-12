@@ -76,6 +76,7 @@ export const TEXT_EXPECTED: Record<TextMode, Record<string, unknown>> = {
     view: [1, 100],
     focused: [1, 2, 2],
     undo: [true, true, true],
+    refused: [false, true, true, true],
   },
   "text-files-go-in-at-the-caret": {
     inWord: [true, [[[["files/spec-2.pdf", null]], false]], 0],
@@ -139,7 +140,7 @@ export const TEXT_EXPECTED: Record<TextMode, Record<string, unknown>> = {
   "text-agent-at-work-and-the-pill": {
     elsewhere: [1, null],
     waits: [1, "Page changes will show when Agent finishes · Refresh now", 2, null],
-    now: [2, true, 3, null],
+    now: [2, true, 2, 3, null],
   },
 };
 
@@ -780,7 +781,13 @@ async function play(mode: TextMode, timers: Timers): Promise<Record<string, unkn
       change();
       await s.elapse(300);
       const now: unknown[] = [asked(), pill() !== null];
+      // The browser still owns the unfinished word. Even Refresh now must wait for confirmation or cancellation.
+      h().caret(at("Hello") + 3);
+      h().fireDoc("compositionstart", { data: "" });
       h().part("erga-controls", "refresh-pill")!.click();
+      await settle();
+      now.push(asked());
+      h().fireDoc("compositionend", { data: "" });
       await settle();
       now.push(asked(), pill());
       await s.word("view");
@@ -853,8 +860,21 @@ async function play(mode: TextMode, timers: Timers): Promise<Record<string, unkn
     h().key("z", MOD);
     await s.sync(port2, room);
     undo.push(h().shown() === D.replace("!abc", ""), textOf(room) === h().shown());
+
+    // A full tab must not replace the page or consume the key held while it waited to save.
+    h().caret(at("World"));
+    const before = textOf(room);
+    h().win.sessionStorage.setItem = () => {
+      throw new Error("full");
+    };
+    h().frame()!.page!.render();
+    h().type("k");
+    await settle();
+    const refused = [h().frame()!.reloading, told("erga-reload").length === 0, h().shown() === before.replace("World", "kWorld")];
+    h().key("z", MOD);
+    refused.push(h().shown() === before);
     await s.word("view");
-    return { asked, handed, left, once, came, view, focused, undo };
+    return { asked, handed, left, once, came, view, focused, undo, refused };
   } finally {
     s.close();
   }

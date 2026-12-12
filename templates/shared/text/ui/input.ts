@@ -593,7 +593,7 @@ function keydown(ts: TextState, e: KeyboardEvent): boolean {
 
 /**
  * Holds a key or input on the page while earlier ones wait for the caller (see handOver), or while the page is about
- * to load again (render: the page that comes applies them, takeHeld); returns whether it did.
+ * to load again (render: the page that comes applies them); returns whether it did.
  */
 function holdKey(ts: TextState, e: KeyboardEvent | InputEvent, held: HeldInput): boolean {
   const h = ts.host;
@@ -616,11 +616,6 @@ export function release(ts: TextState): void {
 export function handOver(ts: TextState): void {
   ts.holding = false;
   release(ts);
-}
-
-/** The keys held while the page was about to load again (holdKey), for the page that comes; none are left here. */
-export function takeHeld(ts: TextState): HeldInput[] {
-  return ts.held.splice(0);
 }
 
 /** Applies a held key or input as if it came now, in the unit with the caret: the editor's own keys, else what the browser does with it. */

@@ -25,7 +25,7 @@ import {
   toggleStyle,
 } from "./format";
 import { slashBlock, slashText } from "./markdown";
-import { bind, handOver, insertFiles, release, takeHeld, textDrop } from "./input";
+import { bind, handOver, insertFiles, release, textDrop } from "./input";
 
 /** Creates the text editor half for a page, bound to room sync through `host` (EditorHost). */
 export function createTextEditor(host: EditorHost): TextEditor & { readonly ts: TextState } {
@@ -95,7 +95,7 @@ export function createTextEditor(host: EditorHost): TextEditor & { readonly ts: 
     slashText: () => slashText(ts),
     slashBlock: (kind: SlashKind) => slashBlock(ts, kind),
     handOver: () => handOver(ts),
-    takeHeld: (): HeldInput[] => takeHeld(ts),
+    held: (): HeldInput[] => ts.held.slice(),
     insertFiles: (at: number, items: { href: string; name: string; image: boolean; width?: number; height?: number }[]) =>
       insertFiles(ts, at, items),
   };

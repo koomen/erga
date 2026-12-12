@@ -66,7 +66,7 @@ import { keepPageViaShell } from "./offline-page";
 import { servedText } from "./served";
 import { agentLabel } from "../../shared/attribution";
 import { afterPause } from "./pause";
-import { carried, carry, type Carry } from "./carry";
+import { carried, carry, finishCarry, reloadProblem, type Carry } from "./carry";
 import { pageTone } from "./tone";
 import { fileHandle, filePathOf, type FileHandle } from "./file-handle";
 import type {} from "../../contracts/page/reader";
@@ -225,7 +225,7 @@ function send(e: FrameEvent) {
     else if (effect == "rest") rest();
     else if (effect == "flush") flush(run);
     else if (effect == "reload") reloadNow();
-    else if (effect == "keep") keep();
+    else if (effect == "keep") keep(e.type === "reload-stopped" && !!e.storage);
     else stop();
   // (The note that the room didn't answer is for someone who waits for the editor.)
   if (editing()?.mode != "edit") {
@@ -785,6 +785,19 @@ function refreshSoon() {
   if (refreshing) return;
   refreshing = true;
   const now = () => {
+    if (!refreshing) return;
+    if (editor?.composing) {
+      const current = page;
+      document.addEventListener(
+        "compositionend",
+        () =>
+          queueMicrotask(() => {
+            if (page === current && state.phase === "editing") now();
+          }),
+        { once: true }
+      );
+      return;
+    }
     refreshing = false;
     controls?.waiting(null);
     page?.render();
@@ -831,16 +844,11 @@ addEventListener("pagehide", () => {
 function leave() {
   if (state.phase != "reloading") return false;
   // (One time: the page that comes takes what this one kept as its editor starts, and nothing after that.)
-  if (leaving && editor) carry({ ...leaving, held: [...(leaving.held ?? []), ...editor.takeHeld()] });
+  if (leaving && editor) finishCarry(leaving, editor.held());
   leaving = null;
   return true;
 }
 
-/**
- * The page made afresh from the text (a change the editor can't patch in, or a page made from another text): once the
- * room has this editor's edits, its state (undo history and all) is kept in this tab for the editor in the page that
- * loads in its place, scrolled where it was. The page's scripts run again: on purpose.
- */
 /** Where the reader was in the text, for the page that loads in its place. */
 let reloadView: { pos: number; top: number } | null = null;
 /** Why the editor asked for the reload (logged if the reload-loop guard stops it). */
@@ -868,40 +876,34 @@ function flush(run: number) {
 
 function reloadNow() {
   const path = editing()!.path;
-  // (The focus, and the keys held for the page that comes, are the text's: a page with an editor of its own keeps its keys.)
-  if (page)
-    carry(
-      (leaving = {
-        path,
-        state: stateJSON(page.state),
-        view: reloadView,
-        held: editor?.takeHeld() ?? [],
-        focus: !!editor && document.hasFocus(),
-        ...(collab ? { room: collab.held() ?? undefined } : {}),
-      })
-    );
+  if (page) {
+    // Snapshot keys without draining them. A refused reload releases them back into this page.
+    const next: Carry = {
+      path,
+      state: stateJSON(page.state),
+      view: reloadView,
+      held: editor?.held() ?? [],
+      focus: !!editor && document.hasFocus(),
+      ...(collab ? { room: collab.held() ?? undefined } : {}),
+    };
+    if (!carry(next)) return send({ type: "reload-stopped", storage: true });
+    leaving = next;
+  }
   // The viewer loads the page again, with its view kept (client/inline/viewer-frames.ts): this page shows until the
   // new one has the same view.
   window.parent.postMessage({ type: "erga-reload", ...(reloadReason ? { reason: reloadReason } : {}) }, SHELL);
 }
 
-/** The viewer stopped a reload loop (page-frame.ts): discard carried state, show the page, and keep it as it is. */
-function keep() {
+/** Storage refused the snapshot or the viewer stopped a loop. */
+function keep(storage: boolean) {
   refreshing = false;
   controls?.waiting(null);
   carried(editing()?.path);
   leaving = null;
   window.__ergaReader?.placed?.();
   page?.keepAsIs();
-  if (page?.readOnly)
-    alerts.raise({
-      key: "reload-stopped",
-      kind: "error",
-      source: "editor",
-      title: "This page is out of date",
-      detail: "Erga couldn't refresh the page to match the saved file. Reload to keep editing.",
-    });
-  console.error(`page editor: stopped reloading ${editing()?.path ?? ""} (${reloadReason || "repeated reload"})`);
+  reloadProblem(alerts, !!page?.readOnly, editor?.held() ?? [], storage);
+  if (!storage) console.error(`page editor: stopped reloading ${editing()?.path ?? ""} (${reloadReason || "repeated reload"})`);
 }
 
 /**
@@ -926,6 +928,7 @@ function stop() {
 
 /** The editor stops, its state kept for the way back in; the page stays as it is. */
 function stopEditor() {
+  refreshing = false;
   if (contextTimer) {
     clearTimeout(contextTimer);
     contextTimer = 0;

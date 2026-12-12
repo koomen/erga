@@ -241,7 +241,7 @@ export interface TextEditor extends TextHalf, ControlsPage {
   slashText(): string | null;
   slashBlock(kind: SlashKind): number | false;
   handOver(): void;
-  takeHeld(): HeldInput[];
+  held(): HeldInput[];
   insertFiles(at: number, items: { href: string; name: string; image: boolean; width?: number; height?: number }[]): boolean;
 }
 
