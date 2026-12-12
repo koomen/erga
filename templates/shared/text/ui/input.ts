@@ -98,7 +98,12 @@ export function bind(ts: TextState): void {
     const u = node ? h.unitOf(node) : null;
     const el = u ? h.elOf(u) : null;
     if (el) {
-      if (h.composing) h.composing.el ??= el;
+      // Some keyboards first supply a selection on update. Record the insertion point with its
+      // block once so a concurrent edit can map it. Later updates already include provisional text.
+      if (h.composing && !h.composing.el) {
+        h.currentSelection();
+        h.composing.el = el;
+      }
       el.classList.toggle("erga-composing", !!(e as CompositionEvent).data);
     }
   });

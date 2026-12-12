@@ -797,76 +797,134 @@ defineOracle({
   determinism: true,
 });
 
-// The first line stays put in the layout. The line being typed moves down a row and back when
-// someone else inserts a paragraph and deletes it. Check both frames independently of the editor.
+// The first line stays put in the layout. The second moves when a paragraph is inserted above it.
+// A visible writer keeps the second line. A reader keeps the first, even immediately after writing.
 const writer = Schema.Struct({
   height: Schema.Int.check(Schema.isBetween({ minimum: 12, maximum: 80 })),
   scroll: Schema.Literals([0, 240]),
   finish: Schema.Literals(["日本", "é", ""]),
+  view: Schema.Literals(["writing", "blur", "away", "below", "wrap"]),
+  late: Schema.Boolean,
 });
+type Writer = typeof writer.Type;
+
+function lineHeights(h: Writer) {
+  const { doc, win, page } = mountSimEditor(DOC_HTML.plain);
+  const p = doc.querySelector("#p2")!,
+    t = firstTextNode(p)!;
+  const end = t.length;
+  doc.getSelection().collapse(t, end);
+  doc.dispatch({ type: "selectionchange", target: doc.body, cancelable: false });
+  doc.setFocused(h.view !== "away");
+  win.scrollY = h.scroll;
+  win.scrollBy = ({ top = 0 }: ScrollToOptions = {}) => {
+    win.scrollY += top;
+  };
+  const height = h.view === "below" ? win.innerHeight : 140;
+  const top = (offset: number) => height + h.scroll - win.scrollY + (doc.querySelector("#near") || offset > end ? h.height : 0);
+  const range = doc.createRange.bind(doc);
+  doc.createRange = () => {
+    const r = range();
+    const rects = r.getClientRects.bind(r);
+    r.getClientRects = () => rects().map((b) => ({ ...b, top: p.contains(r.startContainer) ? top(r.startOffset) : 0 }));
+    return r;
+  };
+  const change = (from: number, insert: string, to = from) => page.applyExternal(ChangeSet.of({ from, to, insert }, page.state.doc.length));
+  // A new word at the caret wraps onto another line. The caret stays before it.
+  const wrap = h.view === "wrap";
+  const near = wrap ? " West" : '<p id="near">Nearby</p>';
+  const at = wrap ? page.state.selection.main.head : page.core.units[1].from;
+  change(at, near);
+  const first = win.scrollY - h.scroll;
+  if (h.view === "blur") doc.setFocused(false);
+  change(at, "", at + near.length);
+  return [first, win.scrollY - h.scroll];
+}
+
+// The keyboard may replace the preceding word without first selecting it in the editor. The confirmed
+// DOM is authoritative here. Inserting the reported word again would give "paragraphpassage".
+function replacement() {
+  const { doc, page } = mountSimEditor(DOC_HTML.plain);
+  const t = firstTextNode(doc.querySelector("#p2")!)!;
+  doc.getSelection().collapse(t, t.length);
+  doc.dispatch({ type: "selectionchange", target: doc.body, cancelable: false });
+  doc.dispatch({ type: "compositionstart", target: doc.body, cancelable: false, data: "" });
+  t.nodeValue = "second passage";
+  doc.getSelection().collapse(t, t.length);
+  doc.dispatch({ type: "compositionend", target: doc.body, cancelable: false, data: "passage" });
+  return page.state.doc.toString() === DOC_HTML.plain.replace("second paragraph", "second passage");
+}
+
+const sample = { height: 47, scroll: 240, finish: "日本", view: "writing", late: false } as const;
 defineOracle({
   id: "page.writer-line",
   owns: ["page-runtime/room/render.ts", "templates/shared/text/ui/input.ts"],
   law: {
     id: "writer-keeps-line-and-word",
     statement:
-      "Each nearby edit leaves the visible typing line at the same height. A confirmed word goes there once, cancellation leaves no word, and neither erases a concurrent edit.",
+      "Keep the visible typing line while writing and the first line while reading. A confirmed word goes in once. Cancelling shows the other writer’s text immediately and the next native input keeps it.",
     authority: "page-runtime/room/render.ts, page-runtime/room/page.ts, templates/shared/text/ui/input.ts",
   },
   arbitrary: Arbitrary.schema(writer),
-  states: ["word", "cancel"],
+  states: ["word", "cancel", "late", "writing", "blur", "away", "below", "wrap"],
   histories: {
     fixedSeeds: [0, 1],
     runs: 12,
     constructed: [
-      { name: "in-view", enters: ["word"], build: () => ({ height: 47, scroll: 240, finish: "日本" }) as const },
-      { name: "cancel", enters: ["cancel"], build: () => ({ height: 16, scroll: 0, finish: "" }) as const },
+      { name: "in-view", enters: ["word", "writing"], build: () => sample },
+      { name: "cancel", enters: ["cancel"], build: () => ({ ...sample, height: 16, scroll: 0, finish: "" }) as const },
+      { name: "block-found-during-update", enters: ["late"], build: () => ({ ...sample, late: true }) as const },
+      ...(["away", "blur", "below", "wrap"] as const).map((view) => ({ name: view, enters: [view], build: () => ({ ...sample, view }) })),
     ],
   },
-  model: (h) => ({ tops: [140, 140], words: "North second paragraph" + h.finish + "z" }),
+  model: (h) => {
+    const end = "North second paragraph" + h.finish;
+    const first = h.view === "writing" || h.view === "blur" ? h.height : 0;
+    return {
+      scroll: [first, h.view === "blur" ? first : 0],
+      end,
+      words: end + "z",
+      source: DOC_HTML.plain.replace("second paragraph", end + "z"),
+      replacement: true,
+    };
+  },
   targets: [
     {
       name: "real",
       kind: "real",
       drive(h, observe) {
-        const { doc, win, page, browserInput } = mountSimEditor(DOC_HTML.plain);
+        const { doc, page, browserInput } = mountSimEditor(DOC_HTML.plain);
         const p = doc.querySelector("#p2")!,
           t = firstTextNode(p)!;
         doc.getSelection().collapse(t, t.length);
         doc.dispatch({ type: "selectionchange", target: doc.body, cancelable: false });
-        win.scrollY = h.scroll;
-        win.scrollBy = ({ top = 0 }: ScrollToOptions = {}) => {
-          win.scrollY += top;
-        };
-        const top = () => 140 + h.scroll - win.scrollY + (doc.querySelector("#near") ? h.height : 0);
-        const range = doc.createRange.bind(doc);
-        doc.createRange = () => {
-          const r = range();
-          const rects = r.getClientRects.bind(r);
-          r.getClientRects = () => rects().map((b) => ({ ...b, top: r.startContainer == t ? top() : 0 }));
-          return r;
-        };
-        const near = '<p id="near">Nearby</p>';
-        const at = page.core.units[1].from;
-        const change = (from: number, insert: string, to = from) =>
-          page.applyExternal(ChangeSet.of({ from, to, insert }, page.state.doc.length));
-        change(at, near);
-        const first = top();
-        change(at, "", at + near.length);
-        const tops = [first, top()];
-        doc.dispatch({ type: "compositionstart", target: doc.body, cancelable: false, data: "" });
+        // On first input the browser can name the editable target before it puts a caret there.
+        if (h.late) {
+          page.state = page.state.update({ selection: { anchor: 0 } }).state;
+          doc.getSelection().removeAllRanges();
+        }
+        doc.dispatch({ type: "compositionstart", target: h.late ? p : doc.body, cancelable: false, data: "" });
         const start = t.length;
         t.nodeValue += "に";
         doc.getSelection().collapse(t, t.length);
         doc.dispatch({ type: "compositionupdate", target: doc.body, cancelable: false, data: "に" });
-        change(page.core.units[1].runs[0].from, "North ");
+        page.applyExternal(ChangeSet.of({ from: page.core.units[1].runs[0].from, insert: "North " }, page.state.doc.length));
         page.editor!.slashText();
         t.nodeValue = t.nodeValue.slice(0, start) + h.finish;
         doc.getSelection().collapse(t, t.length);
         doc.dispatch({ type: "compositionend", target: doc.body, cancelable: false, data: h.finish });
-        browserInput({ inputType: "insertText", data: "z" });
+        const end = p.textContent;
+        browserInput({ inputType: "insertText", data: "z", cancelable: !!h.finish });
         observe("reach", h.finish ? "word" : "cancel");
-        observe("out", { tops, words: p.textContent });
+        if (h.late) observe("reach", "late");
+        observe("reach", h.view);
+        observe("out", {
+          scroll: lineHeights(h),
+          end,
+          words: p.textContent,
+          source: page.state.doc.toString(),
+          replacement: replacement(),
+        });
       },
     },
   ],
@@ -878,7 +936,15 @@ defineOracle({
       difference: "moved",
       history: "in-view",
       corrupt: (trace) =>
-        trace.map((o) => (o.checkpoint === "out" ? { checkpoint: "out", value: { ...(o.value as object), tops: [187, 140] } } : o)),
+        trace.map((o) => (o.checkpoint === "out" ? { checkpoint: "out", value: { ...(o.value as object), scroll: [0, 0] } } : o)),
+    },
+    {
+      name: "lost-other-writer-on-cancel",
+      law: "writer-keeps-line-and-word",
+      difference: "moved",
+      history: "cancel",
+      corrupt: (trace) =>
+        trace.map((o) => (o.checkpoint === "out" ? { checkpoint: "out", value: { ...(o.value as object), end: "second paragraph" } } : o)),
     },
   ],
   determinism: true,
