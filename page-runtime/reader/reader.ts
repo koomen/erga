@@ -75,7 +75,7 @@ export default function reader(C: ReaderConfig): void {
   watchParentFetchPort(tell);
   mountPageFind(window, tell, C.shell);
   const editing = () => root.hasAttribute("data-erga-editing");
-  if (C.editor) watchTyping(C.shell, editing);
+  const watch = C.editor ? watchTyping(C.shell, editing) : undefined;
   // Document LLM API (client/common/page-llm.ts): proxied via viewer (client/viewer/viewer.ts).
   let llmId = 0;
   const llmWaits = new Map<number, (a: LlmAnswer) => void>();
@@ -278,6 +278,7 @@ export default function reader(C: ReaderConfig): void {
     /* no storage */
   }
   window.__ergaReader = {
+    watch,
     config: C,
     keys: { held: keys, letGo: () => removeEventListener("keydown", holdKey, true) },
     applyFiles: (paths: string[], files?: string) => pageFiles.applyFiles(paths, files),

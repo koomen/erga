@@ -19,11 +19,16 @@ export interface Place {
 /** An ask for Erga's page tools (page-runtime/tools/tools.ts) from the viewer: the live page's. */
 export type ToolAsk = { type: "erga-live"; id: number; req: unknown; frame?: { sandbox: string | null; allow: string | null } };
 
+/** The editor maps the last input position through a save, then reads its surroundings after rendering. */
+export type WatchPosition = { line: number; before: string; after: string };
+export type WatchMap = (line: number, offset: number) => () => WatchPosition | null;
+
 declare global {
   interface Window {
     /** This script, for the editor and the page tools: its config, and what they tell it or take from it. */
     __ergaReader?: {
       config: ReaderConfig;
+      watch?(map: WatchMap): (() => void) | undefined;
       /**
        * The keys pressed before the editor's script ran, on a page that loaded again with the focus in its text; and
        * the end of that hold: the editor takes the keys, or it stops.

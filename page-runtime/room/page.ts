@@ -11,7 +11,8 @@
 
 import type { ChangeSet, EditorSelection, EditorState } from "@codemirror/state";
 import type { EditorHost, PageEditorConfig, Peer, TextEditor, TypingAgent } from "../../contracts/page/editor";
-import { stepTypedSpan } from "../../contracts/page/source";
+import { runPos, unitAt } from "../../shared/manuscript";
+import { stepTypedSpan, textIn } from "../../contracts/page/source";
 import { bindDrops, dropEdit, hasFiles, LOADING_AGAIN, placeAt, type DropFile, type PagePlace } from "./drop";
 import {
   analyze,
@@ -317,6 +318,32 @@ export class Page {
     const tr = ed.state.update({ changes, annotations: noHistory(), userEvent: "external" });
     const oldSrc = src(ed);
     const oldUnits = ed.units;
+    // Convert the browser's text offset to a source position before the old runs are patched.
+    // Read only context after the patch. Neither a save nor a script can supply typed words.
+    const moved = ed.win?.__ergaReader?.watch?.((line, offset) => {
+      for (const run of oldUnits[line]?.runs ?? []) {
+        if (offset > run.text.length) {
+          offset -= run.text.length;
+          continue;
+        }
+        const pos = changes.mapPos(runPos(run, offset), -1);
+        return () => {
+          const unit = unitAt(ed.units, pos);
+          if (!unit) return null;
+          const neighbor = (n: number) =>
+            ed.units[n]?.runs
+              .map((r) => r.text)
+              .join("")
+              .replaceAll("\n", " ") ?? "";
+          return {
+            line: unit.id,
+            before: neighbor(unit.id - 1).slice(-600) + "\n" + textIn([unit], unit.contentFrom, pos),
+            after: textIn([unit], pos, unit.contentTo) + "\n" + neighbor(unit.id + 1).slice(0, 600),
+          };
+        };
+      }
+      return () => null;
+    });
     carrySrc(ed, changes, tr.startState.doc, tr.newDoc);
     ed.state = tr.state;
     ed.typedSpan = stepTypedSpan(ed.typedSpan, { kind: "external", changes });
@@ -324,6 +351,7 @@ export class Page {
     // (Read first: a change that replaces the block with the caret takes the focus with it, and this puts it back.)
     const hadFocus = hasFocus(ed);
     keepView(ed, () => applyChanges(ed, tr, oldUnits, oldSrc, true), changes);
+    moved?.();
     if (hadFocus) syncDOMSelection(ed, true);
     changed(ed);
     notify(ed, { docChanged: true, selectionSet: false, rendered: false, changes, remote: true });

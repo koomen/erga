@@ -138,13 +138,17 @@ journey("typing on a page", () => {
     await page.keyboard.insertText("draft");
     const checks: string[] = [];
     const turns: string[] = [];
+    let message = "";
     await page.route("**/api/agent/watch?*", (r) => {
-      const { before, added } = r.request().postDataJSON();
-      checks.push(before + added);
+      const { before, added, after } = r.request().postDataJSON();
+      checks.push(before + added + after);
       return r.fulfill({ json: { verdict: added == "The launch date." ? "done" : "ignore" } });
     });
     page.on("request", (r) => {
-      if (r.method() == "POST" && new URL(r.url()).pathname == "/api/agent") turns.push(r.postDataJSON().text);
+      if (r.method() == "POST" && new URL(r.url()).pathname == "/api/agent") {
+        turns.push(r.postDataJSON().text);
+        message = r.postDataJSON().context;
+      }
     });
     const watch = page.getByRole("button", { name: "Watch Mode", exact: true });
     // Even a capture listener in the document must never see the shell's private port.
@@ -187,7 +191,8 @@ journey("typing on a page", () => {
     await expect.poll(() => page.locator(".msg-user").allTextContents()).toEqual(["The launch date."]);
     expect(await ed.frame<boolean>("window.__leaked")).toBe(false);
     expect(checks).toHaveLength(2);
-    expect(checks).toContain("What changed?\nThe launch date.");
+    expect(checks.some((text) => text.startsWith("What changed?\nThe launch date.\nFaster builds"))).toBe(true);
+    expect(message).toContain("Faster builds");
     expect(turns).toEqual(["The launch date."]);
     expect(await page.locator("#agent-input").inputValue()).toBe("draft");
     await watch.click();

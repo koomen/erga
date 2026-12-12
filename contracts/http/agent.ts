@@ -211,7 +211,7 @@ export const AgentApi = HttpApi.make("agent").add(
       HttpApiEndpoint.post("watch", "/api/agent/watch", {
         query: docQuery,
         payload: WatchBody,
-        success: Schema.Struct({ verdict: Schema.Literals(["done", "more", "ignore"]) }),
+        success: Schema.Struct({ verdict: Schema.Literals(["done", "more", "ignore", "ambiguous"]) }),
         error: ActionConflict,
       }).annotate(Audited, { action: "Watch Mode checks whether an edit is a complete message for your agent", ...PANEL_ROW })
     )

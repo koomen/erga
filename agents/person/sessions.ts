@@ -567,6 +567,8 @@ export class PersonAgents {
     page?: unknown
   ): Promise<{ ok: boolean; reason?: string }> {
     const targetDoc = doc ?? null;
+    // A Watch Mode diff has up to 3800 characters before JSON escaping (up to six per character).
+    const ctx = context?.slice(0, context.startsWith("Watch Mode sent ") ? 24000 : 4000) || null;
     this.origins.set(login, origin);
     const active = activeBridge(this.bridgesOf(login), targetDoc);
     if (active) {
@@ -578,7 +580,6 @@ export class PersonAgents {
       if (typeof files == "string") return { ok: false, reason: files };
       if (!text.trim() && !files.length) return { ok: false, reason: "say something" };
       const trimmed = text.slice(0, 20000);
-      const ctx = context ? context.slice(0, 4000) : null;
       const refs = fileRefs(files);
       // (A connected agent's thread has its times from here, as Erga's own agent's has them from its loop: stamp.)
       const userEv = stamp(log, { t: "user", text: trimmed, ...(refs?.length ? { files: refs } : {}), ...(id ? { id } : {}) });
@@ -627,7 +628,7 @@ export class PersonAgents {
           const bytes = Base64.decode(f.data);
           if (Result.isSuccess(bytes)) f.blob = (await Effect.runPromise(storeBlob(blobs, bytes.success))).hash;
         }
-    s.agent.prompt(text.slice(0, 20000), context ? context.slice(0, 4000) : null, files, id);
+    s.agent.prompt(text.slice(0, 20000), ctx, files, id);
     return { ok: true };
   }
 

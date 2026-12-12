@@ -796,6 +796,13 @@ export async function runBridgeSessionsCase(kind: BridgeSessionsCase): Promise<b
 
   const rEmpty = await pa.agentPrompt("ada", "https://erga.example", "  ", null, undefined, "doc1");
   check(!rEmpty.ok && rEmpty.reason === "say something", "exact empty reason");
+  // A full replacement with quoted text can exceed the ordinary 4000-character page note.
+  const words = '"'.repeat(2000);
+  const context =
+    "Watch Mode sent a possible message.\n" +
+    JSON.stringify({ before: "b".repeat(600), added: words, removed: "r".repeat(600), after: "a".repeat(600) });
+  const watched = await pa.agentPrompt("ada", "https://erga.example", words, context, undefined, "doc1");
+  check(watched.ok && sentB1.at(-1)?.context === context, "the bridge receives the complete Watch Mode diff");
   const rFileOnly = await pa.agentPrompt(
     "ada",
     "https://erga.example",
