@@ -93,7 +93,7 @@ test("Google's frames come as Blobs (workerd's fetch upgrade): read in order, re
   ]);
 });
 
-test("a transcription that can't be speech never reaches the page; the logs say each final's length, and a dropped one's, not its words", async () => {
+test("a transcription that can't be speech never reaches the page, only that one was dropped; the logs say each final's length, and a dropped one's, not its words", async () => {
   const logs = spyOn(console, "log").mockImplementation(() => {});
   const page = new FakeSock();
   const up = new FakeSock();
@@ -104,12 +104,15 @@ test("a transcription that can't be speech never reaches the page; the logs say 
   said({ interimInputTranscription: { text: "*   *Draft 1 (Mental):*" } });
   said({ inputTranscription: { text: '*   *Draft 1 (Mental):* "I want to make a tool' } });
   said({ inputTranscription: { text: "Add a heading." } });
-  await until(() => page.sent.length == 2);
+  await until(() => page.sent.length == 4);
   await settle();
   const logged = logs.mock.calls.map((c) => String(c[0]));
   logs.mockRestore();
+  // The page hears that a text was dropped (not what it was): its activity's interim goes with it.
   expect(page.sent.map((m) => JSON.parse(m))).toEqual([
     { ready: true, pause: 1.2 },
+    { dropped: true },
+    { dropped: true },
     { text: "Add a heading.", final: true },
   ]);
   expect(logged.filter((l) => !l.startsWith("voice: Google's first message"))).toEqual([

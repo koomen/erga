@@ -97,10 +97,11 @@ async function relay(
         if ("ready" in heard) {
           ready = true;
           say({ ready: true, pause: o.pauseSeconds });
-        } else if ("dropped" in heard)
-          // (Its length, not its words.)
+        } else if ("dropped" in heard) {
+          // (Its length, not its words.) The page hears only that it was dropped: its interim goes with it.
           log(`Google's ${heard.final ? "final" : "interim"} couldn't be speech (${heard.dropped} characters): dropped`);
-        else {
+          say({ dropped: true });
+        } else {
           if (heard.final) log(`Google's final: ${heard.text.length} characters`);
           say(heard);
         }

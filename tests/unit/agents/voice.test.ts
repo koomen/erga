@@ -62,6 +62,9 @@ test("a transcription that can't be speech (a model's markdown) is dropped, fina
   expect(heard("*   *Draft 1", false)).toEqual({ dropped: 12, final: false });
   expect(heard("**Thinking**\nThe user", true)).toEqual({ dropped: 21, final: true });
   expect(heard("Make it `code`.", true)).toEqual({ dropped: 15, final: true });
+  // Each of the others alone, with no asterisk or backtick.
+  for (const text of ["Draft 1\nI want", "Draft {1}", "Draft [1]", "Draft <1>"])
+    expect(heard(text, true)).toEqual({ dropped: text.length, final: true });
   // Spoken punctuation, numbers, quotes and dashes stay.
   for (const said of ['Move phase 2 to Q3, then "ship" it — 50% done.', "It's 3:15 (roughly); go!", "Email sam@example.com"])
     expect(heard(said, true)).toEqual({ text: said, final: true });

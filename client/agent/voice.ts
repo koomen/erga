@@ -1,7 +1,7 @@
 // Voice Mode for the agent panel (client/agent/person-agent.ts): thin browser IO owner around `voiceStep`
 // (client/agent/voice-state.ts). Mounts the five-bar waveform toggle button (#agent-voice) between #agent-field and
 // #agent-send, and a compact queue strip above #agent-form. First it tries Google (engine "google"): the mic at 16 kHz,
-// a loudness meter (`hear`) for loud and quiet, and a socket to the server (/api/agent/voice, agents/person/voice.ts),
+// a loudness meter in the voice band (`listen`) for loud and quiet, and a socket to the server (/api/agent/voice, agents/person/voice.ts),
 // which holds the key and talks to Google; the audio goes only while an activity is open, with the 0.3 s before it.
 // When the server says "off", the browser's Web Speech API (SpeechRecognition / webkitSpeechRecognition), where saying
 // "send prompt" dispatches. Either way speech streams live into #agent-input, and Voice Mode stays armed until the
@@ -9,12 +9,11 @@
 
 import { modeMarker } from "../common/agent-logo";
 import {
-  hear,
   initialVoiceState,
   isArmed,
-  NO_BAND,
-  QUIET_METER,
-  voiceBand,
+  listen,
+  QUIET_EAR,
+  type Ear,
   voiceStep,
   type SpeechSlice,
   type TurnTimer,
@@ -152,9 +151,8 @@ export function mountVoice(o: VoiceOptions): VoiceControl {
   let writing = false;
   let iconError = false;
   // Google's engine: the mic, its meter, the frames before speech, the socket (ready once Google's setup is done).
-  let mic: { stream: MediaStream; ctx: AudioContext; proc: ScriptProcessorNode } | null = null;
-  let meter = QUIET_METER;
-  let band = NO_BAND;
+  // (Its ear is the mic's own: a new mic starts quiet.)
+  let mic: { stream: MediaStream; ctx: AudioContext; proc: ScriptProcessorNode; ear: Ear } | null = null;
   let preroll: string[] = [];
   let ws: WebSocket | null = null;
   let wsReady = false;
@@ -165,13 +163,11 @@ export function mountVoice(o: VoiceOptions): VoiceControl {
     if (ws?.readyState == WebSocket.OPEN) ws.send(JSON.stringify(m));
   };
 
-  function frame(samples: Float32Array) {
-    const was = meter.loud;
-    const [rms, next] = voiceBand(samples, band);
-    band = next;
-    meter = hear(meter, rms);
+  function frame(m: NonNullable<typeof mic>, samples: Float32Array) {
+    const was = m.ear.meter.loud;
+    m.ear = listen(m.ear, samples);
     const audio = pcm64(samples);
-    if (wsReady && meter.loud != was) dispatch({ t: meter.loud ? "loud" : "quiet" });
+    if (wsReady && m.ear.meter.loud != was) dispatch({ t: m.ear.meter.loud ? "loud" : "quiet" });
     if (wsReady && state.talking) up({ audio });
     else preroll = [...preroll, audio].slice(-PREROLL);
   }
@@ -184,10 +180,11 @@ export function mountVoice(o: VoiceOptions): VoiceControl {
     try {
       const ctx = new AudioContext({ sampleRate: 16000 });
       const proc = ctx.createScriptProcessor(FRAME, 1, 1);
-      proc.onaudioprocess = (e) => frame(e.inputBuffer.getChannelData(0));
       ctx.createMediaStreamSource(stream).connect(proc);
       proc.connect(ctx.destination);
-      mic = { stream, ctx, proc };
+      const m = { stream, ctx, proc, ear: QUIET_EAR };
+      proc.onaudioprocess = (e) => frame(m, e.inputBuffer.getChannelData(0));
+      mic = m;
     } catch (err) {
       for (const t of stream.getTracks()) t.stop();
       throw err;
@@ -200,8 +197,6 @@ export function mountVoice(o: VoiceOptions): VoiceControl {
     for (const t of mic.stream.getTracks()) t.stop();
     void mic.ctx.close();
     mic = null;
-    meter = QUIET_METER;
-    band = NO_BAND;
     preroll = [];
   }
 
@@ -236,6 +231,7 @@ export function mountVoice(o: VoiceOptions): VoiceControl {
         error?: unknown;
         text?: string;
         final?: boolean;
+        dropped?: boolean;
         seq?: number;
         verdict?: "done" | "more" | "command";
       };
@@ -262,6 +258,7 @@ export function mountVoice(o: VoiceOptions): VoiceControl {
         dispatch({ t: "g-ready", pauseMs: Math.round((m.pause ?? 1) * 1000) });
       } else if (typeof m.off == "string") off(m.off, !!m.error);
       else if (typeof m.text == "string") dispatch({ t: "g-text", text: m.text, final: !!m.final });
+      else if (m.dropped) dispatch({ t: "g-dropped" });
       else if (typeof m.seq == "number")
         dispatch(m.verdict ? { t: "verdict", seq: m.seq, verdict: m.verdict } : { t: "check-failed", seq: m.seq });
       else if (typeof m.error == "string") o.hint(m.error, true, true);

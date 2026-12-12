@@ -106,6 +106,8 @@ export type VoiceEvent =
   | { readonly t: "conversation-reset" }
   | { readonly t: "visibility"; readonly hidden: boolean }
   | { readonly t: "g-answered" }
+  /** Google's text that couldn't be speech, which the server dropped (agents/person/voice.ts): its interim goes too. */
+  | { readonly t: "g-dropped" }
   | { readonly t: "g-ready"; readonly pauseMs: number }
   | { readonly t: "g-off"; readonly reason: string; readonly error: boolean }
   | { readonly t: "loud" }
@@ -207,6 +209,18 @@ export function hear(m: Meter, rms: number): Meter {
   const floor = Math.max(0.001, rms < m.floor ? (m.floor + rms) / 2 : m.floor + (rms - m.floor) * 0.01);
   if (over == m.loud) return { floor, loud: m.loud, run: 0 };
   return m.run + 1 >= (over ? 3 : 2) ? { floor, loud: over, run: 0 } : { floor, loud: m.loud, run: m.run + 1 };
+}
+
+/** What the page hears of a mic: the voice band's filter and the meter, carried from frame to frame. */
+export interface Ear {
+  readonly band: Band;
+  readonly meter: Meter;
+}
+export const QUIET_EAR: Ear = { band: NO_BAND, meter: QUIET_METER };
+/** One more frame of the mic. */
+export function listen(ear: Ear, samples: Float32Array): Ear {
+  const [rms, band] = voiceBand(samples, ear.band);
+  return { band, meter: hear(ear.meter, rms) };
 }
 
 /** The text before a last spoken "send" (or "send prompt"), or null when the text doesn't end in one. */
@@ -781,6 +795,13 @@ export function voiceStep(
         next = askCheck(next, next.committed);
       }
       next = { ...next, phase: joinSpeech(next.committed, next.interim) ? "transcribing" : "listening" };
+      syncInput(next);
+      return { state: next, effects };
+    }
+
+    case "g-dropped": {
+      if (!ACTIVE.has(s.phase)) return { state: s, effects };
+      const next: VoiceState = { ...s, interim: "", phase: joinSpeech(s.committed, "") ? "transcribing" : "listening" };
       syncInput(next);
       return { state: next, effects };
     }
