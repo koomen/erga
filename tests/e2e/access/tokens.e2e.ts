@@ -571,10 +571,15 @@ journey("on a server with no agent key: a token's reach, the agent's panel, and 
     await page.press("#erga-settings li[data-name=anthropic] input", "Enter");
     await soon(() => page.textContent("#erga-settings li[data-name=anthropic] .state")).toBe("Set · ends in …Ab12");
     await page.keyboard.press("Escape");
-    await soon(() => page.evaluate(() => (document.getElementById("agent-input") as HTMLTextAreaElement).placeholder), 10_000).toBe(
-      "Ask the agent…"
-    );
-    expect(await page.evaluate(() => document.getElementById("agent-hint")!.hidden)).toBe(true);
+    // Check both in the same render. The placeholder alone can match while the panel is still loading the models.
+    await soon(
+      () =>
+        page.evaluate(() => ({
+          placeholder: (document.getElementById("agent-input") as HTMLTextAreaElement).placeholder,
+          hintHidden: document.getElementById("agent-hint")!.hidden,
+        })),
+      10_000
+    ).toEqual({ placeholder: "Ask the agent…", hintHidden: true });
     expect(new URL(page.url()).pathname).toBe("/documents");
   });
 
