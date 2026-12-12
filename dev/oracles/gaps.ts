@@ -119,6 +119,12 @@ function isEstreeNode(v: unknown): v is EstreeNode {
   return !!v && typeof v === "object" && typeof (v as EstreeNode).type === "string" && typeof (v as EstreeNode).start === "number";
 }
 
+const joinsText = (n: unknown): boolean =>
+  isEstreeNode(n) &&
+  (n.type == "TemplateLiteral" ||
+    (n.type == "Literal" && typeof n.value == "string") ||
+    (n.type == "BinaryExpression" && n.operator == "+" && (joinsText(n.left) || joinsText(n.right))));
+
 function directChildren(node: EstreeNode): EstreeNode[] {
   const out: EstreeNode[] = [];
   for (const [k, v] of Object.entries(node)) {
@@ -273,7 +279,8 @@ export async function instrumentFile(
         const id = addSite(node, swapInfo.kind, raw, `${lRaw} ${swapInfo.swap} ${rRaw}`);
         return `__gmBin(${id}, ${JSON.stringify(node.operator)}, ${JSON.stringify(swapInfo.swap)}, (${left}), (${right}))`;
       }
-      if (node.operator === "+") {
+      // (A + with a text or template operand joins text: both sides are never numbers, so the fault is never reached.)
+      if (node.operator === "+" && !joinsText(node)) {
         const left = emit(node.left, node, "left");
         const right = emit(node.right, node, "right");
         const raw = js.slice(node.start, node.end);
