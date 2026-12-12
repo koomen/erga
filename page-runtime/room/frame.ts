@@ -126,7 +126,7 @@ let unwatch: (() => void)[] = [];
 /** The level the shell draws the page at (zoom.ts): the frame scaled; the controls keep their own size. */
 let zoom = 1;
 /** The part of the page that shows on the screen (mode.ts): the comments stand in it. */
-let shows: Shows = { left: 0, right: Infinity };
+let shows: Shows = { left: 0, right: Infinity, top: 0, bottom: Infinity };
 /** How much of the window's bottom the viewer's alerts take, in px: the controls' notes sit over them. */
 let notes = 0;
 function setNotes(px: unknown) {
@@ -255,7 +255,8 @@ function setZoom(m: Zoomed) {
 let keyed = false;
 function caretAcross() {
   const sel = getSelection();
-  if (zoom <= 1 || !sel?.focusNode) return;
+  // (A caret in a page's own editor, in a shadow root, has no place here: that editor brings the page across itself.)
+  if (zoom <= 1 || !sel?.focusNode || document.activeElement?.shadowRoot) return;
   const at = document.createRange();
   try {
     at.setStart(sel.focusNode, sel.focusOffset);

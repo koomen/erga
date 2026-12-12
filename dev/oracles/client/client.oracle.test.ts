@@ -12,6 +12,7 @@ import "./auth-tools-laws.ts";
 import "./voice-rows-laws.ts";
 import "./viewer-laws.ts";
 import "./layout-zoom-laws.ts";
+import "./zoom-paper-laws.ts";
 import "./machines-laws.ts";
 import "./offline-browser-laws.ts";
 import "./offline-sw-cache-laws.ts";

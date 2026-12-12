@@ -2,7 +2,9 @@
 // the page from its top left: its text, when it is one column (the outer edges of its paragraphs, headings and list
 // items), and what its body shows (a deck's slide: the children of its body that show). Told at once, and again when
 // they change: as it loads, the window's size, or the page's height (its root's: the editor may put another body in its
-// place).
+// place). A page whose text is not in its body's own paragraphs (a paper's is the engine's picture, in a shadow root:
+// templates/shared/typeset/zoom.js) names its column itself: window.ergaColumn gives the elements around it (none: no
+// one column now), and the event erga-edges on the window says that they changed.
 
 type Edges = { l: number; t: number; r: number; b: number };
 
@@ -29,7 +31,17 @@ export function watchPageEdges(tell: (m: unknown) => void, root: Element): void 
   let said = "";
   const edges = () => {
     const body = document.body;
-    const text = around(body?.querySelectorAll("p, li, h1, h2, h3, h4, h5, h6, blockquote, dd, dt, figcaption") ?? []),
+    const own = (window as Window & { ergaColumn?: unknown }).ergaColumn;
+    let column: Iterable<Element> = [];
+    try {
+      column =
+        typeof own == "function"
+          ? (own() as Iterable<Element>)
+          : (body?.querySelectorAll("p, li, h1, h2, h3, h4, h5, h6, blockquote, dd, dt, figcaption") ?? []);
+    } catch (err) {
+      console.error("window.ergaColumn threw:", err);
+    }
+    const text = around(column),
       // (Not Erga's own parts in it: erga-steps, the deck's editor.)
       slide = around(
         [...(body?.children ?? [])].filter((el) => !/^(erga-|deck-|script$|style$)/.test(el.localName) && !el.hasAttribute("data-erga"))
@@ -41,5 +53,6 @@ export function watchPageEdges(tell: (m: unknown) => void, root: Element): void 
   edges();
   addEventListener("load", edges);
   addEventListener("resize", edges);
+  addEventListener("erga-edges", edges);
   new ResizeObserver(edges).observe(root);
 }

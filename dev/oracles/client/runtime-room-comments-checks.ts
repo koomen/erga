@@ -701,7 +701,7 @@ export async function checkCommentsVisibilityBoundaries(): Promise<string | null
     },
     explain: (m) => env.explains.push(m),
     zoom: () => 1,
-    shows: () => ({ left: 0, right: 1440 }),
+    shows: () => ({ left: 0, right: 1440, top: 0, bottom: 900 }),
     shown: true,
     button: true,
     box: (b) => env.boxes.push(b),
@@ -874,7 +874,7 @@ export async function checkCommentsVisibilityBoundaries(): Promise<string | null
         call: async () => ({ threads: ths }),
         explain() {},
         zoom: () => 1,
-        shows: () => ({ left: 0, right: 1440 }),
+        shows: () => ({ left: 0, right: 1440, top: 0, bottom: 900 }),
         shown: true,
         box() {},
       }
@@ -1005,7 +1005,7 @@ export async function checkCommentsVisibilityBoundaries(): Promise<string | null
       call: async () => ({ threads: obThreads }),
       explain() {},
       zoom: () => 1,
-      shows: () => ({ left: 0, right: 1440 }),
+      shows: () => ({ left: 0, right: 1440, top: 0, bottom: 900 }),
       shown: true,
       box: (b) => obEnv.boxes.push(b),
     }
@@ -1068,7 +1068,7 @@ export async function checkCommentsVisibilityBoundaries(): Promise<string | null
       call: async () => ({ threads: pThreads }),
       explain() {},
       zoom: () => 1,
-      shows: () => ({ left: 0, right: 390 }),
+      shows: () => ({ left: 0, right: 390, top: 0, bottom: 844 }),
       shown: true,
       box: (b) => pEnv.boxes.push(b),
     }

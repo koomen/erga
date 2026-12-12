@@ -987,7 +987,7 @@ defineOracle<CommentVisibilityHistory, CommentVisibilityHistory, null>({
             },
             explain: (m) => env.explains.push(m),
             zoom: () => 1,
-            shows: () => ({ left: 0, right: 1440 }),
+            shows: () => ({ left: 0, right: 1440, top: 0, bottom: 900 }),
             shown: plan.shown,
             box: (b) => env.boxes.push(b),
           }

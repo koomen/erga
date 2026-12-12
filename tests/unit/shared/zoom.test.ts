@@ -11,6 +11,7 @@ import {
   layOf,
   MAX_ZOOM,
   MIN_ZOOM,
+  pictureOf,
   wheelZoom,
   zoomAim,
   zoomStep,
@@ -223,6 +224,29 @@ test("a column page is only magnified: its text stays put across while it fits, 
   expect(after(small, { type: "pan", dx: 0, dy: 100, w: W, h: H }).state.y).toBe(0);
   // ⌘0: back to 100%, where it was.
   expect(after(big, { type: "reset" }).state).toMatchObject({ level: 1, x: 0, y: 0 });
+});
+
+test("the frame's picture: a page laid out again shows in its whole place; a column page over the whole window, only beside the agent's panel, where its point at the panel's edge stays", () => {
+  const frame = { w: 1100, h: 800, pad: { l: 400, r: 0 } };
+  // A page laid out again at 150% (its window is 733 px wide), moved 100 px to the left: all of its place shows it,
+  // and the page is told what the panel covers.
+  expect(pictureOf({ keep: "none", level: 1.5, lay: { w: 1.5, h: 1.5 }, x: -100, y: 0, ...frame })).toEqual({
+    x: -100,
+    clip: { left: 100 / 1.5, right: 1100 / 1.5, top: 0, bottom: 800 / 1.5 },
+    shows: { left: 500 / 1.5, right: 1100 / 1.5, top: 0, bottom: 800 / 1.5 },
+  });
+  // A column page: the state's x is from the corner of the part beside the panel. At 0 the page's point at the
+  // panel's edge (400 px into its window) is drawn at the panel's edge, and nothing shows under the panel.
+  const at = pictureOf({ keep: "column", level: 1.5, lay: { w: 1, h: 1 }, x: 0, y: -150, ...frame });
+  expect(at.x + 400 * 1.5).toBe(400);
+  expect(at.clip).toEqual(at.shows);
+  expect(at.shows).toEqual({ left: 400, right: (1100 + 200) / 1.5, top: 100, bottom: (800 + 150) / 1.5 });
+  // With no panel a column page's picture is where the state says, as a document's frame is.
+  expect(pictureOf({ keep: "column", level: 2, lay: { w: 1, h: 1 }, x: -550, y: 0, w: 1100, h: 800, pad: { l: 0, r: 0 } })).toEqual({
+    x: -550,
+    clip: { left: 275, right: 825, top: 0, bottom: 400 },
+    shows: { left: 275, right: 825, top: 0, bottom: 400 },
+  });
 });
 
 test("a pinch sticks at 100%: its level holds at exactly 1 for the detent's width of the fingers' travel, rises and falls with them elsewhere, without a jump at either edge, the same way in and out", () => {

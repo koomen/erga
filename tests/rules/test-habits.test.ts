@@ -81,6 +81,9 @@ const PRESSES: Record<string, number> = {
   // (A drag on a stop of the talk, in the page's frame: from a point of the stop that is off its text.)
   "tests/e2e/templates/talk.e2e.ts": 1,
   "tests/e2e/templates/templates.e2e.ts": 3,
+  // (A click on a block of a paper under the document's zoom, in a shadow root of the page's frame: the viewer draws
+  // the frame larger, and a locator's box is where the frame is at 100%.)
+  "tests/e2e/templates/typst.e2e.ts": 1,
   "tests/e2e/templates/templates.ts": 2,
   "tests/e2e/versions/versions.e2e.ts": 1,
   // (A drag of the agent pane's grip, held while the pointer moves: the step waits until the page says it resizes.)

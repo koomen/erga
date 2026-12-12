@@ -14,6 +14,9 @@
 // the page in full screen.
 // A page that fits itself to its window (a deck) keeps its layout and is drawn larger, and the wheel moves around in it.
 // Editing, the page keeps its width (zoom.ts, Keep): the readers' layout, magnified; the wheel moves it across.
+// A column page over the whole window (a paper: html.erga-whole) has for its place the part beside the agent's panel
+// (`place`, `pads`; zoom.ts, pictureOf), and html.erga-column says that it keeps the layout it has at 100%: band.ts
+// then says what covers it in its px at 100%.
 // The editor (client/shell/main.ts) hears an "erga-zoom-level" event when a key changed the level: its toast says it.
 //
 // Trap: ⌘0 at 100% is the browser's. It puts back a tab that the browser's own menu zoomed, which nothing else can.
@@ -36,12 +39,15 @@ import {
   clampZoom,
   keepFor,
   layOf,
+  pictureOf,
   REST_MS,
   zoomAim,
   zoomFactor,
   zoomKey,
   zoomStep,
   type Band,
+  type Keep,
+  type Pad,
   type Point,
   type Zoom,
   type ZoomAim,
@@ -70,14 +76,21 @@ export function mountZoom(): void {
     // it before its window gets the new size.
     due = 0,
     zoomsItself = false,
-    told = "";
+    told = "",
+    // What the agent's panel covered as the page's place was last said (`keep`).
+    padded = "";
   const frame = () => ergaFrames.frame;
   const full = () => root.classList.contains("erga-full");
   /** The browser has the whole window zoomed (its own pinch): a pinch stays the browser's (zoom.ts, the trap). */
   const windowZoomed = () => (window.visualViewport?.scale ?? 1) > 1.01;
   const button = () => document.getElementById("btn-zoom");
-  /** The page's place on the screen: the frame's box, from the zoom it is drawn at now (its laid-out size, scaled and moved). */
-  const place = () => {
+  /** What the agent's panel covers of a frame over the whole window, at its sides (client/agent/layout.ts): nothing in full screen. */
+  const pads = (): Pad => {
+    const px = (name: string) => parseFloat(root.style.getPropertyValue(name)) || 0;
+    return root.classList.contains("erga-whole") && !full() ? { l: px("--frame-l"), r: px("--frame-r") } : { l: 0, r: 0 };
+  };
+  /** The frame's box on the screen, from the zoom it is drawn at now (its laid-out size, scaled and moved). */
+  const box = () => {
     const r = frame().getBoundingClientRect(),
       v = (name: string, or: number) => {
         // (A % from the first frame, viewer-layout-early.ts: of the frame's own width.)
@@ -88,6 +101,12 @@ export function mountZoom(): void {
       left = r.left - v("--erga-x", 0),
       top = r.top - v("--erga-y", 0);
     return { left, top, width: (r.width / level) * v("--erga-lay-w", 1), height: (r.height / level) * v("--erga-lay-h", 1) };
+  };
+  /** The page's place on the screen: its frame's box; a column page's (`keep`), the part of it beside the agent's panel. */
+  const place = (keep: Keep = zoom.keep) => {
+    const b = box(),
+      pad = keep == "column" ? pads() : { l: 0, r: 0 };
+    return { left: b.left + pad.l, top: b.top, width: b.width - pad.l - pad.r, height: b.height };
   };
   const mod = isMac ? "⌘" : "Ctrl+",
     menu = document.getElementById("zoom-menu"),
@@ -108,9 +127,19 @@ export function mountZoom(): void {
       late = level != now("--erga-zoom") && (next.w != laid.w || next.h != laid.h),
       lay = late ? laid : next,
       plain = level == 1 && lay.w == 1 && lay.h == 1,
-      p = place(),
+      b = box(),
+      keeps = shown ? zoom.keep : "none",
       // (Until then, a page that is laid out again for its place is larger or smaller about the middle of its top.)
-      x = !shown ? 0 : late && zoom.phase == "still" && zoom.keep == "none" ? (p.width * (1 - level / lay.w)) / 2 : zoom.x,
+      { x, clip, shows } = pictureOf({
+        keep: keeps,
+        level,
+        lay,
+        x: !shown ? 0 : late && zoom.phase == "still" && zoom.keep == "none" ? (b.width * (1 - level / lay.w)) / 2 : zoom.x,
+        y: shown ? zoom.y : 0,
+        w: b.width,
+        h: b.height,
+        pad: pads(),
+      }),
       y = shown ? zoom.y : 0,
       pct = `${Math.round(level * 100)}%`,
       round = (n: number) => Math.round(n * 100) / 100,
@@ -127,17 +156,15 @@ export function mountZoom(): void {
     css("--erga-x", x ? `${round(x)}px` : null);
     css("--erga-y", y ? `${round(y)}px` : null);
     // (Larger than its place or moved, the picture shows only in the place: px of the frame, before its scale.)
-    const fw = p.width / lay.w,
-      fh = p.height / lay.h,
-      left = Math.max(0, -x / level),
-      right = Math.min(fw, (p.width - x) / level);
     css(
       "--erga-clip",
       level != lay.w || level != lay.h || x || y
-        ? `inset(${round(Math.max(0, -y / level))}px ${round(Math.max(0, fw - right))}px ${round(Math.max(0, fh - (p.height - y) / level))}px ${round(left)}px)`
+        ? `inset(${round(clip.top)}px ${round(Math.max(0, b.width / lay.w - clip.right))}px ${round(Math.max(0, b.height / lay.h - clip.bottom))}px ${round(clip.left)}px)`
         : null
     );
     root.classList.toggle("erga-zoomed", !plain);
+    // (A column page keeps the layout it has at 100%: band.ts says what covers it in those px.)
+    root.classList.toggle("erga-column", keeps == "column");
     // (No will-change while a pinch goes on: the browser would draw the page again as the pinch rests.)
     root.classList.toggle("erga-vv-pinched", windowZoomed());
     // (The page zooms itself: a test sees it here.)
@@ -162,8 +189,8 @@ export function mountZoom(): void {
       lay,
       pinched: windowZoomed(),
       off: full(),
-      keep: shown ? zoom.keep : "none",
-      shows: { left: round(left), right: round(right) },
+      keep: keeps,
+      shows: { left: round(shows.left), right: round(shows.right), top: round(shows.top), bottom: round(shows.bottom) },
     };
     const said = JSON.stringify(m);
     if (said != told) ergaFrames.send(m);
@@ -210,11 +237,15 @@ export function mountZoom(): void {
   /** What of its layout the page keeps (zoom.ts, Keep): a deck all of it, editing its width on wide screens, else reflow. */
   const phone = matchMedia("(max-width: 759.98px)");
   function keep() {
-    const p = place();
+    const k = keepFor({ fits, column: !!column, editing: editing(), narrow: phone.matches }),
+      p = place(k),
+      l = pads().l;
+    padded = JSON.stringify(pads());
+    // (A column's edges: from its place's corner.)
     send({
       type: "keep",
-      keep: keepFor({ fits, column: !!column, editing: editing(), narrow: phone.matches }),
-      band: fits ? slide : column,
+      keep: k,
+      band: fits ? slide : column && { ...column, l: column.l - l, r: column.r - l },
       w: p.width,
       h: p.height,
     });
@@ -398,6 +429,11 @@ export function mountZoom(): void {
   new MutationObserver(() => wasEditing != editing() && ((wasEditing = editing()), keep())).observe(document.body, {
     attributes: true,
     attributeFilter: ["class"],
+  });
+  // The agent's panel opened, closed or got another width over a page that has the whole window: its place changed.
+  new MutationObserver(() => padded != JSON.stringify(pads()) && (keep(), draw())).observe(root, {
+    attributes: true,
+    attributeFilter: ["style", "class"],
   });
   keep();
   draw();

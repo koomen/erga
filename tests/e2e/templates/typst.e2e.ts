@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { act, openCard } from "../documents/tree-rows";
 import { ROOT } from "../helpers/env";
 import { expect, journey, servers, test, type Page } from "../helpers/fixtures";
-import { clickInPage } from "../helpers/press";
+import { clickInPage, pointerOnPage } from "../helpers/press";
 import { idOf, runTool } from "../helpers/tools";
 import { editorReady, ergaScripts, inPage, newDoc, openTab, servedAsItIs } from "./templates";
 
@@ -15,6 +15,7 @@ const s = await servers.main();
 journey("the Typst template: a paper that Typst typesets in the browser", () => {
   let page: Page;
   let address = "";
+  let file: () => Promise<string>;
   /** Evaluates in the paper's own root, `r` (templates/shared/typeset.js: a shadow root on the page's element). */
   const paper = <T>(expr: string) =>
     inPage<T>(page, `(() => { const r = document.querySelector("[data-typeset]")?.shadowRoot; return r ? (${expr}) : null; })()`);
@@ -26,6 +27,46 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
   /** Clicks one of the paper's elements (the locator reaches into its shadow root). */
   const click = (selector: string, n = 0) => clickInPage(page, page.frameLocator("#frame").locator(`[data-typeset] ${selector}`).nth(n));
   const bar = () => paper<string>(`r.querySelector(".bar").textContent`);
+  /** How the paper is laid out: its window's width, the engine's picture (its size in points) and the layout's kind. */
+  const laidOut = () =>
+    paper<{ window: number; picture: string; wide: boolean }>(
+      `({ window: innerWidth, picture: r.querySelector(".master svg").getAttribute("viewBox"), wide: r.querySelector(".ts").classList.contains("wide") })`
+    );
+  /**
+   * One of the paper's elements as the tab draws it, in px of the screen: its box in the page, at the scale and the
+   * place that the viewer draws the page's frame at (the document's zoom).
+   */
+  const onScreen = async (selector: string, n = 0) => {
+    const f = await page.evaluate(() => {
+      const el = document.getElementById("frame")!,
+        r = el.getBoundingClientRect();
+      return { x: r.left, y: r.top, k: r.width / el.offsetWidth };
+    });
+    const r = await paper<{ x: number; y: number; w: number; h: number }>(
+      `(() => { const q = r.querySelectorAll(${JSON.stringify(selector)})[${n}].getBoundingClientRect(); return { x: q.left, y: q.top, w: q.width, h: q.height }; })()`
+    );
+    return { x: f.x + r.x * f.k, y: f.y + r.y * f.k, width: r.w * f.k, height: r.h * f.k };
+  };
+  /** Its middle across, its width and its bottom. */
+  const drawn = async (selector: string) => {
+    const b = await onScreen(selector);
+    return { middle: Math.round(b.x + b.width / 2), width: Math.round(b.width), bottom: Math.round(b.y + b.height) };
+  };
+  /** A click in the middle of one of the paper's elements, where the tab draws it. */
+  const clickDrawn = async (selector: string, n = 0) => {
+    const b = await onScreen(selector, n);
+    await pointerOnPage(page, b.x + b.width / 2, b.y + b.height / 2);
+    await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2);
+  };
+  /** The level in Erga's bar (on a narrow window: the pill in the corner), or null at 100%. */
+  const level = () =>
+    page.evaluate(() => {
+      const b = [document.getElementById("btn-zoom"), document.getElementById("zoom-pill")].find((b) => b?.checkVisibility());
+      return b ? b.textContent!.trim() : null;
+    });
+  const zoomKey = (key: "Equal" | "Minus" | "Digit0") => page.keyboard.press(`ControlOrMeta+${key}`);
+  /** The paper's layout at 100% in the wide window, for the reader's step. */
+  let wideLayout: Awaited<ReturnType<typeof laidOut>>;
 
   test("/new?template=typst makes a paper; in the editor a key in a block is an edit of main.typ, an agent's edit shows, Source has the file, and PDF is a download", async ({
     tab,
@@ -34,7 +75,7 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     const made = await newDoc(s, "typst");
     address = made.address;
     const id = await idOf(address);
-    const file = async () => (await fetch(`${s.root}/d/${id}/doc/main.typ`)).text();
+    file = async () => (await fetch(`${s.root}/d/${id}/doc/main.typ`)).text();
     expect(await file()).toBe(readFileSync(join(ROOT, "templates/typst/main.typ"), "utf8"));
     await openTab(tab, `${address}?edit`, { width: 1100, height: 800 });
     await editorReady(page);
@@ -92,12 +133,93 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     ).toBe("%PDF-");
   });
 
-  test("a reader gets the typeset paper with the PDF alone", async ({ tab }) => {
+  test("zoomed, the paper is only magnified, as a document is: the keys and the level's menu, its bar at its own size, and a key at 150% in the block that was clicked", async () => {
+    // (Line by line again: one column in the window.)
+    await click('.erga-choice[data-id="line"]');
+    await expect.poll(() => paper<boolean>(`r.querySelector(".panes").dataset.mode == "line" && !r.querySelector(".ts.split")`)).toBe(true);
+    await typeset();
+    wideLayout = await laidOut();
+    const before = { paper: await drawn(".paper"), bar: await drawn(".bar") };
+    /** At a level: the paper is that much larger around its middle, with the lines it had; its bar is where and as large as it was. */
+    const magnified = async (shown: string | null, k: number) => {
+      await expect.poll(level).toBe(shown);
+      await expect.poll(async () => (await drawn(".paper")).width).toBe(Math.round(before.paper.width * k));
+      expect(await laidOut(), `at ${shown}, the paper is not laid out or typeset again`).toEqual(wideLayout);
+      // (While it fits in the window: in the middle. Wider: within the window's edges.)
+      if (before.paper.width * k <= 1100 - 48) expect((await drawn(".paper")).middle).toBe(before.paper.middle);
+      await expect.poll(() => drawn(".bar"), { message: `at ${shown}, the paper's bar` }).toEqual(before.bar);
+    };
+    // ⌘+ three times, with the keys in the page: 150%.
+    for (let i = 0; i < 3; i++) await zoomKey("Equal");
+    await magnified("150%", 1.5);
+    // A click on the second block's picture, where the tab draws it now, puts the caret at that block's end: a key
+    // there is in the file.
+    await clickDrawn(".blk .piece", 1);
+    await expect.poll(() => paper<number>(`[...r.querySelectorAll(".blk")].findIndex((b) => b.classList.contains("at"))`)).toBe(1);
+    await page.keyboard.type(" Large.");
+    await expect.poll(file).toContain("Now $x^2$ Large.\n");
+    // The box with the caret is in the window, under Erga's bars and over the paper's.
+    const box = await onScreen(".strip .ta");
+    expect(box.y).toBeGreaterThan(56);
+    expect(box.y + box.height).toBeLessThan(before.bar.bottom - 42);
+    // The largest level: wider than the window, and still the same lines. (It was a phone's layout from here on.)
+    await zoomKey("Equal");
+    await zoomKey("Equal");
+    await magnified("200%", 2);
+    // A key there, with the caret in sight: the paper stays where it is across. (Erga's own editor found no caret in
+    // the paper's box, took it for out of sight, and moved the paper to its left edge at each key.)
+    const across = (await drawn(".paper")).middle;
+    await page.keyboard.type("!");
+    await expect.poll(file).toContain("Now $x^2$ Large.!\n");
+    await expect.poll(() => paper<boolean>(`r.querySelector(".master svg").textContent.includes("Large.!")`)).toBe(true);
+    expect((await drawn(".paper")).middle).toBe(across);
+    // The level's menu: 75%. Then a key down, and ⌘0.
+    await page.click("#btn-zoom");
+    await page.click('#zoom-menu [data-level="0.75"]');
+    await magnified("75%", 0.75);
+    await zoomKey("Minus");
+    await magnified("67%", 0.67);
+    await zoomKey("Digit0");
+    await magnified(null, 1);
+    // (125%: for the reader's step.)
+    await zoomKey("Equal");
+    await zoomKey("Equal");
+    await magnified("125%", 1.25);
+  });
+
+  test("a reader gets the typeset paper with the PDF alone, at the level it was left at; on a narrow window too it is only magnified", async ({
+    tab,
+  }) => {
     await openTab(tab, address);
     await typeset();
     await expect.poll(bar).toBe("PDF");
     expect(await page.title()).toBe("Thesis");
     expect(await paper<boolean>(`r.querySelector(".master svg").textContent.includes("Thesis")`)).toBe(true);
+    // The level is kept for the document: this load has it, with the paper laid out as at 100%.
+    await expect.poll(level).toBe("125%");
+    await expect.poll(async () => (await laidOut()).window).toBe(wideLayout.window);
+    expect((await laidOut()).wide).toBe(true);
+    await zoomKey("Digit0");
+    await expect.poll(level).toBe(null);
+    // A narrow window: the paper is typeset for it one time. A level in keeps those lines. (Each step typeset it again.)
+    await page.setViewportSize({ width: 390, height: 800 });
+    await expect.poll(async () => (await laidOut()).wide).toBe(false);
+    await expect.poll(async () => (await laidOut()).window).toBe(390);
+    let narrow = await laidOut();
+    await expect
+      .poll(
+        async () => (narrow = await laidOut()).picture != wideLayout.picture && !(await paper<boolean>(`!!r.querySelector(".paper.plain")`))
+      )
+      .toBe(true);
+    const width = (await drawn(".paper")).width;
+    await zoomKey("Equal");
+    await zoomKey("Equal");
+    await zoomKey("Equal");
+    await expect.poll(level).toBe("150%");
+    await expect.poll(async () => (await drawn(".paper")).width).toBe(Math.round(width * 1.5));
+    expect(await laidOut()).toEqual(narrow);
+    await zoomKey("Digit0");
+    await expect.poll(level).toBe(null);
   });
 });
 

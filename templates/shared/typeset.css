@@ -10,6 +10,9 @@
   --top: var(--erga-inset-top, 0px); --left: var(--erga-inset-left, 0px); --right: var(--erga-inset-right, 0px);
   /* The keyboard's height on a phone, and the part of the window that is in sight (typeset.js sets them). */
   --kb: 0px; --vvh: 100%; --vvtop: 0px;
+  /* Erga's zoom of the document (typeset/zoom.js sets them): the level the window is drawn at; the part of the window
+     in sight across, while it is zoomed in; and how far the window's bottom is out of sight. */
+  --z: 1; --sl: var(--left); --sr: calc(100% - var(--right)); --so: 0px;
   --ts-ink: #1c1c1f; --ts-soft: #6b6b73; --ts-line: rgba(15, 23, 42, 0.1);
   --ts-hover: rgba(59, 124, 240, 0.055); --ts-open: rgba(59, 124, 240, 0.065); --ts-ring: rgba(59, 124, 240, 0.22);
   --ts-strip: #f3f5f9; --ts-strip-line: rgba(15, 23, 42, 0.08);
@@ -102,14 +105,16 @@
 
 /* The bar at the bottom centre: the modes, the PDF, and (outside Erga) the pencil. Over it, one line of news at a
    time: the engine's message, how the engine loads, what a button did. Under a phone's keyboard's row it is out of
-   the way. */
-.dock { position: fixed; z-index: 30; left: calc(var(--left) + (100% - var(--left) - var(--right)) / 2); bottom: calc(14px + env(safe-area-inset-bottom, 0px) + var(--kb));
-  display: flex; flex-direction: column; align-items: center; gap: 8px; width: max-content; max-width: calc(100% - var(--left) - var(--right) - 16px);
-  transform: translateX(-50%); pointer-events: none; transition: bottom 200ms var(--erga-move); }
+   the way. Under Erga's zoom it and the keys' row stay their own size (1 / --z), at the bottom of the part in sight. */
+.dock { --up: calc(14px + env(safe-area-inset-bottom, 0px)); position: fixed; z-index: 30; left: calc((var(--sl) + var(--sr)) / 2); bottom: calc(var(--up) + var(--kb));
+  display: flex; flex-direction: column; align-items: center; gap: 8px; width: max-content; max-width: calc((var(--sr) - var(--sl)) * max(1, var(--z)) - 16px);
+  /* (The level's part is in the transform, which has no transition: the bar keeps its place at each move of a pinch.) */
+  transform: translate(-50%, calc((var(--up) + var(--kb)) * (1 - 1 / var(--z)) - var(--so))) scale(calc(1 / var(--z))); transform-origin: 50% 100%;
+  pointer-events: none; transition: bottom 200ms var(--erga-move); }
 .dock > * { pointer-events: auto; }
 .bar { display: flex; align-items: center; gap: 2px; height: 42px; padding: 0 3.5px; -webkit-user-select: none; user-select: none; transition: opacity var(--erga-show-ms) var(--erga-ease), transform 320ms var(--erga-move); }
 .ts.kbon .dock .bar { display: none; }
-.kbon .dock { bottom: calc(58px + var(--kb)); }
+.kbon .dock { --up: 58px; }
 .news { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: center; gap: 2px 12px; max-width: min(560px, 100%); padding: 8px 12px; border-radius: 12px;
   font: 500 12.5px/1.4 var(--erga-ui); color: var(--erga-ink); text-align: center; -webkit-user-select: text; user-select: text; }
 .news.bad { color: var(--erga-danger); }
@@ -117,15 +122,16 @@
 .news .act:hover { text-decoration: underline; }
 .news .act:focus-visible { outline: 2px solid var(--erga-caret); outline-offset: 2px; border-radius: 3px; }
 .news .dot { display: inline-block; width: 6px; height: 6px; margin-right: 6px; border-radius: 50%; background: #e5a50a; vertical-align: 1px; }
-.keys { position: fixed; z-index: 40; left: 0; right: 0; bottom: var(--kb); display: none; }
+.keys { --gap: 0px; --up: 0px; position: fixed; z-index: 40; left: calc(var(--sl) + var(--gap) / var(--z)); width: calc((var(--sr) - var(--sl)) * max(1, var(--z)) - 2 * var(--gap));
+  bottom: calc(var(--so) + (var(--kb) + var(--up)) / var(--z)); transform: scale(calc(1 / var(--z))); transform-origin: 0 100%; display: none; }
 .kbon .keys { display: block; }
 .keys { padding-bottom: max(0px, calc(env(safe-area-inset-bottom, 0px) - var(--kb))); }
 .kbon .draft { display: none; }
 /* In Erga on a phone, the agent's round button is in a bottom corner, over the keyboard too: the row is a bar of
    its own over that button, with every key in reach. */
-.framed.tall .keys { left: 8px; right: 8px; bottom: calc(var(--kb) + 64px); padding-bottom: 0; }
+.framed.tall .keys { --gap: 8px; --up: 64px; padding-bottom: 0; }
 .framed.tall .keys .erga-keys { border: 0.5px solid var(--erga-glass-border); border-radius: 12px; box-shadow: var(--erga-glass-shadow); }
-.framed.tall.kbon .dock { bottom: calc(122px + var(--kb)); }
+.framed.tall.kbon .dock { --up: 122px; }
 /* (Room under the last block, so that its lines can come up over that row.) */
 .framed.tall.kbon .tail { height: 190px; }
 

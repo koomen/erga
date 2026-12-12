@@ -18,6 +18,12 @@
 // the bars, and its window is that much taller, so that it reaches the place's bottom. (No page's frame is told that
 // a pinch goes on, with will-change: the browser would draw it again when the pinch stops.)
 //
+// A column page that has the whole window (a paper: templates/shared/typeset.js; window.ergaInset, the agent's panel over
+// its side) is a column page in the part that the panel leaves clear (`Pad`, pictureOf): its place for the zoom is that
+// part, as a document's frame is, and what covers it is said in its px at 100% (client/viewer/band.ts), so that it too
+// is never laid out again. A page whose text is not its body's own paragraphs names its column itself
+// (window.ergaColumn: page-runtime/reader/page-edges.ts).
+//
 // A deck (a page that fits itself: its slide, whose edges it says, Band) is only magnified too. On each axis, a slide
 // smaller than its place sits in the place's middle, and a pinch keeps it there; larger, the pinch keeps the point under
 // the fingers, and the wheel moves it that way, to the slide's edges and no further. At 100% it is where the page put it.
@@ -73,8 +79,8 @@ export function zoomKey(e: { key: string; metaKey: boolean; ctrlKey: boolean; al
  */
 export type ZoomAim = { type: "erga-zoom-aim"; x: number; y: number; to: number; w: number; top: boolean };
 
-/** A part of the page's window, across: px of the page, from its left edge. */
-export type Shows = { left: number; right: number };
+/** A part of the page's window: px of the page, from its left edge and from its top. */
+export type Shows = { left: number; right: number; top: number; bottom: number };
 
 /** The viewer's word to the page on the zoom (client/viewer/zoom.ts), viewing and editing alike. */
 export type Zoomed = {
@@ -89,7 +95,7 @@ export type Zoomed = {
   off: boolean;
   /** What of its layout the page keeps (Keep): drawn larger than its place, the wheel moves it (erga-pan); a column page, also past its end. */
   keep: Keep;
-  /** The part of the page that shows on the screen: from `left` to `right`, px of the page's window, after the zoom. */
+  /** The part of the page that shows on the screen, px of the page's window, after the zoom: not what the agent's panel covers. */
   shows: Shows;
 };
 
@@ -341,6 +347,34 @@ export function zoomStep(s: Zoom, e: ZoomEvent): { state: Zoom; effects: ZoomEff
     case "rest":
       return s.phase == "pinching" ? { state: still(s.keep, s.band, s.level, s.x, s.y, e.w, e.h), effects: ["draw", "save"] } : none;
   }
+}
+
+/** What the agent's panel covers at the sides of a frame over the whole window (the page keeps clear of it itself): px of the screen. */
+export type Pad = { l: number; r: number };
+
+/**
+ * The picture of the page's frame, `w` by `h` px at 100%, of which the panel covers `pad`: how far it is moved across
+ * (`x`, from the frame's own corner), the part of the frame that is drawn (`clip`: its place), and the part of the
+ * page in sight beside the panel (`shows`): both px of the page's window. A column page's place is the part that the
+ * panel leaves clear, as a document's frame is: the state's `x` is from that part's corner, the picture shows only
+ * there, and the page keeps the layout it has at 100%, so a point `pad.l` px into the frame stays where it is as the
+ * level changes.
+ */
+export function pictureOf(o: { keep: Keep; level: number; lay: Lay; x: number; y: number; w: number; h: number; pad: Pad }): {
+  x: number;
+  clip: Shows;
+  shows: Shows;
+} {
+  const column = o.keep == "column",
+    x = o.x + (column ? o.pad.l * (1 - o.level) : 0),
+    frame = {
+      left: Math.max(0, -x / o.level),
+      right: Math.min(o.w / o.lay.w, (o.w - x) / o.level),
+      top: Math.max(0, -o.y / o.level),
+      bottom: Math.min(o.h / o.lay.h, (o.h - o.y) / o.level),
+    },
+    shows = { ...frame, left: Math.max(frame.left, (o.pad.l - x) / o.level), right: Math.min(frame.right, (o.w - o.pad.r - x) / o.level) };
+  return { x, clip: column ? shows : frame, shows };
 }
 
 /**

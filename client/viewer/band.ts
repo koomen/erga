@@ -126,7 +126,9 @@ export function mountBand(): void {
   document.body.append(probe);
   let roomSaid = "";
   function tellRoom(again?: boolean) {
-    const scale = ergaFrames.scale(),
+    // (A column page over the whole window keeps the layout it has at 100%, at every level: what covers it is said in
+    // those px. zoom.ts)
+    const scale = root.classList.contains("erga-whole") && root.classList.contains("erga-column") ? 1 : ergaFrames.scale(),
       band = probe.offsetHeight,
       cs = getComputedStyle(probe),
       inset = insetOf(band, parseFloat(cs.paddingLeft), parseFloat(cs.paddingRight), scale, root.classList.contains("erga-full")),

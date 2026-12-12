@@ -41,6 +41,7 @@ import { button, chooser, icons, keyRow, quiet } from "./controls.js";
 import { boxKeys } from "./typeset/keys.js";
 import { partsOf, place } from "./typeset/layout.js";
 import { download, openFile } from "./typeset/store.js";
+import { underZoom } from "./typeset/zoom.js";
 import { PAIRS, blockAt, classesOf, diff, esc, indentAt, lineStart, paint, paragraphs, versions } from "./typeset/text.js";
 
 // (In Erga, for someone who may edit. Before the pencil: Erga then loads no text editor for this page.)
@@ -141,6 +142,8 @@ async function mount(host) {
   };
   /** The mode on the screen: someone who only reads has the page alone. */
   const mode = () => (st.editing ? st.mode : "line");
+  /** Erga's zoom (typeset/zoom.js): the one column in the window, none side by side. */
+  const zoom = underZoom(root, () => (mode() == "side" ? null : mode() == "line" ? paper : q(".col")));
   /** The mode, and the page's own pencil, go in the address: a reload opens the same view. */
   function address() {
     const h = new URLSearchParams(location.hash.slice(1));
@@ -346,6 +349,7 @@ async function mount(host) {
     paper.classList.toggle("plain", !layout);
     if (panes.dataset.mode != m) doors(panes.dataset.mode, m);
     panes.dataset.mode = m;
+    zoom.column();
     srcPane.classList.toggle("off", m == "line");
     pagePane.classList.toggle("off", m == "source");
     srcPane.toggleAttribute("inert", m == "line");
@@ -457,6 +461,7 @@ async function mount(host) {
     else for (const el of [srcScroll, pageScroll]) el.style.width = "";
     void pump();
     keepInView();
+    zoom.column();
   }
   /**
    * The window's part that a pane's text can use: under Erga's bars, and over the dock (the bar with the news over
@@ -517,6 +522,7 @@ async function mount(host) {
       const by = r.bottom > bottom ? Math.min(r.bottom - bottom, r.top - top) : r.top < top ? r.top - top : 0;
       if (Math.abs(by) > 1)
         (split() ? scroller : window).scrollBy({ top: by, behavior: reduced.matches || moving || typing ? "auto" : "smooth" });
+      if (el.matches(".mk")) zoom.across(el);
     };
     // (An open block: the caret's line in its source, which can be far under a tall block's picture.)
     if (m != "source") show(pageScroll, blocksEl.querySelector(".strip .mk") || blocksEl.querySelector(".blk.at"));
