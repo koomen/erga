@@ -13,6 +13,7 @@ import type { Operation } from "./operation.ts";
 import { PUBLISHING_OPERATIONS } from "./publishing.ts";
 
 export {
+  approvalDocument,
   callDocument,
   type Caller,
   described,

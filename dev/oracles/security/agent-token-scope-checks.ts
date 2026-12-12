@@ -775,11 +775,11 @@ async function checkAgentsToolsBoundaries(failures: string[]): Promise<void> {
     }
   );
   const [wAsk, wFail, wFailErr, wReadKind, wDocsKind] = wrapped;
-  const askRes = wAsk.asks?.({ target: "doc1" });
-  const askNone = wAsk.asks?.({});
-  const askBadOp = wReadKind.asks?.({ op: "bogus" });
-  const askValidKind = wReadKind.asks?.({ op: "read", document: docA.id });
-  const askKindDelete = wDocsKind.asks?.({ op: "delete_document", document: docA.id });
+  const askRes = await wAsk.asks?.({ target: "doc1" });
+  const askNone = await catchAny(async () => wAsk.asks?.({}));
+  const askBadOp = await catchAny(async () => wReadKind.asks?.({ op: "bogus" }));
+  const askValidKind = await wReadKind.asks?.({ op: "read", document: docA.id });
+  const askKindDelete = await wDocsKind.asks?.({ op: "delete_document", document: docA.id });
   const exec1 = await wAsk.execute("id1", { target: "doc1" });
   activeCaller = bobUser;
   const exec2 = await wAsk.execute("id2", { target: "doc2" });
@@ -804,11 +804,11 @@ async function checkAgentsToolsBoundaries(failures: string[]): Promise<void> {
     wAsk.label === "Ask Label" &&
       wFail.label === "fail_str_t" &&
       askRes === "Confirm doc1" &&
-      askNone === null &&
-      askBadOp === null &&
+      askNone instanceof OperationError &&
+      askBadOp instanceof OperationError &&
       askValidKind === null &&
       typeof askKindDelete === "string" &&
-      askKindDelete.includes(docA.id) &&
+      askKindDelete.includes(docA.title) &&
       exec1.content[0]?.type === "text" &&
       exec1.content[0].text === "ada:doc1" &&
       exec2.content[0]?.type === "text" &&

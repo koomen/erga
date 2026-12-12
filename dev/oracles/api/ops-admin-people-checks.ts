@@ -45,7 +45,6 @@ export async function runAdminSignInPeopleAccessChecks(): Promise<void> {
     askText(setUserOp, { action: "add", handle: "carol", role: "admin" }) === "Add the user carol with the role admin",
     "set_user asks add role"
   );
-  assert(askText(setUserOp, { action: "remove", person: 7 }) === "Remove the waiting invite person 7", "set_user asks remove person");
   assert(
     askText(setUserOp, { action: "remove", login: "bob" }) === "Take the user bob off the list of people who can sign in",
     "set_user asks remove login"
@@ -118,6 +117,11 @@ export async function runAdminSignInPeopleAccessChecks(): Promise<void> {
 
     // auth missing -> 404
     const baseCaller: Caller = { dir: s.dir, who: { login: "ada", admin: true }, name: "Ada", origin: ROOT, platform: s.platform };
+    const missingRule = await safe(() => setAccessOp.beforeAsk!({ action: "sign_in" }, baseCaller));
+    assert(
+      !missingRule.ok && missingRule.status === 400 && missingRule.message === "sign_in needs rule.",
+      "no sign-in question without a rule"
+    );
     const noAuth = await safe(() => runOperation(signInOp, {}, baseCaller));
     assert(!noAuth.ok && noAuth.status === 404 && noAuth.message.includes("aren't reachable"), "sign_in without auth 404");
 
@@ -320,6 +324,14 @@ export async function runAdminSignInPeopleAccessChecks(): Promise<void> {
     );
     assert(addedPerson.person.addedVia === "mcp" && !("user" in addedPerson), "set_user add person addedVia & omits user");
 
+    const waiting = addedPerson.person.person;
+    for (const [args, text] of [
+      [{ action: "remove", person: waiting }, "Remove the waiting invite newhandle"],
+      [{ action: "role", person: waiting, role: "admin" }, "Change the role of the user newhandle to admin"],
+    ] as const) {
+      const display = await setUserOp.beforeAsk!(args, baseCaller);
+      assert(askText(setUserOp, display) === text, "set_user resolves the waiting account for approval");
+    }
     // Change role on waiting person
     const personRole = (await runOperation(
       setUserOp,

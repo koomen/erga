@@ -80,7 +80,7 @@ export interface Caller {
 
 /** One operation, for the front end and every agent alike (its wire contract lives in contracts/tools/). */
 export interface Operation extends ToolSpec {
-  /** Why nobody may use it now (a setting turned it off), or null: then no agent has it, and it refuses with these words. */
+  /** Why nobody may use it now (a setting turned it off), or null. Blocked admin actions stay listed. */
   readonly off?: (caller: Caller) => Promise<string | null>;
   /**
    * What the person's own agent must have approved before it runs this call, in words for their panel ("Delete
@@ -88,6 +88,8 @@ export interface Operation extends ToolSpec {
    * person clicks Approve there (agents/turn.ts, asking). The pages and outside agents with a token run it at once.
    */
   readonly asks?: (args: Record<string, unknown>) => string | null;
+  /** Check action-specific fields and resolve names for display only. */
+  readonly beforeAsk?: (args: Record<string, unknown>, caller: Caller) => Promise<Record<string, unknown>>;
   /** Its answer: text, JSON, or content items. Throws an OperationError (or NotAllowed, ConfigError) to act on. */
   run(args: Record<string, unknown>, caller: Caller): Promise<string | object | ToolContent[]>;
 }
@@ -235,6 +237,15 @@ async function named(caller: Caller, ref: unknown): Promise<{ doc: DocRow; role:
  * The document a caller names, whatever they may do with it: for an action of someone with no role in it.
  */
 export const namedDocument = async (caller: Caller, ref: unknown): Promise<DocRow> => (await named(caller, ref)).doc;
+
+/** No opening a link (which grants access) while merely preparing a question. */
+export async function approvalDocument(caller: Caller, ref: unknown, op: string) {
+  if (typeof ref === "string" && linkToken(ref, caller.origin) != null)
+    throw new OperationError({ message: "Give the document address or id, not a share link.", status: 400 });
+  const action = op === "delete_document" ? "delete" : op === "share_document" ? "open" : "edit";
+  const { title, address } = described(await findDocument(caller, ref, action), caller);
+  return title ? `${title} (${address})` : address;
+}
 
 /** The document a caller names, if they may do `action` with it. */
 export const findDocument = async (caller: Caller, ref: unknown, action: Action): Promise<DocRow> =>

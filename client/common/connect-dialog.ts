@@ -180,7 +180,8 @@ export function mountConnectDialog(o: ConnectDialogOptions) {
   const tokenText = {
     document: "Give your agent a temporary edit token for Erga's API.",
     documents: "Give your agent a temporary token for your documents.",
-    admin: "Give your agent a temporary admin token for Erga's API.",
+    admin:
+      "With this temporary admin token, your agent can change server settings and user access without asking you to approve each change.",
   };
   const way = (id: Way, title: string, text: string, foot = "") =>
     `<section class="way" data-way="${id}"><button type="button" class="head" aria-expanded="false" aria-controls="way-${id}"><span><b>${title}</b><span>${text}</span></span>${CHEVRON}</button>` +

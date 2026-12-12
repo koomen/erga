@@ -231,6 +231,21 @@ export const ADMIN_TOOL_SPECS = {
       }),
     ]),
   },
+  test_connection: {
+    name: "test_connection",
+    ui: "Agents and models (/admin/agents): Test the connection",
+    label: "Test the agent service connection",
+    activity: "testing the agent service connection",
+    admin: true,
+    description: "Tests the configured agent service from this server without signing in. Only the browser can check your sign-in.",
+    parameters: Schema.Struct({}),
+    result: Schema.Struct({
+      reachable: Schema.NullOr(Schema.Boolean),
+      status: Schema.optionalKey(Count),
+      allowsErga: Schema.optionalKey(Schema.Boolean),
+      message: Schema.String,
+    }),
+  },
   set_setting: {
     name: "set_setting",
     ui: "Sign-in (/admin/auth), Access (/admin/access), Documents (/admin/documents), Agents and models (/admin/agents) and Feedback (/admin/feedback): change a setting, or Reset to the default",

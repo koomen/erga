@@ -660,9 +660,8 @@ export class ServerConfig<S extends Settings = typeof SETTINGS> {
     );
   }
 
-  /** Sets a setting (a JSON-able value it takes). Admins only; a locked one can't be. */
-  async set(by: Actor, key: string, value: unknown): Promise<ConfigEntry> {
-    await this.users.mustAdmin(by);
+  /** Validate without writing, including when preparing an approval. */
+  parse(key: string, value: unknown) {
     const s = this.setting(key);
     if (this.isLocked(key))
       throw new NotAllowed({
@@ -674,6 +673,14 @@ export class ServerConfig<S extends Settings = typeof SETTINGS> {
     } catch (e) {
       throw new ConfigError({ message: `${key} ${(e as Error).message}.` });
     }
+    return parsed;
+  }
+
+  /** Sets a setting (a JSON-able value it takes). Admins only; a locked one can't be. */
+  async set(by: Actor, key: string, value: unknown): Promise<ConfigEntry> {
+    await this.users.mustAdmin(by);
+    const parsed = this.parse(key, value);
+    const s = this.setting(key);
     // (Read afresh. A write that slips in beside that one's off is deleted by its next change, on as well as off.)
     if (s.under && parsed !== s.default && (await this.get(s.under as keyof S & string, { fresh: true })) !== true)
       throw new ConfigError({ message: `${key} is set only while ${s.under} is true.` });

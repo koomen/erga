@@ -1,5 +1,5 @@
 // The grouped tools an agent sees (agents/tools.ts builds each kind from these specs): a few tools,
-// each a kind of action, with `op` to pick the operation or document tool (the first, when left out).
+// each a kind of action, with `op` to pick the operation or document tool (the sole match or the first, when left out).
 
 import * as Schema from "effect/Schema";
 
@@ -22,7 +22,7 @@ export interface ToolKind {
 
 /**
  * The tools an agent sees: a few, each a kind of thing a person does, with `op` to pick the operation or document
- * tool (the first, when left out). Claude Code and other MCP apps hide a long list of tools behind a search, and an
+ * tool (the sole match or the first, when left out). Claude Code and other MCP apps hide a long list of tools behind a search, and an
  * agent then spends turns to load them. Each operation stays reachable: it is an `op` of one of these, and
  * POST /api/tools/<name> runs it by its own name too (the pages call them so).
  */
@@ -93,7 +93,18 @@ export const KINDS: readonly ToolKind[] = [
   {
     name: "settings",
     description: "The server's settings, API keys, changelog and feedback, how people sign in, its deploys (admins).",
-    ops: ["settings", "set_setting", "clear_api_key", "sign_in", "set_sign_in", "feedback", "set_feedback", "deploys", "deploy"],
+    ops: [
+      "settings",
+      "test_connection",
+      "set_setting",
+      "clear_api_key",
+      "sign_in",
+      "set_sign_in",
+      "feedback",
+      "set_feedback",
+      "deploys",
+      "deploy",
+    ],
   },
   {
     name: "people",

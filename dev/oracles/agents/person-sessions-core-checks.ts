@@ -9,8 +9,10 @@ import type { Directory } from "../../../server/directory/index.ts";
 import type { Platform } from "../../../server/platform.ts";
 import { objectSql } from "../../../tests/helpers/memory-sql.ts";
 import type { FixedHistory } from "../index.ts";
+import { anthropicSse } from "./run-deep-checks.ts";
 
 export type CoreSessionsCase =
+  | "role-prompt"
   | "daily-limit-docof-attachment"
   | "settings-cache-errors-and-ttl"
   | "embedded-tools-admin-here-page-turndone"
@@ -65,7 +67,8 @@ export function makeCorePlatform(opts: MockPlatformOpts = {}): Platform {
       },
       users: {
         isAdmin: async (login: string) => (typeof opts.isAdmin === "function" ? opts.isAdmin(login) : (opts.isAdmin ?? false)),
-        actsAsAdmin: async (login: string) => (typeof opts.isAdmin === "function" ? opts.isAdmin(login) : (opts.isAdmin ?? false)),
+        actsAsAdmin: async (who: { login: string; admin?: boolean }) =>
+          !!who.admin && (typeof opts.isAdmin === "function" ? opts.isAdmin(who.login) : (opts.isAdmin ?? false)),
       },
       config: {
         get: async (k: string) => {
@@ -140,6 +143,7 @@ function makePanelWaiter(pa: PersonAgents, url: string, login: string) {
 }
 
 export const PERSON_SESSIONS_CORE_CASES: readonly FixedHistory<CoreSessionsCase>[] = [
+  { name: "role-prompt", history: "role-prompt" },
   { name: "daily-limit-docof-attachment", history: "daily-limit-docof-attachment" },
   { name: "settings-cache-errors-and-ttl", history: "settings-cache-errors-and-ttl" },
   { name: "embedded-tools-admin-here-page-turndone", history: "embedded-tools-admin-here-page-turndone" },
@@ -148,6 +152,37 @@ export const PERSON_SESSIONS_CORE_CASES: readonly FixedHistory<CoreSessionsCase>
 ];
 
 export async function runCoreSessionsCase(kind: CoreSessionsCase): Promise<boolean> {
+  if (kind === "role-prompt") {
+    let admin = false;
+    const platform = makeCorePlatform({
+      cfg: { own: {}, server: { anthropic: Redacted.make("sk-test") }, mode: "server", off: [], model: "sonnet", effort: "medium" },
+      isAdmin: () => admin,
+    });
+    const pa = new PersonAgents({ sql: objectSql(), platform });
+    const panel = makePanelWaiter(pa, "https://erga.example/api/agent/events", "ada");
+    const requests: { system: { text: string }[]; tools: { name: string }[] }[] = [];
+    const net = globalThis.fetch;
+    try {
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        requests.push((await (input instanceof Request ? input : new Request(input, init)).json()) as (typeof requests)[number]);
+        return new Response(anthropicSse({ text: "ok" }), { headers: { "content-type": "text/event-stream" } });
+      }) as typeof fetch;
+      for (const role of [false, true, false]) {
+        admin = role;
+        const idle = panel.nextIdle();
+        await pa.agentPrompt("ada", "https://erga.example", "hello", null, undefined, null);
+        await idle;
+        check(requests.length === 1, "one model request per turn");
+        const { system, tools } = requests.pop()!;
+        check(system.some((p) => p.text.includes("settings op test_connection")) === role, "instructions reflect the current role");
+        check(tools.some((t) => t.name === "settings") === role, "tools reflect the current role");
+      }
+    } finally {
+      globalThis.fetch = net;
+      panel.leave();
+    }
+    return true;
+  }
   if (kind === "daily-limit-docof-attachment") {
     const keysAsked: string[] = [];
     const makeDir = (most: number | null, used: number) =>
@@ -254,6 +289,7 @@ export async function runCoreSessionsCase(kind: CoreSessionsCase): Promise<boole
     let watchCount = 0;
     let useOwnKey = false;
     let failActivity = false;
+    let admin = "ada";
 
     const platform = makeCorePlatform({
       cfg: async () => ({
@@ -264,7 +300,7 @@ export async function runCoreSessionsCase(kind: CoreSessionsCase): Promise<boole
         model: "script",
         effort: "medium",
       }),
-      isAdmin: (login) => login === "ada",
+      isAdmin: (login) => login === admin,
       feedback: true,
       feedbackContext: true,
       onFeedbackAdd: (who, data) => feedbackCalls.push({ who, data }),
@@ -344,6 +380,7 @@ export async function runCoreSessionsCase(kind: CoreSessionsCase): Promise<boole
 
     // 2. Second turn on doc1 touching NO doc, with page omitted (resets s.page to null), own key + activity.add throwing:
     //    turn-done MUST NOT fire again (touched was cleared!).
+    admin = "";
     useOwnKey = true;
     failActivity = true;
     const idle2 = wAda.nextIdle();
@@ -388,6 +425,42 @@ export async function runCoreSessionsCase(kind: CoreSessionsCase): Promise<boole
     check(feedbackCalls.length === 3, "bob send_feedback ran");
     check(feedbackCalls[2]!.who.admin === undefined, "non-admin caller has no admin flag");
     check(feedbackCalls[2]!.data.page === null, "doc=null has no caller.here");
+    admin = "bob";
+    const next = wBob.nextIdle();
+    await pa.agentPrompt(
+      "bob",
+      "https://erga.example",
+      '@script [{"tool":"documents","args":{"op":"send_feedback","text":"again"}},{"text":"done"}]',
+      null,
+      undefined,
+      null
+    );
+    await next;
+    check(
+      feedbackCalls[1]!.who.admin === undefined && feedbackCalls[3]!.who.admin === true,
+      "warm turns follow both demotion and promotion"
+    );
+    const change = async () => {
+      const idle = wBob.nextIdle();
+      await pa.agentPrompt(
+        "bob",
+        "https://erga.example",
+        '@script [{"tool":"people","args":{"action":"public","on":true}},{"text":"done"}]',
+        null,
+        undefined,
+        null
+      );
+      await idle;
+      return (await pa.conversation("bob", null)).items.filter((i) => i.kind === "tool" && i.status === "asking");
+    };
+    const pending = await change();
+    check(
+      pending.length === 1 && pending[0].kind === "tool" && pending[0].name === "set_access",
+      "promotion adds the admin tool on the next turn"
+    );
+    if (pending[0]?.kind === "tool") await pa.agentControl("bob", null, "deny", pending[0].id);
+    admin = "";
+    check((await change()).length === 0, "demotion removes the admin tool before any card");
     wBob.leave();
     return true;
   }
@@ -598,7 +671,7 @@ export async function runCoreSessionsCase(kind: CoreSessionsCase): Promise<boole
   const sql = objectSql();
   const deletedDocs: string[] = [];
   let missingCfg = false;
-  const pa = new PersonAgents({
+  const deps = {
     sql,
     platform: makeCorePlatform({
       cfg: async () =>
@@ -614,7 +687,8 @@ export async function runCoreSessionsCase(kind: CoreSessionsCase): Promise<boole
             },
       onDeleteDoc: (_who, id) => deletedDocs.push(id),
     }),
-  });
+  };
+  let pa = new PersonAgents(deps);
   const chats = new ChatTables(sql);
 
   // 1. Unstarted embedded agentControl: reset clears ChatTables, approve/deny preserves ChatTables & returns ok:false
@@ -685,7 +759,13 @@ export async function runCoreSessionsCase(kind: CoreSessionsCase): Promise<boole
   wCarol.leave();
 
   // 3. Embedded tool approval (deny + approve + missing callId)
-  const wAda = makePanelWaiter(pa, "https://erga.example/api/agent/events?doc=doc1", "ada");
+  const panel = () => makePanelWaiter(pa, "https://erga.example/api/agent/events?doc=doc1", "ada");
+  let wAda = panel();
+  const restart = () => {
+    wAda.leave();
+    pa = new PersonAgents(deps);
+    wAda = panel();
+  };
   const ask1P = wAda.next(
     (m) =>
       m.type === "agent" && (m.ev as { t?: string; status?: string })?.t === "tool" && (m.ev as { status?: string }).status === "asking"
@@ -705,6 +785,11 @@ export async function runCoreSessionsCase(kind: CoreSessionsCase): Promise<boole
   // Missing callId fails with exact reason
   const rNoId = await pa.agentControl("ada", "doc1", "approve", undefined);
   check(!rNoId.ok && rNoId.reason === "that call no longer waits for your answer", "missing callId on asking fails");
+  restart();
+  check(
+    (await pa.conversation("ada", "doc1")).items.some((i) => i.kind === "tool" && i.status === "asking" && i.id === callId1),
+    "cold question survives"
+  );
   // Deny refuses execution
   const idleAfterDeny = wAda.nextIdle();
   const rDeny = await pa.agentControl("ada", "doc1", "deny", callId1);
@@ -729,9 +814,10 @@ export async function runCoreSessionsCase(kind: CoreSessionsCase): Promise<boole
   const ask2 = await ask2P;
   await idleAsk2;
   const callId2 = (ask2.ev as { id: string }).id;
+  restart();
   const idleAfterApprove = wAda.nextIdle();
-  const rApprove = await pa.agentControl("ada", "doc1", "approve", callId2);
-  check(rApprove.ok, "approve asking call succeeds");
+  const approvals = await Promise.all([1, 2].map(() => pa.agentControl("ada", "doc1", "approve", callId2)));
+  check(approvals.filter((r) => r.ok).length === 1, "two cold approvals run the call once");
   await idleAfterApprove;
   check(deletedDocs.length === 1 && deletedDocs[0] === "doc2", "approved delete_document executed");
 

@@ -710,8 +710,7 @@ journey("a reader opens a document with several pages", () => {
   });
 
   test("every app page has Connect an agent in its bar: on Documents its MCP prompt opens Documents, and its token is for the person's documents", async () => {
-    // (The agent's pane on a page outside a document: at the left with the person's width, whichever side a document
-    // has it on, and with its grip.)
+    // Outside a document the pane keeps its width on the left.
     await page.evaluate(() => localStorage.setItem("erga:layout:v1", JSON.stringify({ order: ["doc", "agent"], agentWidth: 440 })));
     await page.goto(`${s.root}/documents`);
     expect(
@@ -727,10 +726,11 @@ journey("a reader opens a document with several pages", () => {
     await expect.poll(() => way("mcp").locator(".copy").textContent()).toBe("Copied ✓");
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(agentPrompt("/documents", s.root));
     expect(await way("token").locator(".head span span").textContent()).toBe("Give your agent a temporary token for your documents.");
-    // On an admin page, the token is for admin access.
     await page.goto(`${s.root}/admin`);
     await clickOn(page, "#btn-share");
-    expect(await way("token").locator(".head span span").textContent()).toBe("Give your agent a temporary admin token for Erga's API.");
+    expect(await way("token").locator(".head span span").textContent()).toBe(
+      "With this temporary admin token, your agent can change server settings and user access without asking you to approve each change."
+    );
   });
 
   test("a page two folders down shows whole at its own address on the document's origin: its stylesheet, image and font come from the folders above", async ({

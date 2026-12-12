@@ -7,7 +7,7 @@
 //             one. Then the conversation is forgotten, with every message sent meanwhile.
 //   asking    the run ended at a tool call that needs the person's Approve (an operation's `asks`: a delete, a share
 //             with anyone, an admin change). Approve runs the call and the run goes on; Deny or a new message closes
-//             it unrun (the model hears so). A restart closes it too: it is never approved by default. The call that
+//             it unrun (the model hears so). A restart restores the question without approving it. The call that
 //             waits, and the call the person approved (until it ran), are in the state: nowhere else.
 //   resuming  a run that a restart cut off goes on from its last checkpoint (agents/checkpoint.ts). A message steers
 //             the run that follows; a new conversation (`reset`) waits for the resume to end.
@@ -24,6 +24,8 @@ export type Turn =
   | { readonly at: "asking"; readonly id: string }
   | { readonly at: "resuming"; readonly reset: boolean };
 
+export const isApproved = (t: Turn, id: string) => t.at === "running" && t.approved === id;
+
 export type TurnEvent =
   /** The person sent a message. */
   | { readonly e: "prompt" }
@@ -31,6 +33,7 @@ export type TurnEvent =
   | { readonly e: "reset" }
   /** A restart cut a run off: go on with it. */
   | { readonly e: "resume" }
+  | { readonly e: "restoreQuestion"; readonly id: string }
   /** The resume's work is done: whether the run goes on, and whether messages steer it. */
   | { readonly e: "resumed"; readonly going: boolean; readonly steered: boolean }
   /** The person's answer to the call `id` that waits for it: run it, or not. */
@@ -65,13 +68,14 @@ export function next(t: Turn, ev: TurnEvent): [Turn, TurnEffect[]] {
     case "idle":
       if (ev.e == "prompt") return [RUNNING, ["steer", "start"]];
       if (ev.e == "reset") return [t, ["clear"]];
+      if (ev.e == "restoreQuestion") return [{ at: "asking", id: ev.id }, []];
       if (ev.e == "resume") return [{ at: "resuming", reset: false }, []];
       return [t, []];
     case "running":
       if (ev.e == "prompt") return [t, ["steer"]];
       if (ev.e == "reset") return [{ at: "stopping" }, ["unqueue", "interrupt"]];
       // The approved call ran: no call is approved now.
-      if (ev.e == "ran") return ev.id == t.approved ? [RUNNING, []] : [t, []];
+      if (ev.e == "ran") return isApproved(t, ev.id) ? [RUNNING, []] : [t, []];
       // A message that came as the run ended: a new run answers it.
       // A message that came before the question counts as the answer: no.
       if (ev.e == "ended" && ev.asking != null) return ev.steered ? [RUNNING, ["deny", "start"]] : [{ at: "asking", id: ev.asking }, []];

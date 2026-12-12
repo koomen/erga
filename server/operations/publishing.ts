@@ -66,6 +66,11 @@ const named = (document: unknown) => (typeof document == "string" && document.tr
 export const PUBLISHING_OPERATIONS: Operation[] = [
   {
     ...PUBLISHING_TOOL_SPECS.set_publishing,
+    beforeAsk: async (args) => {
+      if (args.domain === undefined && args.bars === undefined)
+        throw new OperationError({ message: "Give a domain or the bars setting.", status: 400 });
+      return typeof args.domain === "string" ? { ...args, domain: args.domain.trim() } : args;
+    },
     // Each change is the user's to approve: above all "Not published", which takes a site down, and a replace, which
     // takes a domain from another document.
     asks: (args) =>

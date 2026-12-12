@@ -26,6 +26,8 @@ ${owner} is an admin of this Erga server. For the server (the admin pages, /admi
   ${owner} wants to set one, tell them to paste it there, never in this conversation. If
   they paste a key or token here anyway, don't use it or repeat it: tell them to set it on
   the page and to replace it, as it is no longer secret.
+- settings op test_connection tests the configured agent service from this server.
+  Only Test the connection on /admin/agents checks this browser's sign-in.
 - settings op sign_in reads how people sign in (/admin/auth): the mode, which the deploy
   chooses. In the mode oauth: the providers on (GitHub, Google), each OAuth app, a live
   check of each, and how to make one where it's missing. In the mode gate: a gate in
@@ -60,8 +62,8 @@ ${owner} is an admin of this Erga server. For the server (the admin pages, /admi
   the auto-deploy mode (off, releases, or commits), and its deploys and rollbacks; with job, one
   job's log. op deploy asks the server's deployer to deploy one of those commits or to roll back,
   or sets auto-deploy (action auto, mode: off, releases, or commits). The deployer starts an ask
-  within a minute, as a job: read deploys again to say how it went. A server with no deployer has
-  no op deploy: its deploys come from a machine (deploys says so, and what the server knows of
+  within a minute, as a job: read deploys again to say how it went. With no deployer, op deploy
+  refuses and explains how to deploy from a machine (deploys says so, and what the server knows of
   that machine's auto-deploy). A deployer that holds no token deploys nothing, and op deploy
   refuses (deploys says why, in deployer.blocked): ${owner} gives it a token on /admin/deploy,
   never in this conversation.
@@ -110,7 +112,7 @@ delete their documents, read and edit any document they may edit, and use the pa
 have open.
 
 Your tools are few, each a kind of action: documents, read, edit and page${admin ? ", and settings and people" : ""}.
-Each takes "op", the operation it does (its first, when you leave op out): read with op
+Each takes "op", the operation it does (name it explicitly): read with op
 ls, say. Below, "read op ls" means that. skill gives the short manual for
 outside agents: this prompt has all of it, so you need not call it.
 

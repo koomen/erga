@@ -8,7 +8,9 @@ import { ChatTables, tableStore } from "../../../agents/chat-store";
 import type { StoredChat } from "../../../agents/checkpoint";
 import type { AgentTool } from "../../../agents/run";
 import { IDLE, next, type Turn, type TurnEvent } from "../../../agents/turn";
-import { objectSql } from "../../helpers/memory-sql";
+import { agentTools, toolsFor } from "../../../agents/tools";
+import { Directory } from "../../../server/directory/index.ts";
+import { memory, objectSql } from "../../helpers/memory-sql";
 import { until } from "../../helpers/until";
 
 const script = { own: {}, server: {}, mode: "server" as const, off: [], model: "script" as const, effort: "medium" as const };
@@ -237,7 +239,7 @@ test("Deny and a new message each close the call unrun, and the model hears it",
   }
 });
 
-test("a call that needs no approval runs at once; a restart closes a question that waits", async () => {
+test("a call that needs no approval runs at once; a restart preserves an unanswered question", async () => {
   const ran: string[] = [];
   const t = new ChatTables(objectSql()),
     store = tableStore(t, "you:ada");
@@ -248,12 +250,38 @@ test("a call that needs no approval runs at once; a restart closes a question th
   expect(ran).toEqual(["draft"]);
   await until(() => t.load("you:ada")!.log.some((i) => i.kind == "tool" && i.status == "asking"));
 
-  // The object restarts: nothing is approved by default, and nothing waits for an answer that can't come.
+  // The exact pending call waits across a restart.
   const b = startAgent({ cfg: script, owner: "ada", admin: false, feedback: true, tools: [asker(ran)], store, stored: t.load("you:ada") });
-  expect(asking(b)).toBeUndefined();
+  expect(asking(b)).toEqual(asking(a));
   expect(await b.resume()).toBe(false);
   expect(ran).toEqual(["draft"]);
-  expect(results(b).at(-1)).toMatchObject({ isFailure: true });
-  expect(results(b).at(-1)!.result).toContain("restarted before the user answered");
   expect(b.answer("x", true)).toBe(false);
+  expect(b.answer(asking(a).id, true)).toBe(true);
+  await until(() => results(b).length === 2);
+  expect(ran).toEqual(["draft", "notes"]);
+});
+
+test("an omitted op cannot turn a rejected read into an unapproved change after decoding", async () => {
+  const dir = new Directory(memory(), { admins: ["ada"], providers: ["google"] });
+  const caller = { dir, who: { login: "ada", admin: true } };
+  const a = startAgent({
+    cfg: script,
+    owner: "ada",
+    admin: true,
+    feedback: false,
+    tools: agentTools(await toolsFor(caller, true), caller),
+  });
+  const busy = busyOf(a);
+  const args = { action: "add", provider: "google", handle: "lee@example.com", role: "user" };
+  a.prompt(
+    "@script " + JSON.stringify([{ tool: "people", args: { ...args, unexpected: true } }, { tool: "people", args }, { text: "done" }]),
+    null
+  );
+  await until(() => busy.at(-1) === false);
+  expect(await dir.people.list(caller.who)).toEqual([]);
+  expect(results(a)).toMatchObject([{ isFailure: true }]);
+  expect(asking(a)).toMatchObject({ name: "set_user", detail: "Add the user lee@example.com with the role user" });
+  expect(a.answer(asking(a).id, true)).toBe(true);
+  await until(() => results(a).length === 2 && busy.at(-1) === false);
+  expect((await dir.people.list(caller.who)).map((p) => p.handle)).toEqual(["lee@example.com"]);
 });

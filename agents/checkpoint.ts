@@ -13,7 +13,8 @@
 // - a tool call that finished: its result is used, not run again;
 // - a tool call that began but did not finish: not run again (it may have
 //   changed something); the model hears that it stopped, and checks;
-// - a tool call that did not begin: it runs now;
+// - a question still waiting: only the person can answer it;
+// - another tool call that did not begin: it runs with the interrupted run;
 // then the model takes its next turn. Text that streamed after the last
 // checkpoint is gone, and the model writes its turn again.
 
@@ -93,13 +94,42 @@ const emptyState = (meta: Record<string, string>): ChatState => ({
 /** A copy that later changes to the original don't touch (what a save sends). */
 const copy = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 
+/** The calls of the last turn that have no result yet. */
+export function openCalls(messages: readonly ChatMessage[]) {
+  let at = messages.length - 1;
+  while (at >= 0 && messages[at].role != "assistant") at--;
+  if (at < 0) return [];
+  const done = new Set(
+    messages.slice(at + 1).flatMap((m) => (m.role == "tool" ? m.content.flatMap((p) => (p.type == "tool-result" ? [p.id] : [])) : []))
+  );
+  const calls = (messages[at] as Prompt.AssistantMessageEncoded).content;
+  return (typeof calls == "string" ? [] : calls).flatMap((p) =>
+    p.type == "tool-call" && !done.has(p.id) ? [{ id: p.id, name: p.name, params: p.params }] : []
+  );
+}
+
 /** The transcript, as a stored conversation shows it: text that streamed after the last checkpoint gone, tools that were running stopped. */
 export function restoredLog(stored: StoredChat): Log {
   const { state } = stored;
+  // Only the last card, matching the first outstanding call of a settled
+  // checkpoint, can still be answered. A running or recorded call never can.
+  const last = stored.log.at(-1);
+  const waiting =
+    last?.kind === "tool" && last.status === "asking" && !state.running && !state.queued.length && !Object.hasOwn(state.calls, last.id)
+      ? openCalls(stored.messages)[0]
+      : undefined;
   const items = stored.log
     .filter((item, i) => !(state.running && i >= state.stable && (item.kind == "assistant" || item.kind == "thinking")))
     .map((item): LogItem => {
-      // A call that waited for the person's Approve is closed: a restart never leaves a question that nothing answers.
+      if (
+        item === last &&
+        item.kind === "tool" &&
+        waiting &&
+        item.id === waiting.id &&
+        item.call?.tool === waiting.name &&
+        JSON.stringify(item.call.args) === JSON.stringify(waiting.params)
+      )
+        return item;
       if (item.kind == "tool" && item.status == "asking") return { ...item, call: undefined, status: "error", detail: ASK_LOST };
       if (item.kind != "tool" || item.status != "running") return item;
       const result = Object.hasOwn(state.calls, item.id) ? state.calls[item.id]?.result : undefined;

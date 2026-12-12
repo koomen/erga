@@ -629,26 +629,33 @@ journey("the agent on the documents' list", () => {
     expect(reads).toHaveLength(1);
   });
 
-  test("the agent's delete waits for Approve: Deny leaves the document, Approve deletes it, after a reload too", async () => {
+  test("the agent's delete waits for Approve: Deny leaves the document, Approve deletes it, after a reload too", async ({ tab }) => {
     address = (await runTool<{ address: string }>(s.root, "create_document", { title: "Keep me" }, { user: LISA })).result!.address;
     await page.click("#agent-fab");
     await agentOn(page);
-    // The panel's box takes its size with no error: no observer's call there changes a size that an observer watches.
     await settle(page);
     expect(await page.evaluate(() => (window as unknown as { loops?: number }).loops ?? 0)).toBe(0);
 
-    // The card shows the sentence and the call itself, whole: a long argument is cut, and opens on a click. It is the
-    // model's text: none of it is markup.
-    const why = `<b>${"x".repeat(200)}</b> end`;
-    await say(page, erase("Left alone.", { why }));
+    // Long arguments expand as text, never markup.
+    const why = `${address}?<b>${"x".repeat(200)}</b> end`;
+    await say(page, erase("Left alone.", { document: why }));
     await expect.poll(() => question().count(), { timeout: 10_000 }).toBe(1);
-    expect(await question().locator(".detail").textContent()).toBe(`Delete ${address} for good`);
-    expect(await call()).toBe(`documents delete_document\ndocument: ${address}\nwhy: ${why.slice(0, 160)}… Show all 211 characters`);
-    await question().getByText("Show all 211 characters").click();
-    expect(await call()).toBe(`documents delete_document\ndocument: ${address}\nwhy: Show less\n${why}`);
-    // The run stopped at the call: nothing ran, and the panel does not say that the agent works.
+    expect(await question().locator(".detail").textContent()).toBe(`Delete Keep me (${address}) for good`);
+    expect(await call()).toBe(`documents delete_document\ndocument: ${why.slice(0, 160)}… Show all ${why.length} characters`);
+    await question().getByText(`Show all ${why.length} characters`).click();
+    expect(await call()).toBe(`documents delete_document\ndocument: Show less\n${why}`);
     await expect.poll(() => page.locator("#agent-fab.busy").count()).toBe(0);
     expect(await has()).toBe(true);
+    await page.route(
+      "**/api/agent/deny**",
+      (route) => route.fulfill({ status: 409, json: { ok: false, reason: "Approval unavailable" } }),
+      { times: 1 }
+    );
+    await question().getByRole("button", { name: "Deny" }).click();
+    await expect.poll(() => question().innerText()).toContain("Approval unavailable");
+    // Chromium reports the intercepted refusal in its console.
+    const conflict = tab.errors.findIndex((e) => e.includes("status of 409 (Conflict)"));
+    if (conflict >= 0) tab.errors.splice(conflict, 1);
     await question().getByRole("button", { name: "Deny" }).click();
     await answered(page, "Left alone.");
     expect(await page.locator("#agent-log .msg-tool.error .detail").textContent()).toBe("Not approved.");

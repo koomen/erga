@@ -132,11 +132,77 @@ export const ADMIN_OPERATIONS: Operation[] = [
     },
   },
   {
+    ...ADMIN_TOOL_SPECS.test_connection,
+    run: async (_args, { dir, origin, platform }) => {
+      const entry = await dir.config.entry("agent_service_url", { fresh: true });
+      const url = String(entry.value);
+      if (!url) return { reachable: null, message: "No agent service address is set on /admin/agents." };
+      // Settings are writable by agents. The server only contacts origins specified by the deploy.
+      const oauth = platform?.oauth;
+      const listed = [...(oauth?.redirects ?? []), ...(oauth?.trustedRedirects ?? [])].some(
+        (uri) => URL.canParse(uri) && new URL(uri).origin === url
+      );
+      if (!entry.locked && url !== entry.default && !listed)
+        return {
+          reachable: null,
+          message: "This address was not configured by the deploy. Use Test the connection on /admin/agents to test it from your browser.",
+        };
+      const response = await fetch(url + "/me", {
+        headers: origin ? { Origin: origin } : {},
+        redirect: "manual",
+        signal: AbortSignal.timeout(5000),
+      }).catch(() => null);
+      if (!response) return { reachable: false, message: "No answer from the agent service." };
+      await response.body?.cancel();
+      const { status, headers } = response;
+      const allowsErga =
+        !!origin && headers.get("access-control-allow-origin") === origin && headers.get("access-control-allow-credentials") === "true";
+      const result =
+        status === 401
+          ? "The service requires sign-in."
+          : status === 200
+            ? "The service answered."
+            : "Unexpected HTTP status from the service.";
+      return {
+        reachable: true,
+        status,
+        allowsErga,
+        message: result + " This test sends no credentials. Check your sign-in on /admin/agents.",
+      };
+    },
+  },
+  {
     ...ADMIN_TOOL_SPECS.set_setting,
+    beforeAsk: async (args, { dir, who }) => {
+      const key = String(args.key);
+      let value = args.value;
+      if (args.reset === true) value = (await dir.config.entry(key)).default;
+      else if (value === undefined) throw new OperationError({ message: "Give a value or reset: true.", status: 400 });
+      try {
+        value = dir.config.parse(key, value);
+      } catch (e) {
+        if (!(e instanceof ConfigError) || typeof value !== "string") throw e;
+        try {
+          value = JSON.parse(value);
+        } catch {
+          throw e;
+        }
+        if (typeof value === "string") throw e;
+        value = dir.config.parse(key, value);
+      }
+      if (key === "agent_daily_tokens" && typeof value === "number") {
+        const used = await dir.activity.serverTokens(who.login);
+        if (used >= value) return { ...args, value, used };
+      }
+      return { ...args, value };
+    },
     asks: (args) =>
-      args.reset === true
+      (args.reset === true
         ? `Put the server's setting ${said(args.key)} back to its default${args.key == "public_sharing" ? LINKS_MAY_GO : ""}${proceeds(args)}`
-        : `Set the server's setting ${said(args.key)} to ${said(args.value)}${args.key == "public_sharing" && args.value === false ? LINKS_GO : ""}${proceeds(args)}`,
+        : `Set the server's setting ${said(args.key)} to ${said(args.value)}${args.key == "public_sharing" && args.value === false ? LINKS_GO : ""}${proceeds(args)}`) +
+      (typeof args.used === "number"
+        ? `. You've already used ${args.used.toLocaleString("en-US")} tokens on server keys today. Your agent will stop on those keys until midnight UTC.`
+        : ""),
     run: async (args, caller) => {
       const { dir, who, platform } = caller;
       const key = String(args.key ?? "");
@@ -283,6 +349,24 @@ export const ADMIN_OPERATIONS: Operation[] = [
   },
   {
     ...ADMIN_TOOL_SPECS.set_user,
+    beforeAsk: async (args, { dir }) => {
+      const { action, person } = args;
+      if (action !== "remove") need(args, "role", action);
+      if (action === "add") {
+        need(args, "provider", action);
+        need(args, "handle", action);
+        return args;
+      }
+      if (args.handle != null || (person != null && args.login != null))
+        throw new OperationError({ message: "Name just one login or waiting person.", status: 400 });
+      if (person == null) {
+        need(args, "login", action);
+        return args;
+      }
+      const invite = await dir.people.get(Number(person));
+      if (!invite) throw new OperationError({ message: "That invitation no longer waits. Read people again.", status: 404 });
+      return { ...args, handle: invite.handle };
+    },
     asks: (args) => {
       if (args.action == "add" && Array.isArray(args.handle))
         return `Add ${args.handle.length} users with the role ${said(args.role)}: ${args.handle.join(", ")}`;
@@ -334,6 +418,13 @@ export const ADMIN_OPERATIONS: Operation[] = [
   },
   {
     ...ADMIN_TOOL_SPECS.set_access,
+    beforeAsk: async (args) => {
+      const action = args.action;
+      if (action === "public" || action === "signed_out") need(args, "on", action);
+      if (action === "sign_in") need(args, "rule", action);
+      if (action === "group" && args.value) ruleValue(need(args, "kind", action), args.value);
+      return args;
+    },
     asks: (args) => {
       if (args.action == "public") return `Turn link sharing ${args.on ? "on" : "off"} for the whole server${args.on ? "" : LINKS_GO}`;
       if (args.action == "signed_out")

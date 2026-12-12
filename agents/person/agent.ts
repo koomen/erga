@@ -94,6 +94,7 @@ export function startAgent(opts: {
   used?: LoopHooks["used"];
   /** Why the agent can't take another turn on the server's keys now (the day's limit), or null. */
   limit?: LoopHooks["limit"];
+  refresh?: LoopHooks["refresh"];
 }): AgentSession {
   const { owner } = opts;
   const loop = startLoop({
@@ -102,7 +103,7 @@ export function startAgent(opts: {
     store: opts.store ?? null,
     meta: { login: owner, ...opts.meta },
     tag: "page",
-    hooks: { about, modelChanged: () => opts.modelChanged?.(), used: opts.used, limit: opts.limit },
+    hooks: { about, refresh: opts.refresh, modelChanged: () => opts.modelChanged?.(), used: opts.used, limit: opts.limit },
   });
   loop.start(opts.cfg, systemPrompt(owner, opts.admin, opts.feedback), opts.tools);
   return {

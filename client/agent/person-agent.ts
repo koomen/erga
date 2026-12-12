@@ -100,13 +100,16 @@ const talk = chat({
   imageAlt: "The screenshot the agent looked at",
   externalTip: "An agent you shared this page with, working as your agent",
   answer: async (id, approve, choice) => {
+    const refused = (reason: string) => {
+      const card = $("agent-log").querySelector(`.asking:has(button[data-call="${CSS.escape(id)}"])`);
+      if (!card) return;
+      for (const button of card.querySelectorAll<HTMLButtonElement>("button[data-answer]")) button.disabled = false;
+      card.querySelector(".msg-error")?.remove();
+      if (reason) card.append(Object.assign(document.createElement("div"), { className: "msg-error", role: "alert", textContent: reason }));
+    };
     if (service) {
-      // (A card's Connect opens its window in this press. "": the window closed with nothing done, and the button works again.)
       const err = await service.answer(id, approve);
-      if (err == null) return;
-      if (err) showHint(`Your answer didn't arrive: ${err}.`, true);
-      for (const b of $("agent-log").querySelectorAll<HTMLButtonElement>("button[data-answer]"))
-        if (b.dataset.call == id) b.disabled = false;
+      if (err != null) refused(err);
       return;
     }
     const r = await call(`/api/agent/${approve ? "approve" : "deny"}`, {
@@ -116,9 +119,7 @@ const talk = chat({
     }).catch(() => null);
     if (r?.ok) return;
     const a = (await r?.json().catch(() => null)) as { reason?: string } | null;
-    showHint(`Your answer didn't arrive: ${a?.reason ?? "the server didn't answer"}.`, true);
-    // The call may still wait: the buttons work again.
-    for (const b of $("agent-log").querySelectorAll<HTMLButtonElement>("button[data-answer]")) if (b.dataset.call == id) b.disabled = false;
+    refused(a?.reason ?? "The server didn't answer. Try again.");
   },
 });
 const log = talk.log;

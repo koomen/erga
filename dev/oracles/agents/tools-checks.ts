@@ -98,6 +98,41 @@ export async function checkAgentsToolsBoundaries(): Promise<void> {
   const adaOwner: Caller = { dir, who: { login: "ada", via: VIA.agent }, name: "ada", platform };
   const rootAdmin: Caller = { dir, who: { login: "root", admin: true, via: VIA.agent }, name: "root", platform };
 
+  // A card must validate the operation it authorizes, even when op is absent.
+  const panel = agentTools(await toolsFor(rootAdmin, true), rootAdmin);
+  const review = async (name: string, args: Record<string, unknown>) => panel.find((t) => t.name === name)!.asks!(args);
+  // Both set_user and set_access take action. Its literal value resolves the ambiguity.
+  check(
+    (await review("people", { action: "group" })) === "Take away the group whose members can sign in",
+    "infer the unique schema, not only the field names"
+  );
+  const stale = agentTools(await toolsFor(rootAdmin, true), () => boViewer).find((t) => t.name === "people")!;
+  const refused = await expectError(async () => stale.asks!({ op: "set_access", action: "public", on: true }), "stale admin tools");
+  check(refused instanceof Error && refused.message === "Only an admin can do that.", "no question for a caller without admin power");
+  const remove = { action: "remove", person: 17 };
+  const unavailable = await expectError(() => review("people", remove), "missing waiting invite");
+  check(unavailable instanceof OperationError && unavailable.status === 404, "infer remove and refuse an unknown invite");
+  const people = await review("people", { action: "add", provider: "google", role: "user", handle: ["ada@example.com", "bo@example.com"] });
+  check(
+    people === "Add 2 users with the role user: ada@example.com, bo@example.com",
+    "the inferred batch still asks for the exact count and role"
+  );
+  const bad = await expectError(() => review("settings", { op: "deploy" }), "deploy missing action");
+  check(bad instanceof OperationError && bad.message.includes("action"), "no card for a deploy without an action");
+  const blocked = await expectError(() => review("settings", { op: "deploy", action: "rollback" }), "blocked deploy");
+  check(blocked instanceof Error && /deployer/i.test(blocked.message), "blocked deploy remains visible and gives its reason");
+  check((await review("settings", { op: "test_connection" })) === null, "testing the service only reads");
+  await dir.activity.add("root", { "out:server": 125, "in:own": 200 });
+  const limit = (value: number) => review("settings", { key: "agent_daily_tokens", value });
+  check(
+    (await limit(125))?.includes("125 tokens") && !(await limit(126))?.includes("midnight"),
+    "limit at server use stops the agent, own use excluded"
+  );
+  const docs = agentTools(await toolsFor(adaOwner, true), adaOwner).find((t) => t.name === "documents")!;
+  check(
+    (await docs.asks!({ op: "delete_document", document: doc.id })) === "Delete Notes (/ada/notes) for good",
+    "delete names the accessible document"
+  );
   // Viewer CAN call non-mutating docTool (read) and receives `open` permission check;
   // passing non-string path=12345 with checks=true MUST NOT fail schema validation because docTool has loose:true!
   hostCalls.length = 0;
@@ -353,8 +388,8 @@ export async function checkAgentsToolsBoundaries(): Promise<void> {
   check(
     wrappedLabeled!.label === "Custom Label" &&
       wrappedPlain!.label === "plain_tool" &&
-      wrappedLabeled!.asks?.({ x: "42" }) === "Really run 42?" &&
-      wrappedPlain!.asks?.({}) === null,
+      (await wrappedLabeled!.asks?.({ x: "42" })) === "Really run 42?" &&
+      (await wrappedPlain!.asks?.({})) === null,
     "agentTools preserves explicit label, falls back to name, and forwards non-Kind asks (or strict null)"
   );
 

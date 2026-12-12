@@ -249,9 +249,9 @@ export class Users {
   }
 
   /** Whether `login` is an admin. */
-  async isAdmin(who: Actor | string): Promise<boolean> {
+  async isAdmin(who: Actor | string, opts?: { fresh?: boolean }): Promise<boolean> {
     const actor = typeof who == "string" ? { login: who } : who;
-    return (await this.get(actor.login))?.role == "admin";
+    return (await this.get(actor.login, opts))?.role == "admin";
   }
 
   /**

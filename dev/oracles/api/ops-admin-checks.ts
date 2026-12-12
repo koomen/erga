@@ -84,6 +84,15 @@ export async function runAdminSettingsDeepChecks(): Promise<void> {
     const adaWeb: Caller = { dir: s.dir, who: { login: "ada", admin: true }, name: "Ada", origin: ROOT, platform: s.platform };
     const adaMcp: Caller = { dir: s.dir, who: { login: "ada", admin: true, via: "mcp" }, name: "Ada", origin: ROOT, platform: s.platform };
 
+    // The role cached by one session can outlive a change made on another instance.
+    const other = new Directory(s.sql);
+    assert(await other.users.isAdmin("ada"), "prime the other instance's admin cache");
+    for (const role of ["user", "admin"] as const) {
+      await s.dir.users.setRole({ login: "tester", admin: true }, "ada", role);
+      assert((await other.users.isAdmin("ada", { fresh: true })) === (role === "admin"), "a fresh role check sees " + role);
+      assert((await other.users.isAdmin("ada")) === (role === "admin"), "the following tool check sees " + role);
+    }
+
     // Record config changes with and without via
     await runOperation(adminOp("set_setting"), { key: "feedback", value: false }, adaWeb);
     await runOperation(adminOp("set_setting"), { key: "feedback", value: true }, adaMcp);
@@ -240,6 +249,40 @@ export async function runAdminSettingsDeepChecks(): Promise<void> {
     assert(!("about" in noPlat), "about omitted without platform");
     const noPlatUser = noPlat.settings.find((x) => x.key === "usernames")!;
     assert(!("inEffect" in noPlatUser), "no inEffect without platform");
+
+    // Only a redirect on the exact service origin authorizes a server-side connection check.
+    const service = "https://agent.example.com";
+    await s.dir.config.set(adaWeb.who, "agent_service_url", service);
+    const net = globalThis.fetch;
+    const fetched: string[] = [];
+    try {
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        fetched.push(input instanceof Request ? input.url : String(input));
+        return new Response(null, { status: 401 });
+      }) as typeof fetch;
+      const test = async (redirects: string[], trustedRedirects: string[]) =>
+        (await runOperation(
+          adminOp("test_connection"),
+          {},
+          {
+            ...adaWeb,
+            platform: { ...s.platform, oauth: { redirects, trustedRedirects, privateHost: null } },
+          }
+        )) as { reachable: boolean | null };
+      const wrong = await test(
+        [service + ".other.example.com/callback"],
+        [service + ":8443/callback", "http://agent.example.com/callback"]
+      );
+      assert(wrong.reachable === null && fetched.length === 0, "unrelated redirects authorize no fetch");
+      for (const trusted of [false, true]) {
+        const urls = [service + "/callback"];
+        const ok = await test(trusted ? [] : urls, trusted ? urls : []);
+        assert(ok.reachable === true, "a redirect on the configured origin authorizes the check");
+      }
+      assert(fetched.join(",") === [service + "/me", service + "/me"].join(","), "only the service identity endpoint was tested");
+    } finally {
+      globalThis.fetch = net;
+    }
 
     // settings changes: 100 of them at most, whatever is asked.
     for (let i = 0; i < 100; i++) await runOperation(adminOp("set_setting"), { key: "feedback", value: i % 2 == 1 }, adaWeb);

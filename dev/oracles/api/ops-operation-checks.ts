@@ -5,6 +5,7 @@ import { ConfigError, CredentialError, LOCKED, NotAllowed, NotFound } from "../.
 import { AuthError } from "../../../server/identity/index.ts";
 import {
   actOf,
+  approvalDocument,
   callDocument,
   described,
   findDocument,
@@ -355,6 +356,11 @@ export async function runOperationCoreChecks(): Promise<void> {
     const rDel = await safe(() => findWithRole(bob, doc.id, "delete"));
     assert(!rDel.ok && rDel.status === 403 && rDel.message === "Only its owner can delete a document.", "delete refusal message");
     // Who may share comes with the role: a viewer does not.
+    const reviewDelete = await safe(() => approvalDocument(bob, doc.id, "delete_document"));
+    assert(
+      !reviewDelete.ok && reviewDelete.status === 403 && reviewDelete.message === rDel.message,
+      "a viewer cannot be asked to delete a document"
+    );
     const bobOpens = await findWithRole(bob, doc.id, "open");
     assert(bobOpens.role === "viewer" && bobOpens.shares === false, "a viewer's role comes with shares: false");
     const rCom = await safe(() => findWithRole(bob, doc.id, "comment"));

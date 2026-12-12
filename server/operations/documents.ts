@@ -84,7 +84,7 @@ export async function guideFor(caller: Caller): Promise<string> {
         : " They're an admin, but this token has no admin power: they sign in again and keep Admin power, or use Connect an agent on an admin page."
       : "",
     ' Name a document with "document": its address (/<owner>/<slug>), URL or id. Paths are relative to its folder; each .html file is a page, at its path without .html.',
-    ' Each tool takes "op", the operation it does (its first, when left out).',
+    ' Each tool takes "op", the operation it does (name it explicitly).',
     "\n\nA document's files are on the server: you have no copy on your disk, unless the Erga bridge on your machine named you its folder.",
     ' Change files with edit: exact oldText to newText, several in one call, in one file or (a glob path) in many. You need not read a file before you edit it; read and grep take a glob, for many files in one call. A page may have edits of its own (read op document_api: a deck\'s add_slide, say); use those for what they name. A file on your disk that isn\'t text (an image, a PDF): never as base64; make its document first, then write it (edit, op write) as {"blob": its sha-256, "size": its bytes}, and send its bytes where the answer says.',
     origin
@@ -317,6 +317,11 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
   },
   {
     ...DOCUMENT_TOOL_SPECS.share_document,
+    beforeAsk: async (args) => {
+      if (!resets(args) && (!shareLogin(args.login) !== !args.role || (args.add_user && !args.role)))
+        throw new OperationError({ message: "Give a login and its role (editor, viewer or none) together.", status: 400 });
+      return args;
+    },
     // Only a share with everyone or by the link, or letting someone sign in: a person is named, and sees it in their list.
     // Trap: the login is read as the share reads it (shareLogin): "@*", " /s" and "/S" are "*" and "/s" there too.
     // And the link and everyone are read before add_user, which lets neither sign in: the question names the share made.
@@ -446,6 +451,11 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
   },
   {
     ...DOCUMENT_TOOL_SPECS.revoke,
+    beforeAsk: async (args) => {
+      if ((args.token == null) === (args.api_key == null))
+        throw new OperationError({ message: "Give a token's id (token) or a provider (api_key): one of them.", status: 400 });
+      return args;
+    },
     asks: (args) => (args.api_key != null ? `Remove your ${said(args.api_key)} API key` : `Revoke the token ${said(args.token)}`),
     run: async (args, caller) => {
       const { dir, who } = caller;

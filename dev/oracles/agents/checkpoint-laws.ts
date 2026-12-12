@@ -17,7 +17,7 @@ import { toyRestoredLog } from "./toy.ts";
 
 // ================================================================ 1. Checkpoint Transcript Restoration (agents/checkpoint.ts)
 
-const ToolOutcomeSchema = Schema.Literals(["none", "ok", "fail"]);
+const ToolOutcomeSchema = Schema.Literals(["none", "begun", "ok", "fail"]);
 const RestoredItemSchema = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("user"), text: Schema.Literals(["hi", "fix"]) }),
   Schema.Struct({ kind: Schema.Literal("assistant"), text: Schema.Literals(["ans", "partial"]) }),
@@ -31,6 +31,7 @@ const RestoredItemSchema = Schema.Union([
 ]);
 
 const RestorePlanSchema = Schema.Struct({
+  pending: Schema.optionalKey(Schema.Literals(["exact", "other-tool", "other-args", "other-id", "pair"])),
   running: Schema.Boolean,
   queuedCount: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 2 })),
   stableOffset: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 4 })),
@@ -43,7 +44,8 @@ function toStoredChat(plan: RestorePlan): StoredChat {
   const calls: StoredChat["state"]["calls"] = {};
   const log: LogItem[] = plan.items.map((it) => {
     if (it.kind === "tool") {
-      if (it.result !== "none") {
+      if (it.result === "begun") calls[it.id] = {};
+      else if (it.result !== "none") {
         const res: ToolResultMessage = {
           role: "tool",
           content: [
@@ -75,7 +77,25 @@ function toStoredChat(plan: RestorePlan): StoredChat {
     content: [{ type: "text" as const, text: `q${i}` }],
   }));
   return {
-    messages: [],
+    messages: plan.pending
+      ? [
+          {
+            role: "assistant",
+            content: [
+              {
+                type: "tool-call",
+                id: plan.pending === "other-id" ? "c2" : "c1",
+                name: plan.pending === "other-tool" ? "other" : "read",
+                params: plan.pending === "other-args" ? { path: "other" } : {},
+                providerExecuted: false,
+              },
+              ...(plan.pending === "pair"
+                ? [{ type: "tool-call" as const, id: "c2", name: "read", params: {}, providerExecuted: false }]
+                : []),
+            ],
+          },
+        ]
+      : [],
     log,
     state: {
       running: plan.running,
@@ -98,7 +118,8 @@ function driveRestore(fn: (s: StoredChat) => Log, plan: RestorePlan, observe: (c
   if (stored.state.running && stored.log.some((it, i) => i >= stored.state.stable && (it.kind === "assistant" || it.kind === "thinking"))) {
     observe("reach", "trimmed-unstable");
   }
-  if (stored.log.some((it) => it.kind === "tool" && it.status === "asking")) observe("reach", "closed-asking");
+  if (stored.log.some((it) => it.kind === "tool" && it.status === "asking"))
+    observe("reach", res.items.some((it) => it.kind === "tool" && it.status === "asking") ? "pending-question" : "closed-asking");
   if (stored.log.some((it) => it.kind === "tool" && it.status === "running" && stored.state.calls[it.id]?.result)) {
     observe("reach", "settled-running-from-result");
   }
@@ -114,7 +135,7 @@ defineOracle<RestorePlan, RestorePlan, Log>({
   law: {
     id: "AGENTS-CKPT-01",
     statement:
-      "restoredLog drops only post-stable assistant/thinking items when running, closes asking tools as error with ASK_LOST, resolves running tools from saved call results (done/error) or marks them STOPPED_SHOWN, and sets busy iff running || queued.length > 0.",
+      "restoredLog drops only post-stable assistant/thinking items when running, restores only the exact first outstanding call in an idle checkpoint with no queued message and no start record, closes other questions with ASK_LOST, resolves running tools from saved call results (done/error) or marks them STOPPED_SHOWN, and sets busy iff running || queued.length > 0.",
     authority: "agents/checkpoint.ts (`restoredLog`)",
   },
   arbitrary: Arbitrary.schema(RestorePlanSchema),
@@ -140,6 +161,42 @@ defineOracle<RestorePlan, RestorePlan, Log>({
         }),
       },
       {
+        name: "only-matching-settled-card-waits",
+        enters: ["pending-question"],
+        build: () => ({
+          running: false,
+          queuedCount: 0,
+          stableOffset: 1,
+          pending: "exact",
+          items: [{ kind: "tool", id: "c1", status: "asking", result: "none" }],
+        }),
+      },
+      ...(["other-tool", "other-args", "other-id", "begun", "running", "queued", "second-of-two", "first-of-two"] as const).map(
+        (reason) => ({
+          name: "restart-card-" + reason,
+          enters: [reason === "first-of-two" ? "pending-question" : "closed-asking"],
+          build: (): RestorePlan => ({
+            running: reason === "running",
+            queuedCount: reason === "queued" ? 1 : 0,
+            stableOffset: 1,
+            pending:
+              reason === "second-of-two" || reason === "first-of-two"
+                ? "pair"
+                : reason === "other-id" || reason === "other-tool" || reason === "other-args"
+                  ? reason
+                  : "exact",
+            items: [
+              {
+                kind: "tool",
+                id: reason === "second-of-two" ? "c2" : "c1",
+                status: "asking",
+                result: reason === "begun" ? "begun" : "none",
+              },
+            ],
+          }),
+        })
+      ),
+      {
         name: "idle-with-queued-still-busy",
         enters: ["busy-from-queued"],
         build: () => ({
@@ -151,7 +208,14 @@ defineOracle<RestorePlan, RestorePlan, Log>({
       },
     ],
   },
-  states: ["trimmed-unstable", "closed-asking", "settled-running-from-result", "stopped-running-without-result", "busy-from-queued"],
+  states: [
+    "pending-question",
+    "trimmed-unstable",
+    "closed-asking",
+    "settled-running-from-result",
+    "stopped-running-without-result",
+    "busy-from-queued",
+  ],
   model: (plan) => toyRestoredLog(toStoredChat(plan)),
   targets: [
     { name: "real", kind: "real", drive: (p, obs) => driveRestore(realRestoredLog, p, obs) },

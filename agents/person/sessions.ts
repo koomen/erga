@@ -1,11 +1,7 @@
-// Each person's agent, kept in their own object (PersonAgent, named by their login): its threads, and the event
-// streams their pages listen on. A thread is a session with a conversation of its own: one for each document (the
-// pages of that document show it), and one for the rest of Erga (the list, settings, admin pages). Threads
-// run apart: a turn goes on in its thread when the person opens another page, and its answer lands there. The panel
-// is client/agent/person-agent.ts, on every page.
-//
-// A local bridge (/api/agent/bridge) shows in the same pane, each session in a thread of its own (bridge.ts).
+// One object per person. Each document has a thread, and the rest of Erga shares one.
+// A turn runs on when its tab closes. Local bridges use their own threads.
 
+import { systemPrompt } from "./prompt.ts";
 import { startAgent, type AgentSession } from "./agent.ts";
 import {
   activeBridge,
@@ -189,10 +185,11 @@ export class PersonAgents {
       page: null,
     };
     const touched = new Map<string, DocRoute>();
-    const admin = await this.platform.directory.users.isAdmin(login);
-    const as = (): Caller => ({
+    const role = () => this.platform.directory.users.isAdmin(login, { fresh: true });
+    let admin = await role();
+    const as = (isAdmin = admin): Caller => ({
       dir: this.platform.directory,
-      who: { login, ...(admin ? { admin: true } : {}), via: VIA.agent },
+      who: { login, ...(isAdmin ? { admin: true } : {}), via: VIA.agent },
       name: state.name,
       origin: state.origin,
       ...(doc ? { here: doc } : {}),
@@ -206,12 +203,27 @@ export class PersonAgents {
       if (running) this.deps.watch?.();
     });
     const tools = await toolsFor(as(), true);
+    // Another request may have opened this thread while its tools loaded.
+    const live = this.agents.get(scope);
+    if (live) return live;
     const agent = startAgent({
       cfg,
       owner: login,
       admin,
       feedback: tools.some((t) => opsOf(t).includes("send_feedback")),
       tools: agentTools(tools, as),
+      refresh: async (side) => {
+        const next = await role();
+        if (next === admin) return;
+        const current = await toolsFor(as(next), true);
+        admin = next;
+        side.tools = agentTools(current, as);
+        side.systemPrompt = systemPrompt(
+          login,
+          admin,
+          current.some((t) => opsOf(t).includes("send_feedback"))
+        );
+      },
       store,
       stored: this.chats.load(scope),
       meta: { origin, name: state.name },
@@ -731,7 +743,15 @@ export class PersonAgents {
     }
     const disc = disconnectedBridge(bState, doc);
     if (disc) return { ok: false, reason: `${disc.label} is disconnected` };
-    const s = this.agents.get(scope);
+    let s = this.agents.get(scope);
+    if (!s && op != "reset") {
+      const meta = this.chats.load(scope)?.state.meta;
+      if (meta?.origin) {
+        const opened = await this.session(login, doc, meta.origin, meta.name);
+        if (typeof opened == "string") return { ok: false, reason: opened };
+        s = opened;
+      }
+    }
     if (!s) {
       if (op == "reset") await this.clearConversation(login, doc);
       return { ok: op == "reset", reason: "the agent hasn't started" };

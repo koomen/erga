@@ -8,7 +8,7 @@
 
 import { Redacted, Schema } from "effect";
 import { ChatTables, tableStore } from "../../../agents/chat-store.ts";
-import { type ChatStore, CUT, type StoredChat } from "../../../agents/checkpoint.ts";
+import { type ChatStore, CUT, type StoredChat, STOPPED } from "../../../agents/checkpoint.ts";
 import { type AgentConfig, MODELS, type ModelChoice, TRIES } from "../../../agents/models.ts";
 import { type AgentTool, argumentsSchema, MAX_STEPS, resultText, startLoop } from "../../../agents/run.ts";
 import type { LogEvent } from "../../../contracts/http/agent-log.ts";
@@ -69,18 +69,103 @@ async function withFetchStub<T>(stub: typeof fetch, fn: () => Promise<T>): Promi
   }
 }
 
-export type SseHelper = (opts: {
+export function anthropicSse(opts: {
   text?: string;
   thinking?: string;
-  tools?: { id: string; name: string; input: Record<string, unknown> }[];
+  tools?: { id: string; name: string; input: Record<string, unknown> | string }[];
   stopReason?: string;
   error?: { type: string; message: string };
   dropBeforeFinish?: boolean;
   inputTokens?: number;
   outputTokens?: number;
-}) => string;
+}): string {
+  const chunks: string[] = [];
+  chunks.push(
+    `event: message_start\ndata: ${JSON.stringify({
+      type: "message_start",
+      message: {
+        id: "msg_1",
+        type: "message",
+        role: "assistant",
+        model: "claude-sonnet-5",
+        content: [],
+        stop_reason: null,
+        stop_sequence: null,
+        usage: { input_tokens: opts.inputTokens ?? 12, output_tokens: 1 },
+      },
+    })}\n\n`
+  );
+  let idx = 0;
+  if (opts.thinking) {
+    chunks.push(
+      `event: content_block_start\ndata: ${JSON.stringify({
+        type: "content_block_start",
+        index: idx,
+        content_block: { type: "thinking", thinking: "", signature: "sig1" },
+      })}\n\n`,
+      `event: content_block_delta\ndata: ${JSON.stringify({
+        type: "content_block_delta",
+        index: idx,
+        delta: { type: "thinking_delta", thinking: opts.thinking },
+      })}\n\n`,
+      `event: content_block_delta\ndata: ${JSON.stringify({
+        type: "content_block_delta",
+        index: idx,
+        delta: { type: "signature_delta", signature: "sig1" },
+      })}\n\n`,
+      `event: content_block_stop\ndata: ${JSON.stringify({ type: "content_block_stop", index: idx })}\n\n`
+    );
+    idx++;
+  }
+  if (opts.text) {
+    chunks.push(
+      `event: content_block_start\ndata: ${JSON.stringify({
+        type: "content_block_start",
+        index: idx,
+        content_block: { type: "text", text: "" },
+      })}\n\n`,
+      `event: content_block_delta\ndata: ${JSON.stringify({
+        type: "content_block_delta",
+        index: idx,
+        delta: { type: "text_delta", text: opts.text },
+      })}\n\n`,
+      `event: content_block_stop\ndata: ${JSON.stringify({ type: "content_block_stop", index: idx })}\n\n`
+    );
+    idx++;
+  }
+  for (const tc of opts.tools ?? []) {
+    chunks.push(
+      `event: content_block_start\ndata: ${JSON.stringify({
+        type: "content_block_start",
+        index: idx,
+        content_block: { type: "tool_use", id: tc.id, name: tc.name, input: {} },
+      })}\n\n`,
+      `event: content_block_delta\ndata: ${JSON.stringify({
+        type: "content_block_delta",
+        index: idx,
+        delta: { type: "input_json_delta", partial_json: typeof tc.input === "string" ? tc.input : JSON.stringify(tc.input) },
+      })}\n\n`,
+      `event: content_block_stop\ndata: ${JSON.stringify({ type: "content_block_stop", index: idx })}\n\n`
+    );
+    idx++;
+  }
+  if (opts.error) {
+    chunks.push(`event: error\ndata: ${JSON.stringify({ type: "error", request_id: "req_1", error: opts.error })}\n\n`);
+    return chunks.join("");
+  }
+  if (opts.dropBeforeFinish) return chunks.join("");
+  chunks.push(
+    `event: message_delta\ndata: ${JSON.stringify({
+      type: "message_delta",
+      delta: { stop_reason: opts.stopReason ?? (opts.tools?.length ? "tool_use" : "end_turn"), stop_sequence: null },
+      usage: { output_tokens: opts.outputTokens ?? 7 },
+    })}\n\n`,
+    `event: message_stop\ndata: ${JSON.stringify({ type: "message_stop" })}\n\n`
+  );
+  return chunks.join("");
+}
 
-export async function runAgentRunDeepChecks(anthropicSse: SseHelper): Promise<void> {
+export async function runAgentRunDeepChecks(): Promise<void> {
   const scriptCfg: AgentConfig = { own: {}, server: {}, mode: "server", off: [], model: "script", effort: "medium" };
   const cfgBoth: AgentConfig = {
     own: {},
@@ -980,5 +1065,84 @@ export async function runAgentRunDeepChecks(anthropicSse: SseHelper): Promise<vo
         `steered during asking onExit denies sa1/sa2 distinctly: ${JSON.stringify({ saErr1, saErr2 })}`
       );
     }
+  );
+}
+
+/** Execute accepts either op. Only review, the stored question and fresh access constrain it. */
+export async function runApprovalChecks(cfg: AgentConfig): Promise<void> {
+  const executed: unknown[] = [];
+  const tool: AgentTool = {
+    name: "people",
+    description: "Change access",
+    parameters: Schema.Struct({ op: Schema.String, person: Schema.Number }),
+    inferOp: () => "remove",
+    asks: async (args) => {
+      if (args.person === 1) throw new Error("Invite no longer exists");
+      return "Remove the waiting invitation?";
+    },
+    execute: async (_id, args) => {
+      executed.push(args.op);
+      return { content: [{ type: "text", text: "done" }] };
+    },
+  };
+  const store = tableStore(new ChatTables(objectSql()), "you:ada");
+  const start = (stored: StoredChat | null, refresh = async () => {}) => {
+    const loop = startLoop({ cfg, stored, store: stored ? null : store, meta: {}, tag: "page", hooks: { about: () => null, refresh } });
+    loop.start(cfg, "sys", [stored ? { ...tool, inferOp: () => "promote" } : tool]);
+    return loop;
+  };
+  const loop = start(null);
+  const idle = waitIdle(loop, "failed review then a valid question");
+  loop.prompt('@script [{"tool":"people","args":{"person":1}},{"tool":"people","args":{"person":2}},{"text":"done"}]', null, []);
+  await idle;
+  assert(!executed.length, "a failed review must never fall through to execute");
+  assert(
+    loop.messages.some(
+      (m) =>
+        m.role === "tool" &&
+        m.content.some((c) => c.type === "tool-result" && c.isFailure && String(c.result).includes("Invite no longer exists"))
+    ),
+    "review refusal reaches the model"
+  );
+  const pending = await store.load();
+  const card = pending?.log.at(-1);
+  assert(
+    pending && card?.kind === "tool" && card.status === "asking" && card.name === "remove",
+    "valid call asks for the inferred operation"
+  );
+  assert(card.call?.args.person === 2 && !("op" in card.call.args), "card keeps the original arguments for matching on restart");
+
+  const begun = structuredClone(pending);
+  begun.state.calls[card.id] = {};
+  const interrupted = start(begun);
+  await interrupted.resume();
+  assert(!interrupted.answer(card.id, true) && !executed.length, "a call with a start record cannot be approved a second time");
+  assert(
+    interrupted.messages.some(
+      (m) => m.role === "tool" && m.content.some((c) => c.type === "tool-result" && c.id === card.id && c.isFailure && c.result === STOPPED)
+    ),
+    "an interrupted call receives the stopped result"
+  );
+
+  const denied = start(structuredClone(pending), async () => {
+    throw new Error("role lookup failed");
+  });
+  await denied.resume();
+  const refused = waitIdle(denied, "access check failed after approval");
+  assert(denied.answer(card.id, true), "a restored question can be answered");
+  await refused;
+  assert(
+    !executed.length && denied.log.items.some((i) => i.kind === "error" && i.text.includes("check your current access")),
+    "a role lookup failure stops even an approved call"
+  );
+
+  const resumed = start(structuredClone(pending));
+  await resumed.resume();
+  const finished = waitIdle(resumed, "restart with changed tools");
+  assert(resumed.answer(card.id, true), "the exact pending question is restored");
+  await finished;
+  assert(
+    JSON.stringify(executed) === '["remove"]',
+    "run the single approved operation even if the current tools would infer a different one"
   );
 }

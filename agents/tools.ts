@@ -19,6 +19,7 @@ import { argumentsSchema, type AgentTool, type ToolOutput } from "./run.ts";
 import * as Schema from "effect/Schema";
 import {
   type Caller,
+  approvalDocument,
   findDocument,
   isSharedDocument,
   offered,
@@ -183,7 +184,14 @@ function kindOf(k: ToolKind, members: Tool[], open: boolean): Kind {
     parameters: Schema.Struct(fields),
     ops,
     pick: ({ op, ...args }) => {
-      const tool = members.find((t) => t.name == (op ?? ops[0]));
+      // Infer only when one schema accepts all the fields. Never override an explicit op.
+      if (op === undefined && Object.keys(args).length) {
+        const fits = members.filter(
+          (t) => Object.keys(args).every((key) => Object.hasOwn(fieldsOf(t), key)) && Schema.is(t.parameters)(args)
+        );
+        if (fits.length === 1) return { tool: fits[0], args };
+      }
+      const tool = members.find((t) => t.name === (op === undefined ? ops[0] : op));
       if (!tool) throw new OperationError({ message: `${k.name} has no op "${op}": its ops are ${ops.join(", ")}.`, status: 400 });
       return { tool, args };
     },
@@ -203,7 +211,8 @@ export const allTools = (): Tool[] => [...kindsOf([...OPERATIONS, ...documentToo
  */
 export async function toolsFor(caller: Caller, open = false): Promise<Tool[]> {
   const ops: Tool[] = [];
-  for (const op of OPERATIONS) if (await offered(op, caller)) ops.push(op);
+  // A blocked admin operation stays discoverable. Its refusal explains how to unblock it.
+  for (const op of OPERATIONS) if (await offered(op.admin ? { admin: true, wide: op.wide } : op, caller)) ops.push(op);
   return kindsOf([...ops, ...(open ? documentToolsHere() : documentTools())], open);
 }
 
@@ -213,6 +222,10 @@ export async function toolsFor(caller: Caller, open = false): Promise<Tool[]> {
  */
 async function checked(tool: Tool, args: Record<string, unknown>, caller: Caller | null, kind?: string): Promise<Record<string, unknown>> {
   if (caller ? !(await offered(tool, caller)) : tool.admin) return args;
+  return validate(tool, args, kind);
+}
+
+function validate(tool: Tool, args: Record<string, unknown>, kind?: string) {
   const schema = jsonSchemaOf(tool);
   const known = Object.keys(schema.properties ?? {});
   args = withPagePath(args, known);
@@ -321,14 +334,21 @@ export function agentTools(tools: Tool[], caller: Caller | (() => Caller) | null
     activity: t.activity,
     description: t.description,
     parameters: t.parameters,
-    asks: (params) => {
-      // A kind asks what the op it picks asks; a bad op fails when the call runs.
-      try {
-        const { tool, args } = isKind(t) ? t.pick(params) : { tool: t, args: params };
-        return tool.asks?.(args) ?? null;
-      } catch {
-        return null;
-      }
+    inferOp: isKind(t) ? (params) => t.pick(params).tool.name : undefined,
+    asks: async (params) => {
+      const { tool, args } = isKind(t) ? t.pick(params) : { tool: t, args: params };
+      if (!tool.asks) return null;
+      const as = typeof caller === "function" ? caller() : caller;
+      if (!as) return tool.asks(args);
+      if (tool.admin && !(await as.dir.users.actsAsAdmin(as.who))) throw new Error("Only an admin can do that.");
+      // Check the selected operation, not the union of its siblings' optional fields.
+      const input = validate(tool, args, isKind(t) ? t.name : undefined);
+      const off = await tool.off?.(as);
+      if (off) throw new Error(off);
+      const display = tool.beforeAsk ? await tool.beforeAsk(input, as) : input;
+      if ("document" in fieldsOf(tool) && tool.asks(display) != null)
+        return tool.asks({ ...display, document: await approvalDocument(as, display.document, tool.name) });
+      return tool.asks(display);
     },
     execute: async (_id, params) => {
       await guard?.();

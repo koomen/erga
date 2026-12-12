@@ -119,7 +119,7 @@ defineOracle<GatingPlan, GatingPlan, GatingObs>({
   law: {
     id: "AGENTS-TOOLS-GATE-01",
     statement:
-      "toolsFor exposes only operations offered to the caller (admin ops only when acting as admin, no wide ops for document tokens, no off ops), excludes write/diff_versions from document tools, requires document iff !open, and advertises exact op enums in JSON Schema.",
+      "toolsFor exposes only operations offered to the caller (admin ops only when acting as admin, no wide ops for document tokens, blocked admin ops stay visible), excludes write/diff_versions from document tools, requires document iff !open, and advertises exact op enums in JSON Schema.",
     authority: "agents/tools.ts and AGENTS.md Rule 1",
   },
   arbitrary: Arbitrary.schema(GatingPlanSchema),
@@ -609,7 +609,7 @@ async function runRealDispatch(scenario: DispatchScenario, observe: (checkpoint:
     case "agent-tools-asks-and-guard": {
       const docsKind = (await toolsFor(rootCaller, true)).find((t) => t.name === "documents")!;
       let guardRan = false;
-      const wrapped = agentTools([docsKind], scenario.callerAsFn ? () => rootCaller : rootCaller, async () => {
+      const wrapped = agentTools([docsKind], scenario.callerAsFn ? () => adaCaller : adaCaller, async () => {
         guardRan = true;
         if (scenario.guardFails) throw new Error("guard refused");
       })[0]!;
@@ -624,7 +624,10 @@ async function runRealDispatch(scenario: DispatchScenario, observe: (checkpoint:
                 ? { op: "share_document", document: "/ada/plan", login: "kit@example.net", role: "viewer", add_user: true }
                 : { op: "no_such_op" };
 
-      const asksText = wrapped.asks?.(params) ?? null;
+      const asksText =
+        (await Promise.resolve()
+          .then(() => wrapped.asks?.(params))
+          .catch(() => null)) ?? null;
       let execResult: "ok" | "guard-error" | "op-error" = "ok";
       let hasContent = false;
       try {
@@ -822,7 +825,7 @@ defineOracle<DispatchScenario, DispatchScenario, unknown>({
   law: {
     id: "AGENTS-TOOLS-DISPATCH-01",
     statement:
-      "runTool and agentTools enforce authorization (403) before argument validation (400), resolve kind ops with first-op default, split document file paths (including /_home, URLs, and 400 on malformed % escapes), route /erga/shared read-only, enforce checks & NOBODY, delegate asks & guard, and normalize toolResult.",
+      "runTool and agentTools enforce authorization (403) before argument validation (400), resolve kind ops with unique schema or first-op default, split document file paths (including /_home, URLs, and 400 on malformed % escapes), route /erga/shared read-only, enforce checks & NOBODY, delegate asks & guard, and normalize toolResult.",
     authority: "agents/tools.ts and tests/unit/agents/agent-tools.test.ts",
   },
   arbitrary: Arbitrary.schema(DispatchScenarioSchema),

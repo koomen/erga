@@ -60,7 +60,7 @@ async function world(o: { deployer?: boolean } = {}) {
   return { s, sql, page };
 }
 
-test("a server with no deployer: the page and the read say that its deploys come from a machine, and nobody has the ask", async () => {
+test("a server with no deployer: the page and the read say that its deploys come from a machine, and the listed operation explains why it refuses", async () => {
   const { s, sql, page } = await world({ deployer: false });
   const none = "No cloud deployer for localhost. Deploy from a machine with bun erga deploy localhost.";
   // A deploy from a machine is in the instance's job log: the page shows it, with no commit, no button and no switch.
@@ -91,7 +91,7 @@ test("a server with no deployer: the page and the read say that its deploys come
   expect((await runTool(s, "deploys")).result.autoDeploy).toBe(`Auto-deploy ran from a machine just now; current status unknown. ${how}`);
   // An admin's agent has the read, and not the ask.
   const ops = (await toolsFor({ dir: s.dir, who: { login: "tester", admin: true } })).flatMap(opsOf);
-  expect([ops.includes("deploys"), ops.includes("deploy")]).toEqual([true, false]);
+  expect([ops.includes("deploys"), ops.includes("deploy")]).toEqual([true, true]);
   // A look that is old is no deployer: the page and the operations say the same again.
   await run(writeLook(sql, { head: sha(4), error: null, commits: COMMITS }));
   expect((await runTool(s, "deploys")).result.deployer).toMatchObject({ head: sha(4) });

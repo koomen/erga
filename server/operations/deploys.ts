@@ -3,7 +3,7 @@
 // or off. The server deploys nothing itself. A deployer in the instance's own cloud account does (deploy/deployer/),
 // and it has no address: an ask goes into the instance's database (server/directory/deploys.ts), and the deployer
 // starts it at its next look, within a minute. An instance with no deployer deploys from a machine (`bun erga
-// deploy`): then nobody has the ask, and the read says so. A deployer that can't deploy now (it holds no token, or it
+// deploy`): then the ask refuses, and the read says why. A deployer that can't deploy now (it holds no token, or it
 // does not look) takes no ask either: the operation refuses as the page's controls are off, with the same words
 // (shared/deployer.ts).
 
@@ -104,6 +104,13 @@ export const DEPLOY_OPERATIONS: Operation[] = [
               .at,
             hostOf(caller)
           ),
+    beforeAsk: async (args, caller) => {
+      if (args.action === "auto" && !args.mode)
+        throw new OperationError({ message: "auto needs mode: off, releases or commits.", status: 400 });
+      const why = blocked((await deployerNow(caller.platform, true)).at, hostOf(caller));
+      if (why) throw new OperationError({ message: why, status: 409 });
+      return args;
+    },
     asks: (args) =>
       args.action == "auto"
         ? args.mode == "off"

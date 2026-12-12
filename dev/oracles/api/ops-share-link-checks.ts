@@ -3,7 +3,7 @@
 // The link shows a document to whoever opens it, so each answer that has it, and each person it opens for, is checked.
 
 import { Directory } from "../../../server/directory/directory.ts";
-import { OPERATIONS, runOperation, type Caller } from "../../../server/operations/index.ts";
+import { approvalDocument, OperationError, OPERATIONS, runOperation, type Caller } from "../../../server/operations/index.ts";
 import { VIA } from "../../../shared/attribution.ts";
 import { SSO } from "../../../shared/sign-in.ts";
 import { memory } from "../../../tests/helpers/memory-sql.ts";
@@ -54,6 +54,11 @@ export async function runShareLinkChecks(): Promise<void> {
       ).shareLinks;
     assert((await links()) == 1, "an admin reads how many share links there are");
 
+    // Preparing a question cannot give the caller the access conferred by opening a link.
+    const before = await s.dir.links.holders(doc.id);
+    const review = await approvalDocument({ dir: s.dir, who: { login: "cy" }, origin: ROOT }, first, "share_document").catch((e) => e);
+    assert(review instanceof OperationError && review.status === 400, "ask for a document reference instead of following a link");
+    same(await s.dir.links.holders(doc.id), before, "review acquires no link");
     // 2. No agent's answer has it: the owner's own agent, with the same origin, reads the permission and no token.
     const agent: Caller = { dir: s.dir, who: { login: "ada", via: VIA.agent }, origin: ROOT, platform: s.platform };
     const token = first.slice(first.indexOf("#") + 1);

@@ -1,6 +1,6 @@
 // Dual-target behavioral oracles for System 6 (The Agents): turn lifecycle & client send gate.
 import { Arbitrary, Schema } from "effect";
-import { IDLE, next as realTurnNext, type Turn, type TurnEffect, type TurnEvent } from "../../../agents/turn.ts";
+import { IDLE, isApproved, next as realTurnNext, type Turn, type TurnEffect, type TurnEvent } from "../../../agents/turn.ts";
 import { canSend as realCanSend, type SendFacts, type SendPath } from "../../../client/agent/send-gate.ts";
 import { defineOracle, differs, pass, type Verdict, violation } from "../index.ts";
 import { TOY_IDLE, toyCanSend, toyTurnNext } from "./toy.ts";
@@ -13,6 +13,7 @@ const TurnEventSchema = Schema.Union([
   Schema.Struct({ e: Schema.Literal("prompt") }),
   Schema.Struct({ e: Schema.Literal("reset") }),
   Schema.Struct({ e: Schema.Literal("resume") }),
+  Schema.Struct({ e: Schema.Literal("restoreQuestion"), id: CallId }),
   Schema.Struct({ e: Schema.Literal("resumed"), going: Schema.Boolean, steered: Schema.Boolean }),
   Schema.Struct({ e: Schema.Literal("approve"), id: CallId }),
   Schema.Struct({ e: Schema.Literal("deny"), id: CallId }),
@@ -144,6 +145,9 @@ defineOracle<readonly RawTurnEvent[], readonly RawTurnEvent[], readonly TurnStep
         name: "resuming-steer-and-double-reset",
         enters: ["resuming", "resuming-reset", "resuming-reset-idempotent", "running", "idle"],
         build: () => [
+          { e: "restoreQuestion", id: "c1" },
+          { e: "approve", id: "c2" },
+          { e: "reset" },
           { e: "resume" },
           { e: "prompt" },
           { e: "resumed", going: false, steered: true },
@@ -211,6 +215,18 @@ defineOracle<readonly RawTurnEvent[], readonly RawTurnEvent[], readonly TurnStep
     for (let i = 0; i < steps.length; i++) {
       const act = steps[i]!;
       const exp = expected[i]!;
+
+      for (const id of ["c1", "c2"]) {
+        const allowed = exp.after.at === "running" && exp.after.approved === id;
+        const mismatch = differs(
+          "AGENTS-TURN-01",
+          `step[${i}].approval.${id}`,
+          isApproved(act.after, id),
+          allowed,
+          "approval is for one call only"
+        );
+        if (mismatch) return mismatch;
+      }
 
       // Universal structural effect laws
       if (act.effects.includes("clear") && act.after.at !== "idle") {

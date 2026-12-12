@@ -28,6 +28,7 @@ export function toyTurnNext(t: Turn, ev: TurnEvent): [Turn, TurnEffect[]] {
     case "idle":
       if (ev.e === "prompt") return [TOY_RUNNING, ["steer", "start"]];
       if (ev.e === "reset") return [TOY_IDLE, ["clear"]];
+      if (ev.e === "restoreQuestion") return [{ at: "asking", id: ev.id }, []];
       if (ev.e === "resume") return [{ at: "resuming", reset: false }, []];
       return [t, []];
     case "running":
@@ -100,7 +101,7 @@ export function toyOffered(op: ToyOpSpec, actor: ToyActor): boolean {
   if (actor.nullCaller) return !op.admin;
   if (op.wide && actor.onlyDoc != null) return false;
   if (op.admin && !(actor.isAdmin && actor.hasAdminPower)) return false;
-  return !op.off;
+  return !!op.admin || !op.off;
 }
 
 export function toyToolsFor(
@@ -514,7 +515,22 @@ export function toyRestoredLog(stored: StoredChat): Log {
   const items = stored.log
     .filter((item, i) => !(state.running && i >= state.stable && (item.kind === "assistant" || item.kind === "thinking")))
     .map((item): LogItem => {
-      if (item.kind === "tool" && item.status === "asking") return { ...item, call: undefined, status: "error", detail: TOY_ASK_LOST };
+      if (item.kind === "tool" && item.status === "asking") {
+        const assistant = stored.messages.at(-1);
+        const part = assistant?.role === "assistant" && typeof assistant.content !== "string" ? assistant.content[0] : null;
+        if (
+          !state.running &&
+          !state.queued.length &&
+          item === stored.log.at(-1) &&
+          !state.calls[item.id] &&
+          part?.type === "tool-call" &&
+          item.id === part.id &&
+          item.call?.tool === part.name &&
+          JSON.stringify(item.call.args) === JSON.stringify(part.params)
+        )
+          return item;
+        return { ...item, call: undefined, status: "error", detail: TOY_ASK_LOST };
+      }
       if (item.kind !== "tool" || item.status !== "running") return item;
       const result = state.calls[item.id]?.result;
       if (result) return { ...item, status: result.content.some((p) => p.type === "tool-result" && p.isFailure) ? "error" : "done" };

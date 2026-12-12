@@ -32,12 +32,13 @@ import {
   STOPPED,
   STOPPED_SHOWN,
   restoredLog,
+  openCalls,
   type ChatMessage,
   type ChatStore,
   type StoredChat,
   type ToolResultMessage,
 } from "./checkpoint";
-import { IDLE, next, type Turn, type TurnEffect, type TurnEvent } from "./turn";
+import { IDLE, isApproved, next, type Turn, type TurnEffect, type TurnEvent } from "./turn";
 import {
   cutShort,
   fit,
@@ -77,12 +78,16 @@ export interface AgentTool {
    * for a call that runs at once. The run stops at such a call until the person answers (agents/turn.ts, asking). The
    * panel's card shows these words and, under them, the call itself (contracts/http/agent-log.ts, asked).
    */
-  asks?(params: Record<string, unknown>): string | null;
+  asks?(params: Record<string, unknown>): string | null | Promise<string | null>;
+  /** Resolve an omitted op before decoding can remove fields. */
+  inferOp?(params: Record<string, unknown>): string;
   /** Runs with its arguments decoded; throws (an Error whose message the model reads) when it fails. */
   execute(id: string, params: Record<string, unknown>): Promise<ToolOutput>;
 }
 
 export interface LoopHooks {
+  /** Refresh the prompt and tools together before a turn or a resumed call. */
+  refresh?(side: ModelSide): Promise<void>;
   /** What a tool call is about, for the panel: a path, a setting's key, a login. */
   about(name: string, args: unknown): string | null;
   /** A tool call started (`about` its path) or ended. */
@@ -289,6 +294,8 @@ export function startLoop(opts: LoopOptions): AgentLoop {
   const listeners = new Set<(ev: LogEvent) => void>();
   // A tool's end carries no args; keep each call's path and name from its start.
   const paths = new Map<string, { path: string | null; name: string }>();
+  const waiting = log.items.at(-1);
+  if (waiting?.kind === "tool" && waiting.status === "asking") paths.set(waiting.id, { name: waiting.name, path: waiting.path });
   const emit = (ev: LogEvent) => {
     if (ev.t == "tool") {
       if (ev.status == "running" || ev.status == "asking") paths.set(ev.id, { path: ev.path, name: ev.name });
@@ -321,13 +328,8 @@ export function startLoop(opts: LoopOptions): AgentLoop {
     hooks.toolStarted?.(name, path);
     emit({ t: "tool", id, name, path, status: "running" });
   };
-  /** What the person must approve before `call` runs, or null: its tool's `asks`, unless they approved it. */
   const argsOf = (call: { params: unknown }) =>
     call.params && typeof call.params == "object" ? (call.params as Record<string, unknown>) : {};
-  const question = (call: { id: string; name: string; params: unknown }): string | null => {
-    if (now.at == "running" && now.approved == call.id) return null;
-    return side?.tools.find((t) => t.name == call.name)?.asks?.(argsOf(call)) ?? null;
-  };
   const toolEnded = (id: string, name: string, out: ToolOutput, isError: boolean) => {
     emit({
       t: "tool",
@@ -344,12 +346,13 @@ export function startLoop(opts: LoopOptions): AgentLoop {
    * Runs one tool call: marked as begun first, its arguments checked against its schema, its result kept. A new
    * conversation never cuts it: what it changes lands before the run ends.
    */
-  const runCall = (call: { id: string; name: string; params: unknown }) =>
+  const runCall = (call: { id: string; name: string; params: unknown }, refusal?: string) =>
     Effect.gen(function* () {
       toolStarted(call.id, call.name, call.params);
       const tool = side?.tools.find((t) => t.name == call.name);
       yield* Effect.promise(() => checkpoints.beforeToolCall(call.id));
       const outcome = yield* Effect.gen(function* () {
+        if (refusal !== undefined) return yield* Effect.fail(refusal);
         if (!tool) return yield* Effect.fail(`Tool ${call.name} not found`);
         const params = yield* Schema.decodeUnknownEffect(tool.parameters as Schema.Codec<unknown>)(call.params, { errors: "all" }).pipe(
           Effect.mapError((e) => `Validation failed for tool "${call.name}":\n${e.message}`)
@@ -369,20 +372,6 @@ export function startLoop(opts: LoopOptions): AgentLoop {
       hooks.toolEnded?.();
       toolEnded(call.id, call.name, out, isError);
     }).pipe(Effect.withSpan("Agent.tool"), Effect.uninterruptible);
-
-  /** The calls of the last turn that have no result yet. */
-  const open = () => {
-    let at = messages.length - 1;
-    while (at >= 0 && messages[at].role != "assistant") at--;
-    if (at < 0) return [];
-    const done = new Set(
-      messages.slice(at + 1).flatMap((m) => (m.role == "tool" ? m.content.flatMap((p) => (p.type == "tool-result" ? [p.id] : [])) : []))
-    );
-    const calls = (messages[at] as Prompt.AssistantMessageEncoded).content;
-    return (typeof calls == "string" ? [] : calls).flatMap((p) =>
-      p.type == "tool-call" && !done.has(p.id) ? [{ id: p.id, name: p.name, params: p.params }] : []
-    );
-  };
 
   /** Whether the person's own key runs the model now (else the server's, with its limits). */
   const ownKey = (c: AgentConfig) => choice != null && usable(c).find((u) => u.choice == choice)?.key == "own";
@@ -505,8 +494,29 @@ export function startLoop(opts: LoopOptions): AgentLoop {
     emit({ t: "busy", busy: true });
     yield* Effect.promise(() => checkpoints.started());
     while (true) {
-      for (const call of open()) {
-        const q = question(call);
+      if (side && hooks.refresh) {
+        const refreshed = yield* Effect.tryPromise(() => hooks.refresh!(side!)).pipe(Effect.result);
+        if (refreshed._tag === "Failure") {
+          emit({ t: "error", text: "Could not check your current access. Please try again." });
+          return null;
+        }
+      }
+      for (const raw of openCalls(messages)) {
+        // Pin the same operation for review, display and execution. Keep the original
+        // arguments on the card so a restored question matches the stored model call.
+        const args = argsOf(raw);
+        const tool = side?.tools.find((t) => t.name === raw.name);
+        const allowed = isApproved(now, raw.id);
+        const infer = tool?.inferOp;
+        let op: string | undefined;
+        if (infer && args.op === undefined && raw.params === args && !Array.isArray(args))
+          op = allowed ? paths.get(raw.id)?.name : infer(args);
+        const call = op ? { ...raw, params: { ...args, op } } : raw;
+        const review = yield* Effect.tryPromise({
+          try: async () => (allowed ? null : (tool?.asks?.(argsOf(call)) ?? null)),
+          catch: (e) => (e instanceof Error ? e.message : String(e)),
+        }).pipe(Effect.result);
+        const q = review._tag === "Success" ? review.success : null;
         if (q != null) {
           // The run ends here, and the turn waits for the person's answer.
           emit({
@@ -515,11 +525,11 @@ export function startLoop(opts: LoopOptions): AgentLoop {
             ...shown(call.name, call.params),
             status: "asking",
             detail: q,
-            call: { tool: call.name, args: argsOf(call) },
+            call: { tool: call.name, args },
           });
           return call.id;
         }
-        yield* runCall(call);
+        yield* runCall(call, review._tag === "Failure" ? review.failure : undefined);
         step({ e: "ran", id: call.id });
       }
       while (steering.length) {
@@ -624,7 +634,7 @@ export function startLoop(opts: LoopOptions): AgentLoop {
         if (run) Effect.runFork(Fiber.interrupt(run));
         return;
       case "deny":
-        for (const call of open()) {
+        for (const call of openCalls(messages)) {
           const first = call.id == asked;
           messages = [...messages, toolMessage(call.id, call.name, failure(first ? DENIED : AFTER_DENIED), true)];
           toolEnded(call.id, call.name, failure(first ? "Not approved." : "Not run."), true);
@@ -717,13 +727,15 @@ export function startLoop(opts: LoopOptions): AgentLoop {
       });
     },
     async resume() {
-      step({ e: "resume" });
+      const last = log.items.at(-1);
+      const asking = last?.kind === "tool" && last.status === "asking" ? last.id : undefined;
+      step(asking ? { e: "restoreQuestion", id: asking } : { e: "resume" });
       if (now.at != "resuming") return false;
       const state = checkpoints.current;
       /** A run was going (or a message waited) when the restart cut it off. */
       const cut = state.running || state.queued.length > 0;
       let going = false;
-      if (!cut && !open().length) {
+      if (!cut && !openCalls(messages).length) {
         // Nothing to go on with.
       } else if (!side || !cfg) {
         // A run that can't go on (the agent is off now) ends here.
@@ -733,7 +745,7 @@ export function startLoop(opts: LoopOptions): AgentLoop {
         // The last turn's calls: a result kept is used, a call that began and didn't finish is not run again (the
         // model hears that it stopped, and checks). A call that never began runs with the run; with no run, it gets
         // a result that says so.
-        for (const call of open()) {
+        for (const call of openCalls(messages)) {
           const known = Object.hasOwn(state.calls, call.id) ? state.calls[call.id] : undefined;
           if (known?.result) messages = [...messages, known.result];
           else if (known) {
@@ -750,7 +762,7 @@ export function startLoop(opts: LoopOptions): AgentLoop {
         const queued = [...state.queued];
         messages = [...messages, ...queued];
         const end = messages[messages.length - 1];
-        going = cut && !!end && (end.role != "assistant" || open().length > 0);
+        going = cut && !!end && (end.role != "assistant" || openCalls(messages).length > 0);
         await checkpoints.resumed(going, queued);
       }
       step({ e: "resumed", going, steered: steering.length > 0 });

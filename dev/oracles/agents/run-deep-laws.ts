@@ -10,7 +10,7 @@ import { DEFAULT_MODEL, MODELS } from "../../../shared/models.ts";
 import { withTestTime } from "../../../tests/helpers/test-time";
 import { objectSql } from "../../../tests/helpers/memory-sql.ts";
 import { defineOracle, differs, pass, scheduleFrom, type Verdict } from "../index.ts";
-import { runAgentRunDeepChecks } from "./run-deep-checks.ts";
+import { anthropicSse, runAgentRunDeepChecks, runApprovalChecks } from "./run-deep-checks.ts";
 
 function withDeadline<T>(p: Promise<T>, label: string, ms = 200): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -29,105 +29,10 @@ function withDeadline<T>(p: Promise<T>, label: string, ms = 200): Promise<T> {
   });
 }
 
-function anthropicSse(opts: {
-  text?: string;
-  thinking?: string;
-  tools?: { id: string; name: string; input: Record<string, unknown> | string }[];
-  stopReason?: string;
-  error?: { type: string; message: string };
-  dropBeforeFinish?: boolean;
-  inputTokens?: number;
-  outputTokens?: number;
-}): string {
-  const chunks: string[] = [];
-  chunks.push(
-    `event: message_start\ndata: ${JSON.stringify({
-      type: "message_start",
-      message: {
-        id: "msg_1",
-        type: "message",
-        role: "assistant",
-        model: "claude-sonnet-5",
-        content: [],
-        stop_reason: null,
-        stop_sequence: null,
-        usage: { input_tokens: opts.inputTokens ?? 12, output_tokens: 1 },
-      },
-    })}\n\n`
-  );
-  let idx = 0;
-  if (opts.thinking) {
-    chunks.push(
-      `event: content_block_start\ndata: ${JSON.stringify({
-        type: "content_block_start",
-        index: idx,
-        content_block: { type: "thinking", thinking: "", signature: "sig1" },
-      })}\n\n`,
-      `event: content_block_delta\ndata: ${JSON.stringify({
-        type: "content_block_delta",
-        index: idx,
-        delta: { type: "thinking_delta", thinking: opts.thinking },
-      })}\n\n`,
-      `event: content_block_delta\ndata: ${JSON.stringify({
-        type: "content_block_delta",
-        index: idx,
-        delta: { type: "signature_delta", signature: "sig1" },
-      })}\n\n`,
-      `event: content_block_stop\ndata: ${JSON.stringify({ type: "content_block_stop", index: idx })}\n\n`
-    );
-    idx++;
-  }
-  if (opts.text) {
-    chunks.push(
-      `event: content_block_start\ndata: ${JSON.stringify({
-        type: "content_block_start",
-        index: idx,
-        content_block: { type: "text", text: "" },
-      })}\n\n`,
-      `event: content_block_delta\ndata: ${JSON.stringify({
-        type: "content_block_delta",
-        index: idx,
-        delta: { type: "text_delta", text: opts.text },
-      })}\n\n`,
-      `event: content_block_stop\ndata: ${JSON.stringify({ type: "content_block_stop", index: idx })}\n\n`
-    );
-    idx++;
-  }
-  for (const tc of opts.tools ?? []) {
-    chunks.push(
-      `event: content_block_start\ndata: ${JSON.stringify({
-        type: "content_block_start",
-        index: idx,
-        content_block: { type: "tool_use", id: tc.id, name: tc.name, input: {} },
-      })}\n\n`,
-      `event: content_block_delta\ndata: ${JSON.stringify({
-        type: "content_block_delta",
-        index: idx,
-        delta: { type: "input_json_delta", partial_json: typeof tc.input === "string" ? tc.input : JSON.stringify(tc.input) },
-      })}\n\n`,
-      `event: content_block_stop\ndata: ${JSON.stringify({ type: "content_block_stop", index: idx })}\n\n`
-    );
-    idx++;
-  }
-  if (opts.error) {
-    chunks.push(`event: error\ndata: ${JSON.stringify({ type: "error", request_id: "req_1", error: opts.error })}\n\n`);
-    return chunks.join("");
-  }
-  if (opts.dropBeforeFinish) return chunks.join("");
-  chunks.push(
-    `event: message_delta\ndata: ${JSON.stringify({
-      type: "message_delta",
-      delta: { stop_reason: opts.stopReason ?? (opts.tools?.length ? "tool_use" : "end_turn"), stop_sequence: null },
-      usage: { output_tokens: opts.outputTokens ?? 7 },
-    })}\n\n`,
-    `event: message_stop\ndata: ${JSON.stringify({ type: "message_stop" })}\n\n`
-  );
-  return chunks.join("");
-}
-
 // ================================================================ 1. Agent Loop Lifecycle, Tools, Resume & Faults (agents/run.ts)
 
 type DeepRunScenario =
+  | { readonly kind: "approval-boundaries" }
   | { readonly kind: "quiet-watch" }
   | { readonly kind: "multi-turn-hooks" }
   | { readonly kind: "tool-errors-and-schema" }
@@ -145,11 +50,12 @@ defineOracle<DeepRunScenario>({
   law: {
     id: "AGENTS-RUN-02",
     statement:
-      "startLoop upholds hook pairing & usage accounting, schema tidying & validation, multi-call approve/deny semantics, limit/refit/setModel/off guards, resume recovery across all call states (including Object.prototype IDs), and provider cut-short/error handling. Distinct Gemini IDs keep their own arguments and signatures. A malformed call runs nothing. Its correction names only offered tools and stays within the request limit.",
+      "startLoop upholds hook pairing & usage accounting, schema tidying & validation, multi-call approve/deny semantics, limit/refit/setModel/off guards, resume recovery across all call states (including Object.prototype IDs), and provider cut-short/error handling. Distinct Gemini IDs keep their own arguments and signatures. Review or role failures run nothing. An inferred op survives changed tools and restart, and a started call never runs twice. A malformed call runs nothing. Its correction names only offered tools and stays within the request limit.",
     authority: "agents/run.ts",
   },
   histories: {
     enumerated: [
+      { name: "approval-boundaries", history: { kind: "approval-boundaries" } },
       { name: "quiet-watch", history: { kind: "quiet-watch" } },
       { name: "multi-turn-hooks", history: { kind: "multi-turn-hooks" } },
       { name: "tool-errors-and-schema", history: { kind: "tool-errors-and-schema" } },
@@ -167,6 +73,7 @@ defineOracle<DeepRunScenario>({
     ],
   },
   states: [
+    "approval-boundaries",
     "quiet-watch",
     "multi-turn-hooks",
     "tool-errors-and-schema",
@@ -210,9 +117,15 @@ defineOracle<DeepRunScenario>({
             ms
           );
 
+        if (s.kind === "approval-boundaries") {
+          observe("reach", s.kind);
+          await runApprovalChecks(scriptCfg);
+          observe("result", { ok: true });
+          return;
+        }
         if (s.kind === "deep-contracts") {
           observe("reach", "deep-contracts");
-          await runAgentRunDeepChecks(anthropicSse);
+          await runAgentRunDeepChecks();
           observe("result", { ok: true });
           return;
         }
