@@ -192,7 +192,9 @@ export async function checkOffline(c: FrameCheckDeps): Promise<FrameCheckOk> {
         keys.some((u) => u.includes(`/d/${d.id}/files/style.css`)) &&
         keys.some((u) => u.includes(`/d/${d.id}/files/dot.svg`)) &&
         keys.some((u) => u.includes("erga-page=") && !u.includes("/files/"));
-      const loaderOk = await frame
+      // (The frame of now: a page whose own HTML stopped coming loads again by itself, client/inline/own-files.ts.)
+      const now = await c.docFrame(page, d.marker, 2000);
+      const loaderOk = await (now ?? frame)
         .evaluate(async () => !!(await caches.match("/erga-loader", { cacheName: "erga-pf-loader-v1" })))
         .catch(() => false);
       return { appOk, loaderOk, keys };

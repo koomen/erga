@@ -13,6 +13,8 @@
 // a file that answered 503 once. So the retry is the page loaded again, never the script added again.
 
 export const RETRY_WAITS = [1000, 4000, 15_000];
+/** How long a page's own HTML may stop coming, not all there, before it is cut (own-files.ts). */
+export const STALL_MS = 8000;
 /** How long after the person's last key or pointer the page may go. */
 export const QUIET_MS = 3000;
 const TICK_MS = 500;
@@ -26,6 +28,18 @@ export type GoEffect = "later" | "flush" | "reload";
 export function goStep(e: GoEvent): GoEffect {
   if (e.t == "tick") return e.held || e.idleMs < QUIET_MS ? "later" : "flush";
   return e.ok ? "reload" : "later";
+}
+
+/** A page's own HTML as it comes: how many elements it has, since when. */
+export type Stall = { count: number; since: number };
+export type StallEvent = { at: number; loading: boolean; count: number };
+export type StallEffect = "watch" | "done" | "cut";
+
+/** Each look at the page as it loads: all there (done), still coming (watch), or no new element for STALL_MS (cut). */
+export function stallStep(s: Stall, e: StallEvent): { stall: Stall; effect: StallEffect } {
+  if (!e.loading) return { stall: s, effect: "done" };
+  if (e.count != s.count) return { stall: { count: e.count, since: e.at }, effect: "watch" };
+  return { stall: s, effect: e.at - s.since >= STALL_MS ? "cut" : "watch" };
 }
 
 const key = (script: string) => `erga-module-retry:${script}`;

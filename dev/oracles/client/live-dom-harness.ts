@@ -278,6 +278,10 @@ export class FakeDocument extends FakeEventTarget {
   querySelectorAll(sel: string): FakeElement[] {
     return this.documentElement.querySelectorAll(sel);
   }
+
+  getElementsByTagName(tag: string): FakeElement[] {
+    return this.documentElement.querySelectorAll(tag);
+  }
 }
 
 export interface LiveHarness {

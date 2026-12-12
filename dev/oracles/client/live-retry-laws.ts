@@ -6,14 +6,20 @@
 // failure starts with the first wait again. It waits for the person: not within 3 s of a key or the pointer (in the page
 // or, as the editor says, in its frame), not while a script holds it (Live.hold), and only once the editor says its
 // edits are on the server (Live.flush): the page's scripts tell a stand-in for live.js (own-files.ts).
+// A page whose own HTML stopped coming is the same (the live check "Offline reload" on staging, 2026-12-12, after
+// net::ERR_QUIC_PROTOCOL_ERROR on the page's own address): Chromium shows what came and stays "loading" for good, and no
+// module script of it runs, live.js neither. With 8 s and no new element of it, it loads again in the same way; a page
+// whose elements keep coming, however slowly, never.
 //
 // Survivors: own-files.ts's two `true`s (listen in the capture phase): the harness's window hears an element's error and
 // the person's input either way. In a browser, an error on an element doesn't bubble (release.e2e.ts's live.js step
 // shows it), and a key or press that a script of the page stops on its way would not reach a listener of the bubble phase.
 // And module-retry.ts's "flushed" (a GoEvent's t): an event is a tick or an answer, so any other name is an answer too.
+// And its "done" (a StallEffect): the watch ends on any effect but "watch", and loads again only on "cut", so any other
+// name is done too.
 
 import { Arbitrary, Schema } from "effect";
-import { RETRY_WAITS } from "../../../client/common/module-retry.ts";
+import { RETRY_WAITS, STALL_MS } from "../../../client/common/module-retry.ts";
 import ownFiles from "../../../client/inline/own-files.ts";
 import { live } from "../../../client/live/client.ts";
 import { mountLive } from "../../../client/live/live.ts";
@@ -40,6 +46,15 @@ const RetryEventSchema = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("other"),
     file: Schema.Literals(["erga-script", "erga-style", "foreign-live", "page-file", "image"]),
+  }),
+  /** A page loaded afresh whose own HTML stops coming, `grow` ms in: it stays "loading" for good, and live.js never
+   * comes. `slow`: its elements come instead 7.5 s apart, and it is all there after 18 s. */
+  Schema.Struct({
+    type: Schema.Literal("cut"),
+    online: Schema.Boolean,
+    storage: Schema.Boolean,
+    grow: Schema.Literals([0, 2000]),
+    slow: Schema.Boolean,
   }),
   /** Live.js runs (the page loaded again, and it came). */
   Schema.Struct({ type: Schema.Literal("run") }),
@@ -76,6 +91,11 @@ const BUSY_ENDS = {
 } as const;
 /** The person's input of each kind of busy, at the page's top. */
 const INPUT = { keys: "keydown", pointerdown: "pointerdown", pointermove: "pointermove", wheel: "wheel" } as const;
+/** How long a step is watched for a load of the page again (the longest: a cut 2 s in, 8 s still, then 15 s). */
+const WATCH_MS = 25_000;
+const SLOW_GAP = 7500;
+const SLOW_END = 18_000;
+const cut = (grow: 0 | 2000, slow = false, online = true, storage = true) => ({ type: "cut" as const, online, storage, grow, slow });
 const failing = (busy: keyof typeof BUSY_ENDS, storage = true, online = true) => ({ type: "fail" as const, online, storage, busy });
 
 function model(plan: RetryHistory): Step[] {
@@ -84,6 +104,8 @@ function model(plan: RetryHistory): Step[] {
     let reloadAfter: number | null = null;
     if (e.type == "fail" && e.online && e.storage && tries < RETRY_WAITS.length)
       reloadAfter = Math.max(RETRY_WAITS[tries++]!, BUSY_ENDS[e.busy]);
+    if (e.type == "cut" && !e.slow && e.online && e.storage && tries < RETRY_WAITS.length)
+      reloadAfter = e.grow + STALL_MS + RETRY_WAITS[tries++]!;
     if (reloadAfter == Number.POSITIVE_INFINITY) reloadAfter = null;
     if (e.type == "run") tries = 0;
     const missed = e.type == "other" && (e.file == "erga-script" || e.file == "erga-style");
@@ -97,7 +119,7 @@ defineOracle({
   law: {
     id: "client-live-load-again-when-live-did-not-load",
     statement:
-      "A page whose live.js didn't load loads again by itself after 1 s, 4 s and 15 s, three times in a row at most, not while the browser is offline and never in a tab without storage; only once the person has been 3 s without a key or the pointer, no script holds the page, and the editor says its edits are on the server; another file of Erga's that didn't load never loads the page from here; once live.js runs, the count starts over.",
+      "A page whose live.js didn't load, or whose own HTML stopped coming (8 s with no new element, still loading), loads again by itself after 1 s, 4 s and 15 s, three times in a row at most, not while the browser is offline and never in a tab without storage; only once the person has been 3 s without a key or the pointer, no script holds the page, and the editor says its edits are on the server; another file of Erga's that didn't load never loads the page from here; a page whose elements keep coming never; once live.js runs, the count starts over.",
     authority: "client/inline/own-files.ts",
   },
   arbitrary: Arbitrary.schema(RetryHistorySchema),
@@ -107,7 +129,7 @@ defineOracle({
     fixed: [
       {
         name: "three-fail-then-stop-run-clears",
-        enters: ["stopped", "cleared", "offline", "other", "no-storage", "busy"],
+        enters: ["stopped", "cleared", "offline", "other", "no-storage", "busy", "cut", "slow"],
         history: {
           events: [
             failing("none", false),
@@ -132,16 +154,31 @@ defineOracle({
             failing("flush-fails"),
             failing("none", false),
             failing("none"),
+            { type: "run" },
+            cut(0),
+            cut(2000, true),
+            cut(2000),
+            cut(0, false, false),
+            cut(0, false, true, false),
+            failing("none"),
+            cut(0),
+            { type: "run" },
+            cut(2000, true, false),
           ],
         },
       },
     ],
   },
-  states: ["stopped", "cleared", "offline", "other", "no-storage", "busy"],
+  states: ["stopped", "cleared", "offline", "other", "no-storage", "busy", "cut", "slow"],
   reached(plan: RetryHistory) {
     const r = new Set<string>();
     let tries = 0;
     for (const e of plan.events) {
+      if (e.type == "cut") {
+        if (e.slow) r.add("slow");
+        else if (e.online && e.storage && tries < RETRY_WAITS.length) r.add("cut"), tries++;
+        continue;
+      }
       if (e.type == "fail" && !e.online) r.add("offline");
       if (e.type == "fail" && !e.storage) r.add("no-storage");
       if (e.type == "fail" && e.busy != "none" && e.online && e.storage && tries < RETRY_WAITS.length) r.add("busy");
@@ -168,14 +205,29 @@ defineOracle({
                 : new Response("", { headers: { "x-erga-build": "b1" } }),
           },
           async (env) => {
-            ownFiles();
             let missed = 0;
             const out: Step[] = [];
             for (const e of plan.events) {
               const before = env.reloaded;
               const heard = missed;
               const at = env.nowMs();
-              if (e.type == "run") {
+              // Each event is a page loaded afresh (the listeners of the one before gone), all there unless it is cut.
+              env.win.listeners.clear();
+              env.doc.body.replaceChildren();
+              env.doc.readyState = e.type == "cut" ? "loading" : "complete";
+              ownFiles();
+              // What of the page still comes, `t` ms in: its elements, and its end.
+              const comes = (t: number) => {
+                if (e.type != "cut") return;
+                if (e.slow ? t % SLOW_GAP == 0 && t < SLOW_END : t < e.grow) env.doc.body.append(env.doc.createElement("p"));
+                if (e.slow && t == SLOW_END) env.doc.readyState = "complete";
+              };
+              if (e.type == "cut") {
+                delete env.win.ergaLive;
+                delete env.win.ergaLiveQueue;
+                env.navigator.onLine = e.online;
+                env.storageThrow = !e.storage;
+              } else if (e.type == "run") {
                 // (A page loaded again: no live.js of the page before.)
                 delete env.win.ergaLive;
                 delete env.win.ergaLiveQueue;
@@ -206,7 +258,8 @@ defineOracle({
               };
               key();
               let reloadAfter: number | null = null;
-              for (let t = 500; t <= 20_000 && reloadAfter == null; t += 500) {
+              for (let t = 500; t <= WATCH_MS && reloadAfter == null; t += 500) {
+                comes(t - 500);
                 await env.advance(500);
                 if (env.reloaded > before) reloadAfter = t;
                 else if (t % 1000 == 0 && t <= 6000) key();
