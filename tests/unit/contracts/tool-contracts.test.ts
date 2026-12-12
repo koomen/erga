@@ -49,7 +49,8 @@ test("every server and document operation matches its contract spec 1-to-1", () 
     expect(op.result).toBe(spec.result);
   }
   const reflected = HTTP_APIS.flatMap(({ api, prefix }) => auditOf(api, prefix));
-  expect(reflected.length).toBe(28);
+  expect(reflected.length).toBe(29);
+  expect(reflected.some((r) => r.method == "POST" && r.path == "/api/agent/listen")).toBe(true);
   expect(reflected.every((r) => "action" in r)).toBe(true);
 });
 
