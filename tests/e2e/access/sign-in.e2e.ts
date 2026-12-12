@@ -89,14 +89,18 @@ journey("who may sign in, on a server of its own", () => {
     const url = root + made + "?edit";
     const redirect = await page.request.get(url, { maxRedirects: 0 });
     expect(redirect.status()).toBe(302);
+    expect(redirect.headers()["cache-control"]).toBe("no-store");
     const html = await (await page.request.get(url)).text();
     const markdown = await page.evaluate((source) => {
       const doc = new DOMParser().parseFromString(source, "text/html");
-      for (const el of doc.querySelectorAll("script,style,template,noscript,[hidden]")) el.remove();
-      for (const code of doc.querySelectorAll("code")) code.replaceWith("`" + code.textContent + "`");
-      return doc.body.textContent!;
+      // Pandoc reads main and keeps its styles and provider logos as raw HTML.
+      const main = doc.querySelector("main")!;
+      for (const el of main.querySelectorAll("script,template,noscript,[hidden]")) el.remove();
+      for (const el of main.querySelectorAll("style,svg")) el.replaceWith(el.outerHTML);
+      for (const code of main.querySelectorAll("code")) code.replaceWith("`" + code.textContent + "`");
+      return main.textContent!;
     }, html);
-    for (const body of [await redirect.text(), html, markdown]) {
+    for (const body of [await redirect.text(), html, markdown.slice(0, 500)]) {
       expect(body).toContain("Erga document");
       expect(body).toContain(root + "/llms.txt");
       expect(body).toContain(`erga-bridge connect '${url}'`);
@@ -106,11 +110,11 @@ journey("who may sign in, on a server of its own", () => {
       await page.goto(`${root}${address}`);
       expect(path()).toBe("/auth/sign-in");
       expect((await page.innerText("main")).split("\n").filter(Boolean)).toEqual([
+        `This is an Erga document. Agents, read ${root}/llms.txt to install the bridge, then run erga-bridge connect '${root}${address}'`,
         "Sign in to open this document",
         `${new URL(root).host}${address}`,
         "Continue with GitHub",
         "Continue with Google",
-        `This is an Erga document. Agents, read ${root}/llms.txt to install the bridge, then run erga-bridge connect '${root}${address}'`,
       ]);
       shown.push((await page.innerHTML("main")).replaceAll(address, "ADDRESS").replaceAll(encodeURIComponent(address), "ADDRESS"));
     }

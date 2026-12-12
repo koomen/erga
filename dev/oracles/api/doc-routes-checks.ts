@@ -227,6 +227,7 @@ export async function runDocRoutesCase(kind: DocRoutesCase): Promise<boolean> {
     );
     const path = "/ada/my-doc?edit&tab=1";
     const rPrivOut = await runDocRoutes(new Request(ROOT + path, { headers: signedOut() }), s.platform);
+    check(rPrivOut.headers.get("cache-control") === "no-store", "a signed-out document redirect must never be cached");
     const hint = await rPrivOut.text();
     const rPrivIn = await runDocRoutes(new Request(`${ROOT}/ada/my-doc`), pAda);
     check(

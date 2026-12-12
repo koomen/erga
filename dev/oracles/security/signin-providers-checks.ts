@@ -157,9 +157,10 @@ export async function checkSignInAndProvidersBoundaries(): Promise<void> {
           docHtml.includes("Sign in to open this document") &&
           !docHtml.includes("Sign in to Erga") &&
           docHtml.includes('<p class="asked">erga.example.com/ada/notes</p>') &&
+          docHtml.includes('<main class="plain"><p class="agent-help">') &&
           docHtml.includes(`${ORIGIN}/llms.txt`) &&
           docHtml.includes(`erga-bridge connect '${ORIGIN}/ada/notes?q=1'`),
-        "only the bridge command includes the query, never the address under the heading"
+        "the bridge instructions come first and keep the query out of the address under the heading"
       );
 
       const quoted = encodeURIComponent("/ada/it's-here?edit&x=<b>");

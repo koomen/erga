@@ -61,21 +61,26 @@ export const chooseSignIn: Route = Effect.gen(function* () {
     return redirect(`/auth/${choices[0].id}?next=${encodeURIComponent(next)}`, 302, { "Cache-Control": "no-store" });
   const buttons = providerButtons(choices, next);
   const ways = buttons ? `<span class="providers">${buttons}</span>` : "No sign-in is on here.";
-  const help = document ? `</p><p class="agent-help">${documentHelp(url.origin, next, "html")}` : "";
+  // Pandoc keeps the provider styles and logos. Put the instructions first so a short preview includes the command.
+  const help = document ? `<p class="agent-help">${documentHelp(url.origin, next, "html")}</p>` : "";
   const lead = canceled
     ? `<p class="said">You canceled the sign-in attempt. Try again or choose another way.</p>`
     : document
       ? `<p class="asked">${esc(url.host + next.split(/[?#]/)[0])}</p>`
       : "";
-  return page(document ? "Sign in to open this document" : "Sign in", `<style>${PROVIDER_CSS}${SIGN_IN_CSS}</style>${ways}${help}`, 200, {
-    ...(document ? {} : { heading: "Sign in to Erga" }),
-    lead,
-  });
+  const title = document ? "Sign in to open this document" : "Sign in";
+  return page(
+    title,
+    `<style>${PROVIDER_CSS}${SIGN_IN_CSS}</style>${ways}`,
+    200,
+    `${help}<h1>${document ? title : "Sign in to Erga"}</h1>${lead}`
+  );
 });
 
 /** The line under the sign-in page's heading (the address asked for, or what happened): at body size, close under it. */
 const SIGN_IN_CSS = `
-main.plain .agent-help { font-size: 13px; overflow-wrap: anywhere; }
+main.plain:has(.agent-help) { reading-flow: flex-visual; }
+main.plain .agent-help { order: 1; font-size: 13px; overflow-wrap: anywhere; }
 main.plain h1:has(+ :is(.asked, .said)) { margin-bottom: 6px; }
 main.plain :is(.asked, .said) { margin-bottom: 22px; font-size: 16px; color: var(--fg); overflow-wrap: anywhere; }`;
 
