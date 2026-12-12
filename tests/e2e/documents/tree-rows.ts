@@ -20,6 +20,19 @@ export const js = (page: Page, expr: string) => page.evaluate(expr) as Promise<a
 
 export const row = (path: string) => `.et-row[data-path="${path}"]`;
 
+/** Record even a title that the editor replaces again in the same task during startup. */
+export const watchTabTitle = (page: Page) =>
+  page.evaluateHandle(() => {
+    const seen: string[] = [];
+    new MutationObserver((records) => {
+      for (const r of records) {
+        if (r.oldValue) seen.push(r.oldValue);
+        for (const node of r.addedNodes) if (node.textContent) seen.push(node.textContent);
+      }
+    }).observe(document.querySelector("title")!, { childList: true, characterDataOldValue: true, subtree: true });
+    return seen;
+  });
+
 export type Doc = Awaited<ReturnType<typeof multi>>;
 
 /** A fresh copy of tests/e2e/fixtures/multi, linked as a document, with ways to read and change it as the server and an agent. */

@@ -38,6 +38,7 @@ import {
   treeUp,
   type,
   up,
+  watchTabTitle,
   watchTree,
   type Doc,
 } from "./tree-rows";
@@ -437,13 +438,15 @@ journey("a project's tree in the editor", () => {
     onlyRefusals(tab.errors, 409);
   });
 
-  test("a new title shows at once, and goes to the server as an edit does: the card asks for the address only; refused, the card says why with what was typed, and the title stays", async ({
-    tab,
-  }) => {
+  test("a breadcrumb rename updates open trees and tabs through editor startup even when the address is refused", async ({ tab }) => {
     const other = await page.context().newPage();
     const reader = await page.context().newPage();
-    await agentClosed(other);
+    await Promise.all([agentClosed(other), agentClosed(reader)]);
     await Promise.all([up(other, doc.base), reader.goto(doc.base)]);
+    // A reader already has the tree open when the editor renames its root.
+    await clickOn(reader, ".erga-tree-btn");
+    const rootName = () => reader.locator(`#erga-tree ${row("index.html")} .et-name`).textContent();
+    await expect.poll(rootName).toBe("Field guide");
     await page.bringToFront();
     const title = () => js(page, `document.getElementById("doc-title-text").textContent`);
     const naming = () =>
@@ -473,6 +476,13 @@ journey("a project's tree in the editor", () => {
       .poll(() => Promise.all([page.title(), other.title(), reader.title()]))
       .toEqual(["Field notes", "Field notes", "Field notes"]);
     expect(await reader.locator(".erga-here > span").first().textContent()).toBe("Field notes");
+    await expect.poll(rootName).toBe("Field notes");
+    // Opening the editor must never restore the frame’s “Field guide”, even briefly.
+    const titles = await watchTabTitle(reader);
+    await clickOn(reader, ".erga-edit-button");
+    await reader.waitForSelector("body.erga-editor-ready");
+    expect(await reader.title()).toBe("Field notes");
+    expect(await titles.jsonValue()).not.toContain("Field guide");
     await Promise.all([other.close(), reader.close()]);
     expect(asked).toEqual([{ document: doc.id, slug: "settings" }]);
     page.off("request", ask);

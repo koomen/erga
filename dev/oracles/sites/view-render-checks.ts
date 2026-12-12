@@ -192,8 +192,12 @@ export async function runViewRenderChecks(): Promise<boolean> {
     const htmlOauthOwner = await rOauthOwner.text();
     const accOauth = JSON.parse(/name="erga-account" content="([^"]+)"/.exec(htmlOauthOwner)![1]!.replaceAll("&quot;", '"'));
     check(
+      htmlOauthOwner.includes("<title>Plain</title>") &&
+        htmlOauthOwner.includes('<meta name="erga-title" content="Plain" data-set="true">'),
+      "the root tab starts with the pinned name and tells the viewer to keep it when the frame reports its head"
+    );
+    check(
       hOauth.repoCalls === 0 &&
-        htmlOauthOwner.includes("<title>Plain</title>") &&
         htmlOauthOwner.includes('href="/ada/plain-doc?edit"') &&
         !htmlOauthOwner.includes("erga-gated") &&
         !htmlOauthOwner.includes("Save to your documents list.") &&

@@ -646,7 +646,12 @@ export async function runLifeDocumentDeepChecks(): Promise<void> {
 
     // (d) Closed disk doc: only:true vs only:false, non-index diskChanged ignored, index diskChanged reads disk, touch() (fromDisk=false) skips disk, missing deps.disk yields null, open disk doc runs syncDirectory!
     const hDiskOnly = makeHarness({ withDisk: true });
-    await hDiskOnly.diskStorage.put("files/index.html", new TextEncoder().encode("<h1>FromDiskOnly</h1>"));
+    // A link to just the HTML file must never consult a neighbouring paper, even if storage can see it.
+    await hDiskOnly.diskStorage.put(
+      "files/index.html",
+      new TextEncoder().encode('<title>FromDiskOnly</title><main data-typeset="main.typ"></main>')
+    );
+    await hDiskOnly.diskStorage.put("files/main.typ", new TextEncoder().encode("= Outside the link"));
     await Effect.runPromise(hDiskOnly.doc.link("ada", "dd1", "index.html", { path: "/d", slug: "d", only: true }));
     await Effect.runPromise(hDiskOnly.doc.diskChanged("other.txt"));
     assert(hDiskOnly.stats().editedCalls.length === 0, "closed diskChanged(non-index) does not syncDirectory");
@@ -655,7 +660,7 @@ export async function runLifeDocumentDeepChecks(): Promise<void> {
       hDiskOnly.stats().editedCalls.length === 1 &&
         hDiskOnly.stats().editedCalls[0]!.pageTitle === "FromDiskOnly" &&
         hDiskOnly.stats().diskOnlyArgs[0] === "index.html",
-      "closed diskChanged(index) with only:true passes index to disk.storage and reads title"
+      "single-file link reads only the wrapper title, never the adjacent paper"
     );
     // Missing file on disk yields pageTitle=null
     await hDiskOnly.diskStorage.delete("files/index.html");

@@ -336,6 +336,15 @@ export async function checkHostLifecycleAndCold(): Promise<void> {
   assertEq(admEdit.room.title, "", "rename clear title sets room.title to empty");
   assertTrue(renClear?.ok === true && renClear.name.title === "Start", "naming passes room h1 as fallback pageTitle");
 
+  // Clearing a manual name reads the current paper even before its next directory sync.
+  const paper = new DocumentHost(makeRichDeps(new MemoryStorage(), new MemoryBlobs()), makeSockets().sockets);
+  const files = { "index.html": '<title>Wrapper</title><main data-typeset="main.typ"></main>', "main.typ": "= Paper" };
+  await Effect.runPromise(paper.create("ada", "doc1", files, "index.html", { expires: null }));
+  const rename = (title: string) => Effect.runPromise(paper.call((c) => c.rename({ id: "ada", name: "Ada" }, { title })));
+  await rename("Pinned");
+  const cleared = await rename("");
+  assertTrue(cleared?.ok === true && !cleared.name.titleSet && cleared.name.title === "Paper", "clearing a manual name follows main.typ");
+
   // Join shell tab: test pending uploads broadcast on join + setTitle (success, duplicate no-op, clear, fail) + reportProblem + external edit file-edit + render errors
   const pendingHash = await sha256Hex(enc("waiting-file"));
   await Effect.runPromise(
