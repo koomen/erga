@@ -33,6 +33,7 @@ import {
   watchSteps,
   watchTail,
   worked,
+  FIRST_PAINT,
 } from "./panel";
 
 /** Main server + a bare server with no agent key or scripted model (agent off), started together. */
@@ -579,20 +580,6 @@ journey("a turn of the agent in the editor", () => {
     readerLoadsAgain(page, `${ada.address}?user=${ADA}`));
 });
 
-/** At each page's first frame that shows the panel open: what its log shows, before the agent's own script loads the conversation. */
-const FIRST_PAINT = `(() => {
-  if (window.top != window) return;
-  const look = () => {
-    const l = document.getElementById("agent-log");
-    if (!l || l.closest("#agent").hidden || !document.body.classList.contains("agent-open")) return requestAnimationFrame(look);
-    window.__firstPaint = { n: l.children.length, top: l.scrollTop, model: document.getElementById("agent-model").textContent };
-    // For a failure's message: whether the panel's own script had run by then, and whether the tab had a copy to draw.
-    window.__firstPaintFacts = { script: !!window.ergaAgent, copy: (sessionStorage.getItem("erga:agent-panel") || "").length };
-    window.__firstItem = l.firstElementChild;
-  };
-  requestAnimationFrame(look);
-})()`;
-
 journey("the agent on the documents' list", () => {
   let page: Page;
   /** (Not read where the runner only lists the steps: there is no server there.) */
@@ -865,7 +852,13 @@ journey("the agent on the documents' list", () => {
     for (const to of [`${s.root}/documents/archived?user=${LISA}`, docs()]) {
       const asks = await hold(page, { url: /\/api\/agent\/conversation\?/ }, { loads: true });
       reads.length = 0;
+      // The copy names another model: only the agent's state from the server, as its conversation lands, puts it right.
+      const copy = await page.addInitScript(() => {
+        const v = sessionStorage.getItem("erga:agent-panel");
+        if (v) sessionStorage.setItem("erga:agent-panel", v.replace("(test model)", "(copy model)"));
+      });
       await page.goto(to);
+      await copy.dispose();
       await until(() => page.evaluate(() => !!(window as any).__firstPaint), 5000, "the next page paints");
       const first = await page.evaluate(() => (window as any).__firstPaint);
       expect(
@@ -874,7 +867,7 @@ journey("the agent on the documents' list", () => {
       ).toEqual({
         n: before.n,
         top: before.top,
-        model: "Erga Agent (script (test model))",
+        model: "Erga Agent (script (copy model))",
       });
       await until(async () => (await asks.seen()) >= 2, 5000, "the page and its socket ask");
       await asks.end();
@@ -889,6 +882,7 @@ journey("the agent on the documents' list", () => {
       // (The panel's height may differ by a few pixels from page to page: only its place counts.)
       const { max: _, ...now } = await log();
       expect(now, `${to}: the panel once loaded`).toEqual({ n: before.n, top: before.top, same: true });
+      expect(await page.innerText("#agent-model"), `${to}: the server's`).toBe("Erga Agent (script (test model))");
     }
 
     // Another person in this tab (local development's ?user=) never sees the copy: their panel starts empty.

@@ -479,3 +479,17 @@ export async function reloadForRelease(page: Page): Promise<void> {
     .poll(() => page.evaluate<boolean>(`!window.__beforeReload && !!window.ergaPage`).catch(() => false), { timeout: 10_000 })
     .toBe(true);
 }
+
+/** At each page's first frame that shows the panel open: what its log shows, before the agent's own script loads the conversation. */
+export const FIRST_PAINT = `(() => {
+  if (window.top != window) return;
+  const look = () => {
+    const l = document.getElementById("agent-log");
+    if (!l || l.closest("#agent").hidden || !document.body.classList.contains("agent-open")) return requestAnimationFrame(look);
+    window.__firstPaint = { n: l.children.length, top: l.scrollTop, model: document.getElementById("agent-model").textContent };
+    // For a failure's message: whether the panel's own script had run by then, and whether the tab had a copy to draw.
+    window.__firstPaintFacts = { script: !!window.ergaAgent, copy: (sessionStorage.getItem("erga:agent-panel") || "").length };
+    window.__firstItem = l.firstElementChild;
+  };
+  requestAnimationFrame(look);
+})()`;
