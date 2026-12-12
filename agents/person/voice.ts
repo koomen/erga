@@ -102,14 +102,20 @@ export function verdictOf(answer: string): Verdict | null {
   return word == "done" || word == "more" || word == "command" ? word : null;
 }
 
+/** The same short, low-effort check for a pause in speech or typing. */
+export const checkText = (cfg: AgentConfig, prompt: string) =>
+  LanguageModel.generateText({ prompt }).pipe(
+    Effect.provide(languageModel({ ...cfg, effort: "low" }, CHECK_MODEL)),
+    Effect.map((r) => r.text)
+  );
+
 /** Asks Gemini Flash-Lite (with the least thinking) whether the person is done; or the exact error. */
 export const runCheck = (cfg: AgentConfig, text: string, last: string): Promise<{ verdict: Verdict } | { error: string }> =>
   Effect.runPromise(
-    LanguageModel.generateText({ prompt: checkPrompt(text, last) }).pipe(
-      Effect.provide(languageModel({ ...cfg, effort: "low" }, CHECK_MODEL)),
+    checkText(cfg, checkPrompt(text, last)).pipe(
       Effect.map((r) => {
-        const verdict = verdictOf(r.text);
-        return verdict ? { verdict } : { error: `Gemini Flash-Lite answered “${r.text.trim().slice(0, 80)}”, not done, more or command.` };
+        const verdict = verdictOf(r);
+        return verdict ? { verdict } : { error: `Gemini Flash-Lite answered “${r.trim().slice(0, 80)}”, not done, more or command.` };
       }),
       Effect.catch((e: unknown) =>
         Effect.succeed({ error: AiError.isAiError(e) ? e.reason.message : e instanceof Error ? e.message : String(e) })

@@ -12,3 +12,4 @@ import "./sessions-deep-laws.ts";
 import "./tools-laws.ts";
 import "./client-laws.ts";
 import "./agent-sync-laws.ts";
+import "./listen-laws.ts";

@@ -198,7 +198,8 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
             ? { action: "reply" as const, thread: ask.thread, text }
             : { action: "edit" as const, comment: ask.comment, text };
       runTool("comment", { document: doc, ...args }).then(
-        (r) =>
+        (r) => {
+          if (ask.act != "edit") window.ergaAgentPanel?.posted?.(text, r);
           send({
             type: "answered",
             card: ask.card,
@@ -206,7 +207,8 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
             thread: r.thread ?? null,
             ...(r.agent ? { agent: r.agent } : {}),
             busy: !!window.ergaAgentPanel?.busy,
-          }),
+          });
+        },
         (err: Error) => send({ type: "failed", card: ask.card, action: ask.act, message: err.message, text })
       );
     }

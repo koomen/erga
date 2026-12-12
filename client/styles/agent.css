@@ -247,16 +247,12 @@ body.layout-dragging, body.layout-dragging * { cursor: grabbing !important; user
 /* Attachments: the paperclip, the chips above the box, the panel lit up while files are dragged over it, and the chips in a sent message. */
 .agent-attach { flex: none; height: 38px; width: 34px; color: var(--soft); }
 .agent-attach svg { width: 19px; height: 19px; }
-/* Voice Mode (client/agent/voice.ts): five-bar waveform toggle in Erga's dark gray / active blue button theme, and its queue strip. */
-.agent-voice { flex: none; height: 38px; width: 34px; border-radius: 10px; border: 1px solid transparent; color: var(--chrome-hover); }
-/* Keep keyboard focus visible without the blue that means recording. */
-.agent-voice[aria-pressed="false"]:focus-visible { outline-color: currentColor; transition: none; }
-.agent-voice svg { width: 19px; height: 19px; stroke-width: 1.75; }
-.agent-voice[data-voice="listening"],
-.agent-voice[data-voice="transcribing"],
-.agent-voice[data-voice="starting"],
-.agent-voice[data-voice="restarting"],
-.agent-voice[data-voice="paused"] {
+/* Both modes stay blue while pressed. Keep keyboard focus visible when off. */
+.agent-listen, .agent-voice { flex: none; height: 38px; width: 34px; border-radius: 10px; border: 1px solid transparent; color: var(--chrome-hover); }
+:is(.agent-listen, .agent-voice)[aria-pressed="false"]:focus-visible { outline-color: currentColor; transition: none; }
+.agent-listen[data-checking] svg { animation: agent-pulse .7s ease-in-out infinite alternate; }
+.agent-listen svg, .agent-voice svg { width: 19px; height: 19px; stroke-width: 1.75; }
+:is(.agent-listen, .agent-voice)[aria-pressed="true"] {
   background: color-mix(in srgb, var(--caret) 13%, transparent);
   color: var(--caret);
   border-color: color-mix(in srgb, var(--caret) 40%, transparent);
@@ -299,7 +295,7 @@ body.layout-dragging, body.layout-dragging * { cursor: grabbing !important; user
 body.agent-right .agent-fab-voice { left: auto; right: calc(var(--agent-fab) - 18px); }
 body:not(.agent-open) .agent-fab-voice[data-voice-on="true"] { opacity: 1; transform: none; transition-delay: 260ms; }
 @media (prefers-reduced-motion: reduce) {
-  .agent-voice .voice-wave .bar, .agent-fab-voice .voice-wave .bar { animation: none !important; }
+  .agent-listen svg, .agent-voice .voice-wave .bar, .agent-fab-voice .voice-wave .bar { animation: none !important; }
   .agent-fab-voice { transition: none !important; }
 }
 .agent-attachments { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 10px 0; border-top: 1px solid var(--rule); }

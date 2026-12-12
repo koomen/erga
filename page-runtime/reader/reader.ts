@@ -36,6 +36,7 @@ import { handPortToWorker, watchParentFetchPort } from "./parent-fetch";
 import { watchPageEdges } from "./page-edges";
 import { keepScrollBack } from "./scroll-back";
 import { watchPageHead } from "./page-head";
+import { watchTyping } from "./listen";
 import { tellEditing, tellReading } from "./reading";
 
 /** The page's canvas, as it goes to the viewer (client/viewer/band.ts draws it). */
@@ -76,6 +77,7 @@ export default function reader(C: ReaderConfig): void {
   watchParentFetchPort(tell);
   mountPageFind(window, tell, C.shell);
   const editing = () => root.hasAttribute("data-erga-editing");
+  if (C.editor) watchTyping(C.shell, editing);
   // Document LLM API (client/common/page-llm.ts): proxied via viewer (client/viewer/viewer.ts).
   let llmId = 0;
   const llmWaits = new Map<number, (a: LlmAnswer) => void>();

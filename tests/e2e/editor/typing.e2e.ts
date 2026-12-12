@@ -129,6 +129,39 @@ journey("typing on a page", () => {
     await expect.poll(async () => (await ed.count("li li li")) == 1 && (await editable(ed))).toBe(true);
   });
 
+  test("Listen waits for a complete answer below the question and leaves the unsent chat draft alone", async ({ tab }) => {
+    const { page } = tab;
+    await ed.clickEnd("h2");
+    await ed.type("?");
+    await ed.press("Enter");
+    await ed.openAgent();
+    await page.keyboard.insertText("draft");
+    const checks: string[] = [];
+    const turns: string[] = [];
+    await page.route("**/api/agent/listen?*", (r) => {
+      const { before, added } = r.request().postDataJSON();
+      checks.push(before + added);
+      return r.fulfill({ json: { verdict: added == "The launch date." ? "done" : "ignore" } });
+    });
+    page.on("request", (r) => {
+      if (r.method() == "POST" && new URL(r.url()).pathname == "/api/agent") turns.push(r.postDataJSON().text);
+    });
+    await page.locator("#agent-listen").click();
+    await ed.clickEnd("h2");
+    await ed.press("ArrowRight");
+    await ed.type("The launch date.");
+    expect(checks).toEqual([]);
+    await ed.clickEnd("h1");
+    await ed.type(" update");
+    await expect.poll(() => checks.length).toBe(2);
+    await expect.poll(() => page.locator(".msg-user").allTextContents()).toEqual(["The launch date."]);
+    expect(checks).toContain("What changed?\nThe launch date.");
+    expect(turns).toEqual(["The launch date."]);
+    expect(await page.locator("#agent-input").inputValue()).toBe("draft");
+    await page.locator("#agent-listen").click();
+    await ed.clickEnd("h1");
+  });
+
   // The last step: the button's script changes text of the page that is in the source, so the page no longer shows
   // its HTML, and the editor's check says so at the next edit.
   test("a widget's button works inside the editor", async () => {

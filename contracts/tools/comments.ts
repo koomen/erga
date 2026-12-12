@@ -80,7 +80,7 @@ export const COMMENT_TOOL_SPECS = {
           description: "add, the editor's: a selection. start, end: Y.encodeRelativePosition in base64; quote: its text.",
         })
       ),
-      text: Schema.optionalKey(str('add, reply, edit: what it says. "@erga" in a user\'s own comment asks their Erga agent.')),
+      text: Schema.optionalKey(str('add, reply, edit: what it says. "@agent" or "@erga" in a user\'s own comment asks their Erga agent.')),
       thread: Schema.optionalKey(str("reply, resolve, reopen: the thread's id.")),
       comment: Schema.optionalKey(str("edit, delete: the comment's id.")),
     }),

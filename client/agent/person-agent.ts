@@ -63,6 +63,7 @@ import { context, feedbackContext, mountDialogs, store, VERBS } from "./panel-pa
 import { CONNECT_CARD } from "./service-connect";
 import type { AgentServiceThreadSummary } from "./service-adapter";
 import { mountTurn, type TurnFacts } from "./turn-summary";
+import { mountListen } from "./listen";
 import { mountVoice, type VoiceControl } from "./voice";
 
 const $ = (id: string) => document.getElementById(id)!;
@@ -463,6 +464,7 @@ function sizeInput() {
   }
   renderSend();
 }
+const lastReply = () => [...$("agent-log").querySelectorAll(".msg-assistant")].at(-1)?.textContent ?? "";
 // Persistent Voice Mode (client/agent/voice.ts): waveform button, Google's transcription (else Web Speech), turns, and queue.
 voice = mountVoice({
   pane: $("agent"),
@@ -485,8 +487,22 @@ voice = mountVoice({
   clearVoiceHint: () => {
     if (hint.dataset.voice) hideHint();
   },
-  lastReply: () => [...$("agent-log").querySelectorAll(".msg-assistant")].at(-1)?.textContent ?? "",
+  lastReply,
 });
+const listen = DOC
+  ? mountListen(
+      send,
+      call,
+      lastReply,
+      (text, ctx) => {
+        const why = gate("editor", text);
+        if (why) showHint(why);
+        else ask(text, ctx);
+      },
+      (reason) => showHint(reason, false, true)
+    )
+  : null;
+
 // (In the next frame, not in the observer's own call: the wrapper's height changes the log's, which has an observer too
 // (agent-chat.ts), and a size that an observer's call changes gives the window an error event, "ResizeObserver loop
 // completed with undelivered notifications", in every browser.)
@@ -563,6 +579,7 @@ send.addEventListener("click", (e) => {
 stopBtn.addEventListener("click", () => service?.cancel());
 $("agent-reset").addEventListener("click", () => {
   if (service) {
+    listen?.stop();
     voice?.resetConversation();
     service.reset();
     if (!matchMedia("(pointer: coarse)").matches) input.focus();
@@ -572,6 +589,7 @@ $("agent-reset").addEventListener("click", () => {
     syncConnection({ t: "remind" });
     return;
   }
+  listen?.stop();
   voice?.resetConversation();
   call("/api/agent/conversation", { method: "DELETE" }).then(
     (r) => {
@@ -676,6 +694,7 @@ const picker = mountPicker({
   connect: () => window.dispatchEvent(new Event(CONNECT_AGENT)),
   pickRun: (ref) => void service?.selectThread(ref),
   newRun: () => {
+    listen?.stop();
     voice?.resetConversation();
     service?.reset();
   },
@@ -1034,11 +1053,13 @@ declare global {
     ergaAgentPanel?: {
       ask(text: string, context: string | null): void;
       readonly off: string | null;
+      posted?: ReturnType<typeof mountListen>["posted"];
       readonly busy: boolean;
     };
   }
 }
 window.ergaAgentPanel = {
+  ...(listen ? { posted: listen.posted } : {}),
   ask: (text, ctx) => {
     window.ergaAgent?.show(true);
     const why = gate("editor", text);

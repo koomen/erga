@@ -176,6 +176,17 @@ export const KeyRefused = Schema.Struct({
   error: Schema.String,
 }).pipe(HttpApiSchema.status(400));
 
+const excerpt = Schema.String.check(Schema.isMaxLength(600));
+export const ListenBody = Schema.Struct({
+  kind: Schema.Literals(["edit", "comment"]),
+  before: excerpt,
+  removed: excerpt,
+  after: excerpt,
+  last: excerpt,
+  added: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2000)),
+});
+export type ListenBody = typeof ListenBody.Type;
+
 const docQuery = { doc: Schema.optional(Schema.String) };
 const stateQuery = { doc: Schema.optional(Schema.String), fresh: Schema.optional(Schema.String) };
 const PANEL_ROW = { domain: "none", exempt: PANEL } as const;
@@ -195,6 +206,14 @@ export const AgentApi = HttpApi.make("agent").add(
         success: ActionOk,
         error: ActionConflict,
       }).annotate(Audited, { action: "A message to your agent", ...PANEL_ROW })
+    )
+    .add(
+      HttpApiEndpoint.post("listen", "/api/agent/listen", {
+        query: docQuery,
+        payload: ListenBody,
+        success: Schema.Struct({ verdict: Schema.Literals(["done", "more", "ignore"]) }),
+        error: ActionConflict,
+      }).annotate(Audited, { action: "Check whether an edit is a complete message for your agent", ...PANEL_ROW })
     )
     .add(
       HttpApiEndpoint.post("reset", "/api/agent/reset", {

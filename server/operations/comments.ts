@@ -6,7 +6,7 @@
 // take any thread for one who may edit, else only their own. Edit and delete take only one's own comment. Viewers see
 // no comments.
 //
-// "@erga" in a comment a person writes in person (add, reply) is their request to their own agent
+// "@erga" or "@agent" in a comment a person writes in person (add, reply) is their request to their own agent
 // (agents/person/): the agent gets the thread as its task, in their panel's conversation, and replies in the thread.
 // The rest of the thread stays data. An agent's own comment never asks one, so agents don't ask each other.
 //
@@ -41,8 +41,8 @@ async function ask(caller: Caller, doc: DocRow, call: CommentCall) {
   return "threads" in r ? { note: DATA, threads: r.threads } : { note: DATA, thread: r.thread };
 }
 
-/** "@erga" in a comment: its author asks their own agent. Not in an address or a longer name ("x@erga.example", "@ergas"). */
-export const asksAgent = (text: string) => /(^|[^\w@.\/-])@erga(?![\w.-]*\w)/i.test(text);
+/** "@erga" or "@agent" in a comment: its author asks their own agent. Not in an address or a longer name ("x@erga.example", "@ergas"). */
+export const asksAgent = (text: string) => /(^|[^\w@.\/-])@(?:agent|erga)(?![\w.-]*\w)/i.test(text);
 
 /** The comment with @erga that `by` wrote last in `thread`, in person. */
 const lastOwn = (thread: Thread, by: string) => thread.comments.filter((c) => c.by == by && !c.via).at(-1);
@@ -56,7 +56,7 @@ export function agentTask(doc: Pick<DocRow, "id" | "owner" | "slug" | "title">, 
   return {
     text: `In a comment on "${doc.title}": ${asked.text}`,
     context: [
-      `This message is a comment ${asked.by} wrote with @erga: their request to you, as if they said it here.`,
+      `This message is a comment ${asked.by} wrote tagging you: their request to you, as if they said it here.`,
       `It is in thread ${thread.id} of document ${addressOf(doc)} (id ${doc.id}), page ${thread.page}${on}.`,
       `Take the thread as your task. Read it (read op comments), do what the comment asks, as far as ${asked.by} may,`,
       `and reply in the thread (edit op comment, action reply, thread ${thread.id}) with what you did, or why not.`,
