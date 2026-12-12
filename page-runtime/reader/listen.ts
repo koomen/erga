@@ -6,7 +6,7 @@ export function watchTyping(shell: string, editing: () => boolean) {
   const post = Function.call.bind(MessagePort.prototype.postMessage);
   const stop = Function.call.bind(Event.prototype.stopImmediatePropagation);
   const data = Function.call.bind(Object.getOwnPropertyDescriptor(InputEvent.prototype, "data")!.get!);
-  addEventListener(
+  window.addEventListener(
     "message",
     (e) => {
       if (!e.isTrusted || e.source !== parent || e.origin !== shell || e.data?.type !== "erga-listen") return;
@@ -37,14 +37,14 @@ export function watchTyping(shell: string, editing: () => boolean) {
     const prev = blocks[line - 1]?.textContent?.slice(-500) ?? "";
     send({ line, before: prev + "\n" + left.toString(), removed: r.toString(), added, after: right.toString() });
   }
-  addEventListener(
+  window.addEventListener(
     "keydown",
     (e) => {
       if (send && e.isTrusted && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() == "z" && editing()) send("undo");
     },
     true
   );
-  addEventListener(
+  window.addEventListener(
     "beforeinput",
     (e) => {
       if (!send || !e.isTrusted || e.target !== document.body || e.isComposing) return;
@@ -54,14 +54,14 @@ export function watchTyping(shell: string, editing: () => boolean) {
     },
     true
   );
-  addEventListener(
+  window.addEventListener(
     "paste",
     (e) => {
       if (send && e.isTrusted && e.target === document.body) record(e.clipboardData?.getData("text/plain") ?? "");
     },
     true
   );
-  addEventListener(
+  window.addEventListener(
     "compositionend",
     (e) => {
       if (!send || !e.isTrusted || e.target !== document.body || !e.data) return;

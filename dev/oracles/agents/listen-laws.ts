@@ -1,6 +1,7 @@
 // A stale check can make the agent act on a request its author took back.
 import { Arbitrary, Schema } from "effect";
 import { defineOracle, differs, pass } from "../index.ts";
+import { listenPage, type Scenario } from "./listen-page.ts";
 import { initial, step, type ListenState, type ListenEvent, type Change } from "../../../client/agent/listen-state.ts";
 
 const action = Schema.Literals(["on", "off", "type", "correct", "pause", "done", "more", "ignore", "failed", "late", "comment", "undo"]);
@@ -194,6 +195,8 @@ defineOracle<readonly Action[]>({
             pending(base, replace("", "M", "D", "ay")) == "Day",
             pending(base, replace("Ma", "y", "", "")) == "Ma",
             pending(base, replace("May", "", "!", "")) == "May!",
+            // Someone else replaced May with Jan while the caret stayed at the same offset.
+            pending(base, replace("Jan", "", "!", "")) == "!",
             pending(base, replace("June", "", "!", "")) == "!",
             pending(base, { ...replace("May", "", "!", ""), page: "other.html" }) == "!",
             pending({ ...base, before: left + "x" }, replace("", "", "!", "xMay")) == "!",
@@ -223,4 +226,52 @@ defineOracle<readonly Action[]>({
     },
   ],
   determinism: true,
+});
+
+// A tagged comment has already started a turn. Only untagged replies and edits from an open editor need checks.
+defineOracle<Scenario>({
+  id: "agents.listen-page",
+  owns: ["client/agent/listen.ts", "page-runtime/reader/listen.ts"],
+  law: {
+    id: "AGENTS-LISTEN-02",
+    authority: "client/agent/listen.ts",
+    statement: "Check edits only while editing. Deliver each posted comment once, including a tagged one.",
+  },
+  histories: {
+    enumerated: (["typing", "locked", "reading", "closed", "tagged", "reply"] as const).map((history) => ({ name: history, history })),
+  },
+  model: (s) => {
+    const sent = ["check When? Friday", "send Friday"];
+    switch (s) {
+      case "typing":
+        return ["record", ...sent];
+      case "closed":
+        return ["record"];
+      case "tagged":
+        return ["send @agent go"];
+      case "reply":
+        return sent;
+      default:
+        return [];
+    }
+  },
+  targets: [
+    {
+      name: "real",
+      kind: "real",
+      async drive(s, observe) {
+        observe("delivery", await listenPage(s));
+      },
+    },
+  ],
+  check: (_, trace, expected) => differs("AGENTS-LISTEN-02", "delivery", trace[0]?.value, expected, "unexpected delivery") ?? pass,
+  calibrations: [
+    {
+      name: "duplicate-tag",
+      law: "AGENTS-LISTEN-02",
+      history: "tagged",
+      difference: "unexpected delivery",
+      corrupt: () => [{ checkpoint: "delivery", value: ["send @agent go", "send @agent go"] }],
+    },
+  ],
 });

@@ -104,14 +104,21 @@ try {
   await box.fill("Please make it shorter.");
   await judge(() => box.press("Enter"), "done");
   await page.locator(".msg-user").nth(2).waitFor();
-  await page.click("#agent-listen");
-  await box.fill("@agent What does this mean?");
+  await box.fill("@agent Tell me what changed.");
   await box.press("Enter");
   await page.locator(".msg-user").nth(3).waitFor();
   assert.equal(checks, 6);
+  await page.click("#agent-listen");
+  await box.fill("@agent What does this mean?");
+  await box.press("Enter");
+  await page.locator(".msg-user").nth(4).waitFor();
+  assert.equal(checks, 6);
   assert.equal(turns.length, 3);
-  assert.equal(await page.locator(".msg-user").count(), 4);
-  console.log("PASS: one answer, no prose or typo, one comment and one reply, one tag with Listen off");
+  const posted = await page.locator(".msg-user").allTextContents();
+  assert.equal(posted.length, 5);
+  assert.equal(posted.filter((text) => text.includes("@agent Tell me what changed.")).length, 1);
+  assert.equal(posted.filter((text) => text.includes("@agent What does this mean?")).length, 1);
+  console.log("PASS: one answer, no prose or typo, one comment and one reply, one tag each with Listen on and off");
   code = 0;
 } catch (e) {
   console.error(

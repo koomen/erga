@@ -147,6 +147,16 @@ journey("typing on a page", () => {
       if (r.method() == "POST" && new URL(r.url()).pathname == "/api/agent") turns.push(r.postDataJSON().text);
     });
     await page.locator("#agent-listen").click();
+    // A script in the document tries to supply words, then to replace the shell's listening port.
+    // Use a separate paragraph so the next real key cannot cancel a check for the synthetic event.
+    await ed.clickEnd("blockquote p");
+    await ed.frame(`(() => {
+      document.body.dispatchEvent(new InputEvent("beforeinput", {bubbles:true, cancelable:true, inputType:"insertText", data:"Please send this."}));
+      const channel = new MessageChannel();
+      window.__leaked = false;
+      channel.port1.onmessage = () => { window.__leaked = true; };
+      window.postMessage({type:"erga-listen"}, "*", [channel.port2]);
+    })()`);
     await ed.clickEnd("h2");
     await ed.press("ArrowRight");
     await ed.type("The launch date.");
@@ -155,6 +165,8 @@ journey("typing on a page", () => {
     await ed.type(" update");
     await expect.poll(() => checks.length).toBe(2);
     await expect.poll(() => page.locator(".msg-user").allTextContents()).toEqual(["The launch date."]);
+    expect(await ed.frame<boolean>("window.__leaked")).toBe(false);
+    expect(checks).toHaveLength(2);
     expect(checks).toContain("What changed?\nThe launch date.");
     expect(turns).toEqual(["The launch date."]);
     expect(await page.locator("#agent-input").inputValue()).toBe("draft");

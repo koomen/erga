@@ -1,5 +1,6 @@
 // Deep boundary and route checks for agents/person/bridge.ts and agents/person/routes.ts.
 
+import { Redacted } from "effect";
 import * as Effect from "effect/Effect";
 import { HttpServerRequest } from "effect/http";
 import {
@@ -355,6 +356,7 @@ export async function checkRoutesDeep(): Promise<void> {
   assertEq(isAgentPath("/api/agents"), false, "isAgentPath false");
 
   let agentsOff = false;
+  let modelAnswer: string | null = null;
   let session: { login: string; name: string; onlyDoc?: string | null; agent?: { id: string; label: string } } | null = {
     login: "Ada",
     name: "Ada Lovelace",
@@ -379,7 +381,10 @@ export async function checkRoutesDeep(): Promise<void> {
       return agentsOff ? "off" : "on";
     },
     sessionOf: async () => session,
-    agentSettings: async () => ({ missing: "no key" }),
+    agentSettings: async () =>
+      modelAnswer == null
+        ? { missing: "no key" }
+        : { model: "gemini-flash-lite", own: { google: Redacted.make("test") }, server: {}, mode: "own", off: [], effort: "low" },
     get directory() {
       return {
         openAs: async (_who: unknown, _kind: string, id: string) =>
@@ -544,6 +549,34 @@ export async function checkRoutesDeep(): Promise<void> {
   );
   assertEq((await judge("?doc=doc1")).status, 409, "no key, no judge");
   assertEq((await judge("?doc=doc1", { ...change, added: "x".repeat(5000) })).status, 400, "bounded check");
+  // Exercise the route through the provider response. An unknown word must never become a verdict.
+  const realFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = (async () =>
+      Response.json({
+        id: "chatcmpl-test",
+        object: "chat.completion",
+        created: 0,
+        model: "gemini",
+        choices: [{ index: 0, message: { role: "assistant", content: modelAnswer }, finish_reason: "stop" }],
+        usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+      })) as unknown as typeof fetch;
+    for (const verdict of ["done", "more", "ignore"]) {
+      modelAnswer = verdict;
+      assertEq(await (await judge("?doc=doc1")).json(), { verdict }, "known listen verdict");
+    }
+    modelAnswer = "maybe";
+    const invalid = await judge("?doc=doc1");
+    assertEq(invalid.status, 409, "unknown listen verdict");
+    assertEq(
+      await invalid.json(),
+      { ok: false, reason: "Listen mode couldn't check this change. Send it in chat." },
+      "no verdict on failure"
+    );
+  } finally {
+    globalThis.fetch = realFetch;
+    modelAnswer = null;
+  }
   // /api/agent/voice: a WebSocket only (agents/person/voice.ts): 426 without the upgrade, before any key is read.
   const rVoice426 = await run("GET", "/api/agent/voice");
   assertEq(rVoice426.status, 426, "voice without upgrade 426");
