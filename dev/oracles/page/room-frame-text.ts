@@ -40,7 +40,7 @@ export const TEXT_EXPECTED: Record<TextMode, Record<string, unknown>> = {
   "text-typing-reaches-the-room-once": {
     heldKeys: [true, true, 0, 1],
     parts: [
-      ["erga-controls", "erga-slash", "erga-comments", "erga-caret"],
+      ["erga-undo-status", "erga-controls", "erga-slash", "erga-comments", "erga-caret"],
       ["stylesheet", "https://pages.example.com/erga/fonts.css"],
       "12px",
       ["14px", "24px"],
@@ -48,8 +48,8 @@ export const TEXT_EXPECTED: Record<TextMode, Record<string, unknown>> = {
     ],
     typed: [true, true, true, [3, ["saving"]], ["ergaedit"]],
     between: [true, true, ["ergaedit", { remote: true, undo: false }, "ergaedit"]],
-    undone: [true, true, true, ["ergaedit", { remote: false, undo: true }]],
-    redone: [true, true],
+    undone: [true, true, true, ["ergaedit", { remote: false, undo: true }], "Undo. Removed “?”."],
+    redone: [true, true, ""],
     selected: ["Oh", 1, 1, "notes/index.html"],
   },
   "text-keys-while-the-page-loads-again": {
@@ -101,7 +101,7 @@ export const TEXT_EXPECTED: Record<TextMode, Record<string, unknown>> = {
     loadedHidden: [0, 1],
   },
   "text-commenter-after-an-editor": {
-    asEditor: [["erga-controls", "erga-slash", "erga-comments", "erga-caret"], 0, false],
+    asEditor: [["erga-undo-status", "erga-controls", "erga-slash", "erga-comments", "erga-caret"], 0, false],
     asCommenter: [["erga-comments"], 1, true, 0, true, true, null],
     commenting: [["Bob"], true, 1, 0, false, ["add", "World", true], 0],
   },
@@ -222,10 +222,11 @@ async function play(mode: TextMode, timers: Timers): Promise<Record<string, unkn
       const notUndone = h().shown() === C;
       h().key("z", MOD);
       await s.sync(port, room);
-      const undone = [notUndone, h().shown() === C.replace("?", ""), textOf(room) === h().shown(), heard()];
+      const announcement = () => h().html.children.find((c) => c.localName === "erga-undo-status")?.textContent;
+      const undone = [notUndone, h().shown() === C.replace("?", ""), textOf(room) === h().shown(), heard(), announcement()];
       h().key("z", { ...MOD, shift: true });
       await s.sync(port, room);
-      const redone = [h().shown() === C, textOf(room) === C];
+      const redone = [h().shown() === C, textOf(room) === C, announcement()];
       // The viewer hears what is selected, with its line, for the agent's context.
       await s.elapse(150);
       h().caret(at("Oh, "), at("Oh, ") + 2);

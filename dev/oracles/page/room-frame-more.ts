@@ -60,7 +60,11 @@ export const MORE_EXPECTED: Record<MoreMode, Record<string, unknown>> = {
     there: [true, "true", false, 0, [70]],
   },
   "text-a-page-takes-an-editor-of-its-own": {
-    asText: [["erga-controls", "erga-slash", "erga-comments", "erga-caret"], [["https://pages.example.com/erga/fonts.css", true]], "true"],
+    asText: [
+      ["erga-undo-status", "erga-controls", "erga-slash", "erga-comments", "erga-caret"],
+      [["https://pages.example.com/erga/fonts.css", true]],
+      "true",
+    ],
     between: [[], []],
     asOwn: [["erga-comments"], [], null, true],
     said: [false, ["Nothing to undo — another edit replaced your last change."], []],

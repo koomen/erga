@@ -26,7 +26,16 @@ import { ChangeSet, EditorState } from "@codemirror/state";
 import { Arbitrary, Schema } from "effect";
 import type { Peer } from "../../../contracts/page/editor.ts";
 import { createCore } from "../../../page-runtime/room/core.ts";
-import { mapMarks, paintMarks, playTyping, queuePaint, rangesIn, rgba, setPeers } from "../../../page-runtime/room/marks.ts";
+import {
+  bindUndoFeedback,
+  mapMarks,
+  paintMarks,
+  playTyping,
+  queuePaint,
+  rangesIn,
+  rgba,
+  setPeers,
+} from "../../../page-runtime/room/marks.ts";
 import type { Mirror } from "../../../page-runtime/room/mirror.ts";
 import * as M from "../../../shared/manuscript.ts";
 import { defineOracle, differs, type Observation, pass } from "../index.ts";
@@ -115,6 +124,9 @@ class FakeHighlight {
   readonly ranges: unknown[];
   constructor(...ranges: unknown[]) {
     this.ranges = ranges;
+  }
+  add(r: unknown) {
+    this.ranges.push(r);
   }
 }
 
@@ -249,6 +261,8 @@ function textAt(env: MarkEnv, left: number, top: number): { text: string; at: nu
   return null;
 }
 
+const px = (css: string, key: string) => Number(new RegExp(`(?:^|;)${key}:(-?[\\d.]+)px`).exec(css)?.[1]);
+
 /**
  * What the page shows of the others, read off what is drawn: each caret (the name on it, its tooltip, an agent's
  * look, where it is in which text, its height and colour), each box of a selection (the text it is over), and how
@@ -257,7 +271,6 @@ function textAt(env: MarkEnv, left: number, top: number): { text: string; at: nu
 function marksOf(env: MarkEnv) {
   const layer = env.ed.peerLayer as unknown as FakeMarkEl | null;
   if (!layer) return null;
-  const px = (css: string, key: string) => Number(new RegExp(`(?:^|;)${key}:(-?[\\d.]+)px`).exec(css)?.[1]);
   const carets: { name: string; title: string; agent: boolean; at: string; height: number; color: string }[] = [];
   const boxes: { over: string; height: number; bg: string }[] = [];
   for (const el of layer.children) {
@@ -299,6 +312,7 @@ const MarksScenarioSchema = Schema.Struct({
   color: Schema.Literals(["#ff0080", "#1a2b3c", "#00ff00"]),
   alpha: Schema.Literals([0.18, 0.5]),
   mode: Schema.Literals([
+    "undo",
     "typing-short-and-peers",
     "typing-long-budget",
     "typing-hidden-skip",
@@ -335,7 +349,7 @@ defineOracle<MarksScenario>({
   law: {
     id: "room-marks-typing-highlights-and-peer-carets",
     statement:
-      "rgba converts hex colors; mapMarks maps and prunes typing spans across edits; playTyping animates visible agent text additions via interval ticks (skipping headless/hidden/whitespace-only), 600 characters a second and at most 2 seconds an edit wherever it is in the page, and hides unshown ranges via CSS.highlights while replacing that agent's own peer caret; queuePaint coalesces rAF repaints and asks for one only when there is something to paint; rangesIn maps connected runs safely; setPeers renders selection rects over the selected text, agent/person carets at the selection's head on the right text, labels/tooltips, in one layer that comes back when the page drops it, and snaps positions outside text via visibleNear.",
+      "rgba converts hex colors; mapMarks maps and prunes typing spans across edits; playTyping animates visible agent text additions via interval ticks (skipping headless/hidden/whitespace-only), 600 characters a second and at most 2 seconds an edit wherever it is in the page, and hides unshown ranges via CSS.highlights while replacing that agent's own peer caret; queuePaint coalesces rAF repaints and asks for one only when there is something to paint; rangesIn maps connected runs safely; setPeers renders selection rects over the selected text, agent/person carets at the selection's head on the right text, labels/tooltips, in one layer that comes back when the page drops it, and snaps positions outside text via visibleNear. Undo marks only the changed text or its deletion point and announces it once. An edit, expiry or leaving the page clears the marks.",
     authority: "page-runtime/room/marks.ts",
   },
   arbitrary: Arbitrary.schema(MarksScenarioSchema),
@@ -351,6 +365,11 @@ defineOracle<MarksScenario>({
     fixedSeeds: [0, 1],
     runs: 25,
     fixed: [
+      {
+        name: "undo",
+        enters: ["typing-mapped-and-pruned"],
+        history: { color: "#ff0080", alpha: 0.18, mode: "undo" },
+      },
       {
         name: "typing-short-and-peers",
         enters: ["typing-animated", "typing-mapped-and-pruned", "queue-paint-coalesced", "peers-drawn-and-cleared"],
@@ -498,7 +517,16 @@ defineOracle<MarksScenario>({
                       }
                     : h.mode === "peers-rendering-skip"
                       ? { renderingSkipsPaint: true, queuedOnceLoaded: 1, drawnOnceLoaded: ["H|i"] }
-                      : { noHighlight: { hidden: null, carets: ["Ada", BOT_LABEL.label] }, noWindowDrawn: false },
+                      : h.mode === "undo"
+                        ? {
+                            restored: ["Undo. Restored “bc”.", ["a[b]", "[c]d"], null, 1200],
+                            edited: ["", [], null, null],
+                            removed: ["Undo. Removed “x”.", [], "a|b", 1200],
+                            expired: ["", [], null, null],
+                            fallback: ["Undo. Restored “bc”.", [], "a|b", 1200],
+                            stopped: [null, [], null, null],
+                          }
+                        : { noHighlight: { hidden: null, carets: ["Ada", BOT_LABEL.label] }, noWindowDrawn: false },
     };
   },
   targets: [
@@ -506,7 +534,7 @@ defineOracle<MarksScenario>({
       name: "real",
       kind: "real",
       drive(h, observe) {
-        const saved = saveGlobals(["clearInterval", "requestAnimationFrame", "__ergaTimescale"]);
+        const saved = saveGlobals(["setTimeout", "clearTimeout", "clearInterval", "requestAnimationFrame", "__ergaTimescale"]);
         const rafQueue: (() => void)[] = [];
         let clearedIntervals: number[] = [];
         try {
@@ -572,7 +600,58 @@ defineOracle<MarksScenario>({
             agent: false,
           });
 
-          if (h.mode === "typing-short-and-peers") {
+          if (h.mode === "undo") {
+            const timers = new Map<number, { fn: () => void; delay: number }>();
+            let id = 0;
+            saved.set("setTimeout", (fn: () => void, delay: number) => {
+              timers.set(++id, { fn, delay });
+              return id;
+            });
+            saved.set("clearTimeout", (n: number) => timers.delete(n));
+            const result = (env: MarkEnv) => {
+              const part = (tag: string) => env.docEl.children.find((e): e is FakeMarkEl => e instanceof FakeMarkEl && e.tagName === tag);
+              const point = part("ERGA-UNDO-POINT")?.style.cssText;
+              const at = point && textAt(env, px(point, "left"), px(point, "top"));
+              return [
+                part("ERGA-UNDO-STATUS")?.textContent ?? null,
+                stretches(env.highlights.get("erga-undo")?.ranges ?? []),
+                at ? caretIn(at.text, at.at) : null,
+                timers.get(id)?.delay ?? null,
+              ];
+            };
+            // Restoring b and c on either side of a tag paints only those two letters.
+            const html = "<p>ab<b>cd</b></p>";
+            const before = "<p>ad</p>";
+            const insert = ChangeSet.of(
+              [
+                { from: 4, insert: "b<b>c" },
+                { from: 5, insert: "</b>" },
+              ],
+              before.length
+            );
+            const env = makeFakeMarkEnv({ ...plain, html });
+            bindUndoFeedback(env.ed);
+            env.ed.undoFeedback!.prepare(insert)();
+            const restored = result(env);
+            mapMarks(env.ed, ChangeSet.of({ from: 4, insert: "!" }, html.length));
+            const edited = result(env);
+            const old = "<p>axb<b>cd</b></p>";
+            const current = env.ed.units;
+            env.ed.units = M.analyzeHtml(old).units;
+            const show = env.ed.undoFeedback!.prepare(ChangeSet.of({ from: 4, to: 5 }, old.length));
+            env.ed.units = current;
+            show();
+            const removed = result(env);
+            timers.get(id)?.fn();
+            const expired = result(env);
+            const plainBrowser = makeFakeMarkEnv({ ...plain, html, noHighlightConstructor: true });
+            bindUndoFeedback(plainBrowser.ed);
+            plainBrowser.ed.undoFeedback!.prepare(insert)();
+            const fallback = result(plainBrowser);
+            for (const f of plainBrowser.ed.cleanup) f();
+            const stopped = result(plainBrowser);
+            modeResult = { restored, edited, removed, expired, fallback, stopped };
+          } else if (h.mode === "typing-short-and-peers") {
             const env = makeFakeMarkEnv({ ...plain, html: `<p>${TYPED}</p>` });
             installClearInterval(env.intervals);
             const peers: Peer[] = [

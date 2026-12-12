@@ -50,6 +50,9 @@ html[data-erga-mod] [data-erga-text] a[href] { cursor: pointer; }
 html[data-erga-mod] [data-erga-text] a[href]:hover { text-decoration: underline; background: color-mix(in srgb, currentColor 14%, transparent); border-radius: 2px; }
 /* An agent's new text that hasn't played yet (marks.ts, playTyping): there, unseen, until its typing gets to it. */
 ::highlight(erga-unshown) { color: transparent; text-decoration-color: transparent; }
+::highlight(erga-undo) { background-color: rgba(49, 152, 237, 0.32); }
+erga-undo-status { all: initial; position: fixed; width: 1px; height: 1px; top: 0; left: 0; clip-path: inset(50%); overflow: hidden; pointer-events: none; }
+erga-undo-point { all: initial; position: absolute; width: 4px; margin-left: -2px; background: #3198ed; border-radius: 2px; z-index: 2147483644; pointer-events: none; }
 /* The text the link bar is for, while the keys are in the bar (controls.ts). */
 ::highlight(erga-linked) { background-color: rgba(59, 124, 240, 0.26); }
 /* Comments (comments.ts): drawn over the text, never written into it; the thread in use, stronger. */

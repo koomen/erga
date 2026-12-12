@@ -372,14 +372,36 @@ export async function checkUndoCoherenceAndNoFlash(ed: Editor) {
   await expect.poll(() => ed.textOf('#mock-who [data-link-sub="pub-edit"]')).toBe("");
 
   // Undo restores "e", Redo empties again, Undo restores "e" — all in-frame with zero element replacements.
+  const feedback = () =>
+    ed.frame(`({
+      marked: [...(CSS.highlights.get("erga-undo") ?? [])].map(r => r.toString()),
+      said: window.__said
+    })`);
+  await ed.frame(`{
+    window.__said = [];
+    const live = document.querySelector('erga-undo-status[role="status"]');
+    new MutationObserver(() => {
+      if (live.textContent) window.__said.push(live.textContent);
+    }).observe(live, {childList: true, subtree: true, characterData: true});
+  }`);
   await ed.frame(`window.__cohArm("undo-1")`);
   await ed.press("ControlOrMeta+z");
   await expect.poll(() => ed.textOf('#mock-who [data-link-sub="pub-edit"]')).toBe("e");
 
+  expect(await feedback()).toEqual({ marked: ["e"], said: ["Undo. Restored “e”."] });
+  // The text reaches the accessibility tree exactly once, outside the editable manuscript.
+  const frame = ed.page.frames().find((f) => f !== ed.page.mainFrame() && /[?&]erga-edit/.test(f.url()))!;
+  const cdp = await ed.page.context().newCDPSession(frame);
+  const { nodes } = await cdp.send("Accessibility.getFullAXTree");
+  await cdp.detach();
+  const speech = nodes.filter((n) => !n.ignored && n.role?.value === "StaticText" && n.name?.value === "Undo. Restored “e”.");
+  expect(speech).toHaveLength(1);
+  expect(nodes.find((n) => n.nodeId === speech[0].parentId)?.role?.value).toBe("status");
   await ed.frame(`window.__cohArm("redo")`);
   await ed.press("ControlOrMeta+Shift+z");
   await expect.poll(() => ed.textOf('#mock-who [data-link-sub="pub-edit"]')).toBe("");
 
+  expect(await feedback()).toEqual({ marked: [], said: ["Undo. Restored “e”."] });
   await ed.frame(`window.__cohArm("undo-2")`);
   await ed.press("ControlOrMeta+z");
   await expect.poll(() => ed.textOf('#mock-who [data-link-sub="pub-edit"]')).toBe("e");
@@ -393,8 +415,14 @@ export async function checkUndoCoherenceAndNoFlash(ed: Editor) {
   await ed.frame(`window.__cohArm("undo-after-disk")`);
   await ed.press("ControlOrMeta+z");
   await expect.poll(() => ed.textOf('#mock-who [data-link-sub="pub-edit"]')).toBe("Edit rule");
+  expect(await feedback()).toEqual({
+    marked: ["Edit rule"],
+    said: ["Undo. Restored “e”.", "Undo. Restored “e”.", "Undo. Restored “Edit rule”."],
+  });
   await expect.poll(() => ed.disk(), { timeout: DISK_MS }).toContain(`<small data-link-sub="pub-edit" hidden>Edit rule</small>`);
   expect(ed.disk()).toContain("<p>The last one, merged.</p>");
+
+  expect(ed.disk()).not.toContain("erga-undo");
 
   // Verify (1) Immediate, (2) Correct (independent DOMParser render of saved bytes), and (3) No flash!
   const diskHtml = ed.disk();

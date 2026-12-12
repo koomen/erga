@@ -148,7 +148,7 @@ const BARE = `(() => {
   const s = ${F}.createElement("style");
   s.setAttribute("data-erga", "");
   const marks = [...CSS.highlights.keys()].map((name) => "::highlight(" + name + ") { background-color: transparent !important; text-decoration: none !important }").join(" ");
-  const bare = '[data-erga]:not(style), [data-erga-caret] { visibility: hidden !important } erga-controls, erga-comments, erga-marks, erga-peers, erga-caret, erga-slash { display: none !important } * { caret-color: transparent !important; outline: none !important } ::selection { background: transparent !important } ' + marks;
+  const bare = '[data-erga]:not(style), [data-erga-caret] { visibility: hidden !important } erga-controls, erga-comments, erga-marks, erga-peers, erga-caret, erga-undo-point, erga-slash { display: none !important } * { caret-color: transparent !important; outline: none !important } ::selection { background: transparent !important } ' + marks;
   s.textContent = bare + " html { display: none !important }";
   ${F}.head.append(s);
   ${F}.getSelection().removeAllRanges();

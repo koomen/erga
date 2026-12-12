@@ -725,11 +725,11 @@ test("the caret is a thin bar as tall as its line at every zoom: a page's own ca
 journey("empty blocks keep their height, caret, click-near focus, and DOM/file coherence", () => {
   let ed: Editor;
 
-  const emptyState = (sel: string) =>
+  const emptyState = (sel: string, marker = "erga-caret") =>
     ed.frame<{ exists: boolean; hasBr: boolean; h: number; inEl: boolean; caretInEl: boolean; caretH: number }>(`(() => {
       const el = ${F}.querySelector(${JSON.stringify(sel)});
       const r = el?.getBoundingClientRect();
-      const c = ${F}.querySelector("erga-caret");
+      const c = ${F}.querySelector(${JSON.stringify(marker)});
       const cr = c?.getBoundingClientRect();
       const shown = !!c && getComputedStyle(c).display != "none" && !!cr && cr.height >= 14 && cr.width >= 1;
       const fn = ${F}.getSelection()?.focusNode;
@@ -854,6 +854,9 @@ journey("empty blocks keep their height, caret, click-near focus, and DOM/file c
     await expect.poll(() => ed.textOf("#intobox-b")).toBe("Back");
     await ed.press("ControlOrMeta+z");
     await expect.poll(async () => (await emptyState("#intobox-b")).hasBr).toBe(true);
+
+    // Undo removed “Back”. Check its temporary marker before comparing the underlying page.
+    expect((await emptyState("#intobox-b", "erga-undo-point")).caretInEl).toBe(true);
 
     // Part 2 & Part 3: the page is the page that its file renders (keys-helpers.ts), with zero reload or element replacement.
     expect(await ed.frame<number>(`performance.timeOrigin`), "no frame reload").toBe(loadedAt);

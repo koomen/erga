@@ -102,6 +102,7 @@ export interface EditorCore {
   /** Other people's carets and selections, drawn over the page (marks.ts). */
   peers: Peer[];
   peerLayer: HTMLElement | null;
+  undoFeedback: { prepare(changes: ChangeSet): () => void; clear(): void } | null;
   markObserver: ResizeObserver | null;
   paintQueued: boolean;
   /** Who made each element of the page, for the check (config.check only). */
@@ -166,6 +167,7 @@ export function createCore(config: PageEditorConfig, text: TextHalf | null): Edi
     typingTimer: 0,
     peers: [],
     peerLayer: null,
+    undoFeedback: null,
     markObserver: null,
     paintQueued: false,
     ownership: null,

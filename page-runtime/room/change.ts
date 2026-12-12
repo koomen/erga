@@ -89,6 +89,7 @@ export function dispatch(ed: EditorCore, spec: TransactionSpec | Transaction, un
     const main = tr.state.selection.main;
     ed.typedSpan = stepTypedSpan(ed.typedSpan, { kind: "select", empty: main.empty, head: main.head });
   }
+  const showUndo = tr.docChanged && tr.isUserEvent("undo") ? ed.undoFeedback?.prepare(tr.changes) : undefined;
   if (tr.docChanged) {
     mapMarks(ed, tr.changes);
     applyChanges(ed, tr, oldUnits, oldSrc);
@@ -101,6 +102,7 @@ export function dispatch(ed: EditorCore, spec: TransactionSpec | Transaction, un
   if (tr.docChanged) changed(ed);
   // (Dropped files go in where the pointer was, away from the caret: the page stays where the person looks.)
   if ((tr.docChanged && !tr.isUserEvent("input.drop")) || tr.scrollIntoView) scrollCaretIntoView(ed);
+  showUndo?.();
   ed.lastUndoRedo = tr.isUserEvent("undo") || tr.isUserEvent("redo");
   notify(ed, {
     docChanged: tr.docChanged,

@@ -23,6 +23,7 @@
 
 import { EditorState, Transaction, type Extension } from "@codemirror/state";
 import { history, historyField } from "./history";
+import { bindUndoFeedback } from "./marks";
 import { commenterPage, Page } from "./page";
 import type {
   Controls,
@@ -449,7 +450,7 @@ const whenPaused = afterPause(() => {
   tone.queue();
 });
 
-/** The editor on the page, from the room's text (`c`'s replica) and what it kept of itself, if it did. */
+/** Start editing this replica, resuming the page's undo history when possible. */
 function edit(c: Collab, m: Editing, back: Carry | null, served: string | null) {
   const text = c.current();
   // (A commenter makes no edits.)
@@ -459,8 +460,7 @@ function edit(c: Collab, m: Editing, back: Carry | null, served: string | null) 
       key: m.path,
       mark: (at) => window.parent?.postMessage({ type: "erga-save", at }, SHELL),
     });
-  // The state this page's editor had (with its undo history), brought to the room's text: before the page loaded again,
-  // or before the editor stopped (out of the editor and back). Else the room's text, afresh (or the page's: `served`).
+  // Bring the state from before reload or standby up to date with the room.
   let begin = EditorState.create({ doc: served ?? text, extensions: docExtensions }),
     view = back?.view ?? null;
   const from = back
@@ -485,7 +485,7 @@ function edit(c: Collab, m: Editing, back: Carry | null, served: string | null) 
   let focus = !!back?.focus;
   void pageCopy?.changed();
   letGo();
-  // (A page that registered its own editor since has the text editor no more.)
+  // A page may have registered its own editor since loading.
   const T = window.__ergaText?.() !== false ? textHalf : null;
   const config: PageEditorConfig = {
     win: window,
@@ -666,6 +666,7 @@ function edit(c: Collab, m: Editing, back: Carry | null, served: string | null) 
   };
   page = new Page(config, T?.createTextEditor);
   editor = page.editor;
+  if (editor && !m.comment) bindUndoFeedback(page.core);
   if (served != null && served != text) page.applyExternal(changesBetween(served, text));
   // The page's own API, imported before the person's first edit asks for it.
   warm(apiCode(m.path, text, (p) => files(c.doc).get(p)?.toString()));

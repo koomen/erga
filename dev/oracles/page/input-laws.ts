@@ -803,7 +803,7 @@ const writer = Schema.Struct({
   height: Schema.Int.check(Schema.isBetween({ minimum: 12, maximum: 80 })),
   scroll: Schema.Literals([0, 240]),
   finish: Schema.Literals(["日本", "é", ""]),
-  view: Schema.Literals(["writing", "blur", "away", "below", "wrap"]),
+  view: Schema.Literals(["writing", "blur", "away", "below", "selection", "wrap"]),
   late: Schema.Boolean,
 });
 type Writer = typeof writer.Type;
@@ -813,7 +813,10 @@ function lineHeights(h: Writer) {
   const p = doc.querySelector("#p2")!,
     t = firstTextNode(p)!;
   const end = t.length;
-  doc.getSelection().collapse(t, end);
+  // A reader selects the second paragraph. Its head is visible and focused, but the top
+  // line must still stay put when a paragraph arrives between it and the selection.
+  if (h.view === "selection") doc.getSelection().setBaseAndExtent(t, 0, t, end);
+  else doc.getSelection().collapse(t, end);
   doc.dispatch({ type: "selectionchange", target: doc.body, cancelable: false });
   doc.setFocused(h.view !== "away");
   win.scrollY = h.scroll;
@@ -862,11 +865,11 @@ defineOracle({
   law: {
     id: "writer-keeps-line-and-word",
     statement:
-      "Keep the visible typing line while writing and the first line while reading. A confirmed word goes in once. Cancelling shows the other writer’s text immediately and the next native input keeps it.",
+      "Keep the visible typing line while writing and the first line while reading, even with a selection. A confirmed word goes in once. Cancelling shows the other writer’s text immediately and the next native input keeps it.",
     authority: "page-runtime/room/render.ts, page-runtime/room/page.ts, templates/shared/text/ui/input.ts",
   },
   arbitrary: Arbitrary.schema(writer),
-  states: ["word", "cancel", "late", "writing", "blur", "away", "below", "wrap"],
+  states: ["word", "cancel", "late", "writing", "blur", "away", "below", "selection", "wrap"],
   histories: {
     fixedSeeds: [0, 1],
     runs: 12,
@@ -874,7 +877,11 @@ defineOracle({
       { name: "in-view", enters: ["word", "writing"], build: () => sample },
       { name: "cancel", enters: ["cancel"], build: () => ({ ...sample, height: 16, scroll: 0, finish: "" }) as const },
       { name: "block-found-during-update", enters: ["late"], build: () => ({ ...sample, late: true }) as const },
-      ...(["away", "blur", "below", "wrap"] as const).map((view) => ({ name: view, enters: [view], build: () => ({ ...sample, view }) })),
+      ...(["away", "blur", "below", "selection", "wrap"] as const).map((view) => ({
+        name: view,
+        enters: [view],
+        build: () => ({ ...sample, view }),
+      })),
     ],
   },
   model: (h) => {

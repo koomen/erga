@@ -16,6 +16,72 @@ export function rgba(hex: string, alpha: number): string {
   return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`;
 }
 
+/** A single polite announcement per Undo. Both the live region and the deletion marker live
+ * outside the editable body. Restored text gets a CSS highlight, never a wrapper in the source. */
+export function bindUndoFeedback(ed: EditorCore): void {
+  const doc = ed.doc,
+    win = ed.win as (Window & typeof globalThis) | null;
+  if (!doc || !win || ed.headless) return;
+  const status = doc.createElement("erga-undo-status");
+  status.setAttribute("role", "status");
+  doc.documentElement.append(status);
+  const point = doc.createElement("erga-undo-point");
+  point.setAttribute("aria-hidden", "true");
+  const registry = win.CSS?.highlights;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  function clear() {
+    if (timer === undefined) return;
+    clearTimeout(timer);
+    timer = undefined;
+    registry?.delete("erga-undo");
+    point.remove();
+    status.textContent = "";
+  }
+  ed.undoFeedback = {
+    clear,
+    prepare(changes) {
+      // A text edit rewrites the runs in place. Read what disappears before that, and paint
+      // what comes back only once the new runs have their text nodes.
+      let removed = "";
+      changes.iterChanges((a, b, from, to) => {
+        if (from === to) removed ||= textIn(ed.units, a, b).trim();
+      });
+      return () => {
+        const ranges: Range[] = [];
+        let at: number | undefined;
+        let restored = "";
+        changes.iterChanges((_a, _b, from, to) => {
+          at ??= from;
+          if (to > from) {
+            for (const r of rangesIn(ed, from, to)) ranges.push(r);
+            restored ||= textIn(ed.units, from, to).trim();
+          }
+        });
+        if (ranges.length && registry && win.Highlight) {
+          const mark = new win.Highlight();
+          for (const r of ranges) mark.add(r);
+          registry.set("erga-undo", mark);
+        } else if (at != null) {
+          const rect = coordsAtPos(ed, at);
+          if (rect?.height) {
+            point.style.cssText = `left:${rect.left + win.scrollX}px;top:${rect.top + win.scrollY}px;height:${rect.height}px`;
+            doc.documentElement.append(point);
+          }
+        }
+        const text = (restored || removed).replace(/\s+/g, " ");
+        const quote = text.length > 64 ? text.slice(0, 63) + "…" : text;
+        status.textContent = quote ? `Undo. ${restored ? "Restored" : "Removed"} “${quote}”.` : "Undo.";
+        timer = setTimeout(clear, 1200);
+      };
+    },
+  };
+  ed.cleanup.push(() => {
+    clear();
+    status.remove();
+    ed.undoFeedback = null;
+  });
+}
+
 /** The text a set of changes adds that shows on the page (markup contributes nothing). */
 function addedText(changes: ChangeSet, units: M.Unit[]): { from: number; to: number }[] {
   const out: { from: number; to: number }[] = [];
@@ -26,6 +92,7 @@ function addedText(changes: ChangeSet, units: M.Unit[]): { from: number; to: num
 }
 
 export function mapMarks(ed: EditorCore, changes: ChangeSet): void {
+  ed.undoFeedback?.clear();
   if (!ed.typing.length) return;
   ed.typing = ed.typing.flatMap((t): Typing[] => {
     const from = changes.mapPos(t.from, 1),
