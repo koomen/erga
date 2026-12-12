@@ -253,11 +253,20 @@ export default function parentFetchWorker(): void {
     return findPort();
   }
 
-  function askPort(port: MessagePort, request: Request, url: URL): Promise<PortReply> {
+  /**
+   * The request on the port, answered. No ack in 2.5 s: a navigation's port (maybe another tab's, gone) is dropped, and
+   * the request goes again on another. A page's own file (`page`: its client) keeps its port, whose tab may only be busy
+   * (the editor's tab of a 21 MB document took longer as the page loaded again after a save, and the page's script
+   * failed to load: Pete's plans-app.js, 2026-12-12): the page is asked for a port of its own, which takes the old one's
+   * place (bindPort) if it comes first.
+   */
+  function askPort(port: MessagePort, request: Request, url: URL, page: string): Promise<PortReply> {
     const id = ++nextRequestId;
     return new Promise((resolve, reject) => {
       const ackTimer = setTimeout(() => {
-        if (!pending.get(id)?.acked) dropPort(port);
+        if (pending.get(id)?.acked) return;
+        if (!page) return dropPort(port);
+        void sw.clients.get(page).then((c) => c?.postMessage(NEED_PORT_MSG), ignore);
       }, 2500);
       const deadline = setTimeout(() => {
         if (!pending.delete(id)) return;
@@ -324,7 +333,7 @@ export default function parentFetchWorker(): void {
         if (event.resultingClientId) ports.set(event.resultingClientId, port);
       }
       try {
-        const reply = await askPort(port, request, url);
+        const reply = await askPort(port, request, url, isNavigate ? "" : event.clientId);
         if (reply.redirect) return Response.redirect(new URL(reply.redirect, request.url).href, 302);
         const headers = new Headers();
         for (const [name, value] of reply.headers ?? []) {

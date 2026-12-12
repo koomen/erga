@@ -661,23 +661,51 @@ async function runRelayScenario(scenario: RelayScenario): Promise<string[]> {
       [502, "no-store", "Fetch failed.", 1]
     );
 
-    // 3. Unacked drop at 2500ms retries once; second port throws -> 502 with no 3rd attempt (attempt < 2).
+    // 3. A page's file whose port gives no ack in 2500ms: the page's own tab is busy, not gone (the editor's tab of a
+    // 21 MB document, as the page loads again after a save: Pete's plans-app.js, 2026-12-12). The port stays; the page
+    // is asked for a port of its own. A late ack and answer still serve the file.
+    const pBusy = makeFakePort("p-busy");
+    await bind(sw, clients[0]!, [pBusy]);
+    const postsBeforeBusy = clients[0]!.posted.length;
+    const busy = sw.dispatchFetch({ url: `${PAGES}/ada/notes/plans-app.js`, clientId: "c1" });
+    await settleMicro(16);
+    const busyId = (pBusy.sent[0] as { id: number }).id;
+    await sw.advance(2500);
+    checkEq(bad, "busy-port-kept-page-asked", [pBusy.closed, clients[0]!.posted.length - postsBeforeBusy], [false, 1]);
+    await sw.advance(1500);
+    pBusy.deliver({ type: "erga-pf-ack", id: busyId });
+    pBusy.deliver({ type: "erga-pf-res", id: busyId, status: 200, headers: [], body: ENC.encode("app").buffer });
+    const busyRes = await settled(busy.responded!, "busy-res");
+    checkEq(bad, "busy-port-late-answer-serves", [busyRes.status, await settled(busyRes.text(), "busy-text")], [200, "app"]);
+
+    // A port that never answers: the port the page then gives takes its place, and the file is asked there, once.
     const pSilent1 = makeFakePort("p-silent1");
     await bind(sw, clients[0]!, [pSilent1]);
     const unacked = sw.dispatchFetch({ url: `${PAGES}/ada/notes/hang.txt`, clientId: "c1" });
     await settleMicro(16);
     await sw.advance(2500);
-    checkEq(bad, "unacked-port-dropped-at-2500ms", pSilent1.closed, true);
+    checkEq(bad, "unacked-port-kept-at-2500ms", pSilent1.closed, false);
     const pThrow = makeFakePort("p-throw");
     pThrow.throwOnSend = true;
     await bind(sw, clients[0]!, [pThrow]);
     const unackedRes = await settled(unacked.responded!, "throw-502");
     checkEq(
       bad,
-      "throw-port-dropped-and-502",
-      [pThrow.closed, unackedRes.status, await settled(unackedRes.text(), "u-txt")],
-      [true, 502, "Fetch failed."]
+      "new-port-replaces-silent-then-throw-502",
+      [pSilent1.closed, pThrow.closed, unackedRes.status, await settled(unackedRes.text(), "u-txt")],
+      [true, true, 502, "Fetch failed."]
     );
+
+    // A navigation's port with no ack in 2500ms (maybe another tab's, gone) is dropped: the frame gets the loader.
+    const pNavSilent = makeFakePort("p-nav-silent");
+    await bind(sw, clients[0]!, [pNavSilent]);
+    const navSilent = sw.dispatchFetch({ url: `${PAGES}/ada/notes/p.html`, mode: "navigate", destination: "iframe", clientId: "c1" });
+    await settleMicro(16);
+    await sw.advance(2500);
+    checkEq(bad, "nav-unacked-port-dropped-at-2500ms", pNavSilent.closed, true);
+    await sw.advance(2500);
+    const navSilentRes = await settled(navSilent.responded!, "nav-silent-loader");
+    checkEq(bad, "nav-unacked-gets-loader", await settled(navSilentRes.text(), "ns-txt"), "loader:v2");
 
     // 4. Nav exhausting BOTH dead-port attempts falls back to fetchLoader() (not 502) and does NOT attempt a 3rd try.
     const pNav1 = makeFakePort("p-nav1");
@@ -730,7 +758,7 @@ defineOracle<{ scenario: RelayScenario }, { scenario: RelayScenario }, null>({
   law: {
     id: "client.parent-fetch-sw.port-relay-and-streaming.law",
     statement:
-      "parentFetchWorker isolates port drops across clients and fresh entries, enforces orphan bound-port cross-doc 403 and non-nav find() port binding, enforces 400 ms need-port throttling, exact need-port payloads, askedAt reset on bind, and concurrent waiter cleanup, guards message types, relays full erga-pf-fetch fields and single-shot/redirect/no-body/502 replies, streams chunked bodies with 60 s idle reset/timeout, refreshes stale LOADER_CACHE once until erga-pf-clear, retries once on 2500 ms ack drop or send error, and fails without retry on 30 s deadline timeout.",
+      "parentFetchWorker isolates port drops across clients and fresh entries, enforces orphan bound-port cross-doc 403 and non-nav find() port binding, enforces 400 ms need-port throttling, exact need-port payloads, askedAt reset on bind, and concurrent waiter cleanup, guards message types, relays full erga-pf-fetch fields and single-shot/redirect/no-body/502 replies, streams chunked bodies with 60 s idle reset/timeout, refreshes stale LOADER_CACHE once until erga-pf-clear, drops a navigation's port with no ack in 2500 ms and retries once, keeps a page's busy port and asks the page for its own, retries once on send error, and fails without retry on 30 s deadline timeout.",
     authority: "client/inline/parent-fetch-sw.ts",
   },
   histories: {
