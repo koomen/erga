@@ -545,8 +545,9 @@ export async function runServerApiCase(kind: ServerApiCase): Promise<boolean> {
         rLlmsLocal.status === 200 &&
           rLlmsLocal.headers.get("content-type") === "text/markdown; charset=utf-8" &&
           txtLocal.includes("HTTP API") &&
+          /curl -fsSL .*install\.sh \| sh\s+erga-bridge connect <document-url>/.test(txtLocal) &&
           rLlmsLocal.headers.get("cache-control") === "no-cache",
-        "llms.txt returns text/markdown and includes HTTP API when pastedTokens on"
+        "llms.txt gives install then connect and includes HTTP API when pastedTokens on"
       );
 
       const pLlmsGate = {

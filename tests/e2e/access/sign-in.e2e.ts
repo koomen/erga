@@ -82,9 +82,25 @@ journey("who may sign in, on a server of its own", () => {
   });
 
   test("signed out, a private document and an address with no document give the same page; the GitHub button signs in", async () => {
-    // A stranger learns nothing from the page: the heading, the address asked for, the buttons back to it.
+    // The same instructions and buttons for any address, whether a document exists there or not.
     const made = (await newDoc(root)).address;
     await page.context().addCookies([{ name: signedOutCookie(own), value: "1", url: root }]);
+    // A fetcher may stop at the redirect, follow it, or read just the Markdown left after dropping scripts.
+    const url = root + made + "?edit";
+    const redirect = await page.request.get(url, { maxRedirects: 0 });
+    expect(redirect.status()).toBe(302);
+    const html = await (await page.request.get(url)).text();
+    const markdown = await page.evaluate((source) => {
+      const doc = new DOMParser().parseFromString(source, "text/html");
+      for (const el of doc.querySelectorAll("script,style,template,noscript,[hidden]")) el.remove();
+      for (const code of doc.querySelectorAll("code")) code.replaceWith("`" + code.textContent + "`");
+      return doc.body.textContent!;
+    }, html);
+    for (const body of [await redirect.text(), html, markdown]) {
+      expect(body).toContain("Erga document");
+      expect(body).toContain(root + "/llms.txt");
+      expect(body).toContain(`erga-bridge connect '${url}'`);
+    }
     const shown = [];
     for (const address of [made, "/nobody/nothing-here"]) {
       await page.goto(`${root}${address}`);
@@ -94,6 +110,7 @@ journey("who may sign in, on a server of its own", () => {
         `${new URL(root).host}${address}`,
         "Continue with GitHub",
         "Continue with Google",
+        `This is an Erga document. Agents, read ${root}/llms.txt to install the bridge, then run erga-bridge connect '${root}${address}'`,
       ]);
       shown.push((await page.innerHTML("main")).replaceAll(address, "ADDRESS").replaceAll(encodeURIComponent(address), "ADDRESS"));
     }

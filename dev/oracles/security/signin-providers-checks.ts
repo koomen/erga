@@ -115,6 +115,19 @@ export async function checkSignInAndProvidersBoundaries(): Promise<void> {
         "chooseSignIn single choice must preserve next and set Cache-Control: no-store"
       );
 
+      const docRequest = `${ORIGIN}/auth/sign-in?open=document&next=%2Fada%2Fnotes%3Fedit`;
+      const oneDoc = await runRoute(chooseSignIn, new Request(docRequest), pOne);
+      check(
+        oneDoc.status === 200 && (await oneDoc.text()).includes(`erga-bridge connect '${ORIGIN}/ada/notes?edit'`),
+        "a document fetch must reach bridge instructions even with just one provider"
+      );
+
+      const browser = await runRoute(chooseSignIn, new Request(docRequest, { headers: { "Sec-Fetch-Mode": "navigate" } }), pOne);
+      check(
+        browser.status === 302 && browser.headers.get("location") === "/auth/github?next=%2Fada%2Fnotes%3Fedit",
+        "a browser still goes straight to the only provider"
+      );
+
       ownMap.set("auth:providers", { github: false, google: false });
       const rNone = await runRoute(chooseSignIn, new Request(`${ORIGIN}/auth/sign-in`), pOne);
       const noneHtml = await rNone.text();
@@ -131,6 +144,7 @@ export async function checkSignInAndProvidersBoundaries(): Promise<void> {
           plainHtml.includes("<title>Sign in") &&
           plainHtml.includes("Sign in to Erga") &&
           plainHtml.includes('<span class="providers">') &&
+          !plainHtml.includes("/llms.txt") &&
           !plainHtml.includes('class="asked"') &&
           !plainHtml.includes('class="said"'),
         "plain chooseSignIn must render title, provider buttons, and 'Sign in to Erga' without asked/said lead"
@@ -143,8 +157,16 @@ export async function checkSignInAndProvidersBoundaries(): Promise<void> {
           docHtml.includes("Sign in to open this document") &&
           !docHtml.includes("Sign in to Erga") &&
           docHtml.includes('<p class="asked">erga.example.com/ada/notes</p>') &&
-          !docHtml.includes("?q=1"),
-        "document chooseSignIn must show document title, strip query from asked path, and omit default heading"
+          docHtml.includes(`${ORIGIN}/llms.txt`) &&
+          docHtml.includes(`erga-bridge connect '${ORIGIN}/ada/notes?q=1'`),
+        "only the bridge command includes the query, never the address under the heading"
+      );
+
+      const quoted = encodeURIComponent("/ada/it's-here?edit&x=<b>");
+      const special = await runRoute(chooseSignIn, new Request(`${ORIGIN}/auth/sign-in?open=document&next=${quoted}`), pOne);
+      check(
+        (await special.text()).includes(`<code>erga-bridge connect '${ORIGIN}/ada/it'\\''s-here?edit&amp;x=&lt;b&gt;'</code>`),
+        "the address stays one shell argument and cannot insert markup"
       );
 
       const rDocCanceled = await runRoute(

@@ -5,8 +5,8 @@ import { inlineCall, inlineStyle } from "./inline.ts";
 import { FAVICON_LINK } from "../../shared/logo/logo.ts";
 import type { Session } from "../platform.ts";
 import { fontTags, styleTag } from "./assets.ts";
-import { esc } from "../../shared/html.ts";
-import { redirect } from "../http.ts";
+import { esc, escapeHtmlText } from "../../shared/html.ts";
+import { NO_STORE, redirect, text } from "../http.ts";
 
 /** A link on this site, keeping the name a local tab gave (?user=) if it gave one. */
 export const link = (path: string, session: Session | null) =>
@@ -88,6 +88,23 @@ export const fromThisSite = (request: Request, url: URL) => {
  */
 export const homeGoesToDocuments = (session: Session | null) => !!session && !session.agent;
 
-/** Off to sign in, and back to `next`. `open`: what `next` is, which the sign-in page then says ("document": a document's address). */
-export const signInFirst = (next: string, open?: "document") =>
-  redirect(`/auth/sign-in?next=${encodeURIComponent(safeNext(next))}${open ? `&open=${open}` : ""}`);
+/** Only the address the caller supplied. Quote it as one shell argument, then escape it for the page. */
+export function documentHelp(origin: string, next: string, format: "text" | "html") {
+  const guide = origin + "/llms.txt";
+  const command = `erga-bridge connect '${(origin + next).replaceAll("'", "'\\''")}'`;
+  const link = format == "html" ? `<a href="${esc(guide)}">${esc(guide)}</a>` : guide;
+  const run = format == "html" ? `<code>${escapeHtmlText(command)}</code>` : command;
+  return `This is an Erga document. Agents, read ${link} to install the bridge, then run ${run}`;
+}
+
+/** A document fetcher may stop here or follow the redirect. Both answers tell it how to connect. */
+export function signInFirst(next: string, documentOrigin?: string) {
+  const path = safeNext(next);
+  const location = `/auth/sign-in?next=${encodeURIComponent(path)}`;
+  if (!documentOrigin) return redirect(location);
+  return text(documentHelp(documentOrigin, path, "text") + "\n", 302, {
+    ...NO_STORE,
+    Location: location + "&open=document",
+    Link: '</llms.txt>; rel="help"',
+  });
+}

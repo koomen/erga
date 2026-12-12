@@ -383,16 +383,18 @@ const rpc = Effect.fnUntraced(function* (raw: unknown, ctx: ToolContext) {
 /** /llms.txt: where a cold agent discovers how to connect (local bridge, remote MCP, or HTTP API). */
 const llmsTxt = (origin: string, installUrl: string, pastedTokens: boolean) => `# Erga
 
-Erga is a multiplayer HTML page editor. Pick how to connect:
+Erga is a multiplayer HTML page editor.
 
 ## 1. Local bridge (recommended with shell access)
-Keeps a live copy of a document's files on disk. Edit it: each save syncs.
-Install if \`erga-bridge\` is missing:
-  curl -fsSL ${installUrl} | sh
-Mount it (prints the folder, "dir"):
-  erga-bridge open <document-url>
-Attach this session to the chat pane (or --new):
-  erga-bridge connect <document-url>
+Given a document URL, install the bridge if needed, then connect to the chat pane.
+
+\`\`\`sh
+curl -fsSL ${installUrl} | sh
+erga-bridge connect <document-url>
+\`\`\`
+
+Each save syncs. Use \`--new\` for a new session.
+For files only, \`erga-bridge open <document-url>\` prints the folder.
 Sign in: \`erga-bridge login\`
 Stdio MCP tools: \`erga-bridge mcp\`
 

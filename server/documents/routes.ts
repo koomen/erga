@@ -102,7 +102,7 @@ const answered: HttpRoute = Effect.gen(function* () {
     // Not signed in: the default homepage, or a document by its share link, opens to view (viewPublic); any other, sign in first.
     if (!session)
       return (
-        (yield* viewPublic(first, second, (rest ?? "").replace(/^\/+|\/+$/g, ""), located)) ?? signInFirst(path + url.search, "document")
+        (yield* viewPublic(first, second, (rest ?? "").replace(/^\/+|\/+$/g, ""), located)) ?? signInFirst(path + url.search, url.origin)
       );
     if (first == "d" && !ID.test(second)) return nothing();
     return yield* viewAddress(session, first, second, (rest ?? "").replace(/^\/+|\/+$/g, ""), located);

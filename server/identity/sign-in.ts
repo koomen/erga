@@ -2,7 +2,7 @@
 // around it, whatever the mode (mode.ts). Each sign-in ends with the same steps (accounts.ts): which account it is, or
 // a username first.
 //
-//   /auth/sign-in[?next=]            the ways to sign in here, to choose from (one: straight there)
+//   /auth/sign-in[?next=]            the ways to sign in here, to choose from (one: browsers go straight there)
 //   /auth/<provider>[?next=][&app=]  the OAuth mode: Erga's checks of the provider (it is on, it has an app), then off
 //                                    to the gate's sign-in with it (/_edge/sign-in?idp=<provider>), which goes to
 //                                    the provider and comes back to the gate's callback. &app=pending: a test sign-in
@@ -31,7 +31,7 @@ import { type Answer, SIGN_IN } from "../../gate/core.ts";
 import { esc } from "../../shared/html.ts";
 import { OIDC, PROVIDER_CSS, providerButtons, SSO } from "../../shared/sign-in.ts";
 import { call, ctx, html, NO_STORE, redirect, type Route } from "../http.ts";
-import { confirmAction, fromThisSite, inlineScript, notFound, page, safeNext } from "../pages/index.ts";
+import { confirmAction, documentHelp, fromThisSite, inlineScript, notFound, page, safeNext } from "../pages/index.ts";
 import type { Platform } from "../platform.ts";
 import { devSignedIn, ended, vouchedSignIn } from "./accounts.ts";
 import { sessionOf } from "./admit.ts";
@@ -51,30 +51,31 @@ const DAY = 24 * 60 * 60;
  * with one way in it shows that one too: it does not send them straight back.
  */
 export const chooseSignIn: Route = Effect.gen(function* () {
-  const { platform, url } = yield* ctx;
+  const { platform, request, url } = yield* ctx;
   const next = safeNext(url.searchParams.get("next"));
   const canceled = url.searchParams.has("canceled");
+  const document = !canceled && url.searchParams.get("open") == "document";
   const choices = yield* call(() => signInChoices(platform));
-  if (choices.length == 1 && !canceled)
+  // A browser can go straight to the provider. A document fetcher needs Erga's instructions before it leaves this site.
+  if (choices.length == 1 && !canceled && (!document || request.headers.get("sec-fetch-mode") == "navigate"))
     return redirect(`/auth/${choices[0].id}?next=${encodeURIComponent(next)}`, 302, { "Cache-Control": "no-store" });
   const buttons = providerButtons(choices, next);
-  if (!buttons) return page("Sign in", "No sign-in is on here.", 200);
-  const document = !canceled && url.searchParams.get("open") == "document";
+  const ways = buttons ? `<span class="providers">${buttons}</span>` : "No sign-in is on here.";
+  const help = document ? `</p><p class="agent-help">${documentHelp(url.origin, next, "html")}` : "";
   const lead = canceled
     ? `<p class="said">You canceled the sign-in attempt. Try again or choose another way.</p>`
     : document
       ? `<p class="asked">${esc(url.host + next.split(/[?#]/)[0])}</p>`
       : "";
-  return page(
-    document ? "Sign in to open this document" : "Sign in",
-    `<style>${PROVIDER_CSS}${SIGN_IN_CSS}</style><span class="providers">${buttons}</span>`,
-    200,
-    { ...(document ? {} : { heading: "Sign in to Erga" }), lead }
-  );
+  return page(document ? "Sign in to open this document" : "Sign in", `<style>${PROVIDER_CSS}${SIGN_IN_CSS}</style>${ways}${help}`, 200, {
+    ...(document ? {} : { heading: "Sign in to Erga" }),
+    lead,
+  });
 });
 
 /** The line under the sign-in page's heading (the address asked for, or what happened): at body size, close under it. */
 const SIGN_IN_CSS = `
+main.plain .agent-help { font-size: 13px; overflow-wrap: anywhere; }
 main.plain h1:has(+ :is(.asked, .said)) { margin-bottom: 6px; }
 main.plain :is(.asked, .said) { margin-bottom: 22px; font-size: 16px; color: var(--fg); overflow-wrap: anywhere; }`;
 

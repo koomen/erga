@@ -225,7 +225,9 @@ export async function runDocRoutesCase(kind: DocRoutesCase): Promise<boolean> {
       new Request(`${ROOT}/ada/pub-doc`),
       asSession(s.platform, { ...ADA_SESSION, login: "bob", admin: false })
     );
-    const rPrivOut = await runDocRoutes(new Request(`${ROOT}/ada/my-doc`, { headers: signedOut() }), s.platform);
+    const path = "/ada/my-doc?edit&tab=1";
+    const rPrivOut = await runDocRoutes(new Request(ROOT + path, { headers: signedOut() }), s.platform);
+    const hint = await rPrivOut.text();
     const rPrivIn = await runDocRoutes(new Request(`${ROOT}/ada/my-doc`), pAda);
     check(
       rPubOut.status === 302 && /\/auth\/sign-in.*document/.test(rPubOut.headers.get("location") ?? ""),
@@ -234,9 +236,11 @@ export async function runDocRoutesCase(kind: DocRoutesCase): Promise<boolean> {
     check(rPubBob.status === 200, "signed in, bob opens the doc shared with everyone 200");
     check(
       rPrivOut.status === 302 &&
-        (rPrivOut.headers.get("location") ?? "").includes("/auth/sign-in") &&
-        (rPrivOut.headers.get("location") ?? "").includes("document"),
-      "signed-out private doc redirects to sign-in with document reason"
+        rPrivOut.headers.get("location") === `/auth/sign-in?next=${encodeURIComponent(path)}&open=document` &&
+        rPrivOut.headers.get("link") === '</llms.txt>; rel="help"' &&
+        hint.includes(`${ROOT}/llms.txt`) &&
+        hint.includes(`erga-bridge connect '${ROOT}${path}'`),
+      "signed-out private doc redirects to sign-in and tells agents how to connect to that exact URL"
     );
     check(rPrivIn.status === 200, "signed-in owner views doc 200");
 

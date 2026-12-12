@@ -6,6 +6,7 @@
 export {
   appPage,
   crumbsFont,
+  documentHelp,
   fromThisSite,
   homeGoesToDocuments,
   ICON,
