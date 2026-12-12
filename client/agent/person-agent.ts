@@ -656,7 +656,10 @@ function applyThreadState(
   const target = nextThread ?? activeThread ?? "embedded";
   const res = threadEventStep(activeThread, { t: "sync", thread: target });
   const switched = res.effect.action == "swap" && res.effect.switched;
-  if (switched && activeThread) places.set(activeThread, talk.kept());
+  if (switched && activeThread) {
+    listen?.stop();
+    places.set(activeThread, talk.kept());
+  }
   onThread(res.thread);
   if (switched) {
     blocked = IDLE_BLOCKED;
@@ -1053,13 +1056,15 @@ declare global {
     ergaAgentPanel?: {
       ask(text: string, context: string | null): void;
       readonly off: string | null;
-      posted?: ReturnType<typeof mountListen>["posted"];
+      readonly onComment: ReturnType<typeof mountListen>["onComment"] | undefined;
       readonly busy: boolean;
     };
   }
 }
 window.ergaAgentPanel = {
-  ...(listen ? { posted: listen.posted } : {}),
+  get onComment() {
+    return listen?.onComment;
+  },
   ask: (text, ctx) => {
     window.ergaAgent?.show(true);
     const why = gate("editor", text);

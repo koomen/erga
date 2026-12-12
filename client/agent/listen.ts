@@ -27,9 +27,10 @@ export function mountListen(
     port?.close();
     const on = state.at == "on";
     button.setAttribute("aria-pressed", String(on));
-    button.title = on ? "Stop listen mode" : "Listen for requests in edits and comments";
+    button.title = on ? "Stop listen mode" : "Start listen mode for edits and comments";
     button.setAttribute("aria-label", button.title);
     if (!on) {
+      port = undefined;
       for (const timer of timers.values()) clearTimeout(timer);
       timers.clear();
       ergaFrames.send({ type: "erga-listen" });
@@ -112,27 +113,31 @@ export function mountListen(
   connect();
   return {
     stop: () => dispatch({ type: "off" }),
-    posted(text: string, result: ToolResult<"comment">) {
-      const t = result.thread;
-      // A tag has already gone to this document's agent with the comment operation, even if it failed.
-      if (state.at == "off" || result.agent || !t) return;
-      const prior = t.comments
-        .slice(0, -1)
-        .slice(-2)
-        .map((c) => (c.via ? "Agent: " : "Comment: ") + c.text)
-        .join("\n");
-      dispatch({
-        type: "change",
-        change: {
-          kind: "comment",
-          key: "thread " + t.id + ", comment " + t.comments.at(-1)?.id,
-          page: t.page,
-          before: t.quote + "\n" + prior,
-          removed: "",
-          added: text,
-          after: "",
-        },
-      });
+    get onComment() {
+      if (state.at == "off") return undefined;
+      const source = port;
+      return (text: string, result: ToolResult<"comment">) => {
+        const t = result.thread;
+        // A tag has already gone to this document's agent with the comment operation, even if it failed.
+        if (state.at == "off" || source !== port || result.agent || !t) return;
+        const prior = t.comments
+          .slice(0, -1)
+          .slice(-2)
+          .map((c) => (c.via ? "Agent: " : "Comment: ") + c.text)
+          .join("\n");
+        dispatch({
+          type: "change",
+          change: {
+            kind: "comment",
+            key: "thread " + t.id + ", comment " + t.comments.at(-1)?.id,
+            page: t.page,
+            before: t.quote + "\n" + prior,
+            removed: "",
+            added: text,
+            after: "",
+          },
+        });
+      };
     },
   };
 }

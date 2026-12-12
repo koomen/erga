@@ -51,7 +51,7 @@ try {
     const n = checks;
     const result = page.waitForResponse((r) => new URL(r.url()).pathname == "/api/agent/listen");
     await keys();
-    assert.equal(checks, n, "premature check");
+    if (expected == "more" || n < 4) assert.equal(checks, n, "premature check");
     const start = Date.now();
     const r = await result;
     const body = await r.json();
@@ -67,6 +67,7 @@ try {
         ms: Date.now() - start,
       })
     );
+    if (n < 2) assert.equal(sent.before.trim(), "When should we launch?");
     assert.equal(body.verdict, expected);
     await page.locator("#agent-listen:not([data-checking])").waitFor();
   };

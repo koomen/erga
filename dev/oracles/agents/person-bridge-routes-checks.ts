@@ -382,7 +382,8 @@ export async function checkRoutesDeep(): Promise<void> {
     agentSettings: async () => ({ missing: "no key" }),
     get directory() {
       return {
-        openAs: async (_who: unknown, _kind: string, id: string) => (id == "doc1" ? { role: "owner" } : null),
+        openAs: async (_who: unknown, _kind: string, id: string) =>
+          id == "doc1" ? { role: "owner" } : id == "comments" ? { role: "commenter" } : null,
         identities: { emailsOf: async (login: string) => [`${login}@example.com`] },
         ...(cfgValues
           ? {
@@ -530,13 +531,20 @@ export async function checkRoutesDeep(): Promise<void> {
   const rEvOk = await run("GET", "/api/agent/events", { upgrade: "WebSocket" });
   assertEq(rEvOk.status, 200, "events ws 200");
   assertEq(wsFetchHeaders[0]?.["x-erga-login"], "ada", "events forwards lowercased x-erga-login");
-  // /api/agent/voice: a WebSocket only (agents/person/voice.ts): 426 without the upgrade, before any key is read.
   const change = { kind: "edit", before: "When?", removed: "", added: "Friday", after: "", last: "" };
   const judge = (doc: string, body: unknown = change) => run("POST", "/api/agent/listen" + doc, { body });
   assertEq((await judge("")).status, 409, "no document, no judge");
-  assertEq((await judge("?doc=other")).status, 409, "no access, no judge");
+  const denied = await (await judge("?doc=other")).json();
+  assertEq(denied, { ok: false, reason: "You no longer have access here." }, "no access, no judge");
+  assertEq(await (await judge("?doc=comments")).json(), denied, "a commenter cannot check document edits");
+  assertEq(
+    await (await judge("?doc=comments", { ...change, kind: "comment" })).json(),
+    { ok: false, reason: "Listen mode needs a Google Gemini key in Settings." },
+    "a commenter can check their own comments"
+  );
   assertEq((await judge("?doc=doc1")).status, 409, "no key, no judge");
   assertEq((await judge("?doc=doc1", { ...change, added: "x".repeat(5000) })).status, 400, "bounded check");
+  // /api/agent/voice: a WebSocket only (agents/person/voice.ts): 426 without the upgrade, before any key is read.
   const rVoice426 = await run("GET", "/api/agent/voice");
   assertEq(rVoice426.status, 426, "voice without upgrade 426");
   assertEq(await rVoice426.json(), { error: "Connect with a WebSocket upgrade." }, "voice 426 body");

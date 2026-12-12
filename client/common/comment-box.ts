@@ -197,9 +197,10 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
           : ask.act == "reply"
             ? { action: "reply" as const, thread: ask.thread, text }
             : { action: "edit" as const, comment: ask.comment, text };
+      const posted = ask.act == "edit" ? undefined : window.ergaAgentPanel?.onComment;
       runTool("comment", { document: doc, ...args }).then(
         (r) => {
-          if (ask.act != "edit") window.ergaAgentPanel?.posted?.(text, r);
+          posted?.(text, r);
           send({
             type: "answered",
             card: ask.card,
