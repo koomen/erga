@@ -547,7 +547,7 @@ defineOracle<TenantScenario, TenantScenario, Record<string, boolean>>({
   law: {
     id: "DATA.DIRECTORY.MULTI_TENANT_ISOLATION",
     statement:
-      "Owners are strictly isolated across slugs, slug history, and permissions; server admins gain zero access to private documents by being admins; onlyDoc tokens never cross document boundaries; a share with everyone ('*') counts only while not everyone may sign in (whatever public_sharing says), is refused while anyone may, and is kept through it; deleted documents never resurrect; failed SQL batches roll back atomically.",
+      "Owners are strictly isolated across slugs, slug history, and permissions; server admins gain zero access to private documents by being admins; onlyDoc tokens never cross document boundaries; a share with everyone ('*') counts only while not everyone may sign in (whatever public_sharing says), is refused while anyone may, and is kept through it; deleted documents never resurrect, and the same id added again has none of their history or shares; a slug's history is found, and ended, only under its own owner; failed SQL batches roll back atomically.",
     authority: "server/directory/directory.ts; server/directory/access.ts",
   },
   arbitrary: Arbitrary.schema(TenantScenarioSchema),
@@ -603,6 +603,8 @@ defineOracle<TenantScenario, TenantScenario, Record<string, boolean>>({
     everyoneGatedBySignIn: true,
     batchFailureRollsBackCleanly: true,
     deleteRemovesAllTraces: true,
+    idAddedAgainStartsClean: true,
+    historyIsItsOwners: true,
   }),
   targets: [
     {
@@ -732,6 +734,30 @@ defineOracle<TenantScenario, TenantScenario, Record<string, boolean>>({
           (await dir.openAs({ login: "alice" }, "d", a1.id)) === null &&
           (await dir.locate("bob", plan.slugA))?.doc.id === b1.id;
 
+        // 7. The same id added again (bob's now) has nothing of the removed document's: no slug of its history, no share.
+        const { doc: again } = await dir.add({ id: a1.id, owner: "bob", title: "Again", slug: "again", slugSet: true, created: now });
+        const idAddedAgainStartsClean =
+          (await dir.locate("alice", plan.slugA)) === null &&
+          (await dir.locate("alice", plan.slugA2)) === null &&
+          (await dir.access({ login: "alice" }, again)) === null &&
+          (await dir.permissions(again.id)).every((p) => p.login === "bob");
+
+        // 8. A slug's history is its owner's alone: no other owner's address finds it, and no other owner's rename or
+        //    new document ends it.
+        const { doc: b2 } = await dir.add({ id: "bbbb3333", owner: "bob", title: "B2", slug: "old-name", slugSet: true, created: now });
+        const { doc: b3 } = await dir.add({ id: "bbbb4444", owner: "bob", title: "B3", slug: "past-name", slugSet: true, created: now });
+        await dir.rename(b2.id, { slug: "new-name" }, null);
+        await dir.rename(b3.id, { slug: "present-name" }, null);
+        const notAlices =
+          (await dir.locate("alice", "old-name")) === null && (await dir.openAs({ login: "alice" }, "alice", "old-name")) === null;
+        await dir.rename(a2.id, { slug: "old-name" }, null);
+        await dir.add({ id: "aaaa4444", owner: "alice", title: "A4", slug: "past-name", slugSet: true, created: now });
+        const bobsStill = async (slug: string, id: string) => {
+          const at = await dir.locate("bob", slug);
+          return at?.doc.id === id && at.via === "history";
+        };
+        const historyIsItsOwners = notAlices && (await bobsStill("old-name", b2.id)) && (await bobsStill("past-name", b3.id));
+
         observe("checks", {
           crossTenantDenied,
           adminGetsZeroPrivateAccess,
@@ -740,6 +766,8 @@ defineOracle<TenantScenario, TenantScenario, Record<string, boolean>>({
           everyoneGatedBySignIn,
           batchFailureRollsBackCleanly,
           deleteRemovesAllTraces,
+          idAddedAgainStartsClean,
+          historyIsItsOwners,
         });
       },
     },
