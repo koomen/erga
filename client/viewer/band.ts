@@ -138,6 +138,9 @@ export function mountBand(): void {
   }
   // (Now too: a page that was up before this module heard its hello waits for the room, page-runtime/reader/reader.ts.)
   tellRoom(true);
+  root.classList.add("erga-band-ready");
+  // The probe follows the fold, including a reversal. Send just the heights that change.
+  new ResizeObserver(() => tellRoom()).observe(probe);
   new MutationObserver(() => tellRoom()).observe(root, { attributes: true, attributeFilter: ["style", "class"] });
   addEventListener("resize", () => tellRoom());
   addEventListener("message", (e) => {

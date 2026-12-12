@@ -402,11 +402,12 @@ export default function reader(C: ReaderConfig): void {
     if (!roomDirty || !ready()) return;
     roomDirty = false;
     watchTargets();
-    const inset = (window as Window & { ergaInset?: unknown }).ergaInset,
+    const y = scrollY,
+      inset = (window as Window & { ergaInset?: unknown }).ergaInset,
       seat = room.update(typeof inset == "function");
-    // The room got another height (the zoom): a page scrolled down stays where it is on the screen (as the zoom lays the
-    // page out again, its point does: keepAim). (The browser's own scroll anchoring leaves a change of the root's padding alone.)
-    if (!back.again(!roomShift) && roomShift && seat == "under" && !aim && scrollY > 0) scrollBy({ top: roomShift, behavior: "instant" });
+    // Hold the line still through a fold or zoom. Use the position before layout: at the bottom
+    // the browser already clamps scrollY to the shorter page. A zoom with an aim keeps its own point.
+    if (!back.again(!roomShift) && roomShift && seat == "under" && !aim && y > 0) scrollTo({ top: y + roomShift, behavior: "instant" });
     roomShift = 0;
     if (seat !== seatSaid) {
       seatSaid = seat;

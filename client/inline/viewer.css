@@ -36,26 +36,31 @@ html.erga-full #frame { position: fixed !important; inset: 0 !important; z-index
 /* Into the editor and out (editBoot): the editor's own parts (its cards, its status) fade in and out; the bars stay. */
 #erga-editor { opacity: 0; transition: opacity 200ms ease; }
 body.erga-editing.erga-editor-ready #erga-editor { opacity: 1; transition: none; }
-/* Each bar is one, viewing and editing. The editor's own parts of them (server/pages/bars.ts) are out of sight
-   until someone edits: its page actions open out of the pencil, to its right (the group's column goes from nothing to its
-   width, its actions held to its right edge so they come out from under the pencil, and fade over their first 14px at the
-   pencil's edge; moving, it clips sideways only, so tooltips below still
-   show; open and at rest, .settled, nothing clips), the others here fade in at the far left, and your avatar is the
-   editor's (#me) in the place of the page's. Leaving, editBoot holds them while they go (erga-closing). */
-.edit-group { display: grid; grid-template-columns: 0fr; margin-right: -2px; transition: grid-template-columns 420ms cubic-bezier(0.45, 0, 0.15, 1), margin 420ms cubic-bezier(0.45, 0, 0.15, 1); }
-body.erga-editing.erga-editor-ready:not(.erga-closing) .edit-group { grid-template-columns: 1fr; margin-right: 0; }
+/* Keep Settings and Share against Connect. Align both the grid track and its contents to the right:
+   a fractional track inside a shrinking grid otherwise drifts left and doubles back. Cancel the extra
+   gap on the pencil's side. Make room before fading in, and reverse both curves on the way out. */
+.edit-group {
+  display: grid; justify-content: end; grid-template-columns: 0fr; margin-left: -2px; opacity: 0;
+  --resize: 250ms cubic-bezier(.9, 0, .75, .9);
+  --appear: 100ms ease-in;
+  transition: grid-template-columns var(--resize), margin-left var(--resize), opacity var(--appear);
+}
+body.erga-editing.erga-editor-ready:not(.erga-closing) .edit-group {
+  grid-template-columns: 1fr; margin-left: 0; opacity: 1;
+  --resize: 250ms cubic-bezier(.25, .1, .1, 1);
+  --appear: 100ms ease-out 150ms;
+}
 .edit-group-inner { display: flex; justify-content: flex-end; align-items: center; gap: 2px; min-width: 0; }
 .edit-group-inner > * { flex-shrink: 0; }
-/* While they move (420 ms) they take no press: the pencil glides left and Share comes to where it was, under the pointer that
-   pressed it, so a double press would open Share. */
-.edit-group:not(.settled) .edit-group-inner { pointer-events: none; overflow-x: clip; -webkit-mask-image: linear-gradient(to right, transparent, #000 14px); mask-image: linear-gradient(to right, transparent, #000 14px); }
-.erga-view-buttons .people { position: absolute; right: calc(100% + 32px); top: 0; bottom: 0; display: flex; align-items: center; transition: opacity 420ms cubic-bezier(0.45, 0, 0.15, 1); }
+/* A second press where the pencil was must not open Share. Let tooltips extend past the group once settled. */
+.edit-group:not(.settled) .edit-group-inner { pointer-events: none; overflow-x: clip; }
+.erga-view-buttons .people { position: absolute; right: calc(100% + 32px); top: 0; bottom: 0; display: flex; align-items: center; transition: opacity 250ms ease; }
 .people:empty { display: none; }
 /* The save mark (client/inline/bars.css) is the editor's: between the others and the bar, only while someone edits. It
    comes with no fade (the trap at the top of client/inline/bars.css). */
 body:not(.erga-editing.erga-editor-ready) .erga-view-buttons .save-state, body.erga-closing .erga-view-buttons .save-state { display: none; }
 body:not(.erga-editing) .erga-view-buttons .people, body.erga-closing .erga-view-buttons .people, body:not(.erga-editor-ready) .erga-view-buttons .people { opacity: 0; pointer-events: none; }
-@media (prefers-reduced-motion: reduce) { .edit-group, .erga-view-buttons .people { transition: none; } }
+@media (prefers-reduced-motion: reduce) { #erga-editor, .edit-group, .erga-view-buttons :is(.people, .icon-btn, .erga-view-button) { transition: none; } }
 body:not(.erga-editing.erga-editor-ready) #me, body.erga-editing.erga-editor-ready .erga-view-buttons .me-slot:not(#me) { display: none; }
 /* The title: the page's own, or (editing) the editor's, which opens the pages and the document's name, in the same place. */
 .erga-crumbs > [hidden], body:not(.erga-editing.erga-editor-ready) :is(#doc-title, .erga-crumbs > .edit-only), body.erga-editing.erga-editor-ready .erga-crumbs > .erga-here { display: none; }
@@ -195,7 +200,7 @@ html.page-dark .erga-find-btn { color: #9a9aa4; }
 
 /* A document's bars. While folded the right bar's glass moves on its own layer, leaving the real
    avatar and its menu in place. The quick actions keep their width, so no page or crumb reflows. */
-body[data-header] { --fold: 280ms cubic-bezier(.22,.78,.2,1); --fade: opacity 200ms ease; }
+body[data-header] { --fade: opacity 200ms ease; }
 body.chrome-hidden[data-translucent] { --fade: opacity var(--hide-ms) ease; }
 html body[data-header] .erga-crumbs.erga-bar-l {
   transform-origin: calc(100vw - max(6px, env(safe-area-inset-left), var(--frame-l, 0px) - 2px) - max(8px, env(safe-area-inset-right), var(--frame-r, 0px) - 2px) - 23px) center;

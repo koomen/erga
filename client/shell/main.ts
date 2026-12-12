@@ -232,24 +232,20 @@ const TITLE_NOT_SAVED = {
   ($("nav-back") as HTMLAnchorElement).href = `/documents${as}`;
   ($("btn-documents") as HTMLAnchorElement).href = `/documents${as}`;
   ($("nav-brand") as HTMLAnchorElement).href = `/documents${as}`;
-  // The editor's own page actions (client/editor.html, .edit-group) open out of the pencil while editing and close back into it: they
-  // clip sideways while they move, and not once they're open and still (settled), so their tooltips reach past the group.
+  // Keep Settings and Share out of reach until both the resize and the fade finish. On a quick
+  // reversal, cancelling the first transition can start another one, even after the bar is full size.
   const editGroup = $("edit-group"),
     body = document.body;
-  const groupOpen = () =>
-    body.classList.contains("erga-editing") && body.classList.contains("erga-editor-ready") && !body.classList.contains("erga-closing");
-  // (getAnimations makes the transition the class change starts, if one does.)
-  const moving = () => editGroup.getAnimations().some((a) => a instanceof CSSTransition && a.transitionProperty == "grid-template-columns");
   const syncGroup = () => {
-    const open = groupOpen();
-    editGroup.inert = !open;
-    // Open with no transition (from the first frame, with reduced motion, reloaded in the editor: erga-restored): settled at once.
-    if (!open || !editGroup.classList.contains("settled")) editGroup.classList.toggle("settled", open && !moving());
+    const open = body.matches(".erga-editing.erga-editor-ready:not(.erga-closing)");
+    // With reduced motion or on a restored page there is no transition to wait for.
+    const settled = open && !editGroup.getAnimations().length;
+    editGroup.inert = !settled;
+    editGroup.classList.toggle("settled", settled);
   };
-  // (Or stopped on the way, open: a style change took the transition away.)
   for (const type of ["transitionend", "transitioncancel"] as const)
     editGroup.addEventListener(type, (e) => {
-      if (e.target == editGroup && e.propertyName == "grid-template-columns" && groupOpen()) editGroup.classList.add("settled");
+      if (e.target == editGroup) syncGroup();
     });
   new MutationObserver(syncGroup).observe(body, { attributes: true, attributeFilter: ["class"] });
   syncGroup();

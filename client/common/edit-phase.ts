@@ -11,7 +11,7 @@ export type EditState =
   /** On the way in, the editor's code on its way. `restored`: reloaded in the editor, its controls up as it kept them. */
   | { phase: "booting"; restored: boolean }
   | { phase: "editing" }
-  /** On the way out: the editor's own actions close back into the pencil (420 ms), then the viewer's controls. */
+  /** On the way out: the editor's actions fade as the bar closes. */
   | { phase: "closing" }
   /** The editor's code didn't load: the viewer, with a note by the pencil; the pencil loads the page again to retry. */
   | { phase: "failed" };
@@ -23,7 +23,7 @@ export type EditEvent =
   | { type: "warm" }
   | { type: "ready" }
   | { type: "failed" }
-  /** The way out's 420 ms are over. */
+  /** The bar has closed. */
   | { type: "closed" }
   /** Reloaded in the editor, its code still not running after a while: the viewer's controls, the pencil waiting. */
   | { type: "restore-timeout" };

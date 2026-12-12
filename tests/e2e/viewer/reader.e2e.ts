@@ -144,12 +144,10 @@ journey("a reader opens a document with several pages", () => {
   });
 
   // A page in a folder asked for its files at the document's root first: a 404 at every render.
-  // Pete: "have the "share" and "settings" buttons slide out to the right"
   test("the pencil opens the page shown in the editor, with its folder's stylesheet; settings, share to its right", async () => {
-    await recordSlide(page);
+    const check = await recordSlide(page, "open");
     const slow = await slowSlide(page);
     await clickOn(page, ".erga-edit-button");
-    // Mid-slide, a press on Share hits no button.
     expect(await slow.hit()).toBe("none");
     await expect.poll(async () => `${await where(page)} ${await editorUp(page)}`).toBe(`${doc.path}/blog?edit true`);
     ed = editor(page, { address: doc.address, dir: doc.dir, file: join(doc.dir, "blog/index.html") });
@@ -163,6 +161,7 @@ journey("a reader opens a document with several pages", () => {
     const edit = await bars(page, "edit");
     expect(edit.glass).toEqual([GLASS, GLASS]);
     for (const part of ["brand", "agent", "documents", "me"] as const) expect(edit.parts[part], part).toEqual(owner[part]);
+    await check();
     await opensRight(page, edit.parts, owner);
     expect(edit.parts.right.r).toBe(owner.right.r);
     expect([edit.parts.left.t, edit.parts.left.b, edit.parts.right.t, edit.parts.right.b]).toEqual([8, 50, 8, 50]);
@@ -221,10 +220,14 @@ journey("a reader opens a document with several pages", () => {
     expect(`${await where(page)} ${await ed.textOf("h1")}`).toBe(`${doc.path}/blog?edit The blog`);
   });
 
-  // (Its on and off in the tab's history, with Back and Forward: reader-history.e2e.ts.)
-  test("the pencil leaves the editor: the address follows, and the viewer does not load again", async () => {
+  test("on a phone the pencil leaves the editor without a reload", async () => {
+    const size = page.viewportSize()!;
+    await page.setViewportSize({ width: 390, height: 844 });
+    const check = await recordSlide(page, "close");
     await page.locator("#btn-edit").click();
     await expect.poll(async () => `${await where(page)} ${await viewing(page)}`).toBe(`${doc.path}/blog true`);
+    await check();
+    await page.setViewportSize(size);
     await expect.poll(() => page.getAttribute(".erga-edit-button", "aria-pressed")).toBe("false");
     expect(await page.evaluate(() => (window as any).__same)).toBe(true);
     expect((await styled(page))?.h1).toBe("The blog");

@@ -185,8 +185,9 @@ html.page-dark body .erga-bar .save-card, :host(.page-dark) .erga-bar .save-card
   .erga-bar-l :is(.erga-here, .nav-title):not(.erga-sub) { flex: 0 1 auto; min-width: 0; }
   .erga-bar-l.erga-in-page > :is(.erga-here, .nav-title):not(.erga-sub) { flex: 0 1000 auto; }
   .erga-bar-l .erga-sub { flex: 0 1 auto; }
-  body.erga-editing.erga-editor-ready .erga-bar-r :is(.erga-view-button, .icon-btn) { width: 30px; }
-  body.erga-editing.erga-editor-ready .erga-bar-r .me-slot { margin-left: 6px; }
+  /* Keep the same spacing on both sides of a mode switch, so the buttons beside the avatar stay put. */
+  .erga-bar-r:has(.edit-group) :is(.erga-view-button, .icon-btn) { width: 30px; }
+  .erga-bar-r:has(.edit-group) .me-slot { margin-left: 6px; }
 }
 /* The trail where it doesn't fit (client/common/quick.ts): erga › goes first (.erga-short), then Documents › (.tight),
    then, on another of the document's pages, the document's crumb (.no-up).

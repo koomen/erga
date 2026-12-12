@@ -42,7 +42,7 @@ export function mountEditBoot(scripts: string[], built: Record<string, string>):
       document.head.append(Object.assign(document.createElement("link"), { rel: "modulepreload", href }));
     ergaShellStyle();
     // (Made and put in the page the first time, then left in place: moved, its parts would start again, and the editor's
-    // own actions would not open out of the pencil the next time in.)
+    // own actions would not animate the next time in.)
     ergaControls();
     const script = Object.assign(document.createElement("script"), { type: "module", src: scripts[0] });
     script.onerror = () => dispatch({ type: "failed" });
@@ -59,10 +59,10 @@ export function mountEditBoot(scripts: string[], built: Record<string, string>):
       const here = document.querySelector(".erga-crumbs .erga-here > span");
       if (title && here) here.textContent = title;
     },
-    // Out of the editor: its own actions close back into the pencil first (client/styles/editor.css, .edit-group, 420ms),
+    // Out of the editor: its actions fade and the bar closes first (client/inline/viewer.css, .edit-group),
     // with the editor's row still up; then the viewer's, the same buttons in the same places, takes over.
     "close-later": () => {
-      closing = window.setTimeout(() => dispatch({ type: "closed" }), 420);
+      closing = window.setTimeout(() => dispatch({ type: "closed" }), 250);
     },
     "cancel-close": () => clearTimeout(closing),
     // Its controls run now; what moves moves again from the next frame.
@@ -104,7 +104,7 @@ export function mountEditBoot(scripts: string[], built: Record<string, string>):
   }
   const edit = (on: boolean) => dispatch({ type: "edit", on, motion: !matchMedia("(prefers-reduced-motion: reduce)").matches });
   window.ergaShell = { ready: () => dispatch({ type: "ready" }) };
-  // The pencil glides left while the editor's own actions open out to its right (client/inline/viewer.css, .edit-group):
+  // The pencil moves left to make room for the editor's actions (client/inline/viewer.css, .edit-group):
   // a press on it holds the pointer, so it is the pencil's click even when the pencil has moved from under it by the
   // time the button comes up.
   document.addEventListener("pointerdown", (e) => {

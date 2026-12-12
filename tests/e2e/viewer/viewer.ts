@@ -105,19 +105,39 @@ const PARTS = {
 };
 export const GLASS = { radius: "14px", blur: true, shadow: true };
 
-/** Records, each frame until the editor's page actions are open and still: the pencil's right edge, the group's left and right, Connect an agent's left. */
-export const recordSlide = (page: Page) =>
-  page.evaluate(() => {
+// The pencil moves to make room. Measure the icons themselves: even when the group's edges
+// moved smoothly, Settings and Share slid past their places and then doubled back.
+export async function recordSlide(page: Page, direction: "open" | "close") {
+  await page.evaluate((opening) => {
+    const group = document.getElementById("edit-group")!;
     const xs: number[][] = ((window as any).__slide = []);
-    const at = (id: string) => document.getElementById(id)!.getBoundingClientRect();
-    const f = () => {
-      xs.push([at("btn-edit").right, at("edit-group").left, at("edit-group").right, Math.round(at("btn-agent-share").left * 2) / 2]);
-      if (!document.getElementById("edit-group")!.classList.contains("settled") && xs.length < 2000) requestAnimationFrame(f);
+    const frame = () => {
+      const x = (id: string) => document.getElementById(id)!.getBoundingClientRect().left;
+      xs.push([x("btn-edit"), x("btn-settings"), x("btn-share"), x("btn-agent-share")]);
+      const done = opening ? group.classList.contains("settled") : !group.offsetWidth;
+      if (!done && xs.length < 2000) requestAnimationFrame(frame);
     };
-    requestAnimationFrame(f);
-  });
+    frame();
+  }, direction == "open");
+  return async () => {
+    const frames = await page.evaluate(() => (window as any).__slide as number[][]);
+    const [start, ...fixed] = frames[0];
+    const end = frames.at(-1)![0];
+    const sign = direction == "open" ? -1 : 1;
+    expect((end - start) * sign).toBeGreaterThan(0);
+    if (sign < 0) expect(frames.filter(([x]) => x < start && x > end).length, "opening frames").toBeGreaterThan(1);
+    expect(
+      frames.filter(([x], i) => i && (x - frames[i - 1][0]) * sign < 0),
+      "pencil reversed"
+    ).toEqual([]);
+    expect(
+      frames.filter(([, ...xs]) => xs.some((x, i) => Math.abs(x - fixed[i]) > 0.5)),
+      "Settings, Share or Connect moved"
+    ).toEqual([]);
+  };
+}
 /**
- * The slide out of the pencil at a tenth of its speed (the browser's animations slowed): `hit` waits until it moves, and
+ * The opening of the bar at a tenth of its speed (the browser's animations slowed): `hit` waits until it moves, and
  * says which button a press at Share's middle would land on then, as the browser finds it ("none"; "settled": too late).
  */
 export async function slowSlide(page: Page) {
@@ -146,19 +166,12 @@ export async function slowSlide(page: Page) {
 }
 
 /**
- * Settings and Share, open: left to right after the pencil, which went left by their width; on the way (recordSlide)
- * the group grew from the pencil's right edge and Connect an agent never moved; Tab goes in the same order.
+ * Settings and Share, open: left to right after the pencil, which went left by their width; Tab goes in the same order.
  */
 export async function opensRight(page: Page, parts: Record<string, Box>, owner: Record<string, Box>) {
   const { edit: pencil, settings, share, agent } = parts;
   expect([pencil.r + 2, settings.r + 2, share.r + 2], "left to right").toEqual([settings.l, share.l, agent.l]);
   expect(pencil.l).toBe(owner.edit.l - (share.r - settings.l + 2));
-  // On the way: the group grows from the pencil's right edge, and Connect an agent never moves.
-  const slide = await slideFrames(page);
-  const moving = slide.filter(([, l, r]) => r - l > 1 && r - l < share.r - settings.l);
-  expect(moving.length, "frames of the slide").toBeGreaterThan(1);
-  expect([...new Set(moving.map(([p, l]) => Math.round(l - p)))], "at the pencil's right").toEqual([2]);
-  expect([...new Set(slide.map(([, , , a]) => a))], "Connect an agent stays").toEqual([owner.agent.l]);
   // The keys go in the same order.
   await page.locator("#btn-full").focus();
   const order: string[] = [];
@@ -180,9 +193,6 @@ export async function opensRight(page: Page, parts: Record<string, Box>, owner: 
     "parts more than 1/4 px apart"
   ).toEqual([]);
 }
-
-/** What recordSlide recorded. */
-const slideFrames = (page: Page) => page.evaluate(() => (window as any).__slide as number[][]);
 
 /** The parts that show (each on top where it is) with their boxes, and each bar's glass. */
 export const bars = (page: Page, mode: "view" | "edit") =>
@@ -268,7 +278,6 @@ export const barOpacity = (page: Page) =>
 export async function headerJourney(page: Page, url: string, server: Server) {
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("Animation.enable");
-  await cdp.send("Animation.setPlaybackRate", { playbackRate: 6 });
   const state = () =>
     page.evaluate(() => {
       const opacity = (sel: string) => getComputedStyle(document.querySelector(sel)!).opacity;
@@ -282,10 +291,36 @@ export async function headerJourney(page: Page, url: string, server: Server) {
     });
   const closed = ["0", "0", false, true],
     open = ["1", "1", true, true];
+  // Follow a real line inside the document. Every frame must move by just the space Erga removes.
+  const padding = () => docFrame(page)!.evaluate(() => parseFloat(getComputedStyle(document.documentElement).paddingTop));
+  const full = await padding();
+  expect(full).toBeGreaterThan(0);
+  await docFrame(page)!.evaluate(() => {
+    const samples: number[][] = ((window as any).__room = []);
+    const line = document.querySelector("h1")!;
+    const sample = () => {
+      const pad = parseFloat(getComputedStyle(document.documentElement).paddingTop);
+      samples.push([pad, line.getBoundingClientRect().top - pad]);
+      if (pad && samples.length < 500) requestAnimationFrame(sample);
+    };
+    sample();
+  });
   await clickOn(page, "#btn-minimize");
   await expect.poll(state).toEqual(closed);
+  await expect.poll(padding).toBe(0);
+  const samples = await docFrame(page)!.evaluate(() => (window as any).__room as number[][]);
+  expect(
+    samples.some(([p]) => p > 0 && p < full),
+    "intermediate room"
+  ).toBe(true);
+  expect(
+    samples.filter(([p, y], i) => Math.abs(y - samples[0][1]) > 1 || (i && p > samples[i - 1][0])),
+    "line jumped"
+  ).toEqual([]);
+  await cdp.send("Animation.setPlaybackRate", { playbackRate: 6 });
   await page.locator("#me .avatar.me").hover();
   await expect.poll(state).toEqual(open);
+  await expect.poll(padding).toBe(full);
   await page.locator("#btn-full").hover();
   await page.mouse.move(480, 260);
   await expect.poll(state).toEqual(closed);
@@ -309,11 +344,28 @@ export async function headerJourney(page: Page, url: string, server: Server) {
   await expect.poll(() => page.evaluate(() => !!document.fullscreenElement)).toBe(true);
   await expect.poll(() => barOpacity(page)).toEqual(["1", "1"]);
   await page.evaluate(() => document.exitFullscreen());
+  // At the bottom the browser already shortens the scroll range. Don't move the last line twice.
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await docFrame(page)!.evaluate("scrollTo(0, document.documentElement.scrollHeight)");
+  const last = () =>
+    docFrame(page)!
+      .locator("main p:last-of-type")
+      .evaluate((p) => p.getBoundingClientRect().bottom);
+  const bottom = await last();
+  await tap("#btn-minimize");
+  await expect.poll(padding).toBe(0);
+  expect(await last()).toBeCloseTo(bottom, 0);
+  await tap(".erga-account-btn");
+  await expect.poll(padding).toBe(full);
+  expect(await last()).toBeCloseTo(bottom, 0);
+  await page.emulateMedia({ reducedMotion: "no-preference" });
   await page.goto(url);
   await docShows(page, "The blog");
   await expect.poll(state).toEqual(closed);
+  await expect.poll(padding).toBe(0);
   await tap(".erga-account-btn");
   await expect.poll(state).toEqual(open);
+  await expect.poll(padding).toBe(full);
   await tap(".erga-account-arrow");
   await page.locator(".erga-account-menu").waitFor();
   await tap(".erga-account-btn");

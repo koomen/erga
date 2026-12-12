@@ -5,7 +5,14 @@
    itself (erga-whole: a canvas, which gets what they cover: shared/browser/top-room.ts) has the whole window: the
    controls and the agent's panel float over the page, with no band and no room beside it. */
 
-:root { --band-h: calc(max(12px, env(safe-area-inset-top)) + 44px); --frame-t: 0px; }
+/* One animated length drives both a deck's frame and the room sent to a scrolling page or a canvas.
+   Start transitions only after band.ts has measured the saved header state. */
+@property --band-h { syntax: "<length>"; inherits: true; initial-value: 56px; }
+:root { --fold: 280ms cubic-bezier(.22,.78,.2,1); --band-h: calc(max(12px, env(safe-area-inset-top)) + 44px); --frame-t: 0px; }
+:root:has(> body[data-header=minimized]) { --band-h: 0px; }
+@media (prefers-reduced-motion: no-preference) {
+  :root.erga-band-ready { transition: --band-h var(--fold); }
+}
 :root.erga-fills { --frame-t: var(--band-h); }
 html, body { margin: 0; height: 100%; min-height: 0; overflow: hidden; overscroll-behavior: none; }
 html { background: var(--band, #fff); }
