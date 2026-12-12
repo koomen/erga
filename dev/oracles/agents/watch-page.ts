@@ -18,7 +18,14 @@ export type Scenario =
   | "old-port"
   | "old-comment"
   | "foreign-hello"
-  | "wrong-origin";
+  | "wrong-origin"
+  | "erga-address"
+  | "erga-pf-port"
+  | "bad-line"
+  | "bad-parts"
+  | "composing"
+  | "reading-undo"
+  | "cross-block";
 
 export async function watchPage(s: Scenario) {
   const trace: string[] = [];
@@ -48,6 +55,7 @@ export async function watchPage(s: Scenario) {
     }
     key = "z";
     metaKey = true;
+    isComposing = s == "composing";
     clipboardData = { getData: () => this.data };
     inputType = "insertText";
     getTargetRanges() {
@@ -57,11 +65,12 @@ export async function watchPage(s: Scenario) {
   const block = {
     childNodes: [],
     closest: (selector: string) => (selector == "[data-erga-text]" || (s == "locked" && selector.includes(".erga-locked")) ? block : null),
-    contains: () => true,
+    contains: (node: unknown): boolean => node === textNode,
   };
   const textNode = { parentElement: block, nodeType: 3 };
   const range = {
     startContainer: textNode,
+    endContainer: s == "cross-block" ? {} : textNode,
     cloneRange: () => range,
     setStart() {},
     setEnd() {},
@@ -69,6 +78,7 @@ export async function watchPage(s: Scenario) {
   };
   // Later listeners on the same window see a message unless the reader stops it immediately.
   class PageMessage {
+    data = { type: "" };
     ports: Port[] = [];
     stopped = false;
     stopImmediatePropagation() {
@@ -76,8 +86,8 @@ export async function watchPage(s: Scenario) {
     }
   }
   const listeners: ((event: PageMessage) => void)[] = [];
-  function connect(ports: Port[], source = parent, origin = shell, isTrusted = true, target: object = reader) {
-    const e = Object.assign(new PageMessage(), { data: { type: "erga-watch" }, ports, source, origin, isTrusted, target });
+  function message(type: string, ports: Port[], source = parent, origin = shell, isTrusted = true, target: object = reader) {
+    const e = Object.assign(new PageMessage(), { data: { type }, ports, source, origin, isTrusted, target });
     for (const listen of listeners) {
       listen(e);
       if (e.stopped) break;
@@ -96,8 +106,9 @@ export async function watchPage(s: Scenario) {
     const isTrusted = !source.startsWith("synthetic");
     if (event == "message") {
       // A real window message can come from a child frame. A script can also dispatch one on a child element.
-      if (source == "editor") connect([current!]);
-      else connect([new Port()], source == "child" ? frame : parent, shell, isTrusted, !isTrusted && target == child ? child : reader);
+      const from = source == "child" ? frame : parent;
+      const to = !isTrusted && target == child ? child : reader;
+      message("erga-watch", [source == "editor" ? current! : new Port()], from, shell, isTrusted, to);
     } else if (isTrusted) {
       handlers.get(event)?.({ ...new Input(event), data: "Friday", target, isTrusted, getTargetRanges: () => [] });
     } else {
@@ -134,15 +145,16 @@ export async function watchPage(s: Scenario) {
       send: (_: unknown, ports: Port[] = []) => {
         if (current && ports.length) trace.push("reconnect");
         current = ports[0];
-        connect(ports);
+        message("erga-watch", ports);
       },
     },
   };
   const saved = Object.keys(env).map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)] as const);
   try {
     for (const [k, value] of Object.entries(env)) Object.defineProperty(globalThis, k, { configurable: true, writable: true, value });
-    watchTyping(shell, () => s != "reading");
+    watchTyping(shell, () => s != "reading" && s != "reading-undo");
     listeners.push((e) => {
+      if (e.data.type != "erga-watch") trace.push("frame " + e.data.type);
       if (current && e.ports[0] === current) trace.push("port exposed");
     });
     // The shell has its own window. Its message listener must not replace the page's.
@@ -162,7 +174,7 @@ export async function watchPage(s: Scenario) {
     );
     button.onclick();
     const comment = pane.onComment!;
-    const queued = current!.onmessage!;
+    const receive = current!.onmessage!;
     if (s == "old-port" || s == "old-comment" || s == "foreign-hello" || s == "wrong-origin") {
       const source = s == "foreign-hello" ? {} : frame;
       const origin = s == "wrong-origin" ? shell : pages;
@@ -170,7 +182,7 @@ export async function watchPage(s: Scenario) {
     }
     if (s == "old-port") {
       // Already queued when the port closed. Keep it in a different paragraph from the next edit.
-      queued({ data: { line: 2, before: "", removed: "", added: "Old", after: "" } });
+      receive({ data: { line: 2, before: "", removed: "", added: "Old", after: "" } });
     }
     if (s == "tagged" || s == "reply" || s == "old-comment") {
       const text = s == "tagged" ? "@agent go" : "Friday";
@@ -190,9 +202,28 @@ export async function watchPage(s: Scenario) {
         },
         ...(s == "tagged" ? { agent: { working: true } } : {}),
       });
+    } else if (s == "reading-undo") {
+      input({ event: "keydown", source: "editor" });
     } else {
-      if (s == "page") connect([new Port()], {});
-      if (s == "origin") connect([new Port()], parent, "https://other.example.com");
+      if (s == "erga-address" || s == "erga-pf-port") message(s, s == "erga-address" ? [] : [new Port()]);
+      if (s == "bad-line" || s == "bad-parts") {
+        // Deliver directly to the pane, bypassing the reader. No malformed change may even start a timer.
+        const edit = { before: "When?\n", removed: "", added: "Old", after: "" };
+        const invalid =
+          s == "bad-line"
+            ? [undefined, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, "2"].map((line) => ({ ...edit, line }))
+            : Object.keys(edit).flatMap((key) => [undefined, ["Old"]].map((value) => ({ ...edit, line: 2, [key]: value })));
+        for (const data of invalid) {
+          receive({ data });
+          if (timers.length) {
+            trace.push("scheduled invalid edit");
+            timers.length = 0;
+            break;
+          }
+        }
+      }
+      if (s == "page") message("erga-watch", [new Port()], {});
+      if (s == "origin") message("erga-watch", [new Port()], parent, "https://other.example.com");
       if (typeof s == "object") {
         // Undo can only be observed with an outstanding edit. Test a port offer by typing afterwards.
         if (s.event == "keydown") type();

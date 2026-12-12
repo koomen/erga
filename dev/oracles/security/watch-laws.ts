@@ -8,7 +8,8 @@ defineOracle<Scenario>({
   law: {
     id: "SECURITY-WATCH-01",
     authority: "page-runtime/reader/watch.ts",
-    statement: "Only browser input in editable text reaches the pane. Only the current frame may reconnect. Its port stays private.",
+    statement:
+      "Only valid edits in editable text go for review. Only the current frame may reconnect. The private port leaves other messages alone.",
   },
   histories: {
     enumerated: [
@@ -19,7 +20,25 @@ defineOracle<Scenario>({
         }))
       ),
       ...(
-        ["page", "origin", "locked", "reading", "closed", "typing", "old-port", "old-comment", "foreign-hello", "wrong-origin"] as const
+        [
+          "page",
+          "origin",
+          "locked",
+          "reading",
+          "closed",
+          "typing",
+          "old-port",
+          "old-comment",
+          "foreign-hello",
+          "wrong-origin",
+          "erga-address",
+          "erga-pf-port",
+          "bad-line",
+          "bad-parts",
+          "composing",
+          "reading-undo",
+          "cross-block",
+        ] as const
       ).map((history) => ({ name: history, history })),
     ],
   },
@@ -31,6 +50,8 @@ defineOracle<Scenario>({
       if (s.event == "message") return answer;
       return trusted && s.event != "input" ? answer : [];
     }
+    if (s == "erga-address" || s == "erga-pf-port") return ["frame " + s, ...answer];
+    if (s == "composing" || s == "cross-block" || s == "reading-undo") return [];
     if (s == "old-port") return ["reconnect", ...answer];
     if (s == "old-comment") return ["reconnect"];
     if (s == "closed") return ["record"];

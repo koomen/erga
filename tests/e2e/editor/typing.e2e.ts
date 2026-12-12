@@ -157,6 +157,13 @@ journey("typing on a page", () => {
     await watch.click();
     expect(await watch.getAttribute("aria-pressed")).toBe("true");
     expect(await watch.getAttribute("title")).toBe("Watch Mode");
+    // Keep real keys and timer cancellation. Shorten only the shell's 900 ms Watch Mode pause for this step.
+    const originalTimer = await page.evaluateHandle(() => {
+      const real = window.setTimeout;
+      window.setTimeout = ((fn: TimerHandler, ms?: number, ...args: unknown[]) =>
+        real(fn, ms == 900 ? 200 : ms, ...args)) as typeof setTimeout;
+      return real;
+    });
     // A script in the document tries to supply words, then to replace the shell's Watch Mode port.
     // Use a separate paragraph so the next real key cannot cancel a check for the synthetic event.
     await ed.clickEnd("blockquote p");
@@ -174,6 +181,9 @@ journey("typing on a page", () => {
     await ed.clickEnd("h1");
     await ed.type(" update");
     await expect.poll(() => checks.length).toBe(2);
+    await originalTimer.evaluate((real) => {
+      window.setTimeout = real;
+    });
     await expect.poll(() => page.locator(".msg-user").allTextContents()).toEqual(["The launch date."]);
     expect(await ed.frame<boolean>("window.__leaked")).toBe(false);
     expect(checks).toHaveLength(2);
