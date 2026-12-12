@@ -2,6 +2,9 @@
 // deployer and its control table, releases and the registry, Cloudflare and AWS hosts with their deployers, the
 // account-safety check, and `bun erga audit` on both hosts. One oracle; each group of laws is a module beside it, with
 // its own `Survivors:` at its top.
+//
+// Trap: plant faults in deploy code (gaps.ts, or by hand) only inside dev/oracles/deploy-sandbox.ts. A fault there can
+// ask the real network or read a real login: the tool's workers run without tests/helpers/no-network.ts.
 
 import "./own-facts-laws.ts";
 import "./own-flow-laws.ts";
