@@ -182,7 +182,7 @@ try {
           ? 0
           : 1
         : bad
-          ? /Voice uses the browser's speech recognition/.test(seen.hint) || /browser/i.test(seen.hint)
+          ? /Voice Mode uses the browser's speech recognition/.test(seen.hint) || /browser/i.test(seen.hint)
             ? 0
             : 1
           : heard

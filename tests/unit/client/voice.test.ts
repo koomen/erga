@@ -65,7 +65,7 @@ test("unsupported browsers never fail silently and never arm", () => {
   const { state, effects } = voiceStep(s0, { t: "toggle" }, 1000);
   expect(state.phase).toBe("unsupported");
   expect(effects).toEqual([
-    { t: "hint", text: "Voice mode needs a browser with Web Speech recognition (Chrome, Edge, or Safari).", sticky: false },
+    { t: "hint", text: "Voice Mode needs a browser with Web Speech recognition (Chrome, Edge, or Safari).", sticky: false },
   ]);
 });
 

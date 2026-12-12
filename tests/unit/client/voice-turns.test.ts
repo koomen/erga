@@ -248,7 +248,7 @@ test("without Google, Voice Mode falls back to the browser's recognizer: quietly
   ]);
   expect(refused.effects).toContainEqual({
     t: "hint",
-    text: "Voice uses the browser's speech recognition: Google closed the connection: models/gemini-transcribe-live-1 is not found. Say “send prompt” to send.",
+    text: "Voice Mode uses the browser's speech recognition: Google closed the connection: models/gemini-transcribe-live-1 is not found. Say “send prompt” to send.",
     sticky: true,
     error: true,
   });

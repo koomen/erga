@@ -253,7 +253,7 @@ export const SETTINGS = {
     choices: ["server", "own"],
   }),
   voice_pause_seconds: setting<number>({
-    label: "Pause before a voice turn is sent",
+    label: "Pause before Voice Mode sends a message",
     description: "Seconds of silence before Voice Mode sends what a person said, once Gemini Flash-Lite agrees they're done.",
     values: "Seconds from 0.5 to 5, in tenths. Voice Mode reads it each time it connects; it needs a Google Gemini key.",
     default: 1,

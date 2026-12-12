@@ -607,8 +607,19 @@ journey("the panels and the bars over a page", () => {
       window.__voiceStub = { log, restore() { window.SpeechRecognition = origS; window.webkitSpeechRecognition = origW; delete window.__voiceStub; } };
       window.SpeechRecognition = window.webkitSpeechRecognition = StubRec;
     })()`);
+    const modeLabels = () =>
+      page
+        .locator("#agent-voice, #agent-watch")
+        .evaluateAll((buttons) => buttons.map((b) => [b.getAttribute("aria-label"), b.getAttribute("title")]));
+    const labels = [
+      ["Voice Mode", "Voice Mode"],
+      ["Watch Mode", "Watch Mode"],
+    ];
+    expect(await modeLabels()).toEqual(labels);
     await pressOn(page, "#agent-voice");
     await soon(() => ed.eval<string>(`document.getElementById("agent-voice").dataset.voice`)).toBe("listening");
+    expect(await modeLabels()).toEqual(labels);
+    expect(await page.locator("#agent-input").getAttribute("placeholder")).toBe("Voice Mode is listening…");
     await ed.eval(`(() => {
       const r = window.__voiceStub.log.instances[0];
       r.onerror?.({ error: "audio-capture" });

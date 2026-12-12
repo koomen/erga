@@ -90,6 +90,9 @@ export async function runCommentsDeepChecks(): Promise<void> {
   const commentsOp = findOp(COMMENT_OPERATIONS, "comments");
   const commentOp = findOp(COMMENT_OPERATIONS, "comment");
 
+  // A picked person, address or longer name cannot start a turn.
+  assert(["@agent", "hey @AGENT!", "(@agent)"].every(asksAgent), "agent alias");
+  assert(!["@[agent]", "@[erga]", "a@agent", "@agents", "@agent.net", "@agent-b"].some(asksAgent), "not a tag");
   // 1. asksAgent edge cases
   assert(asksAgent("@erga") === true, "bare @erga");
   assert(asksAgent("(@erga)") === true, "paren @erga");
@@ -291,7 +294,7 @@ export async function runCommentsDeepChecks(): Promise<void> {
     promptCalls.length = 0;
     const addAgent = (await runOperation(
       commentOp,
-      { document: doc.id, action: "add", page: "index", text: "@erga polish this" },
+      { document: doc.id, action: "add", page: "index", text: "@agent polish this" },
       ada
     )) as {
       agent?: { working?: boolean; reason?: string };
@@ -304,13 +307,13 @@ export async function runCommentsDeepChecks(): Promise<void> {
         promptCalls[0]!.name === "Ada Lovelace",
       "agentPrompt args"
     );
-    assert(promptCalls[0]!.text === 'In a comment on "Notes": @erga polish this', "lastOwn picked c2 (not c0 or c3 via)");
+    assert(promptCalls[0]!.text === 'In a comment on "Notes": @agent polish this', "lastOwn picked c2 (not c0 or c3 via)");
 
     // b) reply in person -> also calls agentPrompt!
     promptCalls.length = 0;
     const replyAgent = (await runOperation(
       commentOp,
-      { document: doc.id, action: "reply", thread: "th-42", text: "thanks @erga" },
+      { document: doc.id, action: "reply", thread: "th-42", text: "thanks @agent and @erga" },
       ada
     )) as {
       agent?: { working?: boolean };
@@ -319,12 +322,12 @@ export async function runCommentsDeepChecks(): Promise<void> {
 
     // c) security: via set on add or reply NEVER calls agentPrompt!
     promptCalls.length = 0;
-    const viaAdd = (await runOperation(commentOp, { document: doc.id, action: "add", page: "index", text: "@erga loop" }, adaVia)) as {
+    const viaAdd = (await runOperation(commentOp, { document: doc.id, action: "add", page: "index", text: "@agent loop" }, adaVia)) as {
       agent?: unknown;
     };
     const viaReply = (await runOperation(
       commentOp,
-      { document: doc.id, action: "reply", thread: "th-42", text: "@erga loop" },
+      { document: doc.id, action: "reply", thread: "th-42", text: "@agent loop" },
       adaVia
     )) as {
       agent?: unknown;

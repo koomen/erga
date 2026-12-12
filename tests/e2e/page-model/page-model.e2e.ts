@@ -127,7 +127,8 @@ journey("a document's page calls the model: its owner, the admin's limits, then 
     await most.locator("input[name=value]").fill("2000");
     await most.locator("input[name=value]").blur();
     await expect.poll(() => setting(s, "document_llm_max_tokens")).toBe(2000);
-    // Voice mode, on the same page: the pause before a voice turn is sent, 1 second at first, in tenths.
+    // Voice Mode, on the same page: the pause before a voice turn is sent, 1 second at first, in tenths.
+    expect(await admin.locator("#voice-mode-head").innerText()).toBe("Voice Mode");
     const pause = row(admin, "voice_pause_seconds");
     expect([await pause.locator("input[name=value]").inputValue(), await pause.locator(".unit").innerText()]).toEqual(["1", "seconds"]);
     await pause.locator("input[name=value]").fill("1.5");

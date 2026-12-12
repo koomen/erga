@@ -531,7 +531,7 @@ export function generateDemoUiScript(root = ROOT): { code: string; hash: string 
       ? '<div class="agent-banner ' + esc(o.banner.kind || "disconnected") + '" id="agent-banner" role="status"><span class="b-dot"></span><div class="b-body"><span class="b-title">' + esc(o.banner.title || "") + '</span><span class="b-detail">' + esc(o.banner.detail || "") + '</span></div><button type="button" class="b-close" aria-label="Dismiss">×</button></div>'
       : '<div class="agent-banner" id="agent-banner" role="status" hidden></div>';
     var voiceHtml = o.voice !== false
-      ? '<button type="button" id="agent-voice" class="icon-btn agent-voice" aria-label="Voice mode"' + (o.voiceState ? ' data-voice="' + esc(o.voiceState) + '"' : "") + (o.speaking ? ' data-speaking="true"' : "") + ">" + DATA.icons.voice + "</button>"
+      ? '<button type="button" id="agent-voice" class="icon-btn agent-voice" title="Voice Mode" aria-label="Voice Mode"' + (o.voiceState ? ' data-voice="' + esc(o.voiceState) + '"' : "") + (o.speaking ? ' data-speaking="true"' : "") + ">" + DATA.icons.voice + "</button>"
       : "";
     var fabCls = "agent-fab" + (o.busy ? " busy" : "") + (o.disconnected ? " disconnected" : "");
     var html =

@@ -450,10 +450,8 @@ export function mountVoice(o: VoiceOptions): VoiceControl {
     btn.dataset.speaking = String(speaking);
     btn.setAttribute("aria-pressed", String(armed));
     btn.setAttribute("aria-disabled", String(state.phase == "unsupported"));
-    const label =
-      state.phase == "unsupported" ? "Voice mode needs Chrome, Edge, or Safari" : armed ? "Stop voice mode" : "Start voice mode";
-    btn.title = label;
-    btn.setAttribute("aria-label", label);
+    btn.title = state.phase == "unsupported" ? "Voice Mode needs Chrome, Edge, or Safari" : "Voice Mode";
+    btn.setAttribute("aria-label", "Voice Mode");
 
     field.classList.toggle("voice-live", armed);
     field.classList.toggle("voice-busy", armed && busy);
@@ -461,16 +459,16 @@ export function mountVoice(o: VoiceOptions): VoiceControl {
       input.placeholder = state.agentAsking
         ? "Waiting for approval…"
         : state.agentBusy
-          ? "Voice on · working…"
+          ? "Voice Mode · working…"
           : state.phase == "restarting"
             ? state.lastError == "audio-capture" && state.retries >= 2
-              ? "Waiting for mic…"
-              : "Reconnecting voice…"
-            : "Listening…";
+              ? "Voice Mode needs the mic…"
+              : "Reconnecting Voice Mode…"
+            : "Voice Mode is listening…";
     } else input.placeholder = idlePlaceholder;
 
     fab.classList.toggle("voice-on", armed);
-    fab.setAttribute("aria-label", armed ? "Open the agent (voice mode is on)" : "Open the agent (⌘J)");
+    fab.setAttribute("aria-label", armed ? "Open the agent (Voice Mode is on)" : "Open the agent (⌘J)");
     fabVoice.dataset.voiceOn = String(armed);
     fabVoice.dataset.speaking = String(speaking);
 

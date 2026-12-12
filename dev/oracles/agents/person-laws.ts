@@ -600,6 +600,7 @@ defineOracle<RoutePlan>({
       expectNotFoundJson: boolean;
       pathCheckOk: boolean;
     };
+    if (!res) return violation("AGENTS-ROUTES-01", "result", "agent route checks failed");
     if (!res.pathCheckOk) return violation("AGENTS-ROUTES-01", "result", "isAgentPath check failed");
     return (
       differs(

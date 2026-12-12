@@ -1,5 +1,6 @@
 // Deep boundary and route checks for agents/person/bridge.ts and agents/person/routes.ts.
 
+import { Redacted } from "effect";
 import * as Effect from "effect/Effect";
 import { HttpServerRequest } from "effect/http";
 import {
@@ -355,6 +356,8 @@ export async function checkRoutesDeep(): Promise<void> {
   assertEq(isAgentPath("/api/agents"), false, "isAgentPath false");
 
   let agentsOff = false;
+  let modelAnswer: string | null = null;
+  let google = false;
   let session: { login: string; name: string; onlyDoc?: string | null; agent?: { id: string; label: string } } | null = {
     login: "Ada",
     name: "Ada Lovelace",
@@ -379,8 +382,21 @@ export async function checkRoutesDeep(): Promise<void> {
       return agentsOff ? "off" : "on";
     },
     sessionOf: async () => session,
+    agentSettings: async () =>
+      modelAnswer == null
+        ? { missing: "no key" }
+        : {
+            model: "gemini-flash-lite",
+            own: google ? { google: Redacted.make("test") } : { anthropic: Redacted.make("test") },
+            server: {},
+            mode: "own",
+            off: [],
+            effort: "low",
+          },
     get directory() {
       return {
+        openAs: async (_who: unknown, _kind: string, id: string) =>
+          id == "doc1" ? { role: "owner" } : id == "comments" ? { role: "commenter" } : null,
         identities: { emailsOf: async (login: string) => [`${login}@example.com`] },
         ...(cfgValues
           ? {
@@ -528,6 +544,54 @@ export async function checkRoutesDeep(): Promise<void> {
   const rEvOk = await run("GET", "/api/agent/events", { upgrade: "WebSocket" });
   assertEq(rEvOk.status, 200, "events ws 200");
   assertEq(wsFetchHeaders[0]?.["x-erga-login"], "ada", "events forwards lowercased x-erga-login");
+  const change = { kind: "edit", before: "When?", removed: "", added: "Friday", after: "", last: "" };
+  const judge = (doc: string, body: unknown = change) => run("POST", "/api/agent/watch" + doc, { body });
+  assertEq((await judge("")).status, 409, "no document, no judge");
+  const denied = await (await judge("?doc=other")).json();
+  assertEq(denied, { ok: false, reason: "You no longer have access here." }, "no access, no judge");
+  assertEq(await (await judge("?doc=comments")).json(), denied, "a commenter cannot check document edits");
+  assertEq(
+    await (await judge("?doc=comments", { ...change, kind: "comment" })).json(),
+    { ok: false, reason: "Watch Mode needs a Google Gemini key in Settings." },
+    "a commenter can check their own comments"
+  );
+  assertEq((await judge("?doc=doc1")).status, 409, "no key, no judge");
+  assertEq((await judge("?doc=doc1", { ...change, added: "x".repeat(5000) })).status, 400, "bounded check");
+  // Exercise the route through the provider response. An unknown word must never become a verdict.
+  const realFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = (async () =>
+      Response.json({
+        id: "chatcmpl-test",
+        object: "chat.completion",
+        created: 0,
+        model: "gemini",
+        choices: [{ index: 0, message: { role: "assistant", content: modelAnswer }, finish_reason: "stop" }],
+        usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+      })) as unknown as typeof fetch;
+    modelAnswer = "done";
+    assertEq(
+      await (await judge("?doc=doc1")).json(),
+      { ok: false, reason: "Watch Mode needs a Google Gemini key in Settings." },
+      "a key for another provider cannot run the judge"
+    );
+    google = true;
+    for (const verdict of ["done", "more", "ignore"]) {
+      modelAnswer = verdict;
+      assertEq(await (await judge("?doc=doc1")).json(), { verdict }, "known Watch Mode verdict");
+    }
+    modelAnswer = "maybe";
+    const invalid = await judge("?doc=doc1");
+    assertEq(invalid.status, 409, "unknown Watch Mode verdict");
+    assertEq(
+      await invalid.json(),
+      { ok: false, reason: "Watch Mode couldn't check this change. Send it in chat." },
+      "no verdict on failure"
+    );
+  } finally {
+    globalThis.fetch = realFetch;
+    modelAnswer = null;
+  }
   // /api/agent/voice: a WebSocket only (agents/person/voice.ts): 426 without the upgrade, before any key is read.
   const rVoice426 = await run("GET", "/api/agent/voice");
   assertEq(rVoice426.status, 426, "voice without upgrade 426");

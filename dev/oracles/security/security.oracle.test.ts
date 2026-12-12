@@ -19,3 +19,4 @@ import "./link-reader-cookie-laws.ts";
 import "./asset-corner-laws.ts";
 import "./members-front-laws.ts";
 import "./connected-agents-laws.ts";
+import "./watch-laws.ts";

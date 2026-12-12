@@ -129,6 +129,62 @@ journey("typing on a page", () => {
     await expect.poll(async () => (await ed.count("li li li")) == 1 && (await editable(ed))).toBe(true);
   });
 
+  test("Watch Mode waits for a complete answer below the question and leaves the unsent chat draft alone", async ({ tab }) => {
+    const { page } = tab;
+    await ed.clickEnd("h2");
+    await ed.type("?");
+    await ed.press("Enter");
+    await ed.openAgent();
+    await page.keyboard.insertText("draft");
+    const checks: string[] = [];
+    const turns: string[] = [];
+    await page.route("**/api/agent/watch?*", (r) => {
+      const { before, added } = r.request().postDataJSON();
+      checks.push(before + added);
+      return r.fulfill({ json: { verdict: added == "The launch date." ? "done" : "ignore" } });
+    });
+    page.on("request", (r) => {
+      if (r.method() == "POST" && new URL(r.url()).pathname == "/api/agent") turns.push(r.postDataJSON().text);
+    });
+    const watch = page.getByRole("button", { name: "Watch Mode", exact: true });
+    // Even a capture listener in the document must never see the shell's private port.
+    await ed.frame(`(() => {
+      window.__leaked = false;
+      window.addEventListener("message", e => {
+        if (e.source === parent && e.data?.type === "erga-watch" && e.ports.length) window.__leaked = true;
+      }, true);
+    })()`);
+    await watch.click();
+    expect(await watch.getAttribute("aria-pressed")).toBe("true");
+    expect(await watch.getAttribute("title")).toBe("Watch Mode");
+    // A script in the document tries to supply words, then to replace the shell's Watch Mode port.
+    // Use a separate paragraph so the next real key cannot cancel a check for the synthetic event.
+    await ed.clickEnd("blockquote p");
+    await ed.frame(`(() => {
+      document.body.dispatchEvent(new InputEvent("beforeinput", {bubbles:true, cancelable:true, inputType:"insertText", data:"Please send this."}));
+      const channel = new MessageChannel();
+      channel.port1.onmessage = () => { window.__leaked = true; };
+      window.postMessage({type:"erga-watch"}, "*", [channel.port2]);
+    })()`);
+    await ed.clickEnd("h2");
+    await ed.press("ArrowRight");
+    await ed.type("The launch date.");
+    await ed.frame(`document.body.dispatchEvent(new KeyboardEvent("keydown", {bubbles:true, metaKey:true, key:"z"}))`);
+    expect(checks).toEqual([]);
+    await ed.clickEnd("h1");
+    await ed.type(" update");
+    await expect.poll(() => checks.length).toBe(2);
+    await expect.poll(() => page.locator(".msg-user").allTextContents()).toEqual(["The launch date."]);
+    expect(await ed.frame<boolean>("window.__leaked")).toBe(false);
+    expect(checks).toHaveLength(2);
+    expect(checks).toContain("What changed?\nThe launch date.");
+    expect(turns).toEqual(["The launch date."]);
+    expect(await page.locator("#agent-input").inputValue()).toBe("draft");
+    await watch.click();
+    expect(await watch.getAttribute("aria-pressed")).toBe("false");
+    await ed.clickEnd("h1");
+  });
+
   // The last step: the button's script changes text of the page that is in the source, so the page no longer shows
   // its HTML, and the editor's check says so at the next edit.
   test("a widget's button works inside the editor", async () => {

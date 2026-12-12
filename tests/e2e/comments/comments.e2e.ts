@@ -415,7 +415,7 @@ journey("comments in the editor", () => {
     expect(said.map((i) => i.text)).toEqual([expect.stringMatching(/^In a comment on ".*": @erga what does May mean here\?/)]);
 
     // A turn that ends with no reply in the thread: "working" goes, and the thread says why.
-    const silent = `@erga and June? @script ${JSON.stringify([{ text: "I looked.", delay: 300 }])}`;
+    const silent = `@agent and June? @script ${JSON.stringify([{ text: "I looked.", delay: 300 }])}`;
     await clickBox(ed, "Reply");
     await page.keyboard.insertText(silent);
     await ed.press("Enter");

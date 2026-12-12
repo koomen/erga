@@ -1,9 +1,7 @@
-// The person's agent in its panel. In the editor: a turn's edits show, to the other people too; the turn's line, See
-// changes, Undo and Redo; files attached; a message that fails or waits; the pane across a reload. On the
-// documents' list: the agent's delete waits for Approve; the day's token limit; a document's own thread; the panel
-// from page to page.
+// The agent pane in the editor and documents list. Covers edits, approvals, attachments, recovery and navigation.
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { Request } from "playwright-core";
 import { agentClosed, expect, goto, journey, servers, settle, test, until, type Page } from "../helpers/fixtures";
 import { editor, F, openEditor, type Editor } from "../helpers/editor";
 import { hold } from "../helpers/hold";
@@ -607,8 +605,8 @@ journey("the agent on the documents' list", () => {
     script("Delete it", [{ tool: "documents", args: { op: "delete_document", document: address, ...more } }, { text: after }]);
   /** The call on the card: its lines, as the person reads them. */
   const call = () => question().locator(".call").innerText();
-  let reads = 0;
-  let readsDone = 0;
+  const reads: Request[] = [];
+  const finished = new WeakSet<Request>();
 
   test("with the panel closed, the page reads the conversation one time", async ({ tab }) => {
     page = tab.page;
@@ -618,10 +616,10 @@ journey("the agent on the documents' list", () => {
       if (/\/api\/agent\/events/.test(ws.url())) socket = true;
     });
     page.on("request", (r) => {
-      if (r.url().includes("/api/agent/conversation")) reads++;
+      if (r.url().includes("/api/agent/conversation")) reads.push(r);
     });
     page.on("requestfinished", (r) => {
-      if (r.url().includes("/api/agent/conversation")) readsDone++;
+      finished.add(r);
     });
     await agentClosed(page);
     await page.addInitScript(FIRST_PAINT);
@@ -641,7 +639,7 @@ journey("the agent on the documents' list", () => {
     // Its socket is open, and nothing more is on its way.
     await until(() => socket, 10_000, "the agent's socket");
     await page.waitForLoadState("networkidle");
-    expect(reads).toBe(1);
+    expect(reads).toHaveLength(1);
   });
 
   test("the agent's delete waits for Approve: Deny leaves the document, Approve deletes it, after a reload too", async () => {
@@ -848,7 +846,6 @@ journey("the agent on the documents' list", () => {
         };
       });
     await settle(page);
-    // Read back a little: the next page keeps that place too.
     const box = (await page.locator("#agent-log").boundingBox())!;
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     await page.mouse.wheel(0, -300);
@@ -865,10 +862,8 @@ journey("the agent on the documents' list", () => {
     const before = await log();
     expect(before.n).toBeGreaterThan(6);
 
-    // Each page reads the conversation as it starts, and again once its socket opens.
     for (const to of [`${s.root}/documents/archived?user=${LISA}`, docs()]) {
-      reads = 0;
-      readsDone = 0;
+      reads.length = 0;
       await page.goto(to);
       await until(() => page.evaluate(() => !!(window as any).__firstPaint), 5000, "the next page paints");
       const first = await page.evaluate(() => (window as any).__firstPaint);
@@ -880,8 +875,14 @@ journey("the agent on the documents' list", () => {
         top: before.top,
         model: "Erga Agent (script (test model))",
       });
-      // The page's agent loads the conversation (and its socket reads it again): nothing changes that a person sees.
-      await until(() => readsDone >= 2, 5000, "the page and its socket read the conversation");
+      // Both reads must start. Only the one superseded when the socket opens may abort (agent-sync.ts).
+      await until(
+        () =>
+          reads.length >= 2 &&
+          reads.every((r, i) => finished.has(r) || (i < reads.length - 1 && r.failure()?.errorText === "net::ERR_ABORTED")),
+        5000,
+        "the page and its socket read the conversation"
+      );
       await settle(page);
       // (The panel's height may differ by a few pixels from page to page: only its place counts.)
       const { max: _, ...now } = await log();

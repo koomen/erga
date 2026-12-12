@@ -341,7 +341,7 @@ export function voiceStep(
       if (s.phase == "unsupported") {
         effects.push({
           t: "hint",
-          text: "Voice mode needs a browser with Web Speech recognition (Chrome, Edge, or Safari).",
+          text: "Voice Mode needs a browser with Web Speech recognition (Chrome, Edge, or Safari).",
           sticky: false,
         });
         return { state: s, effects };
@@ -523,10 +523,7 @@ export function voiceStep(
         );
       }
       if (code == "network" && retries >= 5) {
-        return fail(
-          "network-fatal",
-          "Voice recognition could not reach the browser's speech service. Check your connection, then try again."
-        );
+        return fail("network-fatal", "Voice Mode could not reach the browser's speech service. Check your connection, then try again.");
       }
 
       // Transient contention (including post-start iOS audio-capture, aborted, start-failed, and bounded network/service hiccups):
@@ -717,7 +714,7 @@ export function voiceStep(
       if (ev.error)
         effects.push({
           t: "hint",
-          text: `Voice uses the browser's speech recognition: ${why}. Say “send prompt” to send.`,
+          text: `Voice Mode uses the browser's speech recognition: ${why}. Say “send prompt” to send.`,
           sticky: true,
           error: true,
         });

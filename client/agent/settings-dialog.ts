@@ -49,7 +49,7 @@ function make(): HTMLDialogElement {
   d.setAttribute("aria-labelledby", "erga-settings-title");
   d.innerHTML = `<header><h2 id="erga-settings-title">Settings</h2><button type="button" class="close" aria-label="Close">✕</button></header>
 <section class="keys" aria-labelledby="erga-settings-keys"><h3 id="erga-settings-keys">Agent</h3>
-<p class="sub">Your own API keys, for your agent only. A saved key is never shown again.</p>
+<p class="sub">Your own API keys, for your agent only. A saved key is never shown again. A Google Gemini key enables Watch Mode and automatic sending in Voice Mode.</p>
 <ul class="rows"></ul></section>
 <section class="tokens" aria-labelledby="erga-settings-tokens"><h3 id="erga-settings-tokens">Tokens</h3>
 <p class="sub">A token lets an outside agent or script act as you, for 30 days at most.</p>

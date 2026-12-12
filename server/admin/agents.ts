@@ -158,7 +158,7 @@ ${llmModelsRow(credentials, llmOn)}
     </div>
   </section>
   <section class="voice-mode" aria-labelledby="voice-mode-head">
-    <h3 class="sub-head" id="voice-mode-head">Voice mode</h3>
+    <h3 class="sub-head" id="voice-mode-head">Voice Mode</h3>
     <p class="lede">With a Google Gemini key, Voice Mode transcribes with Gemini Transcribe Live 1 and sends a turn by itself after a pause, when Gemini Flash-Lite agrees the person is done. Without one, it uses the browser's speech recognition, and “send prompt” sends.</p>
     ${voice}
   </section>${pageLlmSection(use, session)}`,
