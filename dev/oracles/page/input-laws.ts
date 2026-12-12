@@ -177,7 +177,7 @@ function snapshot(sim: ReturnType<typeof mountSimEditor>, step: number, action: 
     lockedCount: lockedHtml.length,
     lockedHtml,
     divergedUnits,
-    composing: core.composing,
+    composing: !!core.composing,
     validHtml: parsed.units.length >= 2,
     emBalanced: emOpens === emCloses,
   };
@@ -274,6 +274,12 @@ function driveInputHistory(h: InputHistory, observe: (checkpoint: string, value:
             range: { node: t, start: baseLen, end: baseLen },
           });
           sim.doc.dispatch({ type: "compositionupdate", target: sim.doc.body, cancelable: false, data: a.draft });
+          // A room update asks for the slash menu even when only the other paragraph changed.
+          // The unfinished word belongs to the keyboard until commit, not to DOM drift recovery.
+          const other = sim.page.core.units[1].runs[0].from;
+          sim.page.applyExternal(ChangeSet.of({ from: other, insert: "x" }, sim.page.state.doc.length));
+          sim.page.editor!.slashText();
+          observe("draft", t.isConnected && t.nodeValue.endsWith(a.draft));
           if (a.safariCommit) {
             sim.browserInput({
               inputType: "deleteCompositionText",
@@ -321,6 +327,8 @@ function driveInputHistory(h: InputHistory, observe: (checkpoint: string, value:
             range: { node: t, start: baseLen, end: baseLen },
           });
           if (a.interrupt === "other-para") {
+            const from = sim.page.core.units[0].runs[0]?.from;
+            if (from != null) sim.page.applyExternal(ChangeSet.of({ from, insert: "r" }, sim.page.state.doc.length));
             const t2 = lastTextNode(p2)!;
             sim.doc.getSelection().collapse(t2, t2.nodeValue.length);
             sim.doc.dispatch({ type: "compositionend", target: sim.doc.body, cancelable: false, data: a.draft });
@@ -531,6 +539,9 @@ defineOracle({
   check: (_h, trace) => {
     const out = obsOf(trace, "out") as InputObservation | undefined;
     if (!out) return violation("editor-input-no-silent-lock-or-divergence", "out", "missing observation");
+    if (trace.some((o) => o.checkpoint == "draft" && !o.value)) {
+      return violation("editor-input-no-silent-lock-or-divergence", "draft", "a remote edit replaced the unfinished word");
+    }
     if (!out.transferApplied) {
       return violation(
         "editor-input-no-silent-lock-or-divergence",
@@ -781,6 +792,93 @@ defineOracle({
         trace.map((o) =>
           o.checkpoint === "out" ? { checkpoint: o.checkpoint, value: { ...(o.value as object), unrecoverableNotified: false } } : o
         ),
+    },
+  ],
+  determinism: true,
+});
+
+// The first line stays put in the layout. The line being typed moves down a row and back when
+// someone else inserts a paragraph and deletes it. Check both frames independently of the editor.
+const writer = Schema.Struct({
+  height: Schema.Int.check(Schema.isBetween({ minimum: 12, maximum: 80 })),
+  scroll: Schema.Literals([0, 240]),
+  finish: Schema.Literals(["日本", "é", ""]),
+});
+defineOracle({
+  id: "page.writer-line",
+  owns: ["page-runtime/room/render.ts", "templates/shared/text/ui/input.ts"],
+  law: {
+    id: "writer-keeps-line-and-word",
+    statement:
+      "Each nearby edit leaves the visible typing line at the same height. A confirmed word goes there once, cancellation leaves no word, and neither erases a concurrent edit.",
+    authority: "page-runtime/room/render.ts, page-runtime/room/page.ts, templates/shared/text/ui/input.ts",
+  },
+  arbitrary: Arbitrary.schema(writer),
+  states: ["word", "cancel"],
+  histories: {
+    fixedSeeds: [0, 1],
+    runs: 12,
+    constructed: [
+      { name: "in-view", enters: ["word"], build: () => ({ height: 47, scroll: 240, finish: "日本" }) as const },
+      { name: "cancel", enters: ["cancel"], build: () => ({ height: 16, scroll: 0, finish: "" }) as const },
+    ],
+  },
+  model: (h) => ({ tops: [140, 140], words: "North second paragraph" + h.finish + "z" }),
+  targets: [
+    {
+      name: "real",
+      kind: "real",
+      drive(h, observe) {
+        const { doc, win, page, browserInput } = mountSimEditor(DOC_HTML.plain);
+        const p = doc.querySelector("#p2")!,
+          t = firstTextNode(p)!;
+        doc.getSelection().collapse(t, t.length);
+        doc.dispatch({ type: "selectionchange", target: doc.body, cancelable: false });
+        win.scrollY = h.scroll;
+        win.scrollBy = ({ top = 0 }: ScrollToOptions = {}) => {
+          win.scrollY += top;
+        };
+        const top = () => 140 + h.scroll - win.scrollY + (doc.querySelector("#near") ? h.height : 0);
+        const range = doc.createRange.bind(doc);
+        doc.createRange = () => {
+          const r = range();
+          const rects = r.getClientRects.bind(r);
+          r.getClientRects = () => rects().map((b) => ({ ...b, top: r.startContainer == t ? top() : 0 }));
+          return r;
+        };
+        const near = '<p id="near">Nearby</p>';
+        const at = page.core.units[1].from;
+        const change = (from: number, insert: string, to = from) =>
+          page.applyExternal(ChangeSet.of({ from, to, insert }, page.state.doc.length));
+        change(at, near);
+        const first = top();
+        change(at, "", at + near.length);
+        const tops = [first, top()];
+        doc.dispatch({ type: "compositionstart", target: doc.body, cancelable: false, data: "" });
+        const start = t.length;
+        t.nodeValue += "に";
+        doc.getSelection().collapse(t, t.length);
+        doc.dispatch({ type: "compositionupdate", target: doc.body, cancelable: false, data: "に" });
+        change(page.core.units[1].runs[0].from, "North ");
+        page.editor!.slashText();
+        t.nodeValue = t.nodeValue.slice(0, start) + h.finish;
+        doc.getSelection().collapse(t, t.length);
+        doc.dispatch({ type: "compositionend", target: doc.body, cancelable: false, data: h.finish });
+        browserInput({ inputType: "insertText", data: "z" });
+        observe("reach", h.finish ? "word" : "cancel");
+        observe("out", { tops, words: p.textContent });
+      },
+    },
+  ],
+  check: (_h, trace, exp) => differs("writer-keeps-line-and-word", "out", obsOf(trace, "out"), exp, "typing line or word moved") ?? pass,
+  calibrations: [
+    {
+      name: "jump-back",
+      law: "writer-keeps-line-and-word",
+      difference: "moved",
+      history: "in-view",
+      corrupt: (trace) =>
+        trace.map((o) => (o.checkpoint === "out" ? { checkpoint: "out", value: { ...(o.value as object), tops: [187, 140] } } : o)),
     },
   ],
   determinism: true,

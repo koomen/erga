@@ -85,11 +85,10 @@ export function bind(ts: TextState): void {
     // delete it itself, and join the blocks in the page alone.
     const sel = h.currentSelection();
     if (M.unitAt(h.units, sel.from) != M.unitAt(h.units, sel.to)) replaceRange(ts, sel.from, sel.to, "", "delete");
-    h.composing = true;
     ts.pendingInputEl = null;
     const node = h.doc?.getSelection()?.anchorNode;
     const u = (node ? h.unitOf(node) : null) ?? M.unitAt(h.units, h.state.selection.main.head);
-    ts.composeEl = (u && h.elOf(u)) ?? null;
+    h.composing = { el: (u && h.elOf(u)) ?? null, phase: "draft" };
   });
   // The composed letters are in the page before they are in the source: a block that was empty shows them, and no
   // longer what the page says of an empty block (its grey hint: render.ts, erga-composing).
@@ -99,7 +98,7 @@ export function bind(ts: TextState): void {
     const u = node ? h.unitOf(node) : null;
     const el = u ? h.elOf(u) : null;
     if (el) {
-      ts.composeEl ??= el;
+      if (h.composing) h.composing.el ??= el;
       el.classList.toggle("erga-composing", !!(e as CompositionEvent).data);
     }
   });
@@ -894,9 +893,9 @@ function reconcileInput(ts: TextState, e: InputEvent): void {
 
 function compositionend(ts: TextState, word: string): void {
   const h = ts.host;
-  h.composing = false;
-  const startedEl = ts.composeEl;
-  ts.composeEl = null;
+  const draft = h.composing;
+  h.composing = null;
+  const startedEl = draft?.el;
   const selNode = h.doc?.getSelection?.()?.anchorNode ?? null;
   const selUnit = selNode ? h.unitOf(selNode) : null;
   const startedUnit = startedEl?.isConnected ? (h.unitForEl(startedEl) ?? null) : null;
@@ -907,6 +906,17 @@ function compositionend(ts: TextState, word: string): void {
   }
   if (!u) return;
   const focusedHere = !!selNode && selUnit == u;
+  if (draft?.phase == "changed" && startedEl && u == startedUnit) {
+    // The DOM still has the old paragraph plus the draft. Diffing it against the new paragraph would
+    // undo the other writer. Show their text, then apply only the confirmed word at the mapped selection.
+    const { from, to } = h.state.selection.main;
+    const restoreSel = keepOtherSelection(h, startedEl);
+    if (!h.redraw(u, startedEl) || (word && !replaceRange(ts, from, to, word, "input.type.compose"))) {
+      h.config.onNotice?.("The paragraph changed while you were typing. Check your last word.");
+    } else if (!word && focusedHere) h.syncDOMSelection(true);
+    if (!focusedHere) restoreSel();
+    return;
+  }
   // A style that waits for the next letters (⌘B at a caret; Bold in a phone's row of tools, whose keyboard composes
   // each word) takes the composed word as it takes typed letters: the block is drawn as the text has it, without the
   // word, and the editor types the word there. Only where the word is all that the composition changed.
@@ -923,22 +933,27 @@ function compositionend(ts: TextState, word: string): void {
   readBack(ts, u, "input.type.compose", focusedHere);
 }
 
-/** Folds what the browser changed in a unit's text into the model. */
-function readBack(ts: TextState, u: M.Unit, userEvent: string, syncFocus = true): void {
-  const h = ts.host;
-  const el = h.elOf(u);
-  if (!el || el.classList.contains("erga-locked")) return;
+/** A click in another block before the input finished must keep its selection. */
+function keepOtherSelection(h: EditorHost, el: Element) {
   const sel = h.doc?.getSelection?.();
   const restore =
-    !syncFocus && sel?.anchorNode && sel.focusNode && !el.contains(sel.anchorNode)
+    sel?.anchorNode && sel.focusNode && !el.contains(sel.anchorNode)
       ? { aNode: sel.anchorNode, aOff: sel.anchorOffset, fNode: sel.focusNode, fOff: sel.focusOffset }
       : null;
-  const restoreSel = () => {
+  return () => {
     if (!restore || !sel || !restore.aNode.isConnected || !restore.fNode.isConnected) return;
     sel.setBaseAndExtent(restore.aNode, restore.aOff, restore.fNode, restore.fOff);
     const mapped = h.readSelection();
     if (mapped) h.setSelection(mapped);
   };
+}
+
+/** Folds what the browser changed in a unit's text into the model. */
+function readBack(ts: TextState, u: M.Unit, userEvent: string, syncFocus = true): void {
+  const h = ts.host;
+  const el = h.elOf(u);
+  if (!el || el.classList.contains("erga-locked")) return;
+  const restoreSel = keepOtherSelection(h, el);
   const all = h.textNodes(el);
   if (!u.runs.length && all.length) {
     // An empty block: what the browser put there is all new, and takes the place of a placeholder <br>.

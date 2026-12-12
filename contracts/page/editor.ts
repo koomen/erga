@@ -145,7 +145,8 @@ export interface EditorHost {
   readonly writingSelection: boolean;
   readonly told: SelectionRange | null;
   readonly typedSpan: TypedSpan;
-  composing: boolean;
+  /** The browser owns the draft block. "changed" means its source moved on during composition. */
+  composing: { el: Element | null; phase: "draft" | "changed" } | null;
   leftText: boolean;
 
   src(): string;
@@ -178,7 +179,7 @@ export interface EditorHost {
   redo(): boolean;
   hasHistory(redo?: boolean): boolean;
   verify(u: M.Unit): boolean;
-  redraw(u: M.Unit, el: Element): void;
+  redraw(u: M.Unit, el: Element): boolean;
   showChecks(): void;
   hasFiles(e: DragEvent): boolean;
   readonly loadingAgain: string;

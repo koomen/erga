@@ -9,6 +9,9 @@ import { enter, insertText, page, replaceRange, take, type TextState } from "./e
 /** The "/" menu (slash.ts): what the caret's paragraph holds after "/" at its end, else null. */
 export function slashText(ts: TextState): string | null {
   const h = ts.host;
+  // A room edit asks again while an IME has a draft in the page. Checking whether the block is
+  // editable then would "repair" that draft away, taking the browser's composition range with it.
+  if (h.composing) return null;
   let sel = h.state.selection.main;
   if (h.doc) {
     if (!h.inText() || !h.readSelection()) return null;

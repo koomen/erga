@@ -402,9 +402,10 @@ export function editor(page: Page, doc: { address: string; dir: string; file: st
       await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", ...k });
     },
     /** IME composition, as DevTools sends it (Playwright has no API for it). */
-    async compose(steps: string[], commit: string) {
+    async compose(steps: string[], commit: string, whileChoosing?: () => Promise<void>) {
       const cdp = await cdpOf(page);
       for (const text of steps) await cdp.send("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length });
+      await whileChoosing?.();
       await cdp.send("Input.insertText", { text: commit });
     },
     /** Types text as input events, a character at a time ("\n" presses Enter). */

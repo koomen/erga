@@ -12,7 +12,7 @@ import {
   type Text as Source,
 } from "@codemirror/state";
 import { TEXT_ATTR } from "../../shared/page-html";
-import type { PageEditorConfig, PageUpdate, Peer, TextHalf, TypingAgent } from "../../contracts/page/editor";
+import type { EditorHost, PageEditorConfig, PageUpdate, Peer, TextHalf, TypingAgent } from "../../contracts/page/editor";
 import { placeholderBr, same, textIn, type TypedSpan } from "../../contracts/page/source";
 import type { Mirror } from "./mirror";
 import type { Ownership } from "./check";
@@ -62,7 +62,7 @@ export interface EditorCore {
   unwatchMoves: (() => void) | null;
   /** Whether the last local dispatch was an undo or redo transaction (read by frame.ts for erga-edited). */
   lastUndoRedo: boolean;
-  composing: boolean;
+  composing: EditorHost["composing"];
   writingSelection: boolean;
   /**
    * The one editing host: the page's <body>. The browser moves the caret and the selection through all of it, as in any
@@ -145,7 +145,7 @@ export function createCore(config: PageEditorConfig, text: TextHalf | null): Edi
     cleanup: [],
     unwatchMoves: null,
     lastUndoRedo: false,
-    composing: false,
+    composing: null,
     writingSelection: false,
     host: null,
     told: null,
