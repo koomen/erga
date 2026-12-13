@@ -14,6 +14,7 @@ import { PUBLISHING_OPERATIONS } from "./publishing.ts";
 
 export {
   approvalDocument,
+  byContract,
   callDocument,
   type Caller,
   described,

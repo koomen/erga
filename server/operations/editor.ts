@@ -21,17 +21,17 @@ import { publishingOf } from "./publishing.ts";
 import { HEAD_FIELDS, headOf, withHead, type PageHead } from "../../shared/page-head.ts";
 import { EDITOR_TOOL_SPECS } from "../../contracts/tools/index.ts";
 import {
-  isSharedDocument,
+  actOf,
+  byContract,
   type Caller,
   described,
   findDocument,
   findWithRole,
   iso,
-  type Operation,
+  isSharedDocument,
   OperationError,
   platformOf,
   runInDocument,
-  actOf,
 } from "./operation.ts";
 import { copyShared, lsShared } from "./shared.ts";
 
@@ -61,22 +61,24 @@ async function treeOp(caller: Caller, ref: unknown, op: TreeOp) {
   return { document: described(doc, caller), entries: r.entries };
 }
 
+/** Whether a cp or mv names another document to go to. */
+const toOther = (args: Record<string, unknown>) => args.to_document != null && String(args.to_document).trim() != "";
+
+/** The two documents of a cp or mv, as the caller may use them: `document`, and `to_document` (else the same one). */
+async function endsOf(caller: Caller, args: Record<string, unknown>, move: boolean) {
+  const src = await findDocument(caller, args.document, move || !toOther(args) ? "edit" : "open");
+  return { src, dst: toOther(args) ? await findDocument({ ...caller, here: undefined }, args.to_document, "edit") : src };
+}
+type Ends = Awaited<ReturnType<typeof endsOf>>;
+
 /**
  * cp, and mv into another document: `from` (a file; a folder with everything in it; "." for the whole document) to
  * `to` in `to_document` (else the same one), as an upload writes files: text as an edit, a blob by its ref, so no
  * bytes go through the agent. A file at the destination is replaced (the old one stays in the versions). `to` that
  * ends with "/", or names a folder there, takes it inside. A move then deletes what it copied.
  */
-async function copyFiles(caller: Caller, args: Record<string, unknown>, move: boolean) {
+async function copyFiles(caller: Caller, args: Record<string, unknown>, move: boolean, { src, dst }: Ends) {
   const platform = platformOf(caller);
-  const other = args.to_document != null && String(args.to_document).trim() != "";
-  const src = await findDocument(caller, args.document, move || !other ? "edit" : "open");
-  const dst = other ? await findDocument({ ...caller, here: undefined }, args.to_document, "edit") : src;
-  if (move && dst.id == src.id) {
-    const r = await platform.docs.treeOp(src, { op: "move", from: String(args.from ?? ""), to: String(args.to ?? "") }, actOf(caller));
-    if (!r.ok) throw new OperationError({ message: r.error, status: r.status });
-    return { document: described(src, caller), entries: r.entries };
-  }
   const raw = String(args.from ?? "").trim();
   const from = raw == "." || raw == "./" ? "" : cleanFilePath(raw);
   const snap = await platform.docs.snapshot(src);
@@ -117,7 +119,7 @@ async function copyFiles(caller: Caller, args: Record<string, unknown>, move: bo
   };
 }
 
-export const EDITOR_OPERATIONS: Operation[] = [
+export const EDITOR_OPERATIONS = byContract([
   {
     ...EDITOR_TOOL_SPECS.ls,
     run: async (args, caller) => {
@@ -198,14 +200,18 @@ export const EDITOR_OPERATIONS: Operation[] = [
   },
   {
     ...EDITOR_TOOL_SPECS.mv,
-    run: (args, caller) =>
-      args.to_document != null && String(args.to_document).trim() != ""
-        ? copyFiles(caller, args, true)
-        : treeOp(caller, args.document, { op: "move", from: String(args.from ?? ""), to: String(args.to ?? "") }),
+    run: async (args, caller) => {
+      const ends = toOther(args) ? await endsOf(caller, args, true) : null;
+      // (Its own document named as the other one is a move inside it.)
+      return ends && ends.dst.id != ends.src.id
+        ? copyFiles(caller, args, true, ends)
+        : treeOp(caller, args.document, { op: "move", from: String(args.from ?? ""), to: String(args.to ?? "") });
+    },
   },
   {
     ...EDITOR_TOOL_SPECS.cp,
-    run: (args, caller) => (isSharedDocument(args.document) ? copyShared(args, caller) : copyFiles(caller, args, false)),
+    run: async (args, caller) =>
+      isSharedDocument(args.document) ? copyShared(args, caller) : copyFiles(caller, args, false, await endsOf(caller, args, false)),
   },
   {
     ...EDITOR_TOOL_SPECS.rm,
@@ -270,4 +276,4 @@ export const EDITOR_OPERATIONS: Operation[] = [
       return { current: r.current, from: r.from, files: r.files };
     },
   },
-];
+]);

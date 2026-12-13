@@ -103,7 +103,8 @@ const SignInAppSchema = Schema.Struct({
     })
   ),
   canKeepValues: Schema.Boolean,
-  setupSteps: Schema.Array(Schema.String),
+  // (null: the app works, so nothing is left to set up.)
+  setupSteps: Schema.NullOr(Schema.Array(Schema.String)),
 });
 
 export const AccessRuleSchema = Schema.Struct({
@@ -126,7 +127,8 @@ export const UserEntrySchema = Schema.Struct({
   addedBy: Schema.NullOr(Schema.String),
   addedVia: Schema.optionalKey(Schema.String),
   lastSeen: Schema.NullOr(Schema.String),
-  accounts: Schema.optionalKey(Schema.Array(Schema.Struct({ provider: Schema.String, handle: Schema.String }))),
+  // (handle: what the provider called them at their last sign-in; null when it gave no name.)
+  accounts: Schema.optionalKey(Schema.Array(Schema.Struct({ provider: Schema.String, handle: Schema.NullOr(Schema.String) }))),
 });
 
 export const PersonEntrySchema = Schema.Struct({

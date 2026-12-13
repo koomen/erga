@@ -39,7 +39,7 @@ import {
 import { SSO } from "../../shared/sign-in.ts";
 import { ADMIN_TOOL_SPECS } from "../../contracts/tools/index.ts";
 import { aboutOf, aboutRead, analytics, analyticsList, isSpan, pageLlmUsage } from "../admin/index.ts";
-import { type Caller, iso, type Operation, OperationError, pageLimit, said } from "./operation.ts";
+import { byContract, type Caller, iso, OperationError, pageLimit, said } from "./operation.ts";
 
 const OAUTH = Object.keys(PROVIDERS) as Provider[];
 /** What an agent's question says of it. */
@@ -61,7 +61,7 @@ function need<T>(args: Record<string, unknown>, key: string, action: unknown): T
   return args[key] as T;
 }
 
-export const ADMIN_OPERATIONS: Operation[] = [
+export const ADMIN_OPERATIONS = byContract([
   // ------------------------------------------------------------ the server's settings and API keys (admins)
   {
     ...ADMIN_TOOL_SPECS.settings,
@@ -272,7 +272,8 @@ export const ADMIN_OPERATIONS: Operation[] = [
       return {
         mode: "oauth",
         providersOn: status.providers,
-        ...Object.fromEntries(OAUTH.map((id) => [id, signInOf(status.apps[id])])),
+        github: signInOf(status.apps.github),
+        google: signInOf(status.apps.google),
         note: "An app's values are pasted only on /admin/auth, never in a conversation.",
       };
     },
@@ -499,7 +500,7 @@ export const ADMIN_OPERATIONS: Operation[] = [
       throw new OperationError({ message: "action: sign_in, group, public or signed_out.", status: 400 });
     },
   },
-];
+]);
 
 /**
  * The server's own rules, as people and set_access answer: who can sign in, whether users may share by link now,
@@ -594,7 +595,7 @@ function userOf(u: User) {
 function personOf(p: Person) {
   return {
     person: p.id,
-    waiting: true,
+    waiting: true as const,
     provider: p.provider,
     handle: p.handle,
     role: p.role,

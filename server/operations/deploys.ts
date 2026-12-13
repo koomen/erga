@@ -12,7 +12,7 @@ import { blocked, deployerOf, status } from "../../shared/deployer.ts";
 import { checksUrl, githubRepo, RELEASE_FAILED, releaseFailed } from "../../shared/release-run.ts";
 import { deployerNow, machineAuto } from "../admin/index.ts";
 import type { DeployJob, DeployState } from "../directory/index.ts";
-import { type Caller, iso, type Operation, OperationError, said } from "./operation.ts";
+import { byContract, type Caller, iso, OperationError, said } from "./operation.ts";
 
 /** The server's host, as its messages name it. */
 const hostOf = (caller: Caller) => (caller.origin ? new URL(caller.origin).host : "this server");
@@ -23,7 +23,7 @@ const jobOf = (j: DeployJob) => ({
   command: j.command,
   from: j.from,
   commit: j.commit,
-  state: j.phase == "ok" ? "done" : j.phase,
+  state: j.phase == "ok" ? ("done" as const) : j.phase,
   started: iso(j.started),
   ...(j.phase == "running" ? {} : { ended: iso(j.ended) }),
   ...(j.error ? { error: j.error } : {}),
@@ -32,7 +32,7 @@ const jobOf = (j: DeployJob) => ({
 /** The job that runs now, if one does. */
 const running = (s: DeployState) => s.jobs.find((j) => j.phase == "running");
 
-export const DEPLOY_OPERATIONS: Operation[] = [
+export const DEPLOY_OPERATIONS = byContract([
   {
     ...DEPLOY_TOOL_SPECS.deploys,
     run: async (args, caller) => {
@@ -173,4 +173,4 @@ export const DEPLOY_OPERATIONS: Operation[] = [
       return { asked: `deploy ${short}`, commit: commit.sha, title: commit.title, message: soon };
     },
   },
-];
+]);
