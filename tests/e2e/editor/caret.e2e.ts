@@ -394,14 +394,26 @@ journey("the caret and a selection on a board that pans", () => {
     await ed.press("ControlOrMeta+Digit0");
     await expect.poll(() => zoom(ed)).toBe(1);
     await clickEnd(".side p.aside");
+    // This column has room to scroll. A heading keeps both its own spacing and the writer's line.
+    await ed.press("Enter");
+    await ed.press("#");
+    const mark = await drawn(ed);
+    await ed.press("Space");
+    await ed.press("A");
     const before = await drawn(ed);
+    expect(Math.abs(before.y + before.height / 2 - (mark.y + mark.height / 2))).toBeLessThanOrEqual(1);
+    expect(
+      await ed.frame<boolean>(
+        `document.querySelector(".side").scrollTop > 0 && getComputedStyle(document.querySelector(".side h1")).translate == "none"`
+      )
+    ).toBe(true);
     const side = await onPage(ed, 960, 300);
     await pointerOnPage(ed.page, side.x, side.y);
     await ed.page.mouse.wheel(0, 10);
     await drawn(ed, (c) => c.y < before.y - 8);
     // Scrolled out of the column's sight, the caret goes with its text, as the browser's own does: it is not drawn
     // outside the column. (In a code block with a long line, it showed beside the block and made the page wider.)
-    await ed.page.mouse.wheel(0, 120);
+    await ed.page.mouse.wheel(0, 240);
     await expect.poll(async () => (await ed.frame<Caret | null>(CARET))?.shown).toBe(false);
   });
 });

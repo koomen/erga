@@ -192,6 +192,8 @@ export interface EditorHost {
  * Null on a page with an editor of its own (ergaEditor.register).
  */
 export interface TextHalf {
+  /** Capture the typing line before a change of block type. The returned function holds it on the new block. */
+  holdLine(): ((block: Element) => void) | undefined;
   /** The page's keys, input, pointer and clipboard, from now on. */
   bind(): void;
   /** The page takes input again after a render: what it held meanwhile goes in. */

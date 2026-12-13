@@ -207,9 +207,33 @@ journey("a new document from the picker", () => {
       .poll(async () => /<main[^]*<\/main>/.exec(await fileOf(made))?.[0])
       .toBe('<main class="erga-prose">\n  <h1>日Plan</h1>\n  <p>仮First.</p>\n</main>');
     expect([await hint("main > h1"), await hint("main > p")]).toEqual(["none", "none"]);
+    // Pete typed ## Space on a page too short to scroll. The larger caret grows around the
+    // same line, both in the empty heading and when the first letter arrives.
+    const writingLine = () =>
+      inPage<number>(
+        page,
+        `new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
+        const r = document.querySelector("erga-caret").getBoundingClientRect();
+        resolve(r.height ? r.top + r.height / 2 : NaN);
+      })))`
+      );
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("#");
+    await page.keyboard.press("#");
+    const before = await writingLine();
+    for (const [key, tag] of [
+      ["Space", "h2"],
+      ["ControlOrMeta+z", "p"],
+      ["ControlOrMeta+Shift+z", "h2"],
+      ["A", "h2"],
+    ]) {
+      await page.keyboard.press(key);
+      expect(await caret()).toBe("true true " + tag);
+      expect(Math.abs((await writingLine()) - before)).toBeLessThanOrEqual(1);
+    }
+    await page.keyboard.press("Enter");
     // A long line in a code block: the block scrolls to the caret by itself, and the page stays as wide as the window.
     // (The caret went out of sight, and its mark made the page wider.)
-    await page.keyboard.press("Enter");
     await page.keyboard.type("/code");
     await page.keyboard.press("Enter");
     await page.keyboard.insertText("x".repeat(200));
@@ -221,6 +245,8 @@ journey("a new document from the picker", () => {
         )
       )
       .toEqual([true, true, true]);
+    // Once we leave it, the heading settles back into the template's own spacing.
+    await expect.poll(() => inPage<string>(page, 'getComputedStyle(document.querySelector("main > h2")).translate')).toBe("none");
     // Code blocks and inline code in a Document have distinct surfaces, reset inner <code>, and scroll without page blowout.
     const code = await inPage<{
       preSurface: boolean;

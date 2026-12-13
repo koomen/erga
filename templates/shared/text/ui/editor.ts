@@ -8,6 +8,7 @@
 
 import type { EditorHost, HeldInput, LinkEdit, LinkInfo, SlashKind, TextEditor } from "../../../../contracts/page/editor";
 import type { BlockType, InlineStyle } from "../../../../contracts/page/source";
+import { holdLine } from "./caret";
 import { canIndent, deleteChar, enter, indentItem, insertText, replaceRange, type TextState } from "./edit";
 import {
   blockType,
@@ -41,6 +42,7 @@ export function createTextEditor(host: EditorHost): TextEditor & { readonly ts: 
   };
   return {
     ts,
+    holdLine: () => holdLine(host.doc),
     bind: () => bind(ts),
     release: () => release(ts),
     dropAt: (e, images) => textDrop(ts, e, images),

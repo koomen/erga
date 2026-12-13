@@ -18,7 +18,7 @@
 // under the comments' cards and the editor's controls (one z-index below them): a card hides the text under it, and
 // the caret there too.
 
-import type { CaretHooks } from "../../../../contracts/page/editor";
+import type { CaretHooks, TextHalf } from "../../../../contracts/page/editor";
 import { isMac } from "../../../../shared/browser/app-keys";
 
 /** The caret's width on the screen: this fraction of the text's size there, from MIN_WIDTH to MAX_WIDTH screen px. */
@@ -43,6 +43,13 @@ erga-caret.on.again { animation-name: erga-caret-b; }
  */
 export function drawCaret(win: Window & typeof globalThis, zoom: () => number, hooks: CaretHooks): () => void {
   return attach(win.document, win, zoom, hooks);
+}
+
+/** A block shortcut can replace the whole line between two paints. Measure the live selection on both sides. */
+const lines = new WeakMap<Document, TextHalf["holdLine"]>();
+
+export function holdLine(doc: Document | null) {
+  return doc ? lines.get(doc)?.() : undefined;
 }
 
 interface Spot {
@@ -81,9 +88,54 @@ function attach(doc: Document, win: Window & typeof globalThis, zoomOf: () => nu
     win.requestAnimationFrame(paint);
   };
 
+  // A heading changes both the margin above the line and the height of the caret. Hold its centre.
+  let held: { el: Element; motion: Animation } | null = null;
+  function line(includeClipped = false) {
+    const spot = measure(includeClipped);
+    if (spot && spot != "native") return spot.y - win.scrollY + spot.height / 2;
+  }
+  lines.set(doc, () => {
+    const before = line();
+    if (before == null || before < 0 || before >= win.innerHeight) return;
+    return (el) => {
+      // The new margin can put the line just outside a scrolling box.
+      const after = line(true);
+      if (after == null) return;
+      // Leave subpixel differences from rounding the two caret heights alone.
+      let dy = Math.trunc(after - before);
+      for (let box = el.parentElement; box && box != doc.scrollingElement && Math.abs(dy) >= 0.5; box = box.parentElement) {
+        if (box.scrollHeight <= box.clientHeight || !/auto|scroll/.test(win.getComputedStyle(box).overflowY)) continue;
+        const y = box.scrollTop,
+          scale = scaleOf(box);
+        box.scrollBy({ top: Math.trunc(dy / scale), behavior: "instant" });
+        dy -= (box.scrollTop - y) * scale;
+      }
+      if (Math.abs(dy) < 0.5) return;
+      const y = win.scrollY;
+      win.scrollBy({ top: dy, behavior: "instant" });
+      dy -= win.scrollY - y;
+      if (Math.abs(dy) < 0.5 || el.localName == "p") return;
+      // The page ran out of scroll. Hold the remaining distance on the heading alone until the writer
+      // leaves it. An additive animation keeps the page's own styles intact and never enters the saved HTML.
+      held?.motion.cancel();
+      const motion = el.animate([{ translate: `0 ${-dy / scaleOf(el)}px` }, { translate: "0 0" }], {
+        composite: "add",
+        duration: 150,
+        easing: "ease-out",
+      });
+      motion.pause();
+      held = { el, motion };
+    };
+  });
+
   function paint() {
     queued = false;
     if (stopped) return;
+    if (held && !held.el.contains(doc.getSelection()?.focusNode ?? null)) {
+      if (held.el.isConnected && !win.matchMedia("(prefers-reduced-motion: reduce)").matches) held.motion.play();
+      else held.motion.cancel();
+      held = null;
+    }
     const spot = measure();
     if (spot == "native") {
       html.classList.remove(DRAWN);
@@ -120,7 +172,7 @@ function attach(doc: Document, win: Window & typeof globalThis, zoomOf: () => nu
   }
 
   /** Where to draw the caret; null for no caret; "native" to let the browser's show. */
-  function measure(): Spot | null | "native" {
+  function measure(includeClipped = false): Spot | null | "native" {
     if (!doc.hasFocus()) return null;
     const sel = doc.getSelection();
     if (!sel || !sel.rangeCount || !sel.isCollapsed || !sel.focusNode) return null;
@@ -134,7 +186,7 @@ function attach(doc: Document, win: Window & typeof globalThis, zoomOf: () => nu
       scale = scaleOf(el);
     const box = caretBox(sel.getRangeAt(0), el, scale);
     if (!box) return "native";
-    if (cutOff(el, box)) return null;
+    if (!includeClipped && cutOff(el, box)) return null;
     const cs = win.getComputedStyle(el);
     // On whole device pixels: the width in the screen's, the place in the page's.
     const dpr = win.devicePixelRatio || 1,
@@ -312,6 +364,8 @@ function attach(doc: Document, win: Window & typeof globalThis, zoomOf: () => nu
   queue();
   return () => {
     stopped = true;
+    lines.delete(doc);
+    held?.motion.cancel();
     for (const f of off) f();
     dark.removeEventListener("change", recolor);
     themed.disconnect();

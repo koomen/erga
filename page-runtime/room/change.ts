@@ -6,7 +6,7 @@
 import * as M from "../../shared/manuscript";
 import { Transaction, type TransactionSpec } from "@codemirror/state";
 import { historyReplaced, undo as historyUndo, redo as historyRedo, isolateHistory } from "./history";
-import { caretNear, stepTypedSpan, undoOf } from "../../contracts/page/source";
+import { HEADING, caretNear, stepTypedSpan, undoOf } from "../../contracts/page/source";
 import {
   analyze,
   carrySrc,
@@ -71,6 +71,8 @@ export function dispatch(ed: EditorCore, spec: TransactionSpec | Transaction, un
       : [];
     if (drops.length) tr = ed.state.update(spec, { changes: drops, sequential: true });
   }
+  const history = tr.isUserEvent("undo") || tr.isUserEvent("redo");
+  const keep = !ed.headless && (history || tr.isUserEvent("input.format")) ? ed.text?.holdLine() : undefined;
   const oldUnits = ed.units,
     oldSrc = src(ed);
   carrySrc(ed, tr.changes, tr.startState.doc, tr.newDoc);
@@ -102,8 +104,23 @@ export function dispatch(ed: EditorCore, spec: TransactionSpec | Transaction, un
   if (tr.docChanged) changed(ed);
   // (Dropped files go in where the pointer was, away from the caret: the page stays where the person looks.)
   if ((tr.docChanged && !tr.isUserEvent("input.drop")) || tr.scrollIntoView) scrollCaretIntoView(ed);
+  if (keep) {
+    const was = M.unitAt(oldUnits, tr.startState.selection.main.head);
+    const now = M.unitAt(ed.units, ed.state.selection.main.head);
+    // Undo can take the caret to another block entirely. Only anchor a change of this block's type.
+    if (
+      was &&
+      now &&
+      (!history || was.from == now.from) &&
+      was.tag != now.tag &&
+      (HEADING.test(now.tag) || (HEADING.test(was.tag) && now.tag == "p"))
+    ) {
+      const el = elOf(ed, now);
+      if (el) keep(el);
+    }
+  }
   showUndo?.();
-  ed.lastUndoRedo = tr.isUserEvent("undo") || tr.isUserEvent("redo");
+  ed.lastUndoRedo = history;
   notify(ed, {
     docChanged: tr.docChanged,
     selectionSet: !!tr.selection,

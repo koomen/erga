@@ -844,6 +844,25 @@ function lineHeights(h: Writer) {
   return [first, win.scrollY - h.scroll];
 }
 
+// The simulated page has no layout. Check which block receives the anchor and when. The Document
+// journey measures the painted caret. Undo from elsewhere must still go to the edited block.
+function headingLines(level: number) {
+  const { doc, page, browserInput } = mountSimEditor(`<!doctype html><body><p>${"#".repeat(level)}</p><h2 id="other">Other</h2></body>`);
+  const lines: string[] = [];
+  page.editor!.holdLine = () => {
+    const before = M.unitAt(page.core.units, page.state.selection.main.head)!.tag;
+    return (el) => lines.push(before + ">" + el.localName);
+  };
+  browserInput({ inputType: "insertText", data: " ", cancelable: true });
+  page.undo();
+  page.redo();
+  const other = firstTextNode(doc.querySelector("#other")!)!;
+  doc.getSelection().collapse(other, 0);
+  doc.dispatch({ type: "selectionchange", target: doc.body, cancelable: false });
+  page.undo();
+  return lines;
+}
+
 // The keyboard may replace the preceding word without first selecting it in the editor. The confirmed
 // DOM is authoritative here. Inserting the reported word again would give "paragraphpassage".
 function replacement() {
@@ -861,12 +880,12 @@ function replacement() {
 const sample = { height: 47, scroll: 240, finish: "日本", view: "writing", late: false } as const;
 defineOracle({
   id: "page.writer-line",
-  owns: ["page-runtime/room/render.ts", "templates/shared/text/ui/input.ts"],
+  owns: ["page-runtime/room/change.ts", "page-runtime/room/render.ts", "templates/shared/text/ui/input.ts"],
   law: {
     id: "writer-keeps-line-and-word",
     statement:
-      "Keep the visible typing line while writing and the first line while reading, even with a selection. A confirmed word goes in once. Cancelling shows the other writer’s text immediately and the next native input keeps it.",
-    authority: "page-runtime/room/render.ts, page-runtime/room/page.ts, templates/shared/text/ui/input.ts",
+      "Hold the typing line across a heading shortcut, undo, redo and nearby edits. Keep the first line while reading, even with a selection. A confirmed word goes in once. Cancelling shows the other writer’s text immediately and the next native input keeps it.",
+    authority: "page-runtime/room/change.ts, page-runtime/room/render.ts, page-runtime/room/page.ts, templates/shared/text/ui/input.ts",
   },
   arbitrary: Arbitrary.schema(writer),
   states: ["word", "cancel", "late", "writing", "blur", "away", "below", "selection", "wrap"],
@@ -886,8 +905,10 @@ defineOracle({
   },
   model: (h) => {
     const end = "North second paragraph" + h.finish;
+    const tag = "h" + (1 + (h.height % 3));
     const first = h.view === "writing" || h.view === "blur" ? h.height : 0;
     return {
+      headings: ["p>" + tag, tag + ">p", "p>" + tag],
       scroll: [first, h.view === "blur" ? first : 0],
       end,
       words: end + "z",
@@ -926,6 +947,7 @@ defineOracle({
         if (h.late) observe("reach", "late");
         observe("reach", h.view);
         observe("out", {
+          headings: headingLines(1 + (h.height % 3)),
           scroll: lineHeights(h),
           end,
           words: p.textContent,
