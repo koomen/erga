@@ -1,0 +1,216 @@
+// Erga's bars over a document, beside the reader's journey (reader.e2e.ts, which reached the suite's end alone: the
+// gate's run took as long as it did): the grip folds them; a reader and someone signed out have the buttons that apply
+// to them in the owner's places; the breadcrumbs name a deck and a page that isn't the document's own; every app page
+// has Connect an agent in its bar.
+import { expect, journey, servers, test, until, type Page } from "../helpers/fixtures";
+import { agentPrompt } from "../../../client/common/agent-prompt";
+import { runTool } from "../helpers/tools";
+import { bars, editorUp, follow, GLASS, headerJourney, openViewer, site, styled, way, where, type Box } from "./viewer";
+import { clickOn } from "../helpers/press";
+
+const s = await servers.main();
+
+journey("Erga's bars over a document, for its owner, a reader and someone signed out", () => {
+  let page: Page, doc: Awaited<ReturnType<typeof site>>;
+  /** The owner's bars in the viewer, on a desktop. */
+  let owner: Record<string, Box>;
+  /** The document's title in the breadcrumbs, as the editor shows it; null while the viewer's shows. */
+  const editorCrumb = () =>
+    page.evaluate(() => {
+      const e = document.getElementById("doc-title-text");
+      return e?.checkVisibility() ? (e.textContent?.trim() ?? null) : null;
+    });
+
+  test("the owner's bars over a page in a folder, then the blog in the editor", async ({ tab }) => {
+    page = tab.page;
+    // (Strict, for the whole journey: a request that the server refuses fails the step.)
+    tab.strict = true;
+    doc = await site(s);
+    await openViewer(page, `${doc.address}/blog/spring-migration`);
+    await expect.poll(async () => (await styled(page))?.h1).toBe("Spring migration");
+    owner = (await bars(page, "view")).parts;
+    // The grip's step starts where the reader's journey left it: the blog's page in the editor.
+    await page.goto(`${doc.address}/blog?edit`);
+    await expect.poll(async () => `${await where(page)} ${await editorUp(page)}`).toBe(`${doc.path}/blog?edit true`);
+  });
+
+  test("The grip folds one document. Hover and tap show only quick actions.", async () => {
+    const shown = async (mode: "view" | "edit") => Object.keys((await bars(page, mode)).parts);
+    await headerJourney(page, `${doc.address}/blog`, s);
+    await expect.poll(async () => (await styled(page))?.h1).toBe("The blog");
+    await expect.poll(() => shown("view")).toEqual(["left", "right", "full", "edit", "agent", "documents", "me"]);
+    await expect
+      .poll(
+        async () => {
+          const open = (await bars(page, "view")).parts;
+          return open.left.r <= open.right.l - 7.5;
+        },
+        { message: "the breadcrumbs' bar ends before the buttons' bar" }
+      )
+      .toBe(true);
+    const atRest = (await bars(page, "view")).parts;
+    const me = atRest.me;
+    // Tapping the avatar opens only the account menu; tapping it again closes it. Quick actions stay open.
+    await page.mouse.click((me.l + me.r) / 2, (me.t + me.b) / 2);
+    expect(await page.evaluate(() => !document.querySelector<HTMLElement>(".erga-account-menu")!.hidden)).toBe(true);
+    expect((await bars(page, "view")).parts.me, "the avatar stays where it is").toEqual(me);
+    await page.mouse.click((me.l + me.r) / 2, (me.t + me.b) / 2);
+    expect(await page.evaluate(() => document.querySelector<HTMLElement>(".erga-account-menu")!.hidden)).toBe(true);
+    expect(await shown("view")).toEqual(["left", "right", "full", "edit", "agent", "documents", "me"]);
+    // ?edit opens the editor as the page loads, with quick actions open and logo hidden.
+    await page.goto(`${doc.address}/blog?edit`);
+    await expect.poll(async () => `${await where(page)} ${await editorUp(page)}`).toBe(`${doc.path}/blog?edit true`);
+    await expect.poll(() => shown("edit")).toEqual(["left", "right", "full", "edit", "settings", "share", "agent", "documents", "me"]);
+    const edit = (await bars(page, "edit")).parts;
+    expect(edit.brand).toBeUndefined();
+    expect(edit.me, "me").toEqual(atRest.me);
+    expect([edit.left.l, edit.left.t, edit.left.b]).toEqual([atRest.left.l, atRest.left.t, atRest.left.b]);
+  });
+
+  test("a reader always has Erga's bars, as an editor has; a reader and someone signed out have the buttons that apply to them in the owner's places", async ({
+    tab,
+  }) => {
+    await page.setViewportSize({ width: 1200, height: 760 });
+    const share = (args: object) => runTool(s.root, "share_document", { document: doc.id, ...args });
+    expect((await share({ login: "*", role: "viewer" })).ok).toBe(true);
+    expect((await share({ login: "ed", role: "editor" })).ok).toBe(true);
+    /** Whether `who` sees the buttons' bar. */
+    const view = async (who: string) => {
+      await page.goto(`${doc.address}?user=${who}`);
+      await expect.poll(async () => (await styled(page))?.h1).toBe("Field guide");
+      return page.evaluate(() => !!document.querySelector(".erga-view-buttons")?.getClientRects().length);
+    };
+    // The viewer always shows the bars. A reader: no pencil; Share with an agent, Documents and the avatar where the
+    // owner has them.
+    expect(await view("ed"), "an editor").toBe(true);
+    expect(await view("reader"), "a reader").toBe(true);
+    const reader = await bars(page, "view");
+    expect(reader.glass).toEqual([GLASS, GLASS]);
+    expect(Object.keys(reader.parts)).toEqual(["left", "right", "brand", "full", "zoom", "clone", "agent", "documents", "me"]);
+    for (const part of ["brand", "agent", "documents", "me"] as const) expect(reader.parts[part], part).toEqual(owner[part]);
+    // Signed out, by its share link (where the admin lets that): the breadcrumbs are Erga › the document; the sign-in
+    // circle where the avatar is.
+    const cookie = `erga_signed_out_${new URL(s.root).port}`;
+    expect((await runTool(s.root, "set_access", { action: "signed_out", on: true })).ok).toBe(true);
+    const link = (await share({ login: "/s", role: "viewer" })).result.link as string;
+    await page.context().addCookies([{ name: cookie, value: "1", url: s.root }]);
+    try {
+      await page.goto(link);
+      await expect.poll(async () => (await styled(page))?.h1).toBe("Field guide");
+      const out = await bars(page, "view");
+      expect(out.glass).toEqual([GLASS, GLASS]);
+      expect(Object.keys(out.parts)).toEqual(["left", "right", "brand", "full", "zoom", "clone", "agent", "me"]);
+      expect(out.parts.me).toEqual(owner.me);
+      expect(out.parts.brand).toEqual(owner.brand);
+      expect(
+        await page.evaluate(() =>
+          [...document.querySelectorAll(".erga-crumbs > :not(.erga-grip, .erga-sep, [hidden])")].map((e) => e.textContent!.trim())
+        )
+      ).toEqual(["Erga", "Field guide"]);
+    } finally {
+      await page.context().clearCookies();
+      // (The link's page asks ls first, as someone signed in: signed out that is a 401, and then the link opens it.)
+      tab.errors.splice(0, tab.errors.length, ...tab.errors.filter((e) => !/status of 401/.test(e)));
+      expect((await share({ login: "/s", role: "none" })).ok).toBe(true);
+      expect((await share({ login: "*", role: "none" })).ok).toBe(true);
+      expect((await runTool(s.root, "set_access", { action: "signed_out", on: false })).ok).toBe(true);
+    }
+  });
+
+  // A folder on disk had its <title>, "A deck", or "Untitled" in the viewer's breadcrumbs.
+  test("a deck's breadcrumb says its first heading, Launch plan, in the viewer and in the editor", async () => {
+    await page.goto((await s.fixture("slides")).address);
+    await expect
+      .poll(() => page.evaluate(() => document.querySelector(".erga-crumbs .erga-here > span")?.textContent?.trim() ?? null))
+      .toBe("Launch plan");
+    await clickOn(page, ".erga-edit-button");
+    await expect.poll(editorCrumb).toBe("Launch plan");
+  });
+
+  // Pete: on a page of the document other than its own, the breadcrumbs said only the document's title.
+  test("a page other than the document's own: a last crumb with its name (its first heading, <title> or file name) follows the links and Back, viewing and editing; the pages open from it; the document's title is a link to its own page", async () => {
+    const LONG = "A field guide to the owls of the northern forests, at night and in the day, with their calls";
+    const made = await runTool<{ id: string; address: string }>(s.root, "create_document", {
+      title: "Crumbs of a site",
+      files: {
+        "index.html": `<title>Home</title><h1>Home</h1><p><a href="guide/">Next</a></p>`,
+        "guide/index.html": `<title>Guide's tab</title><h1>${LONG}</h1><p><a href="../notes.html">Next</a></p>`,
+        "notes.html": `<title>Notes</title><p>No heading. <a href="plain-page.html">Next</a></p>`,
+        "plain-page.html": `<p>Nothing to name it.</p>`,
+      },
+    });
+    expect(made.error).toBeUndefined();
+    const at = made.result!.address;
+    /** The last crumb: its words, and whether an ellipsis cuts them; null while it isn't shown. */
+    const sub = () =>
+      page.evaluate(() => {
+        const c = document.querySelector(".erga-crumbs .erga-sub"),
+          t = c?.querySelector("span");
+        return c && t && getComputedStyle(c).display != "none" ? [t.textContent, t.scrollWidth > t.clientWidth] : null;
+      });
+    const home = () => until(() => page.evaluate((a) => location.pathname == a, at), 5000, "the title goes to the document's own page");
+    await page.goto(s.root + at);
+    await expect.poll(sub, { message: "the document's own page: no last crumb" }).toBe(null);
+    await follow(page, "Next");
+    await expect.poll(sub).toEqual([LONG, true]);
+    expect(await where(page)).toBe(`${at}/guide`);
+    const carets = () =>
+      page.$$eval(".erga-crumbs [class$=caret]", (a) => a.filter((c) => c.checkVisibility()).map((c) => c.parentElement!.textContent));
+    expect(await carets()).toEqual([LONG]);
+    await follow(page, "Next");
+    await expect.poll(sub).toEqual(["Notes", false]);
+    await follow(page, "Next");
+    await expect.poll(sub).toEqual(["plain-page", false]);
+    await page.goBack();
+    await expect.poll(sub).toEqual(["Notes", false]);
+    await clickOn(page, ".erga-sub");
+    await until(() => page.evaluate(() => !!document.querySelector('#erga-tree .et-row[data-path="index.html"]')), 5000, "the pages open");
+    await page.keyboard.press("Escape");
+    await clickOn(page, ".erga-here:not(.erga-sub)");
+    await home();
+    expect(await carets()).toEqual(["Crumbs of a site"]);
+    await expect.poll(sub).toBe(null);
+
+    // Editing (the pencil, from the next page): the same crumb, which follows the editor's own moves between pages.
+    await follow(page, "Next");
+    await expect.poll(sub).toEqual([LONG, true]);
+    await clickOn(page, ".erga-edit-button");
+    await until(() => editorUp(page), 10_000, "the editor is up");
+    await expect.poll(sub).toEqual([LONG, true]);
+    await clickOn(page, ".erga-sub");
+    const plain = '#pages .et-row[data-path="plain-page.html"] .et-name';
+    await until(() => page.evaluate((p) => !!document.querySelector(p), plain), 5000, "the pages open");
+    await clickOn(page, plain);
+    await expect.poll(sub).toEqual(["plain-page", false]);
+    expect(await carets()).toEqual(["plain-page"]);
+    await clickOn(page, "#doc-title-text");
+    await home();
+    await expect.poll(sub).toBe(null);
+    expect(await page.evaluate(() => document.getElementById("pages")!.hidden)).toBe(true);
+  });
+
+  test("every app page has Connect an agent in its bar: on Documents its MCP prompt opens Documents, and its token is for the person's documents", async () => {
+    // Outside a document the pane keeps its width on the left.
+    await page.evaluate(() => localStorage.setItem("erga:layout:v1", JSON.stringify({ order: ["doc", "agent"], agentWidth: 440 })));
+    await page.goto(`${s.root}/documents`);
+    expect(
+      await page.evaluate(() => {
+        localStorage.removeItem("erga:layout:v1");
+        return [document.documentElement.style.getPropertyValue("--agent-w"), document.body.classList.contains("agent-right")];
+      })
+    ).toEqual(["440px", false]);
+    await expect.poll(() => page.locator(".agent-resize").count()).toBe(1);
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: s.root });
+    await clickOn(page, ".erga-agent-share");
+    await way(page, "mcp").locator(".head").click();
+    await way(page, "mcp").locator(".copy").click();
+    await expect.poll(() => way(page, "mcp").locator(".copy").textContent()).toBe("Copied ✓");
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(agentPrompt("/documents", s.root));
+    expect(await way(page, "token").locator(".head span span").textContent()).toBe("Give your agent a temporary token for your documents.");
+    await page.goto(`${s.root}/admin`);
+    await clickOn(page, "#btn-share");
+    expect(await way(page, "token").locator(".head span span").textContent()).toBe(
+      "With this temporary admin token, your agent can change server settings and user access without asking you to approve each change."
+    );
+  });
+});
