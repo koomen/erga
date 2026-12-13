@@ -3,6 +3,7 @@
 // everyone who may edit the document. The link is the domain's own state (server/sites/state.ts): the Sites row of
 // /admin/documents reads the same.
 
+import * as Effect from "effect/Effect";
 import type { DocRow } from "../directory/index.ts";
 import { domainName, domainNamed, ERGA, ergaName, forgetSite, isServed, LIVE_FILES, sitesOf, type SiteStatus } from "../sites/index.ts";
 import { PUBLISHING_TOOL_SPECS } from "../../contracts/tools/index.ts";
@@ -83,7 +84,7 @@ export const PUBLISHING_OPERATIONS: Operation[] = [
             : `Change the publishing of ${named(args.document)}`,
     run: legacy(async (args, caller) => {
       const platform = platformOf(caller);
-      const doc = await findDocument(caller, args.document, "edit");
+      const doc = await Effect.runPromise(findDocument(caller, args.document, "edit"));
       const erga = ergaName(platform, caller.origin);
       const sites = await sitesOf(platform);
       const now = sites.find((s) => s.status.doc == doc.id) ?? null;
@@ -121,7 +122,7 @@ export const PUBLISHING_OPERATIONS: Operation[] = [
     asks: (args) => `Publish ${named(args.document)} to its domain as it is now`,
     run: legacy(async (args, caller) => {
       const platform = platformOf(caller);
-      const doc = await findDocument(caller, args.document, "edit");
+      const doc = await Effect.runPromise(findDocument(caller, args.document, "edit"));
       const at = (await sitesOf(platform)).find((s) => s.status.doc == doc.id);
       if (!at) throw new OperationError({ message: "This document has no domain: choose one first (set_publishing).", status: 409 });
       const site = platform.site(at.domain);

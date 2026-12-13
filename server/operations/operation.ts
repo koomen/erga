@@ -203,9 +203,11 @@ function refPath(raw: string): string {
   }
 }
 
+const noPlatform = () => new OperationError({ message: "That isn't reachable from here.", status: 501 });
+
 /** The platform, for the operations that need it. */
 export function platformOf(caller: Caller): Platform {
-  if (!caller.platform) throw new OperationError({ message: "That isn't reachable from here.", status: 501 });
+  if (!caller.platform) throw noPlatform();
   return caller.platform;
 }
 
@@ -226,76 +228,92 @@ export function isSharedDocument(ref: unknown): boolean {
  * The document a caller names (an address, a URL, an id, or one of the person's slugs; nothing for the one open on the
  * page of the person's own agent), the caller's role on it, and whether they may share it (`shares`: mayShare).
  */
-async function named(caller: Caller, ref: unknown): Promise<{ doc: DocRow; role: Role | null; shares: boolean }> {
+const named = Effect.fnUntraced(function* (
+  caller: Caller,
+  ref: unknown
+): Effect.fn.Return<{ doc: DocRow; role: Role | null; shares: boolean }, OperationError> {
   const { dir, who } = caller;
-  if (isSharedDocument(ref)) throw new OperationError({ message: SHARED_READ_ONLY, status: 403 });
+  if (isSharedDocument(ref)) return yield* new OperationError({ message: SHARED_READ_ONLY, status: 403 });
   if ((ref == null || ref === "") && caller.here) ref = caller.here;
   if (typeof ref != "string" || !ref.trim())
-    throw new OperationError({ message: "Name the document: its address (/<owner>/<slug>), URL or id.", status: 400 });
+    return yield* new OperationError({ message: "Name the document: its address (/<owner>/<slug>), URL or id.", status: 400 });
   // A share link (/s/#<token>): the caller opens it, and holds it from now (Directory.openLink). No answer repeats it,
   // nor anything else under /s (linkToken).
   const link = linkToken(ref, caller.origin);
   if (link != null) {
-    const doc = link && who.onlyDoc == null ? await dir.openLink(who, link) : null;
-    const found = doc && (await dir.openAs(who, "d", doc.id));
+    const found = yield* Effect.promise(async () => {
+      const doc = link && who.onlyDoc == null ? await dir.openLink(who, link) : null;
+      return doc && (await dir.openAs(who, "d", doc.id));
+    });
     if (!found)
-      throw new OperationError({ message: "That share link doesn't work: it was reset or turned off, or it isn't whole.", status: 404 });
-    await forgetDecisions(found.doc.id, caller.platform, { origin: caller.origin, address: nameOf(found.doc).address, who });
+      return yield* new OperationError({
+        message: "That share link doesn't work: it was reset or turned off, or it isn't whole.",
+        status: 404,
+      });
+    yield* Effect.promise(() =>
+      forgetDecisions(found.doc.id, caller.platform, { origin: caller.origin, address: nameOf(found.doc).address, who })
+    );
     return found;
   }
   const parts = refPath(ref).split("/").filter(Boolean);
   // The document and the caller's role on it, in one query.
   const byId = (id: string) => (ID.test(id) ? dir.openAs(who, "d", id) : null);
   const at = (owner: string, segment: string) => (OWNER.test(owner) ? dir.openAs(who, owner, segment) : null);
-  const found =
+  const found = yield* Effect.promise(async () =>
     parts[0] == "_home"
       ? await at(HOME_OWNER, HOME_SLUG)
       : parts.length >= 2
         ? await (parts[0] == "d" ? byId(parts[1]) : at(parts[0], parts[1]))
         : parts.length == 1
           ? ((await byId(parts[0])) ?? (await at(who.login, parts[0])))
-          : null;
+          : null
+  );
   // (Without what follows a "?" or "#": a name is not a secret, a fragment may be one.)
   if (!found)
-    throw new OperationError({
+    return yield* new OperationError({
       message: `There's no document "${ref.trim().replace(/[?#].*$/s, "")}". list_documents lists yours.`,
       status: 404,
     });
   if (who.onlyDoc != null && found.doc.id != who.onlyDoc)
-    throw new OperationError({ message: "This token reaches one document only, and that isn't it.", status: 403 });
+    return yield* new OperationError({ message: "This token reaches one document only, and that isn't it.", status: 403 });
   return found;
-}
+});
 
 /**
  * The document a caller names, whatever they may do with it: for an action of someone with no role in it.
  */
-export const namedDocument = async (caller: Caller, ref: unknown): Promise<DocRow> => (await named(caller, ref)).doc;
+export const namedDocument = (caller: Caller, ref: unknown): Effect.Effect<DocRow, OperationError> =>
+  Effect.map(named(caller, ref), (found) => found.doc);
 
 /** No opening a link (which grants access) while merely preparing a question. */
-export async function approvalDocument(caller: Caller, ref: unknown, op: string) {
+export const approvalDocument = Effect.fnUntraced(function* (
+  caller: Caller,
+  ref: unknown,
+  op: string
+): Effect.fn.Return<string, OperationError> {
   if (typeof ref === "string" && linkToken(ref, caller.origin) != null)
-    throw new OperationError({ message: "Give the document address or id, not a share link.", status: 400 });
+    return yield* new OperationError({ message: "Give the document address or id, not a share link.", status: 400 });
   const action = op === "delete_document" ? "delete" : op === "share_document" ? "open" : "edit";
-  const { title, address } = described(await findDocument(caller, ref, action), caller);
+  const { title, address } = described(yield* findDocument(caller, ref, action), caller);
   return title ? `${title} (${address})` : address;
-}
+});
 
 /** The document a caller names, if they may do `action` with it. */
-export const findDocument = async (caller: Caller, ref: unknown, action: Action): Promise<DocRow> =>
-  (await findWithRole(caller, ref, action)).doc;
+export const findDocument = (caller: Caller, ref: unknown, action: Action): Effect.Effect<DocRow, OperationError> =>
+  Effect.map(findWithRole(caller, ref, action), (found) => found.doc);
 
 /**
  * findDocument, with the caller's role on it, and whether they may share it: for an answer that says what else they
  * may do, without asking again. No action (null): whatever they may do with it.
  */
-export async function findWithRole(
+export const findWithRole = Effect.fnUntraced(function* (
   caller: Caller,
   ref: unknown,
   action: Action | null
-): Promise<{ doc: DocRow; role: Role | null; shares: boolean }> {
-  const found = await named(caller, ref);
+): Effect.fn.Return<{ doc: DocRow; role: Role | null; shares: boolean }, OperationError> {
+  const found = yield* named(caller, ref);
   if (action && !roleMay(found.role, action)) {
-    throw new OperationError({
+    return yield* new OperationError({
       message:
         action == "delete"
           ? "Only its owner can delete a document."
@@ -306,7 +324,7 @@ export async function findWithRole(
     });
   }
   return found;
-}
+});
 
 /** A document as answers name it: its id, title, address, and URL where the origin is known. */
 export function described(doc: DocRow, { origin }: Caller) {
@@ -326,23 +344,37 @@ export const actOf = (caller: Caller): Act => ({
  * (the document names its participant so: a user in person, or via their agent). A user's own agent's call names its
  * turn too (`turn`).
  */
-export async function callDocument(caller: Caller, doc: Route, path: string, init: RequestInit): Promise<Response> {
-  const platform = platformOf(caller),
+export const callDocument = Effect.fnUntraced(function* (
+  caller: Caller,
+  doc: Route,
+  path: string,
+  init: RequestInit
+): Effect.fn.Return<Response, OperationError | DocumentBehind> {
+  const platform = caller.platform,
     origin = caller.origin ?? "https://erga.invalid";
+  if (!platform) return yield* noPlatform();
   const url = new URL(path, origin);
   const person = { login: caller.who.login, name: caller.name ?? caller.who.login };
   caller.ranIn?.(doc);
   const request = forwardedAs(new Request(url, init), url, url.pathname, person, caller.who, undefined, caller.token?.id ?? null);
   if (caller.turn) request.headers.set(DOC_HEADERS.turn, caller.turn);
-  return platform.docs.fetch(doc, request);
-}
+  return yield* Effect.tryPromise({
+    try: () => platform.docs.fetch(doc, request),
+    // (A document that still runs the code from before a deploy refuses: worker/objects/document-stub.ts. Any other failure is a defect.)
+    catch: (e) => {
+      if (e instanceof DocumentBehind) return e;
+      throw e;
+    },
+  });
+});
 
 /** A typed HttpApiClient for one document's host API (contracts/http/document.ts), forwarding as `caller`. */
 function documentClient(caller: Caller, doc: Route) {
   const origin = caller.origin ?? "https://erga.invalid";
   const docFetch = ((input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : String(input), origin);
-    return callDocument(caller, doc, url.pathname + url.search, init ?? {});
+    // (As a Promise for the HTTP client: a refusal rejects it, and comes back as the transport's cause.)
+    return Effect.runPromise(callDocument(caller, doc, url.pathname + url.search, init ?? {}));
   }) as typeof fetch;
   return HttpApiClient.make(DocumentApi, { baseUrl: origin }).pipe(
     Effect.provide(FetchHttpClient.layer),
@@ -352,34 +384,37 @@ function documentClient(caller: Caller, doc: Route) {
 }
 
 /** One of a document's operations, run in the document as the caller (POST /api/operations/<name> there, which only the server reaches). */
-export async function runInDocument(caller: Caller, doc: Route, name: string, args: Record<string, unknown>): Promise<ToolContent[]> {
+export const runInDocument = Effect.fnUntraced(function* (
+  caller: Caller,
+  doc: Route,
+  name: string,
+  args: Record<string, unknown>
+): Effect.fn.Return<ToolContent[], OperationError | DocumentBehind> {
   // Drop undefined keys (matching JSON.stringify) before Effect's JSON codec encodes the payload.
   const payload = Object.fromEntries(Object.entries(args).filter(([, v]) => v !== undefined));
-  const res = await Effect.runPromise(
-    Effect.result(
-      Effect.gen(function* () {
-        const client = yield* documentClient(caller, doc);
-        const { content } = yield* client.operations.run({ params: { name }, payload });
-        return [...content];
-      })
-    )
+  const res = yield* Effect.result(
+    Effect.gen(function* () {
+      const client = yield* documentClient(caller, doc);
+      const { content } = yield* client.operations.run({ params: { name }, payload });
+      return [...content];
+    })
   );
   if (res._tag == "Success") return res.success;
   const e = res.failure;
-  if (e instanceof NoSuchOperation) throw new OperationError({ message: e.error, status: 404 });
-  if (e instanceof OperationFailed || e instanceof BadRequest) throw new OperationError({ message: e.error, status: 400 });
+  if (e instanceof NoSuchOperation) return yield* new OperationError({ message: e.error, status: 404 });
+  if (e instanceof OperationFailed || e instanceof BadRequest) return yield* new OperationError({ message: e.error, status: 400 });
   if (HttpClientError.isHttpClientError(e)) {
-    if (e.reason._tag == "TransportError" && e.reason.cause instanceof DocumentBehind) throw e.reason.cause;
+    if (e.reason._tag == "TransportError" && e.reason.cause instanceof DocumentBehind) return yield* Effect.fail(e.reason.cause);
     const status = "response" in e.reason ? e.reason.response.status : 500;
-    const body = "response" in e.reason ? await Effect.runPromise(Effect.orElseSucceed(e.reason.response.json, () => null)) : null;
+    const body = "response" in e.reason ? yield* Effect.orElseSucceed(e.reason.response.json, () => null) : null;
     const msg =
       typeof (body as { error?: unknown } | null)?.error == "string"
         ? (body as { error: string }).error
         : `The document answered ${status}.`;
-    throw new OperationError({ message: msg, status: status >= 400 && status < 500 ? status : 500 });
+    return yield* new OperationError({ message: msg, status: status >= 400 && status < 500 ? status : 500 });
   }
-  throw new OperationError({ message: e instanceof Error ? e.message : String(e), status: 500 });
-}
+  return yield* new OperationError({ message: e instanceof Error ? e.message : String(e), status: 500 });
+});
 
 /** Tells a document's host that an agent's turn is done (POST /api/turn-done), ending presence and cutting a version. */
 export async function turnDone(caller: Caller, doc: Route): Promise<void> {

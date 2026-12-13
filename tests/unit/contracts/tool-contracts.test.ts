@@ -5,6 +5,7 @@
 //    (`AgentApi`, `PageLlmApi`, `NewsRowsApi`, `DeployViewApi`, `HealthApi`, `ReleaseApi`) decode and encode cleanly,
 //    preserving exact wire error shapes with no extra `_tag` or `status` fields.
 
+import * as Effect from "effect/Effect";
 import { expect, test } from "bun:test";
 import * as Schema from "effect/Schema";
 import { Api } from "../../../contracts/http/document.ts";
@@ -112,11 +113,11 @@ test("live server operation answers decode against SERVER_TOOL_SPECS[name].resul
   // Server-to-document HttpApiClient round-trip (runInDocument + turnDone)
   const route = (await s.platform.directory.route(created.id))!;
   const caller: Caller = { dir: s.platform.directory, who: { login: ada.login }, name: ada.login, origin: ROOT, platform: s.platform };
-  const readOut = await runInDocument(caller, route, "read", { path: "index.html" });
+  const readOut = await Effect.runPromise(runInDocument(caller, route, "read", { path: "index.html" }));
   expect(Schema.decodeUnknownSync(ToolContentList)(readOut).length).toBeGreaterThan(0);
-  const grepOut = await runInDocument(caller, route, "grep", { pattern: "html" });
+  const grepOut = await Effect.runPromise(runInDocument(caller, route, "grep", { pattern: "html" }));
   expect(Schema.decodeUnknownSync(ToolContentList)(grepOut).length).toBeGreaterThan(0);
-  await expect(runInDocument(caller, route, "no_such_op", {})).rejects.toThrow(/no tool named "no_such_op"/);
+  await expect(Effect.runPromise(runInDocument(caller, route, "no_such_op", {}))).rejects.toThrow(/no tool named "no_such_op"/);
   await turnDone(caller, route);
 });
 

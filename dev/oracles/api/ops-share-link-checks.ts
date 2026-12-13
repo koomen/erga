@@ -2,6 +2,7 @@
 // as a tool's `document`), on the tests' server with its gate and hosts: wired into ops-docs-files-laws.ts.
 // The link shows a document to whoever opens it, so each answer that has it, and each person it opens for, is checked.
 
+import * as Effect from "effect/Effect";
 import { Directory } from "../../../server/directory/directory.ts";
 import { approvalDocument, OperationError, OPERATIONS, runOperation, type Caller } from "../../../server/operations/index.ts";
 import { VIA } from "../../../shared/attribution.ts";
@@ -56,7 +57,9 @@ export async function runShareLinkChecks(): Promise<void> {
 
     // Preparing a question cannot give the caller the access conferred by opening a link.
     const before = await s.dir.links.holders(doc.id);
-    const review = await approvalDocument({ dir: s.dir, who: { login: "cy" }, origin: ROOT }, first, "share_document").catch((e) => e);
+    const review = await Effect.runPromise(
+      approvalDocument({ dir: s.dir, who: { login: "cy" }, origin: ROOT }, first, "share_document")
+    ).catch((e) => e);
     assert(review instanceof OperationError && review.status === 400, "ask for a document reference instead of following a link");
     same(await s.dir.links.holders(doc.id), before, "review acquires no link");
     // 2. No agent's answer has it: the owner's own agent, with the same origin, reads the permission and no token.
