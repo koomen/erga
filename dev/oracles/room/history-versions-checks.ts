@@ -471,6 +471,8 @@ export async function checkHistoryBoundaries(): Promise<void> {
           for (const k of [...fileMap.keys()]) if (k.startsWith(`${p}/`)) fileMap.delete(k);
         }),
       makeFolder: (p) => Effect.sync(() => void folderSet.add(p)),
+      ids: () => ({}),
+      place: () => Effect.void,
       settle: () => Effect.void,
     };
 
@@ -584,6 +586,8 @@ export async function checkHistoryBoundaries(): Promise<void> {
           madeFolders.push(p);
           folderSet.add(p);
         }),
+      ids: () => ({}),
+      place: () => Effect.void,
       settle: () => Effect.void,
     };
 
@@ -677,6 +681,8 @@ export async function checkHistoryBoundaries(): Promise<void> {
       isFolder: () => false,
       removeFolder: () => Effect.void,
       makeFolder: () => Effect.void,
+      ids: () => ({}),
+      place: () => Effect.void,
       settle: () => Effect.void,
     };
     const h = makeMiniHistory({
@@ -712,6 +718,8 @@ export async function checkHistoryBoundaries(): Promise<void> {
       isFolder: () => false,
       removeFolder: () => Effect.void,
       makeFolder: () => Effect.void,
+      ids: () => ({}),
+      place: () => Effect.void,
       settle: () => Effect.void,
     };
     const h = makeMiniHistory({

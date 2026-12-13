@@ -7,7 +7,7 @@
 import { afterAll, expect, test } from "bun:test";
 import * as Effect from "effect/Effect";
 import * as Y from "yjs";
-import { files, introduce } from "../../../document/model/content";
+import { filePaths, idAt, introduce, putText, textAt } from "../../../document/model/content";
 import { type DocumentDeps } from "../../../document/life/document";
 import { DocumentHost } from "../../../document/api/host";
 import type { Tab, TabSocket } from "../../../document/room/participants";
@@ -480,10 +480,10 @@ async function tab(doc: Doc, who: string) {
     if (from !== room) toRoom(message(MSG_AWARENESS, (e) => e.writeBytes(encodeAwarenessUpdate(aw, [...added, ...updated, ...removed]))));
   });
   toRoom(message(MSG_SYNC, (e) => writeSyncStep1(e, ydoc)));
-  await until(() => files(ydoc).has("index.html"));
+  await until(() => !!textAt(ydoc, "index.html"));
   // It says who it is, as an editor's tab does when it joins.
   introduce(ydoc, { user: who, name: who, color: "#2f6fec", kind: "person" });
-  const text = (path = "index.html") => files(ydoc).get(path)!;
+  const text = (path = "index.html") => textAt(ydoc, path)!;
   return {
     ydoc,
     aw,
@@ -702,6 +702,29 @@ test("restoring one file: the others stay, the answer has the new version, and a
   ada.leave();
 });
 
+test("restoring a version from before a rename moves the file back: it is the same file, so its comments stay on it", async () => {
+  const { doc, ada } = await versioned("back2345");
+  await doc.write({ "routes.html": "<p>Bring boots.</p>" }, [], { login: "ada" });
+  const before = (await doc.versionsState())!;
+  await until(async () => (await doc.versionsState())!.total == before.total + 1);
+  const withRoutes = (await doc.versionsState())!.current;
+  const id = idAt(ada.ydoc, "routes.html")!;
+  expect(id).toBeTruthy();
+  expect(
+    (await Effect.runPromise(
+      doc.self.call((c) => c.treeOp({ op: "move", from: "routes.html", to: "trips/hikes.html" }, { login: "ada" }))
+    ))!.ok
+  ).toBe(true);
+  await until(async () => (await doc.versionsState())!.total == before.total + 2);
+  expect(idAt(ada.ydoc, "trips/hikes.html")).toBe(id);
+  const back = await doc.restore(withRoutes.id, { login: "ada" });
+  expect(back).toMatchObject({ ok: true, files: ["index.html", "routes.html"] });
+  await until(() => idAt(ada.ydoc, "routes.html") != null);
+  expect(idAt(ada.ydoc, "routes.html")).toBe(id);
+  expect(await doc.paths()).toEqual(["index.html", "routes.html"]);
+  ada.leave();
+});
+
 test("an edit against text a restore replaced says the file changed since, by which restore, and the current version", async () => {
   const { doc, ada } = await versioned("stale234");
   ada.insertAfter("Garden", " keeps");
@@ -786,7 +809,7 @@ test("an agent's edit is in the journal as its call answers: a document stopped 
   expect((await tool(doc, "edit", { path: "index.html", edits: [{ oldText: "Garden", newText: "Orchard" }] })).ok).toBe(true);
   const kept = new Y.Doc();
   for (const u of (await new Journal(storage()).load())?.updates ?? []) Y.applyUpdate(kept, u);
-  expect(files(kept).get("index.html")?.toString()).toBe("<h1>Orchard</h1>");
+  expect(textAt(kept, "index.html")?.toString()).toBe("<h1>Orchard</h1>");
 });
 
 test("restore_version, by the agent, is attributed to the person via their agent", async () => {
@@ -811,9 +834,9 @@ test("a new file made by one participant reaches the others and storage", async 
   ada.ydoc.transact(() => {
     const t = new Y.Text();
     t.insert(0, "# Hello\n");
-    files(ada.ydoc).set(name, t);
+    putText(ada.ydoc, name, t);
   });
-  await until(() => files(bo.ydoc).get(name)?.toString() == "# Hello\n");
+  await until(() => textAt(bo.ydoc, name)?.toString() == "# Hello\n");
   // Storage has it, by the room's own write; and it's served.
   await until(async () => (await get(doc, `/api/stored/${name}`)).status == 200);
   expect((await stored(doc, name)).text).toBe("# Hello\n");
@@ -824,7 +847,7 @@ test("a new file made by one participant reaches the others and storage", async 
 test("a stylesheet is edited like the page", async () => {
   const { doc } = await madeOf("style123", { "index.html": "<h1>Garden</h1>", "style.css": "h1 { color: green; }\n" });
   const ada = await tab(doc, "ada");
-  expect([...files(ada.ydoc).keys()]).toContain("style.css");
+  expect(filePaths(ada.ydoc)).toContain("style.css");
   ada.text("style.css").insert(ada.str("style.css").length, "\nh1 { letter-spacing: 1px; }\n");
   const edited = "h1 { color: green; }\n\nh1 { letter-spacing: 1px; }\n";
   await until(async () => (await (await get(doc, "/doc/style.css")).text()) == edited);

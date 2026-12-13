@@ -768,6 +768,8 @@ const realHistoryRestoreTarget: OracleTarget<RestorePlan> = {
           for (const k of [...fileMap.keys()]) if (k.startsWith(`${p}/`)) fileMap.delete(k);
         }),
       makeFolder: (p) => Effect.sync(() => void folderSet.add(p)),
+      ids: () => ({}),
+      place: () => Effect.void,
       settle: () =>
         Effect.sync(() => {
           settledCount++;
