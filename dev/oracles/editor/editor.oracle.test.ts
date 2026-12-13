@@ -19,6 +19,7 @@ import "../page/runtime-laws.ts";
 import "../text/api-blocks-lists-laws.ts";
 import "../text/api-rules-laws.ts";
 import "../text/empty-blocks-laws.ts";
+import "../text/picture-laws.ts";
 import "../client/editor-socket-laws.ts";
 import "../client/runtime-reader-laws.ts";
 import "../client/runtime-room-laws.ts";

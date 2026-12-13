@@ -12,7 +12,8 @@
 // while the text has the keys, for a caret too, and has what a phone's keyboard lacks: indent and outdent (Tab), undo
 // and redo, and a key that puts the keyboard away. The link bar still opens at the text.
 //
-// A mouse that rests on a link in the text gets the link's tooltip: its address, and the click that follows it.
+// A mouse that rests on a link in the text gets the link's tooltip: its address, and the click that follows it. A
+// click on a picture in the text gives it a box for its description (picture-box.ts).
 
 import type { BlockType, InlineStyle } from "../../../../contracts/page/source";
 import { NO_EDIT_ATTR } from "../../../../shared/manuscript";
@@ -25,6 +26,7 @@ import { TOP_ROOM } from "../../../../shared/browser/top-room";
 import { viewportVars } from "../../../../shared/browser/viewport";
 import { ms } from "../../../../shared/browser/timescale";
 import { APPEAR, CARD, KEPT, LOOK, NOTE } from "../../../../shared/browser/look";
+import type { PictureBoxOwner } from "./picture-box";
 
 /** The controls' look. */
 const STYLE = `
@@ -313,6 +315,19 @@ export function mountControls(
   const unzoom = () => {
     host.style.zoom = String(1 / o.zoom());
   };
+  // The picture's box, loaded at the first click on a picture (the press came first: it closed the box that was
+  // open, and this click picks the picture).
+  let picture: PictureBoxOwner | null = null,
+    loading: Promise<PictureBoxOwner> | undefined;
+  const picked = (e: MouseEvent) => {
+    const t = e.target as Element;
+    if (t.localName != "img") return;
+    loading ??= page
+      .pictures()
+      .then(async (pictures) => (picture = (await import("./picture-box")).mountPictureBox(root, win, pictures, o.zoom, explain)));
+    void loading.then((p) => p.pick(t));
+  };
+  win.document.addEventListener("click", picked, true);
 
   // ------------------------------------------------------------ the note
 
@@ -433,6 +448,7 @@ export function mountControls(
   }
   function render() {
     unzoom();
+    picture?.draw();
     // (The shell's zoom changed, as a pinch goes on: the tooltip stays under its link.)
     if (tipAt && !tip.hidden) showTip(tipAt.a, tipAt.x, tipAt.y);
     // While a word is composed, the controls stay as they are: the page is ahead of the text that they ask about,
@@ -896,6 +912,7 @@ export function mountControls(
       linkDismissed = false;
       tipOff();
       hide();
+      picture?.press();
     },
     released() {
       pointerDown = false;
@@ -905,6 +922,7 @@ export function mountControls(
       win.removeEventListener("erga-header", header);
       win.clearTimeout(noteTimer);
       win.clearTimeout(tipTimer);
+      win.document.removeEventListener("click", picked, true);
       for (const [t, type] of watched) t.removeEventListener(type, queue, true);
       for (const [t, type, f] of tipWatched) t.removeEventListener(type, f, true);
       markLinked(false);

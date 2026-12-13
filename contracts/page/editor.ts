@@ -204,6 +204,16 @@ export interface TextHalf {
   dropAt(e: DragEvent, images: boolean): { pos: number; sign: { spot: ImageSpot } | { range: Range } } | null;
 }
 
+/** The pictures of a text, for the box on a picture (templates/shared/text/ui/picture-page.ts). */
+export interface PicturePage {
+  /** A picture in the text (an <img> of a block's): its description and its rectangle in the frame; null for any other element. */
+  pictureAt(el: Element): { alt: string; rect: { left: number; top: number; width: number; height: number; bottom: number } } | null;
+  /** Gives the picture a description: null when done, or why not. */
+  describePicture(el: Element, text: string): string | null;
+  /** The caret just after the picture, and the keys in the text. */
+  toPicture(el: Element): void;
+}
+
 /** What the style bar and link bar controls (templates/shared/text/ui/controls.ts) ask of the text editor. */
 export interface ControlsPage {
   selectionRect(): { left: number; top: number; width: number; bottom: number } | null;
@@ -216,6 +226,8 @@ export interface ControlsPage {
   toggleStyle(style: InlineStyle): string | null;
   clearStyles(): string | null;
   setLink(edit: LinkEdit): string | null;
+  /** The pictures of the text, for the box on a picture: loaded at the first click on one (picture-page.ts). */
+  pictures(): Promise<PicturePage>;
   readonly state: { selection: { main: { anchor: number; head: number } } };
   focus(): void;
   /** For the dock: the keys the text has, the caret's place, and what its buttons do. */

@@ -111,6 +111,7 @@ export function createTextEditor(host: EditorHost): TextEditor & { readonly ts: 
     setBlockType: (to: BlockType) => setBlockType(ts, to),
     linkAt: (): LinkInfo | null => linkAt(ts),
     setLink: (edit: LinkEdit) => setLink(ts, edit),
+    pictures: () => import("./picture-page").then((m) => m.picturePage(ts)),
     selectedText: () => selectedText(ts),
     selectionRect: () => selectionRect(ts),
     slashText: () => slashText(ts),

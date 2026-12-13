@@ -1,5 +1,5 @@
 // A dropped or pasted file shows at once, moves no text, and says why when it fails, with a way to fix it; an agent's
-// file on its way shows as a box of its size (split from steady.e2e.ts, beside it).
+// file on its way shows as a box of its size; a dropped picture's description changes in its box (split from steady.e2e.ts, beside it).
 //
 // One journey, one page in a folder.
 import { createHash } from "node:crypto";
@@ -109,6 +109,54 @@ journey("files dropped and pasted on a page in a folder", () => {
     expect(await tail()).toBe(moved);
     expect(await files()).toEqual(expect.arrayContaining(["images/pin.png"]));
     expected(tab);
+  });
+
+  test("a click on the dropped picture offers Edit description; Enter opens its box on the file's name, Enter saves, Esc closes with no change and Esc again gives the keys back after it; a press elsewhere saves the field; Undo takes each description back", async () => {
+    const pinTag = () => ed.source().then((s) => s.match(/<img[^>]*pin\.png[^>]*>/)?.[0] ?? "");
+    const shown = () =>
+      ed.controls<string>(
+        `[...C.querySelectorAll("#pic:not([hidden]) > :not([hidden])")].map((e) => e.id || e.dataset.pic).join() + "|" + (C.activeElement?.id || C.activeElement?.dataset.pic || "")`
+      );
+    const alt = () =>
+      ed.controls<string>(
+        `C.getElementById("pic-alt").value + "|" + C.getElementById("pic-alt").selectionStart + "-" + C.getElementById("pic-alt").selectionEnd`
+      );
+    const at = await ed.rectOf('img[src="../images/pin.png"]', 0.5);
+    await ed.click(at.x, at.y);
+    await expect.poll(shown).toBe("edit|edit");
+    await ed.page.keyboard.press("Enter");
+    await expect.poll(shown).toBe("pic-field|pic-alt");
+    // The file's name, all of it selected: the first letter replaces it.
+    expect(await alt()).toBe("pin.png|0-7");
+    await ed.page.keyboard.type('A "red" pin & <b>');
+    await ed.page.keyboard.press("Enter");
+    await expect.poll(pinTag).toBe(IMG("../images/pin.png").replace('alt="pin.png"', 'alt="A &quot;red&quot; pin &amp; &lt;b&gt;"'));
+    expect(await shown()).toBe("edit|edit");
+    // Esc: no change, back to the button; Esc again: the box goes, and the keys are in the text after the picture.
+    await ed.clickIn("erga-controls", "#pic [data-pic=edit]");
+    await expect.poll(shown).toBe("pic-field|pic-alt");
+    await ed.page.keyboard.type("Nothing");
+    await ed.page.keyboard.press("Escape");
+    await expect.poll(shown).toBe("edit|edit");
+    await ed.page.keyboard.press("Escape");
+    await expect.poll(shown).toBe("|");
+    expect(await ed.visible()).toMatch(/▣\|/);
+    expect(await pinTag()).toContain('alt="A &quot;red&quot; pin');
+    // A press on the text closes the box, and saves its field, as the link bar does.
+    await ed.click(at.x, at.y);
+    await ed.page.keyboard.press("Enter");
+    await ed.page.keyboard.type("Pin");
+    await ed.clickEnd("p.lede");
+    await expect.poll(shown).toBe("|");
+    await expect.poll(pinTag).toContain('alt="Pin"');
+    await ed.click(at.x, at.y);
+    await expect.poll(shown).toBe("edit|edit");
+    await ed.clickEnd("p.lede");
+    await expect.poll(shown).toBe("|");
+    await ed.press("ControlOrMeta+z");
+    await ed.press("ControlOrMeta+z");
+    await expect.poll(pinTag).toBe(IMG("../images/pin.png"));
+    expect(await images(ed)).toEqual([expect.objectContaining({ src: "../images/pin.png", alt: "pin.png" })]);
   });
 
   test("a dragged file that isn't an image shows a caret in the line, and goes into files/ as a link there with its name; a folder's files go in, each in the folder", async ({
