@@ -61,7 +61,15 @@ journey("a document's page calls the model: its owner, the admin's limits, then 
     // The owner ticks it in Document settings: Haiku, as it starts.
     await expect.poll(() => page.evaluate(() => document.body.classList.contains("erga-editor-ready"))).toBe(true);
     await clickOn(page, "#btn-settings");
+    // Advanced comes right after Sharing, closed: Template and Viewer settings are under its row.
+    await page.locator("#ds-sharing + #ds-adv summary").waitFor();
+    expect(await page.locator("#ds-llm-on").isVisible()).toBe(false);
+    await page.locator("#ds-adv summary").click();
     await page.locator("#ds-llm-on").waitFor();
+    // Make this a template: a tick makes the document the owner's own template, on the server.
+    await expect.poll(() => page.locator("#ds-template-on").isEnabled()).toBe(true);
+    await page.locator("#ds-template-on").click();
+    await expect.poll(() => owner(s, "template_document", { document: doc.id })).toMatchObject({ is_template: true });
     // For anyone who may edit: Clone this document, as a reader's Clone in the bar (the bars have no New menu).
     await expect.poll(() => page.locator("#ds-clone-link").isVisible()).toBe(true);
     expect(await page.locator("#ds-clone-link").evaluate((a) => [a.textContent, a.getAttribute("href")])).toEqual([

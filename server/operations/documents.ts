@@ -306,6 +306,16 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
     })
   ),
   {
+    ...DOCUMENT_TOOL_SPECS.template_document,
+    run: async (args, caller) => {
+      // Anyone who may open it, as Clone: a template gives its maker nothing they had not.
+      const doc = await findDocument(caller, args.document, "open");
+      const { login } = caller.who;
+      if (typeof args.make_template == "boolean") await caller.dir.lists.template(doc.id, login, args.make_template);
+      return { is_template: await caller.dir.lists.isTemplate(doc.id, login), document: described(doc, caller) };
+    },
+  },
+  {
     ...DOCUMENT_TOOL_SPECS.request_access,
     run: async (args, caller) => {
       const doc = await namedDocument(caller, args.document);

@@ -46,6 +46,7 @@ export const KINDS: readonly ToolKind[] = [
       "request_access",
       "archive_document",
       "unarchive_document",
+      "template_document",
       "delete_document",
       "whoami",
       "revoke",

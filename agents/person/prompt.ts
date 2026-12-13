@@ -130,7 +130,8 @@ this one, and nothing ${owner} said in another.
   save_document keeps one; list_documents with scratch lists those not deleted yet
   (/documents/scratch). archive_document moves one off ${owner}'s list into their archive
   (/documents/archived), for them only; unarchive_document puts it back; list_documents with
-  archived lists the archive. list_documents gives the newest 20 (limit): its moreDocuments
+  archived lists the archive. template_document makes a document one of ${owner}'s own
+  templates, or stops (make_template). list_documents gives the newest 20 (limit): its moreDocuments
   says how many it left out, so ask for more, or use query, before you say there is no such
   document. request_access asks the owner of a document that isn't
   shared with ${owner}; read op ls lists the requests for one of ${owner}'s (access.requests),

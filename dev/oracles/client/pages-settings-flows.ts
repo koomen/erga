@@ -497,6 +497,86 @@ export async function popoverScene(h: { startTotal: number; refreshesAfter: numb
 }
 
 /**
+ * Advanced, Template: for anyone signed in. Nothing is asked while its row is closed. As the row opens, the panel asks
+ * whether the document is the person's template; the box sends that one change, is off while it is on its way, and
+ * shows the server's answer; a refusal is said under it, and the box stays as it was. The popover opened again with
+ * the row open asks again.
+ */
+export async function templateScene(h: { startTotal: number }, check: Check): Promise<void> {
+  const doc = new FakeDoc(h.startTotal);
+  let template = false,
+    refuse = false,
+    held: ReturnType<typeof gate> | null = null;
+  const p = await mountPanel(async (name, body) => {
+    if (name != "template_document") return doc.answer(name, body);
+    held = gate();
+    await held.wait;
+    if (refuse) return { error: "You can't open that document.", status: 403 };
+    if (typeof body.make_template == "boolean") template = body.make_template;
+    return { result: { is_template: template, document: {} } };
+  });
+  try {
+    const box = p.q("ds-template-on");
+    const more = p.q("ds-adv-more");
+    const seen = () => [p.q("ds-adv").hidden, box.checked, box.disabled, p.q("ds-template-error").textContent];
+    const same = (label: string, want: unknown[]) =>
+      check(JSON.stringify(seen()) == JSON.stringify(want), `${label}: ${JSON.stringify(seen())}, not ${JSON.stringify(want)}`);
+    /** One act of the person: what it asks of template_document, the box off while the answer is on its way. */
+    const asked = async (act: () => void) => {
+      const from = p.sent.length;
+      act();
+      await flush();
+      check(box.disabled === true, "the box is not off while the server's answer is on its way");
+      (held as ReturnType<typeof gate> | null)?.release();
+      await flush();
+      return JSON.stringify(
+        p.sent
+          .slice(from)
+          .filter((s) => s.name == "template_document")
+          .map((s) => s.body)
+      );
+    };
+    p.inst.toggle(true);
+    await flush();
+    check(p.q("ds-adv").hidden === false, "someone signed in has no Advanced section");
+    check(!p.sent.some((s) => s.name == "template_document"), "the panel asked about the template while Advanced was closed");
+    const first = await asked(() => {
+      more.setAttribute("open", "");
+      more.dispatch("toggle");
+    });
+    check(first == JSON.stringify([{ document: "this" }]), `Advanced opened: asked ${first}`);
+    same("no template, as the server answered", [false, false, false, ""]);
+    const sent = await asked(() => {
+      box.checked = true;
+      box.dispatch("change");
+    });
+    check(sent == JSON.stringify([{ document: "this", make_template: true }]), `the tick sent ${sent}`);
+    same("ticked, as the server answered", [false, true, false, ""]);
+    refuse = true;
+    await asked(() => {
+      box.checked = false;
+      box.dispatch("change");
+    });
+    same("a refusal is said, and the box is as it was", [false, true, false, "Couldn't change it: You can't open that document."]);
+    // Taken off elsewhere (an agent): the popover opened again, its row still open, asks again.
+    refuse = false;
+    template = false;
+    p.inst.toggle(false);
+    const again = await asked(() => p.inst.toggle(true));
+    check(again == JSON.stringify([{ document: "this" }]), `the popover opened again: asked ${again}`);
+    same("what the server has now, and the refusal's line is gone", [false, false, false, ""]);
+    // The row closed asks nothing.
+    const before = p.sent.length;
+    more.removeAttribute("open");
+    more.dispatch("toggle");
+    await flush();
+    check(p.sent.length == before, "closing Advanced asked the server");
+  } finally {
+    p.env.restore();
+  }
+}
+
+/**
  * Sharing: whether the document's editors may share it, for anyone who may edit it. The owner's switch sends that one
  * change, is off while it is on its way, and shows the server's answer; a refusal is said under it, and it shows what
  * the server has. For anyone else it is off, with a line that says whose it is. The channel's "access" reads it again.

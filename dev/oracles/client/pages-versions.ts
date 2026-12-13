@@ -47,15 +47,34 @@ import {
 import { EDITORS_READ_VERSIONS } from "../../../document/model/content.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import { flush, mountEnv } from "./admin-dom-harness.ts";
-import { errorsScene, popoverScene, restoreScene, sharingScene } from "./pages-settings-flows.ts";
+import { errorsScene, popoverScene, restoreScene, sharingScene, templateScene } from "./pages-settings-flows.ts";
 import { type Check, pageScene, type ViewerRow, viewerScene, viewerToy } from "./pages-settings-panel.ts";
 import { getSettingsMount, jsonRes, makePub, makeVersion, withPagesLock } from "./pages-settings.ts";
 
 /** The histories of the rest of the panel (./pages-settings-panel.ts, ./pages-settings-flows.ts), by mode. */
-const SCENES = { page: pageScene, restore: restoreScene, errors: errorsScene, popover: popoverScene, sharing: sharingScene };
+const SCENES = {
+  page: pageScene,
+  restore: restoreScene,
+  errors: errorsScene,
+  popover: popoverScene,
+  sharing: sharingScene,
+  template: templateScene,
+};
 
 const VersionsWindowSchema = Schema.Struct({
-  mode: Schema.Literals(["normal", "apart", "jump", "scroll-focus", "viewer", "page", "restore", "errors", "popover", "sharing"]),
+  mode: Schema.Literals([
+    "normal",
+    "apart",
+    "jump",
+    "scroll-focus",
+    "viewer",
+    "page",
+    "restore",
+    "errors",
+    "popover",
+    "sharing",
+    "template",
+  ]),
   startTotal: Schema.Int.check(Schema.isBetween({ minimum: 18, maximum: 55 })),
   refreshesBefore: Schema.Int.check(Schema.isBetween({ minimum: 3, maximum: 18 })),
   olderPresses: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 3 })),
@@ -67,11 +86,11 @@ type VersionsWindowHistory = typeof VersionsWindowSchema.Type;
 
 defineOracle({
   id: "client.pages.settings-versions-window",
-  owns: ["client/pages/settings.ts", "client/pages/versions.ts"],
+  owns: ["client/pages/settings.ts", "client/pages/settings-template.ts", "client/pages/versions.ts"],
   law: {
     id: "client-pages-settings-versions-bounded-window",
     statement:
-      "Refreshes of Document settings (channel versions events and 2s pointerenter/focus pre-refreshes) never grow the Versions list on their own: shown count stays at RECENT (10) until Show older versions is pressed, grows by RECENT per press (staying contiguous and bounded across subsequent refreshes, concurrent loadOlder races, and large version jumps), keeps an apart published version at 5 latest + gap + 5 around + explicitly loaded older versions (collapsing cleanly without holes on publish), and preserves popover scroll position and sane focus on redraw. The rest of the panel holds too: each Viewer settings control sends only its own change, and then shows what the server answered or its refusal (the toy: viewerToy); Page details show the page open now, and Edit opens that page's; Restore sends that version, offers Undo for 10 seconds, and Undo restores the version from just before; a read that fails says so under the list, and a late answer never writes over a newer one; Escape or a press outside closes the popover.",
+      "Refreshes of Document settings (channel versions events and 2s pointerenter/focus pre-refreshes) never grow the Versions list on their own: shown count stays at RECENT (10) until Show older versions is pressed, grows by RECENT per press (staying contiguous and bounded across subsequent refreshes, concurrent loadOlder races, and large version jumps), keeps an apart published version at 5 latest + gap + 5 around + explicitly loaded older versions (collapsing cleanly without holes on publish), and preserves popover scroll position and sane focus on redraw. The rest of the panel holds too: each Viewer settings control sends only its own change, and then shows what the server answered or its refusal (the toy: viewerToy); Page details show the page open now, and Edit opens that page's; Restore sends that version, offers Undo for 10 seconds, and Undo restores the version from just before; a read that fails says so under the list, and a late answer never writes over a newer one; Escape or a press outside closes the popover. Advanced's Template box asks only while its row is open, sends its one change, is off while the answer is on its way, and shows the server's answer; a refusal is said and leaves the box as it was.",
     authority: "client/pages/settings.ts, client/pages/versions.ts",
   },
   arbitrary: Arbitrary.schema(VersionsWindowSchema),
@@ -165,6 +184,11 @@ defineOracle({
         enters: ["win:sharing"],
         history: { mode: "sharing", startTotal: 20, refreshesBefore: 3, olderPresses: 1, refreshesAfter: 1, steps: [] },
       },
+      {
+        name: "advanced-the-template-box-asks-sends-and-shows-the-servers-answer",
+        enters: ["win:template"],
+        history: { mode: "template", startTotal: 20, refreshesBefore: 3, olderPresses: 1, refreshesAfter: 1, steps: [] },
+      },
     ],
   },
   states: [
@@ -178,6 +202,7 @@ defineOracle({
     "win:errors",
     "win:popover",
     "win:sharing",
+    "win:template",
   ],
   // Viewer settings have a toy (viewerToy): what the panel sends and shows after each step. The rest is checked as it
   // runs.

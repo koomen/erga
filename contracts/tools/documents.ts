@@ -180,6 +180,18 @@ export const DOCUMENT_TOOL_SPECS = {
     parameters: Schema.Struct({ document: DOCUMENT }),
     result: Schema.Struct({ unarchived: DescribedDoc }),
   },
+  template_document: {
+    name: "template_document",
+    label: "Make a document a template",
+    activity: "setting a template",
+    ui: "Document settings (the editor): Advanced, Make this a template",
+    description: "Makes a document one of your own templates, or stops; says whether it is one.",
+    parameters: Schema.Struct({
+      document: DOCUMENT,
+      make_template: bool("true: one of your templates; false: no more. Left out: nothing changes."),
+    }),
+    result: Schema.Struct({ is_template: Schema.Boolean, document: DescribedDoc }),
+  },
   request_access: {
     name: "request_access",
     label: "Ask for access",

@@ -1,6 +1,7 @@
 // A person's lists of documents: those on /documents, those they archived (/documents/archived), their scratch ones
 // (/documents/scratch), and an admin's search of everyone's. The archive is each person's own, on their permission (server/migrations/0001_erga.sql): it
-// changes only their own lists, never the document or anyone else's.
+// changes only their own lists, never the document or anyone else's. So are their own templates, the documents they
+// marked with "Make this a template" (server/migrations/0015_person_templates.sql): a mark gives nobody access.
 
 import { addressOf, HOME_OWNER } from "../../document/model/names.ts";
 import type { Role } from "../../document/model/access.ts";
@@ -155,5 +156,18 @@ export class Lists {
     if ((row.archived != null) == archived) return;
     await this.sql.run("UPDATE permissions SET archived = ?3 WHERE doc_id = ?1 AND login = ?2", id, who, archived ? Date.now() : null);
     await this.publish([{ key: `doc:${id}`, to: [who] }]);
+  }
+
+  /** Whether the document is one of `login`'s own templates. */
+  async isTemplate(id: string, login: string): Promise<boolean> {
+    const rows = await this.sql.all("SELECT 1 FROM person_templates WHERE login = ?1 AND doc_id = ?2", login.toLowerCase(), id);
+    return rows.length > 0;
+  }
+
+  /** Makes the document one of `login`'s own templates, or stops. Whether they may open it is the caller's to check. */
+  async template(id: string, login: string, on: boolean): Promise<void> {
+    const who = login.toLowerCase();
+    if (on) await this.sql.run("INSERT OR IGNORE INTO person_templates (login, doc_id, added) VALUES (?1, ?2, ?3)", who, id, Date.now());
+    else await this.sql.run("DELETE FROM person_templates WHERE login = ?1 AND doc_id = ?2", who, id);
   }
 }

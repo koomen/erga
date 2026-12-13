@@ -373,8 +373,9 @@ export class El {
   referrerPolicy = "";
   alt = "";
   src = "";
+  /** A dialog shown, or a <details> with its `open` attribute. */
   get open() {
-    return this.modalOpen;
+    return this.modalOpen || this.hasAttribute("open");
   }
   get childElementCount() {
     return this.children.length;

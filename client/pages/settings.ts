@@ -14,6 +14,8 @@
 //     (client/pages/page-head.ts: its title, description, icon and link picture, in its <head>).
 //   - Sharing, for anyone who may edit it: whether its editors may share it with others (editors_share). The owner's
 //     switch: for anyone else it is off, and a line says so. The Share card has it too (client/common/share-list.ts).
+//   - Advanced, closed until its row is clicked, for anyone signed in: Template (settings-template.ts: Make this a
+//     template), and Viewer settings.
 //   - Viewer settings, for anyone who may edit it (their state from ls's access): the Document LLM API: whether its
 //     script may call a model as its viewer, which, and for whom: signed-in viewers or all of them (llm_api,
 //     llm_api_model, llm_api_who: window.ergaLLM). It holds in the viewer and on the published site. Where the
@@ -56,6 +58,7 @@ import { isModelChoice, MODELS, PROVIDER_LABEL } from "../../shared/models";
 import { openPageHead } from "./page-head";
 import { headUrl, tabTitle, type PageHead } from "../../shared/page-head";
 import { PUBLISHING_CSS, PUBLISHING_HTML, publishingSection } from "./settings-publishing";
+import { TEMPLATE_HTML, templatePart } from "./settings-template";
 
 /** ls's answer, as far as this panel reads it. */
 interface Tree {
@@ -164,6 +167,10 @@ span.ds-page-icon { background: color-mix(in srgb, var(--chrome) 35%, transparen
 .ds-page-desc { grid-column: 1; margin: 0; font-size: 12.5px; line-height: 1.4; color: var(--soft); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .ds-page-desc:empty { display: none; }
 .ds-page-row .ds-btn { grid-column: 2; grid-row: 1 / span 2; }
+/* Advanced: a plain disclosure row, closed at first; under it Template, then Viewer settings. */
+.ds-adv summary { cursor: pointer; font: 500 13px/1.3 var(--font-text); color: var(--fg-strong, var(--fg)); }
+.ds-adv-part { margin-top: 14px; }
+.ds-adv-part:not([hidden]) ~ .ds-adv-part { padding-top: 14px; border-top: 1px solid var(--rule); }
 /* Viewer settings: the Document LLM API, for anyone who may edit it. */
 .ds-llm-note { margin: 0 0 0 23px; font-size: 12.5px; line-height: 1.45; color: var(--soft); }
 .ds-llm-note:empty { display: none; }
@@ -241,7 +248,10 @@ function mount(host: SettingsHost): Settings {
       </div>
       <p class="ds-error" id="ds-sharing-error" role="alert"></p>
     </section>
-    <section class="ds-agent" id="ds-agent" hidden aria-labelledby="ds-agent-title">
+    <section class="ds-adv" id="ds-adv" hidden>
+      <details id="ds-adv-more">
+        <summary>Advanced</summary>
+${TEMPLATE_HTML}        <div class="ds-adv-part ds-agent" id="ds-agent" hidden aria-labelledby="ds-agent-title">
       <h3 id="ds-agent-title">Viewer settings</h3>
       <div class="ds-checks">
         <label class="ds-check" id="ds-llm" data-tip="The document's script can ask this model for each viewer (window.ergaLLM). The server pays, with an hourly limit."><input type="checkbox" id="ds-llm-on">Viewers have access to the Document LLM API</label>
@@ -252,6 +262,8 @@ function mount(host: SettingsHost): Settings {
         <p class="ds-llm-note" id="ds-llm-note" role="status"></p>
       </div>
       <p class="ds-error" id="ds-agent-error" role="alert"></p>
+        </div>
+      </details>
     </section>
 ${PUBLISHING_HTML}    <section class="ds-history" aria-labelledby="ds-history-title">
       <h3 id="ds-history-title">Versions <small id="ds-total"></small></h3>
@@ -445,7 +457,15 @@ ${PUBLISHING_HTML}    <section class="ds-history" aria-labelledby="ds-history-ti
     });
   });
 
+  /** Advanced: Template, for anyone signed in. It asks the server as its row opens, and as the popover opens with it open. */
+  const advSec = $("ds-adv"),
+    advMore = $<HTMLDetailsElement>("ds-adv-more");
+  const template = templatePart(pop, host.docId);
+  advMore.addEventListener("toggle", () => {
+    if (advMore.open) template.load();
+  });
   function renderAgent() {
+    advSec.hidden = !host.me();
     agentSec.hidden = sharingSec.hidden = !access;
     if (!access) return;
     // Sharing: the owner's switch. Anyone else sees how it is, and that it isn't theirs.
@@ -728,6 +748,7 @@ ${PUBLISHING_HTML}    <section class="ds-history" aria-labelledby="ds-history-ti
     }
     position();
     publishing.reset();
+    if (advMore.open) template.load();
     // (A refresh that failed while it was closed says so.)
     histError.textContent = loadError && vstate.data ? `Couldn't refresh the versions: ${loadError}` : "";
     agentError.textContent = "";
