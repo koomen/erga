@@ -5,6 +5,7 @@ import { EDITOR_OPERATIONS } from "../../../server/operations/editor.ts";
 import { OperationError, runOperation, type Caller, type Operation } from "../../../server/operations/operation.ts";
 import { copyShared, grepShared, lsShared, readShared, sharedTool } from "../../../server/operations/shared.ts";
 import { SHARED_DOCUMENT } from "../../../server/pages/index.ts";
+import { DocumentBehind } from "../../../server/platform.ts";
 import { MANIFEST, ROOT, server } from "../../../tests/helpers/app.ts";
 import { disposeServer } from "./fixtures.ts";
 
@@ -266,6 +267,15 @@ export async function runEditorDeepChecks(): Promise<void> {
     assert(cpTrailSlash.written.includes("nested/extra4.html"), "same-doc cp trailing slash places inside folder");
     const cpMissArgs = await safe(() => runOperation(edOp("cp"), { document: doc1.id }, ada));
     assert(!cpMissArgs.ok && cpMissArgs.status === 400, "cp missing from/to -> 400");
+    // A path that leaves the document is refused in its own words, wherever one is given: never as a server fault
+    // (ls: ops-docs-files-laws.ts, ls_dotdot_400).
+    for (const [op, args] of [
+      ["cp", { document: SHARED_DOCUMENT, from: "..", to_document: doc1.id }],
+      ["set_head", { document: doc1.id, path: "..", title: "T" }],
+    ] as const) {
+      const bad = await safe(() => runOperation(edOp(op), args, ada));
+      assert(!bad.ok && bad.status === 400 && bad.message.includes("isn't a path inside"), `${op} of ".." -> 400: ${JSON.stringify(bad)}`);
+    }
 
     // Viewer (bob) CAN cp from doc1 (where bob is viewer, "open" only) into doc2 (where bob is owner, "edit")!
     const cpViewer = (await runOperation(edOp("cp"), { document: doc1.id, from: ".", to: "dest", to_document: doc2.id }, bob)) as {
@@ -737,6 +747,19 @@ export async function runSharedDeepChecks(): Promise<void> {
     // Explicit to_document overrides caller.here; to=undefined, to="nested/", to=".", to="./", and to="dest" (existing folder in doc1)
     const cpOmitTo = await Effect.runPromise(copyShared({ from: "b-next.css", to_document: doc1.id }, ada));
     assert(cpOmitTo.written.includes("b-next.css"), "copyShared undefined to defaults to root");
+    // A target whose object still runs the code from before a deploy: a 503 to try again, never a server fault.
+    const behind = new Proxy(s.platform.docs, { get: (_, call) => () => Promise.reject(new DocumentBehind(String(call))) });
+    const cpBehind = await safe(() =>
+      runOperation(
+        edOp("cp"),
+        { document: SHARED_DOCUMENT, from: "b-next.css", to_document: doc1.id },
+        { ...ada, platform: { ...s.platform, docs: behind } }
+      )
+    );
+    assert(
+      !cpBehind.ok && cpBehind.status === 503 && cpBehind.message.includes("still runs the code from before the last update"),
+      `copyShared into a document that is behind: ${JSON.stringify(cpBehind)}`
+    );
     const cpTrail = await Effect.runPromise(copyShared({ from: "sub/mod.js", to: "nested/", to_document: doc1.id }, ada));
     assert(cpTrail.written.includes("nested/mod.js"), "copyShared trailing slash destination");
     const cpNoFrom = await safe(() => Effect.runPromise(copyShared({ to: "x.css", to_document: doc1.id }, ada)));

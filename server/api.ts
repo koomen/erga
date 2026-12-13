@@ -259,7 +259,8 @@ const upload = Effect.fnUntraced(function* (ctx: ToolContext) {
       const file = value as File;
       const p = key == "file" || key == "files" || key == "files[]" ? file.name : key;
       const bytes = new Uint8Array(yield* call(() => file.arrayBuffer()));
-      total = yield* Effect.try({ try: () => addFile(files, cleanFilePath(p), bytes, total), catch: (e) => e as OperationError });
+      const path = yield* cleanFilePath(p);
+      total = yield* addFile(files, path, bytes, total);
     }
     // Text files as text, so they're edited as text.
     for (const [p, data] of Object.entries(files))

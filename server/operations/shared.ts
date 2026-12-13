@@ -22,7 +22,17 @@ import { SHARED_PREFIX, type SharedPart } from "../../shared/assets.ts";
 import { readLines } from "../../shared/text-edits.ts";
 import { SHARED_DOCUMENT, sharedParts, sharedText } from "../pages/index.ts";
 import { cleanFilePath } from "./documents.ts";
-import { actOf, type Caller, described, findDocument, OperationError, platformOf, SHARED_HOW, SHARED_READ_ONLY } from "./operation.ts";
+import {
+  actOf,
+  type Caller,
+  described,
+  findDocument,
+  ofDocument,
+  OperationError,
+  platformOf,
+  SHARED_HOW,
+  SHARED_READ_ONLY,
+} from "./operation.ts";
 
 const MAX_LINES = 2000,
   MAX_BYTES = 50 * 1024;
@@ -46,7 +56,7 @@ const textOf = Effect.fnUntraced(function* (caller: Caller, path: string): Effec
 export const lsShared = Effect.fnUntraced(function* (args: Record<string, unknown>, caller: Caller) {
   const trimmed = typeof args.path == "string" ? args.path.trim() : "";
   const raw = !trimmed || trimmed == "." || trimmed == "./" || /^\/+$/.test(trimmed) ? "" : trimmed.replace(/^\.\/+|^\/+|\/+$/g, "");
-  const dir = raw ? `${cleanFilePath(raw)}/` : "";
+  const dir = raw ? `${yield* cleanFilePath(raw)}/` : "";
   const only = typeof args.glob == "string" && args.glob ? globToRegExp(args.glob) : null;
   const all = Object.entries(sharedParts());
   const inDir = dir ? all.filter(([path]) => path.startsWith(dir)) : all;
@@ -170,20 +180,20 @@ export const copyShared = Effect.fnUntraced(function* (args: Record<string, unkn
     });
   const dst = yield* findDocument(other ? { ...caller, here: undefined } : caller, other ? args.to_document : undefined, "edit");
   const raw = String(args.from ?? "").trim();
-  const from = raw == "." || raw == "./" ? "" : cleanFilePath(raw);
+  const from = raw == "." || raw == "./" ? "" : yield* cleanFilePath(raw);
   const parts = sharedParts();
   const under = Object.keys(parts).filter((p) => !parts[p].library && (!from || p == from || p.startsWith(`${from}/`)));
   if (!under.length) return yield* none(raw);
-  const there = yield* Effect.promise(() => platform.docs.paths(dst));
+  const there = yield* ofDocument(() => platform.docs.paths(dst));
   const rawTo = String(args.to ?? "").trim();
-  const toDir = rawTo == "" || rawTo == "." || rawTo == "./" ? "" : rawTo.endsWith("/") ? cleanFilePath(rawTo) : null;
-  const named = toDir == null ? cleanFilePath(rawTo) : null;
+  const toDir = rawTo == "" || rawTo == "." || rawTo == "./" ? "" : rawTo.endsWith("/") ? yield* cleanFilePath(rawTo) : null;
+  const named = toDir == null ? yield* cleanFilePath(rawTo) : null;
   const into = toDir ?? (named != null && there.some((p) => p.startsWith(`${named}/`)) ? named : null);
   const target = into == null ? named! : [into, from.split("/").pop() ?? ""].filter(Boolean).join("/");
   const files: Record<string, FileData> = {};
   for (const p of under)
     files[[target, p.slice(from.length).replace(/^\//, "")].filter(Boolean).join("/")] = yield* fileOf(caller, p, parts[p]);
-  const r = yield* Effect.promise(() => platform.docs.write(dst, files, [], actOf(caller)));
+  const r = yield* ofDocument(() => platform.docs.write(dst, files, [], actOf(caller)));
   return {
     from: { title: "Erga's shared parts", address: SHARED_DOCUMENT },
     to: described(dst, caller),

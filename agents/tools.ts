@@ -348,7 +348,7 @@ export function agentTools(
       const input = validate(tool, args, isKind(t) ? t.name : undefined);
       const off = await tool.off?.(as);
       if (off) throw new Error(off);
-      const display = tool.beforeAsk ? await tool.beforeAsk(input, as) : input;
+      const display = tool.beforeAsk ? await Effect.runPromise(tool.beforeAsk(input, as)) : input;
       if ("document" in fieldsOf(tool) && tool.asks(display) != null)
         return tool.asks({ ...display, document: await Effect.runPromise(approvalDocument(as, display.document, tool.name)) });
       return tool.asks(display);

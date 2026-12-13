@@ -34,26 +34,26 @@ export async function safe(
 export async function runDocumentsCreateSaveShareWriteChecks(): Promise<void> {
   // 1. Direct addFile boundary checks (2MB single, 50MB total, 2000 files, UTF-8 bytes vs Uint8Array, writable/configurable)
   const out1: Record<string, unknown> = {};
-  const t1 = addFile(out1 as never, "utf8.txt", "é", 0);
+  const t1 = Effect.runSync(addFile(out1 as never, "utf8.txt", "é", 0));
   const d1 = Object.getOwnPropertyDescriptor(out1, "utf8.txt");
   assert(t1 === 2 && d1?.writable === true && d1?.configurable === true, "addFile counts UTF-8 bytes & writable/configurable");
-  const t2 = addFile(out1 as never, "bin.dat", new Uint8Array(10), t1);
+  const t2 = Effect.runSync(addFile(out1 as never, "bin.dat", new Uint8Array(10), t1));
   assert(t2 === 12, "addFile counts Uint8Array bytes");
 
   const twoMb = "a".repeat(2_000_000);
   const outMax: Record<string, unknown> = {};
-  assert(addFile(outMax as never, "exact.txt", twoMb, 0) === 2_000_000, "exact 2MB file allowed");
-  const overFile = await safe(async () => addFile({} as never, "big.txt", `${twoMb}x`, 0));
+  assert(Effect.runSync(addFile(outMax as never, "exact.txt", twoMb, 0)) === 2_000_000, "exact 2MB file allowed");
+  const overFile = await safe(async () => Effect.runSync(addFile({} as never, "big.txt", `${twoMb}x`, 0)));
   assert(!overFile.ok && overFile.status === 413, "2MB+1 file -> 413");
 
-  assert(addFile({} as never, "tot.txt", twoMb, 48_000_000) === 50_000_000, "exact 50MB total allowed");
-  const overTot = await safe(async () => addFile({} as never, "tot.txt", "x", 50_000_000));
+  assert(Effect.runSync(addFile({} as never, "tot.txt", twoMb, 48_000_000)) === 50_000_000, "exact 50MB total allowed");
+  const overTot = await safe(async () => Effect.runSync(addFile({} as never, "tot.txt", "x", 50_000_000)));
   assert(!overTot.ok && overTot.status === 413, "50MB+1 total -> 413");
 
   const many: Record<string, unknown> = {};
-  for (let i = 0; i < 2000; i++) addFile(many as never, `f${i}.txt`, "x", i);
+  for (let i = 0; i < 2000; i++) Effect.runSync(addFile(many as never, `f${i}.txt`, "x", i));
   assert(Object.keys(many).length === 2000, "2000 files allowed");
-  const overCount = await safe(async () => addFile(many as never, "f2000.txt", "x", 2000));
+  const overCount = await safe(async () => Effect.runSync(addFile(many as never, "f2000.txt", "x", 2000)));
   assert(!overCount.ok && overCount.status === 413, "2001 files -> 413");
 
   // 2. asks() for delete_document & share_document

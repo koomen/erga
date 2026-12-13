@@ -10,7 +10,14 @@ import { Effect, Schema } from "effect";
 import { allTools, runTool } from "../../../agents/tools";
 import { ConfigError, CredentialError, Directory, NotAllowed, NotFound } from "../../../server/directory/index.ts";
 import { AuthError, ScopeError } from "../../../server/identity/index.ts";
-import { type Caller, legacy, type Operation, type OperationError, OPERATIONS, type Refusal } from "../../../server/operations/index.ts";
+import {
+  type Caller,
+  ofDocument,
+  type Operation,
+  type OperationError,
+  OPERATIONS,
+  type Refusal,
+} from "../../../server/operations/index.ts";
 import { person, server } from "../../helpers/app";
 import { memory } from "../../helpers/memory-sql";
 import { REFUSAL_KINDS, REFUSALS } from "../../helpers/refusals.ts";
@@ -43,11 +50,11 @@ test("every kind of refusal reaches the caller as its own words and status, neve
 });
 
 // (What a defect answers, "The tool failed" and a 500: dev/oracles/api/server-api-mcp-checks.ts.)
-test("code that still throws: a throw that is no refusal stays a defect, which no handler of refusals takes", async () => {
+test("a document's call: a throw that is no refusal of its object stays a defect, which no handler of refusals takes", async () => {
   const thrown = async () => {
-    throw new ScopeError({ message: "no operation gives this" });
+    throw new ScopeError({ message: "no document gives this" });
   };
-  const handled = legacy(thrown)().pipe(Effect.catch(() => Effect.succeed("handled")));
+  const handled = ofDocument(thrown).pipe(Effect.catch(() => Effect.succeed("handled")));
   expect(await Effect.runPromise(handled).catch((e: unknown) => e)).toBeInstanceOf(ScopeError);
 });
 

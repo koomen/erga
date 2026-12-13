@@ -118,7 +118,7 @@ export async function runAdminSignInPeopleAccessChecks(): Promise<void> {
 
     // auth missing -> 404
     const baseCaller: Caller = { dir: s.dir, who: { login: "ada", admin: true }, name: "Ada", origin: ROOT, platform: s.platform };
-    const missingRule = await safe(() => setAccessOp.beforeAsk!({ action: "sign_in" }, baseCaller));
+    const missingRule = await safe(() => Effect.runPromise(setAccessOp.beforeAsk!({ action: "sign_in" }, baseCaller)));
     assert(
       !missingRule.ok && missingRule.status === 400 && missingRule.message === "sign_in needs rule.",
       "no sign-in question without a rule"
@@ -335,7 +335,7 @@ export async function runAdminSignInPeopleAccessChecks(): Promise<void> {
       [{ action: "remove", person: waiting }, "Remove the waiting invite newhandle"],
       [{ action: "role", person: waiting, role: "admin" }, "Change the role of the user newhandle to admin"],
     ] as const) {
-      const display = await setUserOp.beforeAsk!(args, baseCaller);
+      const display = await Effect.runPromise(setUserOp.beforeAsk!(args, baseCaller));
       assert(askText(setUserOp, display) === text, "set_user resolves the waiting account for approval");
     }
     // Change role on waiting person

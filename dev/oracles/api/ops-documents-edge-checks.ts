@@ -6,7 +6,9 @@
 // tells the row of a kept one what the row holds already.
 
 import * as Effect from "effect/Effect";
+import { OPERATIONS } from "../../../server/operations/index.ts";
 import { runOperation, type Caller } from "../../../server/operations/operation.ts";
+import { DocumentBehind } from "../../../server/platform.ts";
 import { person, ROOT, server } from "../../../tests/helpers/app.ts";
 import { disposeServer } from "./fixtures.ts";
 import { assert, docOp, safe } from "./ops-documents-checks.ts";
@@ -97,6 +99,30 @@ export async function runDocumentsEdgeChecks(): Promise<void> {
     assert(all.documents.length === 20 && all.moreDocuments > 0, "list_documents gives 20 if not told");
     const found = await run<{ documents: { title: string }[] }>("list_documents", { query: " LISTED 21 " });
     assert(found.documents.length === 1 && found.documents[0]!.title === "Listed 21", "list_documents finds a title in any case");
+
+    // 8. A document whose object still runs the code from before a deploy refuses each call (DocumentBehind). An
+    //    operation that calls it says so, a 503 to try again: never a server fault ("The tool failed"). One call for
+    //    each way into a document: its own call, the tables of its comments, a new document, a copy of one, and the
+    //    export. (A copy of the shared parts: ops-editor-shared-checks.ts. A tool that runs in the document:
+    //    ops-operation-checks.ts. That no operation calls one another way: tests/rules/operations.test.ts.)
+    const own = await run<{ id: string }>("create_document", { title: "Behind", files: { "index.html": "<h1>B</h1>", "a.txt": "a" } });
+    const docs = new Proxy(s.platform.docs, { get: (_, call) => () => Promise.reject(new DocumentBehind(String(call))) });
+    const stale = { ...ada, platform: { ...s.platform, docs } };
+    const document = own.id;
+    for (const [name, args] of [
+      ["rm", { document, path: "a.txt" }],
+      ["comments", { document }],
+      ["create_document", { title: "New" }],
+      ["create_document", { from: document }],
+      ["export_document", { document }],
+    ] as const) {
+      const op = OPERATIONS.find((o) => o.name === name)!;
+      const r = await safe(() => runOperation(op, args, stale));
+      assert(
+        !r.ok && r.status === 503 && r.message.includes("still runs the code from before the last update"),
+        `${name} ${JSON.stringify(args)} in a document that is behind: ${JSON.stringify(r)}`
+      );
+    }
   } finally {
     await disposeServer(s);
   }

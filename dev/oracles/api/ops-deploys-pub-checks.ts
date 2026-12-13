@@ -326,7 +326,7 @@ export async function runDeploysDeepChecks(): Promise<void> {
 
   const blk = await safe(() => runOperation(deployOp, { action: "auto", mode: "off" }, makeCaller({ ready: false })));
   assert(!blk.ok && blk.status === 409, "deploy blocked 409");
-  const review = await safe(() => deployOp.beforeAsk!({ action: "rollback" }, makeCaller({ ready: false })));
+  const review = await safe(() => Effect.runPromise(deployOp.beforeAsk!({ action: "rollback" }, makeCaller({ ready: false }))));
   assert(
     !review.ok && review.status === 409 && review.message === blk.message,
     "a present deployer without a token refuses before approval"

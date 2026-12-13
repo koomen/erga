@@ -8,7 +8,7 @@
 
 import * as Effect from "effect/Effect";
 import { esc } from "../../shared/html.ts";
-import type { Who } from "../directory/index.ts";
+import type { NotAllowed, Who } from "../directory/index.ts";
 import { type Platform, type Session, whoOf } from "../platform.ts";
 import { adminPage } from "./layout.ts";
 import { setAt } from "./parts.ts";
@@ -48,8 +48,8 @@ export function releaseAt(refs: string, sha: string): string | null {
 }
 
 /** What this server runs (admins only). */
-export async function aboutOf(platform: Platform, who: Who): Promise<About> {
-  const state = await Effect.runPromise(platform.directory.deploys.state(who));
+export const aboutOf = Effect.fnUntraced(function* (platform: Platform, who: Who): Effect.fn.Return<About, NotAllowed> {
+  const state = yield* platform.directory.deploys.state(who);
   const runs = platform.deploy.version;
   const seen = runs ? state.commits.find((c) => c.sha.startsWith(runs)) : undefined;
   const sha = runs && (seen?.sha ?? state.jobs.find((j) => j.commit?.startsWith(runs))?.commit ?? runs);
@@ -58,12 +58,14 @@ export async function aboutOf(platform: Platform, who: Who): Promise<About> {
   const github = (platform.signIn.mode == "oauth" && platform.signIn.origins.github) || "https://github.com";
   const refs =
     repo && sha
-      ? await fetch(`${github}${repo.slice("github.com".length)}.git/info/refs?service=git-upload-pack`, {
-          headers: { "User-Agent": "erga" },
-          signal: AbortSignal.timeout(WAIT_MS),
-        }).then(
-          (r) => (r.ok ? r.text() : null),
-          () => null
+      ? yield* Effect.promise(() =>
+          fetch(`${github}${repo.slice("github.com".length)}.git/info/refs?service=git-upload-pack`, {
+            headers: { "User-Agent": "erga" },
+            signal: AbortSignal.timeout(WAIT_MS),
+          }).then(
+            (r) => (r.ok ? r.text() : null),
+            () => null
+          )
         )
       : null;
   return {
@@ -72,7 +74,7 @@ export async function aboutOf(platform: Platform, who: Who): Promise<About> {
     commit: sha ? { sha, title: seen?.title ?? null, at: seen?.at ?? null } : null,
     release: refs == null ? null : (releaseAt(refs, sha!) ?? "none"),
   };
-}
+});
 
 /** The same facts, as the read of the settings gives them. */
 export const aboutRead = (a: About) => ({
@@ -90,7 +92,7 @@ export const aboutRead = (a: About) => ({
 
 /** /admin/about. */
 export async function aboutPage(platform: Platform, session: Session) {
-  const a = await aboutOf(platform, whoOf(session));
+  const a = await Effect.runPromise(aboutOf(platform, whoOf(session)));
   const web = a.repo && `https://${a.repo}`;
   const out = (href: string, text: string) => `<a href="${esc(href)}" target="_blank" rel="noopener">${text}</a>`;
   const none = (why: string) => `${NOT_KNOWN}<span class="src">${esc(why)}</span>`;

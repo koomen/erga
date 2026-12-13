@@ -8,12 +8,12 @@
 // (shared/deployer.ts).
 
 import * as Effect from "effect/Effect";
-import { DEPLOY_TOOL_SPECS } from "../../contracts/tools/index.ts";
+import { DEPLOY_TOOL_SPECS, type ToolResult } from "../../contracts/tools/index.ts";
 import { blocked, deployerOf, status } from "../../shared/deployer.ts";
 import { checksUrl, githubRepo, RELEASE_FAILED, releaseFailed } from "../../shared/release-run.ts";
 import { deployerNow, machineAuto } from "../admin/index.ts";
-import type { DeployJob, DeployState } from "../directory/index.ts";
-import { byContract, legacy, type Caller, iso, OperationError, said } from "./operation.ts";
+import type { ConfigError, DeployJob, DeployState, NotAllowed } from "../directory/index.ts";
+import { type Args, byContract, type Caller, iso, OperationError, said } from "./operation.ts";
 
 /** The server's host, as its messages name it. */
 const hostOf = (caller: Caller) => (caller.origin ? new URL(caller.origin).host : "this server");
@@ -36,18 +36,18 @@ const running = (s: DeployState) => s.jobs.find((j) => j.phase == "running");
 export const DEPLOY_OPERATIONS = byContract([
   {
     ...DEPLOY_TOOL_SPECS.deploys,
-    run: legacy(async (args, caller) => {
+    run: Effect.fnUntraced(function* (args: Args, caller: Caller): Effect.fn.Return<ToolResult<"deploys">, OperationError | NotAllowed> {
       const { dir, who } = caller;
-      const state = await Effect.runPromise(dir.deploys.state(who));
+      const state = yield* dir.deploys.state(who);
       if (args.job != null) {
         const job = state.jobs.find((j) => j.id == args.job);
-        const log = job ? await Effect.runPromise(dir.deploys.log(who, job.id)) : null;
+        const log = job ? yield* dir.deploys.log(who, job.id) : null;
         if (!job || log == null)
-          throw new OperationError({ message: `There's no job ${said(args.job)}: deploys lists them.`, status: 404 });
+          return yield* new OperationError({ message: `There's no job ${said(args.job)}: deploys lists them.`, status: 404 });
         return { job: jobOf(job), log };
       }
       const runs = caller.platform?.deploy.version ?? null;
-      const deployer = await deployerNow(caller.platform, !!state.look);
+      const deployer = yield* Effect.promise(() => deployerNow(caller.platform, !!state.look));
       const { at } = deployer;
       const why = blocked(at, hostOf(caller));
       const looked = { looked: state.looked?.at ?? null, error: state.looked?.error ?? null };
@@ -105,13 +105,13 @@ export const DEPLOY_OPERATIONS = byContract([
               .at,
             hostOf(caller)
           ),
-    beforeAsk: async (args, caller) => {
+    beforeAsk: Effect.fnUntraced(function* (args: Args, caller: Caller): Effect.fn.Return<Args, OperationError> {
       if (args.action === "auto" && !args.mode)
-        throw new OperationError({ message: "auto needs mode: off, releases or commits.", status: 400 });
-      const why = blocked((await deployerNow(caller.platform, true)).at, hostOf(caller));
-      if (why) throw new OperationError({ message: why, status: 409 });
+        return yield* new OperationError({ message: "auto needs mode: off, releases or commits.", status: 400 });
+      const why = blocked((yield* Effect.promise(() => deployerNow(caller.platform, true))).at, hostOf(caller));
+      if (why) return yield* new OperationError({ message: why, status: 409 });
       return args;
-    },
+    }),
     asks: (args) =>
       args.action == "auto"
         ? args.mode == "off"
@@ -122,26 +122,29 @@ export const DEPLOY_OPERATIONS = byContract([
         : args.action == "rollback"
           ? "Roll this server back to the version from before its last deploy"
           : `Deploy ${args.commit ? `the commit ${said(args.commit)}` : "the head of its branch"} to this server`,
-    run: legacy(async (args, caller) => {
+    run: Effect.fnUntraced(function* (
+      args: Args,
+      caller: Caller
+    ): Effect.fn.Return<ToolResult<"deploy">, OperationError | NotAllowed | ConfigError> {
       const { dir, who } = caller;
       if (args.action !== "deploy" && args.action !== "rollback" && args.action !== "auto")
-        throw new OperationError({ message: "action: deploy, rollback or auto.", status: 400 });
-      const why = blocked((await deployerNow(caller.platform, true)).at, hostOf(caller));
-      if (why) throw new OperationError({ message: why, status: 409 });
+        return yield* new OperationError({ message: "action: deploy, rollback or auto.", status: 400 });
+      const why = blocked((yield* Effect.promise(() => deployerNow(caller.platform, true))).at, hostOf(caller));
+      if (why) return yield* new OperationError({ message: why, status: 409 });
       if (args.action == "auto") {
         const mode = args.mode;
         if (mode !== "off" && mode !== "releases" && mode !== "commits")
-          throw new OperationError({ message: "auto needs mode: off, releases or commits.", status: 400 });
-        await Effect.runPromise(dir.deploys.setAuto(who, mode));
+          return yield* new OperationError({ message: "auto needs mode: off, releases or commits.", status: 400 });
+        yield* dir.deploys.setAuto(who, mode);
         return { autoDeploy: mode };
       }
-      const state = await Effect.runPromise(dir.deploys.state(who));
+      const state = yield* dir.deploys.state(who);
       const no = (message: string, status = 409) => new OperationError({ message, status });
       const job = running(state);
-      if (job) throw no(`Another job runs: ${job.command} (from ${job.from}). Wait for it to end.`);
+      if (job) return yield* no(`Another job runs: ${job.command} (from ${job.from}). Wait for it to end.`);
       const soon = "The deployer starts it at its next look, within a minute, as a job: deploys shows it.";
       if (args.action == "rollback") {
-        await Effect.runPromise(dir.deploys.ask(who, { kind: "rollback" }));
+        yield* dir.deploys.ask(who, { kind: "rollback" });
         return { asked: "rollback", message: soon };
       }
       const branch = state.tracks?.branch ?? "its branch";
@@ -149,7 +152,7 @@ export const DEPLOY_OPERATIONS = byContract([
       const byTag = /^v\d+\.\d+\.\d+$/.test(raw);
       const wanted = byTag ? raw : raw.toLowerCase();
       if (wanted && !byTag && !/^[0-9a-f]{7,40}$/.test(wanted))
-        throw no(`"${said(args.commit)}" is not a commit's name: deploys lists the commits.`, 400);
+        return yield* no(`"${said(args.commit)}" is not a commit's name: deploys lists the commits.`, 400);
       const latest = state.latestRelease;
       const fromLatest =
         latest && ((byTag && latest.tag == wanted) || (!byTag && wanted && latest.sha.startsWith(wanted)))
@@ -158,7 +161,7 @@ export const DEPLOY_OPERATIONS = byContract([
       const found = wanted ? state.commits.filter((c) => (byTag ? c.tag == wanted : c.sha.startsWith(wanted))) : state.commits.slice(0, 1);
       const commit = found.length == 1 ? found[0] : found.length == 0 ? fromLatest : null;
       if (!commit)
-        throw no(
+        return yield* no(
           state.commits.length
             ? `${wanted} is not one of the last ${state.commits.length} commits of ${branch}: deploys lists them. An older one deploys from a machine.`
             : `The deployer has not seen the commits of ${branch} yet${state.look?.error ? `: ${state.look.error}` : "."}`,
@@ -166,11 +169,12 @@ export const DEPLOY_OPERATIONS = byContract([
         );
       const short = commit.sha.slice(0, 12);
       const runs = caller.platform?.deploy.version;
-      if (runs && commit.sha.startsWith(runs)) throw no(`${hostOf(caller)} runs ${short} already.`);
-      if ("at" in commit && releaseFailed(commit, Date.now())) throw no(RELEASE_FAILED.replace("this commit", short));
-      if (commit.release == "none") throw no(`GitHub has no release of ${short} yet: its build runs.`);
-      if (commit.release == "refused") throw no(`GitHub's release of ${short} is not one release of Erga's: the deployer refuses it.`);
-      await Effect.runPromise(dir.deploys.ask(who, { kind: "deploy", sha: commit.sha }));
+      if (runs && commit.sha.startsWith(runs)) return yield* no(`${hostOf(caller)} runs ${short} already.`);
+      if ("at" in commit && releaseFailed(commit, Date.now())) return yield* no(RELEASE_FAILED.replace("this commit", short));
+      if (commit.release == "none") return yield* no(`GitHub has no release of ${short} yet: its build runs.`);
+      if (commit.release == "refused")
+        return yield* no(`GitHub's release of ${short} is not one release of Erga's: the deployer refuses it.`);
+      yield* dir.deploys.ask(who, { kind: "deploy", sha: commit.sha });
       return { asked: `deploy ${short}`, commit: commit.sha, title: commit.title, message: soon };
     }),
   },

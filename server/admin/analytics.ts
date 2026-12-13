@@ -59,28 +59,33 @@ const personOut = (p: PersonActivity): AnalyticsPerson => ({
 });
 
 /** One list's people from `offset`, and whether there are more. Admins only (the directory checks). */
-export async function analyticsList(dir: Directory, who: Actor, list: AnalyticsList, offset = 0, limit = LIST_PAGE) {
+export function analyticsList(dir: Directory, who: Actor, list: AnalyticsList, offset = 0, limit = LIST_PAGE) {
   const o = { days: ACTIVE_DAYS, offset, limit };
-  const page =
-    list == "active" ? await Effect.runPromise(dir.activity.active(who, o)) : await Effect.runPromise(dir.activity.newest(who, o));
-  return { people: page.people.map(personOut), more: page.more };
+  return Effect.map(list == "active" ? dir.activity.active(who, o) : dir.activity.newest(who, o), (page) => ({
+    people: page.people.map(personOut),
+    more: page.more,
+  }));
 }
 
 /** Everything the page shows: each day of the span, and the first page of each list. Admins only. */
-export async function analytics(dir: Directory, who: Actor, days: Span) {
-  const [each, active, newest, fallbacks] = await Promise.all([
-    Effect.runPromise(dir.activity.days(who, days)),
-    analyticsList(dir, who, "active"),
-    analyticsList(dir, who, "newest"),
-    Effect.runPromise(dir.activity.mergeFallbacks(who, days)),
-  ]);
-  return {
-    days: each.map(dayOut),
-    active,
-    newest,
-    mergeFallbacks: fallbacks.map((f) => ({ date: dateOf(f.day), document: f.document, n: f.n })),
-  };
-}
+export const analytics = (dir: Directory, who: Actor, days: Span) =>
+  Effect.map(
+    Effect.all(
+      [
+        dir.activity.days(who, days),
+        analyticsList(dir, who, "active"),
+        analyticsList(dir, who, "newest"),
+        dir.activity.mergeFallbacks(who, days),
+      ],
+      { concurrency: "unbounded" }
+    ),
+    ([each, active, newest, fallbacks]) => ({
+      days: each.map(dayOut),
+      active,
+      newest,
+      mergeFallbacks: fallbacks.map((f) => ({ date: dateOf(f.day), document: f.document, n: f.n })),
+    })
+  );
 
 // ------------------------------------------------------------ the page
 
@@ -173,7 +178,7 @@ function mergeLine(fallbacks: { document: string; n: number }[], span: string, s
 
 /** /admin. */
 export async function analyticsPage(platform: Platform, session: Session, days: Span) {
-  const a = await analytics(platform.directory, whoOf(session), days);
+  const a = await Effect.runPromise(analytics(platform.directory, whoOf(session), days));
   const dates = a.days.map((d) => d.date);
   const people = a.days.map((d) => d.activePeople),
     views = a.days.map((d) => d.views),

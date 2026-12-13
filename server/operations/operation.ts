@@ -12,9 +12,10 @@
 // (Users.mustAdmin).
 //
 // A refusal is a failure in the type. An operation's `run` is an Effect, and its first line names the kinds it can
-// refuse with (an operation still under `legacy` has all of them, until its code has them in its types). `Refusal` is
-// every kind there is, and `worded` gives each one its words and its status. A new kind fails the typecheck at the
-// operation that refuses with it, then here: so none reaches a person as "The tool failed".
+// refuse with. `Refusal` is every kind there is, and `worded` gives each one its words and its status. A new kind
+// fails the typecheck at the operation that refuses with it, then here: so none reaches a person as "The tool failed".
+// Trap: a refusal thrown, or a promise that rejects with one, is in no type, and is a server fault. Only a document's
+// own object still refuses so (DocumentBehind): its calls go through `ofDocument`.
 
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -66,8 +67,7 @@ export class OperationError extends Schema.TaggedError<OperationError>()("Operat
 }) {}
 
 /** Every kind of refusal an operation can give. A new kind goes here, and into `worded`. */
-const KINDS = [OperationError, NotFound, NotAllowed, ConfigError, CredentialError, AuthError, DocumentBehind] as const;
-export type Refusal = InstanceType<(typeof KINDS)[number]>;
+export type Refusal = OperationError | NotFound | NotAllowed | ConfigError | CredentialError | AuthError | DocumentBehind;
 
 /** A refusal as every caller hears it: its own words and status. One case for each kind: the typecheck fails here on a new one. */
 export function worded(e: Refusal): OperationError {
@@ -93,21 +93,6 @@ export type Args = Record<string, unknown>;
 
 /** An operation's answer: text, JSON, or content items. */
 export type Answer = string | object | ToolContent[];
-
-/**
- * Code that still throws its refusals, as an Effect that fails with them; any other throw is a defect, as it was.
- * Only until the code under it has its refusals in its type: then this goes.
- */
-export const legacy =
-  <Args extends unknown[], A>(f: (...args: Args) => Promise<A>) =>
-  (...args: Args): Effect.Effect<A, Refusal> =>
-    Effect.tryPromise({
-      try: () => f(...args),
-      catch: (e) => {
-        if (KINDS.some((kind) => e instanceof kind)) return e as Refusal;
-        throw e;
-      },
-    });
 
 /** Who calls an operation, and what it runs with. */
 export interface Caller {
@@ -147,7 +132,7 @@ export interface Operation extends ToolSpec {
    */
   readonly asks?: (args: Record<string, unknown>) => string | null;
   /** Check action-specific fields and resolve names for display only. */
-  readonly beforeAsk?: (args: Record<string, unknown>, caller: Caller) => Promise<Record<string, unknown>>;
+  readonly beforeAsk?: (args: Args, caller: Caller) => Effect.Effect<Args, Refusal>;
   /** Its answer, or the refusal to act on: each kind it can give is in its type. */
   run(args: Record<string, unknown>, caller: Caller): Effect.Effect<Answer, Refusal>;
 }
@@ -234,6 +219,20 @@ const noPlatform = () => new OperationError({ message: "That isn't reachable fro
 /** The platform, for the operations that need it. */
 export const platformOf = (caller: Caller): Effect.Effect<Platform, OperationError> =>
   caller.platform ? Effect.succeed(caller.platform) : Effect.fail(noPlatform());
+
+/**
+ * A call to a document's own object (platform.docs, and what makes or copies a document). An object that still runs
+ * the code from before a deploy refuses it (DocumentBehind: worker/objects/document-stub.ts); any other failure is a
+ * defect. Trap: as Effect.promise, that refusal is a server fault ("The tool failed"): tests/rules/operations.test.ts.
+ */
+export const ofDocument = <A>(call: () => Promise<A>): Effect.Effect<A, DocumentBehind> =>
+  Effect.tryPromise({
+    try: call,
+    catch: (e) => {
+      if (e instanceof DocumentBehind) return e;
+      throw e;
+    },
+  });
 
 /** How an agent uses a shared part (shared.ts): the parts' list says it, and so does each refusal. */
 export const SHARED_HOW =
@@ -382,14 +381,7 @@ export const callDocument = Effect.fnUntraced(function* (
   caller.ranIn?.(doc);
   const request = forwardedAs(new Request(url, init), url, url.pathname, person, caller.who, undefined, caller.token?.id ?? null);
   if (caller.turn) request.headers.set(DOC_HEADERS.turn, caller.turn);
-  return yield* Effect.tryPromise({
-    try: () => platform.docs.fetch(doc, request),
-    // (A document that still runs the code from before a deploy refuses: worker/objects/document-stub.ts. Any other failure is a defect.)
-    catch: (e) => {
-      if (e instanceof DocumentBehind) return e;
-      throw e;
-    },
-  });
+  return yield* ofDocument(() => platform.docs.fetch(doc, request));
 });
 
 /** A typed HttpApiClient for one document's host API (contracts/http/document.ts), forwarding as `caller`. */
