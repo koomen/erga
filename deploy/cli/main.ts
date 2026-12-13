@@ -13,6 +13,9 @@
 //                                       own (worktrees/<branch> in the main clone), with its packages installed
 //   bun erga clean [--yes]              lists the work folders and local branches whose project is merged into
 //                                       main, and removes them after a yes
+//   bun erga review                     before the push: prints the prompt for a second reader, a fresh agent with
+//                                       none of the work: the branch's diff from origin/main and three questions
+//                                       (bun erga review | claude -p, or | codex exec); it changes nothing
 //   bun erga push                       before each push: formats the changed lines, builds the inline code's file, runs
 //                                       the quick check (bun run check), and pushes this branch only when it passes;
 //                                       it runs no browser test: the suite runs one time, at the gate (bun erga test)
@@ -153,6 +156,21 @@ async function clean(yes: boolean) {
   const dir = ergaDir();
   const ask = yes ? undefined : (q: string) => /^y(es)?$/i.test(prompt(q)?.trim() ?? "");
   cleanFolders({ dir, clone: dirname(dir), cwd: process.cwd(), log: say, ask });
+}
+
+// ------------------------------------------------------------------ review
+
+async function review() {
+  const { reviewOf } = await import("../../dev/workflow/review");
+  try {
+    const { prompt, uncommitted } = reviewOf(ROOT);
+    // (The prompt alone on stdout, for a pipe into an agent; a note or a failure on stderr, so that no agent gets one as its prompt.)
+    process.stdout.write(prompt);
+    if (uncommitted.length) console.error(`NOTE  Not in the prompt, as no commit has them: ${uncommitted.join(", ")}`);
+  } catch (e) {
+    console.error(`FAIL  ${(e as Error).message}`);
+    process.exit(1);
+  }
 }
 
 // ------------------------------------------------------------------ push
@@ -575,6 +593,8 @@ export async function main(argv: string[]) {
       return start(plain[0]);
     case "clean":
       return clean(flag("--yes"));
+    case "review":
+      return review();
     case "push":
       return push();
     case "status": {

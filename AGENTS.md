@@ -39,6 +39,16 @@ with requests.
 
 Tests run with no model in the loop. A new check replaces a weaker one.
 
+## A second reader
+
+Before `bun erga push`, an agent that saw none of the work reads the whole
+change: `bun erga review | claude -p` (or `| codex exec`, or any agent:
+the command prints the prompt and needs no model). It answers three
+questions. Is each new behaviour tested once? Is any part unneeded? Is
+anything wrong, or already written elsewhere? Fix what it finds, or say in
+your report why not; then push. Give it the diff and nothing else: a
+reader told what to expect finds it.
+
 ## Rules
 
 1. **An agent can do what its user can.** A user's action is an

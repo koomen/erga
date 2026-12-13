@@ -17,7 +17,11 @@ branch, and auto-deploy mode configured via `bun erga track`.
    project is one whole feature: one branch, one folder, one agent, and
    one commit on main. Never split a project into many branches.
 2. Commit. A commit message is one line of ten words at most, with no
-   body. Then push with the one command, never with `git push`:
+   body. Have a second reader read it (AGENTS.md), and fix what it finds:
+
+       bun erga review | claude -p      (or | codex exec)
+
+   Then push with the one command, never with `git push`:
 
        bun erga push
 

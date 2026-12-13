@@ -13,6 +13,7 @@ export const TAKES: Record<string, { flags?: string[]; options?: string[]; many?
   start: { words: 1 },
   clean: { flags: ["--yes"] },
   push: {},
+  review: {},
   status: { flags: ["--json"] },
   merge: { options: ["-m"], many: ["-m"], words: Infinity },
   try: { words: 1 },
