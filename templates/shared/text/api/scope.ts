@@ -38,15 +38,15 @@ export function scoped(page: Page, of: ScopeOf, sel: { anchor: number; head: num
   const [from, to] = intent.kind == "type" ? [intent.from, intent.to] : [Math.min(sel.anchor, sel.head), Math.max(sel.anchor, sel.head)];
   const a = M.unitAt(units, from),
     b = M.unitAt(units, to);
-  if (!a || !b) return rules(page, sel, intent);
-  const home = of(a);
-  if (of(b) != home) return "stay";
-  if (intent.kind == "indent" && home && !units.slice(a.id, b.id + 1).every((u) => u.tag == "pre" || itemOf(u))) return "stay";
+  // (An end in no text, between two blocks: the scope is the other end's, and the step is checked as any other.)
+  const home = a ? of(a) : b ? of(b) : null;
+  if (a && b && of(b) != home) return "stay";
+  if (intent.kind == "indent" && home && !(a && b && units.slice(a.id, b.id + 1).every((u) => u.tag == "pre" || itemOf(u)))) return "stay";
   const step = rules(page, sel, intent);
   if (!step || step == "stay") return step;
-  const others = [units[a.id - 1], units[b.id + 1]].map((u) => (u ? of(u) : null));
+  const others = a && b ? [units[a.id - 1], units[b.id + 1]].map((u) => (u ? of(u) : null)) : units.map(of);
   if (within(src, home, others, step)) return step;
   // Backspace at the scope's start: what the block itself does there, with no block before it to join.
-  const own = intent.kind == "delete" && !intent.forward && from == to && page.editable(a) ? backspaceBlock(src, a, from) : null;
+  const own = intent.kind == "delete" && !intent.forward && from == to && a && page.editable(a) ? backspaceBlock(src, a, from) : null;
   return own && within(src, home, others, { ...own, undo: "own" }) ? { ...own, undo: "own" } : "stay";
 }

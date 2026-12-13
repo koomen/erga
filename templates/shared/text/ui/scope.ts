@@ -39,32 +39,50 @@ export function bindScope(ts: TextState): void {
   const elAt = (of: ScopeOf, pos: number) => elOf(of, M.unitAt(h.units, pos));
   /**
    * The scope the caret was in when the first of a run of keys that move it went down. (Not each key's own: a key held
-   * down comes again before the page says where the last one took the caret.)
+   * down comes again before the page says where the last one took the caret.) Only until the page says where the
+   * caret is, or another key goes down: the page's own script may put the caret in another scope (a deck's Tab).
    */
   let from: Element | null = null,
     /** A pointer is down: its drag selects as the browser has it, and the selection is put right when it lets go. */
     down = false;
-  on("keydown", (e) => {
-    const key = (e as KeyboardEvent).key;
-    if (/^(Shift|Meta|Control|Alt)$/.test(key)) return;
-    const of = MOVES.test(key) ? scopeOf(ts) : null;
-    from = of ? (from ?? elAt(of, h.currentSelection().head)) : null;
+  // (On the window: a page that takes a key for itself stops it before the document, and this must know of it.)
+  const keydown = (e: KeyboardEvent) => {
+    if (/^(Shift|Meta|Control|Alt)$/.test(e.key)) return;
+    // (The caret as the page has it now: the editor may not have read the last typed letter yet.)
+    const selector = MOVES.test(e.key) ? (h.win as ScopeWindow | null)?.__ergaScope?.() : null,
+      at = doc.getSelection()?.focusNode;
+    try {
+      from = selector ? (from ?? (at instanceof Element ? at : at?.parentElement)?.closest(selector) ?? null) : null;
+    } catch {
+      from = null;
+    }
     down = false;
-  });
+  };
+  doc.defaultView!.addEventListener("keydown", keydown, true);
+  h.onCleanup(() => doc.defaultView?.removeEventListener("keydown", keydown, true));
   on("pointerdown", () => ((from = null), (down = true)));
   // (After the editor's own listener, input.ts: the editor's selection is the page's by now.)
-  const clamp = () => {
+  const clamp = (tries = 8) => {
     const of = scopeOf(ts);
-    if (!of || down || h.writingSelection || h.composing || h.rendering || !h.readSelection()) return;
+    if (!of || down) return;
+    if (h.writingSelection || h.composing || h.rendering || !h.readSelection()) {
+      // (The editor is at work on the key before: again when it is done, while a key's scope waits.)
+      if (from && tries) setTimeout(() => clamp(tries - 1), 30);
+      return;
+    }
+    // (A key's scope first: the key before it may have left the scope, and this one selects from there.)
     const main = h.currentSelection(),
-      home = main.empty ? from : elAt(of, main.anchor);
-    if (!home || elAt(of, main.head) == home) return;
-    const mine = h.units.filter((u) => elOf(of, u) == home);
-    if (!mine.length) return;
-    const edge = main.head > M.textEnd(mine[mine.length - 1]) ? M.textEnd(mine[mine.length - 1]) : M.textStart(mine[0]);
-    h.dispatch({ selection: EditorSelection.single(main.empty ? edge : main.anchor, edge), userEvent: "select" });
+      home = from ?? elAt(of, main.anchor),
+      mine = h.units.filter((u) => elOf(of, u) == home);
+    from = null;
+    if (!home || !mine.length) return;
+    const lo = M.textStart(mine[0]),
+      hi = M.textEnd(mine[mine.length - 1]),
+      [anchor, head] = [main.anchor, main.head].map((pos) => Math.max(lo, Math.min(hi, pos)));
+    if (anchor == main.anchor && head == main.head) return;
+    h.dispatch({ selection: EditorSelection.single(anchor, head), userEvent: "select" });
     h.syncDOMSelection(true);
   };
-  on("selectionchange", clamp, false);
+  on("selectionchange", () => clamp(), false);
   for (const type of ["pointerup", "pointercancel"]) on(type, () => ((down = false), clamp()), false);
 }

@@ -354,29 +354,44 @@ body > section > .box:focus { outline: none; }
   }
 
   // The boxes under a box whose text grows keep their distance from it (hands.js, under and flowTop): on the page at
-  // once, and in the deck when the typing in that box is over.
+  // once, and in the deck when the typing in that box is over (each box that moved is an edit, and an undo, of its own).
   let flow = null,
+    /** Their edits, on the way to the deck: an Undo waits for them. */
+    flowing = null,
     /** The box that Fit could not make fit, as it was then: its mark says so, and offers Split alone. */
     nofit = null;
   function flowLook() {
-    const el = sel?.text && sel.el.isConnected ? sel.el : null;
+    const el = sel?.text && sel.el.isConnected ? sel.el : null,
+      look = () => {
+        const p = placeOf(flow.el);
+        for (const b of flow.below) {
+          const top = flowTop(p.y + p.h, b);
+          if (b.el.isConnected && Math.abs(top - placeOf(b.el).y) >= 0.3) b.el.style.top = top + "%";
+        }
+      };
     if (flow && flow.el != el) {
-      const caret = caretNow(),
-        moved = flow.below.filter((b) => b.el.isConnected && Math.abs(placeOf(b.el).y - b.home) >= 0.3);
+      // (A last look: the typing may have ended in the frame it began in.)
+      if (flow.el.isConnected) look();
+      const moved = flow.below.filter((b) => b.el.isConnected && Math.abs(placeOf(b.el).y - b.home) >= 0.3);
       flow = null;
+      // (After this event, when the caret is where the person put it: Erga's editor selects the text after an edit,
+      // and what is typed next would take its place. The caret goes back.)
       if (moved.length)
-        void Promise.all(moved.map((b) => act.place(b.el, { y: r1(placeOf(b.el).y) }, b.was))).then(() => !stopped && settle(caret));
+        flowing = new Promise((r) => setTimeout(r)).then(async () => {
+          const caret = caretNow(),
+            box = sel?.el,
+            at = caret && box?.contains(caret.anchor) ? [countAt(box, caret.anchor, caret.ao), countAt(box, caret.focus, caret.fo)] : null;
+          await Promise.all(moved.map((b) => act.place(b.el, { y: r1(placeOf(b.el).y) }, b.was)));
+          if (!stopped) settle(caret, at);
+        });
     }
     if (!el) return;
-    const p = placeOf(el);
-    if (!flow) {
-      const others = boxes().filter((b) => b != el);
-      flow = { el, below: under(p, others.map(placeOf)).map((u) => ({ ...u, el: others[u.i], was: others[u.i].getAttribute("style") })) };
-    } else
-      for (const b of flow.below) {
-        const top = flowTop(p.y + p.h, b);
-        if (b.el.isConnected && Math.abs(top - placeOf(b.el).y) >= 0.3) b.el.style.top = top + "%";
-      }
+    if (flow) return look();
+    const others = boxes().filter((b) => b != el);
+    flow = {
+      el,
+      below: under(placeOf(el), others.map(placeOf)).map((u) => ({ ...u, el: others[u.i], was: others[u.i].getAttribute("style") })),
+    };
   }
   const watch = new MutationObserver((records) => {
     for (const m of records) {
@@ -607,7 +622,8 @@ body > section > .box:focus { outline: none; }
     async fit(el) {
       const s = el.parentElement.getBoundingClientRect(),
         was = el.style.fontSize,
-        now = (parseFloat(getComputedStyle(el).fontSize) / s.width) * 100;
+        // (Its size as the page lays it out, over the slide's width so: a zoomed slide's rectangle is larger.)
+        now = (parseFloat(getComputedStyle(el).fontSize) / el.parentElement.offsetWidth) * 100;
       const size = fitSize(now, (v) => ((el.style.fontSize = v + "cqw"), el.getBoundingClientRect().bottom <= s.bottom + 1));
       el.style.fontSize = was;
       if (size == null) {
@@ -622,7 +638,10 @@ body > section > .box:focus { outline: none; }
     /** Text too long for its place: the lines over the slide's edge go to a copy of the slide, after it. */
     async split(el) {
       const s = el.parentElement.getBoundingClientRect(),
-        lines = [...el.children].flatMap((c) => (/^(UL|OL)$/.test(c.tagName) ? [...c.children].filter((li) => li.tagName == "LI") : [c])),
+        // (Its lines, as split_box counts them: api.js.)
+        lines = [...el.children]
+          .filter((c) => !/^(STYLE|SCRIPT)$/.test(c.tagName))
+          .flatMap((c) => (/^(UL|OL)$/.test(c.tagName) ? [...c.children].filter((li) => li.tagName == "LI") : [c])),
         keep = lines.findIndex((l) => l.getBoundingClientRect().bottom > s.bottom + 1);
       if (keep < 1) return say("No line of it ends on the slide: move the box up, or make its text smaller with Fit.");
       const n = nOf(el),
@@ -640,6 +659,7 @@ body > section > .box:focus { outline: none; }
      */
     async history(way) {
       if (run) await endRun();
+      await flowing;
       const sign = (b) => deck.clean(b).outerHTML,
         was = store.erga && !inText() ? { boxes: boxes().map(sign), slides: deck.slides().map(sign), at: deck.at } : null,
         mine = ++acted;
@@ -912,14 +932,16 @@ body > section > .box:focus { outline: none; }
   on(document, "keydown", () => (typedAt = Date.now()), true);
   on(window, "pointerdown", () => acted++, true);
   // The caret says which box is typed in (a click in a text, Erga's own caret after an edit or an undo).
-  on(document, "selectionchange", () => {
+  // (Also at a key: one that comes at once after a click is before the browser's word of the new caret.)
+  const caretBox = (key) => {
     const n = document.getSelection()?.focusNode,
       el = (n?.nodeType == 1 ? n : n?.parentElement)?.closest?.("body > section > .box");
     if (el && el.parentElement == slide() && textFocused(el)) {
       if (!(sel?.text && sel.el == el)) setSel({ el, text: true });
-      else followCaret(false, Date.now() - typedAt > 150), placeBoxbar();
+      else if (!key) followCaret(false, Date.now() - typedAt > 150), placeBoxbar();
     }
-  });
+  };
+  on(document, "selectionchange", () => caretBox());
   on(document, "focusout", (e) => {
     const el = e.target.closest?.("body > section > .box");
     if (!el || store.erga) return;
@@ -1026,6 +1048,7 @@ body > section > .box:focus { outline: none; }
     (e) => {
       if (e.isComposing) return;
       acted++;
+      caretBox(true);
       onKey(e, hands);
     },
     true
