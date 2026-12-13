@@ -212,7 +212,9 @@ export function documentsPage(
   view: ListView = "documents",
   /** The requests for access to the person's documents that wait for an answer (server/directory/requests.ts). */
   asks: AccessRequest[] = [],
-  faces: Faces = { everyone: null, pictures: {} }
+  faces: Faces = { everyone: null, pictures: {} },
+  /** The built-in templates an admin took off the standard list (the setting templates_off): New's dialog leaves them out. */
+  off: readonly string[] = []
 ): string {
   // Each request: who asks, for which document, and the owner's two answers (client/inline/documents.ts: share_document).
   const asking = asks.length
@@ -245,7 +247,7 @@ export function documentsPage(
   return appPage(
     title,
     inlineStyle("documents") + inlineStyle("scratch"),
-    `${pageBars(session, trail, { documents: homeButton(link(HOME_ADDRESS, session)) })}${NEW_DOC_STYLE}${newDocDialog((path) => link(path, session))}${inlineScript("new-doc")}<main>
+    `${pageBars(session, trail, { documents: homeButton(link(HOME_ADDRESS, session)) })}${NEW_DOC_STYLE}${newDocDialog((path) => link(path, session), off, session.login)}${inlineScript("new-doc")}<main>
   <header>
     <div><div class="heading"><h1>${title}</h1>${others.map(([to, label]) => `<a class="other-list" href="${esc(link(to, session))}">${label}</a>`).join("")}</div><p class="sub" id="documents-count"${docs.length ? "" : " hidden"}>${count}</p></div>
     <div class="make">

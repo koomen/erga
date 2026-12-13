@@ -1,7 +1,9 @@
 // A person's lists of documents: those on /documents, those they archived (/documents/archived), their scratch ones
 // (/documents/scratch), and an admin's search of everyone's. The archive is each person's own, on their permission (server/migrations/0001_erga.sql): it
 // changes only their own lists, never the document or anyone else's. So are their own templates, the documents they
-// marked with "Make this a template" (server/migrations/0015_person_templates.sql): a mark gives nobody access.
+// marked with "Make this a template" (server/migrations/0015_person_templates.sql): a mark gives nobody access. The
+// server's standard templates (server/migrations/0016_standard_templates.sql) are everyone's: whoever can sign in
+// copies one, with no access to its document.
 
 import { addressOf, HOME_OWNER } from "../../document/model/names.ts";
 import type { Role } from "../../document/model/access.ts";
@@ -171,6 +173,25 @@ export class Lists {
       login.toLowerCase()
     );
     return rows.map(fromRow);
+  }
+
+  /** Whether the document is one of the server's standard templates. */
+  async isStandard(id: string): Promise<boolean> {
+    return (await this.sql.all("SELECT 1 FROM standard_templates WHERE doc_id = ?1", id)).length > 0;
+  }
+
+  /** The server's standard templates that are documents, the first added first. */
+  async standard(): Promise<DocRow[]> {
+    const rows = await this.sql.all<Row>(
+      "SELECT d.* FROM standard_templates t JOIN documents d ON d.id = t.doc_id ORDER BY t.added, t.rowid"
+    );
+    return rows.map(fromRow);
+  }
+
+  /** Makes the document a standard template, or takes it off. Whether they may is the caller's to check. */
+  async setStandard(id: string, on: boolean): Promise<void> {
+    if (on) await this.sql.run("INSERT OR IGNORE INTO standard_templates (doc_id, added) VALUES (?1, ?2)", id, Date.now());
+    else await this.sql.run("DELETE FROM standard_templates WHERE doc_id = ?1", id);
   }
 
   /** Makes the document one of `login`'s own templates, or stops. Whether they may open it is the caller's to check. */

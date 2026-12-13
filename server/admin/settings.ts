@@ -29,7 +29,10 @@ export const PAGE_SETTINGS = {
   voice: ["voice_pause_seconds"],
   feedback: ["feedback", "feedback_context"],
 } as const;
-/** Settings with a control of their own: the Access page's switches, the Sign-in page's radio, and the Agents and models page's choice and models' boxes. */
+/**
+ * Settings with a control of their own: the Access page's switches, the Sign-in page's radio, the Agents and models
+ * page's choice and models' boxes, and the Documents page's standard templates.
+ */
 export const OWN = [
   "sign_in",
   "public_sharing",
@@ -39,6 +42,7 @@ export const OWN = [
   "agent_keys",
   "agent_models_off",
   "document_llm_models",
+  "templates_off",
 ] as const;
 
 /**

@@ -15,7 +15,7 @@
 //   - Sharing, for anyone who may edit it: whether its editors may share it with others (editors_share). The owner's
 //     switch: for anyone else it is off, and a line says so. The Share card has it too (client/common/share-list.ts).
 //   - Advanced, closed until its row is clicked: Template (settings-template.ts: Make this a
-//     template), and Viewer settings.
+//     template; for who may, Add it to the standard templates), and Viewer settings.
 //   - Viewer settings, for anyone who may edit it (their state from ls's access): the Document LLM API: whether its
 //     script may call a model as its viewer, which, and for whom: signed-in viewers or all of them (llm_api,
 //     llm_api_model, llm_api_who: window.ergaLLM). It holds in the viewer and on the published site. Where the
@@ -176,6 +176,10 @@ span.ds-page-icon { background: color-mix(in srgb, var(--chrome) 35%, transparen
 .ds-llm-note:empty { display: none; }
 /* Template: under the box, what making one does. */
 .ds .ds-template-note { margin: 4px 0 0 23px; font-size: 12.5px; line-height: 1.45; color: var(--soft); }
+/* The question before a document joins the standard templates: under its box, with its two buttons. */
+.ds-standard-ask { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 0 23px; padding: 10px 12px; border: 1px solid var(--rule); border-radius: 8px; }
+.ds-standard-ask[hidden] { display: none; }
+.ds .ds-standard-ask p { flex: 1 0 100%; margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--fg); }
 /* Sharing: under the owner's switch, for anyone else, whose it is. */
 .ds .ds-owner-note { margin: -4px 0 0 23px; font-size: 12.5px; line-height: 1.45; color: var(--soft); }
 .ds-checks { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; margin-top: 10px; }

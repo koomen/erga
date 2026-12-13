@@ -119,9 +119,9 @@ dialog.proceed.links-off { width: min(410px, calc(100vw - 32px)); }
 dialog.proceed.links-off p { font-size: 13.5px; line-height: 1.45; color: var(--soft); }
 .keys-mode { min-width: 15em; }
 /* The Sites row: each domain, the document that has it, and whether it is published. */
-ol.rows > li.sites { display: block; }
-ol.rows > li.sites .key { margin: 0; font-size: 14px; font-weight: 600; color: var(--fg-strong); }
-ol.rows > li.sites .desc { margin: 2px 0 0; font-size: 13px; line-height: 1.45; color: var(--soft); }
+ol.rows > li:is(.sites, .templates) { display: block; }
+ol.rows > li:is(.sites, .templates) .key { margin: 0; font-size: 14px; font-weight: 600; color: var(--fg-strong); }
+ol.rows > li:is(.sites, .templates) .desc { margin: 2px 0 0; font-size: 13px; line-height: 1.45; color: var(--soft); }
 ol.rows > li.sites .set { margin: 6px 0 0; font-size: 12px; color: var(--chrome); }
 .site-list { width: 100%; border-collapse: collapse; margin: 10px 0 0; font-size: 13px; }
 .site-list td { padding: 8px 10px 8px 0; border-top: 1px solid var(--rule); vertical-align: middle; }
@@ -131,6 +131,23 @@ ol.rows > li.sites .set { margin: 6px 0 0; font-size: 12px; color: var(--chrome)
 .site-list .free { color: var(--chrome); }
 .site-list .dot { display: inline-block; margin-right: 6px; width: 8px; height: 8px; border-radius: 50%; background: var(--chrome); }
 .site-list .dot.on { background: var(--ok); }
+/* The Standard templates row (server/admin/documents.ts, templatesRow): each template's name over its line, as New's
+   dialog shows it; and Add template's dialog, a list of what can be added. (Its line about which documents is no
+   .note: a narrow window hides those, client/inline/app.css.) */
+li.templates td :is(b, a) { display: block; font-size: 13.5px; font-weight: 600; color: var(--fg-strong); }
+li.templates td span { display: block; margin-top: 1px; font-size: 12.5px; color: var(--soft); }
+li.templates .add-row { display: flex; align-items: center; gap: 12px; margin: 10px 0 0; }
+main.admin-main li.templates .add-row .hint { margin: 0; }
+dialog.add-template .choices { display: flex; flex-direction: column; gap: 2px; max-height: min(50vh, 420px); margin: 0 -8px; overflow-y: auto; }
+dialog.add-template .choices button { height: auto; padding: 7px 8px; border: 0; text-align: left; }
+dialog.add-template .choices button:hover { background: color-mix(in srgb, var(--chrome) 12%, transparent); }
+dialog.add-template .choices :is(b, span) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+dialog.add-template .choices b { font-size: 13.5px; font-weight: 600; color: var(--fg-strong); }
+dialog.add-template .choices span { margin-top: 1px; font-size: 12.5px; font-weight: 400; color: var(--soft); }
+dialog.add-template :is(.which, .ask, .hint) { margin: 10px 0 0; font-size: 12.5px; line-height: 1.45; color: var(--soft); }
+dialog.add-template .ask { margin-top: 0; font-size: 13.5px; color: var(--fg); }
+dialog.add-template [hidden] { display: none; }
+dialog.add-template .buttons { margin-top: 16px; }
 
 /* API keys: a row for each provider (its key, and its models), then what only the deploy sets. */
 .own-note.empty { margin: 16px 0 0; padding: 24px; }

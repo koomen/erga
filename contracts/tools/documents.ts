@@ -63,8 +63,9 @@ const ListedDocument = Schema.Struct({
   expires: Schema.optionalKey(Schema.NullOr(Schema.String)),
   onDisk: Schema.optionalKey(Schema.String),
   here: Schema.optionalKey(Schema.Literal(true)),
-  /** With templates: its page's description, if it has one. */
+  /** With templates: its page's description, if it has one; and whether it is one of the server's standard templates. */
   description: Schema.optionalKey(Schema.String),
+  standard: Schema.optionalKey(Schema.Literal(true)),
 });
 
 export const DOCUMENT_TOOL_SPECS = {
@@ -111,7 +112,9 @@ export const DOCUMENT_TOOL_SPECS = {
       all: bool("Everyone's (admins)."),
       archived: bool("Only those you archived (archive_document); else none of them."),
       scratch: bool("Only the scratch ones that still exist (expires: when each goes); else none of them."),
-      templates: bool("Only your own templates (template_document), first made first: create_document's from copies one."),
+      templates: bool(
+        "Only templates: the server's standard ones that are documents (standard: true), then your own (template_document). create_document's from copies one, by its id."
+      ),
       limit: Schema.optionalKey(Schema.Int),
     }),
     result: Schema.Struct({
@@ -133,7 +136,7 @@ export const DOCUMENT_TOOL_SPECS = {
       title: Schema.optionalKey(str("Default: the first heading.")),
       slug: Schema.optionalKey(str("Default: from the title.")),
       template: Schema.optionalKey(str("Without files: blank, or a template id.")),
-      from: Schema.optionalKey(str("Without files: a document to copy.")),
+      from: Schema.optionalKey(str("Without files: a document to copy (a standard template: its id).")),
       scratch: bool("Not on the list; deleted delete_docs_after_hours after it's made (a setting), unless saved (save_document)."),
     }),
     result: Schema.Struct({
@@ -187,13 +190,22 @@ export const DOCUMENT_TOOL_SPECS = {
     name: "template_document",
     label: "Make a document a template",
     activity: "setting a template",
-    ui: "Document settings (the editor): Advanced, Make this a template",
-    description: "Makes a document one of your own templates, or stops; says whether it is one.",
+    ui: "Document settings (the editor): Advanced, Make this a template and Add it to the standard templates; Documents (/admin/documents): Standard templates",
+    description: "Makes a document one of your own templates, or a standard template of the server (admins), or stops; says how it is.",
     parameters: Schema.Struct({
       document: DOCUMENT,
       make_template: bool("true: one of your templates; false: no more. Left out: nothing changes."),
+      standard: bool(
+        "true: a standard template, which everyone on the server can copy, now and after later edits (an admin who may share the document). false: no more (an admin, or its owner)."
+      ),
     }),
-    result: Schema.Struct({ is_template: Schema.Boolean, document: DescribedDoc }),
+    result: Schema.Struct({
+      is_template: Schema.Boolean,
+      standard: Schema.Boolean,
+      /** Whether the caller may change `standard` now. */
+      may_standard: Schema.Boolean,
+      document: DescribedDoc,
+    }),
   },
   request_access: {
     name: "request_access",
