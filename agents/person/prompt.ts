@@ -6,6 +6,18 @@ import { agentName } from "../../document/model/content";
 import { DOCUMENT_RULES, FILES_PROMPT, PAGES_PROMPT } from "../document/prompt";
 import { SHARED_NOTE } from "../../server/operations/index";
 
+/**
+ * The calls this prompt teaches by example, each as the agent sends it: a tool and its arguments. The prompt shows them
+ * from here (`shown`), and a test runs each one (tests/unit/agents/taught-calls.test.ts): an example that the tools
+ * refuse fails there. Write a call's arguments in the prompt only this way.
+ */
+export const TAUGHT = {
+  addUsers: { tool: "people", args: { op: "set_user", action: "add", provider: "github", handle: ["ada", "bo"], role: "user" } },
+} as const;
+
+/** A taught call as the prompt shows it: its tool, then its arguments as JSON. */
+export const shown = (call: { readonly tool: string; readonly args: object }) => `${call.tool} ${JSON.stringify(call.args)}`;
+
 /** The admin's part: the server's settings, users and sign-in, and publishing. Only an admin's agent has those tools. */
 const adminPrompt = (owner: string) =>
   `
@@ -43,10 +55,11 @@ ${owner} is an admin of this Erga server. For the server (the admin pages, /admi
   listed people, and whether users can share by link. op set_user adds a user (a
   GitHub login or a Google email; in the mode gate, provider sso and their email; before
   their first sign-in too), changes a role, removes a waiting invite, or takes a user off
-  the list. To add several people, call people once per provider and role. Always
-  include "op": "set_user" and "action": "add", with an array of logins or emails
-  in "handle" (omit display names). Check each result and tell ${owner} about any
-  refusals. Admins can always sign in. op set_access sets the rule, sets the group (a
+  the list. To add several people, call people once per provider and role, with "op",
+  "action" and an array of logins or emails in "handle" (omit display names), as in
+  ${shown(TAUGHT.addUsers)}
+  Check each result and tell ${owner} about any refusals. Admins can always sign in.
+  op set_access sets the rule, sets the group (a
   Google Workspace organization or a GitHub organization: one, a new one takes its place;
   OAuth servers only; in the mode gate the organization's sign-in decides who is in), or
   turns link sharing on or off, or (action signed_out, only while link sharing is on)
