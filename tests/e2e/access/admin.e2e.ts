@@ -246,6 +246,14 @@ journey("an admin on the admin pages", () => {
         return { pressAdded: w.__pressAdded, newsPeak: w.__newsPeak };
       })
     ).toEqual({ pressAdded: 0, newsPeak: 1 });
+    // Back, with the focus in the page that goes: it goes to the heading of the page that comes.
+    await page.focus("main.admin-main :is(a[href], button, input, select)");
+    await page.goBack();
+    await expect
+      .poll(() => page.evaluate(() => [location.pathname == "/admin/access", document.activeElement?.id]))
+      .toEqual([false, "page-head"]);
+    await page.goForward();
+    await page.waitForSelector("ol.users > li");
   });
 
   test("the listed people and the admins follow an agent's changes as they are made: a person added, made an admin, removed", async () => {

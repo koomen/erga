@@ -64,7 +64,7 @@ body:not(.erga-editing) .erga-view-buttons .people, body.erga-closing .erga-view
 @media (prefers-reduced-motion: reduce) { #erga-editor, .edit-group, .edit-group-inner, .erga-view-buttons :is(.people, .icon-btn, .erga-view-button) { transition: none; } }
 body:not(.erga-editing.erga-editor-ready) #me, body.erga-editing.erga-editor-ready .erga-view-buttons .me-slot:not(#me) { display: none; }
 /* The title: the page's own, or (editing) the editor's, which opens the pages and the document's name, in the same place. */
-.erga-crumbs > [hidden], body:not(.erga-editing.erga-editor-ready) :is(#doc-title, .erga-crumbs > .edit-only), body.erga-editing.erga-editor-ready .erga-crumbs > .erga-here { display: none; }
+.erga-crumbs > [hidden], body:not(.erga-editing.erga-editor-ready) #doc-title, body.erga-editing.erga-editor-ready .erga-crumbs > .erga-here { display: none; }
 .erga-view-buttons, .erga-account, .erga-crumbs { transition: none; }
 /* On a phone they'd sit over the text the whole way down: they stay at the top instead. */
 @media (max-width: 640px), (max-height: 480px) {

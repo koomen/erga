@@ -715,10 +715,6 @@ journey("the admin: / opens the documents, ⌘K finds Erga's pages, the Home pag
     );
     expect(order.at(-1)).toBe("Home page");
     expect(order).not.toContain("Documents");
-    // No breadcrumbs on /documents itself: the buttons' bar is the only bar.
-    expect(await page.locator(".erga-bar").evaluateAll((bars) => bars.map((b) => b.className.split(" ")[0]))).toEqual([
-      "erga-view-buttons",
-    ]);
   });
 
   test("⌘K opens the quick search with Erga's pages and the admin ones; typing narrows it, ↓ and Enter open one, Escape closes it", async () => {
