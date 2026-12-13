@@ -241,16 +241,19 @@ export async function runOperationCoreChecks(): Promise<void> {
     assert(!tRaw.ok && tRaw.status === null && tRaw.message === "unexpected", "unknown Error rethrown raw");
 
     // 4. named / namedDocument / findDocument / findWithRole
-    assert((await findDocument({ ...ada, here: doc.id }, undefined, "open")).id === doc.id, "ref undefined uses here");
-    assert((await findDocument({ ...ada, here: doc.id }, "", "open")).id === doc.id, "ref empty string uses here");
-    assert((await findDocument({ ...ada, here: "other999" }, doc.id, "open")).id === doc.id, "explicit ref overrides here");
-    const badRefType = await safe(() => findDocument(ada, 123, "open"));
+    assert((await Effect.runPromise(findDocument({ ...ada, here: doc.id }, undefined, "open"))).id === doc.id, "ref undefined uses here");
+    assert((await Effect.runPromise(findDocument({ ...ada, here: doc.id }, "", "open"))).id === doc.id, "ref empty string uses here");
+    assert(
+      (await Effect.runPromise(findDocument({ ...ada, here: "other999" }, doc.id, "open"))).id === doc.id,
+      "explicit ref overrides here"
+    );
+    const badRefType = await safe(() => Effect.runPromise(findDocument(ada, 123, "open")));
     assert(!badRefType.ok && badRefType.status === 400 && badRefType.message.includes("Name the document"), "non-string ref 400");
-    const badRefBlank = await safe(() => findDocument(ada, "   ", "open"));
+    const badRefBlank = await safe(() => Effect.runPromise(findDocument(ada, "   ", "open")));
     assert(!badRefBlank.ok && badRefBlank.status === 400, "blank ref 400");
-    assert((await findDocument(ada, `/d/${doc.id}`, "open")).id === doc.id, "/d/<id> resolution");
-    assert((await findDocument(ada, "alpha", "open")).id === doc.id, "1-segment own slug resolution");
-    const slashOnly = await safe(() => findDocument(ada, "/", "open"));
+    assert((await Effect.runPromise(findDocument(ada, `/d/${doc.id}`, "open"))).id === doc.id, "/d/<id> resolution");
+    assert((await Effect.runPromise(findDocument(ada, "alpha", "open"))).id === doc.id, "1-segment own slug resolution");
+    const slashOnly = await safe(() => Effect.runPromise(findDocument(ada, "/", "open")));
     assert(!slashOnly.ok && slashOnly.status === 404, "slash-only ref 404");
 
     // Verify ID.test and OWNER.test guard openAs from invalid inputs
@@ -261,38 +264,40 @@ export async function runOperationCoreChecks(): Promise<void> {
         return s.dir.openAs(...(a as Parameters<typeof s.dir.openAs>));
       },
     });
-    const badId = await safe(() => findDocument({ ...ada, dir: spyDir }, "/d/not-valid-id!", "open"));
+    const badId = await safe(() => Effect.runPromise(findDocument({ ...ada, dir: spyDir }, "/d/not-valid-id!", "open")));
     assert(!badId.ok && badId.status === 404 && openAsCalls.length === 0, "ID.test skips openAs on invalid id");
-    const badOwner = await safe(() => findDocument({ ...ada, dir: spyDir }, "/BAD_OWNER!/slug", "open"));
+    const badOwner = await safe(() => Effect.runPromise(findDocument({ ...ada, dir: spyDir }, "/BAD_OWNER!/slug", "open")));
     assert(!badOwner.ok && badOwner.status === 404 && openAsCalls.length === 0, "OWNER.test skips openAs on invalid owner");
 
     // onlyDoc mismatch -> 403 exact message
-    const wrongTok = await safe(() => findDocument({ ...ada, who: { login: "ada", onlyDoc: "other999" } }, doc.id, "open"));
+    const wrongTok = await safe(() =>
+      Effect.runPromise(findDocument({ ...ada, who: { login: "ada", onlyDoc: "other999" } }, doc.id, "open"))
+    );
     assert(
       !wrongTok.ok && wrongTok.status === 403 && wrongTok.message === "This token reaches one document only, and that isn't it.",
       "onlyDoc 403 exact"
     );
 
     // namedDocument works even with no role (cy has no access!)
-    assert((await namedDocument(cy, doc.id)).id === doc.id, "namedDocument succeeds without role");
+    assert((await Effect.runPromise(namedDocument(cy, doc.id))).id === doc.id, "namedDocument succeeds without role");
 
     // findWithRole exact messages for delete, share, comment, edit
-    const rDel = await safe(() => findWithRole(bob, doc.id, "delete"));
+    const rDel = await safe(() => Effect.runPromise(findWithRole(bob, doc.id, "delete")));
     assert(!rDel.ok && rDel.status === 403 && rDel.message === "Only its owner can delete a document.", "delete refusal message");
     // Who may share comes with the role: a viewer does not.
-    const reviewDelete = await safe(() => approvalDocument(bob, doc.id, "delete_document"));
+    const reviewDelete = await safe(() => Effect.runPromise(approvalDocument(bob, doc.id, "delete_document")));
     assert(
       !reviewDelete.ok && reviewDelete.status === 403 && reviewDelete.message === rDel.message,
       "a viewer cannot be asked to delete a document"
     );
-    const bobOpens = await findWithRole(bob, doc.id, "open");
+    const bobOpens = await Effect.runPromise(findWithRole(bob, doc.id, "open"));
     assert(bobOpens.role === "viewer" && bobOpens.shares === false, "a viewer's role comes with shares: false");
-    const rCom = await safe(() => findWithRole(bob, doc.id, "comment"));
+    const rCom = await safe(() => Effect.runPromise(findWithRole(bob, doc.id, "comment")));
     assert(
       !rCom.ok && rCom.status === 403 && rCom.message === "You can't see or add comments on that document.",
       "comment refusal message"
     );
-    const rEdit = await safe(() => findWithRole(bob, doc.id, "edit"));
+    const rEdit = await safe(() => Effect.runPromise(findWithRole(bob, doc.id, "edit")));
     assert(!rEdit.ok && rEdit.status === 403 && rEdit.message === "You can't edit that document.", "edit refusal message");
 
     // 5. callDocument, runInDocument, turnDone
@@ -329,7 +334,7 @@ export async function runOperationCoreChecks(): Promise<void> {
       turn: "turn-9",
       ranIn: (d) => ranDocs.push(d.id),
     };
-    const rCall = await callDocument(cDoc, doc, "/api/ping", { method: "GET" });
+    const rCall = await Effect.runPromise(callDocument(cDoc, doc, "/api/ping", { method: "GET" }));
     const personFallback = JSON.parse(decodeURIComponent(seenReqs[0]!.person ?? "{}")) as { login?: string; name?: string };
     assert(
       rCall.status === 200 &&
@@ -357,7 +362,7 @@ export async function runOperationCoreChecks(): Promise<void> {
         login: "ada",
       },
     };
-    await callDocument(cFull, doc, "/api/ping?x=1", { method: "GET" });
+    await Effect.runPromise(callDocument(cFull, doc, "/api/ping?x=1", { method: "GET" }));
     const personExplicit = JSON.parse(decodeURIComponent(seenReqs.at(-1)!.person ?? "{}")) as { name?: string };
     assert(
       seenReqs.at(-1)!.url === `${ROOT}/api/ping?x=1` && personExplicit.name === "Ada Real" && seenReqs.at(-1)!.grant === "g-77",
@@ -365,7 +370,7 @@ export async function runOperationCoreChecks(): Promise<void> {
     );
 
     // runInDocument: strips undefined keys, uses explicit origin, & succeeds
-    const rOk = await runInDocument(cFull, doc, "write", { path: "a.html", content: "hi", extra: undefined });
+    const rOk = await Effect.runPromise(runInDocument(cFull, doc, "write", { path: "a.html", content: "hi", extra: undefined }));
     assert(
       rOk[0]?.type === "text" &&
         rOk[0].text === "ok" &&
@@ -380,7 +385,7 @@ export async function runOperationCoreChecks(): Promise<void> {
         status: 404,
         headers: { "Content-Type": "application/json" },
       });
-    const r404 = await safe(() => runInDocument(cDoc, doc, "nope", {}));
+    const r404 = await safe(() => Effect.runPromise(runInDocument(cDoc, doc, "nope", {})));
     assert(!r404.ok && r404.status === 404 && r404.message === "no such op", "runInDocument 404 NoSuchOperation");
 
     nextFetch = async () =>
@@ -388,7 +393,7 @@ export async function runOperationCoreChecks(): Promise<void> {
         status: 400,
         headers: { "Content-Type": "application/json" },
       });
-    const r400 = await safe(() => runInDocument(cDoc, doc, "write", {}));
+    const r400 = await safe(() => Effect.runPromise(runInDocument(cDoc, doc, "write", {})));
     assert(!r400.ok && r400.status === 400 && r400.message === "bad req", "runInDocument 400 BadRequest");
 
     nextFetch = async () =>
@@ -396,27 +401,27 @@ export async function runOperationCoreChecks(): Promise<void> {
         status: 400,
         headers: { "Content-Type": "application/json" },
       });
-    const r422 = await safe(() => runInDocument(cDoc, doc, "write", {}));
+    const r422 = await safe(() => Effect.runPromise(runInDocument(cDoc, doc, "write", {})));
     assert(!r422.ok && r422.status === 400 && r422.message === "op failed", "runInDocument OperationFailed -> 400");
 
     // HTTP 400 untagged JSON error (boundary status >= 400), HTTP 409 JSON error, HTTP 502 non-JSON -> 500 fallback
     nextFetch = async () =>
       new Response(JSON.stringify({ error: "plain-400" }), { status: 400, headers: { "Content-Type": "application/json" } });
-    const r400Plain = await safe(() => runInDocument(cDoc, doc, "write", {}));
+    const r400Plain = await safe(() => Effect.runPromise(runInDocument(cDoc, doc, "write", {})));
     assert(!r400Plain.ok && r400Plain.status === 400 && r400Plain.message === "plain-400", "runInDocument plain 400 json error");
 
     nextFetch = async () =>
       new Response(JSON.stringify({ error: "conflict!" }), { status: 409, headers: { "Content-Type": "application/json" } });
-    const r409 = await safe(() => runInDocument(cDoc, doc, "write", {}));
+    const r409 = await safe(() => Effect.runPromise(runInDocument(cDoc, doc, "write", {})));
     assert(!r409.ok && r409.status === 409 && r409.message === "conflict!", "runInDocument 409 json error");
 
     nextFetch = async () => new Response("bad gateway", { status: 502 });
-    const r502 = await safe(() => runInDocument(cDoc, doc, "write", {}));
+    const r502 = await safe(() => Effect.runPromise(runInDocument(cDoc, doc, "write", {})));
     assert(!r502.ok && r502.status === 500 && r502.message === "The document answered 502.", "runInDocument 502 non-json -> 500");
 
     // Malformed 200 payload triggers non-HttpClientError decode error -> 500 with Error.message (not String(e))
     nextFetch = async () => new Response(JSON.stringify({ bad: true }), { status: 200, headers: { "Content-Type": "application/json" } });
-    const rDec = await safe(() => runInDocument(cDoc, doc, "write", {}));
+    const rDec = await safe(() => Effect.runPromise(runInDocument(cDoc, doc, "write", {})));
     assert(
       !rDec.ok && rDec.status === 500 && rDec.message.length > 0 && !rDec.message.startsWith("SchemaError:"),
       `runInDocument decode failure -> 500 with e.message (got ${!rDec.ok ? rDec.message : "ok"})`
@@ -426,7 +431,7 @@ export async function runOperationCoreChecks(): Promise<void> {
     nextFetch = async () => {
       throw new Error("net down");
     };
-    const rNet = await safe(() => runInDocument(cDoc, doc, "write", {}));
+    const rNet = await safe(() => Effect.runPromise(runInDocument(cDoc, doc, "write", {})));
     assert(
       !rNet.ok && rNet.err instanceof OperationError && rNet.status === 500 && rNet.message === "The document answered 500.",
       "runInDocument non-DocumentBehind transport error -> OperationError 500"
@@ -435,7 +440,7 @@ export async function runOperationCoreChecks(): Promise<void> {
     nextFetch = async () => {
       throw new DocumentBehind("write");
     };
-    const rBeh = await safe(() => runInDocument(cDoc, doc, "write", {}));
+    const rBeh = await safe(() => Effect.runPromise(runInDocument(cDoc, doc, "write", {})));
     assert(!rBeh.ok && rBeh.err instanceof DocumentBehind, "runInDocument rethrows DocumentBehind");
 
     // turnDone sends /api/turn-done and ignores errors

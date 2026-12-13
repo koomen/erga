@@ -121,7 +121,7 @@ export const COMMENT_OPERATIONS = byContract([
   {
     ...COMMENT_TOOL_SPECS.mention_people,
     run: legacy(async (args, caller) => {
-      const doc = await findDocument(caller, args.document, "comment");
+      const doc = await Effect.runPromise(findDocument(caller, args.document, "comment"));
       const grants = await caller.dir.permissions(doc.id);
       // Only accounts with their own grant. Never expand link or everyone grants, or expose pending email addresses.
       const named = grants.flatMap(({ login, role }) =>
@@ -137,7 +137,7 @@ export const COMMENT_OPERATIONS = byContract([
   {
     ...COMMENT_TOOL_SPECS.comments,
     run: legacy(async (args, caller) => {
-      const doc = await findDocument(caller, args.document, "comment");
+      const doc = await Effect.runPromise(findDocument(caller, args.document, "comment"));
       const r = await ask(caller, doc, {
         op: "list",
         page: typeof args.page == "string" && args.page.trim() ? pageOf(args.page) : null,
@@ -151,7 +151,7 @@ export const COMMENT_OPERATIONS = byContract([
   {
     ...COMMENT_TOOL_SPECS.comment,
     run: legacy(async (args, caller) => {
-      const doc = await findDocument(caller, args.document, "comment");
+      const doc = await Effect.runPromise(findDocument(caller, args.document, "comment"));
       const action = args.action as (typeof COMMENT_ACTIONS)[number];
       const by = caller.who.login.toLowerCase(),
         via = caller.who.via ?? null;
