@@ -23,6 +23,12 @@ type Plan = { edits?: [string, unknown][]; stop?: string };
 const undo = (await import("../../../templates/shared/sheet/undo.js" as string)) as {
   record(book: unknown, edit: string, input: unknown): unknown;
   back(book: unknown, rec: unknown): Plan;
+  sortStep(
+    book: unknown,
+    sheet: string,
+    at: number,
+    order: number[]
+  ): { forward?: [string, unknown]; inverse?: [string, unknown]; holds?(book: unknown, way: string): boolean; stop?: string };
 };
 const api = (await import("../../../templates/spreadsheet/api.js" as string)).default as {
   edits: { name: string }[];
@@ -686,6 +692,36 @@ test("undo of new rows gives back a formula that they pushed off the sheet", () 
   );
 });
 
+test("a sort is a step that goes back while its rows are as it left them, and is refused where a formula would be lost", () => {
+  const before = edited(PAGE, [
+    "set_cells",
+    {
+      at: "A1",
+      values: [
+        ["Item", "Cost"],
+        ["Pear", 3],
+        ["Fig", "=B2+1"],
+        ["Kiwi", 2],
+      ],
+    },
+  ]);
+  const step = undo.sortStep(bookOf(before), "Sheet1", 1, [4, 2, 3]);
+  const sorted = edited(before, step.forward!);
+  expect(tables(sorted)).toContain("<td>Kiwi</td> | <td>2</td>\n<td>Pear</td> | <td>3</td>\n<td>Fig</td> | <td>=B3+1</td>");
+  expect([step.holds!(bookOf(sorted), "inverse"), step.holds!(bookOf(before), "forward")]).toEqual([true, true]);
+  expect(tables(edited(sorted, step.inverse!))).toBe(tables(before));
+  // Another person's row above, or their text in a sorted row: the step would move other rows than its own.
+  for (const theirs of [
+    ["insert_rows", { before: 1 }],
+    ["set_cells", { cells: { A3: "Plum" } }],
+  ] as [string, unknown][])
+    expect(step.holds!(bookOf(edited(sorted, theirs)), "inverse")).toBe(false);
+  // Fig's formula reads the row above it: in row 1 it would read over the sheet's top.
+  expect(undo.sortStep(bookOf(before), "Sheet1", 0, [3, 1, 2]).stop).toBe(
+    "B3 would read over the sheet's top in row 1: the rows stay as they are."
+  );
+});
+
 test("the page API refuses what it cannot do, and says why", () => {
   const refused = (edit: string, input: unknown) => (api.apply(PAGE, edit, input) as { refused?: string }).refused;
   expect(refused("set_cells", { at: "nope", values: [[1]] })).toBe('at is a cell\'s address, as "B2".');
@@ -698,4 +734,10 @@ test("the page API refuses what it cannot do, and says why", () => {
   expect(refused("set_format", { range: "A1:Z9999", format: "0%" })).toBe(
     'More than 20000 cells: give whole columns their format, as "B:C".'
   );
+  expect(refused("set_freeze", { rows: 101 })).toBe("rows is a whole number from 0 to 100.");
+  expect(refused("set_freeze", { rows: 1, columns: -1 })).toBe("columns is a whole number from 0 to 26.");
+  expect(refused("sort_rows", { row: 2, order: [2, 2, 3] })).toBe(
+    "order has the numbers of the rows from 2 on, each one time, in their new order, as [4, 2, 3]."
+  );
+  expect(refused("sort_rows", { row: 0, order: [1, 2] })).toBe("row is the first row's number, from 1.");
 });

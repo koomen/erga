@@ -141,14 +141,17 @@ export function installInput(app) {
   // ---------------------------------------------------------------- changes
 
   function clear() {
-    const cells = [];
-    each(dataBox(), (r, c) => app.raw(r, c) && cells.push([r, c, { value: "" }]));
+    // (Not the cells of the rows that a filter hides.)
+    const cells = [],
+      hid = app.hidden();
+    each(dataBox(), (r, c) => app.raw(r, c) && !hid?.set.has(r) && cells.push([r, c, { value: "" }]));
     app.setCells(cells);
   }
   /** The cells that a look is for (sheet/looks.js): the selection as it is drawn, or of a large one the part with content. */
   app.lookBox = () => (size(drawn()) <= 2000 ? drawn() : dataBox());
 
   function fill(src, dst) {
+    if (app.blocked(dst)) return;
     const cells = fillBlock(cellOf, src, dst);
     if (cells.length > 50000) return app.toast("That is too many cells to fill at one time.");
     app.setCells(cells);
@@ -157,6 +160,7 @@ export function installInput(app) {
   /** Ctrl+D, or to the right: over the selection as it is drawn, its empty cells too. */
   function fillTo(down) {
     const b = drawn();
+    if (app.blocked(b)) return;
     if (size(b) > 50000) return app.toast("That is too many cells to fill at one time.");
     app.setCells(fillLine(cellOf, b, down));
   }
@@ -167,6 +171,7 @@ export function installInput(app) {
 
   function copyData(cut) {
     const b = dataBox();
+    if (cut && app.blocked(b)) return null;
     if (size(b) > 200000) return (app.toast("That is too many cells to copy at one time."), null);
     const rows = [];
     for (let r = b.r1; r <= b.r2; r++) {
@@ -239,6 +244,7 @@ export function installInput(app) {
     const H = fits(b.r2 - b.r1 + 1, h),
       W = fits(b.c2 - b.c1 + 1, w);
     if (H * W > 100000) return app.toast("That is too many cells to paste at one time.");
+    if (app.blocked({ r1: b.r1, r2: b.r1 + H - 1 })) return;
     for (let i = 0; i < H; i++) for (let j = 0; j < W; j++) cells.push([b.r1 + i, b.c1 + j, at(i, j)]);
     // A move: the cells it came from are emptied, on their own sheet, and the formulas of every sheet that name the
     // moved cells name their new place. All in the same step.
@@ -397,14 +403,15 @@ export function installInput(app) {
       kind != "col" && {
         label: `Delete ${many(kind == "row" ? nr : Math.min(nr, b.r2 - b.r1 + 1), "row")}`,
         off: ro,
-        run: () => app.reshape("delete_rows", { sheet: name, row: b.r1 + 1, count: nr }),
+        run: () => app.blocked(b) || app.reshape("delete_rows", { sheet: name, row: b.r1 + 1, count: nr }),
       },
       kind != "row" && {
         label: `Delete ${many(nc, "column")}`,
         off: ro,
         run: () => app.reshape("delete_columns", { sheet: name, column: colName(b.c1), count: nc }),
       },
-      kind == "col" && "-",
+      ...app.tableItems(kind),
+      { label: "Find and replace", hint: MOD + "F", run: () => app.openFind(false) },
       kind == "col" && { label: "Fit width", off: ro, run: fitWidth },
     ].filter(Boolean);
     app.menu(items, x, y, above);
@@ -469,6 +476,8 @@ export function installInput(app) {
       if (key == "b" && !e.shiftKey) return (app.bold(), true);
       if (key == "i" && !e.shiftKey) return (app.italic(), true);
       if (key == "d" && !e.shiftKey) return (app.canEdit() && fillDown(), true);
+      // (⌘H is the Mac's own: there ⌘⇧H opens the replace.)
+      if (key == "f" || key == "h") return (app.openFind(key == "h"), true);
       return false;
     }
     // A key that types, while the focus is on the grid and not in the hidden editor: the text starts, and the key goes in it.
@@ -603,7 +612,8 @@ export function installInput(app) {
       true
     );
   el.scroll.addEventListener("pointerdown", (e) => {
-    if (e.target == el.ed && app.edit) return;
+    // (A header's arrow is a button: its click opens the column's filter, sheet/table.js.)
+    if ((e.target == el.ed && app.edit) || e.target.classList.contains("sg-arrow")) return;
     const at = app.cellAt(e.clientX, e.clientY);
     if (!at.inside) return; // (a scroll bar)
     tabCol = null;

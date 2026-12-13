@@ -136,6 +136,17 @@ journey("the Spreadsheet template: a grid with formulas", () => {
     await expect.poll(() => shown("C2")).toEqual(["108.8"]);
     expect(await (await fetch(`${s.root}/d/${id}/doc/index.html`)).text()).toContain(' data-formats="C:0.0"');
     expect((await agent({ C6: "A text that the next cell cuts", D6: "x" })).ok).toBe(true);
+    // An agent keeps the first row in place (the page's own API): the grid draws that row's head in its frozen layer.
+    const freeze = await runTool(s.root, "call_edit", { document: id, path: "index.html", edit: "set_freeze", input: { rows: 1 } });
+    expect(freeze.ok).toBe(true);
+    await expect.poll(() => inPage<number>(page, `document.querySelectorAll(".sg-fz-rh .sg-rh").length`)).toBe(1);
+    // Erga's find key opens the sheet's own find, which looks in every cell, not only in those in view.
+    await goTo("A2");
+    await page.keyboard.press("ControlOrMeta+f");
+    await expect
+      .poll(() => inPage<string>(page, `document.querySelector(".sg-panel").dataset.kind + " " + document.activeElement.className`))
+      .toBe("find sg-q-text");
+    await page.keyboard.press("Escape");
   });
 
   test("a new load as a reader shows the same results from the file; the sheet is read only: a key changes nothing, and a notice says how to edit", async ({
@@ -166,10 +177,12 @@ journey("the Spreadsheet template: a grid with formulas", () => {
     expect([pdf.status, pdf.contentType, pdf.header, pdf.eof]).toEqual([200, "application/pdf", "%PDF-", true]);
     expect(pdf.pages).toBeGreaterThanOrEqual(1);
     expect(pdf.box![0]).toBeGreaterThan(pdf.box![1]);
-    const printed = await inPage<{ text: string; rows: number }>(
+    const printed = await inPage<{ text: string; rows: number; head: number }>(
       page,
-      `(() => { dispatchEvent(new Event("beforeprint")); const r = { text: document.querySelector(".sg-print").textContent, rows: document.querySelectorAll(".sg-print tr").length }; dispatchEvent(new Event("afterprint")); return r; })()`
+      `(() => { dispatchEvent(new Event("beforeprint")); const r = { text: document.querySelector(".sg-print").textContent, rows: document.querySelectorAll(".sg-print tr").length, head: document.querySelectorAll(".sg-print thead tr").length }; dispatchEvent(new Event("afterprint")); return r; })()`
     );
+    // (The frozen row is the printed table's head: paper has it on each page.)
+    expect(printed.head).toBe(1);
     expect(printed.text).toContain("108.8");
     expect(printed.text).toContain("20");
     expect(printed.rows).toBe(6);
@@ -340,6 +353,95 @@ journey("the Spreadsheet template served as it is, on a plain server", () => {
     await expect.poll(g2).toBe("$1,200.0");
     await page.keyboard.press("ControlOrMeta+z");
     await expect.poll(g2).toBe("");
+    // A table. The header's arrow sorts the rows under it whole, a formula with its row, in one step for undo.
+    const left = () => page.evaluate(() => ["A2", "D2"].map((r) => (window as any).sheet.text("Sheet2!" + r)));
+    const arrow = async () => {
+      await page.hover(".sg-c.sg-head");
+      await pressOn(page, '.sg-arrow[data-c="0"]');
+    };
+    await arrow();
+    await pressOn(page, ".sg-p-az");
+    await expect.poll(left).toEqual(["Food", "$37.50"]);
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect.poll(left).toEqual(["Rent", "$0.00"]);
+    // The arrow filters the rows for this person: the address keeps the filter, the page's table keeps every row,
+    // the foot counts the rows that show, and the arrow keys step over a hidden row. "Clear" shows all again.
+    const heads = () =>
+      page.evaluate(() =>
+        [...document.querySelectorAll(".sg-rh")]
+          .map((e) => +e.textContent!)
+          .sort((a, b) => a - b)
+          .slice(0, 4)
+      );
+    await arrow();
+    await page.locator(".sg-p-list label", { hasText: "Food" }).click();
+    await pressOn(page, ".sg-p-done");
+    await goTo("A2");
+    await page.keyboard.press("ArrowDown");
+    await expect
+      .poll(async () => [
+        await heads(),
+        ...(await page.evaluate(() => [document.querySelector(".sg-fnote")!.textContent, location.hash])),
+        await sheet2().then((text) => text.includes("Food")),
+      ])
+      .toEqual([[1, 2, 4, 5], "3 of 4 rowsClear", "#Sheet2!A4;A!=Food", true]);
+    // Delete on a selection over the hidden row leaves that row's cell, and a fill over it is refused: nothing
+    // changes out of sight.
+    const names = () => typed("Sheet2!A2", "Sheet2!A3", "Sheet2!A4");
+    await page.keyboard.press("Shift+ArrowUp");
+    await page.keyboard.press("Delete");
+    await expect.poll(names).toEqual(["", "Food", ""]);
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect.poll(names).toEqual(["Rent", "Food", "Travel"]);
+    await page.keyboard.press("ControlOrMeta+d");
+    await expect
+      .poll(() => page.evaluate(() => document.querySelector(".sg-toast:not([hidden])")?.textContent))
+      .toBe("The filter hides rows here: clear it to change them.");
+    expect(await names()).toEqual(["Rent", "Food", "Travel"]);
+    await pressOn(page, ".sg-fnote button");
+    await expect.poll(heads).toEqual([1, 2, 3, 4]);
+    // A link carries a filter: the address's one hides its rows.
+    await page.goto(`${url}#Sheet2!A2;A!=Rent,Food`);
+    await expect.poll(heads).toEqual([1, 4, 5, 6]);
+    await pressOn(page, ".sg-fnote button");
+    // A row's menu keeps the rows down to it in place: the table has that, the row shows wherever the grid scrolls,
+    // and undo takes it off.
+    const frozen = () =>
+      page.evaluate(() => [
+        (document.querySelectorAll("table.sheet")[1] as HTMLElement).dataset.freeze ?? null,
+        [...document.querySelectorAll(".sg-fz-r .sg-c")].map((c) => c.textContent).join(" "),
+      ]);
+    await page.locator(".sg-rh", { hasText: /^1$/ }).click({ button: "right" });
+    await item("Freeze up to row 1");
+    await goTo("A200");
+    await expect.poll(frozen).toEqual(["1 0", "Item Planned Actual Left"]);
+    expect(await page.evaluate(() => document.querySelector(".sg-fz-r .sg-c")!.getBoundingClientRect().top)).toBeLessThan(120);
+    // A column's menu does the same for the columns: the corner's cell is in a layer of its own.
+    await page.locator(".sg-ch", { hasText: /^A$/ }).click({ button: "right" });
+    await item("Freeze up to column A");
+    await expect
+      .poll(async () => [(await frozen())[0], await page.evaluate(() => document.querySelector(".sg-fz-x .sg-c")?.textContent)])
+      .toEqual(["1 1", "Item"]);
+    await page.keyboard.press("ControlOrMeta+z");
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect.poll(frozen).toEqual([null, ""]);
+    // Find counts the cells with a text in every sheet; "Replace all" says how many it changes, and is one step.
+    await page.keyboard.press("ControlOrMeta+f");
+    await page.keyboard.type("tra");
+    await page.keyboard.press("Enter");
+    await pressOn(page, ".sg-q-with");
+    await page.keyboard.type("Trips");
+    expect(
+      await page.evaluate(() => [
+        document.querySelector<HTMLInputElement>(".sg-name")!.value,
+        ...[".sg-q-count", ".sg-q-all"].map((c) => document.querySelector(c)!.textContent),
+      ])
+    ).toEqual(["A4", "1 of 1", "Replace all 1"]);
+    await pressOn(page, ".sg-q-all");
+    await expect.poll(() => typed("Sheet2!A4")).toEqual(["Tripsvel"]);
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect.poll(() => typed("Sheet2!A4")).toEqual(["Travel"]);
     // Money and a plain number have no sum together: the foot counts them.
     await enter("F2", "5");
     await goTo("D2");

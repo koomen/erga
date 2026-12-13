@@ -323,6 +323,14 @@ export function mountPageFind(win: Window, tell: (m: unknown) => void, shellOrig
     (e) => {
       if (e.isComposing) return;
       if (isFindKey(e, isMac)) {
+        // A page that finds in its own data gets the key (window.ergaFind: a spreadsheet draws only the cells in view).
+        const own = (win as Window & { ergaFind?: unknown }).ergaFind;
+        if (typeof own == "function") {
+          e.preventDefault();
+          e.stopPropagation();
+          own();
+          return;
+        }
         const sel = frameSelection(win);
         if (!open || sel) {
           e.preventDefault();

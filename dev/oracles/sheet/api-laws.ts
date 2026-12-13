@@ -1,7 +1,9 @@
 // The spreadsheet's page API (templates/spreadsheet/api.js) against a small model of a book (sheet-helpers.ts).
 //
 //   - sheet.api-edits: one person's edits, one after the other, leave the page with the cells, formulas, widths and
-//     sheets that the model has: cells move with their rows and columns, and each formula's reference follows.
+//     sheets that the model has: cells move with their rows and columns, and each formula's reference follows. The
+//     rows and columns that stay in place (freeze) follow the lines among them; sorted rows move whole, and their
+//     formulas' references as a copy's do.
 //   - sheet.api-two-people: two people's edits of the same moment (one types cells; the other types other cells, or
 //     puts in or takes out rows or columns, or gives cells or columns a format) merge to the same page whichever comes first: the one that the model has
 //     after the one edit and then the other. What was typed into a line that the other took out goes with it.
@@ -31,13 +33,14 @@ import {
   sheetOf,
   shownModel,
   shownOf,
+  sortRows,
   valueOf,
 } from "./sheet-helpers.ts";
 
 const int = (minimum: number, maximum: number) => Schema.Int.check(Schema.isBetween({ minimum, maximum }));
 const CellSchema = Schema.Struct({ r: int(0, 7), c: int(0, 5), pick: int(0, PICKS - 1), fr: int(0, 7), fc: int(0, 5), look: int(0, 5) });
 const OpSchema = Schema.Struct({
-  kind: Schema.Literals(["set", "set", "set", "rows", "cols", "width", "format", "add", "del", "rename", "tidy"]),
+  kind: Schema.Literals(["set", "set", "set", "rows", "cols", "width", "format", "freeze", "sort", "add", "del", "rename", "tidy"]),
   sheet: int(0, 3),
   cells: Schema.Array(CellSchema).check(Schema.isMinLength(1), Schema.isMaxLength(3)),
   at: int(0, 8),
@@ -49,6 +52,18 @@ type Op = typeof OpSchema.Type;
 const LOOKS = [undefined, undefined, undefined, undefined, "font-weight: bold", ""] as const;
 /** The formats of a history: `px` picks one ("": the format goes). */
 const FORMATS = ["0.00", "$#,##0.00", "0%", "mmm d", "general", ""] as const;
+
+/** The orders of a sort of two rows, and of three: `px` picks one. */
+const ORDERS = [
+  [[1, 0]],
+  [
+    [2, 0, 1],
+    [1, 2, 0],
+    [0, 2, 1],
+    [2, 1, 0],
+    [1, 0, 2],
+  ],
+];
 
 /** One step of a history, on the model and as the page's edit. Null: the page refuses it (a spreadsheet keeps one sheet). */
 function step(m: Model, op: Op, count: { n: number }): Edit | null {
@@ -92,6 +107,19 @@ function step(m: Model, op: Op, count: { n: number }): Edit | null {
       "set_format",
       op.at % 2 ? { sheet: s.name, formats: { [range]: format || null } } : { sheet: s.name, range, format: format || null },
     ];
+  }
+  if (op.kind == "freeze") {
+    // Rows and columns, or (out) the rows alone: the columns stay as they are.
+    const rows = op.at % 4,
+      columns = op.n - 1;
+    s.freeze = [rows, op.out ? s.freeze[1] : columns];
+    return ["set_freeze", op.out ? { sheet: s.name, rows } : { sheet: s.name, rows, columns }];
+  }
+  if (op.kind == "sort") {
+    const orders = ORDERS[op.n - 1],
+      order = orders[op.px % orders.length].map((i) => op.at + 1 + i);
+    sortRows(s, op.at, order);
+    return ["sort_rows", { sheet: s.name, row: op.at + 1, order }];
   }
   if (op.kind == "add") {
     const name = `S${++count.n}`,
@@ -138,7 +166,7 @@ defineOracle<History, History, Shown>({
   law: {
     id: "edits-follow-the-model",
     statement:
-      "After one person's edits of a spreadsheet, one after the other (cells, rows, columns, widths, formats, sheets, tidy), the page has the cells, the widths, the formats and the sheets that a small model has: cells move with their rows and columns, a formula's reference follows them, and one whose cells all went is #REF!.",
+      "After one person's edits of a spreadsheet, one after the other (cells, rows, columns, widths, formats, freeze, sort, sheets, tidy), the page has the cells, the widths, the formats, the frozen lines and the sheets that a small model has: cells move with their rows and columns, a formula's reference follows them, and one whose cells all went is #REF!; the frozen lines count the lines that come and go among them; sorted rows move whole, with their looks, and a formula's reference moves with it as a copy's does.",
     authority: "templates/spreadsheet/api.js",
   },
   arbitrary: Arbitrary.schema(HistorySchema),
@@ -181,6 +209,49 @@ defineOracle<History, History, Shown>({
         },
       },
       {
+        // (Frozen lines count the lines that come and go among them; the rows alone leave the columns.)
+        name: "frozen-lines-with-rows-and-columns-in-and-out",
+        history: {
+          ops: [
+            ...START,
+            op("freeze", { at: 2, n: 2 }),
+            op("rows", { at: 0 }),
+            op("rows", { at: 1, n: 2, out: true }),
+            op("cols", { at: 1 }),
+            op("freeze", { at: 3, out: true }),
+          ],
+        },
+      },
+      {
+        // (No frozen line is no attribute; a frozen column that goes is one fewer.)
+        name: "frozen-lines-taken-off",
+        history: {
+          ops: [
+            ...START,
+            op("freeze", { at: 1, n: 2 }),
+            op("cols", { at: 0, out: true }),
+            op("freeze", { at: 0, out: true }),
+            op("set", { cells: [cell(0, 0, 2)] }),
+          ],
+        },
+      },
+      {
+        // (A formula goes with its row, and reads as far from itself as before; one held by $ reads the same cell;
+        // one that would read over the sheet's top is #REF!. A look goes with its cell.)
+        name: "rows-sorted-with-their-formulas-and-looks",
+        history: {
+          ops: [
+            ...START,
+            op("set", { cells: [cell(1, 3, 7, 0, 0), cell(2, 4, 9, 0, 0), cell(2, 0, 3, 0, 0, 4)] }),
+            op("format", { cells: [cell(2, 0, 0)], at: 0, n: 1, px: 1 }),
+            op("sort", { at: 0, n: 2, px: 0 }),
+            op("sort", { at: 3, n: 1 }),
+            op("sort", { at: 1, n: 2, px: 3 }),
+            op("sort", { at: 7, n: 2, px: 1 }),
+          ],
+        },
+      },
+      {
         name: "a-width-for-columns-and-back",
         history: { ops: [op("width", { at: 1, px: 90, out: true }), op("width", { at: 1, px: 0 }), op("width", { at: 3, px: 44 })] },
       },
@@ -218,16 +289,25 @@ const PairSchema = Schema.Struct({
   other: OpSchema,
 });
 type Pair = typeof PairSchema.Type;
-/** The second person's edit: other cells than the first person's, or rows, columns, a width or a format of the same sheet. */
+/** The second person's edit: other cells than the first person's, or rows, columns, a width, a format or the freeze of the same sheet. */
 function otherOf(h: Pair): Op {
-  const kind = ["set", "rows", "cols", "width", "format"].includes(h.other.kind) ? h.other.kind : "rows";
+  const kind = ["set", "rows", "cols", "width", "format", "freeze", "sort"].includes(h.other.kind) ? h.other.kind : "rows";
   const mine = new Set(h.typed.map((x) => `${x.r},${x.c}`));
   const cells = kind == "format" ? h.other.cells : h.other.cells.filter((x) => !mine.has(`${x.r},${x.c}`));
   return { ...h.other, kind: kind == "set" && !cells.length ? "rows" : kind, cells, sheet: 0 };
 }
 
-/** The first person's cells. Beside a format they are texts with no look (the law's second limit). */
-const typedOf = (h: Pair) => (otherOf(h).kind == "format" ? h.typed.map((x) => ({ ...x, look: 0 })) : h.typed);
+/**
+ * The first person's cells. Beside a format they are texts with no look (the law's second limit); beside a sort they
+ * are in other rows than the sorted ones (its third).
+ */
+function typedOf(h: Pair) {
+  const o = otherOf(h);
+  if (o.kind == "format") return h.typed.map((x) => ({ ...x, look: 0 }));
+  if (o.kind != "sort") return h.typed;
+  const out = (r: number) => (r < o.at || r > o.at + o.n ? r : o.at ? (r - o.at) % o.at : r + o.n + 1);
+  return h.typed.map((x) => ({ ...x, r: out(x.r) }));
+}
 
 defineOracle<Pair, Pair, Shown>({
   id: "sheet.api-two-people",
@@ -235,11 +315,12 @@ defineOracle<Pair, Pair, Shown>({
   law: {
     id: "two-people-merge-to-the-model",
     statement:
-      "Two people's edits of a spreadsheet at the same moment, one who types cells and one who types other cells, puts in or takes out rows or columns, or gives cells (also the typed ones) or columns a format, merge to the same page whichever comes first, and after the grid's tidy it is the page of the one edit and then the other: each typed cell is in its row and column, a typed formula's reference follows the other's rows and columns, and what was typed into a line that the other took out goes with the line.",
+      "Two people's edits of a spreadsheet at the same moment, one who types cells and one who types other cells, puts in or takes out rows or columns, gives cells (also the typed ones) or columns a format, freezes rows or columns, or sorts other rows, merge to the same page whichever comes first, and after the grid's tidy it is the page of the one edit and then the other: each typed cell is in its row and column, a typed formula's reference follows the other's rows and columns, and what was typed into a line that the other took out goes with the line.",
     authority: "templates/spreadsheet/api.js",
     limits: [
       "Both people's cells are inside the sheet's padding (its first rows and columns).",
       "One person writes a cell's text and its look in one edit (a paste with a style) and the other gives that cell a look at the same moment: the first writes the cell's tag again, and the other's attribute lands in the cell's text. The law has a typed text beside a format, not a text with a look.",
+      "One person sorts rows and the other types into one of those rows at the same moment: the page has no move, so the typed text stays in the cell's place and the row that the sort put there takes it. The law has the typed cells in other rows.",
     ],
   },
   arbitrary: Arbitrary.schema(PairSchema),
@@ -266,6 +347,14 @@ defineOracle<Pair, Pair, Shown>({
           typed: [cell(1, 1, 1), cell(2, 2, 2, 0, 0, 4)],
           other: op("format", { cells: [cell(1, 1, 0)], at: 1, n: 2, px: 1 }),
         },
+      },
+      {
+        name: "rows-frozen-while-the-other-types-in-them",
+        history: { start: START, typed: [cell(0, 1, 2), cell(1, 0, 7, 4, 2)], other: op("freeze", { at: 2, n: 2 }) },
+      },
+      {
+        name: "rows-sorted-while-the-other-types-beside-them",
+        history: { start: START, typed: [cell(1, 0, 1), cell(6, 1, 7, 1, 1)], other: op("sort", { at: 0, n: 2, px: 0 }) },
       },
       {
         name: "each-in-a-cell-of-their-own",
