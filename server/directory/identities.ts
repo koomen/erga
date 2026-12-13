@@ -13,11 +13,11 @@
 // A username is the account's name in its addresses (/<username>/<id>): free
 // to choose on the first sign-in, valid for an address, and not a name in use
 // (an account, a bootstrap admin, a document's owner, a share, an old
-// address) nor one the app's routes use, nor one that starts "test-" (the test people's, once). The accounts from
-// before identities keep their GitHub login as their username.
+// address) nor one that reads as a reserved name (shared/reserved-names.ts: the app's routes, Erga's own names, the
+// agents'). The accounts from before identities keep their GitHub login as their username.
 
 import type { Sql, Statement } from "./model.ts";
-import { RESERVED } from "./model.ts";
+import { reservedProblem } from "../../shared/reserved-names.ts";
 import { providerLabel } from "../../shared/sign-in.ts";
 import { NotAllowed, type UserRole, type Users } from "./users.ts";
 
@@ -75,29 +75,6 @@ export function vouchedEmails(v: Pick<Vouched, "emails">): string[] {
 }
 
 export const USERNAME = /^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/;
-/** Names no account may take, besides the app's addresses (RESERVED): people would read them as Erga's. */
-const NOT_A_USERNAME = new Set([
-  "anyone",
-  "admins",
-  "erga",
-  "root",
-  "system",
-  "support",
-  "security",
-  "staff",
-  "www",
-  "mail",
-  "ops",
-  "git",
-  "deploy",
-  "install",
-  "me",
-  "you",
-  "everyone",
-  "null",
-  "undefined",
-]);
-
 /** A text as a username's characters: lowercase letters and digits, with one dash for each run of anything else. */
 const valid = (from: string) =>
   from
@@ -317,11 +294,13 @@ export class Identities {
   async usernameProblem(raw: string): Promise<string | null> {
     const name = raw.trim().toLowerCase();
     if (!name) return "Choose a username.";
+    // First: a name that reads as a reserved one ("admin.", "аdmin") is told so, not which characters a username has.
+    const reserved = reservedProblem(name);
+    if (reserved) return reserved;
     if (name.length > 39) return "A username is at most 39 characters.";
     if (!USERNAME.test(name))
       return "A username has only lowercase letters, digits and dashes, and starts and ends with a letter or a digit.";
     if (name.includes("--")) return "A username has no two dashes together.";
-    if (RESERVED.has(name) || NOT_A_USERNAME.has(name)) return `"${name}" is reserved: choose another.`;
     if (await this.inUse(name)) return `"${name}" is taken: choose another.`;
     return null;
   }

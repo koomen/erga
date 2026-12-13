@@ -27,6 +27,7 @@ import { ROLE_LABEL, USER_ROLES, type UserRole } from "../../contracts/tools/ind
 import { changeLogEntry } from "../../shared/attribution.ts";
 import type { Sql, Statement } from "./model.ts";
 import { safeAvatar } from "../../shared/avatars.ts";
+import { RESERVED_NAMES, reservedAs, reservedProblem } from "../../shared/reserved-names.ts";
 
 export { ROLE_LABEL, USER_ROLES, type UserRole };
 /** A role as given, checked; a NotAllowed says what's wrong. */
@@ -282,7 +283,9 @@ export class Users {
     let user = await this.get(login);
     const now = Date.now();
     if (!user && !opts.create) user = await this.get(login, { fresh: true });
-    if (!user && !opts.create) return null;
+    // No new row is made under a reserved name (shared/reserved-names.ts): local development's ?user=agent signs in
+    // nobody. (A bootstrap admin is a user already, above: dev/start.ts refuses a reserved DEV_LOGIN.)
+    if (!user && (!opts.create || reservedAs(login))) return null;
     if (user && !(await this.gate(user))) {
       user = await this.get(login, { fresh: true });
       if (!user || !(await this.gate(user, { fresh: true }))) return null;
@@ -330,22 +333,34 @@ export class Users {
   /** Each login's picture, for a list of people (a share list): those with one; anyone ("*") has none. */
   async avatars(logins: string[]): Promise<Record<string, string>> {
     const wanted = [...new Set(logins.map((l) => l.toLowerCase()).filter((l) => l != "*"))];
-    // D1 binds at most 100 values to a statement.
-    const rows: { login: string; avatar: string | null }[] = [];
-    for (let i = 0; i < wanted.length; i += 90) {
-      const some = wanted.slice(i, i + 90);
-      rows.push(
-        ...(await this.sql.all<{ login: string; avatar: string | null }>(
-          `SELECT login, avatar FROM users WHERE login IN (${some.map((_, j) => `?${j + 1}`).join(", ")}) AND avatar IS NOT NULL`,
-          ...some
-        ))
-      );
-    }
+    const rows = await this.among<{ login: string; avatar: string | null }>(
+      (logins) => `SELECT login, avatar FROM users WHERE login IN (${logins}) AND avatar IS NOT NULL`,
+      wanted
+    );
     return Object.fromEntries(rows.flatMap((r) => (safeAvatar(r.avatar) ? [[r.login, safeAvatar(r.avatar)!]] : [])));
   }
 
   forget(login: string): void {
     this.known.delete(login.toLowerCase());
+  }
+
+  /** The rows of a statement about these logins (`sql` gets their places). D1 binds at most 100 values to a statement. */
+  private async among<T>(sql: (logins: string) => string, logins: readonly string[]): Promise<T[]> {
+    const rows: T[] = [];
+    for (let i = 0; i < logins.length; i += 90) {
+      const some = logins.slice(i, i + 90);
+      rows.push(...(await this.sql.all<T>(sql(some.map((_, j) => `?${j + 1}`).join(", ")), ...some)));
+    }
+    return rows;
+  }
+
+  /**
+   * The accounts that hold a reserved name (shared/reserved-names.ts), from before it was one, for the health check
+   * (server/health.ts). By the names themselves, not all that read as one: it runs each minute.
+   */
+  async reserved(): Promise<string[]> {
+    const held = await this.among<{ login: string }>((logins) => `SELECT login FROM users WHERE login IN (${logins})`, RESERVED_NAMES);
+    return held.map((r) => r.login).sort();
   }
 
   // ------------------------------------------------------------ admin only
@@ -372,6 +387,9 @@ export class Users {
       throw new NotAllowed({ message: `${login} is the dev server's own admin (DEV_LOGIN): they stay one.` });
     const had = await this.get(login),
       at = Date.now();
+    // A new account never gets a reserved name; one that holds it from before keeps its row, and its role may change.
+    const reserved = had ? null : reservedProblem(login);
+    if (reserved) throw new NotAllowed({ message: reserved });
     await this.sql.batch([
       [
         `INSERT INTO users (login, name, role, access, created, added_by, added_via) VALUES (?1, ?2, ?3, ?7, ?4, ?5, ?6)

@@ -56,7 +56,7 @@ async function checkIdentitiesBoundaries(failures: string[]): Promise<void> {
   // Missing find
   check(failures, (await ids.find("github", "missing")) === null, "identities.find missing -> null");
 
-  // createAccount: validation errors (empty, >39, invalid chars, --, RESERVED, NOT_A_USERNAME, bootstrap admin inUse)
+  // createAccount: validation errors (empty, >39, invalid chars, --, a reserved name, bootstrap admin inUse)
   const hasProb = (p: string | null) => typeof p === "string" && p.length > 0;
   check(failures, hasProb(await ids.usernameProblem("   ")), "usernameProblem empty");
   check(failures, hasProb(await ids.usernameProblem("a".repeat(40))), "usernameProblem >39");
@@ -69,16 +69,16 @@ async function checkIdentitiesBoundaries(failures: string[]): Promise<void> {
     "usernameProblem leading/trailing dash"
   );
   check(failures, hasProb(await ids.usernameProblem("a--b")), "usernameProblem double dash");
-  check(
-    failures,
-    hasProb(await ids.usernameProblem("admin")) && hasProb(await ids.usernameProblem("root")),
-    "usernameProblem reserved/not-a-username"
-  );
-  check(
-    failures,
-    hasProb(await ids.usernameProblem("anyone")) && hasProb(await ids.usernameProblem("erga")),
-    "usernameProblem NOT_A_USERNAME"
-  );
+  // A reserved name (shared/reserved-names.ts) makes no account, in any case; suggest steps past it.
+  let threwReserved = "";
+  try {
+    await ids.createAccount("Agent", { provider: "github", subject: "gh-agent", handle: "agent", name: null, emails: [] });
+  } catch (e) {
+    threwReserved = e instanceof NotAllowed ? e.message : "";
+  }
+  check(failures, threwReserved === '"agent" is reserved: choose another.', `createAccount reserved: ${threwReserved}`);
+  check(failures, (await ids.find("github", "gh-agent")) === null && !(await ids.inUse("agent")), "createAccount reserved writes nothing");
+  check(failures, (await ids.suggest({ handle: "agent", name: null })) === "agent2", "suggest steps past a reserved name");
   check(failures, (await ids.inUse("ROOT")) === true, "inUse bootstrap admin");
   check(failures, (await ids.inUse("freeuser")) === false, "inUse unused name");
 

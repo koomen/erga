@@ -106,7 +106,7 @@ defineOracle<AccountHistory, AccountHistory, { steps: unknown[]; probeInUse: boo
   law: {
     id: "DATA.USERS_PEOPLE_IDENTITIES",
     statement:
-      "Users keeps at least one admin (setRole refuses the last one, and nothing removes a user) and logs claim() iff promoted; People isolates keeps rows (login IS NOT NULL) from get/setRole/remove/list/hasAdmin; Identities.inUse is case-insensitive and link/used invalidate Users.known avatar cache.",
+      "Users keeps at least one admin (setRole refuses the last one, and nothing removes a user) and logs claim() iff promoted; Users makes no account under a name that reads as a reserved one (shared/reserved-names.ts), and one from before stays; People isolates keeps rows (login IS NOT NULL) from get/setRole/remove/list/hasAdmin; Identities.inUse is case-insensitive and link/used invalidate Users.known avatar cache.",
     authority: "server/directory/users.ts, people.ts & identities.ts",
   },
   arbitrary: Arbitrary.schema(AccountHistorySchema),
