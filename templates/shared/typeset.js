@@ -242,7 +242,7 @@ async function mount(host) {
     }
     if (picture.svg) layout = (engine.place ?? place)(measure, master, picture, job, titleOf(), layout) || layout;
     lastMs = performance.now() - t0;
-    problems.heard(res, res.paged && engine.check ? () => engine.check(j.src) : null);
+    problems.heard(res, res.paged && engine.check ? () => engine.check(j.src) : null, j.src);
     draw();
     if (res.svg) keepInView();
     void pump();
@@ -715,7 +715,12 @@ async function mount(host) {
   };
   function news() {
     const said = problems.say((mode() == "line" && wrong.get(shown.open)) || [], !!layout, root.classList.contains("kbon"));
-    const item = toast
+    // (Someone who reads has no source in the paper's place: the paper says what it waits for, until they ask for it.)
+    const stuck = status == "failed" || (done && !busy);
+    paper.dataset.state = stuck
+      ? "This paper is not typeset."
+      : `Typesetting the paper…${progress < 1 ? ` ${Math.round(progress * 100)}%` : ""}`;
+    let item = toast
       ? toast
       : status == "failed"
         ? { text: failure, bad: true, acts: [["Try again", () => location.reload()]] }
@@ -736,9 +741,11 @@ async function mount(host) {
                 ],
               }
             : said ||
-              (status == "loading" && !paper.classList.contains("wait")
+              (status == "loading" && st.editing && !paper.classList.contains("wait")
                 ? { text: `Loading ${engine?.name || "the engine"}… ${Math.round(progress * 100)}%` }
                 : null);
+    if (item && item != toast && stuck && !layout && !st.editing && st.src && !root.classList.contains("raw"))
+      item = { ...item, acts: [...(item.acts || []), ["Show source", () => root.classList.add("raw")]] };
     const key = item ? `${item.text}|${(item.acts || []).map((a) => a[0])}` : "";
     if (key != newsKey) {
       newsKey = key;
@@ -1041,7 +1048,7 @@ async function mount(host) {
   root.classList.toggle("wide", host.clientWidth >= 700);
   sizes.observe(host);
   root.hidden = false;
-  // (Only if the engine takes a while does the page show its source's text plainly.)
+  // (Only if the engine takes a while does the paper's place show a thing: the source's text, to edit, or what it waits for.)
   setTimeout(() => {
     paper.classList.remove("wait");
     news();

@@ -311,8 +311,19 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     await expect
       .poll(card)
       .toEqual([["Unknown variable: foo", "Editor · main.typ, line 36. The page shows the last version that worked."]]);
-    // The agent's fix: the card goes, and the marks. (It reads first: its file changes the text that it saw, and a
-    // person's keys since then stay.)
+    // "Fix with agent" takes the alert off the card, to the agent (whose panel opens: ⌘J closes it). The agent's
+    // work leaves the error as it was, in its line: the card has it again. (An agent reads first: its file changes
+    // the text that it saw, and a person's keys since then stay.)
+    await page.click('#alerts .alert [data-action="fix"]');
+    await expect.poll(card).toEqual([]);
+    await page.keyboard.press("ControlOrMeta+j");
+    expect((await runTool(s.root, "read", { document: id, path: "main.typ" })).ok).toBe(true);
+    const left = broken.replace(/#figure.*/, "#foo").replace("Odd", "Even");
+    expect((await runTool(s.root, "write", { document: id, path: "main.typ", content: left })).ok).toBe(true);
+    await expect
+      .poll(card)
+      .toEqual([["Unknown variable: foo", "Editor · main.typ, line 36. The page shows the last version that worked."]]);
+    // The agent's fix: the card goes, and the marks.
     expect((await runTool(s.root, "read", { document: id, path: "main.typ" })).ok).toBe(true);
     expect((await runTool(s.root, "write", { document: id, path: "main.typ", content: short })).ok).toBe(true);
     await expect.poll(async () => [await card(), await marks()]).toEqual([[], []]);
@@ -529,10 +540,41 @@ journey("the Typst template served as it is, on a plain server", () => {
       page.evaluate(
         `(() => { const r = document.querySelector("[data-typeset]")?.shadowRoot; return r ? (${expr}) : null; })()`
       ) as Promise<T>;
+    // The engine is slow to come, and then a file of it is not there; with the engine, the source does not compile.
+    // Someone who reads never has the source in the paper's place: the paper says that it is being typeset (no line
+    // over the bar says it too), then that it is not, with the reason and the way to its source.
+    let come!: () => void,
+      there = false,
+      wrong = true;
+    const slow = new Promise<void>((done) => (come = done));
+    await page.route(/renderer\.wasm$/, async (r) => {
+      await slow;
+      return there ? r.fallback() : r.fulfill({ status: 404, body: "" });
+    });
+    await page.route(/typst\/main\.typ$/, (r) => (wrong ? r.fulfill({ body: "= Notes\n\nThe sum is #total.\n" }) : r.fallback()));
     await page.goto(`${SITE}typst/index.html`);
+    const shows = () =>
+      paper<[string, boolean, string | null]>(
+        `[getComputedStyle(r.querySelector(".paper"), "::before").content, [...r.querySelectorAll(".plainb")].some((e) => e.getClientRects().length > 0), r.querySelector(".news.say").hidden ? null : r.querySelector(".news.say").textContent]`
+      );
+    const NOT = '"This paper is not typeset."';
+    await expect.poll(shows).toEqual([expect.stringMatching(/^"Typesetting the paper…/), false, null]);
+    come();
+    await expect.poll(shows).toEqual([NOT, false, "Typst did not load (renderer.wasm: 404). Try again Show source"]);
+    // Try again, and the engine's file is there.
+    there = true;
+    await page.locator("[data-typeset] .news.say .act").first().click();
+    await expect.poll(shows).toEqual([NOT, false, "Line 3: Unknown variable: total. Show source"]);
+    await page.locator("[data-typeset] .news.say .act").click();
+    expect(await shows()).toEqual(["none", true, "Line 3: Unknown variable: total."]);
+    // The paper's own file, which compiles: the paper is typeset.
+    wrong = false;
+    await page.reload();
     await expect
       .poll(() => paper<boolean>(`!!r.querySelector(".master svg") && !r.querySelector(".paper.plain")`), { timeout: 20_000 })
       .toBe(true);
+    // (The file that was not there, and the error that the page said on purpose, are not the test's.)
+    tab.errors.splice(0, tab.errors.length, ...tab.errors.filter((e) => !/status of 404|main\.typ:3: /.test(e)));
     expect(await paper<string>(`r.querySelector(".bar").textContent`)).toBe("EditPDF");
     await page.locator("[data-typeset] .erga-btn").first().click();
     await page.locator("[data-typeset] .blk").nth(1).click();

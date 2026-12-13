@@ -54,10 +54,13 @@
 
 /* The typeset page: one picture from the engine. A reader has it whole, with its text to select and its links. In
    the editor it shows block by block (each block a part of the same picture), so that a block's source can open
-   under it. Before the engine has come, and when it cannot come, the page shows its source's text plainly. */
+   under it. Before the engine has come, and when it cannot come, the editor shows the source's text plainly. Someone
+   who reads never has the source for the paper: the paper says what it waits for (typeset.js: data-state), until
+   they ask for the source (.raw). */
 .master svg { display: block; width: 100%; height: auto; fill: none; overflow: visible; }
 .editing .master, .paper.plain .master { position: absolute; width: 0; height: 0; overflow: hidden; visibility: hidden; }
-.ts:not(.editing) .paper:not(.plain) .blocks { display: none; }
+.ts:not(.editing) .paper:not(.plain) .blocks, .ts:not(.editing, .raw) .paper.plain .blocks { display: none; }
+.ts:not(.editing, .raw) .paper.plain:not(.wait)::before { content: attr(data-state); display: block; padding: 22vh 0; text-align: center; color: var(--ts-soft); font-size: 15px; }
 .master .typst-text { pointer-events: bounding-box; }
 /* The picture's text, to select, to copy and to find: it lies over the letters, and only its selection shows. (The
    rules name no place: some browsers style a piece's copy of a part by where the copy is. And the text is in the
@@ -144,6 +147,8 @@
 .framed.tall .keys { --gap: 8px; --up: 64px; padding-bottom: 0; }
 .framed.tall .keys .erga-keys { border: 0.5px solid var(--erga-glass-border); border-radius: 12px; box-shadow: var(--erga-glass-shadow); }
 .framed.tall.kbon .dock { --up: 122px; }
+/* (And the news is between the bottom corners, clear of that button.) */
+.framed.tall .news { max-width: calc(100vw - 120px); }
 /* (Room under the last block, so that its lines can come up over that row.) */
 .framed.tall.kbon .tail { height: 190px; }
 
@@ -155,7 +160,7 @@
   .pagep { display: block !important; opacity: 1 !important; overflow: visible !important; }
   .scroll { position: static !important; width: auto !important; padding: 0 !important; overflow: visible !important; }
   .paper:not(.plain) .master { position: static !important; width: auto !important; height: auto !important; overflow: visible !important; visibility: visible !important; }
-  .paper.plain .blocks { display: block !important; }
+  .editing .paper.plain .blocks, .raw .paper.plain .blocks { display: block !important; }
   .ts.dark .master [fill="#dcdce2"] { fill: #1c1c1f; }
   .ts.dark .master [stroke="#dcdce2"] { stroke: #1c1c1f; }
 }

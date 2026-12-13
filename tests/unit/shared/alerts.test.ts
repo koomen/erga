@@ -164,7 +164,13 @@ test("a button acts on its own alert; Fix with agent takes only its alert off; F
   expect(run(s, { t: "act", key: "d", action: FIX }).effects).toEqual([[]]);
   const all = run(s, { t: "fix-all" });
   expect(keys(all.state)).toEqual(["d"]);
-  expect(all.effects[0][0]).toMatchObject({ t: "fix", alerts: [{ key: "b" }, { key: "a" }] });
+  // (Each one's source hears that it went to the agent.)
+  expect(all.effects[0]).toMatchObject([
+    { t: "fix", alerts: [{ key: "b" }, { key: "a" }] },
+    { t: "tell", key: "b", action: FIX },
+    { t: "tell", key: "a", action: FIX },
+    DRAW,
+  ]);
 });
 
 test("a page's problem shows one time in a view of the page; the page that loads again says it again unless it was dismissed", () => {

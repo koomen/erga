@@ -11,7 +11,7 @@ import { editorContext } from "./agent-context";
 import { problemShown } from "./page-requests";
 import { $, type Shell } from "./shell";
 
-/** What hears an alert's buttons (and A.DISMISS, as the person closes it). */
+/** What hears an alert's buttons (and A.FIX as it goes to the agent, A.DISMISS as the person closes it). */
 type Hears = (action: string, row?: string) => void;
 
 declare global {

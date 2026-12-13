@@ -11,7 +11,8 @@
 //   Erga        for someone who may edit, the errors are in Erga's own card of problems instead (the message
 //               erga-alert: shared/browser/alerts.ts), with the warnings. The card has the button that asks the agent
 //               to fix them, and the agent reads what it says. While the person is in the block that every error is
-//               in, no card comes; and none while a phone's keys are up, where the news says them.
+//               in, no card comes; and none while a phone's keys are up, where the news says them. An alert that
+//               went to the agent is off the card: it is raised again when the source changes and it is still wrong.
 //               Erga's viewer also hears each error by itself (the message erga-problem, kind "source"), and tells
 //               the document: the agent that saved the file last then reads it with its files.
 //   the console every problem, with its file's address and line: Erga's view of a page for agents reads it there
@@ -54,7 +55,10 @@ export function problemsFor({ name, path, url, editing, show, changed }) {
     raised = new Map(),
     ids = new Map(),
     made = 0,
-    closed = new Set();
+    closed = new Set(),
+    /** The source that the engine answered last (`heard`'s text), and the alerts that went to the agent while it was so. */
+    src,
+    asked = new Set();
   const key = (p) => `${p.file}|${p.message}`;
   const mine = (p) => p.file == name && p.line > 0;
 
@@ -133,10 +137,13 @@ export function problemsFor({ name, path, url, editing, show, changed }) {
       if (!raised.has(id)) {
         tell({ op: "raise", alert: JSON.parse(a.alert) });
         raised.set(id, a);
+        // (On the card again, as any other: no more the agent's alone.)
+        asked.delete(id);
       }
     return raised.size > 0 || (!off && shut);
   }
-  // The card's buttons: an alert's Show, and the card's × (the errors that it had raise no card again).
+  // The card's buttons: an alert's Show, its "Fix with agent" (Erga's viewer took the alert off, and asked the agent),
+  // and the card's × (the errors that it had raise no card again).
   window.addEventListener("message", (e) => {
     const m = e.data,
       p = raised.get(m?.key)?.p;
@@ -144,15 +151,20 @@ export function problemsFor({ name, path, url, editing, show, changed }) {
     if (m.action == "dismiss") {
       closed = new Set(shown.filter((q) => q.bad).map(key));
       raised.clear();
-    } else if (m.action == "show" && editing()) show(p);
+    } else if (m.action == "fix") asked.add(m.key);
+    else if (m.action == "show" && editing()) show(p);
   });
 
   return {
     /**
      * The engine's answer for the newest source: { problems }, with `svg` when it has a picture. `check`: asks for
-     * the problems of the file's PDF, for a paper with page rules of its own; it is asked after the pause.
+     * the problems of the file's PDF, for a paper with page rules of its own; it is asked after the pause. `text`:
+     * that source.
      */
-    heard(res, check) {
+    heard(res, check, text) {
+      // (The source changed: what the agent was asked to fix is said again, if it is still there.)
+      if (text != src) for (const id of asked) raised.delete(id);
+      src = text;
       got = res.problems;
       failed = !res.svg;
       const n = ++run;

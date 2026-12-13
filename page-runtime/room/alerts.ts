@@ -4,7 +4,7 @@
 import { DISMISS, type AlertAct, type AlertMessage, type Row } from "../../shared/browser/alerts";
 
 export type PageAlert = Extract<AlertMessage, { op: "raise" }>["alert"];
-/** What hears an alert's buttons, and DISMISS as the person closes it. */
+/** What hears an alert's buttons, FIX as it goes to the agent, and DISMISS as the person closes it. */
 type Hears = (action: string, row?: string) => void;
 
 /** `shell`: the viewer's origin, the only one that hears and is heard. */

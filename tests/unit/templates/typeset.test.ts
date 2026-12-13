@@ -3,6 +3,7 @@
 // itself, with real keys and the engine: tests/e2e/templates/templates.e2e.ts.
 
 import { afterEach, expect, jest, test } from "bun:test";
+import { FIX } from "../../../shared/browser/alerts";
 
 type Block = { from: number; to: number; item: number; one: boolean; rule: boolean };
 type Handle = { text: string; replace(from: number, to: number, insert: string): void; subscribe(l: (t: string) => void): () => void };
@@ -379,7 +380,33 @@ test("in Erga the errors are in Erga's card, each with its place, its hint and a
     expect(state.sent.splice(0).map((m) => m.type)).toEqual(["erga-problem"]);
     state.editing = true;
     expect(problems.say([], true)).toBeNull();
-    expect(alerts().map((m) => m.op)).toEqual(["raise"]);
+    const back = alerts(),
+      key = back[0].alert.key;
+    expect(back.map((m) => m.op)).toEqual(["raise"]);
+    // "Fix with agent": Erga's viewer took the alert off and asked the agent. While the source stays as it is, the
+    // error is not said again (also when the window's width changes); when the source changes and the error is still
+    // there, the card has it again.
+    problems.heard({ problems: [lost] }, null, "= One");
+    state.act({ type: "erga-alert-act", key, action: FIX });
+    problems.heard({ problems: [lost] }, null, "= One");
+    expect(problems.say([], true)).toBeNull();
+    expect(alerts()).toEqual([]);
+    problems.heard({ problems: [lost] }, null, "= Two");
+    expect(problems.say([], true)).toBeNull();
+    expect(alerts().map((m) => [m.op, m.alert.key])).toEqual([["raise", key]]);
+    // (It is on the card as any other from then: the next change of the source says nothing of it. So is one that
+    // came back by the pencil, off and on, before the source changed.)
+    problems.heard({ problems: [lost] }, null, "= Three");
+    expect(problems.say([], true)).toBeNull();
+    expect(alerts()).toEqual([]);
+    state.act({ type: "erga-alert-act", key, action: FIX });
+    state.editing = false;
+    problems.say([], true);
+    state.editing = true;
+    problems.say([], true);
+    problems.heard({ problems: [lost] }, null, "= Four");
+    expect(problems.say([], true)).toBeNull();
+    expect(alerts().map((m) => [m.op, m.alert.key])).toEqual([["raise", key]]);
     // (Each word to Erga's viewer went to its origin alone.)
     expect([...state.to]).toEqual(["https://app.example"]);
   } finally {

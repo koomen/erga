@@ -275,13 +275,21 @@ export function toyAlertStep(s: AlertState, e: AlertEvent): [AlertState, AlertEf
       if (!old) return [s, []];
       if (e.action !== "fix") return [s, [{ t: "tell", key: e.key, row: e.row, action: e.action }]];
       if (!old.fix) return [s, []];
-      return settle({ ...drop([e.key]), seen: s.seen.filter((k) => k !== e.key) }, [{ t: "fix", alerts: [old] }, draw]);
+      return settle({ ...drop([e.key]), seen: s.seen.filter((k) => k !== e.key) }, [
+        { t: "fix", alerts: [old] },
+        { t: "tell", key: e.key, action: "fix" },
+        draw,
+      ]);
     }
     case "fix-all": {
       const all = s.alerts.filter((a) => a.fix);
       if (!all.length) return [s, []];
       const ks = all.map((a) => a.key);
-      return settle({ ...drop(ks), seen: s.seen.filter((k) => !ks.includes(k)) }, [{ t: "fix", alerts: all }, draw]);
+      return settle({ ...drop(ks), seen: s.seen.filter((k) => !ks.includes(k)) }, [
+        { t: "fix", alerts: all },
+        ...ks.map((key): AlertEffect => ({ t: "tell", key, action: "fix" })),
+        draw,
+      ]);
     }
     case "open":
       return toyAlertView(s) === "line" ? [{ ...s, open: true }, [draw]] : [s, []];

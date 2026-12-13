@@ -889,7 +889,7 @@ defineOracle<AlertHistory, AlertHistory, ReturnType<typeof runAlerts>>({
   law: {
     id: "shared.browser.alerts.law",
     statement:
-      "Alerts step matches toy model across quiet/done timers, row progress painting, close dismissal, fix/fix-all, load/page lifecycle; a new error opens the card, progress never does, and close dismisses every error and stops nothing that runs; readMessage takes only the fields it knows from a page's message, cut to size, with no FIX button, p in [0,1] and a prefixed key, and refuses what is no alert.",
+      "Alerts step matches toy model across quiet/done timers, row progress painting, close dismissal, fix/fix-all (each alert's source hears FIX), load/page lifecycle; a new error opens the card, progress never does, and close dismisses every error and stops nothing that runs; readMessage takes only the fields it knows from a page's message, cut to size, with no FIX button, p in [0,1] and a prefixed key, and refuses what is no alert.",
     authority: "shared/browser/alerts.ts",
   },
   arbitrary: Arbitrary.schema(AlertHistorySchema),

@@ -9,7 +9,8 @@
 //   - Progress never opens the card. It shows as one line, after QUIET_MS: what ends sooner shows nothing.
 //   - The card stays until the person closes it (×, Escape) or its last alert ends. Close dismisses every error, and
 //     stops nothing that runs: progress stays, as the line. A click on the line opens the card.
-//   - A button acts on its own alert. "Fix with agent" (FIX) asks the agent and takes the alert off.
+//   - A button acts on its own alert. "Fix with agent" (FIX) asks the agent and takes the alert off; its source hears
+//     that (FIX), and can raise it again when what it is about changes and is still wrong.
 //   - A confirmation ("Saved") is not an alert: the toast's (client/shell/toast.ts), in a place of its own.
 //   - The agent reads each problem in the card's own words (`said`): in the editor's console, as the card shows it
 //     (the effect "log": page_log gives it), and in the page note of the person's message (client/shell/agent-context.ts).
@@ -120,7 +121,7 @@ export type Effect =
   | { t: "draw" }
   /** Only one row's bar and numbers. */
   | { t: "paint"; key: string; row: string }
-  /** To the alert's source: a button, or "dismiss" (DISMISS) as the person closes it. */
+  /** To the alert's source: a button, FIX as the alert goes to the agent, or "dismiss" (DISMISS) as the person closes it. */
   | { t: "tell"; key: string; row?: string; action: string }
   /** Ask the agent to fix these. */
   | { t: "fix"; alerts: Alert[] }
@@ -194,6 +195,8 @@ export function step(s: State, e: Event): [State, Effect[]] {
     effects,
   ];
   const draw: Effect = { t: "draw" };
+  /** The source of an alert that went to the agent hears so (FIX): its alert is off the card, also if it is still wrong. */
+  const told = (a: Alert): Effect => ({ t: "tell", key: a.key, action: FIX });
   /** For the log: each problem `a` says that `was` (it before) didn't; `again`: its error too, which was raised once more. */
   const news = (a: Alert, was?: Alert | null, again = false): Effect[] => {
     const before = was ? said(again ? { ...was, kind: "progress" } : was) : [];
@@ -276,13 +279,13 @@ export function step(s: State, e: Event): [State, Effect[]] {
       if (e.action != FIX) return [s, [{ t: "tell", key: e.key, row: e.row, action: e.action }]];
       if (!old.fix) return [s, []];
       // (If it's still wrong after the agent's turn, it says so again.)
-      return settle({ ...drop([e.key]), seen: s.seen.filter((k) => k != e.key) }, [{ t: "fix", alerts: [old] }, draw]);
+      return settle({ ...drop([e.key]), seen: s.seen.filter((k) => k != e.key) }, [{ t: "fix", alerts: [old] }, told(old), draw]);
     }
     case "fix-all": {
       const all = fixable(s),
         keys = all.map((a) => a.key);
       if (!all.length) return [s, []];
-      return settle({ ...drop(keys), seen: s.seen.filter((k) => !keys.includes(k)) }, [{ t: "fix", alerts: all }, draw]);
+      return settle({ ...drop(keys), seen: s.seen.filter((k) => !keys.includes(k)) }, [{ t: "fix", alerts: all }, ...all.map(told), draw]);
     }
     case "open":
       return view(s) == "line" ? [{ ...s, open: true }, [draw]] : [s, []];
@@ -319,7 +322,7 @@ export type AlertMessage = { type: "erga-alert" } & (
   | { op: "row"; key: string; row: Row }
   | { op: "end"; key: string; title?: string }
 );
-/** The viewer to the page's editor ("erga-alert-act"): a button of its alert, or DISMISS. */
+/** The viewer to the page's editor ("erga-alert-act"): a button of its alert, FIX or DISMISS. */
 export interface AlertAct {
   type: "erga-alert-act";
   key: string;
