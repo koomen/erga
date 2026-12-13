@@ -138,6 +138,19 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     expect(await paper<string>(`r.querySelector(".code.full .ta").value`)).toContain("= Thesis");
     await rename("");
     await expect.poll(titles).toEqual(["Thesis", "Thesis", "Thesis"]);
+    // A longer paper (about 12 KB, which takes the engine a while), still in Source: an agent's edit shows in the page.
+    // (After a change between Line by line and Source the page is typeset again as before: one that took a while waited
+    // for the panes to rest, which they did only after the doors of Side by side.)
+    const short = await file();
+    const long = `${short}\n${Array.from({ length: 60 }, (_, i) => `== Part ${i}\n\n${"A line of words that the engine sets. ".repeat(5)}\n`).join("\n")}`;
+    expect((await runTool(s.root, "write", { document: id, path: "main.typ", content: long })).ok).toBe(true);
+    await expect.poll(() => paper<boolean>(`r.querySelector(".master svg").textContent.includes("Part 59")`)).toBe(true);
+    expect(
+      (await runTool(s.root, "edit", { document: id, path: "main.typ", edits: [{ oldText: "== Part 59", newText: "== Last part" }] })).ok
+    ).toBe(true);
+    await expect.poll(() => paper<boolean>(`r.querySelector(".master svg").textContent.includes("Last part")`)).toBe(true);
+    expect((await runTool(s.root, "write", { document: id, path: "main.typ", content: short })).ok).toBe(true);
+    await expect.poll(() => paper<boolean>(`!r.querySelector(".master svg").textContent.includes("Last part")`)).toBe(true);
     // The PDF is made in the browser, and the frame lets the download through.
     const [download] = await Promise.all([page.waitForEvent("download"), click(".erga-btn")]);
     expect(download.suggestedFilename()).toBe("Thesis.pdf");
@@ -164,10 +177,9 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
       // The level is the bars' alone: on the paper's root it made each element of a long paper's picture be styled
       // again at each step, 0.4 s each ("zooming in and out of this doc is painfully slow": Pete, 2026-12-12).
       await expect
-        .poll(() =>
-          paper<string[]>(`[r.querySelector(".ts").style.getPropertyValue("--z"), r.querySelector(".dock").style.getPropertyValue("--z")]`)
-        )
-        .toEqual(["", k == 1 ? "" : String(k)]);
+        .poll(() => paper<string[]>(`["ts", "dock", "keys"].map((c) => r.querySelector("." + c).style.getPropertyValue("--z"))`))
+        // (The keys' row too: a phone's, at the window's bottom, its own size at each level.)
+        .toEqual(["", k == 1 ? "" : String(k), k == 1 ? "" : String(k)]);
       await expect.poll(async () => (await drawn(".paper")).width).toBe(Math.round(was.paper.width * k));
       await expect.poll(() => drawn(".bar"), { message: `at ${shown}, the paper's bar` }).toEqual(was.bar);
       // (The page has heard the level, and with it what Erga's bars cover, which it takes at its next frame.)
@@ -258,6 +270,17 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     await expect
       .poll(() => drawn(".ts"), { message: "side by side at 125%, the paper's window" })
       .toEqual({ middle: Math.round((1100 * 1.25) / 2), width: 1100 * 1.25, bottom: 800 });
+    // Each pane is the window's height and scrolls in itself, the source's beside the page's: the doors open on the way
+    // to Side by side, as Line by line and Source take turns without them.
+    await expect
+      .poll(
+        () =>
+          paper<boolean[]>(
+            `(() => { const a = r.querySelector(".srcp").getBoundingClientRect(), b = r.querySelector(".pagep").getBoundingClientRect(); return [r.querySelector(".ts").classList.contains("split"), Math.round(a.height) == innerHeight, Math.round(b.height) == innerHeight, Math.round(a.right) == Math.round(b.left)]; })()`
+          ),
+        { message: "side by side: split, the two panes the window's height, the source's beside the page's" }
+      )
+      .toEqual([true, true, true, true]);
   });
 
   test("a reader gets the typeset paper with the PDF alone, at the level it was left at; on a narrow window too it is only magnified", async ({
