@@ -728,7 +728,7 @@ export class Directory {
 
   /** Why a share with `typed` (a username or an email) would be refused (sharee.ts), or null: it wouldn't. */
   async whyNoShare(typed: string): Promise<string | null> {
-    return sharee(this, typed, true).then(
+    return Effect.runPromise(sharee(this, typed, true)).then(
       () => null,
       (e) => {
         if (e instanceof NotAllowed) return e.message;
@@ -822,7 +822,7 @@ export class Directory {
     if (no) throw new NotAllowed({ message: no });
     if (role != null && !GRANTS.includes(role)) throw new NotAllowed({ message: `"${role}" isn't a role: editor, commenter or viewer.` });
     // A person: by username or email, only one who may sign in (sharee.ts). A share made before stays: sign-in checks them anyway.
-    const login = await sharee(this, typed, role != null, who, !!o.add);
+    const login = await Effect.runPromise(sharee(this, typed, role != null, who, !!o.add));
     if (login == doc.owner) throw new NotAllowed({ message: "The owner's own permission can't be changed." });
     // (Read fresh: another isolate may have changed it.)
     if (login == LINK && role != null && !(await this.sharing({ fresh: true }))) throw new NotAllowed({ message: NO_LINK_SHARING });

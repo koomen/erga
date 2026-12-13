@@ -80,7 +80,7 @@ export async function runMentionChecks(): Promise<void> {
     await check("bob", []);
     await dir.share(owner, doc.id, "eli", "editor");
     await check("bob", ["eli"]);
-    await dir.users.unlist({ login: "tester", admin: true }, "eli");
+    await Effect.runPromise(dir.users.unlist({ login: "tester", admin: true }, "eli"));
     await check("bob", []);
   } finally {
     await disposeServer(s);
@@ -443,7 +443,7 @@ export async function runFeedbackDeepChecks(): Promise<void> {
   try {
     await s.dir.users.signedIn("ada", "Ada", { create: true });
     await s.dir.users.signedIn("bob", "Bob", { create: true });
-    await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
+    await Effect.runPromise(s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin"));
 
     const ada: Caller = { dir: s.dir, who: { login: "ada", admin: true }, name: "Ada", origin: ROOT, platform: s.platform };
     const pageCtx = {

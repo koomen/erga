@@ -60,13 +60,13 @@ async function checkIdentitiesBoundaries(failures: string[]): Promise<void> {
     groups: ["org:acme"],
     picture: "https://avatars.githubusercontent.com/u/1",
   };
-  await expectError(failures, () => ids.createAccount("bad_name", baseV), NotAllowed, "createAccount invalid username");
+  await expectError(failures, () => Effect.runPromise(ids.createAccount("bad_name", baseV)), NotAllowed, "createAccount invalid username");
 
   // Mode 1: role="user" + waited row -> access=true, deletes people row, accessChanged(), pagesChanged(["user:ada", "person:55"])
   await sql.run("INSERT INTO people (id, provider, handle, role, created) VALUES (55, 'github', 'ada', 'user', 1)");
   accessEvents.length = 0;
   pageEvents.length = 0;
-  const u1 = await ids.createAccount("ada", baseV, { role: "user", waited: 55 });
+  const u1 = await Effect.runPromise(ids.createAccount("ada", baseV, { role: "user", waited: 55 }));
   const adaUser = await users.get(u1, { fresh: true });
   assert(
     failures,
@@ -82,7 +82,7 @@ async function checkIdentitiesBoundaries(failures: string[]): Promise<void> {
   // Duplicate subject refused with exact pre-check message (distinguishes L356 from catch L376)
   await expectError(
     failures,
-    () => ids.createAccount("ada2", baseV),
+    () => Effect.runPromise(ids.createAccount("ada2", baseV)),
     NotAllowed,
     "createAccount duplicate subject",
     (m) => m.includes("already signs in to an Erga account")
@@ -91,10 +91,12 @@ async function checkIdentitiesBoundaries(failures: string[]): Promise<void> {
   // Mode 2: role="admin" -> role=admin, access=false, accessChanged(), pagesChanged(["user:boss"])
   accessEvents.length = 0;
   pageEvents.length = 0;
-  await ids.createAccount(
-    "boss",
-    { provider: "github", subject: "gh-boss", handle: "boss", name: "   ", emails: [], groups: null, picture: undefined },
-    { role: "admin" }
+  await Effect.runPromise(
+    ids.createAccount(
+      "boss",
+      { provider: "github", subject: "gh-boss", handle: "boss", name: "   ", emails: [], groups: null, picture: undefined },
+      { role: "admin" }
+    )
   );
   const bossUser = await users.get("boss", { fresh: true });
   assert(
@@ -110,7 +112,7 @@ async function checkIdentitiesBoundaries(failures: string[]): Promise<void> {
   // Mode 3: no role -> role=user, access=false, NO accessChanged(), pagesChanged(["user:grp"])
   accessEvents.length = 0;
   pageEvents.length = 0;
-  await ids.createAccount("grp", { provider: "github", subject: "gh-grp", handle: "grp", name: null, emails: [] });
+  await Effect.runPromise(ids.createAccount("grp", { provider: "github", subject: "gh-grp", handle: "grp", name: null, emails: [] }));
   const grpUser = await users.get("grp", { fresh: true });
   assert(
     failures,
@@ -220,11 +222,11 @@ async function checkIdentitiesBoundaries(failures: string[]): Promise<void> {
     groups: null,
     picture: undefined,
   };
-  await ids.link("ada", vAdaG);
-  await ids.link("ada", vAdaG); // idempotent
+  await Effect.runPromise(ids.link("ada", vAdaG));
+  await Effect.runPromise(ids.link("ada", vAdaG)); // idempotent
   await expectError(
     failures,
-    () => ids.link("ada", { ...vAdaG, subject: "g-ada-2" }),
+    () => Effect.runPromise(ids.link("ada", { ...vAdaG, subject: "g-ada-2" })),
     NotAllowed,
     "link duplicate provider refused",
     (m) => m.includes("already signs in with another")

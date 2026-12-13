@@ -48,7 +48,7 @@ async function setupAdminServer() {
   const [ada, bob] = await Promise.all([signIn(s, "ada"), signIn(s, "bob")]);
   await s.dir.users.signedIn("ada", "Ada", { create: true });
   await s.dir.users.signedIn("bob", "Bob", { create: true });
-  await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
+  await Effect.runPromise(s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin"));
   const [adaAdminTok, adaDocsTok] = await Promise.all([
     mint(s, ada.cookie, { label: "ada-admin", scope: "admin" }),
     mint(s, ada.cookie, { label: "ada-docs", scope: "documents" }),

@@ -147,7 +147,7 @@ const realDocOpsTarget: OracleTarget<DocOpsCase> = {
     try {
       await s.dir.users.signedIn("ada", "Ada", { create: true });
       await s.dir.users.signedIn("bob", "Bob", { create: true });
-      await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
+      await Effect.runPromise(s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin"));
       const doc = (await s.dir.add({ id: "doc11111", owner: "ada", title: "Notes", slug: "notes", created: 1000 })).doc;
       const ada = callerFor(s, "ada", true);
       const bob = callerFor(s, "bob", false);
@@ -444,7 +444,7 @@ const realEditorSharedTarget: OracleTarget<EditorSharedCase> = {
     try {
       await s.dir.users.signedIn("ada", "Ada", { create: true });
       await s.dir.users.signedIn("bob", "Bob", { create: true });
-      await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
+      await Effect.runPromise(s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin"));
       const doc1 = (await s.dir.add({ id: "doc11111", owner: "ada", title: "One", slug: "one", created: 1000 })).doc;
       const doc2 = (await s.dir.add({ id: "doc22222", owner: "ada", title: "Two", slug: "two", created: 2000 })).doc;
       await s.platform.docs.create(

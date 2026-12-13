@@ -3,6 +3,7 @@
 // real serverApi & documentRoutes, real Directory (bun:sqlite), and real DocumentHost (Room + Permissions +
 // Uploads + Journal + FileStore + CommentTables) with zero boundary mocks.
 
+import * as Effect from "effect/Effect";
 import { Arbitrary, Schema } from "effect";
 import { pagesOrigin } from "../../../server/documents/index.ts";
 import { PAGE_HEADER } from "../../../shared/offline.ts";
@@ -75,25 +76,29 @@ const realTarget: OracleTarget<History> = {
     try {
       // Seed real SSO accounts in Directory (ada = bootstrap admin, bob = user).
       await stack.dir.users.signedIn("ada", "Ada Lovelace", { create: true });
-      await stack.dir.identities.link("ada", {
-        provider: SSO,
-        subject: "sub-ada",
-        handle: "ada@example.com",
-        name: "Ada Lovelace",
-        emails: [{ email: "ada@example.com", verified: true }],
-        groups: [],
-      });
-      await stack.dir.identities.createAccount(
-        "bob",
-        {
+      await Effect.runPromise(
+        stack.dir.identities.link("ada", {
           provider: SSO,
-          subject: "sub-bob",
-          handle: "bob@example.com",
-          name: "Bob Builder",
-          emails: [{ email: "bob@example.com", verified: true }],
+          subject: "sub-ada",
+          handle: "ada@example.com",
+          name: "Ada Lovelace",
+          emails: [{ email: "ada@example.com", verified: true }],
           groups: [],
-        },
-        { role: "user" }
+        })
+      );
+      await Effect.runPromise(
+        stack.dir.identities.createAccount(
+          "bob",
+          {
+            provider: SSO,
+            subject: "sub-bob",
+            handle: "bob@example.com",
+            name: "Bob Builder",
+            emails: [{ email: "bob@example.com", verified: true }],
+            groups: [],
+          },
+          { role: "user" }
+        )
       );
 
       const jars = { ada: new CookieJar(), bob: new CookieJar() };

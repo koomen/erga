@@ -103,7 +103,7 @@ export async function runAppBoundaryCase(kind: AppBoundaryCase): Promise<boolean
     try {
       const ada = await signIn(s, "ada");
       await s.dir.users.signedIn("ada", "Ada", { create: true });
-      await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
+      await Effect.runPromise(s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin"));
       const doc = (await s.dir.add({ id: "docsw111", owner: "ada", title: "Site", slug: "site", created: 1000 })).doc;
       await s.platform.docs.create(doc, { "index.html": "<h1>Custom</h1>", "about.html": "<h1>About</h1>" }, "index.html", {
         expires: null,
@@ -265,7 +265,7 @@ export async function runAppBoundaryCase(kind: AppBoundaryCase): Promise<boolean
     const [ada, bob] = await Promise.all([signIn(s, "ada"), signIn(s, "bob")]);
     await s.dir.users.signedIn("ada", "Ada", { create: true });
     await s.dir.users.signedIn("bob", "Bob", { create: true });
-    await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
+    await Effect.runPromise(s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin"));
     const doc = (await s.dir.add({ id: "docpg111", owner: "ada", title: "Home", slug: "home", created: 1000 })).doc;
     await s.platform.docs.create(doc, { "index.html": "<h1>Published</h1>", "about.html": "<h1>AboutPage</h1>" }, "index.html", {
       expires: null,

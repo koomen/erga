@@ -214,7 +214,9 @@ test("the switch's rules: on only with a working client; off only with the other
   await expect(auth.setProvider(koomen, "github", false)).rejects.toThrow("would lock you out");
   // An admin whose account signs in with Google may.
   await directory.users.signedIn("koomen");
-  await directory.identities.link("koomen", { provider: "google", subject: "k-1", handle: "koomen@example.com", name: null, emails: [] });
+  await Effect.runPromise(
+    directory.identities.link("koomen", { provider: "google", subject: "k-1", handle: "koomen@example.com", name: null, emails: [] })
+  );
   await expect(auth.setProvider(koomen, "github", false)).resolves.toEqual({ github: false, google: true });
   await expect(auth.setProvider(koomen, "google", false)).rejects.toThrow("the only one on");
 });
@@ -236,10 +238,12 @@ test("a sign-in from start to session, by the sub; someone unknown is refused; G
   expect(said).not.toContain("secret-corp");
   expect(said).not.toContain("Workspace");
   // An account that an admin listed is no member of the group: refused as before. The listed people sign in: she is in.
-  await directory.identities.createAccount(
-    "ada",
-    { provider: "google", subject: "1001", handle: "ada@example.com", name: "Ada", emails: [] },
-    writes("ada")
+  await Effect.runPromise(
+    directory.identities.createAccount(
+      "ada",
+      { provider: "google", subject: "1001", handle: "ada@example.com", name: "Ada", emails: [] },
+      writes("ada")
+    )
   );
   const outside = await signInWithGoogle(platform);
   expect([outside.status, (await outside.text()).includes("secret-corp")]).toEqual([403, false]);
@@ -347,7 +351,7 @@ test("usernames: email. Erga names the account from the address when only her Wo
   const listed = await only(workspace);
   await listed.directory.setSignIn(koomen, "people");
   expect((await signInWithGoogle(listed.platform)).status).toBe(403);
-  await listed.directory.people.addUser(koomen, { provider: "google", handle: ADA.email }, "user");
+  await Effect.runPromise(listed.directory.people.addUser(koomen, { provider: "google", handle: ADA.email }, "user"));
   expect((await signInWithGoogle(listed.platform)).headers.get("location")).toBe("/auth/username");
   // Both providers on: she chooses.
   const both = await only(workspace);
@@ -360,7 +364,9 @@ test("new values for the client wait for an admin's test sign-in with them, as G
   const { platform, own, directory } = server();
   await authOps(platform, ORIGIN).setProvider({ login: "koomen", admin: true }, "google", true);
   await directory.users.signedIn("koomen");
-  await directory.identities.link("koomen", { provider: "google", subject: "1001", handle: "k@example.com", name: null, emails: [] });
+  await Effect.runPromise(
+    directory.identities.link("koomen", { provider: "google", subject: "1001", handle: "k@example.com", name: null, emails: [] })
+  );
   const apps = new AuthApps(own, "secrets-key");
   const NEW = { clientId: "123456789012-newnewnewnewnew.apps.googleusercontent.com", secret: "GOCSPX-newnewnewnewnewnew" };
   await apps.keep("google", "pending", NEW, { login: "koomen" });
@@ -387,7 +393,9 @@ test("a test sign-in by someone refused, or with no account yet, notes why besid
     error: expect.stringContaining("may not sign in here"),
   });
   // An admin added her: she has no account yet, and goes on to choose a username; the test notes that.
-  await directory.people.addUser({ login: "koomen", admin: true }, { provider: "google", handle: "ada@example.com" }, "user");
+  await Effect.runPromise(
+    directory.people.addUser({ login: "koomen", admin: true }, { provider: "google", handle: "ada@example.com" }, "user")
+  );
   expect((await signInWithGoogle(platform, "&app=pending")).headers.get("location")).toBe("/auth/username");
   expect((await apps.read("google")).pending?.test?.error).toContain("has no account here");
   expect(await apps.values("google", "active")).toBeNull();
@@ -396,10 +404,12 @@ test("a test sign-in by someone refused, or with no account yet, notes why besid
 test("a Google account's picture is Google's, kept at each sign-in; with none, no picture (never GitHub's)", async () => {
   const { platform, directory } = server();
   await authOps(platform, ORIGIN).setProvider({ login: "koomen", admin: true }, "google", true);
-  await directory.identities.createAccount(
-    "ada",
-    { provider: "google", subject: "1001", handle: "ada@example.com", name: "Ada", emails: [] },
-    writes("ada")
+  await Effect.runPromise(
+    directory.identities.createAccount(
+      "ada",
+      { provider: "google", subject: "1001", handle: "ada@example.com", name: "Ada", emails: [] },
+      writes("ada")
+    )
   );
   // No picture: none, so her initial shows.
   expect((await signInWithGoogle(platform)).status).toBe(302);

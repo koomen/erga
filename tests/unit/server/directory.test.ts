@@ -106,7 +106,7 @@ test("the list, removal and who may", async () => {
 
 test("the archive is each person's own: off their list, on their archived list, and back", async () => {
   const dir = fresh({ admins: ["root"] });
-  await dir.users.add({ login: "root", admin: true }, "bo");
+  await Effect.runPromise(dir.users.add({ login: "root", admin: true }, "bo"));
   await dir.add(doc("aaaaaaaa", "One"));
   await dir.add(doc("bbbbbbbb", "Two"));
   await dir.share({ login: "ada" }, "aaaaaaaa", "bo", "viewer");
@@ -135,7 +135,7 @@ test("sharing: editors, viewers and anyone with the link", async () => {
   // Users can share content publicly here (anyone with the link): the Access page's switch.
   const dir = fresh({ defaults: { public_sharing: true }, admins: ["root"] });
   // Bo and Cy may sign in here (a share goes only to someone who may).
-  for (const l of ["bo", "cy"]) await dir.users.add({ login: "root", admin: true }, l);
+  for (const l of ["bo", "cy"]) await Effect.runPromise(dir.users.add({ login: "root", admin: true }, l));
   const one = (await dir.add(doc("aaaaaaaa", "One"))).doc;
   // An editor may open, edit and rename, and share while the owner lets editors; a viewer only open; neither deletes.
   await dir.share({ login: "ada" }, one.id, "Bo", "editor");
@@ -192,8 +192,8 @@ test("users: who may sign in, bootstrap admins and server roles", async () => {
   // Nobody else may, until an admin adds them.
   expect(await users.signedIn("ada", "Ada")).toBeNull();
   expect(await users.allowed("ada")).toBe(false);
-  await expect(users.add({ login: "ada" }, "ada")).rejects.toBeInstanceOf(NotAllowed);
-  expect(await users.add({ login: "root", admin: true }, "Ada")).toMatchObject({
+  await expect(Effect.runPromise(users.add({ login: "ada" }, "ada"))).rejects.toBeInstanceOf(NotAllowed);
+  expect(await Effect.runPromise(users.add({ login: "root", admin: true }, "Ada"))).toMatchObject({
     login: "ada",
     role: "user",
     addedBy: "root",
@@ -206,26 +206,26 @@ test("users: who may sign in, bootstrap admins and server roles", async () => {
   expect(await users.get("nobody")).toBeNull();
   expect(await users.isAdmin("ada")).toBe(false);
   // Admins make admins; bootstrap admins can't be demoted here.
-  await users.setRole({ login: "root", admin: true }, "ada", "admin");
+  await Effect.runPromise(users.setRole({ login: "root", admin: true }, "ada", "admin"));
   expect(await users.isAdmin("ada")).toBe(true);
-  await expect(users.setRole({ login: "ada" }, "root", "user")).rejects.toBeInstanceOf(NotAllowed);
-  await expect(users.add({ login: "ada" }, "not a login!")).rejects.toBeInstanceOf(NotAllowed);
+  await expect(Effect.runPromise(users.setRole({ login: "ada" }, "root", "user"))).rejects.toBeInstanceOf(NotAllowed);
+  await expect(Effect.runPromise(users.add({ login: "ada" }, "not a login!"))).rejects.toBeInstanceOf(NotAllowed);
   // An admin acts only with admin power (a browser session, or an admin-scope token).
-  await expect(users.list({ login: "ada" })).rejects.toThrow(/no admin power/);
-  await expect(users.list({ login: "ada", admin: false })).rejects.toThrow(/no admin power/);
+  await expect(Effect.runPromise(users.list({ login: "ada" }))).rejects.toThrow(/no admin power/);
+  await expect(Effect.runPromise(users.list({ login: "ada", admin: false }))).rejects.toThrow(/no admin power/);
   expect(await users.actsAsAdmin({ login: "ada", admin: true })).toBe(true);
-  expect((await users.list({ login: "ada", admin: true })).map((u) => [u.login, u.role])).toEqual([
+  expect((await Effect.runPromise(users.list({ login: "ada", admin: true }))).map((u) => [u.login, u.role])).toEqual([
     ["ada", "admin"],
     ["root", "admin"],
   ]);
-  await expect(users.list({ login: "bo" })).rejects.toBeInstanceOf(NotAllowed);
+  await expect(Effect.runPromise(users.list({ login: "bo" }))).rejects.toBeInstanceOf(NotAllowed);
   // Their own sign-out ends their sessions, and they may sign in as before. Their role taken away, they may no longer
   // sign in (at once here; within seconds on other isolates).
-  await users.setRole({ login: "root", admin: true }, "ada", "user");
+  await Effect.runPromise(users.setRole({ login: "root", admin: true }, "ada", "user"));
   await users.endSessions("ada", 7);
   expect(await users.allowed("ada")).toBe(true);
   expect((await users.get("ada"))?.ended).toBe(7);
-  await users.add({ login: "root", admin: true }, "ada", { access: false });
+  await Effect.runPromise(users.add({ login: "root", admin: true }, "ada", { access: false }));
   expect(await users.allowed("ada")).toBe(false);
   // Local development makes anyone's row as they come.
   expect(await users.signedIn("bo", "Bo", { create: true })).toMatchObject({ login: "bo", role: "user", addedBy: null });
@@ -238,23 +238,23 @@ test("users: the server always keeps an admin", async () => {
   await sql.run("INSERT INTO users (login, name, role, created) VALUES ('ada', 'Ada', 'admin', 1)");
   await users.signedIn("bo", "Bo", { create: true });
   const ada = { login: "ada", admin: true };
-  expect((await users.list(ada)).map((u) => [u.login, u.role])).toEqual([
+  expect((await Effect.runPromise(users.list(ada))).map((u) => [u.login, u.role])).toEqual([
     ["ada", "admin"],
     ["bo", "user"],
   ]);
   // The last admin can't demote themselves.
-  await expect(users.setRole(ada, "ada", "user")).rejects.toThrow(/You're the last admin/);
+  await expect(Effect.runPromise(users.setRole(ada, "ada", "user"))).rejects.toThrow(/You're the last admin/);
   expect(await users.isAdmin("ada")).toBe(true);
   // With a second admin, they may; then that one is the last.
-  await users.setRole(ada, "bo", "admin");
+  await Effect.runPromise(users.setRole(ada, "bo", "admin"));
   const bo = { login: "bo", admin: true };
-  expect((await users.setRole(ada, "ada", "user")).role).toBe("user");
-  await expect(users.setRole(bo, "bo", "user")).rejects.toThrow(/You're the last admin/);
+  expect((await Effect.runPromise(users.setRole(ada, "ada", "user"))).role).toBe("user");
+  await expect(Effect.runPromise(users.setRole(bo, "bo", "user"))).rejects.toThrow(/You're the last admin/);
   // Bootstrap admins count, signed in or not.
   const boot = fresh({ admins: ["root"] });
   const root = { login: "root", admin: true };
-  await boot.users.add(root, "cy", { role: "admin" });
-  expect((await boot.users.setRole({ login: "cy", admin: true }, "cy", "user")).role).toBe("user");
+  await Effect.runPromise(boot.users.add(root, "cy", { role: "admin" }));
+  expect((await Effect.runPromise(boot.users.setRole({ login: "cy", admin: true }, "cy", "user"))).role).toBe("user");
 });
 
 test("server config: defaults, admins set and reset, the deploy locks", async () => {
@@ -448,7 +448,7 @@ test("server config: the deploy's values, from SERVER_CONFIG", () => {
 test("search: an admin finds any of the server's documents by title, owner, address or id; nobody else may", async () => {
   const dir = fresh({ admins: ["ada"] });
   const ada = { login: "ada", admin: true };
-  await dir.users.add(ada, "bo", { role: "user" });
+  await Effect.runPromise(dir.users.add(ada, "bo", { role: "user" }));
   await dir.add(doc("aaaaaaaa", "Front page", { modified: 10 }));
   await dir.add(doc("bbbbbbbb", "Garden notes", { owner: "bo", modified: 30 }));
   await dir.add(doc("cccccccc", "100% done_now", { owner: "bo", modified: 20 }));
@@ -480,7 +480,7 @@ test("search: an admin finds any of the server's documents by title, owner, addr
 // still names that admin as its owner, and decides on its copy of the permissions, whose owner is nobody.
 test("the default homepage is every admin's to edit, also where its host names the admin who had it before", async () => {
   const dir = fresh({ admins: ["ada", "root"] });
-  await dir.users.add({ login: "ada", admin: true }, "bo", { role: "user" });
+  await Effect.runPromise(dir.users.add({ login: "ada", admin: true }, "bo", { role: "user" }));
   const host = { id: "aaaaaaaa", owner: "ada" };
   const permissions = [{ login: "-home", role: "owner" as const }];
   expect(await dir.decide({ login: "root", admin: true }, host, permissions)).toBe("editor");

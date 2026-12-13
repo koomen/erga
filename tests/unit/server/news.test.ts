@@ -57,7 +57,7 @@ test("each change on the admin pages sends its row's key to the admins, with the
   const { dir, take } = directory();
   const admin = { login: "ada", admin: true };
   const log = async () => (await Effect.runPromise(dir.config.history(admin, { limit: 1 }))).versions[0].n;
-  await dir.users.add(admin, "dee");
+  await Effect.runPromise(dir.users.add(admin, "dee"));
   expect(take()).toEqual(["user:dee>admins", `change:${await log()}>admins`]);
   // Who can sign in, on the open Access page, is one key: the rule that is set, and the group. Each change of either
   // sends it. (How a new account gets its username depends on who can sign in: its row on the Sign-in page too.)
@@ -76,15 +76,15 @@ test("each change on the admin pages sends its row's key to the admins, with the
   await Effect.runPromise(dir.rules.clear(admin));
   expect(take()).toEqual([]);
   // A user taken off the list: their row.
-  await dir.users.unlist(admin, "dee");
+  await Effect.runPromise(dir.users.unlist(admin, "dee"));
   expect(take()).toEqual(["user:dee>admins", `change:${await log()}>admins`]);
   await Effect.runPromise(dir.config.set(admin, "public_sharing", true));
   // (With it, the row of the switch that counts under it: signed-out reading by a share link.)
   expect(take()).toEqual(["setting:public_sharing>admins", "setting:signed_out_links>admins", `change:${await log()}>admins`]);
-  await dir.users.setRole(admin, "dee", "admin");
+  await Effect.runPromise(dir.users.setRole(admin, "dee", "admin"));
   expect(take()).toEqual(["user:dee>admins", `change:${await log()}>admins`]);
   // Dee is an admin now: a change to any user sends Dee's row too, which says whether Dee is the last admin.
-  await dir.users.add(admin, "eve");
+  await Effect.runPromise(dir.users.add(admin, "eve"));
   expect(take()).toEqual(["user:eve>admins", "user:dee>admins", `change:${await log()}>admins`]);
   // The agents' models: each provider's row shows their boxes. Was a bug: only the setting's own key went out, which
   // no row has, so a second tab kept the old boxes. The Document LLM API's models are a list of their own, in a row

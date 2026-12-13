@@ -75,7 +75,7 @@ async function withProviders<T>(
   const s = server({ providers, ...(locked ? { locked } : {}) });
   try {
     await s.dir.users.signedIn("ada", "Ada", { create: true });
-    await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
+    await Effect.runPromise(s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin"));
     await s.dir.users.signedIn("carol", "Carol", { create: true });
     await s.sql.run("UPDATE users SET access = 'user', role = 'user' WHERE login = 'carol'");
     return await run(s);

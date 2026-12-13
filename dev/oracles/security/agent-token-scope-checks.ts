@@ -69,18 +69,20 @@ async function checkOperationBoundaries(failures: string[]): Promise<void> {
   const sql = memory();
   const dir = new Directory(sql, { admins: ["root"] });
   const root = { login: "root", admin: true };
-  await dir.users.add(root, "ada");
-  await dir.users.setRole(root, "ada", "admin");
-  await dir.users.add(root, "bob");
-  await dir.users.add(root, "cara");
-  await dir.users.add(root, "dave");
-  await dir.identities.link("ada", {
-    provider: "google",
-    subject: "sub-ada",
-    handle: "ada@example.com",
-    name: "Ada",
-    emails: [{ email: "ada@example.com", verified: true }],
-  });
+  await Effect.runPromise(dir.users.add(root, "ada"));
+  await Effect.runPromise(dir.users.setRole(root, "ada", "admin"));
+  await Effect.runPromise(dir.users.add(root, "bob"));
+  await Effect.runPromise(dir.users.add(root, "cara"));
+  await Effect.runPromise(dir.users.add(root, "dave"));
+  await Effect.runPromise(
+    dir.identities.link("ada", {
+      provider: "google",
+      subject: "sub-ada",
+      handle: "ada@example.com",
+      name: "Ada",
+      emails: [{ email: "ada@example.com", verified: true }],
+    })
+  );
   const now = 1_770_000_000_000;
   const { doc: docA } = await dir.add({ id: "aaaa2222", owner: "ada", title: "Alpha Notes", created: now });
   const { doc: docB } = await dir.add({ id: "bbbb3333", owner: "ada", title: "Beta Notes", created: now });
@@ -454,10 +456,10 @@ async function checkAgentsToolsBoundaries(failures: string[]): Promise<void> {
   const sql = memory();
   const dir = new Directory(sql, { admins: ["root"] });
   const root = { login: "root", admin: true };
-  await dir.users.add(root, "ada");
-  await dir.users.setRole(root, "ada", "admin");
-  await dir.users.add(root, "bob");
-  await dir.users.add(root, "cara");
+  await Effect.runPromise(dir.users.add(root, "ada"));
+  await Effect.runPromise(dir.users.setRole(root, "ada", "admin"));
+  await Effect.runPromise(dir.users.add(root, "bob"));
+  await Effect.runPromise(dir.users.add(root, "cara"));
   const now = 1_770_000_000_000;
   const { doc: docA } = await dir.add({ id: "aaaa2222", owner: "ada", title: "Alpha", created: now });
   const { doc: docB } = await dir.add({ id: "bbbb3333", owner: "ada", title: "Beta", created: now });

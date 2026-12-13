@@ -26,9 +26,9 @@ async function server() {
   const sql = memory();
   const dir = new Directory(sql, { admins: ["root"] });
   const root = { login: "root", admin: true };
-  await dir.users.add(root, "ada");
-  await dir.users.setRole(root, "ada", "admin");
-  await dir.users.add(root, "bo");
+  await Effect.runPromise(dir.users.add(root, "ada"));
+  await Effect.runPromise(dir.users.setRole(root, "ada", "admin"));
+  await Effect.runPromise(dir.users.add(root, "bo"));
   for (const [id, owner] of [
     ["oneoneon", "ada"],
     ["twotwotw", "ada"],
@@ -108,7 +108,7 @@ test("an admin grant: admin power while its person is an admin, checked live", a
   const { grants, call, dir, root } = await server();
   const { id } = await grants.make(ada, "Admin", { scope: "admin" });
   expect((await call(id, "people")).status).toBe(200);
-  await dir.users.setRole(root, "ada", "user");
+  await Effect.runPromise(dir.users.setRole(root, "ada", "user"));
   const after = await call(id, "people");
   expect(after.status).toBe(403);
   expect(after.body.error).toMatch(/admins only/);

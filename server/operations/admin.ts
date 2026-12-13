@@ -330,7 +330,7 @@ export const ADMIN_OPERATIONS: Operation[] = [
     ...ADMIN_TOOL_SPECS.people,
     run: legacy(async (_args, { dir, who }) => {
       const [users, people, ids, rules, suggestions, everyone, shareLinks] = await Promise.all([
-        dir.users.list(who),
+        Effect.runPromise(dir.users.list(who)),
         Effect.runPromise(dir.people.list(who)),
         dir.identities.byLogin(),
         Effect.runPromise(dir.rules.list(who)),
@@ -402,9 +402,9 @@ export const ADMIN_OPERATIONS: Operation[] = [
       if (action == "add") {
         const provider = need(args, "provider", action);
         const handles = need<string | string[]>(args, "handle", action);
-        const role = roleValue(need(args, "role", action));
+        const role = Effect.runSync(roleValue(need(args, "role", action)));
         const add = async (handle: string) => {
-          const r = await dir.people.addUser(who, { provider, handle }, role);
+          const r = await Effect.runPromise(dir.people.addUser(who, { provider, handle }, role));
           return {
             ...(r.user ? { user: userOf(r.user) } : {}),
             ...(r.person ? { person: personOf(r.person) } : {}),
@@ -425,11 +425,14 @@ export const ADMIN_OPERATIONS: Operation[] = [
       }
       if (action == "role") {
         const role = need(args, "role", action);
-        if (args.person != null) return personOf(await Effect.runPromise(dir.people.setRole(who, Number(args.person), roleValue(role))));
-        return userOf(await dir.users.setRole(who, String(need(args, "login", action)), roleValue(role)));
+        if (args.person != null)
+          return personOf(await Effect.runPromise(dir.people.setRole(who, Number(args.person), Effect.runSync(roleValue(role)))));
+        return userOf(
+          await Effect.runPromise(dir.users.setRole(who, String(need(args, "login", action)), Effect.runSync(roleValue(role))))
+        );
       }
       if (action == "remove") {
-        if (args.login != null) return userOf(await dir.users.unlist(who, String(args.login)));
+        if (args.login != null) return userOf(await Effect.runPromise(dir.users.unlist(who, String(args.login))));
         const person = Number(need(args, "person", action));
         await Effect.runPromise(dir.people.remove(who, person));
         return { removed: { person } };

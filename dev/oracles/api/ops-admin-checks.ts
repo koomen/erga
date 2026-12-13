@@ -80,7 +80,7 @@ export async function runAdminSettingsDeepChecks(): Promise<void> {
   const s = server();
   try {
     await s.dir.users.signedIn("ada", "Ada", { create: true });
-    await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
+    await Effect.runPromise(s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin"));
     const doc = (await s.dir.add({ id: "llm11111", owner: "ada", title: "Usage Doc", slug: "usage-doc", created: 1000 })).doc;
 
     const adaWeb: Caller = { dir: s.dir, who: { login: "ada", admin: true }, name: "Ada", origin: ROOT, platform: s.platform };
@@ -90,7 +90,7 @@ export async function runAdminSettingsDeepChecks(): Promise<void> {
     const other = new Directory(s.sql);
     assert(await other.users.isAdmin("ada"), "prime the other instance's admin cache");
     for (const role of ["user", "admin"] as const) {
-      await s.dir.users.setRole({ login: "tester", admin: true }, "ada", role);
+      await Effect.runPromise(s.dir.users.setRole({ login: "tester", admin: true }, "ada", role));
       assert((await other.users.isAdmin("ada", { fresh: true })) === (role === "admin"), "a fresh role check sees " + role);
       assert((await other.users.isAdmin("ada")) === (role === "admin"), "the following tool check sees " + role);
     }
@@ -324,7 +324,7 @@ export async function runAdminSetSettingAndUsernamesChecks(): Promise<void> {
   const s = server();
   try {
     await s.dir.users.signedIn("ada", "Ada", { create: true });
-    await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
+    await Effect.runPromise(s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin"));
 
     // Configure Google-only OAuth (via platform.own "auth:providers") + the one group, a Workspace, + sign_in=group so usernames="email" applies
     await s.platform.own.put("auth:providers", { github: false, google: true });

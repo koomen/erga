@@ -3,6 +3,7 @@
 // New's dialog shows. Who sees which template is the oracle's (dev/oracles/api/templates-laws.ts).
 
 import { expect, test } from "bun:test";
+import * as Effect from "effect/Effect";
 import { Directory } from "../../../server/directory/index.ts";
 import { OPERATIONS, runOperation } from "../../../server/operations/index.ts";
 import { person, server } from "../../helpers/app";
@@ -13,7 +14,7 @@ const op = OPERATIONS.find((o) => o.name == "template_document")!;
 
 async function world() {
   const dir = new Directory(memory(), { admins: ["root"] });
-  for (const login of ["ada", "bo"]) await dir.users.add({ login: "root", admin: true }, login);
+  for (const login of ["ada", "bo"]) await Effect.runPromise(dir.users.add({ login: "root", admin: true }, login));
   await dir.add(doc("aaaaaaaa", "Scorecard"));
   await dir.share({ login: "ada" }, "aaaaaaaa", "bo", "viewer");
   return dir;

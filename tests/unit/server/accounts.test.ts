@@ -34,7 +34,7 @@ const writes = (_login: string) => ({ role: "user" as const });
 
 test("a linked identity signs in to its account by its id, whatever its GitHub login is now", async () => {
   const dir = new Directory(memory(), { admins: ["koomen"] });
-  await dir.identities.createAccount("ada", github(7, "ada"), writes("ada"));
+  await Effect.runPromise(dir.identities.createAccount("ada", github(7, "ada"), writes("ada")));
   expect(await resolve(dir, github(7, "ada"), { join: false })).toEqual({ kind: "in", login: "ada" });
   // Ada renames herself on GitHub: still ada here. Someone else who takes the login "ada" on GitHub is not her.
   expect(await resolve(dir, github(7, "ada-lovelace"), { join: false })).toEqual({ kind: "in", login: "ada" });
@@ -45,17 +45,17 @@ test("a linked identity signs in to its account by its id, whatever its GitHub l
 
 test("an account made with Google is never claimed by a GitHub login of the same name", async () => {
   const dir = new Directory(memory());
-  expect(await dir.identities.createAccount("carol", google("g-1", "carol@example.com"), writes("carol"))).toBe("carol");
+  expect(await Effect.runPromise(dir.identities.createAccount("carol", google("g-1", "carol@example.com"), writes("carol")))).toBe("carol");
   expect(await resolve(dir, github(30, "carol"), { join: false })).toEqual({ kind: "refused" });
   expect((await resolve(dir, github(30, "carol"), { join: true })).kind).toBe("new");
 });
 
 test("an account with its role taken away signs in to nothing, until an admin adds it back", async () => {
   const dir = new Directory(memory(), { admins: ["koomen"] });
-  await dir.identities.createAccount("dee", github(40, "dee"), writes("dee"));
-  await dir.users.add(ADMIN, "dee", { access: false });
+  await Effect.runPromise(dir.identities.createAccount("dee", github(40, "dee"), writes("dee")));
+  await Effect.runPromise(dir.users.add(ADMIN, "dee", { access: false }));
   expect(await resolve(dir, github(40, "dee"), { join: true })).toEqual({ kind: "refused", login: "dee" });
-  await dir.users.add(ADMIN, "dee");
+  await Effect.runPromise(dir.users.add(ADMIN, "dee"));
   expect(await resolve(dir, github(40, "dee"), { join: false })).toEqual({ kind: "in", login: "dee" });
 });
 
@@ -63,7 +63,7 @@ test("someone new may join only where the rules say: then they choose a username
   const dir = new Directory(memory());
   expect(await resolve(dir, google("g-2", "Erin.Smith@example.com"), { join: false })).toEqual({ kind: "refused" });
   expect(await resolve(dir, google("g-2", "Erin.Smith@example.com"), { join: true })).toEqual({ kind: "new", suggestion: "erin-smith" });
-  await dir.identities.createAccount("erin-smith", google("g-3", "e@example.com"), writes("erin-smith"));
+  await Effect.runPromise(dir.identities.createAccount("erin-smith", google("g-3", "e@example.com"), writes("erin-smith")));
   expect(await resolve(dir, google("g-2", "Erin.Smith@example.com"), { join: true })).toEqual({ kind: "new", suggestion: "erin-smith2" });
   // Nothing is written until they choose.
   expect(await dir.identities.find("google", "g-2")).toBeNull();
@@ -80,7 +80,7 @@ test("a username is valid for addresses, not reserved, and not a name in use any
     expect(await ids.usernameProblem(reserved)).toContain("reserved");
   // In use: a bootstrap admin, an account, a document's owner, a share, an old address.
   expect(await ids.usernameProblem("koomen")).toContain("taken");
-  await dir.users.add({ login: "koomen", admin: true }, "gail");
+  await Effect.runPromise(dir.users.add({ login: "koomen", admin: true }, "gail"));
   expect(await ids.usernameProblem("gail")).toContain("taken");
   await dir.add({ id: "aaaaaaaa", owner: "hank", title: "Plan", created: 1, expires: null });
   expect(await ids.usernameProblem("hank")).toContain("taken");
@@ -93,18 +93,21 @@ test("a username is valid for addresses, not reserved, and not a name in use any
 test("two people who choose one username at once can't both have it; one identity makes one account", async () => {
   const dir = new Directory(memory());
   const [a, b] = await Promise.allSettled([
-    dir.identities.createAccount("jo", google("g-a", "a@x.com"), writes("jo")),
-    dir.identities.createAccount("jo", google("g-b", "b@x.com"), writes("jo")),
+    Effect.runPromise(dir.identities.createAccount("jo", google("g-a", "a@x.com"), writes("jo"))),
+    Effect.runPromise(dir.identities.createAccount("jo", google("g-b", "b@x.com"), writes("jo"))),
   ]);
   expect([a.status, b.status].sort()).toEqual(["fulfilled", "rejected"]);
-  await expect(dir.identities.createAccount("jo2", google("g-a", "a@x.com"), writes("jo2"))).rejects.toThrow();
+  expect([a, b].flatMap((r) => (r.status == "rejected" ? [`${r.reason._tag}: ${r.reason.message}`] : []))).toEqual([
+    'NotAllowed: "jo" is taken: choose another.',
+  ]);
+  await expect(Effect.runPromise(dir.identities.createAccount("jo2", google("g-a", "a@x.com"), writes("jo2")))).rejects.toThrow();
   expect((await dir.identities.of("jo")).length).toBe(1);
 });
 
 test("takeover by a login that changed hands: a linked account never goes to another id, and an unlinked user row is never claimed by login", async () => {
   const sql = memory();
   const dir = new Directory(sql);
-  await dir.identities.createAccount("ann", github(500, "ann"), writes("ann"));
+  await Effect.runPromise(dir.identities.createAccount("ann", github(500, "ann"), writes("ann")));
   sql.db.exec("INSERT INTO users (login, name, role, created) VALUES ('ben', 'Ben', 'user', 2)");
   // ann renamed or deleted her GitHub account, and a stranger registered "ann": refused, or a new account under another name.
   expect(await resolve(dir, github(999, "ann"), { join: false })).toEqual({ kind: "refused" });
@@ -118,7 +121,7 @@ test("takeover by a login that changed hands: a linked account never goes to ano
 
 test("Google: the sub, never the email, after the first link", async () => {
   const dir = new Directory(memory());
-  await dir.identities.createAccount("cleo", google("sub-cleo", "cleo@example.com"), writes("cleo"));
+  await Effect.runPromise(dir.identities.createAccount("cleo", google("sub-cleo", "cleo@example.com"), writes("cleo")));
   // Her email changes at Google: still cleo.
   expect(await resolve(dir, google("sub-cleo", "cleo@new.example.com"), { join: false })).toEqual({ kind: "in", login: "cleo" });
   // Another Google account that now has her old email: not cleo.
@@ -130,16 +133,18 @@ test("Google: the sub, never the email, after the first link", async () => {
 
 test("a Google account and a GitHub account with the same email are two accounts: an email never finds or links one", async () => {
   const dir = new Directory(memory());
-  await dir.identities.createAccount("una", { ...github(1, "una"), emails: [{ email: "una@example.com", verified: true }] }, writes("una"));
+  await Effect.runPromise(
+    dir.identities.createAccount("una", { ...github(1, "una"), emails: [{ email: "una@example.com", verified: true }] }, writes("una"))
+  );
   expect((await resolve(dir, google("g-u", "una@example.com"), { join: true })).kind).toBe("new");
   expect((await resolve(dir, google("g-u", "una@example.com"), { join: false })).kind).toBe("refused");
   expect(await dir.identities.find("google", "g-u")).toBeNull();
   // An address is kept only when its provider verified it, whichever provider (GitHub's sign-in gives none:
   // server/identity/providers.ts), and it found no account above.
   expect(await dir.identities.emailsOf("una")).toEqual(["una@example.com"]);
-  await dir.identities.createAccount("vic", google("g-v", "vic@example.com", false), writes("vic"));
+  await Effect.runPromise(dir.identities.createAccount("vic", google("g-v", "vic@example.com", false), writes("vic")));
   expect(await dir.identities.emailsOf("vic")).toEqual([]);
-  await dir.identities.createAccount("wes", google("g-w", "wes@example.com"), writes("wes"));
+  await Effect.runPromise(dir.identities.createAccount("wes", google("g-w", "wes@example.com"), writes("wes")));
   expect(await dir.identities.emailsOf("wes")).toEqual(["wes@example.com"]);
   // Its kept email follows Google's at each sign-in; the account stays the one the sub names.
   expect(await resolve(dir, google("g-w", "wes@new.example"), { join: false })).toEqual({ kind: "in", login: "wes" });
@@ -148,8 +153,8 @@ test("a Google account and a GitHub account with the same email are two accounts
 
 test("a person who waits as an email an account verified later waits no more once that account signs in", async () => {
   const dir = new Directory(memory(), { admins: ["koomen"], providers: ["google"] });
-  await dir.identities.createAccount("erin", google("g-5", "erin@a.example"), writes("erin"));
-  const { person } = await dir.people.addUser(ADMIN, { provider: "google", handle: "erin@b.example" }, "user");
+  await Effect.runPromise(dir.identities.createAccount("erin", google("g-5", "erin@a.example"), writes("erin")));
+  const { person } = await Effect.runPromise(dir.people.addUser(ADMIN, { provider: "google", handle: "erin@b.example" }, "user"));
   expect(person).toBeDefined();
   // Erin's Google account changes its email to the one the admin added, and signs in: her account, and no wait.
   expect(await resolve(dir, google("g-5", "erin@b.example"), { join: false })).toEqual({ kind: "in", login: "erin" });
@@ -173,9 +178,9 @@ test("a server that moves to single sign-on: each account keeps its person by th
   const sql = memory();
   const dir = new Directory(sql, { admins: [], providers: ["sso"] });
   // The accounts from before: koomen (an admin) and bo by GitHub, which gives no address; ada by Google.
-  await dir.identities.createAccount("koomen", github(1, "koomen"), { role: "admin" });
-  await dir.identities.createAccount("bo", github(2, "bo"), writes("bo"));
-  await dir.identities.createAccount("ada", google("g-ada", "ada@example.com"), writes("ada"));
+  await Effect.runPromise(dir.identities.createAccount("koomen", github(1, "koomen"), { role: "admin" }));
+  await Effect.runPromise(dir.identities.createAccount("bo", github(2, "bo"), writes("bo")));
+  await Effect.runPromise(dir.identities.createAccount("ada", google("g-ada", "ada@example.com"), writes("ada")));
   // Setup reads them through the database, as Cloudflare's API gives it (deploy/own/first.ts).
   const q: Query = (text, params) => sql.all(text, ...params);
   expect(await accountsOf(q)).toEqual({
@@ -236,7 +241,9 @@ test("a server that moves to single sign-on: each account keeps its person by th
   await writeKeeps(q, [{ login: "bo", email: "bo@example.com" }], 9);
   expect(await resolve(dir, sso("s-rob", "robert@example.com"), { join: false })).toEqual({ kind: "refused" });
   // An admin who adds that address as a person changes the account's role: no second account waits.
-  expect(await dir.people.addUser({ login: "koomen", admin: true }, { provider: "sso", handle: "bo@example.com" }, "user")).toMatchObject({
+  expect(
+    await Effect.runPromise(dir.people.addUser({ login: "koomen", admin: true }, { provider: "sso", handle: "bo@example.com" }, "user"))
+  ).toMatchObject({
     user: { login: "bo" },
   });
   expect(await resolve(dir, sso("s-bo", "bo@example.com"), { join: false })).toEqual({ kind: "in", login: "bo", claimed: true });
@@ -250,7 +257,7 @@ test("a database from before the rows that keep an account: setup reads its acco
   const sql = memory();
   sql.db.exec("ALTER TABLE people DROP COLUMN login");
   const dir = new Directory(sql, { admins: [] });
-  await dir.identities.createAccount("koomen", github(1, "koomen"), { role: "admin" });
+  await Effect.runPromise(dir.identities.createAccount("koomen", github(1, "koomen"), { role: "admin" }));
   expect(await accountsOf((text, params) => sql.all(text, ...params))).toEqual({
     keepable: false,
     accounts: [{ login: "koomen", admin: true, sso: false, emails: [], keeps: null }],

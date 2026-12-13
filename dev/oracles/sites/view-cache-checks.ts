@@ -229,8 +229,8 @@ export async function runViewCheckCase(kind: ViewCheckCase): Promise<boolean> {
     Date.now = () => fakeNow;
     await forgetDecisions();
     try {
-      await h.dir.users.add({ login: "ada", admin: true }, "bo");
-      await h.dir.users.add({ login: "ada", admin: true }, "carol");
+      await Effect.runPromise(h.dir.users.add({ login: "ada", admin: true }, "bo"));
+      await Effect.runPromise(h.dir.users.add({ login: "ada", admin: true }, "carol"));
       const sSpec = `spec-${tag}`;
       const sSpec2 = `spec2-${tag}`;
       const sOld = `old-${tag}`;
@@ -637,7 +637,7 @@ export async function runViewCheckCase(kind: ViewCheckCase): Promise<boolean> {
     await forgetDecisions();
     const h = makeViewHarness();
     try {
-      await h.dir.users.add({ login: "ada", admin: true }, "bo");
+      await Effect.runPromise(h.dir.users.add({ login: "ada", admin: true }, "bo"));
       const doc = (
         await h.dir.add({ id: "vraw1111", owner: "ada", title: "RawDoc", slug: "raw-doc", slugSet: true, created: 1, expires: null })
       ).doc;

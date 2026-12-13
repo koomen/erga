@@ -275,10 +275,10 @@ defineOracle<AccessHistory, AccessHistory, AccessMatrix[]>({
         let clockMs = PLAN_NOW_MS;
         await h.dir.share(whoAda, "docacc01", "cy", "viewer");
         await h.dir.share(whoAda, "docacc01", "dan", "viewer");
-        await h.dir.users.unlist(root, "cy");
-        await h.dir.users.unlist(root, "dan");
+        await Effect.runPromise(h.dir.users.unlist(root, "cy"));
+        await Effect.runPromise(h.dir.users.unlist(root, "dan"));
         // eve has no share: off the list too, she views only by the share with everyone.
-        await h.dir.users.unlist(root, "eve");
+        await Effect.runPromise(h.dir.users.unlist(root, "eve"));
         const viewAs = async (who: { provider: string; sub: string; login: string } | null): Promise<boolean> => {
           const headers: Record<string, string> = {
             accept: "text/html",
@@ -346,10 +346,10 @@ defineOracle<AccessHistory, AccessHistory, AccessMatrix[]>({
               await Effect.runPromise(h.dir.rules.clear(root));
               break;
             case "unlist-bob":
-              await h.dir.users.unlist(root, "bob");
+              await Effect.runPromise(h.dir.users.unlist(root, "bob"));
               break;
             case "list-bob":
-              await h.dir.users.add(root, "bob", { role: "user" });
+              await Effect.runPromise(h.dir.users.add(root, "bob", { role: "user" }));
               break;
           }
           matrices.push({
@@ -574,7 +574,9 @@ defineOracle<SignInWorld, SignInWorld, Admitted>({
           };
           const role = p.isAdmin ? ("admin" as const) : ("user" as const);
           if (p.account) {
-            const login = await dir.identities.createAccount(p.name.toLowerCase(), v, p.isAdmin || p.listed ? { role } : {});
+            const login = await Effect.runPromise(
+              dir.identities.createAccount(p.name.toLowerCase(), v, p.isAdmin || p.listed ? { role } : {})
+            );
             const user = (await dir.users.get(login, { fresh: true }))!;
             if (user.role !== role || user.access !== p.listed) throw new Error(`${p.name} was not made as ${role}, listed ${p.listed}`);
             const may = await dir.maySignIn(user, { fresh: true });

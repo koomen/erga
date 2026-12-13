@@ -18,8 +18,8 @@ const ada: Maker = { login: "ada", provider: "github", subject: "1001" };
 test("grants cap at sign_in_days, /oauth/authorize supports single-document scope without widening, grant_id records in changelog & document history, and forAccessClient renews natural expiry", async () => {
   const s = app();
   const root = { login: "tester", admin: true };
-  await s.dir.users.add(root, "ada");
-  await s.dir.users.setRole(root, "ada", "admin");
+  await Effect.runPromise(s.dir.users.add(root, "ada"));
+  await Effect.runPromise(s.dir.users.setRole(root, "ada", "admin"));
   await Effect.runPromise(s.dir.config.set(root, "sign_in_days", 5));
 
   // 1. Grant cap at sign_in_days (5 days) for DB grants, /oauth/authorize page, and /tokens/new.

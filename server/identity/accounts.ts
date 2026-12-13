@@ -87,7 +87,7 @@ export async function resolve(dir: Directory, v: Vouched, o: { join: boolean; cr
     if (o.onlyAdmins && !(await users.isAdmin(keeps.login))) return { kind: "refused" };
     const user = await users.signedIn(keeps.login, v.name, { create: o.create });
     if (!user) return { kind: "refused", login: keeps.login };
-    await identities.link(user.login, v);
+    await Effect.runPromise(identities.link(user.login, v));
     await dir.people.kept(user.login);
     await dir.claimShares(user.login, v);
     dir.forgetAccess(user.login);
@@ -188,10 +188,8 @@ const makeAccount = (platform: Platform, username: string, v: Vouched) =>
   Effect.tryPromise(async () => {
     const dir = platform.directory;
     const { may, person } = await dir.joining(v);
-    const login = await dir.identities.createAccount(
-      username,
-      v,
-      person ? { role: person.role, waited: person.id } : may ? {} : { role: "user" }
+    const login = await Effect.runPromise(
+      dir.identities.createAccount(username, v, person ? { role: person.role, waited: person.id } : may ? {} : { role: "user" })
     );
     // A share that waited under an address this sign-in verified is theirs now (server/directory/sharee.ts).
     await dir.claimShares(login, v);

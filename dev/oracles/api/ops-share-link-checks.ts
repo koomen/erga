@@ -523,7 +523,7 @@ export async function runShareLinkChecks(): Promise<void> {
     await rule("people");
     same(await org(), [{ name: null }, { name: null }], "the listed people: everyone on this server, whatever the name");
     // (cy came in while the server let everyone in, as a new local server does; now cy is one of the listed people.)
-    await s.dir.users.setRole({ login: "tester", admin: true }, "cy", "user");
+    await Effect.runPromise(s.dir.users.setRole({ login: "tester", admin: true }, "cy", "user"));
     const counts = await page(await signIn(s, "cy"));
     assert(counts == 200, `and the share counts again: ${counts}`);
     await rule("group");

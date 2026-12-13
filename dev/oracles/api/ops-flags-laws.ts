@@ -6,6 +6,7 @@
 // nothing. Who may share (ls answers `access.permissions` to them alone): the owner; and, while the owner lets editors
 // (share_document editors_share), an editor the document is shared with by name, never one by the share with everyone.
 
+import * as Effect from "effect/Effect";
 import { Arbitrary, Schema } from "effect";
 import { runOperation, type Caller } from "../../../server/operations/index.ts";
 import { defineOracle, differs, type OracleTarget, pass } from "../index.ts";
@@ -80,7 +81,7 @@ const realFlagsTarget: OracleTarget<FlagsPlan> = {
     try {
       const admin = { login: "tester", admin: true };
       for (const login of ["ada", "bob", "cy"]) await s.dir.users.signedIn(login, login, { create: true });
-      for (const login of ["bob", "cy"]) await s.dir.users.setRole(admin, login, "user");
+      for (const login of ["bob", "cy"]) await Effect.runPromise(s.dir.users.setRole(admin, login, "user"));
       const doc = (await s.dir.add({ id: "doc11111", owner: "ada", title: "One", slug: "one", created: 1000 })).doc;
       const other = (await s.dir.add({ id: "doc22222", owner: "ada", title: "Two", slug: "two", created: 2000 })).doc;
       await s.platform.docs.create(doc, { "index.html": "<h1>One</h1>" }, "index.html", { expires: null });
@@ -129,8 +130,8 @@ const realFlagsTarget: OracleTarget<FlagsPlan> = {
         else if (step.op == "unshare") await s.dir.share({ login: "ada" }, doc.id, step.to, null);
         else if (step.op == "org") await s.dir.setSignIn(admin, step.on ? "people" : "anyone");
         else if (step.op == "editors") await s.dir.setEditorsShare({ login: "ada" }, doc, step.on);
-        else if (step.to == "none") await s.dir.users.add(admin, step.who, { access: false });
-        else await s.dir.users.setRole(admin, step.who, step.to);
+        else if (step.to == "none") await Effect.runPromise(s.dir.users.add(admin, step.who, { access: false }));
+        else await Effect.runPromise(s.dir.users.setRole(admin, step.who, step.to));
         await look();
       }
     } finally {

@@ -20,7 +20,7 @@ async function server() {
   const { sql, seen } = counting();
   const dir = new Directory(sql, { admins: ["root"] });
   const root = { login: "root", admin: true };
-  for (const login of ["ada", "bo", "cy", "dee"]) await dir.users.add(root, login);
+  for (const login of ["ada", "bo", "cy", "dee"]) await Effect.runPromise(dir.users.add(root, login));
   const { doc } = await dir.add({ id: "planplan", owner: "ada", title: "Plan", created: 1, expires: null });
   await dir.share({ login: "ada" }, doc.id, "bo", "editor");
   await dir.share({ login: "ada" }, doc.id, "cy", "viewer");
@@ -64,7 +64,7 @@ test("every name of a document finds it, with the caller's rights", async () => 
 
 test("a user's server role does not cap their editor role on a shared document, by the one query too", async () => {
   const { dir, doc, caller, root } = await server();
-  await dir.users.setRole(root, "bo", "user");
+  await Effect.runPromise(dir.users.setRole(root, "bo", "user"));
   const again = new Directory((dir as unknown as { sql: Sql }).sql, { admins: ["root"] });
   expect((await again.openAs({ login: "bo" }, "ada", doc.slug))?.role).toBe("editor");
   expect(await again.access({ login: "bo" }, doc)).toBe("editor");

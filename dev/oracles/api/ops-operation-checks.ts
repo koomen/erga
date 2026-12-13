@@ -77,7 +77,7 @@ export async function runOperationCoreChecks(): Promise<void> {
     await s.dir.users.signedIn("ada", "Ada", { create: true });
     await s.dir.users.signedIn("bob", "Bob", { create: true });
     await s.dir.users.signedIn("cy", "Cy", { create: true });
-    await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
+    await Effect.runPromise(s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin"));
     const doc = (await s.dir.add({ id: "op111111", owner: "ada", title: "Alpha", slug: "alpha", created: 1000 })).doc;
     await s.dir.share({ login: "ada", admin: true }, doc.id, "bob", "viewer");
 

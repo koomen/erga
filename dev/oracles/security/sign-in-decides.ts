@@ -396,10 +396,10 @@ defineOracle<OneRuleScenario, OneRuleScenario, OneRuleObs>({
         const freshSignIn = word(await browser(freshSignInMs));
 
         // 6. As a user on the list, and as one taken off it: only the rule that is set lets him in.
-        if (plan.hasAdminGrant) await h.dir.users.setRole(root, "bob", "user");
-        else await h.dir.users.add(root, "bob");
+        if (plan.hasAdminGrant) await Effect.runPromise(h.dir.users.setRole(root, "bob", "user"));
+        else await Effect.runPromise(h.dir.users.add(root, "bob"));
         const freshListed = word(await browser(freshSignInMs));
-        await h.dir.users.unlist(root, "bob");
+        await Effect.runPromise(h.dir.users.unlist(root, "bob"));
         const freshOffTheList = word(await browser(freshSignInMs));
 
         const failures: string[] = [];
@@ -650,13 +650,13 @@ async function applyReAdd(
   const root = { login: "root", admin: true };
   switch (reAddVia) {
     case "role-user":
-      await dir.users.setRole(root, login, "user");
+      await Effect.runPromise(dir.users.setRole(root, login, "user"));
       break;
     case "role-admin":
-      await dir.users.setRole(root, login, "admin");
+      await Effect.runPromise(dir.users.setRole(root, login, "admin"));
       break;
     case "add-user":
-      await dir.people.addUser(root, { provider: "sso", handle: email }, "user");
+      await Effect.runPromise(dir.people.addUser(root, { provider: "sso", handle: email }, "user"));
       break;
     case "group":
       // A group in the table. Single sign-on reads none, and set_access sets none there (Directory.ownsSignIn).
@@ -767,7 +767,7 @@ defineOracle<ReAddScenario, ReAddScenario, ReAddObs>({
         await pastTheEnd(workerIsoA.dir, "bob");
         const signedOutWorker = await runFreshSignIn(workerB, workerOrigin);
         // Taken off the list on Isolate A, with no group: the sign-in still decides. Bob comes in as user.
-        await workerIsoA.dir.users.unlist(root, "bob");
+        await Effect.runPromise(workerIsoA.dir.users.unlist(root, "bob"));
         const noRoleWorker = await runFreshSignIn(workerB, workerOrigin);
         const workerNoRole = await roleOn(workerIsoB.dir, "bob");
 

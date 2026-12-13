@@ -16,6 +16,7 @@
 // address) nor one the app's routes use, nor one that starts "test-" (the test people's, once). The accounts from
 // before identities keep their GitHub login as their username.
 
+import * as Effect from "effect/Effect";
 import type { Sql, Statement } from "./model.ts";
 import { RESERVED } from "./model.ts";
 import { providerLabel } from "../../shared/sign-in.ts";
@@ -269,27 +270,33 @@ export class Identities {
    * Links an identity to an account. Refused when the identity is another account's, or the account already has one
    * of that provider (rule: at most one each).
    */
-  async link(login: string, v: Vouched): Promise<void> {
-    login = login.toLowerCase();
-    const had = await this.find(v.provider, v.subject);
-    if (had) {
-      if (had.login == login) return;
-      throw new NotAllowed({ message: `This ${label(v.provider)} account already signs in to another Erga account (${had.login}).` });
-    }
-    if ((await this.of(login)).some((i) => i.provider == v.provider))
-      throw new NotAllowed({ message: `${login} already signs in with another ${label(v.provider)} account.` });
-    try {
-      await this.sql.batch([
-        this.linkStatement(login, v, Date.now()),
-        ...this.emailStatements(login, v, Date.now()),
-        avatarStatement(login, v),
-      ]);
-      this.users.forget(login);
-    } catch {
-      throw new NotAllowed({
-        message: `${login} already signs in with ${label(v.provider)}, or this ${label(v.provider)} account signs in to another Erga account.`,
+  link(login: string, v: Vouched): Effect.Effect<void, NotAllowed> {
+    return Effect.gen({ self: this }, function* () {
+      login = login.toLowerCase();
+      const had = yield* Effect.promise(() => this.find(v.provider, v.subject));
+      if (had) {
+        if (had.login == login) return;
+        return yield* new NotAllowed({
+          message: `This ${label(v.provider)} account already signs in to another Erga account (${had.login}).`,
+        });
+      }
+      if ((yield* Effect.promise(() => this.of(login))).some((i) => i.provider == v.provider))
+        return yield* new NotAllowed({ message: `${login} already signs in with another ${label(v.provider)} account.` });
+      yield* Effect.tryPromise({
+        try: async () => {
+          await this.sql.batch([
+            this.linkStatement(login, v, Date.now()),
+            ...this.emailStatements(login, v, Date.now()),
+            avatarStatement(login, v),
+          ]);
+          this.users.forget(login);
+        },
+        catch: () =>
+          new NotAllowed({
+            message: `${login} already signs in with ${label(v.provider)}, or this ${label(v.provider)} account signs in to another Erga account.`,
+          }),
       });
-    }
+    });
   }
 
   /** An identity signed in again: when, what the provider calls them now, and their picture now. */
@@ -360,36 +367,38 @@ export class Identities {
    * group rules let them in. The username must have no problem (usernameProblem); two people who choose one at once
    * can't both have it.
    */
-  async createAccount(username: string, v: Vouched, o: { role?: UserRole; waited?: number } = {}): Promise<string> {
-    const login = username.trim().toLowerCase();
-    const problem = await this.usernameProblem(login);
-    if (problem) throw new NotAllowed({ message: problem });
-    if (await this.find(v.provider, v.subject))
-      throw new NotAllowed({ message: `This ${label(v.provider)} account already signs in to an Erga account.` });
-    const at = Date.now(),
-      name = v.name?.trim().slice(0, 100) || login;
-    try {
-      await this.sql.batch([
-        [
-          "INSERT INTO users (login, name, role, access, created, added_by, last_seen) VALUES (?1, ?2, ?4, ?5, ?3, NULL, ?3)",
-          login,
-          name,
-          at,
-          o.role == "admin" ? "admin" : "user",
-          o.role == "user" ? "user" : null,
-        ],
-        this.linkStatement(login, v, at),
-        ...this.emailStatements(login, v, at),
-        avatarStatement(login, v),
-        ...(o.waited != null ? [["DELETE FROM people WHERE id = ?1", o.waited] as Statement] : []),
-      ]);
-    } catch {
-      throw new NotAllowed({ message: `"${login}" is taken: choose another.` });
-    }
-    this.users.forget(login);
-    if (o.role) this.users.accessChanged();
-    await this.users.pagesChanged([`user:${login}`, ...(o.waited != null ? [`person:${o.waited}`] : [])]);
-    return login;
+  createAccount(username: string, v: Vouched, o: { role?: UserRole; waited?: number } = {}): Effect.Effect<string, NotAllowed> {
+    return Effect.gen({ self: this }, function* () {
+      const login = username.trim().toLowerCase();
+      const problem = yield* Effect.promise(() => this.usernameProblem(login));
+      if (problem) return yield* new NotAllowed({ message: problem });
+      if (yield* Effect.promise(() => this.find(v.provider, v.subject)))
+        return yield* new NotAllowed({ message: `This ${label(v.provider)} account already signs in to an Erga account.` });
+      const at = Date.now(),
+        name = v.name?.trim().slice(0, 100) || login;
+      yield* Effect.tryPromise({
+        try: () =>
+          this.sql.batch([
+            [
+              "INSERT INTO users (login, name, role, access, created, added_by, last_seen) VALUES (?1, ?2, ?4, ?5, ?3, NULL, ?3)",
+              login,
+              name,
+              at,
+              o.role == "admin" ? "admin" : "user",
+              o.role == "user" ? "user" : null,
+            ],
+            this.linkStatement(login, v, at),
+            ...this.emailStatements(login, v, at),
+            avatarStatement(login, v),
+            ...(o.waited != null ? [["DELETE FROM people WHERE id = ?1", o.waited] as Statement] : []),
+          ]),
+        catch: () => new NotAllowed({ message: `"${login}" is taken: choose another.` }),
+      });
+      this.users.forget(login);
+      if (o.role) this.users.accessChanged();
+      yield* Effect.promise(() => this.users.pagesChanged([`user:${login}`, ...(o.waited != null ? [`person:${o.waited}`] : [])]));
+      return login;
+    });
   }
 }
 

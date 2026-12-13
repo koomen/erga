@@ -127,7 +127,7 @@ defineOracle<ReqHistory, ReqHistory, { steps: unknown[]; extra: Record<string, u
         const sql = memory();
         const dir = new Directory(sql, { admins: ["root"] });
         const root = { login: "root", admin: true };
-        await dir.users.add(root, "ada");
+        await Effect.runPromise(dir.users.add(root, "ada"));
         await dir.add({ id: "doc00001", owner: "owner1", title: "One", created: 1, expires: null });
         await dir.add({ id: "doc00002", owner: "owner1", title: "Two", created: 2, expires: null });
 
@@ -206,7 +206,7 @@ defineOracle<ReqHistory, ReqHistory, { steps: unknown[]; extra: Record<string, u
           !activeDocs.some((d) => d.id === "ada11111");
 
         // Activity: future days excluded in active/newest, fractional < 0.5 prevented, ordering, pagination, own/server tokens, anonymous
-        await dir.users.add(root, "bob");
+        await Effect.runPromise(dir.users.add(root, "bob"));
         const act = new Activity(sql, dir.users);
         const today = dayOf(1_700_000_000_000) * DAY_MS + 1000;
         const yesterday = today - DAY_MS;

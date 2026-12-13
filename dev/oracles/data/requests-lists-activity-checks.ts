@@ -144,8 +144,8 @@ async function checkListsBoundaries(): Promise<void> {
   );
   const root = { login: "root", admin: true };
   const ada = { login: "ada", admin: false };
-  await dir.users.add(root, "ada");
-  await dir.users.add(root, "bob");
+  await Effect.runPromise(dir.users.add(root, "ada"));
+  await Effect.runPromise(dir.users.add(root, "bob"));
 
   // No HOME_OWNER doc yet: admin list works cleanly without injecting anything
   await dir.add({ id: "ldoc0001", owner: "root", title: "Root Old", created: 100, expires: null });
@@ -412,11 +412,11 @@ async function checkActivityBoundaries(): Promise<void> {
   const root = { login: "root", admin: true };
   const nonAdmin = { login: "ada", admin: false };
 
-  await dir.users.add(root, "ada");
-  await dir.users.add(root, "bob");
-  await dir.users.add(root, "carol");
-  await dir.users.add(root, "dave");
-  await dir.users.add(root, "zero");
+  await Effect.runPromise(dir.users.add(root, "ada"));
+  await Effect.runPromise(dir.users.add(root, "bob"));
+  await Effect.runPromise(dir.users.add(root, "carol"));
+  await Effect.runPromise(dir.users.add(root, "dave"));
+  await Effect.runPromise(dir.users.add(root, "zero"));
   // Configure distinct created, name, avatar (safe vs unsafe), last_seen
   await sql.run(
     "UPDATE users SET name = 'Ada L', avatar = 'https://avatars.githubusercontent.com/u/12345?s=64', created = 100, last_seen = 999 WHERE login = 'ada'"

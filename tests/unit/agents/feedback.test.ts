@@ -31,7 +31,7 @@ function setup() {
 
 test("send_feedback keeps the text, the page, who sent it and how, unresolved, and answers thanks; only admins read it, with the sender's name and login", async () => {
   const { dir } = setup();
-  await dir.users.add(ada, "bob", { name: "Bob Builder" });
+  await Effect.runPromise(dir.users.add(ada, "bob", { name: "Bob Builder" }));
   await expect(runOperation(send, { text: "  " }, { dir, who: bob })).rejects.toThrow("Write the feedback first.");
   await expect(runOperation(send, { text: "x".repeat(5001) }, { dir, who: bob })).rejects.toThrow(/at most 5000/);
   const answer = (await runOperation(

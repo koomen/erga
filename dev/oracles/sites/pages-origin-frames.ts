@@ -477,7 +477,7 @@ defineOracle<FilesAccess, FilesAccess, FilesAccessObs>({
         if (plan.bobShared) await h.dir.share(owns, "docfa001", "bob", "viewer");
         // (Made while only the listed people sign in: where anyone may, the server refuses it.)
         if (plan.everyoneShared) await h.dir.share(owns, "docfa001", "*", "viewer");
-        if (plan.bobRoleCleared) await h.dir.users.add(root, "bob", { access: false });
+        if (plan.bobRoleCleared) await Effect.runPromise(h.dir.users.add(root, "bob", { access: false }));
         // The browser where nobody is signed in opens the share link, as the link's page does: POST /s/ with the token.
         let anonCookie = "";
         if (plan.anonLink != "none") {

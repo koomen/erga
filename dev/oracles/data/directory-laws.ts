@@ -93,25 +93,29 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
         const admin = { login: "admin", admin: true };
         const pages: string[] = [];
         dir.users.pagesChanged = async (keys) => void pages.push(...keys);
-        await dir.users.add(admin, "alice", { role: "admin" });
-        await dir.users.add(admin, "bob", { role: "user", access: true });
-        await dir.identities.createAccount("carol", {
-          provider: "google",
-          subject: "sub-carol",
-          handle: "carol@example.com",
-          name: "Carol",
-          emails: [{ email: "carol@example.com", verified: true }],
-          groups: [groupOf("workspace", "example.com"), groupOf("github_org", "acme")],
-        });
+        await Effect.runPromise(dir.users.add(admin, "alice", { role: "admin" }));
+        await Effect.runPromise(dir.users.add(admin, "bob", { role: "user", access: true }));
+        await Effect.runPromise(
+          dir.identities.createAccount("carol", {
+            provider: "google",
+            subject: "sub-carol",
+            handle: "carol@example.com",
+            name: "Carol",
+            emails: [{ email: "carol@example.com", verified: true }],
+            groups: [groupOf("workspace", "example.com"), groupOf("github_org", "acme")],
+          })
+        );
         // Two accounts, each a user, whose sign-ins verified the same address.
         for (const [login, provider] of [
           ["pat1", "google"],
           ["pat2", "github"],
         ])
-          await dir.identities.createAccount(
-            login,
-            { provider, subject: `sub-${login}`, handle: login, name: null, emails: [{ email: "pat@example.com", verified: true }] },
-            { role: "user" }
+          await Effect.runPromise(
+            dir.identities.createAccount(
+              login,
+              { provider, subject: `sub-${login}`, handle: login, name: null, emails: [{ email: "pat@example.com", verified: true }] },
+              { role: "user" }
+            )
           );
 
         /** Whether Carol and Bob may sign in now, as the directory answers afresh. */
@@ -167,7 +171,9 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
               ...(await mayNow()),
             });
           } else if (op.t === "list") {
-            const user = op.on ? await dir.users.add(admin, op.who, { role: "user" }) : await dir.users.unlist(admin, op.who);
+            const user = op.on
+              ? await Effect.runPromise(dir.users.add(admin, op.who, { role: "user" }))
+              : await Effect.runPromise(dir.users.unlist(admin, op.who));
             observe(`step:${i}`, { listed: !!user.access, ...(await mayNow()) });
           } else if (op.t === "share") {
             let why: string | null = null;
@@ -216,7 +222,7 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
               const { may, person } = await dir.joining(v);
               if (may !== (await dir.mayJoin(v))) throw new Error("mayJoin differs from joining().may");
               if (may) {
-                await dir.identities.createAccount("dee", v, person ? { role: person.role, waited: person.id } : {});
+                await Effect.runPromise(dir.identities.createAccount("dee", v, person ? { role: person.role, waited: person.id } : {}));
                 joined = true;
               }
             }
@@ -377,26 +383,32 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
           if (!roleMay("editor", "edit") || roleMay("viewer", "comment") || !roleMay("commenter", "comment")) {
             throw new Error("roleMay matrix failed");
           }
-          const bootAdd = await colDir.people.addUser(admin, { provider: "github", handle: "admin" }, "admin");
+          const bootAdd = await Effect.runPromise(colDir.people.addUser(admin, { provider: "github", handle: "admin" }, "admin"));
           if (!bootAdd.note?.includes("already an admin")) throw new Error("addUser bootstrap note missing");
           // Existing linked user promoted via addUser -> roleOfUser -> users.setRole
-          await colDir.identities.createAccount("existinguser", {
-            provider: "github",
-            subject: "gh-existinguser",
-            handle: "existinguser",
-            name: "Existing",
-            emails: [],
-          });
-          const promotedUser = await colDir.people.addUser(admin, { provider: "github", handle: "existinguser" }, "admin");
+          await Effect.runPromise(
+            colDir.identities.createAccount("existinguser", {
+              provider: "github",
+              subject: "gh-existinguser",
+              handle: "existinguser",
+              name: "Existing",
+              emails: [],
+            })
+          );
+          const promotedUser = await Effect.runPromise(
+            colDir.people.addUser(admin, { provider: "github", handle: "existinguser" }, "admin")
+          );
           if (promotedUser.user?.role !== "admin") throw new Error("addUser did not promote existing linked user");
           // whyNoShare: the listed people by default, allows users who maySignIn, refuses a user who is not listed, open when anyone signs in
-          await colDir.identities.createAccount("implicituser", {
-            provider: "google",
-            subject: "g-implicituser",
-            handle: "imp@example.com",
-            name: "Implicit",
-            emails: [],
-          });
+          await Effect.runPromise(
+            colDir.identities.createAccount("implicituser", {
+              provider: "google",
+              subject: "g-implicituser",
+              handle: "imp@example.com",
+              name: "Implicit",
+              emails: [],
+            })
+          );
           if ((await colDir.whyNoShare("nobody")) === null) throw new Error("whyNoShare must refuse stranger when closed");
           if ((await colDir.whyNoShare("implicituser")) === null) throw new Error("whyNoShare must refuse implicit user with no rule");
           if ((await colDir.whyNoShare("existinguser")) !== null) throw new Error("whyNoShare must allow admin/allowed user");
@@ -415,7 +427,7 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
           if ((await defDir.defaultRules()) !== true) throw new Error("defaultRules must be true again with the listed people");
           await Effect.runPromise(defDir.rules.set(admin, { kind: "github_org", value: "acme" }));
           if ((await defDir.defaultRules()) !== false) throw new Error("defaultRules must be false when a group is set");
-          const waitGh = await colDir.people.addUser(admin, { provider: "github", handle: "newdev" }, "user");
+          const waitGh = await Effect.runPromise(colDir.people.addUser(admin, { provider: "github", handle: "newdev" }, "user"));
           if (!waitGh.person || waitGh.person.subject !== "gh-newdev") throw new Error("addUser github waiting person failed");
           const joined = await colDir.joining({ provider: "github", subject: "gh-newdev", handle: "newdev", name: "New", emails: [] });
           if (!joined.may || joined.person?.id !== waitGh.person.id) throw new Error("joining() did not match waiting person");

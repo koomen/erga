@@ -76,8 +76,8 @@ export async function checkAgentsToolsBoundaries(): Promise<void> {
   const sql = memory();
   const dir = new Directory(sql, { admins: ["root"] });
   const root = { login: "root", admin: true };
-  await dir.users.add(root, "ada");
-  await dir.users.add(root, "bo");
+  await Effect.runPromise(dir.users.add(root, "ada"));
+  await Effect.runPromise(dir.users.add(root, "bo"));
   const { doc } = await dir.add({ id: "aaaaaaaa", owner: "ada", slug: "notes", title: "Notes", created: 1 });
   await dir.share({ login: "ada" }, doc.id, "bo", "viewer");
   await dir.add({ id: "hhhhhhhh", owner: HOME_OWNER, slug: HOME_SLUG, title: "Home", created: 1 });

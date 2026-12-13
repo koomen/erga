@@ -43,8 +43,8 @@ export async function checkViewDocumentBoundaries(): Promise<string | null> {
       defaults: { public_sharing: false, feedback: true, feedback_context: true },
       credentialSecret: "k".repeat(40),
     });
-    await dir.users.add(ROOT, "ada", { role: "admin" });
-    await dir.users.add(ROOT, "bob", { role: "user" });
+    await Effect.runPromise(dir.users.add(ROOT, "ada", { role: "admin" }));
+    await Effect.runPromise(dir.users.add(ROOT, "bob", { role: "user" }));
     await dir.add({ id: "vw000001", owner: "ada", title: "Alpha", slug: "alpha", slugSet: true, created: 1, scratch: true, expires: 999 });
     await dir.add({ id: "hm000001", owner: HOME_OWNER, title: "Home", slug: HOME_SLUG, slugSet: true, created: 1 });
 
