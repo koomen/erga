@@ -147,8 +147,8 @@ journey("the Spreadsheet template: a grid with formulas", () => {
       .poll(() => inPage<string>(page, `document.querySelector(".sg-panel").dataset.kind + " " + document.activeElement.className`))
       .toBe("find sg-q-text");
     await page.keyboard.press("Escape");
-    // A sort of the selected rows (the menu's item, by its keys) and its undo at once, before the sort is on the
-    // page: the undo waits for it, and takes it back.
+    // A sort of the selected rows (the menu's item, by its keys) and its undo before the sort's answer is there (the
+    // editor's answer to the page is held back here, as a slow one is): the undo waits for it, and takes the sort back.
     const rows34 = async () => (await file()).slice(2, 4).flat();
     const pick = async () => {
       await goTo("A3");
@@ -158,7 +158,23 @@ journey("the Spreadsheet template: a grid with formulas", () => {
       expect(await inPage<string>(page, `document.activeElement.textContent`)).toBe("Sort A to Z");
     };
     await pick();
-    await Promise.all([page.keyboard.press("Enter"), page.keyboard.press("ControlOrMeta+z")]);
+    const unsorted = await rows34();
+    await inPage(
+      page,
+      `(() => {
+        const real = window.__ergaCall;
+        window.__ergaCall = (edit, input) => {
+          const answer = real(edit, input);
+          if (edit != "sort_rows") return answer;
+          return new Promise((done) => (window.letGo = () => ((window.__ergaCall = real), answer.then(done))));
+        };
+      })()`
+    );
+    await page.keyboard.press("Enter");
+    await expect.poll(rows34).toEqual(["3", "theirs"]);
+    await page.keyboard.press("ControlOrMeta+z");
+    await inPage(page, `window.letGo()`);
+    await expect.poll(rows34).toEqual(unsorted);
     await page.keyboard.press("ControlOrMeta+Shift+z");
     await expect.poll(rows34).toEqual(["3", "theirs"]);
     // (The redo made the sort again: the undo was a step, not a refusal that left the rows sorted.)
