@@ -62,7 +62,7 @@ defineOracle<SyncHistory, SyncHistory, null>({
   law: {
     id: "editor-rendered-state-matches-file",
     statement:
-      "After any sequence of edits, undos, redos, script-toggled hidden attributes, browser native/cross-island inputs, and outside whole-file saves, each accepted change updates the rendered DOM immediately without replacing untouched or open-tag-untouched nodes, settles to match an independent fresh render of the saved file bytes, and every undo or redo is either saved or refused visibly.",
+      "After any sequence of edits, undos, redos, script-toggled hidden attributes, browser native/cross-island inputs, and outside whole-file saves, each accepted change updates the rendered DOM immediately without replacing untouched or open-tag-untouched nodes, settles to match an independent fresh render of the saved file bytes, and every undo or redo is either saved or refused visibly. Redoing a deletion removes only the original text left after an outside edit. If none remains, Redo explains why.",
     authority:
       "page-runtime/room/mirror.ts, page-runtime/room/core.ts, page-runtime/room/page.ts, page-runtime/room/render.ts, page-runtime/room/history.ts, page-runtime/room/change.ts, templates/shared/text/ui/input.ts, templates/shared/text/api/rules.ts",
   },
@@ -83,6 +83,8 @@ defineOracle<SyncHistory, SyncHistory, null>({
     "rejected-native-redrawn",
     "empty-block-sync",
     "boundary-audit",
+    "redo-replaced",
+    "redo-partial",
   ],
   histories: {
     fixedSeeds: [7, 42],
@@ -130,10 +132,17 @@ defineOracle<SyncHistory, SyncHistory, null>({
         }),
       },
       {
-        name: "boundary-guards-and-healing",
-        enters: ["empty-block-sync", "boundary-audit"],
+        name: "named-title-redo-after-full-and-partial-overwrites",
+        enters: ["boundary-audit", "external-overwrite", "redo-replaced", "redo-partial", "empty-block-sync"],
         build: (): SyncHistory => ({
-          actions: [{ kind: "boundaryAudit" }, { kind: "emptyBlockSync" }],
+          actions: [
+            { kind: "boundaryAudit" },
+            { kind: "crossIslandDelete" },
+            { kind: "externalBodySave", target: "named-overwrite", token: "agentA" },
+            { kind: "undo", via: "beforeinput" },
+            { kind: "boundaryAudit" },
+            { kind: "emptyBlockSync" },
+          ],
         }),
       },
     ],

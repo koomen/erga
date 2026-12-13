@@ -723,7 +723,7 @@ export function driveEditorFileSync(plan: SyncHistory, observe: (cp: string, val
         sim.page.core.leftText = false;
         sim.page.editor!.focus();
 
-        // 3. External edit to another block keeps done/undone non-dropped; overwritten redo branch emits "redo" replaced notice.
+        // 3. An edit elsewhere keeps both stacks. Redo can still delete any selected letters the title edit kept.
         const namedForRedo = selectTarget("named", true);
         if (namedForRedo && !findTextNode(namedForRedo)?.nodeValue) {
           sim.browserInput({ inputType: "insertText", data: "RedoTarget", cancelable: true });
@@ -749,22 +749,38 @@ export function driveEditorFileSync(plan: SyncHistory, observe: (cp: string, val
         if (sim.page.undo() !== true)
           failures.push({ step: i, action: "boundaryAudit:undoReturn2", reason: "second undo() did not return true" });
         const baseRedo = yText.toString();
-        const curNamed = baseRedo.match(/<span data-org-title="named">([^<]*)<\/span>/)?.[1] ?? "";
-        const nextNamed = curNamed.startsWith("@") ? `#${i}#` : `@${i}@`;
-        const incRedo = baseRedo.replace(/<span data-org-title="named">[^<]*<\/span>/, `<span data-org-title="named">${nextNamed}</span>`);
-        if (incRedo !== baseRedo) {
-          const { changes } = rebaseWithDrops(baseRedo, yText.toString(), incRedo);
-          if (!changes.empty) yDoc.transact(() => applyYjs(yText, changes), REMOTE);
-        }
+        const named = /<span data-org-title="named">([^<]*)<\/span>/;
+        const withTitle = (text: string) => baseRedo.replace(named, `<span data-org-title="named">${text}</span>`);
+        const nextNamed = baseRedo.match(named)?.[1].startsWith("@") ? `#${i}#` : `@${i}@`;
+        const { changes } = rebaseWithDrops(baseRedo, yText.toString(), withTitle(nextNamed));
+        // Only the title changes. The file diff can keep some original letters, e.g.
+        // “Replaced agentA 2@0@” → “@4@” keeps both @s. Redo deletes those and leaves the new 4.
+        let inserted = "";
+        changes.iterChanges((_from, _to, _start, _end, text) => {
+          inserted += text.toString();
+        });
+        const replaced = inserted === nextNamed;
+        if (!changes.empty) yDoc.transact(() => applyYjs(yText, changes), REMOTE);
         const nRedo = sim.notices.length;
         const redoOk = sim.page.redo();
-        const redoMsg = sim.notices[sim.notices.length - 1] ?? "";
-        if (redoOk !== false || !historyReplaced(sim.page.state, true) || sim.notices.length <= nRedo || !redoMsg.includes("redo")) {
+        const notices = sim.notices.slice(nRedo);
+        const expected = withTitle(inserted);
+        const notified = notices.some((m) => m.includes("redo") && m.includes("replaced"));
+        const outcome = redoOk === !replaced && (replaced ? notified : notices.length === 0);
+        observe("reach", replaced ? "redo-replaced" : "redo-partial");
+        if (
+          !outcome ||
+          historyReplaced(sim.page.state, true) !== replaced ||
+          yText.toString() !== expected ||
+          sim.page.state.doc.toString() !== expected
+        ) {
           failures.push({
             step: i,
-            action: "boundaryAudit:redoReplaced",
-            reason: "overwritten redo branch did not notify visibly",
-            detail: { redoOk, redoMsg },
+            action: replaced ? "boundaryAudit:redoReplaced" : "boundaryAudit:redoPartial",
+            reason: replaced
+              ? "a fully overwritten deletion must refuse redo visibly and keep the new title"
+              : "redo must delete only the surviving original letters and save the new text",
+            detail: { redoOk, notices, expectedTitle: inserted, savedTitle: yText.toString().match(named)?.[1] },
           });
         }
 
