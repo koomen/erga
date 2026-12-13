@@ -6,7 +6,7 @@
 
 import { Arbitrary, Schema } from "effect";
 import * as Y from "yjs";
-import { authors, files } from "../../../document/model/content.ts";
+import { authors, putText, textAt } from "../../../document/model/content.ts";
 import {
   agentOf as realCommentsAgentOf,
   boxOf as realCommentsBoxOf,
@@ -445,7 +445,7 @@ defineOracle({
         else observe("reach", "path-accepted");
         const doc = new Y.Doc();
         const me = { user: "ada", name: "Ada" } as Author;
-        files(doc).set("main.typ", new Y.Text("= Title"));
+        putText(doc, "main.typ", new Y.Text("= Title"));
         const missingHandle = fileHandle(doc, () => me, "missing.typ") === null;
         const handle = fileHandle(doc, () => me, "main.typ")!;
         let selfEcho = 0;
@@ -458,8 +458,8 @@ defineOracle({
         observe("reach", "replace-clamped");
         const after = handle.text;
         const stamped = authors(doc).get(String(doc.clientID))?.user === "ada";
-        doc.transact(() => files(doc).get("main.typ")!.insert(0, "!"), "remote");
-        files(doc).set("main.typ", new Y.Text("reset"));
+        doc.transact(() => textAt(doc, "main.typ")!.insert(0, "!"), "remote");
+        putText(doc, "main.typ", new Y.Text("reset"));
         stop();
         observe("out", {
           resolved,

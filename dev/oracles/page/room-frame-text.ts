@@ -4,7 +4,7 @@
 
 import * as Y from "yjs";
 import { anchorOf, anchorToJSON } from "../../../contracts/page/anchors.ts";
-import { authors, files } from "../../../document/model/content.ts";
+import { authors, textAt } from "../../../document/model/content.ts";
 import { isMac } from "../../../shared/browser/app-keys.ts";
 import { Awareness } from "../../../contracts/room/yjs.ts";
 import type { Author } from "../../../shared/author.ts";
@@ -207,11 +207,7 @@ async function play(mode: TextMode, timers: Timers): Promise<Record<string, unkn
       const B = A.replace("Hello", "Hello!");
       const typed = [h().shown() === B, textOf(room) === B, caretInRoom(room) === at("Hello!") + 6, mark(), heard()];
       // Someone writes before it meanwhile: the next letter goes where the caret is, after the first.
-      remote(port, room, () =>
-        files(room)
-          .get(PAGE)!
-          .insert(at("Hello!", textOf(room)), "Oh, ")
-      );
+      remote(port, room, () => textAt(room, PAGE)!.insert(at("Hello!", textOf(room)), "Oh, "));
       await s.elapse(600);
       h().type("?");
       await s.sync(port, room);
@@ -266,11 +262,7 @@ async function play(mode: TextMode, timers: Timers): Promise<Record<string, unkn
       // Someone takes the paragraph out while the file is read: it has no place any more, and an alert says so.
       h().caretPoint = page().domAtPos(at("Title") + 1);
       s.dropOn("late.pdf", "application/pdf");
-      remote(port, room, () =>
-        files(room)
-          .get(PAGE)!
-          .delete(at("<h1>", textOf(room)), "<h1>Title</h1>".length)
-      );
+      remote(port, room, () => textAt(room, PAGE)!.delete(at("<h1>", textOf(room)), "<h1>Title</h1>".length));
       await flushMicrotasks(20);
       const C = B.replace("<h1>Title</h1>", "");
       const gone = [h().shown() === C, uploads().length, alerts()];
@@ -326,11 +318,7 @@ async function play(mode: TextMode, timers: Timers): Promise<Record<string, unkn
       // Files chosen while the page loads again (a script came meanwhile) have nowhere to go in: an alert says so.
       h().key("z", MOD);
       await slash("im");
-      remote(port, room, () =>
-        files(room)
-          .get(PAGE)!
-          .insert(at("</body>", textOf(room)), SCRIPT)
-      );
+      remote(port, room, () => textAt(room, PAGE)!.insert(at("</body>", textOf(room)), SCRIPT));
       await flushMicrotasks(20);
       pick("late.png");
       await flushMicrotasks(20);
@@ -347,7 +335,7 @@ async function play(mode: TextMode, timers: Timers): Promise<Record<string, unkn
       });
     const thread = (room: Y.Doc, id: string, by: string, word: string) => {
       const from = at(word, textOf(room));
-      const anchor = anchorToJSON(anchorOf(files(room).get(PAGE)!, from, from + word.length)!);
+      const anchor = anchorToJSON(anchorOf(textAt(room, PAGE)!, from, from + word.length)!);
       return { id, quote: word, anchor, created_by: by, comments: [{ id: `${id}-1`, by, text: `On ${word}`, at: "2026-01-01T00:00:00Z" }] };
     };
     const ops = () => told("erga-comment-op");
@@ -510,11 +498,7 @@ async function play(mode: TextMode, timers: Timers): Promise<Record<string, unkn
       h().click(at("Title") + 5);
       h().type("X");
       await s.sync(port, room);
-      remote(port, room, () =>
-        files(room)
-          .get(PAGE)!
-          .delete(at("TitleX", textOf(room)), 6)
-      );
+      remote(port, room, () => textAt(room, PAGE)!.delete(at("TitleX", textOf(room)), 6));
       await flushMicrotasks(20);
       h().key("z", MOD);
       const said = [note(), notesOnPage(), told("erga-alert").length];
@@ -689,7 +673,7 @@ async function play(mode: TextMode, timers: Timers): Promise<Record<string, unkn
 
       // The others' carets show on the page, each frame as they are; this person's caret is shown to them.
       const other = new Awareness(new Y.Doc());
-      const rel = (pos: number) => Y.relativePositionToJSON(Y.createRelativePositionFromTypeIndex(files(room).get(PAGE)!, pos));
+      const rel = (pos: number) => Y.relativePositionToJSON(Y.createRelativePositionFromTypeIndex(textAt(room, PAGE)!, pos));
       const peerAt = (pos: number) => {
         other.setLocalState({ user: BOB, cursor: { path: PAGE, anchor: rel(pos), head: null }, active: 1 });
         port.deliver(encodeAw(other, [other.clientID]));
@@ -753,7 +737,7 @@ async function play(mode: TextMode, timers: Timers): Promise<Record<string, unkn
         bots[i].setLocalState({ user: BOT, busy, ...(path ? { cursor: { path, anchor: null, head: null } } : {}) });
         port.deliver(encodeAw(bots[i], [bots[i].clientID]));
       };
-      const change = () => remote(port, room, () => files(room).get("notes/app.js")!.insert(0, "/**/"));
+      const change = () => remote(port, room, () => textAt(room, "notes/app.js")!.insert(0, "/**/"));
       const pill = () => {
         const el = h().part("erga-controls", "refresh-pill")!;
         return el.hidden ? null : el.textContent;
@@ -839,11 +823,7 @@ async function play(mode: TextMode, timers: Timers): Promise<Record<string, unkn
     h().win.scrollY = 70;
     h().layout();
     h().caretPoint = h().frame()!.page!.domAtPos(at("World"));
-    remote(port, room, () =>
-      files(room)
-        .get(PAGE)!
-        .insert(at("</body>", textOf(room)), SCRIPT)
-    );
+    remote(port, room, () => textAt(room, PAGE)!.insert(at("</body>", textOf(room)), SCRIPT));
     await flushMicrotasks(20);
     // (It has asked for nothing yet: the room gets its edits first.)
     h().type("a");
@@ -865,11 +845,7 @@ async function play(mode: TextMode, timers: Timers): Promise<Record<string, unkn
     // The page that comes, made from the room's text, where someone put a paragraph in meanwhile. It is not in
     // front yet, and takes the focus for its text all the same; the keys go in at the caret, in order, one time:
     // the ones that the page before held, then the one that this page's first script held.
-    room.transact(() =>
-      files(room)
-        .get(PAGE)!
-        .insert(at("<p id=", textOf(room)), "<p>New paragraph here</p>")
-    );
+    room.transact(() => textAt(room, PAGE)!.insert(at("<p id=", textOf(room)), "<p>New paragraph here</p>"));
     await s.next(textOf(room));
     h().doc.setFocused(false);
     h().layout();
@@ -910,11 +886,7 @@ async function play(mode: TextMode, timers: Timers): Promise<Record<string, unkn
 
     // A new script makes this page read-only. Its queued word can be shown locally but the
     // alert reaching the viewer (logged in full) must contain none of the word.
-    remote(port2, room, () =>
-      files(room)
-        .get(PAGE)!
-        .insert(at("</body>", textOf(room)), SCRIPT)
-    );
+    remote(port2, room, () => textAt(room, PAGE)!.insert(at("</body>", textOf(room)), SCRIPT));
     await flushMicrotasks(20);
     h().type("orchard");
     await settle();

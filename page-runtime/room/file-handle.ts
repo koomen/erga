@@ -9,12 +9,13 @@
 //                              the text after the ones before it: [{ from, to, insert }]. (None when the whole file
 //                              was put there again.) It answers a function that stops it
 //
-// The file is one of the room's texts (document/model/content.ts, files): a page whose source is a file of its own
+// The file is one of the room's texts (document/model/content.ts): a page whose source is a file of its own
 // (a Typst or LaTeX paper) edits it key by key through this, with no write of the whole file. A page that is only
-// read has no handle: it fetches the file, as a browser fetches any file.
+// read has no handle: it fetches the file, as a browser fetches any file. The handle is of the file that was at
+// `path` when the page asked: it stays that file's when someone renames or moves it.
 
 import type * as Y from "yjs";
-import { files, stamp } from "../../document/model/content";
+import { idAt, stamp, textsById } from "../../document/model/content";
 import type { Author } from "../../shared/author";
 
 /** One replacement in a file's text: the characters from `from` to `to` became `insert`. */
@@ -75,7 +76,8 @@ const decodePart = (part: string) => {
 
 /** The handle of the text file at `path` in the room's `doc`, whose edits are `me`'s; null: the document has no such text file. */
 export function fileHandle(doc: Y.Doc, me: () => Author | null, path: string): FileHandle | null {
-  const now = () => files(doc).get(path) ?? null;
+  const id = idAt(doc, path);
+  const now = () => (id == null ? null : (textsById(doc).get(id) ?? null));
   if (!now()) return null;
   /** The origin of this handle's own transactions, which its listeners skip. */
   const own = { file: path };
@@ -102,15 +104,15 @@ export function fileHandle(doc: Y.Doc, me: () => Author | null, path: string): F
       const heard = (events: Y.YEvent<Y.AbstractType<unknown>>[], tr: Y.Transaction) => {
         if (tr.origin === own) return;
         const t: unknown = now();
-        const all: unknown = files(doc);
+        const all: unknown = textsById(doc);
         // The file's own text changed, or the file itself was put there again.
-        const put = events.some((e) => e.target === all && (e as Y.YMapEvent<Y.Text>).keysChanged.has(path));
+        const put = events.some((e) => e.target === all && (e as Y.YMapEvent<Y.Text>).keysChanged.has(id!));
         const changed = events.filter((e) => e.target === t) as Y.YTextEvent[];
         if (!t || (!put && !changed.length)) return;
         listener(String(t), put ? undefined : changed.flatMap((e) => changesOf(e.delta)));
       };
-      files(doc).observeDeep(heard);
-      return () => files(doc).unobserveDeep(heard);
+      textsById(doc).observeDeep(heard);
+      return () => textsById(doc).unobserveDeep(heard);
     },
   };
 }

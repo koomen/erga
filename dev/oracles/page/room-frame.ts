@@ -46,7 +46,7 @@
 import { Arbitrary, Schema } from "effect";
 import * as Y from "yjs";
 import { Awareness } from "../../../contracts/room/yjs.ts";
-import { authorOf, files, introduce } from "../../../document/model/content.ts";
+import { authorOf, introduce, putText, textAt } from "../../../document/model/content.ts";
 import { defineOracle, differs, type Observation, pass } from "../index.ts";
 import {
   answer,
@@ -311,9 +311,7 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
       // An agent's edit shows on the page.
       remote(port, room, () => {
         introduce(room, BOT);
-        files(room)
-          .get(PAGE)!
-          .insert(DOC_HTML.indexOf("Hello") + 5, " world");
+        textAt(room, PAGE)!.insert(DOC_HTML.indexOf("Hello") + 5, " world");
       });
       await flushMicrotasks(20);
       const agentEdit = [
@@ -380,8 +378,8 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
       harness.part("erga-pending")?.querySelector("[data-action=cancel]")?.click();
       const cancel = told("erga-upload-act").map((m) => [m.path, m.action]);
       remote(port, room, () => {
-        for (const path of ["images/other.png", "images/pic.png", "notes/b.html"]) files(room).set(path, new Y.Text());
-        files(room).get("notes/style.css")!.insert(0, "/*v2*/");
+        for (const path of ["images/other.png", "images/pic.png", "notes/b.html"]) putText(room, path, new Y.Text());
+        textAt(room, "notes/style.css")!.insert(0, "/*v2*/");
       });
       await flushMicrotasks(20);
       const filesApplied: unknown[] = [harness.applied, fh()!.reloading, cancel, asks];
@@ -506,7 +504,7 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
       const awBot = new Awareness(dBot);
       awBot.setLocalState({ user: BOT, busy: true });
       port.deliver(encodeAw(awBot, [dBot.clientID]));
-      remote(port, serverDoc, () => files(serverDoc).get("notes/app.js")!.insert(0, "/*2*/"));
+      remote(port, serverDoc, () => textAt(serverDoc, "notes/app.js")!.insert(0, "/*2*/"));
       await elapse(300);
       const waitsForAgent = [told("erga-reload").length, fh()!.reloading];
       awBot.setLocalState({ user: BOT, busy: false });
@@ -541,7 +539,7 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
 
       // A change that the page can't show in place (a script) asks for the reload too; stopped again, the page
       // is out of date: nobody may edit it, and an alert says so.
-      remote(port, serverDoc, () => files(serverDoc).get(PAGE)!.insert(DOC_HTML.indexOf("</body>"), "<script>1</script>"));
+      remote(port, serverDoc, () => textAt(serverDoc, PAGE)!.insert(DOC_HTML.indexOf("</body>"), "<script>1</script>"));
       for (let i = 0; i < 4; i++) await elapse(300);
       say({ type: "erga-reload-stop" });
       await flushMicrotasks(16);
@@ -609,7 +607,7 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
       const { kind, source, detail, fix } = told("erga-alert").at(-1)?.alert ?? {};
       const refused = [no.ok, shown() === A, kind, source, detail, !!fix];
 
-      remote(port, room, () => files(room).get(PAGE)!.insert(textOf(room).indexOf("Hello"), "Oh, "));
+      remote(port, room, () => textAt(room, PAGE)!.insert(textOf(room).indexOf("Hello"), "Oh, "));
       await sync(port, room);
       const B = A.replace("Hello", "Oh, Hello");
       const remoteEdit = [shown() === B, fh()!.reloading, activity().length, heard()];
@@ -627,8 +625,8 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
       await word({ mode: "standby" });
       await sync(port, room);
       remote(port, room, () => {
-        files(room).get(PAGE)!.insert(textOf(room).indexOf("Hello"), "my ");
-        files(room).get("notes/api.js")!.insert(0, " ");
+        textAt(room, PAGE)!.insert(textOf(room).indexOf("Hello"), "my ");
+        textAt(room, "notes/api.js")!.insert(0, " ");
       });
       const standby = [fh()!.page === null, presence(), harness.letGo, harness.applied.length];
       const C = B.replace("Hello", "my Hello");
@@ -667,7 +665,7 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
       const kept = harness.storage.get(CARRY)!;
       // The page that comes, in a window of its own; someone wrote meanwhile.
       restore();
-      room.transact(() => files(room).get(PAGE)!.insert(DOC_HTML.indexOf("Hello"), "Oh, "));
+      room.transact(() => textAt(room, PAGE)!.insert(DOC_HTML.indexOf("Hello"), "Oh, "));
       harness = makeHarness(textOf(room));
       restore = harness.install();
       await loadFrame();

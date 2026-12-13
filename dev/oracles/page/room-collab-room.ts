@@ -6,7 +6,7 @@ import * as Y from "yjs";
 import type { Hello } from "../../../contracts/http/document.ts";
 import { encodeStart, PING, PONG } from "../../../contracts/room/socket.ts";
 import * as R from "../../../contracts/room/yjs.ts";
-import { applyChanges, authorOf, files, introduce, roomInfo, stamp } from "../../../document/model/content.ts";
+import { applyChanges, authorOf, dropFile, introduce, roomInfo, stamp, putText, textAt, texts } from "../../../document/model/content.ts";
 import { Collab, type CollabOptions } from "../../../page-runtime/room/collab.ts";
 import type { Author } from "../../../shared/author.ts";
 import { flushMicrotasks, saveGlobals, withFakeTimers } from "./room-timers.ts";
@@ -104,7 +104,7 @@ export class Room {
     return `ep-${this.gen}`;
   }
   text(path = PAGE) {
-    return files(this.doc).get(path)?.toString() ?? "";
+    return textAt(this.doc, path)?.toString() ?? "";
   }
   /** A new history from the files' text: each socket of the one before is refused. */
   begin(texts = this.texts) {
@@ -113,7 +113,7 @@ export class Room {
     const doc = (this.doc = new Y.Doc()),
       other = (this.other = new Y.Doc());
     roomInfo(doc).set("epoch", this.epoch);
-    for (const [path, text] of Object.entries(texts)) files(doc).set(path, new Y.Text(text));
+    for (const [path, text] of Object.entries(texts)) putText(doc, path, new Y.Text(text));
     doc.on("update", (u: Uint8Array, from: unknown) => {
       if (from != other) Y.applyUpdate(other, u, doc);
       for (const ws of this.socks) if (ws != from) ws.hears(updateFrame(u));
@@ -132,7 +132,7 @@ export class Room {
   /** The files hold all of the history now, and the room says so. */
   store() {
     this.filed = Y.decodeStateVector(Y.encodeStateVector(this.doc));
-    this.texts = Object.fromEntries([...files(this.doc)].map(([path, t]) => [path, t.toString()]));
+    this.texts = Object.fromEntries(texts(this.doc).map(([path, t]) => [path, t.toString()]));
     for (const ws of this.socks) ws.hears(this.stored());
   }
   private stored() {
@@ -182,17 +182,16 @@ export class Room {
    * only deletes has its name tag, so it moves a clock: a tab's base takes it when the files do, not before.
    */
   remake(text: string, two: boolean, path = PAGE) {
-    const all = files(this.other);
     if (two)
       this.other.transact(() => {
-        all.delete(path);
+        dropFile(this.other, path);
         stamp(this.other, BOB);
       });
-    all.set(path, new Y.Text(text));
+    this.other.transact(() => void putText(this.other, path, new Y.Text(text)));
   }
   /** The other person makes a file's text `next`. */
   edit(next: string, path = PAGE) {
-    const t = files(this.other).get(path)!;
+    const t = textAt(this.other, path)!;
     this.other.transact(() => {
       const { inserted, deleted } = applyChanges(t, change(t.toString(), next));
       if (deleted && !inserted) stamp(this.other, BOB);

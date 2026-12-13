@@ -2,7 +2,7 @@
 // of sign-out and check the actual panel, its stored rows and what reaches the room.
 import { Arbitrary, Schema } from "effect";
 import * as Y from "yjs";
-import { files } from "../../../document/model/content";
+import { textAt } from "../../../document/model/content";
 import type { Collab } from "../../../page-runtime/room/collab";
 import type { Page } from "../../../page-runtime/room/page";
 import { readDrafts } from "../../../page-runtime/room/kept";
@@ -26,14 +26,12 @@ async function drive({ word, reverse }: Scenario, timers: Timers) {
   const room = makeServerDoc(epoch, { [PAGE]: html.replace("East", "East</p><p>old") });
   const old = Y.encodeStateAsUpdate(room);
   const at = textOf(room).indexOf("<p>old");
-  files(room).get(PAGE)!.delete(at, "<p>old</p>".length);
+  textAt(room, PAGE)!.delete(at, "<p>old</p>".length);
   // Each late copy contains a fresh insertion into the paragraph deleted above.
   const arrive = async (text: string) => {
     const local = new Y.Doc();
     Y.applyUpdate(local, old);
-    files(local)
-      .get(PAGE)!
-      .insert(at + 4, text);
+    textAt(local, PAGE)!.insert(at + 4, text);
     const c: Collab = h.win.ergaFrame.collab;
     c.merge({ epoch, update: base64(Y.encodeStateAsUpdate(local)) });
     local.destroy();

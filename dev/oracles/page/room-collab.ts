@@ -26,7 +26,7 @@ import { Text } from "@codemirror/state";
 import { Arbitrary, Schema } from "effect";
 import * as Y from "yjs";
 import * as R from "../../../contracts/room/yjs.ts";
-import { files } from "../../../document/model/content.ts";
+import { textAt } from "../../../document/model/content.ts";
 import { rebaseOnce } from "../../../document/model/merge.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import { withFakeTimers } from "./room-timers.ts";
@@ -464,7 +464,7 @@ async function presence(h: Presence, host: Host) {
   room.pump();
   if (h.joined) c.join(ADA, PAGE, {});
   if (h.joined) t.editor = await started(c);
-  const rel = (path: string, i: number) => Y.relativePositionToJSON(Y.createRelativePositionFromTypeIndex(files(c.doc).get(path)!, i));
+  const rel = (path: string, i: number) => Y.relativePositionToJSON(Y.createRelativePositionFromTypeIndex(textAt(c.doc, path)!, i));
   const carets = {
     none: null,
     at: { path: PAGE, anchor: rel(PAGE, 3), head: null },

@@ -37,7 +37,7 @@ import type { EditMode } from "../../contracts/page/mode";
 import { step, type Editing, type FrameEvent, type State } from "./frame-state";
 import { changesBetween } from "../../document/model/merge";
 import { baseName, encodePath } from "../../document/model/pages";
-import { assets, authors, files, stamp } from "../../document/model/content";
+import { authors, filePaths, stamp, textAt, texts } from "../../document/model/content";
 import { colorFor, type Author } from "../../shared/author";
 import type { UploadsMessage } from "../../contracts/room/socket";
 import { makeCommentBridge, makePortSocket } from "./port-socket";
@@ -188,7 +188,7 @@ window.addEventListener("message", (e: MessageEvent) => {
     if (collab && me) {
       const doc = collab.doc;
       doc.transact(() => {
-        for (const [pg, text] of files(doc)) {
+        for (const [pg, text] of texts(doc)) {
           if (!/\.html?$/i.test(pg)) continue;
           const at = elementOf(text.toString(), "../".repeat(pg.split("/").length - 1) + encodePath(path));
           if (!at) continue;
@@ -573,7 +573,7 @@ function edit(c: Collab, m: Editing, back: Carry | null, served: string | null) 
             });
           }
           const drawn = mountComments(window, m.comment || !editor ? commenterPage(page) : editor, {
-            text: () => (collab ? (files(collab.doc).get(m.path) ?? null) : null),
+            text: () => collab?.pageText ?? null,
             person,
             me: m.me.user,
             call: commentOp,
@@ -667,7 +667,7 @@ function edit(c: Collab, m: Editing, back: Carry | null, served: string | null) 
     // In the page: its change shows at once (page-edits.ts).
     pageEdit(html, edit, input) {
       const m = editing();
-      const code = m && collab && apiCode(m.path, html, (p) => files(collab!.doc).get(p)?.toString());
+      const code = m && collab && apiCode(m.path, html, (p) => textAt(collab!.doc, p)?.toString());
       if (code == null)
         return Promise.resolve({
           error: 'the page names no API module of its own (<meta name="erga-api" content="api.js">) that the document has',
@@ -685,7 +685,7 @@ function edit(c: Collab, m: Editing, back: Carry | null, served: string | null) 
   }
   if (served != null && served != text) page.applyExternal(changesBetween(served, text));
   // The page's own API, imported before the person's first edit asks for it.
-  warm(apiCode(m.path, text, (p) => files(c.doc).get(p)?.toString()));
+  warm(apiCode(m.path, text, (p) => textAt(c.doc, p)?.toString()));
   window.ergaFrame = frameHandle;
   // (The viewer's note that the editor is loading goes: client/viewer/edit-boot.ts.)
   tell({ type: "erga-on", on: true });
@@ -708,7 +708,7 @@ async function dropFiles(list: File[], to: { at: number } | { point: { x: number
   if (state.phase != "editing" || !editing() || !collab) return notDropped(LOADING_AGAIN);
   const place = "at" in to ? { at: to.at } : null;
   if (place) drops.add(place);
-  const taken = new Set([...files(collab.doc).keys(), ...assets(collab.doc).keys(), ...awaited].map((p) => p.toLowerCase()));
+  const taken = new Set([...filePaths(collab.doc), ...awaited].map((p) => p.toLowerCase()));
   const named: { file: File; path: string; noPlace?: string }[] = list.slice(0, 50).map((file) => ({ file, path: pathFor(file, taken) }));
   for (const f of named) awaited.add(f.path);
   const was = page;
