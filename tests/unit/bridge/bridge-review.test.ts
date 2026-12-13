@@ -25,7 +25,7 @@ import { ErgaBridgeClient } from "../../../bridge/core/bridge-client.ts";
 import { ErgaDaemon } from "../../../bridge/core/daemon.ts";
 import { daemonLockPath, daemonRpc, daemonSocketPath, isPidAlive } from "../../../bridge/core/daemon-io.ts";
 import { YjsDiskSync } from "../../../bridge/core/yjs-sync.ts";
-import { assets, files, roomInfo } from "../../../document/model/content.ts";
+import { roomInfo, assetAt, putAsset, putText, textAt } from "../../../document/model/content.ts";
 import { digest } from "../../../document/room/room.ts";
 import { encodeStart } from "../../../contracts/room/socket.ts";
 import { Decoder, Encoder, readSyncMessage, writeSyncStep1, writeUpdate } from "../../../contracts/room/yjs.ts";
@@ -47,8 +47,8 @@ test("YjsDiskSync matches Erga's 16-char SHA-1 asset digest without upload/downl
     roomInfo(serverDoc).set("epoch", "ep-1");
     const t = new Y.Text();
     t.insert(0, "<p>ok</p>");
-    files(serverDoc).set("index.html", t);
-    assets(serverDoc).set("logo.png", digest(pngBytes));
+    putText(serverDoc, "index.html", t);
+    putAsset(serverDoc, "logo.png", digest(pngBytes));
   });
 
   const sockets = new Set<Bun.ServerWebSocket<undefined>>();
@@ -79,7 +79,7 @@ test("YjsDiskSync matches Erga's 16-char SHA-1 asset digest without upload/downl
         const b = new Uint8Array(await req.arrayBuffer());
         puts.push(p);
         stored.set(p, b);
-        serverDoc.transact(() => assets(serverDoc).set(p, digest(b)));
+        serverDoc.transact(() => putAsset(serverDoc, p, digest(b)));
         return Response.json({ ok: true });
       }
       return new Response("not found", { status: 404 });
@@ -127,7 +127,7 @@ test("YjsDiskSync matches Erga's 16-char SHA-1 asset digest without upload/downl
 
     writeFileSync(join(dir, "banner.png"), localBytes);
     await sync.flush();
-    await until(() => assets(sync.doc).get("banner.png") == digest(localBytes));
+    await until(() => assetAt(sync.doc, "banner.png") == digest(localBytes));
     await sync.flush();
     expect(puts).toEqual(["banner.png"]);
     expect(gets).toEqual(["logo.png"]);
@@ -146,7 +146,7 @@ test("YjsDiskSync writes merged text back to disk after concurrent edits and pre
     roomInfo(serverDoc).set("epoch", epoch);
     const t = new Y.Text();
     t.insert(0, "alpha\nbeta\ngamma\n");
-    files(serverDoc).set("index.html", t);
+    putText(serverDoc, "index.html", t);
   });
 
   const sockets = new Set<Bun.ServerWebSocket<undefined>>();
@@ -199,12 +199,12 @@ test("YjsDiskSync writes merged text back to disk after concurrent edits and pre
     writeFileSync(join(dir, "index.html"), "alpha\nbeta\nGAMMA\n");
     const flushDone = sync.flush();
     sync.doc.transact(() => {
-      const t = files(sync.doc).get("index.html")!;
+      const t = textAt(sync.doc, "index.html")!;
       t.delete(0, 5);
       t.insert(0, "ALPHA");
     }, "concurrent-remote");
     await flushDone;
-    expect(files(sync.doc).get("index.html")?.toString()).toBe("ALPHA\nbeta\nGAMMA\n");
+    expect(textAt(sync.doc, "index.html")?.toString()).toBe("ALPHA\nbeta\nGAMMA\n");
     expect(readFileSync(join(dir, "index.html"), "utf8")).toBe("ALPHA\nbeta\nGAMMA\n");
 
     writeFileSync(join(dir, "draft.md"), "# Keep me\n");
@@ -216,11 +216,11 @@ test("YjsDiskSync writes merged text back to disk after concurrent edits and pre
       roomInfo(serverDoc).set("epoch", epoch);
       const t = new Y.Text();
       t.insert(0, "ALPHA\nbeta\nGAMMA\n");
-      files(serverDoc).set("index.html", t);
+      putText(serverDoc, "index.html", t);
     });
     for (const s of [...sockets]) s.close(4409, "stale epoch");
     oldServerDoc.destroy();
-    await until(() => files(serverDoc).get("draft.md")?.toString() == "# Keep me\n");
+    await until(() => textAt(serverDoc, "draft.md")?.toString() == "# Keep me\n");
   } finally {
     await sync.stop();
     server.stop(true);
@@ -387,7 +387,7 @@ test("ErgaDaemon deduplicates concurrent mounts and restricts bridge.sock permis
     roomInfo(serverDoc).set("epoch", "ep-1");
     const t = new Y.Text();
     t.insert(0, "<p>hi</p>");
-    files(serverDoc).set("index.html", t);
+    putText(serverDoc, "index.html", t);
   });
 
   const server = Bun.serve<{ path: string }>({

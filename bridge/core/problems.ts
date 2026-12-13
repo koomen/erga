@@ -195,6 +195,29 @@ export class DocProblemTracker {
     if (changed) await this.flushFile();
   }
 
+  /** A JSON control frame that the document pushed over `/api/room`: a runtime problem, or problems that are no more. */
+  onFrame(raw: string): void {
+    let msg: Record<string, unknown> | null = null;
+    try {
+      msg = JSON.parse(raw) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+    if (!msg || typeof msg != "object") return;
+    if (msg.type == "problem" && typeof msg.message == "string") {
+      void this.onRuntimeProblem({
+        path: typeof msg.path == "string" ? msg.path : "",
+        line: typeof msg.line == "number" ? msg.line : 0,
+        ...(typeof msg.column == "number" ? { column: msg.column } : {}),
+        message: msg.message,
+        source: msg.source == "syntax" ? "syntax" : "runtime",
+        savedAt: typeof msg.savedAt == "number" ? msg.savedAt : Date.now(),
+      });
+    } else if (msg.type == "problems-clear" && Array.isArray(msg.paths)) {
+      void this.onClear(msg.paths.filter((p): p is string => typeof p == "string"));
+    }
+  }
+
   /** Snapshot of all active syntax + runtime problems (deduped by canonical key). */
   current(): BridgeProblemEntry[] {
     const out: BridgeProblemEntry[] = [];

@@ -17,7 +17,7 @@ import { managedDocDir } from "../../../bridge/core/doc-paths.ts";
 import { GONE_TEXT, Refused, retryStep } from "../../../bridge/core/mount-retry.ts";
 import { encodeStart } from "../../../contracts/room/socket.ts";
 import { Decoder, Encoder, readSyncMessage, writeSyncStep1 } from "../../../contracts/room/yjs.ts";
-import { files, roomInfo } from "../../../document/model/content.ts";
+import { roomInfo, putText } from "../../../document/model/content.ts";
 import { until } from "../../helpers/until.ts";
 
 const noopWatch = (() => ({ close() {} })) as unknown as typeof watch;
@@ -55,7 +55,7 @@ function harness(answer: () => number | Promise<number>, waits: number[], agents
     roomInfo(doc).set("epoch", "ep-1");
     const t = new Y.Text();
     t.insert(0, "<h1>Big</h1>");
-    files(doc).set("index.html", t);
+    putText(doc, "index.html", t);
   });
   const asked: number[] = [];
   const fromBridge: Record<string, unknown>[] = [];

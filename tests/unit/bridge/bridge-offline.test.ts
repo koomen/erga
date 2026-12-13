@@ -6,7 +6,7 @@ import { expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync, type watch } from "node:fs";
 import { join } from "node:path";
 import { ErgaDaemon } from "../../../bridge/core/daemon.ts";
-import { assets, files } from "../../../document/model/content.ts";
+import { dropFile, filePaths, putAsset, textAt } from "../../../document/model/content.ts";
 import { digest } from "../../../document/room/room.ts";
 import { ergaWith } from "../../helpers/erga-doc.ts";
 import { until } from "../../helpers/until.ts";
@@ -42,10 +42,10 @@ test("what changed in the folder while the bridge was down is merged at the next
     writeFileSync(at("logo.png"), new Uint8Array([4, 5, 6]));
     writeFileSync(at("map.png"), new Uint8Array([8, 8, 8]));
     erga.doc.transact(() => {
-      const t = files(erga.doc).get("index.html")!;
+      const t = textAt(erga.doc, "index.html")!;
       t.insert(t.length, "\n<p>From browser</p>");
-      files(erga.doc).delete("old.html");
-      assets(erga.doc).set("logo.png", digest(new Uint8Array([9, 9])));
+      dropFile(erga.doc, "old.html");
+      putAsset(erga.doc, "logo.png", digest(new Uint8Array([9, 9])));
     });
     erga.stored.set("logo.png", new Uint8Array([9, 9]));
 
@@ -74,7 +74,7 @@ test("what changed in the folder while the bridge was down is merged at the next
       undefined,
     ]);
     // A kept file never syncs.
-    expect([...files(erga.doc).keys(), ...assets(erga.doc).keys()].filter((p) => p.includes(".offline-"))).toEqual([]);
+    expect(filePaths(erga.doc).filter((p) => p.includes(".offline-"))).toEqual([]);
 
     // An unmount moves to the trash what Erga holds, after a last sync. What Erga does not hold stays in the folder, and is named.
     writeFileSync(at("notes.md"), "one\ntwo\n");

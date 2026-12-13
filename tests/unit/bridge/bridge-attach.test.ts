@@ -39,7 +39,7 @@ import { HC_TERMINAL_IDENTITY_VARS, saveAttachmentsToDisk, withoutHcTerminalIden
 import type { AgentDriver } from "../../../bridge/drivers/stdio.ts";
 import { encodeStart } from "../../../contracts/room/socket.ts";
 import { Decoder, Encoder, readSyncMessage, writeSyncStep1 } from "../../../contracts/room/yjs.ts";
-import { files, roomInfo } from "../../../document/model/content.ts";
+import { roomInfo, putText } from "../../../document/model/content.ts";
 import { objectSql } from "../../helpers/memory-sql.ts";
 import { fakePlatform } from "../../helpers/platform.ts";
 import { until } from "../../helpers/until.ts";
@@ -415,7 +415,7 @@ test("ErgaDaemon attaches live sessions, mirrors pane & terminal-typed turns, su
     roomInfo(serverDoc).set("epoch", "ep-1");
     const t = new Y.Text();
     t.insert(0, "<h1>Initial</h1>");
-    files(serverDoc).set("index.html", t);
+    putText(serverDoc, "index.html", t);
   });
 
   const fromBridge: Array<Record<string, unknown>> = [];

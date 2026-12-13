@@ -30,7 +30,7 @@ import { appendEvent, copyIntoManaged, eventLogPath, LOCAL_COPY_RULES } from "..
 import { sha256Hex, writePinnedOrigin } from "../../../bridge/core/updater.ts";
 import { YjsDiskSync } from "../../../bridge/core/yjs-sync.ts";
 import { DriverEvents, type AgentDriver, type AgentHandle, type OpenSessionOptions } from "../../../bridge/drivers/stdio.ts";
-import { authors, files, roomInfo } from "../../../document/model/content.ts";
+import { authors, roomInfo, putText, textAt } from "../../../document/model/content.ts";
 import { Participants, type Tab, type TabSocket } from "../../../document/room/participants.ts";
 import { Room } from "../../../document/room/room.ts";
 import { FileStore, StateStore } from "../../../document/store/storage.ts";
@@ -641,7 +641,7 @@ test("Yjs room WebSocket preserves via attribution for local agent edits", async
   Y.applyUpdate(localDoc, Y.encodeStateAsUpdate(room.doc));
   let updateBytes: Uint8Array | null = null;
   localDoc.on("update", (u: Uint8Array) => (updateBytes = u));
-  localDoc.transact(() => files(localDoc).get("index.html")!.insert(3, "Bridge "));
+  localDoc.transact(() => textAt(localDoc, "index.html")!.insert(3, "Bridge "));
 
   const enc = new Encoder();
   enc.writeUint(0);
@@ -667,7 +667,7 @@ test("YjsDiskSync mirrors remote Yjs files to disk, rebases local disk edits bac
     roomInfo(serverDoc).set("epoch", "ep-1");
     const t = new Y.Text();
     t.insert(0, "<h1>Hello world</h1>\n<p>Keep me</p>");
-    files(serverDoc).set("index.html", t);
+    putText(serverDoc, "index.html", t);
   });
 
   const uploaded = new Map<string, Uint8Array>();
@@ -733,10 +733,10 @@ test("YjsDiskSync mirrors remote Yjs files to disk, rebases local disk edits bac
 
     writeFileSync(join(dir, "index.html"), "<h1>Hello Erga</h1>\n<p>Keep me</p>");
     await sync.flush();
-    await until(() => files(serverDoc).get("index.html")?.toString() == "<h1>Hello Erga</h1>\n<p>Keep me</p>");
+    await until(() => textAt(serverDoc, "index.html")?.toString() == "<h1>Hello Erga</h1>\n<p>Keep me</p>");
 
     serverDoc.transact(() => {
-      const t = files(serverDoc).get("index.html")!;
+      const t = textAt(serverDoc, "index.html")!;
       t.insert(t.length, "\n<p>From browser</p>");
     }, "browser");
     await until(() => readFileSync(join(dir, "index.html"), "utf8").includes("From browser"));
@@ -745,7 +745,7 @@ test("YjsDiskSync mirrors remote Yjs files to disk, rebases local disk edits bac
     writeFileSync(join(dir, "logo.png"), new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]));
     await sync.flush();
     await until(() => uploaded.has("logo.png"));
-    expect(files(serverDoc).has(".DS_Store")).toBe(false);
+    expect(!!textAt(serverDoc, ".DS_Store")).toBe(false);
   } finally {
     await sync.stop();
     server.stop(true);
@@ -762,11 +762,11 @@ test("YjsDiskSync coalesces rapid remote edits to a 100 KB file instead of rewri
     roomInfo(serverDoc).set("epoch", "ep-1");
     const t = new Y.Text();
     t.insert(0, initialHtml);
-    files(serverDoc).set("index.html", t);
+    putText(serverDoc, "index.html", t);
     for (let i = 0; i < 20; i++) {
       const n = new Y.Text();
       n.insert(0, `# Note ${i}\n${"body text\n".repeat(100)}`);
-      files(serverDoc).set(`notes/n${i}.md`, n);
+      putText(serverDoc, `notes/n${i}.md`, n);
     }
   });
 
@@ -836,12 +836,10 @@ test("YjsDiskSync coalesces rapid remote edits to a 100 KB file instead of rewri
     const insertAt = initialHtml.indexOf("Start: ") + "Start: ".length;
     for (let i = 0; i < sample.length; i++) {
       serverDoc.transact(() => {
-        files(serverDoc)
-          .get("index.html")!
-          .insert(insertAt + i, sample[i]!);
+        textAt(serverDoc, "index.html")!.insert(insertAt + i, sample[i]!);
       }, "browser");
     }
-    await until(() => files(sync.doc).get("index.html")?.toString().includes(`Start: ${sample}`));
+    await until(() => textAt(sync.doc, "index.html")?.toString().includes(`Start: ${sample}`));
     await sync.flush();
 
     expect(readFileSync(join(dir, "index.html"), "utf8")).toContain(`Start: ${sample}`);
@@ -883,7 +881,7 @@ test("ErgaDaemon connects ACP agents, defers updates during active turns, and re
     roomInfo(serverDoc).set("epoch", "ep-1");
     const t = new Y.Text();
     t.insert(0, "<h1>Initial</h1>");
-    files(serverDoc).set("index.html", t);
+    putText(serverDoc, "index.html", t);
   });
 
   const v2Bytes = new TextEncoder().encode("console.log('bridge-v2');\n");

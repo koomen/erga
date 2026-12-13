@@ -22,7 +22,7 @@ import {
   updateStep,
   writePinnedOrigin,
 } from "../../../bridge/core/updater.ts";
-import { files, roomInfo } from "../../../document/model/content.ts";
+import { roomInfo, putText } from "../../../document/model/content.ts";
 import { respond } from "../../../server/http.ts";
 import { serveBridgeBundle, serveBridgeInstaller, serveBridgeLatest, useAssets } from "../../../server/pages/index.ts";
 import { launcherScript } from "../../../shared/bridge-install.ts";
@@ -329,7 +329,7 @@ test("erga-bridge connect starts daemon when stopped, replaces stale legacy daem
     roomInfo(serverDoc).set("epoch", "ep-1");
     const t = new Y.Text();
     t.insert(0, "<h1>Connect</h1>");
-    files(serverDoc).set("index.html", t);
+    putText(serverDoc, "index.html", t);
   });
 
   let rejectBridgeWs = false;

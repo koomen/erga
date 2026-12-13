@@ -14,7 +14,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "n
 import { join } from "node:path";
 import type * as Y from "yjs";
 import { YjsDiskSync } from "../../bridge/core/yjs-sync.ts";
-import { files } from "../../document/model/content.ts";
+import { textAt } from "../../document/model/content.ts";
 import { scratchRoot } from "../root.ts";
 import { approveLoopbackOAuth } from "./agents.ts";
 import type { FrameCheckDeps, FrameCheckOk } from "./frames.ts";
@@ -95,7 +95,7 @@ export async function checkBridgeSync(c: FrameCheckDeps & { tokens: string[] }):
 
     // 2. Ada makes a file, and the agent makes one of the same name before the bridge has brought hers to the folder.
     const [herText, agentText] = [`Ada's notes ${uniq}.\n`, `The agent's notes ${uniq}.\n`];
-    const bridgeHas = (path: string) => files((sync as unknown as { doc: Y.Doc }).doc).has(path);
+    const bridgeHas = (path: string) => !!textAt((sync as unknown as { doc: Y.Doc }).doc, path);
     let name: string | null = null;
     for (let n = 1; n <= 3 && !name; n++) {
       const path = `notes-${n}.md`;

@@ -43,7 +43,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { join, resolve } from "node:path";
 import { stamp, YjsDiskSync, type SyncProblem } from "../../../bridge/core/yjs-sync.ts";
 import { managedBaseDir, managedDocDir } from "../../../bridge/core/doc-paths.ts";
-import { assets, folders, TEXT_MAX } from "../../../document/model/content.ts";
+import { folders, TEXT_MAX, assetAt, dropFile } from "../../../document/model/content.ts";
 import { defineOracle, differs, pass, scheduleFrom } from "../index.ts";
 import { pumpUnsynced, runSyncDiskAndAdoptChecks } from "./bridge-sync-disk-checks.ts";
 import { runSyncNetworkAndEpochChecks, settleTurns } from "./bridge-sync-net-checks.ts";
@@ -154,7 +154,7 @@ type SyncScenario = typeof SyncScenarioSchema.Type;
 
 defineOracle({
   id: "bridge-sync-files-and-boundaries",
-  owns: ["bridge/core/yjs-sync.ts", "bridge/core/folder-files.ts"],
+  owns: ["bridge/core/yjs-sync.ts", "bridge/core/folder-files.ts", "bridge/core/sync-record.ts"],
   law: {
     id: "bridge.sync.files_and_boundaries",
     statement:
@@ -361,7 +361,7 @@ defineOracle({
                         hugeAFile: room.binaryFiles.has("huge.md") && !("huge.md" in room.snapshotTexts()),
                         // (A text goes to the document as a text, merged, never as an upload that takes its place.)
                         grownSentAsText: !room.httpLog.some((r) => r.method == "PUT" && r.path == "/files/grows.md"),
-                        backInDoc: room.snapshotTexts()["back.md"] === "small" && !assets(room.doc).has("back.md"),
+                        backInDoc: room.snapshotTexts()["back.md"] === "small" && !(assetAt(room.doc, "back.md") != null),
                       });
                     } finally {
                       await again.stop();
@@ -734,7 +734,7 @@ defineOracle<string>({
                       // Remote delete of text & binary removes local disk files
                       room.deleteText("c.md");
                       room.binaryFiles.delete("img/pic.png");
-                      room.doc.transact(() => assets(room.doc).delete("img/pic.png"), "server");
+                      room.doc.transact(() => dropFile(room.doc, "img/pic.png"), "server");
                       await flushTurns(6);
                       await flushFast(sync);
 

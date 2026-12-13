@@ -16,7 +16,7 @@ import {
   applyAwarenessUpdate,
   encodeAwarenessUpdate,
 } from "../../../contracts/room/yjs.ts";
-import { files, roomInfo } from "../../../document/model/content.ts";
+import { roomInfo, putText, textAt } from "../../../document/model/content.ts";
 import {
   createVirtualWatcher,
   flushTurns,
@@ -257,7 +257,7 @@ export async function runSyncNetworkAndEpochChecks(): Promise<void> {
                   ws0.readyState = ws0.CLOSING;
                   intervals.fireMatching(15_000);
                   assert(rawSendCalls === 0, "pinger does not call ws.send when socket not OPEN");
-                  sync.doc.transact(() => files(sync.doc).get("app.js")!.insert(0, "// "), "local-test");
+                  sync.doc.transact(() => textAt(sync.doc, "app.js")!.insert(0, "// "), "local-test");
                   assert(rawSendCalls === 0, "sendBytes does not call ws.send when socket not OPEN");
                   ws0.send = origWs0Send;
                   ws0.readyState = ws0.OPEN;
@@ -384,7 +384,7 @@ export async function runSyncNetworkAndEpochChecks(): Promise<void> {
                   // Even if ws0.readyState were still OPEN, this.ws was nulled so sendBytes must NOT send on ws0!
                   ws0.readyState = ws0.OPEN;
                   const ws0BinAfterClose = ws0.sentBinary.length;
-                  sync.doc.transact(() => files(sync.doc).get("app.js")!.insert(0, "//q\n"), "local-null-check");
+                  sync.doc.transact(() => textAt(sync.doc, "app.js")!.insert(0, "//q\n"), "local-null-check");
                   assert(ws0.sentBinary.length === ws0BinAfterClose, "close nulls this.ws so sendBytes skips closed socket");
                   ws0.readyState = ws0.CLOSED;
 
@@ -425,7 +425,7 @@ export async function runSyncNetworkAndEpochChecks(): Promise<void> {
                   ws0.readyState = ws0.OPEN;
                   ws0.serverClose(1006, "stale");
                   const wsRecBinBefore = wsRec.sentBinary.length;
-                  sync.doc.transact(() => files(sync.doc).get("app.js")!.insert(0, "//still-live\n"), "local-stale-check");
+                  sync.doc.transact(() => textAt(sync.doc, "app.js")!.insert(0, "//still-live\n"), "local-stale-check");
                   assert(wsRec.sentBinary.length > wsRecBinBefore, "stale socket close leaves live this.ws intact");
 
                   // Track EVERY awareness removal event & origin on stop() (L270 removeAwarenessStates emits first, before destroy!)
@@ -664,7 +664,7 @@ export async function runSyncNetworkAndEpochChecks(): Promise<void> {
             }
             if (startMode === "hello-override" || startMode === "doc-only" || startMode === "no-epoch") {
               const d = new Y.Doc();
-              files(d).set("keep.md", new Y.Text("line1\n"));
+              putText(d, "keep.md", new Y.Text("line1\n"));
               if (startMode !== "no-epoch") roomInfo(d).set("epoch", "ep-from-doc");
               const hello = startMode === "hello-override" ? { epoch: "ep-from-hello" } : {};
               const state = Y.encodeStateAsUpdate(d);
