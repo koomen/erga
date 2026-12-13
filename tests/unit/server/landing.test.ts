@@ -48,7 +48,7 @@ function platformOn(
   return {
     directory,
     ...(opts.files === false ? {} : { landing: { files: async () => (opts.read?.(), LANDING) } }),
-    templates: { doc: { "index.html": "<h1>Untitled</h1>" } },
+    templates: async (folder: string) => (folder == "doc" ? { "index.html": "<h1>Untitled</h1>" } : null),
     docs: {
       create: async (doc: Route, files: Record<string, string | Uint8Array>) => {
         if (hosts.has(doc.id)) return false;

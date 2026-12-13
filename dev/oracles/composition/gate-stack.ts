@@ -117,7 +117,7 @@ export function buildFullStack() {
   const p: Platform = {
     directory: dir,
     sessionOf: (request) => sessionOf(p, request),
-    templates: { doc: { "index.html": DOC_HTML_INIT } },
+    templates: async (folder) => (folder == "doc" ? { "index.html": DOC_HTML_INIT } : null),
     landing: { files: async () => ({ "index.html": "<h1>Home</h1>" }) },
     assets: async (request) =>
       new URL(request.url).pathname == "/manifest.json" ? Response.json(MANIFEST) : new Response("Not found", { status: 404 }),

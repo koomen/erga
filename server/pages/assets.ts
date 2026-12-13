@@ -26,6 +26,12 @@ export function useAssets(m: AssetManifest | null): void {
   settled = false;
 }
 
+/** A JSON file of the static files that the server reads and never serves (manifest.json, templates.json); null: none. */
+export async function staticJson<T>(platform: Pick<Platform, "assets">, path: string, base: URL | string = "https://assets.invalid") {
+  const r = await platform.assets(new Request(new URL(path, base))).catch(() => null);
+  return r?.ok ? ((await r.json().catch(() => null)) as T | null) : (await r?.body?.cancel(), null);
+}
+
 /** Reads the build's list of files (the Worker's static assets: manifest.json), if it hasn't for good already. */
 export async function loadAssets(platform: Platform, url: URL | string = "https://assets.invalid"): Promise<void> {
   if (settled || typeof platform.assets != "function") return;
@@ -35,8 +41,7 @@ export async function loadAssets(platform: Platform, url: URL | string = "https:
   } catch {
     base = new URL("https://assets.invalid");
   }
-  const r = await platform.assets(new Request(new URL("/manifest.json", base))).catch(() => null);
-  const m = r?.ok ? ((await r.json().catch(() => null)) as AssetManifest | null) : (await r?.body?.cancel(), null);
+  const m = await staticJson<AssetManifest>(platform, "/manifest.json", base);
   if (m?.files) useAssets(m);
   else if (!manifest) console.error("erga: the client isn't built (no manifest.json in the static assets): run bun run build");
   settled = !!m?.files && !!platform.deploy?.version;

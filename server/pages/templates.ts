@@ -2,12 +2,16 @@
 // makes. A template is a folder of the repo, templates/<name>/: its starting files (index.html and the text files
 // beside it, which the Worker reads as text), and template.json, which says what the picker shows ({id, name,
 // description, order}). The build lists them (client/build.ts, templates): a new template is a new folder, and no
-// code names it. templates/shared is no template: its files are the parts every Erga gives out at /erga/ (shared.ts).
+// code names it. The starting files are no part of the Worker's code: the build writes them all to the static files'
+// templates.json (not served), which the server reads when it makes a document (templatesOf): they grow without
+// slowing the Worker's start (tests/unit/deploy/deploy.test.ts). templates/shared is no template: its files are the parts every Erga gives out at /erga/ (shared.ts).
 
 import { esc } from "../../shared/html.ts";
 import { inlineStyle } from "./inline.ts";
+import { staticJson } from "./assets.ts";
 import { TEMPLATES as BUILT, TEMPLATE_GUIDES, TEXT_EDITOR_GUIDE } from "../../.build/inline-code.ts";
 import type { GuideBundle } from "../../shared/instructions.ts";
+import type { Platform } from "../platform.ts";
 
 /** Built instruction bundle: the text-editor rules (templates/AGENTS.md) and each template's guide (templates/<folder>/AGENTS.md). */
 export const GUIDE_BUNDLE: GuideBundle = {
@@ -29,6 +33,24 @@ export interface Template {
 
 /** The templates, in the picker's order. The first is what /new makes when no template is named. */
 export const TEMPLATES: Template[] = BUILT;
+
+/** Where the build puts the templates' starting files, by folder then path, in the static files. */
+export const TEMPLATE_FILES = "/templates.json";
+
+type Files = Record<string, Record<string, string>>;
+let kept: Files | null = null;
+
+/**
+ * The templates' starting files, by folder then path ("doc" → { "index.html": "..." }), from the static files; null
+ * when they lack them (the client isn't built). Kept for the isolate where a deploy named the release (its files
+ * never change under it); in local development, where the build runs again under the server, read each time.
+ */
+export async function templatesOf(platform: Pick<Platform, "assets" | "deploy">): Promise<Files | null> {
+  if (kept) return kept;
+  const files = await staticJson<Files>(platform, TEMPLATE_FILES);
+  if (files && platform.deploy?.version) kept = files;
+  return files;
+}
 
 export const templateById = (id: string | null | undefined): Template | undefined => TEMPLATES.find((t) => t.id == id);
 

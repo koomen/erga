@@ -29,6 +29,9 @@
 //     shared/<sha-256>/<name>   a shared part that isn't text (a typeface, an engine), by its content's sha-256
 //   erga/              the shared parts that are text (templates/shared/), as written, and index.json, the list of
 //                      them all: the Worker answers /erga/<path> with them (server/pages/shared.ts, build-shared.ts)
+//   templates.json     each template's starting files (templates/<folder>/ but template.json and AGENTS.md), by
+//                      folder then path: the server reads it when it makes a document (server/pages/templates.ts,
+//                      templatesOf), so they are no part of the Worker's code. Not served.
 //   manifest.json      each file's address by its name, the chunks each script needs first, their integrity
 //                      hashes and the typeface's @font-face rules (shared/assets.ts): the Worker reads it and
 //                      names the files in the pages it makes (server/pages/assets.ts). Not served.
@@ -159,6 +162,22 @@ export function templateGuides(): Record<string, string> {
   for (const t of templates()) {
     const file = join(ROOT, "templates", t.files, "AGENTS.md");
     if (existsSync(file)) out[t.id] = readFileSync(file, "utf8").trim();
+  }
+  return out;
+}
+
+/** Each template's starting files, by its folder then path: its folder's text files but template.json, AGENTS.md and dotfiles. */
+export function templateFiles(): Record<string, Record<string, string>> {
+  const out: Record<string, Record<string, string>> = {};
+  for (const { files } of templates()) {
+    const dir = join(ROOT, "templates", files);
+    out[files] = {};
+    for (const rel of (readdirSync(dir, { recursive: true }) as string[]).sort()) {
+      if (rel == "template.json" || rel == "AGENTS.md" || /(^|\/)\./.test(rel) || statSync(join(dir, rel)).isDirectory()) continue;
+      const text = readFileSync(join(dir, rel), "utf8");
+      if (text.includes("\uFFFD")) throw new Error(`templates/${files}/${rel} isn't text: a template's files are text only`);
+      out[files][rel] = text;
+    }
   }
   return out;
 }
@@ -407,6 +426,7 @@ async function build(): Promise<void> {
   };
   place("logo.png", readFileSync(join(ROOT, "shared/logo/logo.png")));
   place("_headers", HEADERS);
+  place("templates.json", JSON.stringify(templateFiles()));
   const last = (() => {
     try {
       return JSON.parse(readFileSync(join(OUT, "manifest.json"), "utf8")) as AssetManifest;

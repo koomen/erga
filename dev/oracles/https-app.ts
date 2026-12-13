@@ -178,7 +178,7 @@ export function makeHttpsApp(
   const platform: Platform = {
     directory: dir,
     sessionOf: (request) => sessionOf(platform, request),
-    templates: { doc: { "index.html": "<!doctype html><html><body><h1>Blank</h1></body></html>" } },
+    templates: async (folder) => (folder == "doc" ? { "index.html": "<!doctype html><html><body><h1>Blank</h1></body></html>" } : null),
     assets: async (request) => {
       const path = new URL(request.url).pathname;
       return path == "/manifest.json" ? Response.json(MANIFEST) : new Response("/* asset */", { status: 200 });

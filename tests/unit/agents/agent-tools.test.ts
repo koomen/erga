@@ -361,10 +361,8 @@ test("the Site template makes a document with two pages that link to each other:
   const dir = fresh();
   const { platform } = platformOf(dir);
   const read = (f: string) => readFileSync(new URL(`../../../templates/project/${f}`, import.meta.url), "utf8");
-  (platform as { templates: Platform["templates"] }).templates.project = {
-    "index.html": read("index.html"),
-    "about.html": read("about.html"),
-  };
+  (platform as { templates: Platform["templates"] }).templates = async (folder) =>
+    folder == "project" ? { "index.html": read("index.html"), "about.html": read("about.html") } : null;
   const created: string[][] = [];
   platform.docs.create = async (_doc, files) => {
     created.push(Object.keys(files).sort());
@@ -385,7 +383,8 @@ function platformOf(dir: Directory) {
   const made: string[] = [];
   const platform = {
     directory: dir,
-    templates: { doc: { "index.html": "<h1>Blank</h1>" }, slides: { "index.html": "<h1>Slides</h1>" } },
+    templates: async (folder: string) =>
+      ({ doc: { "index.html": "<h1>Blank</h1>" }, slides: { "index.html": "<h1>Slides</h1>" } })[folder] ?? null,
     docs: {
       create: async (doc: { id: string }) => {
         made.push(doc.id);

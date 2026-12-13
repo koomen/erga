@@ -12,11 +12,11 @@ import { call, ctx, redirect } from "../http.ts";
 import { forgetAddress } from "./view.ts";
 
 /** A template's starting files (server/pages/templates.ts: a folder under templates/) and its page; null if this server hasn't them. */
-export function templateFiles(
+export async function templateFiles(
   platform: Platform,
   template: Template
-): { files: Record<string, string | Uint8Array>; index: string } | null {
-  const files = platform.templates[template.files];
+): Promise<{ files: Record<string, string | Uint8Array>; index: string } | null> {
+  const files = await platform.templates(template.files);
   if (!files) return null;
   const index = files["index.html"] != null ? "index.html" : null;
   return index ? { files: { ...files }, index } : null;
@@ -34,7 +34,7 @@ export async function startingFiles(
 ): Promise<{ files: Record<string, FileData>; index: string; starterTemplate: string | null } | null> {
   if (!from) {
     const chosen = template ?? TEMPLATES[0];
-    const start = templateFiles(platform, chosen);
+    const start = await templateFiles(platform, chosen);
     return start ? { ...start, starterTemplate: chosen.id } : null;
   }
   const doc = ID.test(from) && who ? await platform.directory.get(from) : null;

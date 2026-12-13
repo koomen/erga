@@ -12,8 +12,6 @@
 // routes that live outside the app (the deploys', the dev server's). Each domain's publishing is the real one
 // (server/sites/publishing.ts), on fake storage (helpers/sites.ts); `domains`: the server's custom domains.
 
-import { readdirSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
 import * as Effect from "effect/Effect";
 import { mockGithubId } from "../mocks/github-mock";
 import { BLOB_HEADER, serveBlob } from "../../document/store/blobs";
@@ -33,31 +31,11 @@ import { memory } from "./memory-sql";
 import { memorySite, type MemorySite } from "./sites";
 import { promised, type Promised } from "./promised";
 import { testSandbox } from "./sandbox";
+import { templateFiles } from "../../client/build.ts";
 
-const TEMPLATES_DIR = new URL("../../templates/", import.meta.url).pathname;
-
-/** Every text file under `dir`, by its path there. */
-function textFiles(dir: string, under = ""): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const name of readdirSync(join(dir, under))) {
-    const rel = under ? `${under}/${name}` : name;
-    if (statSync(join(dir, rel)).isDirectory()) Object.assign(out, textFiles(dir, rel));
-    else out[rel] = readFileSync(join(dir, rel), "utf8");
-  }
-  return out;
-}
-
-/** The templates' files, as the Worker has them (worker/platform.ts, TEMPLATES): read one time. */
+/** The templates' files, as the build gives them to the server (client/build.ts, templates.json): read one time. */
 let templates: Record<string, Record<string, string>> | null = null;
-const templatesOf = () =>
-  (templates ??= Object.fromEntries(
-    readdirSync(TEMPLATES_DIR, { withFileTypes: true })
-      .filter((t) => t.isDirectory() && t.name != "shared")
-      .map(({ name: t }) => {
-        const { "template.json": _, "AGENTS.md": __, ...files } = textFiles(join(TEMPLATES_DIR, t));
-        return [t, files];
-      })
-  ));
+const templatesOf = () => (templates ??= templateFiles());
 
 /** A build's list of the editor's files, as the pages name them (shared/assets.ts): no build is needed. */
 export const MANIFEST: AssetManifest = {
@@ -182,7 +160,7 @@ export function server(o: ServerOptions = {}) {
   const p: Platform = {
     directory: dir,
     sessionOf: (request) => sessionOf(p, request),
-    templates: templatesOf(),
+    templates: async (folder) => templatesOf()[folder] ?? null,
     landing: { files: async () => LANDING },
     assets: async (request) => {
       const path = new URL(request.url).pathname;

@@ -31,23 +31,11 @@ import { voiceSocket } from "./voice";
 import { documentOf } from "./objects/document-stub";
 import { blobsOf } from "./blobs";
 import { assetsOf } from "./release-files";
+import { templatesOf } from "../server/pages/index.ts";
 import { kvCache, type EdgeCache } from "./kv-cache";
 import { BLOB_HEADER, serveBlob } from "../document/store/blobs";
 import { isLocal } from "../shared/http";
 import { isDev, ssoStandIn } from "./dev-only";
-
-/** The templates' files, by template then path ("doc" → { "index.html": "..." }). Text files only; not template.json, AGENTS.md, or the shared parts. */
-const TEMPLATES: Record<string, Record<string, string>> = {};
-for (const [path, text] of Object.entries(
-  import.meta.glob(["../templates/*/**", "!../templates/shared/**", "!../templates/*/template.json", "!../templates/*/AGENTS.md"], {
-    query: "?raw",
-    import: "default",
-    eager: true,
-  }) as Record<string, string>
-)) {
-  const [, name, rel] = /^\.\.\/templates\/([^/]+)\/(.+)$/.exec(path)!;
-  (TEMPLATES[name] ??= {})[rel] = text;
-}
 
 /** A setting from the Worker's vars, trimmed: "" when it isn't set. */
 const text = (name: string) =>
@@ -186,7 +174,7 @@ export const platform = (env: Env, ctx?: ExecutionContext): Platform => {
   const p: Platform = {
     directory,
     sessionOf: (request) => sessionOf(p, request),
-    templates: TEMPLATES,
+    templates: (folder) => templatesOf(p).then((all) => all?.[folder] ?? null),
     landing: LANDING,
     assets: (request) => assetsOf(env, request),
     blobs: () => blobsOf(env, { cache: edgeCache(env), background: p.edge.background }) ?? null,

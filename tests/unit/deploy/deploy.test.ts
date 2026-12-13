@@ -4,6 +4,7 @@
 // it asks Cloudflare for, a second deploy, what it refuses, its errors, and the pieces around it (the assets' hash,
 // the shared pages host).
 
+import { readFileSync } from "node:fs";
 import { beforeAll, describe, expect, test } from "bun:test";
 import { assetHash, HEADERS_FILE } from "../../../deploy/hosts/cloudflare/deployer/cloudflare";
 import { Cloudflare } from "../../../deploy/hosts/cloudflare/deployer/cloudflare-api";
@@ -17,6 +18,8 @@ import { pagesHost, pagesOrigin } from "../../../server/documents/index.ts";
 import { fakePlatform } from "../../helpers/platform";
 import { quietConsole } from "../../helpers/quiet.ts";
 import { readRelease } from "../../helpers/release.ts";
+import { templateGuides } from "../../../client/build.ts";
+import { TEMPLATE_FILES, TEMPLATES as BUILT } from "../../../server/pages/templates.ts";
 
 quietConsole();
 
@@ -71,10 +74,12 @@ describe("deploying", () => {
   });
 
   test("the Worker's JavaScript, every module counted, stays under 5.6 MB", () => {
-    // On Cloudflare a new copy of the Worker reads every module of the upload before it answers, also one behind an
-    // import() that never runs: about 50 ms for each MB (measured 2026-12-08 with Workers of 0 to 5.3 MB; this one is
-    // 5.41 MB). A socket almost always gets a new copy. So more JavaScript is a slower start, wherever it is put:
-    // take some out before adding to it. (tests/rules/worker-start.test.ts holds what a start runs.)
+    // Not Cloudflare's limit (64 MiB uncompressed on every plan, no compressed limit; a start must take under 1 s):
+    // this Worker's own, for its start. On Cloudflare a new copy of the Worker reads every module of the upload before
+    // it answers, also one behind an import() that never runs: about 50 ms for each MB (measured 2026-12-08 with
+    // Workers of 0 to 5.3 MB). A socket almost always gets a new copy. So more JavaScript is a slower start, wherever
+    // it is put: take some out before adding to it. (tests/rules/worker-start.test.ts holds what a start runs.) The
+    // templates' files are no part of it (the next test).
     const js = Object.entries(release.modules).filter(([name]) => name.endsWith(".js"));
     const bytes = js.reduce((sum, [, code]) => sum + code.length, 0);
     const largest = js
@@ -82,6 +87,37 @@ describe("deploying", () => {
       .slice(0, 5)
       .map(([name, code]) => `${name} ${(code.length / 1e6).toFixed(2)} MB`);
     expect(bytes, `the largest modules: ${largest.join(", ")}`).toBeLessThan(5_600_000);
+  });
+
+  test("the templates' files are static files the server reads, not the Worker's code; each template's guide stays short", () => {
+    // A template grows without a cost to the Worker's start: its files (api.js, index.html...) are in templates.json
+    // (client/build.ts, server/pages/templates.ts). Its guide (AGENTS.md) is in the code, as every agent's prompt.
+    const built = JSON.parse(new TextDecoder().decode(release.assets[TEMPLATE_FILES])) as Record<string, Record<string, string>>;
+    // Each template's folder as the repository has it, but template.json and its guide.
+    const git = Bun.spawnSync(["git", "ls-files", "templates"], { cwd: new URL("../../..", import.meta.url).pathname });
+    const want: Record<string, Record<string, string>> = {};
+    for (const path of git.stdout.toString().trim().split("\n")) {
+      const [, folder, rel] = path.split(/^templates\/([^/]+)\/(.+)$/);
+      if (BUILT.some((t) => t.files == folder) && rel != "template.json" && rel != "AGENTS.md")
+        (want[folder] ??= {})[rel] = readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8");
+    }
+    expect(built).toEqual(want);
+    const code = Object.values(release.modules)
+      .map((m) => new TextDecoder().decode(m))
+      .join("\n");
+    // Every file but the blank page (355 bytes), which a document's new page starts from (worker/objects/document.ts).
+    // A line alone may be in the code for another reason (a page's usual head): most of a file's lines may not.
+    for (const [folder, files] of Object.entries(built))
+      for (const [path, text] of Object.entries(files)) {
+        const lines = text.split("\n").filter((l) => l.trim().length > 40);
+        if (lines.length > 2 && `${folder}/${path}` != "doc/index.html")
+          expect(
+            lines.filter((l) => code.includes(l)).length / lines.length,
+            `templates/${folder}/${path} is in the Worker's code`
+          ).toBeLessThan(0.5);
+      }
+    for (const [id, guide] of Object.entries(templateGuides()))
+      expect(guide.length, `templates' ${id} AGENTS.md: the Worker carries it`).toBeLessThan(3_000);
   });
 
   test("to workers.dev, with a separate pages zone: every step, and what Cloudflare was asked for", async () => {

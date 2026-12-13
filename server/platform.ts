@@ -127,8 +127,8 @@ export interface PdfResult {
 export interface Platform {
   /** Who's asking, if anyone: a signed-in person, or an agent with their token (server/identity/admit.ts). */
   sessionOf(request: Request): Promise<Session | null>;
-  /** The templates' text files, by template then path ("doc" → { "index.html": "..." }): templates/doc is a blank document. */
-  templates: Record<string, Record<string, string>>;
+  /** A template's text files by path ("index.html": "..."), by its folder's name (templates/doc is a blank document); null: none. */
+  templates(folder: string): Promise<Record<string, string> | null>;
   /**
    * The repo's landing project (templates/landing/, built into the Worker), which the deploy makes the default homepage
    * (/_home) from when the server has none (server/documents/landing.ts, makeHome): its files by path (read only

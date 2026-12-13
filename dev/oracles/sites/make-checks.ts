@@ -70,7 +70,7 @@ function makeHarness(opts: { deleteHours?: number | null } = {}) {
 
   const platform = {
     sessionOf: async () => session,
-    templates,
+    templates: async (folder: string) => templates[folder] ?? null,
     dev: () => devMode,
     deploy: { app: "app.example", domains: [], version: null },
     directory,
@@ -333,11 +333,9 @@ export async function runMakeCheckCase(kind: MakeCheckCase): Promise<boolean> {
   Date.now = () => 2_000_000;
   try {
     // 1. templateFiles & startingFiles guards (invalid id & missing who skip directory.get!)
-    check(templateFiles({ templates: {} } as unknown as Platform, TEMPLATES[0]!) === null, "templateFiles missing null");
-    check(
-      templateFiles({ templates: { [TEMPLATES[0]!.files]: { "a.txt": "x" } } } as unknown as Platform, TEMPLATES[0]!) === null,
-      "templateFiles without index.html null"
-    );
+    const only = (files: Record<string, string> | null) => ({ templates: async () => files }) as unknown as Platform;
+    check((await templateFiles(only(null), TEMPLATES[0]!)) === null, "templateFiles missing null");
+    check((await templateFiles(only({ "a.txt": "x" }), TEMPLATES[0]!)) === null, "templateFiles without index.html null");
     h.resetDirGetCalls();
     check(
       (await startingFiles(h.platform, "BAD!", { login: "ada" })) === null && h.dirGetCalls === 0,

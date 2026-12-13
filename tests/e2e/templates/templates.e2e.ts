@@ -284,6 +284,9 @@ journey("a new document from the picker", () => {
     await clickIn('#erga-new-dialog a[data-template="page"]');
     const made = await inNewEditor("/documents");
     expect(await fileOf(made)).toBe(template("doc"));
+    // The server reads the templates' files from its static files (templates.json); it never serves that file.
+    for (const ask of [fetch(`${s.root}/templates.json`), page.request.get(`${s.root}/templates.json`)])
+      expect(await (await ask).text()).not.toContain('"index.html"');
     await editorReady(page);
     // The Document is empty. It says so in grey to the person who edits, in its title and in its first line, with
     // the typefaces of Erga's look (/erga/erga.css), which are shared parts on the page's own origin.

@@ -683,10 +683,13 @@ defineOracle<MakePlan, MakePlan, null>({
         const secondTpl = TEMPLATES[1]!;
         const plat = {
           directory: dir,
-          templates: {
-            [TEMPLATES[0]!.files]: { "index.html": "<h1>Blank</h1>" },
-            [secondTpl.files]: { "index.html": `<h1>${secondTpl.name}</h1>` },
-          },
+          templates: async (folder: string) =>
+            (
+              ({
+                [TEMPLATES[0]!.files]: { "index.html": "<h1>Blank</h1>" },
+                [secondTpl.files]: { "index.html": `<h1>${secondTpl.name}</h1>` },
+              }) as Record<string, Record<string, string>>
+            )[folder] ?? null,
           dev: () => devMode,
           sessionOf: async () => session,
           docs: {
@@ -826,11 +829,9 @@ defineOracle<MakePlan, MakePlan, null>({
             detail: "scratch",
           };
         } else {
-          const missing = templateFiles({ templates: {} } as unknown as Platform, TEMPLATES[0]!);
-          const noIndex = templateFiles(
-            { templates: { [TEMPLATES[0]!.files]: { "other.txt": "x" } } } as unknown as Platform,
-            TEMPLATES[0]!
-          );
+          const only = (files: Record<string, string> | null) => ({ templates: async () => files }) as unknown as Platform;
+          const missing = await templateFiles(only(null), TEMPLATES[0]!);
+          const noIndex = await templateFiles(only({ "other.txt": "x" }), TEMPLATES[0]!);
           out = { ok: missing === null && noIndex === null, detail: "templateFiles" };
         }
 
