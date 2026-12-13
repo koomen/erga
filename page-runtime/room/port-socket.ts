@@ -67,6 +67,9 @@ export function makeCommentBridge(shell: string) {
   return { call, receive, stop };
 }
 
+/** A direct socket gives only the code. The relay also says whether the shell already knows this room. */
+export type RoomClose = { code: number; known?: boolean };
+
 /**
  * The room's socket for the frame's editor, as the shell relays it over `port` (client/shell/shell-room.ts): `create`
  * makes it (and again after it closed). `start`: the start's answer that the shell asked for (the hello and the room's
@@ -87,7 +90,7 @@ export function makePortSocket(port: MessagePort): { create: () => WebSocket; st
       },
       onopen: null as ((ev: Event) => void) | null,
       onmessage: null as ((ev: MessageEvent) => void) | null,
-      onclose: null as ((ev: CloseEvent) => void) | null,
+      onclose: null as ((ev: RoomClose) => void) | null,
       onerror: null as ((ev: Event) => void) | null,
       send(data: string | ArrayBuffer | ArrayBufferView) {
         if (readyState != WebSocket.OPEN) return;
@@ -136,7 +139,7 @@ export function makePortSocket(port: MessagePort): { create: () => WebSocket; st
       } else if (d?.type == "close") {
         if (readyState != WebSocket.CLOSED) {
           readyState = WebSocket.CLOSED;
-          sock.onclose?.({ code: typeof d.code == "number" ? d.code : 1006 } as CloseEvent);
+          sock.onclose?.({ code: typeof d.code == "number" ? d.code : 1006, known: d.known === true });
         }
       } else if (d?.type == "text" && typeof d.data == "string" && readyState == WebSocket.OPEN) {
         sock.onmessage?.(new MessageEvent("message", { data: d.data }));

@@ -169,9 +169,11 @@ test("4404 marks status gone and rejects hello; 4403 reloads; 4408 reconnects", 
 
 test("offline fallback resolves hello from localStorage cache and keeps retrying", async () => {
   store.set("erga:hello:/d/doc1", JSON.stringify(HELLO));
-  const { room, sockets } = makeRoom({ keep: "/d/doc1" });
+  const { room, sockets } = makeRoom({ keep: "/d/doc1", relay: true });
+  const frame = framePortNow(room);
   // First connect fails while offline -> resolves hello from cache instead of refusing.
   sockets[0].close(1006);
+  expect(frame.heard).toEqual([START_NONE, { type: "close", code: 1006, known: true }]);
   expect(await room.hello).toEqual(HELLO);
   expect(room.status).toBe("down");
   await until(() => sockets.length == 2, 2000);
@@ -273,12 +275,12 @@ test("a socket that closed before its hello was open, to the frame too; what it 
     sockets[0].open();
     sockets[0].receive(new Uint8Array([0, 0, 7]).buffer);
     sockets[0].close(1006);
-    expect(frame.heard).toEqual([START_NONE, { type: "open" }, { type: "close", code: 1006 }]);
+    expect(frame.heard).toEqual([START_NONE, { type: "open" }, { type: "close", code: 1006, known: false }]);
     // A socket that never opens is a failure, to the frame too: only its close.
     frame.attach();
     jest.advanceTimersByTime(3000);
     sockets[1].close(1006);
-    expect(frame.heard.slice(3)).toEqual([{ type: "close", code: 1006 }]);
+    expect(frame.heard.slice(3)).toEqual([{ type: "close", code: 1006, known: false }]);
     // The next one says hello: the frame hears what came on it, and nothing of the first socket's.
     frame.attach();
     jest.advanceTimersByTime(3000);
@@ -288,7 +290,7 @@ test("a socket that closed before its hello was open, to the frame too; what it 
     expect(frame.heard.slice(4).map(bytesOf)).toEqual([{ type: "open" }, [0, 0, 8]]);
     // One that said hello closes: the frame hears the close alone.
     sockets[2].close(1006);
-    expect(frame.heard.slice(6)).toEqual([{ type: "close", code: 1006 }]);
+    expect(frame.heard.slice(6)).toEqual([{ type: "close", code: 1006, known: true }]);
     room.close();
   } finally {
     jest.useRealTimers();

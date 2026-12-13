@@ -72,6 +72,7 @@ import { sleep } from "../../shared/time";
 import { claimKept, keepReplica, readKept, textHash, type Keeper, type Kept } from "./kept";
 import { separateDrafts, survivingEdits, type Draft } from "./offline-edits";
 import { afterPause } from "./pause";
+import type { RoomClose } from "./port-socket";
 import { SIGNED_OUT, socketStep, type PhaseEffect, type PhaseEvent, type SocketPhase } from "../../shared/socket-phase";
 import { holdsState, replicaStep, STARTING, type Replica, type ReplicaEvent } from "./replica-state";
 
@@ -607,7 +608,7 @@ export class Collab {
       if (this.ws == ws) this.go({ type: "opened" });
     };
     ws.onclose = (e) => {
-      if (this.ws == ws) this.closed(e.code);
+      if (this.ws == ws) this.closed(e);
     };
     ws.onerror = () => {};
     // What came before this script did, in order (nothing new can come in between: each message is a task of its own).
@@ -616,7 +617,7 @@ export class Collab {
   }
 
   /** The socket went (or was given up on): presence of everyone else goes with it, and a new one opens a little later. */
-  private closed(code: number): void {
+  private closed({ code, known }: RoomClose): void {
     // A reattached port may get a sync reply without a new request. Never answer the previous socket.
     this.answerAfterSync = null;
     this.ws = null;
@@ -626,7 +627,7 @@ export class Collab {
       [...this.awareness.getStates().keys()].filter((c) => c != this.doc.clientID),
       this
     );
-    this.go({ type: "closed", code, known: this.greeted || this.live || holdsState(this.replica), out: this.out });
+    this.go({ type: "closed", code, known: known || this.greeted || this.live || holdsState(this.replica), out: this.out });
   }
 
   /** An idle socket that no longer answers (a laptop woken from sleep, a network that changed) is closed, and opens again. */
@@ -669,7 +670,7 @@ export class Collab {
     } catch {
       /* gone */
     }
-    this.closed(1006);
+    this.closed({ code: 1006 });
   }
 
   private send(m: Uint8Array | string): void {

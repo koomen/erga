@@ -4,7 +4,7 @@
 import { type EarlySocket, ShellRoom, type ShellPresence } from "../../../client/shell/shell-room.ts";
 import type { Hello } from "../../../contracts/http/document.ts";
 import { encodeStart, MERGE_FELL_BACK, PING, PONG } from "../../../contracts/room/socket.ts";
-import { makeCommentBridge, makePortSocket } from "../../../page-runtime/room/port-socket.ts";
+import { makeCommentBridge, makePortSocket, type RoomClose } from "../../../page-runtime/room/port-socket.ts";
 import { defineOracle, pass, violation } from "../index.ts";
 
 const PAGE = "index.html";
@@ -783,7 +783,7 @@ defineOracle<ProtoPlan, ProtoPlan, null>({
             s1.onopen = (e) => evs.push(e.type);
             s1.onmessage = (e) =>
               evs.push(`${e.type}:${typeof e.data == "string" ? `str:${e.data}` : `bin:${new Uint8Array(e.data).join(",")}`}`);
-            s1.onclose = (e) => evs.push(`close:${e.code}`);
+            s1.onclose = (e: RoomClose) => evs.push(`close:${e.code}:${e.known}`);
             p.sendToShell({ type: "text", data: "early" });
             p.sendToShell(new Uint8Array([9, 8]).buffer);
             // Second binary frame after open must not re-fire onopen; unknown type with string data must be ignored.
@@ -800,7 +800,7 @@ defineOracle<ProtoPlan, ProtoPlan, null>({
               (p.heard[0] as { type?: string; data?: string })?.type == "text" && (p.heard[0] as { data?: string }).data == "hello";
             const postedSub = p.heard[1] instanceof ArrayBuffer && [...new Uint8Array(p.heard[1])].join(",") == "7,6";
             const postedBuf = p.heard[2] instanceof ArrayBuffer && [...new Uint8Array(p.heard[2])].join(",") == "5";
-            p.sendToShell({ type: "close", code: "bad" });
+            p.sendToShell({ type: "close", code: "bad", known: false });
             // Binary frame arriving after remote close while port.onmessage is still attached must be dropped.
             p.sendToShell(new Uint8Array([1, 2]).buffer);
             p.sendToShell({ type: "close", code: 4409 });
@@ -823,7 +823,7 @@ defineOracle<ProtoPlan, ProtoPlan, null>({
             s3.onclose = (e) => s3Evs.push(`close:${e.code}`);
             p.sendToShell({ type: "open" });
             s3.send(PING);
-            p.sendToShell({ type: "close", code: 4409 });
+            p.sendToShell({ type: "close", code: 4409, known: true });
             p.sendToShell({ type: "close", code: 4409 });
             await settle();
             // Separate relay verifies ArrayBuffer vs non-ArrayBuffer `start` payloads.
@@ -844,7 +844,7 @@ defineOracle<ProtoPlan, ProtoPlan, null>({
               firstNoAttach &&
                 droppedBeforeOpen &&
                 startVal === null &&
-                evs.join("|") == "open|message:bin:9,8|message:bin:4|message:str:cmt|message:str:pong|close:1006" &&
+                evs.join("|") == "open|message:bin:9,8|message:bin:4|message:str:cmt|message:str:pong|close:1006:false" &&
                 postedText &&
                 postedSub &&
                 postedBuf &&

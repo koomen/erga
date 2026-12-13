@@ -753,7 +753,7 @@ defineOracle<History, Plan, { final: Final; reach: string[] }>({
   law: {
     id: LAW,
     statement:
-      "For any order of the start's answer, the frame, the socket and its hello (or a hello that the server cannot make), typing, a dropped socket, a browser offline event, tries that the network refuses (whatever the jitter of the tab's waits, so that the frame's editor may come back after the socket's hello), a server restart (with or without its history), a demotion and a removal: the editor starts from the start's answer only if that answer was an editor's; what an editor typed is in the room exactly one time once their socket has joined; a socket of another history than the tab's is refused and nothing of the tab's merges into the room.",
+      "For any order of the start's answer, the frame, the socket and its hello (or a hello that the server cannot make), typing, a dropped socket, a browser offline event, tries that the network refuses (whatever the jitter of the tab's waits, so that the frame's editor may come back after the socket's hello), a server restart (with or without its history), a demotion and a removal: the editor starts from the start's answer only if that answer was an editor's. A frame that missed the tab's first hello still opens when the connection returns. What an editor typed is in the room exactly one time once their socket has joined. A socket of another history than the tab's is refused and nothing of the tab's merges into the room.",
     authority: "client/shell/shell-room.ts, page-runtime/room/port-socket.ts, page-runtime/room/collab.ts, document/room/participants.ts",
     limits: [
       "One person, one tab, one page.",
@@ -839,6 +839,14 @@ defineOracle<History, Plan, { final: Final; reach: string[] }>({
             ...steps("socket", "hello").steps,
           ],
           jitter: [0],
+        },
+      },
+      {
+        // The shell heard a hello before the frame existed. The frame must still join once the network comes back.
+        name: "frame-attaches-after-the-shell-lost-its-connection-and-retries-are-refused",
+        history: {
+          steps: [{ op: "socket" }, { op: "hello" }, { op: "flap", times: 4 }, { op: "attach" }, { op: "refused", times: 8 }],
+          jitter: [0.75],
         },
       },
       {

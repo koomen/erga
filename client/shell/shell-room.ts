@@ -466,7 +466,10 @@ export class ShellRoom {
     this.lastStored = null;
     // (It was open, and never the frame's: the trap above.)
     if (this.roomPort && unheard) this.roomPort.postMessage({ type: "open" });
-    if (this.roomPort) this.roomPort.postMessage({ type: "close", code });
+    // The shell may have heard its hello and lost the socket before the frame attached. Without that news
+    // the frame counts three failed reconnects as a refusal and stops listening while the shell keeps trying.
+    const known = this.greeted || !!this.cached;
+    if (this.roomPort) this.roomPort.postMessage({ type: "close", code, known });
     // (The frame's socket closed with it, and opens again after a wait of its own, which may end after the next
     // socket's hello: the room's messages wait for its "attach", its ask for what the frame has among them. Else they
     // went to the closed socket, and what was typed offline never reached the room.)
@@ -475,7 +478,7 @@ export class ShellRoom {
       this.presence = [];
       this.opts.onPresence();
     }
-    this.go({ type: "closed", code, known: this.greeted || !!this.cached, out: this.out });
+    this.go({ type: "closed", code, known, out: this.out });
   }
 
   private ping(): void {
