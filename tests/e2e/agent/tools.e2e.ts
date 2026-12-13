@@ -9,6 +9,7 @@ import { idOf, runTool } from "../helpers/tools";
 import { fromBase64 } from "../../../shared/bytes";
 import { pictureSize } from "../../../shared/picture";
 import { apisOf, edit, person, pixel, toolsOf, valueOf, type DocTools, type Person, type Tools } from "./panel";
+import { runDeckKeysChecks } from "./deck-journey";
 import { runAgentPageProblemsChecks } from "./problems-journey";
 import { eventsOf, joinRoom, type Joined } from "./room";
 import { CODE, deckPress, PLAYER, PNG, probe, SITE, tone, viewButton, type LiveFacts } from "./samples";
@@ -395,6 +396,9 @@ journey("a deck: its editor's buttons, the keys and the agent's add_slide", () =
     await ed.press("ControlOrMeta+z");
     await expect.poll(() => ed.count("section.slide")).toBe(2);
   });
+
+  test("a key stays in its box; the box under a title that grows goes down with it; text over the slide's edge is marked, and Split moves its end to a new slide; a run of arrows is one undo; Undo is off when no step is left", () =>
+    runDeckKeysChecks(ed));
 
   test("an agent's add_slide (call_edit) adds a slide to the deck; document_api lists the deck's own edits and erga/text's", async () => {
     const t = (await mine()).on(await idOf(ed.address));

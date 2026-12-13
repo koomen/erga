@@ -266,6 +266,10 @@ describe("the Slides template's edits", () => {
       `<ol><li>Two</li><li>Three</li><li>Four</li></ol><p>Five</p>`
     );
     expect(edit(full, "split_box", { slide: 1, box: 2, keep: 5 })).toBe("REFUSED: keep is how many of its 5 lines stay: 1 to 4.");
+    // (A <style> in the box is no line of it.)
+    expect(edit(full.replace("<p>One</p>", "<style>p {}</style><p>One</p>"), "split_box", { slide: 1, box: 2, keep: 5 })).toBe(
+      "REFUSED: keep is how many of its 5 lines stay: 1 to 4."
+    );
     expect(edit(full, "split_box", { slide: 1, box: 1, keep: 1 })).toBe(
       "REFUSED: Box 1 of slide 1 has one line: there is nothing to split."
     );

@@ -493,14 +493,16 @@ export default {
       const s = slides[n - 1],
         b = s.boxes[k - 1],
         inner = b.from + b.open.length;
-      // Its lines: its blocks, and each item of a list among them.
-      const lines = kids(html, inner, b.end).flatMap((el) =>
-        el.tag == "ul" || el.tag == "ol"
-          ? kids(html, el.from + el.open.length, el.end)
-              .filter((li) => li.tag == "li")
-              .map((li, i) => ({ el, li, i }))
-          : [{ el }]
-      );
+      // Its lines: its blocks, and each item of a list among them (a <style> or a <script> is no line).
+      const lines = kids(html, inner, b.end)
+        .filter((el) => !el.aside)
+        .flatMap((el) =>
+          el.tag == "ul" || el.tag == "ol"
+            ? kids(html, el.from + el.open.length, el.end)
+                .filter((li) => li.tag == "li")
+                .map((li, i) => ({ el, li, i }))
+            : [{ el }]
+        );
       if (!Number.isInteger(keep) || keep < 1 || keep >= lines.length)
         return {
           refused:

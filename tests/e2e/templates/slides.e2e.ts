@@ -201,12 +201,6 @@ journey("the Slides template: a new deck", () => {
     for (const key of ["Escape", "Backspace", "Backspace"]) await page.keyboard.press(key);
     await page.keyboard.insertText("Body");
     await expect.poll(boxes).toEqual([start[0], [...start[1], "body|p Body"]]);
-    // The deck's Undo button has Erga's word on its history: there is a step to take back now.
-    await expect
-      .poll(() =>
-        inPage<boolean>(page, `document.querySelector("deck-editor").shadowRoot.querySelector('.deckbar [data-act="undo"]').disabled`)
-      )
-      .toBe(false);
     // Present with words selected: nothing of the selection shows on stage.
     await page.keyboard.press("ControlOrMeta+a");
     // Present: the slide alone, with its own bar; the arrows step it, and Escape comes back to the editor.
@@ -276,7 +270,17 @@ journey("the Slides template: a new deck", () => {
     expect(image.style).toMatch(/^left: [\d.]+%; top: [\d.]+%; width: [\d.]+%;?$/);
     expect(await textOf("section:nth-of-type(2) h2")).toBe("Second!");
     expect(await inPage<number>(page, "ergaSteps.count()")).toBe(2);
-    await expect.poll(async () => (await pictures(page))[0].loaded, { timeout: 10_000 }).toBe(true);
+    // An image pasted is a box of the slide too, not a part of a text's line.
+    await inPage(
+      page,
+      `(() => { const data = new DataTransfer(); data.items.add(new File([Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkaPhfDwAEgQHAp0dVPQAAAABJRU5ErkJggg=="), (c) => c.charCodeAt(0))], "pasted.png", { type: "image/png" })); dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, cancelable: true })); return true; })()`
+    );
+    await expect
+      .poll(async () => (await pictures(page)).map((i) => [i.src, i.in, i.loaded]), { timeout: 10_000 })
+      .toEqual([
+        ["images/chart.png", "slide", true],
+        ["images/pasted.png", "slide", true],
+      ]);
     expected(tab);
     // Slides PDF: exact 16:9 pages (960 × 540 pt = 13.333 × 7.5 in), one per slide with no trailing blank page.
     const pdf = await exportPdfCheck(s, await idOf(page.url().split("?")[0]));
