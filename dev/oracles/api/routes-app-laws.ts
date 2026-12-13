@@ -10,6 +10,7 @@
 //     hand): the document decides a file's kind by its path itself, so NOTES.MD is read back as text and
 //     data.json.bin as a file kept whole either way.
 
+import * as Effect from "effect/Effect";
 import { Arbitrary, Schema } from "effect";
 import { auditOf, DOCUMENT_ACTIONS, HTTP_APIS, pathPattern, routeAt, routeFor, type Action } from "../../../contracts/http/index.ts";
 import { ROUTES as API_ROUTES } from "../../../server/api.ts";
@@ -551,7 +552,7 @@ const realApiEdgeTarget: OracleTarget<ApiEdge> = {
       const [ada, bob] = await Promise.all([signIn(s, "ada"), signIn(s, "bob")]);
       await s.dir.users.signedIn("ada", "Ada", { create: true });
       await s.dir.users.signedIn("bob", "Bob", { create: true });
-      await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
+      await Effect.runPromise(s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin"));
       const adaDocs = (await mint(s, ada.cookie, { label: "docs", scope: "documents" })).token;
 
       if (c.kind === "doc_token_default_op_rest" || c.kind === "doc_token_default_op_mcp") {

@@ -32,15 +32,15 @@ import { RESERVED_NAMES, reservedAs, reservedProblem } from "../../shared/reserv
 
 export { ROLE_LABEL, USER_ROLES, type UserRole };
 /** A role as given, checked; a NotAllowed says what's wrong. */
-export function roleValue(raw: unknown): UserRole {
+export const roleValue = Effect.fnUntraced(function* (raw: unknown): Effect.fn.Return<UserRole, NotAllowed> {
   const r = String(raw ?? "")
     .trim()
     .toLowerCase();
   if ((USER_ROLES as readonly string[]).includes(r)) return r as UserRole;
-  throw new NotAllowed({
+  return yield* new NotAllowed({
     message: `A user's role is admin (${ROLE_LABEL.admin}) or user (${ROLE_LABEL.user}).`,
   });
-}
+});
 
 export interface User {
   /** Their Erga username, lowercase. */
@@ -367,48 +367,54 @@ export class Users {
   // ------------------------------------------------------------ admin only
 
   /** Every user, bootstrap admins who haven't signed in yet included, by login. Admins only. */
-  async list(by: Actor): Promise<User[]> {
-    await Effect.runPromise(this.mustAdmin(by));
-    const rows = (await this.sql.all<UserRow>("SELECT * FROM users ORDER BY login")).map((r) => this.fromRow(r));
-    const listed = new Set(rows.map((u) => u.login));
-    const pending = [...this.admins].filter((a) => !listed.has(a)).map((a) => this.bootstrapUser(a));
-    return [...rows, ...pending].sort((a, b) => a.login.localeCompare(b.login));
+  list(by: Actor): Effect.Effect<User[], NotAllowed> {
+    return Effect.gen({ self: this }, function* () {
+      yield* this.mustAdmin(by);
+      const rows = (yield* Effect.promise(() => this.sql.all<UserRow>("SELECT * FROM users ORDER BY login"))).map((r) => this.fromRow(r));
+      const listed = new Set(rows.map((u) => u.login));
+      const pending = [...this.admins].filter((a) => !listed.has(a)).map((a) => this.bootstrapUser(a));
+      return [...rows, ...pending].sort((a, b) => a.login.localeCompare(b.login));
+    });
   }
 
   /**
    * An account by its username, with explicit access unless `access: false` (or changes the role of one that's there).
    * Admins only. A person who hasn't signed in yet is added by their provider account instead (People.addUser).
    */
-  async add(by: Actor, login: string, opts: { role?: UserRole; name?: string; access?: boolean } = {}): Promise<User> {
-    await Effect.runPromise(this.mustAdmin(by));
-    login = login.trim().toLowerCase();
-    if (!LOGIN.test(login)) throw new NotAllowed({ message: `"${login}" isn't a GitHub login.` });
-    const role = opts.role ?? "user";
-    if (role != "admin" && this.isBootstrapAdmin(login))
-      throw new NotAllowed({ message: `${login} is the dev server's own admin (DEV_LOGIN): they stay one.` });
-    const had = await this.get(login),
-      at = Date.now();
-    // A new account never gets a reserved name; one that holds it from before keeps its row, and its role may change.
-    const reserved = had ? null : reservedProblem(login);
-    if (reserved) throw new NotAllowed({ message: reserved });
-    await this.sql.batch([
-      [
-        `INSERT INTO users (login, name, role, access, created, added_by, added_via) VALUES (?1, ?2, ?3, ?7, ?4, ?5, ?6)
+  add(by: Actor, login: string, opts: { role?: UserRole; name?: string; access?: boolean } = {}): Effect.Effect<User, NotAllowed> {
+    return Effect.gen({ self: this }, function* () {
+      yield* this.mustAdmin(by);
+      login = login.trim().toLowerCase();
+      if (!LOGIN.test(login)) return yield* new NotAllowed({ message: `"${login}" isn't a GitHub login.` });
+      const role = opts.role ?? "user";
+      if (role != "admin" && this.isBootstrapAdmin(login))
+        return yield* new NotAllowed({ message: `${login} is the dev server's own admin (DEV_LOGIN): they stay one.` });
+      const had = yield* Effect.promise(() => this.get(login)),
+        at = Date.now();
+      // A new account never gets a reserved name; one that holds it from before keeps its row, and its role may change.
+      const reserved = had ? null : reservedProblem(login);
+      if (reserved) return yield* new NotAllowed({ message: reserved });
+      yield* Effect.promise(() =>
+        this.sql.batch([
+          [
+            `INSERT INTO users (login, name, role, access, created, added_by, added_via) VALUES (?1, ?2, ?3, ?7, ?4, ?5, ?6)
        ON CONFLICT (login) DO UPDATE SET role = ?3, access = ?7`,
-        login,
-        opts.name?.trim() || login,
-        this.isBootstrapAdmin(login) ? "admin" : role,
-        at,
-        by.login.toLowerCase(),
-        by.via ?? null,
-        opts.access === false ? null : "user",
-      ],
-      this.logged(by, at, had && had.created != 0 ? { login, event: "role", role } : { login, event: "added", role }),
-    ]);
-    this.known.delete(login);
-    this.accessChanged();
-    await this.pagesChanged([`user:${login}`]);
-    return (await this.get(login))!;
+            login,
+            opts.name?.trim() || login,
+            this.isBootstrapAdmin(login) ? "admin" : role,
+            at,
+            by.login.toLowerCase(),
+            by.via ?? null,
+            opts.access === false ? null : "user",
+          ],
+          this.logged(by, at, had && had.created != 0 ? { login, event: "role", role } : { login, event: "added", role }),
+        ])
+      );
+      this.known.delete(login);
+      this.accessChanged();
+      yield* Effect.promise(() => this.pagesChanged([`user:${login}`]));
+      return (yield* Effect.promise(() => this.get(login)))!;
+    });
   }
 
   /**
@@ -416,54 +422,64 @@ export class Users {
    * one. Demoting an admin to user (or explicitly giving someone the user role) gives them explicit user access so they
    * stay allowed and listed on the Access page.
    */
-  async setRole(by: Actor, login: string, role: UserRole): Promise<User> {
-    await Effect.runPromise(this.mustAdmin(by));
-    login = login.toLowerCase();
-    const user = await this.get(login, { fresh: true });
-    if (!user) throw new NotFound({ message: `${login} isn't a user: add them first.` });
-    if (role == "admin" && user.role == "admin") return user;
-    if (role != "admin" && user.bootstrap)
-      throw new NotAllowed({ message: `${login} is the dev server's own admin (DEV_LOGIN): they stay one.` });
-    if (role != "admin" && user.role == "admin") await this.mustKeepAnAdmin(by, login);
-    const access = role == "admin" ? (user.access ? "user" : null) : "user";
-    await this.sql.batch([
-      // A bootstrap admin with no row yet gets it, as signing in would.
-      ["INSERT INTO users (login, name, role, created) VALUES (?1, ?1, 'user', ?2) ON CONFLICT (login) DO NOTHING", login, Date.now()],
-      ["UPDATE users SET role = ?2, access = ?3 WHERE login = ?1", login, role, access],
-      this.logged(by, Date.now(), { login, event: "role", role }),
-    ]);
-    this.known.delete(login);
-    this.accessChanged();
-    await this.pagesChanged([`user:${login}`]);
-    return (await this.get(login))!;
+  setRole(by: Actor, login: string, role: UserRole): Effect.Effect<User, NotAllowed | NotFound> {
+    return Effect.gen({ self: this }, function* () {
+      yield* this.mustAdmin(by);
+      login = login.toLowerCase();
+      const user = yield* Effect.promise(() => this.get(login, { fresh: true }));
+      if (!user) return yield* new NotFound({ message: `${login} isn't a user: add them first.` });
+      if (role == "admin" && user.role == "admin") return user;
+      if (role != "admin" && user.bootstrap)
+        return yield* new NotAllowed({ message: `${login} is the dev server's own admin (DEV_LOGIN): they stay one.` });
+      if (role != "admin" && user.role == "admin") yield* this.mustKeepAnAdmin(by, login);
+      const access = role == "admin" ? (user.access ? "user" : null) : "user";
+      yield* Effect.promise(() =>
+        this.sql.batch([
+          // A bootstrap admin with no row yet gets it, as signing in would.
+          ["INSERT INTO users (login, name, role, created) VALUES (?1, ?1, 'user', ?2) ON CONFLICT (login) DO NOTHING", login, Date.now()],
+          ["UPDATE users SET role = ?2, access = ?3 WHERE login = ?1", login, role, access],
+          this.logged(by, Date.now(), { login, event: "role", role }),
+        ])
+      );
+      this.known.delete(login);
+      this.accessChanged();
+      yield* Effect.promise(() => this.pagesChanged([`user:${login}`]));
+      return (yield* Effect.promise(() => this.get(login)))!;
+    });
   }
 
   /** Takes a user off the people's list: while only the listed people sign in, they can't any more. Their account and documents stay. Admins only. */
-  async unlist(by: Actor, login: string): Promise<User> {
-    await Effect.runPromise(this.mustAdmin(by));
-    login = login.toLowerCase();
-    const user = await this.get(login, { fresh: true });
-    if (!user) throw new NotFound({ message: `${login} isn't a user.` });
-    if (user.role == "admin")
-      throw new NotAllowed({ message: `${login} is an admin: admins can always sign in. Change their role first.` });
-    await this.sql.batch([
-      ["UPDATE users SET access = NULL WHERE login = ?1", login],
-      this.logged(by, Date.now(), { login, event: "removed" }),
-    ]);
-    this.known.delete(login);
-    this.accessChanged();
-    await this.pagesChanged([`user:${login}`]);
-    return (await this.get(login))!;
+  unlist(by: Actor, login: string): Effect.Effect<User, NotAllowed | NotFound> {
+    return Effect.gen({ self: this }, function* () {
+      yield* this.mustAdmin(by);
+      login = login.toLowerCase();
+      const user = yield* Effect.promise(() => this.get(login, { fresh: true }));
+      if (!user) return yield* new NotFound({ message: `${login} isn't a user.` });
+      if (user.role == "admin")
+        return yield* new NotAllowed({ message: `${login} is an admin: admins can always sign in. Change their role first.` });
+      yield* Effect.promise(() =>
+        this.sql.batch([
+          ["UPDATE users SET access = NULL WHERE login = ?1", login],
+          this.logged(by, Date.now(), { login, event: "removed" }),
+        ])
+      );
+      this.known.delete(login);
+      this.accessChanged();
+      yield* Effect.promise(() => this.pagesChanged([`user:${login}`]));
+      return (yield* Effect.promise(() => this.get(login)))!;
+    });
   }
 
   /** Throws NotAllowed if `login` is the server's last admin (bootstrap admins count, signed in or not). */
-  private async mustKeepAnAdmin(by: Actor, login: string): Promise<void> {
-    const rows = await this.sql.all<{ login: string }>("SELECT login FROM users WHERE role = 'admin'");
-    const others = new Set([...rows.map((r) => r.login), ...this.admins]);
-    others.delete(login);
-    if (others.size > 0) return;
-    throw new NotAllowed({
-      message: `${login == by.login.toLowerCase() ? "You're" : `${login} is`} the last admin: make someone else an admin first, so the server keeps one.`,
+  private mustKeepAnAdmin(by: Actor, login: string): Effect.Effect<void, NotAllowed> {
+    return Effect.gen({ self: this }, function* () {
+      const rows = yield* Effect.promise(() => this.sql.all<{ login: string }>("SELECT login FROM users WHERE role = 'admin'"));
+      const others = new Set([...rows.map((r) => r.login), ...this.admins]);
+      others.delete(login);
+      if (others.size > 0) return;
+      return yield* new NotAllowed({
+        message: `${login == by.login.toLowerCase() ? "You're" : `${login} is`} the last admin: make someone else an admin first, so the server keeps one.`,
+      });
     });
   }
 

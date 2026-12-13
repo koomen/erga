@@ -29,6 +29,7 @@
 //     and "First set up", and the three of the "later" line (8). The law holds each step's state, its title, which
 //     one is open, its alerts and what it offers to do, not its prose.
 
+import * as Effect from "effect/Effect";
 import { Arbitrary, Schema } from "effect";
 import { withCaller } from "../../../gate/caller.ts";
 import { Directory } from "../../../server/directory/index.ts";
@@ -599,16 +600,18 @@ defineOracle({
           const postAgentRes = await callSetup(p, "/setup/admin", { method: "POST", headers: formHeaders });
 
           // Seed person account in directory so claim() can promote it, first test 409 race
-          await dir.identities.createAccount(
-            h.adminLogin,
-            {
-              provider: "github",
-              subject: "gh-1",
-              handle: h.adminLogin,
-              name: h.adminLogin,
-              emails: [{ email: `${h.adminLogin}@example.com`, verified: true }],
-            },
-            { role: "user" }
+          await Effect.runPromise(
+            dir.identities.createAccount(
+              h.adminLogin,
+              {
+                provider: "github",
+                subject: "gh-1",
+                handle: h.adminLogin,
+                name: h.adminLogin,
+                emails: [{ email: `${h.adminLogin}@example.com`, verified: true }],
+              },
+              { role: "user" }
+            )
           );
           currentSession = { login: h.adminLogin, name: h.adminLogin, admin: false };
           const origClaim = dir.users.claim.bind(dir.users);

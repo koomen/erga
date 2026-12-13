@@ -24,7 +24,7 @@ async function world() {
     { login: "ada", role: "owner" },
     { login: "bo", role: "viewer" },
   ]);
-  await s.dir.users.add({ login: "ada", admin: true }, "bo");
+  await Effect.runPromise(s.dir.users.add({ login: "ada", admin: true }, "bo"));
   await s.dir.share({ login: "ada" }, "doc12345", "bo", "viewer");
   const call = <A>(f: Parameters<typeof s.doc.self.call<A>>[0]) => Effect.runPromise(s.doc.self.call(f));
   const platform = {
@@ -78,7 +78,7 @@ test("ls asks the database in three trips for the owner and two for an editor: w
     batch: (b) => trip(() => sql.batch(b)),
   };
   const dir = new Directory(counted, { admins: ["root"], defaults: { public_sharing: true } });
-  for (const login of ["ada", "bo", "cy"]) await dir.users.add({ login: "root", admin: true }, login);
+  for (const login of ["ada", "bo", "cy"]) await Effect.runPromise(dir.users.add({ login: "root", admin: true }, login));
   const { doc } = await dir.add({ id: "lsdoc123", owner: "ada", title: "Plan", created: 1, expires: null });
   await dir.share({ login: "ada" }, doc.id, "bo", "editor");
   await dir.share({ login: "ada" }, doc.id, "cy", "viewer");

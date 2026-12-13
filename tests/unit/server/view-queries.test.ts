@@ -21,7 +21,7 @@ async function server(id: string) {
   const counted: Sql = { ...sql, all: <T>(q: string, ...p: Param[]) => (seen.reads++, seen.queries.push(q), sql.all<T>(q, ...p)) };
   const dir = new Directory(counted, { admins: ["root"], defaults: { public_sharing: true }, credentialSecret: "a-secret" });
   const root = { login: "root", admin: true };
-  for (const login of ["ada", "bo"]) await dir.users.add(root, login);
+  for (const login of ["ada", "bo"]) await Effect.runPromise(dir.users.add(root, login));
   const { doc } = await dir.add({ id, owner: "ada", title: `Plan ${id}`, created: 1, expires: null });
   await dir.share({ login: "ada" }, doc.id, "bo", "viewer");
   let session: (request: Request) => Promise<Session | null> = async (request) => {
@@ -108,7 +108,7 @@ test("the session and the document's row are asked for at the same time", async 
 test("deleting and recreating a document at the same slug evicts both isolate memory and edge cache", async () => {
   const sql = memory();
   const dir = new Directory(sql, { admins: ["root"], defaults: { public_sharing: true }, credentialSecret: "a-secret" });
-  await dir.users.add({ login: "root", admin: true }, "ada", { role: "admin" });
+  await Effect.runPromise(dir.users.add({ login: "root", admin: true }, "ada", { role: "admin" }));
   const edgeStore = new Map<string, Response>();
   const bg: Promise<unknown>[] = [];
   const alive = new Set<string>();
@@ -205,8 +205,8 @@ test("parent-fetch /d/<id>/files/* loads doc+permissions in 1 query overlapped w
   const counted: Sql = { ...sql, all: <T>(q: string, ...p: Param[]) => (seen.reads++, seen.queries.push(q), sql.all<T>(q, ...p)) };
   const dir = new Directory(counted, { admins: ["root"], defaults: { public_sharing: true }, credentialSecret: "a-secret" });
   const root = { login: "root", admin: true };
-  await dir.users.add(root, "ada", { role: "user" });
-  await dir.users.add(root, "bo", { role: "user" });
+  await Effect.runPromise(dir.users.add(root, "ada", { role: "user" }));
+  await Effect.runPromise(dir.users.add(root, "bo", { role: "user" }));
   const { doc } = await dir.add({ id: "pffile01", owner: "ada", title: "Deck", created: 1, expires: null });
   await dir.share({ login: "ada" }, doc.id, "bo", "viewer");
   await dir.share({ login: "ada" }, doc.id, "*", "viewer");
@@ -277,7 +277,7 @@ test("cold isolate Identities.find hydrates Users, maySignIn short-circuits expl
   const sql = memory();
   const root = { login: "root", admin: true };
   const setup = new Directory(sql, { admins: ["root"] });
-  await setup.users.add(root, "bob", { role: "user" });
+  await Effect.runPromise(setup.users.add(root, "bob", { role: "user" }));
   const recent = Date.now() - 10_000;
   await sql.run("UPDATE users SET last_seen = ?2 WHERE login = ?1", "bob", recent);
   await sql.run("INSERT INTO identities (provider, subject, login, handle, created) VALUES ('github', '42', 'bob', 'bob', 1)");
@@ -335,7 +335,7 @@ test("SSO gated() asks the database once for a request (1 identities.find, in se
   };
   const dir = new Directory(counted, { admins: ["root"] });
   const root = { login: "root", admin: true };
-  await dir.users.add(root, "bob", { role: "user" });
+  await Effect.runPromise(dir.users.add(root, "bob", { role: "user" }));
   await sql.run("UPDATE users SET last_seen = ?2 WHERE login = ?1", "bob", Date.now());
   await sql.run(
     "INSERT INTO identities (provider, subject, login, handle, created) VALUES ('sso', 'sub-bob', 'bob', 'bob@example.com', 1)"
@@ -402,8 +402,8 @@ test("cross-isolate sign-out, role demotion, a role taken away, and a share link
   const isoA = new Directory(sql, { admins: ["root"], defaults: { public_sharing: true }, credentialSecret: "a-secret" });
   const isoB = new Directory(sql, { admins: ["root"], defaults: { public_sharing: true }, credentialSecret: "a-secret" });
 
-  await isoA.users.add(root, "ada", { role: "admin" });
-  await isoA.users.add(root, "bob", { role: "admin" });
+  await Effect.runPromise(isoA.users.add(root, "ada", { role: "admin" }));
+  await Effect.runPromise(isoA.users.add(root, "bob", { role: "admin" }));
   await sql.run("UPDATE users SET last_seen = ?2 WHERE login = ?1", "bob", Date.now());
   await sql.run(
     "INSERT INTO identities (provider, subject, login, handle, created) VALUES ('sso', 'sub-bob', 'bob', 'bob@example.com', 1)"
@@ -454,7 +454,7 @@ test("cross-isolate sign-out, role demotion, a role taken away, and a share link
   expect([viewCalls, fetchCalls]).toEqual([0, 1]);
 
   // 1. Role demotion on Isolate A (admin -> user, no sign-out) is seen immediately on Isolate B's next Identities.find.
-  await isoA.users.setRole(root, "bob", "user");
+  await Effect.runPromise(isoA.users.setRole(root, "bob", "user"));
   await isoB.identities.find("sso", "sub-bob");
   expect(await isoB.users.isAdmin("bob")).toBe(false);
 
@@ -464,7 +464,7 @@ test("cross-isolate sign-out, role demotion, a role taken away, and a share link
   const found = await isoB.identities.find("sso", "sub-bob");
   expect(found!.sessionsEnded).toBeGreaterThan(0);
   expect(await isoB.users.allowed("bob")).toBe(true);
-  await isoA.users.add(root, "bob", { access: false });
+  await Effect.runPromise(isoA.users.add(root, "bob", { access: false }));
   await isoB.identities.find("sso", "sub-bob");
   expect(await isoB.users.allowed("bob")).toBe(false);
   expect(await isoB.users.signedIn("bob")).toBeNull();

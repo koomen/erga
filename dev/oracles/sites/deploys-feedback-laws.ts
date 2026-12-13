@@ -147,7 +147,7 @@ defineOracle<DeploysPlan, DeploysPlan, DeploysObs>({
       async drive(p, observe) {
         const sql = memory();
         const dir = new Directory(sql, { admins: ["ada"] });
-        await dir.users.add({ login: "ada", admin: true }, "bo");
+        await Effect.runPromise(dir.users.add({ login: "ada", admin: true }, "bo"));
         const deploys = new Deploys(sql, dir.users);
         const actor = p.admin ? { login: "Ada", admin: true, ...(p.via ? { via: p.via } : {}) } : { login: "bo" };
         const admin = { login: "ada", admin: true };
@@ -396,7 +396,7 @@ defineOracle<FeedbackPlan, FeedbackPlan, FeedbackObs>({
         const parsedCtx = contextOf(makeCtxInput(p.ctxKind));
         const sql = memory();
         const dir = new Directory(sql, { admins: ["ada"] });
-        await dir.users.add({ login: "ada", admin: true }, "bo");
+        await Effect.runPromise(dir.users.add({ login: "ada", admin: true }, "bo"));
         const fb = new Feedback(sql, dir.users);
         const actor = p.admin ? { login: "ada", admin: true } : { login: "bo" };
 
@@ -524,7 +524,7 @@ defineOracle<DeepCase, DeepCase, { ok: true }>({
         if (kind === "deploys-defaults-null-ask-and-db-error") {
           const sql = memory();
           const dir = new Directory(sql, { admins: ["ada"] });
-          await dir.users.add({ login: "ada", admin: true }, "bo");
+          await Effect.runPromise(dir.users.add({ login: "ada", admin: true }, "bo"));
           const deploys = new Deploys(sql, dir.users);
           const admin = { login: "ada", admin: true };
 

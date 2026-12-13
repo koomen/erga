@@ -107,7 +107,7 @@ describe("Cloudflare Access agent grants and scope management", () => {
 
     // Ada signs into Erga in her browser and is promoted to admin.
     expect((await b.go(`${ORIGIN}/documents`)).status).toBe(200);
-    await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
+    await Effect.runPromise(s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin"));
 
     // Concurrent first calls with the same oauth.client_id create exactly ONE safe "documents" grant (never admin!).
     const [r1, r2, r3] = await Promise.all([
@@ -161,7 +161,7 @@ describe("Cloudflare Access agent grants and scope management", () => {
     const boBrowser = browser(behind(boJwt));
     await adaBrowser.go(`${ORIGIN}/documents`);
     await boBrowser.go(`${ORIGIN}/documents`);
-    await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
+    await Effect.runPromise(s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin"));
 
     // Pasted tokens are disabled behind Access.
     const pasted = await adaBrowser.go(`${ORIGIN}/tokens/new`, {
@@ -266,7 +266,7 @@ describe("Cloudflare Access agent grants and scope management", () => {
     const adaJwt = await proof({ sub: "sub-ada", email: "ada@example.com", name: "Ada" });
     const adaBrowser = browser(behind(adaJwt));
     await adaBrowser.go(`${ORIGIN}/documents`);
-    await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
+    await Effect.runPromise(s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin"));
 
     // Seed deploy_spec so the server knows its tracked GitHub repo for GitHub Releases bridge install URL.
     await s.sql.run("INSERT INTO deploy_spec (id, spec, at) VALUES (1, ?1, 1)", JSON.stringify({ repo: "github.com/example/erga" }));

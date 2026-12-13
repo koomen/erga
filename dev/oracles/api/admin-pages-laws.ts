@@ -1,6 +1,7 @@
 // Effect 4 Oracles for the admin's gate and its access, users and sign-in pages.
 // Owned targets: server/admin/{users,access,auth,routes,layout}.ts.
-// The checks are in ./admin-access-users-auth.ts, ./admin-access-signin-checks.ts and ./admin-routes-and-gate.ts.
+// The checks are in ./admin-access-users-auth.ts, ./admin-auth-page-checks.ts, ./admin-access-signin-checks.ts and
+// ./admin-routes-and-gate.ts.
 //
 // Survivors: 136 of the 161 faults that gaps.ts plants in server/admin/routes.ts are caught, and 5 more hang the run.
 //   - Each row's `action`, the sentence that says what a person does there (12): wording. No page and no answer has
@@ -30,7 +31,8 @@
 
 import { Arbitrary, Schema } from "effect";
 import { defineOracle, differs, type OracleTarget, pass } from "../index.ts";
-import { AuthPageProbeSchema, checkAccessAndUsers, checkAuthPage, type CheckResult } from "./admin-access-users-auth.ts";
+import { checkAccessAndUsers, type CheckResult } from "./admin-access-users-auth.ts";
+import { AuthPageProbeSchema, checkAuthPage } from "./admin-auth-page-checks.ts";
 import { checkSignInChoice } from "./admin-access-signin-checks.ts";
 import { checkRoutesAndGate, RoutesGateProbeSchema } from "./admin-routes-and-gate.ts";
 

@@ -1,6 +1,7 @@
 // The account corner in the pages the server sends (server/pages/bars.ts, server/pages/account-menu.ts): every page
 // of the site's own has it, the editor has its own, a document's files have none. The whole app, in memory.
 
+import * as Effect from "effect/Effect";
 import { expect, test } from "bun:test";
 import { makeHome } from "../../../server/documents/index.ts";
 import { server, signedOut, type Server } from "../../helpers/app";
@@ -10,14 +11,16 @@ import { until } from "../../helpers/until";
 async function githubPicture(s: Server): Promise<string> {
   const picture = "https://avatars.githubusercontent.com/u/4242?s=64";
   await s.platform.directory.users.signedIn("tester", "Tester");
-  await s.platform.directory.identities.link("tester", {
-    provider: "github",
-    subject: "4242",
-    handle: "tester",
-    name: "Tester",
-    emails: [],
-    picture,
-  });
+  await Effect.runPromise(
+    s.platform.directory.identities.link("tester", {
+      provider: "github",
+      subject: "4242",
+      handle: "tester",
+      name: "Tester",
+      emails: [],
+      picture,
+    })
+  );
   s.platform.directory.users.forget("tester");
   return picture;
 }

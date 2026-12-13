@@ -188,8 +188,8 @@ test("where the listed people sign in, taking Ada off the list refuses her app-o
 
   // (Local development let her in, as a listed person.)
   expect([await s.dir.signIn(), (await s.dir.users.get("ada"))?.access]).toEqual(["people", true]);
-  await s.dir.users.unlist(ADMIN, "ada");
+  await Effect.runPromise(s.dir.users.unlist(ADMIN, "ada"));
   expect((await file()).status).toBe(401);
-  await s.dir.users.add(ADMIN, "ada");
+  await Effect.runPromise(s.dir.users.add(ADMIN, "ada"));
   expect((await file()).status).toBe(200);
 });

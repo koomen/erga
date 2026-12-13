@@ -131,7 +131,7 @@ defineOracle<ViewPlan, ViewPlan, null>({
           },
         });
         const adaAdmin = { login: "ada", admin: true };
-        await dir.users.add(adaAdmin, "bo");
+        await Effect.runPromise(dir.users.add(adaAdmin, "bo"));
         const docId = `v${p.scenario
           .slice(0, 7)
           .toLowerCase()
@@ -670,7 +670,7 @@ defineOracle<MakePlan, MakePlan, null>({
       async drive(p, observe) {
         const sql = memory();
         const dir = new Directory(sql, { admins: ["ada"], defaults: { delete_docs_after_hours: p.deleteAfterHours } });
-        await dir.users.add({ login: "ada", admin: true }, "bo");
+        await Effect.runPromise(dir.users.add({ login: "ada", admin: true }, "bo"));
         let createFailsLeft = 0;
         let session: Session | null = { login: "ada", name: "Ada" };
         let devMode = false;

@@ -2,6 +2,7 @@
 // Pure helper module (no defineOracle), covering sign-in route branches, CSRF/session-end guards,
 // OAuth issuer/token/verification boundaries (including email_verified:false refusal), and provider checks.
 
+import * as Effect from "effect/Effect";
 import { type Proven, withCaller } from "../../../gate/caller.ts";
 import { ASK, SIGN_IN } from "../../../gate/core.ts";
 import { Directory, NotAllowed } from "../../../server/directory/index.ts";
@@ -89,15 +90,19 @@ export async function checkSignInAndProvidersBoundaries(): Promise<void> {
         admins: ["koomen"],
         providers: ["github", "google", "sso"],
       });
-      await dir.identities.createAccount(
-        "ada",
-        { provider: "github", subject: "101", handle: "ada", name: "Ada", emails: [{ email: "ada@example.com", verified: true }] },
-        { role: "admin" }
+      await Effect.runPromise(
+        dir.identities.createAccount(
+          "ada",
+          { provider: "github", subject: "101", handle: "ada", name: "Ada", emails: [{ email: "ada@example.com", verified: true }] },
+          { role: "admin" }
+        )
       );
-      await dir.identities.createAccount(
-        "bob",
-        { provider: "github", subject: "202", handle: "bob", name: "Bob", emails: [] },
-        { role: "user" }
+      await Effect.runPromise(
+        dir.identities.createAccount(
+          "bob",
+          { provider: "github", subject: "202", handle: "bob", name: "Bob", emails: [] },
+          { role: "user" }
+        )
       );
       const grants = new Grants(sql, dir);
       const ownMap = new Map<string, unknown>();

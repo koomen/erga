@@ -1,5 +1,6 @@
 // Boundary & invariant checks for PageLlm/PageLlmCall & Sites in lists-activity-sites-laws.ts.
 
+import * as Effect from "effect/Effect";
 import { DAY_MS, dayOf } from "../../../server/directory/activity.ts";
 import { Directory } from "../../../server/directory/directory.ts";
 import type { Sql } from "../../../server/directory/model.ts";
@@ -82,7 +83,7 @@ export async function checkPageLlmBoundaries(): Promise<void> {
   const sql = memory();
   const dir = new Directory(sql, { admins: ["root"] });
   const root = { login: "root", admin: true };
-  await dir.users.add(root, "ada");
+  await Effect.runPromise(dir.users.add(root, "ada"));
   const llm = new PageLlm(sql);
 
   // setting/set: missing doc, default doc, on+all, off+signed_in

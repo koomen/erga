@@ -490,7 +490,7 @@ export async function runPublishingDeepChecks(): Promise<void> {
   try {
     await s.dir.users.signedIn("ada", "Ada", { create: true });
     await s.dir.users.signedIn("bob", "Bob", { create: true });
-    await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
+    await Effect.runPromise(s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin"));
     const doc1 = (await s.dir.add({ id: "pub11111", owner: "ada", title: "One", slug: "one", created: 1000 })).doc;
     const doc2 = (await s.dir.add({ id: "pub22222", owner: "ada", title: "Two", slug: "two", created: 2000 })).doc;
     await s.platform.docs.create(doc1, { "index.html": "<h1>One</h1>", "my file.txt": "hi" }, "index.html", { expires: null });

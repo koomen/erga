@@ -1,4 +1,5 @@
 // Targeted behavioral & security checks for server/documents/routes.ts.
+import * as Effect from "effect/Effect";
 import { DOC_HEADERS } from "../../../contracts/http/index.ts";
 import { NO_WAIT } from "../../../document/api/waits.ts";
 import { HOME_OWNER, HOME_SLUG } from "../../../document/model/names.ts";
@@ -181,7 +182,7 @@ export async function runDocRoutesCase(kind: DocRoutesCase): Promise<boolean> {
     await Promise.all([signIn(s, "ada"), signIn(s, "bob")]);
     await s.dir.users.signedIn("ada", "Ada", { create: true });
     await s.dir.users.signedIn("bob", "Bob", { create: true });
-    await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
+    await Effect.runPromise(s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin"));
     const doc = (await s.dir.add({ id: "docrt111", owner: "ada", title: "Doc", slug: "my-doc", created: 1000 })).doc;
     await s.platform.docs.create(doc, { "index.html": "<h1>Doc</h1>", "sub/page.html": "<h1>Sub</h1>" }, "index.html", { expires: null });
     const pubDoc = (await s.dir.add({ id: "docpub11", owner: "ada", title: "Pub", slug: "pub-doc", created: 1000 })).doc;

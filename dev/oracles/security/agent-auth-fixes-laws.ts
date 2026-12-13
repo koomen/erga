@@ -93,25 +93,29 @@ async function makeHarness() {
   const sql = memory();
   const dir = new Directory(sql, { admins: ["root"] });
   const root = { login: "root", admin: true };
-  await dir.users.add(root, "ada");
-  await dir.users.setRole(root, "ada", "admin");
-  await dir.users.add(root, "bob");
-  await dir.identities.link("ada", {
-    provider: "github",
-    subject: "1001",
-    handle: "ada",
-    name: "Ada",
-    emails: [{ email: "ada@example.com", verified: true }],
-    groups: [],
-  });
-  await dir.identities.link("bob", {
-    provider: "github",
-    subject: "1002",
-    handle: "bob",
-    name: "Bob",
-    emails: [{ email: "bob@example.com", verified: true }],
-    groups: [],
-  });
+  await Effect.runPromise(dir.users.add(root, "ada"));
+  await Effect.runPromise(dir.users.setRole(root, "ada", "admin"));
+  await Effect.runPromise(dir.users.add(root, "bob"));
+  await Effect.runPromise(
+    dir.identities.link("ada", {
+      provider: "github",
+      subject: "1001",
+      handle: "ada",
+      name: "Ada",
+      emails: [{ email: "ada@example.com", verified: true }],
+      groups: [],
+    })
+  );
+  await Effect.runPromise(
+    dir.identities.link("bob", {
+      provider: "github",
+      subject: "1002",
+      handle: "bob",
+      name: "Bob",
+      emails: [{ email: "bob@example.com", verified: true }],
+      groups: [],
+    })
+  );
   await dir.add({ id: "doc11111", owner: "ada", title: "One", created: 1, expires: null });
   const grants = new Grants(sql, dir);
   const platform = {
@@ -373,8 +377,8 @@ defineOracle<SecurityFix, SecurityFix, { ok: true }>({
 
             // Ada's access is taken away (her role, and no rule nor Anyone's level lets her in): the next frame sent on her
             // bridge socket must close it (4401) and refuse.
-            await dir.users.setRole(root, "ada", "user");
-            await dir.users.add(root, "ada", { access: false });
+            await Effect.runPromise(dir.users.setRole(root, "ada", "user"));
+            await Effect.runPromise(dir.users.add(root, "ada", { access: false }));
             await cAda.message(JSON.stringify({ type: "bind", doc: "doc11111" }));
             // Room eviction for whole person "ada" closes both agent & human tabs of ada, leaving bob open.
             const evictedRoomCount = room.participants.evict("ada");
@@ -622,21 +626,25 @@ defineOracle<GrantScenario, GrantScenario, Record<string, boolean>>({
 
         // Seed admin `ada` and regular user `alice` with identities + two docs owned by `ada`
         await dir.users.signedIn("ada", "Ada", { create: true });
-        await dir.identities.link("ada", {
-          provider: "google",
-          subject: "sub-ada",
-          handle: "ada@example.com",
-          name: "Ada",
-          emails: [{ email: "ada@example.com", verified: true }],
-        });
+        await Effect.runPromise(
+          dir.identities.link("ada", {
+            provider: "google",
+            subject: "sub-ada",
+            handle: "ada@example.com",
+            name: "Ada",
+            emails: [{ email: "ada@example.com", verified: true }],
+          })
+        );
         await dir.users.signedIn("alice", "Alice", { create: true });
-        await dir.identities.link("alice", {
-          provider: "google",
-          subject: "sub-alice",
-          handle: "alice@example.com",
-          name: "Alice",
-          emails: [{ email: "alice@example.com", verified: true }],
-        });
+        await Effect.runPromise(
+          dir.identities.link("alice", {
+            provider: "google",
+            subject: "sub-alice",
+            handle: "alice@example.com",
+            name: "Alice",
+            emails: [{ email: "alice@example.com", verified: true }],
+          })
+        );
         const { doc: docA } = await dir.add({ id: "aaaa2222", owner: "ada", title: "Alpha", created: now });
         const { doc: docB } = await dir.add({ id: "bbbb3333", owner: "ada", title: "Beta", created: now });
 
@@ -779,7 +787,7 @@ defineOracle<GrantScenario, GrantScenario, Record<string, boolean>>({
         const aliceGrant = await grants.make({ login: "alice", provider: "google", subject: "sub-alice" }, "AliceBot", {
           scope: "documents",
         });
-        await dir.users.add({ login: "ada", admin: true }, "alice", { access: false });
+        await Effect.runPromise(dir.users.add({ login: "ada", admin: true }, "alice", { access: false }));
         const alicePersonReq = withCaller(new Request("https://app.example.com/documents"), {
           kind: "person",
           p: "google",

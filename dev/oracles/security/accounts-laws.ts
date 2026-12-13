@@ -217,18 +217,22 @@ defineOracle<AccountPlan, AccountPlan, AccountObs>({
         const sql = memory();
         const dir = new Directory(sql, { admins: ["koomen"], providers: ["github", "google"] });
         const ADMIN = { login: "koomen", admin: true };
-        await dir.identities.createAccount(
-          "ada",
-          { provider: "github", subject: "100", handle: "ada", name: "Ada", emails: [{ email: "ada@example.com", verified: true }] },
-          { role: "user" }
+        await Effect.runPromise(
+          dir.identities.createAccount(
+            "ada",
+            { provider: "github", subject: "100", handle: "ada", name: "Ada", emails: [{ email: "ada@example.com", verified: true }] },
+            { role: "user" }
+          )
         );
-        await dir.identities.createAccount(
-          "bo",
-          { provider: "github", subject: "200", handle: "bo", name: "Bo", emails: [{ email: "bo@example.com", verified: true }] },
-          { role: "user" }
+        await Effect.runPromise(
+          dir.identities.createAccount(
+            "bo",
+            { provider: "github", subject: "200", handle: "bo", name: "Bo", emails: [{ email: "bo@example.com", verified: true }] },
+            { role: "user" }
+          )
         );
         // Bo taken off the list, while only the listed people sign in: his linked identity signs in to nothing.
-        await dir.users.unlist(ADMIN, "bo");
+        await Effect.runPromise(dir.users.unlist(ADMIN, "bo"));
         sql.db.exec(
           "INSERT INTO people (provider, handle, subject, role, created, added_by, added_via, login) VALUES ('sso', 'ada@example.com', NULL, 'user', 1, 'koomen', NULL, 'ada')"
         );

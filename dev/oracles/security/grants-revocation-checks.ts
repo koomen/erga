@@ -293,14 +293,16 @@ export async function checkGrantsAdmitAndUsers(scope: "document" | "documents" |
       accessAgentLabel(uaReq("openai-node"), "c1") === "ChatGPT" &&
       accessAgentLabel(uaReq("curl/8"), "abc123456789") === "Access agent (abc12345)" &&
       accessAgentLabel(uaReq(), "!!!") === "Access agent";
-    await h.dir.identities.link("ada", {
-      provider: "access",
-      subject: "acc-ada",
-      handle: "ada@example.com",
-      name: "Ada",
-      emails: [{ email: "ada@example.com", verified: true }],
-      groups: [],
-    });
+    await Effect.runPromise(
+      h.dir.identities.link("ada", {
+        provider: "access",
+        subject: "acc-ada",
+        handle: "ada@example.com",
+        name: "Ada",
+        emails: [{ email: "ada@example.com", verified: true }],
+        groups: [],
+      })
+    );
     const accAgentSess = await sessionOf(
       h.platform,
       mcp({ kind: "agent", p: "access", sub: "acc-ada", g: "", c: "acc-client-9" }, { "user-agent": "claude-code/1.0" })
@@ -448,14 +450,14 @@ export async function checkGrantsAdmitAndUsers(scope: "document" | "documents" |
     const actsNoFlag = await h.dir.users.actsAsAdmin({ login: "ada", admin: false });
     const actsUser = await h.dir.users.actsAsAdmin({ login: "bob", admin: true });
     const actsAda = await h.dir.users.actsAsAdmin({ login: "ada", admin: true });
-    const badLogin = await throwsOf(() => h.dir.users.add(root, "BAD_LOGIN!"), NotAllowed);
-    const demoteBoot = await throwsOf(() => h.dir.users.add(root, "root", { role: "user" }), NotAllowed);
-    const noAccessUser = await h.dir.users.add({ ...root, via: "admin-cli" }, "carol", { role: "user", access: false });
+    const badLogin = await throwsOf(() => Effect.runPromise(h.dir.users.add(root, "BAD_LOGIN!")), NotAllowed);
+    const demoteBoot = await throwsOf(() => Effect.runPromise(h.dir.users.add(root, "root", { role: "user" })), NotAllowed);
+    const noAccessUser = await Effect.runPromise(h.dir.users.add({ ...root, via: "admin-cli" }, "carol", { role: "user", access: false }));
     const carolDeniedSignedIn = await h.dir.users.signedIn("carol", "Carol", { create: false });
     const carolDeniedAllowed = await h.dir.users.allowed("carol");
     await h.sql.run("UPDATE users SET access = 1 WHERE login = 'carol'");
     const carolAllowedAfterSql = await h.dir.users.allowed("carol");
-    await h.dir.users.add(root, "carol", { role: "admin" });
+    await Effect.runPromise(h.dir.users.add(root, "carol", { role: "admin" }));
     const userLogRows = await h.sql.all<{ changes: string; via: string | null }>(
       "SELECT changes, via FROM server_config_versions WHERE changes LIKE '%carol%' ORDER BY rowid ASC"
     );
@@ -875,7 +877,7 @@ export async function checkSocketEvictionBoundaries(failures: string[]): Promise
       }
     );
     await c4.message(JSON.stringify({ type: "hello", id: "b4", agent: "claude", label: "B4" }));
-    await h.dir.users.add({ login: "root", admin: true }, "bob", { access: false });
+    await Effect.runPromise(h.dir.users.add({ login: "root", admin: true }, "bob", { access: false }));
     await c4.message(PING);
 
     // No-auth platform fast path handles hello without grants/users.

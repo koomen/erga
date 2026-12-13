@@ -17,7 +17,7 @@ import { ADMIN, fresh, github, google, group, lookup } from "../../helpers/sign-
 quietConsole();
 
 /** An account someone made at their first sign-in (no explicit individual access of its own). */
-const joined = (dir: Directory, name: string, v: Vouched) => dir.identities.createAccount(name, v);
+const joined = (dir: Directory, name: string, v: Vouched) => Effect.runPromise(dir.identities.createAccount(name, v));
 /** The changelog's lines for the group, oldest first: what happened, and to which group. */
 const groupLog = async (dir: Directory) =>
   (await Effect.runPromise(dir.config.history(ADMIN, { limit: 100 }))).versions
@@ -35,9 +35,9 @@ test("who may sign in: admins always; a user only by the one rule that is set: a
   await joined(dir, "mo", github(3, "mo", ["acme"]));
   await joined(dir, "pat", github(4, "pat"));
   await joined(dir, "ann", github(5, "ann", ["other"]));
-  await dir.users.setRole(ADMIN, "lu", "user");
-  await dir.users.setRole(ADMIN, "mo", "user");
-  await dir.users.setRole(ADMIN, "ann", "admin");
+  await Effect.runPromise(dir.users.setRole(ADMIN, "lu", "user"));
+  await Effect.runPromise(dir.users.setRole(ADMIN, "mo", "user"));
+  await Effect.runPromise(dir.users.setRole(ADMIN, "ann", "admin"));
   expect([(await dir.users.get("lu"))?.access, (await dir.users.get("dee"))?.access, (await dir.users.get("ann"))?.access]).toEqual([
     true,
     false,
@@ -62,15 +62,15 @@ test("who may sign in: admins always; a user only by the one rule that is set: a
       { anyone: PEOPLE, group: ["dee", "mo", "ann", "koomen"], people: ["lu", "mo", "ann", "koomen"] }[rule]
     );
   // Under the group, a place on the list changes nothing either way: mo, taken off it, is still in; pat, put on it, still out.
-  await dir.users.add(ADMIN, "mo", { access: false });
-  await dir.users.setRole(ADMIN, "pat", "user");
+  await Effect.runPromise(dir.users.add(ADMIN, "mo", { access: false }));
+  await Effect.runPromise(dir.users.setRole(ADMIN, "pat", "user"));
   expect(await under("group")).toEqual(["dee", "mo", "ann", "koomen"]);
   // Another group takes its place: the members of the group before it are out, the new one's are in.
   await Effect.runPromise(dir.rules.set(ADMIN, { kind: "github_org", value: "other" }));
   expect(await under("group")).toEqual(["lu", "ann", "koomen"]);
   // An admin made a user is a listed person (setRole): out under the group they aren't in, in under people.
   await Effect.runPromise(dir.rules.set(ADMIN, { kind: "github_org", value: "acme" }));
-  await dir.users.setRole(ADMIN, "ann", "user");
+  await Effect.runPromise(dir.users.setRole(ADMIN, "ann", "user"));
   expect(await under("group")).toEqual(["dee", "mo", "koomen"]);
   expect(await under("people")).toEqual(["lu", "pat", "ann", "koomen"]);
 });
@@ -139,8 +139,8 @@ test("joining, with no account yet: an invited admin always; a user by the rule 
   const dir = fresh();
   await Effect.runPromise(dir.rules.set(ADMIN, { kind: "github_org", value: "acme" }));
   // Invited as an admin and as a user, both outside the group; a member of the group, not invited; and a stranger.
-  const { person: boss } = await dir.people.addUser(ADMIN, { provider: "github", handle: "boss" }, "admin");
-  const { person: jo } = await dir.people.addUser(ADMIN, { provider: "github", handle: "jo" }, "user");
+  const { person: boss } = await Effect.runPromise(dir.people.addUser(ADMIN, { provider: "github", handle: "boss" }, "admin"));
+  const { person: jo } = await Effect.runPromise(dir.people.addUser(ADMIN, { provider: "github", handle: "jo" }, "user"));
   const WHO: Record<string, Vouched> = {
     boss: github(Number(boss!.subject), "boss", ["other"]),
     jo: github(Number(jo!.subject), "jo", ["other"]),
@@ -175,23 +175,25 @@ test("joining, with no account yet: an invited admin always; a user by the rule 
   invited.jo = "admin";
   expect(await under("group")).toEqual(["jo"]);
   // Joined so, they sign in as the admin they were invited as.
-  const login = await dir.identities.createAccount("jo", WHO.jo, { role: "admin", waited: jo!.id });
+  const login = await Effect.runPromise(dir.identities.createAccount("jo", WHO.jo, { role: "admin", waited: jo!.id }));
   expect(await dir.users.allowed(login)).toBe(true);
 });
 
 test("the list of people: unlist takes a user off it, and under people they sign in no more; an admin is refused", async () => {
   const dir = fresh();
   await joined(dir, "lu", github(2, "lu", ["acme"]));
-  await dir.users.setRole(ADMIN, "lu", "user");
-  await dir.users.add(ADMIN, "ann", { role: "admin" });
+  await Effect.runPromise(dir.users.setRole(ADMIN, "lu", "user"));
+  await Effect.runPromise(dir.users.add(ADMIN, "ann", { role: "admin" }));
   expect(await dir.users.allowed("lu")).toBe(true);
-  await expect(dir.users.unlist({ login: "lu" }, "lu")).rejects.toThrow("Only an admin");
-  await expect(dir.users.unlist(ADMIN, "nobody")).rejects.toThrow("nobody isn't a user");
-  await expect(dir.users.unlist(ADMIN, "ann")).rejects.toThrow("ann is an admin: admins can always sign in. Change their role first.");
-  await expect(dir.users.unlist(ADMIN, "koomen")).rejects.toThrow("koomen is an admin");
+  await expect(Effect.runPromise(dir.users.unlist({ login: "lu" }, "lu"))).rejects.toThrow("Only an admin");
+  await expect(Effect.runPromise(dir.users.unlist(ADMIN, "nobody"))).rejects.toThrow("nobody isn't a user");
+  await expect(Effect.runPromise(dir.users.unlist(ADMIN, "ann"))).rejects.toThrow(
+    "ann is an admin: admins can always sign in. Change their role first."
+  );
+  await expect(Effect.runPromise(dir.users.unlist(ADMIN, "koomen"))).rejects.toThrow("koomen is an admin");
   expect([(await dir.users.get("ann"))?.access, await dir.users.allowed("lu")]).toEqual([true, true]);
   // Off the list: the account stays, a user as before, and it signs in no more, at once.
-  const off = await dir.users.unlist(ADMIN, "Lu");
+  const off = await Effect.runPromise(dir.users.unlist(ADMIN, "Lu"));
   expect(off).toMatchObject({ login: "lu", role: "user", access: false });
   expect(await dir.users.get("lu")).toMatchObject({ login: "lu", role: "user", access: false });
   expect(await dir.users.allowed("lu")).toBe(false);
@@ -205,11 +207,11 @@ test("the list of people: unlist takes a user off it, and under people they sign
   expect(await dir.users.allowed("lu")).toBe(true);
   await dir.setSignIn(ADMIN, "people");
   expect(await dir.users.allowed("lu")).toBe(false);
-  await dir.users.setRole(ADMIN, "lu", "user");
+  await Effect.runPromise(dir.users.setRole(ADMIN, "lu", "user"));
   expect(await dir.users.allowed("lu")).toBe(true);
   // Off the list twice is off the list.
-  await dir.users.unlist(ADMIN, "lu");
-  expect((await dir.users.unlist(ADMIN, "lu")).access).toBe(false);
+  await Effect.runPromise(dir.users.unlist(ADMIN, "lu"));
+  expect((await Effect.runPromise(dir.users.unlist(ADMIN, "lu"))).access).toBe(false);
 });
 
 test("one group at most: set takes the place of the group before it, clear takes it away, and the changelog has each", async () => {
@@ -250,7 +252,7 @@ test("one group at most: set takes the place of the group before it, clear takes
   await dir.setSignIn(ADMIN, "group");
   expect(take()).toEqual(["setting:sign_in", ...HEARD]);
   await joined(dir, "eve", google("g-eve", "eve@example.com", "example.com"));
-  await dir.users.setRole(ADMIN, "eve", "user");
+  await Effect.runPromise(dir.users.setRole(ADMIN, "eve", "user"));
   take();
   expect([await dir.users.allowed("eve"), await dir.mayJoin(google("g-new", "new@example.com", "example.com"))]).toEqual([true, true]);
   await expect(Effect.runPromise(dir.rules.clear({ login: "eve" }))).rejects.toThrow("Only an admin");
@@ -282,7 +284,7 @@ test("the tools, as an admin's agent has them: set_access sets the rule, sets th
     );
   await joined(dir, "dee", github(1, "dee", ["acme"]));
   await joined(dir, "lu", github(2, "lu", []));
-  await dir.users.setRole(ADMIN, "lu", "user");
+  await Effect.runPromise(dir.users.setRole(ADMIN, "lu", "user"));
   const state = async () => {
     const { signIn, group } = await run("people");
     return [signIn, group && `${group.kind}:${group.value}`, await dir.users.allowed("dee"), await dir.users.allowed("lu")];
@@ -347,8 +349,8 @@ test("an account added by an address it verifies later takes the invite at its n
   await dir.setSignIn(ADMIN, "people");
   expect((await resolve(dir, google("g1", "gia@example.com", null, false), { join: false })).kind).toBe("refused");
   // An admin adds each by its address: nobody signs in with it yet, so each waits.
-  const { person: gia } = await dir.people.addUser(ADMIN, { provider: "google", handle: "gia@example.com" }, "user");
-  const { person: hal } = await dir.people.addUser(ADMIN, { provider: "google", handle: "hal@example.com" }, "admin");
+  const { person: gia } = await Effect.runPromise(dir.people.addUser(ADMIN, { provider: "google", handle: "gia@example.com" }, "user"));
+  const { person: hal } = await Effect.runPromise(dir.people.addUser(ADMIN, { provider: "google", handle: "hal@example.com" }, "admin"));
   expect([gia?.role, hal?.role]).toEqual(["user", "admin"]);
   // A sign-in that does not verify the address takes nothing.
   expect((await resolve(dir, google("g1", "gia@example.com", null, false), { join: false })).kind).toBe("refused");
@@ -364,7 +366,7 @@ test("an account added by an address it verifies later takes the invite at its n
   await dir.setSignIn(ADMIN, "anyone");
   await joined(dir, "ivy", google("g3", "ivy@example.com", null, false));
   await group(dir, "workspace", "example.org");
-  const { person: ivy } = await dir.people.addUser(ADMIN, { provider: "google", handle: "ivy@example.com" }, "user");
+  const { person: ivy } = await Effect.runPromise(dir.people.addUser(ADMIN, { provider: "google", handle: "ivy@example.com" }, "user"));
   expect((await resolve(dir, google("g3", "ivy@example.com"), { join: false })).kind).toBe("refused");
   expect((await Effect.runPromise(dir.people.list(ADMIN))).map((p) => [p.id, p.subject])).toEqual([[ivy!.id, null]]);
   expect((await dir.users.get("ivy", { fresh: true }))?.access).toBe(false);
@@ -387,12 +389,12 @@ test("users added before their first sign-in: a GitHub account by its id, a Goog
   const join = async (name: string, v: Vouched) => {
     const { may, person } = await dir.joining(v);
     expect(may).toBe(true);
-    return dir.identities.createAccount(name, v, person ? { role: person.role, waited: person.id } : {});
+    return Effect.runPromise(dir.identities.createAccount(name, v, person ? { role: person.role, waited: person.id } : {}));
   };
   // GitHub: the login resolved to GitHub's id now; a login GitHub doesn't know is refused.
-  const { person: jo } = await dir.people.addUser(ADMIN, { provider: "github", handle: "Jo" }, "user");
+  const { person: jo } = await Effect.runPromise(dir.people.addUser(ADMIN, { provider: "github", handle: "Jo" }, "user"));
   expect(jo).toMatchObject({ provider: "github", handle: "jo", subject: (await lookup("github", "jo"))!.subject, role: "user" });
-  await expect(dir.people.addUser(ADMIN, { provider: "github", handle: "no-such-person" }, "user")).rejects.toThrow(
+  await expect(Effect.runPromise(dir.people.addUser(ADMIN, { provider: "github", handle: "no-such-person" }, "user"))).rejects.toThrow(
     "GitHub has no account"
   );
   // The id matches, whatever the login is now; the login on another account (it changed hands) doesn't.
@@ -402,7 +404,7 @@ test("users added before their first sign-in: a GitHub account by its id, a Goog
   expect((await dir.users.get("joanna"))?.access).toBe(true);
   expect(await Effect.runPromise(dir.people.list(ADMIN))).toEqual([]);
   // Google: the verified email, at the first sign-in; then only that sub.
-  await dir.people.addUser(ADMIN, { provider: "google", handle: "ida@example.com" }, "user");
+  await Effect.runPromise(dir.people.addUser(ADMIN, { provider: "google", handle: "ida@example.com" }, "user"));
   expect(await dir.mayJoin(google("g-ida", "ida@example.com", null, false))).toBe(false);
   expect(await dir.mayJoin({ ...github(5, "ida"), emails: [{ email: "ida@example.com", verified: true }] })).toBe(false);
   expect(await dir.mayJoin(google("g-ida", "ida@example.com"))).toBe(true);
@@ -410,16 +412,24 @@ test("users added before their first sign-in: a GitHub account by its id, a Goog
   await join("ida", google("g-ida", "ida@example.com"));
   expect(await dir.users.allowed("ida")).toBe(true);
   // Adding the account of someone who's a user already gives them the role.
-  expect((await dir.people.addUser(ADMIN, { provider: "google", handle: "ida@example.com" }, "admin")).user?.role).toBe("admin");
-  expect((await dir.people.addUser(ADMIN, { provider: "github", handle: "jo-renamed" }, "user")).person?.handle).toBe("jo-renamed");
+  expect((await Effect.runPromise(dir.people.addUser(ADMIN, { provider: "google", handle: "ida@example.com" }, "admin"))).user?.role).toBe(
+    "admin"
+  );
+  expect((await Effect.runPromise(dir.people.addUser(ADMIN, { provider: "github", handle: "jo-renamed" }, "user"))).person?.handle).toBe(
+    "jo-renamed"
+  );
   // A bootstrap admin (DEV_LOGIN) is one already: said, not refused.
-  expect((await dir.people.addUser(ADMIN, { provider: "github", handle: "koomen" }, "user")).note).toBe("koomen is already an admin.");
+  expect((await Effect.runPromise(dir.people.addUser(ADMIN, { provider: "github", handle: "koomen" }, "user"))).note).toBe(
+    "koomen is already an admin."
+  );
   // A role for someone waiting changes; removed, they can't join.
-  const { person: kai } = await dir.people.addUser(ADMIN, { provider: "github", handle: "kai" }, "user");
+  const { person: kai } = await Effect.runPromise(dir.people.addUser(ADMIN, { provider: "github", handle: "kai" }, "user"));
   expect((await Effect.runPromise(dir.people.setRole(ADMIN, kai!.id, "admin"))).role).toBe("admin");
   await Effect.runPromise(dir.people.remove(ADMIN, kai!.id));
   expect(await dir.mayJoin(github(Number(kai!.subject), "kai"))).toBe(false);
-  await expect(dir.people.addUser({ login: "joanna" }, { provider: "github", handle: "lee" }, "user")).rejects.toThrow("Only an admin");
+  await expect(Effect.runPromise(dir.people.addUser({ login: "joanna" }, { provider: "github", handle: "lee" }, "user"))).rejects.toThrow(
+    "Only an admin"
+  );
 });
 
 test("document roles are never capped by server role: a regular user owns and edits documents shared with them", async () => {
@@ -428,7 +438,7 @@ test("document roles are never capped by server role: a regular user owns and ed
   await joined(dir, "kit", google("g-kit", "kit@example.com"));
   await dir.add({ id: "aaaaaaaa", owner: "kit", title: "Plan", created: 1, expires: null });
   expect(await dir.access({ login: "kit" }, (await dir.get("aaaaaaaa"))!)).toBe("owner");
-  await dir.users.setRole(ADMIN, "kit", "user");
+  await Effect.runPromise(dir.users.setRole(ADMIN, "kit", "user"));
   expect(await dir.access({ login: "kit" }, (await dir.get("aaaaaaaa"))!)).toBe("owner");
 });
 
@@ -438,8 +448,8 @@ test("maySignIn reads only what the rule that is set decides with; an admin is i
   await joined(dir, "kit", github(1, "kit", ["acme"]));
   await joined(dir, "lee", github(2, "lee", ["other"]));
   await joined(dir, "ann", github(3, "ann", []));
-  await dir.users.setRole(ADMIN, "lee", "user");
-  await dir.users.setRole(ADMIN, "ann", "admin");
+  await Effect.runPromise(dir.users.setRole(ADMIN, "lee", "user"));
+  await Effect.runPromise(dir.users.setRole(ADMIN, "ann", "admin"));
   await Effect.runPromise(dir.rules.set(ADMIN, { kind: "github_org", value: "acme" }));
   /** What a server that remembers nothing yet reads to decide, by table: each read waits a moment, as D1's do. */
   const cold = async (login: string) => {
@@ -489,22 +499,22 @@ test("the group's own rules: admins only; a Workspace or a GitHub organization o
   );
   await expect(Effect.runPromise(dir.rules.set(ADMIN, { kind: "github_org" }))).rejects.toThrow("Give the GitHub organization's login");
   expect(await Effect.runPromise(dir.rules.list(ADMIN))).toEqual([]);
-  await expect(dir.people.addUser(ADMIN, { provider: "google", handle: "1+x@users.noreply.github.com" }, "user")).rejects.toThrow(
-    "isn't an account's email address"
-  );
+  await expect(
+    Effect.runPromise(dir.people.addUser(ADMIN, { provider: "google", handle: "1+x@users.noreply.github.com" }, "user"))
+  ).rejects.toThrow("isn't an account's email address");
   const org = await Effect.runPromise(dir.rules.set(ADMIN, { kind: "github_org", value: "acme" }));
   expect(org.value).toBe("acme");
   // A Workspace in its place: no organization is the group any more.
   await Effect.runPromise(dir.rules.set(ADMIN, { kind: "workspace", value: "example.com" }));
   expect((await Effect.runPromise(dir.rules.list(ADMIN))).some((r) => r.kind == "github_org")).toBe(false);
-  await dir.users.add(ADMIN, "lu");
+  await Effect.runPromise(dir.users.add(ADMIN, "lu"));
   expect(await dir.users.allowed("lu")).toBe(true);
   // Their place on the list taken away, while the listed people sign in: they may not sign in.
-  await dir.users.add(ADMIN, "lu", { access: false });
+  await Effect.runPromise(dir.users.add(ADMIN, "lu", { access: false }));
   expect(await dir.users.allowed("lu")).toBe(false);
   expect((await dir.users.get("lu"))?.access).toBe(false);
-  await expect(dir.users.setRole(ADMIN, "nobody", "user")).rejects.toThrow("isn't a user");
-  await expect(dir.users.setRole(ADMIN, "koomen", "user")).rejects.toThrow("DEV_LOGIN");
+  await expect(Effect.runPromise(dir.users.setRole(ADMIN, "nobody", "user"))).rejects.toThrow("isn't a user");
+  await expect(Effect.runPromise(dir.users.setRole(ADMIN, "koomen", "user"))).rejects.toThrow("DEV_LOGIN");
 });
 
 test("suggestions: the Workspace domains and GitHub organizations of people who signed in here", async () => {
@@ -572,13 +582,15 @@ test("Add user: GitHub's rate limit is said as such; with the sign-in app, a pas
       .then((r) => r ?? new Response("", { status: 404 }))) as typeof fetch;
   try {
     // No app that GitHub knows: refused, and the answer says why and until when.
-    await expect(dir.people.addUser(ADMIN, { provider: "github", handle: login }, "user")).rejects.toThrow(
+    await expect(Effect.runPromise(dir.people.addUser(ADMIN, { provider: "github", handle: login }, "user"))).rejects.toThrow(
       "GitHub's rate limit stops this lookup until 2030-01-01 12:34 UTC: try again then."
     );
     expect(await Effect.runPromise(dir.people.list(ADMIN))).toEqual([]);
     // The app in use: the lookup is the app's. Their profile's URL, pasted: they wait for their first sign-in, by their login.
     app = APP;
-    const { person } = await dir.people.addUser(ADMIN, { provider: "github", handle: `https://github.com/${login}` }, "user");
+    const { person } = await Effect.runPromise(
+      dir.people.addUser(ADMIN, { provider: "github", handle: `https://github.com/${login}` }, "user")
+    );
     expect(person).toMatchObject({ provider: "github", handle: login, subject: String(mockGithubId(login)), role: "user" });
     expect((await Effect.runPromise(dir.people.list(ADMIN))).map((p) => p.handle)).toEqual([login]);
   } finally {

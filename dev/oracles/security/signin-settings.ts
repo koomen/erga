@@ -249,19 +249,21 @@ defineOracle({
         try {
           const dir = new Directory(memory(), { admins: ["alice"], providers: ["github", "google", "sso"] });
           // Create alice (no explicit identity -> fallback provider "github"), bob (google identity), carol (non-admin)
-          await dir.users.add({ login: "alice", admin: true }, "alice", { role: "admin" });
-          await dir.identities.createAccount(
-            "bob",
-            {
-              provider: "google",
-              subject: "g-bob",
-              handle: "bob@example.com",
-              name: "Bob",
-              emails: [{ email: "bob@example.com", verified: true }],
-            },
-            { role: "admin" }
+          await Effect.runPromise(dir.users.add({ login: "alice", admin: true }, "alice", { role: "admin" }));
+          await Effect.runPromise(
+            dir.identities.createAccount(
+              "bob",
+              {
+                provider: "google",
+                subject: "g-bob",
+                handle: "bob@example.com",
+                name: "Bob",
+                emails: [{ email: "bob@example.com", verified: true }],
+              },
+              { role: "admin" }
+            )
           );
-          await dir.users.add({ login: "alice", admin: true }, "carol", { role: "user" });
+          await Effect.runPromise(dir.users.add({ login: "alice", admin: true }, "carol", { role: "user" }));
 
           if (h.logThrows) {
             dir.config.record = async () => {
@@ -555,7 +557,9 @@ defineOracle({
             throw new Error("Google is Bob's only sign-in");
           if (!(await catchAuthErr(() => skipOps.skipTest(adminAlice, "google", google.updated - 1)))?.isAuth)
             throw new Error("a stale page cannot promote changed credentials");
-          await dir.identities.link("bob", { provider: OIDC, subject: "oidc-bob", name: "Bob", handle: "bob@example.com", emails: [] });
+          await Effect.runPromise(
+            dir.identities.link("bob", { provider: OIDC, subject: "oidc-bob", name: "Bob", handle: "bob@example.com", emails: [] })
+          );
           const linked = await skipOps.status(adminBob);
           if (linked.mode !== "oauth" || linked.apps.google.skipTestBlocked !== null) throw new Error("a linked issuer is another way in");
           const noIssuer = authOps(mkPlatform(skipMem), "https://erga.example.com");

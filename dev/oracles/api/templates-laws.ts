@@ -12,6 +12,7 @@
 //   - it stays one when that admin's share goes, until an admin or its owner takes it off: nobody else does;
 //   - taken off, it is again only for those who may open it.
 
+import * as Effect from "effect/Effect";
 import { Arbitrary, Schema } from "effect";
 import { person, server } from "../../../tests/helpers/app.ts";
 import { defineOracle, differs, type Observation, pass } from "../index.ts";
@@ -199,7 +200,7 @@ defineOracle<History, History, Seen[]>({
           const id = await ada.make();
           // The admin, with admin power (the dev server's ?user= comes with it for an admin).
           const root = await person(s, ADMIN);
-          await s.dir.users.setRole({ login: "tester", admin: true }, ADMIN, "admin");
+          await Effect.runPromise(s.dir.users.setRole({ login: "tester", admin: true }, ADMIN, "admin"));
           const by = { ada, bob: people.bob, [ADMIN]: root };
           for (const [i, op] of plan.ops.entries()) {
             let done: boolean | null = null;

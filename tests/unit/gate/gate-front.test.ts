@@ -292,7 +292,7 @@ test("behind single sign-on the sign-in decides who is in: whoever it lets throu
   await Effect.runPromise(s.dir.config.set(admin, "usernames", "email"));
   const BOB = person("sub-bob", "bob@example.com", "Bob");
   expect((await ask("/auth/sso?next=%2Fdocuments", ADA)).headers.get("location")).toBe("/documents");
-  await s.dir.users.setRole(admin, "ada", "admin");
+  await Effect.runPromise(s.dir.users.setRole(admin, "ada", "admin"));
   // Bob, whom nobody added: no "Ask an admin to add you" page. He joins as a user and creates documents right away.
   const joined = await ask("/auth/sso?next=%2Fdocuments", BOB);
   expect([joined.status, joined.headers.get("location")]).toEqual([302, "/documents"]);
@@ -359,7 +359,7 @@ test("behind a gate or not, the Share dialog's row for everyone on the server wa
   const admin = { login: "tester", admin: true };
   await Effect.runPromise(s.dir.config.set(admin, "usernames", "email"));
   await ask("/auth/sso", ADA);
-  await s.dir.users.setRole(admin, "ada", "admin");
+  await Effect.runPromise(s.dir.users.setRole(admin, "ada", "admin"));
   const accessHtml = await (await ask("/admin/access", ADA)).text();
   expect(accessHtml).toContain("Users can share via link");
   // The live-updated setting row on /admin/access.

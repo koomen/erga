@@ -354,9 +354,9 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
     assert(failures, (await dir.removedDomains()).length === 0, "forgetRemovedDomain deletes domain");
 
     // 3. Seed users & documents for find, load, route, openAs, add, edited, rename, free, setPages, role, may, decide
-    await dir.users.add(ADMIN, "alice", { role: "user", access: true });
-    await dir.users.add(ADMIN, "bob", { role: "user", access: true });
-    await dir.users.add(ADMIN, "eve", { role: "user", access: false });
+    await Effect.runPromise(dir.users.add(ADMIN, "alice", { role: "user", access: true }));
+    await Effect.runPromise(dir.users.add(ADMIN, "bob", { role: "user", access: true }));
+    await Effect.runPromise(dir.users.add(ADMIN, "eve", { role: "user", access: false }));
 
     // find edge cases: single segment, invalid /d/bad, missing /_home, missing /owner/slug
     assert(failures, (await dir.find("onlyone")) === null, "find single segment -> null");
@@ -651,14 +651,16 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
     // 7. maySignIn exact 10s TTL (< vs <=) & fresh:true & factsOfVouched
     await Effect.runPromise(dir.rules.set(ADMIN, { kind: "workspace", value: "example.com" }));
     await dir.setSignIn(ADMIN, "group");
-    await dir.identities.createAccount("grpuser", {
-      provider: "google",
-      subject: "g-grpuser",
-      handle: "grp@example.com",
-      name: "Grp",
-      emails: [{ email: "grp@example.com", verified: true }],
-      groups: [groupOf("workspace", "example.com")],
-    });
+    await Effect.runPromise(
+      dir.identities.createAccount("grpuser", {
+        provider: "google",
+        subject: "g-grpuser",
+        handle: "grp@example.com",
+        name: "Grp",
+        emails: [{ email: "grp@example.com", verified: true }],
+        groups: [groupOf("workspace", "example.com")],
+      })
+    );
     const grpU = (await dir.users.get("grpuser", { fresh: true }))!;
     assert(failures, (await dir.maySignIn(grpU)) === true, "maySignIn warms cache");
     await sql.run("UPDATE identities SET groups = '[]' WHERE login = 'grpuser'");
@@ -699,11 +701,11 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
     const listNews: string[] = [];
     const listSql = memory();
     const listDir = new Directory(listSql, { admins: ["admin"], news: async (items) => void listNews.push(...items.map((n) => n.key)) });
-    await listDir.users.add(ADMIN, "lia", { role: "user" });
+    await Effect.runPromise(listDir.users.add(ADMIN, "lia", { role: "user" }));
     await listDir.add({ id: "lia00001", owner: "lia", title: "Hers", created: 1 });
     assert(failures, await listDir.users.allowed("lia"), "a listed user signs in");
     listNews.length = 0;
-    const off = await listDir.users.unlist({ login: "admin", admin: true, via: "their agent" }, "LIA");
+    const off = await Effect.runPromise(listDir.users.unlist({ login: "admin", admin: true, via: "their agent" }, "LIA"));
     const [offLog] = await listSql.all<{ changes: string; via: string | null }>(
       "SELECT changes, via FROM server_config_versions ORDER BY n DESC LIMIT 1"
     );
@@ -727,33 +729,33 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
     );
     await expectError(
       failures,
-      () => listDir.users.unlist(ADMIN, "admin"),
+      () => Effect.runPromise(listDir.users.unlist(ADMIN, "admin")),
       NotAllowed,
       "users.unlist of an admin",
       (m) => m.includes("admins can always sign in")
     );
     await expectError(
       failures,
-      () => listDir.users.unlist(ADMIN, "ghost"),
+      () => Effect.runPromise(listDir.users.unlist(ADMIN, "ghost")),
       NotFound,
       "users.unlist of nobody",
       (m) => m.includes("isn't a user")
     );
     await expectError(
       failures,
-      () => listDir.users.unlist({ login: "lia", admin: true }, "lia"),
+      () => Effect.runPromise(listDir.users.unlist({ login: "lia", admin: true }, "lia")),
       NotAllowed,
       "users.unlist by a non-admin"
     );
-    await listDir.users.add(ADMIN, "lia", { role: "user" });
+    await Effect.runPromise(listDir.users.add(ADMIN, "lia", { role: "user" }));
     assert(failures, await listDir.users.allowed("lia"), "listed again, the user signs in at once");
     // unlist reads the user afresh: made an admin on another isolate meanwhile, they stay
     await listDir.users.get("lia");
     const peerList = new Directory(listSql, { admins: ["admin"] });
-    await peerList.users.setRole(ADMIN, "lia", "admin");
+    await Effect.runPromise(peerList.users.setRole(ADMIN, "lia", "admin"));
     await expectError(
       failures,
-      () => listDir.users.unlist(ADMIN, "lia"),
+      () => Effect.runPromise(listDir.users.unlist(ADMIN, "lia")),
       NotAllowed,
       "users.unlist of someone another isolate made an admin",
       (m) => m.includes("admins can always sign in")
@@ -767,21 +769,21 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
     const noLookupDir = new Directory(memory(), { admins: ["admin"], providers: ["github"] });
     await expectError(
       failures,
-      () => noLookupDir.people.addUser(ADMIN, { provider: "github", handle: "someone" }, "user"),
+      () => Effect.runPromise(noLookupDir.people.addUser(ADMIN, { provider: "github", handle: "someone" }, "user")),
       NotAllowed,
       "addUser without lookup",
       (m) => m.includes("can't ask")
     );
     await expectError(
       failures,
-      () => dir.people.addUser(ADMIN, { provider: "github", handle: "ghost" }, "user"),
+      () => Effect.runPromise(dir.people.addUser(ADMIN, { provider: "github", handle: "ghost" }, "user")),
       NotAllowed,
       "addUser lookup null",
       (m) => m.includes("has no account")
     );
     // Promote grpuser via Google email match (emails table!), then add again as admin -> "already an admin" note!
-    const byEmail = await dir.people.addUser(ADMIN, { provider: "google", handle: "grp@example.com" }, "admin");
-    const alreadyAdm = await dir.people.addUser(ADMIN, { provider: "google", handle: "grp@example.com" }, "admin");
+    const byEmail = await Effect.runPromise(dir.people.addUser(ADMIN, { provider: "google", handle: "grp@example.com" }, "admin"));
+    const alreadyAdm = await Effect.runPromise(dir.people.addUser(ADMIN, { provider: "google", handle: "grp@example.com" }, "admin"));
     assert(
       failures,
       byEmail.user?.role === "admin" && !byEmail.note && alreadyAdm.note === "grpuser is already an admin.",
@@ -790,7 +792,7 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
     // An admin is not made a user by Add user: refused, with where they leave (Admins), and they stay an admin.
     await expectError(
       failures,
-      () => dir.people.addUser(ADMIN, { provider: "google", handle: "grp@example.com" }, "user"),
+      () => Effect.runPromise(dir.people.addUser(ADMIN, { provider: "google", handle: "grp@example.com" }, "user")),
       NotAllowed,
       "addUser as a user refuses an admin",
       (m) => m == "grpuser is an admin, who can always sign in. To make them a user, remove them from Admins."
@@ -800,10 +802,10 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
     await sql.run(
       "INSERT INTO people (provider, handle, subject, role, created, login) VALUES ('google', 'keep@example.com', NULL, 'user', 1, 'eve')"
     );
-    const byKeeps = await dir.people.addUser(ADMIN, { provider: "google", handle: "keep@example.com" }, "admin");
+    const byKeeps = await Effect.runPromise(dir.people.addUser(ADMIN, { provider: "google", handle: "keep@example.com" }, "admin"));
     assert(failures, byKeeps.user?.login === "eve" && byKeeps.user.role === "admin", "addUser via keeps row promotes account");
     // Unknown google email -> waiting person with subject:null
-    const waitEmail = await dir.people.addUser(ADMIN, { provider: "google", handle: "newbie@example.com" }, "user");
+    const waitEmail = await Effect.runPromise(dir.people.addUser(ADMIN, { provider: "google", handle: "newbie@example.com" }, "user"));
     assert(failures, waitEmail.person?.handle === "newbie@example.com" && waitEmail.person.subject === null, "addUser unknown email waits");
 
     // 9. whyNoShare & mayJoin: local+defaultRules, unknown user with rules/people vs existing disallowed user
@@ -816,7 +818,7 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
       whyStranger != null && whyStranger.includes("Share it with their email address instead"),
       "whyNoShare unknown username asks for email"
     );
-    await localDir.users.add(ADMIN, "blocked", { role: "user", access: false });
+    await Effect.runPromise(localDir.users.add(ADMIN, "blocked", { role: "user", access: false }));
     const whyBlocked = await localDir.whyNoShare("blocked");
     assert(
       failures,

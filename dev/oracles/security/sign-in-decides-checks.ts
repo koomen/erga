@@ -78,28 +78,37 @@ export async function checkUsersDirectoryAdmitCore(failures: string[]): Promise<
     const actsNoFlag = await dir.users.actsAsAdmin({ login: "ada", admin: false });
     const actsUser = await dir.users.actsAsAdmin({ login: "bob", admin: true });
     const actsAda = await dir.users.actsAsAdmin({ login: "ada", admin: true });
-    const badLogin = await throwsOf(() => dir.users.add(root, "BAD!"), NotAllowed);
-    const demoteBootAdd = await throwsOf(() => dir.users.add(root, "root", { role: "user" }), NotAllowed);
-    const demoteBootRole = await throwsOf(() => dir.users.setRole(root, "root", "user"), NotAllowed);
-    const roleUnknown = await throwsOf(() => dir.users.setRole(root, "ghost-user", "admin"), NotFound);
-    const nonAdminSetRole = await throwsOf(() => dir.users.setRole({ login: "bob", admin: true }, "ada", "user"), NotAllowed);
-    const nonAdminLocked = await throwsOf(() => dir.users.setRole({ login: "ada", admin: false }, "bob", "admin"), NotAllowed);
+    const badLogin = await throwsOf(() => Effect.runPromise(dir.users.add(root, "BAD!")), NotAllowed);
+    const demoteBootAdd = await throwsOf(() => Effect.runPromise(dir.users.add(root, "root", { role: "user" })), NotAllowed);
+    const demoteBootRole = await throwsOf(() => Effect.runPromise(dir.users.setRole(root, "root", "user")), NotAllowed);
+    const roleUnknown = await throwsOf(() => Effect.runPromise(dir.users.setRole(root, "ghost-user", "admin")), NotFound);
+    const nonAdminSetRole = await throwsOf(
+      () => Effect.runPromise(dir.users.setRole({ login: "bob", admin: true }, "ada", "user")),
+      NotAllowed
+    );
+    const nonAdminLocked = await throwsOf(
+      () => Effect.runPromise(dir.users.setRole({ login: "ada", admin: false }, "bob", "admin")),
+      NotAllowed
+    );
 
     // Last-admin refusal on a directory without bootstrap admins.
     const soloSql = memory();
     const solo = new Directory(soloSql);
     await soloSql.run("INSERT INTO users (login, name, role, access, created) VALUES ('sole', 'Sole', 'admin', 'user', 1)");
-    const lastAdminBlocked = await throwsOf(() => solo.users.setRole({ login: "sole", admin: true }, "sole", "user"), NotAllowed);
+    const lastAdminBlocked = await throwsOf(
+      () => Effect.runPromise(solo.users.setRole({ login: "sole", admin: true }, "sole", "user")),
+      NotAllowed
+    );
 
     // Users.add (added vs role changelog, access:false, allowed negative re-read), rememberRow, evictBefore, signedIn, avatars.
-    const carol = await dir.users.add({ ...root, via: "admin-cli" }, "carol", { role: "user", access: false });
+    const carol = await Effect.runPromise(dir.users.add({ ...root, via: "admin-cli" }, "carol", { role: "user", access: false }));
     const carolDeniedIn = await dir.users.signedIn("carol", "Carol", { create: false });
     const carolDeniedAllow = await dir.users.allowed("carol");
     await h.sql.run("UPDATE users SET access = 1 WHERE login = 'carol'");
     const carolAllowedAfterSql = await dir.users.allowed("carol");
-    await dir.users.setRole(root, "carol", "admin");
-    const carolSameAdm = await dir.users.setRole(root, "carol", "admin");
-    const carolDemoted = await dir.users.setRole(root, "carol", "user");
+    await Effect.runPromise(dir.users.setRole(root, "carol", "admin"));
+    const carolSameAdm = await Effect.runPromise(dir.users.setRole(root, "carol", "admin"));
+    const carolDemoted = await Effect.runPromise(dir.users.setRole(root, "carol", "user"));
     const carolRow = (await h.sql.all<Record<string, unknown>>("SELECT * FROM users WHERE login = 'carol'"))[0]!;
     evictCount = 0;
     dir.users.rememberRow(carolRow as never);
@@ -128,7 +137,7 @@ export async function checkUsersDirectoryAdmitCore(failures: string[]): Promise<
     });
     const adaRen = await dir.users.signedIn("ada", "Ada Lovelace", { create: false });
     const avMap = await dir.users.avatars(["bob", "*"]);
-    const userList = await dir.users.list(root);
+    const userList = await Effect.runPromise(dir.users.list(root));
     check(
       failures,
       rootBoot?.bootstrap === true &&
@@ -172,7 +181,7 @@ export async function checkUsersDirectoryAdmitCore(failures: string[]): Promise<
     );
 
     // 2. Directory: maySignIn (the one rule: group, people, anyone; cache/version/forgetAccess/fresh), People.addUser (login lookup, email, keeps, bootstrap, errors), setSignIn (OAuth vs SSO), whyNoShare, joining, access/decide/homeRole/share.
-    await dir.users.unlist(root, "bob");
+    await Effect.runPromise(dir.users.unlist(root, "bob"));
     await dir.setSignIn(root, "group");
     const bobUser = (await dir.users.get("bob", { fresh: true }))!;
     const mayBeforeGroup = await dir.maySignIn(bobUser);
@@ -205,36 +214,41 @@ export async function checkUsersDirectoryAdmitCore(failures: string[]): Promise<
     const mayAfterOpen = await dir.maySignIn(bobUser);
     await dir.setSignIn(root, "people");
     const mayAfterClose = await dir.maySignIn(bobUser);
-    const unlistAdmin = await throwsOf(() => dir.users.unlist(root, "ada"), NotAllowed);
-    const unlistUnknown = await throwsOf(() => dir.users.unlist(root, "ghost-user"), NotFound);
-    const unlistNonAdmin = await throwsOf(() => dir.users.unlist({ login: "bob", admin: true }, "carol"), NotAllowed);
+    const unlistAdmin = await throwsOf(() => Effect.runPromise(dir.users.unlist(root, "ada")), NotAllowed);
+    const unlistUnknown = await throwsOf(() => Effect.runPromise(dir.users.unlist(root, "ghost-user")), NotFound);
+    const unlistNonAdmin = await throwsOf(() => Effect.runPromise(dir.users.unlist({ login: "bob", admin: true }, "carol")), NotAllowed);
 
-    const addBoot = await dir.people.addUser(root, { provider: "github", handle: "root" }, "admin");
+    const addBoot = await Effect.runPromise(dir.people.addUser(root, { provider: "github", handle: "root" }, "admin"));
     // Only an admin: nobody else hears even that root is one already.
     const addByNonAdmin = await throwsOf(
-      () => dir.people.addUser({ login: "bob", admin: true }, { provider: "github", handle: "root" }, "admin"),
+      () => Effect.runPromise(dir.people.addUser({ login: "bob", admin: true }, { provider: "github", handle: "root" }, "admin")),
       NotAllowed
     );
-    const addMissGh = await throwsOf(() => dir.people.addUser(root, { provider: "github", handle: "nobody-gh" }, "user"), NotAllowed);
-    const addWaitGh = await dir.people.addUser(root, { provider: "github", handle: "octocat" }, "user");
-    const addExistingEmail = await dir.people.addUser(root, { provider: "google", handle: "ada@example.com" }, "admin");
-    await dir.identities.link("ada", {
-      provider: "google",
-      subject: "g-ada",
-      handle: "ada@example.com",
-      name: "Ada",
-      emails: [{ email: "ada@example.com", verified: true }],
-      groups: [],
-    });
-    const addKnownEmail = await dir.people.addUser(root, { provider: "google", handle: "ada@example.com" }, "admin");
+    const addMissGh = await throwsOf(
+      () => Effect.runPromise(dir.people.addUser(root, { provider: "github", handle: "nobody-gh" }, "user")),
+      NotAllowed
+    );
+    const addWaitGh = await Effect.runPromise(dir.people.addUser(root, { provider: "github", handle: "octocat" }, "user"));
+    const addExistingEmail = await Effect.runPromise(dir.people.addUser(root, { provider: "google", handle: "ada@example.com" }, "admin"));
+    await Effect.runPromise(
+      dir.identities.link("ada", {
+        provider: "google",
+        subject: "g-ada",
+        handle: "ada@example.com",
+        name: "Ada",
+        emails: [{ email: "ada@example.com", verified: true }],
+        groups: [],
+      })
+    );
+    const addKnownEmail = await Effect.runPromise(dir.people.addUser(root, { provider: "google", handle: "ada@example.com" }, "admin"));
     await h.sql.run(
       "INSERT INTO people (provider, handle, role, created, login) VALUES ('google', 'bob-keep@example.com', 'user', 1, 'bob')"
     );
-    const addKeeps = await dir.people.addUser(root, { provider: "google", handle: "bob-keep@example.com" }, "user");
-    const addWaitEmail = await dir.people.addUser(root, { provider: "google", handle: "newbie@example.com" }, "user");
+    const addKeeps = await Effect.runPromise(dir.people.addUser(root, { provider: "google", handle: "bob-keep@example.com" }, "user"));
+    const addWaitEmail = await Effect.runPromise(dir.people.addUser(root, { provider: "google", handle: "newbie@example.com" }, "user"));
     const noLookupDir = new Directory(h.sql, { admins: ["root"], providers: ["github"] });
     const addNoLookup = await throwsOf(
-      () => noLookupDir.people.addUser(root, { provider: "github", handle: "octocat" }, "user"),
+      () => Effect.runPromise(noLookupDir.people.addUser(root, { provider: "github", handle: "octocat" }, "user")),
       NotAllowed
     );
     const ssoDir = new Directory(h.sql, { admins: ["root"], providers: ["sso"] });
@@ -269,7 +283,7 @@ export async function checkUsersDirectoryAdmitCore(failures: string[]): Promise<
       groups,
     });
     const joinMemberUnderPeople = await dir.mayJoin(vouched("member@example.com", ["workspace:example.com"]));
-    await dir.people.addUser(root, { provider: "google", handle: "boss@other.com" }, "admin");
+    await Effect.runPromise(dir.people.addUser(root, { provider: "google", handle: "boss@other.com" }, "admin"));
     await Effect.runPromise(dir.rules.set(root, { kind: "workspace", value: "example.com" }));
     await dir.setSignIn(root, "group");
     const joinInvitedOutsideGroup = await dir.joining(vouched("newbie@example.com", [], "sub-new"));
@@ -409,14 +423,16 @@ export async function checkUsersDirectoryAdmitCore(failures: string[]): Promise<
       mcp({ kind: "agent", p: ada.provider, sub: ada.sub, g: gAdm.id }, undefined, "mcp.app.example.com")
     );
 
-    await h.dir.identities.link("ada", {
-      provider: "access",
-      subject: "acc-ada",
-      handle: "ada@example.com",
-      name: "Ada",
-      emails: [{ email: "ada@example.com", verified: true }],
-      groups: [],
-    });
+    await Effect.runPromise(
+      h.dir.identities.link("ada", {
+        provider: "access",
+        subject: "acc-ada",
+        handle: "ada@example.com",
+        name: "Ada",
+        emails: [{ email: "ada@example.com", verified: true }],
+        groups: [],
+      })
+    );
     const uaReq = (ua?: string) => new Request(`https://${APP_HOST}/mcp`, ua ? { headers: { "user-agent": ua } } : undefined);
     const uaOk =
       accessAgentLabel(uaReq("erga-bridge/1"), "c") === "Erga Bridge" &&
@@ -540,7 +556,7 @@ export async function checkOneRuleBoundaries(failures: string[]): Promise<void> 
   const ada = await h.seedUser("ada", { role: "admin", email: "ada@example.com" });
   const bob = await h.seedUser("bob", { role: "user", email: "bob@example.com" });
   await h.seedUser("eve", { role: "user", email: "eve@example.com" });
-  await h.dir.users.unlist(root, "eve");
+  await Effect.runPromise(h.dir.users.unlist(root, "eve"));
   const adaMaker: Maker = { login: "ada", provider: ada.provider, subject: ada.sub };
   const gAdaDocs = await h.grants.make(adaMaker, "AdaDocs", { scope: "documents" });
   const gAdaAdm = await h.grants.make(adaMaker, "AdaAdm", { scope: "admin" });

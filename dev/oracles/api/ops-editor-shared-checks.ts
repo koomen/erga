@@ -1,5 +1,6 @@
 // Deep behavioral checks for server/operations/{editor,shared}.ts wired into ops-docs-files-laws.ts.
 
+import * as Effect from "effect/Effect";
 import { EDITOR_OPERATIONS } from "../../../server/operations/editor.ts";
 import { OperationError, runOperation, type Caller, type Operation } from "../../../server/operations/operation.ts";
 import { copyShared, grepShared, lsShared, readShared, sharedTool } from "../../../server/operations/shared.ts";
@@ -33,7 +34,7 @@ export async function runEditorDeepChecks(): Promise<void> {
   try {
     await s.dir.users.signedIn("ada", "Ada", { create: true });
     await s.dir.users.signedIn("bob", "Bob", { create: true });
-    await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
+    await Effect.runPromise(s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin"));
     const doc1 = (await s.dir.add({ id: "ed111111", owner: "ada", title: "One", slug: "one", created: 1000 })).doc;
     const doc2 = (await s.dir.add({ id: "ed222222", owner: "bob", title: "Two", slug: "two", created: 2000 })).doc;
     await s.platform.docs.create(
@@ -563,7 +564,7 @@ export async function runSharedDeepChecks(): Promise<void> {
   });
   try {
     await s.dir.users.signedIn("ada", "Ada", { create: true });
-    await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
+    await Effect.runPromise(s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin"));
     const doc1 = (await s.dir.add({ id: "sh111111", owner: "ada", title: "One", slug: "one", created: 1000 })).doc;
     const doc2 = (await s.dir.add({ id: "sh222222", owner: "ada", title: "Two", slug: "two", created: 2000 })).doc;
     await s.platform.docs.create(doc1, { "index.html": "<h1>One</h1>", "dest/old.txt": "1" }, "index.html", { expires: null });

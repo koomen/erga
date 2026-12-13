@@ -395,7 +395,7 @@ test("behind Cloudflare Access, a service-worker navigation opens /_home?edit wi
   expect(await makeHome(s.platform)).toBe("made");
   const init = browser(behind(ada));
   await init.go(`${ORIGIN}/documents`);
-  await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
+  await Effect.runPromise(s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin"));
 
   const pfHeaders = { "x-erga-parent-fetch": "1", "x-erga-page": "1", "sec-fetch-site": "same-origin", "sec-fetch-dest": "empty" };
   for (const swHeaders of [
@@ -423,7 +423,7 @@ test("behind Cloudflare Access, a custom domain's published site answers anyone,
   s.platform.deploy.domains.push("site.example.com");
   // Ada, an admin, publishes a document there.
   await browser(behind(ada)).go(`${ORIGIN}/documents`);
-  await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
+  await Effect.runPromise(s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin"));
   const tool = async (name: string, args: object) =>
     (
       await behind(ada)(new Request(`${ORIGIN}/api/tools/${name}`, { method: "POST", headers: JSON_POST, body: JSON.stringify(args) }))

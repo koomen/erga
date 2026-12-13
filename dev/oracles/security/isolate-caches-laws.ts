@@ -111,13 +111,13 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
     };
     // Seed initial DB state through a separate setup Directory so both isolates A and B start genuinely cold.
     const setupDir = new Directory(rawSql, { admins: ["root"], credentialSecret: "local:secret", defaults: { public_sharing: true } });
-    await setupDir.users.add(ROOT, "ada", { role: "admin" });
+    await Effect.runPromise(setupDir.users.add(ROOT, "ada", { role: "admin" }));
     if (plan.initRole == "group" || plan.initRole == "listed-outside-group") {
       await Effect.runPromise(setupDir.rules.set(ROOT, { kind: "workspace", value: "example.com" }));
       await setupDir.setSignIn(ROOT, "group");
-      await setupDir.users.add(ROOT, "alice", { role: "user", access: plan.initRole != "group" });
+      await Effect.runPromise(setupDir.users.add(ROOT, "alice", { role: "user", access: plan.initRole != "group" }));
     } else {
-      await setupDir.users.add(ROOT, "alice", { role: plan.initRole, access: plan.initRole == "user" });
+      await Effect.runPromise(setupDir.users.add(ROOT, "alice", { role: plan.initRole, access: plan.initRole == "user" }));
     }
     await sql.run("UPDATE users SET last_seen = ?2 WHERE login = ?1", "alice", now);
     await sql.run(
@@ -277,7 +277,7 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
         now += 1;
         truth.now = now;
         // Taken off the list, as a user: she signs in only if the rule is the group and she is in it.
-        await dirs[op.iso].users.add(ROOT, "alice", { access: false });
+        await Effect.runPromise(dirs[op.iso].users.add(ROOT, "alice", { access: false }));
         truth.role = "user";
         truth.access = false;
         refreshIsoBearerCache(op.iso);
@@ -288,7 +288,7 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
         now += 1;
         truth.now = now;
         const wasAdmin = truth.role == "admin";
-        await dirs[op.iso].users.setRole(ROOT, "alice", op.role);
+        await Effect.runPromise(dirs[op.iso].users.setRole(ROOT, "alice", op.role));
         truth.role = op.role;
         truth.access = op.role == "admin" ? truth.access : true;
         refreshIsoBearerCache(op.iso);

@@ -37,7 +37,7 @@ export async function runDocumentsGuideWhoamiListChecks(): Promise<void> {
   try {
     await s.dir.users.signedIn("ada", "Ada", { create: true });
     await s.dir.users.signedIn("bob", "Bob", { create: true });
-    await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
+    await Effect.runPromise(s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin"));
     const doc1 = (await s.dir.add({ id: "d1111111", owner: "ada", title: "One", slug: "one", created: 1000 })).doc;
     await s.dir.add({ id: "d2222222", owner: "ada", title: "Two", slug: "two", created: 2000 });
     await s.dir.add({ id: "d3333333", owner: "bob", title: "Three", slug: "three", created: 3000 });
@@ -369,7 +369,7 @@ export async function runDocumentsCreateSaveShareWriteChecks(): Promise<void> {
   try {
     await s.dir.users.signedIn("ada", "Ada", { create: true });
     await s.dir.users.signedIn("bob", "Bob", { create: true });
-    await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
+    await Effect.runPromise(s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin"));
     const doc = (await s.dir.add({ id: "cr111111", owner: "ada", title: "Src", slug: "src", created: 1000 })).doc;
     await s.platform.docs.create(doc, { "index.html": "<h1>Src</h1>", "a.txt": "hi" }, "index.html", { expires: null });
     await s.dir.share({ login: "ada", admin: true }, doc.id, "bob", "editor");
@@ -700,13 +700,15 @@ export async function runDocumentsCreateSaveShareWriteChecks(): Promise<void> {
     );
 
     // Share with "*", email (loginsOf), add_user true/false, role none -> null; verify forgetDecisions cache keys!
-    await s.dir.identities.link("dan", {
-      provider: "google",
-      subject: "dan-sub",
-      handle: "dan@example.com",
-      name: "Dan",
-      emails: [{ email: "dan@example.com", verified: true }],
-    });
+    await Effect.runPromise(
+      s.dir.identities.link("dan", {
+        provider: "google",
+        subject: "dan-sub",
+        handle: "dan@example.com",
+        name: "Dan",
+        emails: [{ email: "dan@example.com", verified: true }],
+      })
+    );
     const shareCalls: { login: string; role: unknown; add?: boolean }[] = [];
     const loginsOfArgs: string[] = [];
     const shareDeleted: string[] = [];

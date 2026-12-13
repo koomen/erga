@@ -64,7 +64,7 @@ test("each kind of failure has its status", () => {
 
 test("an operation answers the failure's status: not found 404, not allowed 403, bad input 400", async () => {
   const dir = new Directory(memory(), { admins: ["root"] });
-  await dir.users.add({ login: "root", admin: true }, "bo");
+  await Effect.runPromise(dir.users.add({ login: "root", admin: true }, "bo"));
   const root: Caller = { dir, who: { login: "root", admin: true } };
   expect(await run("set_user", root, { action: "role", login: "nobody", role: "user" })).toBe(404);
   expect(await run("share_document", root, { document: "aaaaaaaa", login: "bo", role: "viewer" })).toBe(404);

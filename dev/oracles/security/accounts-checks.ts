@@ -56,12 +56,14 @@ export async function checkAccountsSecurityBoundaries(): Promise<void> {
   {
     const sql = memory();
     const dir = new Directory(sql, { admins: ["koomen"], providers: ["github", "google"] });
-    await dir.identities.createAccount(
-      "bo",
-      { provider: "github", subject: "200", handle: "bo", name: "Bo", emails: [{ email: "bo@example.com", verified: true }] },
-      { role: "user" }
+    await Effect.runPromise(
+      dir.identities.createAccount(
+        "bo",
+        { provider: "github", subject: "200", handle: "bo", name: "Bo", emails: [{ email: "bo@example.com", verified: true }] },
+        { role: "user" }
+      )
     );
-    await dir.users.add(ADMIN, "bo", { access: false });
+    await Effect.runPromise(dir.users.add(ADMIN, "bo", { access: false }));
     sql.db.exec(
       "INSERT INTO people (provider, handle, subject, role, created, added_by, added_via, login) VALUES ('sso', 'bo@example.com', NULL, 'user', 1, 'koomen', NULL, 'bo')"
     );
@@ -80,24 +82,30 @@ export async function checkAccountsSecurityBoundaries(): Promise<void> {
   {
     const sql = memory();
     const dir = new Directory(sql, { admins: ["koomen"], providers: ["github", "google"] });
-    await dir.identities.link("koomen", {
-      provider: "github",
-      subject: "1",
-      handle: "koomen",
-      name: "Pete",
-      emails: [{ email: "pete@example.com", verified: true }],
-    });
-    await dir.identities.createAccount(
-      "ada",
-      { provider: "github", subject: "100", handle: "ada", name: "Ada", emails: [{ email: "ada@example.com", verified: true }] },
-      { role: "user" }
+    await Effect.runPromise(
+      dir.identities.link("koomen", {
+        provider: "github",
+        subject: "1",
+        handle: "koomen",
+        name: "Pete",
+        emails: [{ email: "pete@example.com", verified: true }],
+      })
     );
-    await dir.identities.createAccount(
-      "bo",
-      { provider: "github", subject: "200", handle: "bo", name: "Bo", emails: [{ email: "bo@example.com", verified: true }] },
-      { role: "user" }
+    await Effect.runPromise(
+      dir.identities.createAccount(
+        "ada",
+        { provider: "github", subject: "100", handle: "ada", name: "Ada", emails: [{ email: "ada@example.com", verified: true }] },
+        { role: "user" }
+      )
     );
-    await dir.users.add(ADMIN, "bo", { access: false });
+    await Effect.runPromise(
+      dir.identities.createAccount(
+        "bo",
+        { provider: "github", subject: "200", handle: "bo", name: "Bo", emails: [{ email: "bo@example.com", verified: true }] },
+        { role: "user" }
+      )
+    );
+    await Effect.runPromise(dir.users.add(ADMIN, "bo", { access: false }));
     const platform = makePlatform(dir);
     const req = new Request(`${ORIGIN}/auth/callback`);
 
@@ -489,9 +497,7 @@ export async function checkAccountsSecurityBoundaries(): Promise<void> {
     const create = dir.identities.createAccount;
     const fault = new Error("account store unavailable");
     try {
-      dir.identities.createAccount = async () => {
-        throw fault;
-      };
+      dir.identities.createAccount = () => Effect.die(fault);
       const failed = await chooseName().catch((e) => e === fault);
       check(failed === true, "a failed account write must never redirect as a successful login");
     } finally {
@@ -703,12 +709,12 @@ export async function checkAccountsSecurityBoundaries(): Promise<void> {
         (await account("sam")) === null,
       "under `people` only the listed sign in: the group's member with an account is refused, and one with none makes none"
     );
-    await dir.users.unlist(ADMIN, "ivy");
+    await Effect.runPromise(dir.users.unlist(ADMIN, "ivy"));
     check(
       (await signIn(gh("ivy", ["other"]))) === 403 && (await account("ivy")) === "user, not listed",
       "a user taken off the list is refused at their next sign-in, and their account stays"
     );
-    await dir.users.add(ADMIN, "ivy");
+    await Effect.runPromise(dir.users.add(ADMIN, "ivy"));
     check((await signIn(gh("ivy", ["other"]))) === "in", "a user listed again signs in again");
 
     await dir.setSignIn(ADMIN, "anyone");

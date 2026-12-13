@@ -133,10 +133,10 @@ export const realAuthTarget: OracleTarget<AuthHistory> = {
       for (let i = 0; i < plan.steps.length; i++) {
         const st = plan.steps[i]!;
         if (st.tag === "demote_ada") {
-          await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "user");
+          await Effect.runPromise(s.dir.users.setRole({ login: "tester", admin: true }, "ada", "user"));
           observe("step", { idx: i, tag: st.tag, status: 200, ok: true });
         } else if (st.tag === "promote_ada") {
-          await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
+          await Effect.runPromise(s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin"));
           observe("step", { idx: i, tag: st.tag, status: 200, ok: true });
         } else if (st.tag === "revoke_tok") {
           const ok = await s.platform.grants.revoke("ada", tokens[st.targetGrant]!.id);

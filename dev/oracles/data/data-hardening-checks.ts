@@ -165,18 +165,20 @@ export async function checkPeopleIdentitiesUsersHardening(): Promise<string | nu
     return fail(`people changelog events: ${JSON.stringify(events)}`);
 
   // 4. Identities.find full hydrated user row + Users.get exact 10s TTL (< vs <=), fresh:true, & rememberRow/evictBefore accessChanged
-  await dir.identities.createAccount(
-    "carol",
-    {
-      provider: "github",
-      subject: "gh-carol",
-      handle: "carol",
-      name: "Carol",
-      emails: [],
-      groups: ["eng"],
-      picture: "https://avatars.githubusercontent.com/u/77",
-    },
-    { role: "user" }
+  await Effect.runPromise(
+    dir.identities.createAccount(
+      "carol",
+      {
+        provider: "github",
+        subject: "gh-carol",
+        handle: "carol",
+        name: "Carol",
+        emails: [],
+        groups: ["eng"],
+        picture: "https://avatars.githubusercontent.com/u/77",
+      },
+      { role: "user" }
+    )
   );
   await sql.run("UPDATE identities SET last_used = NULL WHERE subject = 'gh-carol'");
   await sql.run(

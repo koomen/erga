@@ -114,7 +114,7 @@ export async function runAdminSignInPeopleAccessChecks(): Promise<void> {
     await s.sql.run("UPDATE users SET access = NULL WHERE login IN ('bob', 'cara')");
     s.dir.users.forget("bob");
     s.dir.users.forget("cara");
-    await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
+    await Effect.runPromise(s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin"));
 
     // auth missing -> 404
     const baseCaller: Caller = { dir: s.dir, who: { login: "ada", admin: true }, name: "Ada", origin: ROOT, platform: s.platform };
@@ -352,13 +352,15 @@ export async function runAdminSignInPeopleAccessChecks(): Promise<void> {
     assert(personAndLogin.person === addedPerson.person.person, "set_user role takes the person when a login is named too");
 
     // Add an existing user (bob has verified google email) -> returns { user } without { person }
-    await s.dir.identities.link("bob", {
-      provider: "google",
-      subject: "bob-go-sub",
-      handle: "bob@example.com",
-      name: "Bob",
-      emails: [{ email: "bob@example.com", verified: true }],
-    });
+    await Effect.runPromise(
+      s.dir.identities.link("bob", {
+        provider: "google",
+        subject: "bob-go-sub",
+        handle: "bob@example.com",
+        name: "Bob",
+        emails: [{ email: "bob@example.com", verified: true }],
+      })
+    );
     const addedUser = (await runOperation(
       setUserOp,
       { action: "add", provider: "google", handle: "bob@example.com", role: "user" },
@@ -373,31 +375,32 @@ export async function runAdminSignInPeopleAccessChecks(): Promise<void> {
     const noteDir = (note?: string) =>
       Object.assign(Object.create(Object.getPrototypeOf(s.dir)), s.dir, {
         people: Object.assign(Object.create(Object.getPrototypeOf(s.dir.people)), s.dir.people, {
-          addUser: async () => ({
-            user: {
-              login: "bob",
-              name: "Bob",
-              role: "user",
-              access: "user",
-              bootstrap: false,
-              created: 1000,
-              addedBy: "ada",
-              addedVia: "mcp",
-              lastSeen: 2000,
-            },
-            ...(note ? { note } : {}),
-          }),
+          addUser: () =>
+            Effect.succeed({
+              user: {
+                login: "bob",
+                name: "Bob",
+                role: "user",
+                access: "user",
+                bootstrap: false,
+                created: 1000,
+                addedBy: "ada",
+                addedVia: "mcp",
+                lastSeen: 2000,
+              },
+              ...(note ? { note } : {}),
+            }),
         }),
       }) as Directory;
     // A directory failure is not an individual refusal. Never attempt the next account.
     const broken = noteDir();
     const failure = new Error("directory unavailable");
     const attempted: unknown[] = [];
-    broken.people.addUser = async (_by, { handle }) => {
-      attempted.push(handle);
-      if (attempted.length === 2) throw failure;
-      return { note: "already listed" };
-    };
+    broken.people.addUser = (_by, { handle }) =>
+      Effect.suspend(() => {
+        attempted.push(handle);
+        return attempted.length === 2 ? Effect.die(failure) : Effect.succeed({ note: "already listed" });
+      });
     const stopped = await safe(() => runOperation(setUserOp, batch, { ...baseCaller, dir: broken }));
     assert(
       !stopped.ok && stopped.err === failure && attempted.join() === handles.slice(0, 2).join(),
@@ -465,19 +468,20 @@ export async function runAdminSignInPeopleAccessChecks(): Promise<void> {
     const nullMetaDir = Object.assign(Object.create(Object.getPrototypeOf(s.dir)), s.dir, {
       users: {
         actsAsAdmin: async () => true,
-        list: async () => [
-          {
-            login: "ada",
-            name: "Ada",
-            role: "admin",
-            access: false,
-            bootstrap: true,
-            created: null,
-            addedBy: null,
-            addedVia: null,
-            lastSeen: null,
-          },
-        ],
+        list: () =>
+          Effect.succeed([
+            {
+              login: "ada",
+              name: "Ada",
+              role: "admin",
+              access: false,
+              bootstrap: true,
+              created: null,
+              addedBy: null,
+              addedVia: null,
+              lastSeen: null,
+            },
+          ]),
       },
       people: {
         list: () =>

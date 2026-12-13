@@ -5,6 +5,7 @@
 // with a person by name, and taking any share away, still work: through the tests' server, as the owner's token and
 // as an editor's.
 
+import * as Effect from "effect/Effect";
 import { guideFor, OPERATIONS, runOperation, type Caller } from "../../../server/operations/index.ts";
 import { ROOT, server } from "../../../tests/helpers/app.ts";
 import { disposeServer } from "../api/fixtures.ts";
@@ -36,7 +37,7 @@ export async function checkDocumentTokenShares(failures: string[]): Promise<void
       JSON.stringify([
         (await s.dir.permissions(doc.id)).map((p) => `${p.login}:${p.role}`),
         await s.dir.links.token(doc.id),
-        (await s.dir.users.list(admin)).map((u) => u.login).sort(),
+        (await Effect.runPromise(s.dir.users.list(admin))).map((u) => u.login).sort(),
       ]);
     const refused =
       "403 A document token opens a document only to people by name: ask the person to do this in the document's Share dialog or its settings.";
@@ -99,7 +100,7 @@ export async function checkDocumentTokenShares(failures: string[]): Promise<void
     );
     // Publishing puts the document on a domain, for anyone: no document token does it, an admin's neither (a document
     // token never has admin power), nor an editor's.
-    await s.dir.users.setRole(admin, "ada", "admin");
+    await Effect.runPromise(s.dir.users.setRole(admin, "ada", "admin"));
     for (const who of ["ada", "bob"])
       for (const [name, args] of [
         ["publish_document", {}],
