@@ -105,8 +105,11 @@ journey("the Canvas Slides template: a talk of four stops", () => {
     await expect.poll(() => rests(1)).toBe(true);
     // (From here with reduced motion, where a short fade stands for each flight.)
     await page.emulateMedia({ reducedMotion: "reduce" });
-    // The talk's keys pressed in the viewer, with the focus on one of its buttons, go to the page. (The address names
-    // a stop by its id.)
+    // The talk's keys pressed in the viewer go to the page: Shift+Space is back (with the focus on nothing of the
+    // viewer's: a button would take the Space); End, with the focus on a button. (The address names a stop by its id.)
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await page.keyboard.press("Shift+Space");
+    await atStep(page, 0, 4);
     await page.getByRole("button", { name: "Full screen" }).focus();
     await rawKey(page, "End");
     await atStep(page, 3, 4);
@@ -149,7 +152,7 @@ journey("the Canvas Slides template: a talk of four stops", () => {
     await atStep(page, 4, 5);
   });
 
-  test("a drag on a stop's frame moves the stop in the source, and undo takes it back with no caret in the page; back then goes to the stop before; an agent turns the stop with place_stop, and the camera turns to meet it; a stop with more text than it holds shows Split, which makes a new stop of the rest", async () => {
+  test("a drag on a stop's frame moves the stop in the source, and undo takes it back with no caret in the page; back then goes to the stop before; an agent turns the stop with place_stop, and the camera turns to meet it; a stop with more text than it holds shows Split, which makes a new stop of the rest, and Too long where no line can go", async () => {
     await expect.poll(() => rests(4)).toBe(true);
     // (Out of the title's text: the page has no caret.)
     await page.keyboard.press("Escape");
@@ -197,18 +200,30 @@ journey("the Canvas Slides template: a talk of four stops", () => {
         })
       ).ok
     ).toBe(true);
-    const mark = () =>
-      inPage<string | null>(
+    /** The marks on the stops that hold too much: each one's word, "off" where it does nothing; and stop 4's text size. */
+    const marks = () =>
+      inPage<string>(
         page,
-        `(() => { const b = ${TOOLS}.querySelector(".over"), el = document.querySelector("#s4"); return b && b.textContent + " " + el.dataset.fit + " " + el.hasAttribute("data-over"); })()`
+        `[...${TOOLS}.querySelectorAll(".over")].map((b) => b.textContent + (b.disabled ? " off" : "")).join() + " fit " + document.querySelector("#s4").dataset.fit`
       );
-    await expect.poll(mark).toBe("Split 2 true");
+    await expect.poll(marks).toBe("Split fit 2");
     await inPage(page, `(${TOOLS}.querySelector(".over").click(), true)`);
     await expect.poll(titles).toEqual(["Your big idea", "First point", "A closer look", "Where it leads", "Where it leads", "Fresh"]);
     await atStep(page, 4, 6);
-    await expect.poll(mark).toBeNull();
+    await expect.poll(marks).toBe(" fit 2");
     const src = await (await fetch(`${s.root}/d/${id}/doc/index.html`)).text();
     expect(Array.from({ length: 12 }, (_, i) => src.split(`<p>Line ${i + 1}.</p>`).length - 1)).toEqual(Array(12).fill(1));
+    // One line too long for its stop has nothing to split: the mark only says so.
+    expect(
+      (
+        await runTool(s.root, "edit", {
+          document: id,
+          path: "index.html",
+          edits: [{ oldText: "One line that says why it matters.", newText: "word ".repeat(400) }],
+        })
+      ).ok
+    ).toBe(true);
+    await expect.poll(marks).toBe("Too long off fit 2");
     // Canvas Slides PDF: locked 16:9 (960 × 540 pt), one page per stop (6 stops).
     const pdf = await exportPdfCheck(s, id);
     expect([pdf.status, pdf.contentType, pdf.header, pdf.eof, pdf.pages]).toEqual([200, "application/pdf", "%PDF-", true, 6]);
@@ -216,7 +231,7 @@ journey("the Canvas Slides template: a talk of four stops", () => {
   });
 });
 
-test("served as it is, with no viewer: the bar shows the stops; → goes to the next one; O shows them all, and the bar's overview button leaves that", async ({
+test("served as it is, with no viewer: the bar shows the stops; → goes to the next one; O shows them all, and the bar's overview button leaves that; an address with a stop's id goes to the stop", async ({
   tab,
 }) => {
   const page = tab.page,
@@ -237,4 +252,7 @@ test("served as it is, with no viewer: the bar shows the stops; → goes to the 
   await expect.poll(talk).toEqual({ at: "2 / 4", current: 1, over: true, hash: "#s2@all" });
   await page.evaluate(() => document.querySelector("erga-steps")!.shadowRoot!.querySelector<HTMLElement>(".over")!.click());
   await expect.poll(talk).toEqual({ at: "2 / 4", current: 1, over: false, hash: "#s2" });
+  // An address that names a stop by its id goes to it.
+  await page.evaluate(() => void (location.hash = "#s4"));
+  await expect.poll(talk).toEqual({ at: "4 / 4", current: 3, over: false, hash: "#s4" });
 });

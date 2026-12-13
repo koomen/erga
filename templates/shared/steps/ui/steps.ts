@@ -380,8 +380,8 @@ export function mountSteps(): void {
     }
     // A presentation's key pressed in the viewer, outside its text (client/viewer/full.ts): as if pressed here. The
     // arrows step (below), and the page has the others (Space, Home, End: its own keys).
-    else if (e.data.type == "erga-key" && steps && typeof e.data.key == "string")
-      dispatchEvent(new KeyboardEvent("keydown", { key: e.data.key, bubbles: true, cancelable: true }));
+    else if (e.data.type == "erga-step-key" && steps && typeof e.data.key == "string")
+      dispatchEvent(new KeyboardEvent("keydown", { key: e.data.key, shiftKey: e.data.shift === true, bubbles: true, cancelable: true }));
   });
   addEventListener("resize", look);
   document.addEventListener("pointermove", wake, { passive: true });
