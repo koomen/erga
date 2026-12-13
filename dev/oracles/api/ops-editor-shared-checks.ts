@@ -574,7 +574,7 @@ export async function runSharedDeepChecks(): Promise<void> {
     const adaNoOrig: Caller = { ...ada, origin: undefined };
 
     // 1. lsShared: root ("", ".", "./", "///"), glob="", url toggle, kinds (library/file/text), title exact, about toggle
-    const lRoot = lsShared({}, ada);
+    const lRoot = Effect.runSync(lsShared({}, ada));
     assert(
       lRoot.title === "Erga's shared parts" && lRoot.address === SHARED_DOCUMENT && lRoot.url === `${ROOT}${SHARED_DOCUMENT}`,
       "lsShared root header"
@@ -592,14 +592,17 @@ export async function runSharedDeepChecks(): Promise<void> {
       "lsShared text kind & omits empty about"
     );
     assert(
-      lsShared({ path: "." }, adaNoOrig).entries.length === lRoot.entries.length && !("url" in lsShared({}, adaNoOrig)),
+      Effect.runSync(lsShared({ path: "." }, adaNoOrig)).entries.length === lRoot.entries.length &&
+        !("url" in Effect.runSync(lsShared({}, adaNoOrig))),
       "lsShared '.' & no origin omits url"
     );
-    assert(lsShared({ path: "./", glob: "" }, ada).entries.length === lRoot.entries.length, "lsShared './' & empty glob");
-    assert(lsShared({ path: "///" }, ada).entries.length === lRoot.entries.length, "lsShared '///'");
-    const lSub = lsShared({ path: " /sub/ " }, ada);
+    assert(Effect.runSync(lsShared({ path: "./", glob: "" }, ada)).entries.length === lRoot.entries.length, "lsShared './' & empty glob");
+    assert(Effect.runSync(lsShared({ path: "///" }, ada)).entries.length === lRoot.entries.length, "lsShared '///'");
+    const lSub = Effect.runSync(lsShared({ path: " /sub/ " }, ada));
     assert(
-      lSub.entries.length === 1 && lSub.entries[0]!.path === "sub/mod.js" && lsShared({ glob: "*.wasm" }, ada).entries.length === 1,
+      lSub.entries.length === 1 &&
+        lSub.entries[0]!.path === "sub/mod.js" &&
+        Effect.runSync(lsShared({ glob: "*.wasm" }, ada)).entries.length === 1,
       "lsShared subdir strict & glob"
     );
 
@@ -612,29 +615,29 @@ export async function runSharedDeepChecks(): Promise<void> {
         return s.platform.assets(req);
       },
     } as unknown as Caller["platform"];
-    await readShared({ path: "b-next.css" }, { ...ada, platform: spyAssetPlat });
+    await Effect.runPromise(readShared({ path: "b-next.css" }, { ...ada, platform: spyAssetPlat }));
     assert(seenAssetUrls[0] === `${ROOT}/erga/b-next.css`, "readShared uses caller.origin");
-    const rNoOrig = await readShared({ path: "b-next.css" }, adaNoOrig);
+    const rNoOrig = await Effect.runPromise(readShared({ path: "b-next.css" }, adaNoOrig));
     assert(rNoOrig[0]!.type === "text" && rNoOrig[0]!.text.includes("margin:0"), "readShared without origin uses fallback");
     seenAssetUrls.length = 0;
-    const rBlank = await safe(() => readShared({}, { ...ada, platform: spyAssetPlat }));
-    const rProto = await safe(() => readShared({ path: "toString" }, { ...ada, platform: spyAssetPlat }));
+    const rBlank = await safe(() => Effect.runPromise(readShared({}, { ...ada, platform: spyAssetPlat })));
+    const rProto = await safe(() => Effect.runPromise(readShared({ path: "toString" }, { ...ada, platform: spyAssetPlat })));
     assert(
       !rBlank.ok && rBlank.status === 404 && !rProto.ok && rProto.status === 404 && seenAssetUrls.length === 0,
       "readShared blank & proto key -> 404 without asset fetch"
     );
 
-    const rBin = await readShared({ path: "engine.wasm" }, ada);
+    const rBin = await Effect.runPromise(readShared({ path: "engine.wasm" }, ada));
     assert(
       rBin[0]!.type === "text" && rBin[0]!.text.includes("isn't text") && rBin[0]!.text.includes("/erga/engine.wasm"),
       "readShared binary part.at"
     );
 
-    const rGlobNoText = await safe(() => readShared({ path: "*.wasm" }, ada));
+    const rGlobNoText = await safe(() => Effect.runPromise(readShared({ path: "*.wasm" }, ada)));
     assert(!rGlobNoText.ok && rGlobNoText.status === 404, "readShared glob matching only binary -> 404");
 
     // Glob over *.css: a-big.css uses exact 50*1024 bytes (left === 0!) so b-next.css gets [b-next.css: not shown...]
-    const rGlobCap = await readShared({ path: "*.css" }, ada);
+    const rGlobCap = await Effect.runPromise(readShared({ path: "*.css" }, ada));
     const capText = rGlobCap[0]!.type === "text" ? rGlobCap[0]!.text : "";
     assert(
       capText.includes("[a-big.css]") && capText.includes("[b-next.css: not shown. Read it by its path.]"),
@@ -642,8 +645,8 @@ export async function runSharedDeepChecks(): Promise<void> {
     );
 
     // offset/limit non-number falls back to 1/2000; explicit offset=2, limit=1 strictly returns only line 2
-    const rOff2 = await readShared({ path: "lines.txt", offset: 2, limit: 1 }, ada);
-    const rOffStr = await readShared({ path: "lines.txt", offset: "2", limit: "1" }, ada);
+    const rOff2 = await Effect.runPromise(readShared({ path: "lines.txt", offset: 2, limit: 1 }, ada));
+    const rOffStr = await Effect.runPromise(readShared({ path: "lines.txt", offset: "2", limit: "1" }, ada));
     assert(
       rOff2[0]!.type === "text" &&
         !rOff2[0]!.text.includes(line300) &&
@@ -658,19 +661,19 @@ export async function runSharedDeepChecks(): Promise<void> {
 
     // Missing underlying asset -> 404
     const missAssetPlat = { ...s.platform, assets: async () => new Response("nope", { status: 404 }) } as unknown as Caller["platform"];
-    const rMissAsset = await safe(() => readShared({ path: "b-next.css" }, { ...ada, platform: missAssetPlat }));
+    const rMissAsset = await safe(() => Effect.runPromise(readShared({ path: "b-next.css" }, { ...ada, platform: missAssetPlat })));
     assert(!rMissAsset.ok && rMissAsset.status === 404, "readShared missing asset -> 404");
 
     // 3. grepShared: omitted pattern, literal escape vs regex, ignoreCase toggle, glob empty/non-string/filter, GREP_MAX exact 2_000_000 included vs +1 skipped, line 300 exact vs 301 truncated with …, 99 vs 100 cap
-    const gOmit = await grepShared({ glob: "b-next.css" }, ada);
+    const gOmit = await Effect.runPromise(grepShared({ glob: "b-next.css" }, ada));
     assert(gOmit[0]!.type === "text" && gOmit[0]!.text.includes("b-next.css:1:"), "grepShared omitted pattern matches");
-    const gCapHit = await grepShared({ pattern: "EXACT_CAP_HIT" }, ada);
-    const gCapSkip = await grepShared({ pattern: "OVER_CAP_SKIP" }, ada);
+    const gCapHit = await Effect.runPromise(grepShared({ pattern: "EXACT_CAP_HIT" }, ada));
+    const gCapSkip = await Effect.runPromise(grepShared({ pattern: "OVER_CAP_SKIP" }, ada));
     assert(gCapHit[0]!.type === "text" && gCapHit[0]!.text.includes("exact-2m.txt:1:"), "grepShared includes exact GREP_MAX 2MB");
     assert(gCapSkip[0]!.type === "text" && gCapSkip[0]!.text === "No matches.", "grepShared skips > GREP_MAX");
 
-    const gCaseMiss = await grepShared({ pattern: "exact_cap_hit" }, ada);
-    const gCaseHit = await grepShared({ pattern: "exact_cap_hit", ignoreCase: true }, ada);
+    const gCaseMiss = await Effect.runPromise(grepShared({ pattern: "exact_cap_hit" }, ada));
+    const gCaseHit = await Effect.runPromise(grepShared({ pattern: "exact_cap_hit", ignoreCase: true }, ada));
     assert(
       gCaseMiss[0]!.type === "text" &&
         gCaseMiss[0]!.text === "No matches." &&
@@ -678,8 +681,8 @@ export async function runSharedDeepChecks(): Promise<void> {
         gCaseHit[0]!.text.includes("exact-2m.txt:1:"),
       "grepShared case-sensitive default vs ignoreCase:true"
     );
-    const gRegexDot = await grepShared({ pattern: "EXACT.CAP", literal: false, glob: "" }, ada);
-    const gLitDot = await grepShared({ pattern: "EXACT.CAP", literal: true, glob: "" }, ada);
+    const gRegexDot = await Effect.runPromise(grepShared({ pattern: "EXACT.CAP", literal: false, glob: "" }, ada));
+    const gLitDot = await Effect.runPromise(grepShared({ pattern: "EXACT.CAP", literal: true, glob: "" }, ada));
     assert(
       gRegexDot[0]!.type === "text" &&
         gRegexDot[0]!.text.includes("exact-2m.txt:1:") &&
@@ -687,8 +690,8 @@ export async function runSharedDeepChecks(): Promise<void> {
         gLitDot[0]!.text === "No matches.",
       "grepShared literal escapes dot while regex matches"
     );
-    const gNonStrGlob = await grepShared({ pattern: "match-line-0$", glob: 123 }, ada);
-    const gMissGlob = await grepShared({ pattern: "match-line-0$", glob: "*.css" }, ada);
+    const gNonStrGlob = await Effect.runPromise(grepShared({ pattern: "match-line-0$", glob: 123 }, ada));
+    const gMissGlob = await Effect.runPromise(grepShared({ pattern: "match-line-0$", glob: "*.css" }, ada));
     assert(
       gNonStrGlob[0]!.type === "text" &&
         gNonStrGlob[0]!.text.includes("lines.txt:") &&
@@ -696,8 +699,8 @@ export async function runSharedDeepChecks(): Promise<void> {
         gMissGlob[0]!.text === "No matches.",
       "grepShared non-string glob ignored while glob filters"
     );
-    const g300 = await grepShared({ pattern: "^x+$", glob: "lines.txt" }, ada);
-    const g301 = await grepShared({ pattern: "^y+$", glob: "lines.txt" }, ada);
+    const g300 = await Effect.runPromise(grepShared({ pattern: "^x+$", glob: "lines.txt" }, ada));
+    const g301 = await Effect.runPromise(grepShared({ pattern: "^y+$", glob: "lines.txt" }, ada));
     assert(g300[0]!.type === "text" && g300[0]!.text === `lines.txt:1:${line300}`, "grepShared 300-char line not truncated");
     assert(
       g301[0]!.type === "text" && g301[0]!.text === `lines.txt:2:${"y".repeat(300)}…`,
@@ -705,14 +708,14 @@ export async function runSharedDeepChecks(): Promise<void> {
     );
 
     // 100+ matches capped at 100 with footer; 1 match has no footer
-    const g100 = await grepShared({ pattern: "match-line-", glob: "lines.txt" }, ada);
+    const g100 = await Effect.runPromise(grepShared({ pattern: "match-line-", glob: "lines.txt" }, ada));
     const g100Text = g100[0]!.type === "text" ? g100[0]!.text : "";
     assert(g100Text.endsWith("\n[First 100 matches.]") && g100Text.split("\n").length === 101, "grepShared caps at 100 matches + footer");
-    const gOne = await grepShared({ pattern: "match-line-0$", glob: "lines.txt" }, ada);
+    const gOne = await Effect.runPromise(grepShared({ pattern: "match-line-0$", glob: "lines.txt" }, ada));
     assert(gOne[0]!.type === "text" && !gOne[0]!.text.includes("[First 100 matches.]"), "grepShared <100 omits footer");
 
     // 4. copyShared: caller.here fallback vs explicit to_document overrides here, no to_document/here exact 400, from="." / "./" / missing 404, to="" / "." / "./" / "dir/" / existing folder, binary part (blob head hit vs storeBlob vs no blobs Uint8Array vs asset 404), refused/unapplied/note
-    const cpNoTarget = await safe(() => copyShared({ from: "b-next.css", to: "b.css" }, ada));
+    const cpNoTarget = await safe(() => Effect.runPromise(copyShared({ from: "b-next.css", to: "b.css" }, ada)));
     assert(
       !cpNoTarget.ok &&
         cpNoTarget.status === 400 &&
@@ -721,7 +724,7 @@ export async function runSharedDeepChecks(): Promise<void> {
     );
 
     // Using caller.here when to_document omitted/whitespace & clean copy omits refused
-    const cpHere = await copyShared({ from: "b-next.css", to: "", to_document: "   " }, { ...ada, here: doc1.id });
+    const cpHere = await Effect.runPromise(copyShared({ from: "b-next.css", to: "", to_document: "   " }, { ...ada, here: doc1.id }));
     assert(
       cpHere.to.id === doc1.id &&
         cpHere.written.includes("b-next.css") &&
@@ -732,23 +735,23 @@ export async function runSharedDeepChecks(): Promise<void> {
     );
 
     // Explicit to_document overrides caller.here; to=undefined, to="nested/", to=".", to="./", and to="dest" (existing folder in doc1)
-    const cpOmitTo = await copyShared({ from: "b-next.css", to_document: doc1.id }, ada);
+    const cpOmitTo = await Effect.runPromise(copyShared({ from: "b-next.css", to_document: doc1.id }, ada));
     assert(cpOmitTo.written.includes("b-next.css"), "copyShared undefined to defaults to root");
-    const cpTrail = await copyShared({ from: "sub/mod.js", to: "nested/", to_document: doc1.id }, ada);
+    const cpTrail = await Effect.runPromise(copyShared({ from: "sub/mod.js", to: "nested/", to_document: doc1.id }, ada));
     assert(cpTrail.written.includes("nested/mod.js"), "copyShared trailing slash destination");
-    const cpNoFrom = await safe(() => copyShared({ to: "x.css", to_document: doc1.id }, ada));
+    const cpNoFrom = await safe(() => Effect.runPromise(copyShared({ to: "x.css", to_document: doc1.id }, ada)));
     assert(!cpNoFrom.ok && cpNoFrom.status === 400, "copyShared missing from -> 400");
 
-    const cpOverride = await copyShared({ from: "./", to: ".", to_document: doc2.id }, { ...ada, here: doc1.id });
+    const cpOverride = await Effect.runPromise(copyShared({ from: "./", to: ".", to_document: doc2.id }, { ...ada, here: doc1.id }));
     assert(
       cpOverride.to.id === doc2.id && cpOverride.written.includes("sub/mod.js") && !cpOverride.written.includes("room.js"),
       "copyShared ./ into . copies all non-libraries to to_document"
     );
-    const cpFolderInto = await copyShared({ from: "sub/mod.js", to: "dest", to_document: doc1.id }, ada);
+    const cpFolderInto = await Effect.runPromise(copyShared({ from: "sub/mod.js", to: "dest", to_document: doc1.id }, ada));
     assert(cpFolderInto.written.includes("dest/mod.js"), "copyShared into existing folder without trailing slash");
-    const cpDot = await copyShared({ from: ".", to: "./", to_document: doc2.id }, ada);
+    const cpDot = await Effect.runPromise(copyShared({ from: ".", to: "./", to_document: doc2.id }, ada));
     assert(cpDot.replaced.includes("sub/mod.js"), "copyShared '.' into './' reports replaced");
-    const cpMiss = await safe(() => copyShared({ from: "nope.js", to: "x.js", to_document: doc1.id }, ada));
+    const cpMiss = await safe(() => Effect.runPromise(copyShared({ from: "nope.js", to: "x.js", to_document: doc1.id }, ada)));
     assert(!cpMiss.ok && cpMiss.status === 404, "copyShared missing part -> 404");
 
     // Binary part.at: (a) blob already in blobs.head -> ref without fetching asset; (b) blob missing -> fetches asset & stores; (c) no blobs -> Uint8Array; (d) asset 404 -> 404
@@ -782,37 +785,47 @@ export async function runSharedDeepChecks(): Promise<void> {
       }) as unknown as Caller["platform"];
 
     assetFetches = 0;
-    await copyShared(
-      { from: "engine.wasm", to: "e.wasm", to_document: doc1.id },
-      { ...ada, platform: mkBinPlat({ hasBlobs: true, headHit: true }) }
+    await Effect.runPromise(
+      copyShared(
+        { from: "engine.wasm", to: "e.wasm", to_document: doc1.id },
+        { ...ada, platform: mkBinPlat({ hasBlobs: true, headHit: true }) }
+      )
     );
     assert(assetFetches === 0 && (writtenBin as { hash: string }).hash === binHash, "copyShared blob head hit skips asset fetch");
 
     assetFetches = 0;
-    await copyShared(
-      { from: "engine.wasm", to: "e.wasm", to_document: doc1.id },
-      { ...ada, platform: mkBinPlat({ hasBlobs: true, headHit: false }) }
+    await Effect.runPromise(
+      copyShared(
+        { from: "engine.wasm", to: "e.wasm", to_document: doc1.id },
+        { ...ada, platform: mkBinPlat({ hasBlobs: true, headHit: false }) }
+      )
     );
     assert(assetFetches === 1 && typeof (writtenBin as { hash: string }).hash === "string", "copyShared stores missing blob");
 
-    await copyShared({ from: "engine.wasm", to: "e.wasm", to_document: doc1.id }, { ...ada, platform: mkBinPlat({ hasBlobs: false }) });
+    await Effect.runPromise(
+      copyShared({ from: "engine.wasm", to: "e.wasm", to_document: doc1.id }, { ...ada, platform: mkBinPlat({ hasBlobs: false }) })
+    );
     assert(writtenBin instanceof Uint8Array && writtenBin.length === 4, "copyShared without blobs writes Uint8Array");
     const nullBlobsPlat = { ...mkBinPlat({ hasBlobs: false }), blobs: () => null } as unknown as Caller["platform"];
-    await copyShared({ from: "engine.wasm", to: "e.wasm", to_document: doc1.id }, { ...ada, platform: nullBlobsPlat });
+    await Effect.runPromise(copyShared({ from: "engine.wasm", to: "e.wasm", to_document: doc1.id }, { ...ada, platform: nullBlobsPlat }));
     assert(writtenBin instanceof Uint8Array && writtenBin.length === 4, "copyShared blobs()===null writes Uint8Array");
 
     const bin404 = await safe(() =>
-      copyShared(
-        { from: "engine.wasm", to: "e.wasm", to_document: doc1.id },
-        { ...ada, platform: mkBinPlat({ hasBlobs: false, assetOk: false }) }
+      Effect.runPromise(
+        copyShared(
+          { from: "engine.wasm", to: "e.wasm", to_document: doc1.id },
+          { ...ada, platform: mkBinPlat({ hasBlobs: false, assetOk: false }) }
+        )
       )
     );
     assert(!bin404.ok && bin404.status === 404, "copyShared asset 404 -> 404");
 
     // refused & unapplied propagated
-    const cpPart = await copyShared(
-      { from: "b-next.css", to: "e.wasm", to_document: doc1.id },
-      { ...ada, platform: mkBinPlat({ refused: [{ path: "e.wasm", why: "no" }], unapplied: [{ path: "e.wasm", reason: "locked" }] }) }
+    const cpPart = await Effect.runPromise(
+      copyShared(
+        { from: "b-next.css", to: "e.wasm", to_document: doc1.id },
+        { ...ada, platform: mkBinPlat({ refused: [{ path: "e.wasm", why: "no" }], unapplied: [{ path: "e.wasm", reason: "locked" }] }) }
+      )
     );
     assert(
       cpPart.refused?.length === 1 && cpPart.partial === true && cpPart.unapplied?.length === 1,
@@ -820,7 +833,7 @@ export async function runSharedDeepChecks(): Promise<void> {
     );
 
     // sharedTool non-read/grep -> 403
-    const stWrite = await safe(() => sharedTool("write", {}, ada));
+    const stWrite = await safe(() => Effect.runPromise(sharedTool("write", {}, ada)));
     assert(!stWrite.ok && stWrite.status === 403, "sharedTool rejects write 403");
   } finally {
     await disposeServer(s);

@@ -4,6 +4,7 @@
 // the file's address asked before the library (no part is both: a library has no sha-256, and a file's address is
 // named by one, shared/assets.ts); in copyShared, findDocument with the caller's open document though to_document is
 // named (the open one is taken only when no document is named).
+import * as Effect from "effect/Effect";
 import type { FileData } from "../../../document/life/document.ts";
 import { OperationError, type Caller } from "../../../server/operations/operation.ts";
 import { copyShared, grepShared, lsShared, readShared, sharedTool } from "../../../server/operations/shared.ts";
@@ -132,20 +133,20 @@ defineOracle<SharedDeepCase>({
           if (kind === "ls-and-read") {
             const c = makeSharedCaller();
             const cNoOrig = makeSharedCaller({ origin: "" });
-            const lsRoot = lsShared({ path: "./" }, c);
-            const lsSlash = lsShared({ path: "///" }, cNoOrig);
-            const lsUi = lsShared({ path: "ui", glob: "*.css" }, c);
-            const lsMissing = await expectOpErr(async () => lsShared({ path: "nope" }, c), 404);
+            const lsRoot = Effect.runSync(lsShared({ path: "./" }, c));
+            const lsSlash = Effect.runSync(lsShared({ path: "///" }, cNoOrig));
+            const lsUi = Effect.runSync(lsShared({ path: "ui", glob: "*.css" }, c));
+            const lsMissing = await expectOpErr(async () => Effect.runSync(lsShared({ path: "nope" }, c)), 404);
             // The start of a folder's name is no folder.
-            const lsNameStart = await expectOpErr(async () => lsShared({ path: "u" }, c), 404, "no folder u ");
+            const lsNameStart = await expectOpErr(async () => Effect.runSync(lsShared({ path: "u" }, c)), 404, "no folder u ");
             // A path with braces is a glob: either name.
-            const rBraces = await readShared({ path: "ui/{theme.css,extra.txt}" }, c);
-            const rLib = await readShared({ path: "libs/room.js" }, c);
-            const rBin = await readShared({ path: "assets/font.woff2" }, c);
-            const rTxt = await readShared({ path: "/ui/theme.css", offset: 1, limit: 1 }, c);
-            const rGlob = await readShared({ path: "ui/*" }, c);
-            const rGlobNone = await expectOpErr(() => readShared({ path: "none/*.md" }, c), 404);
-            const rMissing = await expectOpErr(() => readShared({ path: "nope.txt" }, c), 404);
+            const rBraces = await Effect.runPromise(readShared({ path: "ui/{theme.css,extra.txt}" }, c));
+            const rLib = await Effect.runPromise(readShared({ path: "libs/room.js" }, c));
+            const rBin = await Effect.runPromise(readShared({ path: "assets/font.woff2" }, c));
+            const rTxt = await Effect.runPromise(readShared({ path: "/ui/theme.css", offset: 1, limit: 1 }, c));
+            const rGlob = await Effect.runPromise(readShared({ path: "ui/*" }, c));
+            const rGlobNone = await expectOpErr(() => Effect.runPromise(readShared({ path: "none/*.md" }, c)), 404);
+            const rMissing = await expectOpErr(() => Effect.runPromise(readShared({ path: "nope.txt" }, c)), 404);
             const ok =
               lsRoot.title === "Erga's shared parts" &&
               lsRoot.url === "https://erga.example/erga/shared" &&
@@ -175,14 +176,14 @@ defineOracle<SharedDeepCase>({
 
           if (kind === "grep-and-tool") {
             const c = makeSharedCaller();
-            const badRe = await expectOpErr(() => grepShared({ pattern: "[" }, c), 400, "bad pattern");
-            const lit = await grepShared({ pattern: "{ color", literal: true, ignoreCase: true, glob: "ui/*.css" }, c);
-            const longCut = await grepShared({ pattern: "long-" }, c);
-            const capped100 = await grepShared({ pattern: "match" }, c);
-            const noMatch = await grepShared({ pattern: "zzzz-no-match" }, c);
-            const viaRead = await sharedTool("read", { path: "ui/theme.css" }, c);
-            const viaGrep = await sharedTool("grep", { pattern: "color" }, c);
-            const refusedEdit = await expectOpErr(async () => sharedTool("edit", {}, c), 403);
+            const badRe = await expectOpErr(() => Effect.runPromise(grepShared({ pattern: "[" }, c)), 400, "bad pattern");
+            const lit = await Effect.runPromise(grepShared({ pattern: "{ color", literal: true, ignoreCase: true, glob: "ui/*.css" }, c));
+            const longCut = await Effect.runPromise(grepShared({ pattern: "long-" }, c));
+            const capped100 = await Effect.runPromise(grepShared({ pattern: "match" }, c));
+            const noMatch = await Effect.runPromise(grepShared({ pattern: "zzzz-no-match" }, c));
+            const viaRead = await Effect.runPromise(sharedTool("read", { path: "ui/theme.css" }, c));
+            const viaGrep = await Effect.runPromise(sharedTool("grep", { pattern: "color" }, c));
+            const refusedEdit = await expectOpErr(async () => Effect.runPromise(sharedTool("edit", {}, c)), 403);
             const ok =
               badRe &&
               lit[0]?.type === "text" &&
@@ -202,30 +203,32 @@ defineOracle<SharedDeepCase>({
 
           if (kind === "copy-blobs-and-dirs") {
             const c = makeSharedCaller();
-            const noDst = await expectOpErr(() => copyShared({ from: "ui/theme.css" }, c), 400);
-            const noSrc = await expectOpErr(() => copyShared({ from: "nope", to_document: "/ada/notes" }, c), 404);
+            const noDst = await expectOpErr(() => Effect.runPromise(copyShared({ from: "ui/theme.css" }, c)), 400);
+            const noSrc = await expectOpErr(() => Effect.runPromise(copyShared({ from: "nope", to_document: "/ada/notes" }, c)), 404);
             // The start of a part's name is no part and no folder.
-            const noNameStart = await expectOpErr(() => copyShared({ from: "ui/theme", to_document: "/ada/notes" }, c), 404);
+            const noNameStart = await expectOpErr(
+              () => Effect.runPromise(copyShared({ from: "ui/theme", to_document: "/ada/notes" }, c)),
+              404
+            );
             // Copy with existing blob in store (head hit)
             blobHit = true;
-            const rHit = await copyShared({ from: "assets/font.woff2", to: "vendor", to_document: "/ada/notes" }, c);
+            const rHit = await Effect.runPromise(copyShared({ from: "assets/font.woff2", to: "vendor", to_document: "/ada/notes" }, c));
             const hitFile = writtenFiles["vendor/font.woff2"] as { hash?: string } | undefined;
             // Copy without blob store (raw Uint8Array) + here fallback
             blobHit = false;
-            const rRaw = await copyShared(
-              { from: "assets/font.woff2", to: "raw.woff2" },
-              makeSharedCaller({ here: "doc1", withBlobs: false })
+            const rRaw = await Effect.runPromise(
+              copyShared({ from: "assets/font.woff2", to: "raw.woff2" }, makeSharedCaller({ here: "doc1", withBlobs: false }))
             );
             const rawFile = writtenFiles["raw.woff2"];
             // Copy binary with asset fetch failure -> 404
             failAsset = true;
             const rFail = await expectOpErr(
-              () => copyShared({ from: "assets/font.woff2", to: "f.woff2", to_document: "/ada/notes" }, c),
+              () => Effect.runPromise(copyShared({ from: "assets/font.woff2", to: "f.woff2", to_document: "/ada/notes" }, c)),
               404
             );
             failAsset = false;
             // Copy whole folder "." into "." -> excludes library, computes replaced & refused
-            const rAll = await copyShared({ from: ".", to: "./", to_document: "/ada/notes" }, c);
+            const rAll = await Effect.runPromise(copyShared({ from: ".", to: "./", to_document: "/ada/notes" }, c));
             const ok =
               noDst &&
               noSrc &&
@@ -245,8 +248,8 @@ defineOracle<SharedDeepCase>({
           // proto-key-rejection: Object.prototype keys must throw 404 immediately with ZERO asset fetches!
           const c = makeSharedCaller();
           assetFetches = 0;
-          const rCtor = await expectOpErr(() => readShared({ path: "constructor" }, c), 404);
-          const rToStr = await expectOpErr(() => readShared({ path: "toString" }, c), 404);
+          const rCtor = await expectOpErr(() => Effect.runPromise(readShared({ path: "constructor" }, c)), 404);
+          const rToStr = await expectOpErr(() => Effect.runPromise(readShared({ path: "toString" }, c)), 404);
           const ok = rCtor && rToStr && assetFetches === 0;
           observe("result", { ok });
         } finally {
