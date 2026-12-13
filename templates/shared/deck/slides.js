@@ -168,7 +168,10 @@ function inline(src) {
  */
 async function picture(slide, { width, height }) {
   if (!slide) return null;
-  const w = Math.round(Math.min(width, (height * 16) / 9)),
+  // (As wide as the list shows it, where it is known: WebKit draws what is in a picture of this kind at the
+  // picture's own size, whatever size the picture is shown at, and a larger one showed its top left corner alone.)
+  const shown = document.querySelector("erga-steps")?.shadowRoot?.querySelector(".pic")?.clientWidth,
+    w = shown || Math.round(Math.min(width, (height * 16) / 9)),
     h = Math.round((w * 9) / 16);
   let css = "";
   for (const s of document.styleSheets) {
@@ -396,11 +399,16 @@ addEventListener("message", (e) => {
 });
 
 let swipe = null,
-  swiped = 0;
+  swiped = 0,
+  // The last press was a finger's.
+  finger = false;
 // A press shows the bar again: a finger has no other way to it. A press that lands where the hidden bar is only shows
 // it: the buttons a person could not see are not pressed.
 let blind = false;
 pres.addEventListener("pointerdown", (e) => {
+  // (A second finger: a pinch, which is no swipe.)
+  if (!e.isPrimary) return void (swipe = null);
+  finger = e.pointerType == "touch";
   const r = presbar.getBoundingClientRect();
   blind = presbar.classList.contains("still") && e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
   wake();
@@ -428,8 +436,10 @@ pres.addEventListener("click", (e) => {
     media = under?.closest("video, audio");
   if (link) return void open(link.href, link.target || "_blank", "noopener");
   if (media) return void (media.paused ? media.play() : media.pause());
-  // A click goes forward; on a narrow screen its left third goes back.
-  step(innerWidth < 640 && e.clientX < innerWidth / 3 ? -1 : 1);
+  // A click goes forward. A finger's tap in the window's left third goes back, and one beside the slide (the black
+  // margin) only shows the bar: a thumb that rests there, or looks for the bar, changes no slide.
+  if (finger && !under) return;
+  step(finger && e.clientX < innerWidth / 3 ? -1 : 1);
 });
 
 // The keys: while presenting, and for a reader. (erga/steps takes the left and right arrows; the editor has its own.)

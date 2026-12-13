@@ -89,7 +89,7 @@ export type Bar = {
   back: boolean;
   next: boolean;
   open: boolean;
-  items: { n: string; label: string; current: boolean; img: string; drawn: number; first: boolean }[];
+  items: { n: string; label: string; current: boolean; img: string; drawn: number; wide: number; first: boolean }[];
 };
 
 /** The step controls in the page (<erga-steps>'s shadow root), as an expression in the page. */
@@ -104,7 +104,7 @@ export const bar = async (page: Page): Promise<Bar> =>
   return { shown: !!b && !b.hidden && getComputedStyle(b).visibility != "hidden" && b.getClientRects().length > 0, at: b?.querySelector(".at").textContent ?? "",
     back: !!b?.querySelector(".back")?.disabled, next: !!b?.querySelector(".next")?.disabled, open: !!panel && !panel.hidden,
     items: [...(panel?.querySelectorAll(".step") ?? [])].map((el) => { const img = el.querySelector("img"); return { n: el.querySelector(".name b").textContent, label: el.querySelector(".name span").textContent, first: el.parentElement.classList.contains("first"),
-      current: el.getAttribute("aria-current") == "step", img: img?.src ?? "", drawn: img?.complete ? img.naturalWidth : 0 }; }) };
+      current: el.getAttribute("aria-current") == "step", img: img?.src ?? "", drawn: img?.complete ? img.naturalWidth : 0, wide: img?.clientWidth ?? 0 }; }) };
 })()`
   )) ?? { shown: false, at: "", back: false, next: false, open: false, items: [] };
 
@@ -168,6 +168,20 @@ export async function rawKey(page: Page, key: keyof typeof RAW) {
   await cdp.send("Input.dispatchKeyEvent", { type: "rawKeyDown", ...k });
   await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", ...k });
   await cdp.detach();
+}
+
+/**
+ * Fingers on the tab (Chromium's touch input): they go down at `at`, spread by `by` (the first to the right, the
+ * others to the left) and go up. A frame later the page has taken it.
+ */
+export async function touch(page: Page, at: { x: number; y: number }[], by = 0) {
+  const cdp = await page.context().newCDPSession(page);
+  const points = (d: number) => at.map((p, id) => ({ x: p.x + (id ? -d : d), y: p.y, id }));
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: points(0) });
+  if (by) for (const d of [by / 2, by]) await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: points(d) });
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await cdp.detach();
+  await page.evaluate(() => new Promise(requestAnimationFrame));
 }
 
 /** Clicks just inside the end of the text of the first visible element that matches `selector` in the page. */

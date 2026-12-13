@@ -25,6 +25,7 @@ import {
   pressDeck,
   rawKey,
   sign,
+  touch,
 } from "./templates";
 
 const s = await servers.main();
@@ -90,6 +91,11 @@ journey("the Slides template: a new deck", () => {
     await expect.poll(fits).toBe(true);
     // A reader gets no editor: the deck's own tools load when the pencil goes on.
     expect(await inPage<boolean>(page, `!document.querySelector("deck-editor")`)).toBe(true);
+    // The list's picture of the slide is as wide as the list shows it. (WebKit draws what is in a larger picture at
+    // the picture's own size: the list showed the slide's top left corner alone.)
+    await clickOn(page, ".toggle");
+    await expect.poll(async () => (await bar(page)).items.map((i) => i.drawn > 0 && i.drawn == i.wide)).toEqual([true]);
+    await clickOn(page, ".toggle");
   });
 
   test("viewing, ⌘+ draws the slide larger in the same window; on a side where the slide is smaller than its window it stays in the middle, and where it is larger the wheel moves it to the slide's edge and no further; each time the input stops, nothing on the screen changes; ⌘0 puts it back", async () => {
@@ -217,6 +223,26 @@ journey("the Slides template: a new deck", () => {
     expect(await fills(page)).toBe(true);
     expect(await inPage<boolean>(page, `!document.querySelector("deck-editor")`)).toBe(true);
     await rawKey(page, "ArrowLeft");
+    await expect.poll(presenting).toBe("1 / 2");
+    // A mouse's click goes forward, in the window's left third too. By a finger: a tap there goes back, in a wide
+    // window too, and one on the slide's right goes forward; two fingers that spread (a pinch), and a tap on the
+    // black margin over the slide, change no slide.
+    const r = await inPage<{ x: number; y: number; w: number; h: number }>(
+      page,
+      `(() => { const r = [...document.querySelectorAll("body > section")].find((s) => s.getClientRects().length).getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height }; })()`
+    );
+    const on = (part: number) => ({ x: r.x + r.w * part, y: r.y + r.h / 2 });
+    await clickAway(page, on(0.1).x, on(0.1).y);
+    await expect.poll(presenting).toBe("2 / 2");
+    await touch(page, [on(0.1)]);
+    await expect.poll(presenting).toBe("1 / 2");
+    await touch(page, [on(0.7)]);
+    await expect.poll(presenting).toBe("2 / 2");
+    await touch(page, [on(0.55), on(0.45)], 120);
+    await touch(page, [{ x: on(0.1).x, y: r.y / 2 }]);
+    expect([r.y > 20, await presenting()]).toEqual([true, "2 / 2"]);
+    // (Back on the first slide, where the steps after the stage start.)
+    await touch(page, [on(0.1)]);
     await expect.poll(presenting).toBe("1 / 2");
     await escape(page);
     await expect.poll(presenting).toBeNull();
