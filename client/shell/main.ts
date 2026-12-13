@@ -228,11 +228,8 @@ const TITLE_NOT_SAVED = {
     kind: "person",
     ...(info.avatar ? { avatar: info.avatar } : {}),
   };
-  // Your documents to go back to, as whoever this tab is; the wordmark goes there too.
-  $("nav-back").hidden = false;
-  ($("nav-back") as HTMLAnchorElement).href = `/documents${as}`;
+  // Your documents to go back to, as whoever this tab is.
   ($("btn-documents") as HTMLAnchorElement).href = `/documents${as}`;
-  ($("nav-brand") as HTMLAnchorElement).href = `/documents${as}`;
   // Keep Settings and Share out of reach until both the resize and the fade finish. On a quick
   // reversal, cancelling the first transition can start another one, even after the bar is full size.
   const editGroup = $("edit-group"),
@@ -250,7 +247,7 @@ const TITLE_NOT_SAVED = {
     });
   new MutationObserver(syncGroup).observe(body, { attributes: true, attributeFilter: ["class"] });
   syncGroup();
-  // The title in the breadcrumbs takes the room left of the controls (on a phone, quick.ts also compresses Documents ›).
+  // The title in the breadcrumbs takes the room left of the controls (client/common/quick.ts: the bar's room).
   let navRaf = 0;
   const navRoom = () => {
     if (navRaf) return;

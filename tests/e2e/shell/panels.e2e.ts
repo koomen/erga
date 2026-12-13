@@ -98,10 +98,9 @@ journey("the panels and the bars over a page", () => {
       topLeft: number;
       titleWidth: number;
       titleIn: boolean;
-      brandHidden: boolean;
     }>(`(() => {
       const top = document.querySelector(".chrome-top").getBoundingClientRect(), nav = document.getElementById("nav-documents").getBoundingClientRect();
-      const title = document.getElementById("doc-title").getBoundingClientRect(), brand = document.getElementById("nav-brand");
+      const title = document.getElementById("doc-title").getBoundingClientRect();
       const shown = [...document.querySelectorAll(".chrome-top :is(.icon-btn, .avatar)")].filter((b) => {
         const r = b.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
         return r.width > 0 && b.contains(document.elementFromPoint(x, y));
@@ -112,8 +111,6 @@ journey("the panels and the bars over a page", () => {
         navRight: nav.right, topLeft: top.left,
         titleWidth: Math.round(title.width),
         titleIn: title.right <= nav.right + 0.5 && title.left >= nav.left - 0.5,
-        // (Out of sight, not out of a screen reader's trail: client/common/quick.ts.)
-        brandHidden: brand.offsetWidth <= 1,
       };
     })()`);
 
@@ -547,9 +544,8 @@ journey("the panels and the bars over a page", () => {
         menu: l.menu,
         navEndsBeforeTheButtons: l.navRight <= l.topLeft - 7.5,
         titleIn: l.titleIn && l.titleWidth > 30,
-        brandHidden: l.brandHidden,
       };
-    }).toEqual({ menu: false, navEndsBeforeTheButtons: true, titleIn: true, brandHidden: true });
+    }).toEqual({ menu: false, navEndsBeforeTheButtons: true, titleIn: true });
     // Tapping the avatar opens only the account menu; tapping it again closes only the account menu. Quick actions stay open.
     await pressOn(page, ".me-slot .avatar");
     await soon(async () => (await look()).menu).toBe(true);

@@ -68,7 +68,7 @@ journey("a reader opens a document with several pages", () => {
     const view = await bars(page, "view");
     expect(view.glass).toEqual([GLASS, GLASS]);
     // Pete: "get rid of the "new document" quick action button. i never use it."
-    expect(Object.keys(view.parts)).toEqual(["left", "right", "brand", "full", "zoom", "export", "edit", "agent", "documents", "me"]);
+    expect(Object.keys(view.parts)).toEqual(["left", "right", "full", "zoom", "export", "edit", "agent", "documents", "me"]);
     // The editor's places: 6px and 8px from the sides, 8px from the top, 42px high.
     expect(view.parts.left).toMatchObject({ l: 6, t: 8, b: 50 });
     expect(view.parts.right).toMatchObject({ r: 1192, t: 8, b: 50 });
@@ -77,9 +77,9 @@ journey("a reader opens a document with several pages", () => {
     owner = view.parts;
   });
 
-  // Pete: "when space is limited ... the breadcrumbs shhould go from this: erga > Documents > Page to Page > Subpage —
-  // that should not change on hover".
-  test("breadcrumbs fit the bar and stay put on hover and Tab", async () => {
+  // Pete: "they either see the top-level document or the top-level and subpage, the way it works now"; and, of the
+  // crumbs where space is limited, "that should not change on hover".
+  test("on a page of the document, the breadcrumbs are the document and the page, with no logo and no Documents; they stay put on hover and Tab", async () => {
     /** The crumbs that show, or where the title moved (not `x`). */
     const trail = (x?: number) =>
       page.evaluate((x) => {
@@ -89,7 +89,7 @@ journey("a reader opens a document with several pages", () => {
         );
         const at = nav.querySelector(":scope > .erga-here > span")!.getBoundingClientRect().left;
         if (x != null && at != x) return `the title moved to ${at}`;
-        return shows.map((e) => (e.matches(".erga-brand") ? "erga" : (e as HTMLElement).innerText.trim())).join(" ");
+        return shows.map((e) => (e as HTMLElement).innerText.trim()).join(" ");
       }, x);
     /** The pointer on each of `qs`, then Tab (to `qs[0]`): no change. */
     const still = async (qs: string[], want: string) => {
@@ -107,21 +107,17 @@ journey("a reader opens a document with several pages", () => {
       expect(await trail(at), "the focus in the bar").toBe(want);
       await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
     };
-    const WHOLE = "erga › Documents › Field guide › Spring migration",
-      PAGE = "Field guide › Spring migration";
-    await expect.poll(() => trail(), { message: "wide" }).toBe(WHOLE);
-    await still([".erga-brand", ".erga-here"], WHOLE);
+    const PAGE = "Field guide › Spring migration";
+    await expect.poll(() => trail(), { message: "wide" }).toBe(PAGE);
+    expect(await page.locator(".erga-crumbs :is(a, .erga-brand)").count(), "no logo, no link to Documents").toBe(0);
+    await still([".erga-here", ".erga-sub"], PAGE);
     // 990px, the agent's panel open: about 240px. (Zoom takes 46px and Export takes 36px of the bar: 900px, then 950px.)
     const was = page.viewportSize()!;
     await page.setViewportSize({ width: 990, height: was.height });
-    await expect.poll(() => trail(), { message: "990px wide" }).toBe(WHOLE);
     await clickOn(page, "#agent-fab");
-    await expect.poll(() => trail(), { message: "the panel open" }).toBe(PAGE);
     await until(() => page.evaluate(() => !document.getAnimations().some((a) => a.playState == "running")), 5000, "the bar's slide ends");
     await still([".erga-here", ".erga-sub"], PAGE);
-    expect(await page.locator(".erga-crumbs").ariaSnapshot()).toMatch(/link "Erga"[\s\S]*link "Documents"[\s\S]*Field guide/);
     await clickOn(page, "#agent-close");
-    await expect.poll(() => trail(), { message: "the panel closed" }).toBe(WHOLE);
     await page.setViewportSize(was);
   });
 
@@ -151,7 +147,7 @@ journey("a reader opens a document with several pages", () => {
     await expect.poll(() => page.evaluate(() => document.getElementById("edit-group")!.classList.contains("settled"))).toBe(true);
     const edit = await bars(page, "edit");
     expect(edit.glass).toEqual([GLASS, GLASS]);
-    for (const part of ["brand", "agent", "documents", "me"] as const) expect(edit.parts[part], part).toEqual(owner[part]);
+    for (const part of ["agent", "documents", "me"] as const) expect(edit.parts[part], part).toEqual(owner[part]);
     await check();
     await opensRight(page, edit.parts, owner);
     expect(edit.parts.right.r).toBe(owner.right.r);

@@ -159,7 +159,7 @@ async function go(url: string, opts: { push?: boolean; replace?: boolean; scroll
 /** The address of a page's admin stylesheet (admin.css, by its hash). */
 const sheet = (d: Document) => d.getElementById("erga-admin-style")?.getAttribute("href") ?? null;
 
-/** The new page's parts into this one: its title, breadcrumb, sidebar mark and <main>, then mounts its section. */
+/** The new page's parts into this one: its title, sidebar mark and <main>, then mounts its section. */
 function swap(doc: Document, next: HTMLElement) {
   window.ergaView.leave();
   window.ergaView = newView();
@@ -168,9 +168,6 @@ function swap(doc: Document, next: HTMLElement) {
   const build = document.querySelector('meta[name="erga-build"]'),
     nextBuild = doc.querySelector('meta[name="erga-build"]');
   if (build && nextBuild) build.setAttribute("content", nextBuild.getAttribute("content") ?? "");
-  const crumb = document.querySelector(".erga-crumbs .erga-here"),
-    nextCrumb = doc.querySelector(".erga-crumbs .erga-here");
-  if (crumb && nextCrumb) crumb.replaceChildren(...[...nextCrumb.childNodes].map((n) => n.cloneNode(true)));
   const marked = doc.querySelector('.admin-side a[aria-current="page"]')?.getAttribute("href");
   for (const a of document.querySelectorAll(".admin-side a")) {
     if (a.getAttribute("href") == marked) a.setAttribute("aria-current", "page");
@@ -183,9 +180,10 @@ function swap(doc: Document, next: HTMLElement) {
   main.dataset.me = next.dataset.me ?? "";
   main.replaceChildren(...[...next.childNodes].map((n) => document.importNode(n, true)));
   mountSection(main);
-  if (focused && crumb instanceof HTMLElement) {
-    crumb.tabIndex = -1;
-    crumb.focus({ preventScroll: true });
+  const head = document.getElementById("page-head");
+  if (focused && head) {
+    head.tabIndex = -1;
+    head.focus({ preventScroll: true });
   }
   window.dispatchEvent(new Event("erga:admin-view"));
 }

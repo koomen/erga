@@ -14,7 +14,7 @@ const page = (session: Parameters<typeof pageBars>[0], body: string) =>
   appPage(
     "Approve an agent",
     inlineStyle("tokens"),
-    `${pageBars(session, [{ label: "Approve an agent" }], { agent: false })}<main>
+    `${pageBars(session, { agent: false })}<main>
   <header><div><h1>Approve an agent</h1></div></header>
   ${body}
 </main>`

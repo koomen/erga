@@ -173,7 +173,7 @@ const setupPage = (platform: Platform, request: Request, url: URL, problem?: Pro
     const rows = rowsOf({ platform, url, set, choices, says, skipped, login, passed, state, problem });
     // The row that is open: the one with a problem, else the first that is next.
     const open = problem?.row ?? rows.find((r) => r.state == "next")?.id;
-    const body = `${pageBars(null, [{ label: "Setup" }], { agent: false })}<main class="setup">
+    const body = `${pageBars(null, { agent: false })}<main class="setup">
   <h1>Setup</h1>
   <p class="lede">Finish the setup of <code>${esc(url.host)}</code>. Do each step below. This page closes for good when you are done.</p>
   <ol class="steps">

@@ -82,7 +82,6 @@ const PARTS = {
   view: {
     left: ".erga-crumbs",
     right: ".erga-view-buttons",
-    brand: ".erga-brand",
     full: ".erga-full-button",
     zoom: "#btn-zoom",
     export: "#btn-export",
@@ -95,7 +94,6 @@ const PARTS = {
   edit: {
     left: "#nav-documents",
     right: ".chrome-top",
-    brand: "#nav-brand",
     full: "#btn-full",
     zoom: "#btn-zoom",
     export: "#btn-export",

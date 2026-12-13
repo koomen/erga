@@ -4,7 +4,7 @@
 //   bun run build:demo-ui                     writes .build/demo-ui/erga-ui.js + fonts/
 //   bun run build:demo-ui --out <plan-dir>    also copies erga-ui.js + fonts/ into <plan-dir>
 //
-// Bundles Erga's real chrome CSS, Inter fonts, logo/wordmark, icons, and real-markup
+// Bundles Erga's real chrome CSS, Inter fonts, logo, icons, and real-markup
 // component factories into a single self-contained browser script (`window.ErgaUI`)
 // with a deterministic source hash so `bun run verify-demo` (L6) catches drift and
 // staleness automatically. Output stays outside git (.build/ is gitignored) and is
@@ -13,7 +13,7 @@
 import { createHash } from "node:crypto";
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { MARK, WORDMARK } from "../../shared/logo/logo.ts";
+import { MARK } from "../../shared/logo/logo.ts";
 import { ICONS as TREE_ICONS, STYLE as TREE_STYLE } from "../../client/pages/pages-tree-style.ts";
 
 const ROOT = resolve(import.meta.dir, "../..");
@@ -224,7 +224,6 @@ export function extractErgaIcons(root = ROOT): Record<string, string> {
   };
 
   return {
-    wordmark: WORDMARK,
     mark: MARK,
     full: extractSvg("server/pages/bars.ts", "export const FULL_BUTTON", root),
     share: shareSvg,
@@ -374,30 +373,17 @@ export function generateDemoUiScript(root = ROOT): { code: string; hash: string 
   function breadcrumbs(opts) {
     var o = opts || {};
     var editor = !!o.editor;
-    var crumbs = Array.isArray(o.crumbs) ? o.crumbs : ["Documents"];
     var hasTitle = o.title != null && o.title !== "";
-    var sep = '<span class="erga-sep" aria-hidden="true">›</span>';
-    var steps = [];
-    for (var i = 0; i < crumbs.length; i++) {
-      var c = typeof crumbs[i] === "string" ? { label: crumbs[i] } : crumbs[i];
-      var cls = "erga-crumb" + (editor && i === 0 ? " nav-back" : "");
-      steps.push(sep + '<a class="' + cls + '" href="' + esc(c.href || "#") + '"' + (editor && i === 0 ? ' id="nav-back"' : "") + ">" + (editor && i === 0 ? "<span>" + esc(c.label) + "</span>" : esc(c.label)) + "</a>");
-    }
-    if (hasTitle) {
-      var here = o.tree
+    var here = !hasTitle
+      ? ""
+      : o.tree
         ? '<button type="button" class="erga-here erga-tree-btn" aria-expanded="' + (o.treeOpen ? "true" : "false") + '" aria-controls="erga-tree" aria-label="' + esc(o.title) + ': its pages"><span>' + esc(o.title) + "</span>" + DATA.icons.caret + "</button>"
         : '<span class="erga-here" aria-current="page"><span>' + esc(o.title) + "</span></span>";
-      steps.push(sep + here);
-    }
     var editorTitle = editor
       ? '<button type="button" class="nav-title" id="doc-title" aria-haspopup="dialog" aria-expanded="' + (o.treeOpen ? "true" : "false") + '" aria-controls="pages"' + (hasTitle ? "" : " hidden") + '><span id="doc-title-text">' + esc(o.title || "") + "</span>" + DATA.icons.navCaret + "</button>"
       : "";
-    var navCls = "erga-crumbs erga-bar erga-bar-l" + (editor ? " chrome chrome-nav" : "") + (o.tight ? " tight" : "");
-    var brandCls = "erga-brand" + (editor ? " nav-brand" : "");
-    var html =
-      '<nav class="' + navCls + '" aria-label="Breadcrumbs">' +
-      '<a class="' + brandCls + '" href="#documents" draggable="false"><span>' + DATA.icons.wordmark + "</span></a>" +
-      steps.join("") + editorTitle + "</nav>";
+    var navCls = "erga-crumbs erga-bar erga-bar-l" + (editor ? " chrome chrome-nav" : "");
+    var html = '<nav class="' + navCls + '" aria-label="Breadcrumbs">' + here + editorTitle + "</nav>";
     return applyCommon(elFromHtml(html), "breadcrumbs", o);
   }
 

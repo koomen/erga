@@ -1,5 +1,6 @@
 /* The two glass bars at the top of a document's page (server/pages/bars.ts), the same elements viewing and editing: the
-   breadcrumbs' bar (.erga-bar-l) on the left, the buttons' bar (.erga-bar-r) with your avatar on the right. Their place
+   breadcrumbs' bar (.erga-bar-l) on the left, the buttons' bar (.erga-bar-r) with your avatar on the right. (Every other
+   page has the buttons' bar alone.) Their place
    is client/inline/viewer.css's (editing: client/styles/editor.css too); this sheet is their look, and the phone's layout.
 
    The glass: the page's colour at 76% (the menus: 90%), a blur of what is under it, a white shine on the top half, a white
@@ -56,7 +57,7 @@ html.page-dark body :is(.erga-bar, .chrome), :host(.page-dark) :is(.erga-bar, .c
 }
 
 /* The breadcrumbs and the buttons (server/pages/bars.ts), as the editor's look (client/style.css, .icon-btn; client/styles/editor.css,
-   .chrome-nav, .nav-brand, .nav-back, .nav-title), in the same places: the bars 6px and 8px from the sides, with the
+   .chrome-nav, .nav-title), in the same places: the bars 6px and 8px from the sides, with the
    same padding, your avatar at the right of the buttons' bar and its menu under it, where the editor's is. */
 :is(.erga-view-buttons, .erga-crumbs) { --chrome: #a1a1a9; --chrome-hover: #3f3f46; --fg: #1c1c1f; --fg-strong: #0d0d0f; --soft: #6b6b73;
   position: fixed; z-index: 1000; display: flex; align-items: center;
@@ -66,17 +67,11 @@ html.page-dark body :is(.erga-bar, .chrome), :host(.page-dark) :is(.erga-bar, .c
 /* Each step's box and arrow as the editor's, so going into the editor and out moves nothing. */
 .erga-crumbs, .erga-crumbs > * { align-items: baseline; line-height: 34px; }
 .erga-crumbs > * { display: flex; height: 34px; text-decoration: none; }
-.erga-brand { flex: none; padding: 0 6px; font-size: 15px; font-weight: 650; letter-spacing: -0.02em; color: var(--fg-strong); }
-.erga-crumbs a.erga-crumb { flex: none; padding: 0 10px; color: var(--soft); }
 .erga-crumbs .erga-here { padding: 0 8px; }
-/* The caret between two steps (.erga-sep: server/pages/bars.ts; the editor's: client/editor.html) is outside both: a
-   step's hover, focus ring and click are its word's alone. It sits midway between the two words' ink. */
+/* The caret between the document and the page of it that shows (.erga-sep: server/pages/bars.ts, subCrumb) is outside
+   both: a step's hover, focus ring and click are its word's alone. It sits midway between the two words' ink. */
 .erga-bar-l .erga-sep { display: flex; flex: none; height: 34px; line-height: 34px; color: color-mix(in srgb, var(--chrome) 55%, transparent);
   font-size: 13.5px; font-weight: 400; letter-spacing: normal; }
-.erga-bar-l :is(.erga-brand, .nav-brand) + .erga-sep { padding-left: 4px; }
-.erga-bar-l :is(.erga-crumb, .nav-back) + .erga-sep { padding: 0 4px 0 2px; }
-.erga-crumbs a:hover { opacity: 0.7; }
-.erga-crumbs a:focus-visible { outline: 2px solid #3b7cf0; outline-offset: 1px; border-radius: 8px; }
 .erga-crumbs .erga-here { min-width: 0; color: var(--fg); }
 .erga-crumbs .erga-here span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (min-width: 760px) { .erga-bar :is(.erga-here, .erga-sub) { max-width: min(42vw, 420px); } }
@@ -177,7 +172,7 @@ html.page-dark body .erga-bar .save-card, :host(.page-dark) .erga-bar .save-card
 @media (prefers-reduced-motion: reduce) { .erga-bar .save-card { transition: none !important; } }
 
 /* Phones (narrower than 760px). Quick actions stay open by default, and clicking your avatar toggles only its menu.
-   The breadcrumbs' bar ends before the buttons' bar (--nav-room), and drops what won't fit (below). */
+   A document's breadcrumbs' bar ends before the buttons' bar (--nav-room), and drops what won't fit (below). */
 .quick, .quick-inner { display: contents; }
 @media (max-width: 759.98px) {
   .erga-bar-l { max-width: var(--nav-room, none); overflow: hidden; justify-content: flex-start; }
@@ -189,12 +184,7 @@ html.page-dark body .erga-bar .save-card, :host(.page-dark) .erga-bar .save-card
   .erga-bar-r:has(.edit-group) :is(.erga-view-button, .icon-btn) { width: 30px; }
   .erga-bar-r:has(.edit-group) .me-slot { margin-left: 6px; }
 }
-/* The trail where it doesn't fit (client/common/quick.ts): erga › goes first (.erga-short), then Documents › (.tight),
-   then, on another of the document's pages, the document's crumb (.no-up).
-   Out of sight and out of the bar's room, still in a screen reader's trail. */
-.erga-bar-l.erga-short > :is(.erga-brand, .nav-brand, .erga-brand + .erga-sep, .nav-brand + .erga-sep),
-.erga-bar-l.tight > :is(.erga-crumb, .nav-back, .erga-crumb + .erga-sep, .nav-back + .erga-sep),
+/* The trail where it doesn't fit (client/common/quick.ts): on another of the document's pages, the document's crumb
+   goes (.no-up). Out of sight and out of the bar's room, still in a screen reader's trail. */
 .erga-bar-l.no-up.erga-in-page > :is(.erga-here:not(.erga-sub), .nav-title, .erga-sub-sep) {
   position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-/* (The admin pages' own crumb is their <h1>: the crumbs' type, not a heading's.) */
-.erga-crumbs h1.erga-here { margin: 0; font-size: 13.5px; font-weight: 500; line-height: 34px; letter-spacing: normal; color: var(--fg); }

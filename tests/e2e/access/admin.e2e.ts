@@ -33,8 +33,8 @@ const own = await servers.of("admin", {
   },
 });
 
-/** Each bar's and the agent's glass, and their boxes, by the selectors in the page (the editor's, or an app page's). */
-const looks = (page: Page, sel: { left: string; right: string }) =>
+/** The buttons' bar's and the agent's glass, and their boxes, by the bar's selector in the page (the editor's, or an app page's). */
+const looks = (page: Page, sel: string) =>
   page.evaluate((sel) => {
     const look = (s: string) => {
       const el = document.querySelector(s)!,
@@ -50,9 +50,9 @@ const looks = (page: Page, sel: { left: string; right: string }) =>
       };
     };
     const fab = document.querySelector(".agent-fab")!.getBoundingClientRect();
-    return { left: look(sel.left), right: look(sel.right), agent: look(".agent-glass"), fab: [fab.left, fab.width, fab.height] };
+    return { right: look(sel), agent: look(".agent-glass"), fab: [fab.left, fab.width, fab.height] };
   }, sel);
-const APP = { left: ".erga-crumbs", right: ".erga-view-buttons" };
+const APP = ".erga-view-buttons";
 
 journey("an admin on the admin pages", () => {
   let page: Page;
@@ -705,9 +705,9 @@ journey("an admin on the admin pages", () => {
     await agent("set_setting", { key: "feedback_context", value: true });
     const ed = await openEditor(tab, own, "top/white");
     await editorUp(page);
-    const editor = await looks(page, { left: "#nav-documents", right: ".chrome-top" });
+    const editor = await looks(page, ".chrome-top");
     // A white document's glass: tinted.
-    expect(editor.left.background).toContain("0.035");
+    expect(editor.right.background).toContain("0.035");
     expect(admin).toEqual(editor);
     await clickOn(page, "#me .avatar");
     await clickOn(page, "#account-feedback");
@@ -748,8 +748,8 @@ journey("an admin on the admin pages", () => {
     await page.waitForSelector(".switch .track");
     await settle(page);
     const dark = await looks(page, APP);
-    expect(dark.left.background).not.toContain("0.035");
-    expect(dark.left.border).toContain("rgba(255, 255, 255, 0.12)");
+    expect(dark.right.background).not.toContain("0.035");
+    expect(dark.right.border).toContain("rgba(255, 255, 255, 0.12)");
     const bg = await tokenColour("--bg");
     expect(bg).toBe("rgb(24, 24, 27)");
     expect(await page.evaluate(() => getComputedStyle(document.querySelector(".switch .track")!, "::after").backgroundColor)).toBe(bg);

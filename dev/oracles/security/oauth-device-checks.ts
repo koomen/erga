@@ -222,9 +222,9 @@ export async function checkAuthorizeSecurityBoundaries(): Promise<void> {
     check(
       rLocal.text.includes("<title>Approve an agent") &&
         rLocal.text.includes(".copy-cmd") &&
-        rLocal.text.includes("<span>Approve an agent</span>") &&
+        rLocal.text.includes("<h1>Approve an agent</h1>") &&
         !rLocal.text.includes('id="agent-input"'),
-      "approval page has title, tokens CSS, breadcrumb, and no embedded agent"
+      "approval page has title, tokens CSS, heading, and no embedded agent"
     );
     check(
       h.seenOutcomeArgs[0]![0] === CHALLENGE &&

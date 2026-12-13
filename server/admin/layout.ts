@@ -10,7 +10,7 @@
 // links above the page.
 //
 // In the browser the admin pages are one page (admin.js, built from client/admin/admin.ts): a link to another admin page
-// changes only <main> (and the title, the breadcrumb and the sidebar's mark), so the agent panel and its conversation
+// changes only <main> (and the title and the sidebar's mark), so the agent panel and its conversation
 // stay. Each page is still made whole here, for a deep link or a reload. Every page has the same look: the one
 // stylesheet, admin.css (client/styles/admin.css), and no style of its own.
 //
@@ -104,7 +104,7 @@ const TOGGLE_ICON = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y
 
 export interface AdminLayout {
   session: Session;
-  /** The page's own title, the last crumb. */
+  /** The page's own title: its heading. */
   title: string;
   /** Which sidebar link is this page. */
   here?: AdminSection;
@@ -124,7 +124,7 @@ const EARLY_SCRIPT = `${inlineScript("admin-sidebar-early")}${inlineScript("img-
 export function adminLayout(o: AdminLayout): string {
   // Connect an agent among the quick actions: the editor's icon, its dialog from admin.js (client/common/connect-dialog.ts, with a token for admin access).
   const share = `<button type="button" class="erga-view-button" id="btn-share" aria-label="Connect an agent" data-tip="Connect an agent">${AGENT_ICON}</button>`;
-  const bars = pageBars(o.session, [{ label: "Admin", href: "/admin" }, { label: o.title }], { here: "h1", share, save: true });
+  const bars = pageBars(o.session, { share, save: true });
   const side = adminSidebar(o.here, (path) => link(path, o.session));
   return appPage(
     o.title,
@@ -134,7 +134,7 @@ ${bars}
 <div class="admin-body">
 ${side}
 <main class="admin-main" id="admin-panes" data-section="${o.here ?? ""}" data-me="${esc(o.session.login.toLowerCase())}">
-<header class="page-head"><h2 id="page-head">${esc(o.title)}</h2>${o.lede ? `<p class="lede">${esc(o.lede)}</p>` : ""}</header>
+<header class="page-head"><h1 id="page-head">${esc(o.title)}</h1>${o.lede ? `<p class="lede">${esc(o.lede)}</p>` : ""}</header>
 ${o.body}
 </main>
 </div>
