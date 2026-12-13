@@ -12,7 +12,7 @@ import type * as Y from "yjs";
 import { byLine, SYSTEM, type Act } from "../../shared/attribution.ts";
 import type { Open } from "../history/history.ts";
 import type { DocumentDeps, DocumentInfo } from "../life/document.ts";
-import { assets, files as texts, folders } from "../model/content.ts";
+import { fileIds, filePaths, folders, idAt, pathOf, pathsTouched } from "../model/content.ts";
 import type { BlobRef } from "../store/blobs.ts";
 import { fileStoreOf, FileStore, RefIndex, StateStore, stateStoreOf, TimeIndex } from "../store/storage.ts";
 import type { Participants } from "./participants.ts";
@@ -82,7 +82,7 @@ export async function openRoom(h: RoomHost): Promise<Opened> {
   });
   /** The participant that a call of the server's own names: it checked that they may edit. */
   const who = (by: Act) => participants.of({ id: by.login, name: by.login }, by.via, true, by.grant);
-  const paths = () => new Set([...texts(room.doc).keys(), ...assets(room.doc).keys()]);
+  const paths = () => filePaths(room.doc);
 
   return {
     room,
@@ -115,6 +115,24 @@ export async function openRoom(h: RoomHost): Promise<Opened> {
       }
       return out;
     },
+    ids: () => fileIds(room.doc),
+    place: (ids, by) =>
+      Effect.gen(function* () {
+        const theirs = new Set(Object.values(ids));
+        // A pass for each file whose path another of them had to leave first. A file in the way that the version has
+        // not, goes with the move (the restore takes it away anyhow); a folder there, and two files that traded places,
+        // stay: the restore writes those paths by their text.
+        for (let moved = true; moved; ) {
+          moved = false;
+          for (const [path, id] of Object.entries(ids)) {
+            const now = pathOf(room.doc, id),
+              there = idAt(room.doc, path);
+            if (now == null || now == path || (there == null ? room.exists(path) != null : theirs.has(there))) continue;
+            yield* room.move(now, path, who(by));
+            moved = true;
+          }
+        }
+      }),
     folders: () => room.folderPaths(),
     isFolder: (path) => room.exists(path) == "folder",
     removeFolder: (path, by) => room.remove(path, who(by)),
@@ -137,16 +155,6 @@ export async function openRoom(h: RoomHost): Promise<Opened> {
  * (texts and other files: images). Null if it changed none, nor the list of folders.
  */
 function filesTouched(doc: Y.Doc, tr: Y.Transaction): string[] | null {
-  const fileMap = texts(doc) as Y.AbstractType<any>,
-    assetMap = assets(doc) as Y.AbstractType<any>,
-    folderMap = folders(doc) as Y.AbstractType<any>;
-  const paths = new Set<string>();
-  let any = false;
-  for (const [type, keys] of tr.changed) {
-    const path = type._item?.parent === fileMap ? type._item.parentSub : null;
-    if (type === fileMap || type === assetMap) for (const k of keys) if (k != null) paths.add(k);
-    if (path) paths.add(path);
-    any ||= type === fileMap || type === assetMap || type === folderMap || type._item?.parent === fileMap;
-  }
-  return any ? [...paths] : null;
+  const paths = pathsTouched(doc, tr);
+  return paths.size || tr.changed.has(folders(doc) as Y.AbstractType<any>) ? [...paths] : null;
 }

@@ -22,7 +22,7 @@ import * as Schema from "effect/Schema";
 import * as Y from "yjs";
 import { ChangeSet, Text } from "@codemirror/state";
 import { changesBetween, describeUnapplied, rebaseWithDrops, withShared, type DroppedChange } from "../model/merge";
-import { applyChanges, assets, files, folders } from "../model/content";
+import { applyChanges, assetAt, filePaths, folders, idAt, putText, textAt } from "../model/content";
 import { cleanPath } from "../model/pages";
 import { aligned, type Change } from "./minimal";
 import { diffLists } from "../../shared/diff";
@@ -95,9 +95,19 @@ const applied = (text: string, changes: Change[]) =>
     .toString();
 
 export class Workspace {
-  /** Each file as the participant last saw it (read or wrote): the base `write` merges from. */
-  private seen = new Map<string, string>();
+  /**
+   * Each file as the participant last saw it (read or wrote): the base `write` merges from. By the file's id
+   * (document/model/content.ts), so what it saw of a file stays the file's when someone renames or moves it.
+   */
+  private seenText = new Map<string, string>();
   private seenWhen = new Map<string, number>();
+  private readonly seen = {
+    get: (path: string) => this.seenText.get(idAt(this.doc, path) ?? ""),
+    set: (path: string, text: string) => {
+      const id = idAt(this.doc, path);
+      if (id != null) this.seenText.set(id, text);
+    },
+  };
 
   constructor(
     private room: Room,
@@ -114,9 +124,9 @@ export class Workspace {
   }
 
   private text(path: string): Effect.Effect<Y.Text, WorkspaceError> {
-    const t = files(this.doc).get(path);
+    const t = textAt(this.doc, path);
     if (t) return Effect.succeed(t);
-    if (assets(this.doc).has(path))
+    if (assetAt(this.doc, path) != null)
       return fail(
         "binary",
         `${path} is a file kept whole (not text), so it can't be edited: read shows it, and write's content_base64 replaces it.`
@@ -125,23 +135,24 @@ export class Workspace {
   }
 
   isText(path: string): boolean {
-    return files(this.doc).has(path);
+    return !!textAt(this.doc, path);
   }
 
   /** When the participant last saw the file (read or wrote it), as a timestamp; null if it hasn't. */
   seenAt(path: string): number | null {
-    return this.seenWhen.get(path) ?? null;
+    return this.seenWhen.get(idAt(this.doc, path) ?? "") ?? null;
   }
 
   /** What the participant now believes the file says, and since when. */
   private see(path: string, text: string) {
     this.seen.set(path, text);
-    this.seenWhen.set(path, Date.now());
+    const id = idAt(this.doc, path);
+    if (id != null) this.seenWhen.set(id, Date.now());
   }
 
   /** Every path, text and binary, sorted. */
   paths(): string[] {
-    return [...files(this.doc).keys(), ...assets(this.doc).keys()].sort();
+    return filePaths(this.doc);
   }
 
   /** The folders made as such (empty ones too), sorted; folders holding files are in `paths` too. */
@@ -165,7 +176,7 @@ export class Workspace {
    * with `read`.)
    */
   shown(path: string, sees: (line: number) => boolean) {
-    const t = files(this.doc).get(path),
+    const t = textAt(this.doc, path),
       seen = this.seen.get(path);
     if (!t || seen == null || seen == t.toString()) return;
     const parts = diffLists(seen.split("\n"), t.toString().split("\n")) ?? [];
@@ -319,7 +330,7 @@ export class Workspace {
     return Effect.gen(function* () {
       path = yield* modelPath(path);
       yield* self.mayEdit();
-      if (assets(self.doc).has(path))
+      if (assetAt(self.doc, path) != null)
         return yield* fail(
           "binary",
           `${path} is a file kept whole (not text): replace it with write's content_base64, or rm it first to make it a text file.`
@@ -334,14 +345,14 @@ export class Workspace {
   private merge(path: string, content: string): Effect.Effect<EditResult, WorkspaceError> {
     const self = this;
     return Effect.gen(function* () {
-      let t = files(self.doc).get(path);
+      let t = textAt(self.doc, path);
       if (!t) {
-        self.see(path, content);
         self.room.as(self.p, () => {
           t = new Y.Text();
           t.insert(0, content);
-          files(self.doc).set(path, t);
+          putText(self.doc, path, t);
         });
+        self.see(path, content);
         self.cursor(path, Y.createRelativePositionFromTypeIndex(t!, content.length, -1), null);
         return { path, at: content.length, summary: withFaults(`Created ${path}.`, path, "", t!) };
       }

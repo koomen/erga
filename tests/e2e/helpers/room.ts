@@ -6,7 +6,7 @@
 // replica waits for it (until).
 
 import * as Y from "yjs";
-import { files, introduce, roomInfo, stamp } from "../../../document/model/content";
+import { introduce, roomInfo, stamp, textAt } from "../../../document/model/content";
 import { colorFor, type Author } from "../../../shared/author";
 import {
   applyAwarenessUpdate,
@@ -204,7 +204,7 @@ export class Replica {
   }
 
   text(path = this.path): Y.Text | undefined {
-    return files(this.ydoc).get(path);
+    return textAt(this.ydoc, path);
   }
   str(path = this.path): string {
     return this.text(path)?.toString() ?? "";

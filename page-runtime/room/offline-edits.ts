@@ -1,7 +1,7 @@
 // Take an insertion out of the outgoing update only when the room has removed its place. Never guess by
 // searching for the words. The room's clocks say which characters it already knows, even in repeated lines.
 import * as Y from "yjs";
-import { files } from "../../document/model/content";
+import { pathsById, textsById } from "../../document/model/content";
 import { changesBetween } from "../../document/model/merge";
 
 export type Draft = (path: string, source: string) => void;
@@ -15,7 +15,9 @@ export function separateDrafts(
   keep: Draft
 ) {
   if (!gone.clients.size) return;
-  for (const [path, t] of files(doc)) {
+  for (const [id, t] of textsById(doc)) {
+    // (For the person, the file's path: its id's, from before files had ids, where the replica has none.)
+    const path = pathsById(doc).get(id) ?? id;
     const spans: { from: number; to: number }[] = [];
     let pos = 0;
     for (let item = t._start; item; item = item.right) {

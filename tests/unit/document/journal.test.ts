@@ -15,7 +15,7 @@ import { Room } from "../../../document/room/room";
 import { FileStore, StateStore } from "../../../document/store/storage";
 import { fileStoreOf, Journal, KEYS, PART, stateStoreOf, type Storage } from "../../../document/store/storage";
 import { MemoryStorage } from "../../helpers/memory-store";
-import { files, introduce } from "../../../document/model/content";
+import { introduce, textAt } from "../../../document/model/content";
 import { joinLocal } from "../../helpers/join-local";
 import { sleep } from "../../../shared/time";
 import { until } from "../../helpers/until";
@@ -84,7 +84,7 @@ async function open(storage: Storage, opts: { journal?: Journal; writeDelay?: nu
     room,
     doc,
     edits: () => edits,
-    text: (p = "index.html") => files(doc).get(p)!,
+    text: (p = "index.html") => textAt(doc, p)!,
     /** Whether the journal holds every edit made here: the room's writer wrote them (`writeDelay` after an edit). */
     written: async () => {
       const kept = new Y.Doc();
@@ -119,7 +119,7 @@ test("a room opens again as it was: its snapshot and log in one read of storage,
     a.text().insert(3, `${i} `);
     await sleep(i % 5 == 0 ? 12 : 0);
   }
-  files(a.doc).get("notes.md")!.insert(7, ", more");
+  textAt(a.doc, "notes.md")!.insert(7, ", more");
   await tick();
   const before = Y.encodeStateVector(a.room.doc),
     want = a.room.text("index.html");
@@ -226,9 +226,7 @@ test("a state bigger than a stored value is cut into parts, each under the limit
   for (const k of parts) expect((s.data.get(k) as Uint8Array).length).toBeLessThanOrEqual(PART);
   // A huge edit is one log entry in parts too.
   const b = await open(s);
-  files(b.doc)
-    .get("big.html")!
-    .insert(0, "y".repeat(PART + 10));
+  textAt(b.doc, "big.html")!.insert(0, "y".repeat(PART + 10));
   const entries = () => roomKeys(s).filter((k) => k.startsWith("room/u/") && k.endsWith("-0002"));
   await until(() => entries().length > 0);
   const entry = entries();

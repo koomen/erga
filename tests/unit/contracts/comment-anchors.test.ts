@@ -1,9 +1,9 @@
 // A comment's anchor (contracts/page/anchors.ts) through the edits a document gets: typing, an agent's write (merged
 // word by word, as document/room/workspace.ts does), a delete, an undo (Yjs's own, and the editor's, which puts the
-// text back as new characters), and a rename (new characters at another path).
+// text back as new characters), and a file made again at another path (new characters there).
 import { expect, test } from "bun:test";
 import * as Y from "yjs";
-import { applyChanges, files } from "../../../document/model/content";
+import { applyChanges, dropFile, putText, textAt } from "../../../document/model/content";
 import { changesBetween } from "../../../document/model/merge";
 import { anchorFromJSON, anchorOf, anchorToJSON, resolveAnchor, type Anchor } from "../../../contracts/page/anchors";
 
@@ -16,7 +16,7 @@ function setup(text = TEXT) {
   const t = new Y.Text();
   doc.transact(() => {
     t.insert(0, text);
-    files(doc).set("index.html", t);
+    putText(doc, "index.html", t);
   });
   const at = text.indexOf(QUOTE);
   return { doc, t, anchor: anchorOf(t, at, at + QUOTE.length)! };
@@ -130,7 +130,7 @@ test("Y.UndoManager's undo: its link to the text it put back stays in its own re
   // The server's replica, which never undid.
   const server = new Y.Doc();
   Y.applyUpdate(server, Y.encodeStateAsUpdate(doc));
-  const st = files(server).get("index.html")!;
+  const st = textAt(server, "index.html")!;
   expect(Y.createAbsolutePositionFromRelativePosition(Y.decodeRelativePosition(anchor.start), server, true)!.index).toBe(
     Y.createAbsolutePositionFromRelativePosition(Y.decodeRelativePosition(anchor.end), server, true)!.index
   );
@@ -139,14 +139,14 @@ test("Y.UndoManager's undo: its link to the text it put back stays in its own re
   expect(shown(t, anchor)).toEqual({ text: QUOTE, renewed: true });
 });
 
-test("a rename loses the positions: the quote finds the text at its new path", () => {
+test("a file made again at another path loses the positions: the quote finds the text there", () => {
   const { doc, t, anchor } = setup("<p>Lisbon is far.</p><p>We go to Lisbon in May.</p><p>Lisbon in May is warm.</p>");
-  // As the room moves a file (document/room/room.ts, move): its text at the new path, the old one removed.
+  // As a rename done in a linked folder reaches the room (a delete and a new file): the text at the new path, the old one removed.
   const moved = new Y.Text();
   doc.transact(() => {
     moved.insert(0, t.toString());
-    files(doc).set("trip.html", moved);
-    files(doc).delete("index.html");
+    putText(doc, "trip.html", moved);
+    dropFile(doc, "index.html");
   });
   const r = resolveAnchor(moved, anchor);
   expect(r).toMatchObject({ kind: "found", from: moved.toString().indexOf(QUOTE) });
@@ -157,7 +157,7 @@ test("lost positions and no quote in the text give deleted", () => {
   const { anchor } = setup();
   const other = new Y.Doc();
   const t = new Y.Text();
-  files(other).set("index.html", t);
+  putText(other, "index.html", t);
   t.insert(0, "<p>A new room, other text.</p>");
   expect(shown(t, anchor)).toBe("deleted");
 });

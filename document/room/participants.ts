@@ -46,7 +46,7 @@ import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate, type AwarenessC
 import { MERGE_FELL_BACK, PING, PONG } from "../../contracts/room/socket.ts";
 import { later, stop } from "../life/later.ts";
 import { mayComment, type Asker, type Person, type Role } from "../model/access.ts";
-import { files } from "../model/content.ts";
+import { pathsById, textAt, textsById } from "../model/content.ts";
 import { colorFor, sameAuthor, type Author } from "../../shared/author.ts";
 import type { StoreError } from "../store/storage.ts";
 import { Ends } from "./ends.ts";
@@ -748,7 +748,7 @@ export class Participants<S extends TabSocket = TabSocket> {
     e.undo?.stopCapturing();
     this.told(e);
     if (e.turn && e.turn.id == e.work.turn) e.turn.files.add(path);
-    const t = files(this.room.doc).get(path);
+    const t = textAt(this.room.doc, path);
     if (t)
       this.present(e, { cursor: { path, anchor: Y.relativePositionToJSON(Y.createRelativePositionFromTypeIndex(t, at)), head: null } });
   }
@@ -809,7 +809,11 @@ export class Participants<S extends TabSocket = TabSocket> {
   private history(e: Entry): Y.UndoManager {
     if (e.undo) return e.undo;
     // One step for each call: its changes merge until the call ends (edited, stopCapturing).
-    const undo = (e.undo = new Y.UndoManager(files(this.room.doc), { trackedOrigins: new Set([e]), captureTimeout: Infinity }));
+    // (A file that the participant made: its text and its path, so that Undo takes back both.)
+    const undo = (e.undo = new Y.UndoManager([textsById(this.room.doc), pathsById(this.room.doc)], {
+      trackedOrigins: new Set([e]),
+      captureTimeout: Infinity,
+    }));
     undo.on("stack-item-added", ({ stackItem }) => void stackItem.meta.set(STEP, ++this.seq));
     return undo;
   }

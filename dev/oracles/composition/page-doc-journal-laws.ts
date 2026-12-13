@@ -11,9 +11,9 @@ import { DOC_HEADERS } from "../../../contracts/http/document.ts";
 import { anchorFromJSON, resolveAnchor } from "../../../contracts/page/anchors.ts";
 import { applyChanges as applyPageChanges, planPageOps, type PageOp } from "../../../contracts/page/ops.ts";
 import { Decoder, Encoder, MSG_SYNC, readSyncMessage, writeSyncStep1, writeUpdate } from "../../../contracts/room/yjs.ts";
-import { CommentTables, placeQuote } from "../../../document/api/comments.ts";
+import { CommentTables, fileNames, placeQuote } from "../../../document/api/comments.ts";
 import { DocumentHost } from "../../../document/api/host.ts";
-import { applyChanges as applyYjsChanges, files as yFiles } from "../../../document/model/content.ts";
+import { applyChanges as applyYjsChanges, textAt } from "../../../document/model/content.ts";
 import { changesBetween, rebase } from "../../../document/model/merge.ts";
 import { pageCandidates, resolvePage } from "../../../document/model/pages.ts";
 import type { Connection, Participant } from "../../../document/room/room.ts";
@@ -329,11 +329,11 @@ const realTarget: OracleTarget<History> = {
           const beforeRoom = opened.room.text("index.html") ?? "";
 
           // 1) Tab 1 edits inside #title via real Yjs sync while server prepares a PageOp / push() edit concurrently.
-          const titleBefore = yFiles(tabs.tab1.doc).get("index.html")?.toString() ?? "";
+          const titleBefore = textAt(tabs.tab1.doc, "index.html")?.toString() ?? "";
           const titleIdx = titleBefore.indexOf("</h1>");
           if (titleIdx > 0) {
             tabTransact(tabs.tab1, () => {
-              yFiles(tabs.tab1.doc).get("index.html")?.insert(titleIdx, ` ${s.tab1Word}`);
+              textAt(tabs.tab1.doc, "index.html")?.insert(titleIdx, ` ${s.tab1Word}`);
             });
           }
 
@@ -364,7 +364,7 @@ const realTarget: OracleTarget<History> = {
               const target = applyPageChanges(current, planned.changes);
               const cs = changesBetween(current, target);
               opened.room.doc.transact(() => {
-                const yt = yFiles(opened.room.doc).get("index.html");
+                const yt = textAt(opened.room.doc, "index.html");
                 if (yt) applyYjsChanges(yt, cs);
               }, "server-ops");
               observe("reach", `page-op-${s.serverOp}`);
@@ -372,8 +372,8 @@ const realTarget: OracleTarget<History> = {
           }
 
           const finalRoom = opened.room.text("index.html") ?? "";
-          const tab1Final = yFiles(tabs.tab1.doc).get("index.html")?.toString() ?? "";
-          const tab2Final = yFiles(tabs.tab2.doc).get("index.html")?.toString() ?? "";
+          const tab1Final = textAt(tabs.tab1.doc, "index.html")?.toString() ?? "";
+          const tab2Final = textAt(tabs.tab2.doc, "index.html")?.toString() ?? "";
           const converged = finalRoom == tab1Final && finalRoom == tab2Final;
           const wellFormed = isWellFormedHtml(finalRoom);
           if (converged && wellFormed) observe("reach", "concurrent-edits-converged-valid-html");
@@ -385,14 +385,14 @@ const realTarget: OracleTarget<History> = {
           });
         } else if (s.op == "comment_lifecycle") {
           const opened = await host.self.openRoom();
-          const yText = opened ? (yFiles(opened.room.doc).get("index.html") ?? null) : null;
+          const yText = opened ? (textAt(opened.room.doc, "index.html") ?? null) : null;
           if (s.action == "add_quoted") {
             const placed = placeQuote(
               { op: "add", by: OWNER, page: "index.html", anchor: null, quote: QUOTE_TARGET, text: "Check flights!" },
               yText
             );
             if (!("ok" in placed)) {
-              const res = commentTables.run(placed);
+              const res = commentTables.run(placed, fileNames(opened?.room.doc ?? null));
               if (res.ok && "thread" in res && res.thread) {
                 quotedThreadId = res.thread.id;
                 observe("reach", "quoted-comment-added");
@@ -412,7 +412,7 @@ const realTarget: OracleTarget<History> = {
               const idx = cur.indexOf(QUOTE_TARGET);
               if (idx >= 0) {
                 tabTransact(tabs.tab1, () => {
-                  yFiles(tabs.tab1.doc).get("index.html")?.delete(idx, QUOTE_TARGET.length);
+                  textAt(tabs.tab1.doc, "index.html")?.delete(idx, QUOTE_TARGET.length);
                 });
                 quoteDeleted = true;
                 observe("reach", "quoted-text-deleted");
@@ -421,7 +421,7 @@ const realTarget: OracleTarget<History> = {
             observe(`step:${i}`, { op: s.op, action: s.action, quoteDeleted });
           } else {
             // check_anchors
-            const listed = commentTables.run({ op: "list" });
+            const listed = commentTables.run({ op: "list" }, fileNames(opened?.room.doc ?? null));
             const thread = listed.ok && "threads" in listed ? listed.threads.find((t) => t.id == quotedThreadId) : null;
             if (!thread || !thread.anchor || !yText) {
               observe(`step:${i}`, { op: s.op, action: s.action, hasThread: false });

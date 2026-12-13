@@ -9,6 +9,7 @@ import { DOC_HEADERS, type Hello } from "../../../contracts/http/document.ts";
 import { decodeStart } from "../../../contracts/room/socket.ts";
 import { DocumentHost } from "../../../document/api/host.ts";
 import { failed, makeHttp, relativeUrl, type HostOptions } from "../../../document/api/http.ts";
+import { hasFile } from "../../../document/model/content.ts";
 import { NameError, type Naming } from "../../../document/model/names.ts";
 import { Participants, type TabSocket } from "../../../document/room/participants.ts";
 import { digest, Room } from "../../../document/room/room.ts";
@@ -849,7 +850,7 @@ export async function checkHttpRoutesDeep(): Promise<void> {
   assertEq(decBo.hello.info.canEdit, false, "start viewer info.canEdit false");
   const yCheck = new Y.Doc();
   Y.applyUpdate(yCheck, decBo.state);
-  assertTrue(yCheck.getMap("files").has("index.html"), "start state contains room doc");
+  assertTrue(hasFile(yCheck, "index.html"), "start state contains room doc");
 
   // 5. PUT /api/stored/*: weak ETag W/"...", bad.js syntax problems (<= 5), clean HTML no problems, .txt no problems, 412 with ETag, 415 without ETag, 400 Bad path, 403 viewer text
   const badStored = await handleFast(host.handle(new Request("https://example.com/api/stored/..%2Fx", { headers: adaHdrs })));

@@ -19,7 +19,7 @@ import {
   roomMessage,
   writeUpdate,
 } from "../../../contracts/room/yjs.ts";
-import { files, roomInfo } from "../../../document/model/content.ts";
+import { roomInfo, putText, textAt } from "../../../document/model/content.ts";
 import type { Author } from "../../../shared/author.ts";
 import { sourceDigest } from "../../../shared/page-html.ts";
 // (Loaded here, ahead of the page: frame.ts imports the text editor's half as the page starts, and waits for it.)
@@ -46,7 +46,7 @@ export function makeServerDoc(epoch: string, pageFiles: Record<string, string>):
     for (const [k, v] of Object.entries(pageFiles)) {
       const t = new Y.Text();
       t.insert(0, v);
-      files(doc).set(k, t);
+      putText(doc, k, t);
     }
   });
   return doc;
@@ -89,7 +89,7 @@ export class FakePort {
   }
 }
 
-export const textOf = (room: Y.Doc, path = PAGE) => files(room).get(path)!.toString();
+export const textOf = (room: Y.Doc, path = PAGE) => textAt(room, path)!.toString();
 
 /** The room's answer on the port: its start, then the first sync. */
 export function answer(port: FakePort, room: Y.Doc, epoch: string) {

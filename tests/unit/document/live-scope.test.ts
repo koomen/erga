@@ -12,7 +12,7 @@ import {
   usedChangedPaths,
 } from "../../../shared/browser/live-scope";
 import { DocumentView } from "../../../document/api/view";
-import { files as texts } from "../../../document/model/content";
+import { putText } from "../../../document/model/content";
 import { MemoryStorage } from "../../helpers/memory-store";
 
 test("isPageDoc, isStaticResourceInitiator, and normalizePagePath classify files and initiators", () => {
@@ -118,8 +118,8 @@ test("DocumentView keeps paths & incremental digests while current() is awaiting
   a.insert(0, "<h1>A</h1>");
   const b = new Y.Text();
   b.insert(0, "<h1>B</h1>");
-  texts(doc).set("index.html", a);
-  texts(doc).set("b.html", b);
+  putText(doc, "index.html", a);
+  putText(doc, "b.html", b);
 
   let releaseInfo: (() => void) | null = null;
   let blockOnce = true;

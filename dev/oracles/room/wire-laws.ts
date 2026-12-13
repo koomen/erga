@@ -24,7 +24,7 @@ import {
   writeVector,
 } from "../../../contracts/room/yjs.ts";
 import { docFile, DocumentView, MIME, mimeOf, typeOf } from "../../../document/api/view.ts";
-import { assets, files } from "../../../document/model/content.ts";
+import { putAsset, putText } from "../../../document/model/content.ts";
 import { aligned, type Change } from "../../../document/room/minimal.ts";
 import { MemoryStorage } from "../../../tests/helpers/memory-store.ts";
 import { defineOracle, differs, pass, violation, type OracleTarget } from "../index.ts";
@@ -539,9 +539,9 @@ const realViewTarget: OracleTarget<ViewPlan> = {
     const ydoc = new Y.Doc();
     const t = new Y.Text();
     t.insert(0, "<!doctype html><head><title>T1</title></head><body>hi</body>");
-    files(ydoc).set("index.html", t);
-    files(ydoc).set("plain.html", new Y.Text("<p>no head</p>"));
-    assets(ydoc).set("pic.png", "asset-digest-1");
+    putText(ydoc, "index.html", t);
+    putText(ydoc, "plain.html", new Y.Text("<p>no head</p>"));
+    putAsset(ydoc, "pic.png", "asset-digest-1");
     let open = false;
     let docNull = false;
     let quietNotices = 0;
@@ -657,7 +657,7 @@ const realViewTarget: OracleTarget<ViewPlan> = {
     }
     // >200 files omits digests in currentGreet.
     const manyDoc = new Y.Doc();
-    for (let i = 0; i < 205; i++) files(manyDoc).set(`f${i}.txt`, new Y.Text("x"));
+    for (let i = 0; i < 205; i++) putText(manyDoc, `f${i}.txt`, new Y.Text("x"));
     const viewMany = new DocumentView({
       storage: new MemoryStorage(),
       isOpen: () => true,

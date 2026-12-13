@@ -4,7 +4,7 @@
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { Schema } from "effect";
 import * as Y from "yjs";
-import { applyChanges as applyYjs, deltaToChanges, files as yFiles } from "../../../document/model/content.ts";
+import { applyChanges as applyYjs, deltaToChanges, putText } from "../../../document/model/content.ts";
 import { rebaseWithDrops } from "../../../document/model/merge.ts";
 import { differ } from "../../../page-runtime/room/check.ts";
 import { elOf, posFromDOM, shows } from "../../../page-runtime/room/core.ts";
@@ -125,7 +125,7 @@ export function driveEditorFileSync(plan: SyncHistory, observe: (cp: string, val
   const yDoc = new Y.Doc();
   const yText = new Y.Text();
   yText.insert(0, INITIAL_HTML);
-  yFiles(yDoc).set("index.html", yText);
+  putText(yDoc, "index.html", yText);
   const LOCAL = { tab: true };
   const REMOTE = { external: true };
 

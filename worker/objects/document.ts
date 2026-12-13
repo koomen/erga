@@ -299,7 +299,8 @@ export class DocumentObject extends DurableObject<Env> {
     // An agent's add names its text by a quote: the page's text in the room gives it positions.
     const placed = call.op == "add" && call.quote != null ? placeQuote(call, await this.document.roomText(call.page)) : call;
     if ("ok" in placed) return placed;
-    const answer = this.commentTables.run(placed);
+    // (Which file each page is, from the room: a thread is its file's, wherever that is now.)
+    const answer = this.commentTables.run(placed, await this.document.fileNames());
     if (answer.ok && placed.op != "list") this.tabs.commentsChanged();
     return answer;
   }

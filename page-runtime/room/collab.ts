@@ -20,6 +20,11 @@
 // on awareness: who is here, where their caret is (as Yjs relative
 // positions, so it stays put while the text around it changes), when each
 // tab was last used, and whether an agent is busy.
+//
+// The replica is on a file, not on a path (document/model/content.ts: a file is its id): it finds the file at the
+// page's path as it joins, and stays on it when someone renames or moves it, so what the person types until the
+// window around the page has followed the move (client/shell/room.ts) goes into the same file. What it keeps for a
+// room that loses its history (`base`, adopt) is by the file's id too.
 
 import * as Y from "yjs";
 import {
@@ -44,15 +49,20 @@ import type { ChangeSet } from "@codemirror/state";
 import type { Hello } from "../../contracts/http/document";
 import {
   applyChanges,
-  assets,
+  assetsById,
   authorOf,
   deltaToChanges,
-  files,
   hasSeen,
+  idAt,
   introduce,
+  pathOf,
+  pathsById,
+  pathsTouched,
   roomInfo,
   stamp,
   stateVector,
+  textAt,
+  textsById,
 } from "../../document/model/content";
 import type { Author } from "../../shared/author";
 import { changesBetween, rebaseOnce } from "../../document/model/merge";
@@ -145,7 +155,14 @@ export class Collab {
   /** The origin of this tab's own transactions, which the observer skips. */
   private readonly local = { tab: true };
   private me: Author | null = null;
-  private path = "";
+  /** The path it joined at, and the file it found there: `path` says where that file is now. */
+  private joined = "";
+  private file: string | null = null;
+  /** Its path when it last looked (`bind`): the one a move of its file leaves. */
+  private at = "";
+  get path(): string {
+    return (this.file != null && pathOf(this.doc, this.file)) || this.joined;
+  }
   private ws: WebSocket | null = null;
   /** The socket's phase (shared/socket-phase.ts), and the timer of its backoff: cleared each time the phase leaves backoff. */
   private phase: SocketPhase = { at: "connecting", tries: 0 };
@@ -197,15 +214,11 @@ export class Collab {
     this.base = opts.keep ? new Y.Doc() : null;
     if (this.base) {
       this.baseLater = afterPause(() => this.keepBase());
-      files(this.base).observeDeep((events) => {
-        for (const e of events) {
-          if (e.target === files(this.base!)) {
-            for (const k of (e as Y.YMapEvent<Y.Text>).keysChanged) this.baseDirty.add(k);
-          } else if (e.target instanceof Y.Text) {
-            const item = e.target._item;
-            if (item?.parentSub) this.baseDirty.add(item.parentSub);
-          }
-        }
+      // (By the path that the files have it at: a room that lost its history starts from its files, by their paths.
+      // Its maps are made before its first update: a transaction names the maps that were there when it ran.)
+      for (const map of [textsById, pathsById]) map(this.base);
+      this.base.on("afterTransaction", (tr: Y.Transaction) => {
+        for (const path of pathsTouched(this.base!, tr, false)) this.baseDirty.add(path);
       });
     }
     this.hello.catch(() => {});
@@ -246,10 +259,9 @@ export class Collab {
       },
       { signal }
     );
-    files(this.doc).observeDeep((events) => this.filesChanged(events));
-    assets(this.doc).observe((e) => {
-      if (this.live) opts.onFiles([...e.keysChanged]);
-    });
+    // (The maps, before the first update: a transaction names the maps that were there when it ran.)
+    for (const map of [textsById, assetsById, pathsById]) map(this.doc);
+    this.doc.on("afterTransaction", (tr: Y.Transaction) => this.filesChanged(tr));
     // The page's socket, if it opened one (and it's not closed); else one of its own.
     this.connect(opts.early);
     void this.start(opts.start ?? Promise.resolve(null));
@@ -340,10 +352,13 @@ export class Collab {
     this.doc.transact(() => {
       let inserted = false,
         deleted = false;
-      for (const [path, text] of files(was)) {
+      for (const [id, text] of textsById(was)) {
+        // The new history has other ids: the file is the one at the path it had, and its base is what the files
+        // held at that path. (A replica kept before files had ids has no paths: a file's id was its path.)
+        const path = pathsById(was).get(id) ?? id;
         const base = bases[path],
           ours = text.toString(),
-          t = files(this.doc).get(path);
+          t = textAt(this.doc, path);
         if (base == null || ours == base) continue;
         let safe = ours;
         if (this.opts.onDraft) {
@@ -381,13 +396,12 @@ export class Collab {
   /** Changed files' base texts go beside the kept replica, once it has any: unchanged files stay as kept. */
   private keepBase(): void {
     if (!this.keeping || !this.baseDirty.size) return;
-    const f = files(this.base!);
     const prev = this.keptBaseHashes;
     this.keptBaseHashes = null;
     const patch: Record<string, string | null> = {};
     let any = false;
     for (const p of this.baseDirty) {
-      const text = f.get(p)?.toString() ?? null;
+      const text = textAt(this.base!, p)?.toString() ?? null;
       if (prev && text != null && prev[p] === textHash(text)) continue;
       patch[p] = text;
       any = true;
@@ -442,9 +456,14 @@ export class Collab {
     return statusOf(this.phase);
   }
 
-  /** The page this replica edits ("" before it joins). */
+  /** The page this replica edits ("" before it joins): where its file is now. */
   get pagePath(): string {
     return this.path;
+  }
+
+  /** The room's text of that page (what a comment's anchor is in); null while the room has none. */
+  get pageText(): Y.Text | null {
+    return this.text;
   }
 
   /**
@@ -453,7 +472,7 @@ export class Collab {
    */
   join(me: Author, path: string, presence: Record<string, unknown> | null = {}): void {
     this.me = me;
-    this.path = path;
+    this.joined = path;
     if (presence) this.present(presence);
   }
 
@@ -742,15 +761,21 @@ export class Collab {
    * room has no such page (then nothing changes). This tab's caret leaves the page it was on.
    */
   setPath(path: string): string | null {
-    if (!files(this.doc).get(path)) return null;
+    if (!textAt(this.doc, path)) return null;
     this.setCursor(null, null);
-    this.path = path;
+    this.joined = path;
+    this.file = null;
     this.bind();
     return this.text!.toString();
   }
 
+  /** The file it is on: the one it found, while the room has it; else the one at the path it joined at. */
   private bind(): void {
-    const t = files(this.doc).get(this.path) ?? null;
+    const held = this.file != null && pathOf(this.doc, this.file) != null ? textsById(this.doc).get(this.file) : undefined;
+    const id = held ? this.file : (idAt(this.doc, this.joined) ?? null);
+    const t = held ?? (id != null ? textsById(this.doc).get(id) : undefined) ?? null;
+    this.file = t ? id : null;
+    this.at = this.path;
     if (t == this.text) return;
     this.text?.unobserve(this.observer);
     this.text = t;
@@ -772,27 +797,25 @@ export class Collab {
   /** The page's text as it was when its Y.Text went: what the editor holds until a new one comes. */
   private lastText = "";
 
-  private filesChanged(events: Y.YEvent<any>[]): void {
+  /**
+   * A change of the tree, or of another file's content. The page's own file, moved, stays the page's: nothing to do but
+   * to say where its caret is now. The page itself went, or came again (deleted and made again on disk: in one
+   * transaction, or one each): the editor holds the text it had until then (`rebind`). Each other file that changed,
+   * came, went or moved (the path it left too) is one that changed, for the page that shows it (a stylesheet, an image).
+   */
+  private filesChanged(tr: Y.Transaction): void {
     if (!this.live) return;
-    const others = new Set<string>();
-    for (const e of events) {
-      if (e.target === files(this.doc)) {
-        for (const k of (e as Y.YMapEvent<Y.Text>).keysChanged) {
-          if (k != this.path) {
-            others.add(k);
-            continue;
-          }
-          // The page itself went, or came again (deleted and made again on disk: in one transaction, or one each). The
-          // editor holds the text it had until then.
-          if (this.text) this.lastText = textBefore(this.text);
-          this.bind();
-          if (this.text) this.opts.onRemote(changesBetween(this.lastText, this.text.toString()), authorOf(this.doc, e.transaction));
-        }
-      } else if (e.target instanceof Y.Text && e.target !== this.text) {
-        const item = e.target._item;
-        if (item?.parentSub) others.add(item.parentSub);
-      }
+    const others = pathsTouched(this.doc, tr);
+    const was = this.at;
+    if (tr.changed.has(textsById(this.doc) as Y.AbstractType<any>) || tr.changed.has(pathsById(this.doc) as Y.AbstractType<any>)) {
+      const text = this.text;
+      if (text) this.lastText = text._item?.deleted ? textBefore(text) : text.toString();
+      this.bind();
+      if (this.text && this.text != text) this.opts.onRemote(changesBetween(this.lastText, this.text.toString()), authorOf(this.doc, tr));
+      const cursor = this.awareness.getLocalState()?.cursor as { path: string } | null | undefined;
+      if (cursor && cursor.path != this.path) this.awareness.setLocalStateField("cursor", { ...cursor, path: this.path });
     }
+    for (const own of [was, this.path]) others.delete(own);
     if (others.size) this.opts.onFiles([...others]);
   }
 

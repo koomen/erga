@@ -14,7 +14,7 @@ import { writePinnedOrigin } from "../../../bridge/core/updater.ts";
 import { DriverEvents, type AgentDriver, type AgentHandle, type OpenSessionOptions } from "../../../bridge/drivers/stdio.ts";
 import { encodeStart } from "../../../contracts/room/socket.ts";
 import { Decoder, Encoder, readSyncMessage, writeSyncStep1, writeUpdate } from "../../../contracts/room/yjs.ts";
-import { files as yFiles, roomInfo } from "../../../document/model/content.ts";
+import { putText, roomInfo, textAt } from "../../../document/model/content.ts";
 import { MCP_GUIDE_TTL_MS } from "../../../server/api.ts";
 import { pageUsesTextEditor, resolvePageKind } from "../../../shared/page-editor.ts";
 import { mcp, mint, person, server } from "../../helpers/app.ts";
@@ -355,7 +355,7 @@ test("bridge ACP delivers first-turn-only notes (and re-delivers on reset for no
     const d = new Y.Doc();
     d.transact(() => {
       roomInfo(d).set("epoch", "ep-1");
-      yFiles(d).set("index.html", new Y.Text(html));
+      putText(d, "index.html", new Y.Text(html));
     });
     d.on("update", (u: Uint8Array, origin: unknown) => {
       const e = new Encoder();
@@ -518,7 +518,7 @@ test("bridge ACP delivers first-turn-only notes (and re-delivers on reset for no
     // 3. Rewriting a mounted Slides doc into a custom opt-out game updates disk guides automatically.
     const slidesYDoc = docs.get("doc-slides")!.ydoc;
     slidesYDoc.transact(() => {
-      const t = yFiles(slidesYDoc).get("index.html")!;
+      const t = textAt(slidesYDoc, "index.html")!;
       t.delete(0, t.length);
       t.insert(0, "<!doctype html><canvas></canvas><script>window.ergaEditor?.register()</script>");
     });

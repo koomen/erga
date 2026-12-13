@@ -7,7 +7,7 @@
 import * as Y from "yjs";
 import { anchorOf, anchorToJSON } from "../../../contracts/page/anchors.ts";
 import { Awareness } from "../../../contracts/room/yjs.ts";
-import { authors, files, introduce } from "../../../document/model/content.ts";
+import { authors, introduce, textAt } from "../../../document/model/content.ts";
 import type { Author } from "../../../shared/author.ts";
 import { isMac } from "../../../shared/browser/app-keys.ts";
 import { pageOf, sourceDigest } from "../../../shared/page-html.ts";
@@ -150,7 +150,7 @@ async function play(mode: MoreMode, timers: Timers): Promise<Record<string, unkn
       const write = async (by: Author, where: number, text: string) => {
         remote(port, room, () => {
           introduce(room, by);
-          files(room).get(PAGE)!.insert(where, text);
+          textAt(room, PAGE)!.insert(where, text);
         });
         await flushMicrotasks(20);
       };
@@ -247,7 +247,7 @@ async function play(mode: MoreMode, timers: Timers): Promise<Record<string, unkn
       await s.word({});
       h().flushRafs();
       const from = at("Hello", textOf(room));
-      const anchor = anchorToJSON(anchorOf(files(room).get(PAGE)!, from, from + 5)!);
+      const anchor = anchorToJSON(anchorOf(textAt(room, PAGE)!, from, from + 5)!);
       const thread = (id: string, by: string, anchor: unknown) => ({
         id,
         quote: "Hello",
@@ -267,11 +267,7 @@ async function play(mode: MoreMode, timers: Timers): Promise<Record<string, unkn
         h()
           .html.children.filter((c) => c.localName === "erga-note")
           .map((n) => n.shadowRoot?.querySelector(".note")?.textContent);
-      remote(port, room, () =>
-        files(room)
-          .get(PAGE)!
-          .delete(at("TitleX", textOf(room)), 6)
-      );
+      remote(port, room, () => textAt(room, PAGE)!.delete(at("TitleX", textOf(room)), 6));
       await flushMicrotasks(20);
       const said: unknown[] = [h().frame()!.page!.undo(), notes()];
       await s.elapse(5000);
@@ -315,7 +311,7 @@ async function play(mode: MoreMode, timers: Timers): Promise<Record<string, unkn
       // An edit reached the room as the page loaded: the page was made from the text before it. The shell has the
       // page as it served it: the editor takes that, and the room's text in place, where the reader is, with no reload.
       const room = makeServerDoc("ep-m6", { [PAGE]: TEXT_HTML });
-      room.transact(() => files(room).get(PAGE)!.insert(TEXT_HTML.indexOf("Hello"), "Oh, "));
+      room.transact(() => textAt(room, PAGE)!.insert(TEXT_HTML.indexOf("Hello"), "Oh, "));
       const newer = textOf(room);
       /** The page as the pages origin served it: Erga's head first in its <head>, and the text it was made from. */
       const served = (text: string) =>
@@ -481,7 +477,7 @@ async function play(mode: MoreMode, timers: Timers): Promise<Record<string, unkn
     h().fireWin("resize");
     follows.push(bar());
     move(25);
-    remote(port, room, () => files(room).get("notes/style.css")!.insert(0, "/*v2*/"));
+    remote(port, room, () => textAt(room, "notes/style.css")!.insert(0, "/*v2*/"));
     await flushMicrotasks(20);
     follows.push(bar());
     move(0);

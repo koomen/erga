@@ -5,7 +5,7 @@ import * as Effect from "effect/Effect";
 import { Arbitrary, Schema } from "effect";
 import * as Y from "yjs";
 import { NoSuchOperation, runOperation, runTreeOp } from "../../../document/api/operations.ts";
-import { files as yFiles } from "../../../document/model/content.ts";
+import { putText, textAt } from "../../../document/model/content.ts";
 import { TreeError } from "../../../document/model/pages.ts";
 import type { Participant, Room } from "../../../document/room/room.ts";
 import { StoreError } from "../../../document/store/storage.ts";
@@ -62,8 +62,8 @@ const realOpsTarget: OracleTarget<OpsScenario> = {
       case "read-glob-and-truncation": {
         const { doc, reach } = makeReach();
         doc.transact(() => {
-          yFiles(doc).set("big1.txt", new Y.Text("x".repeat(30_000)));
-          yFiles(doc).set("big2.txt", new Y.Text("y".repeat(30_000)));
+          putText(doc, "big1.txt", new Y.Text("x".repeat(30_000)));
+          putText(doc, "big2.txt", new Y.Text("y".repeat(30_000)));
         });
         const r = txt(await runOperation(reach, "read", { path: "./*.html" }));
         const trunc = txt(await runOperation(reach, "read", { path: "big*.txt" }));
@@ -126,7 +126,7 @@ const realOpsTarget: OracleTarget<OpsScenario> = {
           await runOperation(reach, "edit", { path: "index.html", edits: [{ oldText: "Alpha beta", newText: "Gamma delta" }] })
         );
         doc.transact(() => {
-          const t = yFiles(doc).get("index.html")!;
+          const t = textAt(doc, "index.html")!;
           t.delete(0, t.length);
           t.insert(0, "<p>Restored elsewhere</p>");
         });
@@ -142,7 +142,7 @@ const realOpsTarget: OracleTarget<OpsScenario> = {
         const { doc: d2, reach: r2 } = makeReach({ pending: false });
         await runOperation(r2, "read", { path: "index.html" });
         d2.transact(() => {
-          const t = yFiles(d2).get("index.html")!;
+          const t = textAt(d2, "index.html")!;
           t.delete(0, t.length);
           t.insert(0, "<p>Other</p>");
         });
@@ -165,8 +165,8 @@ const realOpsTarget: OracleTarget<OpsScenario> = {
       }
       case "edit-glob-mixed-selector-empty-and-nomatch": {
         const { doc, reach } = makeReach();
-        const beforeIndex = yFiles(doc).get("index.html")!.toString();
-        const beforeNotes = yFiles(doc).get("sub/notes.html")!.toString();
+        const beforeIndex = textAt(doc, "index.html")!.toString();
+        const beforeNotes = textAt(doc, "sub/notes.html")!.toString();
         const mixedErr = await runOperation(reach, "edit", {
           path: "**/*.html",
           edits: [
@@ -175,16 +175,16 @@ const realOpsTarget: OracleTarget<OpsScenario> = {
           ],
         }).catch((e) => String(e));
         const untouched =
-          yFiles(doc).get("index.html")!.toString() === beforeIndex && yFiles(doc).get("sub/notes.html")!.toString() === beforeNotes;
+          textAt(doc, "index.html")!.toString() === beforeIndex && textAt(doc, "sub/notes.html")!.toString() === beforeNotes;
         const emptyErr = await runOperation(reach, "edit", { path: "**/*.html", edits: [] }).catch((e) => String(e));
         const noMatchErr = await runOperation(reach, "edit", { path: "**/*.html", edits: [{ oldText: "NO_SUCH", newText: "X" }] }).catch(
           (e) => String(e)
         );
         doc.transact(() => {
-          yFiles(doc).get("sub/notes.html")!.insert(0, "Alpha ");
+          textAt(doc, "sub/notes.html")!.insert(0, "Alpha ");
         });
         const globOk = txt(await runOperation(reach, "edit", { path: "**/*.html", edits: [{ oldText: "Alpha", newText: "Beta" }] }));
-        const replacedAll = !yFiles(doc).get("sub/notes.html")!.toString().includes("Alpha");
+        const replacedAll = !textAt(doc, "sub/notes.html")!.toString().includes("Alpha");
         observe("out", {
           ok:
             untouched &&
@@ -224,7 +224,7 @@ const realOpsTarget: OracleTarget<OpsScenario> = {
         const { doc, reach } = makeReach();
         doc.transact(() => {
           const many = Array.from({ length: 110 }, (_, i) => `HIT_${i}_` + "z".repeat(310)).join("\n");
-          yFiles(doc).set("many.txt", new Y.Text(many));
+          putText(doc, "many.txt", new Y.Text(many));
         });
         const g1 = txt(await runOperation(reach, "grep", { pattern: "alpha", ignoreCase: true, glob: "./*.html" }));
         const g2 = txt(await runOperation(reach, "grep", { pattern: ".box", literal: true }));
@@ -259,7 +259,8 @@ const realOpsTarget: OracleTarget<OpsScenario> = {
         );
         const { doc: optOutDoc, reach: rOptOut } = makeReach({ apiMode: "none" });
         optOutDoc.transact(() => {
-          yFiles(optOutDoc).set(
+          putText(
+            optOutDoc,
             "index.html",
             new Y.Text('<!doctype html><script type="module" src="/erga/canvas/canvas.js"></script><p id="p1">Alpha</p>')
           );
@@ -271,7 +272,8 @@ const realOpsTarget: OracleTarget<OpsScenario> = {
         }).catch((e) => String(e));
         const { doc: optOutOwnDoc, reach: rOptOutOwn } = makeReach({ apiMode: "ok" });
         optOutOwnDoc.transact(() => {
-          yFiles(optOutOwnDoc).set(
+          putText(
+            optOutOwnDoc,
             "index.html",
             new Y.Text(
               '<!doctype html><meta name="erga-api" content="api.js"><script type="module" src="/erga/canvas/canvas.js"></script><p id="p1">Alpha</p>'

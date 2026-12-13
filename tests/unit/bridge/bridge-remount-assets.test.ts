@@ -16,7 +16,7 @@ import { YjsDiskSync } from "../../../bridge/core/yjs-sync.ts";
 import { encodeStart } from "../../../contracts/room/socket.ts";
 import { Decoder, Encoder, readSyncMessage, writeSyncStep1, writeUpdate } from "../../../contracts/room/yjs.ts";
 import { until } from "../../helpers/until.ts";
-import { assets, files, roomInfo } from "../../../document/model/content.ts";
+import { roomInfo, assetAt, dropFile, putAsset, putText, textAt } from "../../../document/model/content.ts";
 
 /** What one file's answer takes from erga.dev, about: the server's answer time at the remount (not a pause of the test's). */
 const ANSWER_MS = 20;
@@ -50,11 +50,11 @@ async function withErga(images: number, run: (t: Erga) => Promise<void>) {
     for (let i = 0; i < 50; i++) {
       const t = new Y.Text();
       t.insert(0, `<h1>Page ${i}</h1>`);
-      files(doc).set(`p${i}.html`, t);
+      putText(doc, `p${i}.html`, t);
     }
     for (let i = 0; i < images; i++) {
       blobs.set(`img/${i}.png`, image(i));
-      assets(doc).set(`img/${i}.png`, sha256(image(i)));
+      putAsset(doc, `img/${i}.png`, sha256(image(i)));
     }
   });
   const asked: Erga["asked"] = { fetched: 0, put: 0, far: false };
@@ -78,7 +78,7 @@ async function withErga(images: number, run: (t: Erga) => Promise<void>) {
         const bytes = new Uint8Array(await req.arrayBuffer());
         asked.put++;
         blobs.set(rel, bytes);
-        assets(doc).set(rel, sha256(bytes));
+        putAsset(doc, rel, sha256(bytes));
         return Response.json({ ok: true, path: rel, kind: "file", hash: sha256(bytes) });
       }
       const blob = p.startsWith("/d/big/doc/") ? blobs.get(p.slice("/d/big/doc/".length)) : undefined;
@@ -126,7 +126,7 @@ async function withErga(images: number, run: (t: Erga) => Promise<void>) {
     const put = (rel: string, bytes: Uint8Array | null) => {
       if (bytes) blobs.set(rel, bytes);
       else blobs.delete(rel);
-      doc.transact(() => (bytes ? assets(doc).set(rel, sha256(bytes)) : assets(doc).delete(rel)));
+      doc.transact(() => (bytes ? putAsset(doc, rel, sha256(bytes)) : dropFile(doc, rel)));
     };
     await run({ mount, dir, base: join(root, "base"), doc, blobs, asked, put });
   } finally {
@@ -161,13 +161,13 @@ test("an image that the folder changed while the bridge was off goes to the docu
     // img/2.png changed in the folder and in the document: no merge is right, so the folder's stays beside it.
     writeFileSync(join(dir, "img", "2.png"), image(98));
     blobs.set("img/2.png", image(97));
-    assets(doc).set("img/2.png", sha256(image(97)));
+    putAsset(doc, "img/2.png", sha256(image(97)));
     const again = mount();
     await again.start();
     await again.stop();
     expect({
       put: asked.put,
-      inDoc: assets(doc).get("img/1.png") == sha256(changed),
+      inDoc: assetAt(doc, "img/1.png") == sha256(changed),
       stored: blobs.get("img/1.png")?.[1],
       folder: readdirSync(join(dir, "img"))
         .map((f) => f.replace(/offline-.*/, "offline"))
@@ -206,7 +206,7 @@ test("an image that the document changed while the bridge was off comes to the f
     // The folder changes it while the bridge is off: the document's is the one the folder holds, so it goes.
     writeFileSync(join(dir, "img", "1.png"), image(91));
     const third = await restart(mount);
-    expect({ put: asked.put, inDoc: assets(doc).get("img/1.png") == sha256(image(91)), kept: third.kept }).toEqual({
+    expect({ put: asked.put, inDoc: assetAt(doc, "img/1.png") == sha256(image(91)), kept: third.kept }).toEqual({
       put: 1,
       inDoc: true,
       kept: [],
@@ -222,7 +222,7 @@ test("a file that the document dropped while the bridge was off leaves the recor
     expect(readdirSync(join(dir, "img")).sort()).toEqual(["0.png", "1.png"]);
     writeFileSync(join(dir, "img", "2.png"), image(80));
     const again = await restart(mount);
-    expect({ put: asked.put, inDoc: assets(doc).get("img/2.png") == sha256(image(80)), kept: again.kept }).toEqual({
+    expect({ put: asked.put, inDoc: assetAt(doc, "img/2.png") == sha256(image(80)), kept: again.kept }).toEqual({
       put: 1,
       inDoc: true,
       kept: [],
@@ -237,7 +237,7 @@ test("a broken record of the document's hashes leaves the folder known: a new pa
     writeFileSync(join(dir, "new.html"), "<p>made offline</p>");
     const again = await restart(mount);
     // (In the bridge's replica of the document: it goes to Erga as the room syncs.)
-    expect({ inDoc: files(again.doc).get("new.html")?.toString(), kept: again.kept }).toEqual({ inDoc: "<p>made offline</p>", kept: [] });
+    expect({ inDoc: textAt(again.doc, "new.html")?.toString(), kept: again.kept }).toEqual({ inDoc: "<p>made offline</p>", kept: [] });
   });
 }, 20_000);
 
@@ -258,7 +258,7 @@ test("an image that comes while mounted is in the record: the next start fetches
     expect({
       fetched: asked.fetched,
       put: asked.put,
-      inDoc: assets(doc).get("img/live.png") == sha256(image(71)),
+      inDoc: assetAt(doc, "img/live.png") == sha256(image(71)),
       kept: again.kept,
     }).toEqual({
       fetched: 0,
@@ -309,7 +309,7 @@ test("an image that could not be written to the folder has no record: the next s
     await restart(mount);
     expect({
       put: asked.put,
-      inDoc: assets(doc).get("img/1.png") == sha256(image(50)),
+      inDoc: assetAt(doc, "img/1.png") == sha256(image(50)),
       folder: readFileSync(join(dir, "img", "1.png"))[1],
     }).toEqual({ put: 0, inDoc: true, folder: 50 });
   });

@@ -5,7 +5,7 @@
 import * as Y from "yjs";
 import type { Reach } from "../../../document/api/operations.ts";
 import type { Version } from "../../../document/history/versions.ts";
-import { assets as yAssets, files as yFiles } from "../../../document/model/content.ts";
+import { putAsset, putText, textAt, texts } from "../../../document/model/content.ts";
 import type { Participant, Room } from "../../../document/room/room.ts";
 import { Workspace } from "../../../document/room/workspace.ts";
 
@@ -52,15 +52,15 @@ export function makeReach(opts?: {
   const apiMeta = opts?.apiMode && opts.apiMode !== "none" ? `<meta name="erga-api" content="api.js">` : "";
   const html = `<!doctype html><html><head>${apiMeta}</head><body><h1>Title</h1><p id="p1">Alpha beta</p><style>.box { color: red; }</style></body></html>`;
   doc.transact(() => {
-    yFiles(doc).set("index.html", new Y.Text(html));
-    yFiles(doc).set("sub/notes.html", new Y.Text("<p>Alpha note</p>\n<p>Line 2</p>"));
-    yFiles(doc).set("style.css", new Y.Text(".box { color: red; }\n"));
-    if (opts?.apiMode === "ok") yFiles(doc).set("api.js", new Y.Text("/* api */"));
-    yAssets(doc).set("img.png", "h1");
-    yAssets(doc).set("huge.png", "h2");
-    yAssets(doc).set("tall.png", "h3");
-    yAssets(doc).set("data.bin", "h4");
-    yAssets(doc).set("missing-asset.bin", "h5");
+    putText(doc, "index.html", new Y.Text(html));
+    putText(doc, "sub/notes.html", new Y.Text("<p>Alpha note</p>\n<p>Line 2</p>"));
+    putText(doc, "style.css", new Y.Text(".box { color: red; }\n"));
+    if (opts?.apiMode === "ok") putText(doc, "api.js", new Y.Text("/* api */"));
+    putAsset(doc, "img.png", "h1");
+    putAsset(doc, "huge.png", "h2");
+    putAsset(doc, "tall.png", "h3");
+    putAsset(doc, "data.bin", "h4");
+    putAsset(doc, "missing-asset.bin", "h5");
   });
   const p: Participant = {
     act: { login: "ada" },
@@ -151,9 +151,9 @@ export function makeReach(opts?: {
       files: async (ref) => (ref === "v1" ? v1Files : null),
       current: async () =>
         new Map(
-          (opts?.currentAll ? [...yFiles(doc).keys()] : ["index.html", "sub/notes.html"]).map((f) => [
+          (opts?.currentAll ? texts(doc).map(([p]) => p) : ["index.html", "sub/notes.html"]).map((f) => [
             f,
-            new TextEncoder().encode(yFiles(doc).get(f)!.toString()),
+            new TextEncoder().encode(textAt(doc, f)!.toString()),
           ])
         ),
     },
@@ -219,4 +219,4 @@ export const CHANGING_CALLS: [string, Record<string, unknown>][] = [
   ["call_edit own", { edit: "set_p", input: { text: "X" } }],
 ];
 /** Every text file's text, as one string. */
-export const textOf = (doc: Y.Doc) => JSON.stringify([...yFiles(doc).entries()].map(([k, t]) => [k, t.toString()]).sort());
+export const textOf = (doc: Y.Doc) => JSON.stringify(texts(doc).map(([k, t]) => [k, t.toString()]));

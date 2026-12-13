@@ -6,8 +6,8 @@ import { expect, test } from "bun:test";
 import { agentTools, toolsFor } from "../../../agents/tools";
 import { toolOf } from "../../../contracts/tools/index";
 import * as Y from "yjs";
-import { CommentTables, placeQuote } from "../../../document/api/comments";
-import { files } from "../../../document/model/content";
+import { CommentTables, fileNames, placeQuote } from "../../../document/api/comments";
+import { putText, textAt } from "../../../document/model/content";
 import { anchorFromJSON, resolveAnchor } from "../../../contracts/page/anchors";
 import { Directory } from "../../../server/directory/index.ts";
 import type { Caller } from "../../../server/operations/index.ts";
@@ -25,7 +25,8 @@ async function world() {
   // The room's pages, as the document's object has them: an add with a quote finds its place there.
   const room = new Y.Doc();
   const page = new Y.Text("<p>We go to Lisbon in May. Lisbon is warm.</p>");
-  files(room).set("index.html", page);
+  putText(room, "index.html", page);
+  putText(room, "notes.html", new Y.Text("<p>Notes</p>"));
   /** What each person's agent was asked (agentPrompt's arguments). */
   const asked: unknown[][] = [];
   const platform = {
@@ -37,8 +38,8 @@ async function world() {
     docs: {
       paths: async () => ["index.html", "notes.html"],
       comments: async (_d: unknown, call: Parameters<CommentTables["run"]>[0]) => {
-        const placed = placeQuote(call, files(room).get(call.op == "add" ? call.page : "") ?? null);
-        return "ok" in placed ? placed : tables.run(placed);
+        const placed = placeQuote(call, textAt(room, call.op == "add" ? call.page : "") ?? null);
+        return "ok" in placed ? placed : tables.run(placed, fileNames(room));
       },
     },
   } as unknown as Platform;

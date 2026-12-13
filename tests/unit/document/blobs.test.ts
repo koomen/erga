@@ -13,7 +13,7 @@ import { promised } from "../../helpers/promised";
 import { person, server, tool } from "../../helpers/app";
 import { bytesOf, setup } from "../../helpers/files-fixture";
 import { until } from "../../helpers/until";
-import { files } from "../../../document/model/content";
+import { textAt } from "../../../document/model/content";
 import type { Room } from "../../../document/room/room";
 
 /** The version that holds `path`: cut once the edits pause. */
@@ -179,7 +179,7 @@ test("a text file that grows past 2 MB in edits stays text; its stored copy goes
   // The room as a tab sees it: its text, edited in place.
   const opened = await (doc as unknown as { room(): Promise<{ room: Room }> }).room();
   const edit = (text: string) => {
-    const t = files(opened.room.doc).get("index.html")!;
+    const t = textAt(opened.room.doc, "index.html")!;
     opened.room.doc.transact(() => {
       t.delete(0, t.length);
       t.insert(0, text);

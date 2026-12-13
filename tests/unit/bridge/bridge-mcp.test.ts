@@ -9,7 +9,7 @@ import { saveToken } from "../../../bridge/core/auth.ts";
 import { ErgaDaemon } from "../../../bridge/core/daemon.ts";
 import { daemonSocketPath } from "../../../bridge/core/daemon-io.ts";
 import { LOCAL_BRIDGE_RULES } from "../../../shared/instructions.ts";
-import { files, roomInfo } from "../../../document/model/content.ts";
+import { roomInfo, putText, textAt } from "../../../document/model/content.ts";
 import { encodeStart } from "../../../contracts/room/socket.ts";
 import { Decoder, Encoder, readSyncMessage, writeSyncStep1 } from "../../../contracts/room/yjs.ts";
 import { until } from "../../helpers/until.ts";
@@ -248,7 +248,7 @@ test("erga-bridge unmount closes a mounted document over bridge.sock without req
     roomInfo(serverDoc).set("epoch", "ep-1");
     const t = new Y.Text();
     t.insert(0, "<h1>Hi</h1>");
-    files(serverDoc).set("index.html", t);
+    putText(serverDoc, "index.html", t);
   });
 
   const server = Bun.serve<{ path: string }>({
@@ -329,7 +329,7 @@ test("erga-bridge unmount closes a mounted document over bridge.sock without req
       trash: expect.stringMatching(/\/home\/trash\/\d{8}-\d{6}\/127\.0\.0\.1_\d+\/pete\/demo$/),
       kept: [],
     });
-    expect(files(serverDoc).get("index.html")?.toString()).toBe("<h1>Hi there</h1>");
+    expect(textAt(serverDoc, "index.html")?.toString()).toBe("<h1>Hi there</h1>");
     expect([existsSync(dir), readFileSync(join(answer.trash, "index.html"), "utf8")]).toEqual([false, "<h1>Hi there</h1>"]);
     expect(daemon.status().mounts).toEqual([]);
   } finally {

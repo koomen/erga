@@ -26,7 +26,7 @@ import {
   writeSyncStep1,
   writeUpdate,
 } from "../../../contracts/room/yjs.ts";
-import { assets, files, isTextPath, roomInfo } from "../../../document/model/content.ts";
+import { isTextPath, roomInfo, assetAt, dropFile, putAsset, putText, textAt, texts } from "../../../document/model/content.ts";
 import { isText } from "../../../document/store/blobs.ts";
 
 /** Yields `turns` macrotask turns (zero fixed timer pauses). */
@@ -308,22 +308,17 @@ export class VirtualYjsRoom {
 
   setText(path: string, text: string): void {
     this.doc.transact(() => {
-      const f = files(this.doc);
-      const cur = f.get(path);
+      const cur = textAt(this.doc, path);
       if (cur) {
         cur.delete(0, cur.length);
         cur.insert(0, text);
-      } else {
-        const nt = new Y.Text();
-        nt.insert(0, text);
-        f.set(path, nt);
-      }
+      } else putText(this.doc, path, new Y.Text(text));
     }, "server");
   }
 
   deleteText(path: string): void {
     this.doc.transact(() => {
-      files(this.doc).delete(path);
+      dropFile(this.doc, path);
     }, "server");
   }
 
@@ -331,7 +326,7 @@ export class VirtualYjsRoom {
     this.binaryFiles.set(path, bytes.slice());
     this.doc.transact(() => {
       // (As Erga keeps it: a blob by its sha-256 when the document has a blob store, else the room's short digest.)
-      assets(this.doc).set(path, this.blobs ? sha256Hex(bytes) : sha1Short(bytes));
+      putAsset(this.doc, path, this.blobs ? sha256Hex(bytes) : sha1Short(bytes));
     }, "server");
   }
 
@@ -350,7 +345,7 @@ export class VirtualYjsRoom {
 
   snapshotTexts(): Record<string, string> {
     const out: Record<string, string> = {};
-    for (const [p, t] of [...files(this.doc).entries()].sort(([a], [b]) => a.localeCompare(b))) {
+    for (const [p, t] of texts(this.doc)) {
       out[p] = t.toString();
     }
     return out;
@@ -410,13 +405,13 @@ export class VirtualYjsRoom {
         // blob that takes the text's place (room.ts, putBlob).
         if (isText(rel, bytes) || (!this.blobs && isTextPath(rel))) {
           this.binaryFiles.delete(rel);
-          this.doc.transact(() => assets(this.doc).delete(rel), "server");
+          this.doc.transact(() => dropFile(this.doc, rel), "server");
           this.setText(rel, new TextDecoder().decode(bytes));
         } else {
-          this.doc.transact(() => files(this.doc).delete(rel), "server");
+          this.doc.transact(() => dropFile(this.doc, rel), "server");
           this.setAsset(rel, bytes);
         }
-        return Response.json({ ok: true, path: rel, ...(assets(this.doc).has(rel) ? { hash: assets(this.doc).get(rel) } : {}) });
+        return Response.json({ ok: true, path: rel, ...(assetAt(this.doc, rel) != null ? { hash: assetAt(this.doc, rel) } : {}) });
       }
       if (method == "DELETE") {
         const status = this.deleteStatus;
@@ -424,7 +419,7 @@ export class VirtualYjsRoom {
         if (status != 200) return new Response("delete fail", { status });
         this.binaryFiles.delete(rel);
         this.doc.transact(() => {
-          assets(this.doc).delete(rel);
+          dropFile(this.doc, rel);
         }, "server");
         return new Response("ok", { status: 200 });
       }

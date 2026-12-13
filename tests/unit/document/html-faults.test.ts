@@ -7,7 +7,7 @@ import * as Y from "yjs";
 import { broke } from "../../../document/room/faults";
 import { Workspace } from "../../../document/room/workspace";
 import type { Participant, Room } from "../../../document/room/room";
-import { files } from "../../../document/model/content";
+import { putText } from "../../../document/model/content";
 
 const DECK = `<!doctype html>
 <html>
@@ -83,7 +83,7 @@ test("edit, write and a page's own edit each say what they broke", () => {
   const doc = new Y.Doc();
   const t = new Y.Text();
   t.insert(0, DECK);
-  files(doc).set("index.html", t);
+  putText(doc, "index.html", t);
   // (Only the text matters here: a doc with the room's door, open.)
   const room = { doc, as: (_p: Participant, change: () => void) => doc.transact(change), refusal: () => null } as unknown as Room;
   const ws = new Workspace(room, {

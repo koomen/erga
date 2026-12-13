@@ -23,7 +23,7 @@ import { DocumentHost } from "../../../document/api/host";
 import { KEYS } from "../../../document/store/storage";
 import { MemoryStorage } from "../../helpers/memory-store";
 import type { Participants, Tab, TabSocket } from "../../../document/room/participants";
-import { authorOf, authors, files, introduce } from "../../../document/model/content";
+import { authorOf, authors, introduce, textAt } from "../../../document/model/content";
 import { colorFor, type Author } from "../../../shared/author";
 import { decodeStart } from "../../../contracts/room/socket";
 import { Directory } from "../../../server/directory/index.ts";
@@ -83,10 +83,10 @@ class FakeTab implements TabSocket {
     this.world.sockets.delete(this);
   }
   text(p = "index.html") {
-    return files(this.doc).get(p)?.toString() ?? null;
+    return textAt(this.doc, p)?.toString() ?? null;
   }
   type(at: number, s: string) {
-    files(this.doc).get("index.html")!.insert(at, s);
+    textAt(this.doc, "index.html")!.insert(at, s);
   }
 }
 
@@ -270,7 +270,7 @@ test("idle, the document closes and tabs stay; presence passes between them with
   expect(hello).toMatchObject({ type: "hello", epoch: a.tab.epoch! });
   const fresh = new Y.Doc();
   Y.applyUpdate(fresh, state);
-  expect(files(fresh).get("index.html")?.toString()).toBe("<p>one Hi</p>");
+  expect(textAt(fresh, "index.html")?.toString()).toBe("<p>one Hi</p>");
 
   // Nothing happens: a version is cut, then the document closes. The tabs stay connected.
   await until(() => !w.document.isOpen());
@@ -569,7 +569,7 @@ test("the server names each edit from its socket: a tab that writes another user
   await until(async () => (await versions()).total == 2);
   expect((await versions()).current.authors).toEqual(["bo"]);
   // A delete that the tab does not stamp has Bo's name too.
-  files(bo.doc).get("index.html")!.delete(3, 7);
+  textAt(bo.doc, "index.html")!.delete(3, 7);
   await w.settle();
   await until(async () => (await versions()).total == 3);
   expect((await versions()).current.authors).toEqual(["bo"]);
@@ -611,9 +611,7 @@ test("the server names each tab's presence and name tag from its socket: a tab t
 
   // Its name tag says Ada too: the mark on its edit, as Ada's tab shows it, has Bo's name, and so has the tag after.
   const marks: (string | undefined)[] = [];
-  files(ada.doc)
-    .get("index.html")!
-    .observe((_e, tr) => marks.push(authorOf(ada.doc, tr)?.name));
+  textAt(ada.doc, "index.html")!.observe((_e, tr) => marks.push(authorOf(ada.doc, tr)?.name));
   introduce(bo.doc, forged);
   bo.type(3, "forged ");
   await w.settle();

@@ -61,6 +61,8 @@ export interface StoredVersion extends Version {
   files: Record<string, string>;
   index: string;
   folders?: string[];
+  /** Each file's id by its path (document/model/content.ts): a restore moves a file that was renamed since back. A version from before files had ids has none. */
+  ids?: Record<string, string>;
 }
 
 const HEAD = "versions/head",
@@ -128,7 +130,8 @@ export class Versions {
     authors: string[],
     description: string | null = null,
     folders: string[] = [],
-    grantIds: readonly string[] = []
+    grantIds: readonly string[] = [],
+    ids: Record<string, string> = {}
   ): Effect.Effect<{ version: StoredVersion; previous: StoredVersion | null } | null, StoreError> {
     const self = this;
     return Effect.gen(function* () {
@@ -188,6 +191,7 @@ export class Versions {
         files: manifest,
         index,
         ...(dirs.length ? { folders: dirs } : {}),
+        ...(Object.keys(ids).length ? { ids } : {}),
       };
       yield* io(() => self.kv.put({ [key(n)]: version, [HEAD]: n }));
       self.cache.set(n, version);

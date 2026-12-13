@@ -2,14 +2,17 @@
 // atomic write, a text's bytes, and the hash a file that isn't text has in the document.
 
 import { createHash } from "node:crypto";
-import { closeSync, openSync, readSync } from "node:fs";
-import { mkdir, readdir, rename, writeFile } from "node:fs/promises";
+import { closeSync, constants, openSync, readSync } from "node:fs";
+import { access, mkdir, readdir, rename, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { ignored } from "../../document/model/pages.ts";
+import { extAt, ignored } from "../../document/model/pages.ts";
 import { BRIDGE_GENERATED_MARKER, isBridgeGeneratedText } from "../../shared/instructions.ts";
 
 /** A file that a mount could not merge, kept beside its file (`keepAside`). */
 export const KEPT = /\.offline-\d{8}-\d{6}$/;
+
+/** Now, for a name on disk: 20261201-203105 (UTC). */
+export const stamp = () => new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15);
 
 /** Local-only tool artifacts that must never be synced into an Erga document. */
 export function localIgnored(rel: string): boolean {
@@ -78,4 +81,39 @@ export function decodeUtf8(bytes: Uint8Array): string | null {
   } catch {
     return null;
   }
+}
+
+/** The first name beside `rel` that isn't `taken`: "notes (agent copy).md", "notes (agent copy 2).md". */
+export function copyName(rel: string, taken: (path: string) => boolean): string {
+  const cut = extAt(rel);
+  let copy = `${rel.slice(0, cut)} (agent copy)${rel.slice(cut)}`;
+  for (let n = 2; taken(copy); n++) copy = `${rel.slice(0, cut)} (agent copy ${n})${rel.slice(cut)}`;
+  return copy;
+}
+
+/**
+ * Why a mount's folder is no longer the one that was mounted, or null: from its stat (null: none) and the code of
+ * access's refusal (null: it can be read). A folder that a recursive rm took between the two looks is gone (ENOENT).
+ */
+export function lossOf(
+  s: { isDirectory(): boolean; dev: number; ino: number } | null,
+  root: { dev: number; ino: number },
+  denied: string | null
+): string | null {
+  if (!s?.isDirectory()) return "is gone";
+  if (s.dev != root.dev || s.ino != root.ino) return "was replaced";
+  return denied == "ENOENT" ? "is gone" : denied ? "cannot be read" : null;
+}
+
+/** Why the folder at `dir` is no more the one that was mounted (`root`: its identity then); null while it is. */
+export async function lostWhy(dir: string, root: { dev: number; ino: number }): Promise<string | null> {
+  const s = await stat(dir).catch(() => null);
+  const denied =
+    s?.isDirectory() && s.dev == root.dev && s.ino == root.ino
+      ? await access(dir, constants.R_OK | constants.X_OK).then(
+          () => null,
+          (e: NodeJS.ErrnoException) => e.code ?? "EACCES"
+        )
+      : null;
+  return lossOf(s, root, denied);
 }

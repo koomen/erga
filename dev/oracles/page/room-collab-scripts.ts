@@ -7,7 +7,7 @@ import { ChangeSet } from "@codemirror/state";
 import * as Y from "yjs";
 import { MERGE_FELL_BACK, PING, PONG } from "../../../contracts/room/socket.ts";
 import * as R from "../../../contracts/room/yjs.ts";
-import { assets, authors, files, stateVector } from "../../../document/model/content.ts";
+import { authors, stateVector, dropFile, movePath, putAsset, putText, textAt, texts } from "../../../document/model/content.ts";
 import { type CollabOptions, type EarlySocket } from "../../../page-runtime/room/collab.ts";
 import { flushMicrotasks } from "./room-timers.ts";
 import {
@@ -60,7 +60,8 @@ export const EXPECTED: Record<Script["mode"], unknown> = {
     typed: ["<p>Hello!</p>", "<p>Hello</p>", 2, "<p>Hello</p>", "Ada", false],
     quiet: [0, 0],
     remote: ["<p>Hello world</p>", ["Bob"], 0],
-    files: ["img.png", "new.css", "style.css"],
+    files: ["img.png+style.css", "new.css"],
+    moved: ["moved.html", "<p>Hello world, moved</p>", "<p>Hello world, moved!</p>", "<p>Hello world, moved!</p>", "moved.html", 0, PAGE],
     replaced: "<p>Fresh</p>",
     deleted: ["", 0, 0],
     asked: "Ada",
@@ -131,7 +132,7 @@ export const EXPECTED: Record<Script["mode"], unknown> = {
 
 async function sync(host: Host) {
   const room = new Room({ [PAGE]: "<p>Hello</p>", "style.css": "body{}" });
-  assets(room.doc).set("old.png", "h0");
+  putAsset(room.doc, "old.png", "h0");
   const log: string[] = [],
     t = openTab(log, { start: Promise.resolve(room.start()) }),
     ws = t.socks[0],
@@ -169,14 +170,33 @@ async function sync(host: Host) {
   room.edit("<p>Hello world</p>");
   const remote = [agreed(t), [...t.by], ws.sent.length - echo];
   room.other.transact(() => {
-    files(room.other).get("style.css")!.insert(0, "/*x*/");
-    assets(room.other).set("img.png", "hash1");
+    textAt(room.other, "style.css")!.insert(0, "/*x*/");
+    putAsset(room.other, "img.png", "hash1");
   });
-  files(room.other).set("new.css", new Y.Text("p{}"));
-  files(room.other).set(PAGE, new Y.Text("<p>Fresh</p>"));
+  putText(room.other, "new.css", new Y.Text("p{}"));
+  // The other person renames the page and types in it: the tab stays on its file, where it is now, and hears of no
+  // other file; what the tab types reaches the file there, and its caret is on the page's new path for the others.
+  // Then the page moves again, and goes back: the tab hears of none of its own paths.
+  const announced = t.files.length;
+  const caret = c.awareness.getLocalState()?.cursor;
+  c.setCursor(1, 1);
+  room.other.transact(() => void movePath(room.other, PAGE, "moved.html"));
+  room.edit("<p>Hello world, moved</p>", "moved.html");
+  const moved: unknown[] = [
+    c.path,
+    agreed(t),
+    type("<p>Hello world, moved!</p>"),
+    textAt(room.doc, "moved.html")?.toString(),
+    c.awareness.getLocalState()?.cursor?.path,
+  ];
+  room.other.transact(() => void movePath(room.other, "moved.html", "third.html"));
+  room.other.transact(() => void movePath(room.other, "third.html", PAGE));
+  moved.push(t.files.length - announced, c.path);
+  if (!caret) c.setCursor(null, null);
+  putText(room.other, PAGE, new Y.Text("<p>Fresh</p>"));
   const replaced = agreed(t),
     told = t.by.length;
-  files(room.other).delete(PAGE);
+  dropFile(room.other, PAGE);
   const deleted = [c.current(), c.currentLength(), t.by.length - told];
 
   room.here.delete(me);
@@ -198,6 +218,7 @@ async function sync(host: Host) {
     quiet,
     remote,
     files: t.files.sort(),
+    moved,
     replaced,
     deleted,
     asked,
@@ -407,7 +428,7 @@ async function reload(_host: Host, timers: Timers) {
   const held = [c.held()?.epoch, c.held(1) === null, c.held(size) !== null, c.held(size - 1) === null];
   const was = new Y.Doc();
   Y.applyUpdate(was, Y.encodeStateAsUpdate(room.doc));
-  files(was).get(PAGE)!.insert(7, "+Held");
+  textAt(was, PAGE)!.insert(7, "+Held");
   const update = Buffer.from(Y.encodeStateAsUpdate(was)).toString("base64");
   // Of another history, not an update at all, or nothing: ignored. Of this one: merged, and the room has it too.
   c.merge({ epoch: "wrong", update });
@@ -419,7 +440,7 @@ async function reload(_host: Host, timers: Timers) {
   const ahead = new Y.Doc(),
     never = new Y.Doc();
   Y.applyUpdate(ahead, Y.encodeStateAsUpdate(c.doc));
-  files(ahead).get(PAGE)!.insert(0, " ");
+  textAt(ahead, PAGE)!.insert(0, " ");
   never.getText("x").insert(0, "z");
   const future = c.waitFor(stateVector(ahead), 500),
     late = c.waitFor(stateVector(never), 300);
@@ -499,7 +520,7 @@ async function twoTabs(host: Host, timers: Timers) {
   const a = await load();
   await a.start();
   // The other person makes a file and edits another: the tab hears both, and the files hold neither yet.
-  files(room.other).set("new.html", new Y.Text("n"));
+  putText(room.other, "new.html", new Y.Text("n"));
   room.edit("x!", "gone.html");
   await settle();
   // The tab loses its socket, and types. Meanwhile the new file gets a letter more, the edited file is deleted, and
@@ -507,7 +528,7 @@ async function twoTabs(host: Host, timers: Timers) {
   a.socks[0].closes(1006);
   a.c.push(change(a.editor, "<p>one two</p>"));
   room.edit("n!", "new.html");
-  files(room.other).delete("gone.html");
+  dropFile(room.other, "gone.html");
   room.store();
   // The page goes, and the room loses its history.
   host.fire("pagehide");
@@ -517,7 +538,7 @@ async function twoTabs(host: Host, timers: Timers) {
   room.begin();
   const tabs = [await load(), await load()];
   for (const t of tabs) await t.start();
-  const out = { tabs: tabs.map(agreed), room: room.text(), files: [...files(room.doc).keys()].sort(), made: room.text("new.html") };
+  const out = { tabs: tabs.map(agreed), room: room.text(), files: texts(room.doc).map(([p]) => p), made: room.text("new.html") };
   // (What the tabs write as they close is written before this browser's next run.)
   for (const t of tabs) t.c.close();
   await idle();

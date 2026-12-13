@@ -10,7 +10,7 @@ import { DocumentHost } from "../../../document/api/host.ts";
 import { failed, relativeUrl } from "../../../document/api/http.ts";
 import { isArrival, isUpload, unwait, uploadsNow } from "../../../document/api/uploads.ts";
 import type { DocumentDeps, DocumentDirectory } from "../../../document/life/document.ts";
-import { files, TEXT_MAX } from "../../../document/model/content.ts";
+import { TEXT_MAX, textAt } from "../../../document/model/content.ts";
 import type { Sockets, Tab, TabSocket } from "../../../document/room/participants.ts";
 import { type BlobRef } from "../../../document/store/blobs.ts";
 import { KEYS } from "../../../document/store/storage.ts";
@@ -323,7 +323,7 @@ const realHostHttpTarget: OracleTarget<HostHttpPlan> = {
     const tabDoc = new Y.Doc();
     Y.applyUpdate(tabDoc, Y.encodeStateAsUpdate(opened.room.doc));
     const sv = Y.encodeStateVector(tabDoc);
-    tabDoc.transact(() => files(tabDoc).get("index.html")!.insert(3, "bridge "));
+    tabDoc.transact(() => textAt(tabDoc, "index.html")!.insert(3, "bridge "));
     await Effect.runPromise(
       host.participants.message(
         ws,

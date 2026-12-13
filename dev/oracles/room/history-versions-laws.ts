@@ -755,6 +755,8 @@ const realHistoryRestoreTarget: OracleTarget<RestorePlan> = {
     let isOpened = true;
     let isWorking = false;
     let settledCount = 0;
+    /** The ids that each restore asked the room to put back at their paths. */
+    const placed: string[] = [];
 
     const openedObj: HistoryOpen = {
       current: async () => new Map(fileMap),
@@ -768,6 +770,8 @@ const realHistoryRestoreTarget: OracleTarget<RestorePlan> = {
           for (const k of [...fileMap.keys()]) if (k.startsWith(`${p}/`)) fileMap.delete(k);
         }),
       makeFolder: (p) => Effect.sync(() => void folderSet.add(p)),
+      ids: () => Object.fromEntries([...fileMap.keys()].map((p) => [p, `id-${p}`])),
+      place: (ids) => Effect.sync(() => void placed.push(JSON.stringify(ids))),
       settle: () =>
         Effect.sync(() => {
           settledCount++;
@@ -997,6 +1001,8 @@ const realHistoryRestoreTarget: OracleTarget<RestorePlan> = {
           !openedObj.isFolder("stale-empty") &&
           openedObj.isFolder("empty-v1") &&
           !fileMap.has("drop.html") &&
+          // (A whole restore gives the room the ids that the version was cut with, one time: the room moves those files back.)
+          placed.join() === JSON.stringify({ "index.html": "id-index.html", notes: "id-notes" }) &&
           res.files.join(",") === "index.html,notes" &&
           res.current.description === "Restored version 1" &&
           dec(fileMap.get("notes") ?? new Uint8Array()) === "plain notes file"
@@ -1005,10 +1011,13 @@ const realHistoryRestoreTarget: OracleTarget<RestorePlan> = {
             openedObj.isFolder("empty-dir") &&
             !fileMap.has("notes") &&
             !fileMap.has("empty-dir") &&
+            placed.join() === JSON.stringify({ "index.html": "id-index.html", "notes/a.html": "id-notes/a.html" }) &&
             res.files.join(",") === "index.html,notes/a.html" &&
             res.current.description === "Restored version 1" &&
             dec(fileMap.get("notes/a.html") ?? new Uint8Array()) === "<p>inside</p>"
-          : res.files.join(",") === "extra.html" &&
+          : // (One file's restore moves none.)
+            placed.length === 0 &&
+            res.files.join(",") === "extra.html" &&
             res.current.description === "Restored extra.html from version 1" &&
             dec(fileMap.get("extra.html") ?? new Uint8Array()) === "<p>v1</p>");
 

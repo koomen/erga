@@ -21,7 +21,7 @@ import { encodeStart, PING, PONG } from "../../../contracts/room/socket.ts";
 import { Decoder, Encoder, MSG_SYNC, readSyncMessage, writeSyncStep1 } from "../../../contracts/room/yjs.ts";
 import { DocumentHost } from "../../../document/api/host.ts";
 import { decodeIncomingProblem, parseRenderError, ProblemTracker } from "../../../document/api/problems.ts";
-import { files, roomInfo } from "../../../document/model/content.ts";
+import { roomInfo, putText, textAt } from "../../../document/model/content.ts";
 import type { Participant, Room } from "../../../document/room/room.ts";
 import { Workspace } from "../../../document/room/workspace.ts";
 import { MemoryStorage } from "../../helpers/memory-store.ts";
@@ -46,7 +46,7 @@ function makeFakeServer(docId: string) {
   roomInfo(doc).set("epoch", "ep-prob");
   const idx = new Y.Text();
   idx.insert(0, '<!doctype html><html><body><p>Hello</p><script src="app.js"></script></body></html>');
-  files(doc).set("index.html", idx);
+  putText(doc, "index.html", idx);
 
   const bridgeClients = new Set<{ send(data: string): void }>();
   const roomClients = new Set<{ send(data: string | Uint8Array): void }>();
@@ -191,7 +191,7 @@ test("bridge: broken script writes .erga-problems.json, pushes to attached sessi
     writeFileSync(join(opened.dir, "auth.js"), `${lines}\nfoo(const x = 1);\n`);
     await waitFor(() => readProblems().problems.some((p) => p.path == "auth.js" && p.line == 407), 8_000, "auth.js syntax problem");
     // `.erga-problems.json` is strictly local and never synced to the Yjs document.
-    expect(files(srv.doc).has(PROBLEMS_FILE)).toBe(false);
+    expect(!!textAt(srv.doc, PROBLEMS_FILE)).toBe(false);
 
     // Wait for the attached session to receive the pushed notice (past both flicker.js and auth.js holds).
     await waitFor(() => sentToSession.some((m) => m.includes("auth.js:407")), 8_000, "session notice for auth.js");
@@ -348,7 +348,7 @@ test("save checks return syntax errors without blocking on Workspace edit/write,
   const doc = new Y.Doc();
   const js = new Y.Text();
   js.insert(0, "export const a = 1;\n");
-  files(doc).set("app.js", js);
+  putText(doc, "app.js", js);
   const room = { doc, as: (_p: Participant, change: () => void) => doc.transact(change), refusal: () => null } as unknown as Room;
   const ws = new Workspace(room, {
     act: { login: "ada", via: VIA.token("Agent"), grant: "g1" },

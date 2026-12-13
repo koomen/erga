@@ -34,6 +34,10 @@ export interface Open {
   /** The folders made as such (empty ones too), and whether one is at a path. */
   folders(): string[];
   isFolder(path: string): boolean;
+  /** Each file's id, by its path (document/model/content.ts). */
+  ids(): Record<string, string>;
+  /** Each of these files (ids by path) that is at another path now goes back to this one, if it is free: the same file, with its comments. */
+  place(ids: Record<string, string>, by: Act): Effect.Effect<void, StoreError>;
   /** Deletes a folder with what it holds, or makes one, as `by`. */
   removeFolder(path: string, by: Act): Effect.Effect<void, StoreError>;
   makeFolder(path: string, by: Act): Effect.Effect<void, StoreError>;
@@ -190,7 +194,7 @@ export class History {
         const entries = yield* io(() => opened.entries());
         const first = (yield* self.versions.head) == 0;
         const description = as?.description ?? (first ? "First version" : null);
-        return yield* self.versions.cut(entries, info.index, authors, description, opened.folders(), grantIds);
+        return yield* self.versions.cut(entries, info.index, authors, description, opened.folders(), grantIds, opened.ids());
       }).pipe(Effect.onExit((exit) => Effect.promise(() => self.step({ on: "cut-ended", ok: Exit.isSuccess(exit) }))));
       // At a version, a long log becomes a snapshot: the next open reads less.
       yield* opened.settle();
@@ -321,6 +325,9 @@ export class History {
         return { ok: true, current: publicVersion(made ?? (yield* self.versions.latest)!), from: v.id, files: [path] } as const;
       }
       const { opened } = r;
+      // A file that was renamed or moved since goes back first: it stays the file it is, so its comments stay on it.
+      // (A version with no ids is the first one, or from before files had ids: each file's id was its path.)
+      yield* opened.place(v.ids ?? Object.fromEntries([...files.keys()].map((p) => [p, p])), by);
       // Folders it didn't have go (a file at the same path doesn't keep a folder); then colliding files go before new files land; then its folders.
       const keepFolder = (d: string) =>
         [...files.keys()].some((p) => p.startsWith(`${d}/`)) || (v.folders ?? []).some((f) => f == d || f.startsWith(`${d}/`));

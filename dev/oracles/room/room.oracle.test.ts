@@ -12,6 +12,7 @@ import "./api-laws.ts";
 import "./host-uploads-laws.ts";
 import "./http-routes-laws.ts";
 import "../workspace/model-laws.ts";
+import "../workspace/file-tree-laws.ts";
 import "../workspace/room-laws.ts";
 import "../workspace/ops-laws.ts";
 import "../workspace/page-ops-laws.ts";

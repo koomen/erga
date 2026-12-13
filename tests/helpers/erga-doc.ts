@@ -7,7 +7,7 @@ import * as Y from "yjs";
 import { saveToken } from "../../bridge/core/auth.ts";
 import { encodeStart } from "../../contracts/room/socket.ts";
 import { Decoder, Encoder, readSyncMessage, writeSyncStep1, writeUpdate } from "../../contracts/room/yjs.ts";
-import { assets, files, roomInfo } from "../../document/model/content.ts";
+import { filePaths, roomInfo, putAsset, putText, textAt } from "../../document/model/content.ts";
 import { digest } from "../../document/room/room.ts";
 
 /** An Erga server with one document (doc1, /ada/trip): its start state, its room, its files that aren't text, and the agents' socket. */
@@ -19,9 +19,9 @@ export function ergaWith(texts: Record<string, string>, blobs: Record<string, Ui
     for (const [path, text] of Object.entries(texts)) {
       const t = new Y.Text();
       t.insert(0, text);
-      files(doc).set(path, t);
+      putText(doc, path, t);
     }
-    for (const [path, bytes] of stored) assets(doc).set(path, digest(bytes));
+    for (const [path, bytes] of stored) putAsset(doc, path, digest(bytes));
   });
   const sockets = new Set<Bun.ServerWebSocket<{ room: boolean }>>();
   const fromBridge: Record<string, unknown>[] = [];
@@ -38,7 +38,7 @@ export function ergaWith(texts: Record<string, string>, blobs: Record<string, Ui
       if (req.method == "PUT" && path.startsWith("/d/doc1/api/files/")) {
         const bytes = new Uint8Array(await req.arrayBuffer());
         stored.set(path.slice("/d/doc1/api/files/".length), bytes);
-        assets(doc).set(path.slice("/d/doc1/api/files/".length), digest(bytes));
+        putAsset(doc, path.slice("/d/doc1/api/files/".length), digest(bytes));
         return Response.json({ ok: true });
       }
       const blob = path.startsWith("/d/doc1/doc/") ? stored.get(path.slice("/d/doc1/doc/".length)) : undefined;
@@ -95,10 +95,10 @@ export function ergaWith(texts: Record<string, string>, blobs: Record<string, Ui
     /** What the bridge's agents sent to Erga. */
     fromBridge,
     /** The document's files, as Erga holds them. */
-    paths: () => [...files(doc).keys(), ...assets(doc).keys()].sort(),
+    paths: () => filePaths(doc),
     /** True when no bridge syncs the document: each change that one sent before is in the document by then. */
     closed: () => sockets.size == 0,
-    text: (path: string) => files(doc).get(path)?.toString(),
+    text: (path: string) => textAt(doc, path)?.toString(),
     close() {
       if (prevHome === undefined) delete process.env.ERGA_HOME;
       else process.env.ERGA_HOME = prevHome;

@@ -11,6 +11,7 @@ import * as Y from "yjs";
 import { MERGE_FELL_BACK, PING } from "../../../contracts/room/socket.ts";
 import { Decoder, Encoder, MSG_AWARENESS, MSG_SYNC, roomMessage, writeUpdate } from "../../../contracts/room/yjs.ts";
 import type { Role } from "../../../document/model/access.ts";
+import { textAt } from "../../../document/model/content.ts";
 import { Participants, type ParticipantsHost, type ShellPresence, type Tab, type TabSocket } from "../../../document/room/participants.ts";
 import { Room } from "../../../document/room/room.ts";
 import { FileStore, StateStore } from "../../../document/store/storage.ts";
@@ -770,7 +771,7 @@ export async function checkParticipantsBoundaries(): Promise<void> {
     const yClient = new Y.Doc();
     Y.applyUpdate(yClient, Y.encodeStateAsUpdate(r1.room.doc));
     const svBefore = Y.encodeStateVector(r1.room.doc);
-    yClient.getMap<Y.Text>("files").get("index.html")!.insert(0, "!");
+    textAt(yClient, "index.html")!.insert(0, "!");
     const upd = Y.encodeStateAsUpdate(yClient, svBefore);
     const bobBinBeforeSync = tBobEv.sent.filter((m) => m instanceof Uint8Array).length;
     const actBeforeSync = h.activities;

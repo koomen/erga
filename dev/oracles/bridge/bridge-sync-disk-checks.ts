@@ -3,10 +3,11 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as Y from "yjs";
-import { YjsDiskSync, type SyncProblem } from "../../../bridge/core/yjs-sync.ts";
+import type { SyncProblem } from "../../../bridge/core/problems.ts";
+import { YjsDiskSync } from "../../../bridge/core/yjs-sync.ts";
 import { managedBaseDir, managedDocDir } from "../../../bridge/core/doc-paths.ts";
 import { encodeStart } from "../../../contracts/room/socket.ts";
-import { assets, files, folders, TEXT_MAX } from "../../../document/model/content.ts";
+import { assetsById, folders, idAt, TEXT_MAX, assetAt, dropFile, putAsset, putText, textAt } from "../../../document/model/content.ts";
 import { settleTurns, waitFsHops, withControlledIntervals } from "./bridge-sync-net-checks.ts";
 import {
   createVirtualWatcher,
@@ -113,9 +114,9 @@ export async function runSyncDiskAndAdoptChecks(): Promise<void> {
   const emptyBase = managedBaseDir("/tmp/h", origin, "", "..");
   assert(emptyBase.endsWith("/state/synced/erga.example.com/doc/untitled"), `expected base fallback, got ${emptyBase}`);
 
-  // 1. Live disk sync: local-edit coalescer guard (kills L323/L336 timeouts!), walk subdirs/symlinks/.env, pollDisk idle vs add/edit/delete,
+  // 1. Live disk sync: local-edit coalescer guard, walk subdirs/symlinks/.env, pollDisk idle vs add/edit/delete,
   //    watcher debounce dedup/flush/rescan/closed, writeRemoteTexts/syncRemoteAssets guards & headers, the TEXT_MAX boundary,
-  //    EACCES stat skip, prev??existing, live dropped-change log, binary upload failures/headers/nested path, dropBase/saveAssets skip,
+  //    EACCES stat skip, prev??existing, live dropped-change log, binary upload failures/headers/nested path, record.dropText/record.save skip,
   //    exact 50% vs exact 5-of-9 vs >5-of-7 refused delete, and unsynced() exact retry counts & closed no-fetch
   await withTempDir("erga-sync-disk-", async (home) => {
     const dir = join(home, "docs");
@@ -150,7 +151,7 @@ export async function runSyncDiskAndAdoptChecks(): Promise<void> {
               if (staleStartRemaining > 0) {
                 staleStartRemaining--;
                 const d = new Y.Doc();
-                files(d).set("a.md", new Y.Text("STALE-SNAPSHOT"));
+                putText(d, "a.md", new Y.Text("STALE-SNAPSHOT"));
                 const state = Y.encodeStateAsUpdate(d);
                 d.destroy();
                 return new Response(new Uint8Array(encodeStart({ epoch: room.epoch }, state)), { status: 200 });
@@ -209,11 +210,11 @@ export async function runSyncDiskAndAdoptChecks(): Promise<void> {
                   writeFileSync(join(dir, "a.md"), "line1\nline2\n"); // unchanged first -> L732 skip check!
                   const baseAIno = statSync(join(base, "text", "a.md")).ino;
                   vw.emit("change", "a.md");
-                  vw.emit("change", "a.md"); // second emit clears first debounce (L659) -> still 1 timer!
+                  vw.emit("change", "a.md"); // second emit clears first debounce -> still 1 timer!
                   assert(timers.count() === 1, `debounce deduplicates to 1 timer, got ${timers.count()}`);
                   timers.fireNext();
                   await fenceQueue("B-f1");
-                  assert(statSync(join(base, "text", "a.md")).ino === baseAIno, "unchanged text skips setBase rewrite");
+                  assert(statSync(join(base, "text", "a.md")).ino === baseAIno, "unchanged text skips record.setText rewrite");
 
                   // Clean local edit: does not trigger remoteCoalescer AND does not rewrite disk (merged === text, L755)!
                   writeFileSync(join(dir, "a.md"), "line1\nline2-edited\n");
@@ -228,7 +229,7 @@ export async function runSyncDiskAndAdoptChecks(): Promise<void> {
                     `local edit must not schedule remoteCoalescer timers (${timers.count()}) or rewrite disk`
                   );
 
-                  // Restore a.md & b.md; flush() clears armed debounce (L247)
+                  // Restore a.md & b.md; flush() clears armed debounce
                   writeFileSync(join(dir, "a.md"), "line1\nline2\n");
                   writeFileSync(join(dir, "b.md"), "B");
                   vw.emit("change", "a.md");
@@ -241,7 +242,7 @@ export async function runSyncDiskAndAdoptChecks(): Promise<void> {
                   await waitFsHops(dir, 10);
                   assert(timers.count() === 0, `idle pollDisk must schedule 0 timers, got ${timers.count()}`);
 
-                  // Watcher string name does NOT set rescan (L641/L710/L711); null name DOES set rescan (L642)!
+                  // Watcher string name does NOT set rescan; null name DOES set rescan!
                   writeFileSync(join(dir, "unwatched.md"), "wait-for-null");
                   vw.emit("change", "a.md");
                   timers.fireNext();
@@ -254,7 +255,7 @@ export async function runSyncDiskAndAdoptChecks(): Promise<void> {
                     null,
                     "null watcher event rescans unwatched file"
                   );
-                  // After rescan completes, rescan is cleared back to false (L711): a new unwatched file is NOT picked up by string event!
+                  // After rescan completes, rescan is cleared back to false: a new unwatched file is NOT picked up by string event!
                   writeFileSync(join(dir, "unwatched2.md"), "still-unwatched");
                   vw.emit("change", "a.md");
                   timers.fireNext();
@@ -264,7 +265,7 @@ export async function runSyncDiskAndAdoptChecks(): Promise<void> {
                   rmSync(join(dir, "unwatched.md"));
                   await settleTurns(sync.flush(), "clean unwatched");
 
-                  // Walk subdirectories (L115), skip dotfiles via ignored() (.env -> L59!), skip symlinks (L116/L688) via pollDisk
+                  // Walk subdirectories, skip dotfiles via ignored() (.env -> L59!), skip symlinks via pollDisk
                   mkdirSync(join(dir, "nest"), { recursive: true });
                   writeFileSync(join(dir, "nest", "walked.md"), "nested-v1");
                   writeFileSync(join(dir, ".env"), "SECRET=1");
@@ -296,62 +297,62 @@ export async function runSyncDiskAndAdoptChecks(): Promise<void> {
                     "pollDisk synced modified file"
                   );
 
-                  // Delete polled.md -> pollDisk detects removal AND dropBase deletes base/text/polled.md (L860)!
+                  // Delete polled.md -> pollDisk detects removal AND record.dropText deletes base/text/polled.md!
                   rmSync(join(dir, "polled.md"));
                   intervals.fireMatching(999);
                   await waitForCondition(() => !("polled.md" in room.snapshotTexts()), timers, "pollDisk synced deleted file");
                   await flushTurns(4);
-                  assert(!existsSync(join(base, "text", "polled.md")), "dropBase removes base/text/<rel>");
+                  assert(!existsSync(join(base, "text", "polled.md")), "record.dropText removes base/text/<rel>");
 
-                  // Remote ignored paths in writeRemoteTexts (L588) & syncRemoteAssets (L610) are NOT written to disk!
+                  // Remote ignored paths in writeRemoteTexts & syncRemoteAssets are NOT written to disk!
                   room.setText(".git/evil", "nope");
                   room.setAsset(".DS_Store", new Uint8Array([1, 2, 3]));
                   await settleTurns(sync.flush(), "remote ignored flush");
                   assert(!existsSync(join(dir, ".git", "evil")) && !existsSync(join(dir, ".DS_Store")), "remote ignored paths not written");
                   room.deleteText(".git/evil");
-                  room.doc.transact(() => assets(room.doc).delete(".DS_Store"), "server");
+                  room.doc.transact(() => dropFile(room.doc, ".DS_Store"), "server");
                   await settleTurns(sync.flush(), "cleanup remote ignored");
 
-                  // writeRemoteTexts skips disk rewrite when diskBase === content && existsSync (L599)
+                  // writeRemoteTexts skips disk rewrite when record.text === content && existsSync
                   const inoBeforeSameRemote = statSync(join(dir, "a.md")).ino;
                   room.setText("a.md", "line1\nline2\n");
                   await settleTurns(sync.flush(), "same remote flush");
                   assert(
                     statSync(join(dir, "a.md")).ino === inoBeforeSameRemote,
-                    "writeRemoteTexts skips rewrite when content matches diskBase"
+                    "writeRemoteTexts skips rewrite when content matches record.text"
                   );
 
-                  // syncRemoteAssets: nested URL "/" (L622), User-Agent (L623), server-tag cache hit (L619), deleted-on-disk re-download (L619), tokenFail skip (L620), HTTP 500 skip (L626)
+                  // syncRemoteAssets: nested URL "/", User-Agent, server-tag cache hit, deleted-on-disk re-download, tokenFail skip, HTTP 500 skip
                   const deepBytes = new Uint8Array([11, 22, 33, 44]);
                   room.binaryFiles.set("sub/deep.bin", deepBytes);
                   const getCountBefore = getDocs.length;
-                  room.doc.transact(() => assets(room.doc).set("sub/deep.bin", "srv-tag-1"), "server");
+                  room.doc.transact(() => putAsset(room.doc, "sub/deep.bin", "srv-tag-1"), "server");
                   await waitForCondition(() => existsSync(join(dir, "sub", "deep.bin")), timers, "nested remote asset downloaded");
                   const deepGet = getDocs.slice(getCountBefore).find((g) => g.url.endsWith("/doc/sub/deep.bin"));
                   assert(deepGet?.ua === "erga-bridge", "syncRemoteAssets fetches nested path with erga-bridge UA");
-                  // Re-touch with identical server tag while file exists on disk -> 0 new GET requests (L619 remoteAssetHashes == hash)!
+                  // Re-touch with identical server tag while file exists on disk -> 0 new GET requests (L619 record.docAssets == hash)!
                   const getCountAfterFirst = getDocs.length;
                   room.doc.transact(() => {
-                    assets(room.doc).delete("sub/deep.bin");
-                    assets(room.doc).set("sub/deep.bin", "srv-tag-1");
+                    dropFile(room.doc, "sub/deep.bin");
+                    putAsset(room.doc, "sub/deep.bin", "srv-tag-1");
                   }, "server");
                   await settleTurns(sync.flush(), "asset cache hit flush");
                   assert(
                     getDocs.length === getCountAfterFirst,
-                    "syncRemoteAssets skips re-download when remoteAssetHashes matches & file exists"
+                    "syncRemoteAssets skips re-download when record.docAssets matches & file exists"
                   );
                   // Delete local file while keeping same tag -> MUST re-download (kills && existsSync -> || existsSync)!
                   rmSync(join(dir, "sub", "deep.bin"));
                   room.doc.transact(() => {
-                    assets(room.doc).delete("sub/deep.bin");
-                    assets(room.doc).set("sub/deep.bin", "srv-tag-1");
+                    dropFile(room.doc, "sub/deep.bin");
+                    putAsset(room.doc, "sub/deep.bin", "srv-tag-1");
                   }, "server");
                   await waitForCondition(() => existsSync(join(dir, "sub", "deep.bin")), timers, "deleted asset re-downloaded");
                   assert(getDocs.length === getCountAfterFirst + 1, "missing disk asset triggers re-download");
                   // Update sub/deep.bin to its real content digest so later unsynced() sees it clean
                   room.setAsset("sub/deep.bin", deepBytes);
                   await settleTurns(sync.flush(), "sync real deep.bin digest");
-                  // tokenFail -> 0 GET request (L620)
+                  // tokenFail -> 0 GET request
                   const getCountBeforeTokFail = getDocs.length;
                   tokenFail = true;
                   room.setAsset("notok-dl.bin", new Uint8Array([1, 2]));
@@ -362,7 +363,7 @@ export async function runSyncDiskAndAdoptChecks(): Promise<void> {
                     "missing token skips remote asset GET"
                   );
                   tokenFail = false;
-                  // HTTP 500 -> not written to disk (L626)
+                  // HTTP 500 -> not written to disk
                   failDownload = true;
                   room.setAsset("err-dl.bin", new Uint8Array([3, 4]));
                   await flushTurns(6);
@@ -370,29 +371,30 @@ export async function runSyncDiskAndAdoptChecks(): Promise<void> {
                   assert(!existsSync(join(dir, "err-dl.bin")), "HTTP 500 remote asset not written to disk");
                   failDownload = false;
                   room.doc.transact(() => {
-                    assets(room.doc).delete("notok-dl.bin");
-                    assets(room.doc).delete("err-dl.bin");
+                    dropFile(room.doc, "notok-dl.bin");
+                    dropFile(room.doc, "err-dl.bin");
                   }, "server");
                   await settleTurns(sync.flush(), "cleanup failed remote assets");
 
-                  // Remote asset deleted while Y.Text exists at same path keeps disk file (kills L616 if (true)!)
+                  // Remote asset deleted while Y.Text exists at same path keeps disk file
                   room.setText("dual.txt", "dual-text");
-                  room.setAsset("dual.txt", new Uint8Array([1, 2, 3]));
+                  const dual = idAt(room.doc, "dual.txt")!;
+                  room.doc.transact(() => assetsById(room.doc).set(dual, "0".repeat(16)), "server");
                   await settleTurns(sync.flush(), "dual setup");
-                  room.doc.transact(() => assets(room.doc).delete("dual.txt"), "server");
+                  room.doc.transact(() => assetsById(room.doc).delete(dual), "server");
                   await settleTurns(sync.flush(), "dual asset delete");
                   assert(existsSync(join(dir, "dual.txt")), "remote asset deletion keeps disk file when Y.Text still exists");
                   room.deleteText("dual.txt");
                   await settleTurns(sync.flush(), "dual cleanup");
 
-                  // Replace binary asset swap.txt with valid UTF-8 text -> removes assets(doc) entry without firing local syncRemoteAssets token() (L339)!
+                  // Replace binary asset swap.txt with valid UTF-8 text -> removes assets(doc) entry without firing local syncRemoteAssets token()!
                   const tokensBeforeSwap = tokenCalls;
                   writeFileSync(join(dir, "swap.txt"), "now plain text");
                   await settleTurns(sync.flush(), "swap text flush");
                   await flushTurns(4);
                   assert(
                     room.snapshotTexts()["swap.txt"] === "now plain text" &&
-                      !assets(sync.doc).has("swap.txt") &&
+                      !(assetAt(sync.doc, "swap.txt") != null) &&
                       existsSync(join(dir, "swap.txt")) &&
                       tokenCalls === tokensBeforeSwap,
                     "text replacing binary deletes asset entry without removing disk file or calling syncRemoteAssets"
@@ -402,15 +404,15 @@ export async function runSyncDiskAndAdoptChecks(): Promise<void> {
                   writeFileSync(join(dir, "exact512.txt"), "x".repeat(TEXT_MAX));
                   await settleTurns(sync.flush(), "exact512 flush");
                   assert(
-                    files(room.doc).has("exact512.txt") &&
-                      !assets(room.doc).has("exact512.txt") &&
+                    !!textAt(room.doc, "exact512.txt") &&
+                      !(assetAt(room.doc, "exact512.txt") != null) &&
                       !room.httpLog.some((r) => r.method == "PUT" && r.path == "/files/exact512.txt"),
                     "a file of exactly TEXT_MAX syncs as text"
                   );
                   rmSync(join(dir, "exact512.txt"));
                   await settleTurns(sync.flush(), "rm exact512");
 
-                  // Non-ENOENT stat error (EACCES inside chmod 0o000 subdir) must NOT delete file remotely (L721/L722)!
+                  // Non-ENOENT stat error (EACCES inside chmod 0o000 subdir) must NOT delete file remotely!
                   mkdirSync(join(dir, "locked"), { recursive: true });
                   writeFileSync(join(dir, "locked", "secret.md"), "top-secret");
                   await settleTurns(sync.flush(), "sync locked file");
@@ -467,7 +469,7 @@ export async function runSyncDiskAndAdoptChecks(): Promise<void> {
                     "conflicting HTML edits log both tagged and untagged drops joined by ', '"
                   );
 
-                  // Remote-created file not yet in diskBase: (a) local text of another kind is kept beside it (keepBoth); (b) local bytes are kept beside it too!
+                  // Remote-created file not yet in record.text: (a) local text of another kind is kept beside it (keepBoth); (b) local bytes are kept beside it too!
                   timers.fireAll();
                   writeFileSync(join(dir, "race-t2.md"), "local-race");
                   vw.emit("change", "race-t2.md");
@@ -493,7 +495,7 @@ export async function runSyncDiskAndAdoptChecks(): Promise<void> {
                     "bytes that the folder made under the name of the document's new text stay beside it, as the agent copy"
                   );
 
-                  // Upload failure: network error, token failure on existing text (L834!), HTTP 500 on existing text (L764/L847!); valid nested upload sends exact PUT headers & "/" path (L835!)
+                  // Upload failure: network error, token failure on existing text, HTTP 500 on existing text; valid nested upload sends exact PUT headers & "/" path
                   failUploadNetwork = true;
                   writeFileSync(join(dir, "fail.bin"), new Uint8Array([1, 0, 2, 255]));
                   await settleTurns(sync.flush(), "net fail upload");
@@ -507,7 +509,7 @@ export async function runSyncDiskAndAdoptChecks(): Promise<void> {
                   writeFileSync(join(dir, "b.md"), new Uint8Array([3, 0, 4, 255]));
                   await settleTurns(sync.flush(), "tok fail overwrite");
                   assert(
-                    files(room.doc).has("b.md") && !room.binaryFiles.has("b.md"),
+                    !!textAt(room.doc, "b.md") && !room.binaryFiles.has("b.md"),
                     "token-failed binary upload preserves existing Y.Text"
                   );
                   tokenFail = false;
@@ -515,7 +517,7 @@ export async function runSyncDiskAndAdoptChecks(): Promise<void> {
                   room.uploadStatus = 500;
                   await settleTurns(sync.flush(), "500 fail overwrite");
                   assert(
-                    files(room.doc).has("b.md") && logs.some((l) => l.includes("upload failed for b.md: 500")),
+                    !!textAt(room.doc, "b.md") && logs.some((l) => l.includes("upload failed for b.md: 500")),
                     "500 binary upload preserves existing Y.Text and logs HTTP status"
                   );
                   room.uploadStatus = 200;
@@ -536,19 +538,19 @@ export async function runSyncDiskAndAdoptChecks(): Promise<void> {
                     "binary upload sends exact Authorization, Content-Type, User-Agent & nested slash path"
                   );
 
-                  // Binary asset deletion (<= 50%): removes pic.bin from remote assets AND persists assets.json (L774/L804)!
+                  // Binary asset deletion (<= 50%): removes pic.bin from remote assets AND persists assets.json!
                   rmSync(join(dir, "pic.bin"));
                   await settleTurns(sync.flush(), "rm pic.bin");
                   await flushTurns(4);
                   assert(
-                    !assets(room.doc).has("pic.bin") && !readFileSync(join(base, "assets.json"), "utf8").includes("pic.bin"),
+                    !(assetAt(room.doc, "pic.bin") != null) && !readFileSync(join(base, "assets.json"), "utf8").includes("pic.bin"),
                     "single binary asset deletion propagates remotely and updates assets.json"
                   );
 
-                  // saveAssets skips rewrite when unchanged (L865!)
+                  // record.save skips rewrite when unchanged
                   const assetsIno = statSync(join(base, "assets.json")).ino;
                   await settleTurns(sync.flush(), "no-op assets flush");
-                  assert(statSync(join(base, "assets.json")).ino === assetsIno, "saveAssets skips write when assets unchanged");
+                  assert(statSync(join(base, "assets.json")).ino === assetsIno, "record.save skips write when assets unchanged");
 
                   // unsynced(): clean returns [] in 1 /api/start call; transient drift retries & returns [] in 3 calls; stuck binary retries 10 times; askStart fail returns null; closed returns null with 0 calls!
                   const startsBeforeClean = startCalls;
@@ -581,13 +583,13 @@ export async function runSyncDiskAndAdoptChecks(): Promise<void> {
                   const failUn = await pumpUnsynced(sync, timers);
                   assert(failUn === null, "unsynced returns null when askStart fails");
                   failStartOnce = false;
-                  // exiting:true keeps watcher callback attached so vw.emit tests scheduleDiskPass closed guard (L658)!
+                  // exiting:true keeps watcher callback attached so vw.emit tests scheduleDiskPass closed guard!
                   await sync.stop({ exiting: true });
                 } finally {
                   await sync.stop();
                 }
 
-                // After stop({exiting:true}): watcher callback actually runs scheduleDiskPass -> 0 timers (L658); unsynced() -> 0 fetches (L968)!
+                // After stop({exiting:true}): watcher callback actually runs scheduleDiskPass -> 0 timers; unsynced() -> 0 fetches!
                 timers.fireAll();
                 vw.emit("change", "a.md");
                 assert(timers.count() === 0, "watcher event after stop schedules no debounce timer");
@@ -651,7 +653,7 @@ export async function runSyncDiskAndAdoptChecks(): Promise<void> {
                         bulkProbs[0]!.text.includes("6 of this document's 7 files") &&
                         bulkLogs.some((l) => l.includes(", …")) &&
                         Object.keys(roomBulk.snapshotTexts()).length === 6 &&
-                        assets(roomBulk.doc).has("b1.bin"),
+                        assetAt(roomBulk.doc, "b1.bin") != null,
                       "refusing >50% (>5 files) preserves both text & binary remotely and logs ellipsis"
                     );
                   }
@@ -664,10 +666,10 @@ export async function runSyncDiskAndAdoptChecks(): Promise<void> {
     });
   });
 
-  // 2. adoptDisk branches: binary matches base (L923), binary matches theirHash without GET (L924/L619), binary conflicts (keepAside),
+  // 2. adoptDisk branches: binary matches base, binary matches theirHash without GET, binary conflicts (keepAside),
   //    text-vs-remote-binary clash (keepAside), exact TEXT_MAX new text (L898 <=), UTF-8 bytes in .bin stays binary (L898 &&),
-  //    text===base & text===theirs skip (L901), partial merge on mount (L905), deleted-remote edited locally (L910), ignored folder (L942),
-  //    stale diskBase & stale assetHashes pruned (L948/L949), merged log join (L951), corrupt/missing assets.json -> unknown base (L873/L877/L928/L951)!
+  //    text===base & text===theirs skip, partial merge on mount, deleted-remote edited locally, ignored folder,
+  //    stale record.text & stale record.assets pruned, merged log join, corrupt/missing assets.json -> unknown base!
   await withTempDir("erga-sync-adopt-edges-", async (home) => {
     const dir = join(home, "docs");
     const base = join(home, "base");
@@ -750,7 +752,7 @@ export async function runSyncDiskAndAdoptChecks(): Promise<void> {
             assert(
               putPaths.length === 2 &&
                 putPaths.some((u) => u.endsWith("/api/files/text-in-bin.bin")) &&
-                !files(room.doc).has("text-in-bin.bin"),
+                !textAt(room.doc, "text-in-bin.bin"),
               `puts=${JSON.stringify(putPaths)}`
             );
             assert(
@@ -759,7 +761,7 @@ export async function runSyncDiskAndAdoptChecks(): Promise<void> {
                 room.binaryFiles.get("offline.bin")?.[3] === 9,
               "offline.bin uploaded, not kept aside"
             );
-            assert(!getPaths.some((u) => u.endsWith("/doc/match-their.bin")), "match-their.bin skips GET download via assetHashes hit");
+            assert(!getPaths.some((u) => u.endsWith("/doc/match-their.bin")), "match-their.bin skips GET download via record.assets hit");
             assert(
               !sync.merged.includes("same.bin") &&
                 !sync.kept.some((k) => k.startsWith("same.bin")) &&
@@ -784,7 +786,7 @@ export async function runSyncDiskAndAdoptChecks(): Promise<void> {
             assert(
               sync.merged.includes("big.md") &&
                 sync.merged.includes("exact512.md") &&
-                files(room.doc).has("exact512.md") &&
+                !!textAt(room.doc, "exact512.md") &&
                 room.snapshotTexts()["big.md"]?.startsWith("local-start\n") &&
                 room.snapshotTexts()["big.md"]?.endsWith("\nremote-end"),
               "large >512KB existing text merges and a new text of exactly TEXT_MAX adopts as text"
@@ -803,13 +805,13 @@ export async function runSyncDiskAndAdoptChecks(): Promise<void> {
                 existsSync(join(base, "text", "big.md")) &&
                 !readFileSync(join(base, "assets.json"), "utf8").includes("stale.bin") &&
                 readFileSync(join(base, "assets.json"), "utf8").includes("same.bin"),
-              "ignored remote folder skipped; stale base text & stale assetHashes pruned while live entries preserved"
+              "ignored remote folder skipped; stale base text & stale record.assets pruned while live entries preserved"
             );
           } finally {
             await sync.stop();
           }
 
-          // Corrupt assets.json AND missing assets.json -> loadBase returns false -> brand new local text & binary kept aside, 0 merged log!
+          // Corrupt assets.json AND missing assets.json -> record.load returns false -> brand new local text & binary kept aside, 0 merged log!
           for (const kind of ["corrupt", "missing"] as const) {
             const d2 = join(home, `docs-${kind}`);
             const b2 = join(home, `base-${kind}`);
@@ -848,7 +850,7 @@ export async function runSyncDiskAndAdoptChecks(): Promise<void> {
     );
   });
 
-  // 3. rooted(): "is gone" via pollDisk (L683) + closed guard (L283), "was replaced" blocks edits from syncing (L300/L778/L991), and "cannot be read"
+  // 3. rooted(): "is gone" via pollDisk + closed guard, "was replaced" blocks edits from syncing, and "cannot be read"
   await withTempDir("erga-sync-rooted-", async (home) => {
     const room = new VirtualYjsRoom("doc-root");
     room.setText("safe.md", "keep");

@@ -36,7 +36,7 @@ import * as Y from "yjs";
 import { ShellRoom } from "../../../client/shell/shell-room.ts";
 import type { Hello } from "../../../contracts/http/document.ts";
 import { encodeStart } from "../../../contracts/room/socket.ts";
-import { files } from "../../../document/model/content.ts";
+import { textAt } from "../../../document/model/content.ts";
 import { Participants, type Tab, type TabSocket } from "../../../document/room/participants.ts";
 import { Room } from "../../../document/room/room.ts";
 import { FileStore, fileStoreOf, KEYS, StateStore, stateStoreOf } from "../../../document/store/storage.ts";
@@ -551,7 +551,7 @@ const realTarget: OracleTarget<Plan> = {
       participants.opened(room, null);
     };
     await open();
-    const roomText = () => files(room.doc).get(PAGE)?.toString() ?? "";
+    const roomText = () => textAt(room.doc, PAGE)?.toString() ?? "";
 
     // The tab: its shell, with the socket it opens as the page parses and the start it asks for beside it.
     let pending = null as TabWire | null,

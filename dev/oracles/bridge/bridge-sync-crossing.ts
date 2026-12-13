@@ -36,7 +36,7 @@ import { join } from "node:path";
 import { Arbitrary, Schema } from "effect";
 import { native } from "../../../bridge/core/write-over.ts";
 import { YjsDiskSync } from "../../../bridge/core/yjs-sync.ts";
-import { files, folders } from "../../../document/model/content.ts";
+import { folders, dropFile, textAt } from "../../../document/model/content.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import { settleTurns } from "./bridge-sync-net-checks.ts";
 import {
@@ -361,7 +361,7 @@ function drive(name: Name): Promise<Seen> {
               // (Each pass is a piece of work in the sync's one queue: a case waits for the queue, never for a time.)
               const idle = () => (sync as unknown as { queue: Promise<void> }).queue;
               for (const step of CASES[name].steps) {
-                if (step == "person") room.doc.transact(() => files(room.doc).get("a.md")!.insert(0, "PERSON "), "server");
+                if (step == "person") room.doc.transact(() => textAt(room.doc, "a.md")!.insert(0, "PERSON "), "server");
                 else if (step in AROUND) {
                   const { file: name = "a.md", before, unseen, after, fails } = AROUND[step]!;
                   const file = join(dir, name);
@@ -406,7 +406,7 @@ function drive(name: Name): Promise<Seen> {
                     return read;
                   }) as typeof readFile);
                   restores.push(() => looks.mockRestore());
-                } else if (step == "person-removes") room.doc.transact(() => files(room.doc).delete("a.md"), "server");
+                } else if (step == "person-removes") room.doc.transact(() => dropFile(room.doc, "a.md"), "server");
                 else if (step == "person-makes") room.setText("b.md", "The person's new file.\n");
                 else if (step == "person-makes-deep") room.setText("v1.2/b.md", "The person's new file.\n");
                 else if (step == "person-makes-image") room.setAsset("pic.png", PNG_P);

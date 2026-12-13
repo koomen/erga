@@ -15,7 +15,7 @@ import { ErgaDaemon } from "../../../bridge/core/daemon.ts";
 import { BRIDGE_UPDATING } from "../../../contracts/bridge/protocol.ts";
 import { encodeStart } from "../../../contracts/room/socket.ts";
 import { Decoder, Encoder, readSyncMessage, writeSyncStep1 } from "../../../contracts/room/yjs.ts";
-import { files, roomInfo } from "../../../document/model/content.ts";
+import { roomInfo, putText } from "../../../document/model/content.ts";
 import { until } from "../../helpers/until.ts";
 
 const noopWatch = (() => ({ close() {} })) as unknown as typeof watch;
@@ -29,7 +29,7 @@ test("a restarted daemon re-attaches its agent before its slow document loads, l
         roomInfo(d).set("epoch", "ep-1");
         const t = new Y.Text();
         t.insert(0, `<h1>${id}</h1>`);
-        files(d).set("index.html", t);
+        putText(d, "index.html", t);
       });
       return [id, d] as const;
     })

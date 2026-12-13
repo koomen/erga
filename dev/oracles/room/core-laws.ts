@@ -8,7 +8,7 @@ import * as Scope from "effect/Scope";
 import { Arbitrary, Schema } from "effect";
 import * as Y from "yjs";
 import { Encoder, MSG_AWARENESS, MSG_QUERY_AWARENESS, roomMessage } from "../../../contracts/room/yjs.ts";
-import { files, roomInfo } from "../../../document/model/content.ts";
+import { roomInfo, putText, textAt } from "../../../document/model/content.ts";
 import { Room, digest, type Participant } from "../../../document/room/room.ts";
 import { isAwareness, presenceAs } from "../../../document/room/messages.ts";
 import { NOTHING, nextWrites, retryIn, type Commit, type Look, type Writes } from "../../../document/room/writes.ts";
@@ -187,7 +187,7 @@ const realPushEdgeTarget: OracleTarget<PushEdge> = {
       const ada: Participant = { act: { login: "ada" }, author, canEdit: () => true };
       const initialEtag = digest(storeData.get("index.html")!);
       room.as(ada, () => {
-        const t = files(room.doc).get("index.html")!;
+        const t = textAt(room.doc, "index.html")!;
         t.insert(t.length, plan.roomSuffix);
       });
       const r1 = await Effect.runPromise(room.push("index.html", plan.pushedText, "storage", initialEtag, ada));
@@ -586,7 +586,7 @@ const realRoomTreeTarget: OracleTarget<RoomTreePlan> = {
         await Promise.resolve();
         unsub();
         // Edit without flushing files (`save` only writes journal -> `saved === false`), then `settle` flushes & compacts (`saved === true`).
-        room.as(ada, () => files(room.doc).get("index.html")!.insert(4, "X"));
+        room.as(ada, () => textAt(room.doc, "index.html")!.insert(4, "X"));
         const dirtyBeforeFlush = !room.saved;
         await Effect.runPromise(room.save);
         await Effect.runPromise(room.settle);
@@ -692,7 +692,7 @@ const realRoomTreeTarget: OracleTarget<RoomTreePlan> = {
       const cleanDeletedOk = room.text("added.html") === null;
 
       // Unsaved room edit + external fileChanged merge + external delete keeps unsaved edit.
-      room.as(ada, () => files(room.doc).get("index.html")!.insert(3, "ROOM "));
+      room.as(ada, () => textAt(room.doc, "index.html")!.insert(3, "ROOM "));
       disk.set("index.html", enc("<p>disk1 DISK</p>"));
       await Effect.runPromise(room.fileChanged("index.html"));
       const mergedDiskOk = room.text("index.html") === "<p>ROOM disk1 DISK</p>";
@@ -716,7 +716,7 @@ const realRoomTreeTarget: OracleTarget<RoomTreePlan> = {
       roomInfo(lockDoc).set("epoch", "ep-lock");
       roomInfo(lockDoc).set("lock", "stale-holder");
       const ghostT = new Y.Text("<p>ghost</p>");
-      files(lockDoc).set("ghost.html", ghostT);
+      putText(lockDoc, "ghost.html", ghostT);
       savedDocUpdates = [Y.encodeStateAsUpdate(lockDoc)];
       loadReconcile = true;
       const scopeLock = Effect.runSync(Scope.make());
@@ -876,7 +876,7 @@ const realPushPartialTarget: OracleTarget<PushPartial> = {
       const baseEtag = digest(storeData.get("index.html")!);
       // Room edits <p class="alpha"> -> <p class="live"> in unsaved Yjs state.
       room.as(ada, () => {
-        const t = files(room.doc).get("index.html")!;
+        const t = textAt(room.doc, "index.html")!;
         const at = t.toString().indexOf('class="alpha"');
         t.delete(at, 'class="alpha"'.length);
         t.insert(at, 'class="live"');
