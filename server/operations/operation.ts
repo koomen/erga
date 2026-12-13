@@ -10,6 +10,11 @@
 // never with a document token. An operation marked `admin` is only
 // for a caller with it, and the directory checks again on every call
 // (Users.mustAdmin).
+//
+// A refusal is a failure in the type. An operation's `run` is an Effect, and its first line names the kinds it can
+// refuse with (an operation still under `legacy` has all of them, until its code has them in its types). `Refusal` is
+// every kind there is, and `worded` gives each one its words and its status. A new kind fails the typecheck at the
+// operation that refuses with it, then here: so none reaches a person as "The tool failed".
 
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -51,6 +56,47 @@ export class OperationError extends Schema.TaggedError<OperationError>()("Operat
   offer: Schema.optionalKey(Schema.String),
 }) {}
 
+/** Every kind of refusal an operation can give. A new kind goes here, and into `worded`. */
+const KINDS = [OperationError, NotFound, NotAllowed, ConfigError, CredentialError, AuthError, DocumentBehind] as const;
+export type Refusal = InstanceType<(typeof KINDS)[number]>;
+
+/** A refusal as every caller hears it: its own words and status. One case for each kind: the typecheck fails here on a new one. */
+export function worded(e: Refusal): OperationError {
+  switch (e._tag) {
+    case "OperationError":
+      return e;
+    case "NotAllowed":
+      return new OperationError({ message: e.message, status: e.status, ...(e.offer ? { offer: e.offer } : {}) });
+    case "NotFound":
+    case "ConfigError":
+    case "CredentialError":
+    case "AuthError":
+    // (A document open since before a deploy, or reset by one: DocumentReset is one too. worker/objects/document-stub.ts.)
+    case "DocumentBehind":
+      return new OperationError({ message: e.message, status: e.status });
+    default:
+      return e satisfies never;
+  }
+}
+
+/** An operation's answer: text, JSON, or content items. */
+export type Answer = string | object | ToolContent[];
+
+/**
+ * Code that still throws its refusals, as an Effect that fails with them; any other throw is a defect, as it was.
+ * Only until the code under it has its refusals in its type: then this goes.
+ */
+export const legacy =
+  <Args extends unknown[], A>(f: (...args: Args) => Promise<A>) =>
+  (...args: Args): Effect.Effect<A, Refusal> =>
+    Effect.tryPromise({
+      try: () => f(...args),
+      catch: (e) => {
+        if (KINDS.some((kind) => e instanceof kind)) return e as Refusal;
+        throw e;
+      },
+    });
+
 /** Who calls an operation, and what it runs with. */
 export interface Caller {
   readonly dir: Directory;
@@ -90,8 +136,8 @@ export interface Operation extends ToolSpec {
   readonly asks?: (args: Record<string, unknown>) => string | null;
   /** Check action-specific fields and resolve names for display only. */
   readonly beforeAsk?: (args: Record<string, unknown>, caller: Caller) => Promise<Record<string, unknown>>;
-  /** Its answer: text, JSON, or content items. Throws an OperationError (or NotAllowed, ConfigError) to act on. */
-  run(args: Record<string, unknown>, caller: Caller): Promise<string | object | ToolContent[]>;
+  /** Its answer, or the refusal to act on: each kind it can give is in its type. */
+  run(args: Record<string, unknown>, caller: Caller): Effect.Effect<Answer, Refusal>;
 }
 
 /**
@@ -105,43 +151,30 @@ export async function offered(op: Pick<Operation, "admin" | "wide" | "off">, cal
   return !(await op.off?.(caller));
 }
 
-/** Runs one, as `caller`; what the directory throws becomes an OperationError (not allowed: 403; a bad value: 400). */
-export async function runOperation(op: Operation, args: Record<string, unknown>, caller: Caller): Promise<string | object | ToolContent[]> {
-  if (op.admin && !(await caller.dir.users.actsAsAdmin(caller.who)))
-    throw new OperationError({
-      message: (await caller.dir.users.isAdmin(caller.who))
-        ? caller.token
-          ? `${op.name} needs an admin token: ${LOCKED}`
-          : caller.who.via
-            ? `${op.name} is an admin's, and your agent here has no admin power: ask on the admin pages (/admin).`
-            : LOCKED
-        : `${op.name} is for the server's admins only, and ${caller.who.login} isn't one.`,
-      status: 403,
-    });
-  if (op.wide && caller.who.onlyDoc != null)
-    throw new OperationError({
-      message: `${op.name} isn't for a document token: it reaches one document only. Make a token with the documents scope in Settings.`,
-      status: 403,
-    });
-  const off = await op.off?.(caller);
-  if (off) throw new OperationError({ message: off, status: 403 });
-  try {
-    return await op.run(args, caller);
-  } catch (e) {
-    if (e instanceof OperationError) throw e;
-    // A refusal carries its status (server/directory/users.ts).
-    if (
-      e instanceof NotFound ||
-      e instanceof NotAllowed ||
-      e instanceof ConfigError ||
-      e instanceof CredentialError ||
-      e instanceof AuthError
-    )
-      throw new OperationError({ message: e.message, status: e.status, ...(e instanceof NotAllowed && e.offer ? { offer: e.offer } : {}) });
-    // (A document open since before a deploy, or reset by one: DocumentReset is one too. worker/objects/document-stub.ts.)
-    if (e instanceof DocumentBehind) throw new OperationError({ message: e.message, status: e.status });
-    throw e;
-  }
+/** Runs one, as `caller`: its answer, or its refusal as an OperationError (`worded`). Any other failure is a defect. */
+export function runOperation(op: Operation, args: Record<string, unknown>, caller: Caller): Promise<Answer> {
+  const answer: Effect.Effect<Answer, OperationError> = Effect.gen(function* () {
+    if (op.admin && !(yield* Effect.promise(() => caller.dir.users.actsAsAdmin(caller.who))))
+      return yield* new OperationError({
+        message: (yield* Effect.promise(() => caller.dir.users.isAdmin(caller.who)))
+          ? caller.token
+            ? `${op.name} needs an admin token: ${LOCKED}`
+            : caller.who.via
+              ? `${op.name} is an admin's, and your agent here has no admin power: ask on the admin pages (/admin).`
+              : LOCKED
+          : `${op.name} is for the server's admins only, and ${caller.who.login} isn't one.`,
+        status: 403,
+      });
+    if (op.wide && caller.who.onlyDoc != null)
+      return yield* new OperationError({
+        message: `${op.name} isn't for a document token: it reaches one document only. Make a token with the documents scope in Settings.`,
+        status: 403,
+      });
+    const off = yield* Effect.promise(async () => op.off?.(caller));
+    if (off) return yield* new OperationError({ message: off, status: 403 });
+    return yield* op.run(args, caller);
+  }).pipe(Effect.mapError(worded));
+  return Effect.runPromise(answer);
 }
 
 // ---------------------------------------------------------------- what the operations share

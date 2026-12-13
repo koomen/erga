@@ -4,6 +4,7 @@
 // sign-in only: no server sets another's. And what the pages ask of the
 // sign-in, whatever its mode (mode.ts): its status, the ways to sign in.
 
+import * as Effect from "effect/Effect";
 import { OIDC, SIGN_IN_PROVIDERS, type SignInChoice, SSO } from "../../shared/sign-in.ts";
 import type { Act } from "../../shared/attribution.ts";
 import { type AccountLookup, label, NotAllowed } from "../directory/index.ts";
@@ -294,7 +295,7 @@ async function localStatus(platform: SignInPlatform, origin: string, provider: P
  */
 export function authOps(platform: SignInPlatform, origin: string): AuthOps {
   const mustAdmin = (by: Act & { admin?: boolean }) =>
-    platform.directory.users.mustAdmin({ login: by.login, admin: by.admin, via: by.via ?? undefined });
+    Effect.runPromise(platform.directory.users.mustAdmin({ login: by.login, admin: by.admin, via: by.via ?? undefined }));
   return {
     async status(by) {
       await mustAdmin(by);

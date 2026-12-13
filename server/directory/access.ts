@@ -11,6 +11,7 @@
 // On the server every signed-in person is either an admin or a user: what they can do on each document is decided by
 // the document's own shares (Directory.decide).
 
+import * as Effect from "effect/Effect";
 import { changeLogEntry } from "../../shared/attribution.ts";
 import { groupsOf } from "./identities.ts";
 import type { Sql } from "./model.ts";
@@ -117,13 +118,13 @@ export class AccessRules {
   // ------------------------------------------------------------ admin only
 
   async list(by: Actor): Promise<AccessRule[]> {
-    await this.users.mustAdmin(by);
+    await Effect.runPromise(this.users.mustAdmin(by));
     return this.all();
   }
 
   /** Sets the one group whose members may sign in while sign_in is group: it takes the place of the group before it. */
   async set(by: Actor, input: { kind: unknown; value?: unknown }): Promise<AccessRule> {
-    await this.users.mustAdmin(by);
+    await Effect.runPromise(this.users.mustAdmin(by));
     const kind = String(input.kind) as RuleKind;
     if (!RULE_KINDS.includes(kind)) throw new NotAllowed({ message: `"${input.kind}" isn't a kind of group: ${RULE_KINDS.join(", ")}.` });
     const value = ruleValue(kind, input.value);
@@ -150,7 +151,7 @@ export class AccessRules {
 
   /** Takes the group away: while sign_in is group, only admins sign in until a group is set. */
   async clear(by: Actor): Promise<void> {
-    await this.users.mustAdmin(by);
+    await Effect.runPromise(this.users.mustAdmin(by));
     const before = await this.all({ fresh: true });
     if (!before.length) return;
     const at = Date.now();
@@ -164,7 +165,7 @@ export class AccessRules {
 
   /** What the page offers as WHO: the Workspace domains and GitHub organizations of people who signed in here. */
   async suggestions(by: Actor): Promise<{ workspaces: string[]; orgs: string[] }> {
-    await this.users.mustAdmin(by);
+    await Effect.runPromise(this.users.mustAdmin(by));
     const rows = await this.sql.all<{ groups: string }>("SELECT groups FROM identities WHERE groups IS NOT NULL");
     const of = (kind: RuleKind) =>
       [

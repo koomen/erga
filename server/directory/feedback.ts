@@ -4,13 +4,14 @@
 // before the admins saw names has no login. One that the person's agent sent while the
 // setting feedback_context was on keeps its context (shared/feedback-context.ts).
 
+import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { FEEDBACK_MAX, FEEDBACK_STATUSES, type FeedbackStatus } from "../../contracts/tools/index.ts";
 import { randomString } from "../../shared/bytes.ts";
 import { CONTEXT_MAX, type FeedbackContext } from "../../shared/feedback-context.ts";
 import { ALPHABET, type Sql } from "./model.ts";
-import { type Actor, NotFound, type Users } from "./users.ts";
+import { type Actor, type NotAllowed, NotFound, type Users } from "./users.ts";
 
 export { FEEDBACK_MAX, FEEDBACK_STATUSES, type FeedbackStatus };
 
@@ -95,18 +96,25 @@ export class Feedback {
   }
 
   /** Sets the status of feedback `id` (admins only): answers the feedback. */
-  async setStatus(by: Actor, id: string, status: FeedbackStatus): Promise<FeedbackRow> {
-    await this.users.mustAdmin(by);
-    await this.sql.run("UPDATE feedback SET status = ?2 WHERE id = ?1", id, status);
-    const [row] = await this.sql.all<Stored>(`${SELECT} WHERE f.id = ?1`, id);
-    if (!row) throw new NotFound({ message: `No feedback ${id}: the operation feedback lists them.` });
-    return rowOf(row);
+  setStatus(by: Actor, id: string, status: FeedbackStatus): Effect.Effect<FeedbackRow, NotAllowed | NotFound> {
+    return Effect.gen({ self: this }, function* () {
+      yield* this.users.mustAdmin(by);
+      yield* Effect.promise(() => this.sql.run("UPDATE feedback SET status = ?2 WHERE id = ?1", id, status));
+      const [row] = yield* Effect.promise(() => this.sql.all<Stored>(`${SELECT} WHERE f.id = ?1`, id));
+      if (!row) return yield* new NotFound({ message: `No feedback ${id}: the operation feedback lists them.` });
+      return rowOf(row);
+    });
   }
 
   /** The feedback with `status`, the newest first (admins only). */
-  async list(by: Actor, status: FeedbackStatus = "unresolved", limit = 100): Promise<FeedbackRow[]> {
-    await this.users.mustAdmin(by);
-    const safeLimit = Number.isFinite(limit) ? Math.max(0, Math.min(1000, Math.trunc(limit))) : 100;
-    return (await this.sql.all<Stored>(`${SELECT} WHERE f.status = ?1 ORDER BY f.at DESC LIMIT ?2`, status, safeLimit)).map(rowOf);
+  list(by: Actor, status: FeedbackStatus = "unresolved", limit = 100): Effect.Effect<FeedbackRow[], NotAllowed> {
+    return Effect.gen({ self: this }, function* () {
+      yield* this.users.mustAdmin(by);
+      const safeLimit = Number.isFinite(limit) ? Math.max(0, Math.min(1000, Math.trunc(limit))) : 100;
+      const rows = yield* Effect.promise(() =>
+        this.sql.all<Stored>(`${SELECT} WHERE f.status = ?1 ORDER BY f.at DESC LIMIT ?2`, status, safeLimit)
+      );
+      return rows.map(rowOf);
+    });
   }
 }

@@ -679,14 +679,13 @@ export class Directory {
 
   /** Sets who can sign in (OAuth servers only: ownsSignIn). */
   async setSignIn(by: Actor, rule: SignInRule): Promise<SignInRule> {
-    await this.users.mustAdmin(by);
+    await Effect.runPromise(this.users.mustAdmin(by));
     this.ownsSignIn();
     return (await this.config.set(by, "sign_in", rule)).value as SignInRule;
   }
 
   /** Turns public sharing on or off. */
   async setPublicSharing(by: Actor, on: boolean): Promise<boolean> {
-    await this.users.mustAdmin(by);
     return (await this.config.set(by, "public_sharing", on)).value as boolean;
   }
 
@@ -740,7 +739,7 @@ export class Directory {
     input: { provider: unknown; handle: unknown },
     role: UserRole
   ): Promise<{ user?: User; person?: Person; note?: string }> {
-    await this.users.mustAdmin(by);
+    await Effect.runPromise(this.users.mustAdmin(by));
     const { provider, handle } = personHandle(input.provider, input.handle, this.providers);
     if (SIGN_IN_PROVIDERS[provider].handle == "login") {
       if (this.users.isBootstrapAdmin(handle)) return { user: (await this.users.get(handle))!, note: `${handle} is already an admin.` };

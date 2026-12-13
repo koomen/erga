@@ -5,6 +5,7 @@
 // (client/admin/feedback.ts). A feedback with a context (shared/feedback-context.ts) shows it under its text,
 // closed: where the caret was, the keys pressed last, the problems the editor showed, and the page's HTML there.
 
+import * as Effect from "effect/Effect";
 import { esc } from "../../shared/html.ts";
 import { type LiveRows, type Platform, type Session, whoOf } from "../platform.ts";
 import type { FeedbackRow } from "../directory/index.ts";
@@ -50,8 +51,8 @@ export async function feedbackPage(platform: Platform, session: Session) {
   const who = whoOf(session),
     feedback = platform.directory.feedback;
   const [unresolved, resolved, settings, on] = await Promise.all([
-    feedback.list(who, "unresolved"),
-    feedback.list(who, "resolved"),
+    Effect.runPromise(feedback.list(who, "unresolved")),
+    Effect.runPromise(feedback.list(who, "resolved")),
     settingsSection(platform, session, PAGE_SETTINGS.feedback, "feedback"),
     platform.directory.config.get("feedback"),
   ]);
