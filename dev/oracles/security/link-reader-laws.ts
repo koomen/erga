@@ -16,6 +16,7 @@
 // - render (view.ts), the pencil taken from someone signed in who may edit: a page read signed in is asked here only
 //   whether it offers a sign-in; the journeys press that pencil (tests/e2e).
 
+import * as Effect from "effect/Effect";
 import { Arbitrary, Schema } from "effect";
 import { OPERATIONS, runOperation } from "../../../server/operations/index.ts";
 import { ROOT, server, signIn } from "../../../tests/helpers/app.ts";
@@ -221,7 +222,7 @@ export async function world() {
     /** From now the hosts' answers are not quiet: the viewer keeps no decision. */
     loud: () => void (quiet = false),
     link: (id: string, role: string | null, reset = false) =>
-      s.dir.share({ login: "alice" }, id, "/s", role as "viewer" | null, { reset }).then(
+      Effect.runPromise(s.dir.share({ login: "alice" }, id, "/s", role as "viewer" | null, { reset })).then(
         () => true,
         () => false
       ),
@@ -456,7 +457,7 @@ defineOracle<History, History, ReturnType<typeof model>>({
               if (token && !made.some((m) => m.token == token)) made.push({ token, id: o.id });
               observe(`step:${i}`, { ok, link: token ? made.findIndex((m) => m.token == token) : null });
             } else if (o.t == "everyone") {
-              const ok = await s.dir.share({ login: "alice" }, o.id, "*", o.on ? "viewer" : null).then(
+              const ok = await Effect.runPromise(s.dir.share({ login: "alice" }, o.id, "*", o.on ? "viewer" : null)).then(
                 () => true,
                 () => false
               );

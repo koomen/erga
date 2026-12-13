@@ -11,7 +11,7 @@ import { DOC_HEADERS } from "../../../contracts/http/index.ts";
 import { type Proven, withCaller } from "../../../gate/caller.ts";
 import { HOME_OWNER, HOME_SLUG } from "../../../document/model/names.ts";
 import { Directory, NotAllowed } from "../../../server/directory/index.ts";
-import { groupsOf, usernameFrom, vouchedEmails, type Vouched } from "../../../server/directory/identities.ts";
+import { groupsOf, Identities, usernameFrom, vouchedEmails, type Vouched } from "../../../server/directory/identities.ts";
 import { documentRoute, documentRoutes, ergaAddress, forwarded, forwardedAs } from "../../../server/documents/routes.ts";
 import { runOn, toWeb } from "../../../server/http.ts";
 import { sessionOf } from "../../../server/identity/admit.ts";
@@ -73,7 +73,9 @@ async function checkIdentitiesBoundaries(failures: string[]): Promise<void> {
   // A reserved name (shared/reserved-names.ts) makes no account, in any case; suggest steps past it.
   let threwReserved = "";
   try {
-    await ids.createAccount("Agent", { provider: "github", subject: "gh-agent", handle: "agent", name: null, emails: [] });
+    await Effect.runPromise(
+      ids.createAccount("Agent", { provider: "github", subject: "gh-agent", handle: "agent", name: null, emails: [] })
+    );
   } catch (e) {
     threwReserved = e instanceof NotAllowed ? e.message : "";
   }
@@ -97,7 +99,7 @@ async function checkIdentitiesBoundaries(failures: string[]): Promise<void> {
     groups: ["org:acme"],
     picture: "https://avatars.githubusercontent.com/u/100",
   };
-  const createdLogin = await ids.createAccount("  Ada  ", vAda, { role: "user", waited: 77 });
+  const createdLogin = await Effect.runPromise(ids.createAccount("  Ada  ", vAda, { role: "user", waited: 77 }));
   check(failures, createdLogin === "ada", `createAccount login: ${createdLogin}`);
   const waitedRows = await sql.all("SELECT id FROM people WHERE id = 77");
   check(failures, waitedRows.length === 0, "createAccount deletes waited people row");
@@ -106,24 +108,22 @@ async function checkIdentitiesBoundaries(failures: string[]): Promise<void> {
   // Duplicate username & duplicate identity rejected by createAccount
   let threwDupUser = false;
   try {
-    await ids.createAccount("ada", { ...vAda, subject: "gh-999" });
+    await Effect.runPromise(ids.createAccount("ada", { ...vAda, subject: "gh-999" }));
   } catch (e) {
     threwDupUser = e instanceof NotAllowed;
   }
   check(failures, threwDupUser, "createAccount rejects taken username");
   let threwDupSub = false;
   try {
-    await ids.createAccount("ada2", vAda);
+    await Effect.runPromise(ids.createAccount("ada2", vAda));
   } catch (e) {
     threwDupSub = e instanceof NotAllowed;
   }
   check(failures, threwDupSub, "createAccount rejects already-linked subject");
 
   // createAccount with admin role vs no role (group-only) & name fallback to login
-  const admLogin = await ids.createAccount(
-    "boss",
-    { provider: "github", subject: "gh-boss", handle: "boss", name: "   ", emails: [] },
-    { role: "admin" }
+  const admLogin = await Effect.runPromise(
+    ids.createAccount("boss", { provider: "github", subject: "gh-boss", handle: "boss", name: "   ", emails: [] }, { role: "admin" })
   );
   const bossUser = await dir.users.get(admLogin, { fresh: true });
   check(
@@ -131,7 +131,9 @@ async function checkIdentitiesBoundaries(failures: string[]): Promise<void> {
     bossUser?.role === "admin" && bossUser?.name === "boss" && bossUser?.access === false,
     "createAccount admin & name fallback"
   );
-  const grpLogin = await ids.createAccount("grpuser", { provider: "github", subject: "gh-grp", handle: "grp", name: null, emails: [] });
+  const grpLogin = await Effect.runPromise(
+    ids.createAccount("grpuser", { provider: "github", subject: "gh-grp", handle: "grp", name: null, emails: [] })
+  );
   const grpUser = await dir.users.get(grpLogin, { fresh: true });
   check(failures, grpUser?.role === "user" && grpUser?.access === false, "createAccount group-only user has access=false");
 
@@ -188,21 +190,42 @@ async function checkIdentitiesBoundaries(failures: string[]): Promise<void> {
     groups: ["workspace:example.com"],
     picture: "https://avatars.githubusercontent.com/u/102",
   };
-  await ids.link("ADA", vAdaGoogle);
-  await ids.link("ada", vAdaGoogle); // idempotent
+  await Effect.runPromise(ids.link("ADA", vAdaGoogle));
+  await Effect.runPromise(ids.link("ada", vAdaGoogle)); // idempotent
   let threwOtherAcct = false;
   try {
-    await ids.link("boss", vAdaGoogle);
+    await Effect.runPromise(ids.link("boss", vAdaGoogle));
   } catch (e) {
     threwOtherAcct = e instanceof NotAllowed;
   }
   let threwSameProv = false;
   try {
-    await ids.link("ada", { ...vAdaGoogle, subject: "g-200" });
+    await Effect.runPromise(ids.link("ada", { ...vAdaGoogle, subject: "g-200" }));
   } catch (e) {
     threwSameProv = e instanceof NotAllowed;
   }
   check(failures, threwOtherAcct && threwSameProv, "identities.link conflict guards");
+  // A write that the database refuses (another sign-in took the account between the check and the write) is a refusal
+  // with words, not a server fault. (createAccount's: tests/unit/server/accounts.test.ts.)
+  const racing = new Identities(
+    {
+      ...sql,
+      batch: async () => {
+        throw new Error("UNIQUE constraint failed");
+      },
+    },
+    dir.users
+  );
+  const lost = (run: Effect.Effect<unknown, NotAllowed>, words: string) =>
+    Effect.runPromise(run).then(
+      () => false,
+      (e) => e instanceof NotAllowed && e.message.includes(words)
+    );
+  check(
+    failures,
+    await lost(racing.link("carol", { ...vAdaGoogle, subject: "g-300" }), ", or this "),
+    "identities.link: a lost race is refused"
+  );
 
   // of() & byLogin() & refreshEmails()
   const adaIds = await ids.of("ADA");
@@ -273,7 +296,7 @@ async function checkIdentitiesBoundaries(failures: string[]): Promise<void> {
 async function checkDocumentRoutesBoundaries(failures: string[]): Promise<void> {
   const sql = memory();
   const dir = new Directory(sql, { admins: ["root"], defaults: { public_sharing: true } });
-  await dir.users.add(ROOT, "ada", { role: "admin" });
+  await Effect.runPromise(dir.users.add(ROOT, "ada", { role: "admin" }));
   const { doc } = await dir.add({ id: "rt000001", owner: "ada", title: "My Doc", created: 1, expires: null });
   await dir.add({ id: "hm000001", owner: HOME_OWNER, title: "Home", created: 1, expires: null });
 
@@ -496,7 +519,7 @@ async function checkUsersAndDirTtlEdges(failures: string[]): Promise<void> {
   try {
     const dirA = new Directory(sql, { admins: ["root"], defaults: { public_sharing: true } });
     const dirB = new Directory(sql, { admins: ["root"], defaults: { public_sharing: true } });
-    await dirA.users.add(ROOT, "alice", { role: "user" });
+    await Effect.runPromise(dirA.users.add(ROOT, "alice", { role: "user" }));
     await dirA.users.get("alice"); // warm Users.known at fakeNow
     await sql.run("UPDATE users SET name = 'AliceUpdated' WHERE login = 'alice'");
 
@@ -532,7 +555,7 @@ async function checkUsersAndDirTtlEdges(failures: string[]): Promise<void> {
 
     // Users.avatars filters unsafe URLs
     await sql.run("UPDATE users SET avatar = 'https://avatars.githubusercontent.com/u/105' WHERE login = 'alice'");
-    await dirA.users.add(ROOT, "badav", { role: "user" });
+    await Effect.runPromise(dirA.users.add(ROOT, "badav", { role: "user" }));
     await sql.run("UPDATE users SET avatar = 'javascript:alert(1)' WHERE login = 'badav'");
     const avs = await dirA.users.avatars(["alice", "badav"]);
     check(
@@ -543,8 +566,8 @@ async function checkUsersAndDirTtlEdges(failures: string[]): Promise<void> {
 
     // Directory.maySignIn exact 10s TTL, factsOf, factsOfVouched, forgetAccess
     await Effect.runPromise(dirA.rules.set(ROOT, { kind: "workspace", value: "example.com" }));
-    await dirA.setSignIn(ROOT, "group");
-    await dirA.users.add(ROOT, "grp", { role: "user", access: false });
+    await Effect.runPromise(dirA.setSignIn(ROOT, "group"));
+    await Effect.runPromise(dirA.users.add(ROOT, "grp", { role: "user", access: false }));
     await sql.run(
       "INSERT INTO identities (provider, subject, login, handle, groups, created) VALUES ('google', 'g-grp', 'grp', 'g@example.com', '[\"workspace:example.com\"]', 1)"
     );
@@ -596,7 +619,7 @@ async function checkRuleAcrossIsolates(failures: string[]): Promise<void> {
   Date.now = () => fakeNow;
   try {
     const sql = memory();
-    await new Directory(sql, { admins: ["root"] }).users.add(ROOT, "alice", { role: "user" });
+    await Effect.runPromise(new Directory(sql, { admins: ["root"] }).users.add(ROOT, "alice", { role: "user" }));
     await sql.run(
       "INSERT INTO identities (provider, subject, login, handle, groups, created) VALUES ('sso', 'sub-alice', 'alice', 'alice@example.com', '[\"workspace:example.com\"]', 1)"
     );
@@ -654,7 +677,7 @@ async function checkRuleAcrossIsolates(failures: string[]): Promise<void> {
       check(failures, there === want, `${what}: on the other isolate, 10 s later, she is ${there} (expected ${want})`);
     };
     check(failures, (await seen("A")) === "in" && (await seen("B")) === "in", "listed, under `people`: in on both isolates");
-    await step("the rule is `group`, with no group", (d) => d.setSignIn(ROOT, "group"), "out", true);
+    await step("the rule is `group`, with no group", (d) => Effect.runPromise(d.setSignIn(ROOT, "group")), "out", true);
     await step("her group is the group", (d) => Effect.runPromise(d.rules.set(ROOT, { kind: "workspace", value: "example.com" })), "in");
     await step(
       "another group takes its place",
@@ -663,20 +686,20 @@ async function checkRuleAcrossIsolates(failures: string[]): Promise<void> {
     );
     await step("her group again", (d) => Effect.runPromise(d.rules.set(ROOT, { kind: "workspace", value: "example.com" })), "in");
     await step("the group is taken away", (d) => Effect.runPromise(d.rules.clear(ROOT)), "out");
-    await step("the rule is `people`, and she is listed", (d) => d.setSignIn(ROOT, "people"), "in", true);
-    await step("the rule is `anyone`", (d) => d.setSignIn(ROOT, "anyone"), "in", true);
-    await step("the rule is `people` again", (d) => d.setSignIn(ROOT, "people"), "in", true);
+    await step("the rule is `people`, and she is listed", (d) => Effect.runPromise(d.setSignIn(ROOT, "people")), "in", true);
+    await step("the rule is `anyone`", (d) => Effect.runPromise(d.setSignIn(ROOT, "anyone")), "in", true);
+    await step("the rule is `people` again", (d) => Effect.runPromise(d.setSignIn(ROOT, "people")), "in", true);
     // Off the list: her browser's next request is refused on the other isolate too, with no wait.
     await seen("B");
     fakeNow += 1;
-    await dirs.A.users.unlist(ROOT, "alice");
+    await Effect.runPromise(dirs.A.users.unlist(ROOT, "alice"));
     const browserThere = await browser("B");
     check(failures, (await seen("A")) === "out", "off the list: out at once on the isolate of the change");
     check(failures, browserThere === false, "off the list: her browser session is refused at once on the other isolate");
     fakeNow += 10_000;
     check(failures, (await seen("B")) === "out", "off the list: out on the other isolate 10 s later, her agent's grant too");
-    await step("the rule is `anyone`, and she is not listed", (d) => d.setSignIn(ROOT, "anyone"), "in", true);
-    await step("the rule is `people`, and she is not listed", (d) => d.setSignIn(ROOT, "people"), "out", true);
+    await step("the rule is `anyone`, and she is not listed", (d) => Effect.runPromise(d.setSignIn(ROOT, "anyone")), "in", true);
+    await step("the rule is `people`, and she is not listed", (d) => Effect.runPromise(d.setSignIn(ROOT, "people")), "out", true);
   } finally {
     Date.now = REAL_DATE_NOW;
   }

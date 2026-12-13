@@ -11,61 +11,73 @@
 // (`offer`: the Share box's button; `add`: what it does), as the Access page's Add user does, and then to share: while
 // the listed people are who signs in (with a group, only its members do, and no list lets someone else in).
 
+import * as Effect from "effect/Effect";
 import { isPerson, mayShare, noShare, shareLogin, type Who } from "./model.ts";
 import type { Directory } from "./directory.ts";
 import { EMAIL, LOGIN } from "./people.ts";
 import { groupOf } from "./access.ts";
-import { type Actor, NotAllowed } from "./users.ts";
+import { type Actor, NotAllowed, type NotFound } from "./users.ts";
 import { providerName, SIGN_IN_PROVIDERS } from "../../shared/sign-in.ts";
 
 /**
  * The login (or address) a share of `typed` goes to, by `who`. `giving`: a role (stopping a share needs no check);
  * `add`: an admin lets them sign in first. A NotAllowed says why not, and to an admin offers `add`.
  */
-export async function sharee(dir: Directory, typed: string, giving: boolean, who: Actor | null = null, add = false): Promise<string> {
+export const sharee = Effect.fnUntraced(function* (
+  dir: Directory,
+  typed: string,
+  giving: boolean,
+  who: Actor | null = null,
+  add = false
+): Effect.fn.Return<string, NotAllowed | NotFound> {
   const t = shareLogin(typed);
   if (!isPerson(t)) return t;
   const email = EMAIL.test(t);
   if (!email && !LOGIN.test(t))
-    throw new NotAllowed({ message: `"${t}" isn't a username or an email address (or "*" for everyone who can sign in to this server).` });
-  const login = email ? await accountOf(dir, t) : t;
+    return yield* new NotAllowed({
+      message: `"${t}" isn't a username or an email address (or "*" for everyone who can sign in to this server).`,
+    });
+  const login = email ? yield* accountOf(dir, t) : t;
   if (!giving) return login ?? t;
-  if (await everyone(dir)) return login ?? t;
-  const user = login ? await dir.users.get(login) : null;
-  if (user ? await dir.maySignIn(user) : email && (await joins(dir, t))) return login ?? t;
+  if (yield* Effect.promise(() => everyone(dir))) return login ?? t;
+  const user = login ? yield* Effect.promise(() => dir.users.get(login)) : null;
+  if (user ? yield* Effect.promise(() => dir.maySignIn(user)) : email && (yield* Effect.promise(() => joins(dir, t)))) return login ?? t;
   if (!user && !email)
-    throw new NotAllowed({
+    return yield* new NotAllowed({
       message: `There's no user ${t} on this server: a username comes at the first sign-in. Share it with their email address instead.`,
     });
   const lacks = `${t} doesn't have access to this Erga server yet.`;
   // Only the group's members sign in: a place on the people's list would let nobody in.
-  if ((await dir.signIn()) == "group") throw new NotAllowed({ message: `${lacks} Only the members of this server's group can sign in.` });
+  if ((yield* Effect.promise(() => dir.signIn())) == "group")
+    return yield* new NotAllowed({ message: `${lacks} Only the members of this server's group can sign in.` });
   // An account gets access; an address waits as a person, by a sign-in that adds people by email.
   const by = user ? null : dir.providers.find((p) => SIGN_IN_PROVIDERS[p]?.handle == "email");
   if (add && who) {
-    if (user) await dir.users.setRole(who, user.login, "user");
-    else if (by) await dir.people.addUser(who, { provider: by, handle: t }, "user");
-    else throw new NotAllowed({ message: byLogin(dir, t) });
+    if (user) yield* dir.users.setRole(who, user.login, "user");
+    else if (by) yield* dir.people.addUser(who, { provider: by, handle: t }, "user");
+    else return yield* new NotAllowed({ message: byLogin(dir, t) });
     return login ?? t;
   }
-  if (!who || !(await dir.users.actsAsAdmin(who)))
-    throw new NotAllowed({ message: `${lacks} Ask an admin to add them, then share it again.` });
-  if (!user && !by) throw new NotAllowed({ message: `${lacks} ${byLogin(dir, t)}` });
+  if (!who || !(yield* Effect.promise(() => dir.users.actsAsAdmin(who))))
+    return yield* new NotAllowed({ message: `${lacks} Ask an admin to add them, then share it again.` });
+  if (!user && !by) return yield* new NotAllowed({ message: `${lacks} ${byLogin(dir, t)}` });
   // (An agent reads what add_user does in its description: contracts/tools/documents.ts.)
-  throw new NotAllowed({ message: lacks, offer: `Add ${t} to this server and share` });
-}
+  return yield* new NotAllowed({ message: lacks, offer: `Add ${t} to this server and share` });
+});
 
 /** What an admin does where no sign-in adds a person by an address (GitHub's alone: by login). */
 const byLogin = (dir: Directory, email: string) =>
   `This server's sign-in (${dir.providers.map(providerName).join(" or ")}) adds people by login, not email: add their login on the Access page; once they've signed in, share it with ${email}.`;
 
 /** The account whose sign-in verified `email`; null: none. Two accounts with it: refused, naming both. */
-async function accountOf(dir: Directory, email: string): Promise<string | null> {
-  const logins = await dir.identities.loginsOf(email);
+const accountOf = Effect.fnUntraced(function* (dir: Directory, email: string): Effect.fn.Return<string | null, NotAllowed> {
+  const logins = yield* Effect.promise(() => dir.identities.loginsOf(email));
   if (logins.length > 1)
-    throw new NotAllowed({ message: `More than one account here has ${email}: share it with one by username (${logins.join(", ")}).` });
+    return yield* new NotAllowed({
+      message: `More than one account here has ${email}: share it with one by username (${logins.join(", ")}).`,
+    });
   return logins[0] ?? null;
-}
+});
 
 /**
  * The organization a share with everyone ("*") is with: null on a server where anyone may sign in (no such share

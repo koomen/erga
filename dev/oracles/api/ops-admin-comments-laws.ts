@@ -129,7 +129,7 @@ const realAdminTarget: OracleTarget<AdminCase> = {
     try {
       await s.dir.users.signedIn("ada", "Ada", { create: true });
       await s.dir.users.signedIn("bob", "Bob", { create: true });
-      await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
+      await Effect.runPromise(s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin"));
       const ada = callerFor(s, "ada", true);
       const bob = callerFor(s, "bob", false);
 
@@ -479,7 +479,7 @@ const realCommentFeedbackTarget: OracleTarget<CommentFeedbackCase> = {
     try {
       await s.dir.users.signedIn("ada", "Ada", { create: true });
       await s.dir.users.signedIn("bob", "Bob", { create: true });
-      await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
+      await Effect.runPromise(s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin"));
       const doc = (await s.dir.add({ id: "doc11111", owner: "ada", title: "Notes", slug: "notes", created: 1000 })).doc;
       await s.platform.docs.create(doc, { "index.html": "<h1>Notes</h1>" }, "index.html", { expires: null });
       const platform = {
@@ -565,7 +565,7 @@ const realCommentFeedbackTarget: OracleTarget<CommentFeedbackCase> = {
         case "send_feedback_validation_and_off": {
           const empty = await safe(() => runOperation(op("send_feedback"), { text: "   " }, ada));
           const tooLong = await safe(() => runOperation(op("send_feedback"), { text: "x".repeat(5001) }, ada));
-          await s.dir.config.set(ada.who, "feedback", false);
+          await Effect.runPromise(s.dir.config.set(ada.who, "feedback", false));
           const off = await safe(() => runOperation(op("send_feedback"), { text: "hello" }, ada));
           observe("res", {
             empty: empty.ok ? 200 : empty.status,
@@ -727,7 +727,7 @@ const realDeployPubTarget: OracleTarget<DeployPubCase> = {
     const s = server({ domains: ["site.example"] });
     try {
       await s.dir.users.signedIn("ada", "Ada", { create: true });
-      await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
+      await Effect.runPromise(s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin"));
       const shaOk = "1".repeat(40);
       const shaNone = "2".repeat(40);
       const shaRefused = "3".repeat(40);

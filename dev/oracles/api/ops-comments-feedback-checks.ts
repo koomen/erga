@@ -52,11 +52,11 @@ export async function runMentionChecks(): Promise<void> {
     const owner = { login: "zoe" };
     const { doc } = await dir.add({ id: "doc12345", owner: owner.login, title: "Trip", slug: "trip", created: 1 });
     for (const login of ["zoe", "ada", "bob", "cy", "dan", "eli"]) await dir.users.signedIn(login, login, { create: true });
-    await dir.share(owner, doc.id, "ada", "editor");
-    await dir.share(owner, doc.id, "bob", "commenter");
-    await dir.share(owner, doc.id, "cy", "viewer");
-    await dir.share(owner, doc.id, "pending@example.com", "editor");
-    await dir.share(owner, doc.id, LINK, "editor");
+    await Effect.runPromise(dir.share(owner, doc.id, "ada", "editor"));
+    await Effect.runPromise(dir.share(owner, doc.id, "bob", "commenter"));
+    await Effect.runPromise(dir.share(owner, doc.id, "cy", "viewer"));
+    await Effect.runPromise(dir.share(owner, doc.id, "pending@example.com", "editor"));
+    await Effect.runPromise(dir.share(owner, doc.id, LINK, "editor"));
     // The account check must never receive a pending address or a collective grant, even if it would reject it.
     const allowed = dir.users.allowed.bind(dir.users);
     dir.users.allowed = (login) => {
@@ -75,13 +75,13 @@ export async function runMentionChecks(): Promise<void> {
       const r = await safe(denied);
       assert(!r.ok && r.status === 403, "mention lookup without comment access");
     }
-    await dir.share(owner, doc.id, ANYONE, "editor");
+    await Effect.runPromise(dir.share(owner, doc.id, ANYONE, "editor"));
     await check("dan", ["ada"]);
-    await dir.share(owner, doc.id, "ada", "viewer");
+    await Effect.runPromise(dir.share(owner, doc.id, "ada", "viewer"));
     await check("bob", []);
-    await dir.share(owner, doc.id, "eli", "editor");
+    await Effect.runPromise(dir.share(owner, doc.id, "eli", "editor"));
     await check("bob", ["eli"]);
-    await dir.users.unlist({ login: "tester", admin: true }, "eli");
+    await Effect.runPromise(dir.users.unlist({ login: "tester", admin: true }, "eli"));
     await check("bob", []);
   } finally {
     await disposeServer(s);
@@ -150,7 +150,7 @@ export async function runCommentsDeepChecks(): Promise<void> {
     await s.dir.users.signedIn("ada", "Ada", { create: true });
     await s.dir.users.signedIn("bob", "Bob", { create: true });
     const doc = (await s.dir.add({ id: "doc11111", owner: "ada", title: "Notes", slug: "notes", created: 1000 })).doc;
-    await s.dir.share({ login: "ada" }, doc.id, "bob", "commenter");
+    await Effect.runPromise(s.dir.share({ login: "ada" }, doc.id, "bob", "commenter"));
     await s.platform.docs.create(doc, { "index.html": "<h1>Home</h1>", "notes.html": "<h1>Notes</h1>" }, "index.html", { expires: null });
 
     const seenCalls: CommentCall[] = [];
@@ -443,7 +443,7 @@ export async function runFeedbackDeepChecks(): Promise<void> {
   try {
     await s.dir.users.signedIn("ada", "Ada", { create: true });
     await s.dir.users.signedIn("bob", "Bob", { create: true });
-    await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
+    await Effect.runPromise(s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin"));
 
     const ada: Caller = { dir: s.dir, who: { login: "ada", admin: true }, name: "Ada", origin: ROOT, platform: s.platform };
     const pageCtx = {
@@ -460,9 +460,9 @@ export async function runFeedbackDeepChecks(): Promise<void> {
 
     // off() when feedback on vs off
     assert((await sendOp.off!(ada)) === null, "send_feedback off is null when enabled");
-    await s.dir.config.set(ada.who, "feedback", false);
+    await Effect.runPromise(s.dir.config.set(ada.who, "feedback", false));
     assert((await sendOp.off!(ada)) === "Feedback is off on this server.", "send_feedback off message");
-    await s.dir.config.set(ada.who, "feedback", true);
+    await Effect.runPromise(s.dir.config.set(ada.who, "feedback", true));
 
     // Auth guard: empty login & ANYONE -> 401
     const noLogin = await safe(() => runOperation(sendOp, { text: "hi" }, { ...ada, who: { login: "" } }));
@@ -484,7 +484,7 @@ export async function runFeedbackDeepChecks(): Promise<void> {
     );
 
     // feedback_context on vs off + page precedence (args.page ?? context.page ?? caller.here)
-    await s.dir.config.set(ada.who, "feedback_context", true);
+    await Effect.runPromise(s.dir.config.set(ada.who, "feedback_context", true));
     const bobWithCtx: Caller = {
       dir: s.dir,
       who: { login: "bob", via: "mcp" },
@@ -499,7 +499,7 @@ export async function runFeedbackDeepChecks(): Promise<void> {
     const rExplicitPage = (await runOperation(sendOp, { text: "explicit page", page: "/bob/explicit" }, bobWithCtx)) as { id: string };
 
     // Disable feedback_context -> context null, no WITH_CONTEXT, falls back to caller.here
-    await s.dir.config.set(ada.who, "feedback_context", false);
+    await Effect.runPromise(s.dir.config.set(ada.who, "feedback_context", false));
     const rNoCtx = (await runOperation(sendOp, { text: "no ctx" }, bobWithCtx)) as { id: string; message: string };
     assert(!rNoCtx.message.includes(WITH_CONTEXT), "feedback_context off omits WITH_CONTEXT");
 

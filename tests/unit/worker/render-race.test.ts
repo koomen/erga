@@ -4,6 +4,7 @@
 // properties of undefined (reading 'release')". Now the page in the server's browser does not follow changes, and a
 // page that loads again for any other reason gets the tools again.
 
+import * as Effect from "effect/Effect";
 import { expect, test } from "bun:test";
 import { renderTools } from "../../../worker/render-tools.ts";
 import { Directory } from "../../../server/directory/index.ts";
@@ -48,7 +49,7 @@ test("the page loads again between hold and release: release still works, on the
 
 test("the viewer's page in the server's browser does not follow the document's changes; a person's page does", async () => {
   const dir = new Directory(memory(), { admins: ["root"] });
-  await dir.users.add({ login: "root", admin: true }, "ada");
+  await Effect.runPromise(dir.users.add({ login: "root", admin: true }, "ada"));
   const { doc } = await dir.add({ id: "racerace", owner: "ada", title: "Race", created: 1, expires: null });
   let session: Session = { login: "ada", name: "Ada" };
   const platform = {

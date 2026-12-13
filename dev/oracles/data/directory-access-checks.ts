@@ -262,7 +262,7 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
       providers: ["github", "google"],
       credentialSecret: "s".repeat(32),
       keyCheck: () => Effect.void,
-      lookup: async (_p, h) => (h === "ghost" ? null : { subject: `gh-${h}`, handle: h.toUpperCase() }),
+      lookup: (_p, h) => Effect.succeed(h === "ghost" ? null : { subject: `gh-${h}`, handle: h.toUpperCase() }),
       changed: async (k) => {
         changedKeys.push(k);
       },
@@ -292,7 +292,7 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
     // config.changed: max_file_mb does NOT bump rules.version; sign_in DOES bump rules.version + sends the Access page's key and setting:usernames; agent_models_off sends apikey:*
     const v0 = dir.rules.version;
     newsEvents.length = 0;
-    await dir.config.set(ADMIN, "max_file_mb", 50);
+    await Effect.runPromise(dir.config.set(ADMIN, "max_file_mb", 50));
     const flatKeys = () => newsEvents.flat().map((n) => n.key);
     assert(
       failures,
@@ -304,7 +304,7 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
       "config max_file_mb notifies setting:max_file_mb without forgetting rules"
     );
     newsEvents.length = 0;
-    await dir.config.set(ADMIN, "sign_in", "anyone");
+    await Effect.runPromise(dir.config.set(ADMIN, "sign_in", "anyone"));
     assert(
       failures,
       dir.rules.version > v0 &&
@@ -314,9 +314,9 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
         flatKeys().includes("setting:usernames"),
       "config sign_in forgets rules & notifies the Access page's key and setting:usernames"
     );
-    await dir.config.set(ADMIN, "sign_in", "people");
+    await Effect.runPromise(dir.config.set(ADMIN, "sign_in", "people"));
     newsEvents.length = 0;
-    await dir.config.set(ADMIN, "agent_models_off", []);
+    await Effect.runPromise(dir.config.set(ADMIN, "agent_models_off", []));
     assert(
       failures,
       flatKeys().includes("setting:agent_models_off") && PROVIDERS.every((p) => flatKeys().includes(`apikey:${p}`)),
@@ -354,9 +354,9 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
     assert(failures, (await dir.removedDomains()).length === 0, "forgetRemovedDomain deletes domain");
 
     // 3. Seed users & documents for find, load, route, openAs, add, edited, rename, free, setPages, role, may, decide
-    await dir.users.add(ADMIN, "alice", { role: "user", access: true });
-    await dir.users.add(ADMIN, "bob", { role: "user", access: true });
-    await dir.users.add(ADMIN, "eve", { role: "user", access: false });
+    await Effect.runPromise(dir.users.add(ADMIN, "alice", { role: "user", access: true }));
+    await Effect.runPromise(dir.users.add(ADMIN, "bob", { role: "user", access: true }));
+    await Effect.runPromise(dir.users.add(ADMIN, "eve", { role: "user", access: false }));
 
     // find edge cases: single segment, invalid /d/bad, missing /_home, missing /owner/slug
     assert(failures, (await dir.find("onlyone")) === null, "find single segment -> null");
@@ -432,10 +432,10 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
       (await dir.access(null, { id: "full0001", owner: "alice" })) === null,
       "access gives nobody signed out the share with everyone"
     );
-    const pubOn = await dir.setPublicSharing(ADMIN, true);
+    const pubOn = await Effect.runPromise(dir.setPublicSharing(ADMIN, true));
     assert(failures, pubOn === true, "setPublicSharing returns true");
-    await dir.share({ login: "alice" }, "full0001", "*", "editor");
-    await dir.share({ login: "alice" }, "full0001", "bob", "viewer");
+    await Effect.runPromise(dir.share({ login: "alice" }, "full0001", "*", "editor"));
+    await Effect.runPromise(dir.share({ login: "alice" }, "full0001", "bob", "viewer"));
     const oaBoth = await dir.openAs({ login: "bob" }, "alice", "full-doc");
     assert(failures, oaBoth?.role === "editor", "openAs picks higher of own and everyone");
     assert(
@@ -443,11 +443,11 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
       (await dir.access(null, { id: "full0001", owner: "alice" })) === null,
       "access: link sharing on opens no share with everyone signed out"
     );
-    const pubOff = await dir.setPublicSharing(ADMIN, false);
+    const pubOff = await Effect.runPromise(dir.setPublicSharing(ADMIN, false));
     assert(failures, pubOff === false, "setPublicSharing returns false");
     const oaStill = await dir.openAs({ login: "bob" }, "alice", "full-doc");
     assert(failures, oaStill?.role === "editor", "openAs keeps the share with everyone when public_sharing goes off");
-    await dir.setSignIn(ADMIN, "anyone");
+    await Effect.runPromise(dir.setSignIn(ADMIN, "anyone"));
     const oaOwn = await dir.openAs({ login: "bob" }, "alice", "full-doc");
     assert(failures, oaOwn?.role === "viewer", "openAs falls back to own while anyone may sign in");
     assert(
@@ -455,7 +455,7 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
       (await dir.permissions("full0001")).some((p) => p.login === "*" && p.role === "editor"),
       "the share with everyone is kept while anyone may sign in"
     );
-    await dir.setSignIn(ADMIN, "people");
+    await Effect.runPromise(dir.setSignIn(ADMIN, "people"));
     const oaAgain = await dir.openAs({ login: "bob" }, "alice", "full-doc");
     assert(failures, oaAgain?.role === "editor", "openAs counts the share with everyone again under the list");
 
@@ -650,15 +650,17 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
 
     // 7. maySignIn exact 10s TTL (< vs <=) & fresh:true & factsOfVouched
     await Effect.runPromise(dir.rules.set(ADMIN, { kind: "workspace", value: "example.com" }));
-    await dir.setSignIn(ADMIN, "group");
-    await dir.identities.createAccount("grpuser", {
-      provider: "google",
-      subject: "g-grpuser",
-      handle: "grp@example.com",
-      name: "Grp",
-      emails: [{ email: "grp@example.com", verified: true }],
-      groups: [groupOf("workspace", "example.com")],
-    });
+    await Effect.runPromise(dir.setSignIn(ADMIN, "group"));
+    await Effect.runPromise(
+      dir.identities.createAccount("grpuser", {
+        provider: "google",
+        subject: "g-grpuser",
+        handle: "grp@example.com",
+        name: "Grp",
+        emails: [{ email: "grp@example.com", verified: true }],
+        groups: [groupOf("workspace", "example.com")],
+      })
+    );
     const grpU = (await dir.users.get("grpuser", { fresh: true }))!;
     assert(failures, (await dir.maySignIn(grpU)) === true, "maySignIn warms cache");
     await sql.run("UPDATE identities SET groups = '[]' WHERE login = 'grpuser'");
@@ -673,12 +675,12 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
     // The rule's change is heard at once (no 10s wait): back in the group, grpuser is out again as soon as the listed people sign in
     await sql.run("UPDATE identities SET groups = '[\"workspace:example.com\"]' WHERE login = 'grpuser'");
     assert(failures, (await dir.maySignIn(grpU, { fresh: true })) === true, "maySignIn re-warmed in the group");
-    await dir.setSignIn(ADMIN, "people");
+    await Effect.runPromise(dir.setSignIn(ADMIN, "people"));
     assert(failures, (await dir.maySignIn(grpU)) === false, "maySignIn forgets what it remembered when the rule changes");
     // The rule comes with each request's identity (Identities.find): another isolate's change of it counts at this
     // one's next request, with no wait; before that request this isolate still has what it read.
     const elsewhere = new Directory(sql, { admins: [ADMIN.login] });
-    await elsewhere.setSignIn(ADMIN, "group");
+    await Effect.runPromise(elsewhere.setSignIn(ADMIN, "group"));
     assert(failures, (await dir.signIn()) === "people", "another isolate's rule isn't known before a request reads it");
     await dir.identities.find("google", "g-grpuser");
     assert(
@@ -686,7 +688,7 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
       (await dir.signIn()) === "group" && (await dir.maySignIn(grpU)) === true,
       "the rule read with a request's identity counts at once"
     );
-    await elsewhere.setSignIn(ADMIN, "people");
+    await Effect.runPromise(elsewhere.setSignIn(ADMIN, "people"));
     await dir.identities.find("google", "g-grpuser");
     assert(
       failures,
@@ -699,11 +701,11 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
     const listNews: string[] = [];
     const listSql = memory();
     const listDir = new Directory(listSql, { admins: ["admin"], news: async (items) => void listNews.push(...items.map((n) => n.key)) });
-    await listDir.users.add(ADMIN, "lia", { role: "user" });
+    await Effect.runPromise(listDir.users.add(ADMIN, "lia", { role: "user" }));
     await listDir.add({ id: "lia00001", owner: "lia", title: "Hers", created: 1 });
     assert(failures, await listDir.users.allowed("lia"), "a listed user signs in");
     listNews.length = 0;
-    const off = await listDir.users.unlist({ login: "admin", admin: true, via: "their agent" }, "LIA");
+    const off = await Effect.runPromise(listDir.users.unlist({ login: "admin", admin: true, via: "their agent" }, "LIA"));
     const [offLog] = await listSql.all<{ changes: string; via: string | null }>(
       "SELECT changes, via FROM server_config_versions ORDER BY n DESC LIMIT 1"
     );
@@ -727,33 +729,33 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
     );
     await expectError(
       failures,
-      () => listDir.users.unlist(ADMIN, "admin"),
+      () => Effect.runPromise(listDir.users.unlist(ADMIN, "admin")),
       NotAllowed,
       "users.unlist of an admin",
       (m) => m.includes("admins can always sign in")
     );
     await expectError(
       failures,
-      () => listDir.users.unlist(ADMIN, "ghost"),
+      () => Effect.runPromise(listDir.users.unlist(ADMIN, "ghost")),
       NotFound,
       "users.unlist of nobody",
       (m) => m.includes("isn't a user")
     );
     await expectError(
       failures,
-      () => listDir.users.unlist({ login: "lia", admin: true }, "lia"),
+      () => Effect.runPromise(listDir.users.unlist({ login: "lia", admin: true }, "lia")),
       NotAllowed,
       "users.unlist by a non-admin"
     );
-    await listDir.users.add(ADMIN, "lia", { role: "user" });
+    await Effect.runPromise(listDir.users.add(ADMIN, "lia", { role: "user" }));
     assert(failures, await listDir.users.allowed("lia"), "listed again, the user signs in at once");
     // unlist reads the user afresh: made an admin on another isolate meanwhile, they stay
     await listDir.users.get("lia");
     const peerList = new Directory(listSql, { admins: ["admin"] });
-    await peerList.users.setRole(ADMIN, "lia", "admin");
+    await Effect.runPromise(peerList.users.setRole(ADMIN, "lia", "admin"));
     await expectError(
       failures,
-      () => listDir.users.unlist(ADMIN, "lia"),
+      () => Effect.runPromise(listDir.users.unlist(ADMIN, "lia")),
       NotAllowed,
       "users.unlist of someone another isolate made an admin",
       (m) => m.includes("admins can always sign in")
@@ -767,21 +769,21 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
     const noLookupDir = new Directory(memory(), { admins: ["admin"], providers: ["github"] });
     await expectError(
       failures,
-      () => noLookupDir.people.addUser(ADMIN, { provider: "github", handle: "someone" }, "user"),
+      () => Effect.runPromise(noLookupDir.people.addUser(ADMIN, { provider: "github", handle: "someone" }, "user")),
       NotAllowed,
       "addUser without lookup",
       (m) => m.includes("can't ask")
     );
     await expectError(
       failures,
-      () => dir.people.addUser(ADMIN, { provider: "github", handle: "ghost" }, "user"),
+      () => Effect.runPromise(dir.people.addUser(ADMIN, { provider: "github", handle: "ghost" }, "user")),
       NotAllowed,
       "addUser lookup null",
       (m) => m.includes("has no account")
     );
     // Promote grpuser via Google email match (emails table!), then add again as admin -> "already an admin" note!
-    const byEmail = await dir.people.addUser(ADMIN, { provider: "google", handle: "grp@example.com" }, "admin");
-    const alreadyAdm = await dir.people.addUser(ADMIN, { provider: "google", handle: "grp@example.com" }, "admin");
+    const byEmail = await Effect.runPromise(dir.people.addUser(ADMIN, { provider: "google", handle: "grp@example.com" }, "admin"));
+    const alreadyAdm = await Effect.runPromise(dir.people.addUser(ADMIN, { provider: "google", handle: "grp@example.com" }, "admin"));
     assert(
       failures,
       byEmail.user?.role === "admin" && !byEmail.note && alreadyAdm.note === "grpuser is already an admin.",
@@ -790,7 +792,7 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
     // An admin is not made a user by Add user: refused, with where they leave (Admins), and they stay an admin.
     await expectError(
       failures,
-      () => dir.people.addUser(ADMIN, { provider: "google", handle: "grp@example.com" }, "user"),
+      () => Effect.runPromise(dir.people.addUser(ADMIN, { provider: "google", handle: "grp@example.com" }, "user")),
       NotAllowed,
       "addUser as a user refuses an admin",
       (m) => m == "grpuser is an admin, who can always sign in. To make them a user, remove them from Admins."
@@ -800,10 +802,10 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
     await sql.run(
       "INSERT INTO people (provider, handle, subject, role, created, login) VALUES ('google', 'keep@example.com', NULL, 'user', 1, 'eve')"
     );
-    const byKeeps = await dir.people.addUser(ADMIN, { provider: "google", handle: "keep@example.com" }, "admin");
+    const byKeeps = await Effect.runPromise(dir.people.addUser(ADMIN, { provider: "google", handle: "keep@example.com" }, "admin"));
     assert(failures, byKeeps.user?.login === "eve" && byKeeps.user.role === "admin", "addUser via keeps row promotes account");
     // Unknown google email -> waiting person with subject:null
-    const waitEmail = await dir.people.addUser(ADMIN, { provider: "google", handle: "newbie@example.com" }, "user");
+    const waitEmail = await Effect.runPromise(dir.people.addUser(ADMIN, { provider: "google", handle: "newbie@example.com" }, "user"));
     assert(failures, waitEmail.person?.handle === "newbie@example.com" && waitEmail.person.subject === null, "addUser unknown email waits");
 
     // 9. whyNoShare & mayJoin: local+defaultRules, unknown user with rules/people vs existing disallowed user
@@ -816,7 +818,7 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
       whyStranger != null && whyStranger.includes("Share it with their email address instead"),
       "whyNoShare unknown username asks for email"
     );
-    await localDir.users.add(ADMIN, "blocked", { role: "user", access: false });
+    await Effect.runPromise(localDir.users.add(ADMIN, "blocked", { role: "user", access: false }));
     const whyBlocked = await localDir.whyNoShare("blocked");
     assert(
       failures,
@@ -830,7 +832,7 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
       (await localDir.mayJoin(member)) === false && (await localDir.mayJoin(stranger)) === false,
       "mayJoin: the group lets nobody in while the listed people sign in"
     );
-    await localDir.setSignIn(ADMIN, "group");
+    await Effect.runPromise(localDir.setSignIn(ADMIN, "group"));
     assert(
       failures,
       (await localDir.mayJoin(member)) === true && (await localDir.mayJoin(stranger)) === false,
@@ -848,33 +850,43 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
     // 10. share validation, grantedVia, requests.answered (* vs person, grant vs revoke), permissionsChanged retry, docChanged also=[login], remove readers news
     await expectError(
       failures,
-      () => dir.share({ login: "alice" }, "no000001", "bob", "viewer"),
+      () => Effect.runPromise(dir.share({ login: "alice" }, "no000001", "bob", "viewer")),
       NotFound,
       "share missing doc",
       (m) => m === "There's no such document."
     );
     await expectError(
       failures,
-      () => dir.share({ login: "bob" }, "mini0001", "eve", "viewer"),
+      () => Effect.runPromise(dir.share({ login: "bob" }, "mini0001", "eve", "viewer")),
       NotAllowed,
       "share non-owner",
       (m) => m === "Only the owner, and an editor this document is shared with by name, can share it."
     );
-    await expectError(failures, () => dir.share({ login: "alice" }, "mini0001", "bad_login!", "viewer"), NotAllowed, "share bad login");
-    await expectError(failures, () => dir.share({ login: "alice" }, "mini0001", "alice", "viewer"), NotAllowed, "share owner self");
     await expectError(
       failures,
-      () => dir.share({ login: "alice" }, "mini0001", "bob", "superuser" as never),
+      () => Effect.runPromise(dir.share({ login: "alice" }, "mini0001", "bad_login!", "viewer")),
+      NotAllowed,
+      "share bad login"
+    );
+    await expectError(
+      failures,
+      () => Effect.runPromise(dir.share({ login: "alice" }, "mini0001", "alice", "viewer")),
+      NotAllowed,
+      "share owner self"
+    );
+    await expectError(
+      failures,
+      () => Effect.runPromise(dir.share({ login: "alice" }, "mini0001", "bob", "superuser" as never)),
       NotAllowed,
       "share invalid role"
     );
     // A share with everyone on the server: refused while anyone may sign in, with link sharing on too; made under the
     // list with link sharing off (it is no link). The share link is the one that link sharing gates.
-    await dir.setPublicSharing(ADMIN, true);
-    await dir.setSignIn(ADMIN, "anyone");
+    await Effect.runPromise(dir.setPublicSharing(ADMIN, true));
+    await Effect.runPromise(dir.setSignIn(ADMIN, "anyone"));
     await expectError(
       failures,
-      () => dir.share({ login: "alice" }, "mini0001", "*", "viewer"),
+      () => Effect.runPromise(dir.share({ login: "alice" }, "mini0001", "*", "viewer")),
       NotAllowed,
       "share * while anyone may sign in",
       (m) => m === NO_ORGANIZATION
@@ -884,22 +896,22 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
       !(await dir.permissions("mini0001")).some((p) => p.login === "*"),
       "a refused share with everyone makes no permission"
     );
-    await dir.setSignIn(ADMIN, "people");
-    await dir.setPublicSharing(ADMIN, false);
+    await Effect.runPromise(dir.setSignIn(ADMIN, "people"));
+    await Effect.runPromise(dir.setPublicSharing(ADMIN, false));
     await expectError(
       failures,
-      () => dir.share({ login: "alice" }, "mini0001", LINK, "viewer"),
+      () => Effect.runPromise(dir.share({ login: "alice" }, "mini0001", LINK, "viewer")),
       NotAllowed,
       "share link when sharing off",
       (m) => m === NO_LINK_SHARING
     );
     // Access request for bob: sharing with * does NOT answer bob's request; sharing with bob DOES answer (granted=true); unsharing bob answers (granted=false)
     await Effect.runPromise(dir.requests.ask("mini0001", "bob"));
-    await dir.share({ login: "alice" }, "mini0001", "*", "viewer");
+    await Effect.runPromise(dir.share({ login: "alice" }, "mini0001", "*", "viewer"));
     assert(failures, (await dir.requests.state("mini0001", "bob")) === "asked", "share * does not answer bob's access request");
 
     failPermOnce = 1; // retry once succeeds!
-    const permsWithVia = await dir.share({ login: "alice", via: "their agent" }, "mini0001", "bob", "viewer");
+    const permsWithVia = await Effect.runPromise(dir.share({ login: "alice", via: "their agent" }, "mini0001", "bob", "viewer"));
     assert(
       failures,
       Array.isArray(permsWithVia) &&
@@ -913,7 +925,7 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
     // Unshare bob notifies bob via also=[login] in docChanged AND marks pending request declined (state stays "asked", waiting is empty)!
     await Effect.runPromise(dir.requests.ask("mini0001", "bob"));
     newsEvents.length = 0;
-    await dir.share({ login: "alice" }, "mini0001", "bob", null);
+    await Effect.runPromise(dir.share({ login: "alice" }, "mini0001", "bob", null));
     assert(
       failures,
       newsEvents.some((batch) => batch.some((n) => n.key === "doc:mini0001" && Array.isArray(n.to) && n.to.includes("bob"))) &&
@@ -923,7 +935,7 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
     );
 
     // remove notifies former readers & clears route cache
-    await dir.share({ login: "alice" }, "full0001", "bob", "viewer");
+    await Effect.runPromise(dir.share({ login: "alice" }, "full0001", "bob", "viewer"));
     newsEvents.length = 0;
     await dir.remove("full0001");
     assert(

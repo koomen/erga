@@ -159,24 +159,26 @@ export async function checkPeopleIdentitiesUsersHardening(): Promise<string | nu
   // Verify changelog recorded added, role, removed events
   await Effect.runPromise(dir.people.setRole(admin, pA.id, "user"));
   await Effect.runPromise(dir.people.remove(admin, pA.id));
-  const hist = await dir.config.history(admin, { limit: 10 });
+  const hist = await Effect.runPromise(dir.config.history(admin, { limit: 10 }));
   const events = hist.versions.flatMap((v) => v.changes.map((c) => c.user?.event)).filter(Boolean);
   if (!events.includes("added") || !events.includes("role") || !events.includes("removed"))
     return fail(`people changelog events: ${JSON.stringify(events)}`);
 
   // 4. Identities.find full hydrated user row + Users.get exact 10s TTL (< vs <=), fresh:true, & rememberRow/evictBefore accessChanged
-  await dir.identities.createAccount(
-    "carol",
-    {
-      provider: "github",
-      subject: "gh-carol",
-      handle: "carol",
-      name: "Carol",
-      emails: [],
-      groups: ["eng"],
-      picture: "https://avatars.githubusercontent.com/u/77",
-    },
-    { role: "user" }
+  await Effect.runPromise(
+    dir.identities.createAccount(
+      "carol",
+      {
+        provider: "github",
+        subject: "gh-carol",
+        handle: "carol",
+        name: "Carol",
+        emails: [],
+        groups: ["eng"],
+        picture: "https://avatars.githubusercontent.com/u/77",
+      },
+      { role: "user" }
+    )
   );
   await sql.run("UPDATE identities SET last_used = NULL WHERE subject = 'gh-carol'");
   await sql.run(
@@ -298,7 +300,7 @@ export async function checkSettingsActivityListsDirectoryHardening(): Promise<st
     local: true,
     providers: ["github", "google"],
     permissionsChanged: async (id) => void permNotifs.push(id),
-    lookup: async (_p, login) => ({ subject: `sub-${login}`, handle: login }),
+    lookup: (_p, login) => Effect.succeed({ subject: `sub-${login}`, handle: login }),
   });
   dir.users.pagesChanged = async (ks) => void pageNotifs.push([...ks]);
   const admin = { login: "root", admin: true, via: "agent-ui", grant: "g-1" };
@@ -416,29 +418,34 @@ export async function checkSettingsActivityListsDirectoryHardening(): Promise<st
     },
   });
   if (!cfg.isLocked("max_file_mb") || cfg.isLocked("max_project_gb")) return fail("isLocked");
-  const lockedEntry = await cfg.entry("max_file_mb");
+  const lockedEntry = await Effect.runPromise(cfg.entry("max_file_mb"));
   if (lockedEntry.source !== "locked" || !lockedEntry.locked || lockedEntry.deployed !== 250) return fail("locked entry");
-  if ((await asyncErr(() => cfg.list(nonAdmin)))?.cls !== "NotAllowed") return fail("config.list admin-only");
-  if ((await asyncErr(() => cfg.set(nonAdmin, "max_project_gb", 30)))?.cls !== "NotAllowed") return fail("config.set admin-only");
-  if ((await asyncErr(() => cfg.set(admin, "max_file_mb", 10)))?.cls !== "NotAllowed") return fail("config.set locked rejected");
-  if ((await asyncErr(() => cfg.reset(admin, "max_file_mb")))?.cls !== "NotAllowed") return fail("config.reset locked rejected");
-  if ((await asyncErr(() => cfg.set(admin, "max_project_gb", 0)))?.cls !== "ConfigError") return fail("config.set invalid value");
-  if ((await asyncErr(() => cfg.entry("no_such_key")))?.cls !== "ConfigError") return fail("unknown setting -> ConfigError");
+  if ((await asyncErr(() => Effect.runPromise(cfg.list(nonAdmin))))?.cls !== "NotAllowed") return fail("config.list admin-only");
+  if ((await asyncErr(() => Effect.runPromise(cfg.set(nonAdmin, "max_project_gb", 30))))?.cls !== "NotAllowed")
+    return fail("config.set admin-only");
+  if ((await asyncErr(() => Effect.runPromise(cfg.set(admin, "max_file_mb", 10))))?.cls !== "NotAllowed")
+    return fail("config.set locked rejected");
+  if ((await asyncErr(() => Effect.runPromise(cfg.reset(admin, "max_file_mb"))))?.cls !== "NotAllowed")
+    return fail("config.reset locked rejected");
+  if ((await asyncErr(() => Effect.runPromise(cfg.set(admin, "max_project_gb", 0))))?.cls !== "ConfigError")
+    return fail("config.set invalid value");
+  if ((await asyncErr(() => Effect.runPromise(cfg.entry("no_such_key"))))?.cls !== "ConfigError")
+    return fail("unknown setting -> ConfigError");
 
-  const listedCfg = await cfg.list(admin);
+  const listedCfg = await Effect.runPromise(cfg.list(admin));
   if (listedCfg.length !== Object.keys(SETTINGS).length) return fail("config.list returns all settings");
 
   // set() succeeds even when `changed` throws; repeating same value writes no duplicate version; reset() writes reset:true
-  const setE = await cfg.set(admin, "max_project_gb", 33);
+  const setE = await Effect.runPromise(cfg.set(admin, "max_project_gb", 33));
   if (setE.source !== "set" || setE.value !== 33 || setE.updatedBy !== "root" || setE.updatedVia !== "agent-ui")
     return fail("config.set entry");
-  const hist1 = await cfg.history(admin, { limit: Number.NaN });
-  await cfg.set(admin, "max_project_gb", 33); // no-op change -> no new version!
-  const hist2 = await cfg.history(admin, { limit: 100 });
+  const hist1 = await Effect.runPromise(cfg.history(admin, { limit: Number.NaN }));
+  await Effect.runPromise(cfg.set(admin, "max_project_gb", 33)); // no-op change -> no new version!
+  const hist2 = await Effect.runPromise(cfg.history(admin, { limit: 100 }));
   if (hist2.total !== hist1.total) return fail("config.set same value must not create version");
-  const resetE = await cfg.reset(admin, "max_project_gb");
+  const resetE = await Effect.runPromise(cfg.reset(admin, "max_project_gb"));
   if (resetE.source !== "default" || resetE.value !== 20) return fail("config.reset back to default");
-  const hist3 = await cfg.history(admin, { limit: 1, before: hist2.versions[0]!.n + 10 });
+  const hist3 = await Effect.runPromise(cfg.history(admin, { limit: 1, before: hist2.versions[0]!.n + 10 }));
   if (hist3.versions.length !== 1 || hist3.versions[0]!.changes[0]?.reset !== true || hist3.versions[0]!.grantId !== "g-1")
     return fail("config.reset version has reset:true & grantId");
 
@@ -473,7 +480,11 @@ export async function checkSettingsActivityListsDirectoryHardening(): Promise<st
     now += 1;
     await cfg.get("max_project_gb", { fresh: true });
     if ((await cfg.get("sign_in")) !== "people") return fail("a table read later than the remembered row answers");
-    for (const drop of [() => cfg.forget(), () => cfg.set(admin, "max_project_gb", 21), () => cfg.reset(admin, "max_project_gb")]) {
+    for (const drop of [
+      () => cfg.forget(),
+      () => Effect.runPromise(cfg.set(admin, "max_project_gb", 21)),
+      () => Effect.runPromise(cfg.reset(admin, "max_project_gb")),
+    ]) {
       cfg.remember("sign_in", '"group"');
       if ((await cfg.get("sign_in")) !== "group") return fail("config.remember answers get again");
       await drop();
@@ -490,10 +501,10 @@ export async function checkSettingsActivityListsDirectoryHardening(): Promise<st
     if ((await cfg.get("delete_docs_after_hours")) !== 24)
       return fail("a remembered missing row of a setting that takes null is the default");
     // sign_in takes only its three rules, in any case: anything else is refused as a setting's value is
-    if ((await asyncErr(() => cfg.set(admin, "sign_in", 5)))?.msg !== "sign_in must be one of: anyone, group, people.")
+    if ((await asyncErr(() => Effect.runPromise(cfg.set(admin, "sign_in", 5))))?.msg !== "sign_in must be one of: anyone, group, people.")
       return fail("sign_in refuses a number as a setting does");
-    if ((await cfg.set(admin, "sign_in", " Group ")).value !== "group") return fail("sign_in takes a rule in any case");
-    await cfg.reset(admin, "sign_in");
+    if ((await Effect.runPromise(cfg.set(admin, "sign_in", " Group "))).value !== "group") return fail("sign_in takes a rule in any case");
+    await Effect.runPromise(cfg.reset(admin, "sign_in"));
     cfg.forget();
   } finally {
     Date.now = origNow;
@@ -510,10 +521,10 @@ export async function checkSettingsActivityListsDirectoryHardening(): Promise<st
   await sql.run(
     'INSERT INTO server_config_versions (at, by, changes, via) VALUES (2, \'root\', \'[{"key":"x","from":1,"to":2,"via":"legacy-via"}]\', NULL)'
   );
-  const histCorrupt = await cfg.history(admin, { limit: 2 });
+  const histCorrupt = await Effect.runPromise(cfg.history(admin, { limit: 2 }));
   if (histCorrupt.versions[0]!.via !== "legacy-via" || histCorrupt.versions[1]!.changes.length !== 0)
     return fail("history legacy via & corrupt changes fallback");
-  if ((await asyncErr(() => cfg.history(nonAdmin)))?.cls !== "NotAllowed") return fail("config.history admin-only");
+  if ((await asyncErr(() => Effect.runPromise(cfg.history(nonAdmin))))?.cls !== "NotAllowed") return fail("config.history admin-only");
 
   // Optimistic concurrency retry (Interleaved): fail 1st read-after-write, succeed on 2nd; then fail all 5 -> ConfigError
   let tamperLeft = 1;
@@ -535,9 +546,10 @@ export async function checkSettingsActivityListsDirectoryHardening(): Promise<st
     batch: (s) => sql.batch(s),
   };
   const raceCfg = new ServerConfig(raceSql, dir.users);
-  if ((await raceCfg.set(admin, "max_project_gb", 77)).value !== 77) return fail("Interleaved retry succeeds on 2nd try");
+  if ((await Effect.runPromise(raceCfg.set(admin, "max_project_gb", 77))).value !== 77)
+    return fail("Interleaved retry succeeds on 2nd try");
   tamperLeft = 10;
-  const tooOften = await asyncErr(() => raceCfg.set(admin, "max_project_gb", 77));
+  const tooOften = await asyncErr(() => Effect.runPromise(raceCfg.set(admin, "max_project_gb", 77)));
   if (!tooOften || tooOften.cls !== "ConfigError" || !tooOften.msg.includes("changing too often"))
     return fail("Interleaved 5 failures -> ConfigError");
 
@@ -638,9 +650,9 @@ export async function checkSettingsActivityListsDirectoryHardening(): Promise<st
   const permsA = await dir.permissions(docA.id);
   if (!permsA.some((p) => p.login === "*" && p.role === "viewer")) return fail("directory.add everyone=viewer");
   permNotifs.length = 0;
-  await dir.share(admin, docA.id, "ada", "editor");
+  await Effect.runPromise(dir.share(admin, docA.id, "ada", "editor"));
   if (!permNotifs.includes(docA.id)) return fail("directory.share fires permissionsChanged");
-  await dir.share(admin, docA.id, "ada", null);
+  await Effect.runPromise(dir.share(admin, docA.id, "ada", null));
   if (
     (await dir.find(docA.id))?.id !== docA.id ||
     (await dir.find("/root/custom"))?.id !== docA.id ||

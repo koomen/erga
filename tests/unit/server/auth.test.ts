@@ -6,6 +6,7 @@
 // stood in for. The routes are tested in the Worker
 //.
 
+import * as Effect from "effect/Effect";
 import { expect, test } from "bun:test";
 import {
   type AppContext,
@@ -85,14 +86,14 @@ test("the live check tells a working app from a wrong client ID, a wrong or miss
 });
 
 test("pasted values are tidied and checked: a client ID and a secret, one line each", () => {
-  expect(checkValues({ clientId: ` ${GOOD.clientId} `, secret: `${GOOD.secret}\n` }, "github")).toEqual(GOOD);
+  expect(Effect.runSync(checkValues({ clientId: ` ${GOOD.clientId} `, secret: `${GOOD.secret}\n` }, "github"))).toEqual(GOOD);
   for (const bad of [
     { clientId: "", secret: GOOD.secret },
     { clientId: "has spaces in it", secret: GOOD.secret },
     { clientId: GOOD.clientId, secret: "" },
     { clientId: GOOD.clientId, secret: "short" },
   ]) {
-    expect(() => checkValues(bad, "github")).toThrow(AuthError);
+    expect(() => Effect.runSync(checkValues(bad, "github"))).toThrow(AuthError);
   }
 });
 
@@ -115,7 +116,7 @@ const store = () => {
 test("kept values: the secret encrypted, never in what an admin reads, and only for this app with this server's key", async () => {
   const { m, storage } = store();
   const apps = new AuthApps(storage, "secrets-key");
-  await apps.keep("github", "active", GOOD, { login: "Koomen", via: "their admin agent" });
+  await Effect.runPromise(apps.keep("github", "active", GOOD, { login: "Koomen", via: "their admin agent" }));
   expect(await apps.values("github", "active")).toEqual(GOOD);
   const read = await apps.read("github");
   expect(read.active).toMatchObject({ clientId: GOOD.clientId, updatedBy: "koomen", updatedVia: "their admin agent" });
@@ -126,7 +127,7 @@ test("kept values: the secret encrypted, never in what an admin reads, and only 
   // No SECRETS_KEY: nothing can be kept.
   const none = new AuthApps(store().storage, null);
   expect(none.canStore).toBe(false);
-  await expect(none.keep("github", "active", GOOD, { login: "koomen" })).rejects.toThrow(AuthError);
+  await expect(Effect.runPromise(none.keep("github", "active", GOOD, { login: "koomen" }))).rejects.toThrow(AuthError);
 });
 
 /** A server: its kept values, the deploy's, GitHub's apps and the changelog. */
@@ -147,17 +148,17 @@ function server(deploy: AppValues, github: AppValues[]) {
 
 test("save: values GitHub refuses change nothing", async () => {
   const { c, m, log } = server({ clientId: "", secret: "" }, [GOOD]);
-  await expect(saveApp(c, { clientId: GOOD.clientId, secret: "d".repeat(40) }, { login: "koomen" })).rejects.toThrow(
+  await expect(Effect.runPromise(saveApp(c, { clientId: GOOD.clientId, secret: "d".repeat(40) }, { login: "koomen" }))).rejects.toThrow(
     "The client secret is wrong."
   );
-  await expect(saveApp(c, OTHER, { login: "koomen" })).rejects.toThrow("Nothing changed.");
+  await expect(Effect.runPromise(saveApp(c, OTHER, { login: "koomen" }))).rejects.toThrow("Nothing changed.");
   expect(m.size).toBe(0);
   expect(log).toEqual([]);
 });
 
 test("save with no working app (staging today): used at once, as there's nothing to lose", async () => {
   const { c, log } = server({ clientId: "", secret: "" }, [GOOD]);
-  const r = await saveApp(c, GOOD, { login: "koomen" });
+  const r = await Effect.runPromise(saveApp(c, GOOD, { login: "koomen" }));
   expect(r.kept).toBe("active");
   expect(await inUse(c)).toEqual({ ...GOOD, source: "page" });
   expect(log).toEqual([{ by: "koomen", change: { provider: "github", event: "set", clientId: GOOD.clientId } }]);
@@ -166,7 +167,7 @@ test("save with no working app (staging today): used at once, as there's nothing
 
 test("save while the app in use works: the new values wait for a test sign-in, and sign-in keeps the old ones", async () => {
   const { c, log } = server(GOOD, [GOOD, OTHER]);
-  const r = await saveApp(c, OTHER, { login: "koomen" });
+  const r = await Effect.runPromise(saveApp(c, OTHER, { login: "koomen" }));
   expect(r.kept).toBe("pending");
   expect(r.message).toContain("Test sign-in");
   expect(await inUse(c)).toEqual({ ...GOOD, source: "deploy" });
@@ -183,18 +184,18 @@ test("save while the app in use works: the new values wait for a test sign-in, a
 
 test("discard drops only the values that wait; clear goes back to the deploy's, but not into a lockout unless forced", async () => {
   const { c, log } = server({ clientId: GOOD.clientId, secret: "wrong-secret-0000000000" }, [GOOD, OTHER]);
-  await saveApp(c, GOOD, { login: "koomen" });
+  await Effect.runPromise(saveApp(c, GOOD, { login: "koomen" }));
   expect((await inUse(c)).source).toBe("page");
-  await c.apps.keep("github", "pending", OTHER, { login: "koomen" });
+  await Effect.runPromise(c.apps.keep("github", "pending", OTHER, { login: "koomen" }));
   expect(await discardApp(c, { login: "koomen" })).toEqual({ discarded: true });
   expect(await discardApp(c, { login: "koomen" })).toEqual({ discarded: false });
   expect((await inUse(c)).clientId).toBe(GOOD.clientId);
   // The deploy's secret is wrong: clearing would stop everyone signing in.
-  await expect(clearApp(c, { login: "koomen" })).rejects.toThrow("Clearing would stop sign-in for everyone");
+  await expect(Effect.runPromise(clearApp(c, { login: "koomen" }))).rejects.toThrow("Clearing would stop sign-in for everyone");
   expect((await inUse(c)).source).toBe("page");
-  expect((await clearApp(c, { login: "koomen" }, true)).cleared).toBe(true);
+  expect((await Effect.runPromise(clearApp(c, { login: "koomen" }, true))).cleared).toBe(true);
   expect((await inUse(c)).source).toBe("deploy");
-  expect((await clearApp(c, { login: "koomen" })).cleared).toBe(false);
+  expect((await Effect.runPromise(clearApp(c, { login: "koomen" }))).cleared).toBe(false);
   expect(log.map((l) => l.change.event)).toEqual(["set", "discarded", "cleared"]);
 });
 
@@ -216,7 +217,7 @@ test("the status: what's in use and where from, never a secret, the URLs GitHub 
     "GITHUB_CLIENT_ID as a text binding",
   ])
     expect(steps).toContain(s);
-  await saveApp(c, GOOD, { login: "koomen" });
+  await Effect.runPromise(saveApp(c, GOOD, { login: "koomen" }));
   const set = await statusOf(c, { origin: "https://staging.erga.dev", dev: false, pagePlace: "here" });
   expect(set.check.state).toBe("working");
   expect(set.inUse).toEqual({ clientId: GOOD.clientId, secretSet: true, secretLast4: GOOD.secret.slice(-4), source: "page" });
@@ -312,7 +313,7 @@ test("sign-in uses the page's values over the deploy's, and ?app=pending tests t
     expect((await go()).searchParams.get("client_id")).toBe(GOOD.clientId);
     // Nothing waits: a test sign-in says so.
     expect((await respond(startSignIn, new Request("https://erga.dev/auth/github?app=pending"), env)).status).toBe(404);
-    await apps.keep("github", "pending", OTHER, { login: "koomen" });
+    await Effect.runPromise(apps.keep("github", "pending", OTHER, { login: "koomen" }));
     expect((await go()).searchParams.get("client_id")).toBe(GOOD.clientId);
     const test = await go("?app=pending&next=/admin/auth");
     expect(test.searchParams.get("client_id")).toBe(OTHER.clientId);
@@ -392,9 +393,9 @@ test("a GitHub sign-in from start to the gate's cookie, against the pretend GitH
   });
   const directory = new Directory(memory(), { admins: ["koomen"], providers: ["github", "google"] });
   const koomen = { login: "koomen", admin: true };
-  await directory.setSignIn(koomen, "anyone");
+  await Effect.runPromise(directory.setSignIn(koomen, "anyone"));
   // A new account is its GitHub username, with no step to choose one.
-  await directory.config.set(koomen, "usernames", "github");
+  await Effect.runPromise(directory.config.set(koomen, "usernames", "github"));
   const env = {
     ...serverOn(store().storage),
     directory,
@@ -451,7 +452,7 @@ test("a GitHub sign-in from start to the gate's cookie, against the pretend GitH
         .map((c) => Number(/Max-Age=(\d+)/.exec(c)![1]));
     expect(lives(done)).toEqual([30 * 86400]);
     // A change is for the sign-ins after it.
-    await directory.config.set(koomen, "sign_in_days", 7);
+    await Effect.runPromise(directory.config.set(koomen, "sign_in_days", 7));
     const again = await visit((await visit("/auth/github?next=/documents")).headers.get("location")!);
     const next = /id="authorize" href="([^"]+)"/
       .exec(await (await gh.fetch(new Request(again.headers.get("location")!)))!.text())![1]

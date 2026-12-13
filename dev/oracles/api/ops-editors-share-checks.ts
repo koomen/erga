@@ -4,6 +4,7 @@
 // owner lets editors (share_document editors_share); and nobody else, also not an editor by the share with everyone or
 // by the share link (server/directory/model.ts, mayShare).
 
+import * as Effect from "effect/Effect";
 import { Directory } from "../../../server/directory/directory.ts";
 import { OPERATIONS, runOperation, type Caller } from "../../../server/operations/index.ts";
 import { VIA } from "../../../shared/attribution.ts";
@@ -99,7 +100,7 @@ export async function runEditorsShareChecks(): Promise<void> {
     assert((await access(ada)).editorsShare === true, "the switch is as it was");
     assert((await share(dee, { editors_share: false })).status == 403, "an editor by everyone's share does not switch it");
     assert((await share(ada, { editors_share: "no" })).status == 400, "the switch is true or false");
-    await s.dir.setEditorsShare({ login: "bob" }, doc, false).then(
+    await Effect.runPromise(s.dir.setEditorsShare({ login: "bob" }, doc, false)).then(
       () => assert(false, "the directory let an editor switch it"),
       (e: Error) => assert(e.message == "Only the owner can change this.", `the directory's own refusal: ${e.message}`)
     );
@@ -170,13 +171,13 @@ export async function runEditorsShareChecks(): Promise<void> {
   const { doc } = await dir.add({ id: "docshr33", owner: "ada", title: "One", created: 1 });
   assert(doc.editorsShare === true, "a new document's editors may share it");
   const was = told;
-  await dir.setEditorsShare({ login: "ada" }, doc, false);
+  await Effect.runPromise(dir.setEditorsShare({ login: "ada" }, doc, false));
   assert(told == was + 1 && (await dir.get(doc.id))!.editorsShare === false, "the owner's switch is kept, and the host is told");
   assert((await dir.openAs({ login: "ada" }, "d", doc.id))!.shares === true, "the owner shares with it off");
-  await dir.share({ login: "ada" }, doc.id, "bob", "editor");
+  await Effect.runPromise(dir.share({ login: "ada" }, doc.id, "bob", "editor"));
   assert((await dir.openAs({ login: "bob" }, "d", doc.id))!.shares === false, "the lookup says an editor does not, with it off");
   assert(!(await dir.may({ login: "bob" }, "share", doc)) && !(await dir.may(null, "share", doc)), "and the directory's own answer");
-  await dir.setEditorsShare({ login: "ada" }, doc, true);
+  await Effect.runPromise(dir.setEditorsShare({ login: "ada" }, doc, true));
   assert((await dir.openAs({ login: "bob" }, "d", doc.id))!.shares === true, "and that he does, with it on");
   // (`may` reads the switch from the database, not from the row it is given.)
   assert(await dir.may({ login: "bob" }, "share", doc), "the directory's answer reads the switch afresh");

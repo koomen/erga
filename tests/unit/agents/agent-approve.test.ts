@@ -98,7 +98,7 @@ async function panel() {
 
 test("admin card names the waiting address for role and removal", async () => {
   const { dir, who, ask } = await panel();
-  const { person } = await dir.people.addUser(who, { provider: "google", handle: "ada@example.com" }, "user");
+  const { person } = await Effect.runPromise(dir.people.addUser(who, { provider: "google", handle: "ada@example.com" }, "user"));
   for (const action of ["role", "remove"])
     expect(await ask("people", { op: "set_user", action, person: person!.id, ...(action === "role" ? { role: "admin" } : {}) })).toContain(
       "ada@example.com"
@@ -184,7 +184,7 @@ test("test_connection checks only the deployed service without credentials or re
     expect(requests[0].headers.get("Origin")).toBe(origin);
     for (const h of ["Cookie", "Authorization"]) expect(requests[0].headers.has(h)).toBe(false);
     expect(await testService()).toMatchObject({ reachable: true, allowsErga: false, status: 302 });
-    await dir.config.set(who, "agent_service_url", "http://127.0.0.1:1");
+    await Effect.runPromise(dir.config.set(who, "agent_service_url", "http://127.0.0.1:1"));
     expect(await testService()).toMatchObject({ reachable: null });
     expect(requests.length).toBe(2);
   } finally {

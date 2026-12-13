@@ -439,8 +439,8 @@ defineOracle<
         if (plan.groupKind === "workspace")
           await Effect.runPromise(server.dir.rules.set(root, { kind: "workspace", value: "example.org" }));
         if (plan.groupKind === "githubOrg") await Effect.runPromise(server.dir.rules.set(root, { kind: "github_org", value: "acme" }));
-        if (sso) await server.dir.config.set(root, "sign_in", plan.signIn);
-        else await server.dir.setSignIn(root, plan.signIn);
+        if (sso) await Effect.runPromise(server.dir.config.set(root, "sign_in", plan.signIn));
+        else await Effect.runPromise(server.dir.setSignIn(root, plan.signIn));
         const { group } = await usernameFacts(server.platform);
         const f = { ways, group: group && { kind: group.kind, value: group.value } };
         observe("facts", { group: f.group });
@@ -721,18 +721,20 @@ defineOracle<GrantsScenarioPlan, GrantsScenarioPlan, { ok: true }>({
 
         switch (plan.scenario) {
           case "checkAndMakeBoundaries": {
-            const badScope = await throwsScope(() => grants.check(maker, { scope: "super" as any }, now));
-            const pastExp = await throwsScope(() => grants.check(maker, { scope: "documents", expires: now }, now));
-            const clamped = await grants.check(maker, { scope: "documents", expires: now + 999 * 86_400_000 }, now);
+            const badScope = await throwsScope(() => Effect.runPromise(grants.check(maker, { scope: "super" as any }, now)));
+            const pastExp = await throwsScope(() => Effect.runPromise(grants.check(maker, { scope: "documents", expires: now }, now)));
+            const clamped = await Effect.runPromise(grants.check(maker, { scope: "documents", expires: now + 999 * 86_400_000 }, now));
             const adminRes = plan.isAdmin
-              ? (await grants.check(maker, { scope: "admin" }, now)).scope === "admin"
-              : await throwsScope(() => grants.check(maker, { scope: "admin" }, now));
+              ? (await Effect.runPromise(grants.check(maker, { scope: "admin" }, now))).scope === "admin"
+              : await throwsScope(() => Effect.runPromise(grants.check(maker, { scope: "admin" }, now)));
             const docRes = plan.docReadable
-              ? (await grants.check(maker, { scope: "document", docId: "doc-1" }, now)).docId === "doc-1"
-              : await throwsScope(() => grants.check(maker, { scope: "document", docId: "doc-1" }, now));
-            const made = await grants.make(maker, "   ", { scope: "documents" });
-            const madeNamed = await grants.make(maker, "  My   App  ", { scope: "documents" });
-            const madeDoc = plan.docReadable ? await grants.make(maker, "D", { scope: "document", docId: "doc-1" }) : null;
+              ? (await Effect.runPromise(grants.check(maker, { scope: "document", docId: "doc-1" }, now))).docId === "doc-1"
+              : await throwsScope(() => Effect.runPromise(grants.check(maker, { scope: "document", docId: "doc-1" }, now)));
+            const made = await Effect.runPromise(grants.make(maker, "   ", { scope: "documents" }));
+            const madeNamed = await Effect.runPromise(grants.make(maker, "  My   App  ", { scope: "documents" }));
+            const madeDoc = plan.docReadable
+              ? await Effect.runPromise(grants.make(maker, "D", { scope: "document", docId: "doc-1" }))
+              : null;
             const listCheck = await grants.list("ada", 10, 0, now);
             observe(
               "ok",
@@ -752,14 +754,20 @@ defineOracle<GrantsScenarioPlan, GrantsScenarioPlan, { ok: true }>({
           }
           case "agentCannotMakeOrWiden": {
             const agentMaker = { ...maker, via: "agent-token" };
-            const makeBlocked = await throwsScope(() => grants.make(agentMaker, "x", { scope: "documents" }), NOT_FOR_AGENTS);
-            const g = await grants.make(maker, "App", { scope: "documents" });
-            const scopeBlocked = await throwsScope(() => grants.setScope(agentMaker, g.id, "documents", now), NOT_FOR_AGENTS);
+            const makeBlocked = await throwsScope(
+              () => Effect.runPromise(grants.make(agentMaker, "x", { scope: "documents" })),
+              NOT_FOR_AGENTS
+            );
+            const g = await Effect.runPromise(grants.make(maker, "App", { scope: "documents" }));
+            const scopeBlocked = await throwsScope(
+              () => Effect.runPromise(grants.setScope(agentMaker, g.id, "documents", now)),
+              NOT_FOR_AGENTS
+            );
             observe("ok", makeBlocked && scopeBlocked);
             break;
           }
           case "goodExchangeReplayRevokes": {
-            const g = await grants.make(maker, "MCP", { scope: "documents" });
+            const g = await Effect.runPromise(grants.make(maker, "MCP", { scope: "documents" }));
             const ok1 = await grants.good({ p: "sso", sub: "sub-1", g: g.id, x: "ex1" }, now + 1000);
             const ok1Again = await grants.good({ p: "sso", sub: "sub-1", g: g.id, x: "ex1" }, now + 1000 + 5 * 60_000);
             const ok1Touch = await grants.good({ p: "sso", sub: "sub-1", g: g.id, x: "ex1" }, now + 1000 + 5 * 60_000 + 1);
@@ -769,7 +777,7 @@ defineOracle<GrantsScenarioPlan, GrantsScenarioPlan, { ok: true }>({
             const logRow = db.query("SELECT via FROM server_config_versions LIMIT 1").get() as { via: string } | null;
             // Verify double-exchange revocation uses the caller's `now`, not wall-clock Date.now() (past-dated expiry).
             const past = 1_000_000;
-            const gPast = await grants.make(maker, "Past", { scope: "documents" });
+            const gPast = await Effect.runPromise(grants.make(maker, "Past", { scope: "documents" }));
             db.run("UPDATE agent_grants SET expires = ?1 WHERE id = ?2", [past + 60_000, gPast.id]);
             const p1 = await grants.good({ p: "sso", sub: "sub-1", g: gPast.id, x: "px1" }, past + 1000);
             const pReplay = await grants.good({ p: "sso", sub: "sub-1", g: gPast.id, x: "px2" }, past + 2000);
@@ -823,18 +831,18 @@ defineOracle<GrantsScenarioPlan, GrantsScenarioPlan, { ok: true }>({
             break;
           }
           case "setScopeAndRevokeList": {
-            const gDocs = await grants.make(maker, "App1", { scope: "documents" });
-            const badScope = await throwsScope(() => grants.setScope(maker, gDocs.id, "document" as any, now));
+            const gDocs = await Effect.runPromise(grants.make(maker, "App1", { scope: "documents" }));
+            const badScope = await throwsScope(() => Effect.runPromise(grants.setScope(maker, gDocs.id, "document" as any, now)));
             const adminAttempt = plan.isAdmin
-              ? (await grants.setScope(maker, gDocs.id, "admin", now))?.scope === "admin"
-              : await throwsScope(() => grants.setScope(maker, gDocs.id, "admin", now));
-            const noop = (await grants.setScope(maker, gDocs.id, plan.isAdmin ? "admin" : "documents", now)) !== null;
+              ? (await Effect.runPromise(grants.setScope(maker, gDocs.id, "admin", now)))?.scope === "admin"
+              : await throwsScope(() => Effect.runPromise(grants.setScope(maker, gDocs.id, "admin", now)));
+            const noop = (await Effect.runPromise(grants.setScope(maker, gDocs.id, plan.isAdmin ? "admin" : "documents", now))) !== null;
             let maxExp = gDocs.expires;
             const docWidenBlocked = plan.docReadable
               ? await throwsScope(async () => {
-                  const gDoc = await grants.make(maker, "DocOnly", { scope: "document", docId: "doc-1" });
+                  const gDoc = await Effect.runPromise(grants.make(maker, "DocOnly", { scope: "document", docId: "doc-1" }));
                   maxExp = Math.max(maxExp, gDoc.expires);
-                  await grants.setScope(maker, gDoc.id, "documents", now);
+                  await Effect.runPromise(grants.setScope(maker, gDoc.id, "documents", now));
                 })
               : true;
             const listedLive = await grants.list("ada", 10, 0, now);

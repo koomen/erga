@@ -166,7 +166,7 @@ defineOracle<GatingPlan, GatingPlan, GatingObs>({
       kind: "real",
       drive: async (plan, observe) => {
         const dir = new Directory(memory(), { admins: ["root"] });
-        await dir.users.add({ login: "root", admin: true }, "bo");
+        await Effect.runPromise(dir.users.add({ login: "root", admin: true }, "bo"));
         const actor = actorForPlan(plan.actorKind);
         const caller = makeCaller(dir, actor, { here: plan.open ? "aaaaaaaa" : undefined });
         const tools = await toolsFor(caller, plan.open);
@@ -382,8 +382,8 @@ function refForStyle(style: "owner-slug-file" | "url-encoded-file" | "home-file"
 
 async function runRealDispatch(scenario: DispatchScenario, observe: (checkpoint: string, value: unknown) => void): Promise<void> {
   const dir = new Directory(memory(), { admins: ["root"] });
-  await dir.users.add({ login: "root", admin: true }, "ada");
-  await dir.users.add({ login: "root", admin: true }, "bo");
+  await Effect.runPromise(dir.users.add({ login: "root", admin: true }, "ada"));
+  await Effect.runPromise(dir.users.add({ login: "root", admin: true }, "bo"));
   await dir.add({ id: "aaaaaaaa", owner: "ada", slug: "plan", title: "Plan", created: 1 });
   await dir.add({ id: "hhhhhhhh", owner: HOME_OWNER, slug: HOME_SLUG, title: "Home", created: 1 });
 

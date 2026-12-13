@@ -35,7 +35,7 @@ const failure = async (p: Promise<unknown>) => {
 
 test("admin tools are offered to admins only, and refused to anyone else", async () => {
   const dir = fresh({ admins: ["root"] });
-  await dir.users.add({ login: "root", admin: true }, "bo");
+  await Effect.runPromise(dir.users.add({ login: "root", admin: true }, "bo"));
   const names = async (who: Who) => (await toolsFor({ dir, who, here: "aaaaaaaa" })).map((t) => t.name);
   const ops = async (who: Who) => (await toolsFor({ dir, who, here: "aaaaaaaa" })).flatMap(opsOf);
   expect(await names({ login: "root", admin: true })).toEqual(KINDS.map((k) => k.name));
@@ -87,7 +87,7 @@ test("users: add by provider account with a role, make admin, demote, take off t
   const dir = fresh({
     admins: ["root"],
     providers: ["github", "google"],
-    lookup: async (_provider, login) => (login.startsWith("no-such-") ? null : { subject: String(login.length), handle: login }),
+    lookup: (_provider, login) => Effect.succeed(login.startsWith("no-such-") ? null : { subject: String(login.length), handle: login }),
   });
   const root = { dir, who: { login: "root", admin: true } };
   // Before their first sign-in: their GitHub account (its id found) or Google email, and one role.
@@ -108,7 +108,7 @@ test("users: add by provider account with a role, make admin, demote, take off t
     "root is already an admin."
   );
   expect(await run(root, "set_user", { action: "remove", person: person.person })).toEqual({ removed: { person: person.person } });
-  await dir.users.add(root.who, "bo", { name: "Bo B" });
+  await Effect.runPromise(dir.users.add(root.who, "bo", { name: "Bo B" }));
   expect((await run(root, "people")).users.find((u: { login?: string }) => u.login == "bo")).toMatchObject({
     name: "Bo B",
     role: "user",
@@ -160,7 +160,7 @@ test("users: add by provider account with a role, make admin, demote, take off t
   expect(await dir.users.allowed("bo")).toBe(false);
   expect((await dir.users.get("bo"))?.name).toBe("Bo B");
   expect((await run(root, "people")).users.map((u: { login: string }) => u.login)).toEqual(["root"]);
-  expect((await dir.config.history(root.who, { limit: 1 })).versions[0]).toMatchObject({
+  expect((await Effect.runPromise(dir.config.history(root.who, { limit: 1 }))).versions[0]).toMatchObject({
     by: "root",
     changes: [{ key: "user", from: null, to: null, user: { login: "bo", event: "removed" } }],
   });
@@ -182,8 +182,8 @@ test("access: who can sign in is one rule; the one group set, replaced and taken
     emails: [],
     groups: orgs.map((o) => `github_org:${o}`),
   });
-  await dir.identities.createAccount("dee", github(1, "dee", ["acme"]));
-  await dir.identities.createAccount("lu", github(2, "lu", []), { role: "user" });
+  await Effect.runPromise(dir.identities.createAccount("dee", github(1, "dee", ["acme"])));
+  await Effect.runPromise(dir.identities.createAccount("lu", github(2, "lu", []), { role: "user" }));
   const allowed = async () => [await dir.users.allowed("dee"), await dir.users.allowed("lu"), await dir.users.allowed("root")];
   // As a server starts: the listed people, no group.
   let people = await run(root, "people");
@@ -267,7 +267,7 @@ test("access: who can sign in is one rule; the one group set, replaced and taken
     if (!("kind" in none)) await run(root, "set_access", { action: "group", kind: "github_org", value: "acme" });
   }
   // The changelog has each group that came and went, under the admin.
-  const log = (await dir.config.history(root.who, { limit: 100 })).versions
+  const log = (await Effect.runPromise(dir.config.history(root.who, { limit: 100 }))).versions
     .reverse()
     .flatMap((v) => v.changes)
     .flatMap((c) => (c.access ? [`${c.access.event} ${c.access.kind}:${c.access.value}`] : []));
@@ -300,7 +300,7 @@ test("sharing: the owner sees and changes who has access; editors change the Doc
   // Link sharing is on here (the Access page's switch), and the listed people sign in: the server has an organization.
   const dir = fresh({ defaults: LOCAL_DEFAULTS, admins: ["root"] });
   // Bo and Cy may sign in here (a share goes only to someone who may).
-  for (const l of ["bo", "cy"]) await dir.users.add({ login: "root", admin: true }, l);
+  for (const l of ["bo", "cy"]) await Effect.runPromise(dir.users.add({ login: "root", admin: true }, l));
   await dir.add({ id: "aaaaaaaa", owner: "ada", title: "Plan", created: 1 });
   const ada = { dir, who: { login: "ada" } };
   let r = await run(ada, "share_document", { document: "/ada/plan", login: "Bo", role: "editor" });
@@ -460,7 +460,7 @@ test("API keys: an admin clears one (the changelog says who), and is never offer
 
 test("one set of tools for every agent: a person's own agent has what they may (an admin's, every operation); an admin token all; a document token none that reach beyond it", async () => {
   const dir = fresh({ admins: ["root"] });
-  await dir.users.add({ login: "root", admin: true }, "bo");
+  await Effect.runPromise(dir.users.add({ login: "root", admin: true }, "bo"));
   const names = async (c: Caller) => (await toolsFor(c)).flatMap(opsOf);
   const all = OPERATIONS.map((o) => o.name);
   // A person's own agent: an admin's has admin power (agents/person/sessions.ts), and every operation; the document tools for any document.

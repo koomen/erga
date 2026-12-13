@@ -1,6 +1,7 @@
 // Erga Sites Oracle 4: Published Site Serving, Custom-Domain Isolation & Edge Cache SWR.
 // Owns: server/sites/serve.ts.
 
+import * as Effect from "effect/Effect";
 import { Arbitrary, Schema } from "effect";
 import { Directory } from "../../../server/directory/index.ts";
 import { respond, runOn, toWeb } from "../../../server/http.ts";
@@ -106,7 +107,7 @@ defineOracle<ServePlan, ServePlan, null>({
       async drive(p, observe) {
         const sql = memory();
         const dir = new Directory(sql, { admins: ["ada"] });
-        await dir.users.add({ login: "ada", admin: true }, "bo");
+        await Effect.runPromise(dir.users.add({ login: "ada", admin: true }, "bo"));
         await dir.add({ id: "abcd1234", owner: "ada", title: "Site", created: 1, expires: null, slug: "site", slugSet: true });
 
         const edgeCache = new Map<string, Response>();

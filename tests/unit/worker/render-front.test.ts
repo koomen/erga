@@ -3,6 +3,7 @@
 // Here there is no network: nothing listens at the app's address or at the documents', so a request that went out
 // would fail. Erga answers each in process, as the person who called the tool where the viewer's own page asks,
 // and as nobody everywhere else.
+import * as Effect from "effect/Effect";
 import { afterAll, expect, test } from "bun:test";
 import { rendering, viewersPrefetch } from "../../../worker/render";
 import { ASK, type Caller } from "../../../gate/core.ts";
@@ -80,8 +81,8 @@ async function front(allow: string[] | null = [], content = "localhost") {
       }),
   });
   const admin = { login: "tester", admin: true };
-  await s.dir.setSignIn(admin, "anyone");
-  await s.dir.config.set(admin, "usernames", "email");
+  await Effect.runPromise(s.dir.setSignIn(admin, "anyone"));
+  await Effect.runPromise(s.dir.config.set(admin, "usernames", "email"));
   (s.platform as { signIn: unknown }).signIn = {
     mode: "gate",
     at: "inside",
@@ -110,7 +111,7 @@ async function front(allow: string[] | null = [], content = "localhost") {
     return { ok: r.ok && body.ok !== false, text: body.error ?? textOf(body.result), result: body.result as { type: string }[] };
   };
   await ask("/auth/sso");
-  await s.dir.users.setRole(admin, "ada", "admin");
+  await Effect.runPromise(s.dir.users.setRole(admin, "ada", "admin"));
   const at = (await ask("/new")).headers.get("location")!.replace(/[?&]edit=?$/, "");
   const id = ((await (await ask(`${at}/api/doc`)).json()) as { docName: { id: string } }).docName.id;
   expect((await tool("write", { document: id, files: { "index.html": PAGE, "style.css": "h1 { color: rgb(1, 2, 3) }" } })).ok).toBe(true);

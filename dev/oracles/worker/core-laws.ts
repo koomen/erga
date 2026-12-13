@@ -612,19 +612,19 @@ async function runD1(c: D1Case): Promise<D1Obs> {
   await Effect.runPromise(dir.credentials.set(root, "openai", "sk-oracle-key-1"));
 
   // A username with no account here: refused on a deployed server; local development lets everyone sign in.
-  const strangerShare = await dir.share(root, "doc-d1-1", "stranger", "viewer").then(
+  const strangerShare = await Effect.runPromise(dir.share(root, "doc-d1-1", "stranger", "viewer")).then(
     () => "shared" as const,
     () => "refused" as const
   );
 
   // Callbacks: changed (public_sharing & sign_in), permissionsChanged (share -> non-empty, unshare -> empty), news
 
-  await dir.config.set(root, "public_sharing", true);
+  await Effect.runPromise(dir.config.set(root, "public_sharing", true));
   // (An admin gives bob access, as the Access page does: a share goes only to someone who may sign in.)
-  await dir.users.setRole(root, "bob", "user");
-  await dir.share(root, "doc-d1-1", "bob", "editor");
-  await dir.share(root, "doc-d1-1", "bob", null);
-  await dir.share(root, "doc-d1-1", "*", "viewer");
+  await Effect.runPromise(dir.users.setRole(root, "bob", "user"));
+  await Effect.runPromise(dir.share(root, "doc-d1-1", "bob", "editor"));
+  await Effect.runPromise(dir.share(root, "doc-d1-1", "bob", null));
+  await Effect.runPromise(dir.share(root, "doc-d1-1", "*", "viewer"));
 
   // The document is shared with everyone on the server now. Bob (signed in, with no share of his own) views it through
   // the page's route; its object decides by the directory's rule and says it is quiet, so the answer is kept for a
@@ -666,11 +666,11 @@ async function runD1(c: D1Case): Promise<D1Obs> {
   };
   await viewAsBob();
   await viewAsBob();
-  await dir.config.set(root, "feedback", !(await dir.config.get("feedback")));
+  await Effect.runPromise(dir.config.set(root, "feedback", !(await dir.config.get("feedback"))));
   await viewAsBob();
-  await dir.config.set(root, "public_sharing", false);
+  await Effect.runPromise(dir.config.set(root, "public_sharing", false));
   await viewAsBob();
-  await dir.config.set(root, "sign_in", "anyone");
+  await Effect.runPromise(dir.config.set(root, "sign_in", "anyone"));
   await viewAsBob();
   await Promise.all(background);
 

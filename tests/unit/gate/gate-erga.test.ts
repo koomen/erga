@@ -9,6 +9,7 @@
 // a new server with no admin: the setup page (server/identity/setup.ts) behind the gate, with an issuer and behind
 // Access: its link, the deployer's token, and the button that makes the admin.
 
+import * as Effect from "effect/Effect";
 import { expect, test } from "bun:test";
 import { ACCESS_OPEN } from "../../../gate/core.ts";
 import { ssoOf } from "../../../gate/sso.ts";
@@ -39,8 +40,8 @@ async function serverWith(sso: ReturnType<typeof ssoOf>) {
   (s.platform.deploy as { app: string | null }).app = SHELL;
   const admin = { login: "tester", admin: true };
   // Everybody whom the organization's sign-in lets through may make an account, named from their address.
-  await s.dir.setSignIn(admin, "anyone");
-  await s.dir.config.set(admin, "usernames", "email");
+  await Effect.runPromise(s.dir.setSignIn(admin, "anyone"));
+  await Effect.runPromise(s.dir.config.set(admin, "usernames", "email"));
   return s;
 }
 
@@ -394,7 +395,7 @@ test("behind Cloudflare Access, a service-worker navigation opens /_home?edit wi
   expect(await makeHome(s.platform)).toBe("made");
   const init = browser(behind(ada));
   await init.go(`${ORIGIN}/documents`);
-  await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
+  await Effect.runPromise(s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin"));
 
   const pfHeaders = { "x-erga-parent-fetch": "1", "x-erga-page": "1", "sec-fetch-site": "same-origin", "sec-fetch-dest": "empty" };
   for (const swHeaders of [
@@ -422,7 +423,7 @@ test("behind Cloudflare Access, a custom domain's published site answers anyone,
   s.platform.deploy.domains.push("site.example.com");
   // Ada, an admin, publishes a document there.
   await browser(behind(ada)).go(`${ORIGIN}/documents`);
-  await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
+  await Effect.runPromise(s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin"));
   const tool = async (name: string, args: object) =>
     (
       await behind(ada)(new Request(`${ORIGIN}/api/tools/${name}`, { method: "POST", headers: JSON_POST, body: JSON.stringify(args) }))
@@ -523,8 +524,8 @@ test("EXTERNAL_AGENTS switch (off | bridge | oauth) is enforced across Worker ga
   expect(() => parseAgentMode("invalid")).toThrow("EXTERNAL_AGENTS");
 
   const s = app();
-  await s.dir.setSignIn({ login: "tester", admin: true }, "anyone");
-  await s.dir.config.set({ login: "tester", admin: true }, "usernames", "email");
+  await Effect.runPromise(s.dir.setSignIn({ login: "tester", admin: true }, "anyone"));
+  await Effect.runPromise(s.dir.config.set({ login: "tester", admin: true }, "usernames", "email"));
   s.platform.deploy.app = SHELL;
   (s.platform as { signIn: unknown }).signIn = {
     mode: "gate",

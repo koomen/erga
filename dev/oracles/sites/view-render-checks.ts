@@ -1,6 +1,7 @@
 // Deep rendering, role metadata isolation, scratch, ETag, HEAD, and activity checks for server/documents/view.ts.
 // Survivors: render, the agent without its `roleMay(role, "open")`: a page is made for someone signed in only when the
 // document gave them a role (address refuses the rest), and every role may open.
+import * as Effect from "effect/Effect";
 import { HOME_OWNER } from "../../../document/model/names.ts";
 import { forgetDecisions, viewAddress } from "../../../server/documents/view.ts";
 import { BUILD_HEADER, CHECK_HEADER } from "../../../server/live.ts";
@@ -26,8 +27,8 @@ export async function runViewRenderChecks(): Promise<boolean> {
     deleteHours: 24,
   });
   try {
-    await hGate.dir.users.add({ login: "ada", admin: true }, "bo");
-    await hOauth.dir.users.add({ login: "ada", admin: true }, "bo");
+    await Effect.runPromise(hGate.dir.users.add({ login: "ada", admin: true }, "bo"));
+    await Effect.runPromise(hOauth.dir.users.add({ login: "ada", admin: true }, "bo"));
     const scratchDoc = (
       await hGate.dir.add({
         id: "vrnd1111",
@@ -63,7 +64,7 @@ export async function runViewRenderChecks(): Promise<boolean> {
       })
     ).doc;
     // Shared with everyone, which opens nothing signed out; the default homepage does.
-    await hOauth.dir.share({ login: "ada" }, plainDoc.id, "*", "viewer");
+    await Effect.runPromise(hOauth.dir.share({ login: "ada" }, plainDoc.id, "*", "viewer"));
     await hOauth.dir.add({ id: "vrndhome", owner: HOME_OWNER, title: "Home", slug: "home", slugSet: true, created: 1, expires: null });
 
     const adaSess: Session = { login: "Ada", name: "Ada", admin: true };

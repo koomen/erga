@@ -106,10 +106,10 @@ test("the list, removal and who may", async () => {
 
 test("the archive is each person's own: off their list, on their archived list, and back", async () => {
   const dir = fresh({ admins: ["root"] });
-  await dir.users.add({ login: "root", admin: true }, "bo");
+  await Effect.runPromise(dir.users.add({ login: "root", admin: true }, "bo"));
   await dir.add(doc("aaaaaaaa", "One"));
   await dir.add(doc("bbbbbbbb", "Two"));
-  await dir.share({ login: "ada" }, "aaaaaaaa", "bo", "viewer");
+  await Effect.runPromise(dir.share({ login: "ada" }, "aaaaaaaa", "bo", "viewer"));
   const ids = async (login: string, archived = false) =>
     (await dir.lists.list(login, { view: archived ? "archived" : "documents" })).map((d) => d.id).sort();
   await Effect.runPromise(dir.lists.archive("aaaaaaaa", "Ada", true));
@@ -135,32 +135,32 @@ test("sharing: editors, viewers and anyone with the link", async () => {
   // Users can share content publicly here (anyone with the link): the Access page's switch.
   const dir = fresh({ defaults: { public_sharing: true }, admins: ["root"] });
   // Bo and Cy may sign in here (a share goes only to someone who may).
-  for (const l of ["bo", "cy"]) await dir.users.add({ login: "root", admin: true }, l);
+  for (const l of ["bo", "cy"]) await Effect.runPromise(dir.users.add({ login: "root", admin: true }, l));
   const one = (await dir.add(doc("aaaaaaaa", "One"))).doc;
   // An editor may open, edit and rename, and share while the owner lets editors; a viewer only open; neither deletes.
-  await dir.share({ login: "ada" }, one.id, "Bo", "editor");
-  await dir.share({ login: "ada" }, one.id, "cy", "viewer");
+  await Effect.runPromise(dir.share({ login: "ada" }, one.id, "Bo", "editor"));
+  await Effect.runPromise(dir.share({ login: "ada" }, one.id, "cy", "viewer"));
   const can = async (login: string) =>
     Promise.all((["open", "edit", "rename", "delete", "share"] as const).map((a) => dir.may({ login }, a, one)));
   expect(await can("bo")).toEqual([true, true, true, false, true]);
   expect(await can("cy")).toEqual([true, false, false, false, false]);
-  await dir.setEditorsShare({ login: "ada" }, one, false);
+  await Effect.runPromise(dir.setEditorsShare({ login: "ada" }, one, false));
   expect(await can("bo")).toEqual([true, true, true, false, false]);
-  await dir.setEditorsShare({ login: "ada" }, one, true);
+  await Effect.runPromise(dir.setEditorsShare({ login: "ada" }, one, true));
   expect(await dir.access({ login: "dee" }, one)).toBeNull();
   // Shared documents are on the list of whoever they're shared with, with their role.
   expect((await dir.lists.list("bo")).map((d) => [d.id, d.role])).toEqual([["aaaaaaaa", "editor"]]);
   // And each listed document says to its owner who it's shared with.
   expect((await dir.lists.list("ada")).map((d) => d.shares.people.length)).toEqual([2]);
   // Only the owner may share, and the owner's own permission can't change.
-  await expect(dir.share({ login: "bo" }, one.id, "dee", "editor")).rejects.toBeInstanceOf(NotAllowed);
-  await expect(dir.share({ login: "ada" }, one.id, "ada", "viewer")).rejects.toBeInstanceOf(NotAllowed);
-  await expect(dir.share({ login: "ada" }, one.id, "dee", "owner" as never)).rejects.toBeInstanceOf(NotAllowed);
+  await expect(Effect.runPromise(dir.share({ login: "bo" }, one.id, "dee", "editor"))).rejects.toBeInstanceOf(NotAllowed);
+  await expect(Effect.runPromise(dir.share({ login: "ada" }, one.id, "ada", "viewer"))).rejects.toBeInstanceOf(NotAllowed);
+  await expect(Effect.runPromise(dir.share({ login: "ada" }, one.id, "dee", "owner" as never))).rejects.toBeInstanceOf(NotAllowed);
   // Anyone with the link: everyone signed in gets at least that; someone's own better role stands.
-  await dir.share({ login: "ada" }, one.id, "*", "viewer");
+  await Effect.runPromise(dir.share({ login: "ada" }, one.id, "*", "viewer"));
   expect(await dir.access({ login: "dee" }, one)).toBe("viewer");
   expect(await dir.access({ login: "bo" }, one)).toBe("editor");
-  await dir.share({ login: "ada" }, one.id, "*", "editor");
+  await Effect.runPromise(dir.share({ login: "ada" }, one.id, "*", "editor"));
   expect(await dir.access({ login: "cy" }, one)).toBe("editor");
   expect((await dir.permissions(one.id)).map((p) => [p.login, p.role])).toEqual([
     ["ada", "owner"],
@@ -169,8 +169,8 @@ test("sharing: editors, viewers and anyone with the link", async () => {
     ["cy", "viewer"],
   ]);
   // Taking it away.
-  await dir.share({ login: "ada" }, one.id, "*", null);
-  await dir.share({ login: "ada" }, one.id, "bo", null);
+  await Effect.runPromise(dir.share({ login: "ada" }, one.id, "*", null));
+  await Effect.runPromise(dir.share({ login: "ada" }, one.id, "bo", null));
   expect(await dir.access({ login: "bo" }, one)).toBeNull();
   expect(await dir.access({ login: "dee" }, one)).toBeNull();
   // A document made shared with everyone (local development's on disk).
@@ -192,8 +192,8 @@ test("users: who may sign in, bootstrap admins and server roles", async () => {
   // Nobody else may, until an admin adds them.
   expect(await users.signedIn("ada", "Ada")).toBeNull();
   expect(await users.allowed("ada")).toBe(false);
-  await expect(users.add({ login: "ada" }, "ada")).rejects.toBeInstanceOf(NotAllowed);
-  expect(await users.add({ login: "root", admin: true }, "Ada")).toMatchObject({
+  await expect(Effect.runPromise(users.add({ login: "ada" }, "ada"))).rejects.toBeInstanceOf(NotAllowed);
+  expect(await Effect.runPromise(users.add({ login: "root", admin: true }, "Ada"))).toMatchObject({
     login: "ada",
     role: "user",
     addedBy: "root",
@@ -206,26 +206,26 @@ test("users: who may sign in, bootstrap admins and server roles", async () => {
   expect(await users.get("nobody")).toBeNull();
   expect(await users.isAdmin("ada")).toBe(false);
   // Admins make admins; bootstrap admins can't be demoted here.
-  await users.setRole({ login: "root", admin: true }, "ada", "admin");
+  await Effect.runPromise(users.setRole({ login: "root", admin: true }, "ada", "admin"));
   expect(await users.isAdmin("ada")).toBe(true);
-  await expect(users.setRole({ login: "ada" }, "root", "user")).rejects.toBeInstanceOf(NotAllowed);
-  await expect(users.add({ login: "ada" }, "not a login!")).rejects.toBeInstanceOf(NotAllowed);
+  await expect(Effect.runPromise(users.setRole({ login: "ada" }, "root", "user"))).rejects.toBeInstanceOf(NotAllowed);
+  await expect(Effect.runPromise(users.add({ login: "ada" }, "not a login!"))).rejects.toBeInstanceOf(NotAllowed);
   // An admin acts only with admin power (a browser session, or an admin-scope token).
-  await expect(users.list({ login: "ada" })).rejects.toThrow(/no admin power/);
-  await expect(users.list({ login: "ada", admin: false })).rejects.toThrow(/no admin power/);
+  await expect(Effect.runPromise(users.list({ login: "ada" }))).rejects.toThrow(/no admin power/);
+  await expect(Effect.runPromise(users.list({ login: "ada", admin: false }))).rejects.toThrow(/no admin power/);
   expect(await users.actsAsAdmin({ login: "ada", admin: true })).toBe(true);
-  expect((await users.list({ login: "ada", admin: true })).map((u) => [u.login, u.role])).toEqual([
+  expect((await Effect.runPromise(users.list({ login: "ada", admin: true }))).map((u) => [u.login, u.role])).toEqual([
     ["ada", "admin"],
     ["root", "admin"],
   ]);
-  await expect(users.list({ login: "bo" })).rejects.toBeInstanceOf(NotAllowed);
+  await expect(Effect.runPromise(users.list({ login: "bo" }))).rejects.toBeInstanceOf(NotAllowed);
   // Their own sign-out ends their sessions, and they may sign in as before. Their role taken away, they may no longer
   // sign in (at once here; within seconds on other isolates).
-  await users.setRole({ login: "root", admin: true }, "ada", "user");
+  await Effect.runPromise(users.setRole({ login: "root", admin: true }, "ada", "user"));
   await users.endSessions("ada", 7);
   expect(await users.allowed("ada")).toBe(true);
   expect((await users.get("ada"))?.ended).toBe(7);
-  await users.add({ login: "root", admin: true }, "ada", { access: false });
+  await Effect.runPromise(users.add({ login: "root", admin: true }, "ada", { access: false }));
   expect(await users.allowed("ada")).toBe(false);
   // Local development makes anyone's row as they come.
   expect(await users.signedIn("bo", "Bo", { create: true })).toMatchObject({ login: "bo", role: "user", addedBy: null });
@@ -238,23 +238,23 @@ test("users: the server always keeps an admin", async () => {
   await sql.run("INSERT INTO users (login, name, role, created) VALUES ('ada', 'Ada', 'admin', 1)");
   await users.signedIn("bo", "Bo", { create: true });
   const ada = { login: "ada", admin: true };
-  expect((await users.list(ada)).map((u) => [u.login, u.role])).toEqual([
+  expect((await Effect.runPromise(users.list(ada))).map((u) => [u.login, u.role])).toEqual([
     ["ada", "admin"],
     ["bo", "user"],
   ]);
   // The last admin can't demote themselves.
-  await expect(users.setRole(ada, "ada", "user")).rejects.toThrow(/You're the last admin/);
+  await expect(Effect.runPromise(users.setRole(ada, "ada", "user"))).rejects.toThrow(/You're the last admin/);
   expect(await users.isAdmin("ada")).toBe(true);
   // With a second admin, they may; then that one is the last.
-  await users.setRole(ada, "bo", "admin");
+  await Effect.runPromise(users.setRole(ada, "bo", "admin"));
   const bo = { login: "bo", admin: true };
-  expect((await users.setRole(ada, "ada", "user")).role).toBe("user");
-  await expect(users.setRole(bo, "bo", "user")).rejects.toThrow(/You're the last admin/);
+  expect((await Effect.runPromise(users.setRole(ada, "ada", "user"))).role).toBe("user");
+  await expect(Effect.runPromise(users.setRole(bo, "bo", "user"))).rejects.toThrow(/You're the last admin/);
   // Bootstrap admins count, signed in or not.
   const boot = fresh({ admins: ["root"] });
   const root = { login: "root", admin: true };
-  await boot.users.add(root, "cy", { role: "admin" });
-  expect((await boot.users.setRole({ login: "cy", admin: true }, "cy", "user")).role).toBe("user");
+  await Effect.runPromise(boot.users.add(root, "cy", { role: "admin" }));
+  expect((await Effect.runPromise(boot.users.setRole({ login: "cy", admin: true }, "cy", "user"))).role).toBe("user");
 });
 
 test("server config: defaults, admins set and reset, the deploy locks", async () => {
@@ -263,23 +263,28 @@ test("server config: defaults, admins set and reset, the deploy locks", async ()
     user = { login: "bo" };
   const { config } = dir;
   expect(await config.get("delete_docs_after_hours")).toBe(24);
-  expect(await config.entry("delete_docs_after_hours")).toMatchObject({ value: 24, default: 24, source: "default", updated: null });
+  expect(await Effect.runPromise(config.entry("delete_docs_after_hours"))).toMatchObject({
+    value: 24,
+    default: 24,
+    source: "default",
+    updated: null,
+  });
   // Only admins list or change it, and only to a value it takes.
-  await expect(config.list(user)).rejects.toBeInstanceOf(NotAllowed);
-  await expect(config.set(user, "delete_docs_after_hours", 48)).rejects.toBeInstanceOf(NotAllowed);
-  await expect(config.set(admin, "delete_docs_after_hours", "soon")).rejects.toBeInstanceOf(ConfigError);
-  await expect(config.set(admin, "delete_docs_after_hours", 0)).rejects.toBeInstanceOf(ConfigError);
-  await expect(config.set(admin, "no_such_key", 1)).rejects.toThrow(/no setting "no_such_key".*delete_docs_after_hours/);
-  const set = await config.set(admin, "delete_docs_after_hours", 48);
+  await expect(Effect.runPromise(config.list(user))).rejects.toBeInstanceOf(NotAllowed);
+  await expect(Effect.runPromise(config.set(user, "delete_docs_after_hours", 48))).rejects.toBeInstanceOf(NotAllowed);
+  await expect(Effect.runPromise(config.set(admin, "delete_docs_after_hours", "soon"))).rejects.toBeInstanceOf(ConfigError);
+  await expect(Effect.runPromise(config.set(admin, "delete_docs_after_hours", 0))).rejects.toBeInstanceOf(ConfigError);
+  await expect(Effect.runPromise(config.set(admin, "no_such_key", 1))).rejects.toThrow(/no setting "no_such_key".*delete_docs_after_hours/);
+  const set = await Effect.runPromise(config.set(admin, "delete_docs_after_hours", 48));
   expect(set).toMatchObject({ value: 48, source: "set", updatedBy: "root" });
   expect(set.updated).toBeGreaterThan(0);
   expect(await config.get("delete_docs_after_hours")).toBe(48);
-  expect((await config.list(admin)).map((e) => [e.key, e.value])).toContainEqual(["delete_docs_after_hours", 48]);
-  expect(await config.reset(admin, "delete_docs_after_hours")).toMatchObject({ value: 24, source: "default" });
+  expect((await Effect.runPromise(config.list(admin))).map((e) => [e.key, e.value])).toContainEqual(["delete_docs_after_hours", 48]);
+  expect(await Effect.runPromise(config.reset(admin, "delete_docs_after_hours"))).toMatchObject({ value: 24, source: "default" });
   // Locked by the deploy: its value wins, and it can't be changed here.
   const locked = fresh({ admins: ["root"], locked: { delete_docs_after_hours: 2 } });
-  expect(await locked.config.entry("delete_docs_after_hours")).toMatchObject({ value: 2, source: "locked" });
-  await expect(locked.config.set(admin, "delete_docs_after_hours", 5)).rejects.toBeInstanceOf(NotAllowed);
+  expect(await Effect.runPromise(locked.config.entry("delete_docs_after_hours"))).toMatchObject({ value: 2, source: "locked" });
+  await expect(Effect.runPromise(locked.config.set(admin, "delete_docs_after_hours", 5))).rejects.toBeInstanceOf(NotAllowed);
   expect(() => fresh({ locked: { delete_docs_after_hours: -1 } })).toThrow(ConfigError);
   expect(() => fresh({ locked: { nope: 1 } })).toThrow(ConfigError);
 });
@@ -288,9 +293,10 @@ test("sign_in_days: 30 days until an admin sets it, a whole number of days from 
   const { config } = fresh({ admins: ["root"] });
   const admin = { login: "root", admin: true };
   expect(await config.get("sign_in_days")).toBe(30);
-  for (const bad of [0, 91, 1.5, -1, "7", null]) await expect(config.set(admin, "sign_in_days", bad)).rejects.toBeInstanceOf(ConfigError);
-  for (const days of [1, 90]) expect((await config.set(admin, "sign_in_days", days)).value).toBe(days);
-  expect((await config.reset(admin, "sign_in_days")).value).toBe(30);
+  for (const bad of [0, 91, 1.5, -1, "7", null])
+    await expect(Effect.runPromise(config.set(admin, "sign_in_days", bad))).rejects.toBeInstanceOf(ConfigError);
+  for (const days of [1, 90]) expect((await Effect.runPromise(config.set(admin, "sign_in_days", days))).value).toBe(days);
+  expect((await Effect.runPromise(config.reset(admin, "sign_in_days"))).value).toBe(30);
 });
 
 test("server config: each change is a version, with who, when, and from what to what", async () => {
@@ -299,19 +305,19 @@ test("server config: each change is a version, with who, when, and from what to 
     ada = { login: "ada", admin: true },
     user = { login: "bo" };
   const { config } = dir;
-  expect(await config.history(root)).toEqual({ versions: [], total: 0 });
-  await expect(config.history(user)).rejects.toBeInstanceOf(NotAllowed);
+  expect(await Effect.runPromise(config.history(root))).toEqual({ versions: [], total: 0 });
+  await expect(Effect.runPromise(config.history(user))).rejects.toBeInstanceOf(NotAllowed);
 
-  await config.set(root, "delete_docs_after_hours", 48);
+  await Effect.runPromise(config.set(root, "delete_docs_after_hours", 48));
   // The same value again changes nothing, so it makes no version; nor does a refused one.
-  await config.set(root, "delete_docs_after_hours", 48);
-  await expect(config.set(root, "delete_docs_after_hours", 0)).rejects.toBeInstanceOf(ConfigError);
-  await config.set(ada, "delete_docs_after_hours", "never");
-  await config.set(ada, "agent_keys", "own");
-  await config.reset(root, "delete_docs_after_hours");
-  await config.reset(root, "delete_docs_after_hours"); // already the default: no version
+  await Effect.runPromise(config.set(root, "delete_docs_after_hours", 48));
+  await expect(Effect.runPromise(config.set(root, "delete_docs_after_hours", 0))).rejects.toBeInstanceOf(ConfigError);
+  await Effect.runPromise(config.set(ada, "delete_docs_after_hours", "never"));
+  await Effect.runPromise(config.set(ada, "agent_keys", "own"));
+  await Effect.runPromise(config.reset(root, "delete_docs_after_hours"));
+  await Effect.runPromise(config.reset(root, "delete_docs_after_hours")); // already the default: no version
 
-  const { versions, total } = await config.history(root);
+  const { versions, total } = await Effect.runPromise(config.history(root));
   expect(total).toBe(4);
   expect(versions.map((v) => [v.n, v.by, v.changes])).toEqual([
     [4, "root", [{ key: "delete_docs_after_hours", from: null, to: 24, reset: true }]],
@@ -321,16 +327,19 @@ test("server config: each change is a version, with who, when, and from what to 
   ]);
   for (const v of versions) expect(v.at).toBeGreaterThan(0);
   // Newest first, a page at a time.
-  expect((await config.history(root, { limit: 2 })).versions.map((v) => v.n)).toEqual([4, 3]);
-  expect((await config.history(root, { before: 4, limit: 2 })).versions.map((v) => v.n)).toEqual([3, 2]);
+  expect((await Effect.runPromise(config.history(root, { limit: 2 }))).versions.map((v) => v.n)).toEqual([4, 3]);
+  expect((await Effect.runPromise(config.history(root, { before: 4, limit: 2 }))).versions.map((v) => v.n)).toEqual([3, 2]);
   // Two saves at once (a switch saved twice): one version. Two different ones: each says truly what it changed.
-  await Promise.all([config.set(root, "agent_keys", "server"), config.set(root, "agent_keys", "server")]);
   await Promise.all([
-    config.set(root, "delete_docs_after_hours", 12),
-    config.set(ada, "delete_docs_after_hours", 36),
-    config.reset(root, "delete_docs_after_hours"),
+    Effect.runPromise(config.set(root, "agent_keys", "server")),
+    Effect.runPromise(config.set(root, "agent_keys", "server")),
   ]);
-  const raced = (await config.history(root)).versions
+  await Promise.all([
+    Effect.runPromise(config.set(root, "delete_docs_after_hours", 12)),
+    Effect.runPromise(config.set(ada, "delete_docs_after_hours", 36)),
+    Effect.runPromise(config.reset(root, "delete_docs_after_hours")),
+  ]);
+  const raced = (await Effect.runPromise(config.history(root))).versions
     .filter((v) => v.n > 4)
     .reverse()
     .map((v) => v.changes[0]);
@@ -342,25 +351,34 @@ test("server config: each change is a version, with who, when, and from what to 
   expect<unknown>(hours.at(-1)?.to ?? 24).toBe(await config.get("delete_docs_after_hours"));
   // A locked key can't change, so it makes no version.
   const locked = fresh({ admins: ["root"], locked: { agent_keys: "own" } });
-  await expect(locked.config.set(root, "agent_keys", "server")).rejects.toBeInstanceOf(NotAllowed);
-  expect((await locked.config.history(root)).total).toBe(0);
+  await expect(Effect.runPromise(locked.config.set(root, "agent_keys", "server"))).rejects.toBeInstanceOf(NotAllowed);
+  expect((await Effect.runPromise(locked.config.history(root))).total).toBe(0);
 });
 
 test("server config: delete_docs_after_hours can be never (null)", async () => {
   const admin = { login: "root", admin: true };
   const { config } = fresh({ admins: ["root"] });
-  expect(await config.set(admin, "delete_docs_after_hours", null)).toMatchObject({ value: null, source: "set", default: 24 });
+  expect(await Effect.runPromise(config.set(admin, "delete_docs_after_hours", null))).toMatchObject({
+    value: null,
+    source: "set",
+    default: 24,
+  });
   expect(await config.get("delete_docs_after_hours")).toBeNull();
   // "never" (as an agent might put it) is the same; other words aren't.
-  await config.set(admin, "delete_docs_after_hours", 5);
-  expect(await config.set(admin, "delete_docs_after_hours", " Never ")).toMatchObject({ value: null });
-  await expect(config.set(admin, "delete_docs_after_hours", "off")).rejects.toThrow(
+  await Effect.runPromise(config.set(admin, "delete_docs_after_hours", 5));
+  expect(await Effect.runPromise(config.set(admin, "delete_docs_after_hours", " Never "))).toMatchObject({ value: null });
+  await expect(Effect.runPromise(config.set(admin, "delete_docs_after_hours", "off"))).rejects.toThrow(
     /whole number from 1 to 8760 \(hours\), or null for never/
   );
-  expect(await config.reset(admin, "delete_docs_after_hours")).toMatchObject({ value: 24, source: "default" });
+  expect(await Effect.runPromise(config.reset(admin, "delete_docs_after_hours"))).toMatchObject({ value: 24, source: "default" });
   // The deploy can lock it to never, too.
   const locked = fresh({ admins: ["root"], locked: { delete_docs_after_hours: null } }).config;
-  expect(await locked.entry("delete_docs_after_hours")).toMatchObject({ value: null, source: "locked", locked: true, deployed: null });
+  expect(await Effect.runPromise(locked.entry("delete_docs_after_hours"))).toMatchObject({
+    value: null,
+    source: "locked",
+    locked: true,
+    deployed: null,
+  });
   expect(parseDeployed('{"delete_docs_after_hours": null}')).toEqual({ delete_docs_after_hours: null });
   expect(parseDeployed('{"delete_docs_after_hours": "never"}')).toEqual({ delete_docs_after_hours: null });
 });
@@ -369,12 +387,12 @@ test("server config: what the deploy fixes is locked, with its deployed value", 
   const admin = { login: "root", admin: true };
   const sql = memory();
   // Before the deploy locks it, an admin sets it.
-  await fresh({ admins: ["root"] }, sql).config.set(admin, "delete_docs_after_hours", 48);
+  await Effect.runPromise(fresh({ admins: ["root"] }, sql).config.set(admin, "delete_docs_after_hours", 48));
   // Deployed with it fixed: the deployed value wins over the table, everywhere it's read.
   const { config } = fresh({ admins: ["root"], locked: { delete_docs_after_hours: 72 } }, sql);
   expect(config.isLocked("delete_docs_after_hours")).toBe(true);
   expect(await config.get("delete_docs_after_hours")).toBe(72);
-  expect(await config.entry("delete_docs_after_hours")).toEqual({
+  expect(await Effect.runPromise(config.entry("delete_docs_after_hours"))).toEqual({
     key: "delete_docs_after_hours",
     label: SETTINGS.delete_docs_after_hours.label,
     values: SETTINGS.delete_docs_after_hours.values,
@@ -386,17 +404,32 @@ test("server config: what the deploy fixes is locked, with its deployed value", 
     updated: null,
     updatedBy: null,
   });
-  expect((await config.list(admin)).map((e) => [e.key, e.locked, e.value])).toContainEqual(["delete_docs_after_hours", true, 72]);
+  expect((await Effect.runPromise(config.list(admin))).map((e) => [e.key, e.locked, e.value])).toContainEqual([
+    "delete_docs_after_hours",
+    true,
+    72,
+  ]);
   // Nobody changes it here, admin or not, and saying why (for a person or an agent).
-  await expect(config.set(admin, "delete_docs_after_hours", 5)).rejects.toThrow(/delete_docs_after_hours is fixed by the deploy.*stays 72/);
-  await expect(config.reset(admin, "delete_docs_after_hours")).rejects.toThrow(/fixed by the deploy/);
-  await expect(config.set({ login: "bo" }, "delete_docs_after_hours", 5)).rejects.toThrow(/admin/i);
+  await expect(Effect.runPromise(config.set(admin, "delete_docs_after_hours", 5))).rejects.toThrow(
+    /delete_docs_after_hours is fixed by the deploy.*stays 72/
+  );
+  await expect(Effect.runPromise(config.reset(admin, "delete_docs_after_hours"))).rejects.toThrow(/fixed by the deploy/);
+  await expect(Effect.runPromise(config.set({ login: "bo" }, "delete_docs_after_hours", 5))).rejects.toThrow(/admin/i);
   expect(await config.get("delete_docs_after_hours")).toBe(72);
   // Unlocked by a later deploy: what the admin set counts again, and it's theirs to change.
   const after = fresh({ admins: ["root"] }, sql).config;
-  expect(await after.entry("delete_docs_after_hours")).toMatchObject({ value: 48, source: "set", locked: false, updatedBy: "root" });
-  expect((await after.entry("delete_docs_after_hours")).deployed).toBeUndefined();
-  expect(await after.reset(admin, "delete_docs_after_hours")).toMatchObject({ value: 24, source: "default", locked: false });
+  expect(await Effect.runPromise(after.entry("delete_docs_after_hours"))).toMatchObject({
+    value: 48,
+    source: "set",
+    locked: false,
+    updatedBy: "root",
+  });
+  expect((await Effect.runPromise(after.entry("delete_docs_after_hours"))).deployed).toBeUndefined();
+  expect(await Effect.runPromise(after.reset(admin, "delete_docs_after_hours"))).toMatchObject({
+    value: 24,
+    source: "default",
+    locked: false,
+  });
 });
 
 test("server config: the deploy's values, from SERVER_CONFIG", () => {
@@ -415,7 +448,7 @@ test("server config: the deploy's values, from SERVER_CONFIG", () => {
 test("search: an admin finds any of the server's documents by title, owner, address or id; nobody else may", async () => {
   const dir = fresh({ admins: ["ada"] });
   const ada = { login: "ada", admin: true };
-  await dir.users.add(ada, "bo", { role: "user" });
+  await Effect.runPromise(dir.users.add(ada, "bo", { role: "user" }));
   await dir.add(doc("aaaaaaaa", "Front page", { modified: 10 }));
   await dir.add(doc("bbbbbbbb", "Garden notes", { owner: "bo", modified: 30 }));
   await dir.add(doc("cccccccc", "100% done_now", { owner: "bo", modified: 20 }));
@@ -447,7 +480,7 @@ test("search: an admin finds any of the server's documents by title, owner, addr
 // still names that admin as its owner, and decides on its copy of the permissions, whose owner is nobody.
 test("the default homepage is every admin's to edit, also where its host names the admin who had it before", async () => {
   const dir = fresh({ admins: ["ada", "root"] });
-  await dir.users.add({ login: "ada", admin: true }, "bo", { role: "user" });
+  await Effect.runPromise(dir.users.add({ login: "ada", admin: true }, "bo", { role: "user" }));
   const host = { id: "aaaaaaaa", owner: "ada" };
   const permissions = [{ login: "-home", role: "owner" as const }];
   expect(await dir.decide({ login: "root", admin: true }, host, permissions)).toBe("editor");

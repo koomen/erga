@@ -7,6 +7,7 @@
 // - mayTry, the sweep's `|| now - t.since >= 60_000` taken out: a count whose minute is over refuses nobody (`tried`
 //   starts it again), so keeping it costs memory only.
 
+import * as Effect from "effect/Effect";
 import { Schema } from "effect";
 import { Directory } from "../../../server/directory/directory.ts";
 import { LOCAL_DEFAULTS } from "../../../server/directory/settings.ts";
@@ -194,20 +195,20 @@ async function checks(kind: (typeof CHECKS)[number]): Promise<void> {
       const reads = async () =>
         (await Promise.all((["page", "file", "raw"] as const).map((what) => w.read(jar, "docrd001", what)))).map((a) => a.ok).join();
       assert((await reads()) == "true,true,true", "the reader reads");
-      await elsewhere.config.set(ADMIN, "signed_out_links", false);
+      await Effect.runPromise(elsewhere.config.set(ADMIN, "signed_out_links", false));
       assert((await reads()) == "false,false,false", "signed-out reading turned off elsewhere ends it at the next request");
       assert((await w.open(new Jar(), token)).status == 401, "and the link opens for no new browser");
-      await elsewhere.config.set(ADMIN, "signed_out_links", true);
+      await Effect.runPromise(elsewhere.config.set(ADMIN, "signed_out_links", true));
       // The exchange asks the database by itself: here before any read has.
       assert(
         (await w.open(new Jar(), token)).status == 200 && (await reads()) == "true,true,true",
         "on again elsewhere: it opens and reads"
       );
-      await elsewhere.share({ login: "alice" }, "docrd001", "/s", "editor", { reset: true });
+      await Effect.runPromise(elsewhere.share({ login: "alice" }, "docrd001", "/s", "editor", { reset: true }));
       assert((await reads()) == "false,false,false", "a reset elsewhere ends it at the next request");
       await w.open(jar, (await s.dir.links.token("docrd001"))!);
       assert((await reads()) == "true,true,true", "the new link reads");
-      await elsewhere.setPublicSharing(ADMIN, false);
+      await Effect.runPromise(elsewhere.setPublicSharing(ADMIN, false));
       assert((await reads()) == "false,false,false", "sharing by link turned off elsewhere ends it at the next request");
     } else if (kind == "agents") {
       // An agent with the person's token holds no link by a cookie, and takes none: only the person's own browser.
@@ -246,7 +247,7 @@ async function checks(kind: (typeof CHECKS)[number]): Promise<void> {
         },
       });
       const atEdge = () => [...edge.keys()].some((k) => k.includes("bob"));
-      await s.dir.share({ login: "alice" }, "docrd001", "bob", "viewer");
+      await Effect.runPromise(s.dir.share({ login: "alice" }, "docrd001", "bob", "viewer"));
       const before = await s.fetch("/alice/one", { headers: { Cookie: `${bob.cookie}; erga_theme=dark` } });
       assert(before.status == 200 && !(await before.text()).includes('name="erga-base"'), `before: he views (${before.status})`);
       assert(!before.headers.getSetCookie().some((c) => c.includes("erga_link")), `no cookie of a link: ${before.headers.getSetCookie()}`);

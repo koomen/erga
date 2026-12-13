@@ -69,29 +69,33 @@ async function checkOperationBoundaries(failures: string[]): Promise<void> {
   const sql = memory();
   const dir = new Directory(sql, { admins: ["root"] });
   const root = { login: "root", admin: true };
-  await dir.users.add(root, "ada");
-  await dir.users.setRole(root, "ada", "admin");
-  await dir.users.add(root, "bob");
-  await dir.users.add(root, "cara");
-  await dir.users.add(root, "dave");
-  await dir.identities.link("ada", {
-    provider: "google",
-    subject: "sub-ada",
-    handle: "ada@example.com",
-    name: "Ada",
-    emails: [{ email: "ada@example.com", verified: true }],
-  });
+  await Effect.runPromise(dir.users.add(root, "ada"));
+  await Effect.runPromise(dir.users.setRole(root, "ada", "admin"));
+  await Effect.runPromise(dir.users.add(root, "bob"));
+  await Effect.runPromise(dir.users.add(root, "cara"));
+  await Effect.runPromise(dir.users.add(root, "dave"));
+  await Effect.runPromise(
+    dir.identities.link("ada", {
+      provider: "google",
+      subject: "sub-ada",
+      handle: "ada@example.com",
+      name: "Ada",
+      emails: [{ email: "ada@example.com", verified: true }],
+    })
+  );
   const now = 1_770_000_000_000;
   const { doc: docA } = await dir.add({ id: "aaaa2222", owner: "ada", title: "Alpha Notes", created: now });
   const { doc: docB } = await dir.add({ id: "bbbb3333", owner: "ada", title: "Beta Notes", created: now });
   const { doc: homeDoc } = await dir.add({ id: "hhhh4444", owner: HOME_OWNER, slug: HOME_SLUG, title: "Home", created: now });
-  await dir.share({ login: "ada", admin: true }, docA.id, "bob", "editor");
-  await dir.share({ login: "ada", admin: true }, docA.id, "cara", "viewer");
+  await Effect.runPromise(dir.share({ login: "ada", admin: true }, docA.id, "bob", "editor"));
+  await Effect.runPromise(dir.share({ login: "ada", admin: true }, docA.id, "cara", "viewer"));
   const grants = new Grants(sql, dir);
-  const docGrant = await grants.make({ login: "ada", provider: "google", subject: "sub-ada" }, "DocBot", {
-    scope: "document",
-    docId: docA.id,
-  });
+  const docGrant = await Effect.runPromise(
+    grants.make({ login: "ada", provider: "google", subject: "sub-ada" }, "DocBot", {
+      scope: "document",
+      docId: docA.id,
+    })
+  );
 
   // 1. offered(): wide+onlyDoc, admin-before-off short-circuit, off callback, actsAsAdmin.
   let offChecks = 0;
@@ -214,7 +218,7 @@ async function checkOperationBoundaries(failures: string[]): Promise<void> {
   const longStr = "x".repeat(250);
   const platErr = (() => {
     try {
-      platformOf(adaAdmin);
+      Effect.runSync(platformOf(adaAdmin));
       return null;
     } catch (e) {
       return e instanceof OperationError ? e : null;
@@ -248,7 +252,7 @@ async function checkOperationBoundaries(failures: string[]): Promise<void> {
       pageLimit(150, 25, 100) === 100 &&
       pageLimit(150, 25) === 150 &&
       platErr?.status === 501 &&
-      platformOf({ ...adaAdmin, platform: fakePlat }) === fakePlat &&
+      Effect.runSync(platformOf({ ...adaAdmin, platform: fakePlat })) === fakePlat &&
       isSharedDocument(null) === false &&
       isSharedDocument(42) === false &&
       isSharedDocument("/erga/shared") === true &&
@@ -454,15 +458,15 @@ async function checkAgentsToolsBoundaries(failures: string[]): Promise<void> {
   const sql = memory();
   const dir = new Directory(sql, { admins: ["root"] });
   const root = { login: "root", admin: true };
-  await dir.users.add(root, "ada");
-  await dir.users.setRole(root, "ada", "admin");
-  await dir.users.add(root, "bob");
-  await dir.users.add(root, "cara");
+  await Effect.runPromise(dir.users.add(root, "ada"));
+  await Effect.runPromise(dir.users.setRole(root, "ada", "admin"));
+  await Effect.runPromise(dir.users.add(root, "bob"));
+  await Effect.runPromise(dir.users.add(root, "cara"));
   const now = 1_770_000_000_000;
   const { doc: docA } = await dir.add({ id: "aaaa2222", owner: "ada", title: "Alpha", created: now });
   const { doc: docB } = await dir.add({ id: "bbbb3333", owner: "ada", title: "Beta", created: now });
   const { doc: homeDoc } = await dir.add({ id: "hhhh4444", owner: HOME_OWNER, slug: HOME_SLUG, title: "Home", created: now });
-  await dir.share({ login: "ada", admin: true }, docA.id, "cara", "viewer");
+  await Effect.runPromise(dir.share({ login: "ada", admin: true }, docA.id, "cara", "viewer"));
 
   const rpcCalls: { docId: string; url: string; body: Record<string, unknown> }[] = [];
   const fakePlat = {

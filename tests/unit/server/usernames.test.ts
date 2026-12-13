@@ -160,11 +160,11 @@ test("usernames: email. The server refuses the rule until one Google Workspace i
   // Google alone, and a Workspace is the group: but it decides nothing while the listed people, or anyone, sign in.
   await Effect.runPromise(dir.rules.set(ADMIN, { kind: "workspace", value: "example.org" }));
   for (const rule of ["people", "anyone"] as const) {
-    await dir.setSignIn(ADMIN, rule);
+    await Effect.runPromise(dir.setSignIn(ADMIN, rule));
     expect(await set("email")).toMatchObject(cant("sign-in isn't limited to one group"));
   }
   // The group's members sign in: the group must be a Workspace, and there must be one.
-  await dir.setSignIn(ADMIN, "group");
+  await Effect.runPromise(dir.setSignIn(ADMIN, "group"));
   await Effect.runPromise(dir.rules.set(ADMIN, { kind: "github_org", value: "acme" }));
   expect(await set("email")).toMatchObject(cant("the group is a GitHub organization"));
   await Effect.runPromise(dir.rules.clear(ADMIN));
@@ -182,11 +182,11 @@ test("usernames: email. The server refuses the rule until one Google Workspace i
   });
   // Someone outside the Workspace (a personal account) whom an admin added as a user: the group alone lets users in,
   // so they don't come in at all. Added as an admin, they do, and they choose.
-  await dir.people.addUser(ADMIN, { provider: "google", handle: "erin.smith@example.net" }, "user");
+  await Effect.runPromise(dir.people.addUser(ADMIN, { provider: "google", handle: "erin.smith@example.net" }, "user"));
   const outside = await signIn(of("g3", "erin.smith@example.net", ""));
   expect([outside.status, /You need permission to join/.test(await outside.text())]).toEqual([403, true]);
   expect(await dir.identities.find("google", "g3")).toBeNull();
-  await dir.people.addUser(ADMIN, { provider: "google", handle: "erin.smith@example.net" }, "admin");
+  await Effect.runPromise(dir.people.addUser(ADMIN, { provider: "google", handle: "erin.smith@example.net" }, "admin"));
   expect((await step(s, await signIn(of("g3", "erin.smith@example.net", "")))).offered).toBe("erin-smith2");
   // A change after which the one Workspace is not the one way in would stop the rule: the server asks first, with what
   // will happen, and nothing changed. So for another sign-in rule, by either operation or the setting's reset; for a
@@ -227,7 +227,7 @@ test("usernames: email. The server refuses the rule until one Google Workspace i
   // To proceed makes the change, and each new person chooses from then on.
   for (const [tool, args, groups, rule] of STOPS) {
     await Effect.runPromise(dir.rules.set(ADMIN, { kind: "workspace", value: "example.org" }));
-    await dir.setSignIn(ADMIN, "group");
+    await Effect.runPromise(dir.setSignIn(ADMIN, "group"));
     expect((await set("email")).status).toBe(200);
     const done = await runTool(s, tool, { ...args, proceed: true });
     expect(done.status).toBe(200);
@@ -247,13 +247,15 @@ test("usernames: email under SSO (/auth/sso), always. A verified email creates t
   const { calling } = await import("../../helpers/app.ts");
   const s = server({ providers: ["sso"] });
   const dir = s.platform.directory;
-  await dir.identities.link("tester", {
-    provider: "sso",
-    subject: "sub-tester",
-    handle: "tester@example.com",
-    name: "Tester",
-    emails: [{ email: "tester@example.com", verified: true }],
-  });
+  await Effect.runPromise(
+    dir.identities.link("tester", {
+      provider: "sso",
+      subject: "sub-tester",
+      handle: "tester@example.com",
+      name: "Tester",
+      emails: [{ email: "tester@example.com", verified: true }],
+    })
+  );
   (s.platform as { signIn: unknown }).signIn = {
     mode: "gate",
     at: "inside",
@@ -265,7 +267,7 @@ test("usernames: email under SSO (/auth/sso), always. A verified email creates t
     encryptionKey: "local:secret",
   };
   // A members-only (SSO) server names new accounts by their address, whatever is stored (an older choose).
-  await dir.config.set(ADMIN, "usernames", "choose");
+  await Effect.runPromise(dir.config.set(ADMIN, "usernames", "choose"));
   // The admin is offered no other rule there.
   const setChoose = await s.erga(
     calling(

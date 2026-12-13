@@ -36,17 +36,17 @@ export async function expectError<E extends Error>(
 
 async function checkUsersBoundaries(failures: string[]): Promise<void> {
   // 1. roleValue & bootstrap admin constructor normalization
-  assert(failures, roleValue(" ADMIN ") === "admin" && roleValue("user") === "user", "roleValue valid");
+  assert(failures, Effect.runSync(roleValue(" ADMIN ")) === "admin" && Effect.runSync(roleValue("user")) === "user", "roleValue valid");
   await expectError(
     failures,
-    () => roleValue(null),
+    () => Effect.runSync(roleValue(null)),
     NotAllowed,
     "roleValue(null)",
     (m) => m.length > 0
   );
   await expectError(
     failures,
-    () => roleValue(undefined),
+    () => Effect.runSync(roleValue(undefined)),
     NotAllowed,
     "roleValue(undefined)",
     (m) => m.length > 0
@@ -79,7 +79,7 @@ async function checkUsersBoundaries(failures: string[]): Promise<void> {
     assert(failures, (await users.hasAdmin()) === true && sqlReads === 0, "hasAdmin short-circuits with bootstrap admins");
 
     // 3. Users.get exact 10s TTL (< vs <=) & fresh bypass & accessChanged
-    await users.add(ROOT, "ada", { role: "user", name: "Ada" });
+    await Effect.runPromise(users.add(ROOT, "ada", { role: "user", name: "Ada" }));
     await users.get("ada"); // warm cache at fakeNow
     await sql.run("UPDATE users SET name = 'AdaSQL' WHERE login = 'ada'");
     fakeNow += 9_999;
@@ -358,7 +358,7 @@ async function checkUsersBoundaries(failures: string[]): Promise<void> {
     );
 
     // 9. list: merges pending bootstrap admins sorted alphabetically & deduplicated
-    const listed = await users.list(ROOT);
+    const listed = await Effect.runPromise(users.list(ROOT));
     const logins = listed.map((u) => u.login);
     assert(
       failures,
@@ -372,11 +372,18 @@ async function checkUsersBoundaries(failures: string[]): Promise<void> {
     );
 
     // 10. add: invalid login, bootstrap admin demotion refused, default role, via/grant changelog, added vs role event, fromRow bootstrap override
-    await expectError(failures, () => users.add(ROOT, "bad_login!"), NotAllowed, "add invalid login");
-    await expectError(failures, () => users.add(ROOT, "aaboot"), NotAllowed, "add bootstrap default user refused");
-    await expectError(failures, () => users.add(ROOT, "aaboot", { role: "user" }), NotAllowed, "add bootstrap user refused");
+    await expectError(failures, () => Effect.runPromise(users.add(ROOT, "bad_login!")), NotAllowed, "add invalid login");
+    await expectError(failures, () => Effect.runPromise(users.add(ROOT, "aaboot")), NotAllowed, "add bootstrap default user refused");
+    await expectError(
+      failures,
+      () => Effect.runPromise(users.add(ROOT, "aaboot", { role: "user" })),
+      NotAllowed,
+      "add bootstrap user refused"
+    );
     pageEvents.length = 0;
-    const addedBoot = await users.add({ login: "root", admin: true, via: "their agent", grant: "g-add" }, "aaboot", { role: "admin" });
+    const addedBoot = await Effect.runPromise(
+      users.add({ login: "root", admin: true, via: "their agent", grant: "g-add" }, "aaboot", { role: "admin" })
+    );
     assert(
       failures,
       addedBoot.role === "admin" && addedBoot.addedVia === "their agent" && pageEvents.some((k) => k.join(",") === "user:aaboot"),
@@ -396,7 +403,7 @@ async function checkUsersBoundaries(failures: string[]): Promise<void> {
       "add pending bootstrap logs added event with via/grant"
     );
     // Re-add existing user (had.created != 0) -> logs event:"role", supports access:false
-    const reAdded = await users.add(ROOT, "ada", { role: "admin", access: false });
+    const reAdded = await Effect.runPromise(users.add(ROOT, "ada", { role: "admin", access: false }));
     const [reAddLog] = await sql.all<{ changes: string; via: string | null }>(
       "SELECT changes, via FROM server_config_versions ORDER BY n DESC LIMIT 1"
     );
@@ -411,10 +418,15 @@ async function checkUsersBoundaries(failures: string[]): Promise<void> {
     assert(failures, (await users.get("aaboot", { fresh: true }))?.role === "admin", "fromRow enforces bootstrap admin role");
 
     // 11. setRole: NotFound, idempotent admin (0 writes/logs/pages), bootstrap refused, regular user->user allowed, access preservation on promote vs demote, mustKeepAnAdmin self vs other message
-    await expectError(failures, () => users.setRole(ROOT, "no-such-user", "admin"), NotFound, "setRole missing -> NotFound");
+    await expectError(
+      failures,
+      () => Effect.runPromise(users.setRole(ROOT, "no-such-user", "admin")),
+      NotFound,
+      "setRole missing -> NotFound"
+    );
     const vCountBefore = (await sql.all("SELECT n FROM server_config_versions")).length;
     pageEvents.length = 0;
-    const sameAdmin = await users.setRole(ROOT, "ada", "admin");
+    const sameAdmin = await Effect.runPromise(users.setRole(ROOT, "ada", "admin"));
     assert(
       failures,
       sameAdmin.role === "admin" &&
@@ -422,17 +434,22 @@ async function checkUsersBoundaries(failures: string[]): Promise<void> {
         pageEvents.length === 0,
       "setRole idempotent admin skips write & pagesChanged"
     );
-    await expectError(failures, () => users.setRole(ROOT, "root", "user"), NotAllowed, "setRole bootstrap demote refused");
+    await expectError(
+      failures,
+      () => Effect.runPromise(users.setRole(ROOT, "root", "user")),
+      NotAllowed,
+      "setRole bootstrap demote refused"
+    );
 
     // Promote group-only user (access:false) -> admin keeps access:false; explicit user (access:true) -> admin keeps access:true; demote admin -> access:true
-    await users.add(ROOT, "grponly", { role: "user", access: false });
+    await Effect.runPromise(users.add(ROOT, "grponly", { role: "user", access: false }));
     pageEvents.length = 0;
-    const promGrp = await users.setRole(ROOT, "grponly", "admin");
+    const promGrp = await Effect.runPromise(users.setRole(ROOT, "grponly", "admin"));
     assert(failures, promGrp.role === "admin" && promGrp.access === false, "setRole promote group user keeps access:false");
-    const demGrp = await users.setRole(ROOT, "grponly", "user");
+    const demGrp = await Effect.runPromise(users.setRole(ROOT, "grponly", "user"));
     assert(failures, demGrp.role === "user" && demGrp.access === true, "setRole demote admin sets access:true");
     pageEvents.length = 0;
-    const promExp = await users.setRole(ROOT, "grponly", "admin");
+    const promExp = await Effect.runPromise(users.setRole(ROOT, "grponly", "admin"));
     assert(failures, promExp.role === "admin" && promExp.access === true, "setRole promote explicit user keeps access:true");
     const [srLog] = await sql.all<{ changes: string }>("SELECT changes FROM server_config_versions ORDER BY n DESC LIMIT 1");
     assert(
@@ -510,13 +527,13 @@ async function checkUsersBoundaries(failures: string[]): Promise<void> {
     );
 
     // Regular user -> user with sole admin MUST succeed (mustKeepAnAdmin not called)
-    const regStays = await u2.setRole({ login: "solo", admin: true }, "reg", "user");
+    const regStays = await Effect.runPromise(u2.setRole({ login: "solo", admin: true }, "reg", "user"));
     assert(failures, regStays.role === "user", "setRole non-admin -> user allowed when only 1 admin");
 
     // Self-demotion of sole admin -> message starts with "You're"
     await expectError(
       failures,
-      () => u2.setRole({ login: "SOLO", admin: true }, "solo", "user"),
+      () => Effect.runPromise(u2.setRole({ login: "SOLO", admin: true }, "solo", "user")),
       NotAllowed,
       "mustKeepAnAdmin self",
       (m) => m.startsWith("You're the last admin")
@@ -525,12 +542,12 @@ async function checkUsersBoundaries(failures: string[]): Promise<void> {
     await u2.get("solo"); // cache solo as admin
     await sql2.run("UPDATE users SET role = 'user' WHERE login = 'solo'");
     // With 0 admins in SQL (solo cached as admin), setting non-admin reg -> user MUST NOT call mustKeepAnAdmin!
-    const regNoAdmins = await u2.setRole({ login: "solo", admin: true }, "reg", "user");
+    const regNoAdmins = await Effect.runPromise(u2.setRole({ login: "solo", admin: true }, "reg", "user"));
     assert(failures, regNoAdmins.role === "user", "setRole non-admin -> user never invokes mustKeepAnAdmin");
     await sql2.run("UPDATE users SET role = 'admin' WHERE login = 'reg'");
     await expectError(
       failures,
-      () => u2.setRole({ login: "solo", admin: true }, "reg", "user"),
+      () => Effect.runPromise(u2.setRole({ login: "solo", admin: true }, "reg", "user")),
       NotAllowed,
       "mustKeepAnAdmin other",
       (m) => m.startsWith("reg is the last admin")
@@ -759,11 +776,17 @@ async function checkReservedNames(failures: string[]): Promise<void> {
   const users = new Users(sql, ["root"]);
   const reservedSays = (name: string, reads?: string) => (m: string) =>
     m === (reads ? `"${name}" reads as "${reads}", which is reserved: choose another.` : `"${name}" is reserved: choose another.`);
-  await expectError(failures, () => users.add(ROOT, "agent"), NotAllowed, "add reserved name", reservedSays("agent"));
-  await expectError(failures, () => users.add(ROOT, " Admin "), NotAllowed, "add reserved name, any case", reservedSays("admin"));
+  await expectError(failures, () => Effect.runPromise(users.add(ROOT, "agent")), NotAllowed, "add reserved name", reservedSays("agent"));
   await expectError(
     failures,
-    () => users.add(ROOT, "adm1n"),
+    () => Effect.runPromise(users.add(ROOT, " Admin ")),
+    NotAllowed,
+    "add reserved name, any case",
+    reservedSays("admin")
+  );
+  await expectError(
+    failures,
+    () => Effect.runPromise(users.add(ROOT, "adm1n")),
     NotAllowed,
     "add a name that reads as reserved",
     reservedSays("adm1n", "admin")
@@ -790,7 +813,7 @@ async function checkReservedNames(failures: string[]): Promise<void> {
   assert(failures, (await users.signedIn("support", null, { create: true }))?.login === "support", "an account from before signs in");
   assert(
     failures,
-    (await users.add(ROOT, "support", { role: "admin" })).role === "admin",
+    (await Effect.runPromise(users.add(ROOT, "support", { role: "admin" }))).role === "admin",
     "add changes the role of an account from before"
   );
   assert(failures, JSON.stringify(await users.reserved()) === '["agent","support"]', "reserved(): the accounts that hold one, sorted");

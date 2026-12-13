@@ -30,9 +30,9 @@ test("each change of a document's row sends its key to everyone whose list shows
   const { dir, take } = directory();
   await dir.add(doc("aaaaaaaa"));
   expect(take()).toEqual(["doc:aaaaaaaa>ada"]);
-  await dir.share(ada, "aaaaaaaa", "bo", "viewer");
+  await Effect.runPromise(dir.share(ada, "aaaaaaaa", "bo", "viewer"));
   expect(take()).toEqual(["doc:aaaaaaaa>ada,bo"]);
-  await dir.share(ada, "aaaaaaaa", "*", null);
+  await Effect.runPromise(dir.share(ada, "aaaaaaaa", "*", null));
   expect(take()).toEqual(["doc:aaaaaaaa>ada,bo"]);
   await dir.rename("aaaaaaaa", { title: "Q3" }, null);
   expect(take()).toEqual(["doc:aaaaaaaa>ada,bo"]);
@@ -45,9 +45,9 @@ test("each change of a document's row sends its key to everyone whose list shows
   expect(take()).toEqual(["doc:aaaaaaaa>ada,bo"]);
   await dir.setPages("aaaaaaaa", 2);
   expect(take()).toEqual([]);
-  await dir.share(ada, "aaaaaaaa", "bo", null);
+  await Effect.runPromise(dir.share(ada, "aaaaaaaa", "bo", null));
   expect(take()).toEqual(["doc:aaaaaaaa>ada,bo"]);
-  await dir.share(ada, "aaaaaaaa", "cy", "editor");
+  await Effect.runPromise(dir.share(ada, "aaaaaaaa", "cy", "editor"));
   take();
   await dir.remove("aaaaaaaa");
   expect(take()).toEqual(["doc:aaaaaaaa>ada,cy"]);
@@ -56,8 +56,8 @@ test("each change of a document's row sends its key to everyone whose list shows
 test("each change on the admin pages sends its row's key to the admins, with the changelog's new line; a user's change, every admin's row", async () => {
   const { dir, take } = directory();
   const admin = { login: "ada", admin: true };
-  const log = async () => (await dir.config.history(admin, { limit: 1 })).versions[0].n;
-  await dir.users.add(admin, "dee");
+  const log = async () => (await Effect.runPromise(dir.config.history(admin, { limit: 1 }))).versions[0].n;
+  await Effect.runPromise(dir.users.add(admin, "dee"));
   expect(take()).toEqual(["user:dee>admins", `change:${await log()}>admins`]);
   // Who can sign in, on the open Access page, is one key: the rule that is set, and the group. Each change of either
   // sends it. (How a new account gets its username depends on who can sign in: its row on the Sign-in page too.)
@@ -69,33 +69,33 @@ test("each change on the admin pages sends its row's key to the admins, with the
   expect(take()).toEqual([]);
   await Effect.runPromise(dir.rules.set(admin, { kind: "workspace", value: "example.com" }));
   expect(take()).toEqual([...signIn, `change:${await log()}>admins`]);
-  await dir.setSignIn(admin, "group");
+  await Effect.runPromise(dir.setSignIn(admin, "group"));
   expect(take()).toEqual(["setting:sign_in>admins", ...signIn, `change:${await log()}>admins`]);
   await Effect.runPromise(dir.rules.clear(admin));
   expect(take()).toEqual([...signIn, `change:${await log()}>admins`]);
   await Effect.runPromise(dir.rules.clear(admin));
   expect(take()).toEqual([]);
   // A user taken off the list: their row.
-  await dir.users.unlist(admin, "dee");
+  await Effect.runPromise(dir.users.unlist(admin, "dee"));
   expect(take()).toEqual(["user:dee>admins", `change:${await log()}>admins`]);
-  await dir.config.set(admin, "public_sharing", true);
+  await Effect.runPromise(dir.config.set(admin, "public_sharing", true));
   // (With it, the row of the switch that counts under it: signed-out reading by a share link.)
   expect(take()).toEqual(["setting:public_sharing>admins", "setting:signed_out_links>admins", `change:${await log()}>admins`]);
-  await dir.users.setRole(admin, "dee", "admin");
+  await Effect.runPromise(dir.users.setRole(admin, "dee", "admin"));
   expect(take()).toEqual(["user:dee>admins", `change:${await log()}>admins`]);
   // Dee is an admin now: a change to any user sends Dee's row too, which says whether Dee is the last admin.
-  await dir.users.add(admin, "eve");
+  await Effect.runPromise(dir.users.add(admin, "eve"));
   expect(take()).toEqual(["user:eve>admins", "user:dee>admins", `change:${await log()}>admins`]);
   // The agents' models: each provider's row shows their boxes. Was a bug: only the setting's own key went out, which
   // no row has, so a second tab kept the old boxes. The Document LLM API's models are a list of their own, in a row
   // of its own.
-  await dir.config.set(admin, "agent_models_off", ["opus"]);
+  await Effect.runPromise(dir.config.set(admin, "agent_models_off", ["opus"]));
   expect(take()).toEqual([
     "setting:agent_models_off>admins",
     ...["anthropic", "openai", "google", "openrouter"].map((p) => `apikey:${p}>admins`),
     `change:${await log()}>admins`,
   ]);
-  await dir.config.set(admin, "document_llm_models", ["opus"]);
+  await Effect.runPromise(dir.config.set(admin, "document_llm_models", ["opus"]));
   expect(take()).toEqual(["setting:document_llm_models>admins", `change:${await log()}>admins`]);
   // A provider's key: its row, and the Document LLM API's models' row, which has a line of boxes for each provider
   // with a key.
@@ -106,7 +106,7 @@ test("each change on the admin pages sends its row's key to the admins, with the
 test("a token's key goes to its person's open /settings as its grant is made or revoked", async () => {
   const { dir, sql, take } = directory();
   const grants = new Grants(sql, dir);
-  const grant = await grants.make({ ...ada, provider: "github", subject: "1001" }, "Laptop", { scope: "documents" });
+  const grant = await Effect.runPromise(grants.make({ ...ada, provider: "github", subject: "1001" }, "Laptop", { scope: "documents" }));
   expect(take()).toEqual([`token:${grant.id}>ada`]);
   await grants.revoke("ada", grant.id);
   expect(take().slice(0, 1)).toEqual([`token:${grant.id}>ada`]);

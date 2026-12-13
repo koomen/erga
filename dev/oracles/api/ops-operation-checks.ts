@@ -77,18 +77,18 @@ export async function runOperationCoreChecks(): Promise<void> {
     await s.dir.users.signedIn("ada", "Ada", { create: true });
     await s.dir.users.signedIn("bob", "Bob", { create: true });
     await s.dir.users.signedIn("cy", "Cy", { create: true });
-    await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
+    await Effect.runPromise(s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin"));
     const doc = (await s.dir.add({ id: "op111111", owner: "ada", title: "Alpha", slug: "alpha", created: 1000 })).doc;
-    await s.dir.share({ login: "ada", admin: true }, doc.id, "bob", "viewer");
+    await Effect.runPromise(s.dir.share({ login: "ada", admin: true }, doc.id, "bob", "viewer"));
 
     const ada: Caller = { dir: s.dir, who: { login: "ada", admin: true }, name: "Ada", origin: ROOT, platform: s.platform };
     const bob: Caller = { dir: s.dir, who: { login: "bob" }, name: "Bob", origin: ROOT, platform: s.platform };
     const cy: Caller = { dir: s.dir, who: { login: "cy" }, name: "Cy", origin: ROOT, platform: s.platform };
 
     // platformOf missing -> 501
-    const noPlat = await safe(async () => platformOf({ ...ada, platform: undefined }));
+    const noPlat = await safe(async () => Effect.runSync(platformOf({ ...ada, platform: undefined })));
     assert(!noPlat.ok && noPlat.status === 501 && noPlat.message.includes("reachable"), "platformOf missing 501");
-    assert(platformOf(ada) === s.platform, "platformOf returns platform");
+    assert(Effect.runSync(platformOf(ada)) === s.platform, "platformOf returns platform");
 
     // described with and without origin
     const dWithOrig = described(doc, ada);

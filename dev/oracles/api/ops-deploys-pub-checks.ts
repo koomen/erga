@@ -490,7 +490,7 @@ export async function runPublishingDeepChecks(): Promise<void> {
   try {
     await s.dir.users.signedIn("ada", "Ada", { create: true });
     await s.dir.users.signedIn("bob", "Bob", { create: true });
-    await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
+    await Effect.runPromise(s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin"));
     const doc1 = (await s.dir.add({ id: "pub11111", owner: "ada", title: "One", slug: "one", created: 1000 })).doc;
     const doc2 = (await s.dir.add({ id: "pub22222", owner: "ada", title: "Two", slug: "two", created: 2000 })).doc;
     await s.platform.docs.create(doc1, { "index.html": "<h1>One</h1>", "my file.txt": "hi" }, "index.html", { expires: null });
@@ -530,9 +530,9 @@ export async function runPublishingDeepChecks(): Promise<void> {
     const bob: Caller = { dir: trackedDir, who: { login: "bob" }, name: "Bob", origin: ROOT, platform: trackedPlatform };
 
     // 2. publishingOf unlinked: admin unlocked vs admin locked (token without admin) vs non-admin
-    const pAdmin = await publishingOf(ada, doc1);
-    const pLocked = await publishingOf(adaLocked, doc1);
-    const pBob = await publishingOf(bob, doc1);
+    const pAdmin = await Effect.runPromise(publishingOf(ada, doc1));
+    const pLocked = await Effect.runPromise(publishingOf(adaLocked, doc1));
+    const pBob = await Effect.runPromise(publishingOf(bob, doc1));
     assert(
       pAdmin.domain === null &&
         pAdmin.bars === false &&

@@ -2,6 +2,7 @@
 // op comments and the edit tool's op comment, from their tool lists, on the real directory and the tables on
 // bun:sqlite (the Durable Object's SQLite in the Worker). Who may: an owner or editor any thread, a viewer nothing.
 
+import * as Effect from "effect/Effect";
 import { expect, test } from "bun:test";
 import { agentTools, toolsFor } from "../../../agents/tools";
 import { toolOf } from "../../../contracts/tools/index";
@@ -18,9 +19,9 @@ import { memory, objectSql } from "../../helpers/memory-sql";
 async function world() {
   const dir = new Directory(memory(), { admins: ["ada"] });
   await dir.add({ id: "doc12345", owner: "ada", title: "Trip", created: Date.now(), expires: null });
-  for (const login of ["bo", "cy"]) await dir.users.add({ login: "ada", admin: true }, login);
-  await dir.share({ login: "ada" }, "doc12345", "bo", "editor");
-  await dir.share({ login: "ada" }, "doc12345", "cy", "viewer");
+  for (const login of ["bo", "cy"]) await Effect.runPromise(dir.users.add({ login: "ada", admin: true }, login));
+  await Effect.runPromise(dir.share({ login: "ada" }, "doc12345", "bo", "editor"));
+  await Effect.runPromise(dir.share({ login: "ada" }, "doc12345", "cy", "viewer"));
   const tables = new CommentTables(objectSql());
   // The room's pages, as the document's object has them: an add with a quote finds its place there.
   const room = new Y.Doc();

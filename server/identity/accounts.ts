@@ -87,7 +87,7 @@ export async function resolve(dir: Directory, v: Vouched, o: { join: boolean; cr
     if (o.onlyAdmins && !(await users.isAdmin(keeps.login))) return { kind: "refused" };
     const user = await users.signedIn(keeps.login, v.name, { create: o.create });
     if (!user) return { kind: "refused", login: keeps.login };
-    await identities.link(user.login, v);
+    await Effect.runPromise(identities.link(user.login, v));
     await dir.people.kept(user.login);
     await dir.claimShares(user.login, v);
     dir.forgetAccess(user.login);
@@ -185,18 +185,18 @@ export const devSignedIn = Effect.fnUntraced(function* (platform: Platform, requ
  * (everyone may there): user.
  */
 const makeAccount = (platform: Platform, username: string, v: Vouched) =>
-  Effect.tryPromise(async () => {
+  Effect.gen(function* () {
     const dir = platform.directory;
-    const { may, person } = await dir.joining(v);
-    const login = await dir.identities.createAccount(
+    const { may, person } = yield* call(() => dir.joining(v));
+    const login = yield* dir.identities.createAccount(
       username,
       v,
       person ? { role: person.role, waited: person.id } : may ? {} : { role: "user" }
     );
     // A share that waited under an address this sign-in verified is theirs now (server/directory/sharee.ts).
-    await dir.claimShares(login, v);
+    yield* call(() => dir.claimShares(login, v));
     return login;
-  }).pipe(Effect.catch(({ cause }) => (cause instanceof NotAllowed ? Effect.succeed(cause) : Effect.die(cause))));
+  }).pipe(Effect.catchTag("NotAllowed", (e) => Effect.succeed(e)));
 
 /**
  * Someone who may not make an account here: how they signed in, and what to do. It never says who may join (no rule,

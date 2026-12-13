@@ -75,7 +75,11 @@ function personRow(p: Person): string {
 async function read(platform: Platform, session: Session) {
   const who = whoOf(session),
     dir = platform.directory;
-  const [users, people, ids] = await Promise.all([dir.users.list(who), Effect.runPromise(dir.people.list(who)), dir.identities.byLogin()]);
+  const [users, people, ids] = await Promise.all([
+    Effect.runPromise(dir.users.list(who)),
+    Effect.runPromise(dir.people.list(who)),
+    dir.identities.byLogin(),
+  ]);
   const lastAdmin = users.filter((u) => u.role == "admin").length == 1;
   const row = (u: User) => userRow(u, ids.get(u.login) ?? [], session, lastAdmin, dir.providers);
   return { users, people, row, providers: dir.providers };

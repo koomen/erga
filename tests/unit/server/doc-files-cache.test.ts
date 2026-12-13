@@ -2,6 +2,7 @@
 // origin — unlocked only by a live page response's X-Erga-Ver, isolated across users on a shared browser, and cleared
 // on sign-out, 401/403, and room socket unshare/removal (4403/4404).
 
+import * as Effect from "effect/Effect";
 import { expect, test } from "bun:test";
 import parentFetchWorker from "../../../client/inline/parent-fetch-sw.ts";
 import viewerFrames from "../../../client/inline/viewer-frames.ts";
@@ -403,9 +404,9 @@ test("parentFetchWorker forwards bypass=true on cache: no-store/reload/no-cache 
 test("server/documents/view.ts emits meta erga-person only for a person's own browser session (no signed-out, view-link, or agent)", async () => {
   const dir = new Directory(memory(), { admins: ["root"], defaults: { public_sharing: true }, credentialSecret: "a-secret" });
   const root = { login: "root", admin: true };
-  for (const login of ["ada", "bo"]) await dir.users.add(root, login);
+  for (const login of ["ada", "bo"]) await Effect.runPromise(dir.users.add(root, login));
   const { doc } = await dir.add({ id: "epmeta01", owner: "ada", title: "Meta Check", created: 1, expires: null });
-  await dir.share({ login: "ada" }, doc.id, "bo", "viewer");
+  await Effect.runPromise(dir.share({ login: "ada" }, doc.id, "bo", "viewer"));
 
   let activeSession: Session | null = null;
   const platform = {

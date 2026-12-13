@@ -217,18 +217,22 @@ defineOracle<AccountPlan, AccountPlan, AccountObs>({
         const sql = memory();
         const dir = new Directory(sql, { admins: ["koomen"], providers: ["github", "google"] });
         const ADMIN = { login: "koomen", admin: true };
-        await dir.identities.createAccount(
-          "ada",
-          { provider: "github", subject: "100", handle: "ada", name: "Ada", emails: [{ email: "ada@example.com", verified: true }] },
-          { role: "user" }
+        await Effect.runPromise(
+          dir.identities.createAccount(
+            "ada",
+            { provider: "github", subject: "100", handle: "ada", name: "Ada", emails: [{ email: "ada@example.com", verified: true }] },
+            { role: "user" }
+          )
         );
-        await dir.identities.createAccount(
-          "bo",
-          { provider: "github", subject: "200", handle: "bo", name: "Bo", emails: [{ email: "bo@example.com", verified: true }] },
-          { role: "user" }
+        await Effect.runPromise(
+          dir.identities.createAccount(
+            "bo",
+            { provider: "github", subject: "200", handle: "bo", name: "Bo", emails: [{ email: "bo@example.com", verified: true }] },
+            { role: "user" }
+          )
         );
         // Bo taken off the list, while only the listed people sign in: his linked identity signs in to nothing.
-        await dir.users.unlist(ADMIN, "bo");
+        await Effect.runPromise(dir.users.unlist(ADMIN, "bo"));
         sql.db.exec(
           "INSERT INTO people (provider, handle, subject, role, created, added_by, added_via, login) VALUES ('sso', 'ada@example.com', NULL, 'user', 1, 'koomen', NULL, 'ada')"
         );
@@ -277,7 +281,7 @@ defineOracle<AccountPlan, AccountPlan, AccountObs>({
           httpStatus = resp.status;
           httpLocation = resp.headers.get("location");
         } else if (plan.scenario.startsWith("usernameFlow")) {
-          await dir.setSignIn(ADMIN, "anyone");
+          await Effect.runPromise(dir.setSignIn(ADMIN, "anyone"));
           const reqStart = new Request(`${ORIGIN}/auth/callback`, { headers: { cookie: `${SIGNED_OUT}=1` } });
           const end = await runOn(vouchedSignIn(platform, reqStart, baseV, plan.nextUrl, {}), reqStart, platform);
           const endWeb = toWeb(ended(end, reqStart, plan.nextUrl));
@@ -354,8 +358,8 @@ defineOracle<AccountPlan, AccountPlan, AccountObs>({
           }
           if (plan.scenario === "newRefused") {
             if (endWeb.status !== 403) throw new Error("refused user must get 403");
-            await dir.setSignIn(ADMIN, "anyone");
-            await dir.config.set(ADMIN, "usernames", "github");
+            await Effect.runPromise(dir.setSignIn(ADMIN, "anyone"));
+            await Effect.runPromise(dir.config.set(ADMIN, "usernames", "github"));
             const autoV: Vouched = { provider: "github", subject: "auto-1", handle: "zoe", name: "Zoe", emails: [] };
             const autoEnd = await runOn(vouchedSignIn(platform, req, autoV, "/docs", {}), req, platform);
             const zoeUser = await dir.users.get("zoe");
@@ -368,7 +372,7 @@ defineOracle<AccountPlan, AccountPlan, AccountObs>({
             ) {
               throw new Error("auto-assigned username failed or gave explicit access to open-sign-in user");
             }
-            await dir.setSignIn(ADMIN, "people");
+            await Effect.runPromise(dir.setSignIn(ADMIN, "people"));
             // Waiting invited person gets their invited role and their waiting row is removed
             const waitPerson = await Effect.runPromise(
               dir.people.add(ADMIN, { provider: "github", handle: "waiter", subject: "wait-1" }, "admin")

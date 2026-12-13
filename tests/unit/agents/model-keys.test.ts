@@ -93,7 +93,7 @@ test("the fast modes start off for a server key, but the default model's; an adm
     ...fast.slice(1).map((m) => `${m}:own`),
   ]);
   // The admin ticks one on the Agents and models page: the list without it.
-  await dir.config.set({ login: "ada", admin: true }, "agent_models_off", fast.slice(1));
+  await Effect.runPromise(dir.config.set({ login: "ada", admin: true }, "agent_models_off", fast.slice(1)));
   expect(names({ server: ["anthropic"], off: await dir.config.get("agent_models_off") })).toContain("fable-fast:server");
 });
 
@@ -108,9 +108,9 @@ test("a model that left the short list (GPT-6 Astra): the setting takes its name
   const sql = memory();
   const dir = new Directory(sql, { admins: ["ada"] });
   const ada = { login: "ada", admin: true };
-  await expect(dir.config.set(ada, "agent_models_off", ["gpt-6-astra"])).rejects.toThrow(/isn't one of the models/);
+  await expect(Effect.runPromise(dir.config.set(ada, "agent_models_off", ["gpt-6-astra"]))).rejects.toThrow(/isn't one of the models/);
   // A list stored before, with its name: the default stands, until an admin sets the list again.
-  await dir.config.set(ada, "agent_models_off", ["gpt-6.2-astra"]);
+  await Effect.runPromise(dir.config.set(ada, "agent_models_off", ["gpt-6.2-astra"]));
   expect(await dir.config.get("agent_models_off")).toEqual(["gpt-6.2-astra"]);
   sql.db.run(`UPDATE server_config SET value = '["gpt-6-astra","gpt-6.2-astra"]' WHERE key = 'agent_models_off'`);
   expect(await new Directory(sql, { admins: ["ada"] }).config.get("agent_models_off")).toEqual(MODELS_OFF_AT_FIRST);

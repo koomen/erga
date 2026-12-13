@@ -5,6 +5,7 @@
 // oracle's (dev/oracles/api/templates-laws.ts).
 
 import { expect, test } from "bun:test";
+import * as Effect from "effect/Effect";
 import { Directory } from "../../../server/directory/index.ts";
 import { OPERATIONS, runOperation } from "../../../server/operations/index.ts";
 import { person, server } from "../../helpers/app";
@@ -16,9 +17,9 @@ const op = OPERATIONS.find((o) => o.name == "template_document")!;
 
 async function world() {
   const dir = new Directory(memory(), { admins: ["root"] });
-  for (const login of ["ada", "bo"]) await dir.users.add({ login: "root", admin: true }, login);
+  for (const login of ["ada", "bo"]) await Effect.runPromise(dir.users.add({ login: "root", admin: true }, login));
   await dir.add(doc("aaaaaaaa", "Scorecard"));
-  await dir.share({ login: "ada" }, "aaaaaaaa", "bo", "viewer");
+  await Effect.runPromise(dir.share({ login: "ada" }, "aaaaaaaa", "bo", "viewer"));
   return dir;
 }
 
@@ -88,16 +89,16 @@ test("template_document with standard: an admin who may share the document adds 
     return [r.standard, r.may_standard];
   };
   // An admin who may only view it may not share it: no. Nor the owner, who is no admin.
-  await dir.share({ login: "ada" }, "aaaaaaaa", "root", "viewer");
+  await Effect.runPromise(dir.share({ login: "ada" }, "aaaaaaaa", "root", "viewer"));
   expect(await state("root")).toEqual([false, false]);
   await expect(as("root", { standard: true })).rejects.toThrow("Only an admin who may share this document");
   await expect(as("ada", { standard: true })).rejects.toThrow("Only an admin who may share this document");
   // An editor by name may share it, while the owner lets editors: the admin adds it.
-  await dir.share({ login: "ada" }, "aaaaaaaa", "root", "editor");
+  await Effect.runPromise(dir.share({ login: "ada" }, "aaaaaaaa", "root", "editor"));
   expect(await state("root")).toEqual([false, true]);
   expect(await as("root", { standard: true })).toMatchObject({ standard: true, is_template: false });
   // It stays when the admin can no longer open it. Someone else may not take it off; its owner may, and so may the admin, by its id.
-  await dir.share({ login: "ada" }, "aaaaaaaa", "root", null);
+  await Effect.runPromise(dir.share({ login: "ada" }, "aaaaaaaa", "root", null));
   expect([await state("bo"), await state("ada")]).toEqual([
     [true, false],
     [true, true],
@@ -107,7 +108,7 @@ test("template_document with standard: an admin who may share the document adds 
   await expect(as("root", { standard: false, make_template: true })).rejects.toThrow("You can't open that document");
   expect([await dir.lists.isStandard("aaaaaaaa"), await dir.lists.isTemplate("aaaaaaaa", "root")]).toEqual([true, false]);
   expect(await as("root", { standard: false })).toMatchObject({ standard: false });
-  await dir.share({ login: "ada" }, "aaaaaaaa", "root", "editor");
+  await Effect.runPromise(dir.share({ login: "ada" }, "aaaaaaaa", "root", "editor"));
   await as("root", { standard: true });
   expect(await as("ada", { standard: false })).toMatchObject({ standard: false, may_standard: false });
   // The person's own agent asks before either, in words that say who gets the document.
@@ -144,10 +145,10 @@ test("the setting templates_off: the built-in templates an admin took off the st
   const dir = await world();
   const root = { login: "root", admin: true };
   expect(await dir.config.get("templates_off")).toEqual([]);
-  await dir.config.set(root, "templates_off", ["slides", "typst", "slides"]);
+  await Effect.runPromise(dir.config.set(root, "templates_off", ["slides", "typst", "slides"]));
   expect(await dir.config.get("templates_off")).toEqual(["slides", "typst"]);
-  await expect(dir.config.set(root, "templates_off", ["page"])).rejects.toThrow("Document always stays");
-  await expect(dir.config.set(root, "templates_off", "slides")).rejects.toThrow("must be a list of template ids");
+  await expect(Effect.runPromise(dir.config.set(root, "templates_off", ["page"]))).rejects.toThrow("Document always stays");
+  await expect(Effect.runPromise(dir.config.set(root, "templates_off", "slides"))).rejects.toThrow("must be a list of template ids");
 });
 
 test("a standard document's line: its description, as a sentence, then whose it is", () => {

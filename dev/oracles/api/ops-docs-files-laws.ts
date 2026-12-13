@@ -20,7 +20,8 @@ import { sitePages } from "../../../server/operations/pages.ts";
 import { MANIFEST, ROOT, server } from "../../../tests/helpers/app.ts";
 import { defineOracle, differs, type OracleTarget, pass, violation } from "../index.ts";
 import { disposeServer } from "./fixtures.ts";
-import { runDocumentsCreateSaveShareWriteChecks, runDocumentsGuideWhoamiListChecks } from "./ops-documents-checks.ts";
+import { runDocumentsCreateSaveShareWriteChecks } from "./ops-documents-checks.ts";
+import { runDocumentsGuideWhoamiListChecks } from "./ops-documents-guide-checks.ts";
 import { runDocumentsEdgeChecks } from "./ops-documents-edge-checks.ts";
 import { runEditorDeepChecks, runSharedDeepChecks } from "./ops-editor-shared-checks.ts";
 import { runOperationCoreChecks } from "./ops-operation-checks.ts";
@@ -147,7 +148,7 @@ const realDocOpsTarget: OracleTarget<DocOpsCase> = {
     try {
       await s.dir.users.signedIn("ada", "Ada", { create: true });
       await s.dir.users.signedIn("bob", "Bob", { create: true });
-      await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
+      await Effect.runPromise(s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin"));
       const doc = (await s.dir.add({ id: "doc11111", owner: "ada", title: "Notes", slug: "notes", created: 1000 })).doc;
       const ada = callerFor(s, "ada", true);
       const bob = callerFor(s, "bob", false);
@@ -231,9 +232,9 @@ const realDocOpsTarget: OracleTarget<DocOpsCase> = {
           return;
         }
         case "whoami_limit_and_shape": {
-          await s.platform.grants.make({ login: "ada", provider: "github", subject: "1" }, "T1", { scope: "documents" });
-          await s.platform.grants.make({ login: "ada", provider: "github", subject: "1" }, "T2", { scope: "documents" });
-          await s.platform.grants.make({ login: "ada", provider: "github", subject: "1" }, "T3", { scope: "documents" });
+          await Effect.runPromise(s.platform.grants.make({ login: "ada", provider: "github", subject: "1" }, "T1", { scope: "documents" }));
+          await Effect.runPromise(s.platform.grants.make({ login: "ada", provider: "github", subject: "1" }, "T2", { scope: "documents" }));
+          await Effect.runPromise(s.platform.grants.make({ login: "ada", provider: "github", subject: "1" }, "T3", { scope: "documents" }));
           const r0 = (await runOperation(op("whoami"), { limit: 0 }, ada)) as { tokens: unknown[]; login: string; adminPower: boolean };
           const r1 = (await runOperation(op("whoami"), { limit: 1 }, ada)) as { tokens: unknown[]; moreTokens: number };
           observe("res", {
@@ -444,7 +445,7 @@ const realEditorSharedTarget: OracleTarget<EditorSharedCase> = {
     try {
       await s.dir.users.signedIn("ada", "Ada", { create: true });
       await s.dir.users.signedIn("bob", "Bob", { create: true });
-      await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
+      await Effect.runPromise(s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin"));
       const doc1 = (await s.dir.add({ id: "doc11111", owner: "ada", title: "One", slug: "one", created: 1000 })).doc;
       const doc2 = (await s.dir.add({ id: "doc22222", owner: "ada", title: "Two", slug: "two", created: 2000 })).doc;
       await s.platform.docs.create(
@@ -454,7 +455,7 @@ const realEditorSharedTarget: OracleTarget<EditorSharedCase> = {
         { expires: null }
       );
       await s.platform.docs.create(doc2, { "index.html": "<h1>Two</h1>" }, "index.html", { expires: null });
-      await s.dir.share({ login: "ada", admin: true }, doc1.id, "bob", "viewer");
+      await Effect.runPromise(s.dir.share({ login: "ada", admin: true }, doc1.id, "bob", "viewer"));
       const ada = callerFor(s, "ada", true);
       const bob = callerFor(s, "bob", false);
 
@@ -562,11 +563,11 @@ const realEditorSharedTarget: OracleTarget<EditorSharedCase> = {
           return;
         }
         case "shared_tool_read_glob_lib_missing": {
-          const rd = await safe(() => sharedTool("read", { path: "erga.css", offset: 1, limit: 2 }, ada));
-          const gl = await safe(() => sharedTool("read", { path: "*.css" }, ada));
-          const lib = await safe(() => sharedTool("read", { path: "room.js" }, ada));
-          const miss = await safe(() => sharedTool("read", { path: "nope.css" }, ada));
-          const ed = await safe(() => sharedTool("edit", { path: "erga.css" }, ada));
+          const rd = await safe(() => Effect.runPromise(sharedTool("read", { path: "erga.css", offset: 1, limit: 2 }, ada)));
+          const gl = await safe(() => Effect.runPromise(sharedTool("read", { path: "*.css" }, ada)));
+          const lib = await safe(() => Effect.runPromise(sharedTool("read", { path: "room.js" }, ada)));
+          const miss = await safe(() => Effect.runPromise(sharedTool("read", { path: "nope.css" }, ada)));
+          const ed = await safe(() => Effect.runPromise(sharedTool("edit", { path: "erga.css" }, ada)));
           observe("res", {
             readOk: rd.ok && rd.value[0]?.type === "text" && rd.value[0].text.includes("--ink"),
             globOk: gl.ok && gl.value[0]?.type === "text" && gl.value[0].text.includes("[erga.css]"),
@@ -577,10 +578,10 @@ const realEditorSharedTarget: OracleTarget<EditorSharedCase> = {
           return;
         }
         case "shared_tool_grep_modes": {
-          const gr = await safe(() => sharedTool("grep", { pattern: "--INK", ignoreCase: true, glob: "*.css" }, ada));
-          const lit = await safe(() => sharedTool("grep", { pattern: "{ --ink", literal: true }, ada));
-          const none = await safe(() => sharedTool("grep", { pattern: "zzz_never_matches" }, ada));
-          const bad = await safe(() => sharedTool("grep", { pattern: "[unclosed" }, ada));
+          const gr = await safe(() => Effect.runPromise(sharedTool("grep", { pattern: "--INK", ignoreCase: true, glob: "*.css" }, ada)));
+          const lit = await safe(() => Effect.runPromise(sharedTool("grep", { pattern: "{ --ink", literal: true }, ada)));
+          const none = await safe(() => Effect.runPromise(sharedTool("grep", { pattern: "zzz_never_matches" }, ada)));
+          const bad = await safe(() => Effect.runPromise(sharedTool("grep", { pattern: "[unclosed" }, ada)));
           observe("res", {
             matched: gr.ok && gr.value[0]?.type === "text" && gr.value[0].text.includes("erga.css:2:"),
             literalMatched: lit.ok && lit.value[0]?.type === "text" && lit.value[0].text.includes("erga.css:2:"),

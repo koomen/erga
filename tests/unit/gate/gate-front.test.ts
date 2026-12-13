@@ -2,6 +2,7 @@
 // server responds when the gate has already verified the caller (gate/caller.ts) and how the server's answers ask
 // the gate for what only the gate does (a code, a token, sign-out). The gate itself is tested in tests/unit/gate/gate-*.test.ts.
 
+import * as Effect from "effect/Effect";
 import { expect, test } from "bun:test";
 import { ASK, type Caller } from "../../../gate/core.ts";
 import { HttpServerResponse } from "effect/http";
@@ -152,10 +153,10 @@ test("the mode is the deploy's: the gate inside (SSO), ALB (SSO.alb), or anyone;
 test("a first sign-in: the gate signed them in, and the account is their address's prefix, whatever is set; then every request is theirs", async () => {
   const { s, ask } = await behindGate();
   // A rule stored before (choose) names nobody with single sign-on: the address's prefix does.
-  await s.dir.config.set({ login: "tester", admin: true }, "usernames", "choose");
+  await Effect.runPromise(s.dir.config.set({ login: "tester", admin: true }, "usernames", "choose"));
   // One way to sign in here, the organization's: the server shows no providers and keeps no OAuth app.
   expect(await signInChoices(s.platform)).toEqual([{ id: "sso", label: "your organization's sign-in" }]);
-  expect(await authOps(s.platform, ORIGIN).status({ login: "tester", admin: true })).toEqual({ mode: "gate" });
+  expect(await Effect.runPromise(authOps(s.platform, ORIGIN).status({ login: "tester", admin: true }))).toEqual({ mode: "gate" });
   // No account yet: her documents ask her to sign in, and the sign-in is the gate's already: on to her documents.
   expect((await ask("/documents", ADA)).headers.get("location")).toBe("/auth/sign-in?next=%2Fdocuments");
   expect((await ask("/auth/sign-in?next=%2Fdocuments", ADA)).headers.get("location")).toBe("/auth/sso?next=%2Fdocuments");
@@ -194,7 +195,7 @@ test("a prefix that is taken, or none: the username step, whose cookie is its pe
 
 test("the server asks the gate: sign-out, a token to paste, and MCP's code, each in the answer's header", async () => {
   const { s, ask } = await behindGate();
-  await s.dir.config.set({ login: "tester", admin: true }, "usernames", "email");
+  await Effect.runPromise(s.dir.config.set({ login: "tester", admin: true }, "usernames", "email"));
   await ask("/auth/sso", ADA);
   // A token to paste: the grant is the server's, the token is the gate's to sign, for the person it named.
   const made = await ask("/tokens/new", ADA, {
@@ -262,7 +263,7 @@ test("the server asks the gate: sign-out, a token to paste, and MCP's code, each
 
 test("sign-out behind Cloudflare Access: goes straight to signed-out?end where the gate sends to Access sign-out", async () => {
   const { s, ask } = await behindGate();
-  await s.dir.config.set({ login: "tester", admin: true }, "usernames", "email");
+  await Effect.runPromise(s.dir.config.set({ login: "tester", admin: true }, "usernames", "email"));
   // Access's proof names her on each request: the gate says so in the caller (gate/core.ts: the issuer "access").
   const ada = { ...person("sub-ada", "ada@example.com", "Ada Lovelace"), p: "access" } as Caller;
   await ask("/auth/sso", ada);
@@ -288,10 +289,10 @@ test("with a custom domain, the sign-out's tab goes by the domain's sign-out, an
 test("behind single sign-on the sign-in decides who is in: whoever it lets through joins as a user and creates documents; the Access page has no choice of who signs in", async () => {
   const { s, ask } = await behindGate();
   const admin = { login: "tester", admin: true };
-  await s.dir.config.set(admin, "usernames", "email");
+  await Effect.runPromise(s.dir.config.set(admin, "usernames", "email"));
   const BOB = person("sub-bob", "bob@example.com", "Bob");
   expect((await ask("/auth/sso?next=%2Fdocuments", ADA)).headers.get("location")).toBe("/documents");
-  await s.dir.users.setRole(admin, "ada", "admin");
+  await Effect.runPromise(s.dir.users.setRole(admin, "ada", "admin"));
   // Bob, whom nobody added: no "Ask an admin to add you" page. He joins as a user and creates documents right away.
   const joined = await ask("/auth/sso?next=%2Fdocuments", BOB);
   expect([joined.status, joined.headers.get("location")]).toEqual([302, "/documents"]);
@@ -333,7 +334,7 @@ test("behind single sign-on the sign-in decides who is in: whoever it lets throu
 
 test("documents on another site: no warm hand-off frame, no accept preconnect, and parent-fetch serves reader HTML with worker enabled", async () => {
   const { s, ask } = await behindGate();
-  await s.dir.config.set({ login: "tester", admin: true }, "usernames", "email");
+  await Effect.runPromise(s.dir.config.set({ login: "tester", admin: true }, "usernames", "email"));
   await ask("/auth/sso", ADA);
   expect(await (await ask("/documents", ADA)).text()).not.toContain("erga-warm");
   const warm = await s.erga(calling("https://warm.localhost/erga-warm", { kind: "none" }));
@@ -356,9 +357,9 @@ test("documents on another site: no warm hand-off frame, no accept preconnect, a
 test("behind a gate or not, the Share dialog's row for everyone on the server waits hidden for its answer, and no page says signed in or not", async () => {
   const { s, ask } = await behindGate();
   const admin = { login: "tester", admin: true };
-  await s.dir.config.set(admin, "usernames", "email");
+  await Effect.runPromise(s.dir.config.set(admin, "usernames", "email"));
   await ask("/auth/sso", ADA);
-  await s.dir.users.setRole(admin, "ada", "admin");
+  await Effect.runPromise(s.dir.users.setRole(admin, "ada", "admin"));
   const accessHtml = await (await ask("/admin/access", ADA)).text();
   expect(accessHtml).toContain("Users can share via link");
   // The live-updated setting row on /admin/access.

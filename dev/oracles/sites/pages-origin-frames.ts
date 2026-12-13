@@ -1,5 +1,6 @@
 // Frames, parent-fetch & /d/<id>/files/* access oracles, imported by dev/oracles/sites/pages-origin-laws.ts.
 
+import * as Effect from "effect/Effect";
 import { Arbitrary, Schema } from "effect";
 import { Directory } from "../../../server/directory/directory.ts";
 import { defineOracle, differs, pass } from "../index.ts";
@@ -473,19 +474,19 @@ defineOracle<FilesAccess, FilesAccess, FilesAccessObs>({
         const bob = await h.seedUser("bob", { role: "user" });
         await h.seedDoc("ada", "docfa001", "shared-doc");
 
-        if (plan.bobShared) await h.dir.share(owns, "docfa001", "bob", "viewer");
+        if (plan.bobShared) await Effect.runPromise(h.dir.share(owns, "docfa001", "bob", "viewer"));
         // (Made while only the listed people sign in: where anyone may, the server refuses it.)
-        if (plan.everyoneShared) await h.dir.share(owns, "docfa001", "*", "viewer");
-        if (plan.bobRoleCleared) await h.dir.users.add(root, "bob", { access: false });
+        if (plan.everyoneShared) await Effect.runPromise(h.dir.share(owns, "docfa001", "*", "viewer"));
+        if (plan.bobRoleCleared) await Effect.runPromise(h.dir.users.add(root, "bob", { access: false }));
         // The browser where nobody is signed in opens the share link, as the link's page does: POST /s/ with the token.
         let anonCookie = "";
         if (plan.anonLink != "none") {
-          await h.dir.config.set(root, "public_sharing", true);
-          await h.dir.config.set(root, "signed_out_links", true);
+          await Effect.runPromise(h.dir.config.set(root, "public_sharing", true));
+          await Effect.runPromise(h.dir.config.set(root, "signed_out_links", true));
           // (The harness's directory has no key to seal a link with: another isolate of the same database, which has
           // one, makes the link.)
           const keyed = new Directory(h.sql, { admins: ["root"], providers: ["github", "google"], credentialSecret: "local:secret" });
-          await keyed.share(owns, "docfa001", "/s", "viewer");
+          await Effect.runPromise(keyed.share(owns, "docfa001", "/s", "viewer"));
           const opened = await h.callApp(
             asCaller(
               `https://${APP_HOST}/s/`,
@@ -503,9 +504,9 @@ defineOracle<FilesAccess, FilesAccess, FilesAccessObs>({
             .join("; ");
           if (opened.status != 200 || !anonCookie.startsWith("__Host-erga_link_docfa001="))
             throw new Error(`the share link did not open signed out: ${opened.status} ${anonCookie.split("=")[0]}`);
-          if (plan.anonLink == "switch-off") await h.dir.config.set(root, "signed_out_links", false);
+          if (plan.anonLink == "switch-off") await Effect.runPromise(h.dir.config.set(root, "signed_out_links", false));
         }
-        if (plan.anyoneSignsIn) await h.dir.config.set(root, "sign_in", "anyone");
+        if (plan.anyoneSignsIn) await Effect.runPromise(h.dir.config.set(root, "sign_in", "anyone"));
 
         const probe = async (who: { provider: string; sub: string; login: string } | null) => {
           const caller = who

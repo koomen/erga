@@ -1,5 +1,6 @@
 // Dual-target drivers (real in-memory server + pure ToyApi) and Schema arbitraries for dev/oracles/api/.
 
+import * as Effect from "effect/Effect";
 import { Arbitrary, Schema } from "effect";
 import { ROOT, signedOut } from "../../../tests/helpers/app.ts";
 import type { OracleTarget } from "../index.ts";
@@ -132,16 +133,16 @@ export const realAuthTarget: OracleTarget<AuthHistory> = {
       for (let i = 0; i < plan.steps.length; i++) {
         const st = plan.steps[i]!;
         if (st.tag === "demote_ada") {
-          await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "user");
+          await Effect.runPromise(s.dir.users.setRole({ login: "tester", admin: true }, "ada", "user"));
           observe("step", { idx: i, tag: st.tag, status: 200, ok: true });
         } else if (st.tag === "promote_ada") {
-          await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
+          await Effect.runPromise(s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin"));
           observe("step", { idx: i, tag: st.tag, status: 200, ok: true });
         } else if (st.tag === "revoke_tok") {
           const ok = await s.platform.grants.revoke("ada", tokens[st.targetGrant]!.id);
           observe("step", { idx: i, tag: st.tag, status: ok ? 200 : 404, ok });
         } else if (st.tag === "toggle_feedback") {
-          await s.dir.config.set({ login: "tester", admin: true }, "feedback", st.on);
+          await Effect.runPromise(s.dir.config.set({ login: "tester", admin: true }, "feedback", st.on));
           observe("step", { idx: i, tag: st.tag, status: 200, ok: true });
         } else if (st.tag === "list_tools") {
           const r = await s.fetch("/api/tools", { headers: hdrs(st.actor, false) });
@@ -457,8 +458,8 @@ export const realDocOpsTarget: OracleTarget<DocOpsHistory> = {
     for (const tbl of ["permissions", "slug_history", "access_requests", "documents"]) await s.sql.run(`DELETE FROM ${tbl}`);
     const docA = (await s.dir.add({ id: "docaaaa1", owner: "ada", title: "Alpha", slug: "alpha", created: 1000 })).doc;
     const docB = (await s.dir.add({ id: "docbbbb2", owner: "bob", title: "Beta", slug: "beta", created: 1000 })).doc;
-    await s.dir.share({ login: "bob" }, docB.id, "ada", "viewer");
-    if (plan.bobRoleOnA !== "none") await s.dir.share({ login: "ada", admin: true }, docA.id, "bob", plan.bobRoleOnA);
+    await Effect.runPromise(s.dir.share({ login: "bob" }, docB.id, "ada", "viewer"));
+    if (plan.bobRoleOnA !== "none") await Effect.runPromise(s.dir.share({ login: "ada", admin: true }, docA.id, "bob", plan.bobRoleOnA));
 
     if (
       ["json_update", "multipart_update_keep", "multipart_update_replace"].includes(plan.uploadCase) ||
@@ -471,7 +472,7 @@ export const realDocOpsTarget: OracleTarget<DocOpsHistory> = {
     try {
       const effectiveActor = plan.op === "comments_viewer" ? "bob" : plan.actor;
       if (plan.op === "comments_viewer" && (plan.bobRoleOnA === "editor" || plan.bobRoleOnA === "commenter"))
-        await s.dir.share({ login: "ada", admin: true }, docA.id, "bob", "viewer");
+        await Effect.runPromise(s.dir.share({ login: "ada", admin: true }, docA.id, "bob", "viewer"));
       const tok =
         effectiveActor === "ada" ? adaDocs : effectiveActor === "bob" ? bobDocs : effectiveActor === "adaDocTokA" ? adaDocA : adaDocB;
       const spec = opCallSpec(plan.op, formatDocRef(plan.refForm, docA.id, "ada", "alpha"));

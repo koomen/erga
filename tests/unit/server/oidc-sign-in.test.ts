@@ -59,10 +59,12 @@ async function server(oidc = SETTING) {
     delete: async (k: string) => void m.delete(k),
   };
   const directory = new Directory(memory(), { admins: ["koomen"], providers: ["github", "google", "oidc"] });
-  await directory.identities.createAccount(
-    "ada",
-    { provider: "oidc", subject: "sub-ada", handle: "ada@example.com", name: "Ada", emails: [] },
-    { role: "user" }
+  await Effect.runPromise(
+    directory.identities.createAccount(
+      "ada",
+      { provider: "oidc", subject: "sub-ada", handle: "ada@example.com", name: "Ada", emails: [] },
+      { role: "user" }
+    )
   );
   const signIn = signInOf({
     sso: "",

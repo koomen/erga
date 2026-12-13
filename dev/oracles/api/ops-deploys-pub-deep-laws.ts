@@ -144,9 +144,9 @@ defineOracle<PubDeepCase>({
         };
 
         if (kind === "publishing-of-and-set") {
-          const lockedInfo = await publishingOf(makePubCaller({ admin: true, unlocked: false }), doc as never);
-          const unlockedInfo = await publishingOf(makePubCaller({ admin: true, unlocked: true }), other as never);
-          const nonAdminInfo = await publishingOf(makePubCaller({ admin: false, unlocked: false }), doc as never);
+          const lockedInfo = await Effect.runPromise(publishingOf(makePubCaller({ admin: true, unlocked: false }), doc as never));
+          const unlockedInfo = await Effect.runPromise(publishingOf(makePubCaller({ admin: true, unlocked: true }), other as never));
+          const nonAdminInfo = await Effect.runPromise(publishingOf(makePubCaller({ admin: false, unlocked: false }), doc as never));
           const setOp = findOp(PUBLISHING_OPERATIONS, "set_publishing");
           const askUnpub = setOp.asks?.({ document: "/ada/notes", domain: "" }) ?? "";
           const askLink = setOp.asks?.({ document: "/ada/notes", domain: "docs.example", replace: true }) ?? "";

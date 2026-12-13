@@ -103,13 +103,13 @@ export async function runAppBoundaryCase(kind: AppBoundaryCase): Promise<boolean
     try {
       const ada = await signIn(s, "ada");
       await s.dir.users.signedIn("ada", "Ada", { create: true });
-      await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
+      await Effect.runPromise(s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin"));
       const doc = (await s.dir.add({ id: "docsw111", owner: "ada", title: "Site", slug: "site", created: 1000 })).doc;
       await s.platform.docs.create(doc, { "index.html": "<h1>Custom</h1>", "about.html": "<h1>About</h1>" }, "index.html", {
         expires: null,
       });
-      await s.dir.setPublicSharing({ login: "ada", admin: true }, true);
-      await s.dir.share({ login: "ada" }, doc.id, "*", "viewer");
+      await Effect.runPromise(s.dir.setPublicSharing({ login: "ada", admin: true }, true));
+      await Effect.runPromise(s.dir.share({ login: "ada" }, doc.id, "*", "viewer"));
 
       // 1. refusedAgent: revoked agent token returns 401 with WWW-Authenticate (oauth true vs off vs privateHost)
       const minted = await mint(s, ada.cookie, { label: "rev", scope: "documents" });
@@ -265,13 +265,13 @@ export async function runAppBoundaryCase(kind: AppBoundaryCase): Promise<boolean
     const [ada, bob] = await Promise.all([signIn(s, "ada"), signIn(s, "bob")]);
     await s.dir.users.signedIn("ada", "Ada", { create: true });
     await s.dir.users.signedIn("bob", "Bob", { create: true });
-    await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
+    await Effect.runPromise(s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin"));
     const doc = (await s.dir.add({ id: "docpg111", owner: "ada", title: "Home", slug: "home", created: 1000 })).doc;
     await s.platform.docs.create(doc, { "index.html": "<h1>Published</h1>", "about.html": "<h1>AboutPage</h1>" }, "index.html", {
       expires: null,
     });
-    await s.dir.setPublicSharing({ login: "ada", admin: true }, true);
-    await s.dir.share({ login: "ada" }, doc.id, "*", "viewer");
+    await Effect.runPromise(s.dir.setPublicSharing({ login: "ada", admin: true }, true));
+    await Effect.runPromise(s.dir.share({ login: "ada" }, doc.id, "*", "viewer"));
     const pageOrig = pagesOrigin(doc.owner, doc.id, new URL(ROOT), s.platform);
 
     // 1. loadAssets skip conditions (L177)

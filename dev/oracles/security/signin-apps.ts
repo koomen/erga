@@ -2,7 +2,7 @@
 //   - server/identity/app-test.ts (`testEnded`)
 //   - server/identity/apps.ts (`AuthError`, `checkValues`, `AuthApps`, `inUse`, `saveApp`, `discardApp`, `clearApp`, `setupSteps`, `statusOf`, `cachedCheck`)
 
-import { Arbitrary, Schema } from "effect";
+import { Arbitrary, Effect, Schema } from "effect";
 import { NotAllowed, type SignInChange } from "../../../server/directory/index.ts";
 import { type PendingTest, type TestEnd, testEnded } from "../../../server/identity/app-test.ts";
 import {
@@ -308,19 +308,21 @@ defineOracle({
         const cid2 = validIdFor(p, "Two");
         const sec1 = "secret-value-aa-9876";
         const sec2 = "secret-value-bb-5432";
-        const trimmed = checkValues({ clientId: `  ${cid1}  `, secret: `  ${sec1}  ` }, p);
+        const trimmed = Effect.runSync(checkValues({ clientId: `  ${cid1}  `, secret: `  ${sec1}  ` }, p));
         const trimmedOk = trimmed.clientId === cid1 && trimmed.secret === sec1;
-        const min16Ok = checkValues({ clientId: cid1, secret: "a".repeat(16) }, p).secret.length === 16;
-        const max200Ok = checkValues({ clientId: cid1, secret: "z".repeat(200) }, p).secret.length === 200;
-        const emptyIdErr = await catchAuthErr(() => checkValues({ clientId: "   ", secret: sec1 }, p));
-        const badIdErr = await catchAuthErr(() => checkValues({ clientId: "bad!", secret: sec1 }, p));
-        const emptySecretErr = await catchAuthErr(() => checkValues({ clientId: cid1, secret: "" }, p));
-        const short15Err = (await catchAuthErr(() => checkValues({ clientId: cid1, secret: "a".repeat(15) }, p)))?.isAuth === true;
-        const long201Err = (await catchAuthErr(() => checkValues({ clientId: cid1, secret: "a".repeat(201) }, p)))?.isAuth === true;
+        const min16Ok = Effect.runSync(checkValues({ clientId: cid1, secret: "a".repeat(16) }, p)).secret.length === 16;
+        const max200Ok = Effect.runSync(checkValues({ clientId: cid1, secret: "z".repeat(200) }, p)).secret.length === 200;
+        const emptyIdErr = await catchAuthErr(() => Effect.runSync(checkValues({ clientId: "   ", secret: sec1 }, p)));
+        const badIdErr = await catchAuthErr(() => Effect.runSync(checkValues({ clientId: "bad!", secret: sec1 }, p)));
+        const emptySecretErr = await catchAuthErr(() => Effect.runSync(checkValues({ clientId: cid1, secret: "" }, p)));
+        const short15Err =
+          (await catchAuthErr(() => Effect.runSync(checkValues({ clientId: cid1, secret: "a".repeat(15) }, p))))?.isAuth === true;
+        const long201Err =
+          (await catchAuthErr(() => Effect.runSync(checkValues({ clientId: cid1, secret: "a".repeat(201) }, p))))?.isAuth === true;
         const spaceSecretErr =
-          (await catchAuthErr(() => checkValues({ clientId: cid1, secret: "has space inside 1234" }, p)))?.isAuth === true;
+          (await catchAuthErr(() => Effect.runSync(checkValues({ clientId: cid1, secret: "has space inside 1234" }, p))))?.isAuth === true;
         const nonAsciiSecretErr =
-          (await catchAuthErr(() => checkValues({ clientId: cid1, secret: "secret-with-é-123456" }, p)))?.isAuth === true;
+          (await catchAuthErr(() => Effect.runSync(checkValues({ clientId: cid1, secret: "secret-with-é-123456" }, p))))?.isAuth === true;
         observe("reach", "apps-check-values-boundaries");
 
         // 3. AuthApps encryption, AAD, promote, noteTest, drop
@@ -329,9 +331,9 @@ defineOracle({
         const apps = new AuthApps(mem.storage, h.secretKey);
         const wrongKeyApps = new AuthApps(mem.storage, "different-server-secrets-key");
         const keepWithoutKeyThrows =
-          (await catchAuthErr(() => noKeyApps.keep(p, "active", { clientId: cid1, secret: sec1 }, by)))?.isAuth === true;
+          (await catchAuthErr(() => Effect.runPromise(noKeyApps.keep(p, "active", { clientId: cid1, secret: sec1 }, by))))?.isAuth === true;
 
-        await apps.keep(p, "active", { clientId: cid1, secret: sec1 }, by);
+        await Effect.runPromise(apps.keep(p, "active", { clientId: cid1, secret: sec1 }, by));
         const rawJson = JSON.stringify(mem.map.get(`auth:${p}`));
         const noPlaintextSecretInRaw = !rawJson.includes(sec1);
         const read1 = await apps.read(p);
@@ -356,7 +358,7 @@ defineOracle({
         observe("reach", "apps-aad-and-key-isolation");
 
         // Pending, noteTest, promote
-        await apps.keep(p, "pending", { clientId: cid2, secret: sec2 }, by);
+        await Effect.runPromise(apps.keep(p, "pending", { clientId: cid2, secret: sec2 }, by));
         await apps.noteTest(p, "wrong-cid", { at: 1, ok: false, error: "nope" });
         const noteMismatchNoop = (await apps.read(p)).pending?.test === undefined;
         await apps.noteTest(p, cid2, { at: 2, ok: false, error: "bad" });
@@ -367,15 +369,15 @@ defineOracle({
           afterPromote.active?.clientId === cid2 && afterPromote.active.test === undefined && afterPromote.pending === null;
 
         // Keeping active clears stale pending
-        await apps.keep(p, "pending", { clientId: cid1, secret: sec1 }, by);
-        await apps.keep(p, "active", { clientId: cid1, secret: sec1 }, by);
+        await Effect.runPromise(apps.keep(p, "pending", { clientId: cid1, secret: sec1 }, by));
+        await Effect.runPromise(apps.keep(p, "active", { clientId: cid1, secret: sec1 }, by));
         const keepActiveClearsPending = (await apps.read(p)).pending === null;
 
         // drop("pending"), drop("active"), drop("both")
-        await apps.keep(p, "pending", { clientId: cid2, secret: sec2 }, by);
+        await Effect.runPromise(apps.keep(p, "pending", { clientId: cid2, secret: sec2 }, by));
         await apps.drop(p, "pending");
         const dropPendingKeepsActive = (await apps.read(p)).active !== null && (await apps.read(p)).pending === null;
-        await apps.keep(p, "pending", { clientId: cid2, secret: sec2 }, by);
+        await Effect.runPromise(apps.keep(p, "pending", { clientId: cid2, secret: sec2 }, by));
         await apps.drop(p, "active");
         const dropActiveKeepsPending = (await apps.read(p)).active === null && (await apps.read(p)).pending !== null;
         const delBefore = mem.deletes;
@@ -405,34 +407,41 @@ defineOracle({
 
         const inUseDeployWhenEmpty = (await inUse({ apps: pApps, provider: p, deploy: deployBroken })).source;
         const saveNoKeyThrows =
-          (await catchAuthErr(() => saveApp(mkCtx(deployBroken, new AuthApps(pMem.storage, null)), { clientId: cid1, secret: sec1 }, by)))
-            ?.isAuth === true;
+          (
+            await catchAuthErr(() =>
+              Effect.runPromise(saveApp(mkCtx(deployBroken, new AuthApps(pMem.storage, null)), { clientId: cid1, secret: sec1 }, by))
+            )
+          )?.isAuth === true;
 
         // Broken candidate with & without reasons -> throws, leaves storage & log untouched
         const badWithReasons = await catchAuthErr(() =>
-          saveApp(mkCtx(deployBroken), { clientId: cid1, secret: "wrong-secret-000000" }, by)
+          Effect.runPromise(saveApp(mkCtx(deployBroken), { clientId: cid1, secret: "wrong-secret-000000" }, by))
         );
         const saveBrokenWithReasonsThrows =
           badWithReasons?.isAuth === true && badWithReasons.message === "Wrong. Bad secret. Nothing changed.";
         checkReasons = [];
-        const badNoReasons = await catchAuthErr(() => saveApp(mkCtx(deployBroken), { clientId: cid1, secret: "wrong-secret-000000" }, by));
+        const badNoReasons = await catchAuthErr(() =>
+          Effect.runPromise(saveApp(mkCtx(deployBroken), { clientId: cid1, secret: "wrong-secret-000000" }, by))
+        );
         const saveBrokenNoReasonsThrows = badNoReasons?.isAuth === true && badNoReasons.message === "Wrong. Nothing changed.";
         const saveBrokenLeavesStateUntouched = (await pApps.read(p)).active === null && loggedEvents.length === 0;
 
         // Current broken -> new working values go active immediately
-        const saveWhenBrokenGoesActive = await saveApp(mkCtx(deployBroken), { clientId: cid1, secret: sec1 }, by);
+        const saveWhenBrokenGoesActive = await Effect.runPromise(saveApp(mkCtx(deployBroken), { clientId: cid1, secret: sec1 }, by));
         const inUsePageWhenOpen = (await inUse({ apps: pApps, provider: p, deploy: deployBroken })).source;
         const inUseDeployWhenUnreadable = (
           await inUse({ apps: new AuthApps(pMem.storage, "wrong-key"), provider: p, deploy: deployBroken })
         ).source;
 
         // Same values when working -> active ("These are the values in use already.")
-        const saveSameValuesGoesActive = await saveApp(mkCtx(deployBroken), { clientId: cid1, secret: sec1 }, by);
+        const saveSameValuesGoesActive = await Effect.runPromise(saveApp(mkCtx(deployBroken), { clientId: cid1, secret: sec1 }, by));
 
         // Different secret (same clientId) when working -> pending!
-        const saveDiffSecretGoesPending = (await saveApp(mkCtx(deployBroken), { clientId: cid1, secret: sec2 }, by)).kept;
+        const saveDiffSecretGoesPending = (await Effect.runPromise(saveApp(mkCtx(deployBroken), { clientId: cid1, secret: sec2 }, by)))
+          .kept;
         // Different clientId when working -> pending!
-        const saveDiffClientGoesPending = (await saveApp(mkCtx(deployBroken), { clientId: cid2, secret: sec2 }, by)).kept;
+        const saveDiffClientGoesPending = (await Effect.runPromise(saveApp(mkCtx(deployBroken), { clientId: cid2, secret: sec2 }, by)))
+          .kept;
         observe("reach", "apps-save-lockout-pending-and-active");
 
         // Status snapshot check BEFORE discarding pending
@@ -451,13 +460,13 @@ defineOracle({
         const pendingCheckNullWhenNone = stAfterDiscard.pendingCheck === null;
 
         // clearApp: refused when active works & deploy broken & !force
-        const clearRefused = await catchAuthErr(() => clearApp(mkCtx(deployBroken), by, false));
+        const clearRefused = await catchAuthErr(() => Effect.runPromise(clearApp(mkCtx(deployBroken), by, false)));
         const clearRefusedWhenDeployBroken =
           clearRefused?.isAuth === true && clearRefused.message.includes("Clearing would stop sign-in for everyone");
         // force=true succeeds
-        const clearForceSucceeds = await clearApp(mkCtx(deployBroken), by, true);
+        const clearForceSucceeds = await Effect.runPromise(clearApp(mkCtx(deployBroken), by, true));
         // clear when none -> cleared: false
-        const clearNone = await clearApp(mkCtx(deployBroken), by, false);
+        const clearNone = await Effect.runPromise(clearApp(mkCtx(deployBroken), by, false));
 
         // Status when falling back to broken deploy -> setupSteps populated & secretLast4 is null
         const stBroken = await statusOf(mkCtx(deployBroken), { origin: h.origin, dev: h.dev, pagePlace: "on page" });
@@ -472,18 +481,18 @@ defineOracle({
 
         // clearApp succeeds without force when deploy works
         workingSecrets.add(deployGood.secret);
-        await saveApp(mkCtx(deployBroken), { clientId: cid1, secret: sec1 }, by);
-        const clearSucceedsWhenDeployWorks = (await clearApp(mkCtx(deployGood), by, false)).cleared;
+        await Effect.runPromise(saveApp(mkCtx(deployBroken), { clientId: cid1, secret: sec1 }, by));
+        const clearSucceedsWhenDeployWorks = (await Effect.runPromise(clearApp(mkCtx(deployGood), by, false))).cleared;
 
         // clearApp with only pending succeeds
-        await pApps.keep(p, "pending", { clientId: cid2, secret: sec2 }, by);
+        await Effect.runPromise(pApps.keep(p, "pending", { clientId: cid2, secret: sec2 }, by));
         loggedEvents.push("pending");
-        const clearOnlyPendingSucceeds = (await clearApp(mkCtx(deployBroken), by, false)).cleared;
+        const clearOnlyPendingSucceeds = (await Effect.runPromise(clearApp(mkCtx(deployBroken), by, false))).cleared;
 
         // clearApp when active does NOT work succeeds even if deploy broken
-        await saveApp(mkCtx(deployBroken), { clientId: cid1, secret: sec1 }, by);
+        await Effect.runPromise(saveApp(mkCtx(deployBroken), { clientId: cid1, secret: sec1 }, by));
         workingSecrets = new Set();
-        const clearBrokenActiveSucceeds = (await clearApp(mkCtx(deployBroken), by, false)).cleared;
+        const clearBrokenActiveSucceeds = (await Effect.runPromise(clearApp(mkCtx(deployBroken), by, false))).cleared;
         observe("reach", "apps-discard-and-clear-lockout");
 
         // 5. cachedCheck: TTL, distinct key, unknown not cached & evicts stale, FIFO at 50
@@ -494,9 +503,9 @@ defineOracle({
         let nextState: AppCheck["state"] = "working";
         try {
           // Two different secrets, one client ID and one tick. Only the second revision may be approved.
-          await apps.keep(p, "pending", { clientId: cid1, secret: sec1 }, by);
+          await Effect.runPromise(apps.keep(p, "pending", { clientId: cid1, secret: sec1 }, by));
           const first = (await apps.read(p)).pending!;
-          await apps.keep(p, "pending", { clientId: cid1, secret: sec2 }, by);
+          await Effect.runPromise(apps.keep(p, "pending", { clientId: cid1, secret: sec2 }, by));
           const second = (await apps.read(p)).pending!;
           if (first.updated !== fakeNow || second.updated !== first.updated + 1 || (await apps.promote(p, cid1, first.updated)))
             throw new Error("a second save in one millisecond must invalidate the earlier approval");

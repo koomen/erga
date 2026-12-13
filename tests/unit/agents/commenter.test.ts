@@ -1,6 +1,7 @@
 // The commenter role: share_document gives it to a login and to "*"; the access rules rank it between viewer and
 // editor; a commenter reads like a viewer and never edits.
 
+import * as Effect from "effect/Effect";
 import { expect, test } from "bun:test";
 import { allTools, runTool } from "../../../agents/tools";
 import { accessOf, mayComment, type Role } from "../../../document/model/access.ts";
@@ -13,7 +14,7 @@ const share = (ctx: Caller, args: Record<string, unknown>) =>
 
 async function plan() {
   const dir = new Directory(memory(), { defaults: { public_sharing: true }, admins: ["root"] });
-  for (const l of ["bo", "cy"]) await dir.users.add({ login: "root", admin: true }, l);
+  for (const l of ["bo", "cy"]) await Effect.runPromise(dir.users.add({ login: "root", admin: true }, l));
   const doc = (await dir.add({ id: "aaaaaaaa", owner: "ada", title: "Plan", created: 1 })).doc;
   return { dir, doc, ada: { dir, who: { login: "ada" } } as unknown as Caller };
 }
@@ -43,8 +44,8 @@ test('commenter for "*": everyone signed in comments; a better role of their own
 
 test("a user's server role does not cap their commenter role", async () => {
   const { dir, doc } = await plan();
-  await dir.share({ login: "ada" }, doc.id, "bo", "commenter");
-  await dir.users.setRole({ login: "root", admin: true }, "bo", "user");
+  await Effect.runPromise(dir.share({ login: "ada" }, doc.id, "bo", "commenter"));
+  await Effect.runPromise(dir.users.setRole({ login: "root", admin: true }, "bo", "user"));
   const again = new Directory((dir as unknown as { sql: ConstructorParameters<typeof Directory>[0] }).sql, { admins: ["root"] });
   expect(await again.access({ login: "bo" }, doc)).toBe("commenter");
 });

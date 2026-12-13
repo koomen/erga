@@ -19,6 +19,7 @@
 //     lacks a value does not check as working, so the page's values are used either way; only the provider is asked
 //     once more, which this law does not count.
 
+import * as Effect from "effect/Effect";
 import { agentTools, toolsFor } from "../../../agents/tools.ts";
 import { Arbitrary, Schema } from "effect";
 import { Directory } from "../../../server/directory/index.ts";
@@ -248,19 +249,21 @@ defineOracle({
         try {
           const dir = new Directory(memory(), { admins: ["alice"], providers: ["github", "google", "sso"] });
           // Create alice (no explicit identity -> fallback provider "github"), bob (google identity), carol (non-admin)
-          await dir.users.add({ login: "alice", admin: true }, "alice", { role: "admin" });
-          await dir.identities.createAccount(
-            "bob",
-            {
-              provider: "google",
-              subject: "g-bob",
-              handle: "bob@example.com",
-              name: "Bob",
-              emails: [{ email: "bob@example.com", verified: true }],
-            },
-            { role: "admin" }
+          await Effect.runPromise(dir.users.add({ login: "alice", admin: true }, "alice", { role: "admin" }));
+          await Effect.runPromise(
+            dir.identities.createAccount(
+              "bob",
+              {
+                provider: "google",
+                subject: "g-bob",
+                handle: "bob@example.com",
+                name: "Bob",
+                emails: [{ email: "bob@example.com", verified: true }],
+              },
+              { role: "admin" }
+            )
           );
-          await dir.users.add({ login: "alice", admin: true }, "carol", { role: "user" });
+          await Effect.runPromise(dir.users.add({ login: "alice", admin: true }, "carol", { role: "user" }));
 
           if (h.logThrows) {
             dir.config.record = async () => {
@@ -319,14 +322,22 @@ defineOracle({
           const gateMem = makeMemoryStorage();
           const gateP = mkPlatform(gateMem, { mode: "gate" });
           const gateOps = authOps(gateP, "https://erga.example.com");
-          const gateStatus = await gateOps.status(adminAlice);
+          const gateStatus = await Effect.runPromise(gateOps.status(adminAlice));
           const gateChoices = await signInChoices(gateP);
-          const gateSignInAppRefused = (await catchAuthErr(() => signInApp(gateP, "active", "github")))?.isAuth === true;
-          const gateSaveRefused = (await catchAuthErr(() => gateOps.save(adminAlice, ghPageOk, "github")))?.isAuth === true;
-          const gateSetProvRefused = (await catchAuthErr(() => gateOps.setProvider(adminAlice, "google", true)))?.isAuth === true;
-          const gateDiscardRefused = (await catchAuthErr(() => gateOps.discard(adminAlice, "github")))?.isAuth === true;
-          const gateClearRefused = (await catchAuthErr(() => gateOps.clear(adminAlice, false, "github")))?.isAuth === true;
-          const gateLookupRefused = (await catchNotAllowed(() => accountLookup(() => gateP)("github", "octocat")))?.isNotAllowed === true;
+          // No caller reaches it with a gate in front (each asks the mode first): it throws, as an assert does.
+          const gateSignInAppRefused = await signInApp(gateP, "active", "github").then(
+            () => false,
+            () => true
+          );
+          const gateSaveRefused =
+            (await catchAuthErr(() => Effect.runPromise(gateOps.save(adminAlice, ghPageOk, "github"))))?.isAuth === true;
+          const gateSetProvRefused =
+            (await catchAuthErr(() => Effect.runPromise(gateOps.setProvider(adminAlice, "google", true))))?.isAuth === true;
+          const gateDiscardRefused = (await catchAuthErr(() => Effect.runPromise(gateOps.discard(adminAlice, "github"))))?.isAuth === true;
+          const gateClearRefused =
+            (await catchAuthErr(() => Effect.runPromise(gateOps.clear(adminAlice, false, "github"))))?.isAuth === true;
+          const gateLookupRefused =
+            (await catchNotAllowed(() => Effect.runPromise(accountLookup(() => gateP)("github", "octocat"))))?.isNotAllowed === true;
           observe("reach", "settings-gate-mode-refusals");
 
           // 2. authOps admin enforcement (all 5 methods reject non-admin AND admin:false!)
@@ -335,11 +346,11 @@ defineOracle({
           const ops = authOps(p, "https://erga.example.com");
           const checkAll5Refused = async (caller: { login: string; admin: boolean }) => {
             const results = await Promise.all([
-              catchNotAllowed(() => ops.status(caller)),
-              catchNotAllowed(() => ops.setProvider(caller, "google", true)),
-              catchNotAllowed(() => ops.save(caller, ghPageOk, "github")),
-              catchNotAllowed(() => ops.discard(caller, "github")),
-              catchNotAllowed(() => ops.clear(caller, false, "github")),
+              catchNotAllowed(() => Effect.runPromise(ops.status(caller))),
+              catchNotAllowed(() => Effect.runPromise(ops.setProvider(caller, "google", true))),
+              catchNotAllowed(() => Effect.runPromise(ops.save(caller, ghPageOk, "github"))),
+              catchNotAllowed(() => Effect.runPromise(ops.discard(caller, "github"))),
+              catchNotAllowed(() => Effect.runPromise(ops.clear(caller, false, "github"))),
             ]);
             return results.every((r) => r?.isNotAllowed === true);
           };
@@ -350,10 +361,10 @@ defineOracle({
           // 3. signInApp fallback behavior
           const pendingNullInitially = (await signInApp(p, "pending", "github")) === null;
           const apps = new AuthApps(mem.storage, "enc-key-settings-1");
-          await apps.keep("github", "active", ghPageOk, adminAlice);
+          await Effect.runPromise(apps.keep("github", "active", ghPageOk, adminAlice));
           const pageUsedWhenWorking = (await signInApp(p, "active", "github"))?.clientId;
           // Misconfigured page values + working deploy -> falls back to deploy!
-          await apps.keep("github", "active", ghPageBad, adminAlice);
+          await Effect.runPromise(apps.keep("github", "active", ghPageBad, adminAlice));
           const fallbackToDeployWhenPageBroken = (await signInApp(p, "active", "github"))?.clientId;
           // Misconfigured page values + broken deploy -> stays on page values!
           const pBrokenDeploy = mkPlatform(mem, { ghDeploy: ghDeployBad });
@@ -370,7 +381,7 @@ defineOracle({
           observe("reach", "settings-signin-app-deploy-fallback");
 
           // 4. testedSignIn (stale, non-admin note, admin promote, second promote false)
-          await apps.keep("github", "pending", ghPageOk, adminAlice);
+          await Effect.runPromise(apps.keep("github", "pending", ghPageOk, adminAlice));
           const staleReturnsFalse = await testedSignIn(p, "wrong-id", { kind: "in", login: "alice", admin: true }, "github");
           const nonAdminRes = await testedSignIn(p, ghPageOk.clientId, { kind: "in", login: "carol", admin: false }, "github");
           const pendingReadAfterNote = (await apps.read("github")).pending;
@@ -378,7 +389,7 @@ defineOracle({
             nonAdminRes === false && pendingReadAfterNote?.test?.ok === false && pendingReadAfterNote.test.by === "carol";
           // An admin's test of these values ends; between its read of what waits and putting it in use, another admin's
           // save of other values lands.
-          let landing: (() => Promise<void>) | null = () => apps.keep("github", "pending", ghRace, adminBob);
+          let landing: (() => Promise<void>) | null = () => Effect.runPromise(apps.keep("github", "pending", ghRace, adminBob));
           const racing = {
             ...mem,
             storage: {
@@ -396,7 +407,7 @@ defineOracle({
           const inUseNow = await testedSignIn(mkPlatform(racing), ghPageOk.clientId, { kind: "in", login: "alice", admin: true }, "github");
           const afterRace = await apps.read("github");
           const valuesChangedDuringTest = { inUseNow, inUse: afterRace.active?.clientId, waiting: afterRace.pending?.clientId };
-          await apps.keep("github", "pending", ghPageOk, adminAlice);
+          await Effect.runPromise(apps.keep("github", "pending", ghPageOk, adminAlice));
           const adminPromotesAndReturnsTrue = await testedSignIn(
             p,
             ghPageOk.clientId,
@@ -408,10 +419,11 @@ defineOracle({
 
           // 5. accountLookup & providersOn & signInChoices
           const lookup = accountLookup(() => p);
-          const githubFound = await lookup("github", "octocat");
-          const githubMissingNull = (await lookup("github", "nobody")) === null;
-          const googleRefused = (await catchNotAllowed(() => lookup("google", "bob@example.com")))?.isNotAllowed === true;
-          const unknownRefused = (await catchNotAllowed(() => lookup("unknown-prov", "x")))?.isNotAllowed === true;
+          const githubFound = await Effect.runPromise(lookup("github", "octocat"));
+          const githubMissingNull = (await Effect.runPromise(lookup("github", "nobody"))) === null;
+          const googleRefused =
+            (await catchNotAllowed(() => Effect.runPromise(lookup("google", "bob@example.com"))))?.isNotAllowed === true;
+          const unknownRefused = (await catchNotAllowed(() => Effect.runPromise(lookup("unknown-prov", "x"))))?.isNotAllowed === true;
 
           const defaultProvidersOn = await providersOn(p);
           await mem.storage.put("auth:providers", { google: true });
@@ -424,35 +436,39 @@ defineOracle({
           observe("reach", "settings-account-lookup-and-choices");
 
           // 6. setProvider anti-lockout rules
-          const bogusProviderRefused = (await catchAuthErr(() => ops.setProvider(adminAlice, "bogus" as Provider, true)))?.isAuth === true;
-          const noopWhenSameState = await ops.setProvider(adminAlice, "github", true);
+          const bogusProviderRefused =
+            (await catchAuthErr(() => Effect.runPromise(ops.setProvider(adminAlice, "bogus" as Provider, true))))?.isAuth === true;
+          const noopWhenSameState = await Effect.runPromise(ops.setProvider(adminAlice, "github", true));
           // Turn on Google when broken -> refused
-          const turnOnBrokenRefused = (await catchAuthErr(() => ops.setProvider(adminAlice, "google", true)))?.isAuth === true;
+          const turnOnBrokenRefused =
+            (await catchAuthErr(() => Effect.runPromise(ops.setProvider(adminAlice, "google", true))))?.isAuth === true;
           // Turn off GitHub when it is the only one on -> refused
-          const turnOffOnlyProviderRefused = (await catchAuthErr(() => ops.setProvider(adminAlice, "github", false)))?.isAuth === true;
+          const turnOffOnlyProviderRefused =
+            (await catchAuthErr(() => Effect.runPromise(ops.setProvider(adminAlice, "github", false))))?.isAuth === true;
           // Set Google to broken app, force-enable in storage, try turning off GitHub -> refused (other on provider broken!)
-          await apps.keep("google", "active", ggBad, adminAlice);
+          await Effect.runPromise(apps.keep("google", "active", ggBad, adminAlice));
           await mem.storage.put("auth:providers", { github: true, google: true });
-          const turnOffWhenOtherBrokenRefused = (await catchAuthErr(() => ops.setProvider(adminBob, "github", false)))?.isAuth === true;
+          const turnOffWhenOtherBrokenRefused =
+            (await catchAuthErr(() => Effect.runPromise(ops.setProvider(adminBob, "github", false))))?.isAuth === true;
           // Now give Google working app & reset providers to default, turn on Google via ops -> succeeds!
           await mem.storage.delete("auth:providers");
-          await apps.keep("google", "active", ggOk, adminAlice);
-          const turnOnWorkingOk = await ops.setProvider(adminAlice, "google", true);
+          await Effect.runPromise(apps.keep("google", "active", ggOk, adminAlice));
+          const turnOnWorkingOk = await Effect.runPromise(ops.setProvider(adminAlice, "google", true));
           // Alice (no identity row -> fallback github) tries to turn off github -> refused!
           const turnOffOwnProviderNoIdentityFallbackRefused =
-            (await catchAuthErr(() => ops.setProvider(adminAlice, "github", false)))?.isAuth === true;
+            (await catchAuthErr(() => Effect.runPromise(ops.setProvider(adminAlice, "github", false))))?.isAuth === true;
           // Bob (explicit google identity) tries to turn off google -> refused!
           const turnOffOwnProviderExplicitIdentityRefused =
-            (await catchAuthErr(() => ops.setProvider(adminBob, "google", false)))?.isAuth === true;
+            (await catchAuthErr(() => Effect.runPromise(ops.setProvider(adminBob, "google", false))))?.isAuth === true;
           // Bob (google identity) turns off github -> succeeds!
-          const turnOffByOtherProviderAdminOk = await ops.setProvider(adminBobAgent, "github", false);
+          const turnOffByOtherProviderAdminOk = await Effect.runPromise(ops.setProvider(adminBobAgent, "github", false));
           // Alice, whose account signs in with GitHub, turns GitHub on again: the lock-out rules are for turning off only.
-          const turnOnOwnProviderOk = await ops.setProvider(adminAlice, "github", true);
+          const turnOnOwnProviderOk = await Effect.runPromise(ops.setProvider(adminAlice, "github", true));
           // Dev mode allows turning on a broken provider without live check
           const devMem = makeMemoryStorage();
           const devP = mkPlatform(devMem, { devLogin: "alice" });
           const devOps = authOps(devP, "http://localhost:8787");
-          const devOn = await devOps.setProvider(adminAlice, "google", true);
+          const devOn = await Effect.runPromise(devOps.setProvider(adminAlice, "google", true));
           const devModeAllowsTurningOnBroken = devOn.google === true;
           observe("reach", "settings-set-provider-lockout-guards");
 
@@ -462,12 +478,12 @@ defineOracle({
           const fetchesBeforeAppsSet = fetchCount;
           const appsSetBefore = await appsSet(setupP);
           const appsSetZeroHttpCalls = fetchCount === fetchesBeforeAppsSet;
-          const setUpAppRejectsBroken = (await catchAuthErr(() => setUpApp(setupP, "google", ggBad)))?.isAuth === true;
-          await setUpApp(setupP, "google", ggOk);
+          const setUpAppRejectsBroken = (await catchAuthErr(() => Effect.runPromise(setUpApp(setupP, "google", ggBad))))?.isAuth === true;
+          await Effect.runPromise(setUpApp(setupP, "google", ggOk));
           const setUpAppActivatesAndEnablesProvider = await providersOn(setupP);
           const setUpKeptBy = (await new AuthApps(setupMem.storage, "enc-key-settings-1").read("google")).active?.updatedBy;
 
-          const st = await authOps(setupP, "https://erga.example.com").status(adminAlice);
+          const st = await Effect.runPromise(authOps(setupP, "https://erga.example.com").status(adminAlice));
           const stJson = JSON.stringify(st);
           const oauthStatusOkAndSecretFree =
             st.mode === "oauth" &&
@@ -477,9 +493,9 @@ defineOracle({
             !stJson.includes(ggOk.secret);
 
           const setupOps = authOps(setupP, "https://erga.example.com");
-          const saved = await setupOps.save(adminAlice, ghPageOk, "github");
-          const discarded = await setupOps.discard(adminAlice, "github");
-          const cleared = await setupOps.clear(adminAlice, true, "google");
+          const saved = await Effect.runPromise(setupOps.save(adminAlice, ghPageOk, "github"));
+          const discarded = await Effect.runPromise(setupOps.discard(adminAlice, "github"));
+          const cleared = await Effect.runPromise(setupOps.clear(adminAlice, true, "google"));
           const opsSaveDiscardClearWork = saved.kept === "pending" && discarded.discarded === true && cleared.cleared === true;
           observe("reach", "settings-setup-app-and-apps-set");
 
@@ -488,12 +504,12 @@ defineOracle({
           // A dev login is a way in on localhost only. These requests use a non-dev host.
           const skipP = mkPlatform(skipMem, { withIssuer: true, devLogin: "alice" });
           const kept = new AuthApps(skipMem.storage, "enc-key-settings-1");
-          await kept.keep("google", "active", ggOk, adminBob);
+          await Effect.runPromise(kept.keep("google", "active", ggOk, adminBob));
           const skipOps = authOps(skipP, "https://erga.example.com");
           const both = { github: true, google: true };
           await skipMem.storage.put("auth:providers", both);
-          const savedApp = await skipOps.save(adminAlice, ghPageOk, "github");
-          const status = await skipOps.status(adminBob);
+          const savedApp = await Effect.runPromise(skipOps.save(adminAlice, ghPageOk, "github"));
+          const status = await Effect.runPromise(skipOps.status(adminBob));
           if (
             status.mode !== "oauth" ||
             savedApp.kept !== "pending" ||
@@ -521,11 +537,11 @@ defineOracle({
             !question.includes("People may be unable to sign in with GitHub")
           )
             throw new Error("approval must name the pending client and warn about lost sign-in");
-          if (!(await catchAuthErr(() => skipOps.skipTest(adminAlice, "github", version)))?.isAuth)
+          if (!(await catchAuthErr(() => Effect.runPromise(skipOps.skipTest(adminAlice, "github", version))))?.isAuth)
             throw new Error("neither dev login on a non-dev host nor unlinked providers can rescue GitHub-only Alice");
-          const local = await authOps(skipP, "http://localhost:8787").status(adminAlice);
+          const local = await Effect.runPromise(authOps(skipP, "http://localhost:8787").status(adminAlice));
           if (local.mode !== "oauth" || local.apps.github.skipTestBlocked !== null) throw new Error("dev login works on a dev host");
-          if (!(await catchNotAllowed(() => skipOps.skipTest(nonAdminCarol, "github", version)))?.isNotAllowed)
+          if (!(await catchNotAllowed(() => Effect.runPromise(skipOps.skipTest(nonAdminCarol, "github", version))))?.isNotAllowed)
             throw new Error("only an admin can skip a test");
           await skipMem.storage.put("auth:providers", { ...both, google: false });
           const blocked = (await settings.execute("blocked", { op: "sign_in" })).content[0];
@@ -535,10 +551,10 @@ defineOracle({
           if (!refused?.message.includes("Test sign-in") || !(await catchAuthErr(() => settings.asks!(args))))
             throw new Error("disabled alternative blocks review and execution, even with force");
           await skipMem.storage.put("auth:providers", both);
-          await kept.keep("google", "active", ggBad, adminBob);
-          if (!(await catchAuthErr(() => skipOps.skipTest(adminBob, "github", version)))?.isAuth)
+          await Effect.runPromise(kept.keep("google", "active", ggBad, adminBob));
+          if (!(await catchAuthErr(() => Effect.runPromise(skipOps.skipTest(adminBob, "github", version))))?.isAuth)
             throw new Error("a broken alternative cannot rescue Bob");
-          await kept.keep("google", "active", ggOk, adminBob);
+          await Effect.runPromise(kept.keep("google", "active", ggOk, adminBob));
           if ((await signInApp(skipP, "pending", "github"))?.secret !== ghPageOk.secret)
             throw new Error("refusal must preserve pending values");
           await settings.execute("skip", args);
@@ -547,18 +563,20 @@ defineOracle({
           if (!(await catchAuthErr(() => settings.execute("again", args)))) throw new Error("an old approval must not be reusable");
           // A secret-only Google rotation is also a replacement.
           const rotated = { ...ggOk, secret: ghPageOk.secret };
-          const googleSave = await skipOps.save(adminBob, rotated, "google");
+          const googleSave = await Effect.runPromise(skipOps.save(adminBob, rotated, "google"));
           const google = (await kept.read("google")).pending;
           if (googleSave.kept !== "pending" || !google) throw new Error("a changed secret must wait");
-          if (!(await catchAuthErr(() => skipOps.skipTest(adminBob, "google", google.updated)))?.isAuth)
+          if (!(await catchAuthErr(() => Effect.runPromise(skipOps.skipTest(adminBob, "google", google.updated))))?.isAuth)
             throw new Error("Google is Bob's only sign-in");
-          if (!(await catchAuthErr(() => skipOps.skipTest(adminAlice, "google", google.updated - 1)))?.isAuth)
+          if (!(await catchAuthErr(() => Effect.runPromise(skipOps.skipTest(adminAlice, "google", google.updated - 1))))?.isAuth)
             throw new Error("a stale page cannot promote changed credentials");
-          await dir.identities.link("bob", { provider: OIDC, subject: "oidc-bob", name: "Bob", handle: "bob@example.com", emails: [] });
-          const linked = await skipOps.status(adminBob);
+          await Effect.runPromise(
+            dir.identities.link("bob", { provider: OIDC, subject: "oidc-bob", name: "Bob", handle: "bob@example.com", emails: [] })
+          );
+          const linked = await Effect.runPromise(skipOps.status(adminBob));
           if (linked.mode !== "oauth" || linked.apps.google.skipTestBlocked !== null) throw new Error("a linked issuer is another way in");
           const noIssuer = authOps(mkPlatform(skipMem), "https://erga.example.com");
-          if (!(await catchAuthErr(() => noIssuer.skipTest(adminBob, "google", google.updated)))?.isAuth)
+          if (!(await catchAuthErr(() => Effect.runPromise(noIssuer.skipTest(adminBob, "google", google.updated))))?.isAuth)
             throw new Error("a linked identity cannot sign in after its issuer is removed");
 
           // The provider check happens after the status snapshot, before promotion.
@@ -580,14 +598,14 @@ defineOracle({
           const unavailable = duringCheck(async () => {
             throw new Error("provider settings unavailable");
           });
-          const failure = await catchAuthErr(() => unavailable.skipTest(adminAlice, "google", google.updated));
+          const failure = await catchAuthErr(() => Effect.runPromise(unavailable.skipTest(adminAlice, "google", google.updated)));
           if (failure?.message !== "provider settings unavailable" || (await kept.read("google")).pending?.updated !== google.updated)
             throw new Error("a failed provider read must not assume GitHub is on");
 
           // Another admin rotates the secret under the same public client ID during the check.
           const newer = { ...ggOk, secret: ghDeployOk.secret };
-          const changed = duringCheck(() => kept.keep("google", "pending", newer, adminBob));
-          const raced = await catchAuthErr(() => changed.skipTest(adminAlice, "google", google.updated));
+          const changed = duringCheck(() => Effect.runPromise(kept.keep("google", "pending", newer, adminBob)));
+          const raced = await catchAuthErr(() => Effect.runPromise(changed.skipTest(adminAlice, "google", google.updated)));
           const latest = (await kept.read("google")).pending;
           if (
             !raced?.isAuth ||
@@ -597,10 +615,10 @@ defineOracle({
             (await kept.values("google", "pending"))?.secret !== newer.secret
           )
             throw new Error("a skip must not promote a replacement that arrived during the access check");
-          await skipOps.skipTest(adminAlice, "google", latest.updated);
+          await Effect.runPromise(skipOps.skipTest(adminAlice, "google", latest.updated));
           if ((await signInApp(skipP, "active", "google"))?.secret !== newer.secret) throw new Error("page skip promotes the new secret");
           // The changelog an admin reads on the admin page, oldest first.
-          const changelog = (await dir.config.history(adminAlice, { limit: 100 })).versions.reverse().flatMap((v) =>
+          const changelog = (await Effect.runPromise(dir.config.history(adminAlice, { limit: 100 }))).versions.reverse().flatMap((v) =>
             v.changes
               .filter((c) => c.signIn)
               .map((c) => {

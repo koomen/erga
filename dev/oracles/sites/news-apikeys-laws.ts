@@ -460,7 +460,7 @@ defineOracle<ApiKeyPlan, ApiKeyPlan, ApiKeyObs>({
           fallback: (env) => env === "ANTHROPIC_API_KEY",
           keyCheck: checker,
         });
-        await dir.users.add({ login: "ada", admin: true }, "bo");
+        await Effect.runPromise(dir.users.add({ login: "ada", admin: true }, "bo"));
         const actor = p.actorAdmin ? { login: "Ada", admin: true, via: "admin-ui" } : { login: "bo" };
 
         let setServer: string;
@@ -577,7 +577,7 @@ defineOracle<ApiKeyPlan, ApiKeyPlan, ApiKeyObs>({
           clearServer = e instanceof NotAllowed ? "not-admin" : e instanceof CredentialError ? "err:unknown" : "err:other";
         }
 
-        const hist = await dir.config.history({ login: "ada", admin: true });
+        const hist = await Effect.runPromise(dir.config.history({ login: "ada", admin: true }));
         const changelogActions = hist.versions.flatMap((v) => v.changes.map((c) => c.credential ?? "")).filter(Boolean);
 
         const b1 = new KeyBox("sec", "erga-credentials");
@@ -773,7 +773,7 @@ defineOracle<DeepCase, DeepCase, { ok: true }>({
 
         const sql = memory();
         const dir = new Directory(sql, { admins: ["ada"], credentialSecret: "sec-main" });
-        await dir.users.add({ login: "ada", admin: true }, "bo");
+        await Effect.runPromise(dir.users.add({ login: "ada", admin: true }, "bo"));
         const admin = { login: "ada", admin: true };
         const newsKeys: string[][] = [];
         dir.users.pagesChanged = async (keys) => {

@@ -152,11 +152,11 @@ defineOracle<AccountHistory, AccountHistory, { steps: unknown[]; probeInUse: boo
         for (let i = 0; i < plan.ops.length; i++) {
           const op = plan.ops[i]!;
           if (op.t === "addUser") {
-            const u = await dir.users.add(root, op.login, { role: op.role, access: op.access });
+            const u = await Effect.runPromise(dir.users.add(root, op.login, { role: op.role, access: op.access }));
             observe(`step:${i}`, { role: u.role, access: u.access });
           } else if (op.t === "setRole") {
             try {
-              const u = await dir.users.setRole(root, op.login, op.role);
+              const u = await Effect.runPromise(dir.users.setRole(root, op.login, op.role));
               observe(`step:${i}`, { ok: true, role: u.role, access: u.access });
             } catch (e) {
               observe(`step:${i}`, { ok: false, code: e instanceof NotFound ? 404 : 403 });
@@ -168,14 +168,16 @@ defineOracle<AccountHistory, AccountHistory, { steps: unknown[]; probeInUse: boo
           } else if (op.t === "link") {
             // Warm Users.known cache first to prove link() invalidates avatar cache!
             await dir.users.get(op.login);
-            await dir.identities.link(op.login, {
-              provider: "github",
-              subject: `gh-${op.login}`,
-              handle: op.login,
-              name: op.login,
-              emails: [{ email: `${op.login}@example.com`, verified: true }],
-              picture: op.pic,
-            });
+            await Effect.runPromise(
+              dir.identities.link(op.login, {
+                provider: "github",
+                subject: `gh-${op.login}`,
+                handle: op.login,
+                name: op.login,
+                emails: [{ email: `${op.login}@example.com`, verified: true }],
+                picture: op.pic,
+              })
+            );
             const after = await dir.users.get(op.login);
             observe(`step:${i}`, { ok: true, avatar: after?.avatar ?? null });
           } else if (op.t === "used") {
@@ -262,13 +264,13 @@ defineOracle<AccountHistory, AccountHistory, { steps: unknown[]; probeInUse: boo
         // Last-admin protection & token-without-admin-scope refusal & endSessions & signedIn & createAccount/suggest
         let lastAdminProtected = true;
         try {
-          await dKeeps.users.setRole(boss, "boss", "user");
+          await Effect.runPromise(dKeeps.users.setRole(boss, "boss", "user"));
           lastAdminProtected = false;
         } catch (e) {
           lastAdminProtected = e instanceof NotAllowed;
         }
         try {
-          await dKeeps.users.list({ login: "boss" }); // missing admin: true
+          await Effect.runPromise(dKeeps.users.list({ login: "boss" })); // missing admin: true
           lastAdminProtected = false;
         } catch (e) {
           lastAdminProtected = lastAdminProtected && e instanceof NotAllowed;
@@ -278,7 +280,7 @@ defineOracle<AccountHistory, AccountHistory, { steps: unknown[]; probeInUse: boo
 
         // Pure helpers: roleValue, personHandle, vouchedEmails, usernameFrom, groupsOf, createAccount, suggest
         let pureHelpersOk =
-          roleValue(" ADMIN ") === "admin" &&
+          Effect.runSync(roleValue(" ADMIN ")) === "admin" &&
           Effect.runSync(personHandle("github", "https://github.com/Octo-Cat", ["github"])).handle === "octo-cat" &&
           Effect.runSync(personHandle("google", " Ada@Example.COM ", ["google"])).handle === "ada@example.com" &&
           usernameFrom("Ada.Lovelace@example.com") === "ada-lovelace" &&
@@ -292,7 +294,7 @@ defineOracle<AccountHistory, AccountHistory, { steps: unknown[]; probeInUse: boo
             ],
           }).join(",") === "a@example.com";
         try {
-          roleValue("superuser");
+          Effect.runSync(roleValue("superuser"));
           pureHelpersOk = false;
         } catch (e) {
           pureHelpersOk = pureHelpersOk && e instanceof NotAllowed;
@@ -303,17 +305,19 @@ defineOracle<AccountHistory, AccountHistory, { steps: unknown[]; probeInUse: boo
         } catch (e) {
           pureHelpersOk = pureHelpersOk && e instanceof NotAllowed;
         }
-        const created = await dKeeps.identities.createAccount(
-          "grace",
-          {
-            provider: "google",
-            subject: "g-grace",
-            handle: "grace@example.com",
-            name: "Grace Hopper",
-            emails: [{ email: "grace@example.com", verified: true }],
-            groups: ["workspace:example.com"],
-          },
-          { role: "user" }
+        const created = await Effect.runPromise(
+          dKeeps.identities.createAccount(
+            "grace",
+            {
+              provider: "google",
+              subject: "g-grace",
+              handle: "grace@example.com",
+              name: "Grace Hopper",
+              emails: [{ email: "grace@example.com", verified: true }],
+              groups: ["workspace:example.com"],
+            },
+            { role: "user" }
+          )
         );
         const suggested = await dKeeps.identities.suggest({ handle: "grace@example.com", name: "Grace" });
         const byLogin = await dKeeps.identities.byLogin();
@@ -358,9 +362,9 @@ defineOracle<AccountHistory, AccountHistory, { steps: unknown[]; probeInUse: boo
         if (!bootUser || !bootUser.bootstrap || bootUser.role !== "admin" || bootUser.access !== false) pureHelpersOk = false;
         const signed = await dKeeps.users.signedIn("newbie", "New Bie", { create: true });
         if (!signed || signed.name !== "New Bie" || !(await dKeeps.users.allowed("newbie"))) pureHelpersOk = false;
-        const promoted = await dKeeps.users.setRole(boss, "newbie", "admin");
+        const promoted = await Effect.runPromise(dKeeps.users.setRole(boss, "newbie", "admin"));
         if (promoted.role !== "admin") pureHelpersOk = false;
-        await dKeeps.users.setRole(boss, "newbie", "user");
+        await Effect.runPromise(dKeeps.users.setRole(boss, "newbie", "user"));
         await sKeeps.run("UPDATE users SET avatar = 'https://avatars.githubusercontent.com/u/9' WHERE login = 'newbie'");
         await sKeeps.run("UPDATE users SET avatar = 'javascript:alert(1)' WHERE login = 'ada'");
         const avs = await dKeeps.users.avatars(["newbie", "ada", "*"]);
@@ -386,13 +390,15 @@ defineOracle<AccountHistory, AccountHistory, { steps: unknown[]; probeInUse: boo
         if ((await dKeeps.identities.emailsOf("grace")).join(",") !== "grace2@example.com") pureHelpersOk = false;
         let dupRefused = false;
         try {
-          await dKeeps.identities.link("newbie", {
-            provider: "google",
-            subject: "g-grace",
-            handle: "grace@example.com",
-            name: "Grace",
-            emails: [],
-          });
+          await Effect.runPromise(
+            dKeeps.identities.link("newbie", {
+              provider: "google",
+              subject: "g-grace",
+              handle: "grace@example.com",
+              name: "Grace",
+              emails: [],
+            })
+          );
         } catch (e) {
           dupRefused = e instanceof NotAllowed;
         }
@@ -536,25 +542,25 @@ defineOracle<ConfigHistory, ConfigHistory, { steps: unknown[]; versionsCount: nu
         });
         const root = { login: "root", admin: true };
         const proj = async (k: string) => {
-          const e = await dir.config.entry(k);
+          const e = await Effect.runPromise(dir.config.entry(k));
           return { value: e.value, source: e.source };
         };
 
         for (let i = 0; i < plan.ops.length; i++) {
           const op = plan.ops[i]!;
           if (op.t === "setSignIn") {
-            await dir.config.set(root, "sign_in", op.value);
+            await Effect.runPromise(dir.config.set(root, "sign_in", op.value));
             observe(`step:${i}`, { ok: true, signIn: await proj("sign_in"), pub: await proj("public_sharing") });
           } else if (op.t === "setPublicSharing") {
-            await dir.config.set(root, "public_sharing", op.value);
+            await Effect.runPromise(dir.config.set(root, "public_sharing", op.value));
             observe(`step:${i}`, { ok: true, pub: await proj("public_sharing") });
           } else if (op.t === "setHours") {
-            await dir.config.set(root, "delete_docs_after_hours", op.value);
+            await Effect.runPromise(dir.config.set(root, "delete_docs_after_hours", op.value));
             observe(`step:${i}`, { ok: true, hours: await proj("delete_docs_after_hours") });
           } else if (op.t === "setMaxMb") {
             let ok = true;
             try {
-              await dir.config.set(root, "max_file_mb", op.value);
+              await Effect.runPromise(dir.config.set(root, "max_file_mb", op.value));
             } catch (e) {
               if (!(e instanceof NotAllowed)) throw e;
               ok = false;
@@ -563,7 +569,7 @@ defineOracle<ConfigHistory, ConfigHistory, { steps: unknown[]; versionsCount: nu
           } else if (op.t === "reset") {
             let ok = true;
             try {
-              await dir.config.reset(root, op.key);
+              await Effect.runPromise(dir.config.reset(root, op.key));
             } catch (e) {
               if (!(e instanceof NotAllowed)) throw e;
               ok = false;
@@ -573,12 +579,12 @@ defineOracle<ConfigHistory, ConfigHistory, { steps: unknown[]; versionsCount: nu
         }
 
         // NaN limit and NaN before must not throw SQLite errors
-        const histNan = await dir.config.history(root, { limit: Number.NaN, before: Number.NaN });
+        const histNan = await Effect.runPromise(dir.config.history(root, { limit: Number.NaN, before: Number.NaN }));
         observe("versionsCount", histNan.total);
 
         // Exercise parsers, deployedSettings, parseDeployed, list, record, forget on fixed run
         if (plan.lockMaxMb && plan.ops.length >= 7) {
-          const all = await dir.config.list(root);
+          const all = await Effect.runPromise(dir.config.list(root));
           if (all.length !== Object.keys(SETTINGS).length) throw new Error("config.list missing settings");
           if (SETTINGS.delete_docs_after_hours.parse("never") !== null) throw new Error("never parse failed");
           if (SETTINGS.agent_daily_tokens.parse("off") !== null) throw new Error("agent_daily_tokens off parse failed");
@@ -625,7 +631,7 @@ defineOracle<ConfigHistory, ConfigHistory, { steps: unknown[]; versionsCount: nu
           if ((await standalone.get("max_file_mb")) !== 100) throw new Error("standalone ServerConfig default mismatch");
           standalone.forget();
           await standalone.record("root", [{ key: "user", from: null, to: null, user: { login: "ada", event: "added" } }]);
-          const histPage = await dir.config.history(root, { before: 2, limit: 1 });
+          const histPage = await Effect.runPromise(dir.config.history(root, { before: 2, limit: 1 }));
           if (histPage.versions.some((v) => v.n >= 2)) throw new Error("history(before) failed");
           const badCalls = [
             () => parseDeployed("not-json"),

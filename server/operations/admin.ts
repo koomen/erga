@@ -68,17 +68,19 @@ export const ADMIN_OPERATIONS = byContract([
     ...ADMIN_TOOL_SPECS.settings,
     run: legacy(async (args, { dir, who, platform }) => {
       if (args.changes === true) {
-        const { versions, total } = await dir.config.history(who, {
-          limit: pageLimit(args.limit, 20, 100),
-          ...(args.before != null ? { before: Number(args.before) } : {}),
-        });
+        const { versions, total } = await Effect.runPromise(
+          dir.config.history(who, {
+            limit: pageLimit(args.limit, 20, 100),
+            ...(args.before != null ? { before: Number(args.before) } : {}),
+          })
+        );
         return {
           total,
           changes: versions.map((v) => ({ n: v.n, at: iso(v.at), by: v.by, ...(v.via ? { via: v.via } : {}), changes: v.changes })),
         };
       }
       const [settings, keys, use] = await Promise.all([
-        dir.config.list(who),
+        Effect.runPromise(dir.config.list(who)),
         Effect.runPromise(dir.credentials.list(who)),
         pageLlmUsage(dir),
       ]);
@@ -141,7 +143,7 @@ export const ADMIN_OPERATIONS = byContract([
   {
     ...ADMIN_TOOL_SPECS.test_connection,
     run: legacy(async (_args, { dir, origin, platform }) => {
-      const entry = await dir.config.entry("agent_service_url", { fresh: true });
+      const entry = await Effect.runPromise(dir.config.entry("agent_service_url", { fresh: true }));
       const url = String(entry.value);
       if (!url) return { reachable: null, message: "No agent service address is set on /admin/agents." };
       // Settings are writable by agents. The server only contacts origins specified by the deploy.
@@ -183,10 +185,10 @@ export const ADMIN_OPERATIONS = byContract([
     beforeAsk: async (args, { dir, who }) => {
       const key = String(args.key);
       let value = args.value;
-      if (args.reset === true) value = (await dir.config.entry(key)).default;
+      if (args.reset === true) value = (await Effect.runPromise(dir.config.entry(key))).default;
       else if (value === undefined) throw new OperationError({ message: "Give a value or reset: true.", status: 400 });
       try {
-        value = dir.config.parse(key, value);
+        value = Effect.runSync(dir.config.parse(key, value));
       } catch (e) {
         if (!(e instanceof ConfigError) || typeof value !== "string") throw e;
         try {
@@ -195,7 +197,7 @@ export const ADMIN_OPERATIONS = byContract([
           throw e;
         }
         if (typeof value === "string") throw e;
-        value = dir.config.parse(key, value);
+        value = Effect.runSync(dir.config.parse(key, value));
       }
       if (key === "agent_daily_tokens" && typeof value === "number") {
         const used = await dir.activity.serverTokens(who.login);
@@ -218,24 +220,24 @@ export const ADMIN_OPERATIONS = byContract([
         if (key == "signed_out_links") gateReads(caller, value);
         // (As the setting reads it, so no spelling of a rule goes around its guards.)
         const rule = key == "sign_in" && typeof value == "string" ? value.trim().toLowerCase() : null;
-        if (!isSignInRule(rule)) return dir.config.set(who, key, value);
+        if (!isSignInRule(rule)) return Effect.runPromise(dir.config.set(who, key, value));
         await setSignIn(caller, args.proceed, rule);
-        return dir.config.entry(key);
+        return Effect.runPromise(dir.config.entry(key));
       };
       if (args.reset === true) {
         if (key == "sign_in") {
-          dir.ownsSignIn();
-          const def = (await dir.config.entry(key)).default as SignInRule;
+          Effect.runSync(dir.ownsSignIn());
+          const def = (await Effect.runPromise(dir.config.entry(key))).default as SignInRule;
           return entryOf(
             await keepsUsernames(
               caller,
               args.proceed,
               (f, rules) => groupNow(def, rules, f),
-              () => dir.config.reset(who, key)
+              () => Effect.runPromise(dir.config.reset(who, key))
             )
           );
         }
-        return entryOf(await dir.config.reset(who, key));
+        return entryOf(await Effect.runPromise(dir.config.reset(who, key)));
       }
       if (args.value === undefined)
         throw new OperationError({ message: "Give the value to set it to, or reset: true to put back its default.", status: 400 });
@@ -268,7 +270,7 @@ export const ADMIN_OPERATIONS = byContract([
   {
     ...ADMIN_TOOL_SPECS.sign_in,
     run: legacy(async (_args, caller) => {
-      const status = await authOf(caller).status(caller.who);
+      const status = await Effect.runPromise(authOf(caller).status(caller.who));
       if (status.mode == "gate")
         return {
           mode: "gate",
@@ -288,9 +290,9 @@ export const ADMIN_OPERATIONS = byContract([
     beforeAsk: async (args, caller) => {
       if (args.action !== "skip_test") return args;
       const { provider, version } = skipArgs(args);
-      const status = await authOf(caller).status(caller.who);
+      const status = await Effect.runPromise(authOf(caller).status(caller.who));
       if (status.mode !== "oauth") throw new OperationError({ message: "This server uses single sign-on.", status: 400 });
-      const pending = pendingForSkip(status.apps[provider], version);
+      const pending = Effect.runSync(pendingForSkip(status.apps[provider], version));
       return { ...args, clientId: pending.clientId };
     },
     asks: (args) => {
@@ -314,12 +316,13 @@ export const ADMIN_OPERATIONS = byContract([
           args.proceed,
           // (With a gate in front there is no provider to switch: setProvider refuses.)
           (f) => (f.ways.includes(SSO) ? f : { ...f, ways: OAUTH.filter((p) => (p == provider ? on : f.ways.includes(p))) }),
-          async () => ({ providersOn: await auth.setProvider(caller.who, provider, on) })
+          async () => ({ providersOn: await Effect.runPromise(auth.setProvider(caller.who, provider, on)) })
         );
       }
-      if (args.action === "skip_test") return { provider, ...(await auth.skipTest(caller.who, provider, skipArgs(args).version)) };
-      if (args.action == "discard") return { provider, ...(await auth.discard(caller.who, provider)) };
-      if (args.action == "clear") return { provider, ...(await auth.clear(caller.who, args.force === true, provider)) };
+      if (args.action === "skip_test")
+        return { provider, ...(await Effect.runPromise(auth.skipTest(caller.who, provider, skipArgs(args).version))) };
+      if (args.action == "discard") return { provider, ...(await Effect.runPromise(auth.discard(caller.who, provider))) };
+      if (args.action == "clear") return { provider, ...(await Effect.runPromise(auth.clear(caller.who, args.force === true, provider))) };
       throw new OperationError({ message: "action: on, off, clear, discard or skip_test.", status: 400 });
     }),
   },
@@ -329,7 +332,7 @@ export const ADMIN_OPERATIONS = byContract([
     ...ADMIN_TOOL_SPECS.people,
     run: legacy(async (_args, { dir, who }) => {
       const [users, people, ids, rules, suggestions, everyone, shareLinks] = await Promise.all([
-        dir.users.list(who),
+        Effect.runPromise(dir.users.list(who)),
         Effect.runPromise(dir.people.list(who)),
         dir.identities.byLogin(),
         Effect.runPromise(dir.rules.list(who)),
@@ -401,9 +404,9 @@ export const ADMIN_OPERATIONS = byContract([
       if (action == "add") {
         const provider = need(args, "provider", action);
         const handles = need<string | string[]>(args, "handle", action);
-        const role = roleValue(need(args, "role", action));
+        const role = Effect.runSync(roleValue(need(args, "role", action)));
         const add = async (handle: string) => {
-          const r = await dir.people.addUser(who, { provider, handle }, role);
+          const r = await Effect.runPromise(dir.people.addUser(who, { provider, handle }, role));
           return {
             ...(r.user ? { user: userOf(r.user) } : {}),
             ...(r.person ? { person: personOf(r.person) } : {}),
@@ -424,11 +427,14 @@ export const ADMIN_OPERATIONS = byContract([
       }
       if (action == "role") {
         const role = need(args, "role", action);
-        if (args.person != null) return personOf(await Effect.runPromise(dir.people.setRole(who, Number(args.person), roleValue(role))));
-        return userOf(await dir.users.setRole(who, String(need(args, "login", action)), roleValue(role)));
+        if (args.person != null)
+          return personOf(await Effect.runPromise(dir.people.setRole(who, Number(args.person), Effect.runSync(roleValue(role)))));
+        return userOf(
+          await Effect.runPromise(dir.users.setRole(who, String(need(args, "login", action)), Effect.runSync(roleValue(role))))
+        );
       }
       if (action == "remove") {
-        if (args.login != null) return userOf(await dir.users.unlist(who, String(args.login)));
+        if (args.login != null) return userOf(await Effect.runPromise(dir.users.unlist(who, String(args.login))));
         const person = Number(need(args, "person", action));
         await Effect.runPromise(dir.people.remove(who, person));
         return { removed: { person } };
@@ -460,7 +466,7 @@ export const ADMIN_OPERATIONS = byContract([
       const { dir, who } = caller;
       const action = args.action;
       if (action == "group") {
-        dir.ownsSignIn();
+        Effect.runSync(dir.ownsSignIn());
         // No value: no group.
         if (args.value == null || String(args.value).trim() == "")
           return keepsUsernames(
@@ -492,14 +498,14 @@ export const ADMIN_OPERATIONS = byContract([
       if (action == "public") {
         if (typeof args.on != "boolean") throw new OperationError({ message: "public needs on: true or false.", status: 400 });
         const before = await dir.sharing();
-        await dir.setPublicSharing(who, args.on);
+        await Effect.runPromise(dir.setPublicSharing(who, args.on));
         return { ...(await everyoneOf(dir)), before };
       }
       if (action == "signed_out") {
         if (typeof args.on != "boolean") throw new OperationError({ message: "signed_out needs on: true or false.", status: 400 });
         gateReads(caller, args.on);
         const before = await dir.signedOutLinks();
-        await dir.config.set(who, "signed_out_links", args.on);
+        await Effect.runPromise(dir.config.set(who, "signed_out_links", args.on));
         return { ...(await everyoneOf(dir)), before };
       }
       throw new OperationError({ message: "action: sign_in, group, public or signed_out.", status: 400 });
@@ -550,7 +556,7 @@ const setSignIn = (caller: Caller, proceed: unknown, rule: SignInRule) =>
     caller,
     proceed,
     (f, rules) => groupNow(rule, rules, f),
-    () => caller.dir.setSignIn(caller.who, rule)
+    () => Effect.runPromise(caller.dir.setSignIn(caller.who, rule))
   );
 
 function entryOf(e: ConfigEntry) {
@@ -637,12 +643,16 @@ async function keepsUsernames<T>(
 ): Promise<T> {
   const { dir, who, platform } = caller;
   if (!platform) return change();
-  const [entry, now, rules] = await Promise.all([dir.config.entry("usernames"), usernameFacts(platform), dir.rules.all()]);
+  const [entry, now, rules] = await Promise.all([
+    Effect.runPromise(dir.config.entry("usernames")),
+    usernameFacts(platform),
+    dir.rules.all(),
+  ]);
   const rule = entry.value as UsernameRule;
   const ends = rule != "choose" && !entry.locked && !whyNot(rule, now) && whyNot(rule, after(now, rules)) ? RULE_ENDS[rule] : null;
   if (ends && proceed !== true) throw new OperationError({ message: ends, status: 428 });
   const done = await change();
-  if (ends) await dir.config.set(who, "usernames", "choose");
+  if (ends) await Effect.runPromise(dir.config.set(who, "usernames", "choose"));
   return done;
 }
 

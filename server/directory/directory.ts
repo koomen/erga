@@ -6,7 +6,7 @@
 // Hosts cache permissions (`decide`); D1 stays the truth and pushes every change (`permissionsChanged`).
 
 import * as Effect from "effect/Effect";
-import { ServerConfig, type SignInRule } from "./settings.ts";
+import { type ConfigError, ServerConfig, type SignInRule } from "./settings.ts";
 import { AccessRules, SIGN_IN_KEY, type Facts } from "./access.ts";
 import { type AccountLookup, People, type Person } from "./people.ts";
 import { type Actor, NotAllowed, NotFound, type User, Users } from "./users.ts";
@@ -647,20 +647,24 @@ export class Directory {
   }
 
   /** Refuses with single sign-on: the provider decides who is in, so the server's own rule and its group don't change. */
-  ownsSignIn(): void {
-    if (this.sso) throw new NotAllowed({ message: "With single sign-on, the organization's sign-in decides who is in." });
+  ownsSignIn(): Effect.Effect<void, NotAllowed> {
+    return this.sso
+      ? Effect.fail(new NotAllowed({ message: "With single sign-on, the organization's sign-in decides who is in." }))
+      : Effect.void;
   }
 
   /** Sets who can sign in (OAuth servers only: ownsSignIn). */
-  async setSignIn(by: Actor, rule: SignInRule): Promise<SignInRule> {
-    await Effect.runPromise(this.users.mustAdmin(by));
-    this.ownsSignIn();
-    return (await this.config.set(by, "sign_in", rule)).value as SignInRule;
+  setSignIn(by: Actor, rule: SignInRule): Effect.Effect<SignInRule, NotAllowed | ConfigError> {
+    return Effect.gen({ self: this }, function* () {
+      yield* this.users.mustAdmin(by);
+      yield* this.ownsSignIn();
+      return (yield* this.config.set(by, "sign_in", rule)).value as SignInRule;
+    });
   }
 
   /** Turns public sharing on or off. */
-  async setPublicSharing(by: Actor, on: boolean): Promise<boolean> {
-    return (await this.config.set(by, "public_sharing", on)).value as boolean;
+  setPublicSharing(by: Actor, on: boolean): Effect.Effect<boolean, NotAllowed | ConfigError> {
+    return Effect.map(this.config.set(by, "public_sharing", on), (e) => e.value as boolean);
   }
 
   /**
@@ -704,12 +708,11 @@ export class Directory {
 
   /** Why a share with `typed` (a username or an email) would be refused (sharee.ts), or null: it wouldn't. */
   async whyNoShare(typed: string): Promise<string | null> {
-    return sharee(this, typed, true).then(
-      () => null,
-      (e) => {
-        if (e instanceof NotAllowed) return e.message;
-        throw e;
-      }
+    return Effect.runPromise(
+      sharee(this, typed, true).pipe(
+        Effect.as(null),
+        Effect.catchTag("NotAllowed", (e) => Effect.succeed(e.message))
+      )
     );
   }
 
@@ -778,10 +781,13 @@ export class Directory {
   }
 
   /** Whether a document's editors may share it: its owner's switch. The open pages hear, as of a share. */
-  async setEditorsShare(who: Who, doc: { id: string; owner: string }, on: boolean): Promise<void> {
-    if ((await this.access(who, doc)) != "owner") throw new NotAllowed({ message: "Only the owner can change this." });
-    await this.sql.run("UPDATE documents SET editors_share = ?2 WHERE id = ?1", doc.id, on ? 1 : 0);
-    await this.tell(doc.id, await this.permissions(doc.id));
+  setEditorsShare(who: Who, doc: { id: string; owner: string }, on: boolean): Effect.Effect<void, NotAllowed> {
+    return Effect.gen({ self: this }, function* () {
+      if ((yield* Effect.promise(() => this.access(who, doc))) != "owner")
+        return yield* new NotAllowed({ message: "Only the owner can change this." });
+      yield* Effect.promise(() => this.sql.run("UPDATE documents SET editors_share = ?2 WHERE id = ?1", doc.id, on ? 1 : 0));
+      yield* Effect.promise(async () => this.tell(doc.id, await this.permissions(doc.id)));
+    });
   }
 
   /**
@@ -791,39 +797,54 @@ export class Directory {
    * share by link is refused while users may not share so (sharing); one made before stays, and counts for nothing
    * until they may again. `add`: an admin lets them sign in first. Returns everyone's permissions now.
    */
-  async share(who: Who, id: string, typed: string, role: Grant | null, o: { add?: boolean; reset?: boolean } = {}): Promise<Permission[]> {
-    const doc = await this.get(id);
-    if (!doc) throw new NotFound({ message: "There's no such document." });
-    const no = await unshared(this, who, doc);
-    if (no) throw new NotAllowed({ message: no });
-    if (role != null && !GRANTS.includes(role)) throw new NotAllowed({ message: `"${role}" isn't a role: editor, commenter or viewer.` });
-    // A person: by username or email, only one who may sign in (sharee.ts). A share made before stays: sign-in checks them anyway.
-    const login = await sharee(this, typed, role != null, who, !!o.add);
-    if (login == doc.owner) throw new NotAllowed({ message: "The owner's own permission can't be changed." });
-    // (Read fresh: another isolate may have changed it.)
-    if (login == LINK && role != null && !(await this.sharing({ fresh: true }))) throw new NotAllowed({ message: NO_LINK_SHARING });
-    if (login == ANYONE && role != null && !(await this.org({ fresh: true }))) throw new NotAllowed({ message: NO_ORGANIZATION });
-    // The link itself: there with its role, new with `reset`, gone with it.
-    if (login == LINK && role != null) await Effect.runPromise(this.links.make(id, !!o.reset));
-    if (role == null)
-      await this.sql.batch([["DELETE FROM permissions WHERE doc_id = ?1 AND login = ?2", id, login], ...this.links.gone(id, login)]);
-    else
-      await this.sql.run(
-        `INSERT INTO permissions (doc_id, login, role, granted, granted_by, granted_via) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+  share(
+    who: Who,
+    id: string,
+    typed: string,
+    role: Grant | null,
+    o: { add?: boolean; reset?: boolean } = {}
+  ): Effect.Effect<Permission[], NotAllowed | NotFound> {
+    return Effect.gen({ self: this }, function* () {
+      const doc = yield* Effect.promise(() => this.get(id));
+      if (!doc) return yield* new NotFound({ message: "There's no such document." });
+      const no = yield* Effect.promise(() => unshared(this, who, doc));
+      if (no) return yield* new NotAllowed({ message: no });
+      if (role != null && !GRANTS.includes(role))
+        return yield* new NotAllowed({ message: `"${role}" isn't a role: editor, commenter or viewer.` });
+      // A person: by username or email, only one who may sign in (sharee.ts). A share made before stays: sign-in checks them anyway.
+      const login = yield* sharee(this, typed, role != null, who, !!o.add);
+      if (login == doc.owner) return yield* new NotAllowed({ message: "The owner's own permission can't be changed." });
+      // (Read fresh: another isolate may have changed it.)
+      if (login == LINK && role != null && !(yield* Effect.promise(() => this.sharing({ fresh: true }))))
+        return yield* new NotAllowed({ message: NO_LINK_SHARING });
+      if (login == ANYONE && role != null && !(yield* Effect.promise(() => this.org({ fresh: true }))))
+        return yield* new NotAllowed({ message: NO_ORGANIZATION });
+      // The link itself: there with its role, new with `reset`, gone with it.
+      if (login == LINK && role != null) yield* this.links.make(id, !!o.reset);
+      if (role == null)
+        yield* Effect.promise(() =>
+          this.sql.batch([["DELETE FROM permissions WHERE doc_id = ?1 AND login = ?2", id, login], ...this.links.gone(id, login)])
+        );
+      else
+        yield* Effect.promise(() =>
+          this.sql.run(
+            `INSERT INTO permissions (doc_id, login, role, granted, granted_by, granted_via) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
        ON CONFLICT (doc_id, login) DO UPDATE SET role = ?3, granted = ?4, granted_by = ?5, granted_via = ?6`,
-        id,
-        login,
-        role,
-        Date.now(),
-        who.login.toLowerCase(),
-        who.via ?? null
-      );
-    // The person's request for access, if they asked: answered (requests.ts).
-    await this.requests.answered(id, login, role != null);
-    const now = await this.permissions(id);
-    await this.tell(id, now);
-    await this.docChanged(id, [login]);
-    return now;
+            id,
+            login,
+            role,
+            Date.now(),
+            who.login.toLowerCase(),
+            who.via ?? null
+          )
+        );
+      // The person's request for access, if they asked: answered (requests.ts).
+      yield* Effect.promise(() => this.requests.answered(id, login, role != null));
+      const now = yield* Effect.promise(() => this.permissions(id));
+      yield* Effect.promise(() => this.tell(id, now));
+      yield* Effect.promise(() => this.docChanged(id, [login]));
+      return now;
+    });
   }
 
   /**

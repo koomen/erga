@@ -82,7 +82,7 @@ test("write takes bytes: a file kept whole (or text, if they're text), within th
   expect((await tool("write", { path: "x.bin" })).error).toContain("one of them");
   expect((await tool("write", { path: "x.bin", content_base64: "not base64!" })).error).toContain("isn't base64");
   // The limits an upload has.
-  await dir.config.set({ login: "ada", admin: true }, "max_file_mb", 1);
+  await Effect.runPromise(dir.config.set({ login: "ada", admin: true }, "max_file_mb", 1));
   expect((await tool("write", { path: "big.bin", content_base64: Buffer.from(bytesOf(1_200_000)).toString("base64") })).error).toContain(
     "max_file_mb"
   );

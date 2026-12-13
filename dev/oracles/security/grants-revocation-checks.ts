@@ -1,6 +1,7 @@
 // Protocol & boundary verification helpers for `security.grants.revocation`.
 // Pure helper module (no defineOracle), imported only by `dev/oracles/security/grants-revocation.ts`.
 
+import * as Effect from "effect/Effect";
 import { PersonAgents } from "../../../agents/person/sessions.ts";
 import type { BridgeSocketEntry, PanelSocketEntry } from "../../../agents/person/sockets.ts";
 import { PING, PONG } from "../../../contracts/room/socket.ts";
@@ -58,25 +59,31 @@ export async function checkGrantsAdmitAndUsers(scope: "document" | "documents" |
     const bobMaker: Maker = { login: "bob", provider: bob.provider, subject: bob.sub };
 
     // 1. maxDays(), check(), make() scope/expiry/Rule-1/label/publish boundaries.
-    await h.dir.config.set(root, "sign_in_days", 5);
+    await Effect.runPromise(h.dir.config.set(root, "sign_in_days", 5));
     const maxD = await h.grants.maxDays();
-    const capped = await h.grants.check(bobMaker, { scope: "documents", expires: now + 90 * 86_400_000 }, now);
-    const shortExp = await h.grants.check(bobMaker, { scope: "documents", expires: now + 60_000 }, now);
-    const badScope = await throwsOf(() => h.grants.check(bobMaker, { scope: "bogus" as never }, now), ScopeError);
-    const pastExp = await throwsOf(() => h.grants.check(bobMaker, { scope: "documents", expires: now - 1 }, now), ScopeError);
-    const eqExp = await throwsOf(() => h.grants.check(bobMaker, { scope: "documents", expires: now }, now), ScopeError);
-    const nonAdminAdm = await throwsOf(() => h.grants.check(bobMaker, { scope: "admin" }, now), ScopeError);
-    const noDocId = await throwsOf(() => h.grants.check(bobMaker, { scope: "document" }, now), ScopeError);
-    const unownedDoc = await throwsOf(() => h.grants.check(bobMaker, { scope: "document", docId: "docada01" }, now), ScopeError);
+    const capped = await Effect.runPromise(h.grants.check(bobMaker, { scope: "documents", expires: now + 90 * 86_400_000 }, now));
+    const shortExp = await Effect.runPromise(h.grants.check(bobMaker, { scope: "documents", expires: now + 60_000 }, now));
+    const badScope = await throwsOf(() => Effect.runPromise(h.grants.check(bobMaker, { scope: "bogus" as never }, now)), ScopeError);
+    const pastExp = await throwsOf(
+      () => Effect.runPromise(h.grants.check(bobMaker, { scope: "documents", expires: now - 1 }, now)),
+      ScopeError
+    );
+    const eqExp = await throwsOf(() => Effect.runPromise(h.grants.check(bobMaker, { scope: "documents", expires: now }, now)), ScopeError);
+    const nonAdminAdm = await throwsOf(() => Effect.runPromise(h.grants.check(bobMaker, { scope: "admin" }, now)), ScopeError);
+    const noDocId = await throwsOf(() => Effect.runPromise(h.grants.check(bobMaker, { scope: "document" }, now)), ScopeError);
+    const unownedDoc = await throwsOf(
+      () => Effect.runPromise(h.grants.check(bobMaker, { scope: "document", docId: "docada01" }, now)),
+      ScopeError
+    );
     const agentMake = await throwsOf(
-      () => h.grants.make({ ...adaMaker, via: "a shared agent (Bot)" }, "Bad", { scope: "documents" }),
+      () => Effect.runPromise(h.grants.make({ ...adaMaker, via: "a shared agent (Bot)" }, "Bad", { scope: "documents" })),
       ScopeError
     );
 
     published.length = 0;
-    const gBlank = await h.grants.make(bobMaker, null, { scope: "documents" });
-    const gDoc = await h.grants.make(bobMaker, "  My   Doc  ", { scope: "document", docId: "docbob01" });
-    const gAdm = await h.grants.make(adaMaker, "Ada Admin", { scope: "admin" });
+    const gBlank = await Effect.runPromise(h.grants.make(bobMaker, null, { scope: "documents" }));
+    const gDoc = await Effect.runPromise(h.grants.make(bobMaker, "  My   Doc  ", { scope: "document", docId: "docbob01" }));
+    const gAdm = await Effect.runPromise(h.grants.make(adaMaker, "Ada Admin", { scope: "admin" }));
     check(
       failures,
       maxD === 5 &&
@@ -119,13 +126,13 @@ export async function checkGrantsAdmitAndUsers(scope: "document" | "documents" |
     );
 
     // Code-exchange replay revokes grant immediately with CODE_USED_TWICE (both mismatched x and missing x after x set).
-    const gCode = await h.grants.make(bobMaker, "OAuth CLI", { scope: "documents" });
+    const gCode = await Effect.runPromise(h.grants.make(bobMaker, "OAuth CLI", { scope: "documents" }));
     const ex1a = await h.grants.good({ p: bob.provider, sub: bob.sub, g: gCode.id, x: "ex1" }, now);
     const ex1b = await h.grants.good({ p: bob.provider, sub: bob.sub, g: gCode.id, x: "ex1" }, now);
     revokedEvents.length = 0;
     const exReplay = await h.grants.good({ p: bob.provider, sub: bob.sub, g: gCode.id, x: "ex2" }, now);
     const exAfterReplay = await h.grants.good({ p: bob.provider, sub: bob.sub, g: gCode.id, x: "ex1" }, now);
-    const gCodeNull = await h.grants.make(bobMaker, "OAuth NullX", { scope: "documents" });
+    const gCodeNull = await Effect.runPromise(h.grants.make(bobMaker, "OAuth NullX", { scope: "documents" }));
     const exNullSet = await h.grants.good({ p: bob.provider, sub: bob.sub, g: gCodeNull.id, x: "exA" }, now);
     const exMissingX = await h.grants.good({ p: bob.provider, sub: bob.sub, g: gCodeNull.id }, now);
     const replayLog = await h.sql.all<{ via: string | null }>("SELECT via FROM server_config_versions WHERE via = ?1", CODE_USED_TWICE);
@@ -163,17 +170,20 @@ export async function checkGrantsAdmitAndUsers(scope: "document" | "documents" |
     // 3. list(), setScope(), revoke(), forAccessClient(), and OAuth handoffs.
     const listed1 = await h.grants.list("bob", 1, 0, now);
     const listedAll = await h.grants.list("bob", 10, 0, now);
-    const scopeViaErr = await throwsOf(() => h.grants.setScope({ ...adaMaker, via: "agent" }, gAdm.id, "documents", now), ScopeError);
-    const scopeBadErr = await throwsOf(() => h.grants.setScope(adaMaker, gAdm.id, "bogus" as never, now), ScopeError);
-    const scopeNonAdm = await throwsOf(() => h.grants.setScope(bobMaker, gBlank.id, "admin", now), ScopeError);
-    const scopeWidenDoc = await throwsOf(() => h.grants.setScope(bobMaker, gDoc.id, "documents", now), ScopeError);
-    const scopeMiss = await h.grants.setScope(adaMaker, "nope", "documents", now);
+    const scopeViaErr = await throwsOf(
+      () => Effect.runPromise(h.grants.setScope({ ...adaMaker, via: "agent" }, gAdm.id, "documents", now)),
+      ScopeError
+    );
+    const scopeBadErr = await throwsOf(() => Effect.runPromise(h.grants.setScope(adaMaker, gAdm.id, "bogus" as never, now)), ScopeError);
+    const scopeNonAdm = await throwsOf(() => Effect.runPromise(h.grants.setScope(bobMaker, gBlank.id, "admin", now)), ScopeError);
+    const scopeWidenDoc = await throwsOf(() => Effect.runPromise(h.grants.setScope(bobMaker, gDoc.id, "documents", now)), ScopeError);
+    const scopeMiss = await Effect.runPromise(h.grants.setScope(adaMaker, "nope", "documents", now));
     const logBeforeSame = (await h.sql.all("SELECT rowid FROM server_config_versions")).length;
-    const scopeSame = await h.grants.setScope(adaMaker, gAdm.id, "admin", now);
+    const scopeSame = await Effect.runPromise(h.grants.setScope(adaMaker, gAdm.id, "admin", now));
     const logAfterSame = (await h.sql.all("SELECT rowid FROM server_config_versions")).length;
-    const scopeDown = await h.grants.setScope(adaMaker, gAdm.id, "documents", now);
+    const scopeDown = await Effect.runPromise(h.grants.setScope(adaMaker, gAdm.id, "documents", now));
     const goodDown = await h.grants.good({ p: ada.provider, sub: ada.sub, g: gAdm.id }, now);
-    const scopeUp = await h.grants.setScope(adaMaker, gAdm.id, "admin", now);
+    const scopeUp = await Effect.runPromise(h.grants.setScope(adaMaker, gAdm.id, "admin", now));
     const goodUp = await h.grants.good({ p: ada.provider, sub: ada.sub, g: gAdm.id }, now);
 
     const revWrongUser = await h.grants.revoke("ada", gBlank.id, null, now);
@@ -292,19 +302,21 @@ export async function checkGrantsAdmitAndUsers(scope: "document" | "documents" |
       accessAgentLabel(uaReq("openai-node"), "c1") === "ChatGPT" &&
       accessAgentLabel(uaReq("curl/8"), "abc123456789") === "Access agent (abc12345)" &&
       accessAgentLabel(uaReq(), "!!!") === "Access agent";
-    await h.dir.identities.link("ada", {
-      provider: "access",
-      subject: "acc-ada",
-      handle: "ada@example.com",
-      name: "Ada",
-      emails: [{ email: "ada@example.com", verified: true }],
-      groups: [],
-    });
+    await Effect.runPromise(
+      h.dir.identities.link("ada", {
+        provider: "access",
+        subject: "acc-ada",
+        handle: "ada@example.com",
+        name: "Ada",
+        emails: [{ email: "ada@example.com", verified: true }],
+        groups: [],
+      })
+    );
     const accAgentSess = await sessionOf(
       h.platform,
       mcp({ kind: "agent", p: "access", sub: "acc-ada", g: "", c: "acc-client-9" }, { "user-agent": "claude-code/1.0" })
     );
-    await h.grants.setScope(adaMaker, accAgentSess!.agent!.id, "admin", now);
+    await Effect.runPromise(h.grants.setScope(adaMaker, accAgentSess!.agent!.id, "admin", now));
     const accAdminSess = await sessionOf(h.platform, mcp({ kind: "agent", p: "access", sub: "acc-ada", g: "", c: "acc-client-9" }));
     await h.grants.revoke("ada", accAgentSess!.agent!.id, null, now);
     const accRevokedSess = await sessionOf(h.platform, mcp({ kind: "agent", p: "access", sub: "acc-ada", g: "", c: "acc-client-9" }));
@@ -447,14 +459,14 @@ export async function checkGrantsAdmitAndUsers(scope: "document" | "documents" |
     const actsNoFlag = await h.dir.users.actsAsAdmin({ login: "ada", admin: false });
     const actsUser = await h.dir.users.actsAsAdmin({ login: "bob", admin: true });
     const actsAda = await h.dir.users.actsAsAdmin({ login: "ada", admin: true });
-    const badLogin = await throwsOf(() => h.dir.users.add(root, "BAD_LOGIN!"), NotAllowed);
-    const demoteBoot = await throwsOf(() => h.dir.users.add(root, "root", { role: "user" }), NotAllowed);
-    const noAccessUser = await h.dir.users.add({ ...root, via: "admin-cli" }, "carol", { role: "user", access: false });
+    const badLogin = await throwsOf(() => Effect.runPromise(h.dir.users.add(root, "BAD_LOGIN!")), NotAllowed);
+    const demoteBoot = await throwsOf(() => Effect.runPromise(h.dir.users.add(root, "root", { role: "user" })), NotAllowed);
+    const noAccessUser = await Effect.runPromise(h.dir.users.add({ ...root, via: "admin-cli" }, "carol", { role: "user", access: false }));
     const carolDeniedSignedIn = await h.dir.users.signedIn("carol", "Carol", { create: false });
     const carolDeniedAllowed = await h.dir.users.allowed("carol");
     await h.sql.run("UPDATE users SET access = 1 WHERE login = 'carol'");
     const carolAllowedAfterSql = await h.dir.users.allowed("carol");
-    await h.dir.users.add(root, "carol", { role: "admin" });
+    await Effect.runPromise(h.dir.users.add(root, "carol", { role: "admin" }));
     const userLogRows = await h.sql.all<{ changes: string; via: string | null }>(
       "SELECT changes, via FROM server_config_versions WHERE changes LIKE '%carol%' ORDER BY rowid ASC"
     );
@@ -643,9 +655,9 @@ export async function checkSocketEvictionBoundaries(failures: string[]): Promise
     await h.seedDoc("bob", "docgr001", "notes");
     const bobMaker: Maker = { login: "bob", provider: bob.provider, subject: bob.sub };
     const adaMaker: Maker = { login: "ada", provider: ada.provider, subject: ada.sub };
-    const g1 = await h.grants.make(bobMaker, "B1", { scope: "document", docId: "docgr001" });
-    const g2 = await h.grants.make(bobMaker, "B2", { scope: "documents" });
-    const gAda = await h.grants.make(adaMaker, "AdaB", { scope: "documents" });
+    const g1 = await Effect.runPromise(h.grants.make(bobMaker, "B1", { scope: "document", docId: "docgr001" }));
+    const g2 = await Effect.runPromise(h.grants.make(bobMaker, "B2", { scope: "documents" }));
+    const gAda = await Effect.runPromise(h.grants.make(adaMaker, "AdaB", { scope: "documents" }));
 
     let liveCalls = 0;
     let holdLive: (() => void) | null = null;
@@ -851,7 +863,7 @@ export async function checkSocketEvictionBoundaries(failures: string[]): Promise
     let unwiredCode: number | null = null;
     let unwiredReason: string | null = null;
     const unwired = new PersonAgents({ sql: objectSql(), platform: h.platform });
-    const g3 = await h.grants.make(bobMaker, "B3", { scope: "documents" });
+    const g3 = await Effect.runPromise(h.grants.make(bobMaker, "B3", { scope: "documents" }));
     const c3 = unwired.joinBridge(
       { login: "bob", grantId: g3.id, label: g3.label, onlyDoc: null, origin: `https://${APP_HOST}` },
       () => {},
@@ -865,7 +877,7 @@ export async function checkSocketEvictionBoundaries(failures: string[]): Promise
     await c3.message(PING);
 
     let noAccCode: number | null = null;
-    const g4 = await h.grants.make(bobMaker, "B4", { scope: "documents" });
+    const g4 = await Effect.runPromise(h.grants.make(bobMaker, "B4", { scope: "documents" }));
     const c4 = unwired.joinBridge(
       { login: "bob", grantId: g4.id, label: g4.label, onlyDoc: null, origin: `https://${APP_HOST}` },
       () => {},
@@ -874,7 +886,7 @@ export async function checkSocketEvictionBoundaries(failures: string[]): Promise
       }
     );
     await c4.message(JSON.stringify({ type: "hello", id: "b4", agent: "claude", label: "B4" }));
-    await h.dir.users.add({ login: "root", admin: true }, "bob", { access: false });
+    await Effect.runPromise(h.dir.users.add({ login: "root", admin: true }, "bob", { access: false }));
     await c4.message(PING);
 
     // No-auth platform fast path handles hello without grants/users.

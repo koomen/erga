@@ -233,13 +233,13 @@ export async function runShareLinkChecks(): Promise<void> {
     const none = await as(ada, "share_document", { document: "plan", login: "/s", role: "editor", reset_link: true });
     assert(none.status == 409 && none.error!.startsWith("This document has no share link to reset"), "no link, no reset");
     assert((await links()) == 0 && (await s.dir.role(doc.id, "/s")) == null, "and none is made");
-    await s.dir.setPublicSharing({ login: "tester", admin: true }, false);
+    await Effect.runPromise(s.dir.setPublicSharing({ login: "tester", admin: true }, false));
     const [byLink, byStar] = await Promise.all(
       ["/s", "*"].map((login) => as(ada, "share_document", { document: "plan", login, role: "viewer" }))
     );
     assert(byLink.status == 403 && byLink.error!.startsWith("Link sharing is off on this server"), `refused while off: ${byLink.error}`);
     assert(byStar.status == 200 && (await s.dir.role(doc.id, "*")) == "viewer" && (await links()) == 0, "everyone: made, and no link");
-    await s.dir.share({ login: "ada" }, doc.id, "*", null);
+    await Effect.runPromise(s.dir.share({ login: "ada" }, doc.id, "*", null));
 
     // 7. An agent asks its person before it shares by the link, and not before it turns the link off.
     const asks = (args: Record<string, unknown>) => op("share_document").asks!({ document: "/ada/plan", ...args });
@@ -256,7 +256,7 @@ export async function runShareLinkChecks(): Promise<void> {
       );
     assert(asks({ login: "cy", role: "viewer", reset_link: true }) === null, "reset_link with a person asks nothing");
     // In every spelling that the share reads as the link or as everyone: each one makes the share, so each one asks.
-    await s.dir.setPublicSharing({ login: "tester", admin: true }, true);
+    await Effect.runPromise(s.dir.setPublicSharing({ login: "tester", admin: true }, true));
     for (const [login, read] of [
       [" /s", "/s"],
       ["/s ", "/s"],
@@ -273,7 +273,7 @@ export async function runShareLinkChecks(): Promise<void> {
         `"${login}" asks first`
       );
       assert(asks({ login, role: "none" }) === null, `"${login}" off asks nothing`);
-      await s.dir.share({ login: "ada" }, doc.id, read, null);
+      await Effect.runPromise(s.dir.share({ login: "ada" }, doc.id, read, null));
     }
     // Where the login is the link or everyone, the question names that, also with add_user (which lets no "*" sign in).
     for (const add_user of [true, false]) {
@@ -303,8 +303,8 @@ export async function runShareLinkChecks(): Promise<void> {
     await share({ login: "/s", role: "editor" });
     await share({ login: "*", role: "editor" });
     same(await roles(), ["editor", "editor", 1], "the list's two shares");
-    await s.dir.share({ login: "ada" }, doc.id, "/s", null);
-    await s.dir.share({ login: "ada" }, doc.id, "*", null);
+    await Effect.runPromise(s.dir.share({ login: "ada" }, doc.id, "/s", null));
+    await Effect.runPromise(s.dir.share({ login: "ada" }, doc.id, "*", null));
     for (const [login, what] of [
       ["/s", "the share link"],
       [" /S", "the share link"],
@@ -340,7 +340,7 @@ export async function runShareLinkChecks(): Promise<void> {
     // A link's permission that a failed write left with no link: there is nothing to reset, and a reset makes none.
     // (Another document's link is not this one's.)
     await s.dir.add({ id: "doclnk22", owner: "ada", title: "Other", slug: "other", created: 1000 });
-    await s.dir.share({ login: "ada" }, "doclnk22", "/s", "viewer");
+    await Effect.runPromise(s.dir.share({ login: "ada" }, "doclnk22", "/s", "viewer"));
     await s.sql.run("DELETE FROM share_links WHERE doc_id = ?1", doc.id);
     const orphan = await share({ login: "/s", reset_link: true });
     assert(orphan.status == 409 && orphan.error!.startsWith("This document has no share link to reset"), "no link, no reset");
@@ -458,8 +458,8 @@ export async function runShareLinkChecks(): Promise<void> {
         .organization,
     ];
     const rule = (r: string) => runOperation(op("set_access"), { action: "sign_in", rule: r, proceed: true }, admin);
-    await s.dir.share({ login: "ada" }, doc.id, "/s", null);
-    await s.dir.share({ login: "ada" }, doc.id, "cy", null);
+    await Effect.runPromise(s.dir.share({ login: "ada" }, doc.id, "/s", null));
+    await Effect.runPromise(s.dir.share({ login: "ada" }, doc.id, "cy", null));
     assert((await page(cy)) == 403 && (await out()) == 302, "before: not cy's, and nobody's signed out");
     const all = await share({ login: "*", role: "editor" });
     assert(all.status == 200 && !("link" in all.result), `shared with everyone: ${all.status} ${all.error}`);
@@ -473,9 +473,9 @@ export async function runShareLinkChecks(): Promise<void> {
     );
     same(await org(), [{ name: null }, { name: null }], "the listed people: everyone on this server");
     // Link sharing off: the share stays and counts (it is no link).
-    await s.dir.setPublicSharing({ login: "tester", admin: true }, false);
+    await Effect.runPromise(s.dir.setPublicSharing({ login: "tester", admin: true }, false));
     assert((await page(cy)) == 200 && (await s.dir.role(doc.id, "*")) == "editor", "link sharing off changes nothing of it");
-    await s.dir.setPublicSharing({ login: "tester", admin: true }, true);
+    await Effect.runPromise(s.dir.setPublicSharing({ login: "tester", admin: true }, true));
     // Anyone may sign in: the share counts nothing, is not deleted, and none is made; the answers say there is none.
     await rule("anyone");
     assert((await page(cy)) == 403 && (await s.dir.role(doc.id, "*")) == "editor", "anyone signs in: it counts nothing, and stays");
@@ -500,12 +500,12 @@ export async function runShareLinkChecks(): Promise<void> {
       (e: Error) => e.message
     );
     assert(long?.includes("60 characters"), `a name of 61 characters: ${long}`);
-    const notText = await s.dir.config.set(admin.who, "organization_name", 5).then(
+    const notText = await Effect.runPromise(s.dir.config.set(admin.who, "organization_name", 5)).then(
       () => null,
       (e: Error) => e.message
     );
     assert(notText?.includes("must be a string"), `a name that is no text: ${notText}`);
-    assert((await s.dir.config.set(admin.who, "organization_name", null)).value === "", "null is no name");
+    assert((await Effect.runPromise(s.dir.config.set(admin.who, "organization_name", null))).value === "", "null is no name");
     await runOperation(op("set_setting"), { key: "organization_name", value: "Example Org" }, admin);
     // (Asked as the operation: under a group ada, no member of it, has no session to ask with.)
     const odd = await runOperation(
@@ -523,7 +523,7 @@ export async function runShareLinkChecks(): Promise<void> {
     await rule("people");
     same(await org(), [{ name: null }, { name: null }], "the listed people: everyone on this server, whatever the name");
     // (cy came in while the server let everyone in, as a new local server does; now cy is one of the listed people.)
-    await s.dir.users.setRole({ login: "tester", admin: true }, "cy", "user");
+    await Effect.runPromise(s.dir.users.setRole({ login: "tester", admin: true }, "cy", "user"));
     const counts = await page(await signIn(s, "cy"));
     assert(counts == 200, `and the share counts again: ${counts}`);
     await rule("group");
@@ -533,7 +533,7 @@ export async function runShareLinkChecks(): Promise<void> {
     await runOperation(op("set_access"), { action: "group", proceed: true }, admin);
     same(await org(), [{ name: null }, { name: null }], "no group yet: everyone on this server");
     // (What an agent reads of the two settings says so.)
-    const says = async (key: string) => (await s.dir.config.entry(key)).values ?? "";
+    const says = async (key: string) => (await Effect.runPromise(s.dir.config.entry(key))).values ?? "";
     assert(
       (await says("public_sharing")).includes("A share with everyone on this server is no link: it stays.") &&
         (await says("organization_name")).includes('says "Everyone in <name>"'),
@@ -557,7 +557,7 @@ export async function runShareLinkChecks(): Promise<void> {
     await runOperation(op("set_setting"), { key: "public_sharing", value: false }, admin);
     for (const dir of behind) assert((await dir.org()) && (await dir.sharing()), "its memory is behind");
     const shares = (dir: Directory, login: string) =>
-      dir.share({ login: "ada" }, doc.id, login, "viewer").then(
+      Effect.runPromise(dir.share({ login: "ada" }, doc.id, login, "viewer")).then(
         () => "made",
         (e: Error) => e.message
       );

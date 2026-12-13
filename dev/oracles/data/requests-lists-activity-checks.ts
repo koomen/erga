@@ -144,8 +144,8 @@ async function checkListsBoundaries(): Promise<void> {
   );
   const root = { login: "root", admin: true };
   const ada = { login: "ada", admin: false };
-  await dir.users.add(root, "ada");
-  await dir.users.add(root, "bob");
+  await Effect.runPromise(dir.users.add(root, "ada"));
+  await Effect.runPromise(dir.users.add(root, "bob"));
 
   // No HOME_OWNER doc yet: admin list works cleanly without injecting anything
   await dir.add({ id: "ldoc0001", owner: "root", title: "Root Old", created: 100, expires: null });
@@ -182,16 +182,16 @@ async function checkListsBoundaries(): Promise<void> {
     const s = (await lists.list("root", { ids: [id] }))[0]!.shares;
     return `${s.link}|${s.signedOut}`;
   };
-  await dir.setPublicSharing(root, true);
+  await Effect.runPromise(dir.setPublicSharing(root, true));
   check((await link()) === "null|false", "no link: the row says none");
-  await dir.share(root, "ldoc0001", "/s", "commenter");
+  await Effect.runPromise(dir.share(root, "ldoc0001", "/s", "commenter"));
   check((await link()) === "commenter|false", "a link: its role");
-  await dir.config.set(root, "signed_out_links", true);
+  await Effect.runPromise(dir.config.set(root, "signed_out_links", true));
   check((await link()) === "commenter|true", "signed-out reading on: the row says so");
   check((await link("ldoc0002")) === "null|false", "a document with no link is not open to the signed-out");
-  await dir.share(root, "ldoc0001", "/s", null);
-  await dir.config.set(root, "signed_out_links", false);
-  await dir.setPublicSharing(root, false);
+  await Effect.runPromise(dir.share(root, "ldoc0001", "/s", null));
+  await Effect.runPromise(dir.config.set(root, "signed_out_links", false));
+  await Effect.runPromise(dir.setPublicSharing(root, false));
 
   // HOME_OWNER splicing for admin: newest (at === 0), middle (at === 2), oldest (at < 0), plus ids filter
   await dir.add({ id: "home0001", owner: HOME_OWNER, title: "Home", slug: HOME_SLUG, created: 250, expires: null });
@@ -412,11 +412,11 @@ async function checkActivityBoundaries(): Promise<void> {
   const root = { login: "root", admin: true };
   const nonAdmin = { login: "ada", admin: false };
 
-  await dir.users.add(root, "ada");
-  await dir.users.add(root, "bob");
-  await dir.users.add(root, "carol");
-  await dir.users.add(root, "dave");
-  await dir.users.add(root, "zero");
+  await Effect.runPromise(dir.users.add(root, "ada"));
+  await Effect.runPromise(dir.users.add(root, "bob"));
+  await Effect.runPromise(dir.users.add(root, "carol"));
+  await Effect.runPromise(dir.users.add(root, "dave"));
+  await Effect.runPromise(dir.users.add(root, "zero"));
   // Configure distinct created, name, avatar (safe vs unsafe), last_seen
   await sql.run(
     "UPDATE users SET name = 'Ada L', avatar = 'https://avatars.githubusercontent.com/u/12345?s=64', created = 100, last_seen = 999 WHERE login = 'ada'"

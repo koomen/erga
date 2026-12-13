@@ -23,8 +23,8 @@ import { memory } from "../../helpers/memory-sql.ts";
 test("no admin removes an account or ends its sessions: no endpoint; set_user's Remove takes a user off the list, or deletes a waiting invite", async () => {
   const s = app();
   const root = { login: "tester", admin: true };
-  await s.dir.users.add(root, "ada", { role: "admin" });
-  await s.dir.users.add(root, "bob", { role: "user" });
+  await Effect.runPromise(s.dir.users.add(root, "ada", { role: "admin" }));
+  await Effect.runPromise(s.dir.users.add(root, "bob", { role: "user" }));
   const waiter = await Effect.runPromise(s.dir.people.add(root, { provider: "sso", handle: "waiter@example.com", subject: null }, "user"));
   const { cookie } = await signIn(s, "ada");
   const post = (path: string, body: Record<string, unknown>) =>
@@ -37,7 +37,9 @@ test("no admin removes an account or ends its sessions: no endpoint; set_user's 
   expect((await post("/api/admin/remove", { login: "bob" })).status).toBe(404);
   expect((await post("/api/tools/set_user", { action: "bogus", login: "bob" })).status).toBe(400);
   // Remove names a waiting invite or a user: with neither, nothing. An admin stays on: admins always sign in.
-  const grant = await s.platform.grants.make({ login: "bob", provider: "github", subject: "7" }, "Bob CLI", { scope: "documents" });
+  const grant = await Effect.runPromise(
+    s.platform.grants.make({ login: "bob", provider: "github", subject: "7" }, "Bob CLI", { scope: "documents" })
+  );
   expect((await post("/api/tools/set_user", { action: "remove" })).status).toBe(400);
   expect((await post("/api/tools/set_user", { action: "remove", login: "ada" })).status).toBe(403);
   expect((await post("/api/tools/set_user", { action: "remove", login: "nobody" })).status).toBe(404);
@@ -53,7 +55,7 @@ test("no admin removes an account or ends its sessions: no endpoint; set_user's 
   expect(await s.dir.users.get("bob", { fresh: true })).toMatchObject({ role: "user", access: false, ended: 0 });
   expect(await s.dir.users.allowed("bob")).toBe(false);
   expect(await s.platform.grants.good({ p: "github", sub: "7", g: grant.id })).not.toBeNull();
-  expect((await s.dir.config.history(root, { limit: 1 })).versions[0]).toMatchObject({
+  expect((await Effect.runPromise(s.dir.config.history(root, { limit: 1 }))).versions[0]).toMatchObject({
     by: "ada",
     changes: [{ key: "user", user: { login: "bob", event: "removed" } }],
   });
@@ -61,7 +63,7 @@ test("no admin removes an account or ends its sessions: no endpoint; set_user's 
   const gone = await post("/api/tools/set_user", { action: "remove", person: waiter.id });
   expect([gone.status, await gone.json()]).toEqual([200, expect.objectContaining({ result: { removed: { person: waiter.id } } })]);
   expect(await Effect.runPromise(s.dir.people.list(root))).toEqual([]);
-  const hist = await s.dir.config.history(root, { limit: 3 });
+  const hist = await Effect.runPromise(s.dir.config.history(root, { limit: 3 }));
   expect(hist.versions[0]!.changes.map((c) => c.user)).toEqual([{ login: "Single sign-on waiter@example.com", event: "removed" }]);
 });
 
@@ -71,18 +73,18 @@ test("a place on the list taken away and given back takes effect immediately acr
   const isoA = new Directory(sql, { admins: ["root"], defaults: { sign_in: "people" } });
   const isoB = new Directory(sql, { admins: ["root"], defaults: { sign_in: "people" } });
 
-  await isoA.users.add(root, "bob", { role: "user" });
+  await Effect.runPromise(isoA.users.add(root, "bob", { role: "user" }));
   expect(await isoB.users.allowed("bob")).toBe(true);
 
   // Take bob off the list on Isolate A; prime Isolate B's 10s negative cache for both users & who can sign in.
-  await isoA.users.unlist(root, "bob");
+  await Effect.runPromise(isoA.users.unlist(root, "bob"));
   isoB.users.forget("bob");
   isoB.forgetAccess("bob");
   expect(await isoB.users.allowed("bob")).toBe(false);
   expect(await isoB.users.signedIn("bob")).toBeNull();
 
   // Re-add bob on Isolate A: Isolate B admits bob immediately (0 ms) via allowed() and signedIn().
-  await isoA.users.setRole(root, "bob", "user");
+  await Effect.runPromise(isoA.users.setRole(root, "bob", "user"));
   expect(await isoB.users.allowed("bob")).toBe(true);
   expect((await isoB.users.signedIn("bob"))?.login).toBe("bob");
 });
@@ -103,14 +105,16 @@ test("a sign-out ends pre-existing browser sessions immediately across isolates 
   const isoA = new Directory(baseSql, { admins: ["root"], defaults: { sign_in: "people" } });
   const isoB = new Directory(countedSql, { admins: ["root"], defaults: { sign_in: "people" } });
 
-  await isoA.users.add(root, "bob", { role: "user" });
-  await isoA.identities.link("bob", {
-    provider: "sso",
-    subject: "sub-bob",
-    handle: "bob@example.com",
-    name: "Bob",
-    emails: [{ email: "bob@example.com", verified: true }],
-  });
+  await Effect.runPromise(isoA.users.add(root, "bob", { role: "user" }));
+  await Effect.runPromise(
+    isoA.identities.link("bob", {
+      provider: "sso",
+      subject: "sub-bob",
+      handle: "bob@example.com",
+      name: "Bob",
+      emails: [{ email: "bob@example.com", verified: true }],
+    })
+  );
 
   const platformB = {
     dev: () => false,
@@ -162,17 +166,17 @@ test("a sign-out ends pre-existing browser sessions immediately across isolates 
   // It bans nobody: a sign-in made after it (`i > againAt`) is admitted on Isolate B at once, with bob's own role.
   expect((await sessionOf(platformB, reqFor(againAt + 1_000)))?.login).toBe("bob");
   // Taken off the list on Isolate A, while the listed people sign in: Isolate B refuses that sign-in at once.
-  await isoA.users.unlist(root, "bob");
+  await Effect.runPromise(isoA.users.unlist(root, "bob"));
   expect(await sessionOf(platformB, reqFor(againAt + 1_000))).toBeNull();
   // Given back on Isolate A: Isolate B admits him at once, and holds no refusal on. Then taken away again.
-  await isoA.users.setRole(root, "bob", "user");
+  await Effect.runPromise(isoA.users.setRole(root, "bob", "user"));
   expect((await sessionOf(platformB, reqFor(againAt + 1_000)))?.login).toBe("bob");
-  await isoA.users.unlist(root, "bob");
+  await Effect.runPromise(isoA.users.unlist(root, "bob"));
   expect(await sessionOf(platformB, reqFor(againAt + 1_000))).toBeNull();
 
   // 3. While anyone signs in, a sign-out on Isolate A still ends old sessions immediately on Isolate B, while a fresh
   //    sign-in after it is admitted by the rule that is set.
-  await isoA.config.set(root, "sign_in", "anyone");
+  await Effect.runPromise(isoA.config.set(root, "sign_in", "anyone"));
   const openSignIn = againAt + 2_000;
   expect((await sessionOf(platformB, reqFor(openSignIn)))?.login).toBe("bob");
   const openOut = openSignIn + 1_000;
@@ -187,16 +191,20 @@ test("the age of a person's last sign-in stops nothing of theirs: an agent's tok
   const root = { login: "root", admin: true };
   const sql = memory();
   const dir = new Directory(sql, { admins: ["root"], defaults: { sign_in: "people" } });
-  await dir.users.add(root, "bob", { role: "user" });
-  await dir.identities.link("bob", {
-    provider: "sso",
-    subject: "sub-bob",
-    handle: "bob@example.com",
-    name: "Bob",
-    emails: [{ email: "bob@example.com", verified: true }],
-  });
+  await Effect.runPromise(dir.users.add(root, "bob", { role: "user" }));
+  await Effect.runPromise(
+    dir.identities.link("bob", {
+      provider: "sso",
+      subject: "sub-bob",
+      handle: "bob@example.com",
+      name: "Bob",
+      emails: [{ email: "bob@example.com", verified: true }],
+    })
+  );
   const grants = new Grants(sql, dir);
-  const grant = await grants.make({ login: "bob", provider: "sso", subject: "sub-bob" }, "Claude Code", { scope: "documents" });
+  const grant = await Effect.runPromise(
+    grants.make({ login: "bob", provider: "sso", subject: "sub-bob" }, "Claude Code", { scope: "documents" })
+  );
   const platform = {
     dev: () => false,
     signIn: { mode: "gate", at: "inside", sso: { idp: "oidc" } },
@@ -258,7 +266,7 @@ test("the age of a person's last sign-in stops nothing of theirs: an agent's tok
     expect(await room(grant.id)).toBe(true);
     await grants.revoke("bob", grant.id);
     expect([await room(grant.id), await room()]).toEqual([false, true]);
-    await dir.users.add(root, "bob", { access: false });
+    await Effect.runPromise(dir.users.add(root, "bob", { access: false }));
     expect(await room()).toBe(false);
   } finally {
     setSystemTime();
@@ -269,16 +277,18 @@ test("a sign-in says when it ends, and its document hears it: the gate's end; be
   const sql = memory();
   // (The load balancer's session is locked into the setting: two days here.)
   const dir = new Directory(sql, { admins: ["root"], defaults: { anyone_sign_in: false }, locked: { sign_in_days: 2 } });
-  await dir.users.add({ login: "root", admin: true }, "bob", { role: "user" });
+  await Effect.runPromise(dir.users.add({ login: "root", admin: true }, "bob", { role: "user" }));
   const id = { provider: "sso", subject: "sub-bob" };
-  await dir.identities.link("bob", {
-    ...id,
-    handle: "bob@example.com",
-    name: "Bob",
-    emails: [{ email: "bob@example.com", verified: true }],
-  });
+  await Effect.runPromise(
+    dir.identities.link("bob", {
+      ...id,
+      handle: "bob@example.com",
+      name: "Bob",
+      emails: [{ email: "bob@example.com", verified: true }],
+    })
+  );
   const grants = new Grants(sql, dir);
-  const grant = await grants.make({ login: "bob", ...id }, "Claude Code", { scope: "documents" });
+  const grant = await Effect.runPromise(grants.make({ login: "bob", ...id }, "Claude Code", { scope: "documents" }));
   const platform = (at: "inside" | "alb") =>
     ({
       dev: () => false,

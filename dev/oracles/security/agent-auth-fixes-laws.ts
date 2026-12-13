@@ -93,25 +93,29 @@ async function makeHarness() {
   const sql = memory();
   const dir = new Directory(sql, { admins: ["root"] });
   const root = { login: "root", admin: true };
-  await dir.users.add(root, "ada");
-  await dir.users.setRole(root, "ada", "admin");
-  await dir.users.add(root, "bob");
-  await dir.identities.link("ada", {
-    provider: "github",
-    subject: "1001",
-    handle: "ada",
-    name: "Ada",
-    emails: [{ email: "ada@example.com", verified: true }],
-    groups: [],
-  });
-  await dir.identities.link("bob", {
-    provider: "github",
-    subject: "1002",
-    handle: "bob",
-    name: "Bob",
-    emails: [{ email: "bob@example.com", verified: true }],
-    groups: [],
-  });
+  await Effect.runPromise(dir.users.add(root, "ada"));
+  await Effect.runPromise(dir.users.setRole(root, "ada", "admin"));
+  await Effect.runPromise(dir.users.add(root, "bob"));
+  await Effect.runPromise(
+    dir.identities.link("ada", {
+      provider: "github",
+      subject: "1001",
+      handle: "ada",
+      name: "Ada",
+      emails: [{ email: "ada@example.com", verified: true }],
+      groups: [],
+    })
+  );
+  await Effect.runPromise(
+    dir.identities.link("bob", {
+      provider: "github",
+      subject: "1002",
+      handle: "bob",
+      name: "Bob",
+      emails: [{ email: "bob@example.com", verified: true }],
+      groups: [],
+    })
+  );
   await dir.add({ id: "doc11111", owner: "ada", title: "One", created: 1, expires: null });
   const grants = new Grants(sql, dir);
   const platform = {
@@ -213,8 +217,8 @@ defineOracle<SecurityFix, SecurityFix, { ok: true }>({
           }
           case "grant-revoke-evicts-live-bridge-and-room-sockets": {
             const { grants, platform, ada } = await makeHarness();
-            const g1 = await grants.make(ada, "Erga Bridge", { scope: "documents" });
-            const g2 = await grants.make(ada, "Other Agent", { scope: "documents" });
+            const g1 = await Effect.runPromise(grants.make(ada, "Erga Bridge", { scope: "documents" }));
+            const g2 = await Effect.runPromise(grants.make(ada, "Other Agent", { scope: "documents" }));
 
             // Bridge sockets for g1 and g2 on standalone PersonAgents.
             let g1CloseCode: number | null = null;
@@ -334,7 +338,7 @@ defineOracle<SecurityFix, SecurityFix, { ok: true }>({
           }
           case "no-access-closes-bridge-and-person-eviction-closes-rooms": {
             const { dir, grants, platform, ada, root } = await makeHarness();
-            const g1 = await grants.make(ada, "Erga Bridge", { scope: "documents" });
+            const g1 = await Effect.runPromise(grants.make(ada, "Erga Bridge", { scope: "documents" }));
 
             let adaBridgeCloseCode: number | null = null;
             const agents = new PersonAgents({ sql: objectSql(), platform });
@@ -373,8 +377,8 @@ defineOracle<SecurityFix, SecurityFix, { ok: true }>({
 
             // Ada's access is taken away (her role, and no rule nor Anyone's level lets her in): the next frame sent on her
             // bridge socket must close it (4401) and refuse.
-            await dir.users.setRole(root, "ada", "user");
-            await dir.users.add(root, "ada", { access: false });
+            await Effect.runPromise(dir.users.setRole(root, "ada", "user"));
+            await Effect.runPromise(dir.users.add(root, "ada", { access: false }));
             await cAda.message(JSON.stringify({ type: "bind", doc: "doc11111" }));
             // Room eviction for whole person "ada" closes both agent & human tabs of ada, leaving bob open.
             const evictedRoomCount = room.participants.evict("ada");
@@ -390,7 +394,7 @@ defineOracle<SecurityFix, SecurityFix, { ok: true }>({
           }
           case "browser-sign-out-leaves-agent-grants-and-sockets-alive": {
             const { dir, grants, platform, ada } = await makeHarness();
-            const g = await grants.make(ada, "Erga Bridge", { scope: "documents" });
+            const g = await Effect.runPromise(grants.make(ada, "Erga Bridge", { scope: "documents" }));
             let closed = false;
             const agents = new PersonAgents({ sql: objectSql(), platform });
             const conn = agents.joinBridge(
@@ -622,35 +626,45 @@ defineOracle<GrantScenario, GrantScenario, Record<string, boolean>>({
 
         // Seed admin `ada` and regular user `alice` with identities + two docs owned by `ada`
         await dir.users.signedIn("ada", "Ada", { create: true });
-        await dir.identities.link("ada", {
-          provider: "google",
-          subject: "sub-ada",
-          handle: "ada@example.com",
-          name: "Ada",
-          emails: [{ email: "ada@example.com", verified: true }],
-        });
+        await Effect.runPromise(
+          dir.identities.link("ada", {
+            provider: "google",
+            subject: "sub-ada",
+            handle: "ada@example.com",
+            name: "Ada",
+            emails: [{ email: "ada@example.com", verified: true }],
+          })
+        );
         await dir.users.signedIn("alice", "Alice", { create: true });
-        await dir.identities.link("alice", {
-          provider: "google",
-          subject: "sub-alice",
-          handle: "alice@example.com",
-          name: "Alice",
-          emails: [{ email: "alice@example.com", verified: true }],
-        });
+        await Effect.runPromise(
+          dir.identities.link("alice", {
+            provider: "google",
+            subject: "sub-alice",
+            handle: "alice@example.com",
+            name: "Alice",
+            emails: [{ email: "alice@example.com", verified: true }],
+          })
+        );
         const { doc: docA } = await dir.add({ id: "aaaa2222", owner: "ada", title: "Alpha", created: now });
         const { doc: docB } = await dir.add({ id: "bbbb3333", owner: "ada", title: "Beta", created: now });
 
         // 1. AGENTS.md Rule 1: agent (`via`) NEVER creates or widens grants
         let agentMakeRefused = false;
         try {
-          await grants.make({ login: "ada", provider: "google", subject: "sub-ada", via: plan.viaLabel }, "Sneaky", { scope: "documents" });
+          await Effect.runPromise(
+            grants.make({ login: "ada", provider: "google", subject: "sub-ada", via: plan.viaLabel }, "Sneaky", { scope: "documents" })
+          );
         } catch (e) {
           agentMakeRefused = e instanceof ScopeError;
         }
-        const liveDocsGrant = await grants.make({ login: "ada", provider: "google", subject: "sub-ada" }, "CLI", { scope: "documents" });
+        const liveDocsGrant = await Effect.runPromise(
+          grants.make({ login: "ada", provider: "google", subject: "sub-ada" }, "CLI", { scope: "documents" })
+        );
         let agentSetScopeRefused = false;
         try {
-          await grants.setScope({ login: "ada", provider: "google", subject: "sub-ada", via: plan.viaLabel }, liveDocsGrant.id, "admin");
+          await Effect.runPromise(
+            grants.setScope({ login: "ada", provider: "google", subject: "sub-ada", via: plan.viaLabel }, liveDocsGrant.id, "admin")
+          );
         } catch (e) {
           agentSetScopeRefused = e instanceof ScopeError;
         }
@@ -662,10 +676,12 @@ defineOracle<GrantScenario, GrantScenario, Record<string, boolean>>({
         const noTokenMintingToolExposed = !allOpNames.some((n) => /(?:^|_)(?:new|make|create)_token|set_scope|make_grant/i.test(n));
 
         // 3. Document-scoped token for admin `ada` on `docA`: NEVER has admin power, NEVER widens, NEVER touches `docB`
-        const docGrant = await grants.make({ login: "ada", provider: "google", subject: "sub-ada" }, "DocBot", {
-          scope: "document",
-          docId: docA.id,
-        });
+        const docGrant = await Effect.runPromise(
+          grants.make({ login: "ada", provider: "google", subject: "sub-ada" }, "DocBot", {
+            scope: "document",
+            docId: docA.id,
+          })
+        );
         const encodeCaller = (c: object) => Buffer.from(JSON.stringify(c), "utf8").toString("base64url");
         const docAgentReq = withCaller(new Request("https://app.example.com/api/tools/list_documents"), {
           kind: "agent",
@@ -701,7 +717,7 @@ defineOracle<GrantScenario, GrantScenario, Record<string, boolean>>({
 
         let docTokenCannotWiden = false;
         try {
-          await grants.setScope({ login: "ada", provider: "google", subject: "sub-ada" }, docGrant.id, "documents");
+          await Effect.runPromise(grants.setScope({ login: "ada", provider: "google", subject: "sub-ada" }, docGrant.id, "documents"));
         } catch (e) {
           docTokenCannotWiden = e instanceof ScopeError;
         }
@@ -776,10 +792,12 @@ defineOracle<GrantScenario, GrantScenario, Record<string, boolean>>({
           x1Ok != null && x2Bad === null && x1AfterRevoke === null && (await refusedAgent(platform, revokedReq));
 
         // 6. A user whose access was taken away (their own role, with no rule for them) is refused on both person & agent requests
-        const aliceGrant = await grants.make({ login: "alice", provider: "google", subject: "sub-alice" }, "AliceBot", {
-          scope: "documents",
-        });
-        await dir.users.add({ login: "ada", admin: true }, "alice", { access: false });
+        const aliceGrant = await Effect.runPromise(
+          grants.make({ login: "alice", provider: "google", subject: "sub-alice" }, "AliceBot", {
+            scope: "documents",
+          })
+        );
+        await Effect.runPromise(dir.users.add({ login: "ada", admin: true }, "alice", { access: false }));
         const alicePersonReq = withCaller(new Request("https://app.example.com/documents"), {
           kind: "person",
           p: "google",

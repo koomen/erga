@@ -8,6 +8,7 @@
 //   - liveFile ('.', '..', empty segment, Not found body, cache hit 0 site.file calls, HEAD via runOn+toWeb on hit & miss & null cache)
 //   - siteAnswer & siteFile (redirect precedence over file, redirect/slash Cache-Control:no-cache, notFound:false ignores 404.html, missing file null, HEAD via runOn+toWeb on HTML/custom/Erga/CSS, nosniff & OWN_ACCOUNT)
 
+import * as Effect from "effect/Effect";
 import { Directory } from "../../../server/directory/index.ts";
 import { runOn, toWeb } from "../../../server/http.ts";
 import { OWN_ACCOUNT } from "../../../server/pages/index.ts";
@@ -43,7 +44,7 @@ export async function checkSiteServeBoundaries(): Promise<string | null> {
   const failures: string[] = [];
   const sql = memory();
   const dir = new Directory(sql, { admins: ["ada"], defaults: { feedback: true } });
-  await dir.users.add({ login: "ada", admin: true }, "viewer1", { role: "user" });
+  await Effect.runPromise(dir.users.add({ login: "ada", admin: true }, "viewer1", { role: "user" }));
   await dir.add({ id: "sv000001", owner: "ada", title: "Site", created: 1, expires: null, slug: "site", slugSet: true });
 
   const edge = new Map<string, Response>();

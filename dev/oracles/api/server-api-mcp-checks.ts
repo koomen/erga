@@ -1,4 +1,5 @@
 // Targeted behavioral & security checks for server/api.ts (REST /api/tools, /api/upload, /mcp, /llms.txt, unauthorized).
+import * as Effect from "effect/Effect";
 import { serverApi, unauthorized } from "../../../server/api.ts";
 import { pagesOrigin } from "../../../server/documents/index.ts";
 import { runOn, toWeb } from "../../../server/http.ts";
@@ -31,7 +32,7 @@ export async function runServerApiCase(kind: ServerApiCase): Promise<boolean> {
       const [ada, bob] = await Promise.all([signIn(s, "ada"), signIn(s, "bob")]);
       await s.dir.users.signedIn("ada", "Ada", { create: true });
       await s.dir.users.signedIn("bob", "Bob", { create: true });
-      await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
+      await Effect.runPromise(s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin"));
       const doc = (await s.dir.add({ id: "docapi11", owner: "ada", title: "ApiDoc", slug: "api-doc", created: 1000 })).doc;
       await s.platform.docs.create(doc, { "index.html": "<h1>Hi</h1>" }, "index.html", { expires: null });
       const adaTok = (await mint(s, ada.cookie, { label: "t", scope: "documents" })).token;
@@ -578,7 +579,7 @@ export async function runServerApiCase(kind: ServerApiCase): Promise<boolean> {
   try {
     const ada = await signIn(s, "ada");
     await s.dir.users.signedIn("ada", "Ada", { create: true });
-    await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
+    await Effect.runPromise(s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin"));
     const doc = (await s.dir.add({ id: "docmcp11", owner: "ada", title: "McpDoc", slug: "mcp-doc", created: 1000 })).doc;
     await s.platform.docs.create(doc, { "index.html": "<h1>Mcp</h1>" }, "index.html", { expires: null });
     const adaTok = (await mint(s, ada.cookie, { label: "mcp", scope: "admin" })).token;

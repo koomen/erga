@@ -23,7 +23,6 @@ import { call, ctx, Field, form, html, NO_STORE, type Route, text } from "../htt
 import { appPage, inlineScript, inlineStyle, pageBars, signInFirst } from "../pages/index.ts";
 import { whoOf } from "../platform.ts";
 import { asking } from "./caller.ts";
-import { ScopeError } from "./grants.ts";
 import { agentModeOf, isAccessMode } from "./mode.ts";
 import { makerOf } from "./tokens-page.ts";
 
@@ -159,7 +158,7 @@ export const authorize: Route = Effect.gen(function* () {
         NO_STORE
       );
     }
-    const made = yield* call(() => platform.grants.make(who, label, { scope: "documents" }));
+    const made = yield* Effect.orDie(platform.grants.make(who, label, { scope: "documents" }));
     return asking(done("Approved. Go back to the app."), `code ${made.id}`);
   }
 
@@ -183,11 +182,13 @@ export const authorize: Route = Effect.gen(function* () {
       : f.scope == "document" && f.doc.trim()
         ? { scope: "document" as const, docId: f.doc.trim() }
         : { scope: (admin && f.scope == "admin" ? "admin" : "documents") as "admin" | "documents" };
-    const made = yield* Effect.tryPromise(() => platform.grants.make(who, chosenLabel, ask)).pipe(
-      Effect.catch(({ cause }) => (cause instanceof ScopeError ? Effect.succeed(cause) : Effect.die(cause)))
+    const made = platform.grants.make(who, chosenLabel, ask);
+    return yield* made.pipe(
+      Effect.map((g) => asking(done("Approved. Go back to the app."), `code ${g.id}`)),
+      Effect.catchTag("ScopeError", (e) =>
+        Effect.succeed(html(page(session, `<p class="notice error">${esc(e.message)}</p>`), 403, NO_STORE))
+      )
     );
-    if (made instanceof ScopeError) return html(page(session, `<p class="notice error">${esc(made.message)}</p>`), 403, NO_STORE);
-    return asking(done("Approved. Go back to the app."), `code ${made.id}`);
   }
 
   // Single-document authorize locks scope to that document; otherwise an admin chooses documents only (default) or admin power.

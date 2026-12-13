@@ -221,13 +221,13 @@ test("the document decides who may do what from its own copy of its permissions,
   expect((await as("bo")).status).toBe(403);
   // Shared, then not: the directory tells the document at once, and it decides with what it heard.
   // Bo may sign in here (a share goes only to someone who may).
-  await dir.users.add({ login: "ada", admin: true }, "bo");
-  await dir.share({ login: "ada" }, "perm1234", "bo", "viewer");
+  await Effect.runPromise(dir.users.add({ login: "ada", admin: true }, "bo"));
+  await Effect.runPromise(dir.share({ login: "ada" }, "perm1234", "bo", "viewer"));
   expect(pushed).toEqual(["perm1234"]);
   expect((await as("bo")).status).toBe(200);
   expect(await doc.roleOf({ login: "bo" })).toBe("viewer");
   expect((await as("bo", "/api/stored/index.html", { method: "PUT", body: "<h1>Bo</h1>" })).status).toBe(403);
-  await dir.share({ login: "ada" }, "perm1234", "bo", null);
+  await Effect.runPromise(dir.share({ login: "ada" }, "perm1234", "bo", null));
   expect((await as("bo")).status).toBe(403);
   // What the browser claims is never taken: x-erga-access is the document's own to set.
   expect((await as("bo", "/doc/index.html", { headers: { "x-erga-access": "edit" } })).status).toBe(403);

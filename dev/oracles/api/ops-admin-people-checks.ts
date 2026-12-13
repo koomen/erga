@@ -114,7 +114,7 @@ export async function runAdminSignInPeopleAccessChecks(): Promise<void> {
     await s.sql.run("UPDATE users SET access = NULL WHERE login IN ('bob', 'cara')");
     s.dir.users.forget("bob");
     s.dir.users.forget("cara");
-    await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
+    await Effect.runPromise(s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin"));
 
     // auth missing -> 404
     const baseCaller: Caller = { dir: s.dir, who: { login: "ada", admin: true }, name: "Ada", origin: ROOT, platform: s.platform };
@@ -128,7 +128,7 @@ export async function runAdminSignInPeopleAccessChecks(): Promise<void> {
 
     // sign_in gate mode
     const gateAuth = {
-      status: async () => ({ mode: "gate" as const }),
+      status: () => Effect.succeed({ mode: "gate" as const }),
     } as unknown as AuthOps;
     const gateRes = (await runOperation(signInOp, {}, { ...baseCaller, auth: gateAuth })) as { mode: string; note: string };
     assert(gateRes.mode === "gate" && gateRes.note.includes("gate"), "sign_in gate mode");
@@ -136,40 +136,44 @@ export async function runAdminSignInPeopleAccessChecks(): Promise<void> {
     // sign_in oauth mode (exercise page/deploy, dev true/false, pending with/without test, updatedVia present/absent)
     const calls = { provider: [] as unknown[], clear: [] as unknown[], discard: [] as unknown[] };
     const oauthAuth = {
-      status: async () => ({
-        mode: "oauth" as const,
-        providers: ["github"],
-        apps: {
-          github: makeAuthStatus("github", {
-            source: "page",
-            dev: true,
-            withPage: true,
-            withPageVia: true,
-            withPending: true,
-            withTest: true,
-          }),
-          google: makeAuthStatus("google", {
-            source: "deploy",
-            dev: false,
-            withPage: true,
-            withPageVia: false,
-            withPending: true,
-            withTest: false,
-          }),
-        },
-      }),
-      setProvider: async (_w: unknown, p: string, on: boolean) => {
-        calls.provider = [p, on];
-        return on ? ["github", p] : [];
-      },
-      discard: async (_w: unknown, p: string) => {
-        calls.discard = [p];
-        return { discarded: true };
-      },
-      clear: async (_w: unknown, force: boolean, p: string) => {
-        calls.clear = [force, p];
-        return { cleared: true, force };
-      },
+      status: () =>
+        Effect.succeed({
+          mode: "oauth" as const,
+          providers: ["github"],
+          apps: {
+            github: makeAuthStatus("github", {
+              source: "page",
+              dev: true,
+              withPage: true,
+              withPageVia: true,
+              withPending: true,
+              withTest: true,
+            }),
+            google: makeAuthStatus("google", {
+              source: "deploy",
+              dev: false,
+              withPage: true,
+              withPageVia: false,
+              withPending: true,
+              withTest: false,
+            }),
+          },
+        }),
+      setProvider: (_w: unknown, p: string, on: boolean) =>
+        Effect.sync(() => {
+          calls.provider = [p, on];
+          return on ? ["github", p] : [];
+        }),
+      discard: (_w: unknown, p: string) =>
+        Effect.sync(() => {
+          calls.discard = [p];
+          return { discarded: true };
+        }),
+      clear: (_w: unknown, force: boolean, p: string) =>
+        Effect.sync(() => {
+          calls.clear = [force, p];
+          return { cleared: true, force };
+        }),
     } as unknown as AuthOps;
     const oauthRes = (await runOperation(signInOp, {}, { ...baseCaller, auth: oauthAuth })) as {
       mode: string;
@@ -194,14 +198,15 @@ export async function runAdminSignInPeopleAccessChecks(): Promise<void> {
     // Also test null page & null pending
     const emptyOauthAuth = {
       ...oauthAuth,
-      status: async () => ({
-        mode: "oauth" as const,
-        providers: [],
-        apps: {
-          github: makeAuthStatus("github", { withPage: false, withPending: false }),
-          google: makeAuthStatus("google", { withPage: false, withPending: false }),
-        },
-      }),
+      status: () =>
+        Effect.succeed({
+          mode: "oauth" as const,
+          providers: [],
+          apps: {
+            github: makeAuthStatus("github", { withPage: false, withPending: false }),
+            google: makeAuthStatus("google", { withPage: false, withPending: false }),
+          },
+        }),
     } as unknown as AuthOps;
     const emptyRes = (await runOperation(signInOp, {}, { ...baseCaller, auth: emptyOauthAuth })) as {
       github: { setOnPage: unknown; waitingForTestSignIn: unknown };
@@ -224,7 +229,7 @@ export async function runAdminSignInPeopleAccessChecks(): Promise<void> {
       "set_sign_in invalid action 400"
     );
 
-    await s.dir.config.set(adaAuth.who, "usernames", "github");
+    await Effect.runPromise(s.dir.config.set(adaAuth.who, "usernames", "github"));
     // Turning google on while usernames="github" -> 428!
     const googleOnBlocked = await safe(() => runOperation(setSignInOp, { provider: "google", action: "on" }, adaAuth));
     assert(
@@ -255,7 +260,7 @@ export async function runAdminSignInPeopleAccessChecks(): Promise<void> {
       directory: s.dir,
       signIn: { mode: "gate" as const, provider: SSO, kind: "access" as const },
     } as unknown as Caller["platform"];
-    await s.dir.config.set(adaAuth.who, "usernames", "email");
+    await Effect.runPromise(s.dir.config.set(adaAuth.who, "usernames", "email"));
     const ssoOff = (await runOperation(setSignInOp, { provider: "github", action: "off" }, { ...adaAuth, platform: ssoPlatform })) as {
       providersOn: string[];
     };
@@ -352,13 +357,15 @@ export async function runAdminSignInPeopleAccessChecks(): Promise<void> {
     assert(personAndLogin.person === addedPerson.person.person, "set_user role takes the person when a login is named too");
 
     // Add an existing user (bob has verified google email) -> returns { user } without { person }
-    await s.dir.identities.link("bob", {
-      provider: "google",
-      subject: "bob-go-sub",
-      handle: "bob@example.com",
-      name: "Bob",
-      emails: [{ email: "bob@example.com", verified: true }],
-    });
+    await Effect.runPromise(
+      s.dir.identities.link("bob", {
+        provider: "google",
+        subject: "bob-go-sub",
+        handle: "bob@example.com",
+        name: "Bob",
+        emails: [{ email: "bob@example.com", verified: true }],
+      })
+    );
     const addedUser = (await runOperation(
       setUserOp,
       { action: "add", provider: "google", handle: "bob@example.com", role: "user" },
@@ -373,31 +380,32 @@ export async function runAdminSignInPeopleAccessChecks(): Promise<void> {
     const noteDir = (note?: string) =>
       Object.assign(Object.create(Object.getPrototypeOf(s.dir)), s.dir, {
         people: Object.assign(Object.create(Object.getPrototypeOf(s.dir.people)), s.dir.people, {
-          addUser: async () => ({
-            user: {
-              login: "bob",
-              name: "Bob",
-              role: "user",
-              access: "user",
-              bootstrap: false,
-              created: 1000,
-              addedBy: "ada",
-              addedVia: "mcp",
-              lastSeen: 2000,
-            },
-            ...(note ? { note } : {}),
-          }),
+          addUser: () =>
+            Effect.succeed({
+              user: {
+                login: "bob",
+                name: "Bob",
+                role: "user",
+                access: "user",
+                bootstrap: false,
+                created: 1000,
+                addedBy: "ada",
+                addedVia: "mcp",
+                lastSeen: 2000,
+              },
+              ...(note ? { note } : {}),
+            }),
         }),
       }) as Directory;
     // A directory failure is not an individual refusal. Never attempt the next account.
     const broken = noteDir();
     const failure = new Error("directory unavailable");
     const attempted: unknown[] = [];
-    broken.people.addUser = async (_by, { handle }) => {
-      attempted.push(handle);
-      if (attempted.length === 2) throw failure;
-      return { note: "already listed" };
-    };
+    broken.people.addUser = (_by, { handle }) =>
+      Effect.suspend(() => {
+        attempted.push(handle);
+        return attempted.length === 2 ? Effect.die(failure) : Effect.succeed({ note: "already listed" });
+      });
     const stopped = await safe(() => runOperation(setUserOp, batch, { ...baseCaller, dir: broken }));
     assert(
       !stopped.ok && stopped.err === failure && attempted.join() === handles.slice(0, 2).join(),
@@ -465,19 +473,20 @@ export async function runAdminSignInPeopleAccessChecks(): Promise<void> {
     const nullMetaDir = Object.assign(Object.create(Object.getPrototypeOf(s.dir)), s.dir, {
       users: {
         actsAsAdmin: async () => true,
-        list: async () => [
-          {
-            login: "ada",
-            name: "Ada",
-            role: "admin",
-            access: false,
-            bootstrap: true,
-            created: null,
-            addedBy: null,
-            addedVia: null,
-            lastSeen: null,
-          },
-        ],
+        list: () =>
+          Effect.succeed([
+            {
+              login: "ada",
+              name: "Ada",
+              role: "admin",
+              access: false,
+              bootstrap: true,
+              created: null,
+              addedBy: null,
+              addedVia: null,
+              lastSeen: null,
+            },
+          ]),
       },
       people: {
         list: () =>
@@ -557,7 +566,7 @@ export async function runAdminSignInPeopleAccessChecks(): Promise<void> {
     const usernames = () => s.dir.config.get("usernames", { fresh: true });
 
     // While the listed people sign in, the group doesn't decide: a change to it asks nothing
-    await s.dir.config.set(adaGo.who, "usernames", "email");
+    await Effect.runPromise(s.dir.config.set(adaGo.who, "usernames", "email"));
     const idle = await safe(() => runOperation(setAccessOp, { action: "group", kind: "github_org", value: "idle-org" }, adaGo));
     assert(idle.ok && (await groupNow()) === "github_org:idle-org", "the group changes with no question while it doesn't decide");
     await runOperation(setAccessOp, { action: "group", kind: "workspace", value: "example.com" }, adaGo);
@@ -573,7 +582,7 @@ export async function runAdminSignInPeopleAccessChecks(): Promise<void> {
       "set_access sign_in group"
     );
     assert((await s.dir.signIn({ fresh: true })) === "group", "set_access sign_in sets the rule");
-    await s.dir.config.set(adaGo.who, "usernames", "email");
+    await Effect.runPromise(s.dir.config.set(adaGo.who, "usernames", "email"));
 
     // The same group again should NOT trigger 428, and is the same rule
     const sameGroup = (await runOperation(setAccessOp, { action: "group", kind: "workspace", value: "EXAMPLE.COM" }, adaGo)) as {
@@ -604,7 +613,7 @@ export async function runAdminSignInPeopleAccessChecks(): Promise<void> {
 
     // Restore the Workspace group and the email rule, then taking the group away (no value) triggers 428!
     await runOperation(setAccessOp, { action: "group", kind: "workspace", value: "example.com" }, adaGo);
-    await s.dir.config.set(adaGo.who, "usernames", "email");
+    await Effect.runPromise(s.dir.config.set(adaGo.who, "usernames", "email"));
     for (const none of [{}, { kind: "workspace", value: "  " }, { kind: "workspace" }]) {
       const clearBlocked = await safe(() => runOperation(setAccessOp, { action: "group", ...none }, adaGo));
       assert(!clearBlocked.ok && clearBlocked.status === 428 && clearBlocked.message === RULE_ENDS.email, "no group 428");
@@ -628,7 +637,7 @@ export async function runAdminSignInPeopleAccessChecks(): Promise<void> {
     assert(!userClears.ok && userClears.status === 403 && (await groupNow()) === "workspace:example.com", "a user can't clear the group");
 
     // set_access sign_in=anyone (or people) triggers 428 without proceed, succeeds with proceed: true and returns before
-    await s.dir.config.set(adaGo.who, "usernames", "email");
+    await Effect.runPromise(s.dir.config.set(adaGo.who, "usernames", "email"));
     for (const rule of ["anyone", "people"]) {
       const any428 = await safe(() => runOperation(setAccessOp, { action: "sign_in", rule }, adaGo));
       assert(!any428.ok && any428.status === 428 && any428.message === RULE_ENDS.email, `set_access sign_in ${rule} 428`);
@@ -742,7 +751,7 @@ export async function runAdminSsoRuleChecks(): Promise<void> {
       `single sign-on refuses ${name} ${JSON.stringify(args)}: ${r.ok ? "it went through" : r.message}`
     );
   }
-  const entry = await dir.config.entry("sign_in");
+  const entry = await Effect.runPromise(dir.config.entry("sign_in"));
   assert(entry.source === "default" && entry.updated == null, "single sign-on: the setting sign_in has no stored value");
   // Another setting goes back to its default there as anywhere.
   await runOperation(adminOp("set_setting"), { key: "max_file_mb", value: 50 }, caller);

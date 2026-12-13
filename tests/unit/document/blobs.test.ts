@@ -116,12 +116,12 @@ test("a text file arrives as text; a second upload replaces the first, and says 
 
 test("uploads past the limits are refused, with the setting that says so", async () => {
   const { dir, put, storage } = await setup();
-  await dir.config.set({ login: "ada", admin: true }, "max_file_mb", 1);
+  await Effect.runPromise(dir.config.set({ login: "ada", admin: true }, "max_file_mb", 1));
   const big = await put("big.bin", bytesOf(1_500_000));
   expect(big.status).toBe(413);
   expect((await big.json()).error).toContain("max_file_mb");
-  await dir.config.set({ login: "ada", admin: true }, "max_file_mb", 100);
-  await dir.config.set({ login: "ada", admin: true }, "max_project_gb", 1);
+  await Effect.runPromise(dir.config.set({ login: "ada", admin: true }, "max_file_mb", 100));
+  await Effect.runPromise(dir.config.set({ login: "ada", admin: true }, "max_project_gb", 1));
   // The project has 950 MB already (a blob's ref says its size); 60 MB more passes 1 GB. (Refused before the body is read.)
   storage.data.set(KEYS.ref + "old.bin", { hash: "a".repeat(64), size: 950_000_000, at: 1 });
   const huge = await put("huge.bin", bytesOf(100), { "content-length": String(60_000_000) });

@@ -3,6 +3,7 @@
 // it is nobody's (server/identity/admit.ts). A cookie that someone copied stops with it. The answer asks the gate to
 // end this browser's cookies, and the page loads the gate's sign-out on the documents' site.
 
+import * as Effect from "effect/Effect";
 import { expect, test } from "bun:test";
 import { freshLogin, server as app } from "../../helpers/app";
 
@@ -15,7 +16,7 @@ const cookieIn = (r: Response, name: string) =>
 function server() {
   const s = app();
   // A new account is its GitHub username, with no step to choose one.
-  const named = s.platform.directory.config.set({ login: "tester", admin: true }, "usernames", "github");
+  const named = Effect.runPromise(s.platform.directory.config.set({ login: "tester", admin: true }, "usernames", "github"));
   /** A new sign-in of the GitHub account `handle` (local development's pretend provider): the gate's cookie, as a browser keeps it. */
   const cookieOf = async (handle: string, subject: string) => {
     await named;

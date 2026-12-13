@@ -1,4 +1,5 @@
 // Deep behavioral & security checks for server/documents/make.ts (newDoc, scratchDoc, startingFiles, templateFiles, makeDoc).
+import * as Effect from "effect/Effect";
 import { UNTITLED } from "../../../document/model/names.ts";
 import { Directory } from "../../../server/directory/index.ts";
 import { makeDoc, newDoc, scratchDoc, startingFiles, templateFiles } from "../../../server/documents/make.ts";
@@ -141,7 +142,7 @@ export async function runMakeCheckCase(kind: MakeCheckCase): Promise<boolean> {
     const realNow = Date.now;
     Date.now = () => 1_000_000;
     try {
-      await h.dir.users.add({ login: "ada", admin: true }, "bo");
+      await Effect.runPromise(h.dir.users.add({ login: "ada", admin: true }, "bo"));
       const secondTpl = TEMPLATES[1]!;
 
       // 1. Signed-out redirects (/new, /new?q, /scratch)

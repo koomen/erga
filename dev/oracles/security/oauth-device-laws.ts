@@ -1,7 +1,7 @@
 // Erga Security Oracle 3: OAuth 2.1 Approval Page & Remote PKCE Callback Card.
 // Owns: server/identity/authorize.ts, server/identity/device.ts.
 
-import { Arbitrary, Schema } from "effect";
+import { Arbitrary, Effect, Schema } from "effect";
 import { type Proven, withCaller } from "../../../gate/caller.ts";
 import { ASK, DEVICE_DONE } from "../../../gate/core.ts";
 import {
@@ -347,12 +347,13 @@ defineOracle<AuthzPlan, AuthzPlan, AuthzStepObs[]>({
               handoffs.set(k, outcome);
               return { claimed: true as const };
             },
-            make: async (_who: unknown, _label: string, opts: { scope: string }) => {
-              if (throwScopeError) throw new ScopeError({ message: "scope refused" });
-              const g = { id: `g-${grantsMade.length + 1}`, scope: opts.scope };
-              grantsMade.push(g);
-              return g;
-            },
+            make: (_who: unknown, _label: string, opts: { scope: string }) =>
+              Effect.suspend(() => {
+                if (throwScopeError) return Effect.fail(new ScopeError({ message: "scope refused" }));
+                const g = { id: `g-${grantsMade.length + 1}`, scope: opts.scope };
+                grantsMade.push(g);
+                return Effect.succeed(g);
+              }),
           },
         } as unknown as Platform;
 

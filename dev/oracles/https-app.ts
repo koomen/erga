@@ -289,19 +289,23 @@ export function makeHttpsApp(
     } = {}
   ) => {
     const root = { login: "root", admin: true };
-    const u = await dir.users.add(root, login, {
-      role: optsUser.role ?? "user",
-      access: optsUser.access ?? true,
-    });
+    const u = await Effect.runPromise(
+      dir.users.add(root, login, {
+        role: optsUser.role ?? "user",
+        access: optsUser.access ?? true,
+      })
+    );
     const sub = optsUser.sub ?? `sub-${login}`;
-    await dir.identities.link(login, {
-      provider: opts.signInMode == "gate" ? "sso" : "github",
-      subject: sub,
-      handle: login,
-      name: login[0]!.toUpperCase() + login.slice(1),
-      emails: [{ email: optsUser.email ?? `${login}@example.com`, verified: true }],
-      groups: optsUser.groups ?? [],
-    });
+    await Effect.runPromise(
+      dir.identities.link(login, {
+        provider: opts.signInMode == "gate" ? "sso" : "github",
+        subject: sub,
+        handle: login,
+        name: login[0]!.toUpperCase() + login.slice(1),
+        emails: [{ email: optsUser.email ?? `${login}@example.com`, verified: true }],
+        groups: optsUser.groups ?? [],
+      })
+    );
     return { user: u, sub, provider: opts.signInMode == "gate" ? "sso" : "github" };
   };
 

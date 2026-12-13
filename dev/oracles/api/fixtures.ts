@@ -1,5 +1,6 @@
 // Shared in-memory server fixtures and observation helpers for dev/oracles/api/.
 
+import * as Effect from "effect/Effect";
 import { MANIFEST, mint, server, signIn } from "../../../tests/helpers/app.ts";
 import { TOY_OPS, ToyApi } from "./toy.ts";
 
@@ -22,7 +23,7 @@ export async function setupBaseReal(opts: { hostA?: boolean; hostB?: boolean } =
   const [adaSignIn, bobSignIn] = await Promise.all([signIn(s, "ada"), signIn(s, "bob")]);
   await s.dir.users.signedIn("ada", "Ada", { create: true });
   await s.dir.users.signedIn("bob", "Bob", { create: true });
-  await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
+  await Effect.runPromise(s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin"));
   const docA = (await s.dir.add({ id: "docaaaa1", owner: "ada", title: "Alpha", slug: "alpha", created: 1000 })).doc;
   const docB = (await s.dir.add({ id: "docbbbb2", owner: "bob", title: "Beta", slug: "beta", created: 1000 })).doc;
   if (opts.hostA) await s.platform.docs.create(docA, { "index.html": "<h1>Alpha</h1><p>hello</p>" }, "index.html", { expires: null });
@@ -96,8 +97,8 @@ export function getAuthFixture() {
 
 export async function resetAuthFixture(f: Awaited<ReturnType<typeof getAuthFixture>>) {
   const { s, tokens } = f;
-  if (!(await s.dir.users.isAdmin("ada"))) await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
-  if (!(await s.dir.config.get("feedback"))) await s.dir.config.set({ login: "tester", admin: true }, "feedback", true);
+  if (!(await s.dir.users.isAdmin("ada"))) await Effect.runPromise(s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin"));
+  if (!(await s.dir.config.get("feedback"))) await Effect.runPromise(s.dir.config.set({ login: "tester", admin: true }, "feedback", true));
   await s.sql.run("UPDATE agent_grants SET revoked = NULL");
   await s.sql.run("UPDATE agent_grants SET scope = 'document' WHERE id = ?1", tokens.adaDocTok!.id);
   await s.sql.run("UPDATE agent_grants SET scope = 'documents' WHERE id = ?1", tokens.adaDocsTok!.id);
@@ -127,7 +128,7 @@ let cachedDocOpsFixture: Promise<{
 export function getDocOpsFixture() {
   return (cachedDocOpsFixture ??= (async () => {
     const { s, adaCookie, bobCookie, docA, docB } = await setupBaseReal();
-    await s.dir.share({ login: "bob" }, docB.id, "ada", "viewer");
+    await Effect.runPromise(s.dir.share({ login: "bob" }, docB.id, "ada", "viewer"));
     const [adaDocs, bobDocs, adaDocA, adaDocB] = await Promise.all([
       mint(s, adaCookie, { label: "a-docs", scope: "documents" }),
       mint(s, bobCookie, { label: "b-docs", scope: "documents" }),

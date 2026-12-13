@@ -61,7 +61,7 @@ const treeOp = async (caller: Caller, ref: unknown, op: TreeOp) =>
 
 /** The same in a document that the caller may edit, found already. */
 async function treeIn(caller: Caller, doc: DocRow, op: TreeOp) {
-  const r = await platformOf(caller).docs.treeOp(doc, op, actOf(caller));
+  const r = await Effect.runSync(platformOf(caller)).docs.treeOp(doc, op, actOf(caller));
   if (!r.ok) throw new OperationError({ message: r.error, status: r.status });
   return { document: described(doc, caller), entries: r.entries };
 }
@@ -85,7 +85,7 @@ async function endsOf(caller: Caller, args: Record<string, unknown>, move: boole
  * ends with "/", or names a folder there, takes it inside. A move then deletes what it copied.
  */
 async function copyFiles(caller: Caller, args: Record<string, unknown>, move: boolean, { src, dst }: { src: DocRow; dst: DocRow }) {
-  const platform = platformOf(caller);
+  const platform = Effect.runSync(platformOf(caller));
   const raw = String(args.from ?? "").trim();
   const from = raw == "." || raw == "./" ? "" : cleanFilePath(raw);
   const snap = await platform.docs.snapshot(src);
@@ -130,16 +130,16 @@ export const EDITOR_OPERATIONS = byContract([
   {
     ...EDITOR_TOOL_SPECS.ls,
     run: legacy(async (args, caller) => {
-      if (isSharedDocument(args.document)) return lsShared(args, caller);
+      if (isSharedDocument(args.document)) return Effect.runPromise(lsShared(args, caller));
       // What the caller may do comes with the document's row. The rest is asked at the same time, never one after another:
       // a page asks this as it opens (tests/unit/agents/editor-operations.test.ts counts the trips to the database).
       const { doc, role, shares: owner } = await Effect.runPromise(findWithRole(caller, args.document, "open"));
-      const docs = platformOf(caller).docs;
+      const docs = Effect.runSync(platformOf(caller)).docs;
       const edits = roleMay(role, "edit");
       const [tree, list, publishing, access] = await Promise.all([
         docs.tree(doc),
         docs.files(doc),
-        edits ? publishingOf(caller, doc) : null,
+        edits ? Effect.runPromise(publishingOf(caller, doc)) : null,
         owner ? accessOf(caller, doc) : edits ? viewersOf(caller, doc) : null,
       ]);
       const canEdit = !tree?.single && edits;
@@ -185,7 +185,7 @@ export const EDITOR_OPERATIONS = byContract([
         ...(typeof args.slug == "string" ? { slug: args.slug } : {}),
       };
       // Through the document's host, so its open tabs follow.
-      const platform = platformOf(caller);
+      const platform = Effect.runSync(platformOf(caller));
       const oldAddress = addressOf(doc);
       const r = await platform.docs.rename(doc, personOf(caller), patch);
       if (!r.ok) throw new OperationError({ message: r.error, status: 409 });
@@ -218,7 +218,9 @@ export const EDITOR_OPERATIONS = byContract([
   {
     ...EDITOR_TOOL_SPECS.cp,
     run: legacy(async (args, caller) =>
-      isSharedDocument(args.document) ? copyShared(args, caller) : copyFiles(caller, args, false, await endsOf(caller, args, false))
+      isSharedDocument(args.document)
+        ? Effect.runPromise(copyShared(args, caller))
+        : copyFiles(caller, args, false, await endsOf(caller, args, false))
     ),
   },
   {
@@ -233,7 +235,7 @@ export const EDITOR_OPERATIONS = byContract([
       for (const f of HEAD_FIELDS) if (typeof args[f] == "string") changes[f] = args[f];
       if (!Object.keys(changes).length)
         throw new OperationError({ message: "Give at least one of title, description, icon and image.", status: 400 });
-      const platform = platformOf(caller);
+      const platform = Effect.runSync(platformOf(caller));
       const snap = await platform.docs.snapshot(doc);
       if (!snap) throw new OperationError({ message: "There's no such document.", status: 404 });
       const path = typeof args.path == "string" && args.path.trim() ? cleanFilePath(args.path) : snap.index;
@@ -265,7 +267,7 @@ export const EDITOR_OPERATIONS = byContract([
         const { from, to, path, context } = args;
         return Effect.runPromise(runInDocument(caller, doc, "diff_versions", { from, to, path, context }));
       }
-      const state = await platformOf(caller).docs.versions(doc, {
+      const state = await Effect.runSync(platformOf(caller)).docs.versions(doc, {
         before: typeof args.before == "string" ? args.before : null,
         limit: typeof args.limit == "number" ? args.limit : undefined,
       });
@@ -279,7 +281,7 @@ export const EDITOR_OPERATIONS = byContract([
       const doc = await Effect.runPromise(findDocument(caller, args.document, "edit"));
       const path = typeof args.path == "string" && args.path ? args.path : null;
       // A person's restore is theirs; an agent's is its person's, via it ("ada, via their agent").
-      const r = await platformOf(caller).docs.restore(doc, String(args.version ?? ""), actOf(caller), path);
+      const r = await Effect.runSync(platformOf(caller)).docs.restore(doc, String(args.version ?? ""), actOf(caller), path);
       if (!r.ok) throw new OperationError({ message: r.error, status: r.status });
       return { current: r.current, from: r.from, files: r.files };
     }),
