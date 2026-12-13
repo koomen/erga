@@ -39,6 +39,7 @@ import { calcOf } from "./sheet/formula.js";
 import { installGrid } from "./sheet/grid.js";
 import { installEdit } from "./sheet/edit.js";
 import { installInput } from "./sheet/input.js";
+import { installLooks } from "./sheet/looks.js";
 import { installMerge } from "./sheet/merge.js";
 import { installParts, SKELETON, UNSAVED } from "./sheet/parts.js";
 import { again, back, cellInput, record } from "./sheet/undo.js";
@@ -60,7 +61,8 @@ const shapesOf = (table, kind = "shape") =>
   );
 
 /**
- * One sheet, read from its table: the cells with a text or a look, how far the texts go, the widths, whether a cell
+ * One sheet, read from its table: the cells with a text or a look (t: the text, s: the style, h: a <th>, f: the cell's
+ * own format), how far the texts go, the widths, the columns' formats, whether a cell
  * has a mark, the cells that two edits wrote (torn), whether a text is between the cells (stray), and whether a
  * formula is older than the table's last edit of rows or columns (old), how many such edits the table keeps
  * (shapes), and how many it had in all (ver).
@@ -106,9 +108,10 @@ function readSheet(table, i, tables) {
         }
       }
       const s = td.getAttribute("style") ?? "",
-        h = td.tagName == "TH";
-      if (t || s || h) {
-        cells.set(K(r, c), { t, s, h });
+        h = td.tagName == "TH",
+        f = td.getAttribute("data-format") ?? "";
+      if (t || s || h || f) {
+        cells.set(K(r, c), { t, s, h, f });
         if (t) {
           if (r >= nr) nr = r + 1;
           if (c >= nc) nc = c + 1;
@@ -121,6 +124,11 @@ function readSheet(table, i, tables) {
   const widths = new Map();
   for (const m of (table.getAttribute("data-widths") ?? "").matchAll(/([A-Za-z]{1,2})\s*:\s*(\d+)/g))
     widths.set(colIndex(m[1]), Math.max(20, Math.min(1000, +m[2])));
+  const formats = new Map();
+  for (const part of (table.getAttribute("data-formats") ?? "").split(";")) {
+    const m = /^\s*([A-Za-z]{1,2})\s*:\s*(.+?)\s*$/.exec(part);
+    if (m) formats.set(colIndex(m[1]), m[2]);
+  }
   // A text between the cells or the rows, or put out before the table by the browser: an edit wrote it into a cell
   // or a row that another edit deleted at the same moment (sheet/merge.js takes it away).
   // (Or its mark alone: a page that Erga changes in place may show the mark and not the text.)
@@ -131,7 +139,21 @@ function readSheet(table, i, tables) {
   for (let n = table.previousSibling; n && n.nodeType != 1 && !stray; n = n.previousSibling) stray = n.nodeType == 3 && !!n.data.trim();
   const shapes = shapesOf(table).length,
     ver = shapes + Math.max(0, ...shapesOf(table, "shaped"));
-  return { name: table.getAttribute("data-name") || `Sheet${i + 1}`, cells, nr, nc, widths, marked, torn, stray, old, shapes, ver, table };
+  return {
+    name: table.getAttribute("data-name") || `Sheet${i + 1}`,
+    cells,
+    nr,
+    nc,
+    widths,
+    formats,
+    marked,
+    torn,
+    stray,
+    old,
+    shapes,
+    ver,
+    table,
+  };
 }
 
 /** Makes the operations of the page's API on the page's own elements: what Erga does to the source, done to the DOM. */
@@ -183,6 +205,7 @@ export function sheets(options = {}) {
       ants: q(".sg-ants"),
       fillbox: q(".sg-fillbox"),
       handle: q(".sg-handle"),
+      tip: q(".sg-tip"),
       ed: q(".sg-ed"),
       hint: q(".sg-hint"),
       keys: q(".sg-keys"),
@@ -247,7 +270,8 @@ export function sheets(options = {}) {
     const was = app.sheet()?.name,
       editing = app.edit && app.book.sheets[app.edit.si]?.name;
     const list = tables().map(readSheet);
-    if (!list.length) list.push({ name: "Sheet1", cells: new Map(), nr: 0, nc: 0, widths: new Map(), torn: [], shapes: 0, ver: 0 });
+    if (!list.length)
+      list.push({ name: "Sheet1", cells: new Map(), nr: 0, nc: 0, widths: new Map(), formats: new Map(), torn: [], shapes: 0, ver: 0 });
     app.book = { sheets: list };
     const find = (name) => list.findIndex((s) => s.name.toLowerCase() == name?.toLowerCase());
     // The sheet to show: the one an edit asked for (a new sheet, an undo's sheet), else the same one as before.
@@ -363,11 +387,12 @@ export function sheets(options = {}) {
       if (!at || v == null) continue;
       const { s, r, c } = at,
         k = K(r, c);
-      const old = s.cells.get(k) ?? { t: "", s: "", h: false };
+      const old = s.cells.get(k) ?? { t: "", s: "", h: false, f: "" };
       const whole = typeof v == "object";
       const t = whole ? (v.value == null ? old.t : String(v.value)) : String(v),
-        look = whole && v.style != null ? v.style : old.s;
-      if (t || look || old.h) s.cells.set(k, { t, s: look, h: old.h });
+        look = whole && v.style != null ? v.style : old.s,
+        f = whole && v.format !== undefined ? (v.format ?? "") : old.f;
+      if (t || look || old.h || f) s.cells.set(k, { t, s: look, h: old.h, f });
       else s.cells.delete(k);
       if (t) {
         s.nr = Math.max(s.nr, r + 1);
@@ -434,7 +459,8 @@ export function sheets(options = {}) {
       const same =
         !!at &&
         (want.value == null || text(want.value) == (now?.t ?? "")) &&
-        (want.style == null || want.style.replace(/\s+/g, " ").trim() == (now?.s ?? ""));
+        (want.style == null || want.style.replace(/\s+/g, " ").trim() == (now?.s ?? "")) &&
+        (want.format === undefined || (want.format ?? "") == (now?.f ?? ""));
       if (same) cells[key] = v;
       else stay++;
     }
@@ -515,13 +541,14 @@ export function sheets(options = {}) {
         values[r][c] = cellInput(cell);
       }
       for (const row of values) for (let c = 0; c < row.length; c++) row[c] ??= "";
-      return { name: s.name, values, widths: Object.fromEntries([...s.widths].map(([c, px]) => [colName(c), px])) };
+      const columns = (map) => Object.fromEntries([...map].map(([c, v]) => [colName(c), v]));
+      return { name: s.name, values, widths: columns(s.widths), formats: columns(s.formats) };
     }),
   });
 
   /**
-   * Writes cells: `changes` is a list of [r, c, { value, style }, si] (value or style may be left out; si: another sheet
-   * than the one in view).
+   * Writes cells: `changes` is a list of [r, c, { value, style, format }, si] (each may be left out; format "": none;
+   * si: another sheet than the one in view).
    * One step for undo. Answers false if nothing changes.
    */
   app.setCells = (changes, o = {}) => {
@@ -534,13 +561,19 @@ export function sheets(options = {}) {
       if (!s || r < 0 || c < 0 || r >= MAX_ROWS || c >= MAX_COLS) continue;
       const old = s.cells.get(K(r, c)),
         was = { value: old?.t ?? "", style: old?.s ?? "" };
-      const value = v.value == null ? undefined : String(v.value),
-        style = v.style == null ? undefined : v.style;
-      if ((value === undefined || value == was.value) && (style === undefined || style == was.style)) continue;
+      const value = v.value == null || String(v.value) == was.value ? undefined : String(v.value),
+        style = v.style == null || v.style == was.style ? undefined : v.style,
+        format = v.format == null || v.format == (old?.f ?? "") ? undefined : v.format;
+      if (value === undefined && style === undefined && format === undefined) continue;
       // (A cell of another sheet has its sheet in its address: a cut from one sheet to another is one edit.)
       const where = (s == main ? "" : sheetRef(s.name)) + a1(r, c);
-      cells[where] = style === undefined ? value : value === undefined ? { style } : { value, style };
-      back[where] = was;
+      const whole = {
+        ...(value === undefined ? {} : { value }),
+        ...(style === undefined ? {} : { style }),
+        ...(format === undefined ? {} : { format }),
+      };
+      cells[where] = style === undefined && format === undefined ? value : whole;
+      back[where] = format === undefined ? was : { ...was, format: old?.f ?? "" };
       n++;
     }
     if (!n) return false;
@@ -630,10 +663,12 @@ export function sheets(options = {}) {
   installParts(app);
   installEdit(app);
   installInput(app);
+  installLooks(app);
   /** Draws all that shows the state: the grid, the formula bar, the tabs. */
   app.draw = () => {
     app.render();
     app.drawParts();
+    app.drawMirrors();
   };
 
   const narrow = matchMedia("(max-width: 640px)"),
@@ -667,7 +702,7 @@ export function sheets(options = {}) {
     childList: true,
     characterData: true,
     attributes: true,
-    attributeFilter: ["style", "data-name", "data-widths", "class"],
+    attributeFilter: ["style", "data-name", "data-widths", "data-format", "data-formats", "class"],
   });
   addEventListener("erga-editing", () => app.draw());
   // Erga's zoom keys and pinch zoom the grid, not the page's picture: the bars stay in the window.

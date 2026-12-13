@@ -8,6 +8,9 @@
    To adjust the look from a page, set a token of erga.css in a rule after the links (--bg, --ink, --erga-caret), or
    one of the grid's own on .sg (--sg-head: the headers' ground).
 
+   A cell's fill or ink is one of six tokens, each light and dark: style="background: var(--sg-fill-yellow)",
+   style="color: var(--sg-ink-red)", of red, orange, yellow, green, blue, purple.
+
    .sg[data-view="desk"]: the formula bar is at the top. [data-view="phone"] (a narrow window, or a touch screen): it is
    at the bottom, over the keyboard, with a row of the keys that formulas need. */
 
@@ -27,6 +30,21 @@ html:has(#sheets) body {
   flex: 1 1 auto;
   min-height: 0;
   position: relative;
+}
+#sheets,
+table.sheet {
+  --sg-fill-red: light-dark(#ffe1dd, #5c2420);
+  --sg-fill-orange: light-dark(#ffe6c7, #59350f);
+  --sg-fill-yellow: light-dark(#fff2b8, #4f4200);
+  --sg-fill-green: light-dark(#d9f4dd, #1b4a2b);
+  --sg-fill-blue: light-dark(#dbe9ff, #1d3b69);
+  --sg-fill-purple: light-dark(#eadfff, #40296b);
+  --sg-ink-red: light-dark(#c0271f, #ff8f85);
+  --sg-ink-orange: light-dark(#ad5200, #ffb469);
+  --sg-ink-yellow: light-dark(#846800, #f0d04a);
+  --sg-ink-green: light-dark(#18763a, #6cd98a);
+  --sg-ink-blue: light-dark(#1d4fd0, #8db5ff);
+  --sg-ink-purple: light-dark(#6a2bd0, #c3a6ff);
 }
 table.sheet {
   display: none;
@@ -116,6 +134,7 @@ table.sheet th {
 /* ---------------------------------------------------------------- the formula bar */
 
 .sg-bar {
+  position: relative;
   flex: none;
   display: flex;
   align-items: center;
@@ -188,6 +207,71 @@ table.sheet th {
 }
 .sg .sg-ok {
   color: var(--sg-accent);
+}
+
+/* ---------------------------------------------------------------- the format row */
+
+/* Under the formula bar, for a person who may edit. A reader has neither: the grid starts at the top. */
+.sg-fmt {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  height: 38px;
+  padding: 0 8px;
+  border-top: 1px solid var(--sg-line);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.sg-fmt::-webkit-scrollbar {
+  display: none;
+}
+.sg-fmt .erga-btn {
+  flex: none;
+  height: 30px;
+  min-width: 30px;
+  justify-content: center;
+}
+.sg-fmt .sg-f-num {
+  min-width: 104px;
+  justify-content: space-between;
+}
+.sg-f-less span,
+.sg-f-more span {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+}
+.sg-f-bold span {
+  font-weight: 700;
+}
+.sg-f-italic span {
+  font-style: italic;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 1.08em;
+}
+/* (The fill's and the ink's buttons carry the active cell's colour as a line under their word.) */
+.sg-f-fill span,
+.sg-f-ink span {
+  box-shadow: inset 0 -3px 0 var(--sg-swatch, transparent);
+  padding-bottom: 3px;
+  margin-top: 3px;
+}
+.sg-swatch {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin-right: 8px;
+  border-radius: 4px;
+  border: 0.5px solid color-mix(in srgb, var(--sg-ink) 25%, transparent);
+}
+.sg .sg-f-open {
+  display: none;
+}
+.sg-ro .sg-bar {
+  display: none;
+}
+.sg-ro .sg-scroll {
+  border-top: 0;
 }
 
 /* ---------------------------------------------------------------- the grid */
@@ -328,6 +412,72 @@ table.sheet th {
 }
 .sg-c.sg-th {
   font-weight: 600;
+  background: var(--sg-head);
+}
+/* (An error's cell has a mark in its corner; its reason is in the note under the cell when it is selected.) */
+.sg-c.sg-err::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  border: 3.5px solid var(--sg-err);
+  border-left-color: transparent;
+  border-bottom-color: transparent;
+}
+.sg-tip {
+  position: absolute;
+  z-index: 4;
+  width: max-content;
+  max-width: 260px;
+  padding: 5px 9px;
+  border-radius: 8px;
+  background: var(--erga-pop-bg, var(--sg-bg));
+  border: 0.5px solid var(--erga-pop-border, var(--sg-line));
+  box-shadow: var(--erga-pop-shadow, 0 2px 8px rgba(0, 0, 0, 0.15));
+  color: var(--sg-ink);
+  font-size: 12px;
+  line-height: 1.35;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+.sg-tip.sg-bad {
+  color: var(--sg-err);
+}
+/* An empty sheet's one line, at its second row: quiet, with what the sheet may start from. */
+.sg-empty {
+  position: absolute;
+  left: 10px;
+  top: calc(var(--sg-rh) + 4px);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: max-content;
+  max-width: calc(100vw - var(--sg-hw) - 20px);
+  flex-wrap: wrap;
+  color: var(--sg-faint);
+  font-size: 12.5px;
+  pointer-events: none;
+}
+.sg-empty button {
+  pointer-events: auto;
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid var(--sg-line);
+  border-radius: 12px;
+  background: var(--sg-bg);
+  color: var(--sg-soft);
+  font: inherit;
+  cursor: pointer;
+}
+.sg-empty button:hover {
+  color: var(--sg-ink);
+  background: var(--sg-head);
+}
+.sg[data-view="phone"] .sg-empty button {
+  height: 32px;
+  border-radius: 16px;
+  padding: 0 14px;
 }
 .sg-c.sg-over-text {
   background: var(--sg-bg);
@@ -377,6 +527,25 @@ table.sheet th {
 }
 .sg-ref-4 {
   --c: var(--sg-ref-4);
+}
+/* A formula's text over its input, with its references in their colours (sheet/edit.js). */
+.sg-mirror {
+  position: absolute;
+  z-index: 3;
+  box-sizing: border-box;
+  overflow: hidden;
+  white-space: pre;
+  pointer-events: none;
+  color: var(--sg-ink);
+  font-variant-numeric: tabular-nums;
+}
+.sg-mirror span {
+  color: var(--c);
+}
+.sg-in.sg-mirrored,
+.sg-ed.sg-mirrored {
+  color: transparent;
+  caret-color: var(--sg-ink);
 }
 .sg-ref.sg-point {
   border-style: solid;
@@ -630,10 +799,29 @@ table.sheet th {
   height: calc(36px + env(safe-area-inset-bottom, 0px));
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
+/* (While a text is typed, the tabs fold away: the grid keeps their row over the keyboard.) */
 .sg[data-view="phone"].sg-editing .sg-foot {
-  order: 2;
+  display: none;
+}
+/* The format row is behind the bar's Format button, and scrolls sideways; the selection's strip stands in its place. */
+.sg[data-view="phone"] .sg-fmt,
+.sg[data-view="phone"] .sg-strip {
+  order: 3;
+  display: none;
+  height: 44px;
+  gap: 2px;
+}
+.sg[data-view="phone"].sg-fmt-on:not(.sg-editing) .sg-fmt,
+.sg[data-view="phone"]:not(.sg-fmt-on):not(.sg-editing) .sg-strip:not([hidden]) {
+  display: flex;
+}
+.sg[data-view="phone"] .sg-fmt .erga-btn {
   height: 36px;
-  padding-bottom: 0;
+  min-width: 40px;
+  border-radius: 10px;
+}
+.sg[data-view="phone"]:not(.sg-editing):not(.sg-ro) .sg-f-open {
+  display: flex;
 }
 .sg[data-view="phone"] .sg-tab {
   font-size: 13.5px;
@@ -770,6 +958,22 @@ table.sheet th {
 }
 .sg[data-view="phone"] .sg-status:empty {
   display: none;
+}
+
+/* A selection of more cells than one has a slim strip of what a finger does with it: no menu over the cells. */
+.sg-strip {
+  flex: none;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 0 8px;
+  border-top: 1px solid var(--sg-line);
+}
+.sg-strip .erga-btn {
+  flex: 1 1 0;
+  height: 36px;
+  justify-content: center;
+  border-radius: 10px;
 }
 
 /* ---------------------------------------------------------------- in Erga: room for its agent's button */

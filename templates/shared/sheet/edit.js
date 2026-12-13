@@ -10,6 +10,7 @@
 
 import { MAX_COLS, MAX_ROWS, a1, boxOf, cycleAbs, refsIn, sheetRef, shifted, tidy } from "./core.js";
 import { FN, SIG } from "./builtins.js";
+import { REF_COLORS } from "./grid.js";
 
 /** Whether a reference or a function's name may come after a character: an operator, a comma, an open bracket. */
 const opens = (ch) => !!ch && "=(,+-*/^&<>:".includes(ch);
@@ -74,13 +75,72 @@ export function installEdit(app) {
         const b = boxOf(x.p),
           key = `${sj}:${b.r1}:${b.c1}:${b.r2}:${b.c2}`;
         if (!seen.has(key)) seen.set(key, seen.size);
-        e.refs.push({ si: sj, r1: b.r1, c1: b.c1, r2: b.r2, c2: b.c2, n: seen.get(key), point: !!e.point && x.from == e.point.from });
+        e.refs.push({
+          si: sj,
+          r1: b.r1,
+          c1: b.c1,
+          r2: b.r2,
+          c2: b.c2,
+          n: seen.get(key),
+          from: x.from,
+          to: x.to,
+          point: !!e.point && x.from == e.point.from,
+        });
       }
     }
     hint = hintOf(text, src().selectionStart ?? text.length);
     app.draw();
     drawHint();
   }
+
+  // A formula's references have the colours of their boxes in the grid (grid.js). An input's text has one colour, so
+  // each input has a copy of its text over it, of the same type and at the same place, and its own text is clear.
+  const mirrors = [el.input, el.ed].map((input) => {
+    const m = Object.assign(document.createElement("div"), { className: "sg-mirror", hidden: true });
+    m.setAttribute("aria-hidden", "true");
+    input.after(m);
+    for (const type of ["scroll", "keyup", "pointerup"]) input.addEventListener(type, () => (m.scrollLeft = input.scrollLeft));
+    return [input, m];
+  });
+  app.drawMirrors = () => {
+    const e = app.edit,
+      text = e ? src().value : "";
+    for (const [input, m] of mirrors) {
+      const on = !!e?.refs.length && (input == el.input || e.si == app.si);
+      input.classList.toggle("sg-mirrored", on);
+      if (m.hidden == !on && !on) continue;
+      m.hidden = !on;
+      if (!on) continue;
+      let at = 0;
+      const parts = [];
+      for (const x of e.refs) {
+        parts.push(
+          text.slice(at, x.from),
+          Object.assign(document.createElement("span"), {
+            className: "sg-ref-" + (x.n % REF_COLORS),
+            textContent: text.slice(x.from, x.to),
+          })
+        );
+        at = x.to;
+      }
+      // (WebKit keeps room for the caret after an input's text: the copy gets the same, so both scroll alike.)
+      const end = Object.assign(document.createElement("i"), { style: "display:inline-block" });
+      m.replaceChildren(...parts, text.slice(at), end);
+      const cs = getComputedStyle(input);
+      Object.assign(m.style, {
+        left: input.offsetLeft + input.clientLeft + "px",
+        top: input.offsetTop + input.clientTop + "px",
+        width: input.clientWidth + "px",
+        height: input.clientHeight + "px",
+        lineHeight: input.clientHeight + "px",
+        padding: `0 ${cs.paddingRight} 0 ${cs.paddingLeft}`,
+        fontSize: cs.fontSize,
+        fontWeight: cs.fontWeight,
+      });
+      end.style.width = Math.max(0, input.scrollWidth - m.scrollWidth) + "px";
+      m.scrollLeft = input.scrollLeft;
+    }
+  };
 
   // ---------------------------------------------------------------- the hint: function names, or a function's arguments
 

@@ -1,5 +1,5 @@
 // sheet/undo.js: how the grid takes back an edit of rows, columns or sheets, and makes it again (sheet.js). No page, no
-// DOM: a book is the grid's own ({ sheets: [{ name, cells: Map(K(r, c) -> { t, s, h }), widths: Map }] }), and the
+// DOM: a book is the grid's own ({ sheets: [{ name, cells: Map(K(r, c) -> { t, s, h, f }), widths: Map, formats: Map }] }), and the
 // answer is a list of the page's edits (its api.js).
 //
 // A step that put lines in (rows, columns or a sheet) is taken back by taking them away; a step that took lines away,
@@ -15,10 +15,10 @@ import { K, MAX_COLS, MAX_ROWS, a1, areaText, colIndex, colName, colOf, isFormul
 const same = (a, b) => a.toLowerCase() == b.toLowerCase();
 const find = (book, name) => book.sheets.find((s) => same(s.name, name));
 
-/** A cell as an edit takes it: its text, or { value, style }. (A <th> is bold: what is written back is a <td>, so its style says it.) */
+/** A cell as an edit takes it: its text, or { value, style, format }. (A <th> is bold: what is written back is a <td>, so its style says it.) */
 export function cellInput(cell) {
   const look = cell.h && !/font-weight/i.test(cell.s) ? (cell.s ? cell.s.replace(/;\s*$/, "") + "; " : "") + "font-weight: bold" : cell.s;
-  return look ? { value: cell.t, style: look } : cell.t;
+  return look || cell.f ? { value: cell.t, ...(look ? { style: look } : {}), ...(cell.f ? { format: cell.f } : {}) } : cell.t;
 }
 
 /** A reference after lines came or went: its new parts, undefined (as it is) or null (all that it named is gone). */
@@ -109,9 +109,11 @@ export function record(book, edit, input) {
   if (!s) return rec;
   if (st.n > 0) return { ...rec, changed: changedBy(book, st).filter((ch) => follow(ch.now, ch.sheet, { ...st, n: -st.n }) != ch.was) };
   const widths = {};
+  const formats = {};
   for (const [c, px] of s.widths) if (st.k == "s" || (st.k == "c" && inLines(st, 0, c))) widths[colName(c)] = px;
+  for (const [c, f] of s.formats ?? []) if (st.k == "s" || (st.k == "c" && inLines(st, 0, c))) formats[`${colName(c)}:${colName(c)}`] = f;
   const next = st.k == "s" ? (book.sheets[book.sheets.indexOf(s) + 1]?.name ?? null) : null;
-  return { ...rec, cells: held(book, st), widths, changed: changedBy(book, st), next };
+  return { ...rec, cells: held(book, st), widths, formats, changed: changedBy(book, st), next };
 }
 
 const count = (n, one) => (n == 1 ? `1 ${one}` : `${n} ${one}s`);
@@ -182,7 +184,7 @@ export function back(book, rec) {
     }
     return { edits: [away(rec), ...(Object.keys(cells).length ? [["set_cells", { sheet: rec.sheet, cells }]] : [])], stay };
   }
-  // Lines that went come back: empty first, then their cells and the formulas as they were, then their widths.
+  // Lines that went come back: empty first, then their columns' formats, their cells and the formulas as they were, then their widths.
   if (rec.k == "s" ? s : !s) return s ? { stop: taken(rec) } : { stop: gone(rec), dead: true };
   const n = -rec.n,
     cells = { ...rec.cells };
@@ -200,6 +202,8 @@ export function back(book, rec) {
         ? ["insert_columns", { sheet: rec.sheet, before: colName(rec.at), count: n }]
         : ["add_sheet", { name: rec.sheet, ...(rec.next && find(book, rec.next) ? { before: rec.next } : {}) }],
   ];
+  // (The columns' formats before the cells: a column's format takes each cell's own away.)
+  if (Object.keys(rec.formats ?? {}).length) edits.push(["set_format", { sheet: rec.sheet, formats: rec.formats }]);
   if (Object.keys(cells).length) edits.push(["set_cells", { sheet: rec.sheet, cells }]);
   if (Object.keys(rec.widths).length) edits.push(["set_column_width", { sheet: rec.sheet, widths: rec.widths }]);
   return { edits, stay };

@@ -3,7 +3,7 @@
 //   - sheet.api-edits: one person's edits, one after the other, leave the page with the cells, formulas, widths and
 //     sheets that the model has: cells move with their rows and columns, and each formula's reference follows.
 //   - sheet.api-two-people: two people's edits of the same moment (one types cells; the other types other cells, or
-//     puts in or takes out rows or columns) merge to the same page whichever comes first: the one that the model has
+//     puts in or takes out rows or columns, or gives cells or columns a format) merge to the same page whichever comes first: the one that the model has
 //     after the one edit and then the other. What was typed into a line that the other took out goes with it.
 //
 // Limits: the two people's cells are inside the sheet's first rows and columns (its padding), which the page has from
@@ -27,6 +27,8 @@ import {
   renameSheet,
   reshape,
   setCell,
+  setFormat,
+  sheetOf,
   shownModel,
   shownOf,
   valueOf,
@@ -35,7 +37,7 @@ import {
 const int = (minimum: number, maximum: number) => Schema.Int.check(Schema.isBetween({ minimum, maximum }));
 const CellSchema = Schema.Struct({ r: int(0, 7), c: int(0, 5), pick: int(0, PICKS - 1), fr: int(0, 7), fc: int(0, 5), look: int(0, 5) });
 const OpSchema = Schema.Struct({
-  kind: Schema.Literals(["set", "set", "set", "rows", "cols", "width", "add", "del", "rename", "tidy"]),
+  kind: Schema.Literals(["set", "set", "set", "rows", "cols", "width", "format", "add", "del", "rename", "tidy"]),
   sheet: int(0, 3),
   cells: Schema.Array(CellSchema).check(Schema.isMinLength(1), Schema.isMaxLength(3)),
   at: int(0, 8),
@@ -45,6 +47,8 @@ const OpSchema = Schema.Struct({
 });
 type Op = typeof OpSchema.Type;
 const LOOKS = [undefined, undefined, undefined, undefined, "font-weight: bold", ""] as const;
+/** The formats of a history: `px` picks one ("": the format goes). */
+const FORMATS = ["0.00", "$#,##0.00", "0%", "mmm d", "general", ""] as const;
 
 /** One step of a history, on the model and as the page's edit. Null: the page refuses it (a spreadsheet keeps one sheet). */
 function step(m: Model, op: Op, count: { n: number }): Edit | null {
@@ -77,10 +81,22 @@ function step(m: Model, op: Op, count: { n: number }): Edit | null {
       op.out ? { sheet: s.name, column: colName(c), width: px } : { sheet: s.name, widths: { [colName(c)]: px } },
     ];
   }
+  if (op.kind == "format") {
+    // Whole columns (out), or a block of cells from the first cell of the list: by `range`, or as one of `formats`.
+    const { r, c } = op.cells[0],
+      format = FORMATS[op.px % FORMATS.length],
+      c2 = Math.min(c + op.n - 1, 5);
+    setFormat(s, op.out ? null : [r, r + (op.at % 3)], c, c2, format);
+    const range = op.out ? `${colName(c)}:${colName(c2)}` : `${a1(r, c)}:${a1(r + (op.at % 3), c2)}`;
+    return [
+      "set_format",
+      op.at % 2 ? { sheet: s.name, formats: { [range]: format || null } } : { sheet: s.name, range, format: format || null },
+    ];
+  }
   if (op.kind == "add") {
     const name = `S${++count.n}`,
       before = op.out ? s.name : null;
-    m.splice(before ? m.indexOf(s) : m.length, 0, { name, cells: new Map(), widths: new Map() });
+    m.splice(before ? m.indexOf(s) : m.length, 0, sheetOf(name));
     return ["add_sheet", before ? { name, before } : { name }];
   }
   if (op.kind == "del") {
@@ -122,7 +138,7 @@ defineOracle<History, History, Shown>({
   law: {
     id: "edits-follow-the-model",
     statement:
-      "After one person's edits of a spreadsheet, one after the other (cells, rows, columns, widths, sheets, tidy), the page has the cells, the widths and the sheets that a small model has: cells move with their rows and columns, a formula's reference follows them, and one whose cells all went is #REF!.",
+      "After one person's edits of a spreadsheet, one after the other (cells, rows, columns, widths, formats, sheets, tidy), the page has the cells, the widths, the formats and the sheets that a small model has: cells move with their rows and columns, a formula's reference follows them, and one whose cells all went is #REF!.",
     authority: "templates/spreadsheet/api.js",
   },
   arbitrary: Arbitrary.schema(HistorySchema),
@@ -145,6 +161,22 @@ defineOracle<History, History, Shown>({
       {
         name: "the-last-sheet-stays",
         history: { ops: [op("del"), op("set", { cells: [cell(2, 2, 2, 0, 0, 4)] }), op("set", { cells: [cell(2, 2, 6, 0, 0, 5)] })] },
+      },
+      {
+        // (A column's format goes with its column; a block's cells keep theirs through rows; a column's format takes a cell's own away.)
+        name: "formats-of-cells-and-columns",
+        history: {
+          ops: [
+            ...START,
+            op("format", { cells: [cell(1, 1, 0)], at: 1, n: 2, px: 1 }),
+            op("format", { cells: [cell(0, 3, 0)], out: true, px: 2 }),
+            op("cols", { at: 1 }),
+            op("rows", { at: 0 }),
+            op("format", { cells: [cell(0, 2, 0)], out: true, n: 1, px: 3 }),
+            op("format", { cells: [cell(2, 3, 0)], at: 2, px: 5 }),
+            op("cols", { at: 4, out: true }),
+          ],
+        },
       },
       {
         name: "a-width-for-columns-and-back",
@@ -184,13 +216,16 @@ const PairSchema = Schema.Struct({
   other: OpSchema,
 });
 type Pair = typeof PairSchema.Type;
-/** The second person's edit: other cells than the first person's, or rows, columns or a width of the same sheet. */
+/** The second person's edit: other cells than the first person's, or rows, columns, a width or a format of the same sheet. */
 function otherOf(h: Pair): Op {
-  const kind = h.other.kind == "set" || h.other.kind == "rows" || h.other.kind == "cols" || h.other.kind == "width" ? h.other.kind : "rows";
+  const kind = ["set", "rows", "cols", "width", "format"].includes(h.other.kind) ? h.other.kind : "rows";
   const mine = new Set(h.typed.map((x) => `${x.r},${x.c}`));
-  const cells = h.other.cells.filter((x) => !mine.has(`${x.r},${x.c}`));
+  const cells = kind == "format" ? h.other.cells : h.other.cells.filter((x) => !mine.has(`${x.r},${x.c}`));
   return { ...h.other, kind: kind == "set" && !cells.length ? "rows" : kind, cells, sheet: 0 };
 }
+
+/** The first person's cells. Beside a format they are texts with no look (the law's second limit). */
+const typedOf = (h: Pair) => (otherOf(h).kind == "format" ? h.typed.map((x) => ({ ...x, look: 0 })) : h.typed);
 
 defineOracle<Pair, Pair, Shown>({
   id: "sheet.api-two-people",
@@ -198,9 +233,12 @@ defineOracle<Pair, Pair, Shown>({
   law: {
     id: "two-people-merge-to-the-model",
     statement:
-      "Two people's edits of a spreadsheet at the same moment, one who types cells and one who types other cells or puts in or takes out rows or columns, merge to the same page whichever comes first, and after the grid's tidy it is the page of the one edit and then the other: each typed cell is in its row and column, a typed formula's reference follows the other's rows and columns, and what was typed into a line that the other took out goes with the line.",
+      "Two people's edits of a spreadsheet at the same moment, one who types cells and one who types other cells, puts in or takes out rows or columns, or gives cells (also the typed ones) or columns a format, merge to the same page whichever comes first, and after the grid's tidy it is the page of the one edit and then the other: each typed cell is in its row and column, a typed formula's reference follows the other's rows and columns, and what was typed into a line that the other took out goes with the line.",
     authority: "templates/spreadsheet/api.js",
-    limits: ["Both people's cells are inside the sheet's padding (its first rows and columns)."],
+    limits: [
+      "Both people's cells are inside the sheet's padding (its first rows and columns).",
+      "One person writes a cell's text and its look in one edit (a paste with a style) and the other gives that cell a look at the same moment: the first writes the cell's tag again, and the other's attribute lands in the cell's text. The law has a typed text beside a format, not a text with a look.",
+    ],
   },
   arbitrary: Arbitrary.schema(PairSchema),
   histories: {
@@ -218,6 +256,14 @@ defineOracle<Pair, Pair, Shown>({
       {
         name: "typed-right-of-a-column-that-goes",
         history: { start: START, typed: [cell(0, 4, 2), cell(2, 5, 9, 4, 2)], other: op("cols", { at: 1, n: 2, out: true }) },
+      },
+      {
+        name: "a-format-for-the-cell-that-the-other-types",
+        history: {
+          start: START,
+          typed: [cell(1, 1, 1), cell(2, 2, 2, 0, 0, 4)],
+          other: op("format", { cells: [cell(1, 1, 0)], at: 1, n: 2, px: 1 }),
+        },
       },
       {
         name: "each-in-a-cell-of-their-own",
@@ -251,7 +297,7 @@ defineOracle<Pair, Pair, Shown>({
           const e = step(m, { ...x, sheet: 0, kind: x.kind == "del" || x.kind == "rename" || x.kind == "add" ? "set" : x.kind }, count);
           if (e) html = edited(html, e);
         }
-        const a = step(m, op("set", { cells: h.typed }), count)!,
+        const a = step(m, op("set", { cells: typedOf(h) }), count)!,
           b = step(m, otherOf(h), count)!;
         for (const first of ["a", "b"] as const) observe(first, shownOf(edited(merged(html, a, b, first), ["tidy", {}])));
       },
@@ -262,7 +308,7 @@ defineOracle<Pair, Pair, Shown>({
       count = { n: 1 };
     for (const x of h.start)
       step(m, { ...x, sheet: 0, kind: x.kind == "del" || x.kind == "rename" || x.kind == "add" ? "set" : x.kind }, count);
-    step(m, op("set", { cells: h.typed }), count);
+    step(m, op("set", { cells: typedOf(h) }), count);
     step(m, otherOf(h), count);
     return shownModel(m);
   },

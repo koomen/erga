@@ -39,8 +39,8 @@ export function merged(html: string, a: Edit, b: Edit, first: "a" | "b") {
   return applyChanges(html, [...(x ?? []), ...(y ?? [])]);
 }
 
-export type Cell = { t: string; s: string; h: boolean };
-export type Sheet = { name: string; cells: Map<number, Cell>; widths: Map<number, number> };
+export type Cell = { t: string; s: string; h: boolean; f: string };
+export type Sheet = { name: string; cells: Map<number, Cell>; widths: Map<number, number>; formats: Map<number, string> };
 export type Book = { sheets: Sheet[] };
 const unesc = (s: string) =>
   s
@@ -62,28 +62,39 @@ export function bookOf(html: string): Book {
         const text = marks.length ? cell[3].slice(marks[at].index + marks[at][0].length, marks[at + 1]?.index) : cell[3];
         const t = unesc(text.replace(/<[^>]*>/g, "")).trim();
         const s = unesc(/\sstyle="([^"]*)"/.exec(cell[2])?.[1] ?? "");
-        if (t || s || cell[1] == "th") cells.set(core.K(r, c), { t, s, h: cell[1] == "th" });
+        const f = unesc(/\sdata-format="([^"]*)"/.exec(cell[2])?.[1] ?? "");
+        if (t || s || f || cell[1] == "th") cells.set(core.K(r, c), { t, s, h: cell[1] == "th", f });
       })
     );
     const widths = new Map<number, number>();
     for (const m of (/\sdata-widths="([^"]*)"/.exec(open)?.[1] ?? "").matchAll(/([A-Z]{1,2}):(\d+)/g))
       widths.set(core.colIndex(m[1]), +m[2]);
-    sheets.push({ name: unesc(/\sdata-name="([^"]*)"/.exec(open)?.[1] ?? ""), cells, widths });
+    const formats = new Map<number, string>();
+    for (const m of unesc(/\sdata-formats="([^"]*)"/.exec(open)?.[1] ?? "").matchAll(/([A-Z]{1,2}):([^;]+)/g))
+      formats.set(core.colIndex(m[1]), m[2].trim());
+    sheets.push({ name: unesc(/\sdata-name="([^"]*)"/.exec(open)?.[1] ?? ""), cells, widths, formats });
   }
   return { sheets };
 }
 
-/** What a page shows of its sheets, for a comparison: each sheet's name, its cells with a text or a look, its widths. */
-export type Shown = [name: string, cells: Record<string, string>, widths: Record<string, number>][];
+/**
+ * What a page shows of its sheets, for a comparison: each sheet's name, its cells with a text or a look ("7 {font-weight:
+ * bold} [0.00]": the text, the style, the cell's own format), its columns' widths and formats ("B": 160, "B format": "0%").
+ */
+export type Shown = [name: string, cells: Record<string, string>, columns: Record<string, number | string>][];
+const cellShown = (text: string, style: string, format: string) => text + (style ? ` {${style}}` : "") + (format ? ` [${format}]` : "");
+const columnsShown = (widths: Map<number, number>, formats: Map<number, string>) =>
+  Object.fromEntries([
+    ...[...widths].sort((x, y) => x[0] - y[0]).map(([c, px]) => [colName(c), px] as const),
+    ...[...formats].sort((x, y) => x[0] - y[0]).map(([c, f]) => [`${colName(c)} format`, f] as const),
+  ]);
 export function shownOf(html: string): Shown {
   return bookOf(html).sheets.map((s) => [
     s.name,
     Object.fromEntries(
-      [...s.cells]
-        .sort((x, y) => x[0] - y[0])
-        .map(([k, cell]) => [a1(Math.floor(k / 1024), k % 1024), cell.s ? `${cell.t} {${cell.s}}` : cell.t])
+      [...s.cells].sort((x, y) => x[0] - y[0]).map(([k, cell]) => [a1(Math.floor(k / 1024), k % 1024), cellShown(cell.t, cell.s, cell.f)])
     ),
-    Object.fromEntries([...s.widths].sort((x, y) => x[0] - y[0]).map(([c, px]) => [colName(c), px])),
+    columnsShown(s.widths, s.formats),
   ]);
 }
 
@@ -95,8 +106,9 @@ export function shownOf(html: string): Shown {
  * cells went (#REF!).
  */
 export type Ref = { sheet: string | null; r: number; c: number; r2: number; c2: number; block: boolean; abs: boolean };
-export type MCell = { text: string; style: string; f?: { pre: string; ref: Ref | null; post: string } };
-export type MSheet = { name: string; cells: Map<string, MCell>; widths: Map<number, number> };
+export type MCell = { text: string; style: string; format: string; f?: { pre: string; ref: Ref | null; post: string } };
+export type MSheet = { name: string; cells: Map<string, MCell>; widths: Map<number, number>; formats: Map<number, string> };
+export const sheetOf = (name: string): MSheet => ({ name, cells: new Map(), widths: new Map(), formats: new Map() });
 export type Model = MSheet[];
 
 const at = (r: number, c: number) => `${r},${c}`;
@@ -106,31 +118,53 @@ const refText = (x: Ref) => {
 };
 const textOf = (cell: MCell) => (cell.f ? cell.f.pre + (cell.f.ref ? refText(cell.f.ref) : "#REF!") + cell.f.post : cell.text);
 
-export const modelOf = (): Model => [{ name: "Sheet1", cells: new Map(), widths: new Map() }];
+export const modelOf = (): Model => [sheetOf("Sheet1")];
 export function shownModel(m: Model): Shown {
   return m.map((s) => {
     const cells = [...s.cells]
       .map(([k, cell]) => ({ r: +k.split(",")[0], c: +k.split(",")[1], cell }))
-      .filter((x) => textOf(x.cell) || x.cell.style)
+      .filter((x) => textOf(x.cell) || x.cell.style || x.cell.format)
       .sort((x, y) => x.r - y.r || x.c - y.c);
     return [
       s.name,
-      Object.fromEntries(cells.map((x) => [a1(x.r, x.c), x.cell.style ? `${textOf(x.cell)} {${x.cell.style}}` : textOf(x.cell)])),
-      Object.fromEntries([...s.widths].sort((x, y) => x[0] - y[0]).map(([c, px]) => [colName(c), px])),
+      Object.fromEntries(cells.map((x) => [a1(x.r, x.c), cellShown(textOf(x.cell), x.cell.style, x.cell.format)])),
+      columnsShown(s.widths, s.formats),
     ];
   });
 }
 
-/** Writes a cell: a text ("" empties it; the look stays) or a formula. */
-export function setCell(s: MSheet, r: number, c: number, v: { text: string; f?: MCell["f"] }, style?: string) {
+/** Writes a cell: a text ("" empties it; the look stays) or a formula; with a style or a format ("": none), that too. */
+export function setCell(s: MSheet, r: number, c: number, v: { text: string; f?: MCell["f"] }, style?: string, format?: string) {
   const old = s.cells.get(at(r, c));
-  if (!old && !v.text && !v.f && !style) return;
-  s.cells.set(at(r, c), { text: v.text, f: v.f && { ...v.f, ref: v.f.ref && { ...v.f.ref } }, style: style ?? old?.style ?? "" });
+  if (!old && !v.text && !v.f && !style && !format) return;
+  s.cells.set(at(r, c), {
+    text: v.text,
+    f: v.f && { ...v.f, ref: v.f.ref && { ...v.f.ref } },
+    style: style ?? old?.style ?? "",
+    format: format ?? old?.format ?? "",
+  });
+}
+/**
+ * A format for a block of cells (format "": none), or for whole columns (rows null): the columns' own, and each cell
+ * there loses its own.
+ */
+export function setFormat(s: MSheet, rows: [number, number] | null, c1: number, c2: number, format: string) {
+  if (rows) {
+    for (let r = rows[0]; r <= rows[1]; r++)
+      for (let c = c1; c <= c2; c++) {
+        const old = s.cells.get(at(r, c));
+        if (old) old.format = format;
+        else if (format) s.cells.set(at(r, c), { text: "", style: "", format });
+      }
+    return;
+  }
+  for (let c = c1; c <= c2; c++) format ? s.formats.set(c, format) : s.formats.delete(c);
+  for (const [k, cell] of s.cells) if (+k.split(",")[1] >= c1 && +k.split(",")[1] <= c2) cell.format = "";
 }
 
 /**
  * Lines of a sheet come or go: `n` rows (rows true) or columns before line `from` (n > 0), or -n of them from line
- * `from` on (n < 0). The cells move, the widths with columns, and every reference to the sheet follows: one whose cells
+ * `from` on (n < 0). The cells move, the widths and formats with columns, and every reference to the sheet follows: one whose cells
  * all went is lost, and a block keeps the cells that stay.
  */
 export function reshape(m: Model, sheet: MSheet, rows: boolean, from: number, n: number) {
@@ -143,7 +177,9 @@ export function reshape(m: Model, sheet: MSheet, rows: boolean, from: number, n:
     if (to != null) cells.set(rows ? at(to, c) : at(r, to), cell);
   }
   sheet.cells = cells;
-  if (!rows) sheet.widths = new Map([...sheet.widths].flatMap(([c, px]) => ((to) => (to == null ? [] : [[to, px] as const]))(line(c))));
+  const columns = <V>(map: Map<number, V>) =>
+    new Map([...map].flatMap(([c, v]) => ((to) => (to == null ? [] : [[to, v] as const]))(line(c))));
+  if (!rows) [sheet.widths, sheet.formats] = [columns(sheet.widths), columns(sheet.formats)];
   for (const s of m)
     for (const cell of s.cells.values()) {
       const x = cell.f?.ref;
@@ -193,4 +229,4 @@ export function valueOf(m: Model, pick: number, r: number, c: number, other: num
 }
 export const PICKS = TEXTS.length + 5;
 /** A value as the page's API takes it. */
-export const inputOf = (v: { text: string; f?: MCell["f"] }) => (v.f ? textOf({ text: "", style: "", f: v.f }) : v.text);
+export const inputOf = (v: { text: string; f?: MCell["f"] }) => (v.f ? textOf({ text: "", style: "", format: "", f: v.f }) : v.text);

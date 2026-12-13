@@ -64,17 +64,6 @@ function parseTsv(text) {
 const tsvCell = (s) => (/[\t\n"]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
 const htmlText = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
-/** A cell's style with bold on or off. */
-function withBold(style, on, head) {
-  const rest = style
-    .split(";")
-    .map((s) => s.trim())
-    .filter((s) => s && !/^font-weight\s*:/i.test(s));
-  if (on && !head) rest.push("font-weight: bold");
-  if (!on && head) rest.push("font-weight: normal");
-  return rest.join("; ");
-}
-
 export function installInput(app) {
   const { el } = app;
   const sheet = () => app.sheet();
@@ -156,17 +145,8 @@ export function installInput(app) {
     each(dataBox(), (r, c) => app.raw(r, c) && cells.push([r, c, { value: "" }]));
     app.setCells(cells);
   }
-  function bold() {
-    const b = size(drawn()) <= 2000 ? drawn() : dataBox(),
-      s = sheet(),
-      on = !isBold(s.cells.get(K(app.sel.r, app.sel.c)));
-    const cells = [];
-    each(b, (r, c) => {
-      const cell = s.cells.get(K(r, c));
-      cells.push([r, c, { style: withBold(cell?.s ?? "", on, cell?.h) }]);
-    });
-    app.setCells(cells);
-  }
+  /** The cells that a look is for (sheet/looks.js): the selection as it is drawn, or of a large one the part with content. */
+  app.lookBox = () => (size(drawn()) <= 2000 ? drawn() : dataBox());
 
   function fill(src, dst) {
     const cells = fillBlock(cellOf, src, dst);
@@ -361,6 +341,21 @@ export function installInput(app) {
     // (One step for undo, however many columns.)
     app.act(["set_column_width", { sheet: s.name, widths }], ["set_column_width", { sheet: s.name, widths: was }]);
   }
+  // A phone's strip for a selection of more cells than one (parts.js shows it): copy, paste, fill, and the menu.
+  const strip = app.root.querySelector(".sg-strip");
+  strip.addEventListener("mousedown", (e) => e.preventDefault());
+  strip.addEventListener("click", (e) => {
+    const act = /sg-s-(\w+)/.exec(e.target.closest(".erga-btn")?.className ?? "")?.[1],
+      b = app.box();
+    if (act == "copy") copyNow(false);
+    else if (act == "paste") pasteNow();
+    else if (act == "fill") app.canEdit() && (b.r1 != b.r2 ? fillDown() : fillRight());
+    else if (act == "more") {
+      const r = strip.getBoundingClientRect();
+      openMenu(r.right, r.top, "cell", r.top - 4);
+    }
+  });
+
   /** The menu of the cells (kind "cell"), of the rows' heads ("row") or of the columns' heads ("col"). */
   function openMenu(x, y, kind = "cell", above = y - 4) {
     const ro = !app.canEdit(true),
@@ -376,7 +371,7 @@ export function installInput(app) {
       b.r1 != b.r2 && kind != "row" && { label: "Fill down", hint: MOD + "D", off: ro, run: fillDown },
       b.c1 != b.c2 && kind != "col" && { label: "Fill right", off: ro, run: fillRight },
       { label: "Clear", hint: "Del", off: ro, run: clear },
-      { label: "Bold", hint: MOD + "B", off: ro, run: bold },
+      { label: "Bold", hint: MOD + "B", off: ro, run: () => app.bold() },
       "-",
       kind != "col" && {
         label: `Insert ${many(kind == "row" ? nr : 1, "row")} above`,
@@ -470,7 +465,8 @@ export function installInput(app) {
       if (key == "a") return (app.select(0, 0, MAX_ROWS - 1, MAX_COLS - 1, { reveal: false }), true);
       if (key == "z") return (e.shiftKey ? app.redo() : app.undo(), true);
       if (key == "y" && !e.shiftKey) return (app.redo(), true);
-      if (key == "b" && !e.shiftKey) return (app.canEdit() && bold(), true);
+      if (key == "b" && !e.shiftKey) return (app.bold(), true);
+      if (key == "i" && !e.shiftKey) return (app.italic(), true);
       if (key == "d" && !e.shiftKey) return (app.canEdit() && fillDown(), true);
       return false;
     }
@@ -700,7 +696,8 @@ export function installInput(app) {
     } else if (d.menu && e.type == "pointerup") {
       const b = app.box(),
         at = app.screenRect(b);
-      if (b.r1 != b.r2 || b.c1 != b.c2) openMenu(at.left + 8, at.bottom + 8);
+      // (On a phone the selection has its strip under the grid: no menu over the cells.)
+      if (!app.phone && (b.r1 != b.r2 || b.c1 != b.c2)) openMenu(at.left + 8, at.bottom + 8);
     }
     if (!app.edit && !d.menu) app.focusGrid();
   };
@@ -752,6 +749,32 @@ export function installInput(app) {
     press.long = true;
     menuAt(x, y, true);
   }
+  // Two fingers on the grid zoom it, as Erga's zoom keys do (grid.js, zoomBy): the bars keep their size. The press
+  // that began with the first finger is no tap and no long press.
+  let pinch = null;
+  const span = (e) => Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+  el.scroll.addEventListener(
+    "touchstart",
+    (e) => {
+      if (e.touches.length != 2) return;
+      clearTimeout(press?.timer);
+      if (press) press.drag = true;
+      pinch = { span: span(e), zoom: app.zoom() };
+    },
+    { passive: true }
+  );
+  el.scroll.addEventListener(
+    "touchmove",
+    (e) => {
+      if (!pinch || e.touches.length != 2) return;
+      if (e.cancelable) e.preventDefault();
+      const k = (pinch.zoom * span(e)) / pinch.span / app.zoom();
+      if (Math.abs(k - 1) > 0.03) app.zoomBy(k);
+    },
+    { passive: false }
+  );
+  for (const type of ["touchend", "touchcancel"]) el.scroll.addEventListener(type, () => (pinch = null));
+
   el.scroll.addEventListener("contextmenu", (e) => {
     if (e.target == el.ed && app.edit) return;
     e.preventDefault();

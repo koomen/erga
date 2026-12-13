@@ -13,7 +13,6 @@ import { Arbitrary, Schema } from "effect";
 import { defineOracle, differs, pass } from "../index.ts";
 import {
   type Edit,
-  type MCell,
   type Model,
   PAGE,
   PICKS,
@@ -27,6 +26,8 @@ import {
   inputOf,
   reshape,
   setCell,
+  setFormat,
+  sheetOf,
   shownModel,
   shownOf,
   valueOf,
@@ -62,17 +63,15 @@ const NAMES = ["Sheet1", "Other", "Last", "New"];
 
 /** The book before the step, in the model, and the edits that make it on the page. */
 function start(h: History): { m: Model; edits: Edit[] } {
-  const m: Model = ["Sheet1", "Other", "Last"].map((name) => ({
-    name,
-    cells: new Map<string, MCell>(),
-    widths: new Map<number, number>(),
-  }));
+  const m: Model = ["Sheet1", "Other", "Last"].map(sheetOf);
+  // (The column with a width has a format too; a bold cell has a format of its own.)
+  setFormat(m[0], null, h.width.c, h.width.c, "0.0%");
   const cells = (si: number, list: History["cells"]) => {
     const out: Record<string, unknown> = {};
     for (const x of list.filter((x, i) => !list.slice(i + 1).some((y) => y.r == x.r && y.c == x.c))) {
       const v = valueOf(m, x.pick, x.fr, x.fc, si + 1);
-      setCell(m[si], x.r, x.c, v, x.bold ? "font-weight: bold" : undefined);
-      out[a1(x.r, x.c)] = x.bold ? { value: inputOf(v), style: "font-weight: bold" } : inputOf(v);
+      setCell(m[si], x.r, x.c, v, x.bold ? "font-weight: bold" : undefined, x.bold ? "$#,##0.00" : undefined);
+      out[a1(x.r, x.c)] = x.bold ? { value: inputOf(v), style: "font-weight: bold", format: "$#,##0.00" } : inputOf(v);
     }
     return out;
   };
@@ -82,6 +81,7 @@ function start(h: History): { m: Model; edits: Edit[] } {
     edits: [
       ["add_sheet", { name: "Other" }],
       ["add_sheet", { name: "Last" }],
+      ["set_format", { sheet: "Sheet1", range: `${colName(h.width.c)}:${colName(h.width.c)}`, format: "0.0%" }],
       ["set_cells", { sheet: "Sheet1", cells: { A1: "", ...cells(0, h.cells) } }],
       ["set_cells", { sheet: "Other", cells: { A1: "", ...cells(1, h.other) } }],
       ["set_column_width", { sheet: "Sheet1", widths: { [colName(h.width.c)]: h.width.px } }],
@@ -108,7 +108,7 @@ defineOracle<History, History, Seen>({
   law: {
     id: "undo-keeps-other-peoples-cells",
     statement:
-      "After a step of rows, columns or sheets and then other people's cells, the grid's undo leaves the book as it was before the step (cells, looks, formulas, widths, the sheets' order) with those people's cells in their places; if they typed into the step's new rows, columns or sheet, the undo stops and changes nothing. Redo then leaves the book as it was before the undo, and a second undo is the same as the first.",
+      "After a step of rows, columns or sheets and then other people's cells, the grid's undo leaves the book as it was before the step (cells, looks, formats, formulas, widths, the sheets' order) with those people's cells in their places; if they typed into the step's new rows, columns or sheet, the undo stops and changes nothing. Redo then leaves the book as it was before the undo, and a second undo is the same as the first.",
     authority: "templates/shared/sheet/undo.js",
   },
   arbitrary: Arbitrary.schema(HistorySchema),
@@ -219,7 +219,7 @@ defineOracle<History, History, Seen>({
       at = s.kind == "rows" ? s.at : Math.min(s.at, 5);
     // The book after the step and the other people's cells: what a redo gives.
     const done: Model = start(h).m;
-    if (s.kind == "add") done.splice(s.out ? 1 : 3, 0, { name: "New", cells: new Map(), widths: new Map() });
+    if (s.kind == "add") done.splice(s.out ? 1 : 3, 0, sheetOf("New"));
     else if (s.kind == "del") dropSheet(done, done[1]);
     else reshape(done, done[0], s.kind == "rows", at, s.out ? -s.n : s.n);
     let stop = false;
