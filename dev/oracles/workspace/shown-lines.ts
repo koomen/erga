@@ -14,7 +14,7 @@
 //     that takes it out or keeps it changes nothing in the file.
 //   - `gone.length <= came.length` as `<` (1): with as many lines on each side, both ways pair them line for line.
 
-import { files as yFiles } from "../../../document/model/content.ts";
+import { textAt } from "../../../document/model/content.ts";
 import { agentOn } from "./write-merges.ts";
 
 type Step =
@@ -294,7 +294,7 @@ export async function driveShown(name: string): Promise<{ text: string }> {
   const c = SHOWN_CASES[name]!;
   const { doc, call } = agentOn(c.base, c.more);
   const path = c.file ?? "index.html";
-  const t = yFiles(doc).get(path)!;
+  const t = textAt(doc, path)!;
   if (!c.unread) await call("read", { path });
   for (const s of c.steps) {
     if ("others" in s)

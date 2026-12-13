@@ -7,7 +7,7 @@
 
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import { applyChanges, files } from "../../../document/model/content.ts";
+import { applyChanges, textAt } from "../../../document/model/content.ts";
 import { changesBetween } from "../../../document/model/merge.ts";
 import { Room } from "../../../document/room/room.ts";
 import { FileStore, StateStore } from "../../../document/store/storage.ts";
@@ -96,7 +96,7 @@ export async function drivePush(name: PushCase): Promise<{ text: string; stored:
     Effect.scoped(
       Effect.gen(function* () {
         const room = yield* Room.make({ writeDelay: 60_000, fileDelay: 60_000 });
-        const t = files(room.doc).get("index.html")!;
+        const t = textAt(room.doc, "index.html")!;
         room.doc.transact(() => applyChanges(t, changesBetween(c.stored, c.room)));
         const r = yield* room.push("index.html", c.sent, "storage", null, null);
         return {

@@ -13,7 +13,7 @@ import { joinLocal } from "../../helpers/join-local";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import { Workspace, type Cursor, type WorkspaceError } from "../../../document/room/workspace";
-import { assets, authorOf, files, introduce } from "../../../document/model/content";
+import { assetAt, authorOf, introduce, pathsById, textAt, textsById } from "../../../document/model/content";
 import type { Author } from "../../../shared/author";
 import { virtualClock } from "../../helpers/clock";
 import { until } from "../../helpers/until";
@@ -67,7 +67,7 @@ async function peer(room: Room, me: Author) {
   await tick();
   introduce(doc, me);
   await tick();
-  return { doc, aw, joined, participant, text: (p = "index.html") => files(doc).get(p)! };
+  return { doc, aw, joined, participant, text: (p = "index.html") => textAt(doc, p)! };
 }
 
 /** A user's agent as a participant: it works on the server, on the room's own text. */
@@ -203,9 +203,7 @@ test("every edit is attributed, deletions included", async () => {
     const seen: (string | undefined)[] = [];
     ada.text().observe((_e, tr) => seen.push(authorOf(ada.doc, tr)?.name));
     const named: unknown[] = [];
-    files(room.doc)
-      .get("index.html")!
-      .observe((_e, tr) => named.push(room.madeBy(tr.origin)));
+    textAt(room.doc, "index.html")!.observe((_e, tr) => named.push(room.madeBy(tr.origin)));
 
     bo.doc.transact(() => bo.text().insert(3, "zero "));
     await tick();
@@ -217,7 +215,7 @@ test("every edit is attributed, deletions included", async () => {
     expect(seen).toEqual(["Bo", "Bo’s agent", "On disk"]);
     expect(named).toEqual([{ login: "bo" }, { login: "bo", via: "their agent" }, null]);
     // A change that goes around the door has no name: the history says "the system", never a user.
-    room.doc.transact(() => files(room.doc).get("index.html")!.insert(0, "x"));
+    room.doc.transact(() => textAt(room.doc, "index.html")!.insert(0, "x"));
     expect(named.at(-1)).toBeUndefined();
   });
 });
@@ -262,7 +260,10 @@ test("an agent's edit lands at once, in one undo step, keeps others' edits, and 
   await withRoom(memoryStore({ "index.html": start }), async (room) => {
     const ada = await peer(room, person("Ada"));
     const agent = agentOf("ada", "Ada’s agent");
-    const undo = new Y.UndoManager(files(room.doc), { trackedOrigins: new Set([agent]), captureTimeout: Infinity });
+    const undo = new Y.UndoManager([textsById(room.doc), pathsById(room.doc)], {
+      trackedOrigins: new Set([agent]),
+      captureTimeout: Infinity,
+    });
     const abs = (r: Y.RelativePosition) => Y.createAbsolutePositionFromRelativePosition(r, room.doc)!.index;
     const carets: number[] = [];
     const cursor: Cursor = (_path, anchor) => carets.push(abs(anchor));
@@ -293,14 +294,14 @@ test("concurrent agent and person edits merge without locking; viewers still can
     const ada = await peer(room, person("Ada"));
     const agent = agentOf("bo", "Bo’s agent");
     // Both the agent and Ada can edit concurrently without locking each other out.
-    room.as(agent, () => files(room.doc).get("index.html")!.insert(0, "<h1>Notes</h1>\n"));
+    room.as(agent, () => textAt(room.doc, "index.html")!.insert(0, "<h1>Notes</h1>\n"));
     ada.text().insert(ada.text().length, "<p>Ada's</p>\n");
     await tick();
     await tick();
-    expect(files(room.doc).get("index.html")!.toString()).toBe("<h1>Notes</h1>\n<p>One</p>\n<p>Ada's</p>\n");
+    expect(textAt(room.doc, "index.html")!.toString()).toBe("<h1>Notes</h1>\n<p>One</p>\n<p>Ada's</p>\n");
     // Someone who may only view can't change it: not through the door, and not with a file that arrives whole.
     const dee = agentOf("dee", "Dee’s agent", false);
-    expect(() => room.as(dee, () => files(room.doc).get("index.html")!.insert(0, "no"))).toThrow(/can only view/);
+    expect(() => room.as(dee, () => textAt(room.doc, "index.html")!.insert(0, "no"))).toThrow(/can only view/);
     expect((await Effect.runPromise(Effect.result(room.push("index.html", "<p>no</p>", "storage", null, dee))))._tag).toBe("Failure");
   });
 });
@@ -347,8 +348,8 @@ test("a changed image updates its versioned reference", async () => {
   const m = memoryStore({ "index.html": '<img src="pic.png">' });
   await withRoom(m, async (room) => {
     const a = await peer(room, person("Ada"));
-    const refs = assets(a.doc);
-    expect(refs.has("pic.png")).toBe(false);
+    const refs = { get: (path: string) => assetAt(a.doc, path) };
+    expect(refs.get("pic.png")).toBeUndefined();
     // The image is written to storage behind the room (a file on disk), which hears of the change.
     m.put("pic.png", new Uint8Array([137, 80, 78, 71, 1]));
     await Effect.runPromise(room.fileChanged("pic.png"));

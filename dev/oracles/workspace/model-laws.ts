@@ -10,12 +10,10 @@ import { accessOf, askerFrom, endsFrom, personOf, viaOf, type Role } from "../..
 import {
   agentName,
   applyChanges,
-  assets,
   authorOf,
   authors,
   deltaToChanges,
   EDITORS_READ_VERSIONS,
-  files,
   folders,
   hasSeen,
   introduce,
@@ -23,6 +21,8 @@ import {
   roomInfo,
   stamp,
   stateVector,
+  putAsset,
+  putText,
 } from "../../../document/model/content.ts";
 import {
   addressOf,
@@ -293,16 +293,17 @@ const realContentTarget: OracleTarget<ContentCase> = {
     introduce(doc2, otherAuthor);
     const t = new Y.Text(c.base);
     doc1.transact(() => {
-      files(doc1).set("index.html", t);
-      assets(doc1).set("pic.png", "h1");
+      putText(doc1, "index.html", t);
+      putAsset(doc1, "pic.png", "h1");
       folders(doc1).set("sub", true);
       roomInfo(doc1).set("epoch", "e1");
     });
 
     // Verify exact underlying Yjs map names!
+    const idOf = (path: string) => [...doc1.getMap<string>("paths")].find(([, p]) => p === path)?.[0] ?? "";
     const exactMapNames =
-      doc1.getMap("files").has("index.html") &&
-      doc1.getMap("assets").get("pic.png") === "h1" &&
+      doc1.getMap("files").has(idOf("index.html")) &&
+      doc1.getMap("assets").get(idOf("pic.png")) === "h1" &&
       doc1.getMap("authors").has(String(doc1.clientID)) &&
       doc1.getMap("folders").get("sub") === true &&
       doc1.getMap("room").get("epoch") === "e1";

@@ -5,7 +5,7 @@
 
 import { expect, test } from "bun:test";
 import * as Y from "yjs";
-import { authorOf, files, introduce } from "../../../document/model/content";
+import { authorOf, introduce, textAt } from "../../../document/model/content";
 import type { Author } from "../../../shared/author";
 import type { Room } from "../../../document/room/room";
 import { joinLocal } from "../../helpers/join-local";
@@ -50,7 +50,7 @@ test("undo takes back exactly the agent's last change, then the one before", asy
   const bo = new Y.Doc();
   const me: Author = { user: "bo", name: "Bo", color: "#2f6fec", kind: "person" };
   joinLocal(room, bo, new Awareness(bo));
-  const text = () => files(bo).get("index.html");
+  const text = () => textAt(bo, "index.html");
   await until(() => text()?.toString() == PAGE);
   introduce(bo, me);
   const seen: (string | undefined)[] = [];

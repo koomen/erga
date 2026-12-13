@@ -14,7 +14,7 @@ import { FileStore, StateStore } from "../../../document/store/storage";
 import { connect, joinLocal, participant } from "../../helpers/join-local";
 import { fileStoreOf, Journal, KEYS, stateStoreOf } from "../../../document/store/storage";
 import { MemoryStorage } from "../../helpers/memory-store";
-import { applyChanges, files } from "../../../document/model/content";
+import { applyChanges, textAt } from "../../../document/model/content";
 import { rebaseOnce } from "../../../document/model/merge";
 import { Awareness, Decoder, MSG_STORED } from "../../../contracts/room/yjs";
 import { Collab } from "../../../page-runtime/room/collab";
@@ -152,15 +152,12 @@ function edit(c: Collab, after: string, text: string, remove = false) {
 async function agent(room: Room) {
   const doc = new Y.Doc();
   joinLocal(room, doc, new Awareness(doc));
-  const t = await until(() => files(doc).get(PAGE));
+  const t = await until(() => textAt(doc, PAGE));
   return (after: string, text: string) => t.insert(t.toString().indexOf(after) + after.length, text);
 }
 
 /** The page's base: its text as the room's files hold it, as far as the page knows (collab.ts, base). */
-const base = (c: Collab) =>
-  files((c as unknown as { base: Y.Doc }).base)
-    .get(PAGE)
-    ?.toString() ?? "";
+const base = (c: Collab) => textAt((c as unknown as { base: Y.Doc }).base, PAGE)?.toString() ?? "";
 const file = (s: MemoryStorage) => s.get<Uint8Array>(KEYS.file + PAGE).then((b) => new TextDecoder().decode(b));
 const store = (room: Room) => Effect.runPromise(room.flush);
 
@@ -175,7 +172,7 @@ async function lostHistory(storage: MemoryStorage, room: Room) {
 /** The page loads again, and puts its kept replica into the new room (collab.ts, adopt: the same steps). */
 function adopt(c: Collab, next: Room): string {
   const ours = c.current(),
-    t = files(next.doc).get(PAGE)!;
+    t = textAt(next.doc, PAGE)!;
   if (ours != base(c)) next.doc.transact(() => applyChanges(t, rebaseOnce(base(c), t.toString(), ours)));
   return t.toString();
 }
@@ -191,7 +188,7 @@ test("an edit that the room has, and did not store before it lost its history, a
   expect(await file(storage)).toBe("<h1>Launch notes</h1>");
   const journal = new Y.Doc();
   for (const u of (await new Journal(storage).load())?.updates ?? []) Y.applyUpdate(journal, u);
-  expect(files(journal).get(PAGE)?.toString() ?? "").not.toContain(" offline");
+  expect(textAt(journal, PAGE)?.toString() ?? "").not.toContain(" offline");
   // So the base has it not: the room said nothing.
   await tick();
   expect(base(c)).toBe("<h1>Launch notes</h1>");
@@ -255,7 +252,7 @@ test("a write of the journal alone says nothing: the room says so after the writ
   const inJournal = async () => {
     const d = new Y.Doc();
     for (const u of (await new Journal(storage).load())!.updates) Y.applyUpdate(d, u);
-    return files(d).get(PAGE)!.toString().includes(" offline");
+    return textAt(d, PAGE)!.toString().includes(" offline");
   };
   await until(inJournal);
   await tick();

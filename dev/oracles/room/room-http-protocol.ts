@@ -14,7 +14,7 @@ import { DOC_HEADERS, type Hello } from "../../../contracts/http/document.ts";
 import { decodeStart } from "../../../contracts/room/socket.ts";
 import { DocumentHost } from "../../../document/api/host.ts";
 import type { DocumentDeps, DocumentDirectory } from "../../../document/life/document.ts";
-import { files as yFiles } from "../../../document/model/content.ts";
+import { textAt } from "../../../document/model/content.ts";
 import type { Sockets, Tab, TabSocket } from "../../../document/room/participants.ts";
 import { KEYS } from "../../../document/store/storage.ts";
 import type { DeliveredProblem } from "../../../shared/problem-hold.ts";
@@ -218,7 +218,7 @@ defineOracle<{ scenario: HttpProtoScenario }, { scenario: HttpProtoScenario }, n
             decodedAda.hello.tree.canEdit === true &&
             !("recentExternalSaves" in decodedAda.hello) &&
             decodedBo.hello.tree.canEdit === false &&
-            yFiles(startDoc).get("index.html")?.toString() == '<h1>Home</h1><img src="pic.png">';
+            textAt(startDoc, "index.html")?.toString() == '<h1>Home</h1><img src="pic.png">';
 
           // 3. host.call(c => c.files()) and POST /api/operations/read on a non-image binary verify fileStats: kind, byte size, at, clean MIME type.
           await Effect.runPromise(host.write({ "blob.bin": new Uint8Array([7, 8, 9]) }, [], { login: "ada" }));

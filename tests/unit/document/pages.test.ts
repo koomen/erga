@@ -24,7 +24,7 @@ import {
   TreeError,
   treeEntries,
 } from "../../../document/model/pages";
-import { files, folders } from "../../../document/model/content";
+import { filePaths, folders, dropFile, textAt } from "../../../document/model/content";
 import { person, server, tool as overHttp } from "../../helpers/app";
 import { until } from "../../helpers/until";
 
@@ -211,7 +211,7 @@ test("tree operations change storage and the room together, and everyone hears",
     await op(room, { op: "new_folder", path: "blog/drafts/old" });
     await tick();
     expect(heard).toBeGreaterThan(0);
-    expect(files(doc).get("blog/post.html")?.toString()).toBe("<h1>New</h1>");
+    expect(textAt(doc, "blog/post.html")?.toString()).toBe("<h1>New</h1>");
     expect(m.folders.has("blog/drafts/old") && m.folders.has("blog/drafts")).toBe(true);
 
     // Refused, saying why.
@@ -239,7 +239,7 @@ test("tree operations change storage and the room together, and everyone hears",
     await refused(null, 400, /JSON/);
 
     // A page's unsaved edits go with it; renamed without an extension, it keeps its own.
-    files(doc).get("blog/post.html")!.insert(0, "<!-- edited -->");
+    textAt(doc, "blog/post.html")!.insert(0, "<!-- edited -->");
     await tick();
     expect(await op(room, { op: "move", from: "blog/post.html", to: "blog/hello" })).toEqual({
       op: "move",
@@ -249,8 +249,8 @@ test("tree operations change storage and the room together, and everyone hears",
     expect(m.text("blog/hello.html")).toBe("<!-- edited --><h1>New</h1>");
     expect(m.text("blog/post.html")).toBeNull();
     await tick();
-    expect(files(doc).has("blog/post.html")).toBe(false);
-    expect(files(doc).get("blog/hello.html")?.toString()).toBe("<!-- edited --><h1>New</h1>");
+    expect(!!textAt(doc, "blog/post.html")).toBe(false);
+    expect(textAt(doc, "blog/hello.html")?.toString()).toBe("<!-- edited --><h1>New</h1>");
 
     // A folder moves with everything in it: pages, images, empty folders.
     await op(room, { op: "move", from: "img", to: "blog/img" });
@@ -280,7 +280,7 @@ test("tree operations change storage and the room together, and everyone hears",
     expect([...m.data.keys()].sort()).toEqual(["index.html", "style.css"]);
     expect([...m.folders]).toEqual([]);
     await tick();
-    expect([...files(doc).keys()].sort()).toEqual(["index.html", "style.css"]);
+    expect(filePaths(doc)).toEqual(["index.html", "style.css"]);
   });
 });
 
@@ -290,7 +290,7 @@ test("a file a participant deletes from the room is deleted from storage too", a
     const doc = new Y.Doc();
     joinLocal(room, doc, new Awareness(doc));
     await tick();
-    files(doc).delete("extra.html");
+    dropFile(doc, "extra.html");
     await until(() => m.text("extra.html") === null);
     expect(m.text("index.html")).toBe("<h1>Home</h1>");
   });

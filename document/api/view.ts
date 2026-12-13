@@ -8,7 +8,7 @@
 import * as Effect from "effect/Effect";
 import type * as Y from "yjs";
 import type { DocName } from "../../contracts/http/document.ts";
-import { assets, files as texts, isTextPath as isTextFile } from "../model/content.ts";
+import { assets, texts, isTextPath as isTextFile } from "../model/content.ts";
 import { resolvePage } from "../model/pages.ts";
 import { headOf, type PageHead } from "../../shared/page-head.ts";
 import { digest } from "../room/room.ts";
@@ -176,7 +176,7 @@ export class DocumentView {
       const encoder = new TextEncoder();
       const entries: [string, string][] = [];
       const heads: Record<string, PageHead> = {};
-      for (const [path, text] of texts(doc).entries()) {
+      for (const [path, text] of texts(doc)) {
         const s = text.toString();
         entries.push([path, digest(encoder.encode(s))]);
         if (/\.html?$/i.test(path)) {
@@ -184,7 +184,7 @@ export class DocumentView {
           if (Object.keys(head).length) heads[path] = head;
         }
       }
-      for (const [path, d] of assets(doc).entries()) if (!texts(doc).has(path)) entries.push([path, d]);
+      entries.push(...assets(doc));
       entries.sort(([a], [b]) => (a < b ? -1 : 1));
       const state: ViewState = {
         ver: "l" + hashText(JSON.stringify([info.index, entries])),

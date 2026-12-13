@@ -3,7 +3,7 @@
 
 import * as Y from "yjs";
 import { address as mdAddress, markdown } from "../../../client/agent/markdown.ts";
-import { authors, files } from "../../../document/model/content.ts";
+import { authors, dropFile, idAt, putText, textsById } from "../../../document/model/content.ts";
 import {
   baseName,
   checkNewName,
@@ -523,10 +523,8 @@ export function checkNetPathSsrfBoundaries(failures: string[]): void {
 
   // 4. page-runtime/room/file-handle.ts: filePathOf edge cases + fileHandle (text, replace clamping, delete-only stamp, subscribe own vs remote delta & put).
   const ydoc = new Y.Doc();
-  const yfiles = files(ydoc);
-  const yt = new Y.Text();
-  yt.insert(0, "hello world");
-  yfiles.set("main.typ", yt);
+  const yt = new Y.Text("hello world");
+  putText(ydoc, "main.typ", yt);
   const adaAuthor = { user: "ada", name: "Ada", color: "#2f6fec", kind: "person" as const };
   let meCalls = 0;
   const missingHandle = fileHandle(ydoc, () => adaAuthor, "missing.typ");
@@ -549,9 +547,9 @@ export function checkNetPathSsrfBoundaries(failures: string[]): void {
   fh.replace(2, 7, ""); // delete-only -> stamps author ("hX")
   const stampedAfterDel = authors(ydoc).get(String(ydoc.clientID))?.user === "ada";
   const ownEventsCount = events.length;
-  // Unrelated sibling file in yfiles must NOT notify main.typ subscriber
+  // Unrelated sibling file must NOT notify main.typ subscriber
   ydoc.transact(() => {
-    yfiles.set("other.typ", new Y.Text("ignored"));
+    putText(ydoc, "other.typ", new Y.Text("ignored"));
   }, "remote-other");
   const eventsAfterOther = events.length;
   ydoc.transact(() => {
@@ -562,7 +560,7 @@ export function checkNetPathSsrfBoundaries(failures: string[]): void {
   const yt2 = new Y.Text();
   yt2.insert(0, "replaced");
   ydoc.transact(() => {
-    yfiles.set("main.typ", yt2);
+    textsById(ydoc).set(idAt(ydoc, "main.typ")!, yt2);
   }, "remote-put");
   const putEv = events[events.length - 1];
   unsub();
@@ -570,7 +568,7 @@ export function checkNetPathSsrfBoundaries(failures: string[]): void {
     yt2.insert(0, "x");
   }, "after-unsub");
   const textBeforeDel = fh.text;
-  yfiles.delete("main.typ");
+  dropFile(ydoc, "main.typ");
   fh.replace(0, 1, "noop");
   const textAfterDel = fh.text;
   check(

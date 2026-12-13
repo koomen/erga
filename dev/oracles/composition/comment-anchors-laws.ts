@@ -15,7 +15,7 @@
 import { Arbitrary, Effect, Schema } from "effect";
 import * as Y from "yjs";
 import { anchorOf, resolveAnchor } from "../../../contracts/page/anchors.ts";
-import { applyChanges, files } from "../../../document/model/content.ts";
+import { applyChanges, putText } from "../../../document/model/content.ts";
 import { rebaseWithDrops } from "../../../document/model/merge.ts";
 import type { Participant, Room } from "../../../document/room/room.ts";
 import { Workspace } from "../../../document/room/workspace.ts";
@@ -162,7 +162,7 @@ const drive =
     Effect.gen(function* () {
       const doc = new Y.Doc();
       const t = new Y.Text(render(plan.blocks));
-      doc.transact(() => files(doc).set(PATH, t));
+      doc.transact(() => putText(doc, PATH, t));
       const p: Participant = {
         act: { login: "ada", via: "their agent" },
         author: { user: "ada", name: "Ada", color: "#12a594", kind: "agent" },

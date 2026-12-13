@@ -42,6 +42,10 @@
 // over the room's edits since. Writes and merges take turns on one queue, so
 // neither can slip between the other's read and write.
 //
+// A file is its id (document/model/content.ts): a rename or a move writes only its path, so its text, its history and
+// its comments stay with it, as does an edit that a tab made off the network before the move. Storage keeps the files
+// by path, as a folder does. The room holds every file to one path of its own (`nameFiles`).
+//
 // A restarted room picks up the same history, so tabs that stayed open
 // reconnect and merge as if nothing happened. Without it (the state lost),
 // the room starts a new *epoch* from the files: a tab still holding the old
@@ -83,8 +87,33 @@ import {
   mapAwarenessUpdate,
 } from "../../contracts/room/yjs.ts";
 import { rebaseWithDrops, withShared, type DroppedChange } from "../model/merge";
-import { applyChanges, assets, authors, files, folders, isTextPath, roomInfo, TEXT_MAX } from "../model/content";
-import { sameAuthor, type Author } from "../../shared/author.ts";
+import {
+  applyChanges,
+  assetAt,
+  assetsById,
+  authors,
+  docOf,
+  dropFile,
+  filePaths,
+  folders,
+  fileIds,
+  hasFile,
+  idFor,
+  isTextPath,
+  movePath,
+  nameFiles,
+  pathsById,
+  pathsTouched,
+  putAsset,
+  putText,
+  rightTags,
+  roomInfo,
+  TEXT_MAX,
+  textAt,
+  texts,
+  textsById,
+} from "../model/content";
+import type { Author } from "../../shared/author.ts";
 import { type BlobRef } from "../store/blobs";
 import { FileStore, StateStore, StoreError } from "../store/storage";
 import { parentOf } from "../model/pages";
@@ -162,6 +191,8 @@ export class Room {
   readonly fileDelay: number;
   /** The room's epoch, locked once restored so no tab can overwrite or delete it. */
   private initialEpoch = "";
+  /** The tree changed since the journal last took the files' ids (storage.ts, Commit.ids). */
+  private idsDirty = false;
 
   private constructor(
     readonly doc: Y.Doc,
@@ -200,7 +231,7 @@ export class Room {
         room.unsaved.push(update);
         room.pending.openUnsafe();
       });
-      yield* room.restore(!doc || saved!.reconcile, saved?.unwritten ?? []);
+      yield* room.restore(!doc || saved!.reconcile, saved?.unwritten ?? [], doc ? null : (saved?.ids ?? {}));
       // A lock from before the room closed has no holder now.
       if (roomInfo(room.doc).has("lock")) room.note(() => roomInfo(room.doc).delete("lock"));
       // The files are as the room is, unless the journal names some that wait.
@@ -215,6 +246,7 @@ export class Room {
         if (tookTag(tr)) room.blocksOut = [...room.blocksOut.slice(-31), tr.deleteSet];
         if (room.taking && tr.origin === room.taking.conn) {
           room.tags(tr, room.taking.author);
+          room.nameFiles(tr);
           room.tidy(tr, room.taking.author);
         }
       });
@@ -222,8 +254,11 @@ export class Room {
       const treeChanged = (e: { keysChanged: Set<string> }) => {
         if (e.keysChanged.size) room.treeChanged();
       };
-      files(room.doc).observe(treeChanged);
-      assets(room.doc).observe(treeChanged);
+      for (const map of [textsById(room.doc), assetsById(room.doc), pathsById(room.doc)])
+        map.observe((e) => {
+          room.idsDirty = true;
+          treeChanged(e);
+        });
       folders(room.doc).observe(treeChanged);
       room.awareness.on("update", ({ added, updated, removed }: AwarenessChange, origin: unknown) =>
         room.tell(awarenessMessage(room.awareness, [...added, ...updated, ...removed]), origin)
@@ -332,16 +367,17 @@ export class Room {
    * changed while the room was closed; without a history, a new epoch
    * starts from the files, and the history starts over as one snapshot.
    */
-  private restore(reconcile: boolean, unwritten: string[]): Effect.Effect<void, StoreError> {
+  private restore(reconcile: boolean, unwritten: string[], ids: Record<string, string> | null): Effect.Effect<void, StoreError> {
     const self = this;
     return Effect.gen(function* () {
       if (!roomInfo(self.doc).get("epoch")) self.note(() => roomInfo(self.doc).set("epoch", crypto.randomUUID()));
       self.initialEpoch = roomInfo(self.doc).get("epoch") as string;
+      self.nameFiles();
       if (!reconcile) {
         const behind = new Set(unwritten);
-        for (const [path, t] of files(self.doc)) if (!behind.has(path)) self.stored.set(path, t.toString());
         // Due at once: storage has an older text of these.
-        const waiting = [...files(self.doc).keys()].filter((path) => behind.has(path));
+        const waiting: string[] = [];
+        for (const [path, t] of texts(self.doc)) behind.has(path) ? waiting.push(path) : self.stored.set(path, t.toString());
         if (waiting.length) {
           self.step({ on: "waiting", paths: waiting });
           self.pending.openUnsafe();
@@ -351,7 +387,7 @@ export class Room {
       const paths = new Set(yield* self.store.list);
       for (const path of paths) {
         const bytes = yield* self.store.read(path);
-        if (bytes) self.reconcile(path, bytes);
+        if (bytes) self.reconcile(path, bytes, ids);
       }
       self.forgetMissing(paths);
       yield* self.syncFolders;
@@ -369,12 +405,13 @@ export class Room {
     });
   }
 
-  /** Brings one file from storage into the restored room. */
-  private reconcile(path: string, bytes: Uint8Array): void {
+  /** Brings one file from storage into the restored room. `ids`: it has no history (a new epoch: content.ts, idFor). */
+  private reconcile(path: string, bytes: Uint8Array, ids: Record<string, string> | null): void {
     const text = this.asText(path, bytes);
-    const t = files(this.doc).get(path);
+    const t = textAt(this.doc, path);
+    const id = ids ? idFor(this.doc, path, ids) : undefined;
     if (text == null) {
-      this.act(() => assets(this.doc).set(path, digest(bytes)));
+      if (!t) this.act(() => putAsset(this.doc, path, digest(bytes), id));
       return;
     }
     this.stored.set(path, text);
@@ -382,7 +419,7 @@ export class Room {
       this.act(() => {
         const nt = new Y.Text();
         nt.insert(0, text);
-        files(this.doc).set(path, nt);
+        putText(this.doc, path, nt, id);
       });
     } else if (t.toString() != text) {
       // Changed in storage while the room was closed (on disk). The room
@@ -395,8 +432,7 @@ export class Room {
 
   /** Files deleted while the room was closed. */
   private forgetMissing(paths: Set<string>): void {
-    for (const path of [...files(this.doc).keys()]) if (!paths.has(path)) this.act(() => files(this.doc).delete(path));
-    for (const path of [...assets(this.doc).keys()]) if (!paths.has(path)) this.act(() => assets(this.doc).delete(path));
+    for (const path of filePaths(this.doc)) if (!paths.has(path)) this.act(() => dropFile(this.doc, path));
   }
 
   private asText(path: string, bytes: Uint8Array): string | null {
@@ -490,12 +526,7 @@ export class Room {
    */
   private tags(tr: Y.Transaction, author: Author): void {
     const tags = authors(this.doc);
-    const right = new Map<string, Author | undefined>();
-    const wrote = new Set<string>();
-    for (const [client, clock] of tr.afterState) if ((tr.beforeState.get(client) ?? 0) < clock) wrote.add(String(client));
-    for (const key of wrote) if (!sameAuthor(tags.get(key), author)) right.set(key, author);
-    const changed = tr.changed.get(tags as Y.AbstractType<any>);
-    if (changed) for (const [key, was] of new Y.YMapEvent(tags, tr, changed).keys) if (!wrote.has(key)) right.set(key, was.oldValue);
+    const { right, wrote } = rightTags(this.doc, tr, author);
     // (It wrote as the room's own client: the room's next change writes its tag again.)
     if (wrote.has(String(this.doc.clientID))) this.tagged = null;
     const info = roomInfo(this.doc);
@@ -514,8 +545,8 @@ export class Room {
    * would make two. (Loose text that a tab typed as such, with nothing taken out beside it, stays: a source's own.)
    */
   private tidy(tr: Y.Transaction, author: Author): void {
-    files(this.doc).forEach((text, path) => {
-      if (!/\.html?$/i.test(path) || !tr.changed.has(text as Y.AbstractType<any>)) return;
+    for (const [path, text] of texts(this.doc)) {
+      if (!/\.html?$/i.test(path) || !tr.changed.has(text as Y.AbstractType<any>)) continue;
       const src = text.toString(),
         runs = looseLeft(text, this.blocksOut);
       this.transact(author, this, () => {
@@ -526,7 +557,13 @@ export class Room {
           text.insert(r.from, `<${tag}>`);
         }
       });
-    });
+    }
+  }
+
+  /** As the room opens, and after a tab's update (content.ts, nameFiles). */
+  private nameFiles(tr: Y.Transaction | null = null): void {
+    const fix = nameFiles(this.doc, tr);
+    if (fix) this.note(fix);
   }
 
   /**
@@ -575,20 +612,13 @@ export class Room {
 
   /** The current text of a file, if the room holds it as text. */
   text(path: string): string | null {
-    return files(this.doc).get(path)?.toString() ?? null;
+    return textAt(this.doc, path)?.toString() ?? null;
   }
 
+  /** The paths whose file storage may not have as the room does, after a change. */
   private noteDirty(tr: Y.Transaction): void {
-    const edited: string[] = [];
-    for (const [type, keys] of tr.changed) {
-      if (type === (files(this.doc) as Y.AbstractType<any>)) {
-        for (const k of keys) if (k) edited.push(k);
-      } else {
-        const path = pathOf(type);
-        if (path != null) edited.push(path);
-      }
-    }
-    if (edited.length) this.markDirty(...edited);
+    const edited = pathsTouched(this.doc, tr, false);
+    if (edited.size) this.markDirty(...edited);
   }
 
   private markDirty(...paths: string[]): void {
@@ -670,19 +700,23 @@ export class Room {
         fileDelay: this.fileDelay,
         look: (path) => {
           const text = this.text(path);
-          // Deleted in the room by a participant (an agent's undo taking back a file it made): storage follows.
-          if (text == null) return assets(this.doc).has(path) ? "asset" : "gone";
+          // Deleted in the room by a participant (an agent's undo taking back a file it made), or moved away: storage follows.
+          if (text == null) return hasFile(this.doc, path) ? "asset" : "gone";
           return text == this.stored.get(path) ? "same" : "text";
         },
       })!;
       const updates = this.unsaved;
-      if (!updates.length && !c.write.length && !c.remove.length && c.later.length == before.paths.size) return Effect.void;
+      if (!updates.length && !c.write.length && !c.remove.length && c.later.length == before.paths.size && !this.idsDirty)
+        return Effect.void;
       this.unsaved = [];
       const update = updates.length == 0 ? null : updates.length == 1 ? updates[0] : Y.mergeUpdates(updates);
       const write = c.write.map((path) => [path, this.text(path)!] as [string, string]);
       // With no file left for later, the files are the room as it is at this moment.
       const filed = c.later.length ? null : Y.encodeStateVector(this.doc);
-      return this.state.commit({ update, write, remove: c.remove, unwritten: c.later }).pipe(
+      // (The files' ids: a room that loses its history gives each file its own again, restore.)
+      const ids = this.idsDirty ? fileIds(this.doc) : undefined;
+      this.idsDirty = false;
+      return this.state.commit({ update, write, remove: c.remove, unwritten: c.later, ...(ids ? { ids } : {}) }).pipe(
         Effect.map(() => {
           this.step({ on: "committed" });
           for (const [path, text] of write) this.stored.set(path, text);
@@ -700,6 +734,7 @@ export class Room {
             // Tried again with the next write, a little later each time: nothing is lost.
             this.log(`  could not write the room's edits: ${e.message}`);
             this.unsaved = [...updates, ...this.unsaved];
+            if (ids) this.idsDirty = true;
             this.step({ on: "failed", commit: c });
             this.pending.openUnsafe();
           })
@@ -805,8 +840,7 @@ export class Room {
    * the next write, in the same commit as the change to the history.
    */
   private takeText(path: string, text: string): DroppedChange[] {
-    // Text in place of a file kept whole (a blob): the file is text from now on.
-    if (assets(this.doc).has(path)) this.act(() => assets(this.doc).delete(path));
+    // (Text in place of a file kept whole, a blob: the file is text from now on, putText.)
     const dropped = this.take(path, new TextEncoder().encode(text));
     this.stored.delete(path);
     this.step({ on: "edited", paths: [path] });
@@ -815,18 +849,18 @@ export class Room {
 
   /** Takes storage's version of a file into the room (inside the queue). */
   private take(path: string, bytes: Uint8Array | null): DroppedChange[] {
-    const t = files(this.doc).get(path);
+    const t = textAt(this.doc, path);
     if (!bytes) {
-      // Deleted (or renamed away). Text the room has unsaved edits to stays.
-      if (t && t.toString() == this.stored.get(path)) this.act(() => files(this.doc).delete(path));
-      if (assets(this.doc).has(path)) this.act(() => assets(this.doc).delete(path));
+      // Deleted (or renamed away, on disk). Text the room has unsaved edits to stays.
+      if (t ? t.toString() == this.stored.get(path) : hasFile(this.doc, path)) this.act(() => dropFile(this.doc, path));
       this.stored.delete(path);
       return [];
     }
     const text = this.asText(path, bytes);
     if (text == null) {
       const h = digest(bytes);
-      if (assets(this.doc).get(path) != h) this.act(() => assets(this.doc).set(path, h));
+      // (Over a text, the text stays the file: a file changes kind only replaced whole, putBlob.)
+      if (!t && assetAt(this.doc, path) != h) this.act(() => putAsset(this.doc, path, h));
       return [];
     }
     if (!t) {
@@ -834,7 +868,7 @@ export class Room {
       this.act(() => {
         const nt = new Y.Text();
         nt.insert(0, text);
-        files(this.doc).set(path, nt);
+        putText(this.doc, path, nt);
       });
       this.log(`  new file: ${path}`);
       return [];
@@ -878,7 +912,7 @@ export class Room {
 
   /** Every file the room holds, text or not. */
   paths(): string[] {
-    return [...new Set([...files(this.doc).keys(), ...assets(this.doc).keys()])].sort();
+    return filePaths(this.doc);
   }
 
   /** The folders made as such (empty ones too). */
@@ -888,11 +922,10 @@ export class Room {
 
   /** Whether a file or folder is at a path. */
   exists(path: string): "file" | "folder" | null {
-    if (files(this.doc).has(path) || assets(this.doc).has(path)) return "file";
+    if (hasFile(this.doc, path)) return "file";
     if (folders(this.doc).has(path)) return "folder";
     const inside = `${path}/`;
-    for (const p of [...files(this.doc).keys(), ...assets(this.doc).keys(), ...folders(this.doc).keys()])
-      if (p.startsWith(inside)) return "folder";
+    for (const p of [...filePaths(this.doc), ...folders(this.doc).keys()]) if (p.startsWith(inside)) return "folder";
     return null;
   }
 
@@ -945,7 +978,7 @@ export class Room {
     return this.inTurn(
       by,
       Effect.gen(function* () {
-        if (files(self.doc).has(path) || assets(self.doc).has(path)) {
+        if (hasFile(self.doc, path)) {
           self.removeFile(path);
           // The folder it was in stays, as a folder on disk would, even if that was its last file.
           if (path.includes("/")) yield* self.makeFolder(parentOf(path));
@@ -968,7 +1001,7 @@ export class Room {
     return this.inTurn(
       by,
       Effect.suspend(() => {
-        if (!files(this.doc).has(path) && !assets(this.doc).has(path)) return Effect.succeed(false);
+        if (!hasFile(this.doc, path)) return Effect.succeed(false);
         this.removeFile(path);
         return Effect.as(this.write(true), true);
       })
@@ -989,13 +1022,13 @@ export class Room {
       Effect.gen(function* () {
         if (!self.store.putBlob) return yield* Effect.fail(new StoreError({ message: "this document keeps no files but text" }));
         // A text there goes first (its stored copy with it), then the blob takes its place.
-        if (files(self.doc).has(path)) {
+        if (textAt(self.doc, path)) {
           self.removeFile(path);
           yield* self.write(true);
         }
         yield* self.store.putBlob(path, ref);
         self.step({ on: "stored", path });
-        if (assets(self.doc).get(path) != ref.hash) self.act(() => assets(self.doc).set(path, ref.hash));
+        if (assetAt(self.doc, path) != ref.hash) self.act(() => putAsset(self.doc, path, ref.hash));
         yield* self.write(true);
       })
     );
@@ -1005,16 +1038,12 @@ export class Room {
   private removeFile(path: string): void {
     this.stored.delete(path);
     this.step({ on: "removed", path });
-    this.act(() => {
-      files(this.doc).delete(path);
-      assets(this.doc).delete(path);
-    });
+    this.act(() => void dropFile(this.doc, path));
   }
 
   /**
-   * Moves (or renames) a file or a folder and everything in it. A text
-   * file's text goes as it is now, unsaved edits included; it starts a new
-   * history at its new path.
+   * Moves (or renames) a file or a folder and everything in it. Each file stays the file it is (its id): only its
+   * path changes. Storage has it at its new path, and no more at the one before, with the same write as the history.
    */
   move(from: string, to: string, by: Participant | null = null): Effect.Effect<void, StoreError> {
     const self = this;
@@ -1023,9 +1052,8 @@ export class Room {
       Effect.gen(function* () {
         if (from == to) return;
         const map = folders(self.doc);
-        if (files(self.doc).has(from) || assets(self.doc).has(from)) {
-          yield* self.copyFile(from, to);
-          self.removeFile(from);
+        if (hasFile(self.doc, from)) {
+          yield* self.moveFile(from, to);
           if (from.includes("/")) yield* self.makeFolder(parentOf(from));
           return yield* self.write(true);
         }
@@ -1033,11 +1061,7 @@ export class Room {
         // The folder itself, then every folder and file inside it, each at its new place.
         yield* self.makeFolder(to);
         for (const d of [...map.keys()]) if (d.startsWith(inside)) yield* self.makeFolder(to + d.slice(from.length));
-        for (const p of self.paths())
-          if (p.startsWith(inside)) {
-            yield* self.copyFile(p, to + p.slice(from.length));
-            self.removeFile(p);
-          }
+        for (const p of self.paths()) if (p.startsWith(inside)) yield* self.moveFile(p, to + p.slice(from.length));
         self.act(() => {
           for (const d of [...map.keys()]) if (d == from || d.startsWith(inside)) map.delete(d);
         });
@@ -1047,52 +1071,36 @@ export class Room {
     );
   }
 
-  private copyFile(from: string, to: string): Effect.Effect<void, StoreError> {
+  /**
+   * One file to its new path: the room's change is its path alone (noteDirty then has storage write it there, and
+   * delete it at the path it left). A file kept whole is in storage there first: a blob by its ref, no bytes read.
+   */
+  private moveFile(from: string, to: string): Effect.Effect<void, StoreError> {
     const self = this;
     return Effect.gen(function* () {
-      const text = self.text(from);
-      if (text != null) return self.takeText(to, text);
-      // A blob goes by its ref: no bytes read.
-      const ref = self.store.ref ? yield* self.store.ref(from) : null;
-      if (ref && self.store.copy) {
-        if (!(yield* self.store.copy(from, to))) return;
-        self.step({ on: "stored", path: to });
-        return self.act(() => assets(self.doc).set(to, assets(self.doc).get(from) ?? ref.hash));
+      if (self.text(from) == null) {
+        const ref = self.store.ref ? yield* self.store.ref(from) : null;
+        if (ref && self.store.copy) {
+          if (!(yield* self.store.copy(from, to))) return;
+        } else {
+          const bytes = yield* self.store.read(from);
+          if (!bytes) return;
+          if (!self.store.writeBytes)
+            return yield* Effect.fail(new StoreError({ message: `${from} can't be moved here: only text files can` }));
+          yield* self.store.writeBytes(to, bytes);
+        }
       }
-      const bytes = yield* self.store.read(from);
-      if (!bytes) return;
-      if (!self.store.writeBytes)
-        return yield* Effect.fail(new StoreError({ message: `${from} can't be moved here: only text files can` }));
-      yield* self.store.writeBytes(to, bytes);
-      self.take(to, bytes);
+      self.stored.delete(from);
+      self.stored.delete(to);
+      self.act(() => {
+        dropFile(self.doc, to);
+        movePath(self.doc, from, to);
+      });
     });
   }
 }
 
 const viewOnly = (p: Participant) => `${p.author.name} can only view this document, so nothing was changed.`;
-
-/** The doc a saved history makes, or null if it doesn't load whole or has no epoch (a new one starts). */
-function docOf(updates: Uint8Array[], log: (line: string) => void): Y.Doc | null {
-  const doc = new Y.Doc();
-  try {
-    doc.transact(() => {
-      for (const u of updates) Y.applyUpdate(doc, u);
-    });
-  } catch (e) {
-    log(`  saved room state unreadable, starting afresh: ${(e as Error).message}`);
-    return null;
-  }
-  if (roomInfo(doc).get("epoch")) return doc;
-  log("  saved room state has no epoch; starting afresh");
-  return null;
-}
-
-/** The files-map key a changed Y.Text lives under. */
-function pathOf(type: Y.AbstractType<any>): string | null {
-  const item = type._item;
-  if (!item || !(item.parent instanceof Y.Map) || item.parentSub == null) return null;
-  return item.parentSub;
-}
 
 /** A short content hash: an asset's versioned reference, and a file's etag. */
 export function digest(bytes: Uint8Array): string {

@@ -3,7 +3,19 @@
 import * as Effect from "effect/Effect";
 import * as Y from "yjs";
 import { MSG_STORED, MSG_SYNC, roomMessage, writeUpdate } from "../../../contracts/room/yjs.ts";
-import { assets, authors, files, folders, TEXT_MAX } from "../../../document/model/content.ts";
+import {
+  assetsById,
+  authors,
+  idAt,
+  textsById,
+  folders,
+  TEXT_MAX,
+  assetAt,
+  dropFile,
+  putAsset,
+  putText,
+  textAt,
+} from "../../../document/model/content.ts";
 import { Room, digest } from "../../../document/room/room.ts";
 import {
   ADA,
@@ -53,7 +65,7 @@ export async function checkWritesCommitsAndSayStored(failures: string[]): Promis
       // File edit on lazy store: save writes journal ONLY (later=["a.html"]), NO MSG_STORED, saved still false!
       env.commits.length = 0;
       storedBroadcasts.length = 0;
-      room.as(ADA, () => files(room.doc).get("a.html")!.insert(3, "1"));
+      room.as(ADA, () => textAt(room.doc, "a.html")!.insert(3, "1"));
       await Effect.runPromise(room.save);
       check(
         failures,
@@ -90,7 +102,7 @@ export async function checkWritesCommitsAndSayStored(failures: string[]): Promis
       const c = room.connect(ADA, () => {})!;
       const tabUp = captureLocalUpdate(tabDoc, () => {
         authors(tabDoc).set("303", ADA_AUTHOR);
-        files(tabDoc).get("a.html")!.insert(3, "2");
+        textAt(tabDoc, "a.html")!.insert(3, "2");
       });
       c.receive(roomMessage(MSG_SYNC, (e) => writeUpdate(e, tabUp)));
       storedBroadcasts.length = 0;
@@ -105,7 +117,7 @@ export async function checkWritesCommitsAndSayStored(failures: string[]): Promis
       // look() "same" (edit then revert), "asset" (temp text over asset then deleted), "gone" (deleted text file).
       env.commits.length = 0;
       room.as(ADA, () => {
-        const t = files(room.doc).get("a.html")!;
+        const t = textAt(room.doc, "a.html")!;
         t.insert(0, "X");
         t.delete(0, 1);
       });
@@ -113,8 +125,9 @@ export async function checkWritesCommitsAndSayStored(failures: string[]): Promis
       check(failures, env.commits.length === 1 && env.commits[0]!.write.length === 0, "look returns 'same' when text matches stored");
 
       env.commits.length = 0;
-      room.as(ADA, () => files(room.doc).set("pic.png", new Y.Text("tmp")));
-      room.as(ADA, () => files(room.doc).delete("pic.png"));
+      const pic = idAt(room.doc, "pic.png")!;
+      room.as(ADA, () => textsById(room.doc).set(pic, new Y.Text("tmp")));
+      room.as(ADA, () => textsById(room.doc).delete(pic));
       await Effect.runPromise(room.flush);
       check(
         failures,
@@ -123,7 +136,7 @@ export async function checkWritesCommitsAndSayStored(failures: string[]): Promis
       );
 
       env.commits.length = 0;
-      room.as(ADA, () => files(room.doc).delete("a.html"));
+      room.as(ADA, () => dropFile(room.doc, "a.html"));
       await Effect.runPromise(room.flush);
       check(
         failures,
@@ -135,7 +148,7 @@ export async function checkWritesCommitsAndSayStored(failures: string[]): Promis
       await Effect.runPromise(room.create("rec.html", "BASE", ADA));
       const snapBeforeFail = Y.encodeStateAsUpdate(room.doc);
       env.commits.length = 0;
-      room.as(ADA, () => files(room.doc).get("rec.html")!.insert(4, "_RECOVERED"));
+      room.as(ADA, () => textAt(room.doc, "rec.html")!.insert(4, "_RECOVERED"));
       env.setFailCommitOnce(true);
       await Effect.runPromise(room.flush);
       check(failures, !room.saved && env.commits.length === 0, "failed commit leaves room unsaved");
@@ -146,7 +159,7 @@ export async function checkWritesCommitsAndSayStored(failures: string[]): Promis
       if (retryCommit?.update) Y.applyUpdate(replay, retryCommit.update);
       check(
         failures,
-        retryCommit?.update != null && files(replay).get("rec.html")?.toString() === "BASE_RECOVERED",
+        retryCommit?.update != null && textAt(replay, "rec.html")?.toString() === "BASE_RECOVERED",
         "failed commit preserves unsaved journal updates on retry"
       );
 
@@ -154,7 +167,7 @@ export async function checkWritesCommitsAndSayStored(failures: string[]): Promis
       logs.length = 0;
       env.compactReasons.length = 0;
       env.setFailCompactOnce(true);
-      room.as(ADA, () => files(room.doc).get("rec.html")!.insert(0, "C"));
+      room.as(ADA, () => textAt(room.doc, "rec.html")!.insert(0, "C"));
       await Effect.runPromise(room.flush);
       check(
         failures,
@@ -172,7 +185,7 @@ export async function checkWritesCommitsAndSayStored(failures: string[]): Promis
       );
 
       // Leave an edit for Scope.close finalizer to flush!
-      room.as(ADA, () => files(room.doc).get("rec.html")!.insert(0, "FINAL_"));
+      room.as(ADA, () => textAt(room.doc, "rec.html")!.insert(0, "FINAL_"));
     }
   );
   check(failures, dec(env.disk.get("rec.html")!) === "FINAL_CBASE_RECOVERED", "Scope.close finalizer flushes unsaved edits");
@@ -207,7 +220,7 @@ export async function checkPushFileChangedAndTreeOps(failures: string[]): Promis
       check(failures, rSame.ok && env.commits.length === 0, "idempotent push skips commit");
 
       // Room has unsaved edit, disk still has "<p>init</p>", push sends "<p>init</p>" -> MUST NOT short-circuit!
-      room.as(ADA, () => files(room.doc).get("index.html")!.insert(3, "ROOM_"));
+      room.as(ADA, () => textAt(room.doc, "index.html")!.insert(3, "ROOM_"));
       const rDirtySameDisk = await Effect.runPromise(room.push("index.html", "<p>init</p>", "storage", null, ADA));
       check(
         failures,
@@ -232,17 +245,17 @@ export async function checkPushFileChangedAndTreeOps(failures: string[]): Promis
       // Out-of-band disk change ("v1" -> "v2") before push ("v3" based on "v2"): base updated from disk!
       await Effect.runPromise(room.create("oob.html", "line1\nline2", ADA));
       env.disk.set("oob.html", enc("line1\nDISK2"));
-      room.as(ADA, () => files(room.doc).get("oob.html")!.insert(0, "HEAD\n"));
+      room.as(ADA, () => textAt(room.doc, "oob.html")!.insert(0, "HEAD\n"));
       const rOob = await Effect.runPromise(room.push("oob.html", "line1\nDISK2\nPUSH3", "storage", digest(enc("line1\nDISK2")), ADA));
       check(failures, rOob.ok && room.text("oob.html") === "HEAD\nline1\nline2\nPUSH3", "push sets stored base from disk before merging");
 
       // Replacing a binary asset with text via push deletes from assets.
       await Effect.runPromise(room.putBlob("swap.html", { hash: "c".repeat(64), size: 3, at: 1 }, ADA));
-      check(failures, assets(room.doc).has("swap.html"), "swap.html starts as asset");
+      check(failures, assetAt(room.doc, "swap.html") != null, "swap.html starts as asset");
       const rSwap = await Effect.runPromise(room.push("swap.html", "<p>now text</p>", "storage", null, ADA));
       check(
         failures,
-        rSwap.ok && !assets(room.doc).has("swap.html") && room.text("swap.html") === "<p>now text</p>",
+        rSwap.ok && !(assetAt(room.doc, "swap.html") != null) && room.text("swap.html") === "<p>now text</p>",
         "push text over asset removes asset entry"
       );
 
@@ -261,21 +274,21 @@ export async function checkPushFileChangedAndTreeOps(failures: string[]): Promis
 
       env.disk.set("newbin.dat", new Uint8Array([4, 5, 6]));
       await Effect.runPromise(room.fileChanged("newbin.dat"));
-      check(failures, assets(room.doc).get("newbin.dat") === digest(new Uint8Array([4, 5, 6])), "fileChanged adds binary asset");
+      check(failures, assetAt(room.doc, "newbin.dat") === digest(new Uint8Array([4, 5, 6])), "fileChanged adds binary asset");
       let binAssetWrites = 0;
       const onBinAsset = () => binAssetWrites++;
-      assets(room.doc).observe(onBinAsset);
+      assetsById(room.doc).observe(onBinAsset);
       await Effect.runPromise(room.fileChanged("newbin.dat"));
-      assets(room.doc).unobserve(onBinAsset);
+      assetsById(room.doc).unobserve(onBinAsset);
       check(failures, binAssetWrites === 0, "fileChanged with identical binary hash skips assets.set");
       env.disk.delete("newbin.dat");
       await Effect.runPromise(room.fileChanged("newbin.dat"));
-      check(failures, !assets(room.doc).has("newbin.dat"), "fileChanged removes deleted binary asset");
+      check(failures, !(assetAt(room.doc, "newbin.dat") != null), "fileChanged removes deleted binary asset");
 
       // Two-hunk conflicting tag edits on disk -> both dropped (changes.empty=true), comma-joined log, line 810 marks dirty!
       await Effect.runPromise(room.create("tags2.html", '<p class="alpha">1</p>\n<p class="beta">2</p>\n', ADA));
       room.as(ADA, () => {
-        const t = files(room.doc).get("tags2.html")!;
+        const t = textAt(room.doc, "tags2.html")!;
         const i1 = t.toString().indexOf('"alpha"');
         t.delete(i1, 7);
         t.insert(i1, '"live1"');
@@ -302,11 +315,11 @@ export async function checkPushFileChangedAndTreeOps(failures: string[]): Promis
       // 3. onTree microtask coalescing across two separate synchronous transactions in one burst + second burst.
       let treeTicks = 0;
       const stopTree = room.onTree(() => treeTicks++);
-      room.as(ADA, () => files(room.doc).set("imp/f1.txt", new Y.Text("1")));
-      room.as(ADA, () => files(room.doc).set("imp/f2.txt", new Y.Text("2")));
+      room.as(ADA, () => putText(room.doc, "imp/f1.txt", new Y.Text("1")));
+      room.as(ADA, () => putText(room.doc, "imp/f2.txt", new Y.Text("2")));
       await Promise.resolve();
       const afterBurst1 = treeTicks;
-      room.as(ADA, () => files(room.doc).set("imp/f3.txt", new Y.Text("3")));
+      room.as(ADA, () => putText(room.doc, "imp/f3.txt", new Y.Text("3")));
       await Promise.resolve();
       stopTree();
       check(failures, afterBurst1 === 1 && treeTicks === 2, "onTree coalesces per microtask burst and resets for next burst");
@@ -318,7 +331,7 @@ export async function checkPushFileChangedAndTreeOps(failures: string[]): Promis
 
       // 4. Tree ops on lazy StateStore: mkdir (write(false) keeps lazy.html unwritten), create (write(true)),
       //    remove top-level vs nested vs folder (keeps sibling), removeOne, putBlob order/dup/error, move, copyFile.
-      room.as(ADA, () => files(room.doc).get("lazy.html")!.insert(3, "WAIT"));
+      room.as(ADA, () => textAt(room.doc, "lazy.html")!.insert(3, "WAIT"));
       await Effect.runPromise(room.save);
       env.ops.length = 0;
       await Effect.runPromise(room.mkdir("d1/d2/d3", ADA));
@@ -340,7 +353,7 @@ export async function checkPushFileChangedAndTreeOps(failures: string[]): Promis
       let lazySeq = 0;
       const seedLazy = async () => {
         const tag = `W${++lazySeq}`;
-        room.as(ADA, () => files(room.doc).get("lazy.html")!.insert(3, tag));
+        room.as(ADA, () => textAt(room.doc, "lazy.html")!.insert(3, tag));
         await Effect.runPromise(room.save);
         return room.text("lazy.html")!;
       };
@@ -415,7 +428,7 @@ export async function checkPushFileChangedAndTreeOps(failures: string[]): Promis
       const lazyBeforePbDup = await seedLazy();
       env.ops.length = 0;
       let assetWrites = 0;
-      assets(room.doc).observe(() => assetWrites++);
+      assetsById(room.doc).observe(() => assetWrites++);
       await Effect.runPromise(room.putBlob("pb.html", { hash: "1".repeat(64), size: 2, at: 2 }, ADA));
       check(
         failures,
@@ -461,18 +474,18 @@ export async function checkPushFileChangedAndTreeOps(failures: string[]): Promis
       // copyFile: blob ref + copy=true (keeps assets hash over ref.hash), copy=false (no dst asset), binary with ref=null uses writeBytes,
       // binary with read=null returns quietly!
       await Effect.runPromise(room.putBlob("b1.png", { hash: "2".repeat(64), size: 3, at: 1 }, ADA));
-      room.as(ADA, () => assets(room.doc).set("b1.png", "custom-asset-hash"));
+      room.as(ADA, () => putAsset(room.doc, "b1.png", "custom-asset-hash"));
       env.ops.length = 0;
       await Effect.runPromise(room.move("b1.png", "b2.png", ADA));
       check(
         failures,
-        env.ops.includes("copy:b1.png->b2.png") && assets(room.doc).get("b2.png") === "custom-asset-hash",
+        env.ops.includes("copy:b1.png->b2.png") && assetAt(room.doc, "b2.png") === "custom-asset-hash",
         "copyFile copies blob ref and preserves existing assets hash"
       );
 
       env.setCopyReturns(false);
       await Effect.runPromise(room.move("b2.png", "b3.png", ADA));
-      check(failures, !assets(room.doc).has("b3.png"), "copyFile skips asset set when store.copy returns false");
+      check(failures, !(assetAt(room.doc, "b3.png") != null), "copyFile skips asset set when store.copy returns false");
       env.setCopyReturns(true);
 
       // bin.dat has NO ref (only disk bytes) while store.copy & store.writeBytes both exist -> MUST use writeBytes, NOT copy!
@@ -482,7 +495,7 @@ export async function checkPushFileChangedAndTreeOps(failures: string[]): Promis
         failures,
         !env.ops.some((o) => o.startsWith("copy:bin.dat")) &&
           env.ops.includes("writeBytes:bin2.dat:3") &&
-          assets(room.doc).get("bin2.dat") === digest(new Uint8Array([1, 2, 3])),
+          assetAt(room.doc, "bin2.dat") === digest(new Uint8Array([1, 2, 3])),
         "copyFile falls back to read+writeBytes when ref is null"
       );
 
@@ -490,7 +503,11 @@ export async function checkPushFileChangedAndTreeOps(failures: string[]): Promis
       env.disk.delete("bin2.dat");
       env.ops.length = 0;
       await Effect.runPromise(room.move("bin2.dat", "bin3.dat", ADA));
-      check(failures, !env.ops.some((o) => o.startsWith("writeBytes:")) && !assets(room.doc).has("bin3.dat"), "copyFile handles null read");
+      check(
+        failures,
+        !env.ops.some((o) => o.startsWith("writeBytes:")) && !(assetAt(room.doc, "bin3.dat") != null),
+        "copyFile handles null read"
+      );
     }
   );
 

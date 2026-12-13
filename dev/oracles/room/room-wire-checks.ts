@@ -18,7 +18,7 @@ import {
   removeAwarenessStates,
 } from "../../../contracts/room/yjs.ts";
 import { DocumentView, MIME, docFile, mimeOf } from "../../../document/api/view.ts";
-import { assets, files } from "../../../document/model/content.ts";
+import { assetsById, idAt, putAsset, putText, textAt } from "../../../document/model/content.ts";
 import { aligned } from "../../../document/room/minimal.ts";
 import { NoSuchDocument } from "../../../document/store/storage.ts";
 import { MemoryStorage } from "../../../tests/helpers/memory-store.ts";
@@ -394,7 +394,7 @@ export async function checkViewAndDocFileBoundaries(): Promise<string | null> {
   // 2. Deterministic entry sorting regardless of Y.Map insertion order, text-over-asset precedence, non-HTML head ignored!
   const mkDoc = (order: [string, string][]) => {
     const d = new Y.Doc();
-    for (const [p, s] of order) files(d).set(p, new Y.Text(s));
+    for (const [p, s] of order) putText(d, p, new Y.Text(s));
     return d;
   };
   const dAB = mkDoc([
@@ -402,14 +402,14 @@ export async function checkViewAndDocFileBoundaries(): Promise<string | null> {
     ["b.html", "<p>B</p>"],
     ["notes.txt", "<head><title>NOT_HTML</title></head>"],
   ]);
-  assets(dAB).set("a.html", "shadowed-asset-digest");
-  assets(dAB).set("z.png", "z-digest");
+  assetsById(dAB).set(idAt(dAB, "a.html")!, "shadowed-asset-digest");
+  putAsset(dAB, "z.png", "z-digest");
   const dBA = mkDoc([
     ["b.html", "<p>B</p>"],
     ["notes.txt", "<head><title>NOT_HTML</title></head>"],
     ["a.html", "<head><title>A</title></head>"],
   ]);
-  assets(dBA).set("z.png", "z-digest");
+  putAsset(dBA, "z.png", "z-digest");
 
   const vAB = new DocumentView({
     storage: new MemoryStorage(),
@@ -613,8 +613,8 @@ export async function checkViewAndDocFileBoundaries(): Promise<string | null> {
   let pauseOnce = false;
   const seqTold: { ver: string; paths?: string[]; digests?: Record<string, string | null> }[] = [];
   const docSeq = new Y.Doc();
-  files(docSeq).set("first.html", new Y.Text("<p>1</p>"));
-  files(docSeq).set("second.html", new Y.Text("<p>2</p>"));
+  putText(docSeq, "first.html", new Y.Text("<p>1</p>"));
+  putText(docSeq, "second.html", new Y.Text("<p>2</p>"));
   const realSetTimeout = globalThis.setTimeout;
   const queuedTimers: (() => void)[] = [];
   let seqNow = 3_000_000;
@@ -649,7 +649,7 @@ export async function checkViewAndDocFileBoundaries(): Promise<string | null> {
     vSeq.changed(["first.html"]);
     await tick();
     // Concurrent changed() lands while info() is suspended -> schedules trailing timer, bumps changeSeq != before.
-    files(docSeq).get("second.html")!.insert(3, "!");
+    textAt(docSeq, "second.html")!.insert(3, "!");
     vSeq.changed(["second.html"]);
     // First news() finishes: changeSeq != before so touched must NOT be cleared!
     releaseInfo!();
@@ -671,7 +671,7 @@ export async function checkViewAndDocFileBoundaries(): Promise<string | null> {
     await tick();
     check(failures, seqTold.length === beforeDupTell, "news() skips duplicate ver when paths is empty");
     seqNow += 100;
-    files(docSeq).get("first.html")!.insert(3, "Z");
+    textAt(docSeq, "first.html")!.insert(3, "Z");
     vSeq.changed([]);
     await tick();
     check(failures, seqTold.length === beforeDupTell + 1, "news() still tells when ver changed even if paths is empty");
@@ -682,7 +682,7 @@ export async function checkViewAndDocFileBoundaries(): Promise<string | null> {
 
   // Exact boundaries: touched=100 keeps paths, touched=101 omits paths; DIGESTS_MAX=200 keeps digests, 201 omits digests!
   const doc200 = new Y.Doc();
-  for (let i = 0; i < 200; i++) files(doc200).set(`f${i}.txt`, new Y.Text("x"));
+  for (let i = 0; i < 200; i++) putText(doc200, `f${i}.txt`, new Y.Text("x"));
   const told200: { paths?: string[]; digests?: Record<string, string | null> }[] = [];
   const v200 = new DocumentView({
     storage: new MemoryStorage(),
@@ -707,7 +707,7 @@ export async function checkViewAndDocFileBoundaries(): Promise<string | null> {
     "exact boundaries: DIGESTS_MAX=200 keeps digests, touched=100 keeps paths, touched=101 omits paths"
   );
 
-  files(doc200).set("f200.txt", new Y.Text("x")); // now 201 files (> DIGESTS_MAX)
+  putText(doc200, "f200.txt", new Y.Text("x")); // now 201 files (> DIGESTS_MAX)
   const told201: { paths?: string[]; digests?: Record<string, string | null> }[] = [];
   const v201 = new DocumentView({
     storage: new MemoryStorage(),

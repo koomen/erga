@@ -71,6 +71,8 @@ export interface Saved {
   reconcile: boolean;
   /** Files whose latest text storage doesn't have yet: the room writes them. */
   unwritten: string[];
+  /** Each file's id by its path, as the last write that changed the tree said: a room that can't read its history gives its files these again. */
+  ids?: Record<string, string>;
 }
 
 /** One write: the Yjs update since the last one, the text files written with it, and the files deleted. */
@@ -80,6 +82,8 @@ export interface Commit {
   remove: string[];
   /** Files whose latest text storage still lacks after this commit (written later). */
   unwritten: string[];
+  /** Each file's id by its path, when the tree changed since the commit before. */
+  ids?: Record<string, string>;
 }
 
 /**
@@ -152,7 +156,7 @@ export interface Storage {
  * bytes are in the blob store, document/store/blobs.ts), when a text file was
  * last written (ms: TimeIndex; a blob's time is in its ref), a folder made as one
  * (empty ones too), what the document is, the room's journal and the files
- * whose latest text storage doesn't have yet (in it), and a write that waits for its bytes (waits.ts).
+ * whose latest text storage doesn't have yet (in it) with the files' ids, and a write that waits for its bytes (waits.ts).
  *
  * A file with a ref is a blob: its bytes are only in the blob store (a
  * `files/` value an older server left beside the ref is never read). A file
@@ -166,6 +170,7 @@ export const KEYS = {
   meta: "info",
   room: "room/",
   unwritten: "room/unwritten",
+  ids: "room/ids",
   wait: "waits/",
 } as const;
 
@@ -420,6 +425,7 @@ async function writeAll(storage: Storage, put: Record<string, unknown>, del: str
  *   room/s/<gen>/<part>-<parts>       the snapshot: the whole Yjs state, in parts
  *   room/u/<seq>/<part>-<parts>       a log entry: one write's Yjs update (one part, unless it's huge)
  *   room/unwritten                    the files whose latest text storage doesn't have yet
+ *   room/ids                          each file's id by its path (document/model/content.ts), as of the last change of the tree
  *
  * A write appends one entry, in the same transaction as the files it
  * writes. A compaction writes the new snapshot's parts, then the head that
@@ -449,7 +455,7 @@ export class Journal {
    * The history, in order (the snapshot, then each log entry), and the files
    * storage doesn't have the latest text of; null if there's none.
    */
-  async load(): Promise<{ updates: Uint8Array[]; unwritten: string[] } | null> {
+  async load(): Promise<{ updates: Uint8Array[]; unwritten: string[]; ids?: Record<string, string> } | null> {
     const all = await this.storage.list<unknown>({ prefix: KEYS.room });
     if (!all.size) return null;
     const head = (all.get(HEAD) as Head | undefined) ?? { gen: 0, parts: 0, through: 0, bytes: 0 };
@@ -510,7 +516,8 @@ export class Journal {
       seq: Math.max(head.through, ...log.map((e) => e.seq)),
       unwritten: [...unwritten].sort().join("\n"),
     });
-    return { updates, unwritten };
+    const ids = all.get(KEYS.ids) as Record<string, string> | undefined;
+    return { updates, unwritten, ...(ids ? { ids } : {}) };
   }
 
   /**
@@ -519,10 +526,18 @@ export class Journal {
    * changed, in one transaction.
    */
   async commit(
-    c: { update: Uint8Array | null; files: Record<string, unknown>; remove: string[]; unwritten: string[]; drop?: string[] },
+    c: {
+      update: Uint8Array | null;
+      files: Record<string, unknown>;
+      remove: string[];
+      unwritten: string[];
+      drop?: string[];
+      ids?: Record<string, string>;
+    },
     also?: () => Promise<void>
   ): Promise<void> {
     const put: Record<string, unknown> = { ...c.files };
+    if (c.ids) put[KEYS.ids] = c.ids;
     const del = [...c.remove.map((p) => KEYS.file + p), ...(c.drop ?? []), ...this.stale];
     let entry: Journal["log"][number] | null = null;
     if (c.update) {
@@ -596,7 +611,7 @@ export function stateStoreOf(
   return StateStore.of({
     load: io(async () => {
       const saved = await journal.load();
-      return saved && { updates: saved.updates, unwritten: saved.unwritten, reconcile: !!opts.reconcile };
+      return saved && { ...saved, reconcile: !!opts.reconcile };
     }),
     commit: (c) =>
       io(async () => {
@@ -643,7 +658,7 @@ export function stateStoreOf(
           }
         }
         await journal.commit(
-          { update: c.update, files, remove: c.remove, unwritten: c.unwritten, drop },
+          { update: c.update, files, remove: c.remove, unwritten: c.unwritten, drop, ...(c.ids ? { ids: c.ids } : {}) },
           c.write.length || c.remove.length ? opts.edited : undefined
         );
         for (const path of timeWrite) knownTimes.set(path, now);

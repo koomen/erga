@@ -6,7 +6,7 @@ import * as Effect from "effect/Effect";
 import * as Y from "yjs";
 import { type Reach, runOperation, runTreeOp } from "../../../document/api/operations.ts";
 import type { Version } from "../../../document/history/versions.ts";
-import { files as yFiles } from "../../../document/model/content.ts";
+import { putText, textAt } from "../../../document/model/content.ts";
 import type { Participant, Room } from "../../../document/room/room.ts";
 import { all, CHANGING, CHANGING_CALLS, makeReach, textOf, txt } from "./ops-reach.ts";
 
@@ -102,17 +102,17 @@ export async function driveMoreOps(scenario: string): Promise<{ ok: boolean }> {
     }
     case "glob-edit-and-grep-stay-inside-the-glob": {
       const { doc, reach, editedCalls } = makeReach();
-      const indexBefore = yFiles(doc).get("index.html")!.toString();
+      const indexBefore = textAt(doc, "index.html")!.toString();
       const done = txt(await runOperation(reach, "edit", { path: "./sub/*.html", edits: [{ oldText: "Alpha", newText: "Beta" }] }));
       const everything = txt(await runOperation(reach, "edit", { path: "**", edits: [{ oldText: "color: red", newText: "color: blue" }] }));
       doc.transact(() => {
-        yFiles(doc).set("lines.txt", new Y.Text(["a.c", "abc", "ABC", "x".repeat(300), "y".repeat(301)].join("\n")));
+        putText(doc, "lines.txt", new Y.Text(["a.c", "abc", "ABC", "x".repeat(300), "y".repeat(301)].join("\n")));
       });
       const grep = async (p: Record<string, unknown>) => txt(await runOperation(reach, "grep", p));
       return all({
         "a glob edit leaves files outside the glob alone":
-          yFiles(doc).get("sub/notes.html")!.toString().startsWith("<p>Beta note</p>") &&
-          yFiles(doc).get("index.html")!.toString().replace("color: blue", "color: red") === indexBefore &&
+          textAt(doc, "sub/notes.html")!.toString().startsWith("<p>Beta note</p>") &&
+          textAt(doc, "index.html")!.toString().replace("color: blue", "color: red") === indexBefore &&
           !done.includes("index.html"),
         "a glob edit skips files that aren't text": everything.includes("index.html") && everything.includes("style.css"),
         "each file edited is the participant's edit": editedCalls.map((e) => e.path).join() === "sub/notes.html,index.html,style.css",
@@ -134,16 +134,16 @@ export async function driveMoreOps(scenario: string): Promise<{ ok: boolean }> {
     case "read-defaults-bounds-and-diff-sides": {
       const { doc, reach } = makeReach({ currentAll: true });
       doc.transact(() => {
-        yFiles(doc).set("multi.html", new Y.Text('<div id="d">\n<p>x</p>\n</div>'));
-        yFiles(doc).set("one.txt", new Y.Text("only line"));
-        yFiles(doc).set("ctx.txt", new Y.Text("a\nb\nc\nX\ne\nf\ng"));
+        putText(doc, "multi.html", new Y.Text('<div id="d">\n<p>x</p>\n</div>'));
+        putText(doc, "one.txt", new Y.Text("only line"));
+        putText(doc, "ctx.txt", new Y.Text("a\nb\nc\nX\ne\nf\ng"));
       });
       const read = async (p: Record<string, unknown>) => runOperation(reach, "read", p).then(txt, (e) => String(e.message));
       const whole = await read({ path: "sub/notes.html" });
       const head = `==> exact.txt <==\n`;
-      doc.transact(() => yFiles(doc).set("exact.txt", new Y.Text("z".repeat(50 * 1024 - head.length - 1))));
+      doc.transact(() => putText(doc, "exact.txt", new Y.Text("z".repeat(50 * 1024 - head.length - 1))));
       const fits = await read({ path: "exact.*" });
-      doc.transact(() => yFiles(doc).get("exact.txt")!.insert(0, "z"));
+      doc.transact(() => textAt(doc, "exact.txt")!.insert(0, "z"));
       const tooLong = await read({ path: "exact.*" });
       // The diff's sides: v1 has ctx.txt with D where the document now has X.
       const v1 = (await reach.versions.files("v1"))!;
@@ -196,19 +196,17 @@ export async function driveMoreOps(scenario: string): Promise<{ ok: boolean }> {
         edit: "replace_text",
         input: { selector: "p:nth-of-type(1)", find: "Alpha", text: "Omega" },
       });
-      const indexUntouched = yFiles(plain.doc).get("index.html")!.toString().includes("Alpha beta");
+      const indexUntouched = textAt(plain.doc, "index.html")!.toString().includes("Alpha beta");
       const refusedByText = await call(plain.reach, { edit: "replace_text", input: { selector: "#gone", find: "a", text: "b" } });
       const edits = plain.editedCalls.length;
       const same = await call(plain.reach, { edit: "style", input: { selector: "h1", find: "Title", style: "strong", on: false } });
       return all({
         "a page with its own API still takes erga/text's edits":
-          viaText.includes("Edited index.html") &&
-          yFiles(doc).get("index.html")!.toString().includes("Omega beta") &&
-          editedCalls.length === 1,
+          viaText.includes("Edited index.html") && textAt(doc, "index.html")!.toString().includes("Omega beta") && editedCalls.length === 1,
         "erga/text's input is checked on such a page too": badTextInput.startsWith("refused: ") && badTextInput.includes("replace_text"),
         "a wrong name on a plain page is erga/text's to refuse": noSuch.startsWith('refused: erga/text has no edit "nope"'),
         "path picks the page":
-          other.includes("sub/notes.html") && indexUntouched && yFiles(plain.doc).get("sub/notes.html")!.toString().includes("Omega note"),
+          other.includes("sub/notes.html") && indexUntouched && textAt(plain.doc, "sub/notes.html")!.toString().includes("Omega note"),
         "what erga/text refuses is the error": refusedByText.startsWith("refused: ") && !refusedByText.includes("Edited"),
         "an edit that changes nothing is no edit": same.startsWith("No change") && plain.editedCalls.length === edits,
       });
@@ -225,7 +223,7 @@ export async function driveMoreOps(scenario: string): Promise<{ ok: boolean }> {
         description,
       });
       doc.transact(() => {
-        const t = yFiles(doc).get("index.html")!;
+        const t = textAt(doc, "index.html")!;
         t.delete(0, t.length);
         t.insert(0, "<p>Restored elsewhere</p>");
       });

@@ -165,7 +165,7 @@ export function buildFullStack() {
         const slot = slotOf(doc.id);
         const placed = call.op == "add" && call.quote != null ? placeQuote(call, await slot.host.self.roomText(call.page)) : call;
         if ("ok" in placed) return placed;
-        return slot.comments.run(placed);
+        return slot.comments.run(placed, await slot.host.self.fileNames());
       },
       delete: (doc) => slotOf(doc.id).host.delete(),
       list: async (owner, opts) =>

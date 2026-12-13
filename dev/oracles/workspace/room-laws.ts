@@ -4,7 +4,7 @@
 import * as Effect from "effect/Effect";
 import { Arbitrary, Schema } from "effect";
 import * as Y from "yjs";
-import { files as yFiles, assets as yAssets, folders as yFolders, roomInfo as yRoomInfo } from "../../../document/model/content.ts";
+import { folders as yFolders, roomInfo as yRoomInfo, putAsset, putText, textAt, texts } from "../../../document/model/content.ts";
 import { broke } from "../../../document/room/faults.ts";
 import { filesNote, nearestLine, nearestNote } from "../../../document/room/nearest.ts";
 import { openRoom } from "../../../document/room/open.ts";
@@ -79,9 +79,9 @@ function makeStubRoom(initFiles: Record<string, string>, initAssets: string[], i
     for (const [k, v] of Object.entries(initFiles)) {
       const t = new Y.Text();
       t.insert(0, v);
-      yFiles(doc).set(k, t);
+      putText(doc, k, t);
     }
-    for (const a of initAssets) yAssets(doc).set(a, "hash-" + a);
+    for (const a of initAssets) putAsset(doc, a, "hash-" + a);
     for (const f of initFolders) yFolders(doc).set(f, true);
   });
   let editable = true;
@@ -210,7 +210,7 @@ function driveRealWorkspace(h: WsHistory, observe: (cp: string, val: unknown) =>
       continue;
     }
     if (op.op === "external") {
-      const t = yFiles(doc).get(op.path);
+      const t = textAt(doc, op.path);
       if (t) {
         doc.transact(() => {
           if (op.kind === "append") t.insert(t.length, "\n<p>ext</p>");
@@ -249,9 +249,7 @@ function driveRealWorkspace(h: WsHistory, observe: (cp: string, val: unknown) =>
         if (r.reason === "notFound") {
           messagesValid &&= r.message.includes("isn't in the current text");
           if (op.oldText === "MISSING") {
-            const cur = yFiles(doc)
-              .get(Effect.runSync(modelPath(op.path)))
-              ?.toString();
+            const cur = textAt(doc, Effect.runSync(modelPath(op.path)))?.toString();
             const isSame = ws.seenAt(Effect.runSync(modelPath(op.path))) != null && cur === INIT_FILES["index.html"];
             if (isSame)
               messagesValid &&= r.message.includes("same as when you last read it") && r.message.includes("Check oldText against it.");
@@ -270,7 +268,7 @@ function driveRealWorkspace(h: WsHistory, observe: (cp: string, val: unknown) =>
         if (op.newText === "<b>broken" && changed && r.value.path.endsWith(".html")) {
           messagesValid &&= r.value.summary.includes("<b> is not closed");
         }
-        const text = yFiles(doc).get(r.value.path)?.toString() ?? "";
+        const text = textAt(doc, r.value.path)?.toString() ?? "";
         outcomes.push({ ok: true, kind: "edit", path: r.value.path, changed, loose, text });
       }
       continue;
@@ -289,7 +287,7 @@ function driveRealWorkspace(h: WsHistory, observe: (cp: string, val: unknown) =>
       if (!r.ok) outcomes.push({ ok: false, reason: r.reason });
       else {
         const changed = !r.value.summary.startsWith("No change:");
-        const text = yFiles(doc).get(r.value.path)?.toString() ?? "";
+        const text = textAt(doc, r.value.path)?.toString() ?? "";
         if (changed) {
           const expectedEnd = text.indexOf("END_TAIL") + "END_TAIL".length;
           messagesValid &&= r.value.summary.includes("2 changes") && r.value.at === expectedEnd && lastCursorPos === expectedEnd;
@@ -306,7 +304,7 @@ function driveRealWorkspace(h: WsHistory, observe: (cp: string, val: unknown) =>
       continue;
     }
     if (op.op === "change") {
-      const cur = yFiles(doc).get(op.path)?.toString() ?? "";
+      const cur = textAt(doc, op.path)?.toString() ?? "";
       const was = op.stale ? cur + "!" : cur;
       const changes = op.noop ? [] : [{ from: 0, to: 0, insert: "<!--c-->" }];
       const r = runEff(ws.change(op.path, was, changes));
@@ -314,14 +312,14 @@ function driveRealWorkspace(h: WsHistory, observe: (cp: string, val: unknown) =>
       else {
         const changed = !r.value.summary.startsWith("No change");
         if (changed) messagesValid &&= r.value.summary.startsWith(`Edited ${r.value.path} (`) && lastCursorPos === r.value.at;
-        const text = yFiles(doc).get(r.value.path)?.toString() ?? "";
+        const text = textAt(doc, r.value.path)?.toString() ?? "";
         outcomes.push({ ok: true, kind: "change", path: r.value.path, changed, text });
       }
       continue;
     }
     if (op.op === "write") {
       const cleanR = runEff(modelPath(op.path));
-      const baseText = cleanR.ok ? (yFiles(doc).get(cleanR.value)?.toString() ?? "") : "";
+      const baseText = cleanR.ok ? (textAt(doc, cleanR.value)?.toString() ?? "") : "";
       const content =
         op.mode === "same"
           ? baseText
@@ -339,14 +337,14 @@ function driveRealWorkspace(h: WsHistory, observe: (cp: string, val: unknown) =>
         const changed = !r.value.summary.startsWith("No change");
         if (created) messagesValid &&= r.value.at === content.length && lastCursorPos === content.length;
         else if (changed) messagesValid &&= r.value.summary.startsWith(`Wrote ${r.value.path}.`) && lastCursorPos === r.value.at;
-        const text = yFiles(doc).get(r.value.path)?.toString() ?? "";
+        const text = textAt(doc, r.value.path)?.toString() ?? "";
         outcomes.push({ ok: true, kind: "write", path: r.value.path, created, changed, text });
       }
     }
   }
 
   const snap: Record<string, string> = {};
-  for (const k of [...yFiles(doc).keys()].sort()) snap[k] = yFiles(doc).get(k)!.toString();
+  for (const [k, t] of texts(doc)) snap[k] = t.toString();
   const seenVal = ws.seenAt("index.html");
   const seenNullOk = ws.seenAt("never-seen.txt") === null;
 
@@ -888,7 +886,7 @@ const realOpenTarget: OracleTarget<OpenCase> = {
       // Direct Y.Doc edit with unknown origin -> SYSTEM attribution
       opened.room.doc.transact(
         () => {
-          yFiles(opened.room.doc).get("index.html")!.insert(0, "<!--sys-->");
+          textAt(opened.room.doc, "index.html")!.insert(0, "<!--sys-->");
         },
         { unknownOrigin: true }
       );
@@ -897,7 +895,7 @@ const realOpenTarget: OracleTarget<OpenCase> = {
       // Participant edit
       const p = participants.of({ id: "ada", name: "Ada" }, undefined, true);
       opened.room.as(p, () => {
-        const t = yFiles(opened.room.doc).get("index.html")!;
+        const t = textAt(opened.room.doc, "index.html")!;
         t.delete(0, t.length);
         t.insert(0, c.editText);
       });
@@ -909,7 +907,7 @@ const realOpenTarget: OracleTarget<OpenCase> = {
 
       // Dangling asset ref in Y.Doc (no bytes in storage) must be omitted from current() & entries()
       opened.room.doc.transact(() => {
-        yAssets(opened.room.doc).set("dangling.bin", "deadbeef");
+        putAsset(opened.room.doc, "dangling.bin", "deadbeef");
       });
 
       // Folder ops

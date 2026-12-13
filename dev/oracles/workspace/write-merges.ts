@@ -27,7 +27,7 @@
 import { Schema } from "effect";
 import * as Y from "yjs";
 import { type Reach, runOperation } from "../../../document/api/operations.ts";
-import { files as yFiles } from "../../../document/model/content.ts";
+import { putText } from "../../../document/model/content.ts";
 import { withShared } from "../../../document/model/merge.ts";
 import type { Participant, Room } from "../../../document/room/room.ts";
 import { Workspace } from "../../../document/room/workspace.ts";
@@ -384,7 +384,7 @@ export const MERGE_FIXED: { name: string; history: MergeHistory }[] = [
 export async function driveMerges(h: MergeHistory): Promise<{ outcomes: MergeOutcome[]; text: string }> {
   const doc = new Y.Doc();
   const t = new Y.Text(render(START));
-  doc.transact(() => yFiles(doc).set("index.html", t));
+  doc.transact(() => putText(doc, "index.html", t));
   const p: Participant = {
     act: { login: "ada", via: "their agent" },
     author: { user: "ada", name: "Ada", color: "#12a594", kind: "agent" },
@@ -668,8 +668,8 @@ export function agentOn(
   const doc = new Y.Doc();
   const t = new Y.Text(base);
   doc.transact(() => {
-    yFiles(doc).set("index.html", t);
-    for (const [path, text] of Object.entries(more)) yFiles(doc).set(path, new Y.Text(text));
+    putText(doc, "index.html", t);
+    for (const [path, text] of Object.entries(more)) putText(doc, path, new Y.Text(text));
   });
   const p: Participant = {
     act: { login: "ada", via: "their agent" },

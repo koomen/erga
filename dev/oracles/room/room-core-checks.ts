@@ -23,7 +23,7 @@ import {
   roomMessage,
   writeUpdate,
 } from "../../../contracts/room/yjs.ts";
-import { assets, authors, files, folders, roomInfo, TEXT_MAX } from "../../../document/model/content.ts";
+import { authors, folders, roomInfo, TEXT_MAX, assetAt, putAsset, putText, textAt } from "../../../document/model/content.ts";
 import { Room, digest, type Participant } from "../../../document/room/room.ts";
 import { isAwareness, presenceAs } from "../../../document/room/messages.ts";
 import { type BlobRef } from "../../../document/store/blobs.ts";
@@ -164,7 +164,7 @@ export async function checkLazyWriteTiming(): Promise<boolean> {
       mc.sleeps.length = 0;
 
       const t0 = mc.now();
-      room.as(ADA, () => files(room.doc).get("index.html")!.insert(3, "z"));
+      room.as(ADA, () => textAt(room.doc, "index.html")!.insert(3, "z"));
       await mc.advance(39);
       if (count() !== 0) return false;
       await mc.advance(1); // t0 + 40: journal only
@@ -178,11 +178,11 @@ export async function checkLazyWriteTiming(): Promise<boolean> {
       // Second phase: edit `other.html` while `index.html` is waiting -> wokeByTimer=false must sleep writeDelay (40ms).
       commits.length = 0;
       const t1 = mc.now();
-      room.as(ADA, () => files(room.doc).get("index.html")!.insert(4, "q"));
+      room.as(ADA, () => textAt(room.doc, "index.html")!.insert(4, "q"));
       await mc.advance(40); // t1 + 40: journal committed, index.html waiting until t1 + 120
       if (count() !== 1 || commits[0]!.write.length !== 0) return false;
       await mc.advance(20); // t1 + 60: 60ms left before index.html is due
-      room.as(ADA, () => files(room.doc).get("other.html")!.insert(3, "w"));
+      room.as(ADA, () => textAt(room.doc, "other.html")!.insert(3, "w"));
       await mc.advance(20); // t1 + 80: only 20ms since other.html edit (< writeDelay=40) -> NOT committed yet!
       if (count() !== 1) return false;
       await mc.advance(20); // t1 + 100: 40ms since other.html edit -> journal committed, files still waiting
@@ -364,8 +364,8 @@ async function checkDefaultsAndRestore(failures: string[]): Promise<void> {
   // 2. reconcile=false with unwritten files: pending opens, filed stays empty, non-behind stored, behind written immediately.
   const savedDoc = new Y.Doc();
   roomInfo(savedDoc).set("epoch", "ep-unwritten");
-  files(savedDoc).set("synced.html", new Y.Text("SYNCED"));
-  files(savedDoc).set("behind.html", new Y.Text("NEW_BEHIND"));
+  putText(savedDoc, "synced.html", new Y.Text("SYNCED"));
+  putText(savedDoc, "behind.html", new Y.Text("NEW_BEHIND"));
   const savedUpdate = Y.encodeStateAsUpdate(savedDoc);
 
   const envU = makeMemoryEnv({ "synced.html": enc("SYNCED"), "behind.html": enc("OLD_BEHIND") });
@@ -405,16 +405,16 @@ async function checkDefaultsAndRestore(failures: string[]): Promise<void> {
   //    missing asset forgotten, compact failure caught & queued in unsaved.
   const preDoc = new Y.Doc();
   roomInfo(preDoc).set("epoch", "ep-rec");
-  files(preDoc).set("index.html", new Y.Text("<p>base</p>"));
-  assets(preDoc).set("kept.png", "oldhash");
-  assets(preDoc).set("gone.png", "deadhash");
+  putText(preDoc, "index.html", new Y.Text("<p>base</p>"));
+  putAsset(preDoc, "kept.png", "oldhash");
+  putAsset(preDoc, "gone.png", "deadhash");
   folders(preDoc).set("stale-dir", true);
   const preSnap = Y.encodeStateAsUpdate(preDoc);
   // Offline tab holds preDoc and inserts "TAB " at offset 0 while room is closed.
   const tabDoc = new Y.Doc();
   tabDoc.clientID = 505;
   Y.applyUpdate(tabDoc, preSnap);
-  const offlineUp = captureLocalUpdate(tabDoc, () => files(tabDoc).get("index.html")!.insert(0, "TAB "));
+  const offlineUp = captureLocalUpdate(tabDoc, () => textAt(tabDoc, "index.html")!.insert(0, "TAB "));
 
   const envR = makeMemoryEnv(
     {
@@ -440,15 +440,15 @@ async function checkDefaultsAndRestore(failures: string[]): Promise<void> {
       check(failures, room.text("bom.txt") === "ab", "asText strips UTF-8 BOM (ignoreBOM: false)");
       check(
         failures,
-        room.text("bad-utf8.html") === null && assets(room.doc).has("bad-utf8.html"),
+        room.text("bad-utf8.html") === null && assetAt(room.doc, "bad-utf8.html") != null,
         "asText fatal:true stores invalid UTF-8 as asset"
       );
       check(failures, room.text("exact.txt")?.length === TEXT_MAX, "asText allows bytes.length === TEXT_MAX");
-      check(failures, room.text("over.txt") === null && assets(room.doc).has("over.txt"), "asText rejects bytes.length > TEXT_MAX");
-      check(failures, room.text("tiny.png") === null && assets(room.doc).has("tiny.png"), "asText rejects non-text path as asset");
+      check(failures, room.text("over.txt") === null && assetAt(room.doc, "over.txt") != null, "asText rejects bytes.length > TEXT_MAX");
+      check(failures, room.text("tiny.png") === null && assetAt(room.doc, "tiny.png") != null, "asText rejects non-text path as asset");
       check(
         failures,
-        assets(room.doc).has("kept.png") && !assets(room.doc).has("gone.png"),
+        assetAt(room.doc, "kept.png") != null && !(assetAt(room.doc, "gone.png") != null),
         "forgetMissing removes deleted assets and keeps existing"
       );
       check(
@@ -471,7 +471,7 @@ async function checkDefaultsAndRestore(failures: string[]): Promise<void> {
 
   // 5. docOf with valid Y.Doc that has NO epoch -> logs "no epoch" and starts a fresh epoch.
   const noEpochDoc = new Y.Doc();
-  files(noEpochDoc).set("index.html", new Y.Text("stale"));
+  putText(noEpochDoc, "index.html", new Y.Text("stale"));
   const envNoEp = makeMemoryEnv({ "index.html": enc("fresh") });
   envNoEp.setLoad({ updates: [Y.encodeStateAsUpdate(noEpochDoc)], reconcile: false, unwritten: [] });
   const logsNoEp: string[] = [];
@@ -497,19 +497,19 @@ async function checkSyncTagsPresenceAndMadeBy(failures: string[]): Promise<void>
 
     let authorWrites = 0;
     authors(room.doc).observe(() => authorWrites++);
-    room.as(ADA, () => files(room.doc).get("index.html")!.insert(3, "1"));
+    room.as(ADA, () => textAt(room.doc, "index.html")!.insert(3, "1"));
     const firstWrites = authorWrites;
     authorWrites = 0;
-    room.as(ADA, () => files(room.doc).get("index.html")!.insert(4, "2"));
+    room.as(ADA, () => textAt(room.doc, "index.html")!.insert(4, "2"));
     const sameAuthorWrites = authorWrites;
     authorWrites = 0;
     room.as(ADA, () => {});
     const noopWrites = authorWrites;
     authorWrites = 0;
-    room.as(ADA, () => files(room.doc).get("index.html")!.delete(3, 1));
+    room.as(ADA, () => textAt(room.doc, "index.html")!.delete(3, 1));
     const deleteOnlyWrites = authorWrites;
     authorWrites = 0;
-    room.as(BO, () => files(room.doc).get("index.html")!.insert(3, "B"));
+    room.as(BO, () => textAt(room.doc, "index.html")!.insert(3, "B"));
     const diffAuthorWrites = authorWrites;
     check(
       failures,
@@ -541,7 +541,7 @@ async function checkSyncTagsPresenceAndMadeBy(failures: string[]): Promise<void>
     check(failures, (seenOrigins.at(-1) as { login?: string } | null)?.login === "ada", "madeBy returns actor.act in inTurn");
 
     seenOrigins.length = 0;
-    room.as(BO, () => files(room.doc).get("by-ada.html")!.insert(0, "!"));
+    room.as(BO, () => textAt(room.doc, "by-ada.html")!.insert(0, "!"));
     check(failures, (seenOrigins.at(-1) as { login?: string } | null)?.login === "bo", "madeBy returns participant.act in as()");
 
     seenOrigins.length = 0;
@@ -628,7 +628,7 @@ async function checkSyncTagsPresenceAndMadeBy(failures: string[]): Promise<void>
     ada2Inbox.length = 0;
     told.length = 0;
     seenOrigins.length = 0;
-    const honestUp = captureLocalUpdate(tabA, () => files(tabA).get("index.html")!.insert(0, "H"));
+    const honestUp = captureLocalUpdate(tabA, () => textAt(tabA, "index.html")!.insert(0, "H"));
     check(failures, ada2Conn.receive(roomMessage(MSG_SYNC, (e) => writeUpdate(e, honestUp))) === true, "honest sync update returns true");
     check(
       failures,
@@ -644,14 +644,14 @@ async function checkSyncTagsPresenceAndMadeBy(failures: string[]): Promise<void>
     const roDoc = new Y.Doc();
     roDoc.clientID = 299;
     Y.applyUpdate(roDoc, Y.encodeStateAsUpdate(room.doc));
-    const roUp = captureLocalUpdate(roDoc, () => files(roDoc).get("index.html")!.insert(0, "RO"));
+    const roUp = captureLocalUpdate(roDoc, () => textAt(roDoc, "index.html")!.insert(0, "RO"));
     check(failures, roConn.receive(roomMessage(MSG_SYNC, (e) => writeUpdate(e, roUp))) === true, "readOnly update returns strictly true");
     check(failures, !room.text("index.html")!.startsWith("RO"), "readOnly update does not apply");
 
     // Author-only spoof (NOT tampering epoch): roomInfo observer must fire 0 times (kills L502:9 if (epochTampered) -> true)!
     infoWrites = 0;
     const tagOnlyUp = captureLocalUpdate(tabA, () => {
-      files(tabA).get("index.html")!.insert(0, "S");
+      textAt(tabA, "index.html")!.insert(0, "S");
       authors(tabA).set("201", { user: "spoof", name: "Spoof", color: "#000", kind: "person" });
     });
     ada2Conn.receive(roomMessage(MSG_SYNC, (e) => writeUpdate(e, tagOnlyUp)));
@@ -667,7 +667,7 @@ async function checkSyncTagsPresenceAndMadeBy(failures: string[]): Promise<void>
     Y.applyUpdate(mirror, Y.encodeStateAsUpdate(room.doc));
     told.length = 0;
     const tamperUp = captureLocalUpdate(tabA, () => {
-      files(tabA).get("index.html")!.insert(0, "T");
+      textAt(tabA, "index.html")!.insert(0, "T");
       roomInfo(tabA).set("epoch", "evil-epoch");
       authors(tabA).set("999999", { user: "ghost", name: "Ghost", color: "#000", kind: "person" });
       authors(tabA).set("201", { user: "evil", name: "Evil", color: "#000", kind: "person" });
@@ -689,27 +689,27 @@ async function checkSyncTagsPresenceAndMadeBy(failures: string[]): Promise<void>
         !authors(room.doc).has("999999") &&
         !authors(mirror).has("999999") &&
         authors(mirror).get("201")?.user === "ada" &&
-        !!files(mirror).get("index.html")?.toString().startsWith("T"),
+        !!textAt(mirror, "index.html")?.toString().startsWith("T"),
       "tags() restores roomInfo epoch directly, deletes new spoof key, and broadcasts merged fix to all tabs"
     );
 
     // Forged update using room.doc.clientID resets this.tagged so subsequent room.as(ADA) re-tags room.doc.clientID!
-    room.as(ADA, () => files(room.doc).get("index.html")!.insert(0, "A"));
+    room.as(ADA, () => textAt(room.doc, "index.html")!.insert(0, "A"));
     // First: normal Bo tab edit (NOT room.doc.clientID) must NOT reset room.tagged (so next ADA insert skips authors write).
     const tabB = new Y.Doc();
     tabB.clientID = 202;
     Y.applyUpdate(tabB, Y.encodeStateAsUpdate(room.doc));
-    const boNormalUp = captureLocalUpdate(tabB, () => files(tabB).get("index.html")!.insert(0, "n"));
+    const boNormalUp = captureLocalUpdate(tabB, () => textAt(tabB, "index.html")!.insert(0, "n"));
     boConn.receive(roomMessage(MSG_SYNC, (e) => writeUpdate(e, boNormalUp)));
     authorWrites = 0;
-    room.as(ADA, () => files(room.doc).get("index.html")!.insert(0, "a"));
+    room.as(ADA, () => textAt(room.doc, "index.html")!.insert(0, "a"));
     check(failures, authorWrites === 0, "normal tab clientID does not reset room.tagged");
     // Second: forged update with clientID === room.doc.clientID MUST reset room.tagged!
     const oldRoomId = room.doc.clientID;
     const forgeDoc = new Y.Doc();
     Y.applyUpdate(forgeDoc, Y.encodeStateAsUpdate(room.doc));
     forgeDoc.clientID = oldRoomId;
-    const forgeUp = captureLocalUpdate(forgeDoc, () => files(forgeDoc).get("index.html")!.insert(0, "F"));
+    const forgeUp = captureLocalUpdate(forgeDoc, () => textAt(forgeDoc, "index.html")!.insert(0, "F"));
     const prevWarn = console.warn;
     console.warn = () => {};
     try {
@@ -718,7 +718,7 @@ async function checkSyncTagsPresenceAndMadeBy(failures: string[]): Promise<void>
       console.warn = prevWarn;
     }
     check(failures, authors(room.doc).get(String(oldRoomId))?.user === "bo", "forged room clientID tagged as sender bo");
-    room.as(ADA, () => files(room.doc).get("index.html")!.insert(0, "R"));
+    room.as(ADA, () => textAt(room.doc, "index.html")!.insert(0, "R"));
     check(
       failures,
       authors(room.doc).get(String(room.doc.clientID))?.user === "ada",

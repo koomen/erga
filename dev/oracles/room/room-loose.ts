@@ -15,7 +15,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Y from "yjs";
 import { Awareness } from "../../../contracts/room/yjs.ts";
-import { files } from "../../../document/model/content.ts";
+import { textAt } from "../../../document/model/content.ts";
 import { Room } from "../../../document/room/room.ts";
 import { FileStore, StateStore } from "../../../document/store/storage.ts";
 import { looseRuns } from "../../../shared/syntax-check.ts";
@@ -91,10 +91,10 @@ async function drive(p: Plan) {
             return doc;
           };
           if (p.legacy)
-            room.as(participant("cy", "an agent"), () => files(room.doc).get("index.html")!.delete(LEGACY.length, "<p>x</p>\n".length));
+            room.as(participant("cy", "an agent"), () => textAt(room.doc, "index.html")!.delete(LEGACY.length, "<p>x</p>\n".length));
           const [a, b] = [tab("ada"), tab("bo")];
           for (let i = 0; i < 3; i++) await tick();
-          const text = (d: Y.Doc) => files(d).get("index.html")!;
+          const text = (d: Y.Doc) => textAt(d, "index.html")!;
           if (p.own)
             // (A word typed and taken out first: the room has taken out text that a tab typed, beside it.)
             for (const [by, f] of [
@@ -108,11 +108,7 @@ async function drive(p: Plan) {
             }
           const out = () =>
             p.agent
-              ? room.as(participant("cy", "an agent"), () =>
-                  files(room.doc)
-                    .get("index.html")!
-                    .delete(t.out[0], t.out[1] - t.out[0])
-                )
+              ? room.as(participant("cy", "an agent"), () => textAt(room.doc, "index.html")!.delete(t.out[0], t.out[1] - t.out[0]))
               : text(a).delete(t.out[0], t.out[1] - t.out[0]);
           const type = () => text(b).insert(t.type.at, t.type.text);
           if (p.typedFirst) type(), out();

@@ -17,7 +17,7 @@ import {
   writeSyncStep1,
   writeUpdate,
 } from "../../../contracts/room/yjs.ts";
-import { authors, files, roomInfo } from "../../../document/model/content.ts";
+import { authors, roomInfo, putText, textAt } from "../../../document/model/content.ts";
 import { Room, digest, type Connection, type Participant } from "../../../document/room/room.ts";
 import { FileStore, StateStore } from "../../../document/store/storage.ts";
 import type { Author } from "../../../shared/author.ts";
@@ -221,7 +221,7 @@ export const realRoomTarget: OracleTarget<RoomHistory> = {
             };
             p.doc.on("update", onUp);
             p.doc.transact(() => {
-              const t = files(p.doc).get(s.path);
+              const t = textAt(p.doc, s.path);
               if (t) t.insert(s.kind === "append" ? t.length : 0, s.text);
               if (s.spoofVictim) {
                 authors(p.doc).set(victimKey, { user: "evil", name: "Evil", color: "#000", kind: "person" });
@@ -265,8 +265,8 @@ export const realRoomTarget: OracleTarget<RoomHistory> = {
           let ok = false;
           try {
             room.as(participant, () => {
-              let t = files(room.doc).get(s.path);
-              if (!t) files(room.doc).set(s.path, (t = new Y.Text()));
+              let t = textAt(room.doc, s.path);
+              if (!t) putText(room.doc, s.path, (t = new Y.Text()));
               t.delete(0, t.length);
               t.insert(0, s.text);
             });
@@ -307,7 +307,7 @@ export const realRoomTarget: OracleTarget<RoomHistory> = {
           await Effect.runPromise(room.flush);
           const allConverged = [...connected.values()]
             .filter((p) => !p.readOnly && p.editable)
-            .every((p) => TEXT_PATHS.every((path) => (files(p.doc).get(path)?.toString() ?? null) === room.text(path)));
+            .every((p) => TEXT_PATHS.every((path) => (textAt(p.doc, path)?.toString() ?? null) === room.text(path)));
           const storageMatches = TEXT_PATHS.every((path) => {
             const b = storeData.get(path);
             return (b ? new TextDecoder().decode(b) : null) === room.text(path);

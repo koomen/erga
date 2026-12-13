@@ -17,7 +17,7 @@ import { accessOf, personOf, viaOf, type Asker, type Role } from "../model/acces
 import type { Act } from "../../shared/attribution.ts";
 import { sha256Hex } from "../../shared/bytes.ts";
 import { isBlobRef, storeBlob, type BlobRef } from "../store/blobs.ts";
-import { files as texts, isTextPath, TEXT_MAX } from "../model/content.ts";
+import { texts, isTextPath, TEXT_MAX } from "../model/content.ts";
 import type { DroppedChange } from "../model/merge.ts";
 import type { DocumentDeps, DocumentInfo, FileData } from "../life/document.ts";
 import type { Opened } from "../room/open.ts";
@@ -684,7 +684,7 @@ export class Uploads {
   private async bytesUsed(opened: Opened): Promise<number> {
     const encoder = new TextEncoder();
     let n = 0;
-    for (const t of texts(opened.room.doc).values()) n += encoder.encode(t.toString()).length;
+    for (const [, t] of texts(opened.room.doc)) n += encoder.encode(t.toString()).length;
     for (const ref of (await this.host.deps.storage.list<BlobRef>({ prefix: REF })).values()) if (isBlobRef(ref)) n += ref.size;
     return n;
   }
