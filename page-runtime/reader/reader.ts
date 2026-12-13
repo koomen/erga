@@ -25,6 +25,7 @@ import { BOTTOM_ROOM, TOP_ROOM, topRoom, type Seat } from "../../shared/browser/
 import { goToPartOnParse, initView, keptView, showView, viewOf, type View } from "./page-view";
 import { followMod, isAppShortcut, isMac } from "../../shared/browser/app-keys";
 import { FIND_HIGHLIGHT_CSS, mountPageFind } from "./page-find";
+import { PAGE_PRINT_CSS, printDocumentPage } from "./page-pdf";
 import { watchHeader } from "./page-header";
 import { mountPageFiles } from "./page-files";
 import { patchDocumentHtml } from "./viewer-patch";
@@ -120,7 +121,7 @@ export default function reader(C: ReaderConfig): void {
       if (e.isComposing) return;
       if ((isMac ? e.metaKey : e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() == "p") {
         e.preventDefault();
-        print();
+        printDocumentPage();
         return;
       }
       if ((isMac ? e.metaKey : e.ctrlKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() == "e") {
@@ -352,7 +353,7 @@ export default function reader(C: ReaderConfig): void {
   const still = document.createElement("style");
   still.setAttribute("data-erga", "");
   // (And the editor's own parts on the page never print.)
-  still.textContent = `html { overscroll-behavior: none; touch-action: pan-x pan-y; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; } html.erga-vv-pinched { touch-action: auto; } ${FIND_HIGHLIGHT_CSS} @media print { erga-controls, erga-comments, erga-caret, erga-peers, erga-note, erga-drop-caret, erga-drop-image { display: none !important; } }`;
+  still.textContent = `html { overscroll-behavior: none; touch-action: pan-x pan-y; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; } html.erga-vv-pinched { touch-action: auto; } ${FIND_HIGHLIGHT_CSS} ${PAGE_PRINT_CSS}`;
   (document.head || root).append(still);
   // The room for the bars at the top of a scrolling page (shared/browser/top-room.ts), measured again when the page's
   // styles may have changed (its head, its root's attributes), as it loads, the window's size, or the room the viewer asks for (its
@@ -960,8 +961,8 @@ export default function reader(C: ReaderConfig): void {
           console.error("window.ergaZoom threw:", err);
         }
     }
-    // ⌘P in the viewer: this page prints itself.
-    else if (type == "erga-print") print();
+    // ⌘P or Export menu in the viewer: run window.ergaPdf() if present, else print.
+    else if (type == "erga-print") printDocumentPage();
     // The viewer's frame has the focus: this page takes it (client/inline/viewer-frames.ts).
     else if (type == "erga-focus") focus();
     // The viewer says that non-HTML files changed (client/viewer/live.ts): skip if unused, hot-swap CSS, or ask to reload.

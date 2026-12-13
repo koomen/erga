@@ -5,7 +5,7 @@
 import { expect, journey, servers, test, type Page } from "../helpers/fixtures";
 import { clickInPage, pressOn } from "../helpers/press";
 import { idOf, runTool } from "../helpers/tools";
-import { editorReady, ergaScripts, inPage, newDoc, openTab, servedAsItIs } from "./templates";
+import { editorReady, ergaScripts, exportPdfCheck, inPage, newDoc, openTab, servedAsItIs } from "./templates";
 
 const s = await servers.main();
 
@@ -107,6 +107,18 @@ journey("the Spreadsheet template: a grid with formulas", () => {
       .toBe("Read only. Turn on the pencil to edit.");
     expect(await shown("A1")).toEqual(["7"]);
     expect((await file())[0][0]).toBe("7");
+    // Spreadsheet PDF: landscape sheet; beforeprint builds plain table with evaluated formula values.
+    const pdf = await exportPdfCheck(s, id);
+    expect([pdf.status, pdf.contentType, pdf.header, pdf.eof]).toEqual([200, "application/pdf", "%PDF-", true]);
+    expect(pdf.pages).toBeGreaterThanOrEqual(1);
+    expect(pdf.box![0]).toBeGreaterThan(pdf.box![1]);
+    const printed = await inPage<{ text: string; rows: number }>(
+      page,
+      `(() => { dispatchEvent(new Event("beforeprint")); const r = { text: document.querySelector(".sg-print").textContent, rows: document.querySelectorAll(".sg-print tr").length }; dispatchEvent(new Event("afterprint")); return r; })()`
+    );
+    expect(printed.text).toContain("108.75");
+    expect(printed.text).toContain("20");
+    expect(printed.rows).toBe(3);
   });
 });
 

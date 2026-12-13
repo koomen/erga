@@ -5,7 +5,7 @@
 import { expect, goto, journey, servers, settle, test, type Page } from "../helpers/fixtures";
 import { clickInPage, pointerOnPage } from "../helpers/press";
 import { idOf, runTool } from "../helpers/tools";
-import { clickTextEnd, editorReady, ergaScripts, frameAt, inPage, newDoc, openTab } from "./templates";
+import { clickTextEnd, editorReady, ergaScripts, exportPdfCheck, frameAt, inPage, newDoc, openTab } from "./templates";
 
 const s = await servers.main();
 
@@ -178,5 +178,13 @@ journey("the Design Board template: mocks to type in, laid out by the page", () 
     const k = ground.startsWith("color(") ? 255 : 1,
       [r, g, b] = ground.match(/[\d.]+/g)!.map((n) => Number(n) * k);
     expect(r + g + b).toBeLessThan(200);
+    // Design Board PDF: landscape, one page per mock frame (7 frames after adding Profile), board-tools hidden in print.
+    const pdf = await exportPdfCheck(s, id);
+    expect([pdf.status, pdf.contentType, pdf.header, pdf.eof]).toEqual([200, "application/pdf", "%PDF-", true]);
+    expect(pdf.pages).toBeGreaterThanOrEqual(7);
+    expect(pdf.box![0]).toBeGreaterThan(pdf.box![1]);
+    await page.emulateMedia({ media: "print" });
+    expect(await inPage<string>(page, `getComputedStyle(document.querySelector("board-tools")).display`)).toBe("none");
+    await page.emulateMedia({ media: "screen" });
   });
 });

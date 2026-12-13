@@ -268,7 +268,7 @@ async function start() {
   const ground = getComputedStyle(document.body).backgroundColor,
     through = document.createElement("style");
   through.dataset.canvas = "";
-  through.textContent = `${clear(getComputedStyle(html).backgroundColor) && !clear(ground) ? `html { background: ${ground}; } ` : ""}body { background: none !important; }`;
+  through.textContent = `${clear(getComputedStyle(html).backgroundColor) && !clear(ground) ? `html { background: ${ground}; } ` : ""}body { background: none !important; } @page { size: landscape; margin: 0.4in; } @media print { .canvas-ui { display: none !important; } html, body, .canvas-under { print-color-adjust: exact; -webkit-print-color-adjust: exact; } .canvas, .canvas-arrows { left: 50% !important; top: 50% !important; } }`;
   document.head.append(through);
   const host = document.createElement("div");
   host.className = "canvas-ui";
@@ -546,6 +546,25 @@ async function start() {
       input: { cx: Math.round(p.x), cy: Math.round(p.y), max: most },
     };
   };
+
+  let printCam = null;
+  addEventListener("beforeprint", () => {
+    if (!printCam) printCam = { ...stage.cam };
+    const rs = things()
+      .map(rect)
+      .filter((r) => r.w || r.h);
+    if (!rs.length) return;
+    const b = around(rs),
+      // Fits inside both US Letter (979×739 px) and A4 (1045×717 px) landscape with 0.4in margins.
+      s = Math.min(1, 920 / Math.max(1, b.w), 660 / Math.max(1, b.h));
+    stage.set({ x: -(b.x + b.w / 2) * s, y: -(b.y + b.h / 2) * s, s });
+    draw();
+  });
+  addEventListener("afterprint", () => {
+    if (!printCam) return;
+    stage.set(printCam);
+    printCam = null;
+  });
 
   stage.open(C.all());
   draw();

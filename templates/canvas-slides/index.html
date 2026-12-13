@@ -62,13 +62,13 @@
     .stage:not(.editing, .overview, .dragging) .stop:not(.current):hover { opacity: .5; }
   }
   @media (prefers-reduced-motion: reduce) { .stop, .path { transition: none; } }
-  /* On paper (or a PDF): one stop on each page, in the talk's order. */
+  /* On paper (or a PDF): one 16:9 stop on each page, in the talk's order. */
+  @page { size: 13.333in 7.5in; margin: 0; }
   @media print {
-    @page { size: landscape; margin: 0; }
-    html, body { height: auto; overflow: visible; }
+    html, body { height: auto; overflow: visible; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
     .stage, .canvas { position: static; width: auto; height: auto; overflow: visible; transform: none !important; }
-    .path, .stage > [data-depth], .stop::before { display: none !important; }
-    .stop { position: relative; left: 0 !important; top: 0 !important; width: 100vw !important; rotate: none !important; opacity: 1 !important; outline: none !important; break-inside: avoid; }
+    .path, .stage > [data-depth], .stop::before, erga-steps, talk-tools { display: none !important; }
+    .stop { position: relative; left: 0 !important; top: 0 !important; width: 100vw !important; height: 100vh; background: var(--bg); rotate: none !important; opacity: 1 !important; outline: none !important; break-inside: avoid; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
     .stop ~ .stop { break-before: page; }
   }
 </style>

@@ -14,7 +14,7 @@
     --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
     color-scheme: light dark;
   }
-  @media (prefers-color-scheme: dark) {
+  @media screen and (prefers-color-scheme: dark) {
     :root:not([data-theme="light"]) { --bg: #12161d; --ink: #e4e8ee; --muted: #9aa5b4; --accent: #7fb6e0; --code-bg: #1a202b; --code-line: #2a3342; }
   }
   :root[data-theme="dark"] { --bg: #12161d; --ink: #e4e8ee; --muted: #9aa5b4; --accent: #7fb6e0; --code-bg: #1a202b; --code-line: #2a3342; color-scheme: dark; }
@@ -37,6 +37,13 @@
   nav a:hover { color: var(--ink); }
   nav a[aria-current="page"] { color: var(--ink); }
   @media (max-width: 480px) { body { font-size: 16px; } h1 { font-size: 1.9rem; } pre { padding: 12px 14px; font-size: .84rem; } }
+  @media print {
+    :root:not([data-theme="dark"]) { --bg: #fff; color-scheme: light; }
+    :root[data-theme="dark"] { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+    .page { max-width: none; padding: 0; }
+    nav { display: none !important; }
+    h1, h2, h3 { break-after: avoid; }
+  }
 </style>
 </head>
 <body>

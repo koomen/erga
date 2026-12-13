@@ -39,7 +39,7 @@ export default function offlineWorker(): void {
     const u = new URL(r.url);
     if (u.origin != location.origin) return null;
     if (
-      /^\/(api|auth|mcp|oauth|tokens|__erga|_edge|new|scratch)(\/|$)|^\/d\/[^/]+\/(api|export\.zip)(\/|$)|^\/erga-(sw\.js|clear)$/.test(
+      /^\/(api|auth|mcp|oauth|tokens|__erga|_edge|new|scratch)(\/|$)|^\/d\/[^/]+\/(api|export\.(zip|pdf))(\/|$)|^\/erga-(sw\.js|clear)$/.test(
         u.pathname
       )
     )

@@ -39,7 +39,8 @@
   @media print {
     html, body { height: auto; overflow: visible; background: none; }
     body { display: block; }
-    body > .slide, body > .slide ~ .slide { display: block; width: 100vw; box-shadow: none; break-after: page; break-inside: avoid; }
+    body > .slide, body > .slide ~ .slide { display: block; width: 100vw; box-shadow: none; break-after: page; break-inside: avoid; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+    body > .slide:last-of-type { break-after: auto; }
     deck-view, deck-editor, erga-steps { display: none !important; }
   }
 </style>

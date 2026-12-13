@@ -11,6 +11,7 @@ import {
   editorReady,
   ergaScripts,
   expected,
+  exportPdfCheck,
   frameAt,
   inPage,
   near,
@@ -249,6 +250,22 @@ journey("the Canvas template: a diagram by hand, a dropped image, an agent's edi
     await page.reload();
     await expect.poll(() => page.evaluate(() => document.documentElement.classList.contains("erga-page-zooms"))).toBe(true);
     expect(await page.evaluate(() => (window as Window & { zooms?: string[] }).zooms!.filter(Boolean))).toEqual([]);
+    // Canvas PDF: landscape sheet with diagram fitted, .canvas-ui hidden, and beforeprint/afterprint camera round-trip.
+    const pdf = await exportPdfCheck(s, id);
+    expect([pdf.status, pdf.contentType, pdf.header, pdf.eof]).toEqual([200, "application/pdf", "%PDF-", true]);
+    expect(pdf.pages).toBe(1);
+    expect(pdf.bytes.byteLength).toBeGreaterThan(4000);
+    expect(pdf.box![0]).toBeGreaterThan(pdf.box![1]);
+    const screenCam = await camera();
+    await inPage(page, `dispatchEvent(new Event("beforeprint")), true`);
+    const printCam = await camera();
+    expect(printCam).not.toEqual(screenCam);
+    expect(printCam.zoom).toBeLessThanOrEqual(1);
+    await inPage(page, `dispatchEvent(new Event("afterprint")), true`);
+    expect(await camera()).toEqual(screenCam);
+    await page.emulateMedia({ media: "print" });
+    expect(await inPage<string>(page, `getComputedStyle(document.querySelector(".canvas-ui")).display`)).toBe("none");
+    await page.emulateMedia({ media: "screen" });
   });
 });
 

@@ -802,12 +802,17 @@ table.sheet th {
 .sg-print {
   display: none;
 }
+@page {
+  size: landscape;
+  margin: 0.4in;
+}
 @media print {
   html:has(#sheets),
   html:has(#sheets) body {
     height: auto;
     overflow: visible;
     display: block;
+    background: #fff;
   }
   .sg {
     display: none;
@@ -819,8 +824,18 @@ table.sheet th {
     color: #000;
   }
   .sg-print table {
+    width: 100%;
     border-collapse: collapse;
-    margin: 0 0 24px;
+    margin: 0;
+  }
+  .sg-print table + table {
+    break-before: page;
+  }
+  .sg-print thead {
+    display: table-header-group;
+  }
+  .sg-print tr {
+    break-inside: avoid;
   }
   .sg-print caption {
     padding: 0 0 6px;
@@ -828,10 +843,19 @@ table.sheet th {
     font-weight: 600;
     font-size: 13px;
   }
+  .sg-print th,
   .sg-print td {
     border: 0.5px solid #bbb;
-    padding: 2px 6px;
-    white-space: nowrap;
+    padding: 3px 6px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .sg-print th {
+    font-weight: 600;
+    background: #f4f4f6;
+    text-align: left;
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
   }
   .sg-print .sg-num {
     text-align: right;

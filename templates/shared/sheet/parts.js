@@ -4,7 +4,7 @@
 // phone's keyboard are Erga's shared controls (controls.js, with their look in erga.css).
 
 import { button, icons, keyRow, menuKey } from "../controls.js";
-import { MAX_COLS, MAX_ROWS, a1, isErr } from "./core.js";
+import { MAX_COLS, MAX_ROWS, a1, isErr, isHeaderRow } from "./core.js";
 
 /** The keys that a formula needs, in a row over a phone's keyboard: what each shows, and what it types where that differs. */
 const KEYS = ["=", "(", ")", ":", ",", "+", "−", "×", "÷", "$", '"', "<", ">", "&", "%", "!"];
@@ -372,16 +372,27 @@ export function installParts(app) {
       if (!rows) return;
       const table = document.createElement("table");
       if (app.book.sheets.length > 1) table.createCaption().textContent = s.name;
+      const headRow = isHeaderRow(
+        rows,
+        ext.nc,
+        s.cells,
+        (c) => app.calc.show(si, 0, c),
+        (c) => app.calc.kind(si, 0, c)
+      );
+      const thead = headRow ? table.createTHead() : null;
+      const tbody = table.createTBody();
       for (let r = 0; r < rows; r++) {
-        const tr = table.insertRow();
+        const inHead = headRow && r == 0;
+        const tr = (inHead ? thead : tbody).insertRow();
         for (let c = 0; c < ext.nc; c++) {
-          const td = tr.insertCell(),
+          const td = document.createElement(inHead ? "th" : "td"),
             cell = s.cells.get(r * 1024 + c);
           td.textContent = app.calc.show(si, r, c);
           if (cell?.s) td.style.cssText = cell.s;
           const kind = app.calc.kind(si, r, c);
           if (kind) td.className = "sg-" + kind;
           if (cell?.h) td.classList.add("sg-th");
+          tr.append(td);
         }
       }
       paper.append(table);

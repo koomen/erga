@@ -15,6 +15,7 @@ import { devRoutes } from "./dev";
 import type { Env } from "./env";
 import { platform } from "./platform";
 import { rendering } from "./render";
+import { pdfRenderer } from "./render-pdf";
 
 /** The routes outside the app (server/app.ts, Outside): the deploys', the dev server's. */
 const outside = (env: Env) => (url: URL) =>
@@ -25,7 +26,20 @@ const outside = (env: Env) => (url: URL) =>
   });
 
 /** The app's answer to a request, behind the gate. */
-export const ergaOf = (env: Env, p: Platform) => (request: Request) => respond(app(outside(env)), request, p);
+export const ergaOf = (env: Env, p: Platform) => {
+  const erga = (request: Request) => respond(app(outside(env)), request, p);
+  if (!p.renderPdf) {
+    const binding = browserBinding(env);
+    if (binding) {
+      p.renderPdf = pdfRenderer(binding, {
+        platform: p,
+        erga,
+        allow: env.BROWSER ? null : (env.ERGA_RENDER_ALLOW ?? "").split(",").filter(Boolean),
+      });
+    }
+  }
+  return erga;
+};
 
 /** A document's renderer (one for each Durable Object: its own connection), or none where there's no browser. */
 export function renderer(env: Env) {

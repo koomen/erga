@@ -76,7 +76,7 @@ import { pagesOrigin } from "../server/documents/index";
 import { cookieName, SIGNED_OUT, viewRequest } from "../server/identity/index";
 import { loadAssets } from "../server/pages/index";
 import type { Platform } from "../server/platform";
-import { browsers } from "./browser";
+import { browsers, closed } from "./browser";
 import type { BrowserBinding, Page } from "./cdp";
 import { pageSockets } from "./render-sockets";
 import { renderTools, type Runner } from "./render-tools";
@@ -89,8 +89,6 @@ const EDITOR_MS = 8_000;
 const MAX_WINDOW = 4200;
 /** The longest a render takes: then the page closes, even one whose script never yields (while (true)). */
 const RENDER_MS = 60_000;
-/** The longest the browser may take to close a page. */
-const CLOSE_MS = 5_000;
 
 type Job = RenderJob & { owner: string; id: string };
 
@@ -245,9 +243,6 @@ async function render(server: RenderServer, mine: ReturnType<typeof browsers>, j
     );
   }
 }
-
-/** Closes a page; the render goes on after CLOSE_MS without an answer. */
-const closed = (page: Page) => Effect.runPromise(Effect.tryPromise(() => page.close()).pipe(Effect.ignore, Effect.timeoutOption(CLOSE_MS)));
 
 /**
  * The page's frame: its target, when it's on another site (its own process), else its execution context in the

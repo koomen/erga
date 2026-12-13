@@ -278,6 +278,12 @@ export class Page {
     return r.data;
   }
 
+  /** Renders the top-level page as a PDF (base64) using print media and CSS `@page` rules. */
+  async printToPDF(): Promise<string> {
+    const r = await this.send("Page.printToPDF", { printBackground: true, preferCSSPageSize: true });
+    return r.data;
+  }
+
   async close(): Promise<void> {
     this.detach();
     await this.browser.send("Target.closeTarget", { targetId: this.targetId });

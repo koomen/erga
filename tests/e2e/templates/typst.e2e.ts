@@ -9,7 +9,7 @@ import { expect, journey, servers, test, type Page } from "../helpers/fixtures";
 import { clickInPage, pointerOnPage } from "../helpers/press";
 import { cost } from "../helpers/cost";
 import { idOf, runTool } from "../helpers/tools";
-import { editorReady, ergaScripts, inPage, newDoc, openTab, pageFrame, servedAsItIs } from "./templates";
+import { editorReady, ergaScripts, exportPdfCheck, inPage, newDoc, openTab, pageFrame, servedAsItIs } from "./templates";
 
 const s = await servers.main();
 
@@ -86,8 +86,8 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     // The page has an editor of its own, and says so (ergaEditor.register): Erga loads room sync, never its text editor.
     expect(await ergaScripts(page)).toEqual({ room: true, text: false, inline: 1 });
     await typeset();
-    // Erga's pencil is the paper's: its bar has the three modes and the PDF, and no pencil of its own.
-    await expect.poll(bar).toBe("Line by lineSourceSide by sidePDF");
+    // Erga's pencil is the paper's: its bar has the three modes only (Export in the top bar owns PDF inside Erga).
+    await expect.poll(bar).toBe("Line by lineSourceSide by side");
     // The first block is the paper's title. Its file, the directory, the crumb and the tab all follow the edit.
     const name = async () => (await runTool(s.root, "ls", { document: id })).result.title;
     const titles = () => Promise.all([name(), page.locator("#doc-title-text").textContent(), page.title()]);
@@ -152,14 +152,26 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     await expect.poll(() => paper<boolean>(`r.querySelector(".master svg").textContent.includes("Last part")`)).toBe(true);
     expect((await runTool(s.root, "write", { document: id, path: "main.typ", content: short })).ok).toBe(true);
     await expect.poll(() => paper<boolean>(`!r.querySelector(".master svg").textContent.includes("Last part")`)).toBe(true);
-    // The PDF is made in the browser, and the frame lets the download through.
-    const [download] = await Promise.all([page.waitForEvent("download"), click(".erga-btn")]);
+    // Export -> Print / Save as PDF invokes window.ergaPdf() to download the real paginated Typst PDF; server-side
+    // export_document -> GET /d/<id>/export.pdf runs the same hook in headless Chrome.
+    await page.click("#btn-export");
+    const [download] = await Promise.all([page.waitForEvent("download"), page.click('#export-menu [data-export="pdf"]')]);
     expect(download.suggestedFilename()).toBe("Thesis.pdf");
     expect(
       readFileSync(await download.path())
         .subarray(0, 5)
         .toString()
     ).toBe("%PDF-");
+    const srvPdf = await exportPdfCheck(s, id);
+    expect([srvPdf.status, srvPdf.contentType, srvPdf.filename, srvPdf.header, srvPdf.eof]).toEqual([
+      200,
+      "application/pdf",
+      "Thesis.pdf",
+      "%PDF-",
+      true,
+    ]);
+    expect(srvPdf.pages).toBeGreaterThanOrEqual(1);
+    expect(srvPdf.size).toBeGreaterThan(1000);
   });
 
   test("zoomed, the paper is only magnified, as a document is: the keys and the level's menu, its bar at its own size, a key at 150% in the block that was clicked, and the agent's panel beside it", async () => {
@@ -195,7 +207,7 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     // s a step on a long paper ("zooming in and out of this doc is painfully slow": Pete, 2026-12-12).
     const dock = (z: string) =>
       `document.querySelector("[data-typeset]").shadowRoot.querySelector(".dock").style.getPropertyValue("--z") == "${z}"`;
-    expect(await cost("a zoom step on a paper", pageFrame(page)!, () => zoomKey("Equal"), dock("1.1"))).toEqual({ styled: 44, laidOut: 8 });
+    expect(await cost("a zoom step on a paper", pageFrame(page)!, () => zoomKey("Equal"), dock("1.1"))).toEqual({ styled: 39, laidOut: 8 });
     for (let i = 0; i < 2; i++) await zoomKey("Equal");
     await magnified("150%", 1.5);
     // A click on the second block's picture, where the tab draws it now, puts the caret at that block's end: a key
@@ -306,12 +318,21 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
       .toEqual([true, true, true, true]);
   });
 
-  test("a reader gets the typeset paper with the PDF alone, at the level it was left at; on a narrow window too it is only magnified", async ({
+  test("a reader gets the typeset paper with no bottom bar (Export in the top bar and ⌘P download the Typst PDF), at the level it was left at; on a narrow window too it is only magnified", async ({
     tab,
   }) => {
     await openTab(tab, address);
     await typeset();
-    await expect.poll(bar).toBe("PDF");
+    await expect.poll(() => paper<boolean>(`r.querySelector(".bar").hidden`)).toBe(true);
+    // ⌘P inside the frame also invokes window.ergaPdf() and downloads the Typst PDF.
+    await click(".paper");
+    const [dlKey] = await Promise.all([page.waitForEvent("download"), page.keyboard.press("ControlOrMeta+p")]);
+    expect(dlKey.suggestedFilename()).toBe("Thesis.pdf");
+    expect(
+      readFileSync(await dlKey.path())
+        .subarray(0, 5)
+        .toString()
+    ).toBe("%PDF-");
     expect(await page.title()).toBe("Thesis");
     expect(await paper<boolean>(`r.querySelector(".master svg").textContent.includes("Thesis")`)).toBe(true);
     // The level is kept for the document: this load has it, with the paper laid out as at 100%.

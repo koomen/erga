@@ -5,7 +5,20 @@
 import { expect, journey, servers, test, type Page } from "../helpers/fixtures";
 import { pointerOnPage } from "../helpers/press";
 import { idOf, runTool } from "../helpers/tools";
-import { atStep, bar, clickOn, editorReady, ergaScripts, frameAt, inPage, newDoc, openTab, rawKey, servedAsItIs } from "./templates";
+import {
+  atStep,
+  bar,
+  clickOn,
+  editorReady,
+  ergaScripts,
+  exportPdfCheck,
+  frameAt,
+  inPage,
+  newDoc,
+  openTab,
+  rawKey,
+  servedAsItIs,
+} from "./templates";
 
 const s = await servers.main();
 
@@ -144,6 +157,10 @@ journey("the Canvas Slides template: a talk of four stops", () => {
     await inPage(page, "(window.ergaSteps.go(2), true)");
     await expect.poll(() => rests(2)).toBe(true);
     expect((await bar(page)).at).toBe("3 / 5");
+    // Canvas Slides PDF: locked 16:9 (960 × 540 pt), one page per stop (5 stops).
+    const pdf = await exportPdfCheck(s, id);
+    expect([pdf.status, pdf.contentType, pdf.header, pdf.eof, pdf.pages]).toEqual([200, "application/pdf", "%PDF-", true, 5]);
+    expect(pdf.box!.map(Math.round)).toEqual([960, 540]);
   });
 });
 

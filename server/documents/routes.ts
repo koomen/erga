@@ -53,6 +53,7 @@ import { newDoc, scratchDoc } from "./make.ts";
 import { adopt, mayTry, openSignedOut, without } from "./link-reader.ts";
 import { loadingFile, serveParentFetchFile } from "./pages-origin.ts";
 import { serveExportZip } from "./export-zip.ts";
+import { serveExportPdf } from "./export-pdf.ts";
 import { locating, viewAddress, viewPublic } from "./view.ts";
 import { documentsPage, facesOf, inlineScript, notFound, OWN_ACCOUNT, page, signInFirst } from "../pages/index.ts";
 import { call, ctx, fromWeb, html, plainJson, text, type Route as HttpRoute } from "../http.ts";
@@ -90,7 +91,8 @@ const answered: HttpRoute = Effect.gen(function* () {
   // A document's page or parent-fetch file: its row is asked for while the session is found (view.ts, pages-origin.ts).
   const pfFile = first == "d" && /^\/files(\/|$)/.test(rest ?? "");
   const exportZip = first == "d" && rest == "/export.zip";
-  const viewing = !(/^\/(api|doc)(\/|$)/.test(rest ?? "") || pfFile || exportZip);
+  const exportPdf = first == "d" && rest == "/export.pdf";
+  const viewing = !(/^\/(api|doc)(\/|$)/.test(rest ?? "") || pfFile || exportZip || exportPdf);
   const located = viewing ? locating(platform, url, first, second) : null;
   const loaded =
     pfFile && (request.method == "GET" || request.method == "HEAD") && request.headers.get("x-erga-parent-fetch") == "1"
@@ -138,8 +140,9 @@ const answered: HttpRoute = Effect.gen(function* () {
     const relPath = (rest ?? "").slice("/files".length) || "/";
     return fromWeb(yield* call(() => serveParentFetchFile(request, url, route.id, relPath, session, platform, loaded)));
   }
-  // Self-contained offline ZIP download (GET|HEAD /d/<id>/export.zip): same read access as parent-fetch (signed-in readers, /_home, share links).
+  // Self-contained offline ZIP and server-rendered PDF downloads: same read access as parent-fetch (signed-in readers, /_home, share links).
   if (exportZip) return fromWeb(yield* call(() => serveExportZip(request, url, route.id, session, platform)));
+  if (exportPdf) return fromWeb(yield* call(() => serveExportPdf(request, url, route.id, session, platform)));
   if (!session) return text("Sign in first", 401);
   const own = routeFor(ROUTES, request.method, `/d/${route.id}${rest}`);
   if (own) return yield* own.route.run({ request, url, platform, session, id: route.id });
@@ -326,7 +329,19 @@ export const ROUTES: readonly RouteRow<(a: Asked) => HttpRoute>[] = [
       ),
     action: "Download a document as a self-contained offline ZIP (Export)",
     domain: "document",
-    tool: "read",
+    tool: "export_document",
+  },
+  {
+    method: "GET",
+    path: "/d/<id>/export.pdf",
+    run: (a) =>
+      Effect.map(
+        call(() => serveExportPdf(a.request, a.url, a.id, a.session, a.platform)),
+        fromWeb
+      ),
+    action: "Export a page of a document as a PDF (Export)",
+    domain: "document",
+    tool: "export_document",
   },
 ];
 

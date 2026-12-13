@@ -398,6 +398,53 @@ function pickStubRel(docFiles: ReadonlySet<string>): string {
   }
 }
 
+/** Plain-text error response with private no-store and account-isolation headers for export routes. */
+export function exportPlain(body: string, status: number, extra: Record<string, string> = {}): Response {
+  return new Response(body, {
+    status,
+    headers: {
+      "Content-Type": "text/plain; charset=utf-8",
+      "Cache-Control": "private, no-store",
+      "X-Content-Type-Options": "nosniff",
+      [OWN_ACCOUNT]: "1",
+      ...extra,
+    },
+  });
+}
+
+/** Standard attachment response headers for document export endpoints (`export.zip` and `export.pdf`). */
+export function exportHeaders(contentType: string, disposition: string): Record<string, string> {
+  return {
+    "Content-Type": contentType,
+    "Content-Disposition": disposition,
+    "Cache-Control": "private, no-store",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    Vary: "Cookie, Authorization",
+    [OWN_ACCOUNT]: "1",
+  };
+}
+
+/**
+ * Shared method check, read authorization (signed-in reader, doc token, signed-out `/_home`, signed-out share link),
+ * and snapshot lookup for `GET|HEAD /d/<id>/export.{zip,pdf}`.
+ */
+export async function authorizeExport(request: Request, id: string, session: Session | null, platform: Platform) {
+  if (request.method != "GET" && request.method != "HEAD") return exportPlain("Method not allowed", 405, { Allow: "GET, HEAD" });
+  if (!ID.test(id)) return exportPlain("Not found", 404);
+  const doc = await platform.directory.get(id);
+  if (!doc) return exportPlain("Not found", 404);
+  if (session) {
+    const role = await platform.directory.access(whoOf(session), doc);
+    if (!role) return exportPlain("Not allowed", 403);
+  } else {
+    if (doc.owner != HOME_OWNER && !(await reads(platform, request, doc.id))) return exportPlain("Sign in first", 401);
+  }
+  const snap = await platform.docs.snapshot({ id: doc.id, owner: doc.owner });
+  if (!snap) return exportPlain("Not found", 404);
+  return { doc, snap };
+}
+
 /**
  * `GET|HEAD /d/<id>/export.zip`: authorizes the caller (signed-in reader or signed-out `/_home` / share-link reader),
  * reads the document's live snapshot, vendors only referenced `/erga/` parts, rewrites links for offline opening, and
@@ -410,41 +457,12 @@ export async function serveExportZip(
   session: Session | null,
   platform: Platform
 ): Promise<Response> {
-  const plain = (body: string, status: number, extra: Record<string, string> = {}) =>
-    new Response(body, {
-      status,
-      headers: {
-        "Content-Type": "text/plain; charset=utf-8",
-        "Cache-Control": "private, no-store",
-        "X-Content-Type-Options": "nosniff",
-        [OWN_ACCOUNT]: "1",
-        ...extra,
-      },
-    });
-  if (request.method != "GET" && request.method != "HEAD") return plain("Method not allowed", 405, { Allow: "GET, HEAD" });
-  if (!ID.test(id)) return plain("Not found", 404);
-  const doc = await platform.directory.get(id);
-  if (!doc) return plain("Not found", 404);
-  if (session) {
-    const role = await platform.directory.access(whoOf(session), doc);
-    if (!role) return plain("Not allowed", 403);
-  } else {
-    if (doc.owner != HOME_OWNER && !(await reads(platform, request, doc.id))) return plain("Sign in first", 401);
-  }
-
-  const snap = await platform.docs.snapshot({ id: doc.id, owner: doc.owner });
-  if (!snap) return plain("Not found", 404);
+  const auth = await authorizeExport(request, id, session, platform);
+  if (auth instanceof Response) return auth;
+  const { doc, snap } = auth;
 
   const slug = folderSlug(doc.slug);
-  const headers = {
-    "Content-Type": "application/zip",
-    "Content-Disposition": `attachment; filename="${slug}.zip"`,
-    "Cache-Control": "private, no-store",
-    "X-Content-Type-Options": "nosniff",
-    "Referrer-Policy": "no-referrer",
-    Vary: "Cookie, Authorization",
-    [OWN_ACCOUNT]: "1",
-  };
+  const headers = exportHeaders("application/zip", `attachment; filename="${slug}.zip"`);
   if (request.method == "HEAD") return new Response(null, { status: 200, headers });
 
   // Separate text files from binary/blob entries (snap.files keys are raw paths, not URL-encoded).

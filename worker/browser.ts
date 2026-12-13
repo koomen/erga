@@ -3,11 +3,28 @@
 // development, a headless Chrome the dev server starts on this computer (dev/browser.ts). The two Chromes are behind
 // the same interface as Cloudflare's. Its session stays open between renders (keep_alive), so a render after the first is fast.
 
-import { connect, launch, sessions, type Browser, type BrowserBinding } from "./cdp";
+import * as Effect from "effect/Effect";
+import { connect, launch, sessions, type Browser, type BrowserBinding, type Page } from "./cdp";
 import { step, type Hold, type HoldEvent } from "./browser-hold";
 
 /** How long Cloudflare keeps a browser session with no activity, in ms (its most). */
 const KEEP_ALIVE = 600_000;
+/** The longest a browser may take to close a page before we move on. */
+const CLOSE_MS = 5_000;
+
+/** Reuses an idle browser session or launches a fresh one (kept alive for KEEP_ALIVE). */
+export async function openBrowser(binding: BrowserBinding): Promise<{ browser: Browser; how: "connected" | "launched" }> {
+  const idle = (await sessions(binding).catch(() => [])).find((s) => !s.connectionId);
+  if (idle) {
+    const browser = await connect(binding, idle.sessionId).catch(() => null);
+    if (browser) return { browser, how: "connected" };
+  }
+  return { browser: await launch(binding, KEEP_ALIVE), how: "launched" };
+}
+
+/** Closes a page; moves on after CLOSE_MS without an answer. */
+export const closed = (page: Page) =>
+  Effect.runPromise(Effect.tryPromise(() => page.close()).pipe(Effect.ignore, Effect.timeoutOption(CLOSE_MS)));
 
 /** The browser binding, from the Worker's bindings (worker/env.ts): Cloudflare's, the machine's Chrome or the dev server's; null where there's none. */
 export function browserBinding(env: {
@@ -71,20 +88,12 @@ export function browsers(binding: BrowserBinding) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   /** Each connection's browser contexts, one for each person: their storage apart, their cache kept between renders. */
   const contexts = new WeakMap<Browser, Map<string, Promise<string>>>();
-  const start = async (): Promise<{ browser: Browser; how: "connected" | "launched" }> => {
-    const idle = (await sessions(binding).catch(() => [])).find((s) => !s.connectionId);
-    if (idle) {
-      const browser = await connect(binding, idle.sessionId).catch(() => null);
-      if (browser) return { browser, how: "connected" };
-    }
-    return { browser: await launch(binding, KEEP_ALIVE), how: "launched" };
-  };
   const fire = (e: HoldEvent<Browser>) => {
     const [next, effects] = step(state, e);
     state = next;
     for (const f of effects)
       if (f.do == "start") {
-        starting = start();
+        starting = openBrowser(binding);
         starting.then(
           (s) => fire({ type: "started", browser: s.browser }),
           () => fire({ type: "failed" })

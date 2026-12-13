@@ -94,7 +94,7 @@
   --erga-pop-shadow: 0 8px 30px rgba(0, 0, 0, 0.1), 0 1px 2px rgba(0, 0, 0, 0.05);
 }
 /* Dark: the reader's system asks for it, or data-theme="dark" holds it. (The two blocks have the same values.) */
-@media (prefers-color-scheme: dark) {
+@media screen and (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     --bg: #18181b; --ink: #e4e8ee; --muted: #9aa5b4; --line: #2c3544; --accent: #7fb6e0; --code-bg: #232327;
     --erga-ink: #cacad2; --erga-ink-strong: #ececf1; --erga-soft: #9a9aa4; --erga-chrome: #74747d; --erga-chrome-hover: #dcdce2;
@@ -337,7 +337,13 @@ body {
   :where(.erga-prose) :where(th, td) { width: 100vw; min-width: 4.5em; padding: 0.45em 0.6em; }
 }
 @media print {
+  :root[data-theme="dark"] { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  body { background: var(--bg); color: var(--ink); }
   :where(.erga-prose) { max-width: none; padding: 0; }
+  :where(.erga-prose :is(h1, h2, h3, h4)) { break-after: avoid; }
+  :where(.erga-prose :is(pre, blockquote, figure, tr)) { break-inside: avoid; }
+  .erga-empty::before { content: none !important; }
+  * { caret-color: transparent !important; }
 }
 
 @media (prefers-reduced-motion: reduce) {

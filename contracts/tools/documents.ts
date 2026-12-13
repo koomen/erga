@@ -216,6 +216,26 @@ export const DOCUMENT_TOOL_SPECS = {
       document: DescribedDoc,
     }),
   },
+  export_document: {
+    name: "export_document",
+    label: "Export a document",
+    activity: "exporting a document",
+    ui: "The viewer and editor top bar: Export (Download as ZIP, Print / Save as PDF)",
+    description: "Returns a download link for a document as an offline ZIP archive or a single page as a PDF.",
+    parameters: Schema.Struct({
+      document: DOCUMENT,
+      format: Schema.Literals(["zip", "pdf"]).annotate({
+        description: '"zip" for the whole document as a self-contained offline archive, or "pdf" for one page.',
+      }),
+      page: Schema.optionalKey(str('For format "pdf": the page to render (default: the document\'s main page).')),
+    }),
+    result: Schema.Struct({
+      format: Schema.Literals(["zip", "pdf"]),
+      url: Schema.String,
+      filename: Schema.String,
+      page: Schema.optionalKey(Schema.String),
+    }),
+  },
   request_access: {
     name: "request_access",
     label: "Ask for access",

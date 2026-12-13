@@ -3,6 +3,7 @@
 // of slides follows; and an image dropped on a slide is a box there.
 import { dragTo, onDisk } from "../helpers/drops";
 import { expect, journey, servers, test, type Page } from "../helpers/fixtures";
+import { idOf } from "../helpers/tools";
 import { stillAfter } from "../viewer/frames";
 import {
   atStep,
@@ -14,6 +15,7 @@ import {
   ergaScripts,
   escape,
   expected,
+  exportPdfCheck,
   fills,
   full,
   inPage,
@@ -248,5 +250,9 @@ journey("the Slides template: a new deck", () => {
     expect(await inPage<number>(page, "ergaSteps.count()")).toBe(2);
     await expect.poll(async () => (await pictures(page))[0].loaded, { timeout: 10_000 }).toBe(true);
     expected(tab);
+    // Slides PDF: exact 16:9 pages (960 × 540 pt = 13.333 × 7.5 in), one per slide with no trailing blank page.
+    const pdf = await exportPdfCheck(s, await idOf(page.url().split("?")[0]));
+    expect([pdf.status, pdf.contentType, pdf.header, pdf.eof, pdf.pages]).toEqual([200, "application/pdf", "%PDF-", true, 2]);
+    expect(pdf.box!.map(Math.round)).toEqual([960, 540]);
   });
 });

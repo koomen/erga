@@ -8,3 +8,5 @@ export { forgetAddress, forgetDecisions } from "./view.ts";
 export { makeHome } from "./landing.ts";
 export { makeDoc, startingFiles } from "./make.ts";
 export { isPagesSite, pagesHost, pagesOrigin, serveParentFetchFile } from "./pages-origin.ts";
+export { folderSlug } from "./export-zip.ts";
+export { pdfFilename, resolveExportPage } from "./export-pdf.ts";

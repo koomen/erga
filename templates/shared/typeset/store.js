@@ -53,6 +53,42 @@ const storage = {
   },
 };
 
+/** Sanitizes a paper title into a `.pdf` filename. */
+export const pdfName = (title) =>
+  `${
+    String(title || "")
+      .replace(/[\\/:*?"<>|]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 80) || "paper"
+  }.pdf`;
+
+/** Wires `window.ergaPdf` and the standalone PDF button for a typeset page. */
+export function pdfExporter({ ready, compile, say, button }) {
+  const run = async (save) => {
+    await ready;
+    const out = await compile();
+    if (save) download(out.filename, out.bytes, "application/pdf");
+    say(`Downloaded ${out.filename}`);
+    return out;
+  };
+  window.ergaPdf = () =>
+    run(false).catch((e) => {
+      say(`No PDF: ${e.line ? `line ${e.line}: ` : ""}${e.message || e}.`, true);
+      throw e;
+    });
+  return async () => {
+    if (button.disabled) return;
+    button.disabled = true;
+    try {
+      await run(true);
+    } catch (e) {
+      say(`No PDF: ${e.line ? `line ${e.line}: ` : ""}${e.message || e}.`, true);
+    }
+    button.disabled = false;
+  };
+}
+
 /** Gives `bytes` (or text) to the person as the file `name`. */
 export function download(name, bytes, type) {
   const url = URL.createObjectURL(new Blob([bytes], { type }));

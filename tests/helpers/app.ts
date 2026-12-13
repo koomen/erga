@@ -99,6 +99,8 @@ export interface ServerOptions {
   assets?: Record<string, string | Uint8Array>;
   /** The documents' renderer (view_page: worker/render.ts), made one time from the server's platform and its app behind the gate. */
   render?: (server: { platform: Platform; erga: (request: Request) => Promise<Response> }) => NonNullable<DocumentDeps["render"]>;
+  /** Server-side PDF renderer override (`GET /d/<id>/export.pdf`). */
+  renderPdf?: Platform["renderPdf"];
   /** Settings locked by SERVER_CONFIG. */
   locked?: Record<string, unknown>;
   /** The sign-in's providers, when not GitHub and Google: ["sso"] behind a gate (server/identity/mode.ts, providersOf). */
@@ -189,6 +191,7 @@ export function server(o: ServerOptions = {}) {
       return path == "/manifest.json" ? Response.json(o.manifest ?? MANIFEST) : new Response("Not found", { status: 404 });
     },
     blobs: () => blobs,
+    ...(o.renderPdf ? { renderPdf: o.renderPdf } : {}),
     dev: (url) => url.hostname == "localhost" || url.hostname == "127.0.0.1",
     pagesDomain: () => "localhost",
     secret: "session-secret",

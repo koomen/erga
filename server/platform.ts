@@ -98,6 +98,23 @@ export type LiveRows = (platform: Platform, session: Session, keys: string[], or
  */
 export type DeployerSays = ({ ok: true; ready: boolean; head: string | null } & Code) | { ok: false; why: string };
 
+/** Input to server-side PDF rendering (`GET /d/<id>/export.pdf`, `worker/render-pdf.ts`). */
+export interface PdfJob {
+  readonly id: string;
+  readonly owner: string;
+  readonly address: string;
+  readonly path: string;
+  readonly index: string;
+  readonly files: Record<string, FileData>;
+  readonly origin: string;
+}
+
+/** Result of server-side PDF rendering (`bytes` is a valid `%PDF-` document; optional `filename` from `window.ergaPdf`). */
+export interface PdfResult {
+  readonly bytes: Uint8Array;
+  readonly filename?: string;
+}
+
 export interface Platform {
   /** Who's asking, if anyone: a signed-in person, or an agent with their token (server/identity/admit.ts). */
   sessionOf(request: Request): Promise<Session | null>;
@@ -111,6 +128,8 @@ export interface Platform {
   landing?: { files: () => Promise<Record<string, string | Uint8Array>> };
   /** The app's own static files (the editor's page and scripts, their builds, the release): the answer for this request. */
   assets(request: Request): Promise<Response>;
+  /** Renders a single document page to PDF in the server's browser (running `window.ergaPdf` if declared, else CDP `printToPDF`). */
+  renderPdf?: (job: PdfJob) => Promise<PdfResult>;
   /**
    * The blob store (R2 on Cloudflare, the instance's bucket on AWS): documents' files that aren't text, and a shared
    * part that is too large for the static files, each under its sha-256 (server/pages/assets.ts). Null or absent: none here.

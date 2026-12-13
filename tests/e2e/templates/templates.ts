@@ -8,6 +8,7 @@ import type { Frame, Page } from "playwright-core";
 import { SIGN } from "../helpers/drops";
 import { ROOT } from "../helpers/env";
 import { agentClosed, goto, settle, until, type Server, type Tab } from "../helpers/fixtures";
+import { runTool } from "../helpers/tools";
 import { pointerOnPage } from "../helpers/press";
 
 /** Makes a document from a template (/new?template=<id>): the answer's status, and the document's address (no ?edit). */
@@ -236,6 +237,40 @@ export const expected = (tab: Tab) =>
   tab.errors.splice(0, tab.errors.length, ...tab.errors.filter((e) => !/Failed to load resource/.test(e)));
 /** Two boxes are the same, to a pixel. */
 export const near = (a: number[], b: number[]) => a.length == b.length && a.every((n, i) => Math.abs(n - b[i]) <= 1.5);
+
+/**
+ * Calls `export_document` (`format: "pdf"`), fetches the returned `/d/<id>/export.pdf` URL from the real server, and
+ * returns `{ status, contentType, disposition, filename, bytes, pages, box }` (page count and first MediaBox in points).
+ */
+export async function exportPdfCheck(s: Server, id: string, page?: string) {
+  const tool = await runTool<{ format: string; url: string; filename: string; page: string }>(s.root, "export_document", {
+    document: id,
+    format: "pdf",
+    ...(page ? { page } : {}),
+  });
+  if (!tool.ok || !tool.result) throw new Error(`export_document failed: ${tool.status} ${tool.error}`);
+  const res = await fetch(tool.result.url);
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  const latin1 = new TextDecoder("latin1").decode(bytes);
+  const pages = [...latin1.matchAll(/\/Type\s*\/Page\b(?!s)/g)].length;
+  const mb = /\/MediaBox\s*\[\s*([\d.]+)\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)\s*\]/.exec(latin1);
+  const box = mb ? [Number(mb[3]) - Number(mb[1]), Number(mb[4]) - Number(mb[2])] : null;
+  const disp = res.headers.get("content-disposition") ?? "";
+  const filename = /filename="([^"]+)"/.exec(disp)?.[1] ?? "";
+  return {
+    tool: tool.result,
+    status: res.status,
+    contentType: res.headers.get("content-type"),
+    disposition: disp,
+    filename,
+    header: latin1.slice(0, 5),
+    eof: latin1.trimEnd().endsWith("%%EOF"),
+    size: bytes.byteLength,
+    bytes,
+    pages,
+    box,
+  };
+}
 
 /**
  * A template's files at `site` (an address with no server behind it), as a plain server gives them: each page as it

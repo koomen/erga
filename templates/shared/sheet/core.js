@@ -267,3 +267,16 @@ export function cycleAbs(src, at) {
     next = areaText({ sheet: p.sheet, a: step(p.a), b: p.b ? step(p.b) : null });
   return { text: src.slice(0, hit.from) + next + src.slice(hit.to), from: hit.from, to: hit.from + next.length };
 }
+
+/** Whether row 0 of a sheet should print as a repeating `<thead>` header row. */
+export function isHeaderRow(rows, nc, cells, show, kind) {
+  if (rows <= 1) return false;
+  let text = false,
+    typed = false;
+  for (let c = 0; c < nc; c++) {
+    if (cells.get(c)?.h) return true;
+    if (kind(c)) typed = true;
+    else if (show(c)) text = true;
+  }
+  return text && !typed;
+}

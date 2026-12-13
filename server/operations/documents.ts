@@ -21,7 +21,7 @@ import {
   type PageLlmWho,
   shareLogin,
 } from "../directory/index.ts";
-import { forgetAddress, forgetDecisions, makeDoc, startingFiles } from "../documents/index.ts";
+import { folderSlug, forgetAddress, forgetDecisions, makeDoc, pdfFilename, resolveExportPage, startingFiles } from "../documents/index.ts";
 import { GUIDE_BUNDLE, TEMPLATES, templateById } from "../pages/index.ts";
 import type { FileData } from "../../document/life/document.ts";
 import { cleanRel } from "../../document/model/pages.ts";
@@ -462,6 +462,39 @@ export const DOCUMENT_OPERATIONS = byContract([
         document: described(doc, caller),
       };
     }),
+  },
+  {
+    ...DOCUMENT_TOOL_SPECS.export_document,
+    run: (args, caller) =>
+      Effect.gen(function* () {
+        const platform = yield* platformOf(caller);
+        const doc = yield* findDocument(caller, args.document, "open");
+        const snap = yield* Effect.promise(() => platform.docs.snapshot(doc));
+        if (!snap) return yield* new OperationError({ message: "There's no such document.", status: 404 });
+        const base = caller.origin ?? "";
+        if (args.format == "zip") {
+          return {
+            format: "zip" as const,
+            url: `${base}/d/${doc.id}/export.zip`,
+            filename: `${folderSlug(doc.slug)}.zip`,
+          };
+        }
+        const askedPage = typeof args.page == "string" ? args.page : undefined;
+        const page = resolveExportPage(snap.files, askedPage, snap.index);
+        if (!page) {
+          return yield* new OperationError({
+            message: askedPage ? `There's no page "${askedPage}" in this document.` : "This document has no HTML page to export.",
+            status: 404,
+          });
+        }
+        const query = page == snap.index ? "" : `?page=${encodeURIComponent(page)}`;
+        return {
+          format: "pdf" as const,
+          url: `${base}/d/${doc.id}/export.pdf${query}`,
+          filename: pdfFilename(doc.slug, page, snap.index),
+          page,
+        };
+      }),
   },
   {
     ...DOCUMENT_TOOL_SPECS.request_access,

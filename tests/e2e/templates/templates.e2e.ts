@@ -20,6 +20,7 @@ import {
   controlShown,
   editorReady,
   escape,
+  exportPdfCheck,
   fills,
   focusOn,
   full,
@@ -137,6 +138,12 @@ journey("a new document from the picker", () => {
     ).result!;
     await runTool(s.root, "set_head", { document: mine.id, description: "Wins, numbers and asks." });
     await runTool(s.root, "template_document", { document: mine.id, make_template: true });
+    // Site (project) template exports both index and subpage as PDF via export_document -> /export.pdf.
+    const sitePdf = await exportPdfCheck(s, mine.id);
+    expect([sitePdf.status, sitePdf.contentType, sitePdf.header, sitePdf.eof]).toEqual([200, "application/pdf", "%PDF-", true]);
+    expect(sitePdf.pages).toBeGreaterThanOrEqual(1);
+    const aboutPdf = await exportPdfCheck(s, mine.id, "about");
+    expect([aboutPdf.status, aboutPdf.filename, aboutPdf.header, aboutPdf.eof]).toEqual([200, "weekly-update-about.pdf", "%PDF-", true]);
     await clickIn("header .erga-new-btn");
     await expect.poll(picker).toEqual({ ...standard, own: [["Weekly update", "Wins, numbers and asks."]], line: true });
     // The arrow keys move in it: → to the next, ↓ to the one under it, ← and ↑ back.
@@ -414,6 +421,18 @@ journey("a new document from the picker", () => {
       scrollsInPre: true,
       noPageOverflow: true,
     });
+    // Document template exports a clean PDF and resets system dark mode in print media.
+    const docId = await idOf(page.url().split("?")[0]);
+    const docPdf = await exportPdfCheck(s, docId);
+    expect([docPdf.status, docPdf.contentType, docPdf.header, docPdf.eof]).toEqual([200, "application/pdf", "%PDF-", true]);
+    expect(docPdf.pages).toBeGreaterThanOrEqual(1);
+    await page.emulateMedia({ media: "print", colorScheme: "dark" });
+    const printColors = await inPage<{ bg: string; color: string; accent: string }>(
+      page,
+      `(() => { const s = getComputedStyle(document.body); return { bg: s.backgroundColor, color: s.color, accent: getComputedStyle(document.documentElement).getPropertyValue("--accent").trim() }; })()`
+    );
+    await page.emulateMedia({ media: "screen", colorScheme: "light" });
+    expect(printColors).toEqual({ bg: "rgb(255, 255, 255)", color: "rgb(27, 35, 48)", accent: "#1f5f8b" });
   });
 
   test("a page that links Erga's shared parts gets them at /erga/, with no host", async ({ tab }) => {
@@ -843,5 +862,15 @@ journey("a presentation served as it is, with no viewer", () => {
       text: ["Literata", "17px"],
       editor: false,
     });
+    // Project template hides nav and prints white paper under system dark mode.
+    await page.emulateMedia({ media: "print", colorScheme: "dark" });
+    await page.goto(`${SITE}project/index.html`);
+    expect(
+      await page.evaluate(() => ({
+        nav: getComputedStyle(document.querySelector("nav")!).display,
+        bg: getComputedStyle(document.body).backgroundColor,
+      }))
+    ).toEqual({ nav: "none", bg: "rgb(255, 255, 255)" });
+    await page.emulateMedia({ media: "screen", colorScheme: "light" });
   });
 });

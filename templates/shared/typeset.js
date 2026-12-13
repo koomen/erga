@@ -40,7 +40,7 @@
 import { button, chooser, icons, keyRow, quiet } from "./controls.js";
 import { boxKeys } from "./typeset/keys.js";
 import { partsOf, place } from "./typeset/layout.js";
-import { download, openFile } from "./typeset/store.js";
+import { download, openFile, pdfExporter, pdfName } from "./typeset/store.js";
 import { underZoom } from "./typeset/zoom.js";
 import { PAIRS, blockAt, classesOf, diff, esc, indentAt, lineStart, paint, paragraphs, versions } from "./typeset/text.js";
 
@@ -155,15 +155,15 @@ async function mount(host) {
     if (text != location.hash.slice(1)) history.replaceState(history.state, "", text ? `#${text}` : location.pathname + location.search);
   }
 
-  /** The engine: "loading" until it can typeset, then "ready"; "failed" with `failure` when it (or the file) cannot come. */
   let engine = null,
     status = "loading",
     failure = "",
     progress = 0,
     store = null,
     hist = versions(),
-    /** The file's text as it came. */
-    loaded = "";
+    loaded = "",
+    settled;
+  const ready = new Promise((r) => (settled = r));
 
   // ---- the file's blocks, and the engine's colours for its text
 
@@ -319,13 +319,11 @@ async function mount(host) {
     if (key == dressed) return;
     dressed = key;
     const sep = Object.assign(document.createElement("span"), { className: "erga-sep", ariaHidden: "true" });
-    bar.replaceChildren(
-      ...(st.editing ? [modes.el, sep, pdfBtn.el, ...(own ? [doneBtn.el] : [])] : [...(own ? [editBtn.el] : []), pdfBtn.el])
-    );
+    bar.replaceChildren(...(st.editing ? [modes.el, ...(own ? [sep, pdfBtn.el, doneBtn.el] : [])] : own ? [editBtn.el, pdfBtn.el] : []));
     modes.compact(small);
     pdfBtn.label(small && st.editing ? "" : "PDF");
     doneBtn.label(small ? "" : "Done");
-    bar.hidden = !store;
+    bar.hidden = !store || (!st.editing && !own);
   }
 
   function draw() {
@@ -693,7 +691,7 @@ async function mount(host) {
 
   const quietly = quiet([bar], root);
   const modes = chooser({ name: "How to edit", choices: MODES, value: st.mode, on: setMode });
-  const pdfBtn = button({ icon: icons.download, label: "PDF", name: "Download PDF", on: savePdf });
+  const pdfBtn = button({ icon: icons.download, label: "PDF", name: "Download PDF", on: () => savePdf() });
   const editBtn = button({ icon: icons.pencil, label: "Edit", name: "Edit this paper", on: () => setEditing(true) });
   const doneBtn = button({ icon: icons.check, label: "Done", name: "Stop editing", on: () => setEditing(false) });
 
@@ -794,24 +792,15 @@ async function mount(host) {
     }
   });
 
-  /** The paper as a PDF with pages, made here by the engine. */
-  async function savePdf() {
-    if (status != "ready") return;
-    const title =
-      titleOf()
-        .replace(/[\\/:*?"<>|]+/g, " ")
-        .replace(/\s+/g, " ")
-        .trim()
-        .slice(0, 80) || "paper";
-    pdfBtn.el.disabled = true;
-    try {
-      download(`${title}.pdf`, await engine.pdf(st.src), "application/pdf");
-      say(`Downloaded ${title}.pdf`);
-    } catch (e) {
-      say(`No PDF: ${e.line ? `line ${e.line}: ` : ""}${e.message || e}.`, true);
-    }
-    pdfBtn.el.disabled = false;
-  }
+  const savePdf = pdfExporter({
+    ready,
+    button: pdfBtn.el,
+    say,
+    compile: async () => {
+      if (status != "ready" || !engine) throw new Error(failure || "The engine is not ready.");
+      return { bytes: await engine.pdf(st.src), filename: pdfName(titleOf()) };
+    },
+  });
 
   // ---- the person's hands
 
@@ -1083,6 +1072,7 @@ async function mount(host) {
   const fail = (e) => {
     status = "failed";
     failure = `${sentence(String(e?.message || e)).replace(/\.$/, "")}.`;
+    settled();
     paper.classList.remove("wait");
     draw();
   };
@@ -1115,6 +1105,7 @@ async function mount(host) {
     return fail(e);
   }
   status = "ready";
+  settled();
   paper.classList.remove("wait");
   blocksOf = null;
   draw();

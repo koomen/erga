@@ -96,6 +96,7 @@ root.innerHTML = `<link rel="stylesheet" href="${new URL("../erga.css", import.m
   :host { position: absolute; left: 0; top: 0; width: 1px; height: 1px; overflow: visible; transform-origin: 0 0; pointer-events: none;
     font: 500 13px/1 var(--erga-ui); color: var(--erga-ink); z-index: 1; }
   :host(:not(.on)) { display: none; }
+  @media print { :host { display: none !important; } }
   .t { position: absolute; pointer-events: auto; scale: var(--inv); }
   .bar { transform-origin: 100% 100%; display: flex; gap: 4px; padding: 4px; translate: -100% calc(-100% - 6px);
     border-radius: 10px; background: var(--erga-pop-bg); border: 1px solid var(--erga-pop-border); box-shadow: var(--erga-pop-shadow);
