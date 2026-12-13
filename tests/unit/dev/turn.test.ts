@@ -245,6 +245,23 @@ test("of two gaps runs that find the slot free at once, one gives it back; a hal
   t.free();
 });
 
+test("a short run goes before an older long one that waits with no held mark: the older code ranks it first", async () => {
+  // 2026-12-13 23:37Z: the queue of 10 stood still. A long run of the code before the held mark (it writes the mark only
+  // once it holds) waited for two short runs, and they counted it as a holder.
+  const d = dir();
+  const folder = join(d, "jobs", "gaps.slots");
+  mkdirSync(folder, { recursive: true });
+  const long = 4_000_051;
+  writeFileSync(
+    join(folder, "000000000000001-long.json"),
+    JSON.stringify({ pid: long, pidStart: "x", command: "long", started: "2026-01-01T00:00:00Z", yields: true, active: false })
+  );
+  const isAlive = (pid: number) => pid == process.pid || pid == long;
+  const t = await takeSlot({ dir: d, kind: "gaps", limit: 1, small: true, what: "short", log: () => {}, pollMs: 5, parents: [], isAlive });
+  expect(activeSlots(d, "gaps", isAlive).map((h) => h.command)).toEqual(["short"]);
+  t.free();
+});
+
 test("a slot file with no held mark, an older run's, holds the slot; a run's file says where it runs and how far it is", async () => {
   // 2026-12-13: two runs that started before the held mark planted faults at once, and the newer code counted both as
   // waiters; the queue of 9 runs told no one which would end when.

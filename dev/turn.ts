@@ -285,14 +285,11 @@ export async function takeSlot(o: {
       try {
         const h = JSON.parse(readFileSync(p, "utf8")) as SlotHolder;
         if (h && isAlive(h.pid, h.pidStart)) {
-          // (A file without the mark, an older run's, holds when it runs or came first; one after this one that waits
-          // waits for this one, as the older code ranks: counted, the two would wait for each other. Worktrees on an
-          // older commit share this folder, so the older code runs on beside the new until each rebases.)
-          if (
-            (h.held ?? (name < mine || h.active !== false)) ||
-            (!holders && ((h.small && !o.small) || (!h.small == !o.small && name < mine)))
-          )
-            n++;
+          // (A file without the mark, an older run's, holds while it runs. One that waits ranks the others as the
+          // older code does, which this one's rank keeps: counted as a holder, the two would wait for each other, as
+          // a queue of 10 did on 2026-12-13. The cost: a holder of the code before any mark looks like a waiter while it
+          // yields to a gate, and a run may start beside it. Worktrees on an older commit share this folder until each rebases.)
+          if ((h.held ?? h.active !== false) || (!holders && ((h.small && !o.small) || (!h.small == !o.small && name < mine)))) n++;
           continue;
         }
       } catch {}
