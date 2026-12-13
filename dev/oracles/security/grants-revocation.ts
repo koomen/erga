@@ -4,7 +4,7 @@
 //   2. Browser sign-out invalidates browser sessions while leaving agent grants and sockets alive.
 //   3. Every grant is named (clean non-empty label) and recorded in history (`whoOf`, `byLine`, `server_config_versions`).
 
-import { Arbitrary, Schema } from "effect";
+import { Arbitrary, Effect, Schema } from "effect";
 import { PersonAgents } from "../../../agents/person/sessions.ts";
 import { Participants, type Tab, type TabSocket } from "../../../document/room/participants.ts";
 import { ASK, seal } from "../../../gate/core.ts";
@@ -137,11 +137,13 @@ defineOracle<RevokeScenario, RevokeScenario, SpecGrantActorOutcome>({
         const bob = await h.seedUser("bob", { role: plan.scope === "admin" ? "admin" : "user" });
         await h.seedDoc("bob", "docgr001", "notes");
         const maker: Maker = { login: "bob", provider: bob.provider, subject: bob.sub };
-        const g1 = await h.grants.make(maker, "Laptop A", {
-          scope: plan.scope,
-          ...(plan.scope === "document" ? { docId: "docgr001" } : {}),
-        });
-        const g2 = await h.grants.make(maker, "Laptop B", { scope: "documents" });
+        const g1 = await Effect.runPromise(
+          h.grants.make(maker, "Laptop A", {
+            scope: plan.scope,
+            ...(plan.scope === "document" ? { docId: "docgr001" } : {}),
+          })
+        );
+        const g2 = await Effect.runPromise(h.grants.make(maker, "Laptop B", { scope: "documents" }));
 
         // Open bridge sockets for g1 & g2, plus room sockets for g1, g2, and human bob.
         let b1Closed = false;
@@ -420,7 +422,7 @@ defineOracle<SignOutHistory, SignOutHistory, SignOutHistoryObs>({
         personAgents = new PersonAgents({ sql: objectSql(), platform: h.platform });
         const ada = await h.seedUser("ada", { role: "admin" });
         const maker: Maker = { login: "ada", provider: ada.provider, subject: ada.sub };
-        const grant = await h.grants.make(maker, plan.rawLabel, { scope: "documents" });
+        const grant = await Effect.runPromise(h.grants.make(maker, plan.rawLabel, { scope: "documents" }));
         let sockClosed = false;
         const conn = personAgents.joinBridge(
           { login: "ada", grantId: grant.id, label: grant.label, onlyDoc: null, origin: `https://${APP_HOST}` },
@@ -463,7 +465,7 @@ defineOracle<SignOutHistory, SignOutHistory, SignOutHistoryObs>({
 
         // Scope change and revoke recorded in server_config_versions
         if (plan.changeScopeToAdmin) {
-          await h.grants.setScope(maker, grant.id, "admin");
+          await Effect.runPromise(h.grants.setScope(maker, grant.id, "admin"));
         }
         await h.grants.revoke("ada", grant.id);
 

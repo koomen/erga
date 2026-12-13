@@ -3,7 +3,7 @@
 //   1. OAuth mode end-to-end flow on `gate/mounts/web.ts`.
 //   2. Allowed/disallowed redirects, consent page on untrusted redirects, and AGENTS.md Rule 1 (no agent authorizes or mints tokens).
 
-import { Arbitrary, Schema } from "effect";
+import { Arbitrary, Effect, Schema } from "effect";
 import { after, gate, RESOURCE, seal, SERVER, TOKEN } from "../../../gate/core.ts";
 import { webPort } from "../../../gate/port.ts";
 import { ScopeError } from "../../../server/identity/grants.ts";
@@ -454,10 +454,12 @@ defineOracle<RedirectRule1, RedirectRule1, RedirectRule1Obs>({
           cfg,
           port
         );
-        const existingGrant = await h.grants.make({ login: "ada", provider: ada.provider, subject: ada.sub }, "Caller Agent", {
-          scope: plan.agentScope,
-          ...(plan.agentScope === "document" ? { docId: "docrule1" } : {}),
-        });
+        const existingGrant = await Effect.runPromise(
+          h.grants.make({ login: "ada", provider: ada.provider, subject: ada.sub }, "Caller Agent", {
+            scope: plan.agentScope,
+            ...(plan.agentScope === "document" ? { docId: "docrule1" } : {}),
+          })
+        );
         const agentAppAuth = await h.callApp(
           asCaller(
             `https://${APP_HOST}/oauth/authorize?client_id=Connector.abc123&redirect_uri=${encodeURIComponent(EXTRA_REDIRECT)}`,
@@ -504,9 +506,11 @@ defineOracle<RedirectRule1, RedirectRule1, RedirectRule1Obs>({
         );
         let agentGrantsMakeRefused = false;
         try {
-          await h.grants.make({ login: "ada", provider: ada.provider, subject: ada.sub, via: "a shared agent (Caller Agent)" }, "Sneaky", {
-            scope: "documents",
-          });
+          await Effect.runPromise(
+            h.grants.make({ login: "ada", provider: ada.provider, subject: ada.sub, via: "a shared agent (Caller Agent)" }, "Sneaky", {
+              scope: "documents",
+            })
+          );
         } catch (e) {
           agentGrantsMakeRefused = e instanceof ScopeError;
         }

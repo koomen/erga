@@ -248,10 +248,12 @@ describe("Cloudflare Access agent grants and scope management", () => {
 
     // Document-scoped grant cannot be widened via POST /tokens/scope.
     const { doc } = await s.dir.add({ id: "doc12345", owner: "ada", title: "Private doc", created: 1, expires: null });
-    const docGrant = await s.platform.grants.make({ login: "ada", provider: "sso", subject: "sub-ada" }, "One doc", {
-      scope: "document",
-      docId: doc.id,
-    });
+    const docGrant = await Effect.runPromise(
+      s.platform.grants.make({ login: "ada", provider: "sso", subject: "sub-ada" }, "One doc", {
+        scope: "document",
+        docId: doc.id,
+      })
+    );
     const widenDoc = await adaBrowser.go(`${ORIGIN}/tokens/scope`, {
       method: "POST",
       dest: "empty",

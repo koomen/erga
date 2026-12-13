@@ -533,7 +533,7 @@ test("POST /mcp and POST /api/tools drain pendingProblems into the next tool res
   } as unknown as Platform;
 
   const ada = { login: "ada", provider: "github", subject: "1001" };
-  const grant = await grants.make(ada, "MCP Client", { scope: "documents" });
+  const grant = await Effect.runPromise(grants.make(ada, "MCP Client", { scope: "documents" }));
   const agent = { kind: "agent" as const, p: ada.provider, sub: ada.subject, g: grant.id };
   const headers = { "Content-Type": "application/json" };
 

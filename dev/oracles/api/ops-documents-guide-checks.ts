@@ -138,12 +138,18 @@ export async function runDocumentsGuideWhoamiListChecks(): Promise<void> {
     assert(gNullRepo.includes(`${ROOT}/bridge/install.sh`), "guideFor gated repo=null falls back to server installUrl");
 
     // 2. whoami: name/origin/via/token/yours/docId/offset/moreTokens/onlyDoc/unreadable personKeys
-    const g1 = await s.platform.grants.make({ login: "ada", provider: "github", subject: "1" }, "Tok1", { scope: "documents" });
-    const g2 = await s.platform.grants.make({ login: "ada", provider: "github", subject: "1" }, "Tok2", {
-      scope: "document",
-      docId: doc1.id,
-    });
-    const g3 = await s.platform.grants.make({ login: "ada", provider: "github", subject: "1" }, "Tok3", { scope: "documents" });
+    const g1 = await Effect.runPromise(
+      s.platform.grants.make({ login: "ada", provider: "github", subject: "1" }, "Tok1", { scope: "documents" })
+    );
+    const g2 = await Effect.runPromise(
+      s.platform.grants.make({ login: "ada", provider: "github", subject: "1" }, "Tok2", {
+        scope: "document",
+        docId: doc1.id,
+      })
+    );
+    const g3 = await Effect.runPromise(
+      s.platform.grants.make({ login: "ada", provider: "github", subject: "1" }, "Tok3", { scope: "documents" })
+    );
 
     const keyDir = Object.assign(Object.create(Object.getPrototypeOf(s.dir)), s.dir, {
       personKeys: {

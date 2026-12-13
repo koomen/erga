@@ -232,9 +232,9 @@ const realDocOpsTarget: OracleTarget<DocOpsCase> = {
           return;
         }
         case "whoami_limit_and_shape": {
-          await s.platform.grants.make({ login: "ada", provider: "github", subject: "1" }, "T1", { scope: "documents" });
-          await s.platform.grants.make({ login: "ada", provider: "github", subject: "1" }, "T2", { scope: "documents" });
-          await s.platform.grants.make({ login: "ada", provider: "github", subject: "1" }, "T3", { scope: "documents" });
+          await Effect.runPromise(s.platform.grants.make({ login: "ada", provider: "github", subject: "1" }, "T1", { scope: "documents" }));
+          await Effect.runPromise(s.platform.grants.make({ login: "ada", provider: "github", subject: "1" }, "T2", { scope: "documents" }));
+          await Effect.runPromise(s.platform.grants.make({ login: "ada", provider: "github", subject: "1" }, "T3", { scope: "documents" }));
           const r0 = (await runOperation(op("whoami"), { limit: 0 }, ada)) as { tokens: unknown[]; login: string; adminPower: boolean };
           const r1 = (await runOperation(op("whoami"), { limit: 1 }, ada)) as { tokens: unknown[]; moreTokens: number };
           observe("res", {

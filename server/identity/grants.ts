@@ -19,6 +19,7 @@
 // signed in in a browser makes one: on the approval page of MCP's sign-in (authorize.ts), or as a token to paste
 // (tokens-page.ts). An agent never can, whatever its scope.
 
+import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { changeLogEntry } from "../../shared/attribution.ts";
 import { randomString } from "../../shared/bytes.ts";
@@ -131,52 +132,60 @@ export class Grants {
   }
 
   /**
-   * Checks what someone asks a grant to be (throws ScopeError, saying why): a scope there is, admin only for an admin,
+   * Checks what someone asks a grant to be (fails with ScopeError, saying why): a scope there is, admin only for an admin,
    * a document they may open, and an end in the future. Returns it tidied: its end is maxDays() from now at most.
    */
-  async check(who: { login: string }, ask: Ask, now = Date.now()): Promise<Required<Ask> & { expires: number }> {
-    if (!SCOPES.includes(ask.scope)) throw new ScopeError({ message: `"${ask.scope}" isn't a scope: document, documents or admin.` });
-    const most = now + (await this.maxDays()) * 86_400_000;
-    const expires = ask.expires == null ? most : Math.min(Number(ask.expires), most);
-    if (!(expires > now)) throw new ScopeError({ message: "The expiry must be in the future." });
-    if (ask.scope == "admin" && !(await this.dir.users.isAdmin(who.login)))
-      throw new ScopeError({ message: "Only an admin can make an admin token." });
-    if (ask.scope != "document") return { scope: ask.scope, docId: null, expires };
-    const doc = ask.docId ? await this.dir.find(ask.docId) : null;
-    if (!doc || !(await this.dir.access({ login: who.login.toLowerCase() }, doc)))
-      throw new ScopeError({ message: "A document token needs a document you may open." });
-    return { scope: "document", docId: doc.id, expires };
+  check(who: { login: string }, ask: Ask, now = Date.now()): Effect.Effect<Required<Ask> & { expires: number }, ScopeError> {
+    return Effect.gen({ self: this }, function* () {
+      if (!SCOPES.includes(ask.scope))
+        return yield* new ScopeError({ message: `"${ask.scope}" isn't a scope: document, documents or admin.` });
+      const most = now + (yield* Effect.promise(() => this.maxDays())) * 86_400_000;
+      const expires = ask.expires == null ? most : Math.min(Number(ask.expires), most);
+      if (!(expires > now)) return yield* new ScopeError({ message: "The expiry must be in the future." });
+      if (ask.scope == "admin" && !(yield* Effect.promise(() => this.dir.users.isAdmin(who.login))))
+        return yield* new ScopeError({ message: "Only an admin can make an admin token." });
+      if (ask.scope != "document") return { scope: ask.scope, docId: null, expires };
+      const id = ask.docId;
+      const doc = id ? yield* Effect.promise(() => this.dir.find(id)) : null;
+      if (!doc || !(yield* Effect.promise(() => this.dir.access({ login: who.login.toLowerCase() }, doc))))
+        return yield* new ScopeError({ message: "A document token needs a document you may open." });
+      return { scope: "document", docId: doc.id, expires };
+    });
   }
 
   /** A new grant of `who`'s, within `ask` (check). The gate makes its token: the server never holds one. */
-  async make(who: Maker, label: string | null | undefined, ask: Ask): Promise<Grant> {
-    if (who.via) throw new ScopeError({ message: NOT_FOR_AGENTS });
-    const now = Date.now();
-    const { scope, docId, expires } = await this.check(who, ask, now);
-    const grant: Grant = {
-      id: randomString(16, ALPHABET),
-      login: who.login.toLowerCase(),
-      label: clip(label),
-      scope,
-      docId,
-      expires,
-      created: now,
-      lastUsed: null,
-    };
-    await this.sql.run(
-      "INSERT INTO agent_grants (id, login, provider, subject, label, scope, doc_id, expires, created) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-      grant.id,
-      grant.login,
-      who.provider,
-      who.subject,
-      grant.label,
-      scope,
-      docId,
-      expires,
-      now
-    );
-    await this.changed(grant.login, grant.id);
-    return grant;
+  make(who: Maker, label: string | null | undefined, ask: Ask): Effect.Effect<Grant, ScopeError> {
+    return Effect.gen({ self: this }, function* () {
+      if (who.via) return yield* new ScopeError({ message: NOT_FOR_AGENTS });
+      const now = Date.now();
+      const { scope, docId, expires } = yield* this.check(who, ask, now);
+      const grant: Grant = {
+        id: randomString(16, ALPHABET),
+        login: who.login.toLowerCase(),
+        label: clip(label),
+        scope,
+        docId,
+        expires,
+        created: now,
+        lastUsed: null,
+      };
+      yield* Effect.promise(() =>
+        this.sql.run(
+          "INSERT INTO agent_grants (id, login, provider, subject, label, scope, doc_id, expires, created) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+          grant.id,
+          grant.login,
+          who.provider,
+          who.subject,
+          grant.label,
+          scope,
+          docId,
+          expires,
+          now
+        )
+      );
+      yield* Effect.promise(() => this.changed(grant.login, grant.id));
+      return grant;
+    });
   }
 
   /** Their open Settings shows this grant as it is now, or without it (server/news/). */
@@ -302,25 +311,32 @@ export class Grants {
    * Changes a live grant's scope between `documents` and `admin`. Only the grant's person in their browser (`makerOf`,
    * never an agent) may change it, and `admin` requires admin power.
    */
-  async setScope(who: Maker, id: string, scope: "documents" | "admin", now = Date.now()): Promise<Grant | null> {
-    if (who.via) throw new ScopeError({ message: NOT_FOR_AGENTS });
-    if (scope != "documents" && scope != "admin") throw new ScopeError({ message: `"${scope}" isn't a scope: documents or admin.` });
-    if (scope == "admin" && !(await this.dir.users.isAdmin(who.login)))
-      throw new ScopeError({ message: "Only an admin can give an agent admin power." });
-    const login = who.login.toLowerCase();
-    const [row] = await this.sql.all<Row>(`SELECT * FROM agent_grants WHERE id = ?1 AND login = ?3 AND ${LIVE}`, id, now, login);
-    if (!row) return null;
-    if (row.scope == "document") throw new ScopeError({ message: "A one-document token can't be widened." });
-    if (row.scope == scope) return fromRow(row);
-    await this.sql.batch([
-      ["UPDATE agent_grants SET scope = ?2 WHERE id = ?1", id, scope],
-      changeLogEntry(now, login, null, [
-        { key: "token", from: row.scope, to: scope, token: { id, label: row.label, event: "scope", of: login } },
-      ]),
-    ]);
-    await this.changed(login, id);
-    await this.dir.users.pagesChanged([]);
-    return fromRow({ ...row, scope });
+  setScope(who: Maker, id: string, scope: "documents" | "admin", now = Date.now()): Effect.Effect<Grant | null, ScopeError> {
+    return Effect.gen({ self: this }, function* () {
+      if (who.via) return yield* new ScopeError({ message: NOT_FOR_AGENTS });
+      if (scope != "documents" && scope != "admin")
+        return yield* new ScopeError({ message: `"${scope}" isn't a scope: documents or admin.` });
+      if (scope == "admin" && !(yield* Effect.promise(() => this.dir.users.isAdmin(who.login))))
+        return yield* new ScopeError({ message: "Only an admin can give an agent admin power." });
+      const login = who.login.toLowerCase();
+      const [row] = yield* Effect.promise(() =>
+        this.sql.all<Row>(`SELECT * FROM agent_grants WHERE id = ?1 AND login = ?3 AND ${LIVE}`, id, now, login)
+      );
+      if (!row) return null;
+      if (row.scope == "document") return yield* new ScopeError({ message: "A one-document token can't be widened." });
+      if (row.scope == scope) return fromRow(row);
+      yield* Effect.promise(() =>
+        this.sql.batch([
+          ["UPDATE agent_grants SET scope = ?2 WHERE id = ?1", id, scope],
+          changeLogEntry(now, login, null, [
+            { key: "token", from: row.scope, to: scope, token: { id, label: row.label, event: "scope", of: login } },
+          ]),
+        ])
+      );
+      yield* Effect.promise(() => this.changed(login, id));
+      yield* Effect.promise(() => this.dir.users.pagesChanged([]));
+      return fromRow({ ...row, scope });
+    });
   }
 
   /**

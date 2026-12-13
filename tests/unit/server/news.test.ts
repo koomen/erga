@@ -106,7 +106,7 @@ test("each change on the admin pages sends its row's key to the admins, with the
 test("a token's key goes to its person's open /settings as its grant is made or revoked", async () => {
   const { dir, sql, take } = directory();
   const grants = new Grants(sql, dir);
-  const grant = await grants.make({ ...ada, provider: "github", subject: "1001" }, "Laptop", { scope: "documents" });
+  const grant = await Effect.runPromise(grants.make({ ...ada, provider: "github", subject: "1001" }, "Laptop", { scope: "documents" }));
   expect(take()).toEqual([`token:${grant.id}>ada`]);
   await grants.revoke("ada", grant.id);
   expect(take().slice(0, 1)).toEqual([`token:${grant.id}>ada`]);

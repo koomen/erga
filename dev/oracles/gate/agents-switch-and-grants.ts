@@ -654,9 +654,11 @@ defineOracle<GrantCap, GrantCap, GrantCapObs>({
         const ada = await h.seedUser("ada", { role: "admin" });
         await Effect.runPromise(h.dir.config.set(root, "sign_in_days", plan.signInDays));
         const beforeMs = Date.now();
-        const dbGrant = await h.grants.make({ login: "ada", provider: ada.provider, subject: ada.sub }, "Capped Grant", {
-          scope: "documents",
-        });
+        const dbGrant = await Effect.runPromise(
+          h.grants.make({ login: "ada", provider: ada.provider, subject: ada.sub }, "Capped Grant", {
+            scope: "documents",
+          })
+        );
         const maxAllowedMs = beforeMs + plan.signInDays * 86_400_000 + 5_000;
 
         observe("obs", {

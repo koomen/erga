@@ -24,17 +24,21 @@ test("grants cap at sign_in_days, /oauth/authorize supports single-document scop
 
   // 1. Grant cap at sign_in_days (5 days) for DB grants, /oauth/authorize page, and /tokens/new.
   const now = Date.now();
-  const cappedDefault = await s.platform.grants.make(ada, "Capped default", { scope: "documents" });
+  const cappedDefault = await Effect.runPromise(s.platform.grants.make(ada, "Capped default", { scope: "documents" }));
   expect(cappedDefault.expires).toBeLessThanOrEqual(now + 5 * 86_400_000 + 5_000);
-  const cappedOver = await s.platform.grants.make(ada, "Capped over", {
-    scope: "documents",
-    expires: now + 20 * 86_400_000,
-  });
+  const cappedOver = await Effect.runPromise(
+    s.platform.grants.make(ada, "Capped over", {
+      scope: "documents",
+      expires: now + 20 * 86_400_000,
+    })
+  );
   expect(cappedOver.expires).toBeLessThanOrEqual(now + 5 * 86_400_000 + 5_000);
-  const shortKept = await s.platform.grants.make(ada, "Short kept", {
-    scope: "documents",
-    expires: now + 2 * 86_400_000,
-  });
+  const shortKept = await Effect.runPromise(
+    s.platform.grants.make(ada, "Short kept", {
+      scope: "documents",
+      expires: now + 2 * 86_400_000,
+    })
+  );
   expect(shortKept.expires).toBeLessThan(now + 3 * 86_400_000);
 
   // 2. Single-document scope through /oauth/authorize (never widens to documents or admin).
@@ -103,7 +107,7 @@ test("grants cap at sign_in_days, /oauth/authorize supports single-document scop
   expect(badDoc.status).toBe(403);
 
   // 3. grant_id recorded beside `via` in server_config_versions, /admin/changes, and document version history.
-  const adminGrant = await s.platform.grants.make(ada, "Ops Bot · ci", { scope: "admin" });
+  const adminGrant = await Effect.runPromise(s.platform.grants.make(ada, "Ops Bot · ci", { scope: "admin" }));
   const adminAgent = { login: "ada", admin: true, via: VIA.token(adminGrant.label), grant: adminGrant.id };
   await Effect.runPromise(s.dir.config.set(adminAgent, "max_file_mb", 42));
   const hist = await Effect.runPromise(s.dir.config.history(root, { limit: 5 }));
@@ -184,7 +188,9 @@ test("lowering sign_in_days on one isolate immediately caps new grants and gateC
   // Lower sign_in_days to 2 on Isolate A; Isolate B must see 2 immediately (0 ms wait).
   await Effect.runPromise(isoA.config.set(root, "sign_in_days", 2));
   const now = Date.now();
-  const grant = await grantsB.make(ada, "Capped across isolates", { scope: "documents", expires: now + 29 * 86_400_000 });
+  const grant = await Effect.runPromise(
+    grantsB.make(ada, "Capped across isolates", { scope: "documents", expires: now + 29 * 86_400_000 })
+  );
   expect(grant.expires).toBeLessThanOrEqual(now + 2 * 86_400_000 + 5_000);
   expect(grant.expires).toBeGreaterThanOrEqual(now + 2 * 86_400_000 - 5_000);
   const cfgAfter = await gateConfig(platformB, new URL("https://erga.example.com/tokens/new"));
