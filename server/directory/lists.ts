@@ -164,6 +164,15 @@ export class Lists {
     return rows.length > 0;
   }
 
+  /** `login`'s own templates, the first made first. Whether they may still open each is the caller's to check. */
+  async templates(login: string): Promise<DocRow[]> {
+    const rows = await this.sql.all<Row>(
+      "SELECT d.* FROM person_templates t JOIN documents d ON d.id = t.doc_id WHERE t.login = ?1 ORDER BY t.added, t.rowid",
+      login.toLowerCase()
+    );
+    return rows.map(fromRow);
+  }
+
   /** Makes the document one of `login`'s own templates, or stops. Whether they may open it is the caller's to check. */
   async template(id: string, login: string, on: boolean): Promise<void> {
     const who = login.toLowerCase();

@@ -34,7 +34,7 @@ export const KINDS: readonly ToolKind[] = [
   },
   {
     name: "documents",
-    description: "Lists, makes, renames, shares, publishes, archives and deletes documents.",
+    description: "Lists, makes, renames, shares, publishes, archives and deletes documents; makes them templates.",
     ops: [
       "list_documents",
       "create_document",

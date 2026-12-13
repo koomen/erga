@@ -86,7 +86,7 @@ journey("a reader opens a document with several pages", () => {
     expect(view.parts.left).toMatchObject({ l: 6, t: 8, b: 50 });
     expect(view.parts.right).toMatchObject({ r: 1192, t: 8, b: 50 });
     // No +, no New menu; Clone is for someone with no pencil.
-    expect(await page.locator(".erga-new-btn, #erga-new-menu, .erga-clone-button").count()).toBe(0);
+    expect(await page.locator(".erga-new-btn, #erga-new-dialog, .erga-clone-button").count()).toBe(0);
     owner = view.parts;
   });
 

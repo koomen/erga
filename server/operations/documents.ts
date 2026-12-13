@@ -176,25 +176,41 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
         return { documents, moreDocuments: total - documents.length };
       }
       const q = query.trim().toLowerCase();
+      const named = (d: Pick<DocRow, "id" | "title" | "owner" | "slug">) => ({
+        id: d.id,
+        title: d.title,
+        address: addressOf(d),
+        ...(caller.origin ? { url: caller.origin + addressOf(d) } : {}),
+        owner: d.owner,
+      });
       const listed = (
-        await platformOf(caller).docs.list(who.login.toLowerCase(), {
-          view: args.scratch === true ? "scratch" : args.archived === true ? "archived" : "documents",
-        })
-      )
-        .map((d) => ({
-          id: d.id,
-          title: d.title,
-          address: addressOf(d),
-          ...(caller.origin ? { url: caller.origin + addressOf(d) } : {}),
-          owner: d.owner,
-          role: d.role,
-          modified: iso(d.modified),
-          ...(d.expires != null ? { expires: iso(d.expires) } : {}),
-          ...(d.path != null ? { onDisk: d.path } : {}),
-          ...(d.id == caller.here ? { here: true } : {}),
-        }))
-        .filter((d) => !q || `${d.title} ${d.address} ${d.id}`.toLowerCase().includes(q));
-      // Newest first, `limit` of them; `moreDocuments`: how many come after these.
+        args.templates === true
+          ? // Their own templates that they may open now, each with its page's description as it is: a template is live.
+            (
+              await Promise.all(
+                (
+                  await dir.lists.templates(who.login)
+                ).map(async (d) => {
+                  if (!(await dir.may(who, "open", d))) return [];
+                  const description = (await platformOf(caller).docs.view(d.id, who, { page: "" }))?.head?.description;
+                  return [{ ...named(d), ...(description ? { description } : {}) }];
+                })
+              )
+            ).flat()
+          : (
+              await platformOf(caller).docs.list(who.login.toLowerCase(), {
+                view: args.scratch === true ? "scratch" : args.archived === true ? "archived" : "documents",
+              })
+            ).map((d) => ({
+              ...named(d),
+              role: d.role,
+              modified: iso(d.modified),
+              ...(d.expires != null ? { expires: iso(d.expires) } : {}),
+              ...(d.path != null ? { onDisk: d.path } : {}),
+              ...(d.id == caller.here ? { here: true } : {}),
+            }))
+      ).filter((d) => !q || `${d.title} ${d.address} ${d.id}`.toLowerCase().includes(q));
+      // Newest first (templates: the first made first), `limit` of them; `moreDocuments`: how many come after these.
       return { documents: listed.slice(0, limit), moreDocuments: Math.max(listed.length - limit, 0) };
     },
   },

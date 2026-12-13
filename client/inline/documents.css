@@ -140,8 +140,18 @@
   /* The server's offer under a refusal (an admin's "Add … to this server and share": share-list.ts), on a line of its own. */
   #share-hint .offer { display: block; margin-top: 4px; padding: 0; border: 0; background: none; color: var(--link); font: inherit; font-weight: 500; cursor: pointer; }
   #share-hint .offer:hover { text-decoration: underline; text-underline-offset: 2px; }
-  /* The New menu (server/pages/templates.ts) follows the system, as this page does (:root: over its own style, which comes after this). */
-  @media (prefers-color-scheme: dark) { :root .erga-new-menu { --nm-bg: #1f1f23; --nm-fg: #ececf1; --nm-soft: #8f8f99; --nm-ring: #2f2f35; --nm-hover: rgba(161, 161, 169, .16); } }
+  /* New's dialog (server/pages/templates.ts, newDocDialog): the standard templates two in a row; then, under a line, the
+     person's own, in the same rows. One in a row on a phone. */
+  #erga-new-dialog { width: min(620px, calc(100vw - 32px)); max-height: calc(100vh - 48px); overflow: auto; }
+  .erga-new-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 8px; margin: 0 -10px; }
+  .erga-new-grid a { display: grid; align-content: start; gap: 1px; min-width: 0; padding: 7px 10px; border-radius: 7px; color: var(--fg-strong); text-decoration: none; }
+  .erga-new-grid a b { font-weight: 600; font-size: 14px; overflow-wrap: anywhere; }
+  .erga-new-grid a span { color: var(--soft); font-size: 12.5px; line-height: 1.35; overflow-wrap: anywhere; }
+  .erga-new-grid a:hover, .erga-new-grid a:focus-visible { background: color-mix(in srgb, var(--chrome) 14%, transparent); outline: none; }
+  .erga-new-own hr { margin: 10px 0; border: 0; border-top: 1px solid var(--rule); }
+  .erga-new-own .hint { margin: 8px 0 0; }
+  @media (max-width: 560px) { .erga-new-grid { grid-template-columns: 1fr; } }
+  @media (pointer: coarse) { .erga-new-grid a { padding: 10px 12px; } }
   /* The heading, and the small links to the other lists after it (/documents/archived, /documents/scratch; or back to /documents). */
   .heading { display: flex; align-items: baseline; gap: 12px; }
   .other-list { font-size: 13px; font-weight: 500; color: var(--soft); text-decoration: none; transition: color 120ms ease; }

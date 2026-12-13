@@ -1,5 +1,5 @@
-// New documents from the templates: the picker on the documents page, in the viewer and on the homepage makes each
-// one. A deck of slides steps by its buttons, the arrow keys and its list, viewing and editing; it goes full screen
+// New documents from the templates: New's dialog on the documents page makes each one, and a copy of a document the
+// person made a template. A deck of slides steps by its buttons, the arrow keys and its list, viewing and editing; it goes full screen
 // and comes back at the same step. A presentation keeps working served as it is,
 // with no viewer. (The canvas template: canvas.e2e.ts. A Typst paper: typst.e2e.ts.)
 import { readFileSync } from "node:fs";
@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { F, openEditor, type Editor } from "../helpers/editor";
 import { ROOT } from "../helpers/env";
 import { expect, journey, servers, settle, test, type Page } from "../helpers/fixtures";
+import { hold } from "../helpers/hold";
 import { pointerOnPage, pressOn } from "../helpers/press";
 import { idOf, runTool } from "../helpers/tools";
 import {
@@ -40,14 +41,24 @@ journey("a new document from the picker", () => {
   // The picker's root: the page's own document, or the homepage's controls' shadow root when it is served directly.
   const ROOT_OF = `(document.querySelector("erga-controls")?.shadowRoot ?? document)`;
   const ROWS = ["Document", "Slides", "Canvas Slides", "Canvas", "Design Board", "Site", "Spreadsheet", "Typst"];
+  /**
+   * New's dialog: whether it is open over the page, the standard templates, the person's own under the line (each its
+   * name and its line), whether the line shows, how many are in a row, and whether any has an icon.
+   */
   const picker = () =>
-    page.evaluate(`(() => {
-      const r = ${ROOT_OF}, menu = r.querySelector(".erga-new-menu");
-      return { open: !!menu && !menu.hidden,
-        expanded: r.querySelector('.erga-new-btn[aria-expanded="true"]')?.getAttribute("aria-label") ?? null,
-        rows: [...(menu?.querySelectorAll("a") ?? [])].filter((a) => a.getClientRects().length).map((a) => a.querySelector("b").textContent.trim()),
-        icons: [...(menu?.querySelectorAll("a") ?? [])].some((a) => a.querySelector("svg")) };
-    })()`) as Promise<{ open: boolean; rows: string[]; expanded: string | null; icons: boolean }>;
+    page.evaluate(() => {
+      const dialog = document.querySelector("#erga-new-dialog");
+      const shown = (selector: string) => [...(dialog?.querySelectorAll(selector) ?? [])].filter((e) => e.getClientRects().length);
+      const all = shown("a");
+      return {
+        open: !!dialog?.matches(":modal"),
+        standard: shown("#erga-new-dialog > .erga-new-grid a b").map((b) => b.textContent!.trim()),
+        own: shown(".erga-new-own a").map((a) => [...a.children].map((c) => c.textContent!.trim())),
+        line: shown(".erga-new-own hr").length == 1,
+        inRow: all.filter((a) => a.getBoundingClientRect().top == all[0].getBoundingClientRect().top).length,
+        icons: all.some((a) => !!a.querySelector("svg")),
+      };
+    });
   /**
    * Presses the first element that matches `selector` (in the picker's root). Was a failure on GitHub's machine, 2 runs
    * of 3: signed out, the tab ended on /documents, signed in again, and the picker never opened. A click at a place
@@ -71,7 +82,7 @@ journey("a new document from the picker", () => {
       )
       .toBe(true);
     const t = (await page.evaluate(`(() => {
-      const els = [...${ROOT_OF}.querySelectorAll(".erga-new-menu a b")];
+      const els = [...document.querySelectorAll("#erga-new-dialog a b")];
       const font = (e) => { const c = getComputedStyle(e); return c.fontFamily + " " + c.fontSize + " " + c.fontWeight + " " + c.fontStyle; };
       return { fonts: [...new Set(els.map(font))], family: els.length ? getComputedStyle(els[0]).fontFamily : "" };
     })()`)) as { fonts: string[]; family: string };
@@ -79,13 +90,6 @@ journey("a new document from the picker", () => {
     expect(t.family).toMatch(/^"?Erga Inter"?,/);
     expect(t.fonts[0]).toMatch(/ 14px 600 normal$/);
   }
-  /** The menu is under its button, in the window. */
-  const placed = (button: string) =>
-    page.evaluate((button) => {
-      const menu = document.querySelector(".erga-new-menu")!.getBoundingClientRect(),
-        btn = document.querySelector(button)!.getBoundingClientRect();
-      return menu.top > btn.bottom && menu.right <= innerWidth;
-    }, button);
   /** The new document's page, as the server has it; and a template's page. */
   const fileOf = async (address: string) => (await fetch(`${s.root}/d/${await idOf(address)}/doc/index.html`)).text();
   const template = (name: string) => readFileSync(join(ROOT, "templates", name, "index.html"), "utf8");
@@ -96,24 +100,62 @@ journey("a new document from the picker", () => {
     return s.root + new URL(page.url()).pathname;
   };
 
-  test("the documents page's New opens the picker under it, without icons; Escape closes it; Project makes a project and opens it in the editor", async ({
+  test("Documents' New opens a dialog over the page: the templates two in a row, without icons; Escape or a click outside closes it, and the arrow keys move in it; a document made a template is under a line, with its description, one in a row on a phone; a click on it opens a copy in the editor", async ({
     tab,
   }) => {
     page = tab.page;
     page.on("request", (r) => {
       if (/fonts\.(googleapis|gstatic)\.com/.test(r.url())) askedGoogle.push(r.url());
     });
+    // The person has no template of their own: another journey's on this server are taken off.
+    for (const d of (await runTool(s.root, "list_documents", { templates: true, limit: 1000 })).result.documents)
+      await runTool(s.root, "template_document", { document: d.id, make_template: false });
     await openTab(tab, `${s.root}/documents`);
     await clickIn("header .erga-new-btn");
-    expect(await picker()).toEqual({ open: true, rows: ROWS, expanded: "New document", icons: false });
+    const standard = { open: true, standard: ROWS, inRow: 2, icons: false };
+    // With no template of their own: no line, and nothing under the standard ones.
+    await expect.poll(picker).toEqual({ ...standard, own: [], line: false });
     await sameTypeface();
-    expect(await placed("header .erga-new-btn")).toBe(true);
     await page.keyboard.press("Escape");
     await expect.poll(async () => (await picker()).open).toBe(false);
+    // The server refuses the question: the dialog says so under the line. A click outside the dialog closes it.
+    const asks = await hold(page, { url: /\/api\/tools\/list_documents/ });
     await clickIn("header .erga-new-btn");
+    await asks.answer(500, { ok: false, error: "The server is busy." });
+    await expect.poll(() => page.locator(".erga-new-own .hint").textContent()).toBe("Couldn't read your templates: The server is busy.");
+    await asks.end();
+    await page.mouse.click(5, 5);
+    await expect.poll(async () => (await picker()).open).toBe(false);
+    // A project that the person made a template (the box in Document settings: page-model.e2e.ts), with a description.
+    const mine = (
+      await runTool<{ id: string; address: string }>(s.root, "create_document", { template: "project", title: "Weekly update" })
+    ).result!;
+    await runTool(s.root, "set_head", { document: mine.id, description: "Wins, numbers and asks." });
+    await runTool(s.root, "template_document", { document: mine.id, make_template: true });
+    await clickIn("header .erga-new-btn");
+    await expect.poll(picker).toEqual({ ...standard, own: [["Weekly update", "Wins, numbers and asks."]], line: true });
+    // The arrow keys move in it: → to the next, ↓ to the one under it, ← and ↑ back.
+    const focused = () => page.evaluate(() => document.activeElement?.querySelector("b")?.textContent ?? null);
+    expect(await focused()).toBe(ROWS[0]);
+    for (const [key, at] of [
+      ["ArrowRight", 1],
+      ["ArrowDown", 3],
+      ["ArrowLeft", 2],
+      ["ArrowUp", 0],
+    ] as const) {
+      await page.keyboard.press(key);
+      expect(await focused()).toBe(ROWS[at]);
+    }
+    const size = page.viewportSize()!;
+    await page.setViewportSize({ width: 390, height: size.height });
+    await expect.poll(async () => (await picker()).inRow).toBe(1);
+    await page.setViewportSize(size);
     // (Not clickIn: the page leaves at once, before its settle.)
-    await page.click('.erga-new-menu a[data-template="project"]');
-    expect(await fileOf(await inNewEditor("/documents"))).toBe(template("project"));
+    await page.click(`#erga-new-dialog a[data-from="${mine.id}"]`);
+    // The copy is the template as it is now, its description too.
+    const copy = await fileOf(await inNewEditor("/documents"));
+    expect(copy).toBe(await fileOf(s.root + mine.address));
+    expect(copy).toContain("Wins, numbers and asks.");
   });
 
   // Pete: "get rid of the "new document" quick action button. i never use it."
@@ -149,12 +191,12 @@ journey("a new document from the picker", () => {
     await viewerBack(page);
     // A page without steps has no step controls.
     expect((await bar(page)).shown).toBe(false);
-    expect(await page.locator(".erga-view-buttons .erga-new-btn, #erga-new-menu").count()).toBe(0);
+    expect(await page.locator(".erga-view-buttons .erga-new-btn, #erga-new-dialog").count()).toBe(0);
     await openTab(tab, `${s.root}/documents`);
     await clickIn("header .erga-new-btn");
-    expect(await picker()).toEqual({ open: true, rows: ROWS, expanded: "New document", icons: false });
+    expect(await picker()).toMatchObject({ open: true, standard: ROWS });
     await sameTypeface();
-    await clickIn('.erga-new-menu a[data-template="page"]');
+    await clickIn('#erga-new-dialog a[data-template="page"]');
     const made = await inNewEditor("/documents");
     expect(await fileOf(made)).toBe(template("doc"));
     await editorReady(page);
@@ -347,7 +389,7 @@ journey("a new document from the picker", () => {
     await expect
       .poll(() => page.evaluate(`!!${ROOT_OF}.querySelector(".erga-view-buttons .erga-clone-button")`) as Promise<boolean>)
       .toBe(true);
-    expect((await page.evaluate(`!!${ROOT_OF}.querySelector(".erga-new-btn, #erga-new-menu")`)) as boolean).toBe(false);
+    expect((await page.evaluate(`!!${ROOT_OF}.querySelector(".erga-new-btn, #erga-new-dialog")`)) as boolean).toBe(false);
     const href = (await page.evaluate(`${ROOT_OF}.querySelector(".erga-clone-button").getAttribute("href")`)) as string;
     expect(href).toMatch(/^\/new\?from=/);
     const r = await fetch(s.root + href, { redirect: "manual", headers: { Cookie: out } });

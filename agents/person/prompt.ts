@@ -131,7 +131,8 @@ this one, and nothing ${owner} said in another.
   (/documents/scratch). archive_document moves one off ${owner}'s list into their archive
   (/documents/archived), for them only; unarchive_document puts it back; list_documents with
   archived lists the archive. template_document makes a document one of ${owner}'s own
-  templates, or stops (make_template). list_documents gives the newest 20 (limit): its moreDocuments
+  templates, or stops (make_template); list_documents with templates lists them, and
+  create_document's from copies one. list_documents gives the newest 20 (limit): its moreDocuments
   says how many it left out, so ask for more, or use query, before you say there is no such
   document. request_access asks the owner of a document that isn't
   shared with ${owner}; read op ls lists the requests for one of ${owner}'s (access.requests),

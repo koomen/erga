@@ -883,8 +883,8 @@ journey("pages on Documents and in the viewer; a document with one page, then mo
     const from = await page.evaluate(() => location.pathname);
     await page.goto(`${s.root}/documents`);
     await clickOn(page, "header .erga-new-btn");
-    await until(() => js(page, `!document.querySelector(".erga-new-menu").hidden`), 5000, "the New menu opens");
-    await clickOn(page, '.erga-new-menu a[data-template="project"]');
+    await until(() => js(page, `document.querySelector("#erga-new-dialog").open`), 5000, "New's dialog opens");
+    await clickOn(page, '#erga-new-dialog a[data-template="project"]');
     await until(
       () => page.evaluate((f) => location.pathname != f && location.search == "?edit", from),
       10_000,

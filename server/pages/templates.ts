@@ -1,11 +1,9 @@
-// What a new document can start from: the templates Documents' New offers
-// (the viewer's, a published site's, the editor's and the documents page's New), and /new?template=<id>
+// What a new document can start from: the templates Documents' New offers, and /new?template=<id>
 // makes. A template is a folder of the repo, templates/<name>/: its starting files (index.html and the text files
 // beside it, which the Worker reads as text), and template.json, which says what the picker shows ({id, name,
 // description, order}). The build lists them (client/build.ts, templates): a new template is a new folder, and no
 // code names it. templates/shared is no template: its files are the parts every Erga gives out at /erga/ (shared.ts).
 
-import { asset } from "./assets.ts";
 import { esc } from "../../shared/html.ts";
 import { inlineStyle } from "./inline.ts";
 import { TEMPLATES as BUILT } from "../../.build/inline-code.ts";
@@ -34,19 +32,19 @@ export const PLUS = `<svg viewBox="0 0 24 24" aria-hidden="true"><g transform="t
  * pill). It is the one way to a new document: the bars have no + (Pete never used it).
  */
 export const newDocButton = (cls: string, label = "") =>
-  `<button type="button" class="${cls} erga-new-btn" aria-label="New document"${label ? "" : ` data-tip="New document"`} aria-haspopup="menu" aria-expanded="false" aria-controls="erga-new-menu">${PLUS}${esc(label)}</button>`;
+  `<button type="button" class="${cls} erga-new-btn" aria-label="New document"${label ? "" : ` data-tip="New document"`} aria-haspopup="dialog" aria-controls="erga-new-dialog">${PLUS}${esc(label)}</button>`;
 
 /**
- * The picker, on Documents, under its New:
- * each template a link to /new?template=<id> (`href` adds what the page's
- * links keep, ?user=). /new asks someone signed out to sign in first, and
- * comes back to make it.
+ * New's dialog, on Documents: the standard templates, two in a row, each a link to /new?template=<id> (`href` adds
+ * what the page's links keep, ?user=). Under them the page puts the person's own templates (client/inline/new-doc.ts),
+ * each a link to /new?from=<its id>, after a line; with none, the part stays hidden. /new asks someone signed out to
+ * sign in first, and comes back to make it.
  */
-export function newDocMenu(href: (path: string) => string): string {
+export function newDocDialog(href: (path: string) => string): string {
   const item = (t: Template) =>
-    `<a role="menuitem" href="${esc(href(`/new?template=${encodeURIComponent(t.id)}`))}" data-template="${esc(t.id)}"><b>${esc(t.name)}</b><span>${esc(t.description)}</span></a>`;
-  return `<div class="erga-new-menu" id="erga-new-menu" role="menu" aria-label="New document" data-fonts="${esc(asset("inter.css"))}" hidden><p class="erga-new-title">New document</p>${TEMPLATES.map(item).join("")}</div>`;
+    `<a href="${esc(href(`/new?template=${encodeURIComponent(t.id)}`))}" data-template="${esc(t.id)}"><b>${esc(t.name)}</b><span>${esc(t.description)}</span></a>`;
+  return `<dialog id="erga-new-dialog" aria-labelledby="erga-new-title"><h2 id="erga-new-title">New document</h2><div class="erga-new-grid">${TEMPLATES.map(item).join("")}</div><div class="erga-new-own" hidden><hr><div class="erga-new-grid"></div><p class="hint error" role="alert"></p></div></dialog>`;
 }
 
-/** The menu's look (client/inline/new-doc.css). */
+/** New's button, and the card of a menu, which the viewer's zoom menu is (client/inline/new-doc.css). */
 export const NEW_DOC_STYLE = `<style>${inlineStyle("new-doc")}</style>`;

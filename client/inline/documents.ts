@@ -29,7 +29,7 @@ export default function docs(c: DocsConfig): void {
   times();
   // A face's picture that doesn't load goes, and the initial under it shows: in a row that comes later too.
   imgFallback(document);
-  // (New: the picker comes with the page's bars, server/pages/bars.ts.)
+  // (New: its dialog, client/inline/new-doc.ts.)
   // The chevrons, Share and the share card's buttons act as the press starts (client/common/fast-click.ts). Delete keeps its click.
   fastClick(document, "button.twist, button.share, button.who, #share .copy, #share .done, #who-has .copy, #who-has .done");
   /** A row's Delete: a question first, then the operation delete_document, as an agent's is; the row goes at once. */

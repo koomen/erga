@@ -1,11 +1,13 @@
 // Document settings, Advanced: "Make this a template" (template_document). The document becomes one of the person's
-// own templates: it changes nothing for anyone else, so anyone signed in who can open the document has the box.
+// own templates, which New's dialog shows them under the standard ones (client/inline/new-doc.ts): it changes nothing
+// for anyone else, so everyone with Document settings has the box.
 
 import { runTool } from "../common/tools";
 
 export const TEMPLATE_HTML = `        <div class="ds-adv-part" id="ds-template" aria-labelledby="ds-template-title">
           <h3 id="ds-template-title">Template</h3>
           <div class="ds-checks"><label class="ds-check"><input type="checkbox" id="ds-template-on" disabled>Make this a template</label></div>
+          <p class="ds-template-note">It shows when you press New, below the standard templates.</p>
           <p class="ds-error" id="ds-template-error" role="alert"></p>
         </div>
 `;

@@ -14,7 +14,7 @@
 //     (client/pages/page-head.ts: its title, description, icon and link picture, in its <head>).
 //   - Sharing, for anyone who may edit it: whether its editors may share it with others (editors_share). The owner's
 //     switch: for anyone else it is off, and a line says so. The Share card has it too (client/common/share-list.ts).
-//   - Advanced, closed until its row is clicked, for anyone signed in: Template (settings-template.ts: Make this a
+//   - Advanced, closed until its row is clicked: Template (settings-template.ts: Make this a
 //     template), and Viewer settings.
 //   - Viewer settings, for anyone who may edit it (their state from ls's access): the Document LLM API: whether its
 //     script may call a model as its viewer, which, and for whom: signed-in viewers or all of them (llm_api,
@@ -174,6 +174,8 @@ span.ds-page-icon { background: color-mix(in srgb, var(--chrome) 35%, transparen
 /* Viewer settings: the Document LLM API, for anyone who may edit it. */
 .ds-llm-note { margin: 0 0 0 23px; font-size: 12.5px; line-height: 1.45; color: var(--soft); }
 .ds-llm-note:empty { display: none; }
+/* Template: under the box, what making one does. */
+.ds .ds-template-note { margin: 4px 0 0 23px; font-size: 12.5px; line-height: 1.45; color: var(--soft); }
 /* Sharing: under the owner's switch, for anyone else, whose it is. */
 .ds .ds-owner-note { margin: -4px 0 0 23px; font-size: 12.5px; line-height: 1.45; color: var(--soft); }
 .ds-checks { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; margin-top: 10px; }
@@ -248,7 +250,7 @@ function mount(host: SettingsHost): Settings {
       </div>
       <p class="ds-error" id="ds-sharing-error" role="alert"></p>
     </section>
-    <section class="ds-adv" id="ds-adv" hidden>
+    <section class="ds-adv" id="ds-adv">
       <details id="ds-adv-more">
         <summary>Advanced</summary>
 ${TEMPLATE_HTML}        <div class="ds-adv-part ds-agent" id="ds-agent" hidden aria-labelledby="ds-agent-title">
@@ -457,15 +459,13 @@ ${PUBLISHING_HTML}    <section class="ds-history" aria-labelledby="ds-history-ti
     });
   });
 
-  /** Advanced: Template, for anyone signed in. It asks the server as its row opens, and as the popover opens with it open. */
-  const advSec = $("ds-adv"),
-    advMore = $<HTMLDetailsElement>("ds-adv-more");
+  /** Advanced: Template. It asks the server as its row opens, and as the popover opens with it open. */
+  const advMore = $<HTMLDetailsElement>("ds-adv-more");
   const template = templatePart(pop, host.docId);
   advMore.addEventListener("toggle", () => {
     if (advMore.open) template.load();
   });
   function renderAgent() {
-    advSec.hidden = !host.me();
     agentSec.hidden = sharingSec.hidden = !access;
     if (!access) return;
     // Sharing: the owner's switch. Anyone else sees how it is, and that it isn't theirs.

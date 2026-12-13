@@ -12,7 +12,7 @@ import { type Caller, OPERATIONS, OperationError } from "../../../server/operati
 import { VIA } from "../../../shared/attribution";
 import type { Platform } from "../../../server/platform";
 import { makeHome } from "../../../server/documents/index.ts";
-import { newDocMenu, templateById } from "../../../server/pages/templates.ts";
+import { newDocDialog, templateById } from "../../../server/pages/templates.ts";
 import { person, runTool as overHttp, server } from "../../helpers/app";
 import { memory } from "../../helpers/memory-sql";
 
@@ -370,7 +370,7 @@ test("the Site template makes a document with two pages that link to each other:
     return true;
   };
   expect(templateById("project")!.name).toBe("Site");
-  expect(newDocMenu((p) => p)).toContain('data-template="project"');
+  expect(newDocDialog((p) => p)).toContain('data-template="project"');
   expect(read("index.html")).toContain('href="about.html"');
   expect(read("about.html")).toContain('href="index.html"');
   const ada: Caller = { dir, who: { login: "ada" }, platform, origin: "https://erga.test" };

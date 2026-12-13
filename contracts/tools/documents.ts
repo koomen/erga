@@ -63,6 +63,8 @@ const ListedDocument = Schema.Struct({
   expires: Schema.optionalKey(Schema.NullOr(Schema.String)),
   onDisk: Schema.optionalKey(Schema.String),
   here: Schema.optionalKey(Schema.Literal(true)),
+  /** With templates: its page's description, if it has one. */
+  description: Schema.optionalKey(Schema.String),
 });
 
 export const DOCUMENT_TOOL_SPECS = {
@@ -102,13 +104,14 @@ export const DOCUMENT_TOOL_SPECS = {
     label: "List documents",
     activity: "listing the documents",
     wide: true,
-    ui: "Documents (/documents): the list; Archived (/documents/archived) and Scratch (/documents/scratch)",
+    ui: "Documents (/documents): the list; Archived (/documents/archived) and Scratch (/documents/scratch); New's dialog (your own templates)",
     description: "Your documents and those shared with you, newest first.",
     parameters: Schema.Struct({
       query: Schema.optionalKey(Schema.String),
       all: bool("Everyone's (admins)."),
       archived: bool("Only those you archived (archive_document); else none of them."),
       scratch: bool("Only the scratch ones that still exist (expires: when each goes); else none of them."),
+      templates: bool("Only your own templates (template_document), first made first: create_document's from copies one."),
       limit: Schema.optionalKey(Schema.Int),
     }),
     result: Schema.Struct({
