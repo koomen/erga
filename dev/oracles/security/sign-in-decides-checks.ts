@@ -41,7 +41,7 @@ export async function checkUsersDirectoryAdmitCore(failures: string[]): Promise<
     const dir = new Directory(h.sql, {
       admins: ["root"],
       providers: ["github", "google"],
-      lookup: async (_p, login) => (login === "octocat" ? { subject: "gh-octo", handle: "Octocat" } : null),
+      lookup: (_p, login) => Effect.succeed(login === "octocat" ? { subject: "gh-octo", handle: "Octocat" } : null),
       permissionsChanged: async (id, perms) => {
         permsSeen.push([id, perms.length]);
       },

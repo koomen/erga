@@ -131,7 +131,7 @@ test("Google is off until an admin turns it on: its sign-in says so in place and
   expect((await respond(chooseSignIn, new Request(`${ORIGIN}/auth/sign-in?next=/documents`), platform)).headers.get("location")).toBe(
     "/auth/github?next=%2Fdocuments"
   );
-  await authOps(platform, ORIGIN).setProvider({ login: "koomen", admin: true }, "google", true);
+  await Effect.runPromise(authOps(platform, ORIGIN).setProvider({ login: "koomen", admin: true }, "google", true));
   const choose = await (await respond(chooseSignIn, new Request(`${ORIGIN}/auth/sign-in?next=/documents`), platform)).text();
   expect(choose).toContain('href="/auth/github?next=%2Fdocuments"');
   expect(choose).toContain('href="/auth/google?next=%2Fdocuments"');
@@ -156,7 +156,7 @@ test("Google is off until an admin turns it on: its sign-in says so in place and
 test("the sign-in page says what the person will open, or that they canceled; the same page whoever may join", async () => {
   const { platform, directory } = server(),
     koomen = { login: "koomen", admin: true };
-  await authOps(platform, ORIGIN).setProvider(koomen, "google", true);
+  await Effect.runPromise(authOps(platform, ORIGIN).setProvider(koomen, "google", true));
   const pageOf = async (query: string) => (await respond(chooseSignIn, new Request(`${ORIGIN}/auth/sign-in?${query}`), platform)).text();
   const main = (html: string) => html.slice(html.indexOf("<main"), html.indexOf("</main>"));
   // From a document's address: the heading and the address, without its query; the buttons keep the whole way back.
@@ -184,7 +184,7 @@ test("the sign-in page says what the person will open, or that they canceled; th
   );
   expect(canceled).toContain('href="/auth/google?next=%2Fkoomen%2Ftrip"');
   // With one way in too: the page shows it, and does not send them straight back to the provider.
-  await authOps(platform, ORIGIN).setProvider(koomen, "google", false);
+  await Effect.runPromise(authOps(platform, ORIGIN).setProvider(koomen, "google", false));
   expect((await respond(chooseSignIn, new Request(`${ORIGIN}/auth/sign-in?next=%2Fdocuments`), platform)).headers.get("location")).toBe(
     "/auth/github?next=%2Fdocuments"
   );
@@ -198,32 +198,32 @@ test("the switch's rules: on only with a working client; off only with the other
   const { platform, directory } = server();
   const auth = authOps(platform, ORIGIN),
     koomen = { login: "koomen", admin: true };
-  await expect(auth.setProvider({ login: "bo" }, "google", true)).rejects.toThrow("Only an admin");
+  await expect(Effect.runPromise(auth.setProvider({ login: "bo" }, "google", true))).rejects.toThrow("Only an admin");
   // Google can't go on without a working client.
   appsOf(platform).google = { clientId: "", secret: "" };
-  await expect(auth.setProvider(koomen, "google", true)).rejects.toThrow("doesn't work on this server yet");
+  await expect(Effect.runPromise(auth.setProvider(koomen, "google", true))).rejects.toThrow("doesn't work on this server yet");
   appsOf(platform).google = APP;
-  await auth.setProvider(koomen, "google", true);
-  await expect(auth.setProvider(koomen, "google", false)).resolves.toEqual({ github: true, google: false });
-  await auth.setProvider(koomen, "google", true);
+  await Effect.runPromise(auth.setProvider(koomen, "google", true));
+  await expect(Effect.runPromise(auth.setProvider(koomen, "google", false))).resolves.toEqual({ github: true, google: false });
+  await Effect.runPromise(auth.setProvider(koomen, "google", true));
   // Google can't go off while GitHub's app doesn't work: nobody could sign in.
   appsOf(platform).github = { clientId: "", secret: "" };
-  await expect(auth.setProvider(koomen, "google", false)).rejects.toThrow("would stop sign-in");
+  await expect(Effect.runPromise(auth.setProvider(koomen, "google", false))).rejects.toThrow("would stop sign-in");
   appsOf(platform).github = GITHUB_APP;
   // koomen's account signs in with GitHub (no identity yet: by his login): turning GitHub off would lock him out.
-  await expect(auth.setProvider(koomen, "github", false)).rejects.toThrow("would lock you out");
+  await expect(Effect.runPromise(auth.setProvider(koomen, "github", false))).rejects.toThrow("would lock you out");
   // An admin whose account signs in with Google may.
   await directory.users.signedIn("koomen");
   await Effect.runPromise(
     directory.identities.link("koomen", { provider: "google", subject: "k-1", handle: "koomen@example.com", name: null, emails: [] })
   );
-  await expect(auth.setProvider(koomen, "github", false)).resolves.toEqual({ github: false, google: true });
-  await expect(auth.setProvider(koomen, "google", false)).rejects.toThrow("the only one on");
+  await expect(Effect.runPromise(auth.setProvider(koomen, "github", false))).resolves.toEqual({ github: false, google: true });
+  await expect(Effect.runPromise(auth.setProvider(koomen, "google", false))).rejects.toThrow("the only one on");
 });
 
 test("a sign-in from start to session, by the sub; someone unknown is refused; Google off lets only an admin through", async () => {
   const { platform, directory } = server();
-  await authOps(platform, ORIGIN).setProvider({ login: "koomen", admin: true }, "google", true);
+  await Effect.runPromise(authOps(platform, ORIGIN).setProvider({ login: "koomen", admin: true }, "google", true));
   // Nobody has this Google account yet, and the one group that signs in is not hers: the page says how she signed in
   // and what to do, and nothing of who may join (the group's domain stays private).
   await Effect.runPromise(directory.rules.set({ login: "koomen", admin: true }, { kind: "workspace", value: "secret-corp.example" }));
@@ -266,7 +266,7 @@ test("a sign-in from start to session, by the sub; someone unknown is refused; G
   expect((await signInWithGoogle(platform)).status).toBe(302);
   expect((await directory.identities.find("google", "1001"))?.handle).toBe("ada@new.example.com");
   // Google turned off: only an admin's test sign-in goes through (?app=test).
-  await authOps(platform, ORIGIN).setProvider({ login: "koomen", admin: true }, "google", false);
+  await Effect.runPromise(authOps(platform, ORIGIN).setProvider({ login: "koomen", admin: true }, "google", false));
   expect((await respond(startGoogleSignIn, new Request(`${ORIGIN}/auth/google`), platform)).status).toBe(403);
   const test = await signInWithGoogle(platform, "&app=test");
   expect(test.status).toBe(403);
@@ -275,7 +275,7 @@ test("a sign-in from start to session, by the sub; someone unknown is refused; G
 
 test("Cancel on the provider's page goes back to Sign in; any other refusal is one page, with the reason in the log only", async () => {
   const { platform } = server();
-  await authOps(platform, ORIGIN).setProvider({ login: "koomen", admin: true }, "google", true);
+  await Effect.runPromise(authOps(platform, ORIGIN).setProvider({ login: "koomen", admin: true }, "google", true));
   /** The provider's answer to a sign-in that started here: the callback with `query`, and the start's state. */
   const back = async (query: string) => {
     const start = await startAt(platform, "/auth/google?next=/koomen/trip");
@@ -362,14 +362,14 @@ test("usernames: email. Erga names the account from the address when only her Wo
 
 test("new values for the client wait for an admin's test sign-in with them, as GitHub's do", async () => {
   const { platform, own, directory } = server();
-  await authOps(platform, ORIGIN).setProvider({ login: "koomen", admin: true }, "google", true);
+  await Effect.runPromise(authOps(platform, ORIGIN).setProvider({ login: "koomen", admin: true }, "google", true));
   await directory.users.signedIn("koomen");
   await Effect.runPromise(
     directory.identities.link("koomen", { provider: "google", subject: "1001", handle: "k@example.com", name: null, emails: [] })
   );
   const apps = new AuthApps(own, "secrets-key");
   const NEW = { clientId: "123456789012-newnewnewnewnew.apps.googleusercontent.com", secret: "GOCSPX-newnewnewnewnewnew" };
-  await apps.keep("google", "pending", NEW, { login: "koomen" });
+  await Effect.runPromise(apps.keep("google", "pending", NEW, { login: "koomen" }));
   google = mockGoogle({ clientId: NEW.clientId, clientSecret: NEW.secret, redirects: [`${ORIGIN}/_edge/callback`], user: ADA });
   const tested = await signInWithGoogle(platform, "&app=pending");
   expect(tested.status).toBe(302);
@@ -380,10 +380,10 @@ test("new values for the client wait for an admin's test sign-in with them, as G
 
 test("a test sign-in by someone refused, or with no account yet, notes why beside the values that wait", async () => {
   const { platform, own, directory } = server();
-  await authOps(platform, ORIGIN).setProvider({ login: "koomen", admin: true }, "google", true);
+  await Effect.runPromise(authOps(platform, ORIGIN).setProvider({ login: "koomen", admin: true }, "google", true));
   const apps = new AuthApps(own, "secrets-key");
   const NEW = { clientId: "123456789012-newnewnewnewnew.apps.googleusercontent.com", secret: "GOCSPX-newnewnewnewnewnew" };
-  await apps.keep("google", "pending", NEW, { login: "koomen" });
+  await Effect.runPromise(apps.keep("google", "pending", NEW, { login: "koomen" }));
   google = mockGoogle({ clientId: NEW.clientId, clientSecret: NEW.secret, redirects: [`${ORIGIN}/_edge/callback`], user: ADA });
   // Ada may not sign in here (invite-only): the test has a result all the same.
   expect((await signInWithGoogle(platform, "&app=pending")).status).toBe(403);
@@ -403,7 +403,7 @@ test("a test sign-in by someone refused, or with no account yet, notes why besid
 
 test("a Google account's picture is Google's, kept at each sign-in; with none, no picture (never GitHub's)", async () => {
   const { platform, directory } = server();
-  await authOps(platform, ORIGIN).setProvider({ login: "koomen", admin: true }, "google", true);
+  await Effect.runPromise(authOps(platform, ORIGIN).setProvider({ login: "koomen", admin: true }, "google", true));
   await Effect.runPromise(
     directory.identities.createAccount(
       "ada",
@@ -429,7 +429,7 @@ test("values set on the page that the provider refuses give way to the deploy's,
   const { platform, own } = server();
   // Values kept as the page keeps them, for a client Google doesn't know (deleted since, say).
   const gone = { clientId: "999999999999-deletedclient0000.apps.googleusercontent.com", secret: "GOCSPX-deleted-deleted-del" };
-  await new AuthApps(own, "secrets-key").keep("google", "active", gone, { login: "koomen" });
+  await Effect.runPromise(new AuthApps(own, "secrets-key").keep("google", "active", gone, { login: "koomen" }));
   expect(await signInApp(platform, "active", "google")).toEqual(APP);
   // With no deploy values that work, the page's stand: nothing else to fall back to.
   const noDeploy = {

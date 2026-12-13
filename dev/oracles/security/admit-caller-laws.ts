@@ -1,7 +1,7 @@
 // Erga Security Oracle 2: Session Admission, View Request Isolation, Signed-Out Handling & Gate Caller Config.
 // Owns: server/identity/admit.ts, server/identity/caller.ts.
 
-import { Arbitrary, Schema } from "effect";
+import { Arbitrary, Effect, Schema } from "effect";
 import { HttpServerResponse } from "effect/http";
 import { type Identity, type Proven, withCaller } from "../../../gate/caller.ts";
 import { ASK, CALLBACK, HEALTH, SIGN_IN, SIGNED_OUT_AT } from "../../../gate/core.ts";
@@ -916,11 +916,8 @@ defineOracle<CallerPlan, CallerPlan, CallerObs>({
           delete: async (k: string) => void ownMap.delete(k),
         };
         if (plan.path.includes("x=pending")) {
-          await new AuthApps(own, "enc").keep(
-            "github",
-            "pending",
-            { clientId: "Ov23liPending0001", secret: "s".repeat(24) },
-            { login: "ada" }
+          await Effect.runPromise(
+            new AuthApps(own, "enc").keep("github", "pending", { clientId: "Ov23liPending0001", secret: "s".repeat(24) }, { login: "ada" })
           );
         }
 

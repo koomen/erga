@@ -156,7 +156,7 @@ test("a first sign-in: the gate signed them in, and the account is their address
   await Effect.runPromise(s.dir.config.set({ login: "tester", admin: true }, "usernames", "choose"));
   // One way to sign in here, the organization's: the server shows no providers and keeps no OAuth app.
   expect(await signInChoices(s.platform)).toEqual([{ id: "sso", label: "your organization's sign-in" }]);
-  expect(await authOps(s.platform, ORIGIN).status({ login: "tester", admin: true })).toEqual({ mode: "gate" });
+  expect(await Effect.runPromise(authOps(s.platform, ORIGIN).status({ login: "tester", admin: true }))).toEqual({ mode: "gate" });
   // No account yet: her documents ask her to sign in, and the sign-in is the gate's already: on to her documents.
   expect((await ask("/documents", ADA)).headers.get("location")).toBe("/auth/sign-in?next=%2Fdocuments");
   expect((await ask("/auth/sign-in?next=%2Fdocuments", ADA)).headers.get("location")).toBe("/auth/sso?next=%2Fdocuments");

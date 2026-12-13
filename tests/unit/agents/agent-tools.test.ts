@@ -87,7 +87,7 @@ test("users: add by provider account with a role, make admin, demote, take off t
   const dir = fresh({
     admins: ["root"],
     providers: ["github", "google"],
-    lookup: async (_provider, login) => (login.startsWith("no-such-") ? null : { subject: String(login.length), handle: login }),
+    lookup: (_provider, login) => Effect.succeed(login.startsWith("no-such-") ? null : { subject: String(login.length), handle: login }),
   });
   const root = { dir, who: { login: "root", admin: true } };
   // Before their first sign-in: their GitHub account (its id found) or Google email, and one role.

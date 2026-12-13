@@ -376,8 +376,8 @@ export async function checkAuthPage(p: AuthPageProbe): Promise<CheckResult> {
     );
     await Effect.runPromise(s.dir.rules.list({ login: "ada", admin: true }));
     await Effect.runPromise(s.dir.setSignIn({ login: "ada", admin: true }, "group"));
-    await authOps(s.platform, ROOT).setProvider({ login: "ada", admin: true }, "google", true);
-    await authOps(s.platform, ROOT).setProvider({ login: "ada", admin: true }, "github", false);
+    await Effect.runPromise(authOps(s.platform, ROOT).setProvider({ login: "ada", admin: true }, "google", true));
+    await Effect.runPromise(authOps(s.platform, ROOT).setProvider({ login: "ada", admin: true }, "github", false));
     // (With no group yet, email can't apply.)
     await Effect.runPromise(s.dir.rules.list({ login: "ada", admin: true }));
     const noGroup = (await authSettingsRows(s.platform, adminSession, ["setting:usernames"], ROOT))["setting:usernames"];

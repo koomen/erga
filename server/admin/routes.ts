@@ -62,7 +62,7 @@ type Answer = HttpServerResponse.HttpServerResponse;
 type Run = (a: Asked, f: AdminFields) => Promise<Answer> | Answer;
 
 /** The Sign-in page's facts, with live checks. */
-const authStatus = (a: Asked) => authOps(a.platform, a.url.origin).status(a.who);
+const authStatus = (a: Asked) => Effect.runPromise(authOps(a.platform, a.url.origin).status(a.who));
 
 /** Every /admin route: a page (GET), or a POST that sets a secret, which is set only here. */
 export const ROUTES: readonly RouteRow<Run>[] = [
@@ -165,7 +165,9 @@ export const ROUTES: readonly RouteRow<Run>[] = [
       const provider = providerOf(f.provider);
       if (f.do != "save" || !provider) return elsewhere();
       return plainJson({
-        result: await authOps(a.platform, a.url.origin).save(a.who, { clientId: f.clientId, secret: f.secret }, provider),
+        result: await Effect.runPromise(
+          authOps(a.platform, a.url.origin).save(a.who, { clientId: f.clientId, secret: f.secret }, provider)
+        ),
       });
     },
     action: "Set an OAuth provider's app: its client ID and secret (Sign-in)",

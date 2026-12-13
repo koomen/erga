@@ -128,7 +128,7 @@ export async function runAdminSignInPeopleAccessChecks(): Promise<void> {
 
     // sign_in gate mode
     const gateAuth = {
-      status: async () => ({ mode: "gate" as const }),
+      status: () => Effect.succeed({ mode: "gate" as const }),
     } as unknown as AuthOps;
     const gateRes = (await runOperation(signInOp, {}, { ...baseCaller, auth: gateAuth })) as { mode: string; note: string };
     assert(gateRes.mode === "gate" && gateRes.note.includes("gate"), "sign_in gate mode");
@@ -136,40 +136,44 @@ export async function runAdminSignInPeopleAccessChecks(): Promise<void> {
     // sign_in oauth mode (exercise page/deploy, dev true/false, pending with/without test, updatedVia present/absent)
     const calls = { provider: [] as unknown[], clear: [] as unknown[], discard: [] as unknown[] };
     const oauthAuth = {
-      status: async () => ({
-        mode: "oauth" as const,
-        providers: ["github"],
-        apps: {
-          github: makeAuthStatus("github", {
-            source: "page",
-            dev: true,
-            withPage: true,
-            withPageVia: true,
-            withPending: true,
-            withTest: true,
-          }),
-          google: makeAuthStatus("google", {
-            source: "deploy",
-            dev: false,
-            withPage: true,
-            withPageVia: false,
-            withPending: true,
-            withTest: false,
-          }),
-        },
-      }),
-      setProvider: async (_w: unknown, p: string, on: boolean) => {
-        calls.provider = [p, on];
-        return on ? ["github", p] : [];
-      },
-      discard: async (_w: unknown, p: string) => {
-        calls.discard = [p];
-        return { discarded: true };
-      },
-      clear: async (_w: unknown, force: boolean, p: string) => {
-        calls.clear = [force, p];
-        return { cleared: true, force };
-      },
+      status: () =>
+        Effect.succeed({
+          mode: "oauth" as const,
+          providers: ["github"],
+          apps: {
+            github: makeAuthStatus("github", {
+              source: "page",
+              dev: true,
+              withPage: true,
+              withPageVia: true,
+              withPending: true,
+              withTest: true,
+            }),
+            google: makeAuthStatus("google", {
+              source: "deploy",
+              dev: false,
+              withPage: true,
+              withPageVia: false,
+              withPending: true,
+              withTest: false,
+            }),
+          },
+        }),
+      setProvider: (_w: unknown, p: string, on: boolean) =>
+        Effect.sync(() => {
+          calls.provider = [p, on];
+          return on ? ["github", p] : [];
+        }),
+      discard: (_w: unknown, p: string) =>
+        Effect.sync(() => {
+          calls.discard = [p];
+          return { discarded: true };
+        }),
+      clear: (_w: unknown, force: boolean, p: string) =>
+        Effect.sync(() => {
+          calls.clear = [force, p];
+          return { cleared: true, force };
+        }),
     } as unknown as AuthOps;
     const oauthRes = (await runOperation(signInOp, {}, { ...baseCaller, auth: oauthAuth })) as {
       mode: string;
@@ -194,14 +198,15 @@ export async function runAdminSignInPeopleAccessChecks(): Promise<void> {
     // Also test null page & null pending
     const emptyOauthAuth = {
       ...oauthAuth,
-      status: async () => ({
-        mode: "oauth" as const,
-        providers: [],
-        apps: {
-          github: makeAuthStatus("github", { withPage: false, withPending: false }),
-          google: makeAuthStatus("google", { withPage: false, withPending: false }),
-        },
-      }),
+      status: () =>
+        Effect.succeed({
+          mode: "oauth" as const,
+          providers: [],
+          apps: {
+            github: makeAuthStatus("github", { withPage: false, withPending: false }),
+            google: makeAuthStatus("google", { withPage: false, withPending: false }),
+          },
+        }),
     } as unknown as AuthOps;
     const emptyRes = (await runOperation(signInOp, {}, { ...baseCaller, auth: emptyOauthAuth })) as {
       github: { setOnPage: unknown; waitingForTestSignIn: unknown };

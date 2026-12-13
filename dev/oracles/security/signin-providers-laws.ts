@@ -212,11 +212,13 @@ defineOracle<SignInProvPlan, SignInProvPlan, { ok: true }>({
         if (!githubOn) ownMap.set("auth:providers", { github: false, google: false });
         if (plan.signInCase === "chooseDocumentShowsPath") ownMap.set("auth:providers", { github: true, google: true });
         if (plan.signInCase === "exchangeGithubPendingFail") {
-          await new AuthApps(own, "enc-key").keep(
-            "github",
-            "pending",
-            { clientId: "Ov23liPending0001", secret: "s".repeat(24) },
-            { login: "ada" }
+          await Effect.runPromise(
+            new AuthApps(own, "enc-key").keep(
+              "github",
+              "pending",
+              { clientId: "Ov23liPending0001", secret: "s".repeat(24) },
+              { login: "ada" }
+            )
           );
         }
 
@@ -483,14 +485,14 @@ defineOracle<SignInProvPlan, SignInProvPlan, { ok: true }>({
             }
             case "lookupValid": {
               globalThis.fetch = fakeFetch(Response.json({ id: 42, login: "ada", type: "User" }));
-              const u = await PROVIDERS.github.lookup!("https://gh.test", ghApp, "ada");
+              const u = await Effect.runPromise(PROVIDERS.github.lookup!("https://gh.test", ghApp, "ada"));
               providerOk = providerOk && u?.subject === "42" && u?.handle === "ada";
               providerState = "lookup-ok";
               break;
             }
             case "lookup404": {
               globalThis.fetch = fakeFetch(new Response("", { status: 404 }));
-              const u = await PROVIDERS.github.lookup!("https://gh.test", ghApp, "nobody");
+              const u = await Effect.runPromise(PROVIDERS.github.lookup!("https://gh.test", ghApp, "nobody"));
               providerOk = providerOk && u === null;
               providerState = "lookup-404";
               break;
@@ -498,7 +500,7 @@ defineOracle<SignInProvPlan, SignInProvPlan, { ok: true }>({
             case "lookupOrgNotAllowed": {
               globalThis.fetch = fakeFetch(Response.json({ id: 99, login: "acme", type: "Organization" }));
               try {
-                await PROVIDERS.github.lookup!("https://gh.test", ghApp, "acme");
+                await Effect.runPromise(PROVIDERS.github.lookup!("https://gh.test", ghApp, "acme"));
                 providerOk = false;
               } catch (e) {
                 providerOk = providerOk && e instanceof NotAllowed;
@@ -511,7 +513,7 @@ defineOracle<SignInProvPlan, SignInProvPlan, { ok: true }>({
                 new Response("{}", { status: 403, headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": "1800000000" } })
               );
               try {
-                await PROVIDERS.github.lookup!("https://gh.test", ghApp, "ada");
+                await Effect.runPromise(PROVIDERS.github.lookup!("https://gh.test", ghApp, "ada"));
                 providerOk = false;
               } catch (e) {
                 providerOk = providerOk && e instanceof NotAllowed;

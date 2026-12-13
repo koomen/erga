@@ -48,11 +48,12 @@
 //
 // Each provider has its own app, and the same rules.
 
+import * as Effect from "effect/Effect";
 import * as Base64 from "effect/encoding/Base64";
 import * as Schema from "effect/Schema";
 import type { Act } from "../../shared/attribution.ts";
 import { sha256 } from "../../shared/bytes.ts";
-import { KeyBox, type SignInChange } from "../directory/index.ts";
+import { KeyBox, type NotAllowed, type SignInChange } from "../directory/index.ts";
 import { type AppCheck, type AppValues, CALLBACK_PATH, type Provider, PROVIDERS } from "./providers.ts";
 
 /** A value an admin pasted that can't be used; the message says why, for a person or an agent to act on. */
@@ -63,16 +64,20 @@ export class AuthError extends Schema.TaggedError<AuthError>()("AuthError", { me
 const SECRET = /^[\x21-\x7e]{16,200}$/;
 
 /** Checks and tidies the values as pasted. */
-export function checkValues(input: { clientId?: unknown; secret?: unknown }, provider: Provider): AppValues {
+export const checkValues = Effect.fnUntraced(function* (
+  input: { clientId?: unknown; secret?: unknown },
+  provider: Provider
+): Effect.fn.Return<AppValues, AuthError> {
   const clientId = String(input.clientId ?? "").trim(),
     secret = String(input.secret ?? "").trim();
-  if (!clientId) throw new AuthError({ message: "Paste the app's Client ID." });
-  if (!PROVIDERS[provider].clientId.test(clientId)) throw new AuthError({ message: `That isn't ${PROVIDERS[provider].clientIdShape}` });
-  if (!secret) throw new AuthError({ message: PROVIDERS[provider].noSecret });
+  if (!clientId) return yield* new AuthError({ message: "Paste the app's Client ID." });
+  if (!PROVIDERS[provider].clientId.test(clientId))
+    return yield* new AuthError({ message: `That isn't ${PROVIDERS[provider].clientIdShape}` });
+  if (!secret) return yield* new AuthError({ message: PROVIDERS[provider].noSecret });
   if (!SECRET.test(secret))
-    throw new AuthError({ message: "That isn't a client secret: it is one line of 16 to 200 characters, with no spaces." });
+    return yield* new AuthError({ message: "That isn't a client secret: it is one line of 16 to 200 characters, with no spaces." });
   return { clientId, secret };
-}
+});
 
 // ------------------------------------------------------------ the page's values, kept
 
@@ -164,25 +169,28 @@ export class AuthApps {
   }
 
   /** Keeps values, as the ones in use (active) or waiting for a test sign-in (pending). */
-  async keep(p: Provider, which: "active" | "pending", v: AppValues, by: Act): Promise<void> {
-    if (!this.box)
-      throw new AuthError({
-        message:
-          "This server has no SECRETS_KEY to encrypt the secret with, so it can't keep values from this page: set them in the deploy.",
-      });
-    const sealed = await this.box.seal(this.label(p, v.clientId), v.secret);
-    const r = await this.record(p);
-    r[which] = {
-      clientId: v.clientId,
-      ...sealed,
-      // A second save within the same millisecond must invalidate the old approval.
-      updated: Math.max(Date.now(), (r.pending?.updated ?? 0) + 1),
-      updatedBy: by.login.toLowerCase(),
-      updatedVia: by.via ?? null,
-    };
-    // Values in use make any that waited stale.
-    if (which == "active") delete r.pending;
-    await this.write(p, r);
+  keep(p: Provider, which: "active" | "pending", v: AppValues, by: Act): Effect.Effect<void, AuthError> {
+    return Effect.gen({ self: this }, function* () {
+      const box = this.box;
+      if (!box)
+        return yield* new AuthError({
+          message:
+            "This server has no SECRETS_KEY to encrypt the secret with, so it can't keep values from this page: set them in the deploy.",
+        });
+      const sealed = yield* Effect.promise(() => box.seal(this.label(p, v.clientId), v.secret));
+      const r = yield* Effect.promise(() => this.record(p));
+      r[which] = {
+        clientId: v.clientId,
+        ...sealed,
+        // A second save within the same millisecond must invalidate the old approval.
+        updated: Math.max(Date.now(), (r.pending?.updated ?? 0) + 1),
+        updatedBy: by.login.toLowerCase(),
+        updatedVia: by.via ?? null,
+      };
+      // Values in use make any that waited stale.
+      if (which == "active") delete r.pending;
+      yield* Effect.promise(() => this.write(p, r));
+    });
   }
 
   /** A successful test names the app. A skip must also match the pending secret's revision. */
@@ -233,35 +241,41 @@ export interface SaveResult {
 }
 
 /** Saves pasted values, with the lockout rules (the top of this file). */
-export async function saveApp(c: AppContext, input: { clientId?: unknown; secret?: unknown }, by: Act): Promise<SaveResult> {
-  const v = checkValues(input, c.provider);
+export const saveApp = Effect.fnUntraced(function* (
+  c: AppContext,
+  input: { clientId?: unknown; secret?: unknown },
+  by: Act
+): Effect.fn.Return<SaveResult, AuthError> {
+  const v = yield* checkValues(input, c.provider);
   const name = PROVIDERS[c.provider].label;
   if (!c.apps.canStore)
-    throw new AuthError({
+    return yield* new AuthError({
       message: "This server has no SECRETS_KEY to encrypt the secret with, so it can't keep values from this page: set them in the deploy.",
     });
-  const fresh = await c.check(v);
+  const fresh = yield* Effect.promise(() => c.check(v));
   if (fresh.state != "working")
-    throw new AuthError({ message: `${fresh.summary}${fresh.reasons.length ? ` ${fresh.reasons.join(" ")}` : ""} Nothing changed.` });
-  const now = await inUse(c);
-  const working = now.clientId ? (await c.check(now)).state == "working" : false;
+    return yield* new AuthError({
+      message: `${fresh.summary}${fresh.reasons.length ? ` ${fresh.reasons.join(" ")}` : ""} Nothing changed.`,
+    });
+  const now = yield* Effect.promise(() => inUse(c));
+  const working = now.clientId ? (yield* Effect.promise(() => c.check(now))).state == "working" : false;
   if (working && !(now.clientId == v.clientId && now.secret == v.secret)) {
-    await c.apps.keep(c.provider, "pending", v, by);
-    await c.log(by, { provider: c.provider, event: "pending", clientId: v.clientId });
+    yield* c.apps.keep(c.provider, "pending", v, by);
+    yield* Effect.promise(() => c.log(by, { provider: c.provider, event: "pending", clientId: v.clientId }));
     return {
       kept: "pending",
       message: `${name} accepts the new values. The current app stays in use. Choose Test sign-in to check the new app’s callback URL.`,
     };
   }
-  await c.apps.keep(c.provider, "active", v, by);
-  await c.log(by, { provider: c.provider, event: "set", clientId: v.clientId });
+  yield* c.apps.keep(c.provider, "active", v, by);
+  yield* Effect.promise(() => c.log(by, { provider: c.provider, event: "set", clientId: v.clientId }));
   return {
     kept: "active",
     message: working
       ? "These are the values in use already."
       : `${name} accepts the values, and sign-in uses them now. Sign in with them to check the callback URL.`,
   };
-}
+});
 
 /** Drops values that wait for a test sign-in. */
 export async function discardApp(c: AppContext, by: Act): Promise<{ discarded: boolean }> {
@@ -276,22 +290,26 @@ export async function discardApp(c: AppContext, by: Act): Promise<{ discarded: b
  * Clears the page's values: the server goes back to the deploy's. Refuses (unless `force`) when the page's values
  * work and the deploy's don't, which would stop sign-in for everyone.
  */
-export async function clearApp(c: AppContext, by: Act, force = false): Promise<{ cleared: boolean; message: string }> {
-  const { active, pending } = await c.apps.read(c.provider);
+export const clearApp = Effect.fnUntraced(function* (
+  c: AppContext,
+  by: Act,
+  force = false
+): Effect.fn.Return<{ cleared: boolean; message: string }, AuthError> {
+  const { active, pending } = yield* Effect.promise(() => c.apps.read(c.provider));
   if (!active && !pending) return { cleared: false, message: "This server has no values from the page: it uses the deploy's." };
   if (active && !force) {
-    const page = await c.apps.values(c.provider, "active");
-    const [mine, theirs] = await Promise.all([page ? c.check(page) : null, c.check(c.deploy)]);
+    const page = yield* Effect.promise(() => c.apps.values(c.provider, "active"));
+    const [mine, theirs] = yield* Effect.promise(() => Promise.all([page ? c.check(page) : null, c.check(c.deploy)]));
     if (mine?.state == "working" && theirs.state != "working") {
-      throw new AuthError({
+      return yield* new AuthError({
         message: `Clearing would stop sign-in for everyone, admins too: the page's values work, and the deploy's don't (${theirs.summary}). Fix the deploy's values first, or clear anyway (force).`,
       });
     }
   }
-  await c.apps.drop(c.provider, "both");
-  await c.log(by, { provider: c.provider, event: "cleared", clientId: null });
+  yield* Effect.promise(() => c.apps.drop(c.provider, "both"));
+  yield* Effect.promise(() => c.log(by, { provider: c.provider, event: "cleared", clientId: null }));
   return { cleared: true, message: "Cleared: sign-in uses the deploy's values." };
-}
+});
 
 // ------------------------------------------------------------ the status, as the page and the agent see it
 
@@ -378,13 +396,13 @@ export type SignInStatus = { mode: "oauth"; apps: Record<Provider, AuthStatus>; 
  */
 export interface AuthOps {
   /** `by`: who asks, with their admin power (Users.actsAsAdmin): each call checks it. */
-  status(by: By): Promise<SignInStatus>;
+  status(by: By): Effect.Effect<SignInStatus, NotAllowed>;
   /** Turns sign-in with a provider on or off, with the rules that keep someone able to sign in. */
-  setProvider(by: By, provider: Provider, on: boolean): Promise<ProvidersOn>;
-  save(by: By, input: { clientId?: unknown; secret?: unknown }, provider: Provider): Promise<SaveResult>;
-  skipTest(by: By, provider: Provider, version: number): Promise<{ message: string }>;
-  discard(by: By, provider: Provider): Promise<{ discarded: boolean }>;
-  clear(by: By, force: boolean, provider: Provider): Promise<{ cleared: boolean; message: string }>;
+  setProvider(by: By, provider: Provider, on: boolean): Effect.Effect<ProvidersOn, NotAllowed | AuthError>;
+  save(by: By, input: { clientId?: unknown; secret?: unknown }, provider: Provider): Effect.Effect<SaveResult, NotAllowed | AuthError>;
+  skipTest(by: By, provider: Provider, version: number): Effect.Effect<{ message: string }, NotAllowed | AuthError>;
+  discard(by: By, provider: Provider): Effect.Effect<{ discarded: boolean }, NotAllowed | AuthError>;
+  clear(by: By, force: boolean, provider: Provider): Effect.Effect<{ cleared: boolean; message: string }, NotAllowed | AuthError>;
 }
 
 /** Which providers people may sign in with on a server. */

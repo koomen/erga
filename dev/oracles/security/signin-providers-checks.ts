@@ -239,11 +239,13 @@ export async function checkSignInAndProvidersBoundaries(): Promise<void> {
         "startSignIn ?app=pending without pending app must return 404 'Nothing to test'"
       );
 
-      await new AuthApps(pOne.own, "enc-key").keep(
-        "github",
-        "pending",
-        { clientId: "Ov23liPending0002", secret: "p".repeat(24) },
-        { login: "ada" }
+      await Effect.runPromise(
+        new AuthApps(pOne.own, "enc-key").keep(
+          "github",
+          "pending",
+          { clientId: "Ov23liPending0002", secret: "p".repeat(24) },
+          { login: "ada" }
+        )
       );
       const rPendOk = await runRoute(startSignIn("github"), new Request(`${ORIGIN}/auth/github?app=pending&next=/docs`), pOne);
       check(
@@ -365,7 +367,9 @@ export async function checkSignInAndProvidersBoundaries(): Promise<void> {
         const sameIdOwn = new Map<string, unknown>([["auth:providers", { github: true, google: true }]]);
         const pSameId = makePlatform(dir, sameIdOwn);
         const sameApps = new AuthApps(pSameId.own, "enc-key");
-        await sameApps.keep("github", "pending", { clientId: "Ov23liTestApp0001", secret: "r".repeat(24) }, { login: "ada" });
+        await Effect.runPromise(
+          sameApps.keep("github", "pending", { clientId: "Ov23liTestApp0001", secret: "r".repeat(24) }, { login: "ada" })
+        );
         const rNormalSame = await runOn(
           exchange({ do: "exchange", idp: "github", code: "c", redirect: `${ORIGIN}/cb`, verifier: "v", next: "/docs", x: "" }),
           new Request(`${ORIGIN}/_edge/callback`),
@@ -846,20 +850,20 @@ export async function checkSignInAndProvidersBoundaries(): Promise<void> {
         lookupAuth = new Headers(init?.headers).get("authorization");
         return Response.json({ id: 42, login: "ada", type: "User" });
       }) as unknown as typeof fetch;
-      await PROVIDERS.github.lookup!("https://gh.test", ghApp, "ada");
+      await Effect.runPromise(PROVIDERS.github.lookup!("https://gh.test", ghApp, "ada"));
       check(
         lookupAuth === `Basic ${btoa(`${ghApp.clientId}:${ghApp.secret}`)}`,
         "lookup must send Basic auth when app has clientId and secret"
       );
-      await PROVIDERS.github.lookup!("https://gh.test", { clientId: ghApp.clientId, secret: "" }, "ada");
+      await Effect.runPromise(PROVIDERS.github.lookup!("https://gh.test", { clientId: ghApp.clientId, secret: "" }, "ada"));
       check(lookupAuth === null, "lookup must omit Basic auth when secret is empty");
-      await PROVIDERS.github.lookup!("https://gh.test", null, "ada");
+      await Effect.runPromise(PROVIDERS.github.lookup!("https://gh.test", null, "ada"));
       check(lookupAuth === null, "lookup must omit Basic auth when app is null");
 
       const lookupErr = async (fn: () => Promise<Response>): Promise<string> => {
         globalThis.fetch = fn as unknown as typeof fetch;
         try {
-          await PROVIDERS.github.lookup!("https://gh.test", ghApp, "ada");
+          await Effect.runPromise(PROVIDERS.github.lookup!("https://gh.test", ghApp, "ada"));
           return "";
         } catch (e) {
           check(e instanceof NotAllowed, "lookup error must be NotAllowed");

@@ -300,7 +300,7 @@ export async function checkSettingsActivityListsDirectoryHardening(): Promise<st
     local: true,
     providers: ["github", "google"],
     permissionsChanged: async (id) => void permNotifs.push(id),
-    lookup: async (_p, login) => ({ subject: `sub-${login}`, handle: login }),
+    lookup: (_p, login) => Effect.succeed({ subject: `sub-${login}`, handle: login }),
   });
   dir.users.pagesChanged = async (ks) => void pageNotifs.push([...ks]);
   const admin = { login: "root", admin: true, via: "agent-ui", grant: "g-1" };

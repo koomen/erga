@@ -49,7 +49,10 @@ export interface Person {
  * A provider's account by its login, as the provider answers now: its stable id, and its login now; null: there's no
  * such account. (GitHub's public users API: server/identity/.)
  */
-export type AccountLookup = (provider: SignInProvider, login: string) => Promise<{ subject: string; handle: string } | null>;
+export type AccountLookup = (
+  provider: SignInProvider,
+  login: string
+) => Effect.Effect<{ subject: string; handle: string } | null, NotAllowed>;
 
 /** A login, and an email address, as a person is added by (and a share is typed: sharee.ts). */
 export const LOGIN = /^[a-z0-9](?:[a-z0-9-]{0,38})$/;
@@ -286,7 +289,7 @@ export class People {
           return { user: (yield* Effect.promise(() => this.users.get(handle)))!, note: `${handle} is already an admin.` };
         const lookup = this.lookup;
         if (!lookup) return yield* new NotAllowed({ message: `This server can't ask ${providerName(provider)} for an account's id.` });
-        const found = yield* Effect.promise(() => lookup(provider, handle));
+        const found = yield* lookup(provider, handle);
         if (!found) return yield* new NotAllowed({ message: `${providerName(provider)} has no account "${handle}": check the login.` });
         const known = yield* Effect.promise(() => this.identities.find(provider, found.subject));
         if (known) return yield* this.roleOfUser(by, known.login, role);

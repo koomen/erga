@@ -84,7 +84,11 @@ export interface OAuthProvider {
    * An account by its login, as the provider answers now (for a person added by a login); null: no such account.
    * `app`: the sign-in app, which the provider counts the lookups against. Absent: it has no logins to look up.
    */
-  lookup?(origin: string | null, app: AppValues | null, login: string): Promise<{ subject: string; handle: string } | null>;
+  lookup?(
+    origin: string | null,
+    app: AppValues | null,
+    login: string
+  ): Effect.Effect<{ subject: string; handle: string } | null, NotAllowed>;
 }
 
 /** A check's answer, or null when none came in time (8 s unless said: the request is cancelled then), or the error. */
@@ -243,33 +247,37 @@ const github: OAuthProvider = {
   },
   // GitHub's public users API (GET /users/<login>): asked as the sign-in app, so GitHub counts the lookups against the
   // app's 5,000 an hour, not the 60 an hour of the server's IP, which other Cloudflare Workers share.
-  async lookup(origin, app, login) {
-    const r = await fetch(`${githubApi(origin)}/users/${encodeURIComponent(login)}`, {
-      headers: {
-        ...GITHUB_HEADERS,
-        ...(app?.clientId && app.secret ? { Authorization: `Basic ${btoa(`${app.clientId}:${app.secret}`)}` } : {}),
-      },
-    }).catch(() => null);
+  lookup: Effect.fnUntraced(function* (origin, app, login) {
+    const r = yield* Effect.promise(() =>
+      fetch(`${githubApi(origin)}/users/${encodeURIComponent(login)}`, {
+        headers: {
+          ...GITHUB_HEADERS,
+          ...(app?.clientId && app.secret ? { Authorization: `Basic ${btoa(`${app.clientId}:${app.secret}`)}` } : {}),
+        },
+      }).catch(() => null)
+    );
     if (r?.status == 404) return null;
-    const body = r?.ok ? ((await r.json().catch(() => null)) as { id?: number; login?: string; type?: string } | null) : null;
+    const body = r?.ok
+      ? ((yield* Effect.promise(() => r.json().catch(() => null))) as { id?: number; login?: string; type?: string } | null)
+      : null;
     if (!body?.id || !body.login) {
       // One line in the server's log: never the login, nor the app's values.
       console.log(`GitHub's users lookup: ${r ? `status ${r.status}` : "no answer"}`);
       const reset = Number(r?.headers.get("x-ratelimit-reset"));
       if ((r?.status == 403 || r?.status == 429) && r.headers.get("x-ratelimit-remaining") == "0")
-        throw new NotAllowed({
+        return yield* new NotAllowed({
           message: reset
             ? `GitHub's rate limit stops this lookup until ${new Date(reset * 1000).toISOString().slice(0, 16).replace("T", " ")} UTC: try again then.`
             : "GitHub's rate limit stops this lookup: try again in an hour.",
         });
-      throw new NotAllowed({
+      return yield* new NotAllowed({
         message: `GitHub didn't answer for "${login}" (${r ? `status ${r.status}` : "no answer"}): try again in a minute.`,
       });
     }
     if (body.type && body.type != "User")
-      throw new NotAllowed({ message: `"${body.login}" is a GitHub ${body.type.toLowerCase()}, not a user's account.` });
+      return yield* new NotAllowed({ message: `"${body.login}" is a GitHub ${body.type.toLowerCase()}, not a user's account.` });
     return { subject: String(body.id), handle: body.login };
-  },
+  }),
 };
 
 // ------------------------------------------------------------ Google

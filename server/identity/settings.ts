@@ -32,12 +32,15 @@ export type SignInPlatform = Pick<Platform, "deploy" | "signIn" | "own" | "direc
 
 const IDS = Object.keys(PROVIDERS) as Provider[];
 
-/** The OAuth mode's values. A server with a gate in front has none: what asks for them there is refused. */
+const NO_OAUTH = "A gate in front of this server signs people in: it has no OAuth providers. The deploy sets its sign-in.";
+
+/** Refuses on a server with a gate in front: it has no OAuth providers to set. What changes them asks this first. */
+const mustOAuth = (platform: Pick<Platform, "signIn">): Effect.Effect<void, AuthError> =>
+  platform.signIn.mode == "oauth" ? Effect.void : Effect.fail(new AuthError({ message: NO_OAUTH }));
+
+/** The OAuth mode's values, for code that runs only in that mode: each way in asks the mode first (mustOAuth, or the route). */
 function oauthOf(platform: Pick<Platform, "signIn">): OAuthSignIn {
-  if (platform.signIn.mode != "oauth")
-    throw new AuthError({
-      message: "A gate in front of this server signs people in: it has no OAuth providers. The deploy sets its sign-in.",
-    });
+  if (platform.signIn.mode != "oauth") throw new Error(NO_OAUTH);
   return platform.signIn;
 }
 
@@ -124,16 +127,15 @@ export async function testedSignIn(platform: SignInPlatform, clientId: string, e
  * A provider's account by its login, for a person an admin adds by a login (server/directory/people.ts): asked as the
  * sign-in app in use. `platform`: asked at each lookup (the directory is made before its platform).
  */
-export const accountLookup =
-  (platform: () => SignInPlatform): AccountLookup =>
-  async (provider, login) => {
+export const accountLookup = (platform: () => SignInPlatform): AccountLookup =>
+  Effect.fnUntraced(function* (provider, login) {
     const p = platform();
     const id = providerOf(provider);
     const lookup = id && PROVIDERS[id].lookup;
     if (!lookup || p.signIn.mode != "oauth")
-      throw new NotAllowed({ message: `This server can't ask ${label(provider)} for an account's id.` });
-    return lookup(p.signIn.origins[id], await signInApp(p, "active", id), login);
-  };
+      return yield* new NotAllowed({ message: `This server can't ask ${label(provider)} for an account's id.` });
+    return yield* lookup(p.signIn.origins[id], yield* Effect.promise(() => signInApp(p, "active", id)), login);
+  });
 
 // ------------------------------------------------------------ which providers are on
 
@@ -176,19 +178,24 @@ export async function signInChoices(platform: Pick<Platform, "own" | "signIn">):
  * Turns sign-in with a provider on or off. The rules, so nobody is locked out: a provider goes on only while its app
  * works; one goes off only while another is on and works, and only by an admin whose account signs in with another.
  */
-async function setProvider(platform: SignInPlatform, by: Act, provider: Provider, on: boolean): Promise<ProvidersOn> {
-  if (!providerOf(provider)) throw new AuthError({ message: `"${provider}" isn't a sign-in provider: ${IDS.join(" or ")}.` });
-  oauthOf(platform);
+const setProvider = Effect.fnUntraced(function* (
+  platform: SignInPlatform,
+  by: Act,
+  provider: Provider,
+  on: boolean
+): Effect.fn.Return<ProvidersOn, AuthError> {
+  if (!providerOf(provider)) return yield* new AuthError({ message: `"${provider}" isn't a sign-in provider: ${IDS.join(" or ")}.` });
+  yield* mustOAuth(platform);
   const dev = platform.signIn.devLogin != null;
-  const now = await providersOn(platform);
+  const now = yield* Effect.promise(() => providersOn(platform));
   if (now[provider] == on) return now;
   const label = PROVIDERS[provider].label;
   // Local development signs in without a provider: anything works there.
   const works = async (p: Provider) =>
     dev ||
     (await contextOf(platform, p).check((await signInApp(platform, "active", p)) ?? { clientId: "", secret: "" })).state == "working";
-  if (on && !(await works(provider)))
-    throw new AuthError({
+  if (on && !(yield* Effect.promise(() => works(provider))))
+    return yield* new AuthError({
       message: `${label}'s app doesn't work on this server yet: set its values below, and turn it on when the check says it works. Nothing changed.`,
     });
   if (!on) {
@@ -196,48 +203,50 @@ async function setProvider(platform: SignInPlatform, by: Act, provider: Provider
     const others = IDS.filter((p) => p != provider);
     const on = others.filter((p) => now[p]);
     if (!on.length)
-      throw new AuthError({
+      return yield* new AuthError({
         message: `Sign-in with ${label} is the only one on: turn on ${names(others)} first, so people can still sign in. Nothing changed.`,
       });
     const working: Provider[] = [];
-    for (const p of on) if (await works(p)) working.push(p);
+    for (const p of on) if (yield* Effect.promise(() => works(p))) working.push(p);
     if (!working.length)
-      throw new AuthError({
+      return yield* new AuthError({
         message: `${names(on)}'s app doesn't work now, so turning ${label} off would stop sign-in. Nothing changed.`,
       });
     // Each account signs in with one provider (an account with no identity yet: the one whose login is its username).
-    const mine = (await platform.directory.identities.of(by.login))[0]?.provider ?? IDS.find((p) => SIGN_IN_PROVIDERS[p].handle == "login");
+    const mine =
+      (yield* Effect.promise(() => platform.directory.identities.of(by.login)))[0]?.provider ??
+      IDS.find((p) => SIGN_IN_PROVIDERS[p].handle == "login");
     if (mine == provider)
-      throw new AuthError({
+      return yield* new AuthError({
         message: `Your account signs in with ${label}: turning it off would lock you out. An admin whose account signs in with ${names(working)} can turn it off. Nothing changed.`,
       });
   }
   const next = { ...now, [provider]: on };
-  await platform.own.put(ON_KEY, next);
-  await contextOf(platform, provider).log(by, { provider, event: on ? "on" : "off" });
+  yield* Effect.promise(() => platform.own.put(ON_KEY, next));
+  yield* Effect.promise(() => contextOf(platform, provider).log(by, { provider, event: on ? "on" : "off" }));
   return next;
-}
+});
 
 /**
  * A new server's setup page sets a provider's app (setup.ts): the values are checked with the provider, and in use at
  * once (a server with no admin has nobody to lock out). Then the providers that are on are those with an app, so the
  * sign-in page offers no provider that has none.
  */
-export async function setUpApp(
+export const setUpApp = Effect.fnUntraced(function* (
   platform: SignInPlatform,
   provider: Provider,
   input: { clientId?: unknown; secret?: unknown }
-): Promise<void> {
+): Effect.fn.Return<void, AuthError> {
   const c = contextOf(platform, provider);
-  const v = checkValues(input, provider);
-  const fresh = await c.check(v);
+  const v = yield* checkValues(input, provider);
+  const fresh = yield* Effect.promise(() => c.check(v));
   if (fresh.state != "working")
-    throw new AuthError({ message: `${fresh.summary}${fresh.reasons.length ? ` ${fresh.reasons.join(" ")}` : ""}` });
-  await c.apps.keep(provider, "active", v, { login: "setup" });
-  await c.log({ login: "setup" }, { provider, event: "set", clientId: v.clientId });
-  const has = await appsSet(platform);
-  await platform.own.put(ON_KEY, has);
-}
+    return yield* new AuthError({ message: `${fresh.summary}${fresh.reasons.length ? ` ${fresh.reasons.join(" ")}` : ""}` });
+  yield* c.apps.keep(provider, "active", v, { login: "setup" });
+  yield* Effect.promise(() => c.log({ login: "setup" }, { provider, event: "set", clientId: v.clientId }));
+  const has = yield* Effect.promise(() => appsSet(platform));
+  yield* Effect.promise(() => platform.own.put(ON_KEY, has));
+});
 
 /** Which providers have an app that sign-in uses: set on a page, or the deploy's. No check with the provider. */
 export async function appsSet(platform: SignInPlatform): Promise<ProvidersOn> {
@@ -264,12 +273,12 @@ async function anotherWayIn(platform: SignInPlatform, login: string, provider: P
   return false;
 }
 
-export function pendingForSkip(s: AuthStatus, version: unknown) {
-  if (!s.pending || s.pending.updated !== version)
-    throw new AuthError({ message: "The pending values changed or are gone. Check the sign-in settings again." });
-  if (s.skipTestBlocked) throw new AuthError({ message: s.skipTestBlocked });
-  return s.pending;
-}
+export const pendingForSkip = (s: AuthStatus, version: unknown): Effect.Effect<NonNullable<AuthStatus["pending"]>, AuthError> =>
+  !s.pending || s.pending.updated !== version
+    ? Effect.fail(new AuthError({ message: "The pending values changed or are gone. Check the sign-in settings again." }))
+    : s.skipTestBlocked
+      ? Effect.fail(new AuthError({ message: s.skipTestBlocked }))
+      : Effect.succeed(s.pending);
 
 export const skipWarning = (provider: Provider) =>
   `People may be unable to sign in with ${PROVIDERS[provider].label} until the new app works.`;
@@ -295,41 +304,42 @@ async function localStatus(platform: SignInPlatform, origin: string, provider: P
  */
 export function authOps(platform: SignInPlatform, origin: string): AuthOps {
   const mustAdmin = (by: Act & { admin?: boolean }) =>
-    Effect.runPromise(platform.directory.users.mustAdmin({ login: by.login, admin: by.admin, via: by.via ?? undefined }));
+    platform.directory.users.mustAdmin({ login: by.login, admin: by.admin, via: by.via ?? undefined });
+  /** An admin's change to the OAuth providers: the two checks each one starts with. */
+  const mayChange = (by: Act & { admin?: boolean }) => Effect.andThen(mustAdmin(by), mustOAuth(platform));
   return {
-    async status(by) {
-      await mustAdmin(by);
+    status: Effect.fnUntraced(function* (by) {
+      yield* mustAdmin(by);
       if (platform.signIn.mode == "gate") return { mode: "gate" };
-      const [apps, providers] = await Promise.all([
-        Promise.all(IDS.map((id) => localStatus(platform, origin, id, by.login))),
-        providersOn(platform),
-      ]);
+      const [apps, providers] = yield* Effect.promise(() =>
+        Promise.all([Promise.all(IDS.map((id) => localStatus(platform, origin, id, by.login))), providersOn(platform)])
+      );
       return { mode: "oauth", apps: Object.fromEntries(IDS.map((id, i) => [id, apps[i]])) as Record<Provider, AuthStatus>, providers };
-    },
-    async setProvider(by, provider, on) {
-      await mustAdmin(by);
-      return setProvider(platform, by, provider, on);
-    },
-    async save(by, input, provider) {
-      await mustAdmin(by);
-      return saveApp(contextOf(platform, provider), input, by);
-    },
-    async skipTest(by, provider, version) {
-      await mustAdmin(by);
-      const pending = pendingForSkip(await localStatus(platform, origin, provider, by.login), version);
+    }),
+    setProvider: (by, provider, on) => Effect.andThen(mustAdmin(by), setProvider(platform, by, provider, on)),
+    save: (by, input, provider) =>
+      Effect.andThen(
+        mayChange(by),
+        Effect.suspend(() => saveApp(contextOf(platform, provider), input, by))
+      ),
+    skipTest: Effect.fnUntraced(function* (by, provider, version) {
+      yield* mayChange(by);
+      const pending = yield* pendingForSkip(yield* Effect.promise(() => localStatus(platform, origin, provider, by.login)), version);
       const c = contextOf(platform, provider);
-      if (!(await c.apps.promote(provider, pending.clientId, version)))
-        throw new AuthError({ message: "The pending values changed. Check the sign-in settings again." });
-      await c.log(by, { provider, event: "skipped", clientId: pending.clientId });
+      if (!(yield* Effect.promise(() => c.apps.promote(provider, pending.clientId, version))))
+        return yield* new AuthError({ message: "The pending values changed. Check the sign-in settings again." });
+      yield* Effect.promise(() => c.log(by, { provider, event: "skipped", clientId: pending.clientId }));
       return { message: `Saved the new ${PROVIDERS[provider].label} values without a test sign-in.` };
-    },
-    async discard(by, provider) {
-      await mustAdmin(by);
-      return discardApp(contextOf(platform, provider), by);
-    },
-    async clear(by, force, provider) {
-      await mustAdmin(by);
-      return clearApp(contextOf(platform, provider), by, force);
-    },
+    }),
+    discard: (by, provider) =>
+      Effect.andThen(
+        mayChange(by),
+        Effect.promise(() => discardApp(contextOf(platform, provider), by))
+      ),
+    clear: (by, force, provider) =>
+      Effect.andThen(
+        mayChange(by),
+        Effect.suspend(() => clearApp(contextOf(platform, provider), by, force))
+      ),
   };
 }
