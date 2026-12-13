@@ -70,6 +70,17 @@ journey("a document's page calls the model: its owner, the admin's limits, then 
     await expect.poll(() => page.locator("#ds-template-on").isEnabled()).toBe(true);
     await page.locator("#ds-template-on").click();
     await expect.poll(() => owner(s, "template_document", { document: doc.id })).toMatchObject({ is_template: true });
+    // The owner is an admin: the box under it adds the document to the standard templates, after the question; the
+    // tick taken off takes it off again.
+    await page.locator("#ds-standard-on").click();
+    expect((await page.locator("#ds-standard-ask").innerText()).replace(/\s+/g, " ")).toBe(
+      "Everyone on this server will be able to copy this document, now and after later edits. Add for everyone Cancel"
+    );
+    expect(await owner(s, "template_document", { document: doc.id })).toMatchObject({ standard: false });
+    await page.locator("#ds-standard-add").click();
+    await expect.poll(() => owner(s, "template_document", { document: doc.id })).toMatchObject({ standard: true });
+    await page.locator("#ds-standard-on").click();
+    await expect.poll(() => owner(s, "template_document", { document: doc.id })).toMatchObject({ standard: false });
     // For anyone who may edit: Clone this document, as a reader's Clone in the bar (the bars have no New menu).
     await expect.poll(() => page.locator("#ds-clone-link").isVisible()).toBe(true);
     expect(await page.locator("#ds-clone-link").evaluate((a) => [a.textContent, a.getAttribute("href")])).toEqual([

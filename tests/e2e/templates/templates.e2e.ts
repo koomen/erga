@@ -1,5 +1,5 @@
 // New documents from the templates: New's dialog on the documents page makes each one, and a copy of a document the
-// person made a template. A deck of slides steps by its buttons, the arrow keys and its list, viewing and editing; it goes full screen
+// person made a template. An admin's list of standard templates (Admin › Documents) is the dialog's top for everyone. A deck of slides steps by its buttons, the arrow keys and its list, viewing and editing; it goes full screen
 // and comes back at the same step. A presentation keeps working served as it is,
 // with no viewer. (The canvas template: canvas.e2e.ts. A Typst paper: typst.e2e.ts.)
 import { readFileSync } from "node:fs";
@@ -100,16 +100,21 @@ journey("a new document from the picker", () => {
     return s.root + new URL(page.url()).pathname;
   };
 
-  test("Documents' New opens a dialog over the page: the templates two in a row, without icons; Escape or a click outside closes it, and the arrow keys move in it; a document made a template is under a line, with its description, one in a row on a phone; a click on it opens a copy in the editor", async ({
+  test("Documents' New opens a dialog over the page: the templates two in a row, without icons; Escape or a click outside closes it, and the arrow keys move in it; a document made a template is under a line, with its description, one in a row on a phone; an admin takes a built-in template off the standard list and puts it back, and adds the document after the question: the dialog shows the list; a click on the document opens a copy in the editor", async ({
     tab,
   }) => {
     page = tab.page;
     page.on("request", (r) => {
       if (/fonts\.(googleapis|gstatic)\.com/.test(r.url())) askedGoogle.push(r.url());
     });
-    // The person has no template of their own: another journey's on this server are taken off.
-    for (const d of (await runTool(s.root, "list_documents", { templates: true, limit: 1000 })).result.documents)
-      await runTool(s.root, "template_document", { document: d.id, make_template: false });
+    // The person has no template of their own, and the standard list is the built-in one: another journey's on this
+    // server are taken off.
+    const builtIn = async () => {
+      for (const d of (await runTool(s.root, "list_documents", { templates: true, limit: 1000 })).result.documents)
+        await runTool(s.root, "template_document", { document: d.id, ...(d.standard ? { standard: false } : { make_template: false }) });
+      await runTool(s.root, "set_setting", { key: "templates_off", reset: true });
+    };
+    await builtIn();
     await openTab(tab, `${s.root}/documents`);
     await clickIn("header .erga-new-btn");
     const standard = { open: true, standard: ROWS, inRow: 2, icons: false };
@@ -150,6 +155,66 @@ journey("a new document from the picker", () => {
     await page.setViewportSize({ width: 390, height: size.height });
     await expect.poll(async () => (await picker()).inRow).toBe(1);
     await page.setViewportSize(size);
+    // The standard templates, on the admins' Documents page: what the dialog's top shows everyone, in its order.
+    await openTab(tab, `${s.root}/admin/documents`);
+    const rows = () =>
+      page.evaluate(() =>
+        [...document.querySelectorAll("li.templates tr")].map((tr) =>
+          [...tr.querySelectorAll("b, a, span, td.state")].map((e) => e.textContent).join("|")
+        )
+      );
+    const press = (selector: string) => page.click(`li.templates ${selector}`);
+    const added = () => page.evaluate(() => !!document.querySelector("dialog.add-template:modal"));
+    const all = await rows();
+    expect(all.map((r) => r.split("|")[0])).toEqual(ROWS);
+    expect([all[0], all.at(-1)]).toEqual(["Document|A blank page.|Stays", "Typst|A typeset paper with math, written in Typst.|Remove"]);
+    try {
+      // Remove takes Typst off. Add template offers it again, with the documents the admin may share.
+      await press('tr[data-template="typst"] .remove');
+      await expect.poll(rows).toEqual(all.slice(0, -1));
+      await press(".add");
+      const offered = await page.evaluate(() =>
+        [...document.querySelectorAll("dialog.add-template .choices button")].map((b) =>
+          [...b.children].map((c) => c.textContent).join("|")
+        )
+      );
+      expect(offered[0]).toBe("Typst|A typeset paper with math, written in Typst.");
+      expect(offered).toContain("Weekly update|yours");
+      expect(await page.locator("dialog.add-template .note").innerText()).toBe("Only documents you may share are listed.");
+      // A document: the question first, and Cancel adds nothing.
+      await press(`.choices [data-doc="${mine.id}"]`);
+      expect(await page.locator("dialog.add-template").innerText()).toBe(
+        "Add template\n\nEveryone on this server will be able to copy “Weekly update”, now and after later edits.\n\nCancel\nAdd for everyone"
+      );
+      await press("dialog .cancel");
+      expect(await added()).toBe(false);
+      // The built-in one comes back at its place.
+      await press(".add");
+      await press('.choices [data-template="typst"]');
+      await expect.poll(rows).toEqual(all);
+      await press('tr[data-template="typst"] .remove');
+      await expect.poll(rows).toEqual(all.slice(0, -1));
+      // "Add for everyone" adds the document. The server refuses it once: the dialog says so, and stays.
+      await press(".add");
+      await press(`.choices [data-doc="${mine.id}"]`);
+      const adds = await hold(page, { url: /\/api\/tools\/template_document/ });
+      await press("dialog .primary");
+      await adds.answer(500, { ok: false, error: "The server is busy." });
+      await expect
+        .poll(() => page.locator("dialog.add-template .hint").textContent())
+        .toBe("Couldn't change the list: The server is busy.");
+      await adds.end();
+      await press("dialog .primary");
+      await expect.poll(rows).toEqual([...all.slice(0, -1), "Weekly update|Wins, numbers and asks. By you.|Remove"]);
+      // New's dialog shows the list to everyone: without Typst, the document after the built-in ones, with whose it is.
+      // It shows once: no longer under a line.
+      await openTab(tab, `${s.root}/documents`);
+      await clickIn("header .erga-new-btn");
+      await expect.poll(picker).toEqual({ ...standard, standard: [...ROWS.slice(0, -1), "Weekly update"], own: [], line: false });
+      expect(await page.locator(`#erga-new-dialog a[data-from="${mine.id}"] span`).textContent()).toBe("Wins, numbers and asks. By you.");
+    } finally {
+      await builtIn();
+    }
     // (Not clickIn: the page leaves at once, before its settle.)
     await page.click(`#erga-new-dialog a[data-from="${mine.id}"]`);
     // The copy is the template as it is now, its description too.
