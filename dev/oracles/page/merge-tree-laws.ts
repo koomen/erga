@@ -43,6 +43,7 @@ import "./agreed-vote.ts";
 import "./merge-histories-law.ts";
 import "./diff-shape.ts";
 import "./lines-stay.ts";
+import "./merge-balance.ts";
 import "./rewrite-keeps.ts";
 
 const obsOf = (trace: readonly Observation[], checkpoint: string) => trace.find((o) => o.checkpoint === checkpoint)?.value;
@@ -1187,7 +1188,7 @@ function driveRebaseDrops(plan: RebaseDrop, observe: (checkpoint: string, value:
 
 defineOracle<RebaseDrop, RebaseDrop, DropSummary>({
   id: "page.rebase-drops",
-  owns: ["document/model/merge.ts"],
+  owns: ["document/model/merge.ts", "document/model/tags.ts"],
   law: {
     id: "rebase-reports-dropped-hunks",
     statement:

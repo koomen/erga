@@ -6,6 +6,7 @@
 import { ChangeSet, MapMode, Text } from "@codemirror/state";
 import { diffLists, diffWords } from "../../shared/diff.ts";
 import { vote } from "./agreed.ts";
+import { enclosingTagTouched, innermost, looseTags, VOID } from "./tags.ts";
 
 /** The changes that turn `a` into `b`, line by line and then word by word (`byLine` false: word by word only). */
 export function changesBetween(a: string, b: string, byLine = true): ChangeSet {
@@ -265,7 +266,6 @@ function whole(s: string): boolean {
 }
 
 const TAG = /<(\/?)([a-z][^\s/<>]*)[^<>]*>|[<>]/gi;
-const VOID = /^(area|base|br|col|embed|hr|img|input|link|meta|source|track|wbr)$/i;
 /**
  * Whether a text is whole elements, with any text between them: each tag in it is whole, and closes in it. An
  * insertion or a deletion that can be such text is that one, also before a `whole` one. A block put in before a block
@@ -468,72 +468,6 @@ function tidy(a: string, h: Hunk, lo: number, hi: number): Hunk[] {
   return [{ from, to, insert }];
 }
 
-/**
- * The changes that bring `current` up to date with `incoming`, where both
- * started from `base` (the last text the editor and the disk agreed on).
- * The editor's unsaved edits are kept; the incoming edit is mapped over them.
- * Conflicting edits inside an HTML tag (or inside a tag `current` deleted) keep
- * `current`'s intact tag so merging never leaves broken tag syntax.
- */
-/** Whether any range in `ourRanges` overlaps an open or close tag enclosing `[from, to]` in `base`. */
-function enclosingTagTouched(
-  base: string,
-  tags: readonly { from: number; to: number }[],
-  from: number,
-  to: number,
-  ourRanges: readonly [number, number][]
-): boolean {
-  const stack: { from: number; to: number; name: string; inner?: boolean }[] = [];
-  const enclosing: { from: number; to: number }[] = [];
-  for (const t of tags) {
-    const raw = base.slice(t.from, t.to);
-    const m = /^<(\/?)([a-z][^\s/>]*)/i.exec(raw);
-    if (!m) continue;
-    const close = !!m[1],
-      name = m[2].toLowerCase();
-    if (VOID.test(name) || raw.endsWith("/>")) continue;
-    if (t.to <= from) {
-      if (!close) stack.push({ ...t, name });
-      else if (stack.length && stack[stack.length - 1].name == name) stack.pop();
-    } else if (t.from >= to) {
-      if (!close) stack.push({ ...t, name, inner: true });
-      else if (stack.length && stack[stack.length - 1].name == name) {
-        const open = stack.pop()!;
-        if (!open.inner) enclosing.push(open, t);
-      }
-    }
-  }
-  for (const open of stack) if (!open.inner) enclosing.push(open);
-  return enclosing.some((t) => ourRanges.some(([cf, ct]) => cf < t.to && ct > t.from));
-}
-
-/** The innermost element of `base` around `from`..`to`: its opening and closing tags, or null. */
-function innermost(
-  base: string,
-  tags: readonly { from: number; to: number }[],
-  from: number,
-  to: number
-): { open: { from: number; to: number }; close: { from: number; to: number } } | null {
-  const stack: { from: number; to: number }[] = [];
-  let depth = 0;
-  for (const t of tags) {
-    const raw = base.slice(t.from, t.to);
-    const m = /^<(\/?)([a-z][^\s/>]*)/i.exec(raw);
-    if (!m || VOID.test(m[2]) || raw.endsWith("/>")) continue;
-    if (t.to <= from) {
-      if (!m[1]) stack.push(t);
-      else stack.pop();
-    } else if (t.from >= to) {
-      const open = stack[stack.length - 1];
-      if (!open) return null;
-      if (!m[1]) depth++;
-      else if (depth) depth--;
-      else return { open, close: t };
-    }
-  }
-  return null;
-}
-
 /** A change from `incoming` that `rebase` did not apply so concurrent edits never break HTML tags. */
 export interface DroppedChange {
   /** Character range in `incoming` that was not applied. */
@@ -611,13 +545,20 @@ function tight(base: string, ours: ChangeSet, theirs: ChangeSet): ChangeSet {
   return ChangeSet.of(hunks, base.length);
 }
 
+/**
+ * The changes that bring `current` up to date with `incoming`, where both started from `base` (the last text the
+ * editor and the disk agreed on), and the changes of `incoming` that did not go in. The editor's unsaved edits are
+ * kept; the incoming edit is mapped over them. Conflicting edits inside an HTML tag (or inside a tag `current`
+ * deleted) keep `current`'s intact tag. Where the merged text would still have more loose tags than the two edits
+ * make (tags.ts), more changes of `incoming` stay out, as few as make it fine: the two tags of a word made bold whose
+ * word `current` took out, the new tag name, at both ends, of a paragraph that `current` cut in two.
+ */
 export function rebaseWithDrops(base: string, current: string, incoming: string): { changes: ChangeSet; dropped: DroppedChange[] } {
   if (current == base) return { changes: changesBetween(base, incoming), dropped: [] };
   // Both sides word by word, so that they part the text alike: a paragraph that both took out is one removal.
   const theirs = changesBetween(base, incoming, false);
   const tags: { from: number; to: number }[] = [];
   for (const m of base.matchAll(/<\/?[a-z][^<>]*>/gi)) tags.push({ from: m.index, to: m.index + m[0].length });
-  if (!tags.length) return { changes: apart(current, incoming, theirs, changesBetween(base, current, false)), dropped: [] };
   const words = changesBetween(base, current, false);
   const ours = tight(base, words, theirs);
   const ourRanges: [number, number][] = [];
@@ -626,81 +567,114 @@ export function rebaseWithDrops(base: string, current: string, incoming: string)
   // touches the tags around the next paragraph, which the join keeps.)
   const wordRanges: [number, number][] = [];
   words.iterChangedRanges((from, to) => wordRanges.push([from, to]));
-  const kept: Hunk[] = [];
-  const dropped: DroppedChange[] = [];
-  /** The words that `theirs` put in elements that `ours` took out whole, by element. */
-  const gone = new Map<number, { el: { open: { from: number; to: number }; close: { from: number; to: number } }; words: string[] }>();
   /** Where `ours` put words in, and whether an element that `theirs` takes out keeps its tags for them. */
   const ourWords: number[] = [];
   ours.iterChanges((from, _to, _fb, _tb, text) => void (WORD.test(text.toString()) && ourWords.push(from)));
-  let split = false;
-  theirs.iterChanges((from, to, fromB, toB, text) => {
-    const insert = text.toString();
-    const tag = tags.find((t) => from > t.from && to < t.to);
-    // Words put in an element that `ours` took out whole: they stay, in an element of their own where it was (step 68).
-    const el = !tag && WORD.test(insert) && sound(insert) ? innermost(base, tags, from, to) : null;
-    if (el && ourRanges.some(([cf, ct]) => cf <= el.open.from && ct >= el.close.to)) {
-      const was = gone.get(el.open.from);
-      if (was) was.words.push(insert.trim());
-      else gone.set(el.open.from, { el, words: [insert.trim()] });
-      return;
-    }
-    if (tag) {
-      const broken = ourRanges.some(
-        ([cf, ct]) =>
-          // `ours` deleted or altered the tag's opening `<` or closing `>`.
-          (cf <= tag.from && ct > tag.from) ||
-          (cf < tag.to && ct >= tag.to) ||
-          // `ours` overlaps this tag-internal hunk (e.g. attr edit vs attr removal).
-          (from < to ? cf < to && ct > from && !(cf == ct && (cf == from || cf == to)) : cf < from && from < ct)
-      );
-      if (broken) {
-        const raw = base.slice(tag.from, tag.to);
-        dropped.push({ from: fromB, to: toB, line: lineAt(incoming, fromB), tag: raw.length > 80 ? `${raw.slice(0, 79)}…` : raw });
+  const els = ourWords.map((at) => innermost(base, tags, at, at));
+  /** The merge without some of their changes (`out`, by number). */
+  const merge = (out: ReadonlySet<number>): { changes: ChangeSet; dropped: DroppedChange[] } => {
+    if (!tags.length && !out.size) return { changes: apart(current, incoming, theirs, words), dropped: [] };
+    const kept: Hunk[] = [];
+    const dropped: DroppedChange[] = [];
+    /** The words that `theirs` put in elements that `ours` took out whole, by element. */
+    const gone = new Map<number, { el: { open: { from: number; to: number }; close: { from: number; to: number } }; words: string[] }>();
+    let split = false,
+      n = -1;
+    theirs.iterChanges((from, to, fromB, toB, text) => {
+      n++;
+      const insert = text.toString();
+      const tag = tags.find((t) => from > t.from && to < t.to);
+      const unsound = !tag && (!sound(insert) || !sound(base.slice(from, to)));
+      const drop = () => {
+        const raw = tag && base.slice(tag.from, tag.to);
+        dropped.push({
+          from: fromB,
+          to: toB,
+          line: lineAt(incoming, fromB),
+          ...(raw ? { tag: raw.length > 80 ? `${raw.slice(0, 79)}…` : raw } : {}),
+        });
+      };
+      if (out.has(n)) return drop();
+      // Words put in an element that `ours` took out whole: they stay, in an element of their own where it was (step 68).
+      const el = !tag && WORD.test(insert) && sound(insert) ? innermost(base, tags, from, to) : null;
+      if (el && ourRanges.some(([cf, ct]) => cf <= el.open.from && ct >= el.close.to)) {
+        const was = gone.get(el.open.from);
+        if (was) was.words.push(insert.trim());
+        else gone.set(el.open.from, { el, words: [insert.trim()] });
         return;
       }
-    } else if (!sound(insert) || !sound(base.slice(from, to))) {
-      // An unsound hunk (e.g. splitting a paragraph with "</p>\n<p>") relies on its enclosing element staying intact.
-      const broken =
-        ourRanges.some(([cf, ct]) => (from < to ? cf < to && ct > from : cf < from && from < ct)) ||
-        enclosingTagTouched(base, tags, from, to, wordRanges);
-      if (broken) {
-        dropped.push({ from: fromB, to: toB, line: lineAt(incoming, fromB) });
-        return;
+      if (tag) {
+        const broken = ourRanges.some(
+          ([cf, ct]) =>
+            // `ours` deleted or altered the tag's opening `<` or closing `>`.
+            (cf <= tag.from && ct > tag.from) ||
+            (cf < tag.to && ct >= tag.to) ||
+            // `ours` overlaps this tag-internal hunk (e.g. attr edit vs attr removal).
+            (from < to ? cf < to && ct > from && !(cf == ct && (cf == from || cf == to)) : cf < from && from < ct)
+        );
+        if (broken) return drop();
+      } else if (unsound) {
+        // An unsound hunk (e.g. splitting a paragraph with "</p>\n<p>") relies on its enclosing element staying intact.
+        const broken =
+          ourRanges.some(([cf, ct]) => (from < to ? cf < to && ct > from : cf < from && from < ct)) ||
+          enclosingTagTouched(base, tags, from, to, wordRanges);
+        if (broken) return drop();
       }
+      // An element that `theirs` takes out whole, in which `ours` put words: its tags stay, with those words (step 68).
+      let at = from;
+      for (const el of els) {
+        if (!el || el.open.from < at || el.close.to > to) continue;
+        // (Its line break stays with it: the one after it, or else the one before it, if `theirs` takes that out.)
+        const after = base[el.close.to] == "\n" && el.close.to < to,
+          start = el.open.from - (!after && base[el.open.from - 1] == "\n" && el.open.from > at ? 1 : 0),
+          end = el.close.to + (after ? 1 : 0);
+        kept.push({ from: at, to: start, insert: at == from ? insert : "" }, { from: el.open.to, to: el.close.from, insert: "" });
+        at = end;
+        split = true;
+      }
+      kept.push({ from: at, to, insert: at == from ? insert : "" });
+    });
+    if (!dropped.length && !gone.size && !split) return { changes: apart(current, incoming, theirs, ours), dropped };
+    for (const { el, words } of gone.values()) {
+      // Where `ours` took it out, with the line break that `ours` took with it: after the element's line or before it.
+      const [cf, ct] = ourRanges.find(([cf, ct]) => cf <= el.open.from && ct >= el.close.to)!;
+      // (Where `ours` joined the paragraphs around it too, the words go in the join, as words of that paragraph.)
+      const joined = !sound(base.slice(cf, el.open.from) + base.slice(el.close.to, ct));
+      const line = joined
+        ? words.join(" ")
+        : base.slice(el.open.from, el.open.to) + words.join(" ") + base.slice(el.close.from, el.close.to);
+      const after = !joined && base[el.close.to] == "\n" && ct > el.close.to,
+        before = !joined && !after && base[el.open.from - 1] == "\n" && cf < el.open.from;
+      const at = el.close.to + (after ? 1 : 0);
+      // (First of what goes in at that place: the element was before the other side's text there.)
+      kept.unshift({ from: at, to: at, insert: after ? `${line}\n` : before ? `\n${line}` : line });
     }
-    // An element that `theirs` takes out whole, in which `ours` put words: its tags stay, with those words (step 68).
-    const els = ourWords.map((at) => innermost(base, tags, at, at));
-    let at = from;
-    for (const el of els) {
-      if (!el || el.open.from < at || el.close.to > to) continue;
-      // (Its line break stays with it: the one after it, or else the one before it, if `theirs` takes that out.)
-      const after = base[el.close.to] == "\n" && el.close.to < to,
-        start = el.open.from - (!after && base[el.open.from - 1] == "\n" && el.open.from > at ? 1 : 0),
-        end = el.close.to + (after ? 1 : 0);
-      kept.push({ from: at, to: start, insert: at == from ? insert : "" }, { from: el.open.to, to: el.close.from, insert: "" });
-      at = end;
-      split = true;
+    kept.sort((a, b) => a.from - b.from || a.to - b.to);
+    // (The seams are those of the text that the kept changes make: it is not the incoming text.)
+    const safe = ChangeSet.of(kept, base.length);
+    return { changes: apart(current, safe.apply(Text.of(base.split("\n"))).toString(), safe, ours), dropped };
+  };
+  // (No more loose tags than `current` has, and those that `incoming` has more than `base`.)
+  const bound = looseTags(current) + Math.max(0, looseTags(incoming) - looseTags(base)),
+    mine = Text.of(current.split("\n"));
+  const fine = (m: { changes: ChangeSet }) => looseTags(m.changes.apply(mine).toString()) <= bound;
+  // More of their changes stay out, by number, until the text is fine: the last that has to, found by halves, then
+  // the last before it. Few merges, also of a long page. (Each time round the text is fine without the first `hi`
+  // and `out`: without them all, it is `current`, and there the search ends in any case.)
+  let count = 0;
+  theirs.iterChanges(() => void count++);
+  const out: number[] = [];
+  for (let hi = count; ; ) {
+    const merged = merge(new Set(out));
+    if (fine(merged) || !hi) return merged;
+    let lo = 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (fine(merge(new Set([...out, ...Array(mid).keys()])))) hi = mid;
+      else lo = mid + 1;
     }
-    kept.push({ from: at, to, insert: at == from ? insert : "" });
-  });
-  if (!dropped.length && !gone.size && !split) return { changes: apart(current, incoming, theirs, ours), dropped };
-  for (const { el, words } of gone.values()) {
-    // Where `ours` took it out, with the line break that `ours` took with it: after the element's line or before it.
-    const [cf, ct] = ourRanges.find(([cf, ct]) => cf <= el.open.from && ct >= el.close.to)!;
-    // (Where `ours` joined the paragraphs around it too, the words go in the join, as words of that paragraph.)
-    const joined = !sound(base.slice(cf, el.open.from) + base.slice(el.close.to, ct));
-    const line = joined ? words.join(" ") : base.slice(el.open.from, el.open.to) + words.join(" ") + base.slice(el.close.from, el.close.to);
-    const after = !joined && base[el.close.to] == "\n" && ct > el.close.to,
-      before = !joined && !after && base[el.open.from - 1] == "\n" && cf < el.open.from;
-    const at = el.close.to + (after ? 1 : 0);
-    // (First of what goes in at that place: the element was before the other side's text there.)
-    kept.unshift({ from: at, to: at, insert: after ? `${line}\n` : before ? `\n${line}` : line });
+    out.push(--hi);
   }
-  kept.sort((a, b) => a.from - b.from || a.to - b.to);
-  // (The seams are those of the text that the kept changes make: it is not the incoming text.)
-  const safe = ChangeSet.of(kept, base.length);
-  return { changes: apart(current, safe.apply(Text.of(base.split("\n"))).toString(), safe, ours), dropped };
 }
 
 /**

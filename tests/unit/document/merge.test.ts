@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { changesBetween, describeUnapplied, rebase, rebaseWithDrops, rebaseOnce } from "../../../document/model/merge";
+import { looseTags } from "../../../document/model/tags";
 import { cpuRatio } from "../../helpers/cpu";
 
 const apply = (doc: string, cs: ReturnType<typeof changesBetween>) => cs.apply(Text.of(doc.split("\n"))).toString();
@@ -445,4 +446,25 @@ test("rebaseWithDrops reports hunks dropped inside a concurrently changed tag or
   const clean = rebaseWithDrops("<p>One</p>\n<p>Two</p>", "<p>One!</p>\n<p>Two</p>", "<p>One</p>\n<p>Two!</p>");
   expect(clean.dropped).toEqual([]);
   expect(apply("<p>One!</p>\n<p>Two</p>", clean.changes)).toBe("<p>One!</p>\n<p>Two!</p>");
+});
+
+test("rebaseWithDrops leaves no tag half made, also in a page with a doctype, a comment and a script", () => {
+  const page = (p: string) =>
+    `<!doctype html>\n<!-- a > b -->\n<script>if (a < b) x = "</p>";</script>\n<p>one <b>two</p>\n${p}\n<p>five > four</p>\n`;
+  // One takes a word out and the other makes it bold: the bold stays out, both tags, and is reported.
+  const base = page("<p>aab done. a review.</p>"),
+    current = page("<p>aab a review.</p>"),
+    incoming = page("<p>aab <b>done.</b> a review.</p>").replace("five", "FIVE").replace("one", "ONE");
+  const { changes, dropped } = rebaseWithDrops(base, current, incoming);
+  // (Its other changes go in, the one before and the one after.)
+  expect(apply(current, changes)).toBe(current.replace("five", "FIVE").replace("one", "ONE"));
+  expect(dropped.map((d) => incoming.slice(d.from, d.to))).toEqual(["<b>", "</b>"]);
+  expect(dropped.map((d) => d.line)).toEqual([5, 5]);
+  // A tag that `incoming` leaves open itself goes in: the page has that one more.
+  const open = page("<p>aab <b>done. a review.</p>");
+  expect(apply(current, rebase(base, current, open))).toBe(page("<p>aab <b>a review.</p>"));
+  expect(looseTags("<P>a <br> <svg/></p>")).toBe(0);
+  expect([looseTags("<p>a"), looseTags("a</p>"), looseTags("<hr/h2>"), looseTags("<p>a</p more>"), looseTags("<p>a</h2>")]).toEqual([
+    1, 1, 2, 3, 2,
+  ]);
 });

@@ -17,7 +17,7 @@
 // `bun dev/oracles/page/merge-histories.ts` counts what it has wrong in many more.
 // The comment over each history: the base + the room's text + the returning side's.
 //
-// Survivors: 140 of the 165 faults that gaps.ts plants in the lines of steps 67 and 68 (merge.ts: innermost, tight,
+// Survivors: 140 of the 165 faults that gaps.ts plants in the lines of steps 67 and 68 (tags.ts: innermost; merge.ts: tight,
 // and the gone and split parts of rebaseWithDrops) are caught, by merge-tree-laws.ts.
 //   - tight: `blocks` for any change of theirs (1), and the ends of the loops and of the cut (8, 2 of them timeouts):
 //     a cut that the bare check lets through has tags and spaces at its ends, so one more or less of them, or the
@@ -937,7 +937,7 @@ function merged(name: string) {
 
 defineOracle<Name, Name, unknown>({
   id: "page.merge-histories",
-  owns: ["document/model/merge.ts"],
+  owns: ["document/model/merge.ts", "document/model/tags.ts"],
   law: {
     id: "merge-with-paragraphs-joined-and-cut",
     statement:
