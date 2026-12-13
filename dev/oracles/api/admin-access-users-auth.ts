@@ -235,7 +235,7 @@ export async function checkAccessAndUsers(p: AccessUsersProbe): Promise<CheckRes
       if (errLists) return errLists;
 
       // Toggle public_sharing on and off to verify checked/On vs Off
-      await s.dir.config.set(admin, "public_sharing", true);
+      await Effect.runPromise(s.dir.config.set(admin, "public_sharing", true));
       const htmlOn = await toWeb(await accessPage(s.platform, session)).text();
       if (
         !htmlOn.includes(
@@ -243,7 +243,7 @@ export async function checkAccessAndUsers(p: AccessUsersProbe): Promise<CheckRes
         )
       )
         return fail("public_sharing=true did not render checked On");
-      await s.dir.config.set(admin, "public_sharing", false);
+      await Effect.runPromise(s.dir.config.set(admin, "public_sharing", false));
       const htmlOff = await toWeb(await accessPage(s.platform, session)).text();
       if (
         !htmlOff.includes(
@@ -327,7 +327,7 @@ export async function checkAccessAndUsers(p: AccessUsersProbe): Promise<CheckRes
       (s.platform as { signIn: Platform["signIn"] }).signIn = GATE_SIGN_IN;
       await s.dir.users.signedIn("ada", "Ada", { create: true });
       await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
-      await s.dir.config.set({ login: "ada", admin: true }, "public_sharing", true);
+      await Effect.runPromise(s.dir.config.set({ login: "ada", admin: true }, "public_sharing", true));
 
       const session: Session = { login: "ada", name: "Ada", admin: true };
       const body = await toWeb(await accessPage(s.platform, session)).text();
@@ -428,8 +428,8 @@ export async function checkAccessAndUsers(p: AccessUsersProbe): Promise<CheckRes
     await Effect.runPromise(s.dir.rules.list(admin));
     await s.sql.run("INSERT INTO access_rules (kind, value, created, added_by) VALUES ('github_org', 'fresh-org', 1700000000000, 'ada')");
     // Prime config cache, then flip sign_in & public_sharing directly in SQL so { fresh: true } is strictly required!
-    await s.dir.config.entry("sign_in");
-    const sharedBefore = (await s.dir.config.entry("public_sharing")).value === true;
+    await Effect.runPromise(s.dir.config.entry("sign_in"));
+    const sharedBefore = (await Effect.runPromise(s.dir.config.entry("public_sharing"))).value === true;
     await s.sql.run(
       "INSERT OR REPLACE INTO server_config (key, value, updated, updated_by) VALUES ('sign_in', '\"group\"', 1700000000000, 'ada')"
     );

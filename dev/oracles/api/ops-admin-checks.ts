@@ -116,7 +116,7 @@ export async function runAdminSettingsDeepChecks(): Promise<void> {
     assert(histBefore.changes.every((c) => c.n < newest.n) && histBefore.changes.length >= 1, "settings changes before filter");
 
     // Populate pageLlm usage directly via dir.pageLlm mock + credentials mock for unreadable & updatedVia + locked setting
-    const baseEntries = await s.dir.config.list(adaWeb.who);
+    const baseEntries = await Effect.runPromise(s.dir.config.list(adaWeb.who));
     const lockedEntry = {
       ...baseEntries.find((e) => e.key === "feedback")!,
       locked: true,
@@ -136,7 +136,7 @@ export async function runAdminSettingsDeepChecks(): Promise<void> {
     };
     const customDir = Object.assign(Object.create(Object.getPrototypeOf(s.dir)), s.dir, {
       config: Object.assign(Object.create(Object.getPrototypeOf(s.dir.config)), s.dir.config, {
-        list: async () => [lockedEntry, usernamesEntry],
+        list: () => Effect.succeed([lockedEntry, usernamesEntry]),
         get: async (k: string) => (k === "document_llm_daily_usd" ? 0.5 : s.dir.config.get(k as never)),
       }),
       credentials: Object.assign(Object.create(Object.getPrototypeOf(s.dir.credentials)), s.dir.credentials, {
@@ -255,7 +255,7 @@ export async function runAdminSettingsDeepChecks(): Promise<void> {
 
     // Only a redirect on the exact service origin authorizes a server-side connection check.
     const service = "https://agent.example.com";
-    await s.dir.config.set(adaWeb.who, "agent_service_url", service);
+    await Effect.runPromise(s.dir.config.set(adaWeb.who, "agent_service_url", service));
     const net = globalThis.fetch;
     const fetched: string[] = [];
     try {
@@ -402,7 +402,7 @@ export async function runAdminSetSettingAndUsernamesChecks(): Promise<void> {
 
     // Re-enable usernames="email" with sign_in=group, test reset sign_in when its default is another rule vs group
     await s.dir.setSignIn(ada.who, "group");
-    await s.dir.config.set(ada.who, "usernames", "email");
+    await Effect.runPromise(s.dir.config.set(ada.who, "usernames", "email"));
 
     const resetCalls: { n: number } = { n: 0 };
     const wrapConfig = (overrides: Record<string, unknown>) =>
@@ -416,14 +416,12 @@ export async function runAdminSetSettingAndUsernamesChecks(): Promise<void> {
     const countingDir = (def: string | null) =>
       Object.assign(Object.create(Object.getPrototypeOf(s.dir)), s.dir, {
         config: wrapConfig({
-          entry: async (k: string) => {
-            const e = await s.dir.config.entry(k as never);
-            return k === "sign_in" && def ? { ...e, default: def } : e;
-          },
-          reset: async (w: unknown, k: string) => {
-            resetCalls.n++;
-            return s.dir.config.reset(w as never, k as never);
-          },
+          entry: (k: string) => Effect.map(s.dir.config.entry(k), (e) => (k === "sign_in" && def ? { ...e, default: def } : e)),
+          reset: (w: unknown, k: string) =>
+            Effect.suspend(() => {
+              resetCalls.n++;
+              return s.dir.config.reset(w as never, k);
+            }),
         }),
       }) as Directory;
     // The default is the group: the reset keeps the usernames rule's condition, so nothing asks and the rule stays.
@@ -453,18 +451,16 @@ export async function runAdminSetSettingAndUsernamesChecks(): Promise<void> {
 
     // Locked usernames entry: keepsUsernames does NOT block or overwrite
     await s.dir.setSignIn(ada.who, "group");
-    await s.dir.config.set(ada.who, "usernames", "email");
+    await Effect.runPromise(s.dir.config.set(ada.who, "usernames", "email"));
     let setUsernamesCalled = false;
     const lockedDir = Object.assign(Object.create(Object.getPrototypeOf(s.dir)), s.dir, {
       config: wrapConfig({
-        entry: async (k: string) => {
-          const e = await s.dir.config.entry(k as never);
-          return k === "usernames" ? { ...e, locked: true } : e;
-        },
-        set: async (w: unknown, k: string, v: unknown) => {
-          if (k === "usernames") setUsernamesCalled = true;
-          return s.dir.config.set(w as never, k as never, v);
-        },
+        entry: (k: string) => Effect.map(s.dir.config.entry(k), (e) => (k === "usernames" ? { ...e, locked: true } : e)),
+        set: (w: unknown, k: string, v: unknown) =>
+          Effect.suspend(() => {
+            if (k === "usernames") setUsernamesCalled = true;
+            return s.dir.config.set(w as never, k, v);
+          }),
       }),
     }) as Directory;
     await runOperation(setOp, { key: "sign_in", value: "anyone" }, { ...ada, dir: lockedDir });
@@ -483,10 +479,11 @@ export async function runAdminSetSettingAndUsernamesChecks(): Promise<void> {
     const strSetCalls = { n: 0 };
     const countSetDir = Object.assign(Object.create(Object.getPrototypeOf(s.dir)), s.dir, {
       config: wrapConfig({
-        set: async (w: unknown, k: string, v: unknown) => {
-          strSetCalls.n++;
-          return s.dir.config.set(w as never, k as never, v);
-        },
+        set: (w: unknown, k: string, v: unknown) =>
+          Effect.suspend(() => {
+            strSetCalls.n++;
+            return s.dir.config.set(w as never, k, v);
+          }),
       }),
     }) as Directory;
     const strParsed = await safe(() =>
@@ -507,10 +504,11 @@ export async function runAdminSetSettingAndUsernamesChecks(): Promise<void> {
           ...ada,
           dir: Object.assign(Object.create(Object.getPrototypeOf(s.dir)), s.dir, {
             config: {
-              set: async () => {
-                nonCfgCalls.n++;
-                throw new OperationError({ message: "boom", status: 503 });
-              },
+              set: () =>
+                Effect.suspend(() => {
+                  nonCfgCalls.n++;
+                  return Effect.fail(new OperationError({ message: "boom", status: 503 }));
+                }),
             },
           }) as Directory,
         }

@@ -1,5 +1,6 @@
 // Frames, parent-fetch & /d/<id>/files/* access oracles, imported by dev/oracles/sites/pages-origin-laws.ts.
 
+import * as Effect from "effect/Effect";
 import { Arbitrary, Schema } from "effect";
 import { Directory } from "../../../server/directory/directory.ts";
 import { defineOracle, differs, pass } from "../index.ts";
@@ -480,8 +481,8 @@ defineOracle<FilesAccess, FilesAccess, FilesAccessObs>({
         // The browser where nobody is signed in opens the share link, as the link's page does: POST /s/ with the token.
         let anonCookie = "";
         if (plan.anonLink != "none") {
-          await h.dir.config.set(root, "public_sharing", true);
-          await h.dir.config.set(root, "signed_out_links", true);
+          await Effect.runPromise(h.dir.config.set(root, "public_sharing", true));
+          await Effect.runPromise(h.dir.config.set(root, "signed_out_links", true));
           // (The harness's directory has no key to seal a link with: another isolate of the same database, which has
           // one, makes the link.)
           const keyed = new Directory(h.sql, { admins: ["root"], providers: ["github", "google"], credentialSecret: "local:secret" });
@@ -503,9 +504,9 @@ defineOracle<FilesAccess, FilesAccess, FilesAccessObs>({
             .join("; ");
           if (opened.status != 200 || !anonCookie.startsWith("__Host-erga_link_docfa001="))
             throw new Error(`the share link did not open signed out: ${opened.status} ${anonCookie.split("=")[0]}`);
-          if (plan.anonLink == "switch-off") await h.dir.config.set(root, "signed_out_links", false);
+          if (plan.anonLink == "switch-off") await Effect.runPromise(h.dir.config.set(root, "signed_out_links", false));
         }
-        if (plan.anyoneSignsIn) await h.dir.config.set(root, "sign_in", "anyone");
+        if (plan.anyoneSignsIn) await Effect.runPromise(h.dir.config.set(root, "sign_in", "anyone"));
 
         const probe = async (who: { provider: string; sub: string; login: string } | null) => {
           const caller = who

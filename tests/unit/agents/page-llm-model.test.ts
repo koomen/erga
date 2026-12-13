@@ -234,11 +234,11 @@ test("the admin's cap on an answer's tokens (document_llm_max_tokens): the model
   expect(await sent(300)).toEqual([300]);
   expect(await sent(9000)).toEqual([4096]);
   // The admin sets another cap: it holds at the next call.
-  await config.set(root, "document_llm_max_tokens", 2000);
+  await Effect.runPromise(config.set(root, "document_llm_max_tokens", 2000));
   expect(await sent()).toEqual([2000]);
   expect(await sent(9000)).toEqual([2000]);
   expect(await sent(1500)).toEqual([1500]);
   // A whole number of tokens, from 1 to 32,000.
   for (const bad of [0, 1.5, 32_001, "many"])
-    await expect(config.set(root, "document_llm_max_tokens", bad)).rejects.toThrow(/whole number/);
+    await expect(Effect.runPromise(config.set(root, "document_llm_max_tokens", bad))).rejects.toThrow(/whole number/);
 });

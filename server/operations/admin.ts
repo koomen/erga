@@ -68,17 +68,19 @@ export const ADMIN_OPERATIONS: Operation[] = [
     ...ADMIN_TOOL_SPECS.settings,
     run: legacy(async (args, { dir, who, platform }) => {
       if (args.changes === true) {
-        const { versions, total } = await dir.config.history(who, {
-          limit: pageLimit(args.limit, 20, 100),
-          ...(args.before != null ? { before: Number(args.before) } : {}),
-        });
+        const { versions, total } = await Effect.runPromise(
+          dir.config.history(who, {
+            limit: pageLimit(args.limit, 20, 100),
+            ...(args.before != null ? { before: Number(args.before) } : {}),
+          })
+        );
         return {
           total,
           changes: versions.map((v) => ({ n: v.n, at: iso(v.at), by: v.by, ...(v.via ? { via: v.via } : {}), changes: v.changes })),
         };
       }
       const [settings, keys, use] = await Promise.all([
-        dir.config.list(who),
+        Effect.runPromise(dir.config.list(who)),
         Effect.runPromise(dir.credentials.list(who)),
         pageLlmUsage(dir),
       ]);
@@ -141,7 +143,7 @@ export const ADMIN_OPERATIONS: Operation[] = [
   {
     ...ADMIN_TOOL_SPECS.test_connection,
     run: legacy(async (_args, { dir, origin, platform }) => {
-      const entry = await dir.config.entry("agent_service_url", { fresh: true });
+      const entry = await Effect.runPromise(dir.config.entry("agent_service_url", { fresh: true }));
       const url = String(entry.value);
       if (!url) return { reachable: null, message: "No agent service address is set on /admin/agents." };
       // Settings are writable by agents. The server only contacts origins specified by the deploy.
@@ -183,10 +185,10 @@ export const ADMIN_OPERATIONS: Operation[] = [
     beforeAsk: async (args, { dir, who }) => {
       const key = String(args.key);
       let value = args.value;
-      if (args.reset === true) value = (await dir.config.entry(key)).default;
+      if (args.reset === true) value = (await Effect.runPromise(dir.config.entry(key))).default;
       else if (value === undefined) throw new OperationError({ message: "Give a value or reset: true.", status: 400 });
       try {
-        value = dir.config.parse(key, value);
+        value = Effect.runSync(dir.config.parse(key, value));
       } catch (e) {
         if (!(e instanceof ConfigError) || typeof value !== "string") throw e;
         try {
@@ -195,7 +197,7 @@ export const ADMIN_OPERATIONS: Operation[] = [
           throw e;
         }
         if (typeof value === "string") throw e;
-        value = dir.config.parse(key, value);
+        value = Effect.runSync(dir.config.parse(key, value));
       }
       if (key === "agent_daily_tokens" && typeof value === "number") {
         const used = await dir.activity.serverTokens(who.login);
@@ -218,24 +220,24 @@ export const ADMIN_OPERATIONS: Operation[] = [
         if (key == "signed_out_links") gateReads(caller, value);
         // (As the setting reads it, so no spelling of a rule goes around its guards.)
         const rule = key == "sign_in" && typeof value == "string" ? value.trim().toLowerCase() : null;
-        if (!isSignInRule(rule)) return dir.config.set(who, key, value);
+        if (!isSignInRule(rule)) return Effect.runPromise(dir.config.set(who, key, value));
         await setSignIn(caller, args.proceed, rule);
-        return dir.config.entry(key);
+        return Effect.runPromise(dir.config.entry(key));
       };
       if (args.reset === true) {
         if (key == "sign_in") {
           dir.ownsSignIn();
-          const def = (await dir.config.entry(key)).default as SignInRule;
+          const def = (await Effect.runPromise(dir.config.entry(key))).default as SignInRule;
           return entryOf(
             await keepsUsernames(
               caller,
               args.proceed,
               (f, rules) => groupNow(def, rules, f),
-              () => dir.config.reset(who, key)
+              () => Effect.runPromise(dir.config.reset(who, key))
             )
           );
         }
-        return entryOf(await dir.config.reset(who, key));
+        return entryOf(await Effect.runPromise(dir.config.reset(who, key)));
       }
       if (args.value === undefined)
         throw new OperationError({ message: "Give the value to set it to, or reset: true to put back its default.", status: 400 });
@@ -498,7 +500,7 @@ export const ADMIN_OPERATIONS: Operation[] = [
         if (typeof args.on != "boolean") throw new OperationError({ message: "signed_out needs on: true or false.", status: 400 });
         gateReads(caller, args.on);
         const before = await dir.signedOutLinks();
-        await dir.config.set(who, "signed_out_links", args.on);
+        await Effect.runPromise(dir.config.set(who, "signed_out_links", args.on));
         return { ...(await everyoneOf(dir)), before };
       }
       throw new OperationError({ message: "action: sign_in, group, public or signed_out.", status: 400 });
@@ -636,12 +638,16 @@ async function keepsUsernames<T>(
 ): Promise<T> {
   const { dir, who, platform } = caller;
   if (!platform) return change();
-  const [entry, now, rules] = await Promise.all([dir.config.entry("usernames"), usernameFacts(platform), dir.rules.all()]);
+  const [entry, now, rules] = await Promise.all([
+    Effect.runPromise(dir.config.entry("usernames")),
+    usernameFacts(platform),
+    dir.rules.all(),
+  ]);
   const rule = entry.value as UsernameRule;
   const ends = rule != "choose" && !entry.locked && !whyNot(rule, now) && whyNot(rule, after(now, rules)) ? RULE_ENDS[rule] : null;
   if (ends && proceed !== true) throw new OperationError({ message: ends, status: 428 });
   const done = await change();
-  if (ends) await dir.config.set(who, "usernames", "choose");
+  if (ends) await Effect.runPromise(dir.config.set(who, "usernames", "choose"));
   return done;
 }
 

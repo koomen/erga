@@ -48,14 +48,14 @@ test("a document's author: a new server has the API off and no model; then the m
   let e = await failure(share({ llm_api: true }));
   expect([e.status, e.message]).toEqual([409, ADMIN_OFF]);
   // The admin turns it on: still no model, until the admin ticks one.
-  await dir.config.set(root, "document_llm_api", true);
+  await Effect.runPromise(dir.config.set(root, "document_llm_api", true));
   expect(await share({ llm_api_who: "signed_in" })).toMatchObject({ enabled: true, on: false, models: [] });
   e = await failure(share({ llm_api_model: "sonnet" }));
   expect([e.status, e.message]).toEqual([409, modelOff("sonnet")]);
   // The admin ticks models: an author may choose the ones whose provider has a key (OpenAI has none here). The
   // agents' list counts for nothing: Opus is off for the agents, and on here.
   const ticked = ["haiku", "sonnet", "opus", "gemini-4-neon", "gpt-6-luna"];
-  await dir.config.set(root, "document_llm_models", ticked);
+  await Effect.runPromise(dir.config.set(root, "document_llm_models", ticked));
   const offered = ["haiku", "sonnet", "opus", "gemini-4-neon"];
   expect(await share({ llm_api: true, llm_api_model: "opus", llm_api_who: "all" })).toEqual({
     enabled: true,
@@ -71,10 +71,12 @@ test("a document's author: a new server has the API off and no model; then the m
   // The admin unticks the document's model: the document keeps its choice, and its author reads why it doesn't work.
   // Nobody chooses it now.
   expect((await share({ llm_api_model: "sonnet" })).note).toBeUndefined();
-  await dir.config.set(
-    root,
-    "document_llm_models",
-    ticked.filter((m) => m != "sonnet")
+  await Effect.runPromise(
+    dir.config.set(
+      root,
+      "document_llm_models",
+      ticked.filter((m) => m != "sonnet")
+    )
   );
   let now = await share({ llm_api_who: "all" });
   expect(now.note).toBe(modelOff("sonnet"));
@@ -105,19 +107,19 @@ test("a document's author: a new server has the API off and no model; then the m
   keys = cfg({ server: { anthropic: Redacted.make("k1") } });
   // Viewers who aren't signed in: the admin's switch alone (a published site's visitors, also while users can't share
   // publicly).
-  await dir.config.set(root, "document_llm_guests", false);
+  await Effect.runPromise(dir.config.set(root, "document_llm_guests", false));
   now = await share({ llm_api_who: "all" });
   expect([now.guests, now.note]).toEqual([
     false,
     "On this server, viewers who aren't signed in can't use the Document LLM API: they sign in first.",
   ]);
   expect((await share({ llm_api_who: "signed_in" })).note).toBeUndefined();
-  await dir.config.set(root, "document_llm_guests", true);
-  await dir.config.set(root, "public_sharing", false);
+  await Effect.runPromise(dir.config.set(root, "document_llm_guests", true));
+  await Effect.runPromise(dir.config.set(root, "public_sharing", false));
   now = await share({ llm_api_who: "all" });
   expect([now.guests, now.note]).toEqual([true, undefined]);
   // The admin turns the API off: the author reads it; the document may turn its own off, and nobody turns one on.
-  await dir.config.set(root, "document_llm_api", false);
+  await Effect.runPromise(dir.config.set(root, "document_llm_api", false));
   expect(await share({ llm_api_model: "opus" })).toMatchObject({ enabled: false, on: true, note: ADMIN_OFF });
   expect(await share({ llm_api: false })).toMatchObject({ enabled: false, on: false, note: ADMIN_OFF });
   e = await failure(share({ llm_api: true }));
@@ -145,10 +147,12 @@ test("a document's script: it gets the model's answer, also from a model that is
   let [status, body] = await ask();
   expect([status, typeof body.text, await on()]).toEqual([200, "string", true]);
   // The admin unticks the document's model: the error says so, in words for the document's author too.
-  await config.set(
-    root,
-    "document_llm_models",
-    (await config.get("document_llm_models")).filter((m) => m != "haiku")
+  await Effect.runPromise(
+    config.set(
+      root,
+      "document_llm_models",
+      (await config.get("document_llm_models")).filter((m) => m != "haiku")
+    )
   );
   expect(await ask()).toEqual([403, { code: "off", error: modelOff("haiku") }]);
   expect(await on()).toBe(false);
@@ -161,11 +165,11 @@ test("a document's script: it gets the model's answer, also from a model that is
   expect((await ask())[0]).toBe(200);
   s.platform.agentSettings = async () => cfg({ model: "script" });
   // A daily spend limit of 0, and the admin's switch: off.
-  await config.set(root, "document_llm_daily_usd", 0);
+  await Effect.runPromise(config.set(root, "document_llm_daily_usd", 0));
   expect(await ask()).toEqual([403, { code: "off", error: ADMIN_OFF }]);
-  await config.set(root, "document_llm_daily_usd", 5);
+  await Effect.runPromise(config.set(root, "document_llm_daily_usd", 5));
   expect((await ask())[0]).toBe(200);
-  await config.set(root, "document_llm_api", false);
+  await Effect.runPromise(config.set(root, "document_llm_api", false));
   expect(await ask()).toEqual([403, { code: "off", error: "This server's admin turned the Document LLM API off." }]);
   expect(await on()).toBe(false);
 });
@@ -175,7 +179,7 @@ test("the Agents and models page: the Document LLM API's section; unauthenticate
   const { config } = s.platform.directory,
     root = { login: "tester", admin: true };
   const page = async () => (await s.fetch("/admin/agents")).text();
-  await config.set(root, "public_sharing", false);
+  await Effect.runPromise(config.set(root, "public_sharing", false));
   const html = await page();
   expect(html).toContain(`<h3 class="sub-head" id="llm-api-head">Document LLM API</h3>`);
   expect(html).toContain(`<p class="lede">An LLM API that users can expose to their documents.</p>`);
@@ -208,8 +212,8 @@ test("the Agents and models page: the Document LLM API's section; unauthenticate
     "gemini-4-carbon",
     "gemini-flash-lite",
   ]);
-  await config.set(root, "agent_models_off", ["gemini-4-neon"]);
-  await config.set(root, "document_llm_models", ["gemini-3.8-flash", "gemini-4-neon", "gpt-6-luna"]);
+  await Effect.runPromise(config.set(root, "agent_models_off", ["gemini-4-neon"]));
+  await Effect.runPromise(config.set(root, "document_llm_models", ["gemini-3.8-flash", "gemini-4-neon", "gpt-6-luna"]));
   expect(await models()).toEqual([
     "gemini-3.8-flash",
     "gemini-4-argon:off",
@@ -226,8 +230,8 @@ test("the Agents and models page: the Document LLM API's section; unauthenticate
   // ago and remembers them for some seconds, shows the change at once, in an open page's rows and in the page loaded
   // again. Was a bug: both showed the boxes from before, so a box that was just unticked came back ticked.
   const elsewhere = new Directory(s.sql, { admins: ["tester"] });
-  await elsewhere.config.set(root, "agent_models_off", ["gemini-4-neon", "gemini-3.8-flash"]);
-  await elsewhere.config.set(root, "document_llm_models", ["gemini-4-argon"]);
+  await Effect.runPromise(elsewhere.config.set(root, "agent_models_off", ["gemini-4-neon", "gemini-3.8-flash"]));
+  await Effect.runPromise(elsewhere.config.set(root, "document_llm_models", ["gemini-4-argon"]));
   const live = async (view: string, key: string) =>
     ((await (await s.fetch(`/api/news/rows?view=${view}&keys=${key}`)).json()) as { rows: Record<string, { html: string }> }).rows[key]
       .html;
@@ -252,6 +256,6 @@ test("the Agents and models page: the Document LLM API's section; unauthenticate
   expect(google).toContain(`<span class="label">Agent models</span>`);
   // (The row holds its provider's models that are off: a save from a row with no box keeps them off.)
   expect(google).toContain(`data-listed="gemini-3.8-flash gemini-4-neon"`);
-  await elsewhere.config.set(root, "document_llm_models", []);
+  await Effect.runPromise(elsewhere.config.set(root, "document_llm_models", []));
   expect(await models()).toEqual(now.map((m) => m.replace(":off", "") + ":off"));
 });

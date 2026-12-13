@@ -2,6 +2,7 @@
 // never receives identity or cookies from the gate: it serves only the public parent-fetch loader and /erga-sw.js, so
 // a document's script always runs as nobody.
 
+import * as Effect from "effect/Effect";
 import { expect, test } from "bun:test";
 import { callerOf as gateCallerOf } from "../../../gate/caller.ts";
 import { after as afterAs, type Caller } from "../../../gate/core.ts";
@@ -84,7 +85,7 @@ test("a document's pages origin reaches Erga as nobody with no session, and bloc
   (s.platform.deploy as { app: string | null }).app = HOST;
   const admin = { login: "tester", admin: true };
   await s.dir.setSignIn(admin, "anyone");
-  await s.dir.config.set(admin, "usernames", "email");
+  await Effect.runPromise(s.dir.config.set(admin, "usernames", "email"));
   const heard: { host: string; gate: Caller; app: Caller; session: string | null }[] = [];
   const outside: URL[] = [];
   const b = browser(async (request) => {

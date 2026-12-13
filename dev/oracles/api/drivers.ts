@@ -1,5 +1,6 @@
 // Dual-target drivers (real in-memory server + pure ToyApi) and Schema arbitraries for dev/oracles/api/.
 
+import * as Effect from "effect/Effect";
 import { Arbitrary, Schema } from "effect";
 import { ROOT, signedOut } from "../../../tests/helpers/app.ts";
 import type { OracleTarget } from "../index.ts";
@@ -141,7 +142,7 @@ export const realAuthTarget: OracleTarget<AuthHistory> = {
           const ok = await s.platform.grants.revoke("ada", tokens[st.targetGrant]!.id);
           observe("step", { idx: i, tag: st.tag, status: ok ? 200 : 404, ok });
         } else if (st.tag === "toggle_feedback") {
-          await s.dir.config.set({ login: "tester", admin: true }, "feedback", st.on);
+          await Effect.runPromise(s.dir.config.set({ login: "tester", admin: true }, "feedback", st.on));
           observe("step", { idx: i, tag: st.tag, status: 200, ok: true });
         } else if (st.tag === "list_tools") {
           const r = await s.fetch("/api/tools", { headers: hdrs(st.actor, false) });

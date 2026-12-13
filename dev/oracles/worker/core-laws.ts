@@ -619,7 +619,7 @@ async function runD1(c: D1Case): Promise<D1Obs> {
 
   // Callbacks: changed (public_sharing & sign_in), permissionsChanged (share -> non-empty, unshare -> empty), news
 
-  await dir.config.set(root, "public_sharing", true);
+  await Effect.runPromise(dir.config.set(root, "public_sharing", true));
   // (An admin gives bob access, as the Access page does: a share goes only to someone who may sign in.)
   await dir.users.setRole(root, "bob", "user");
   await dir.share(root, "doc-d1-1", "bob", "editor");
@@ -666,11 +666,11 @@ async function runD1(c: D1Case): Promise<D1Obs> {
   };
   await viewAsBob();
   await viewAsBob();
-  await dir.config.set(root, "feedback", !(await dir.config.get("feedback")));
+  await Effect.runPromise(dir.config.set(root, "feedback", !(await dir.config.get("feedback"))));
   await viewAsBob();
-  await dir.config.set(root, "public_sharing", false);
+  await Effect.runPromise(dir.config.set(root, "public_sharing", false));
   await viewAsBob();
-  await dir.config.set(root, "sign_in", "anyone");
+  await Effect.runPromise(dir.config.set(root, "sign_in", "anyone"));
   await viewAsBob();
   await Promise.all(background);
 

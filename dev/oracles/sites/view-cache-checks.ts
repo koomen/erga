@@ -199,7 +199,7 @@ export function makeViewHarness(
      * out: the cookie that POST /s/ gives (server/documents/link-reader.ts), for a request.
      */
     async readerOf(id: string): Promise<RequestInit> {
-      await dir.config.set({ login: "ada", admin: true }, "signed_out_links", true);
+      await Effect.runPromise(dir.config.set({ login: "ada", admin: true }, "signed_out_links", true));
       await dir.share({ login: "ada" }, id, "/s", "viewer");
       const link = await dir.links.find((await dir.links.token(id))!);
       const held = signed("link-reader", Schema.Struct({ doc: Schema.String, hash: Schema.String }), 60);

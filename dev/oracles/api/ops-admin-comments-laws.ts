@@ -565,7 +565,7 @@ const realCommentFeedbackTarget: OracleTarget<CommentFeedbackCase> = {
         case "send_feedback_validation_and_off": {
           const empty = await safe(() => runOperation(op("send_feedback"), { text: "   " }, ada));
           const tooLong = await safe(() => runOperation(op("send_feedback"), { text: "x".repeat(5001) }, ada));
-          await s.dir.config.set(ada.who, "feedback", false);
+          await Effect.runPromise(s.dir.config.set(ada.who, "feedback", false));
           const off = await safe(() => runOperation(op("send_feedback"), { text: "hello" }, ada));
           observe("res", {
             empty: empty.ok ? 200 : empty.status,

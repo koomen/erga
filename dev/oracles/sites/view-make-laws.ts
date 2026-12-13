@@ -349,7 +349,7 @@ defineOracle<ViewPlan, ViewPlan, null>({
         } else if (p.scenario === "linkReaderNeverKept") {
           // A share link's reader (the cookie POST /s/ gives, link-reader.ts) is asked each time, and its decision is
           // kept under no key: whoever comes next with no cookie gets nothing, and so does the reader once the switch is off.
-          await dir.config.set(adaAdmin, "signed_out_links", true);
+          await Effect.runPromise(dir.config.set(adaAdmin, "signed_out_links", true));
           await dir.share({ login: "ada" }, docId, "/s", "viewer");
           const link = await dir.links.find((await dir.links.token(docId))!);
           const sealed = await signed("link-reader", Schema.Struct({ doc: Schema.String, hash: Schema.String }), 60).seal(
@@ -368,7 +368,7 @@ defineOracle<ViewPlan, ViewPlan, null>({
           const img = await runOn(viewPublic("ada", doc.slug, "cover.png", null), req(`${at}/cover.png`, mine), plat);
           const imgNobody = await runOn(viewPublic("ada", doc.slug, "cover.png", null), req(`${at}/cover.png`), plat);
           const callsOn = viewCalls;
-          await dir.config.set(adaAdmin, "signed_out_links", false);
+          await Effect.runPromise(dir.config.set(adaAdmin, "signed_out_links", false));
           const off = await runOn(viewPublic("ada", doc.slug, "", null), req(at, mine), plat);
           const ok =
             r1Raw !== null &&

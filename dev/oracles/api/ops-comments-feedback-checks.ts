@@ -415,9 +415,9 @@ export async function runFeedbackDeepChecks(): Promise<void> {
 
     // off() when feedback on vs off
     assert((await sendOp.off!(ada)) === null, "send_feedback off is null when enabled");
-    await s.dir.config.set(ada.who, "feedback", false);
+    await Effect.runPromise(s.dir.config.set(ada.who, "feedback", false));
     assert((await sendOp.off!(ada)) === "Feedback is off on this server.", "send_feedback off message");
-    await s.dir.config.set(ada.who, "feedback", true);
+    await Effect.runPromise(s.dir.config.set(ada.who, "feedback", true));
 
     // Auth guard: empty login & ANYONE -> 401
     const noLogin = await safe(() => runOperation(sendOp, { text: "hi" }, { ...ada, who: { login: "" } }));
@@ -439,7 +439,7 @@ export async function runFeedbackDeepChecks(): Promise<void> {
     );
 
     // feedback_context on vs off + page precedence (args.page ?? context.page ?? caller.here)
-    await s.dir.config.set(ada.who, "feedback_context", true);
+    await Effect.runPromise(s.dir.config.set(ada.who, "feedback_context", true));
     const bobWithCtx: Caller = {
       dir: s.dir,
       who: { login: "bob", via: "mcp" },
@@ -454,7 +454,7 @@ export async function runFeedbackDeepChecks(): Promise<void> {
     const rExplicitPage = (await runOperation(sendOp, { text: "explicit page", page: "/bob/explicit" }, bobWithCtx)) as { id: string };
 
     // Disable feedback_context -> context null, no WITH_CONTEXT, falls back to caller.here
-    await s.dir.config.set(ada.who, "feedback_context", false);
+    await Effect.runPromise(s.dir.config.set(ada.who, "feedback_context", false));
     const rNoCtx = (await runOperation(sendOp, { text: "no ctx" }, bobWithCtx)) as { id: string; message: string };
     assert(!rNoCtx.message.includes(WITH_CONTEXT), "feedback_context off omits WITH_CONTEXT");
 

@@ -50,7 +50,7 @@ test("a person's key is stored encrypted, bound to them: never answered, never a
   const everything = JSON.stringify([db.query("SELECT * FROM person_keys").all(), db.query("SELECT * FROM server_config_versions").all()]);
   expect(everything).not.toContain(OPENAI.slice(0, 20));
   expect(everything).not.toContain(btoa(OPENAI).slice(0, 20));
-  expect((await dir.config.history(ada)).versions).toEqual([]);
+  expect((await Effect.runPromise(dir.config.history(ada))).versions).toEqual([]);
   // Bob's row, copied under Ada's name, doesn't open for her: each key is bound to its person.
   db.query(
     "INSERT INTO person_keys (login, name, iv, data, last4, updated) SELECT 'ada', name, iv, data, last4, updated FROM person_keys WHERE login = 'bob'"
@@ -92,7 +92,7 @@ test("the agent's settings: only that person's own keys, and the admin's choices
   expect(usable(adas).map((u) => u.choice)).toEqual(["haiku", "sonnet", "opus", "opus-fast", "fable"]);
   expect(keyFor(adas, "kimi-k3")).toBeNull();
   // Own keys only: the server's key runs nothing; a person with none has their agent off, and is told what to do.
-  await dir.config.set(ada, "agent_keys", "own");
+  await Effect.runPromise(dir.config.set(ada, "agent_keys", "own"));
   expect(usable((await agentSettingsFrom(env, dir, "bob")) as AgentConfig).map((u) => u.choice)).toEqual([
     "kimi-k3",
     "deepseek-v4-pro",

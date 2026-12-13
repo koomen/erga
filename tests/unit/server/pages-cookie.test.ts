@@ -1,6 +1,7 @@
 // Raw file & PDF serving on the app host (server/documents/view.ts), viewer favicons & og:image (server/pages/viewer.ts),
 // zero frame cookies/passes on pages origins, and gate pages-origin loader forwarding.
 
+import * as Effect from "effect/Effect";
 import { afterAll, expect, test } from "bun:test";
 import { GATE_COOKIES, type Config } from "../../../gate/core.ts";
 import { handle as webGate } from "../../../gate/mounts/web.ts";
@@ -69,7 +70,8 @@ test("raw files, inline PDFs (without sandbox), favicons via /d/<id>/doc/, a sha
   // opened it signed out, og:image and PDF open without sign-in on pass-free paths, and viewer favicon uses that path.
   expect((await p.tool("share_document", { document: id, login: "*", role: "viewer" })).ok).toBe(true);
   expect((await s.fetch(`${p.origin}${address}/cover.png`, { headers: { Cookie: "erga_signed_out=1" } })).status).toBe(302);
-  for (const key of ["public_sharing", "signed_out_links"]) await s.dir.config.set({ login: "tester", admin: true }, key, true);
+  for (const key of ["public_sharing", "signed_out_links"])
+    await Effect.runPromise(s.dir.config.set({ login: "tester", admin: true }, key, true));
   expect((await p.tool("share_document", { document: id, login: "/s", role: "viewer" })).ok).toBe(true);
   const opened = await s.fetch(`${p.origin}/s/`, {
     method: "POST",

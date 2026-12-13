@@ -284,7 +284,7 @@ export async function checkRoutesAndGate(p: RoutesGateProbe): Promise<CheckResul
       await s.dir.config.record("ada", [
         { key: "sign-in", from: null, to: null, signIn: { provider: "github", event: "skipped", clientId: "Ov23liReplacement" } },
       ]);
-      await s.dir.config.set({ login: "ada", admin: true }, "max_file_mb", 456);
+      await Effect.runPromise(s.dir.config.set({ login: "ada", admin: true }, "max_file_mb", 456));
       const [{ n: latestN }] = await s.sql.all<{ n: number }>("SELECT MAX(n) AS n FROM server_config_versions");
       const htmlAll = await (await s.fetch("/admin/changes", { headers: { Cookie: adaCookie } })).text();
       if (!htmlAll.includes("the GitHub app client ID <code>Ov23liReplacement</code> in use without a test sign-in"))

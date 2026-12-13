@@ -1,6 +1,7 @@
 // Server-side tests for external embedded agent-service settings, GET /api/agent, SERVER_CONFIG locking,
 // /admin/agents rendering, and /api/news/rows live setting rows.
 
+import * as Effect from "effect/Effect";
 import { expect, test } from "bun:test";
 import { esc } from "../../../shared/html.ts";
 import { server } from "../../helpers/app.ts";
@@ -20,7 +21,7 @@ test("GET /api/agent defaults to builtin, refuses missing URL in service mode, a
   expect(def).toEqual({ enabled: false, reason: "no API key" });
 
   // Switching to service without a URL reports a clear disabled reason (no built-in API key prompt).
-  await s.dir.config.set(ADMIN, "embedded_agent", "service");
+  await Effect.runPromise(s.dir.config.set(ADMIN, "embedded_agent", "service"));
   const missing = (await (await s.fetch("http://127.0.0.1/api/agent")).json()) as Record<string, unknown>;
   expect(missing).toEqual({
     enabled: false,
@@ -28,7 +29,7 @@ test("GET /api/agent defaults to builtin, refuses missing URL in service mode, a
   });
 
   // Configuring URL alone uses default kind "quartermaster" and default display name "Agent service".
-  await s.dir.config.set(ADMIN, "agent_service_url", "https://agents.example.com/");
+  await Effect.runPromise(s.dir.config.set(ADMIN, "agent_service_url", "https://agents.example.com/"));
   const minimal = (await (await s.fetch("http://127.0.0.1/api/agent")).json()) as Record<string, unknown>;
   expect(minimal).toEqual({
     enabled: true,
@@ -48,8 +49,8 @@ test("GET /api/agent defaults to builtin, refuses missing URL in service mode, a
   });
 
   // Custom display name and custom logo flow through to GET /api/agent.
-  await s.dir.config.set(ADMIN, "agent_service_name", "Team Quartermaster");
-  await s.dir.config.set(ADMIN, "agent_service_logo", "data:image/svg+xml,<svg/>");
+  await Effect.runPromise(s.dir.config.set(ADMIN, "agent_service_name", "Team Quartermaster"));
+  await Effect.runPromise(s.dir.config.set(ADMIN, "agent_service_logo", "data:image/svg+xml,<svg/>"));
   const full = (await (await s.fetch("http://127.0.0.1/api/agent")).json()) as Record<string, unknown>;
   expect(full).toEqual({
     enabled: true,
@@ -67,12 +68,12 @@ test("GET /api/agent defaults to builtin, refuses missing URL in service mode, a
   // the pane only when it is a page of the service; an address that is no https page is refused.
   const connectOf = async () =>
     ((await (await s.fetch("http://127.0.0.1/api/agent")).json()) as { service: { connect: string } }).service.connect;
-  await s.dir.config.set(ADMIN, "agent_service_connect", "https://agents.example.com/keychain/erga");
+  await Effect.runPromise(s.dir.config.set(ADMIN, "agent_service_connect", "https://agents.example.com/keychain/erga"));
   expect(await connectOf()).toBe("https://agents.example.com/keychain/erga");
-  await s.dir.config.set(ADMIN, "agent_service_connect", "https://elsewhere.example.com/keychain/erga");
+  await Effect.runPromise(s.dir.config.set(ADMIN, "agent_service_connect", "https://elsewhere.example.com/keychain/erga"));
   expect(await connectOf()).toBe("");
-  expect(s.dir.config.set(ADMIN, "agent_service_connect", "javascript:alert(1)")).rejects.toThrow();
-  await s.dir.config.set(ADMIN, "agent_service_connect", "");
+  expect(Effect.runPromise(s.dir.config.set(ADMIN, "agent_service_connect", "javascript:alert(1)"))).rejects.toThrow();
+  await Effect.runPromise(s.dir.config.set(ADMIN, "agent_service_connect", ""));
 
   // /admin/agents and live row endpoints render the sidebar agent settings cleanly.
   const pageHtml = await (await s.fetch("http://127.0.0.1/admin/agents")).text();
@@ -119,7 +120,7 @@ test("deploy-locked embedded agent settings (SERVER_CONFIG) win over DB changes 
     logo: "https://locked-agents.example.com/logo.svg",
   });
 
-  await expect(s.dir.config.set(ADMIN, "embedded_agent", "builtin")).rejects.toThrow(/SERVER_CONFIG/);
+  await expect(Effect.runPromise(s.dir.config.set(ADMIN, "embedded_agent", "builtin"))).rejects.toThrow(/SERVER_CONFIG/);
   const pageHtml = await (await s.fetch("http://127.0.0.1/admin/agents")).text();
   expect(pageHtml).toContain("Locked Agent");
   expect(pageHtml).toContain("Locked</span>");

@@ -606,7 +606,7 @@ defineOracle<string>({
         const pubAfterSignIn = await dir.config.get("public_sharing");
         const pagesAfterSignIn = published.map((n) => n.key).filter((k) => k.startsWith("setting:") || k.startsWith("signin:"));
         published.length = 0;
-        await dir.config.set(admin, "sign_in_days", 45);
+        await Effect.runPromise(dir.config.set(admin, "sign_in_days", 45));
         const pagesAfterSingle = published.map((n) => n.key).filter((k) => k.startsWith("setting:"));
         observe("reach", "settings-and-directory");
 
