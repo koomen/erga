@@ -8,7 +8,16 @@ import { dirname, join, relative, resolve } from "node:path";
 import { failureOf } from "../../../deploy/cli/flow";
 import { takeLock } from "../../../dev/workflow/jobs";
 import { mergeTree } from "../../../deploy/cli/observe";
-import { classifyGateFailure, isTimeLimitOnly, parseStepSeconds, telemetryPath, unitFailedOf } from "../../../dev/workflow/telemetry";
+import {
+  beforeTypingNote,
+  beforeTypingOf,
+  classifyGateFailure,
+  isTimeLimitOnly,
+  mainBeforeTyping,
+  parseStepSeconds,
+  telemetryPath,
+  unitFailedOf,
+} from "../../../dev/workflow/telemetry";
 import {
   canSkipBrowserTests,
   failedOf,
@@ -492,4 +501,29 @@ test("a failure is flaky for a timeout of its own, not for the word in a warning
     "error: connect ECONNREFUSED 127.0.0.1:8787",
   ])
     expect(classifyGateFailure(`${picture}\n${line}`, failed), line).toBe("flaky");
+});
+
+// Each gate says the bytes of the editor's scripts before it takes typing, and what the branch adds or removes against
+// main's, passed or failed: the hold (tests/e2e/shell/release.e2e.ts) has 16 KB of room, and creep shows before it.
+test("the gate's line on the scripts before typing: the bytes, and the change against main's last gate", () => {
+  const out = "== format and lint: passed (2 s)\n\n== build: the editor's scripts before it takes typing: 666070 bytes\n";
+  expect(beforeTypingOf(out)).toBe(666070);
+  expect(beforeTypingOf("== build: FAILED (3 s)")).toBe(null);
+  const rows = [
+    { kind: "gate", tree: "main1", beforeTypingBytes: 660000 },
+    { kind: "gate", tree: "other", beforeTypingBytes: 1 },
+    { kind: "merge", tree: "main1", beforeTypingBytes: 2 },
+    { kind: "gate", tree: "main1", beforeTypingBytes: 664786 },
+    { kind: "gate", tree: "main1" },
+  ]
+    .map((r) => JSON.stringify(r))
+    .join("\n");
+  expect(mainBeforeTyping(rows, "main1")).toBe(664786);
+  expect(mainBeforeTyping(rows, "main2")).toBe(null);
+  expect(beforeTypingNote(666070, 664786)).toBe(
+    "NOTE  The editor's scripts before it takes typing: 666,070 bytes, +1,284 against main's 664,786."
+  );
+  expect(beforeTypingNote(664000, 664786)).toContain("664,000 bytes, −786 against main's 664,786.");
+  expect(beforeTypingNote(664786, 664786)).toContain("±0 against");
+  expect(beforeTypingNote(664786, null)).toContain("(main's number is not known yet)");
 });

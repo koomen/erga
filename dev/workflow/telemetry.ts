@@ -55,6 +55,36 @@ export const unitFailedOf = (out: string): string[] => [
   ...new Set([...out.matchAll(/^\(fail\) (.+?) \[[\d.]+m?s\]$/gm)].map((m) => m[1]!)),
 ];
 
+/** The editor's scripts before it takes typing, in bytes, as the suite's build says it (tests/e2e/run.ts), or null. */
+export const beforeTypingOf = (out: string): number | null => {
+  const m = /the editor's scripts before it takes typing: (\d+) bytes/.exec(out);
+  return m ? Number(m[1]) : null;
+};
+
+/** main's number: the newest gate on main's tree (`tree`) that has one, in the telemetry's lines. */
+export function mainBeforeTyping(lines: string, tree: string): number | null {
+  let found: number | null = null;
+  for (const l of lines.split("\n")) {
+    if (!l.includes(tree)) continue;
+    try {
+      const r = JSON.parse(l) as { kind?: string; tree?: string; beforeTypingBytes?: unknown };
+      if (r.kind == "gate" && r.tree == tree && typeof r.beforeTypingBytes == "number") found = r.beforeTypingBytes;
+    } catch {}
+  }
+  return found;
+}
+
+/**
+ * The gate's line about the editor's scripts before it takes typing, passed or failed: what the branch adds or removes
+ * against main, so that creep shows before it reaches the limit (tests/e2e/shell/release.e2e.ts).
+ */
+export function beforeTypingNote(bytes: number, main: number | null): string {
+  const n = (x: number) => x.toLocaleString("en-US");
+  if (main == null) return `NOTE  The editor's scripts before it takes typing: ${n(bytes)} bytes (main's number is not known yet).`;
+  const d = bytes - main;
+  return `NOTE  The editor's scripts before it takes typing: ${n(bytes)} bytes, ${d > 0 ? "+" : d < 0 ? "−" : "±"}${n(Math.abs(d))} against main's ${n(main)}.`;
+}
+
 export const telemetryPath = (dir: string) => join(dir, "telemetry.jsonl");
 
 /** Appends one JSONL event to `<dir>/telemetry.jsonl` (best-effort, never throws). */

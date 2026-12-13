@@ -208,6 +208,9 @@ if (!built.ok) {
   end(1);
 }
 env.ERGA_BUILT = "1";
+// (Its size before typing, for the gate's line: dev/workflow/telemetry.ts, beforeTypingOf.)
+const size = /the editor's scripts before it takes typing: \d+ bytes/.exec(built.out)?.[0];
+if (size) console.log(`\n== build: ${size}`);
 // Build the Worker asynchronously while non-release unit tests start immediately (only tests/helpers/release.ts waits for it).
 const workerBuildP = skipE2e || process.env.ERGA_TEST_SERVER == "dev" ? Promise.resolve(null) : buildWorkerAsync();
 /** Loads Vite's configuration, as `vite dev` does. */

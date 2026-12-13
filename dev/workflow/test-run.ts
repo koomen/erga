@@ -20,7 +20,18 @@ import { machineActive, pauseHeavyJobs, type PauseGuard, waitUntilClear } from "
 import { gateRefusal, type TestRun } from "./gate";
 import { takeLock } from "./jobs";
 import { alive, ownStart } from "./pid";
-import { classifyGateFailure, isTimeLimitOnly, parseStepSeconds, recordLoadSpike, recordTelemetry, unitFailedOf } from "./telemetry";
+import {
+  beforeTypingNote,
+  beforeTypingOf,
+  classifyGateFailure,
+  isTimeLimitOnly,
+  mainBeforeTyping,
+  parseStepSeconds,
+  recordLoadSpike,
+  recordTelemetry,
+  telemetryPath,
+  unitFailedOf,
+} from "./telemetry";
 import { markErgaNoIndex, scratchRoot, sh } from "../../deploy/root";
 
 export const runPath = (dir: string, tree: string) => join(dir, "tests", `${tree}.json`);
@@ -246,6 +257,7 @@ export async function testRun(o: {
       failedCount: r.failed.length,
       failedTests: [...r.failed, ...unitFailedOf(out)].slice(0, 10),
       steps: parseStepSeconds(out),
+      beforeTypingBytes: beforeTypingOf(out),
       pausedHeavy: guard.pausedCommands(),
       load1m: load1mStart,
       waitedForLoadMs,
@@ -306,6 +318,11 @@ export async function testRun(o: {
     o.log(`      bun run test on ${o.what} ... (the log: ${logFile})`);
     const failed = failedOf(await (o.suite ?? suite)(dir, logFile, { skipE2e }));
     const out = readFileSync(logFile, "utf8");
+    const before = beforeTypingOf(out);
+    if (before != null) {
+      const rows = existsSync(telemetryPath(o.dir)) ? readFileSync(telemetryPath(o.dir), "utf8") : "";
+      o.log(beforeTypingNote(before, baseTree ? mainBeforeTyping(rows, baseTree) : null));
+    }
     if (/^all passing/m.test(out)) {
       const passedRun = end({ state: "passed" });
       recordGate(passedRun, out, true);

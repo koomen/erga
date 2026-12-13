@@ -13,19 +13,23 @@ import { asTester, docFrame, editorUp, fixtureWith, h1Of, soon, where } from "./
 
 const s = await servers.main();
 
-// The editor's scripts before it takes typing (shared/assets.ts), in KB: a change that makes them larger raises this
-// number, in its diff; one that makes them smaller lowers it.
-const BEFORE_TYPING_KB = 650;
+// The editor's scripts before it takes typing (shared/assets.ts), in KB: 16 KB above their size on main (664,786 bytes,
+// 2026-12-13), so that a change of a few hundred bytes passes and a jump (a library, a chunk that now loads first)
+// fails. Every gate says what a branch adds or removes (dev/workflow/telemetry.ts, beforeTypingNote). Over: raise it, with
+// the reason, in the diff. Smaller by 1 KB or more: lower it to 16 KB above the new size.
+const BEFORE_TYPING_KB = 666;
+const ROOM_KB = 16;
 
-test(`the editor's scripts before it takes typing are at most ${BEFORE_TYPING_KB} KB`, () => {
+test(`the editor's scripts before it takes typing are at most ${BEFORE_TYPING_KB} KB, and that is ${ROOM_KB} KB above them`, () => {
   const built = join(ROOT, ".build");
   const bytes = beforeTyping(JSON.parse(readFileSync(join(built, "manifest.json"), "utf8"))).reduce(
     (n, u) => n + statSync(join(built, u)).size,
     0
   );
-  expect(bytes, `${bytes} bytes; held at ${BEFORE_TYPING_KB} KB (tests/e2e/shell/release.e2e.ts)`).toBeLessThanOrEqual(
-    BEFORE_TYPING_KB * 1024
-  );
+  const at = Math.ceil(bytes / 1024 + ROOM_KB);
+  const where = `${bytes} bytes, held at ${BEFORE_TYPING_KB} KB (tests/e2e/shell/release.e2e.ts)`;
+  expect(bytes, `${where}: over it; raise it with the reason, or make them smaller`).toBeLessThanOrEqual(BEFORE_TYPING_KB * 1024);
+  expect(BEFORE_TYPING_KB, `${where}: they are smaller; lower it to ${at}`).toBeLessThanOrEqual(at + 1);
 });
 
 journey("a release while a tab is open: the editor's files that its page names", () => {
