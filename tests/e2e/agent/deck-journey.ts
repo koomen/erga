@@ -31,6 +31,16 @@ export async function runDeckKeysChecks(ed: Editor): Promise<void> {
   await expect
     .poll(async () => [await caretBox(), await ed.frame<boolean>(`String(${F}.getSelection()).includes("Launch")`)])
     .toEqual(["body", false]);
+  // A drag from the middle of that box's text up into the title: the selection ends at the box's edge.
+  const middle = async (selector: string) => {
+    const f = await ed.frameAt(),
+      r = await ed.frame<{ x: number; y: number }>(
+        `((r) => ({ x: r.left + r.width / 2, y: r.top + r.height / 2 }))(${F}.querySelector(${JSON.stringify(selector)}).getBoundingClientRect())`
+      );
+    return [f.x + r.x, f.y + r.y] as const;
+  };
+  await ed.drag(...(await middle(".box.body p")), ...(await middle("section.slide .box > *")));
+  await expect.poll(() => ed.frame<string>(`String(${F}.getSelection())`)).toMatch(/^For \w+$/);
   // A second line in the title: the box under it goes down with it, in the deck when the typing there ends (Tab),
   // and the caret stays in the box it went to. The deck's Undo takes that move back first, then the line.
   await ed.clickEnd("h2");
@@ -51,6 +61,13 @@ export async function runDeckKeysChecks(ed: Editor): Promise<void> {
   await ed.type("\nMore");
   await ed.frame(`${F}.defaultView.ergaEditor.call("set_box", { slide: 1, box: 2, y: 89 }).then(() => true)`);
   await expect.poll(() => ed.frame<boolean[]>(`[".fr.long", ".thumb.over"].map((s) => !!${root}.querySelector(s))`)).toEqual([true, true]);
+  // Fit makes the text smaller, to a size of its own that ends on the slide: no mark is left. Undo: the mark is back.
+  await press('.fr.long [data-act="fit"]');
+  const fitted = /<div class="box body"[^>]*font-size: [\d.]+cqw/;
+  await expect.poll(() => ed.source()).toMatch(fitted);
+  await expect.poll(() => ed.frame<boolean>(`!${root}.querySelector(".fr.long")`)).toBe(true);
+  await press('.deckbar [data-act="undo"]');
+  await expect.poll(() => ed.source()).not.toMatch(fitted);
   await press('.fr.long [data-act="split"]');
   await expect
     .poll(() => ed.source())
@@ -60,6 +77,11 @@ export async function runDeckKeysChecks(ed: Editor): Promise<void> {
   await press('.deckbar [data-act="undo"]');
   await expect.poll(() => ed.source()).toMatch(/<p>For the team<\/p>\s*<p>More<\/p>/);
   expect(await ed.count("section.slide")).toBe(2);
+  // Undo shows the slide that it changes: from the second slide, Undo of the box's move shows the first.
+  await press('.thumb[data-i="1"] .pick');
+  await expect.poll(shown).toEqual([false, true]);
+  await press('.deckbar [data-act="undo"]');
+  await expect.poll(shown).toEqual([true, false]);
   // A run of arrows on a selected box is one step: one Undo puts the box back, and one Redo moves it as far again.
   await ed.clickEnd(".box.body p");
   await ed.press("Escape");

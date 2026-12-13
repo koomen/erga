@@ -9,7 +9,7 @@
 // another word than on the slide, and the mark for text over the edge would be wrong.
 
 import { icons } from "../controls.js";
-import { isOver } from "./hands.js";
+import { isOver, placeIn } from "./hands.js";
 
 /** The list in `list` (an <ol> in the editor's shadow root `root`). `phone()` says whether the layout is a phone's. */
 export function makeFilm(deck, root, list, phone) {
@@ -61,23 +61,11 @@ export function makeFilm(deck, root, list, phone) {
           .trim();
       const pick = t.querySelector(".pick"),
         mini = t.querySelector(".mini"),
-        copy = mini.shadowRoot.firstElementChild,
-        r = copy?.getBoundingClientRect();
+        copy = mini.shadowRoot.firstElementChild;
+      // (Its scale first: the copy's rectangle and its boxes' are read at one scale.)
       mini.style.setProperty("--k", mini.clientWidth / 960);
-      const over =
-        !!r?.width &&
-        [...copy.children].some((b) => {
-          const q = b.getBoundingClientRect();
-          return (
-            b.classList.contains("box") &&
-            isOver({
-              x: ((q.left - r.left) / r.width) * 100,
-              y: ((q.top - r.top) / r.height) * 100,
-              w: (q.width / r.width) * 100,
-              h: (q.height / r.height) * 100,
-            })
-          );
-        });
+      const r = copy?.getBoundingClientRect(),
+        over = !!r?.width && [...copy.children].some((b) => b.classList.contains("box") && isOver(placeIn(r, b.getBoundingClientRect())));
       t.classList.toggle("cur", cur);
       t.classList.toggle("over", over);
       pick.setAttribute("aria-current", String(cur));

@@ -25,7 +25,21 @@
 // after an edit the focus goes back where this editor's state says it is (settle).
 
 import { openMenu } from "../controls.js";
-import { FILM, fitSize, flowTop, freeSpot, isLong, isOver, moveBox, panTo, resizeBox, slidePlace, snapLines, under } from "./hands.js";
+import {
+  FILM,
+  fitSize,
+  flowTop,
+  freeSpot,
+  isLong,
+  isOver,
+  moveBox,
+  panTo,
+  placeIn,
+  resizeBox,
+  slidePlace,
+  snapLines,
+  under,
+} from "./hands.js";
 import { bars, hintLook, isText, ROLE, roleOf, slideItems } from "./bars.js";
 import { makeFilm } from "./film.js";
 import { onKey } from "./keys.js";
@@ -123,16 +137,7 @@ export async function mount(deck) {
   const kOf = (el) => [...el.parentElement.children].indexOf(el) + 1;
   const nOf = (el) => deck.slides().indexOf(el.parentElement) + 1;
   /** A box's place, in percent of its slide. */
-  function placeOf(el) {
-    const s = el.parentElement.getBoundingClientRect(),
-      r = el.getBoundingClientRect();
-    return {
-      x: ((r.left - s.left) / s.width) * 100,
-      y: ((r.top - s.top) / s.height) * 100,
-      w: (r.width / s.width) * 100,
-      h: (r.height / s.height) * 100,
-    };
-  }
+  const placeOf = (el) => placeIn(el.parentElement.getBoundingClientRect(), el.getBoundingClientRect());
   const textFocused = (el) =>
     store.erga
       ? document.body.isContentEditable && document.activeElement == document.body
@@ -643,7 +648,12 @@ body > section > .box:focus { outline: none; }
           .filter((c) => !/^(STYLE|SCRIPT)$/.test(c.tagName))
           .flatMap((c) => (/^(UL|OL)$/.test(c.tagName) ? [...c.children].filter((li) => li.tagName == "LI") : [c])),
         keep = lines.findIndex((l) => l.getBoundingClientRect().bottom > s.bottom + 1);
-      if (keep < 1) return say("No line of it ends on the slide: move the box up, or make its text smaller with Fit.");
+      if (keep < 1)
+        return say(
+          keep
+            ? "Each line of it ends on the slide."
+            : "No line of it ends on the slide: move the box up, or make its text smaller with Fit."
+        );
       const n = nOf(el),
         k = kOf(el);
       setSel(null);

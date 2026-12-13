@@ -58,6 +58,14 @@ export function freeSpot(w, others) {
   return { x: r1(clamp(x, 0, 100 - w)), y: r1(clamp(y, 0, 90)) };
 }
 
+/** A box's place in percent of its slide, from the two rectangles on the screen. */
+export const placeIn = (s, r) => ({
+  x: ((r.left - s.left) / s.width) * 100,
+  y: ((r.top - s.top) / s.height) * 100,
+  w: (r.width / s.width) * 100,
+  h: (r.height / s.height) * 100,
+});
+
 /** Does a box reach outside its slide (by more than a hair)? */
 export const isOver = (b) => b.x < -0.3 || b.y < -0.5 || b.x + b.w > 100.3 || b.y + b.h > 100.5;
 
