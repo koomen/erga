@@ -8,7 +8,7 @@
 // document/api/operations.ts), not here. Two calls run there, as the person's agent, since only the host knows what
 // they need: write's one file (its differences, one undo step: documents.ts) and versions' diff (from "last_turn").
 
-import { roleMay } from "../directory/index.ts";
+import { roleMay, type DocRow } from "../directory/index.ts";
 import type { DocName } from "../../contracts/http/document.ts";
 import { EDITORS_READ_VERSIONS } from "../../document/model/content.ts";
 import { describeUnapplied } from "../../document/model/merge.ts";
@@ -57,7 +57,7 @@ function named(n: DocName, caller: Caller) {
 const treeOp = async (caller: Caller, ref: unknown, op: TreeOp) => treeIn(caller, await findDocument(caller, ref, "edit"), op);
 
 /** The same in a document that the caller may edit, found already. */
-async function treeIn(caller: Caller, doc: Ends["src"], op: TreeOp) {
+async function treeIn(caller: Caller, doc: DocRow, op: TreeOp) {
   const r = await platformOf(caller).docs.treeOp(doc, op, actOf(caller));
   if (!r.ok) throw new OperationError({ message: r.error, status: r.status });
   return { document: described(doc, caller), entries: r.entries };
@@ -71,7 +71,6 @@ async function endsOf(caller: Caller, args: Record<string, unknown>, move: boole
   const src = await findDocument(caller, args.document, move || !toOther(args) ? "edit" : "open");
   return { src, dst: toOther(args) ? await findDocument({ ...caller, here: undefined }, args.to_document, "edit") : src };
 }
-type Ends = Awaited<ReturnType<typeof endsOf>>;
 
 /**
  * cp, and mv into another document: `from` (a file; a folder with everything in it; "." for the whole document) to
@@ -79,7 +78,7 @@ type Ends = Awaited<ReturnType<typeof endsOf>>;
  * bytes go through the agent. A file at the destination is replaced (the old one stays in the versions). `to` that
  * ends with "/", or names a folder there, takes it inside. A move then deletes what it copied.
  */
-async function copyFiles(caller: Caller, args: Record<string, unknown>, move: boolean, { src, dst }: Ends) {
+async function copyFiles(caller: Caller, args: Record<string, unknown>, move: boolean, { src, dst }: { src: DocRow; dst: DocRow }) {
   const platform = platformOf(caller);
   const raw = String(args.from ?? "").trim();
   const from = raw == "." || raw == "./" ? "" : cleanFilePath(raw);
