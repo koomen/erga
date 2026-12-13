@@ -204,7 +204,7 @@ export async function authPage(platform: Platform, session: Session, status: Sig
   const s = sections(session, status);
   const [accounts, deployed] = await Promise.all([
     usernamesNow(platform).then((first) => settingsSection(platform, session, PAGE_SETTINGS.auth, "auth-settings", { first })),
-    platform.directory.credentials.deployed(whoOf(session)),
+    Effect.runPromise(platform.directory.credentials.deployed(whoOf(session))),
   ]);
   return adminPage({
     session,

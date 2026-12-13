@@ -396,20 +396,21 @@ export async function checkRoutesDeep(): Promise<void> {
             }
           : {}),
         personKeys: {
-          set: async (who: { login: string }, name: string, value: string) => {
-            keyCalls.push({ who, name, value });
-            if (keyThrow != null) throw keyThrow;
-            return {
-              name,
-              label: "Anthropic",
-              service: "anthropic",
-              set: true,
-              last4: "1234",
-              updated: 100,
-              unreadable: false,
-              canStore: true,
-            };
-          },
+          set: (who: { login: string }, name: string, value: string) =>
+            Effect.sync(() => {
+              keyCalls.push({ who, name, value });
+              if (keyThrow != null) throw keyThrow;
+              return {
+                name,
+                label: "Anthropic",
+                service: "anthropic",
+                set: true,
+                last4: "1234",
+                updated: 100,
+                unreadable: false,
+                canStore: true,
+              };
+            }),
         },
       };
     },

@@ -3,6 +3,7 @@
 // locks seen but not changed, users managed as an admin can, sharing by a document's owner, and the editor's agent
 // working in another document.
 
+import * as Effect from "effect/Effect";
 import { readFileSync } from "node:fs";
 import { expect, test } from "bun:test";
 import { Directory, LOCAL_DEFAULTS, type Who } from "../../../server/directory/index.ts";
@@ -438,7 +439,7 @@ test("the documents list: the document agent lists, makes (blank, a template, a 
 test("API keys: an admin clears one (the changelog says who), and is never offered a tool to set one", async () => {
   const dir = fresh({ admins: ["root"], credentialSecret: "a-secret-for-the-tests-0123456789" });
   const root = { dir, who: { login: "root", admin: true } };
-  await dir.credentials.set(root.who, "anthropic", "sk-ant-api03-test-1234567890abcd");
+  await Effect.runPromise(dir.credentials.set(root.who, "anthropic", "sk-ant-api03-test-1234567890abcd"));
   expect((await run(root, "settings")).apiKeys.find((k: { name: string }) => k.name == "anthropic").stored).toBe(true);
   const r = await run(root, "clear_api_key", { name: "anthropic" });
   expect([r.cleared, r.stored]).toEqual(["anthropic", false]);

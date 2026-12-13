@@ -261,7 +261,7 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
       admins: ["admin"],
       providers: ["github", "google"],
       credentialSecret: "s".repeat(32),
-      keyCheck: async () => {},
+      keyCheck: () => Effect.void,
       lookup: async (_p, h) => (h === "ghost" ? null : { subject: `gh-${h}`, handle: h.toUpperCase() }),
       changed: async (k) => {
         changedKeys.push(k);
@@ -280,8 +280,8 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
     });
 
     // credentialSecret wired into both credentials and personKeys
-    await dir.credentials.set(ADMIN, "anthropic", "sk-ant-123456");
-    await dir.personKeys.set(ADMIN, "anthropic", "sk-ant-654321");
+    await Effect.runPromise(dir.credentials.set(ADMIN, "anthropic", "sk-ant-123456"));
+    await Effect.runPromise(dir.personKeys.set(ADMIN, "anthropic", "sk-ant-654321"));
     assert(failures, (await dir.credentials.value("anthropic")) === "sk-ant-123456", "Directory wires credentialSecret to credentials");
     assert(
       failures,

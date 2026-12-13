@@ -140,32 +140,33 @@ export async function runAdminSettingsDeepChecks(): Promise<void> {
         get: async (k: string) => (k === "document_llm_daily_usd" ? 0.5 : s.dir.config.get(k as never)),
       }),
       credentials: Object.assign(Object.create(Object.getPrototypeOf(s.dir.credentials)), s.dir.credentials, {
-        list: async () => [
-          {
-            name: "anthropic",
-            label: "Anthropic",
-            description: "Claude key",
-            set: true,
-            last4: "1234",
-            updated: 1_700_000_000_000,
-            updatedBy: "ada",
-            updatedVia: "web",
-            fallback: false,
-            unreadable: true,
-          },
-          {
-            name: "openai",
-            label: "OpenAI",
-            description: "GPT key",
-            set: false,
-            last4: null,
-            updated: null,
-            updatedBy: null,
-            updatedVia: null,
-            fallback: true,
-            unreadable: false,
-          },
-        ],
+        list: () =>
+          Effect.sync(() => [
+            {
+              name: "anthropic",
+              label: "Anthropic",
+              description: "Claude key",
+              set: true,
+              last4: "1234",
+              updated: 1_700_000_000_000,
+              updatedBy: "ada",
+              updatedVia: "web",
+              fallback: false,
+              unreadable: true,
+            },
+            {
+              name: "openai",
+              label: "OpenAI",
+              description: "GPT key",
+              set: false,
+              last4: null,
+              updated: null,
+              updatedBy: null,
+              updatedVia: null,
+              fallback: true,
+              unreadable: false,
+            },
+          ]),
       }),
       pageLlm: {
         usedSince: async (since: number) => ({
@@ -524,10 +525,11 @@ export async function runAdminSetSettingAndUsernamesChecks(): Promise<void> {
     let clearedName = "";
     const credDir = Object.assign(Object.create(Object.getPrototypeOf(s.dir)), s.dir, {
       credentials: {
-        clear: async (_w: unknown, name: string) => {
-          clearedName = name;
-          return { name, label: "Anthropic", set: false, fallback: true };
-        },
+        clear: (_w: unknown, name: string) =>
+          Effect.sync(() => {
+            clearedName = name;
+            return { name, label: "Anthropic", set: false, fallback: true };
+          }),
       },
     }) as Directory;
     const cl = (await runOperation(clearOp, { name: "anthropic" }, { ...ada, dir: credDir })) as {
