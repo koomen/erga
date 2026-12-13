@@ -19,7 +19,8 @@ import { editor } from "../../tests/e2e/helpers/editor";
 import { ROOT } from "../../tests/e2e/helpers/env";
 import { agentClosed, settle, until } from "../../tests/e2e/helpers/fixtures";
 import { newToken } from "../../tests/e2e/helpers/new-token";
-import { descendants, startServer, type Server } from "../../tests/e2e/helpers/server";
+import { startServer, type Server } from "../../tests/e2e/helpers/server";
+import { killTree } from "../workflow/pid";
 import { idOf, runTool } from "../../tests/e2e/helpers/tools";
 import { inDoc } from "../../tests/e2e/viewer/viewer";
 import {
@@ -998,13 +999,7 @@ async function mutant(name: string): Promise<boolean> {
   let child: ChildProcess | undefined;
   // (The run in the copy, and all under it: its server and Vite are process groups of their own, its browser too.)
   const kill = () => {
-    if (!child?.pid) return;
-    for (const pid of [child.pid, ...descendants(child.pid)])
-      try {
-        process.kill(pid, "SIGKILL");
-      } catch {
-        /* gone already */
-      }
+    if (child?.pid) killTree(child.pid);
   };
   const gone = () => {
     kill();

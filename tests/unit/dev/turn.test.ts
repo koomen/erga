@@ -168,7 +168,7 @@ test("a short gaps run waits only for the holder and the short runs before it, n
   const entry = (name: string, pid: number, more: object) =>
     writeFileSync(join(folder, name), JSON.stringify({ pid, pidStart: "x", command: name, started: "2026-01-01T00:00:00Z", ...more }));
   entry("000000000000001-holder.json", holder, { active: false, held: true });
-  entry("000000000000002-long.json", long, { active: false });
+  entry("000000000000002-long.json", long, { active: false, held: false });
   const isAlive = (pid: number) => pid == process.pid || running.has(pid);
   const said: string[] = [];
   let got = false;
@@ -205,7 +205,7 @@ test("of two gaps runs that find the slot free at once, one gives it back; a hal
   const file = join(folder, "000000000000001-long.json");
   const entry = (more: object) =>
     writeFileSync(file, JSON.stringify({ pid: long, pidStart: "x", command: "long", started: "2026-01-01T00:00:00Z", ...more }));
-  entry({ active: false });
+  entry({ active: false, held: false });
   // (A write that a killed process left: not counted, and not a broken holder to remove.)
   writeFileSync(join(folder, "000000000000002-gone.json.tmp"), '{"pid": 4');
   // The long run takes its slot just after the short one looked at it, as a waiter.
@@ -242,6 +242,41 @@ test("of two gaps runs that find the slot free at once, one gives it back; a hal
   const t = await short;
   expect(activeSlots(d, "gaps", isAlive).map((h) => h.command)).toEqual(["short"]);
   expect(readdirSync(folder)).toContain("000000000000002-gone.json.tmp");
+  t.free();
+});
+
+test("a slot file with no held mark, an older run's, holds the slot; a run's file says where it runs and how far it is", async () => {
+  // 2026-12-13: two runs that started before the held mark planted faults at once, and the newer code counted both as
+  // waiters; the queue of 9 runs told no one which would end when.
+  const d = dir();
+  const folder = join(d, "jobs", "gaps.slots");
+  mkdirSync(folder, { recursive: true });
+  const old = 4_000_041;
+  let running = true;
+  writeFileSync(
+    join(folder, "000000000000001-old.json"),
+    JSON.stringify({ pid: old, pidStart: "x", command: "old", started: "2026-01-01T00:00:00Z", active: true })
+  );
+  // (And one after it, of the older code too, that waits: it waits for this one.)
+  writeFileSync(
+    join(folder, "999999999999999-waits.json"),
+    JSON.stringify({ pid: old + 1, pidStart: "x", command: "waits", started: "2026-01-01T00:00:00Z", active: false })
+  );
+  const isAlive = (pid: number) => pid == process.pid || (pid == old && running) || pid == old + 1;
+  const said: string[] = [];
+  const mine = takeSlot({ dir: d, kind: "gaps", limit: 1, what: "mine", log: (l) => said.push(l), pollMs: 5, parents: [], isAlive });
+  while (!said.length) await Bun.sleep(1);
+  expect(said[0]).toContain("place 1 in queue");
+  const file = () => JSON.parse(readFileSync(join(folder, readdirSync(folder).find((n) => !/old|waits/.test(n))!), "utf8"));
+  expect(file()).toMatchObject({ held: false, cwd: process.cwd() });
+  running = false;
+  const t = await mine;
+  const t0 = Date.now();
+  t.progress?.(25, 100, 60_000);
+  const { progress } = file();
+  expect(progress).toMatchObject({ done: 25, total: 100 });
+  expect(Math.abs(Date.parse(progress.eta) - (t0 + 180_000))).toBeLessThan(1_000);
+  expect(Math.abs(Date.parse(progress.since) - (t0 - 60_000))).toBeLessThan(1_000);
   t.free();
 });
 

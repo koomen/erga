@@ -11,6 +11,7 @@
 // A child of a lock/slot holder inherits its parent's turn (checked via `ancestors(process.pid)`) so nested runs
 // (such as `bun erga test` spawning `bun run test`, or `oracles.test.ts` spawning `gaps.ts`) never deadlock.
 
+import { msLeft } from "./oracles/gaps-progress";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { scratchRoot } from "../deploy/root";
@@ -42,10 +43,14 @@ export interface SlotHolder {
   active?: boolean;
   /** True when the holder cooperatively yields between work units on tests.lock/live.slots without needing SIGSTOP. */
   yields?: boolean;
-  /** True once it has its slot, yielded or not; a waiter has none. */
+  /** True once it has its slot, yielded or not; false while it waits. */
   held?: boolean;
   /** A short run: it waits only for the holders and the short runs before it. */
   small?: boolean;
+  /** The folder it runs in: whose run it is. */
+  cwd?: string;
+  /** How far a long run is: `since`, when its work began; `eta`, when it will end at its pace so far. */
+  progress?: { done: number; total: number; since: string; eta?: string };
 }
 
 /** The time of the last run, in seconds (60 before the first), for the wait to expect: tests/e2e/run.ts notes it. */
@@ -143,6 +148,8 @@ export interface Turn {
   inherited?: boolean;
   /** Marks a held slot active or yielded while cooperatively pausing for a higher-priority gate or live run. */
   setActive?: (active: boolean) => void;
+  /** Writes how far it is (`done` of `total` in `elapsedMs`) and when it will end, to its slot file. */
+  progress?: (done: number, total: number, elapsedMs: number) => void;
 }
 
 /**
@@ -232,17 +239,16 @@ export async function takeSlot(o: {
     pidStart: ownStart(),
     command: o.what,
     started: new Date(t0).toISOString(),
+    cwd: process.cwd(),
     ...(o.yields ? { yields: true } : {}),
     ...(o.small ? { small: true } : {}),
   };
   let held = false;
+  let progress: SlotHolder["progress"];
   // (Whole, by a rename: a reader that found it half written took it for a broken file and removed it.)
   const writeState = (active: boolean) => {
     try {
-      writeFileSync(
-        `${path}.tmp`,
-        JSON.stringify({ ...holderBase, pidStart: ownStart(), active, ...(held ? { held } : {}) } satisfies SlotHolder)
-      );
+      writeFileSync(`${path}.tmp`, JSON.stringify({ ...holderBase, pidStart: ownStart(), active, held, progress } satisfies SlotHolder));
       renameSync(`${path}.tmp`, path);
     } catch {}
   };
@@ -252,7 +258,15 @@ export async function takeSlot(o: {
     freed = true;
     rmSync(path, { force: true });
   };
-  const setActive = (active: boolean) => {
+  let active = false;
+  const setActive = (on: boolean) => {
+    active = on;
+    if (!freed) writeState(on);
+  };
+  const setProgress = (done: number, total: number, elapsedMs: number) => {
+    const now = Date.now();
+    const eta = done ? new Date(now + msLeft(done, total, elapsedMs)).toISOString() : undefined;
+    progress = { done, total, since: new Date(now - elapsedMs).toISOString(), eta };
     if (!freed) writeState(active);
   };
   const limit = Math.max(1, o.limit);
@@ -271,7 +285,14 @@ export async function takeSlot(o: {
       try {
         const h = JSON.parse(readFileSync(p, "utf8")) as SlotHolder;
         if (h && isAlive(h.pid, h.pidStart)) {
-          if (h.held || (!holders && ((h.small && !o.small) || (!h.small == !o.small && name < mine)))) n++;
+          // (A file without the mark, an older run's, holds when it runs or came first; one after this one that waits
+          // waits for this one, as the older code ranks: counted, the two would wait for each other. Worktrees on an
+          // older commit share this folder, so the older code runs on beside the new until each rebases.)
+          if (
+            (h.held ?? (name < mine || h.active !== false)) ||
+            (!holders && ((h.small && !o.small) || (!h.small == !o.small && name < mine)))
+          )
+            n++;
           continue;
         }
       } catch {}
@@ -284,12 +305,12 @@ export async function takeSlot(o: {
     for (;;) {
       const rank = ahead(false);
       if (rank < limit) {
-        held = true;
+        held = active = true;
         writeState(true);
         // (Two that looked at once can both have found the slot free: each looks again once its claim is written, and
         // gives it back if the holders are already enough. The later of two claims sees the earlier.)
-        if (ahead(true) < limit) return { waitedMs: Date.now() - t0, free, setActive };
-        held = false;
+        if (ahead(true) < limit) return { waitedMs: Date.now() - t0, free, setActive, progress: setProgress };
+        held = active = false;
         writeState(false);
         await Bun.sleep(Math.random() * (o.pollMs ?? 500));
         continue;
