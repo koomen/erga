@@ -313,7 +313,7 @@ test("usernames: email. Erga names the account from the address when only her Wo
     const s = server();
     await s.own.put("auth:providers", { github: false, google: true });
     await rules(s.directory);
-    await s.directory.config.set(koomen, "usernames", "email");
+    await Effect.runPromise(s.directory.config.set(koomen, "usernames", "email"));
     return s;
   };
   // Only Google, and only the members of one group sign in: her Workspace. ada@example.com is ada, at once, and she

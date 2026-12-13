@@ -7,6 +7,7 @@
 // - mayTry, the sweep's `|| now - t.since >= 60_000` taken out: a count whose minute is over refuses nobody (`tried`
 //   starts it again), so keeping it costs memory only.
 
+import * as Effect from "effect/Effect";
 import { Schema } from "effect";
 import { Directory } from "../../../server/directory/directory.ts";
 import { LOCAL_DEFAULTS } from "../../../server/directory/settings.ts";
@@ -194,10 +195,10 @@ async function checks(kind: (typeof CHECKS)[number]): Promise<void> {
       const reads = async () =>
         (await Promise.all((["page", "file", "raw"] as const).map((what) => w.read(jar, "docrd001", what)))).map((a) => a.ok).join();
       assert((await reads()) == "true,true,true", "the reader reads");
-      await elsewhere.config.set(ADMIN, "signed_out_links", false);
+      await Effect.runPromise(elsewhere.config.set(ADMIN, "signed_out_links", false));
       assert((await reads()) == "false,false,false", "signed-out reading turned off elsewhere ends it at the next request");
       assert((await w.open(new Jar(), token)).status == 401, "and the link opens for no new browser");
-      await elsewhere.config.set(ADMIN, "signed_out_links", true);
+      await Effect.runPromise(elsewhere.config.set(ADMIN, "signed_out_links", true));
       // The exchange asks the database by itself: here before any read has.
       assert(
         (await w.open(new Jar(), token)).status == 200 && (await reads()) == "true,true,true",

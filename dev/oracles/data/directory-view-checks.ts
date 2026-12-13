@@ -431,7 +431,7 @@ export async function checkViewDocumentBoundaries(): Promise<string | null> {
     signInMode = "oauth";
 
     // Non-admin editor with feedback off -> has erga-base, NO erga-share, NO admin/feedback/feedbackContext in erga-account!
-    await dir.config.set(ROOT, "feedback", false);
+    await Effect.runPromise(dir.config.set(ROOT, "feedback", false));
     nextView = async () => ({
       role: "editor",
       name: alphaName,
@@ -452,7 +452,7 @@ export async function checkViewDocumentBoundaries(): Promise<string | null> {
         !edHtml.includes("feedbackContext"),
       "render non-admin editor with feedback off omits share/admin/feedback"
     );
-    await dir.config.set(ROOT, "feedback", true);
+    await Effect.runPromise(dir.config.set(ROOT, "feedback", true));
 
     // Viewer with ?edit -> MUST NOT get edit button or commenter!
     nextView = async () => ({
@@ -597,7 +597,7 @@ export async function checkViewDocumentBoundaries(): Promise<string | null> {
     // A share with everyone on the server opens nothing for someone who isn't signed in, with link sharing on and a link
     // opening signed out too: the document is not asked, and its file is not fetched.
     await dir.setPublicSharing(ROOT, true);
-    await dir.config.set(ROOT, "signed_out_links", true);
+    await Effect.runPromise(dir.config.set(ROOT, "signed_out_links", true));
     await dir.share({ login: "ada" }, "vw000001", "*", "viewer");
     nextView = async () => ({ role: "viewer", name: null, ver: "v1", file: null, canonical: "", quiet: false });
     nextFetch = () => new Response("pub-css", { status: 200, headers: { "Content-Type": "text/css" } });

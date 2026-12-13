@@ -4,6 +4,7 @@
 // the Access page's own switch. A page lists its settings with settingsSection, follows them with settingLiveRows, and
 // shows the secrets that only the deploy sets for it with deploySection.
 
+import * as Effect from "effect/Effect";
 import type { ConfigEntry, DeploySecretEntry, Settings } from "../directory/index.ts";
 import { esc } from "../../shared/html.ts";
 import { type LiveRow, type Platform, type Session, whoOf } from "../platform.ts";
@@ -151,7 +152,7 @@ function takesNever(platform: Platform, key: string): boolean {
 
 /** The rows of the settings `keys` name, in that order, each in the control its kind needs. */
 export async function settingRows(platform: Platform, session: Session, keys: readonly string[]) {
-  const all = await platform.directory.config.list(whoOf(session));
+  const all = await Effect.runPromise(platform.directory.config.list(whoOf(session)));
   return keys.flatMap((key, i) => {
     const e = all.find((x) => x.key == key);
     return e ? [{ key: `setting:${e.key}`, html: settingRow(e, takesNever(platform, e.key), i), place: i }] : [];

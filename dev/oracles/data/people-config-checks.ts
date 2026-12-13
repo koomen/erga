@@ -2,6 +2,7 @@
 //   - checkAccountsBoundaries: delegates Users/People to people-accounts-checks.ts + Identities here
 //   - checkSettingsBoundaries: server/directory/settings.ts
 
+import * as Effect from "effect/Effect";
 import { SIGN_IN_DAYS_MAX } from "../../../gate/core.ts";
 import { Directory } from "../../../server/directory/directory.ts";
 import { groupsOf, Identities, usernameFrom, vouchedEmails, type Vouched } from "../../../server/directory/identities.ts";
@@ -489,7 +490,7 @@ export async function checkSettingsBoundaries(): Promise<string | null> {
     });
 
     // Optional metadata fields omitted on bare, present on rich
-    const eBare = await cfg.entry("bare");
+    const eBare = await Effect.runPromise(cfg.entry("bare"));
     assert(
       failures,
       eBare.value === 20 &&
@@ -502,7 +503,7 @@ export async function checkSettingsBoundaries(): Promise<string | null> {
         !("placeholder" in eBare),
       "entry omits undefined metadata & applies custom default"
     );
-    const eRich = await cfg.entry("rich");
+    const eRich = await Effect.runPromise(cfg.entry("rich"));
     assert(
       failures,
       eRich.description === "Desc" &&
@@ -512,21 +513,21 @@ export async function checkSettingsBoundaries(): Promise<string | null> {
         eRich.placeholder === "a",
       "entry includes present metadata"
     );
-    const eLocked = await cfg.entry("locked_k");
+    const eLocked = await Effect.runPromise(cfg.entry("locked_k"));
     assert(failures, eLocked.locked === true && eLocked.source === "locked" && eLocked.deployed === 99, "entry locked fields");
 
     // Unknown & prototype setting refused
     await expectError(
       failures,
-      () => cfg.entry("no_such"),
+      () => Effect.runPromise(cfg.entry("no_such")),
       ConfigError,
       "entry unknown key",
       (m) => m.includes(", ")
     );
-    await expectError(failures, () => cfg.entry("toString"), ConfigError, "entry proto key");
+    await expectError(failures, () => Effect.runPromise(cfg.entry("toString")), ConfigError, "entry proto key");
 
     // set() with via/grant & without via/grant, return value, changed hook (incl. throwing hook), reset() changelog flag, idempotent set/reset
-    const setRes = await cfg.set({ login: "ROOT", admin: true, via: "their agent", grant: "g-set" }, "bare", 30);
+    const setRes = await Effect.runPromise(cfg.set({ login: "ROOT", admin: true, via: "their agent", grant: "g-set" }, "bare", 30));
     assert(
       failures,
       setRes != null &&
@@ -542,18 +543,18 @@ export async function checkSettingsBoundaries(): Promise<string | null> {
     const realLog = console.log;
     console.log = () => {};
     throwInChanged = true;
-    const setRes2 = await cfg.set(ROOT, "bare", 40);
+    const setRes2 = await Effect.runPromise(cfg.set(ROOT, "bare", 40));
     throwInChanged = false;
     console.log = realLog;
     assert(failures, setRes2.value === 40 && setRes2.updatedVia === null, "set without via & throwing changed still succeeds");
     // Reset returns entry, logs reset:true with via/grant
-    const resetRes = await cfg.reset({ login: "root", admin: true, via: "reset-via", grant: "g-rst" }, "bare");
+    const resetRes = await Effect.runPromise(cfg.reset({ login: "root", admin: true, via: "reset-via", grant: "g-rst" }, "bare"));
     assert(failures, resetRes != null && resetRes.value === 20 && resetRes.source === "default", "reset returns default ConfigEntry");
 
     // Corrupt stored row in SQL falls back to default on entry()
     await sql.run("INSERT OR REPLACE INTO server_config (key, value, updated) VALUES ('bare', '{corrupt', 1)");
     cfg.forget();
-    const eCorrupt = await cfg.entry("bare");
+    const eCorrupt = await Effect.runPromise(cfg.entry("bare"));
     assert(failures, eCorrupt.source === "default" && eCorrupt.value === 20, "entry corrupt row falls back to default");
     await sql.run("DELETE FROM server_config WHERE key = 'bare'");
     cfg.forget();
@@ -563,7 +564,7 @@ export async function checkSettingsBoundaries(): Promise<string | null> {
       `INSERT INTO server_config_versions (at, by, changes, via, grant_id) VALUES (10, 'root', '[{"key":"bare","from":1,"to":2,"via":"legacy-via"}]', NULL, NULL)`
     );
     await sql.run(`INSERT INTO server_config_versions (at, by, changes, via, grant_id) VALUES (11, 'root', '{bad-json', NULL, NULL)`);
-    const histAll = await cfg.history(ROOT);
+    const histAll = await Effect.runPromise(cfg.history(ROOT));
     const vSet = histAll.versions.find((v) => v.grantId === "g-set");
     const vReset = histAll.versions.find((v) => v.grantId === "g-rst");
     const vNoVia = histAll.versions.find((v) => v.changes[0]?.to === 40);
@@ -586,10 +587,10 @@ export async function checkSettingsBoundaries(): Promise<string | null> {
         vCorrupt.changes.length === 0,
       "history via/grantId/reset/legacy-via/corrupt-json"
     );
-    const histLim = await cfg.history(ROOT, { limit: 2 });
-    const histInf = await cfg.history(ROOT, { before: Number.POSITIVE_INFINITY, limit: 2 });
-    const histNanBef = await cfg.history(ROOT, { before: Number.NaN, limit: 2 });
-    const histBef = await cfg.history(ROOT, { before: histAll.versions[0]!.n, limit: 10 });
+    const histLim = await Effect.runPromise(cfg.history(ROOT, { limit: 2 }));
+    const histInf = await Effect.runPromise(cfg.history(ROOT, { before: Number.POSITIVE_INFINITY, limit: 2 }));
+    const histNanBef = await Effect.runPromise(cfg.history(ROOT, { before: Number.NaN, limit: 2 }));
+    const histBef = await Effect.runPromise(cfg.history(ROOT, { before: histAll.versions[0]!.n, limit: 10 }));
     assert(
       failures,
       histLim.versions.length === 2 &&
@@ -601,10 +602,10 @@ export async function checkSettingsBoundaries(): Promise<string | null> {
     );
 
     // record(): empty changes no-op, non-signIn pagesChanged([]), signIn pagesChanged(["auth:github", "auth:google"])
-    const totalBefore = (await cfg.history(ROOT)).total;
+    const totalBefore = (await Effect.runPromise(cfg.history(ROOT))).total;
     pages.length = 0;
     await cfg.record("root", []);
-    assert(failures, (await cfg.history(ROOT)).total === totalBefore && pages.length === 0, "record([]) is no-op");
+    assert(failures, (await Effect.runPromise(cfg.history(ROOT))).total === totalBefore && pages.length === 0, "record([]) is no-op");
     await cfg.record("root", [{ key: "user", from: null, to: null, user: { login: "a", event: "added" } }]);
     assert(failures, pages.length === 1 && pages[0]!.length === 0, "record non-signIn calls pagesChanged([])");
     pages.length = 0;
@@ -612,7 +613,7 @@ export async function checkSettingsBoundaries(): Promise<string | null> {
     assert(failures, pages.length === 1 && pages[0]!.join(",") === "auth:github,auth:google", "record signIn notifies auth cards");
 
     // table() exact 10s TTL (< vs <=) & fresh:true
-    await cfg.set(ROOT, "bare", 55); // warms cache via entry() at fakeNow
+    await Effect.runPromise(cfg.set(ROOT, "bare", 55)); // warms cache via entry() at fakeNow
     await sql.run("UPDATE server_config SET value = '77' WHERE key = 'bare'");
     fakeNow += 9_999;
     assert(failures, (await cfg.get("bare")) === 55, "ServerConfig cache hit at dt=9999");
@@ -634,16 +635,17 @@ export async function checkSettingsBoundaries(): Promise<string | null> {
       },
     };
     const flakyCfg = new ServerConfig(flakySql, users, { settings: custom });
-    const retried = await flakyCfg.set(ROOT, "bare", 123);
+    const retried = await Effect.runPromise(flakyCfg.set(ROOT, "bare", 123));
     assert(failures, retried.value === 123 && dropBatches === 0, "write retries once on Interleaved");
     dropBatches = 10;
     await expectError(
       failures,
-      () => flakyCfg.set(ROOT, "bare", 124),
+      () => Effect.runPromise(flakyCfg.set(ROOT, "bare", 124)),
       ConfigError,
       "write gives up after 5 Interleaved attempts",
       (m) => m.includes("too often")
     );
+    assert(failures, dropBatches === 5, "write tries five times in all");
     // Non-Interleaved error from sql.batch must NOT be wrapped into ConfigError
     const brokenCfg = new ServerConfig(
       {
@@ -657,7 +659,7 @@ export async function checkSettingsBoundaries(): Promise<string | null> {
     );
     await expectError(
       failures,
-      () => brokenCfg.set(ROOT, "bare", 125),
+      () => Effect.runPromise(brokenCfg.set(ROOT, "bare", 125)),
       RangeError,
       "write rethrows non-Interleaved error",
       (m) => m === "disk-full"

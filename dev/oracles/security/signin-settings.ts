@@ -19,6 +19,7 @@
 //     lacks a value does not check as working, so the page's values are used either way; only the provider is asked
 //     once more, which this law does not count.
 
+import * as Effect from "effect/Effect";
 import { agentTools, toolsFor } from "../../../agents/tools.ts";
 import { Arbitrary, Schema } from "effect";
 import { Directory } from "../../../server/directory/index.ts";
@@ -600,7 +601,7 @@ defineOracle({
           await skipOps.skipTest(adminAlice, "google", latest.updated);
           if ((await signInApp(skipP, "active", "google"))?.secret !== newer.secret) throw new Error("page skip promotes the new secret");
           // The changelog an admin reads on the admin page, oldest first.
-          const changelog = (await dir.config.history(adminAlice, { limit: 100 })).versions.reverse().flatMap((v) =>
+          const changelog = (await Effect.runPromise(dir.config.history(adminAlice, { limit: 100 }))).versions.reverse().flatMap((v) =>
             v.changes
               .filter((c) => c.signIn)
               .map((c) => {

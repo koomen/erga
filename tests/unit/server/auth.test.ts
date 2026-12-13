@@ -6,6 +6,7 @@
 // stood in for. The routes are tested in the Worker
 //.
 
+import * as Effect from "effect/Effect";
 import { expect, test } from "bun:test";
 import {
   type AppContext,
@@ -394,7 +395,7 @@ test("a GitHub sign-in from start to the gate's cookie, against the pretend GitH
   const koomen = { login: "koomen", admin: true };
   await directory.setSignIn(koomen, "anyone");
   // A new account is its GitHub username, with no step to choose one.
-  await directory.config.set(koomen, "usernames", "github");
+  await Effect.runPromise(directory.config.set(koomen, "usernames", "github"));
   const env = {
     ...serverOn(store().storage),
     directory,
@@ -451,7 +452,7 @@ test("a GitHub sign-in from start to the gate's cookie, against the pretend GitH
         .map((c) => Number(/Max-Age=(\d+)/.exec(c)![1]));
     expect(lives(done)).toEqual([30 * 86400]);
     // A change is for the sign-ins after it.
-    await directory.config.set(koomen, "sign_in_days", 7);
+    await Effect.runPromise(directory.config.set(koomen, "sign_in_days", 7));
     const again = await visit((await visit("/auth/github?next=/documents")).headers.get("location")!);
     const next = /id="authorize" href="([^"]+)"/
       .exec(await (await gh.fetch(new Request(again.headers.get("location")!)))!.text())![1]

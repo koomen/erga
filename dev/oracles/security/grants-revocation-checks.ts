@@ -1,6 +1,7 @@
 // Protocol & boundary verification helpers for `security.grants.revocation`.
 // Pure helper module (no defineOracle), imported only by `dev/oracles/security/grants-revocation.ts`.
 
+import * as Effect from "effect/Effect";
 import { PersonAgents } from "../../../agents/person/sessions.ts";
 import type { BridgeSocketEntry, PanelSocketEntry } from "../../../agents/person/sockets.ts";
 import { PING, PONG } from "../../../contracts/room/socket.ts";
@@ -58,7 +59,7 @@ export async function checkGrantsAdmitAndUsers(scope: "document" | "documents" |
     const bobMaker: Maker = { login: "bob", provider: bob.provider, subject: bob.sub };
 
     // 1. maxDays(), check(), make() scope/expiry/Rule-1/label/publish boundaries.
-    await h.dir.config.set(root, "sign_in_days", 5);
+    await Effect.runPromise(h.dir.config.set(root, "sign_in_days", 5));
     const maxD = await h.grants.maxDays();
     const capped = await h.grants.check(bobMaker, { scope: "documents", expires: now + 90 * 86_400_000 }, now);
     const shortExp = await h.grants.check(bobMaker, { scope: "documents", expires: now + 60_000 }, now);

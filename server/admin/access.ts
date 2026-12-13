@@ -166,10 +166,10 @@ export async function accessPage(platform: Platform, session: Session) {
   const [list, suggestions, rule, sharing, signedOut, named, people, admins] = await Promise.all([
     Effect.runPromise(rules.list(who)),
     Effect.runPromise(rules.suggestions(who)),
-    gated ? null : config.entry("sign_in"),
-    config.entry("public_sharing"),
-    config.entry("signed_out_links"),
-    config.entry("organization_name"),
+    gated ? null : Effect.runPromise(config.entry("sign_in")),
+    Effect.runPromise(config.entry("public_sharing")),
+    Effect.runPromise(config.entry("signed_out_links")),
+    Effect.runPromise(config.entry("organization_name")),
     peopleList(platform, session),
     adminsSection(platform, session),
   ]);
@@ -206,15 +206,18 @@ export const accessRows: LiveRows = async (platform, session, keys) => {
   // (the settings: server/news/routes.ts).
   if (SIGN_IN_KEY in out && !gated) {
     rules.forget();
-    const [list, rule] = await Promise.all([Effect.runPromise(rules.list(whoOf(session))), config.entry("sign_in", { fresh: true })]);
+    const [list, rule] = await Promise.all([
+      Effect.runPromise(rules.list(whoOf(session))),
+      Effect.runPromise(config.entry("sign_in", { fresh: true })),
+    ]);
     out[SIGN_IN_KEY] = { html: signInRow(rule.value as SignInRule, list[0]), sort: 0 };
   }
   if ("setting:public_sharing" in out)
-    out["setting:public_sharing"] = { html: publicRow(await config.entry("public_sharing", { fresh: true })), sort: 1 };
+    out["setting:public_sharing"] = { html: publicRow(await Effect.runPromise(config.entry("public_sharing", { fresh: true }))), sort: 1 };
   if ("setting:signed_out_links" in out) {
     const sharing = await config.get("public_sharing", { fresh: true });
     out["setting:signed_out_links"] = {
-      html: signedOutRow(await config.entry("signed_out_links", { fresh: true }), sharing, gated),
+      html: signedOutRow(await Effect.runPromise(config.entry("signed_out_links", { fresh: true })), sharing, gated),
       sort: 2,
     };
   }
@@ -228,7 +231,7 @@ export const accessRows: LiveRows = async (platform, session, keys) => {
 export const accessOrgRows: LiveRows = async (platform, session, keys) => {
   const out: Record<string, LiveRow> = {};
   if (!keys.includes("setting:organization_name")) return out;
-  const e = (await platform.directory.config.list(whoOf(session))).find((x) => x.key == "organization_name")!;
+  const e = (await Effect.runPromise(platform.directory.config.list(whoOf(session)))).find((x) => x.key == "organization_name")!;
   out["setting:organization_name"] = { html: orgRow(e, platform.signIn.mode == "gate"), sort: 0 };
   return out;
 };

@@ -140,13 +140,13 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
     if (plan.initEveryone) await setupDir.share(ADA, doc.id, "*", "viewer");
     // The browser where nobody is signed in opened the document's share link: its cookie, as POST /s/ gives it
     // (server/documents/link-reader.ts). Since then the link was reset, or the switch turned off, or neither.
-    await setupDir.config.set(ROOT, "signed_out_links", true);
+    await Effect.runPromise(setupDir.config.set(ROOT, "signed_out_links", true));
     await setupDir.share(ADA, doc.id, "/s", "viewer");
     const opened = await setupDir.links.find((await setupDir.links.token(doc.id))!);
     const held = signed("link-reader", Schema.Struct({ doc: Schema.String, hash: Schema.String }), LINK_DAYS * 86_400);
     const readerCookie = `__Host-erga_link_${DOC_ID}=${await held.seal(SECRET, opened!)}`;
     if (plan.initReader == "link-reset") await setupDir.share(ADA, doc.id, "/s", "viewer", { reset: true });
-    if (plan.initReader == "switch-off") await setupDir.config.set(ROOT, "signed_out_links", false);
+    if (plan.initReader == "switch-off") await Effect.runPromise(setupDir.config.set(ROOT, "signed_out_links", false));
 
     // Two independent Directory instances sharing one SQLite DB (simulates two Worker isolates on one D1).
     const dirs: Record<Iso, Directory> = {
@@ -362,7 +362,7 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
         }
       } else if (op.t == "linkSwitch") {
         const read = truthReaderReads(truth);
-        await setupDir.config.set(ROOT, "signed_out_links", op.on);
+        await Effect.runPromise(setupDir.config.set(ROOT, "signed_out_links", op.on));
         truth.signedOutLinks = op.on;
         if (read && !truthReaderReads(truth)) observe("reach", "reader-ended");
         if (!read && truthReaderReads(truth)) observe("reach", "reader-on-again");

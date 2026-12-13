@@ -197,7 +197,7 @@ export function usernamesRow(e: ConfigEntry, facts: UsernameFacts): string {
 
 /** The row as the server is now. */
 const usernamesNow = async (platform: Platform) =>
-  usernamesRow(await platform.directory.config.entry("usernames"), await usernameFacts(platform));
+  usernamesRow(await Effect.runPromise(platform.directory.config.entry("usernames")), await usernameFacts(platform));
 
 /** /admin/auth: how people sign in on this server. */
 export async function authPage(platform: Platform, session: Session, status: SignInStatus) {

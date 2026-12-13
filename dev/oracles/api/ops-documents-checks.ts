@@ -607,15 +607,15 @@ export async function runDocumentsCreateSaveShareWriteChecks(): Promise<void> {
     const missingCfg = keyPlat({ missing: true });
     const nullCfg = keyPlat(null);
 
-    await s.dir.config.set(ada.who, "document_llm_api", false);
+    await Effect.runPromise(s.dir.config.set(ada.who, "document_llm_api", false));
     const llmOff = await safe(() => runOperation(shareOp, { document: doc.id, llm_api: true }, { ...ada, platform: anthropicOnly }));
     assert(!llmOff.ok && llmOff.status === 409 && llmOff.message === ADMIN_OFF, "llm_api off -> 409 ADMIN_OFF");
     const vOff = await viewersOf({ ...ada, platform: anthropicOnly }, doc);
     assert(vOff.llmApi.note === ADMIN_OFF, "viewersOf disabled note");
 
-    await s.dir.config.set(ada.who, "document_llm_api", true);
-    await s.dir.config.set(ada.who, "document_llm_guests", false);
-    await s.dir.config.set(ada.who, "document_llm_models", ["haiku"]);
+    await Effect.runPromise(s.dir.config.set(ada.who, "document_llm_api", true));
+    await Effect.runPromise(s.dir.config.set(ada.who, "document_llm_guests", false));
+    await Effect.runPromise(s.dir.config.set(ada.who, "document_llm_models", ["haiku"]));
 
     // script model keys all providers even when server flags are false; null cfg yields 0 models
     const vScript = await viewersOf({ ...ada, platform: scriptCfg }, doc);
@@ -652,7 +652,7 @@ export async function runDocumentsCreateSaveShareWriteChecks(): Promise<void> {
     );
 
     // Omitting llm_api / llm_api_model / llm_api_who preserves existing values; owner without login STILL gets permissions!
-    await s.dir.config.set(ada.who, "document_llm_models", ["sonnet", "haiku", DEFAULT_PAGE_LLM_MODEL]);
+    await Effect.runPromise(s.dir.config.set(ada.who, "document_llm_models", ["sonnet", "haiku", DEFAULT_PAGE_LLM_MODEL]));
     const keepLlm = (await runOperation(shareOp, { document: doc.id, llm_api_who: "all" }, { ...ada, platform: anthropicOnly })) as {
       llmApi: { on: boolean; model: string; who: string };
       permissions?: unknown[];
@@ -677,7 +677,7 @@ export async function runDocumentsCreateSaveShareWriteChecks(): Promise<void> {
     assert(pickDef.llmApi.model === DEFAULT_PAGE_LLM_MODEL, "llm_api prefers DEFAULT_PAGE_LLM_MODEL when offered");
 
     // Guests on -> note omitted; missing agentSettings -> models=[] -> unavailable note when on, NO note when off!
-    await s.dir.config.set(ada.who, "document_llm_guests", true);
+    await Effect.runPromise(s.dir.config.set(ada.who, "document_llm_guests", true));
     const vOn = await viewersOf({ ...ada, platform: anthropicOnly }, doc);
     assert(vOn.llmApi.model === "sonnet" && !("note" in vOn.llmApi), "viewersOf returns valid stored model & omits note when healthy");
     const vMiss = await viewersOf({ ...ada, platform: missingCfg }, doc);

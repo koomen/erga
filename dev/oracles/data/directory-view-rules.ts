@@ -322,10 +322,10 @@ defineOracle<AccessHistory, AccessHistory, AccessMatrix[]>({
               await h.dir.share(whoAda, "docacc01", "*", null);
               break;
             case "public-sharing-on":
-              await h.dir.config.set(root, "public_sharing", true).catch(() => {});
+              await Effect.runPromise(h.dir.config.set(root, "public_sharing", true)).catch(() => {});
               break;
             case "public-sharing-off":
-              await h.dir.config.set(root, "public_sharing", false);
+              await Effect.runPromise(h.dir.config.set(root, "public_sharing", false));
               break;
             case "sign-in-anyone":
               await h.dir.setSignIn(root, "anyone");
@@ -557,7 +557,7 @@ defineOracle<SignInWorld, SignInWorld, Admitted>({
         const provider = w.sso ? "sso" : "google";
         const dir = new Directory(memory(), { admins: ["root"], providers: w.sso ? ["sso"] : ["github", "google"] });
         // With single sign-on the rule can't be set on the page (setSignIn refuses): a rule stored before decides nothing.
-        if (w.sso) await dir.config.set(root, "sign_in", w.rule);
+        if (w.sso) await Effect.runPromise(dir.config.set(root, "sign_in", w.rule));
         else await dir.setSignIn(root, w.rule);
         if (w.group === "theirs") await Effect.runPromise(dir.rules.set(root, { kind: "workspace", value: "example.com" }));
         if (w.group === "other") await Effect.runPromise(dir.rules.set(root, { kind: "github_org", value: "acme" }));

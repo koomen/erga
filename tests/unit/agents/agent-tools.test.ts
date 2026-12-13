@@ -160,7 +160,7 @@ test("users: add by provider account with a role, make admin, demote, take off t
   expect(await dir.users.allowed("bo")).toBe(false);
   expect((await dir.users.get("bo"))?.name).toBe("Bo B");
   expect((await run(root, "people")).users.map((u: { login: string }) => u.login)).toEqual(["root"]);
-  expect((await dir.config.history(root.who, { limit: 1 })).versions[0]).toMatchObject({
+  expect((await Effect.runPromise(dir.config.history(root.who, { limit: 1 }))).versions[0]).toMatchObject({
     by: "root",
     changes: [{ key: "user", from: null, to: null, user: { login: "bo", event: "removed" } }],
   });
@@ -267,7 +267,7 @@ test("access: who can sign in is one rule; the one group set, replaced and taken
     if (!("kind" in none)) await run(root, "set_access", { action: "group", kind: "github_org", value: "acme" });
   }
   // The changelog has each group that came and went, under the admin.
-  const log = (await dir.config.history(root.who, { limit: 100 })).versions
+  const log = (await Effect.runPromise(dir.config.history(root.who, { limit: 100 }))).versions
     .reverse()
     .flatMap((v) => v.changes)
     .flatMap((c) => (c.access ? [`${c.access.event} ${c.access.kind}:${c.access.value}`] : []));

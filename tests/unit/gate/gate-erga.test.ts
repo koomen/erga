@@ -9,6 +9,7 @@
 // a new server with no admin: the setup page (server/identity/setup.ts) behind the gate, with an issuer and behind
 // Access: its link, the deployer's token, and the button that makes the admin.
 
+import * as Effect from "effect/Effect";
 import { expect, test } from "bun:test";
 import { ACCESS_OPEN } from "../../../gate/core.ts";
 import { ssoOf } from "../../../gate/sso.ts";
@@ -40,7 +41,7 @@ async function serverWith(sso: ReturnType<typeof ssoOf>) {
   const admin = { login: "tester", admin: true };
   // Everybody whom the organization's sign-in lets through may make an account, named from their address.
   await s.dir.setSignIn(admin, "anyone");
-  await s.dir.config.set(admin, "usernames", "email");
+  await Effect.runPromise(s.dir.config.set(admin, "usernames", "email"));
   return s;
 }
 
@@ -524,7 +525,7 @@ test("EXTERNAL_AGENTS switch (off | bridge | oauth) is enforced across Worker ga
 
   const s = app();
   await s.dir.setSignIn({ login: "tester", admin: true }, "anyone");
-  await s.dir.config.set({ login: "tester", admin: true }, "usernames", "email");
+  await Effect.runPromise(s.dir.config.set({ login: "tester", admin: true }, "usernames", "email"));
   s.platform.deploy.app = SHELL;
   (s.platform as { signIn: unknown }).signIn = {
     mode: "gate",

@@ -265,7 +265,7 @@ test("usernames: email under SSO (/auth/sso), always. A verified email creates t
     encryptionKey: "local:secret",
   };
   // A members-only (SSO) server names new accounts by their address, whatever is stored (an older choose).
-  await dir.config.set(ADMIN, "usernames", "choose");
+  await Effect.runPromise(dir.config.set(ADMIN, "usernames", "choose"));
   // The admin is offered no other rule there.
   const setChoose = await s.erga(
     calling(

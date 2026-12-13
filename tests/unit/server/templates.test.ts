@@ -5,6 +5,7 @@
 // oracle's (dev/oracles/api/templates-laws.ts).
 
 import { expect, test } from "bun:test";
+import * as Effect from "effect/Effect";
 import { Directory } from "../../../server/directory/index.ts";
 import { OPERATIONS, runOperation } from "../../../server/operations/index.ts";
 import { person, server } from "../../helpers/app";
@@ -144,10 +145,10 @@ test("the setting templates_off: the built-in templates an admin took off the st
   const dir = await world();
   const root = { login: "root", admin: true };
   expect(await dir.config.get("templates_off")).toEqual([]);
-  await dir.config.set(root, "templates_off", ["slides", "typst", "slides"]);
+  await Effect.runPromise(dir.config.set(root, "templates_off", ["slides", "typst", "slides"]));
   expect(await dir.config.get("templates_off")).toEqual(["slides", "typst"]);
-  await expect(dir.config.set(root, "templates_off", ["page"])).rejects.toThrow("Document always stays");
-  await expect(dir.config.set(root, "templates_off", "slides")).rejects.toThrow("must be a list of template ids");
+  await expect(Effect.runPromise(dir.config.set(root, "templates_off", ["page"]))).rejects.toThrow("Document always stays");
+  await expect(Effect.runPromise(dir.config.set(root, "templates_off", "slides"))).rejects.toThrow("must be a list of template ids");
 });
 
 test("a standard document's line: its description, as a sentence, then whose it is", () => {

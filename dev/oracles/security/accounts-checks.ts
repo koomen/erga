@@ -224,7 +224,7 @@ export async function checkAccountsSecurityBoundaries(): Promise<void> {
 
     // 2e. Auto-assign guard `name && name == outcome.suggestion` + `taken` hint vs non-taken reserved name
     await dir.setSignIn(ADMIN, "anyone");
-    await dir.config.set(ADMIN, "usernames", "github");
+    await Effect.runPromise(dir.config.set(ADMIN, "usernames", "github"));
 
     // Case i: name is truthy & free ("freebird"), but suggest() returns a different name ("freebird-alt"):
     // real code MUST NOT auto-create "freebird" (must go to /auth/username without taken hint)!
@@ -556,7 +556,7 @@ export async function checkAccountsSecurityBoundaries(): Promise<void> {
   {
     const sql = memory();
     const dir = new Directory(sql, { admins: ["koomen"], providers: ["github", "oidc"] });
-    await dir.config.set(ADMIN, "usernames", "github");
+    await Effect.runPromise(dir.config.set(ADMIN, "usernames", "github"));
     // Only the group github_org:acme signs in, so ONLY a devSignIn that parses ?group=acme into github_org:acme is allowed to join!
     await Effect.runPromise(dir.rules.set(ADMIN, { kind: "github_org", value: "acme" }));
     await dir.setSignIn(ADMIN, "group");
@@ -624,7 +624,7 @@ export async function checkAccountsSecurityBoundaries(): Promise<void> {
 
     // OIDC provider (no info.groups.kind!) with group=ignored and no name= -> groups must be [] and name null!
     await dir.setSignIn(ADMIN, "anyone");
-    await dir.config.set(ADMIN, "usernames", "choose");
+    await Effect.runPromise(dir.config.set(ADMIN, "usernames", "choose"));
     const rOidc = await runRoute(
       devSignIn,
       new Request("http://localhost:4712/auth/dev?provider=oidc&subject=dev-oidc-1&handle=o@example.com&group=ignored&email=o@example.com"),
@@ -641,7 +641,7 @@ export async function checkAccountsSecurityBoundaries(): Promise<void> {
   // change of the group or of the rule, or a place on the list taken away, refuses the next sign-in of an account.
   {
     const dir = new Directory(memory(), { admins: ["koomen"], providers: ["github", "google"] });
-    await dir.config.set(ADMIN, "usernames", "github");
+    await Effect.runPromise(dir.config.set(ADMIN, "usernames", "github"));
     const platform = makePlatform(dir);
     const req = new Request(`${ORIGIN}/auth/callback`);
     const gh = (handle: string, orgs: string[] = []): Vouched => ({
@@ -747,7 +747,7 @@ export async function checkAccountsSecurityBoundaries(): Promise<void> {
       ["sub-dee", "stored"],
     ] as const) {
       const preset = new Directory(memory(), { admins: ["koomen"], providers: ["sso"], defaults: { usernames: "choose" } });
-      if (set == "stored") await preset.config.set(ADMIN, "usernames", "choose");
+      if (set == "stored") await Effect.runPromise(preset.config.set(ADMIN, "usernames", "choose"));
       const presetPlatform = { ...platform, directory: preset } as unknown as Platform;
       const email = `${sub.slice(4)}@example.com`;
       const end = await runOn(vouchedSignIn(presetPlatform, req, member(sub, email), "/docs", {}), req, presetPlatform);

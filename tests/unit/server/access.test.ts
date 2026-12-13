@@ -20,7 +20,7 @@ quietConsole();
 const joined = (dir: Directory, name: string, v: Vouched) => dir.identities.createAccount(name, v);
 /** The changelog's lines for the group, oldest first: what happened, and to which group. */
 const groupLog = async (dir: Directory) =>
-  (await dir.config.history(ADMIN, { limit: 100 })).versions
+  (await Effect.runPromise(dir.config.history(ADMIN, { limit: 100 }))).versions
     .reverse()
     .flatMap((v) => v.changes)
     .filter((c) => c.key == "access")
@@ -198,7 +198,7 @@ test("the list of people: unlist takes a user off it, and under people they sign
   expect((await resolve(dir, github(2, "lu", ["acme"]), { join: false })).kind).toBe("refused");
   expect((await dir.identities.find("github", "2"))?.login).toBe("lu");
   // The changelog has it, under the admin.
-  const { versions } = await dir.config.history(ADMIN, { limit: 1 });
+  const { versions } = await Effect.runPromise(dir.config.history(ADMIN, { limit: 1 }));
   expect(versions[0]).toMatchObject({ by: "koomen", changes: [{ key: "user", user: { login: "lu", event: "removed" } }] });
   // Not a ban: the group they are in lets them in while it is the rule, and listed again they are in under people.
   await group(dir, "github_org", "acme");

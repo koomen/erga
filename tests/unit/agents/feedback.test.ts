@@ -147,12 +147,12 @@ test("the setting feedback_context, on: a person's own agent's feedback keeps wh
   const agent = { dir, who: { ...bob, via: "their agent" }, here: "doc1", page: context };
   const sent = (answer: unknown) => answer as { id: string; message: string };
   // Off, the default: the feedback has no context, and no word of one.
-  expect(await dir.config.entry("feedback_context")).toMatchObject({ value: false, source: "default" });
+  expect(await Effect.runPromise(dir.config.entry("feedback_context"))).toMatchObject({ value: false, source: "default" });
   const plain = sent(await runOperation(send, { text: "No indent" }, agent));
   expect(plain.message).toBe("Thanks, sent. This server's admins read it, and see that it is from you.");
   expect(await Effect.runPromise(dir.feedback.list(admin))).toMatchObject([{ id: plain.id, page: null, context: null }]);
   // On: the context is kept, and the feedback's page is the context's.
-  await dir.config.set(admin, "feedback_context", true);
+  await Effect.runPromise(dir.config.set(admin, "feedback_context", true));
   const full = sent(await runOperation(send, { text: "Tab does not indent" }, agent));
   expect(full.message).toBe(`Thanks, sent. This server's admins read it, and see that it is from you. ${WITH_CONTEXT}`);
   const read = (await runOperation(list, {}, { dir, who: admin })) as { feedback: { id: string; page: string | null; context?: object }[] };
@@ -197,13 +197,13 @@ test("the setting feedback, off: no menu link, no tool and no word of it in the 
   const ops = async () => (await toolsFor(caller)).flatMap(opsOf);
   const menu = async () => accountMarkup(accountOf({ login: "bob", name: "Bob" }, false, await dir.config.get("feedback")), "/documents");
   // On, the default.
-  expect(await dir.config.entry("feedback")).toMatchObject({ value: true, source: "default" });
+  expect(await Effect.runPromise(dir.config.entry("feedback"))).toMatchObject({ value: true, source: "default" });
   expect(await ops()).toContain("send_feedback");
   expect(await menu()).toContain('<a href="#feedback">Send feedback</a>');
   expect(systemPrompt("bob", false, true)).toContain("send_feedback");
   await runOperation(send, { text: "Kept" }, caller);
   // Off.
-  await dir.config.set(ada, "feedback", false);
+  await Effect.runPromise(dir.config.set(ada, "feedback", false));
   expect(await ops()).not.toContain("send_feedback");
   expect((await toolsFor(caller)).map((t) => t.description).join(" ")).not.toMatch(/feedback/i);
   expect(await menu()).not.toMatch(/feedback/i);
@@ -219,7 +219,7 @@ test("the setting feedback, off: no menu link, no tool and no word of it in the 
   expect(kept.feedback.map((f) => f.text)).toEqual(["Kept"]);
   expect(await runOperation(set, { id: kept.feedback[0].id, status: "resolved" }, admin)).toMatchObject({ status: "resolved" });
   // On again.
-  await dir.config.set(ada, "feedback", true);
+  await Effect.runPromise(dir.config.set(ada, "feedback", true));
   expect(await ops()).toContain("send_feedback");
   await runOperation(send, { text: "Again" }, caller);
   expect((await Effect.runPromise(dir.feedback.list(ada))).map((f) => f.text)).toEqual(["Again"]);

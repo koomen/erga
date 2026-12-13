@@ -10,6 +10,7 @@
 // - GET /oauth/device/done renders the one-time code copy card behind Access; Erga OAuth authorize/device return 404.
 // - /llms.txt and guideFor (skill) point to GitHub Releases bridge-latest when deploy_spec names a GitHub repo.
 
+import * as Effect from "effect/Effect";
 import { describe, expect, test } from "bun:test";
 import { ACCESS_OPEN } from "../../../gate/core.ts";
 import { ssoOf } from "../../../gate/sso.ts";
@@ -44,7 +45,7 @@ async function accessServer() {
   (s.platform.deploy as { app: string | null }).app = SHELL;
   const admin = { login: "tester", admin: true };
   await s.dir.setSignIn(admin, "anyone");
-  await s.dir.config.set(admin, "usernames", "email");
+  await Effect.runPromise(s.dir.config.set(admin, "usernames", "email"));
 
   const proof = async (claims: object) => {
     const signed = `${b64({ alg: "RS256", kid: "k1" })}.${b64({

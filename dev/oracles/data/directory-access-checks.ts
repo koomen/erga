@@ -292,7 +292,7 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
     // config.changed: max_file_mb does NOT bump rules.version; sign_in DOES bump rules.version + sends the Access page's key and setting:usernames; agent_models_off sends apikey:*
     const v0 = dir.rules.version;
     newsEvents.length = 0;
-    await dir.config.set(ADMIN, "max_file_mb", 50);
+    await Effect.runPromise(dir.config.set(ADMIN, "max_file_mb", 50));
     const flatKeys = () => newsEvents.flat().map((n) => n.key);
     assert(
       failures,
@@ -304,7 +304,7 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
       "config max_file_mb notifies setting:max_file_mb without forgetting rules"
     );
     newsEvents.length = 0;
-    await dir.config.set(ADMIN, "sign_in", "anyone");
+    await Effect.runPromise(dir.config.set(ADMIN, "sign_in", "anyone"));
     assert(
       failures,
       dir.rules.version > v0 &&
@@ -314,9 +314,9 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
         flatKeys().includes("setting:usernames"),
       "config sign_in forgets rules & notifies the Access page's key and setting:usernames"
     );
-    await dir.config.set(ADMIN, "sign_in", "people");
+    await Effect.runPromise(dir.config.set(ADMIN, "sign_in", "people"));
     newsEvents.length = 0;
-    await dir.config.set(ADMIN, "agent_models_off", []);
+    await Effect.runPromise(dir.config.set(ADMIN, "agent_models_off", []));
     assert(
       failures,
       flatKeys().includes("setting:agent_models_off") && PROVIDERS.every((p) => flatKeys().includes(`apikey:${p}`)),

@@ -1,5 +1,6 @@
 // /admin/changes, the Changelog.
 
+import * as Effect from "effect/Effect";
 import { KIND_LABEL, ROLE_LABEL, type RuleKind, type SettingChange, type Settings, type SettingsVersion } from "../directory/index.ts";
 import { link } from "../pages/index.ts";
 import { esc } from "../../shared/html.ts";
@@ -118,7 +119,7 @@ async function changeRows(platform: Platform, versions: SettingsVersion[]): Prom
 
 /** /admin/changes: the changelog, every change to the settings, the users, the access rules, the sign-in apps and the tokens, newest first (`before`: only those older than version n). */
 export async function changesPage(platform: Platform, session: Session, before?: number) {
-  const history = await platform.directory.config.history(whoOf(session), { before, limit: CHANGES });
+  const history = await Effect.runPromise(platform.directory.config.history(whoOf(session), { before, limit: CHANGES }));
   const rows = await changeRows(platform, history.versions);
   const last = history.versions.at(-1);
   const older = last && last.n > 1 && history.versions.length == CHANGES;
@@ -139,7 +140,7 @@ ${rows.map((r) => r.html).join("\n")}
 /** The rows of /admin/changes that `keys` name ("change:<n>"), among the newest, for an open page (server/news/). */
 export const changesRows: LiveRows = async (platform, session, keys) => {
   const out: Record<string, LiveRow> = Object.fromEntries(keys.map((k) => [k, null]));
-  const { versions } = await platform.directory.config.history(whoOf(session), { limit: CHANGES });
+  const { versions } = await Effect.runPromise(platform.directory.config.history(whoOf(session), { limit: CHANGES }));
   for (const r of await changeRows(
     platform,
     versions.filter((v) => `change:${v.n}` in out)

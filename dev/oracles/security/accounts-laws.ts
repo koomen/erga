@@ -355,7 +355,7 @@ defineOracle<AccountPlan, AccountPlan, AccountObs>({
           if (plan.scenario === "newRefused") {
             if (endWeb.status !== 403) throw new Error("refused user must get 403");
             await dir.setSignIn(ADMIN, "anyone");
-            await dir.config.set(ADMIN, "usernames", "github");
+            await Effect.runPromise(dir.config.set(ADMIN, "usernames", "github"));
             const autoV: Vouched = { provider: "github", subject: "auto-1", handle: "zoe", name: "Zoe", emails: [] };
             const autoEnd = await runOn(vouchedSignIn(platform, req, autoV, "/docs", {}), req, platform);
             const zoeUser = await dir.users.get("zoe");

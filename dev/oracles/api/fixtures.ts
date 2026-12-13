@@ -1,5 +1,6 @@
 // Shared in-memory server fixtures and observation helpers for dev/oracles/api/.
 
+import * as Effect from "effect/Effect";
 import { MANIFEST, mint, server, signIn } from "../../../tests/helpers/app.ts";
 import { TOY_OPS, ToyApi } from "./toy.ts";
 
@@ -97,7 +98,7 @@ export function getAuthFixture() {
 export async function resetAuthFixture(f: Awaited<ReturnType<typeof getAuthFixture>>) {
   const { s, tokens } = f;
   if (!(await s.dir.users.isAdmin("ada"))) await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
-  if (!(await s.dir.config.get("feedback"))) await s.dir.config.set({ login: "tester", admin: true }, "feedback", true);
+  if (!(await s.dir.config.get("feedback"))) await Effect.runPromise(s.dir.config.set({ login: "tester", admin: true }, "feedback", true));
   await s.sql.run("UPDATE agent_grants SET revoked = NULL");
   await s.sql.run("UPDATE agent_grants SET scope = 'document' WHERE id = ?1", tokens.adaDocTok!.id);
   await s.sql.run("UPDATE agent_grants SET scope = 'documents' WHERE id = ?1", tokens.adaDocsTok!.id);

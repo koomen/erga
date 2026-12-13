@@ -2,6 +2,7 @@
 // document's row, a view kept a moment ago asks nothing (but a share link's reader, signed out: asked each time), and
 // the session and the row are asked for at the same time.
 
+import * as Effect from "effect/Effect";
 import { expect, test } from "bun:test";
 import { Directory, type Param, type Sql } from "../../../server/directory/index.ts";
 import { documentRoutes, forgetDecisions } from "../../../server/documents/index.ts";
@@ -90,7 +91,7 @@ test("signed out, a share with everyone opens nothing; a share link's reader is 
   // Nothing was kept for nobody: with no cookie the address still asks for a sign-in.
   expect((await view(at)).status).toBe(302);
   // The server stops link sharing: the reader is out at the next request.
-  await dir.config.set(root, "public_sharing", false);
+  await Effect.runPromise(dir.config.set(root, "public_sharing", false));
   expect((await read()).status).toBe(302);
 });
 
@@ -317,7 +318,7 @@ test("cold isolate Identities.find hydrates Users, maySignIn short-circuits expl
   await cold2.setSignIn(root, "anyone");
   expect(await cold2.signIn()).toBe("anyone");
   await cold2.identities.find("github", "42");
-  await cold2.config.reset(root, "sign_in");
+  await Effect.runPromise(cold2.config.reset(root, "sign_in"));
   expect(await cold2.signIn()).toBe("people");
 });
 
