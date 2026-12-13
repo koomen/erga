@@ -53,7 +53,7 @@ test("a key is stored encrypted: the table and the changelog never hold it; the 
   expect(cleared).toMatchObject({ set: false, last4: null, updated: null });
   expect(await dir.credentials.value("anthropic")).toBeNull();
   // The changelog: what happened to the key, by whom, never the key.
-  const { versions } = await dir.config.history(ada);
+  const { versions } = await Effect.runPromise(dir.config.history(ada));
   expect(versions.map((v) => [v.by, v.changes])).toEqual([
     ["ada", [{ key: "ANTHROPIC_API_KEY", from: null, to: null, credential: "cleared" }]],
     ["ada", [{ key: "ANTHROPIC_API_KEY", from: null, to: null, credential: "replaced" }]],

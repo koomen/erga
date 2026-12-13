@@ -56,7 +56,7 @@ test("each change of a document's row sends its key to everyone whose list shows
 test("each change on the admin pages sends its row's key to the admins, with the changelog's new line; a user's change, every admin's row", async () => {
   const { dir, take } = directory();
   const admin = { login: "ada", admin: true };
-  const log = async () => (await dir.config.history(admin, { limit: 1 })).versions[0].n;
+  const log = async () => (await Effect.runPromise(dir.config.history(admin, { limit: 1 }))).versions[0].n;
   await dir.users.add(admin, "dee");
   expect(take()).toEqual(["user:dee>admins", `change:${await log()}>admins`]);
   // Who can sign in, on the open Access page, is one key: the rule that is set, and the group. Each change of either
@@ -78,7 +78,7 @@ test("each change on the admin pages sends its row's key to the admins, with the
   // A user taken off the list: their row.
   await dir.users.unlist(admin, "dee");
   expect(take()).toEqual(["user:dee>admins", `change:${await log()}>admins`]);
-  await dir.config.set(admin, "public_sharing", true);
+  await Effect.runPromise(dir.config.set(admin, "public_sharing", true));
   // (With it, the row of the switch that counts under it: signed-out reading by a share link.)
   expect(take()).toEqual(["setting:public_sharing>admins", "setting:signed_out_links>admins", `change:${await log()}>admins`]);
   await dir.users.setRole(admin, "dee", "admin");
@@ -89,13 +89,13 @@ test("each change on the admin pages sends its row's key to the admins, with the
   // The agents' models: each provider's row shows their boxes. Was a bug: only the setting's own key went out, which
   // no row has, so a second tab kept the old boxes. The Document LLM API's models are a list of their own, in a row
   // of its own.
-  await dir.config.set(admin, "agent_models_off", ["opus"]);
+  await Effect.runPromise(dir.config.set(admin, "agent_models_off", ["opus"]));
   expect(take()).toEqual([
     "setting:agent_models_off>admins",
     ...["anthropic", "openai", "google", "openrouter"].map((p) => `apikey:${p}>admins`),
     `change:${await log()}>admins`,
   ]);
-  await dir.config.set(admin, "document_llm_models", ["opus"]);
+  await Effect.runPromise(dir.config.set(admin, "document_llm_models", ["opus"]));
   expect(take()).toEqual(["setting:document_llm_models>admins", `change:${await log()}>admins`]);
   // A provider's key: its row, and the Document LLM API's models' row, which has a line of boxes for each provider
   // with a key.

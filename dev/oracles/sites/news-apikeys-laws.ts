@@ -577,7 +577,7 @@ defineOracle<ApiKeyPlan, ApiKeyPlan, ApiKeyObs>({
           clearServer = e instanceof NotAllowed ? "not-admin" : e instanceof CredentialError ? "err:unknown" : "err:other";
         }
 
-        const hist = await dir.config.history({ login: "ada", admin: true });
+        const hist = await Effect.runPromise(dir.config.history({ login: "ada", admin: true }));
         const changelogActions = hist.versions.flatMap((v) => v.changes.map((c) => c.credential ?? "")).filter(Boolean);
 
         const b1 = new KeyBox("sec", "erga-credentials");

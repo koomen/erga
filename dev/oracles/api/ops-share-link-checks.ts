@@ -500,12 +500,12 @@ export async function runShareLinkChecks(): Promise<void> {
       (e: Error) => e.message
     );
     assert(long?.includes("60 characters"), `a name of 61 characters: ${long}`);
-    const notText = await s.dir.config.set(admin.who, "organization_name", 5).then(
+    const notText = await Effect.runPromise(s.dir.config.set(admin.who, "organization_name", 5)).then(
       () => null,
       (e: Error) => e.message
     );
     assert(notText?.includes("must be a string"), `a name that is no text: ${notText}`);
-    assert((await s.dir.config.set(admin.who, "organization_name", null)).value === "", "null is no name");
+    assert((await Effect.runPromise(s.dir.config.set(admin.who, "organization_name", null))).value === "", "null is no name");
     await runOperation(op("set_setting"), { key: "organization_name", value: "Example Org" }, admin);
     // (Asked as the operation: under a group ada, no member of it, has no session to ask with.)
     const odd = await runOperation(
@@ -533,7 +533,7 @@ export async function runShareLinkChecks(): Promise<void> {
     await runOperation(op("set_access"), { action: "group", proceed: true }, admin);
     same(await org(), [{ name: null }, { name: null }], "no group yet: everyone on this server");
     // (What an agent reads of the two settings says so.)
-    const says = async (key: string) => (await s.dir.config.entry(key)).values ?? "";
+    const says = async (key: string) => (await Effect.runPromise(s.dir.config.entry(key))).values ?? "";
     assert(
       (await says("public_sharing")).includes("A share with everyone on this server is no link: it stays.") &&
         (await says("organization_name")).includes('says "Everyone in <name>"'),

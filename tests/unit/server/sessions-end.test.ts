@@ -53,7 +53,7 @@ test("no admin removes an account or ends its sessions: no endpoint; set_user's 
   expect(await s.dir.users.get("bob", { fresh: true })).toMatchObject({ role: "user", access: false, ended: 0 });
   expect(await s.dir.users.allowed("bob")).toBe(false);
   expect(await s.platform.grants.good({ p: "github", sub: "7", g: grant.id })).not.toBeNull();
-  expect((await s.dir.config.history(root, { limit: 1 })).versions[0]).toMatchObject({
+  expect((await Effect.runPromise(s.dir.config.history(root, { limit: 1 }))).versions[0]).toMatchObject({
     by: "ada",
     changes: [{ key: "user", user: { login: "bob", event: "removed" } }],
   });
@@ -61,7 +61,7 @@ test("no admin removes an account or ends its sessions: no endpoint; set_user's 
   const gone = await post("/api/tools/set_user", { action: "remove", person: waiter.id });
   expect([gone.status, await gone.json()]).toEqual([200, expect.objectContaining({ result: { removed: { person: waiter.id } } })]);
   expect(await Effect.runPromise(s.dir.people.list(root))).toEqual([]);
-  const hist = await s.dir.config.history(root, { limit: 3 });
+  const hist = await Effect.runPromise(s.dir.config.history(root, { limit: 3 }));
   expect(hist.versions[0]!.changes.map((c) => c.user)).toEqual([{ login: "Single sign-on waiter@example.com", event: "removed" }]);
 });
 
@@ -172,7 +172,7 @@ test("a sign-out ends pre-existing browser sessions immediately across isolates 
 
   // 3. While anyone signs in, a sign-out on Isolate A still ends old sessions immediately on Isolate B, while a fresh
   //    sign-in after it is admitted by the rule that is set.
-  await isoA.config.set(root, "sign_in", "anyone");
+  await Effect.runPromise(isoA.config.set(root, "sign_in", "anyone"));
   const openSignIn = againAt + 2_000;
   expect((await sessionOf(platformB, reqFor(openSignIn)))?.login).toBe("bob");
   const openOut = openSignIn + 1_000;

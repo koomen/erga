@@ -117,7 +117,7 @@ export async function checkSignInChoice(): Promise<CheckResult> {
     ])
       if (!group.includes(want)) return fail(`the group's option has the Organization name: ${want}`);
     if (page.split(named).length != 2) return fail("the Organization name is on the page once, under the group");
-    await s.dir.config.set(admin, "organization_name", "Example <Org>");
+    await Effect.runPromise(s.dir.config.set(admin, "organization_name", "Example <Org>"));
     const orgRows = await accessOrgRows(s.platform, session, ["setting:organization_name", "setting:public_sharing"], ROOT);
     const orgRow = orgRows["setting:organization_name"];
     if (Object.keys(orgRows).length != 1 || !orgRow || orgRow.sort != 0 || !orgRow.html.includes(`value="Example &lt;Org&gt;"`))
@@ -201,7 +201,7 @@ export async function checkSignInChoice(): Promise<CheckResult> {
     const onlyPublic = await accessRows(s.platform, session, ["setting:public_sharing"], ROOT);
     if (Object.keys(onlyPublic).join() != "setting:public_sharing")
       return fail("accessRows answered the sign-in's state, which was not asked for");
-    const before = (await s.dir.config.entry("public_sharing")).value === true;
+    const before = (await Effect.runPromise(s.dir.config.entry("public_sharing"))).value === true;
     await s.sql.run(
       `INSERT OR REPLACE INTO server_config (key, value, updated, updated_by) VALUES ('public_sharing', '${!before}', 1700000000000, 'ada')`
     );

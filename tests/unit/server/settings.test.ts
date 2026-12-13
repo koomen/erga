@@ -39,7 +39,7 @@ const platform = {
     users: { isAdmin: async () => true, actsAsAdmin: async () => true, list: async () => [] },
     config: {
       settings: {},
-      list: async () => entries,
+      list: () => Effect.succeed(entries),
       get: async () => true,
     },
     credentials: {

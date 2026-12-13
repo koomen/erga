@@ -160,8 +160,8 @@ defineOracle<ZeroCredConfig, ZeroCredConfig, ZeroCredExpected>({
 
         const ada = await h.seedUser("ada", { role: "admin" });
         const bob = await h.seedUser("bob", { role: "user" });
-        await h.dir.config.set({ login: "ada", admin: true }, "feedback", true);
-        await h.dir.config.set({ login: "ada", admin: true }, "feedback_context", true);
+        await Effect.runPromise(h.dir.config.set({ login: "ada", admin: true }, "feedback", true));
+        await Effect.runPromise(h.dir.config.set({ login: "ada", admin: true }, "feedback_context", true));
         const docId = `doczc${String(plan.docSuffix).padStart(3, "0")}`;
         const slug = `doc-${plan.docSuffix}`;
         await h.seedDoc("ada", docId, slug, {
@@ -387,7 +387,7 @@ defineOracle<ZeroCredConfig, ZeroCredConfig, ZeroCredExpected>({
         );
 
         // Non-admin Editor (Bob, feedback off), Commenter, Viewer (+ ?edit ignored), and Agent views.
-        await h.dir.config.set({ login: "ada", admin: true }, "feedback", false);
+        await Effect.runPromise(h.dir.config.set({ login: "ada", admin: true }, "feedback", false));
         await h.dir.share({ login: "ada" }, docId, "bob", "editor");
         const bobEditRes = await appReq(`/ada/${slug}`, { caller: bobAuth });
         const bobEditHtml = await bobEditRes.text();
@@ -795,7 +795,7 @@ defineOracle<ZeroCredConfig, ZeroCredConfig, ZeroCredExpected>({
         check(failures, privAnonView.status === 302 && privAnonById.status === 302, "signed-out private doc must redirect to sign-in");
 
         // Shared with everyone on the server: nobody reads it before they sign in, whatever the link-sharing switch says.
-        await h.dir.config.set({ login: "ada", admin: true }, "public_sharing", true);
+        await Effect.runPromise(h.dir.config.set({ login: "ada", admin: true }, "public_sharing", true));
         await h.dir.share({ login: "ada" }, docId, "*", "viewer");
         const everyoneAnonView = await appReq(`/ada/${slug}`);
         const everyoneAnonRaw = await appReq(`/ada/${slug}/style.css`);

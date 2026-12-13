@@ -105,7 +105,7 @@ async function keeping(kind: (typeof KEEPING)[number]): Promise<void> {
     await dir.setPublicSharing(ADMIN, true);
     assert((await dir.links.token("aaaaaaaa")) == t && (await dir.access({ login: "bo" }, doc)) == "editor", "on while on keeps the link");
     // Nor is another setting's change one: only the switch of sharing by link deletes links, as its own words say.
-    await dir.config.set(ADMIN, "feedback", false);
+    await Effect.runPromise(dir.config.set(ADMIN, "feedback", false));
     assert(
       (await dir.links.token("aaaaaaaa")) == t && (await dir.links.holders("aaaaaaaa")).join() == "bo",
       "another setting keeps the link"
@@ -194,7 +194,7 @@ async function keeping(kind: (typeof KEEPING)[number]): Promise<void> {
     // Reading by a link with no sign-in is the admins' own switch: off as a server starts, set only while users may
     // share by link, and off again in the write of each switch of that (so no on of it brings signed-out reading back).
     const stored = () => dir.config.stored("signed_out_links");
-    const set = (on: boolean, by = ADMIN, d = dir) => d.config.set(by, "signed_out_links", on).then((e) => e.value);
+    const set = (on: boolean, by = ADMIN, d = dir) => Effect.runPromise(d.config.set(by, "signed_out_links", on)).then((e) => e.value);
     const refused = (p: Promise<unknown>) =>
       p.then(
         () => null,
@@ -218,12 +218,12 @@ async function keeping(kind: (typeof KEEPING)[number]): Promise<void> {
     assert(!(await fixed.signedOutLinks()) && (await stored()) == "true", "fixed off: it counts nothing");
     // The same value again, or another setting's change, is no switch.
     await dir.setPublicSharing(ADMIN, true);
-    await dir.config.set(ADMIN, "feedback", false);
+    await Effect.runPromise(dir.config.set(ADMIN, "feedback", false));
     assert(await dir.signedOutLinks({ fresh: true }), "no switch keeps it");
     // The off of sharing by link turns it off in the same write, and the version says so.
     await dir.setPublicSharing(ADMIN, false);
     assert((await stored()) == null && !(await dir.signedOutLinks()), "the off of sharing by link turns it off");
-    const [version] = (await dir.config.history(ADMIN, { limit: 1 })).versions;
+    const [version] = (await Effect.runPromise(dir.config.history(ADMIN, { limit: 1 }))).versions;
     assert(
       JSON.stringify(version.changes) ==
         '[{"key":"public_sharing","from":true,"to":false},{"key":"signed_out_links","from":true,"to":false,"reset":true}]',
@@ -245,7 +245,7 @@ async function keeping(kind: (typeof KEEPING)[number]): Promise<void> {
     // the switch; and an off with no row of the switch writes a version of the one change.
     await other.setPublicSharing(ADMIN, false);
     assert((await refused(set(true))) == "signed_out_links is set only while public_sharing is true.", "off elsewhere: refused here");
-    const [alone] = (await dir.config.history(ADMIN, { limit: 1 })).versions;
+    const [alone] = (await Effect.runPromise(dir.config.history(ADMIN, { limit: 1 }))).versions;
     assert(
       JSON.stringify(alone.changes) == '[{"key":"public_sharing","from":true,"to":false}]',
       `one change: ${JSON.stringify(alone.changes)}`

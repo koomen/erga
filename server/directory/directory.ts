@@ -679,12 +679,12 @@ export class Directory {
   async setSignIn(by: Actor, rule: SignInRule): Promise<SignInRule> {
     await Effect.runPromise(this.users.mustAdmin(by));
     this.ownsSignIn();
-    return (await this.config.set(by, "sign_in", rule)).value as SignInRule;
+    return (await Effect.runPromise(this.config.set(by, "sign_in", rule))).value as SignInRule;
   }
 
   /** Turns public sharing on or off. */
   async setPublicSharing(by: Actor, on: boolean): Promise<boolean> {
-    return (await this.config.set(by, "public_sharing", on)).value as boolean;
+    return (await Effect.runPromise(this.config.set(by, "public_sharing", on))).value as boolean;
   }
 
   /**

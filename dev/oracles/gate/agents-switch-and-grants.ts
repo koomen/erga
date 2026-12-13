@@ -4,6 +4,7 @@
 //   2. Grant lifetime strictly capped at the server's sign-in length (`signInDays`).
 //   3. Trusted-client silent authorize (`documents` scope only, never `admin`) + untrusted consent + disallowed 400 + Rule 1.
 
+import * as Effect from "effect/Effect";
 import { Arbitrary, Schema } from "effect";
 import { ALB_HEADER, type Alb, fromAlb } from "../../../gate/alb.ts";
 import { after, gate, open, seal, SERVER, TOKEN } from "../../../gate/core.ts";
@@ -651,7 +652,7 @@ defineOracle<GrantCap, GrantCap, GrantCapObs>({
         const h = makeHttpsApp({ signInMode: "oauth" });
         const root = { login: "root", admin: true };
         const ada = await h.seedUser("ada", { role: "admin" });
-        await h.dir.config.set(root, "sign_in_days", plan.signInDays);
+        await Effect.runPromise(h.dir.config.set(root, "sign_in_days", plan.signInDays));
         const beforeMs = Date.now();
         const dbGrant = await h.grants.make({ login: "ada", provider: ada.provider, subject: ada.sub }, "Capped Grant", {
           scope: "documents",

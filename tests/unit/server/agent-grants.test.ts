@@ -3,6 +3,7 @@
 // the gate (tests/helpers/app.ts): MCP's sign-in (the gate is the authorization server, the person approves on Erga's
 // page), a token to paste, and a revoke that stops the agent at once.
 
+import * as Effect from "effect/Effect";
 import { expect, test } from "bun:test";
 import { serverApi } from "../../../server/api";
 import { Directory } from "../../../server/directory/index.ts";
@@ -153,7 +154,7 @@ test("a grant is one exchange's of its code: the first token's exchange is the g
   expect(await grants.good(who(app.id, "exchange-2"))).toBeNull();
   expect(await grants.good(who(app.id, "exchange-1"))).toBeNull();
   expect((await grants.list("ada", 10)).grants.map((g) => g.id)).toEqual([]);
-  const [log] = (await dir.config.history(root, { limit: 1 })).versions;
+  const [log] = (await Effect.runPromise(dir.config.history(root, { limit: 1 }))).versions;
   expect([log.by, log.via, log.changes[0].token]).toEqual([
     "ada",
     "the server (the grant's code was used two times)",

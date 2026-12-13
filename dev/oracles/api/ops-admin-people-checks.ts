@@ -224,7 +224,7 @@ export async function runAdminSignInPeopleAccessChecks(): Promise<void> {
       "set_sign_in invalid action 400"
     );
 
-    await s.dir.config.set(adaAuth.who, "usernames", "github");
+    await Effect.runPromise(s.dir.config.set(adaAuth.who, "usernames", "github"));
     // Turning google on while usernames="github" -> 428!
     const googleOnBlocked = await safe(() => runOperation(setSignInOp, { provider: "google", action: "on" }, adaAuth));
     assert(
@@ -255,7 +255,7 @@ export async function runAdminSignInPeopleAccessChecks(): Promise<void> {
       directory: s.dir,
       signIn: { mode: "gate" as const, provider: SSO, kind: "access" as const },
     } as unknown as Caller["platform"];
-    await s.dir.config.set(adaAuth.who, "usernames", "email");
+    await Effect.runPromise(s.dir.config.set(adaAuth.who, "usernames", "email"));
     const ssoOff = (await runOperation(setSignInOp, { provider: "github", action: "off" }, { ...adaAuth, platform: ssoPlatform })) as {
       providersOn: string[];
     };
@@ -557,7 +557,7 @@ export async function runAdminSignInPeopleAccessChecks(): Promise<void> {
     const usernames = () => s.dir.config.get("usernames", { fresh: true });
 
     // While the listed people sign in, the group doesn't decide: a change to it asks nothing
-    await s.dir.config.set(adaGo.who, "usernames", "email");
+    await Effect.runPromise(s.dir.config.set(adaGo.who, "usernames", "email"));
     const idle = await safe(() => runOperation(setAccessOp, { action: "group", kind: "github_org", value: "idle-org" }, adaGo));
     assert(idle.ok && (await groupNow()) === "github_org:idle-org", "the group changes with no question while it doesn't decide");
     await runOperation(setAccessOp, { action: "group", kind: "workspace", value: "example.com" }, adaGo);
@@ -573,7 +573,7 @@ export async function runAdminSignInPeopleAccessChecks(): Promise<void> {
       "set_access sign_in group"
     );
     assert((await s.dir.signIn({ fresh: true })) === "group", "set_access sign_in sets the rule");
-    await s.dir.config.set(adaGo.who, "usernames", "email");
+    await Effect.runPromise(s.dir.config.set(adaGo.who, "usernames", "email"));
 
     // The same group again should NOT trigger 428, and is the same rule
     const sameGroup = (await runOperation(setAccessOp, { action: "group", kind: "workspace", value: "EXAMPLE.COM" }, adaGo)) as {
@@ -604,7 +604,7 @@ export async function runAdminSignInPeopleAccessChecks(): Promise<void> {
 
     // Restore the Workspace group and the email rule, then taking the group away (no value) triggers 428!
     await runOperation(setAccessOp, { action: "group", kind: "workspace", value: "example.com" }, adaGo);
-    await s.dir.config.set(adaGo.who, "usernames", "email");
+    await Effect.runPromise(s.dir.config.set(adaGo.who, "usernames", "email"));
     for (const none of [{}, { kind: "workspace", value: "  " }, { kind: "workspace" }]) {
       const clearBlocked = await safe(() => runOperation(setAccessOp, { action: "group", ...none }, adaGo));
       assert(!clearBlocked.ok && clearBlocked.status === 428 && clearBlocked.message === RULE_ENDS.email, "no group 428");
@@ -628,7 +628,7 @@ export async function runAdminSignInPeopleAccessChecks(): Promise<void> {
     assert(!userClears.ok && userClears.status === 403 && (await groupNow()) === "workspace:example.com", "a user can't clear the group");
 
     // set_access sign_in=anyone (or people) triggers 428 without proceed, succeeds with proceed: true and returns before
-    await s.dir.config.set(adaGo.who, "usernames", "email");
+    await Effect.runPromise(s.dir.config.set(adaGo.who, "usernames", "email"));
     for (const rule of ["anyone", "people"]) {
       const any428 = await safe(() => runOperation(setAccessOp, { action: "sign_in", rule }, adaGo));
       assert(!any428.ok && any428.status === 428 && any428.message === RULE_ENDS.email, `set_access sign_in ${rule} 428`);
@@ -742,7 +742,7 @@ export async function runAdminSsoRuleChecks(): Promise<void> {
       `single sign-on refuses ${name} ${JSON.stringify(args)}: ${r.ok ? "it went through" : r.message}`
     );
   }
-  const entry = await dir.config.entry("sign_in");
+  const entry = await Effect.runPromise(dir.config.entry("sign_in"));
   assert(entry.source === "default" && entry.updated == null, "single sign-on: the setting sign_in has no stored value");
   // Another setting goes back to its default there as anywhere.
   await runOperation(adminOp("set_setting"), { key: "max_file_mb", value: 50 }, caller);

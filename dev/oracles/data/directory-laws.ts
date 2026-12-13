@@ -716,20 +716,20 @@ defineOracle<TenantScenario, TenantScenario, Record<string, boolean>>({
         const inert = JSON.stringify({ bob: null, nobody: null, kept: role });
         const whileEach: string[] = [];
         for (const sharing of [false, true, false]) {
-          await dir.config.set(root, "public_sharing", sharing);
+          await Effect.runPromise(dir.config.set(root, "public_sharing", sharing));
           whileEach.push(JSON.stringify(await everyone()));
         }
         const independentOfLinks = whileEach.every((seen) => seen === counts);
         const byRule: string[] = [];
         for (const rule of ["group", "anyone", "people"] as const) {
-          await dir.config.set(root, "sign_in", rule);
+          await Effect.runPromise(dir.config.set(root, "sign_in", rule));
           byRule.push(JSON.stringify(await everyone()));
         }
-        await dir.config.set(root, "sign_in", "anyone");
+        await Effect.runPromise(dir.config.set(root, "sign_in", "anyone"));
         let refused = "";
         await dir.share({ login: "alice" }, a2.id, "*", role).catch((e) => (refused = e instanceof Error ? e.message : String(e)));
         const noneMade = !(await dir.permissions(a2.id)).some((p) => p.login === "*") && (await dir.access({ login: "bob" }, a2)) === null;
-        await dir.config.set(root, "sign_in", "people");
+        await Effect.runPromise(dir.config.set(root, "sign_in", "people"));
         const everyoneGatedBySignIn =
           independentOfLinks &&
           byRule[0] === counts &&

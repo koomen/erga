@@ -186,11 +186,11 @@ async function checkListsBoundaries(): Promise<void> {
   check((await link()) === "null|false", "no link: the row says none");
   await dir.share(root, "ldoc0001", "/s", "commenter");
   check((await link()) === "commenter|false", "a link: its role");
-  await dir.config.set(root, "signed_out_links", true);
+  await Effect.runPromise(dir.config.set(root, "signed_out_links", true));
   check((await link()) === "commenter|true", "signed-out reading on: the row says so");
   check((await link("ldoc0002")) === "null|false", "a document with no link is not open to the signed-out");
   await dir.share(root, "ldoc0001", "/s", null);
-  await dir.config.set(root, "signed_out_links", false);
+  await Effect.runPromise(dir.config.set(root, "signed_out_links", false));
   await dir.setPublicSharing(root, false);
 
   // HOME_OWNER splicing for admin: newest (at === 0), middle (at === 2), oldest (at < 0), plus ids filter

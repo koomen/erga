@@ -584,7 +584,7 @@ export class ServerConfig<S extends Settings = typeof SETTINGS> {
   async get<K extends keyof S & string>(key: K, opts?: { fresh?: boolean }): Promise<ValueOf<S[K]>> {
     const seen = this.seen.get(key);
     if (!opts?.fresh && seen && Date.now() - seen.at < REMEMBER_MS) return this.ofRow(key, seen.text);
-    return (await this.entry(key, opts)).value as ValueOf<S[K]>;
+    return (await Effect.runPromise(this.entry(key, opts))).value as ValueOf<S[K]>;
   }
 
   /**
@@ -597,7 +597,7 @@ export class ServerConfig<S extends Settings = typeof SETTINGS> {
 
   /** A setting's value from its stored row's text (remember): the deploy's value, else the row's, else the default, as `entry` has it. */
   private ofRow<K extends keyof S & string>(key: K, text: string | null): ValueOf<S[K]> {
-    const s = this.setting(key);
+    const s = this.settings[key];
     if (this.isLocked(key)) return this.locked[key] as ValueOf<S[K]>;
     if (text != null)
       try {
@@ -609,86 +609,99 @@ export class ServerConfig<S extends Settings = typeof SETTINGS> {
   }
 
   /** A setting as an admin sees it. */
-  async entry(key: string, opts?: { fresh?: boolean }): Promise<ConfigEntry> {
-    const s = this.setting(key);
-    const row = (await this.table(opts?.fresh)).get(key);
-    const base = {
-      key,
-      ...(s.description ? { description: s.description } : {}),
-      ...(s.values ? { values: s.values } : {}),
-      default: s.default,
-      ...(s.label ? { label: s.label } : {}),
-      ...(s.choices ? { choices: s.choices } : {}),
-      ...(s.placeholder ? { placeholder: s.placeholder } : {}),
-    };
-    // The deploy's value wins; a row set before it was locked stays in the table, and counts again once it isn't.
-    if (this.isLocked(key))
-      return {
-        ...base,
-        value: this.locked[key],
-        source: "locked",
-        locked: true,
-        deployed: this.locked[key],
-        updated: null,
-        updatedBy: null,
+  entry(key: string, opts?: { fresh?: boolean }): Effect.Effect<ConfigEntry, ConfigError> {
+    return Effect.gen({ self: this }, function* () {
+      const s = yield* this.setting(key);
+      const row = (yield* Effect.promise(() => this.table(opts?.fresh))).get(key);
+      const base = {
+        key,
+        ...(s.description ? { description: s.description } : {}),
+        ...(s.values ? { values: s.values } : {}),
+        default: s.default,
+        ...(s.label ? { label: s.label } : {}),
+        ...(s.choices ? { choices: s.choices } : {}),
+        ...(s.placeholder ? { placeholder: s.placeholder } : {}),
       };
-    if (row) {
-      try {
+      // The deploy's value wins; a row set before it was locked stays in the table, and counts again once it isn't.
+      if (this.isLocked(key))
         return {
           ...base,
-          value: s.parse(JSON.parse(row.value)),
-          source: "set",
-          locked: false,
-          updated: Number(row.updated),
-          updatedBy: row.updated_by,
-          updatedVia: row.updated_via ?? null,
+          value: this.locked[key],
+          source: "locked",
+          locked: true,
+          deployed: this.locked[key],
+          updated: null,
+          updatedBy: null,
         };
-      } catch {
-        /* a value an older or newer version took: the default stands */
+      if (row) {
+        try {
+          return {
+            ...base,
+            value: s.parse(JSON.parse(row.value)),
+            source: "set",
+            locked: false,
+            updated: Number(row.updated),
+            updatedBy: row.updated_by,
+            updatedVia: row.updated_via ?? null,
+          };
+        } catch {
+          /* a value an older or newer version took: the default stands */
+        }
       }
-    }
-    return { ...base, value: s.default, source: "default", locked: false, updated: null, updatedBy: null };
+      return { ...base, value: s.default, source: "default", locked: false, updated: null, updatedBy: null };
+    });
   }
 
   /** Every setting, as an admin sees it. Admins only. */
-  async list(by: Actor): Promise<ConfigEntry[]> {
-    await Effect.runPromise(this.users.mustAdmin(by));
-    return Promise.all(
-      Object.keys(this.settings)
-        .sort()
-        .map((k) => this.entry(k))
-    );
+  list(by: Actor): Effect.Effect<ConfigEntry[], NotAllowed> {
+    return Effect.gen({ self: this }, function* () {
+      yield* this.users.mustAdmin(by);
+      // (Each key is one of the settings, so no entry refuses.)
+      return yield* Effect.forEach(Object.keys(this.settings).sort(), (k) => this.entry(k), { concurrency: "unbounded" }).pipe(
+        Effect.orDie
+      );
+    });
   }
 
   /** Validate without writing, including when preparing an approval. */
-  parse(key: string, value: unknown) {
-    const s = this.setting(key);
-    if (this.isLocked(key))
-      throw new NotAllowed({
-        message: `${key} is fixed by the deploy (its SERVER_CONFIG), so it can't be changed here: it stays ${JSON.stringify(this.locked[key])}.`,
+  parse(key: string, value: unknown): Effect.Effect<unknown, ConfigError | NotAllowed> {
+    return Effect.gen({ self: this }, function* () {
+      const s = yield* this.setting(key);
+      yield* this.unlocked(key);
+      return yield* Effect.try({
+        try: () => s.parse(value),
+        catch: (e) => new ConfigError({ message: `${key} ${(e as Error).message}.` }),
       });
-    let parsed: unknown;
-    try {
-      parsed = s.parse(value);
-    } catch (e) {
-      throw new ConfigError({ message: `${key} ${(e as Error).message}.` });
-    }
-    return parsed;
+    });
+  }
+
+  /** Refuses a key that the deploy fixes. */
+  private unlocked(key: string): Effect.Effect<void, NotAllowed> {
+    return this.isLocked(key)
+      ? Effect.fail(
+          new NotAllowed({
+            message: `${key} is fixed by the deploy (its SERVER_CONFIG), so it can't be changed here: it stays ${JSON.stringify(this.locked[key])}.`,
+          })
+        )
+      : Effect.void;
   }
 
   /** Sets a setting (a JSON-able value it takes). Admins only; a locked one can't be. */
-  async set(by: Actor, key: string, value: unknown): Promise<ConfigEntry> {
-    await Effect.runPromise(this.users.mustAdmin(by));
-    const parsed = this.parse(key, value);
-    const s = this.setting(key);
-    // (Read afresh. A write that slips in beside that one's off is deleted by its next change, on as well as off.)
-    if (s.under && parsed !== s.default && (await this.get(s.under as keyof S & string, { fresh: true })) !== true)
-      throw new ConfigError({ message: `${key} is set only while ${s.under} is true.` });
-    await this.write(key, JSON.stringify(parsed), by.login.toLowerCase(), by.via ?? null, by.grant ?? null);
-    this.rows = null;
-    this.seen.clear();
-    await this.tell(key, by);
-    return this.entry(key);
+  set(by: Actor, key: string, value: unknown): Effect.Effect<ConfigEntry, NotAllowed | ConfigError> {
+    return Effect.gen({ self: this }, function* () {
+      yield* this.users.mustAdmin(by);
+      const parsed = yield* this.parse(key, value);
+      const s = this.settings[key];
+      // (Read afresh. A write that slips in beside that one's off is deleted by its next change, on as well as off.)
+      const under = s.under;
+      if (under && parsed !== s.default && (yield* Effect.promise(() => this.get(under as keyof S & string, { fresh: true }))) !== true)
+        return yield* new ConfigError({ message: `${key} is set only while ${under} is true.` });
+      yield* this.write(key, JSON.stringify(parsed), by.login.toLowerCase(), by.via ?? null, by.grant ?? null);
+      this.rows = null;
+      this.seen.clear();
+      yield* Effect.promise(() => this.tell(key, by));
+      return yield* this.entry(key);
+    });
   }
 
   /** A setting's row as stored now (its JSON), read afresh; null if it has none. */
@@ -698,18 +711,17 @@ export class ServerConfig<S extends Settings = typeof SETTINGS> {
   }
 
   /** Puts a setting back to its default. Admins only; a locked one can't be. */
-  async reset(by: Actor, key: string): Promise<ConfigEntry> {
-    await Effect.runPromise(this.users.mustAdmin(by));
-    this.setting(key);
-    if (this.isLocked(key))
-      throw new NotAllowed({
-        message: `${key} is fixed by the deploy (its SERVER_CONFIG), so it can't be changed here: it stays ${JSON.stringify(this.locked[key])}.`,
-      });
-    await this.write(key, null, by.login.toLowerCase(), by.via ?? null, by.grant ?? null);
-    this.rows = null;
-    this.seen.clear();
-    await this.tell(key, by);
-    return this.entry(key);
+  reset(by: Actor, key: string): Effect.Effect<ConfigEntry, NotAllowed | ConfigError> {
+    return Effect.gen({ self: this }, function* () {
+      yield* this.users.mustAdmin(by);
+      yield* this.setting(key);
+      yield* this.unlocked(key);
+      yield* this.write(key, null, by.login.toLowerCase(), by.via ?? null, by.grant ?? null);
+      this.rows = null;
+      this.seen.clear();
+      yield* Effect.promise(() => this.tell(key, by));
+      return yield* this.entry(key);
+    });
   }
 
   /**
@@ -717,32 +729,39 @@ export class ServerConfig<S extends Settings = typeof SETTINGS> {
    * to what. `before`: only those older than version n; `limit`: at most this
    * many (20 by default). `total`: how many there are. Admins only.
    */
-  async history(by: Actor, opts: { before?: number; limit?: number } = {}): Promise<{ versions: SettingsVersion[]; total: number }> {
-    await Effect.runPromise(this.users.mustAdmin(by));
-    const rawLimit = typeof opts.limit == "number" && !Number.isNaN(opts.limit) ? opts.limit : 20;
-    const limit = Math.max(1, Math.min(Math.floor(rawLimit), 1000));
-    const before = typeof opts.before == "number" && Number.isFinite(opts.before) ? opts.before : Number.MAX_SAFE_INTEGER;
-    const [rows, [count]] = await Promise.all([
-      this.sql.all<{ n: number; at: number; by: string; via?: string | null; grant_id?: string | null; changes: string }>(
-        "SELECT * FROM server_config_versions WHERE n < ?1 ORDER BY n DESC LIMIT ?2",
-        before,
-        limit
-      ),
-      this.sql.all<{ total: number }>("SELECT COUNT(*) AS total FROM server_config_versions"),
-    ]);
-    const versions = rows.map((r) => {
-      let changes: SettingChange[] = [];
-      try {
-        changes = JSON.parse(r.changes);
-      } catch {
-        /* a row nobody can read: no changes to show */
-      }
-      // Before #69 a version's via was on its change.
-      const via = r.via ?? changes.find((c) => c.via)?.via;
-      const grantId = r.grant_id ?? null;
-      return { n: Number(r.n), at: Number(r.at), by: r.by, ...(via ? { via } : {}), ...(grantId ? { grantId } : {}), changes };
+  history(
+    by: Actor,
+    opts: { before?: number; limit?: number } = {}
+  ): Effect.Effect<{ versions: SettingsVersion[]; total: number }, NotAllowed> {
+    return Effect.gen({ self: this }, function* () {
+      yield* this.users.mustAdmin(by);
+      const rawLimit = typeof opts.limit == "number" && !Number.isNaN(opts.limit) ? opts.limit : 20;
+      const limit = Math.max(1, Math.min(Math.floor(rawLimit), 1000));
+      const before = typeof opts.before == "number" && Number.isFinite(opts.before) ? opts.before : Number.MAX_SAFE_INTEGER;
+      const [rows, [count]] = yield* Effect.promise(() =>
+        Promise.all([
+          this.sql.all<{ n: number; at: number; by: string; via?: string | null; grant_id?: string | null; changes: string }>(
+            "SELECT * FROM server_config_versions WHERE n < ?1 ORDER BY n DESC LIMIT ?2",
+            before,
+            limit
+          ),
+          this.sql.all<{ total: number }>("SELECT COUNT(*) AS total FROM server_config_versions"),
+        ])
+      );
+      const versions = rows.map((r) => {
+        let changes: SettingChange[] = [];
+        try {
+          changes = JSON.parse(r.changes);
+        } catch {
+          /* a row nobody can read: no changes to show */
+        }
+        // Before #69 a version's via was on its change.
+        const via = r.via ?? changes.find((c) => c.via)?.via;
+        const grantId = r.grant_id ?? null;
+        return { n: Number(r.n), at: Number(r.at), by: r.by, ...(via ? { via } : {}), ...(grantId ? { grantId } : {}), changes };
+      });
+      return { versions, total: Number(count?.total ?? 0) };
     });
-    return { versions, total: Number(count?.total ?? 0) };
   }
 
   /**
@@ -774,7 +793,7 @@ export class ServerConfig<S extends Settings = typeof SETTINGS> {
 
   /** A key's value as a row's JSON makes it (null: no row), as `entry` reads it: its default when there's none, or it won't parse. */
   private applied(key: string, json: string | null): unknown {
-    const s = this.setting(key);
+    const s = this.settings[key];
     if (json == null) return s.default;
     try {
       return s.parse(JSON.parse(json));
@@ -798,7 +817,13 @@ export class ServerConfig<S extends Settings = typeof SETTINGS> {
    * twice. If another write came in between, it reads again and tries again.
    * A change of key puts each setting under it (`under`) back to its default in the same batch, and says so in its version.
    */
-  private async write(key: string, json: string | null, by: string, via: string | null, grantId: string | null = null): Promise<void> {
+  private write(
+    key: string,
+    json: string | null,
+    by: string,
+    via: string | null,
+    grantId: string | null
+  ): Effect.Effect<void, ConfigError> {
     const once = async () => {
       const before = await this.stored(key),
         at = Date.now();
@@ -842,21 +867,24 @@ export class ServerConfig<S extends Settings = typeof SETTINGS> {
       if ((await this.stored(key)) !== json) throw new Interleaved();
     };
     // Another write came in between: read again and try again, five times in all.
-    await Effect.runPromise(
-      Effect.tryPromise(once).pipe(
-        Effect.retry({ times: 4, while: (e) => e.cause instanceof Interleaved }),
-        Effect.mapError(({ cause: e }) =>
-          e instanceof Interleaved ? new ConfigError({ message: `${key} is changing too often at once to save: try again.` }) : e
-        )
-      )
+    return Effect.tryPromise({
+      try: once,
+      catch: (e) => {
+        if (e instanceof Interleaved) return e;
+        throw e;
+      },
+    }).pipe(
+      Effect.retry({ times: 4 }),
+      Effect.mapError(() => new ConfigError({ message: `${key} is changing too often at once to save: try again.` }))
     );
   }
 
-  private setting(key: string): Setting {
-    const s = Object.hasOwn(this.settings, key) ? this.settings[key] : undefined;
-    if (!s)
-      throw new ConfigError({ message: `There's no setting "${key}". The settings are: ${Object.keys(this.settings).sort().join(", ")}.` });
-    return s;
+  private setting(key: string): Effect.Effect<Setting, ConfigError> {
+    return Object.hasOwn(this.settings, key)
+      ? Effect.succeed(this.settings[key])
+      : Effect.fail(
+          new ConfigError({ message: `There's no setting "${key}". The settings are: ${Object.keys(this.settings).sort().join(", ")}.` })
+        );
   }
 
   /** Forgets the table remembered: the next read is the database's (an open page asks for a row that just changed elsewhere). */

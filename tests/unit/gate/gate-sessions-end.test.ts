@@ -4,6 +4,7 @@
 // the app again. Every document file request goes over app-origin parent-fetch (`/d/<id>/files/<rel>`), so an open
 // document's next request is refused too, with zero frame cookies to chase down.
 
+import * as Effect from "effect/Effect";
 import { expect, test } from "bun:test";
 import { after, type Caller, gate, seal, signedIn } from "../../../gate/core.ts";
 import { ssoOf } from "../../../gate/sso.ts";
@@ -91,7 +92,7 @@ test("the gate inside Erga, members only: Ada signs out in another browser, and 
   (s.platform as { signIn: unknown }).signIn = { mode: "gate", at: "inside", sso, devLogin: null, encryptionKey: "local:secret" };
   (s.platform.deploy as { app: string | null }).app = SHELL;
   await s.dir.setSignIn(ADMIN, "anyone");
-  await s.dir.config.set(ADMIN, "usernames", "email");
+  await Effect.runPromise(s.dir.config.set(ADMIN, "usernames", "email"));
   const outside: URL[] = [];
   const b = browser(async (request) => {
     const url = new URL(request.url);
@@ -137,7 +138,7 @@ test("the gate inside Erga, members only: Ada signs out in another browser, and 
 test("behind ALB SSO: Erga refuses a person whose access ended on app-origin parent-fetch at the next request", async () => {
   const s = app();
   await s.dir.setSignIn(ADMIN, "anyone");
-  await s.dir.config.set(ADMIN, "usernames", "email");
+  await Effect.runPromise(s.dir.config.set(ADMIN, "usernames", "email"));
   (s.platform as { signIn: unknown }).signIn = {
     mode: "gate",
     at: "alb",
