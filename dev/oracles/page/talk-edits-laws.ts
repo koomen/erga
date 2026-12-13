@@ -1,5 +1,5 @@
-// The Canvas Slides talk's own edits (templates/canvas-slides/api.js): add, delete, move, place and split a stop, an
-// image, and a start from one empty stop. An oracle, because a fault here loses a person's work: a delete that takes
+// The Canvas Slides talk's own edits (templates/canvas-slides/api.js): add, delete, move, place, split, copy and
+// restyle a stop, an image, and a start from one empty stop. An oracle, because a fault here loses a person's work: a delete that takes
 // another stop, a split that drops a line, an edit that names one stop and changes another. The model is the talk as
 // a list of stops (id, the stop it is in, its box, its blocks); each edit of a random history runs on the real page
 // (the edit's answer, made one change by contracts/page/ops.ts) and on the model, from the same page.
@@ -12,7 +12,19 @@ import { defineOracle, type Observation, pass, type Verdict, violation } from ".
 type Api = { apply(html: string, edit: string, input: unknown): unknown };
 const api: Api = (await import("../../../templates/canvas-slides/api.js" as string)).default;
 
-const EDITS = ["add_stop", "delete_stop", "move_stop", "place_stop", "split_stop", "start_blank", "add_image"] as const;
+const EDITS = [
+  "add_stop",
+  "delete_stop",
+  "move_stop",
+  "place_stop",
+  "split_stop",
+  "duplicate_stop",
+  "style_stop",
+  "start_blank",
+  "add_image",
+] as const;
+const LAYOUTS = ["text", "title", "split", "stat", "quote", "blank"],
+  TONES = ["paper", "soft", "accent", "ink", "open"];
 const PAGES = ["ids", "bare", "foreign", "twins", "open", "none"] as const;
 const TITLES = { "": "<h2></h2>", 'A <b> & "you"': "<h2>A &lt;b&gt; &amp; &quot;you&quot;</h2>" } as const;
 const stepSchema = Schema.Struct({
@@ -24,6 +36,8 @@ const stepSchema = Schema.Struct({
   width: Schema.NullOr(Schema.Literals([20, 60, 230, 960, 1500, 30000])),
   rotate: Schema.NullOr(Schema.Literals([0, 10, -7.5])),
   title: Schema.Literals(["", 'A <b> & "you"']),
+  layout: Schema.NullOr(Schema.Literals(["text", "title", "stat", "quote", "nope"])),
+  tone: Schema.NullOr(Schema.Literals(["paper", "soft", "ink", "open", "nope"])),
 });
 const historySchema = Schema.Struct({
   page: Schema.Literals(PAGES),
@@ -44,7 +58,7 @@ const SEEDS = [
 ];
 /**
  * "bare": no stop has an id. "foreign": the canvas has a path with stop 1's id, a comment and a section that is no
- * stop (its id counts for a new one), and stop 1 has a section in it. "twins": stop 5 has stop 2's id. "open": a line
+ * stop (its id counts for a new one), stop 1 has a section in it (with ids of its own), and stop 5 has a layout, a class of its own and a tone. "twins": stop 5 has stop 2's id. "open": a line
  * of stop 1 has no end tag. "none": no canvas.
  */
 function pageOf(kind: History["page"]): string {
@@ -53,8 +67,8 @@ function pageOf(kind: History["page"]): string {
     const id = kind == "bare" ? "" : kind == "twins" && n == 5 ? "s2" : s.id,
       home = kind == "bare" ? "" : s.in,
       blocks = [`<h2>T${n}</h2>`, kind == "open" && n == 1 ? `<p>W${n}a` : `<p>W${n}a</p>`, `<p>W${n}b</p>`, `<ul><li>W${n}c</li></ul>`];
-    if (f && n == 1) blocks.push(`<section class="stop"><p>W1n</p></section>`);
-    return `    <section class="stop"${id ? ` id="${id}"` : ""}${home ? ` data-in="${home}"` : ""} style="left: ${s.x}px; top: ${s.y}px; width: ${s.w}px">\n${blocks.map((b) => `      ${b}\n`).join("")}    </section>\n`;
+    if (f && n == 1) blocks.push(`<section class="stop" id="n1"><p title="x id=y" id='n2'>W1n</p></section>`);
+    return `    <section class="stop${f && n == 5 ? " mine stat" : ""}"${id ? ` id="${id}"` : ""}${f && n == 5 ? ' data-tone="soft"' : ""}${home ? ` data-in="${home}"` : ""} style="left: ${s.x}px; top: ${s.y}px; width: ${s.w}px">\n${blocks.map((b) => `      ${b}\n`).join("")}    </section>\n`;
   };
   const stops = SEEDS.map((s, i) => stop(s, i + 1) + (f && i == 0 ? `    <section class="note" id="s9"><p>N1</p></section>\n` : "")).join(
     ""
@@ -65,7 +79,7 @@ function pageOf(kind: History["page"]): string {
 // ---------------------------------------------------------------- what a page shows of its talk
 
 type Box = { x: number; y: number; w: number; r: number };
-type Seen = Box & { id: string; in: string; blocks: string[]; outer: string };
+type Seen = Box & { id: string; in: string; cls: string; tone: string; blocks: string[]; outer: string };
 type Talk = { stops: Seen[]; rest: string; images: number; otherIds: string[] };
 /** The page's stops, read with no code of the edits': the sections of class stop that are children of the canvas. */
 function see(html: string): Talk {
@@ -93,6 +107,8 @@ function see(html: string): Talk {
       stops.push({
         id: attr("id"),
         in: attr("data-in"),
+        cls: attr("class"),
+        tone: attr("data-tone"),
         x: px("left", 0),
         y: px("top", 0),
         w: px("width", 960),
@@ -131,8 +147,22 @@ function holds(a: Box, b: Box): boolean {
   const d = turn(mid(b).x - mid(a).x, mid(b).y - mid(a).y, -a.r);
   return b.w < a.w && Math.abs(d.x) < a.w / 2 && Math.abs(d.y) < a.w / RATIO / 2;
 }
-/** A stop the model expects: `same`, the stop of the page before that it is, byte for byte; `free`, a place on no other stop. */
-type Want = Box & { id: string; in: string; blocks: string[]; same: Seen | null; free: boolean };
+/**
+ * A stop the model expects: `same`, the stop of the page before that it is, byte for byte; `free`, a place on no other
+ * stop. A copy of a zoom-in is free too: in the stop that its source is in (`host`), or on no stop. A copy of a stop
+ * in the copied stop is `beside` that copy (`back` places before it in the order) as its source is beside the source.
+ */
+type Want = Box & {
+  id: string;
+  in: string;
+  cls: string;
+  tone: string;
+  blocks: string[];
+  same: Seen | null;
+  free: boolean;
+  host?: Want;
+  beside?: { back: number; dx: number; dy: number };
+};
 const input = (s: Step) => {
   const some = (o: Record<string, unknown>) => Object.fromEntries(Object.entries(o).filter(([, v]) => v != null));
   if (s.edit == "add_stop") return some({ after: s.stop, title: s.title || null, x: s.x, y: s.y, width: s.width });
@@ -140,6 +170,8 @@ const input = (s: Step) => {
   if (s.edit == "move_stop") return { stop: s.stop, to: s.to };
   if (s.edit == "place_stop") return some({ stop: s.stop, x: s.x, y: s.y, width: s.width, rotate: s.rotate });
   if (s.edit == "split_stop") return { stop: s.stop, from: s.to };
+  if (s.edit == "duplicate_stop") return { stop: s.stop };
+  if (s.edit == "style_stop") return some({ stop: s.stop, layout: s.layout, tone: s.tone });
   if (s.edit == "start_blank") return {};
   return { stop: s.stop, x: s.x ?? 10, y: s.y ?? 20, file: { src: "pic.png" } };
 };
@@ -190,6 +222,8 @@ function expect(talk: Talk, s: Step): Want[] | null {
       y: s.y ?? 0,
       w,
       r: 0,
+      cls: "stop",
+      tone: "",
       blocks: [TITLES[s.title], "<p></p>"],
       same: null,
       free: s.x == null,
@@ -216,6 +250,8 @@ function expect(talk: Talk, s: Step): Want[] | null {
         y: 0,
         w: 960,
         r: 0,
+        cls: "stop title",
+        tone: "",
         blocks: ["<h1></h1>", "<p></p>"],
         same: null,
         free: false,
@@ -255,6 +291,51 @@ function expect(talk: Talk, s: Step): Want[] | null {
     }
     return all;
   }
+  // duplicate_stop: a copy of the stop and of the stops in it, each with a new id, after the last of them.
+  if (s.edit == "duplicate_stop") {
+    const inIt = within(o),
+      group = all.filter((p) => p == o || inIt.includes(p)),
+      // (An id names one element: what is in a copy has none.)
+      copies: Want[] = group.map((g) => ({
+        ...g,
+        blocks: g.blocks.map((b) => b.replace(/ id=("[^"]*"|'[^']*')(?=[^<>]*>)/g, "")),
+        id: fresh(),
+        same: null,
+        free: g == o,
+      }));
+    group.forEach((g, k) => {
+      const c = copies[k]!,
+        up = group.findIndex((p) => p != g && owns.has(p) && before.get(p) == g.in);
+      if (g == o) {
+        c.in = "";
+        c.host = o.in ? all.find((p) => before.get(p) == o.in) : undefined;
+      } else {
+        c.in = up < 0 ? "" : copies[up]!.id;
+        c.beside = { back: k - group.indexOf(o), dx: g.x - o.x, dy: g.y - o.y };
+      }
+    });
+    all.splice(all.indexOf(group.at(-1)!) + 1, 0, ...copies);
+    return all;
+  }
+  // style_stop: the stop's layout is one class of its classes, and its tone an attribute; "open" is a class. Its words stay.
+  if (s.edit == "style_stop") {
+    if (s.layout == null && s.tone == null) return null;
+    if ((s.layout != null && !LAYOUTS.includes(s.layout)) || (s.tone != null && !TONES.includes(s.tone))) return null;
+    // What the stop should have: its own classes, the layout's name unless it is text, "open" for no paper and for
+    // nothing else, and a tone that is soft, accent or ink. (The judge compares the classes in no order.)
+    const has = new Set(o.cls.split(" ")),
+      layout = s.layout ?? LAYOUTS.find((l) => has.has(l)) ?? "text",
+      bare = s.tone == null ? has.has("open") : s.tone == "open",
+      tone = s.tone == null ? o.tone : s.tone == "paper" || s.tone == "open" ? "" : s.tone;
+    for (const l of [...LAYOUTS, "open"]) has.delete(l);
+    if (layout != "text") has.add(layout);
+    if (bare) has.add("open");
+    const cls = [...has].join(" "),
+      sorted = (c: string) => c.split(" ").sort().join(" ");
+    if (sorted(cls) == sorted(o.cls) && tone == o.tone) return null;
+    Object.assign(o, { cls, tone, same: null });
+    return all;
+  }
   // split_stop: the blocks from `to` on go to a new stop after this one, under a copy of its heading. An image stays.
   const text = o.blocks.map((b, k) => ({ b, k: k + 1 })).filter((b) => !b.b.startsWith("IMG"));
   if (s.to < 2 || !text.some((b) => b.k >= s.to) || !text.some((b) => b.k < s.to)) return null;
@@ -268,6 +349,8 @@ function expect(talk: Talk, s: Step): Want[] | null {
     y: 0,
     w: o.w,
     r: o.r,
+    cls: "stop",
+    tone: "",
     blocks: [
       ...(head ? [head.b.replace(/^<h[1-6]>/, "<h2>").replace(/<\/h[1-6]>$/, "</h2>")] : []),
       ...text.filter((b) => b.k >= s.to).map((b) => b.b),
@@ -312,9 +395,16 @@ function judge(m: Made, page: History["page"], n: number): Verdict {
   if (m.after == null) return fail("the edit makes its change", m.said, "a change");
   const now = see(m.after),
     canvasImage = m.step.edit == "add_image" && m.step.stop === 0;
-  const brief = (o: Box & { id: string; in: string; blocks: string[] }) => `${o.id}${o.in ? ` in ${o.in}` : ""}: ${o.blocks.join(" ")}`;
+  const brief = (o: Box & { id: string; in: string; cls: string; tone: string; blocks: string[] }) =>
+    `${o.id}${o.in ? ` in ${o.in}` : ""} [${o.cls.split(" ").sort().join(" ")}${o.tone ? ` ~${o.tone}` : ""}]: ${o.blocks.join(" ")}`;
+  // (A zoom-in's copy is in the stop that its source is in, where it lies in that stop.)
+  for (const [k, w] of want.entries()) if (w.host && now.stops[k] && holds(w.host, now.stops[k]!)) w.in = w.host.id;
   if (now.stops.map(brief).join("\n") != want.map(brief).join("\n"))
-    return fail("the stops, in order: each one's id, the stop it is in, and its blocks", now.stops.map(brief), want.map(brief));
+    return fail(
+      "the stops, in order: each one's id, the stop it is in, its classes and tone, and its blocks",
+      now.stops.map(brief),
+      want.map(brief)
+    );
   if (now.rest != talk.rest) return fail("the page around the stops stays as it is", now.rest, talk.rest);
   const onCanvas = (t: Talk) => t.images - t.stops.flatMap((o) => o.blocks).filter((b) => b.startsWith("IMG")).length;
   if (onCanvas(now) != onCanvas(talk) + (canvasImage ? 1 : 0))
@@ -323,8 +413,26 @@ function judge(m: Made, page: History["page"], n: number): Verdict {
     const o = now.stops[k]!;
     if (w.same) {
       if (o.outer != w.same.outer) return fail(`stop ${k + 1} is no part of the edit: its source stays`, o.outer, w.same.outer);
+    } else if (w.beside) {
+      const top = now.stops[k - w.beside.back]!;
+      if (!near(o.x - top.x, w.beside.dx, 1.5) || !near(o.y - top.y, w.beside.dy, 1.5) || !near(o.w, w.w, 1) || !near(o.r, w.r, 0.11))
+        return fail(
+          `stop ${k + 1}, a copy in a copy, is in it as its source is in the source`,
+          [o.x - top.x, o.y - top.y, o.w, o.r],
+          w.beside
+        );
     } else if (w.free) {
-      const hit = now.stops.find((p) => p != o && o.x < p.x + p.w && o.x + o.w > p.x && o.y < p.y + p.w / RATIO && o.y + o.w / RATIO > p.y);
+      // (The copies of the stops in it lie on it, and a zoom-in lies on the stops that hold it.)
+      const hit = now.stops.find(
+        (p, j) =>
+          p != o &&
+          want[j]!.beside?.back != j - k &&
+          !(w.in && holds(p, o)) &&
+          o.x < p.x + p.w &&
+          o.x + o.w > p.x &&
+          o.y < p.y + p.w / RATIO &&
+          o.y + o.w / RATIO > p.y
+      );
       if (hit || !near(o.w, w.w, 1) || !near(o.r, w.r, 0.11))
         return fail(`stop ${k + 1}, the new one, is on no other stop, with its width and turn`, [o.x, o.y, o.w, o.r, hit?.id], [w.w, w.r]);
     } else if (!near(o.x, w.x, 1) || !near(o.y, w.y, 1) || !near(o.w, w.w, 1) || !near(o.r, w.r, 0.11))
@@ -342,6 +450,8 @@ const st = (edit: Step["edit"], stop: Step["stop"], more: Partial<Step> = {}): S
   width: null,
   rotate: null,
   title: "",
+  layout: null,
+  tone: null,
   ...more,
 });
 const fixed: { name: string; history: History }[] = [
@@ -464,6 +574,72 @@ const fixed: { name: string; history: History }[] = [
         st("split_stop", "s1", { to: 4 }),
         st("split_stop", "s1", { to: 2 }),
         st("split_stop", "s1", { to: 2 }),
+      ],
+    },
+  },
+  {
+    name: "copy: a stop with the stops in it, after the last of them; a zoom-in, in its stop or on none; a copy of a copy",
+    history: {
+      page: "ids",
+      steps: [
+        st("duplicate_stop", "s2"),
+        st("duplicate_stop", "s3"),
+        st("duplicate_stop", 4),
+        st("duplicate_stop", "s6"),
+        st("duplicate_stop", "nope"),
+        st("delete_stop", "s2"),
+      ],
+    },
+  },
+  {
+    name: "copy: stops with no ids, and two with one id; a stop that is no stop stays out of it",
+    history: {
+      page: "bare",
+      steps: [st("duplicate_stop", 2), st("duplicate_stop", "s1"), st("duplicate_stop", 0), st("move_stop", "s1", { to: 1 })],
+    },
+  },
+  {
+    name: "copy: the second of two stops with one id, by its number; a zoom-in two times, each copy on no other zoom-in",
+    history: {
+      page: "twins",
+      steps: [
+        st("duplicate_stop", "s2"),
+        st("duplicate_stop", 5),
+        st("duplicate_stop", "s3"),
+        st("duplicate_stop", "s3"),
+        st("duplicate_stop", 2),
+      ],
+    },
+  },
+  {
+    name: "copy: an element in the stop has an id, the one in the copy has none",
+    history: { page: "foreign", steps: [st("duplicate_stop", "s1"), st("duplicate_stop", 1)] },
+  },
+  {
+    name: "look: a layout takes the place of the layout, a class of its own stays; a tone; no paper; the same look again",
+    history: {
+      page: "foreign",
+      steps: [
+        st("style_stop", "s5", { layout: "title" }),
+        st("style_stop", "s5", { tone: "ink" }),
+        st("style_stop", 5, { tone: "open" }),
+        st("style_stop", "s5", { layout: "text", tone: "paper" }),
+        st("style_stop", "s5", { layout: "text" }),
+        st("duplicate_stop", "s5"),
+      ],
+    },
+  },
+  {
+    name: "look: refused with nothing to change, a word that is none, a stop that is none; then a copy takes its look",
+    history: {
+      page: "ids",
+      steps: [
+        st("style_stop", "s1"),
+        st("style_stop", "s1", { layout: "nope" }),
+        st("style_stop", "s1", { tone: "nope" }),
+        st("style_stop", "nope", { tone: "ink" }),
+        st("style_stop", "s3", { layout: "quote", tone: "soft" }),
+        st("duplicate_stop", "s3"),
       ],
     },
   },

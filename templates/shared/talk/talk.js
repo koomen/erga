@@ -91,12 +91,12 @@ function ignore(e) {
 }
 /**
  * The stage's clear part is what Erga's bars and the talk's own controls leave of the window: the strip in the editor
- * (one row, or two on a narrow window) with room under it for the stop's number, and the steps' bar (larger for a
+ * (one row, or two on a narrow window) with room under it for the selected stop's bar, and the steps' bar (larger for a
  * finger). The picture stays where it is on the screen: settle() then moves the camera.
  */
 function seat() {
   const to = {
-    top: inset.top + (editing() ? (tools?.height() ?? 36) + 40 : 0),
+    top: inset.top + (editing() ? (tools?.height() ?? 36) + (coarse.matches ? 64 : 54) : 0),
     right: inset.right + 12,
     bottom: inset.bottom + (coarse.matches ? 68 : 58),
     left: inset.left + 12,
@@ -710,9 +710,12 @@ function refresh() {
   const was = cur,
     i = hint ?? follow(all);
   // A new stop: the camera goes to it. A stop that this hand placed: the camera stays where the hand has it.
-  if (kind == "add") {
+  if (kind == "add" || kind == "copy") {
     void show(i);
-    return void caretTo(cur, true);
+    caretTo(cur, true);
+    // (A copy has its words: the caret is at the end of the first of them, and none is selected to type over.)
+    if (kind == "copy") document.getSelection()?.collapseToEnd();
+    return;
   }
   if (kind == "place") {
     free = onIt = true;
@@ -732,7 +735,13 @@ new MutationObserver((records) => {
   // (The camera's own word on the canvas, each frame of a move, and the path that this file draws, are no change.)
   const path = canvas.querySelector(":scope > svg.path");
   if (records.some((r) => !(r.target == canvas && r.type == "attributes") && !(path && path.contains(r.target)))) refresh();
-}).observe(canvas, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["style", "class"] });
+}).observe(canvas, {
+  childList: true,
+  subtree: true,
+  characterData: true,
+  attributes: true,
+  attributeFilter: ["style", "class", "data-tone"],
+});
 
 // ---------------------------------------------------------------- keys, the steps, a dropped image
 
@@ -887,11 +896,14 @@ function edit(kind, name, input, then) {
   mineAt = performance.now();
   if (!erga) return void tools.apply(name, input);
   // (Erga puts the caret in the stop after the edit. A control that had the keys keeps them: the next key is its own.
-  // Not after a new stop: its title is selected, to type over.)
-  const back = kind == "add" ? null : tools.focus();
+  // Not after a new stop or a copy: the caret is in its title.)
+  const back = kind == "add" || kind == "copy" ? null : tools.focus(),
+    at = mineAt;
   void erga.call(name, input).then((r) => {
+    // (An edit made since is the one that says where the keys go: also one made before the next frame.)
+    if (at != mineAt) return;
     if (r?.ok === false) mine = next = null;
-    back?.();
+    if (back) requestAnimationFrame(() => at == mineAt && back());
   });
 }
 /** What the editor's tools (edit.js) use of the talk. */
@@ -988,6 +1000,28 @@ addEventListener(
     e.preventDefault();
     e.stopPropagation();
     edit("add", "add_stop", { after: cur ? nameOf(cur) : 0 }, cur ? at + 1 : 0);
+  },
+  true
+);
+
+// ⌘D (Ctrl+D elsewhere), in the editor: a copy of this stop after it.
+addEventListener(
+  "keydown",
+  (e) => {
+    if (
+      e.defaultPrevented ||
+      e.key.toLowerCase() != "d" ||
+      e.shiftKey ||
+      e.altKey ||
+      !(mac ? e.metaKey : e.ctrlKey) ||
+      !editing() ||
+      !tools ||
+      !cur
+    )
+      return;
+    e.preventDefault();
+    e.stopPropagation();
+    tools.dup();
   },
   true
 );

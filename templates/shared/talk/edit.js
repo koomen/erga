@@ -1,10 +1,10 @@
 // The talk's tools in the editor (talk.js loads this file when the editor first comes on): the strip under the top
-// bars, with a chip for each stop in the talk's order and the controls that add, delete and move a stop; and the
-// corners of the selected stop (hands.js). The controls are Erga's (/erga/controls.js), on Erga's glass (/erga/erga.css).
+// bars, with a chip for each stop in the talk's order and the control that adds a stop; the selected stop's own bar
+// over its upper edge (its layout, its paper's tone, a copy of it, delete); and its corners (hands.js). The controls are Erga's (/erga/controls.js), on Erga's glass (/erga/erga.css).
 // On a plain server ("?edit") the strip also has this page's own undo and redo, a copy to keep, and the way out: there
 // the talk's edits (api.js) are made on the page in this browser.
 
-import { button, icons, sep } from "../controls.js";
+import { button, icons, menuKey, openMenu, sep } from "../controls.js";
 import { applyOps, downloadHtml, editorHistory, esc, loadApi } from "../local.js";
 import { snapMove } from "../place.js";
 import { turn } from "../stage.js";
@@ -39,6 +39,10 @@ const STYLE = `
 .chip.lift { z-index: 2; opacity: .9; box-shadow: var(--erga-pop-shadow); cursor: grabbing; }
 .chip.gap-l { box-shadow: -3px 0 0 -1px var(--erga-caret); }
 .chip.gap-r { box-shadow: 3px 0 0 -1px var(--erga-caret); }
+/* The selected stop's bar, over its upper edge; its menus open in a layer over the window. */
+.bar { position: fixed; z-index: 2147483645; left: 0; top: 0; display: flex; align-items: center; gap: 2px; padding: 3.5px; white-space: nowrap; -webkit-user-select: none; user-select: none; }
+.menus { position: fixed; inset: 0; z-index: 2147483646; pointer-events: none; }
+.menus .erga-menu { pointer-events: auto; }
 .say { position: fixed; z-index: 2147483645; left: 50%; bottom: 62px; transform: translateX(-50%); max-width: calc(100% - 32px); box-sizing: border-box; padding: 9px 12px; line-height: 1.35; }
 /* A stop's corners (Erga's handles: erga.css): a drag on one sizes the stop. During that drag the layer has the
    pointer: one cursor over the window. */
@@ -55,7 +59,8 @@ const STYLE = `
 @media (max-width: 640px) {
   .strip { flex-wrap: wrap; justify-content: center; row-gap: 2px; width: max-content; }
   .row { flex: 0 1 100%; }
-  .acts { flex-wrap: wrap; justify-content: center; max-width: 100%; }
+  /* (No gap: the controls are one row under the chips in a phone's width.) */
+  .acts { flex-wrap: wrap; justify-content: center; max-width: 100%; gap: 0; }
   .acts > .erga-sep:first-child { display: none; }
   .chip:not([aria-current="true"]) span, .add span { display: none; }
 }
@@ -66,6 +71,8 @@ const STYLE = `
 }
 /* On paper: the page alone. */
 @media print { .c { display: none; } }
+/* (A finger moves a stop in the order with the two arrows; a pointer drags its chip.) */
+@media not (any-pointer: coarse) { .by-finger { display: none; } }
 @media (prefers-reduced-motion: reduce) { .strip.live { transition: none; } }
 `;
 
@@ -89,13 +96,15 @@ export async function makeTools(talk) {
   const ready = new Promise((done) => {
     look.onload = look.onerror = done;
   });
-  root.innerHTML = `<style>${STYLE}</style><div class="c"><div class="strip erga-glass" role="toolbar" aria-label="Stops" hidden><div class="row"></div><div class="acts"></div></div><div class="say erga-pop" role="status" hidden></div><div class="layer"></div></div>`;
+  root.innerHTML = `<style>${STYLE}</style><div class="c"><div class="strip erga-glass" role="toolbar" aria-label="Stops" hidden><div class="row"></div><div class="acts"></div></div><div class="bar erga-glass" role="toolbar" aria-label="This stop" hidden></div><div class="say erga-pop" role="status" hidden></div><div class="layer"></div><div class="menus"><div class="erga-menu erga-pop" role="menu" hidden></div></div></div>`;
   root.prepend(look);
   document.documentElement.append(host);
   await ready;
   const strip = root.querySelector(".strip"),
     row = root.querySelector(".row"),
     acts = root.querySelector(".acts"),
+    bar = root.querySelector(".bar"),
+    menu = root.querySelector(".erga-menu"),
     sayEl = root.querySelector(".say"),
     layer = root.querySelector(".layer");
   requestAnimationFrame(() => requestAnimationFrame(() => strip.classList.add("live")));
@@ -106,7 +115,7 @@ export async function makeTools(talk) {
     held: !!erga,
     // (The caret goes with the held stop: an undo then leaves it there, and the talk on that stop.)
     hold: talk.caretTo,
-    moving: () => (talk.drawPath(), seatMarks()),
+    moving: () => (talk.drawPath(), seatMarks(), seatBar()),
     carry: within,
     commit(el, to) {
       const i = stops().indexOf(el);
@@ -179,8 +188,8 @@ export async function makeTools(talk) {
   });
 
   // The strip: a chip for each stop in the talk's order (a press goes to it, a drag moves it in the order); beside
-  // them the current stop's earlier, later and delete, and a new stop after it. On a plain server also this page's own
-  // undo and redo, a copy to keep, and the way out. Each part is built again only when it would differ.
+  // them a new stop after the current one, and for a finger, which drags no chip, the current stop's earlier and
+  // later. On a plain server also this page's own undo and redo, a copy to keep, and the way out. Each part is built again only when it would differ.
   let shown = "";
   function paintTools() {
     const on = talk.editing(),
@@ -189,23 +198,23 @@ export async function makeTools(talk) {
       at = talk.at;
     strip.hidden = !on;
     paintMarks();
+    paintBar();
     // (The stop's number tells it: the editor may write its element anew after an edit.)
     grip.select(on ? talk.cur : null, on ? at : null);
     if (!on || drag) return;
     const chips = all
       .map((el, i) => {
         const name = title(el, i);
-        return `<button type="button" class="erga-btn chip" data-i="${i}"${i == at ? ' aria-current="true"' : ""} aria-label="Stop ${i + 1}: ${esc(name)}" title="${esc(name)}"><b>${i + 1}</b><span>${esc(name)}</span></button>`;
+        return `<button type="button" class="erga-btn chip" data-i="${i}"${i == at ? ' aria-current="true" aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight"' : ""} aria-label="Stop ${i + 1}: ${esc(name)}" title="${esc(name)}"><b>${i + 1}</b><span>${esc(name)}</span></button>`;
       })
       .join("");
     const mini = (act, name, icon, off) => button({ icon, name, act, disabled: off }).html;
+    const finger = (act, name, icon, off) => button({ icon, name, act, disabled: off, cls: "by-finger" }).html;
     const controls =
+      sep +
       (n
-        ? sep +
-          mini("earlier", "Move this stop earlier", icons.back, at == 0) +
-          mini("later", "Move this stop later", icons.next, at == n - 1) +
-          mini("delete", "Delete this stop", icons.trash, !left().length) +
-          sep
+        ? finger("earlier", "Move this stop earlier", icons.back, at == 0) +
+          finger("later", "Move this stop later", icons.next, at == n - 1)
         : "") +
       button({ icon: icons.plus, label: "Stop", name: "Add a stop after this one", act: "add", cls: "add" }).html +
       (example() ? button({ label: "Start blank", name: "Take the example away: one empty stop", act: "blank" }).html : "") +
@@ -227,6 +236,98 @@ export async function makeTools(talk) {
     if (now && row.scrollWidth > row.clientWidth) row.scrollLeft = clamp(now.offsetLeft - 40, 0, row.scrollWidth);
     fade();
   }
+  // The selected stop's bar: its layout and its paper's tone (a menu each), a copy of it, and delete. It sits over the
+  // stop's upper edge, in the window, under the strip.
+  const LAYOUT = { text: "Text", title: "Title", split: "Split", stat: "Number", quote: "Quote", blank: "Blank" },
+    TONE = { paper: "Paper", soft: "Soft", accent: "Accent", ink: "Ink", open: "No paper" };
+  /** A stop's look, as the edit style_stop names it (api.js). */
+  const lookOf = (el) => ({
+    layout: Object.keys(LAYOUT).find((c) => el.classList.contains(c)) ?? "text",
+    tone: el.classList.contains("open") ? "open" : el.dataset.tone || "paper",
+  });
+  let barShown = "",
+    barOf = null;
+  function paintBar() {
+    // (A menu is of one stop: it closes when another is the current one.)
+    if (barOf != talk.cur) closeMenu();
+    barOf = talk.cur;
+    const html =
+      !talk.editing() || !talk.cur
+        ? ""
+        : button({ label: "Layout", name: "This stop's layout", act: "layout", menu: true }).html +
+          button({ label: "Tone", name: "The tone of this stop's paper", act: "tone", menu: true }).html +
+          sep +
+          button({ icon: icons.dup, name: "Duplicate this stop", act: "dup" }).html +
+          button({ icon: icons.trash, name: "Delete this stop", act: "delete", disabled: !left().length }).html;
+    if (html != barShown) {
+      const a = root.activeElement,
+        focus = bar.contains(a) ? `.bar [data-act="${a.dataset.act}"]` : null;
+      closeMenu();
+      bar.innerHTML = barShown = html;
+      if (focus) giveKeys(focus);
+    }
+    seatBar();
+  }
+  function seatBar() {
+    const el = talk.cur;
+    bar.hidden = !barShown || !el;
+    if (bar.hidden) return;
+    const at = grip.where(el) ?? box(el),
+      d = turn(0, -at.h / 2, at.r),
+      p = cam.screen(at.x + at.w / 2 + d.x, at.y + at.h / 2 + d.y),
+      x = clamp(p.x - bar.offsetWidth / 2, 8, Math.max(8, innerWidth - bar.offsetWidth - 8)),
+      y = Math.max(p.y - bar.offsetHeight - 10, strip.getBoundingClientRect().bottom + 6);
+    bar.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
+  }
+  function closeMenu() {
+    menu.hidden = true;
+    for (const b of bar.querySelectorAll('[aria-expanded="true"]')) b.setAttribute("aria-expanded", "false");
+  }
+  bar.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-act]"),
+      name = b?.dataset.act;
+    if (name != "layout" && name != "tone") return void (name && act(name));
+    const open = b.getAttribute("aria-expanded") == "true";
+    closeMenu();
+    if (open) return;
+    const now = lookOf(talk.cur)[name],
+      items = Object.entries(name == "layout" ? LAYOUT : TONE).map(([id, label]) => ({
+        act: "look",
+        label,
+        on: id == now,
+        data: { kind: name, id },
+      }));
+    // (A menu that a key opened takes the keys: e.detail is 0 for a key's click.)
+    openMenu(menu, b, items, { left: 0, top: 0, width: innerWidth, height: innerHeight }, e.detail == 0);
+  });
+  menu.addEventListener("click", (e) => {
+    const m = e.target.closest(".erga-mi"),
+      el = talk.cur;
+    if (!m || !el) return;
+    const from = bar.querySelector('[aria-expanded="true"]');
+    closeMenu();
+    from?.focus({ preventScroll: true });
+    if (lookOf(el)[m.dataset.kind] != m.dataset.id)
+      edit("look", "style_stop", { stop: talk.name(el), [m.dataset.kind]: m.dataset.id }, talk.at);
+  });
+  menu.addEventListener("keydown", (e) => {
+    if (menuKey(menu, e)) return void e.preventDefault();
+    if (e.key != "Escape") return;
+    e.preventDefault();
+    e.stopPropagation();
+    const from = bar.querySelector('[aria-expanded="true"]');
+    closeMenu();
+    from?.focus({ preventScroll: true });
+  });
+  // A press anywhere else closes the menu.
+  addEventListener(
+    "pointerdown",
+    (e) => {
+      const path = e.composedPath();
+      if (!menu.hidden && !path.includes(menu) && !path.includes(bar)) closeMenu();
+    },
+    true
+  );
   /** The chips' row scrolls when it has no room for them all: its edge fades where more of it is out of sight. */
   function fade() {
     row.classList.toggle("more-l", row.scrollLeft > 1);
@@ -251,6 +352,9 @@ export async function makeTools(talk) {
       count = all.length,
       me = talk.cur && talk.name(talk.cur);
     if (name == "add") edit("add", "add_stop", { after: count ? me : 0 }, count ? n : 0);
+    // (The copy comes after the stop and the stops in it.)
+    else if (name == "dup" && me)
+      edit("copy", "duplicate_stop", { stop: me }, Math.max(...[talk.cur, ...within(talk.cur)].map((s) => all.indexOf(s))) + 1);
     else if (name == "blank") edit("add", "start_blank", {}, 0);
     else if (name == "delete" && left().length) {
       // (The talk is then at the stop before, of those that stay.)
@@ -266,16 +370,24 @@ export async function makeTools(talk) {
   }
   // A press on the strip keeps the caret where it is, in the stop's text.
   host.addEventListener("mousedown", (e) => e.preventDefault());
-  // In the strip, ← and → (Home and End) go from one control to the next, as in any toolbar.
-  strip.addEventListener("keydown", (e) => {
-    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key) || e.altKey || e.ctrlKey || e.metaKey) return;
-    const all = [...strip.querySelectorAll("button:not(:disabled)")],
-      i = all.indexOf(root.activeElement);
-    if (i < 0) return;
-    e.preventDefault();
-    e.stopPropagation();
-    all[e.key == "Home" ? 0 : e.key == "End" ? all.length - 1 : clamp(i + (e.key == "ArrowLeft" ? -1 : 1), 0, all.length - 1)].focus();
-  });
+  // In the strip and in the stop's bar, ← and → (Home and End) go from one control to the next, as in any toolbar.
+  for (const tools of [strip, bar])
+    tools.addEventListener("keydown", (e) => {
+      if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key) || e.ctrlKey || e.metaKey) return;
+      // With Alt, ← and → move this stop earlier and later in the talk: what a drag on its chip does, with keys.
+      if (e.altKey) {
+        if (!e.key.startsWith("Arrow")) return;
+        e.preventDefault();
+        e.stopPropagation();
+        return void act(e.key == "ArrowLeft" ? "earlier" : "later");
+      }
+      const all = [...tools.querySelectorAll("button:not(:disabled)")].filter((b) => b.offsetParent),
+        i = all.indexOf(root.activeElement);
+      if (i < 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      all[e.key == "Home" ? 0 : e.key == "End" ? all.length - 1 : clamp(i + (e.key == "ArrowLeft" ? -1 : 1), 0, all.length - 1)].focus();
+    });
   let drag = null,
     dragged = false;
   strip.addEventListener("click", (e) => {
@@ -410,12 +522,12 @@ export async function makeTools(talk) {
     }
     record();
     const added = applyOps(ops, { strict: false, indent: true });
-    // A new stop's title is selected, to type over.
+    // The caret is at the end of a new stop's first text: its empty title, or the first words of a copy.
     const first = added?.matches(".stop") ? added.querySelector(TEXT) : null;
     if (first) {
       arm();
       first.focus({ preventScroll: true });
-      getSelection()?.selectAllChildren(first);
+      getSelection()?.collapse(first, first.childNodes.length);
     }
   }
   /** The stops' text takes typing (plain text). */
@@ -522,8 +634,11 @@ export async function makeTools(talk) {
       ? `.erga-handle[data-handle="${a.dataset.handle}"]`
       : a.dataset.act
         ? `[data-act="${a.dataset.act}"]`
-        : `.chip[data-i="${a.dataset.i}"]`;
-    return () => requestAnimationFrame(() => giveKeys(find));
+        : // (The current stop's chip, wherever the edit takes it.)
+          a.getAttribute("aria-current")
+          ? '.chip[aria-current="true"]'
+          : `.chip[data-i="${a.dataset.i}"]`;
+    return () => giveKeys(find);
   }
   /** Gives the keys to a control of the tools. A button that is off now: the one before it that is on, else the one after. */
   function giveKeys(find) {
@@ -535,11 +650,12 @@ export async function makeTools(talk) {
     (all.slice(0, i).reverse().find(on) ?? all.slice(i + 1).find(on))?.focus({ preventScroll: true });
   }
   return {
-    hands: { ...grip, seat: () => (grip.seat(), seatMarks()) },
+    hands: { ...grip, seat: () => (grip.seat(), seatMarks(), seatBar()) },
     paint: paintTools,
     apply,
     arm,
     focus,
     height: () => (strip.hidden ? 0 : strip.offsetHeight),
+    dup: () => act("dup"),
   };
 }

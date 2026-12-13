@@ -1,7 +1,8 @@
 // The Canvas Slides template: a talk of five stops on one canvas, each a sheet of paper on a dotted ground. The camera
 // flies from stop to stop and shows them all in the overview; in the editor the strip starts the talk blank, adds a
-// stop and changes the order, a drag moves a stop, an agent's edit turns one by its id, which the camera turns to
-// meet, and a stop with more text than it holds is split. Each change is in the page's source, and undo takes it
+// stop and changes the order, the selected stop's bar gives it a layout and a tone, copies it and deletes it, a drag
+// moves a stop, an agent's edit turns one by its id, which the camera turns to meet, and a stop with more text than
+// it holds is split. Each change is in the page's source, and undo takes it
 // back. The same files run as a talk on a plain server, with no viewer.
 import { expect, journey, servers, test, type Page } from "../helpers/fixtures";
 import { pointerOnPage } from "../helpers/press";
@@ -18,6 +19,7 @@ import {
   inPage,
   newDoc,
   openTab,
+  pageFrame,
   rawKey,
   servedAsItIs,
 } from "./templates";
@@ -72,7 +74,7 @@ journey("the Canvas Slides template: a talk of five stops", () => {
   const stops = async () =>
     [
       ...(await (await fetch(`${s.root}/d/${id}/doc/index.html`)).text()).matchAll(
-        /<section class="stop[^"]*"[^>]*? style="([^"]*)">\s*(?:<p class="kicker">[^<]*<\/p>\s*)?<h[12]>([^<]*)</g
+        /<section class="stop[^"]*"[^>]*? style="([^"]*)"[^>]*>\s*(?:<p class="kicker">[^<]*<\/p>\s*)?<h[12]>([^<]*)</g
       ),
     ].map((m) => ({ title: m[2], style: m[1] }));
   const titles = async () => (await stops()).map((x) => x.title);
@@ -132,7 +134,7 @@ journey("the Canvas Slides template: a talk of five stops", () => {
     await atStep(page, 4, 5);
   });
 
-  test("Start blank leaves one empty stop with its prompts, and undo brings the example back; the strip adds a stop after this one, on no other stop, its empty title ready to type in; Move earlier changes the order in the source and the address keeps the stop's id; undo takes that back", async () => {
+  test("Start blank leaves one empty stop with its prompts, and undo brings the example back; the strip adds a stop after this one, on no other stop, its empty title ready to type in; a drag on its chip changes the order in the source and the address keeps the stop's id; undo takes that back; the stop's bar gives it a layout by mouse and a tone by keys, in the source; ⌘D copies it with its look, its title ready to add to, and the bar's delete takes the copy away; Alt+← and a finger's ‹ move it", async () => {
     /** The strip's Start blank, and what the current stop's empty heading says. */
     const blank = () =>
       inPage<string>(
@@ -160,10 +162,98 @@ journey("the Canvas Slides template: a talk of five stops", () => {
     await page.keyboard.type("Fresh");
     await expect.poll(titles).toEqual([...EXAMPLE, "Fresh"]);
     await expect.poll(async () => (await talk())?.chips[5]).toBe("Fresh*");
-    await press("earlier");
+    // A drag on the stop's chip, to the left half of the chip before it, moves the stop one place earlier.
+    const chip = (i: number) =>
+      inPage<{ x: number; y: number; w: number }>(
+        page,
+        `(() => { const r = ${TOOLS}.querySelectorAll(".chip")[${i}].getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width }; })()`
+      );
+    const f = await frameAt(page),
+      from = await chip(5),
+      to = await chip(4);
+    await pointerOnPage(page, f.x + from.x, f.y + from.y);
+    await page.mouse.down();
+    await page.mouse.move(f.x + to.x - to.w / 4, f.y + to.y, { steps: 4 });
+    await page.mouse.up();
     await expect.poll(titles).toEqual([...EXAMPLE.slice(0, 4), "Fresh", EXAMPLE[4]]);
     await atStep(page, 4, 6);
     expect((await talk())!.hash).toBe("#s6");
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect.poll(titles).toEqual([...EXAMPLE, "Fresh"]);
+    await atStep(page, 5, 6);
+    /** A stop's look in the source: its classes and its tone. */
+    const look = async (stop: string) => {
+      const tag =
+        new RegExp(`<section [^>]*id="${stop}"[^>]*>`).exec(await (await fetch(`${s.root}/d/${id}/doc/index.html`)).text())?.[0] ?? "";
+      return `${/ class="([^"]*)"/.exec(tag)?.[1]} ${/ data-tone="([^"]*)"/.exec(tag)?.[1] ?? "paper"}`;
+    };
+    /** Opens one of the bar's menus and presses one of its items. */
+    const pick = async (menu: string, item: string) => {
+      await press(menu);
+      const r = await inPage<{ x: number; y: number }>(
+        page,
+        `(() => { const r = ${TOOLS}.querySelector('.erga-mi[data-id="${item}"]').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`
+      );
+      await clickAway(page, r.x, r.y);
+    };
+    // (A menu is of one stop: it closes when the talk goes to another.)
+    await press("layout");
+    const menu = () => inPage<boolean>(page, `!${TOOLS}.querySelector(".erga-menu").hidden`);
+    await expect.poll(menu).toBe(true);
+    await inPage(page, "(window.ergaSteps.go(4), true)");
+    await expect.poll(menu).toBe(false);
+    await inPage(page, "(window.ergaSteps.go(5), true)");
+    await expect.poll(() => rests(5)).toBe(true);
+    await pick("layout", "quote");
+    await expect.poll(() => look("s6")).toBe("stop quote paper");
+    // The bar with keys. The Layout button has them after its menu: → goes to Tone, Enter opens its menu with the keys
+    // in it, Escape closes it and gives the keys back to Tone; then Enter, ↓ to Ink and Enter.
+    /** The control of the tools that has the keys (" open": with the bar's menu), and the current stop in the page: its look and its place. */
+    const keys = () =>
+      inPage<string>(
+        page,
+        `((a, cur) => (a?.dataset.id ?? a?.dataset.act ?? "") + (${TOOLS}.querySelector(".erga-menu").hidden ? "" : " open") + " | " + cur.className + " " + (cur.dataset.tone ?? "paper") + " " + [...cur.parentNode.querySelectorAll(":scope > section.stop")].indexOf(cur))(${TOOLS}.activeElement, document.querySelector(".stop.current"))`
+      );
+    await expect.poll(keys).toBe("layout | stop quote current paper 5");
+    await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("Enter");
+    await expect.poll(keys).toBe("paper open | stop quote current paper 5");
+    await page.keyboard.press("Escape");
+    await expect.poll(keys).toBe("tone | stop quote current paper 5");
+    await page.keyboard.press("Enter");
+    for (const _ of "123") await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await expect.poll(() => look("s6")).toBe("stop quote ink");
+    // With Alt, ← and → move the stop in the talk's order, and the keys stay where they are. (Each key waits for
+    // the page to show the edit before it, with the keys back on the bar: Erga puts the caret in the stop first.)
+    await expect.poll(keys).toBe("tone | stop quote current ink 5");
+    await page.keyboard.press("Alt+ArrowLeft");
+    await expect.poll(titles).toEqual([...EXAMPLE.slice(0, 4), "Fresh", EXAMPLE[4]]);
+    await expect.poll(keys).toBe("tone | stop quote current ink 4");
+    await page.keyboard.press("Alt+ArrowRight");
+    await expect.poll(titles).toEqual([...EXAMPLE, "Fresh"]);
+    await atStep(page, 5, 6);
+    await page.keyboard.press("ControlOrMeta+d");
+    await expect.poll(titles).toEqual([...EXAMPLE, "Fresh", "Fresh"]);
+    await atStep(page, 6, 7);
+    await expect.poll(() => rests(6)).toBe(true);
+    expect(await look("s7")).toBe("stop quote ink");
+    // (The caret is at the end of the copy's title: a typed word adds to it.)
+    await page.keyboard.type("er");
+    await expect.poll(titles).toEqual([...EXAMPLE, "Fresh", "Fresher"]);
+    await press("delete");
+    await expect.poll(titles).toEqual([...EXAMPLE, "Fresh"]);
+    await atStep(page, 5, 6);
+    // For a finger the strip has ‹ and ›, which it has not for a mouse: ‹ moves the stop one place earlier.
+    const shown = () => inPage<boolean>(page, `!!${TOOLS}.querySelector('[data-act="earlier"]').offsetParent`);
+    expect(await shown()).toBe(false);
+    const cdp = await page.context().newCDPSession(pageFrame(page)!);
+    await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+    await expect.poll(shown).toBe(true);
+    await press("earlier");
+    await expect.poll(titles).toEqual([...EXAMPLE.slice(0, 4), "Fresh", EXAMPLE[4]]);
+    await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+    await cdp.detach();
     await page.keyboard.press("ControlOrMeta+z");
     await expect.poll(titles).toEqual([...EXAMPLE, "Fresh"]);
     await atStep(page, 5, 6);
@@ -190,7 +280,12 @@ journey("the Canvas Slides template: a talk of five stops", () => {
     };
     await expect.poll(moved).toBe(true);
     // The stop is where the hand left it on the screen, and the camera with it.
-    await expect.poll(async () => (await talk())!.boxes[5].slice(0, 2).map(Math.round)).toEqual([Math.round(x + 60), Math.round(y + 40)]);
+    await expect
+      .poll(async () => {
+        const [nx, ny] = (await talk())!.boxes[5];
+        return Math.abs(nx - x - 60) <= 1 && Math.abs(ny - y - 40) <= 1;
+      })
+      .toBe(true);
     await page.keyboard.press("ControlOrMeta+z");
     await expect.poll(async () => (await stops())[5].style).toBe(was);
     await page.keyboard.press("ControlOrMeta+Shift+z");

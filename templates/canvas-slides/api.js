@@ -1,5 +1,5 @@
-// The talk's own edits (<meta name="erga-api" content="api.js">): add, delete, place and split a stop, change the order
-// of the stops, and put an image on the canvas or in a stop. The editor's controls on the page call them (talk.js), Erga
+// The talk's own edits (<meta name="erga-api" content="api.js">): add, delete, place, split, copy and restyle a stop,
+// change the order of the stops, and put an image on the canvas or in a stop. The editor's controls on the page call them (talk.js), Erga
 // calls add_image when a person drops an image on the canvas (talk.js says where: window.ergaDrop), and agents do
 // (call_edit). A stop is a <section class="stop"> that is a child of the canvas, placed by the left, top and width of
 // its style (px), and turned by its rotate. The talk's order is the page's order.
@@ -20,6 +20,9 @@ const WIDTH = 960,
 const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const num = (v) => typeof v == "number" && Number.isFinite(v);
 const round = (v) => Math.round(v);
+/** A stop's layouts (a class each; "text" is none) and its paper's tones (data-tone; "paper" is none, "open" the class: no paper). */
+const LAYOUTS = ["text", "title", "split", "stat", "quote", "blank"],
+  TONES = ["paper", "soft", "accent", "ink", "open"];
 
 /** A style's declarations, in order: [name, value]. A ";" in a string or in brackets (a data: address) ends nothing. */
 function declarations(style) {
@@ -62,8 +65,8 @@ const VOID = /^(?:area|base|br|col|embed|hr|img|input|link|meta|param|source|tra
 const TAG = /<!--[\s\S]*?(?:-->|$)|<(script|style)\b[\s\S]*?(?:<\/\1\s*>|$)|<(\/?)([a-zA-Z][^\s/>]*)((?:"[^"]*"|'[^']*'|[^"'>])*)>/gi;
 /**
  * The canvas, as the page's HTML has it: its child elements in order, each with its place among them (k, from 1: the
- * operations name it by that), and its stops, each with its id, the stop it is in, its box in px and degrees, and its
- * own child elements. Every id of the page, too, and those that no stop holds. Null where the HTML has no canvas, or one with a tag left open.
+ * operations name it by that), and its stops, each with its id, its classes and tone, the stop it is in, its box in px
+ * and degrees, and its own child elements. Every id of the page, too, and those that no stop holds. Null where the HTML has no canvas, or one with a tag left open.
  */
 function read(html) {
   const kids = [],
@@ -87,6 +90,7 @@ function read(html) {
       if (at != open.length - 1) return null;
       open.length = at;
       if (at == 2) kids.at(-1).kids.at(-1).to = m.index + m[0].length;
+      if (at == 1) kids.at(-1).to = m.index + m[0].length;
       closed = !at;
       continue;
     }
@@ -109,6 +113,8 @@ function read(html) {
         k: kids.length + 1,
         stop,
         id,
+        cls: attr("class"),
+        tone: attr("data-tone"),
         in: attr("data-in"),
         style,
         kids: [],
@@ -124,6 +130,7 @@ function read(html) {
     }
     if (m[1] || VOID.test(tag) || /\/\s*$/.test(m[4])) {
       if (found && open.length == 2) kids.at(-1).kids.at(-1).to = el.inner;
+      else if (found && open.length == 1) kids.at(-1).to = el.inner;
     } else open.push(tag);
   }
   return closed ? { ids, outside, stops: kids.filter((k) => k.stop) } : null;
@@ -180,12 +187,26 @@ function freeSpot(stops, a, next, w) {
   return { x: a.x + reach + 300, y: a.y };
 }
 
+/** A start tag with the attributes of `set` (a null takes one out); the others stay as they are. */
+function retag(tag, set) {
+  for (const [name, value] of Object.entries(set)) {
+    const to = value == null ? "" : ` ${name}="${esc(value)}"`;
+    let had = false;
+    // (Attribute by attribute: a name in another one's value is no attribute.)
+    tag = tag.replace(/\s+([^\s=>/]+)(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+))?/g, (all, n) =>
+      n.toLowerCase() != name ? all : had ? "" : ((had = true), to)
+    );
+    if (!had) tag = tag.replace(/\s*\/?>$/, (end) => to + end.trim());
+  }
+  return tag;
+}
+
 const STOP = { type: ["string", "integer"], description: "The stop: its id (s3), or its number in the talk's order, from 1." };
 const PX = (what) => ({ type: "number", description: what });
 
 export default {
   name: "talk",
-  description: "The talk's stops: add, delete, order, place, split, start blank; an image on the canvas or in a stop.",
+  description: "The talk's stops: add, copy, delete, order, place, restyle, split, start blank; an image on the canvas or in a stop.",
   edits: [
     {
       name: "add_stop",
@@ -249,6 +270,29 @@ export default {
           },
         },
         required: ["stop", "from"],
+      },
+    },
+    {
+      name: "duplicate_stop",
+      description:
+        "Makes a copy of a stop, and of the zoom-ins in it, after it: in a free place near it. Each copy has a new id, and what is in it has none.",
+      input: { type: "object", properties: { stop: STOP }, required: ["stop"] },
+    },
+    {
+      name: "style_stop",
+      description: "Changes a stop's look: its layout, the tone of its paper. Its words stay. Give only what changes.",
+      input: {
+        type: "object",
+        properties: {
+          stop: STOP,
+          layout: {
+            enum: LAYOUTS,
+            description:
+              "text: a heading and lines, from the left. title: centred. split: text left, its picture right. stat: the heading is a large number. quote: the heading is a quote. blank: from the top, no prompts.",
+          },
+          tone: { enum: TONES, description: "paper: the palette's paper. soft, accent, ink: a coloured paper. open: no paper." },
+        },
+        required: ["stop"],
       },
     },
     {
@@ -360,6 +404,68 @@ export default {
     if (edit == "start_blank") {
       const html = `<section class="stop title" id="${outside.has("s1") ? fresh() : "s1"}" style="left: 0px; top: 0px; width: ${WIDTH}px">\n  <h1></h1>\n  <p></p>\n</section>`;
       return [...stops.map((o) => ({ op: "remove", el: sel(o) })), { op: "insert", html, into: ".canvas" }];
+    }
+    if (edit == "duplicate_stop") {
+      const s = find(i.stop);
+      if (s.refused) return s;
+      // The stop and the stops in it, in the talk's order: their copies come after the last of them.
+      const inIt = within(s),
+        group = stops.filter((o) => o == s || inIt.includes(o)),
+        others = stops.filter((o) => !group.includes(o)),
+        host = s.in ? stops.find((o) => o.id == s.in) : null;
+      // A zoom-in's copy is a zoom-in of the same stop, where that stop has room beside it; else it is a stop of its own.
+      const gap = s.w / 4,
+        mine = host ? [host, ...stops.filter((o) => within(o).includes(host))] : [],
+        fits = (p) =>
+          [0, s.w].every((dx) =>
+            [0, s.h].every((dy) => {
+              const d = turn(p.x + dx - middle(host).x, p.y + dy - middle(host).y, -host.r);
+              return Math.abs(d.x) <= host.w / 2 && Math.abs(d.y) <= host.h / 2;
+            })
+          ) && !others.some((o) => !mine.includes(o) && p.x < o.x + o.w && p.x + s.w > o.x && p.y < o.y + o.h && p.y + s.h > o.y),
+        beside = host
+          ? [
+              [1, 0],
+              [0, 1],
+              [-1, 0],
+              [0, -1],
+            ]
+              .map(([dx, dy]) => ({ x: s.x + dx * (s.w + gap), y: s.y + dy * (s.h + gap) }))
+              .find(fits)
+          : null,
+        at = beside ?? freeSpot(stops, s, stops[stops.indexOf(group.at(-1)) + 1], s.w),
+        home = beside ? host.id : "",
+        names = new Map(group.map((o) => [o, fresh()]));
+      const copy = (o) => {
+        const indent = /(?:^|\n)([ \t]*)$/.exec(html.slice(0, o.from))?.[1] ?? "",
+          into = o == s ? home : (names.get(group.find((g) => g != o && g.id == o.in && stops.find((q) => q.id == g.id) == g)) ?? ""),
+          style = restyle(o.style, { left: `${round(o.x + at.x - s.x)}px`, top: `${round(o.y + at.y - s.y)}px` }),
+          tag = retag(html.slice(o.from, o.inner), { id: names.get(o), "data-in": into || null, style });
+        // (An id names one element: what is in the copy has none.)
+        const rest = html.slice(o.inner, o.to).replace(TAG, (all, _raw, close, el) => (el && !close ? retag(all, { id: null }) : all));
+        return (tag + rest).replaceAll(`\n${indent}`, "\n");
+      };
+      return [{ op: "insert", html: group.map(copy).join("\n"), after: sel(group.at(-1)) }];
+    }
+    if (edit == "style_stop") {
+      const s = find(i.stop),
+        { layout, tone } = i;
+      if (s.refused) return s;
+      if (layout == null && tone == null) return { refused: "Give what changes: layout or tone." };
+      if (layout != null && !LAYOUTS.includes(layout)) return { refused: `layout is one of: ${LAYOUTS.join(", ")}.` };
+      if (tone != null && !TONES.includes(tone)) return { refused: `tone is one of: ${TONES.join(", ")}.` };
+      const was = s.cls.split(/\s+/).filter((c) => c && c != "stop"),
+        open = tone == null ? was.includes("open") : tone == "open",
+        to = layout ?? was.find((c) => LAYOUTS.includes(c)) ?? "text",
+        now = ["stop", ...(to == "text" ? [] : [to]), ...was.filter((c) => !LAYOUTS.includes(c) && c != "open"), ...(open ? ["open"] : [])],
+        paper = tone == null ? s.tone : tone == "paper" || tone == "open" ? "" : tone,
+        ops = [];
+      // (The same classes in another order are no change.)
+      if ([...now].sort().join(" ") != ["stop", ...was].sort().join(" "))
+        ops.push({ op: "attr", el: sel(s), name: "class", value: now.join(" ") });
+      if (paper != s.tone) ops.push({ op: "attr", el: sel(s), name: "data-tone", value: paper || null });
+      if (!ops.length) return { refused: "The stop has that look already." };
+      return [...ops, { op: "caret", el: sel(s) }];
     }
     if (edit == "move_stop") {
       const s = find(i.stop),
