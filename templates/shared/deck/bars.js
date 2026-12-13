@@ -1,8 +1,8 @@
 // deck/bars.js: the bars of the deck editor (deck/editor.js), as HTML.
 //
 // editor.js puts them in and handles the presses: the deck's bar (a desktop, at the
-// bottom), the bar of a selected box (a desktop, over the box), and a phone's one row under the slide, which is the
-// deck's bar with nothing selected and the box's with a box. Pure: what is selected in, HTML out.
+// bottom), the bar of a selected box (a desktop, over the box), and a phone's one bar (a row under the slide, or a
+// column beside it), which is the deck's bar with nothing selected and the box's with a box. Pure: what is selected in, HTML out.
 
 import { button as make, icons as icon, sep } from "../controls.js";
 
@@ -41,7 +41,7 @@ export function bars({ box, text, typing, role, align, undo, redo, layouts, them
     button({ act: "del-box", icon: icon.trash, name: "Delete  ⌫" });
   /** Beside Slide: the layouts, for a new slide in one. */
   const arrow = layouts ? button({ act: "layouts", name: "New slide in a layout", menu: true, cls: "arrow" }) : "";
-  const present = button({ act: "present", icon: icon.present, label: "Present", name: "Present", cls: "primary" });
+  const present = (label) => button({ act: "present", icon: icon.present, label, name: "Present", cls: "primary" });
   return {
     deck:
       `<span class="split">` +
@@ -53,14 +53,20 @@ export function bars({ box, text, typing, role, align, undo, redo, layouts, them
       sep +
       history +
       sep +
-      present,
+      present("Present"),
     box: `<span class="grip" data-grip title="Move" aria-hidden="true">${icon.grip}</span>` + style + (text ? sep : "") + tools,
     dock: box
       ? style +
         tools +
         '<span class="grow"></span>' +
-        (text && !typing ? button({ act: "edit-text", label: "Edit text", name: "Edit text", cls: "strong" }) : "") +
-        button({ act: "done", label: "Done", name: typing ? "Stop typing" : "Let go of the box", cls: typing || !text ? "strong" : "" })
+        (text && !typing ? button({ act: "edit-text", icon: icon.pencil, label: "Edit text", name: "Edit text", cls: "strong" }) : "") +
+        button({
+          act: "done",
+          icon: icon.check,
+          label: "Done",
+          name: typing ? "Stop typing" : "Let go of the box",
+          cls: typing || !text ? "strong" : "",
+        })
       : `<span class="split">` +
         button({ act: "add-slide", icon: icon.plus, label: "Slide", name: "New slide" }) +
         arrow +
@@ -70,19 +76,20 @@ export function bars({ box, text, typing, role, align, undo, redo, layouts, them
         sep +
         history +
         '<span class="grow"></span>' +
-        present,
+        // (A phone's row has room for the sign alone.)
+        present(""),
   };
 }
 
 /**
- * The items of a slide's menu in the list: slide i (from 0) of n. A phone's list is a row, and shows no keys.
- * `layouts`: the deck has the edit that gives a slide another layout.
+ * The items of a slide's menu in the list: slide i (from 0) of n. A phone shows no keys; its list upright is two
+ * wide (`grid`), where a slide goes earlier or later. `layouts`: the deck has the edit that gives a slide another layout.
  */
-export const slideItems = (i, n, phone, layouts) => [
+export const slideItems = (i, n, { phone, grid, layouts }) => [
   ...(layouts ? [{ label: "Layout…", act: "slide-layout", data: { i } }] : []),
   { label: "Duplicate", act: "slide-dup", data: { i }, key: phone ? "" : `${MOD}D` },
-  ...(i > 0 ? [{ label: phone ? "Move left" : "Move up", act: "slide-up", data: { i }, key: phone ? "" : `${MOD}↑` }] : []),
-  ...(i < n - 1 ? [{ label: phone ? "Move right" : "Move down", act: "slide-down", data: { i }, key: phone ? "" : `${MOD}↓` }] : []),
+  ...(i > 0 ? [{ label: grid ? "Move earlier" : "Move up", act: "slide-up", data: { i }, key: phone ? "" : `${MOD}↑` }] : []),
+  ...(i < n - 1 ? [{ label: grid ? "Move later" : "Move down", act: "slide-down", data: { i }, key: phone ? "" : `${MOD}↓` }] : []),
   ...(n > 1 ? [{ label: "Delete", act: "slide-del", data: { i }, danger: true, key: phone ? "" : "⌫" }] : []),
 ];
 

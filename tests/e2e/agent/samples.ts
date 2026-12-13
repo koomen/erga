@@ -2,7 +2,6 @@
 // own controls (the deck's slide bar, the views' buttons).
 import { F, type Editor } from "../helpers/editor";
 import { expect } from "../helpers/fixtures";
-import { pointerOnPage } from "../helpers/press";
 import type { DocTools } from "./panel";
 
 /** A 1×1 PNG. */
@@ -84,19 +83,6 @@ export async function probe(d: DocTools, view: Record<string, unknown>) {
   });
   expect(JSON.parse(loaded.text.split("\n\n")[0])).toEqual(["function", 40]);
   expect((await d.ok("view_page", view)).text).not.toMatch(/probeFn|404/);
-}
-
-/** Presses one of the deck editor's controls on a deck (templates/shared/deck: the first that shows and matches `selector`), with the mouse. */
-export async function deckPress(ed: Editor, selector: string) {
-  const at = () =>
-    ed.frame<{ x: number; y: number } | null>(
-      `(() => { const e = [...(${F}.querySelector("deck-editor")?.shadowRoot?.querySelectorAll(${JSON.stringify(selector)}) ?? [])].find((e) => e.getClientRects().length); if (!e) return null; const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`
-    );
-  await expect.poll(at, { message: `the deck editor shows ${selector}` }).not.toBeNull();
-  const r = (await at())!,
-    f = await ed.frameAt();
-  await pointerOnPage(ed.page, f.x + r.x, f.y + r.y);
-  await ed.page.mouse.click(f.x + r.x, f.y + r.y);
 }
 
 /** Clicks a button (by its class) on the view whose heading is `name` (tests/e2e/fixtures/page-api), or the "New view" row of the list it's in. */

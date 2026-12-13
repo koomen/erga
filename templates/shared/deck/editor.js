@@ -7,8 +7,8 @@
 // Every Erga server gives this file out at that address, with the files beside it (acts.js, bars.js, film.js,
 // hands.js, keys.js, store.js, editor.css). A plain server does too, if it holds this folder as "erga/deck". It shows the slides at the side, the
 // deck's bar, and hands on the boxes of the slide that shows (select, type, move, set the width, snap, nudge,
-// duplicate, delete). On a phone the same tools sit in one row under the slide, a tap selects a box and a second tap
-// types in it.
+// duplicate, delete). On a phone the same tools sit in one bar (a row under the slide; on its side a column beside it:
+// hands.js, slidePlace), a tap selects a box and a second tap types in it.
 //
 // It draws only in a shadow root of its own on <html> (editor.css), over the slide: the outlines, handles and hints
 // are not in the deck. A box over the slide's edge keeps its mark, selected or not, and so does its slide in the
@@ -85,15 +85,17 @@ export async function mount(deck) {
 
   /** The selection: none, a box (keys move it), or a box's text (keys type). */
   let sel = null,
-    /** The layout is a phone's (the tools in a row under the slide), and the pointer is a finger (a tap selects first). */
+    /** The layout is a phone's (one bar of tools: a row under the slide, or a column beside it), and the pointer is a finger (a tap selects first). */
     phone = false,
     touch = false,
+    /** The list of slides is two wide under the tools (a phone upright), not a column at the side. */
+    grid = false,
     /** The room at the window's top that the page's own bar takes (a plain server), or none (in Erga). */
     topRoom = 8,
     /** The caret as it was when the text style's menu opened: the style goes on, and the caret comes back. */
     kept = null,
     /** The slide's place in the window. */
-    geo = { film: 0, x: 0, y: 0, w: 0, h: 0 },
+    geo = { side: false, film: 0, rows: 1, x: 0, y: 0, w: 0, h: 0 },
     /** A phone, typing: how the slide is zoomed ({ s, x, y }), so the text is easy to read. */
     zoom = null,
     hoverEl = null,
@@ -138,11 +140,13 @@ export async function mount(deck) {
     const { x, y, w } = geo;
     touch = matchMedia("(pointer: coarse)").matches;
     topRoom = top;
-    ed.className = `ed ${phone ? "phone" : "desktop"}${touch ? " touch" : ""}${W < 780 ? " tight" : ""}`;
+    grid = phone && !geo.side;
+    ed.className = `ed ${phone ? "phone" : "desktop"} ${grid ? "grid" : "col"}${geo.side ? " side" : ""}${touch ? " touch" : ""}${W < 780 ? " tight" : ""}`;
     ed.style.setProperty("--top", top + "px");
-    ed.style.setProperty("--film", geo.film - 4 + "px");
+    ed.style.setProperty("--film", Math.max(0, geo.film - 4) + "px");
     ed.style.setProperty("--dock-top", geo.y + geo.h + 10 + "px");
     ed.style.setProperty("--film-top", geo.y + geo.h + 68 + "px");
+    ed.style.setProperty("--rows", geo.rows);
     Object.assign(
       stagewin.style,
       phone
@@ -156,7 +160,7 @@ export async function mount(deck) {
           `left:0;top:0;right:0;height:${y}px`,
           `left:0;top:${y + geo.h}px;right:0;bottom:0`,
           `left:0;top:${y}px;width:${x}px;height:${geo.h}px`,
-          `right:0;top:${y}px;width:${x}px;height:${geo.h}px`,
+          `left:${x + w}px;top:${y}px;right:0;height:${geo.h}px`,
         ]
           .map((s) => `<i style="${s};background:${desk}"></i>`)
           .join("")
@@ -230,11 +234,7 @@ body > section > .box:focus { outline: none; }
     const empty = list.length ? null : slide()?.getBoundingClientRect();
     blank.hidden = !empty;
     if (empty) {
-      blank.textContent = phone
-        ? "Tap T below to add text"
-        : touch
-          ? "Tap Text box to add text"
-          : "Double-click for text, or drop an image";
+      blank.textContent = phone ? "Tap T to add text" : touch ? "Tap Text box to add text" : "Double-click for text, or drop an image";
       Object.assign(blank.style, {
         // (In the slide's own ink: it shows over the slide, whose theme may be dark on a light page.)
         color: getComputedStyle(slide()).color,
@@ -359,7 +359,7 @@ body > section > .box:focus { outline: none; }
   }
 
   // ------------------------------------------------------------------ the slides at the side
-  const film = makeFilm(deck, root, filmList, () => phone);
+  const film = makeFilm(deck, root, filmList, () => grid);
 
   // The deck changed (a person typed, an edit, an agent, an undo): the small slides, the frames and the bars follow.
   let dirty = new Set(),
@@ -882,7 +882,8 @@ body > section > .box:focus { outline: none; }
         keyed
       );
     } else if (a.startsWith("role-")) act.style({ role: a.slice(5) });
-    else if (a == "slide-more") open || pop(b, slideItems(i, deck.slides().length, phone, store.has("set_layout")), keyed);
+    else if (a == "slide-more")
+      open || pop(b, slideItems(i, deck.slides().length, { phone, grid, layouts: store.has("set_layout") }), keyed);
     else if (a == "slide-dup") act.dupSlide(i).then(film.focus);
     else if (a == "slide-del") act.delSlide(i).then(film.focus);
     else if (a == "slide-up") act.moveSlide(i, i - 1).then(film.focus);

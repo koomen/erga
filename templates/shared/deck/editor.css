@@ -1,9 +1,9 @@
 /* deck/editor.css: the look of the deck editor's own controls, which deck/editor.js draws in a shadow root on the page.
 
    The slides at the
-   side (a desktop) or under the slide (a phone), the deck's bar, the bar of a selected box, and over the slide the
+   side (a desktop, a phone on its side) or under the slide (a phone upright), the deck's bar, the bar of a selected box, and over the slide the
    outlines, edges, handles, hints and guides of its boxes. Colours and glass come from erga.css. Sizes that follow
-   the window are custom properties the script sets on .ed (--top, --dock-top, --film-top). */
+   the window are custom properties the script sets on .ed (--top, --film, --dock-top, --film-top, --rows). */
 
 :host { all: initial; }
 * { box-sizing: border-box; }
@@ -17,12 +17,20 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round
   -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; -webkit-font-smoothing: antialiased; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
-/* The deck's bar: at the bottom on a desktop, under the slide on a phone. */
+/* The deck's bar, at the bottom on a desktop. A phone has one bar for the deck and for a box (the dock): a row under
+   the slide, or on its side a column at the right. Each of its buttons takes a finger: 44 px. */
 .deckbar, .dock, .boxbar { position: absolute; z-index: 22; pointer-events: auto; }
 .deckbar { left: calc(50% + var(--film) / 2); bottom: 14px; transform: translateX(-50%); }
 .phone .deckbar, .desktop .dock { display: none; }
-.dock { left: 10px; right: 10px; top: var(--dock-top); height: 46px; padding: 4px 5px; box-shadow: 0 1px 3px rgba(0, 0, 0, .12); }
+.dock { left: 10px; right: 10px; top: var(--dock-top); height: 48px; padding: 4px 5px; box-shadow: 0 1px 3px rgba(0, 0, 0, .12); }
 .dock .grow { flex: 1; }
+.dock .erga-btn { height: 40px; min-width: 42px; }
+.dock .erga-btn::after { inset: -2px -1px; }
+.dock [data-act="theme"] .chev { display: none; }
+/* (Edit text and Done: their words in the row, their signs in the column. Slide keeps its word where the row has room.) */
+.grid .dock :is([data-act="edit-text"], [data-act="done"]) svg { display: none; }
+.grid .dock :is([data-act="edit-text"], [data-act="done"]) span { padding: 0 2.5px; }
+@media (max-width: 379px) { .dock [data-act="add-slide"] span { display: none; } }
 .boxbar { left: 0; top: 0; will-change: transform; }
 .phone .boxbar { display: none; }
 .grip { display: grid; place-items: center; flex: none; width: 24px; height: 34px; border-radius: 7px; cursor: grab; color: var(--erga-chrome); touch-action: none; }
@@ -33,16 +41,19 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round
 .film { position: absolute; z-index: 5; pointer-events: auto; scrollbar-width: none; overscroll-behavior: contain; }
 .film::-webkit-scrollbar { display: none; }
 .film ol { position: relative; list-style: none; margin: 0; padding: 0; display: flex; gap: 10px; }
-.desktop .film { left: 0; top: var(--top); bottom: 0; width: var(--film); overflow-y: auto; padding: 6px 0 72px; scroll-padding-block: 10px 16px; }
-.desktop .film ol { flex-direction: column; }
-.phone .film { left: 0; right: 0; top: var(--film-top); overflow-x: auto; padding: 4px 12px 10px; scroll-padding-inline: 12px; }
+/* A column at the left (a desktop, and a phone on its side). */
+.col .film { left: 0; top: var(--top); bottom: 0; width: var(--film); overflow-y: auto; padding: 6px 0 72px; scroll-padding-block: 10px 16px; }
+.col .film ol { flex-direction: column; }
+/* A phone upright: two wide under the row of tools, down to the screen's end. */
+.grid .film { left: 0; right: 0; top: var(--film-top); bottom: 0; overflow-y: auto; padding: 4px 12px 84px; scroll-padding-block: 8px 84px; }
+.grid .film ol { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 10px; }
 .thumb { position: relative; display: flex; gap: 6px; }
 .pick { all: unset; display: block; flex: 1 1 auto; min-width: 0; cursor: pointer; -webkit-tap-highlight-color: transparent; }
-.phone .pick { flex: none; }
-.desktop .thumb { padding: 0 14px 0 8px; }
-.phone .thumb { flex: none; width: 108px; flex-direction: column-reverse; gap: 5px; }
+.grid .pick { flex: none; }
+.col .thumb { padding: 0 14px 0 8px; }
+.grid .thumb { flex-direction: column-reverse; gap: 5px; }
 .num { flex: none; width: 14px; padding-top: 3px; text-align: right; font: 500 11px/1 var(--erga-ui); color: var(--erga-soft); font-variant-numeric: tabular-nums; }
-.phone .num { width: auto; padding: 0; text-align: center; }
+.grid .num { width: auto; padding: 0; text-align: center; }
 .thumb.cur .num { color: var(--erga-link); }
 .mini { display: block; position: relative; aspect-ratio: 16 / 9; border-radius: 5px; overflow: hidden; background: #fff; box-shadow: 0 0 0 1px var(--erga-line); pointer-events: none; }
 .thumb.cur .mini { box-shadow: 0 0 0 2px var(--erga-caret); }
@@ -50,25 +61,26 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round
 /* A slide with a box over its edge: what is over it will not show on stage. */
 .thumb.over::after { content: "!"; position: absolute; right: 18px; bottom: 4px; display: grid; place-items: center; width: 16px; height: 16px; border-radius: 50%;
   background: var(--deck-warn-strong); color: #fff; font: 700 11px/1 var(--erga-ui); pointer-events: none; }
-.phone .thumb.over::after { right: 4px; bottom: auto; top: 4px; }
+.grid .thumb.over::after { right: 4px; bottom: auto; top: 4px; }
 .thumb.lift { z-index: 3; opacity: .9; pointer-events: none; }
 .thumb.lift .mini { box-shadow: 0 0 0 2px var(--erga-caret), 0 8px 20px rgba(0, 0, 0, .28); }
-.thumb.lift .more { display: none; }
 .more { position: absolute; right: 18px; top: 4px; display: none; place-items: center; width: 24px; height: 20px; padding: 0; border: 0; border-radius: 6px; cursor: pointer;
   background: rgba(255, 255, 255, .94); color: #3f3f46; box-shadow: 0 0 0 .5px rgba(0, 0, 0, .16), 0 1px 3px rgba(0, 0, 0, .12); }
 .more svg { width: 16px; height: 16px; }
 .more:focus-visible { outline: 2px solid var(--erga-caret); outline-offset: 1px; }
-.phone .more { right: 4px; top: auto; bottom: 21px; width: 30px; height: 26px; }
-/* (A finger's size, though it looks smaller.) */
-.touch .more::after { content: ""; position: absolute; inset: -5px -3px; }
+.grid .more { right: 4px; top: auto; bottom: 21px; width: 30px; height: 26px; }
+/* (A finger's size, 44 px, though it looks smaller. Only the slide that shows has it: a tap there picks nothing.) */
+.touch .more::after { content: ""; position: absolute; inset: -12px -10px; }
+.touch.grid .more::after { inset: -9px -7px; }
 .desktop .thumb:hover .more, .thumb.cur .more, .more:focus-visible, .more[aria-expanded="true"] { display: grid; }
+.thumb.lift .more { display: none; }
 .addtile { flex: none; }
 .addtile button { display: grid; place-items: center; aspect-ratio: 16 / 9; padding: 0; border: 1.5px dashed color-mix(in srgb, var(--erga-chrome) 70%, transparent); border-radius: 5px; background: transparent; color: var(--erga-soft); cursor: pointer; }
 .addtile button:hover { color: var(--erga-caret); border-color: var(--erga-caret); }
 .addtile button:focus-visible { outline: 2px solid var(--erga-caret); outline-offset: 1px; }
 .addtile svg { width: 20px; height: 20px; }
-.desktop .addtile button { width: calc(100% - 42px); margin-left: 28px; }
-.phone .addtile button { width: 108px; }
+.col .addtile button { width: calc(100% - 42px); margin-left: 28px; }
+.grid .addtile button { width: 100%; }
 /* While one is dragged to a new place, the others ease aside: the gap is where it lands. */
 .film.sorting .thumb:not(.lift) { transition: transform .16s ease; }
 @media (prefers-reduced-motion: reduce) { .film.sorting .thumb:not(.lift) { transition: none; } }
@@ -98,7 +110,8 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round
 .flag button:hover { background: #fff7ed; }
 .flag button:focus-visible { outline: 2px solid #fff; outline-offset: 1px; }
 .touch .flag { font-size: 12px; padding: 3px 4px 3px 7px; }
-.touch .flag button { padding: 5px 10px; }
+.touch .flag button { position: relative; padding: 5px 10px; }
+.touch .flag button::after { content: ""; position: absolute; inset: -9px -2px; }
 .hint { position: absolute; inset: 0; overflow: hidden; white-space: nowrap; opacity: .3; pointer-events: none; }
 .edge { position: absolute; display: none; cursor: move; pointer-events: auto; touch-action: none; }
 .ed:not(.touch) .edge { display: block; }
@@ -120,7 +133,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round
 .h[data-side="w"] { left: -5px; }
 .h[data-side="e"] { right: -5px; }
 .touch .h { width: 9px; height: 9px; margin-top: -4.5px; }
-.touch .h::after { inset: -14px; }
+.touch .h::after { inset: -18px; }
 .touch .h[data-side="w"] { left: -5.5px; }
 .touch .h[data-side="e"] { right: -5.5px; }
 .touch .fr.text .h { display: none; }
@@ -138,7 +151,16 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round
 .split .erga-btn:first-child { border-top-right-radius: 0; border-bottom-right-radius: 0; padding-right: 5px; }
 .split .arrow { border-top-left-radius: 0; border-bottom-left-radius: 0; padding: 0 3px; min-width: 0; }
 .split .arrow span { display: none; }
-.phone .split .arrow { padding: 0 9px; }
+.phone .split .arrow { min-width: 42px; }
+/* A phone on its side: the dock is a column of signs (a second column where the window is too low for one). */
+.side .dock { left: auto; right: 6px; top: calc(var(--top) + 4px); bottom: 8px; height: auto; display: grid; grid-auto-flow: column; grid-template-rows: repeat(var(--rows), 44px);
+  grid-auto-columns: 44px; place-content: start; place-items: center; gap: 0; padding: 3px; }
+.side .dock .erga-btn { width: 40px; min-width: 0; padding: 0; border-radius: var(--erga-radius); }
+.side .dock .erga-btn::after { inset: -2px; }
+.side .dock :is(.grow, .erga-sep, svg + span, .erga-btn:not(.arrow) .chev) { display: none; }
+.side .dock .split { display: contents; }
+.side .dock [data-act="role"] { font-size: 10.5px; font-weight: 600; letter-spacing: -.02em; }
+.side .dock [data-act="role"] span { padding: 0; }
 /* The menu of layouts: each drawn small in the deck's colours, four in a row, its name under it. */
 .menu.grid { display: grid; grid-template-columns: repeat(4, 84px); gap: 4px; padding: 8px; }
 .menu.grid .erga-mi { position: relative; flex-direction: column; gap: 5px; height: auto; padding: 6px 4px 5px; font-size: 11px; white-space: normal; text-align: center; line-height: 1.2; }

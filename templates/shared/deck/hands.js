@@ -101,41 +101,48 @@ export const under = (typed, others) =>
 export const flowTop = (bottom, { home, gap }) => r1(Math.max(home, bottom + gap));
 
 /**
- * A small slide of the list dragged `by` px along it. `mids`: each one's middle as the list is laid out; `room`: what
- * one takes in it. Gives the place it lands at (`to`, from 0) and how far each other one eases aside for it (px).
+ * A small slide of the list dragged by (dx, dy) px. `places`: each one's middle as the list is laid out ({ x, y }: a
+ * column on a desktop, two wide on a phone). Gives the place it lands at (`to`, from 0: the one whose middle is
+ * nearest) and how far each other one eases aside for it, to its neighbour's place ({ x, y } px).
  */
-export function sortAt(mids, room, i, by) {
-  const at = mids[i] + by,
-    slot = mids.findIndex((m) => at < m),
-    to = slot < 0 ? mids.length - 1 : slot > i ? slot - 1 : slot;
-  return { to, shifts: mids.map((_, k) => (k > i && k <= to ? -room : k < i && k >= to ? room : 0)) };
+export function sortAt(places, i, dx, dy) {
+  const at = { x: places[i].x + dx, y: places[i].y + dy },
+    far = (p) => (p.x - at.x) ** 2 + (p.y - at.y) ** 2,
+    to = places.reduce((best, p, k) => (far(p) < far(places[best]) ? k : best), i);
+  return {
+    to,
+    shifts: places.map((p, k) => {
+      const n = k > i && k <= to ? places[k - 1] : k < i && k >= to ? places[k + 1] : p;
+      return { x: n.x - p.x, y: n.y - p.y };
+    }),
+  };
 }
 
 /**
- * Where the slide sits in a window of W by H px, under `top` px of bars: { phone, film, x, y, w, h }. `phone`: the
- * layout with the tools in a row under the slide; `film`: the list's room at the left, in the other layout. (A phone on its side has no height for that row: it gets the desktop's
- * layout.)
+ * Where the slide sits in a window of W by H px, under `top` px of the page's own bar. A desktop: beside the list
+ * (`film` px wide), over the deck's bar. A phone upright: at the top, as wide as the window; its tools and its list
+ * go under it. A phone on its side (`side`): between a narrow list and the tools, which are a column at the right
+ * (`rows` of 44 px in it; a second column where seven tools are too high), at the window's full height.
  */
 export function slidePlace(W, H, top) {
-  const phone = W < 640 && !(W > H && W >= 480),
-    // (The list's room at the left: nothing of the slide shows over it. A small window, as a phone on its side, has a
-    // narrower list, so the slide keeps its size.)
-    film = phone ? 0 : W < 900 || H < 480 ? 152 : 188;
+  // (On its side: a low window, wider than high. Upright with the keyboard up, a phone is still narrow.)
+  const side = W > H && W >= 480 && W < 1000 && H < 500,
+    phone = side || W < 640,
+    // (The list's room at the left: nothing of the slide shows over it. A small window has a narrower list.)
+    film = side ? 132 : phone ? 0 : W < 900 || H < 480 ? 152 : 188,
+    rows = side ? Math.max(1, Math.floor((H - top - 18) / 44)) : 1;
   let x, y, w;
-  if (phone) {
+  if (phone && !side) {
     w = Math.min(W, (Math.max(160, (H - top) * 0.46) * 16) / 9);
     x = (W - w) / 2;
     y = top;
   } else {
-    const L = film + 8,
-      R = W - 28,
-      T = top + 6,
-      B = H - 70;
+    const [L, R, T, B] = side ? [film + 4, W - Math.ceil(7 / rows) * 44 - 18, top + 4, H - 8] : [film + 8, W - 28, top + 6, H - 70];
     w = Math.max(120, Math.min(R - L, ((B - T) * 16) / 9));
     x = L + Math.max(0, (R - L - w) / 2);
     y = T + Math.max(0, (B - T - (w * 9) / 16) / 2);
   }
-  return { phone, film, x, y, w, h: (w * 9) / 16 };
+  return { phone, side, film, rows, x, y, w, h: (w * 9) / 16 };
 }
 
 /**

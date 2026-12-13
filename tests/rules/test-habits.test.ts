@@ -56,7 +56,6 @@ export const presses = (text: string): number => text.match(/\bmouse\.(click|dow
 
 const PRESSES: Record<string, number> = {
   "tests/e2e/access/tokens.e2e.ts": 1,
-  "tests/e2e/agent/samples.ts": 1,
   "tests/e2e/agent/tools.e2e.ts": 1,
   // (A drag that starts between the controls, where there is no element to press, and is held over the page.)
   "tests/e2e/agent/turn.e2e.ts": 1,
@@ -76,6 +75,8 @@ const PRESSES: Record<string, number> = {
   "tests/e2e/shell/panels.e2e.ts": 1,
   // (A drag on a canvas: it draws a box, pulls an arrow out of a dot, moves the camera.)
   "tests/e2e/templates/canvas.e2e.ts": 1,
+  // (deckPress, moved here from tests/e2e/agent/samples.ts: a control in the deck editor's shadow root, in the page's frame.)
+  "tests/e2e/templates/slides-deck.e2e.ts": 1,
   // (Presses and drags on a design board, in the page's frame, at points with no element of their own: a frame's
   // ground, its corner, half off the frame, the gap between two frames.)
   "tests/e2e/templates/board.e2e.ts": 1,

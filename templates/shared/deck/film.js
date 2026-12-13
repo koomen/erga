@@ -1,7 +1,7 @@
 // deck/film.js: the slides of a deck drawn small, for the deck editor (deck/editor.js).
 //
-// A list at the side on a desktop, a row under
-// the slide on a phone. Each is a copy of its slide with the page's own styles, in a shadow root of its own, so the
+// A list at the side on a desktop and on a phone on its side; two wide
+// under the slide on a phone upright. Each is a copy of its slide with the page's own styles, in a shadow root of its own, so the
 // deck's look reaches the copy and nothing else. It draws them, marks the one that shows and each one with a box over
 // its edge (text that will not show on stage), and drags one to a new place; the editor handles the presses and the keys.
 //
@@ -11,8 +11,8 @@
 import { icons } from "../controls.js";
 import { isOver, placeIn, sortAt } from "./hands.js";
 
-/** The list in `list` (an <ol> in the editor's shadow root `root`). `phone()` says whether the layout is a phone's. */
-export function makeFilm(deck, root, list, phone) {
+/** The list in `list` (an <ol> in the editor's shadow root `root`). `grid()` says whether it is two wide (a phone upright). */
+export function makeFilm(deck, root, list, grid) {
   const pageSheet = new CSSStyleSheet(),
     thumbSheet = new CSSStyleSheet();
   thumbSheet.replaceSync(
@@ -87,20 +87,17 @@ export function makeFilm(deck, root, list, phone) {
     mark();
   }
   /**
-   * Dragging slide i in the list: it goes with the pointer, the others ease aside to show the gap where it lands, and
-   * `drop` gets its new place.
+   * Dragging slide i in the list: it goes with the pointer (along a desktop's column; both ways on a phone, where the
+   * list is two wide), the others ease aside to show the gap where it lands, and `drop` gets its new place.
    */
   function reorder(i, drop) {
     const lifted = thumbs[i],
       film = list.parentElement,
-      row = phone();
-    // (Each one's middle, and the room that the lifted one takes, as the list is laid out: a slide that eased aside counts where it was.)
-    const mids = thumbs.map((t) => (row ? t.offsetLeft + t.offsetWidth / 2 : t.offsetTop + t.offsetHeight / 2)),
-      room =
-        thumbs.length > 1 ? Math.abs(row ? thumbs[1].offsetLeft - thumbs[0].offsetLeft : thumbs[1].offsetTop - thumbs[0].offsetTop) : 0;
-    // (Where the list is scrolled to as the drag starts: a wheel that scrolls it moves the slide as far along it.)
-    const scrolled = () => (row ? film.scrollLeft : film.scrollTop),
-      scroll0 = scrolled();
+      wide = grid();
+    // (Each one's middle as the list is laid out: a slide that eased aside counts where it was.)
+    const places = thumbs.map((t) => ({ x: t.offsetLeft + t.offsetWidth / 2, y: t.offsetTop + t.offsetHeight / 2 }));
+    // (Where the list is scrolled to as the drag starts: a list that scrolls under the drag moves the slide as far along it.)
+    const scroll0 = film.scrollTop;
     let to = i,
       from = null;
     lifted.classList.add("lift");
@@ -113,13 +110,15 @@ export function makeFilm(deck, root, list, phone) {
     return {
       client: true,
       move(cx, cy) {
-        const p = row ? cx : cy;
-        from ??= p;
-        const by = p - from + scrolled() - scroll0;
-        lifted.style.transform = `translate${row ? "X" : "Y"}(${by}px)`;
-        const { to: now, shifts } = sortAt(mids, room, i, by);
+        from ??= { x: cx, y: cy };
+        const dx = wide ? cx - from.x : 0,
+          dy = cy - from.y + film.scrollTop - scroll0;
+        lifted.style.transform = `translate(${dx}px, ${dy}px)`;
+        const { to: now, shifts } = sortAt(places, i, dx, dy);
         to = now;
-        thumbs.forEach((t, k) => k != i && (t.style.transform = shifts[k] ? `translate${row ? "X" : "Y"}(${shifts[k]}px)` : ""));
+        thumbs.forEach(
+          (t, k) => k != i && (t.style.transform = shifts[k].x || shifts[k].y ? `translate(${shifts[k].x}px, ${shifts[k].y}px)` : "")
+        );
       },
       end() {
         done();

@@ -9,10 +9,9 @@ import { idOf, runTool } from "../helpers/tools";
 import { fromBase64 } from "../../../shared/bytes";
 import { pictureSize } from "../../../shared/picture";
 import { apisOf, edit, person, pixel, toolsOf, valueOf, type DocTools, type Person, type Tools } from "./panel";
-import { runDeckKeysChecks, runDeckLooksChecks, runOldDeckChecks } from "./deck-journey";
 import { runAgentPageProblemsChecks } from "./problems-journey";
 import { eventsOf, joinRoom, type Joined } from "./room";
-import { CODE, deckPress, PLAYER, PNG, probe, SITE, tone, viewButton, type LiveFacts } from "./samples";
+import { CODE, PLAYER, PNG, probe, SITE, tone, viewButton, type LiveFacts } from "./samples";
 
 const s = await servers.main();
 
@@ -298,155 +297,6 @@ journey("the agents' tools on a page that a person has open", () => {
     const items = await (await person(s, BO)).turn(id, [{ tool: "page", args: { op: "view_page", ...SOON } }, { text: "ok" }]);
     const v = items.find((i) => i.kind == "tool" && i.name == "view_page");
     expect(!!v && v.status != "error" && !!v.image, `the tool answers a picture: ${JSON.stringify(v).slice(0, 300)}`).toBe(true);
-  });
-});
-
-journey("a deck: its editor's buttons, the keys and the agent's add_slide", () => {
-  let ed: Editor;
-  const shown = () => ed.frame<boolean[]>(`[...${F}.querySelectorAll("section.slide")].map((s) => s.getClientRects().length > 0)`);
-  const press = (selector: string) => deckPress(ed, selector);
-
-  // The bug: after Undo of a slide moved down, the slide did not show in its old place.
-  test("undo of a slide moved down in the list (⌘↓) shows the slide back in its place", async ({ tab }) => {
-    ed = await openEditor(tab, s, "slides");
-    expect(await shown()).toEqual([true, false]);
-    expect(await ed.frame<number>(`${F}.defaultView.ergaSteps.count()`)).toBe(2);
-    await press(".thumb .pick");
-    await ed.press("ControlOrMeta+ArrowDown");
-    await expect.poll(() => ed.source()).toMatch(/<h2>Steps<\/h2>[\s\S]*<h1>Launch plan<\/h1>/);
-    await expect.poll(shown).toEqual([false, true]);
-    await ed.press("ControlOrMeta+z");
-    await expect.poll(() => ed.source()).toMatch(/<h1>Launch plan<\/h1>[\s\S]*<h2>Steps<\/h2>/);
-    await expect.poll(shown).toEqual([true, false]);
-  });
-
-  // The bug: a click on the deck's bar left the caret out of the slide that shows, so typed text went nowhere.
-  test("the box's bar keeps the caret in the text: after its alignment and its text style, typing adds to the text", async () => {
-    await ed.clickEnd("h1");
-    await press('.boxbar [data-act="align"]');
-    await expect
-      .poll(() => ed.source())
-      .toContain(`<div class="box title" data-hint="Title" style="left: 6%; top: 32%; width: 88%; text-align: right">`);
-    await ed.type("!");
-    await expect.poll(() => ed.source()).toContain("<h1>Launch plan!</h1>");
-    await press('.boxbar [data-act="role"]');
-    await press('.menu [data-act="role-heading"]');
-    // (A heading's first line is an h2: the element changes with the style, and the caret keeps its place.)
-    await expect
-      .poll(() => ed.source())
-      .toContain(
-        `<div class="box heading" data-hint="Title" style="left: 6%; top: 32%; width: 88%; text-align: right"><h2>Launch plan!</h2>`
-      );
-    await ed.type("?");
-    await expect.poll(() => ed.source()).toContain("<h2>Launch plan!?</h2>");
-    expect(await shown()).toEqual([true, false]);
-  });
-
-  // The bug: a click on the empty slide put the caret in the nearest box, and typed words went there.
-  test("a click on the empty slide leaves the text: typed words go nowhere; a deleted box comes back by undo, selected, with no caret", async () => {
-    const before = await ed.source();
-    const at = await ed.frame<{ x: number; y: number }>(
-      `(() => { const r = ${F}.querySelector("section.slide").getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height * 0.85 }; })()`
-    );
-    const f = await ed.frameAt();
-    await ed.click(f.x + at.x, f.y + at.y);
-    await ed.type("zzz");
-    const frames = () =>
-      ed.frame<string[]>(
-        `[...${F}.querySelector("deck-editor").shadowRoot.querySelectorAll(".fr")].map((x) => x.className.replace(" hover", ""))`
-      );
-    expect(await frames()).toEqual(["fr", "fr"]);
-    expect(await ed.source()).toBe(before);
-    // A box selected by Tab, deleted, and back: it is selected again, and the arrows move it.
-    await ed.press("Tab");
-    await ed.press("Tab");
-    await ed.press("Tab");
-    await ed.press("Tab");
-    await ed.press("Tab");
-    await ed.press("Tab");
-    await expect.poll(frames).toEqual(["fr", "fr sel"]);
-    await ed.press("Delete");
-    await expect.poll(() => ed.count("section.slide:first-of-type > .box")).toBe(1);
-    await ed.press("ControlOrMeta+z");
-    await expect.poll(frames).toEqual(["fr", "fr sel"]);
-    expect(await ed.caretIn("[data-erga-text]")).toBe(false);
-    expect(await ed.source()).toBe(before);
-    // The title's box selected, with no caret: what is typed next goes to the end of its text, a first space too.
-    await ed.clickEnd("h2");
-    await ed.press("Escape");
-    await expect.poll(frames).toEqual(["fr sel", "fr"]);
-  });
-
-  test("typing with a box selected goes to the end of its text; ⌘⇧Enter adds a slide after it, shown, with the caret in its heading; undo takes it back", async () => {
-    // (Keys, as a person presses them: the first one puts the caret in the box's text.)
-    await ed.page.keyboard.type(" now");
-    await expect.poll(() => ed.source()).toContain("<h2>Launch plan!? now</h2>");
-    // Typed at once after the key: the new slide is there for it (the deck makes its edit in the key's own event).
-    await ed.press("ControlOrMeta+Shift+Enter");
-    await ed.type("Why");
-    await expect.poll(shown).toEqual([false, true, false]);
-    await expect
-      .poll(() => ed.source())
-      .toMatch(
-        /<p>For the team<\/p><\/div>\n  <\/section>\n  <section class="slide" data-layout="content" id="slide-\w+">\n    <div class="box heading" id="box-\w+" data-hint="Title" style="left: 6%; top: 10%; width: 88%"><h2>Why<\/h2><\/div>/
-      );
-    await expect.poll(() => ed.disk(), { timeout: DISK_MS }).toContain("<h2>Why</h2>");
-    expect(await ed.frame<number>(`${F}.defaultView.ergaSteps.current()`)).toBe(1);
-    await ed.press("ControlOrMeta+z");
-    await ed.press("ControlOrMeta+z");
-    await expect.poll(() => ed.count("section.slide")).toBe(2);
-  });
-
-  test("a key stays in its box; the box under a title that grows goes down with it; text over the slide's edge is marked, and Split moves its end to a new slide; a run of arrows is one undo; Undo is off when no step is left", () =>
-    runDeckKeysChecks(ed));
-
-  test("a layout from the deck bar is a new slide with its boxes; a slide that gets another keeps its words; a theme is the deck's colours; Undo takes each back", () =>
-    runDeckLooksChecks(ed));
-
-  test("an agent's add_slide (call_edit) adds a slide to the deck; document_api lists the deck's own edits and erga/text's; a deck without set_layout and set_theme has no button for them", async () => {
-    const t = (await mine()).on(await idOf(ed.address));
-    const apis = await apisOf(t);
-    expect(apis.map((a) => a.api)).toEqual(["slides", "erga/text"]);
-    expect(apis[0].edits.map((e) => e.name)).toEqual([
-      "add_slide",
-      "duplicate_slide",
-      "delete_slide",
-      "set_layout",
-      "set_theme",
-      "move_slide",
-      "add_box",
-      "set_box",
-      "duplicate_box",
-      "delete_box",
-      "split_box",
-      "add_image",
-    ]);
-    expect(apis[1].edits.map((e) => e.name)).toContain("replace_text");
-    const before = await shown();
-    expect(
-      (await t.ok("call_edit", { path: "index.html", edit: "add_slide", input: { after: 2, layout: "title", title: "Thanks" } })).text
-    ).toMatch(/^Made slides's add_slide\. Edited index\.html/);
-    await expect.poll(() => ed.disk(), { timeout: DISK_MS }).toContain(`<h1>Thanks</h1>`);
-    await expect.poll(() => ed.count("section.slide")).toBe(3);
-    // The person's view stays on its slide.
-    expect(await shown()).toEqual([...before, false]);
-    // A slide with its text, in one call (the page: index.html, by default); then a box on it, placed and styled.
-    expect((await t.ok("call_edit", { edit: "add_slide", input: { after: 3, title: "Why", text: "Fast\nA & B" } })).text).toMatch(
-      /^Made slides's add_slide\./
-    );
-    expect((await t.ok("call_edit", { edit: "set_box", input: { slide: 4, box: 2, w: 40, align: "center" } })).text).toMatch(
-      /^Made slides's set_box\./
-    );
-    expect((await t.ok("read", { path: "index.html" })).text).toMatch(
-      /<h2>Why<\/h2><\/div>\s*<div class="box body" id="box-\w+" data-hint="Text" style="left: 6%; top: 30%; width: 40%; text-align: center"><p>Fast<\/p><p>A &amp; B<\/p><\/div>/
-    );
-    expect(await t.fails("call_edit", { path: "index.html", edit: "delete_slide", input: { slide: 9 } })).toMatch(
-      /no slide 9: the deck has slides 1 to 4/
-    );
-    expect(await t.fails("call_edit", { path: "index.html", edit: "move_slide", input: { slide: 3, by: -1 } })).toBe(
-      "move_slide's input is wrong: to is required. document_api lists its input's schema."
-    );
-    await runOldDeckChecks(ed, (a, b) => t.ok("edit", { path: "api.js", edits: [{ oldText: a, newText: b }] }));
   });
 });
 

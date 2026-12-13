@@ -490,19 +490,45 @@ describe("a box of a slide under a hand", () => {
     expect([Math.round(zoom.x), Math.round(zoom.y)]).toEqual([-195, -31]);
   });
 
-  test("a small slide dragged along the list lands where its middle is, and the ones it passes ease aside by one place", () => {
-    const mids = [50, 150, 250, 350];
-    expect(sortAt(mids, 100, 0, 40)).toEqual({ to: 0, shifts: [0, 0, 0, 0] });
-    expect(sortAt(mids, 100, 0, 210)).toEqual({ to: 2, shifts: [0, -100, -100, 0] });
-    expect(sortAt(mids, 100, 0, 900)).toEqual({ to: 3, shifts: [0, -100, -100, -100] });
-    expect(sortAt(mids, 100, 2, -120)).toEqual({ to: 1, shifts: [0, 100, 0, 0] });
-    expect(sortAt(mids, 100, 3, -900)).toEqual({ to: 0, shifts: [100, 100, 100, 0] });
+  test("a small slide dragged in the list lands at the nearest place, and the ones it passes ease aside to their neighbour's place", () => {
+    // A desktop's column.
+    const col = [50, 150, 250, 350].map((y) => ({ x: 90, y }));
+    const ys = (r: { to: number; shifts: { x: number; y: number }[] }) => [r.to, r.shifts.map((p) => p.y)];
+    expect(ys(sortAt(col, 0, 0, 40))).toEqual([0, [0, 0, 0, 0]]);
+    expect(ys(sortAt(col, 0, 0, 210))).toEqual([2, [0, -100, -100, 0]]);
+    expect(ys(sortAt(col, 0, 0, 900))).toEqual([3, [0, -100, -100, -100]]);
+    expect(ys(sortAt(col, 2, 0, -120))).toEqual([1, [0, 100, 0, 0]]);
+    expect(ys(sortAt(col, 3, 0, -900))).toEqual([0, [100, 100, 100, 0]]);
+    // A phone's list, two wide: the first one dragged to the second row's right place; each one it passes goes to the place before it.
+    const grid = [
+      { x: 90, y: 50 },
+      { x: 280, y: 50 },
+      { x: 90, y: 160 },
+      { x: 280, y: 160 },
+    ];
+    expect(sortAt(grid, 0, 180, 100)).toEqual({
+      to: 3,
+      shifts: [
+        { x: 0, y: 0 },
+        { x: -190, y: 0 },
+        { x: 190, y: -110 },
+        { x: -190, y: 0 },
+      ],
+    });
   });
 
-  test("the slide's place in the window: beside the list of slides on a desktop, over a row of tools on a phone", () => {
-    expect(slidePlace(1280, 800, 58)).toEqual({ phone: false, film: 188, x: 196, y: 100, w: 1056, h: 594 });
-    expect(slidePlace(390, 844, 8)).toMatchObject({ phone: true, x: 0, y: 8, w: 390 });
-    // (A phone on its side: the desktop's layout, with a narrower list, so the slide is as large as it was.)
-    expect(slidePlace(844, 390, 8)).toMatchObject({ phone: false, film: 152, w: 544 });
+  test("the slide's place in the window: beside the list on a desktop, over a row of tools on a phone, between the list and a column of tools on a phone on its side", () => {
+    expect(slidePlace(1280, 800, 58)).toEqual({ phone: false, side: false, film: 188, rows: 1, x: 196, y: 100, w: 1056, h: 594 });
+    // (A small window has a narrower list.)
+    expect(slidePlace(800, 600, 8)).toMatchObject({ phone: false, side: false, film: 152 });
+    expect(slidePlace(390, 844, 8)).toMatchObject({ phone: true, side: false, film: 0, x: 0, y: 8, w: 390 });
+    // (Upright with the keyboard up, the window is lower than wide: the layout stays.)
+    expect(slidePlace(390, 300, 8)).toMatchObject({ phone: true, side: false, y: 8 });
+    // On its side: the slide takes the height (here the width between the list and one column of tools ends it first).
+    expect(slidePlace(844, 390, 8)).toMatchObject({ phone: true, side: true, film: 132, rows: 8, x: 136, w: 646 });
+    // A lower window: five tools high, so a second column, and the slide as high as the window lets it.
+    const low = slidePlace(844, 250, 8);
+    expect(low).toMatchObject({ phone: true, side: true, rows: 5, y: 12, h: 230 });
+    expect(low.x + low.w).toBeLessThanOrEqual(844 - 2 * 44 - 18);
   });
 });
