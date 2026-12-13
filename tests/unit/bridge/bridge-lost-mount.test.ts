@@ -9,7 +9,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, typ
 import { join } from "node:path";
 import { ErgaDaemon } from "../../../bridge/core/daemon.ts";
 import { eventLogPath } from "../../../bridge/core/daemon-io.ts";
-import { YjsDiskSync, type SyncProblem } from "../../../bridge/core/yjs-sync.ts";
+import { lossOf, YjsDiskSync, type SyncProblem } from "../../../bridge/core/yjs-sync.ts";
 import { managedBaseDir } from "../../../bridge/core/doc-paths.ts";
 import { type AgentDriver, type AgentHandle, DriverEvents } from "../../../bridge/drivers/stdio.ts";
 import { ergaWith } from "../../helpers/erga-doc.ts";
@@ -221,4 +221,17 @@ test("the daemon's home is moved away while it runs: it deletes nothing, writes 
     await fresh.stop();
     e.close();
   }
+});
+
+// The folder removed between the two looks: stat saw it, and access found nothing (a recursive rm ended just then). It
+// is gone, not unreadable: the panel said "cannot be read" in 4 gates on 4 branches (2026-12-10 to 12-13).
+test("why a mount is lost: gone, replaced or unreadable, and gone when it went between the two looks", () => {
+  const root = { dev: 1, ino: 7 };
+  const dir = { isDirectory: () => true, dev: 1, ino: 7 };
+  expect(lossOf(dir, root, null)).toBe(null);
+  expect(lossOf(null, root, null)).toBe("is gone");
+  expect(lossOf({ ...dir, isDirectory: () => false }, root, null)).toBe("is gone");
+  expect(lossOf({ ...dir, ino: 8 }, root, null)).toBe("was replaced");
+  expect(lossOf(dir, root, "EACCES")).toBe("cannot be read");
+  expect(lossOf(dir, root, "ENOENT")).toBe("is gone");
 });

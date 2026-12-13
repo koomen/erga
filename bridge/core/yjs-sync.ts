@@ -96,6 +96,20 @@ export interface YjsSyncOptions {
  * Local edits go through `rebase(base, current, incoming)` so concurrent
  * browser edits are preserved character-for-character.
  */
+/**
+ * Why a mount's folder is no longer the one that was mounted, or null: from its stat (null: none) and the code of
+ * access's refusal (null: it can be read). A folder that a recursive rm took between the two looks is gone (ENOENT).
+ */
+export function lossOf(
+  s: { isDirectory(): boolean; dev: number; ino: number } | null,
+  root: { dev: number; ino: number },
+  denied: string | null
+): string | null {
+  if (!s?.isDirectory()) return "is gone";
+  if (s.dev != root.dev || s.ino != root.ino) return "was replaced";
+  return denied == "ENOENT" ? "is gone" : denied ? "cannot be read" : null;
+}
+
 export class YjsDiskSync {
   doc = new Y.Doc();
   awareness = new Awareness(this.doc);
@@ -256,14 +270,14 @@ export class YjsDiskSync {
   private async rooted(): Promise<boolean> {
     if (this.closed) return false;
     const s = await stat(this.opts.dir).catch(() => null);
-    const why = !s?.isDirectory()
-      ? "is gone"
-      : s.dev != this.root.dev || s.ino != this.root.ino
-        ? "was replaced"
-        : await access(this.opts.dir, constants.R_OK | constants.X_OK).then(
+    const denied =
+      s?.isDirectory() && s.dev == this.root.dev && s.ino == this.root.ino
+        ? await access(this.opts.dir, constants.R_OK | constants.X_OK).then(
             () => null,
-            () => "cannot be read"
-          );
+            (e: NodeJS.ErrnoException) => e.code ?? "EACCES"
+          )
+        : null;
+    const why = lossOf(s, this.root, denied);
     if (!why || this.closed) return !why;
     this.log(`mount lost: ${this.opts.dir} ${why}. Sync stopped; nothing deleted in the document.`);
     await this.stop();

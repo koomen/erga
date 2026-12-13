@@ -460,3 +460,36 @@ test("at a load of 60 or more the gate waits before its tests, up to its limit, 
   });
   expect(high.state).toBe("passed");
 });
+
+// picture-description's merge gate (2026-12-13 06:24Z) failed on two count holds, and its telemetry said "flaky": the
+// only "timeout" in its log was the type checker's warning about `setTimeout`, which every gate's log has. A test's own
+// timeout is flaky; the words of a diagnostic, or of the source that a failure quotes, are not.
+test("a failure is flaky for a timeout of its own, not for the word in a warning or in quoted source", () => {
+  const picture = [
+    " FAIL  |web| tests/e2e/editor/typing.e2e.ts > typing on a page > a key in a paragraph styles 11 elements again and lays out 6, and sends the room 29 bytes at most",
+    'ASSERTION_FAILED: expected {"styled":13,"laidOut":6} to equal {"styled":11,"laidOut":6}',
+    " ❯ tests/e2e/editor/typing.e2e.ts:54:97",
+    "     52|     const socket = await socketBytes(ed.page);",
+    " FAIL  |web| tests/e2e/shell/release.e2e.ts > the editor's scripts before it takes typing are at most 649 KB",
+    "ASSERTION_FAILED: 669259 bytes; held at 649 KB (tests/e2e/shell/release.e2e.ts): expected 669259 to be less than or equal to 664576",
+    "tests/helpers/clock.ts(22,19): warning TS377073: This Effect code uses `setTimeout`, the corresponding timer API in this context is `Effect.sleep or Schedule` from Effect. effect(globalTimersInEffect)",
+    "== typecheck: passed (11 s)",
+    "== browser tests: FAILED (62 s)",
+  ].join("\n");
+  const failed = [
+    "tests/e2e/editor/typing.e2e.ts: typing on a page › a key in a paragraph styles 11 elements again and lays out 6, and sends the room 29 bytes at most",
+    "tests/e2e/shell/release.e2e.ts: the editor's scripts before it takes typing are at most 649 KB",
+  ];
+  expect(classifyGateFailure(picture, failed)).toBe("real");
+  // (Source that a failure quotes, by its line numbers: biome's and e2e's.)
+  expect(classifyGateFailure(`${picture}\n    190|           .poll(async () => x, { timeout: 20_000 })`, failed)).toBe("real");
+  expect(classifyGateFailure(`${picture}\n  > 487 │   setTimeout(r, 10);\n    486 486 │     clearTimeout(t);`, failed)).toBe("real");
+  // A test's own timeout, an expectation's, a hook's, a connection's: flaky.
+  for (const line of [
+    "     → test timed out after 35000 ms in phase body",
+    "ASSERTION_FAILED: expect.poll(...).toBe(...) timed out after 6500 ms",
+    'error: Test "x" timed out after 5000ms',
+    "error: connect ECONNREFUSED 127.0.0.1:8787",
+  ])
+    expect(classifyGateFailure(`${picture}\n${line}`, failed), line).toBe("flaky");
+});

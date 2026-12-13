@@ -16,13 +16,24 @@ export function isTimeLimitOnly(out: string, failed: string[]): boolean {
   return !/^== (?!time limit\b).+: FAILED\b/m.test(out);
 }
 
+/**
+ * The log's own words: not a type checker's diagnostic, nor a line of source that a failure quotes (by its line
+ * number, as biome and e2e print it). The type checker's warning about `setTimeout` is in every gate's log: with it,
+ * each failed gate was "flaky" (picture-description's count holds, 2026-12-13).
+ */
+const ownWords = (text: string) =>
+  text
+    .split("\n")
+    .filter((l) => !/^\S+\(\d+,\d+\): (?:warning|error) TS\d+:/.test(l) && !/^\s*>?\s*\d+(?:\s+\d+)?\s*[|│]/.test(l))
+    .join("\n");
+
 /** Classifies a failed gate run from its log output, failed browser tests and note. */
 export function classifyGateFailure(out: string, failed: string[], note = ""): GateFailReason {
   if (isTimeLimitOnly(out, failed)) return "time-limit";
-  const text = `${out}\n${note}`;
+  const text = ownWords(`${out}\n${note}`);
   if (/bun install failed|git could not make|No space left|ENOSPC/i.test(text)) return "infra";
   if (
-    /timed out|timeout|TimedOut|beforeAll|afterAll|ECONNRESET|ECONNREFUSED|Target page, context or browser has been closed|page\.goto: net::/i.test(
+    /timed out|(?<![A-Za-z])timeout|TimedOut|beforeAll|afterAll|ECONNRESET|ECONNREFUSED|Target page, context or browser has been closed|page\.goto: net::/i.test(
       text
     )
   )
