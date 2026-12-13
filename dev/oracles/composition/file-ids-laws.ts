@@ -15,8 +15,8 @@ import { Arbitrary, Effect, Exit, Scope, Schema } from "effect";
 import * as Y from "yjs";
 import { anchorFromJSON, anchorOf, anchorToJSON, resolveAnchor } from "../../../contracts/page/anchors.ts";
 import { Encoder, MSG_SYNC, writeUpdate } from "../../../contracts/room/yjs.ts";
-import { CommentTables, type Thread } from "../../../document/api/comments.ts";
-import { files } from "../../../document/model/content.ts";
+import { CommentTables, fileNames, type Thread } from "../../../document/api/comments.ts";
+import { textAt } from "../../../document/model/content.ts";
 import { Room, type Participant } from "../../../document/room/room.ts";
 import { Workspace } from "../../../document/room/workspace.ts";
 import { FileStore, fileStoreOf, StateStore, stateStoreOf } from "../../../document/store/storage.ts";
@@ -114,7 +114,7 @@ function planOf(h: FileHistory): Plan {
 
 /** The agent's notes that a tab off the network holds: those the page had at the last step it was on it. */
 function tabSaw(steps: Step[]): string[] {
-  const last = steps.findLast((s) => s.online);
+  const last = [...steps].reverse().find((s) => s.online);
   return last ? [...last.text.matchAll(/<p>Agent \d+\.<\/p>/g)].map((m) => m[0]) : [];
 }
 
@@ -126,7 +126,7 @@ const frame = (update: Uint8Array) => {
 };
 
 /** The room's text of the file at `path`. */
-const yText = (doc: Y.Doc, path: string) => files(doc).get(path) ?? null;
+const yText = (doc: Y.Doc, path: string) => textAt(doc, path) ?? null;
 
 /**
  * Drives the history through the real room, comments, workspace and journal. `recreate`: a move makes the file again
@@ -163,13 +163,10 @@ const drive =
         const tables = new CommentTables(objectSql());
         const first = yText(room.doc, FIRST)!;
         const from = first.toString().lastIndexOf(QUOTE);
-        const added = tables.run({
-          op: "add",
-          page: FIRST,
-          anchor: anchorToJSON(anchorOf(first, from, from + QUOTE.length)!),
-          text: "Still flooded?",
-          by: "ada",
-        });
+        const added = tables.run(
+          { op: "add", page: FIRST, anchor: anchorToJSON(anchorOf(first, from, from + QUOTE.length)!), text: "Still flooded?", by: "ada" },
+          fileNames(room.doc)
+        );
         const thread = (added as { thread: Thread }).thread;
         const anchor = anchorFromJSON(thread.anchor!);
         // The tab: a replica on a connection of the room's, with the file's text as it found it.
@@ -195,8 +192,7 @@ const drive =
           const before = plan.steps[i - 1]?.path ?? FIRST;
           if (s.move) await move(s.move.from, s.move.to);
           else if (s.op == "reuse" && s.reused && !plan.steps[i - 1]?.reused) await run(room.create(FIRST, OTHER, ada));
-          else if (s.op == "agent")
-            await run(new Workspace(room, bot).edit(before, [{ oldText: WEST, newText: `${s.note}\n${WEST}` }]));
+          else if (s.op == "agent") await run(new Workspace(room, bot).edit(before, [{ oldText: WEST, newText: `${s.note}\n${WEST}` }]));
           else if (s.op == "tab") tab.transact(() => mine.insert(mine.toString().lastIndexOf("</body>"), `${s.note}\n`));
           else if (s.op == "reopen") {
             await Effect.runPromise(Scope.close(scope, Exit.void));
@@ -212,7 +208,7 @@ const drive =
           }
           const t = yText(room.doc, s.path);
           const r = t ? resolveAnchor(t, anchor) : null;
-          const list = (p: string | null) => (tables.run({ op: "list", page: p }) as { threads: Thread[] }).threads;
+          const list = (p: string | null) => (tables.run({ op: "list", page: p }, fileNames(room.doc)) as { threads: Thread[] }).threads;
           observe(`step:${i}`, {
             text: t?.toString() ?? null,
             tab: mine.toString(),

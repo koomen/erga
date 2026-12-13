@@ -2,6 +2,12 @@
 // Never in the page's HTML or the room. Only the server writes rows (server/operations/comments.ts), and it sets who
 // wrote each one: `by`, the person, and `via`, how, when an agent acted for them (shared/attribution.ts).
 //
+// A thread's page is a file, kept by the file's id (document/model/content.ts; the column `page`), never by its path:
+// a page that is renamed or moved keeps its threads, and a new page at a path that another one left gets none of
+// them. A caller names a page by its path, and an answer names it by its path now: `FileNames`, from the room, says
+// which file that is. A thread whose file is gone is in no list; its rows stay. (A thread from before files had ids
+// has its page's path there, which is that file's id.)
+//
 // An anchor is { start, end, quote }: start and end are Yjs relative positions (base64 in JSON, BLOBs here), the quote
 // is the text selected. They are kept as given: what they name in the room is the anchors' code's.
 //
@@ -11,6 +17,18 @@
 import type * as Y from "yjs";
 import { base64, fromBase64, randomToken } from "../../shared/bytes.ts";
 import { anchorOfQuote, anchorToJSON } from "../../contracts/page/anchors.ts";
+import { idAt, pathOf } from "../model/content.ts";
+
+/** Which file a path names now, and where a file is now, as the room has them. */
+export interface FileNames {
+  idAt(path: string): string | undefined;
+  pathOf(id: string): string | undefined;
+}
+/** A doc's files' names (the room's doc); with no doc, no file has one. */
+export const fileNames = (doc: Y.Doc | null): FileNames => ({
+  idAt: (path) => (doc ? idAt(doc, path) : undefined),
+  pathOf: (id) => (doc ? pathOf(doc, id) : undefined),
+});
 
 /** A Durable Object's SQLite, as the tables need it (bun:sqlite stands in for the tests). */
 export interface CommentSql {
@@ -36,6 +54,7 @@ export interface Comment {
 
 export interface Thread {
   id: string;
+  /** Its page's path now ("": the page is gone). */
   page: string;
   quote: string;
   anchor: Anchor | null;
@@ -70,6 +89,7 @@ export type CommentAnswer =
 
 interface ThreadRow {
   id: string;
+  /** Its page's file id. */
   page: string;
   anchor_start: ArrayBuffer | Uint8Array | null;
   anchor_end: ArrayBuffer | Uint8Array | null;
@@ -112,7 +132,7 @@ export function placeQuote(call: CommentCall, text: Y.Text | null): CommentCall 
 export class CommentTables {
   constructor(private sql: CommentSql) {}
 
-  run(call: CommentCall, now = Date.now()): CommentAnswer {
+  run(call: CommentCall, files: FileNames, now = Date.now()): CommentAnswer {
     this.sql.exec(
       "CREATE TABLE IF NOT EXISTS comment_threads (id TEXT PRIMARY KEY, page TEXT NOT NULL, anchor_start BLOB, anchor_end BLOB, quote TEXT NOT NULL, hidden INTEGER NOT NULL DEFAULT 0, resolved_at INTEGER, resolved_by TEXT, created_at INTEGER NOT NULL, created_by TEXT NOT NULL)"
     );
@@ -120,19 +140,27 @@ export class CommentTables {
       "CREATE TABLE IF NOT EXISTS comments (id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, by TEXT NOT NULL, via TEXT, text TEXT NOT NULL, at INTEGER NOT NULL, edited_at INTEGER)"
     );
     this.sql.exec("CREATE INDEX IF NOT EXISTS comments_thread ON comments (thread_id, at)");
-    return this.sql.transaction(() => this.step(call, now));
+    return this.sql.transaction(() => this.step(call, files, now));
   }
 
-  private step(call: CommentCall, now: number): CommentAnswer {
+  private step(call: CommentCall, files: FileNames, now: number): CommentAnswer {
+    const thread = (id: string) => {
+      const r = this.row(id);
+      return r ? this.threadOf(r, files) : null;
+    };
     switch (call.op) {
       case "list": {
+        const file = call.page != null ? files.idAt(call.page) : null;
+        if (file === undefined) return { ok: true, threads: [] };
         const rows = this.sql.exec<ThreadRow>(
           `SELECT * FROM comment_threads WHERE (?1 IS NULL OR page = ?1)${call.all ? "" : " AND resolved_at IS NULL AND hidden = 0"} ORDER BY created_at, rowid`,
-          call.page ?? null
+          file
         );
-        return { ok: true, threads: rows.map((r) => this.threadOf(r)) };
+        return { ok: true, threads: rows.map((r) => this.threadOf(r, files)).filter((t) => t.page) };
       }
       case "add": {
+        const file = files.idAt(call.page);
+        if (file == null) return no(404, `There's no page "${call.page}" in this document.`);
         let start: ArrayBuffer | null = null;
         let end: ArrayBuffer | null = null;
         if (call.anchor) {
@@ -147,7 +175,7 @@ export class CommentTables {
         this.sql.exec(
           "INSERT INTO comment_threads (id, page, anchor_start, anchor_end, quote, hidden, created_at, created_by) VALUES (?, ?, ?, ?, ?, 0, ?, ?)",
           id,
-          call.page,
+          file,
           start,
           end,
           call.anchor?.quote ?? "",
@@ -155,12 +183,12 @@ export class CommentTables {
           call.by
         );
         this.insert(id, call, call.text, now);
-        return { ok: true, thread: this.thread(id) };
+        return { ok: true, thread: thread(id) };
       }
       case "reply": {
         if (!this.row(call.thread)) return no(404, `There's no thread "${call.thread}".`);
         this.insert(call.thread, call, call.text, now);
-        return { ok: true, thread: this.thread(call.thread) };
+        return { ok: true, thread: thread(call.thread) };
       }
       case "resolve":
       case "reopen": {
@@ -175,7 +203,7 @@ export class CommentTables {
             t.id
           );
         else this.sql.exec("UPDATE comment_threads SET resolved_at = NULL, resolved_by = NULL WHERE id = ?", t.id);
-        return { ok: true, thread: this.thread(t.id) };
+        return { ok: true, thread: thread(t.id) };
       }
       case "edit":
       case "delete": {
@@ -189,7 +217,7 @@ export class CommentTables {
           const left = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM comments WHERE thread_id = ?", c.thread_id)[0].n;
           if (!left) this.sql.exec("DELETE FROM comment_threads WHERE id = ?", c.thread_id);
         }
-        return { ok: true, thread: this.thread(c.thread_id) };
+        return { ok: true, thread: thread(c.thread_id) };
       }
     }
   }
@@ -210,16 +238,11 @@ export class CommentTables {
     return this.sql.exec<ThreadRow>("SELECT * FROM comment_threads WHERE id = ?", id)[0];
   }
 
-  private thread(id: string): Thread | null {
-    const r = this.row(id);
-    return r ? this.threadOf(r) : null;
-  }
-
-  private threadOf(r: ThreadRow): Thread {
+  private threadOf(r: ThreadRow, files: FileNames): Thread {
     const comments = this.sql.exec<CommentRow>("SELECT * FROM comments WHERE thread_id = ? ORDER BY at, rowid", r.id);
     return {
       id: r.id,
-      page: r.page,
+      page: files.pathOf(r.page) ?? "",
       quote: r.quote,
       anchor:
         r.anchor_start && r.anchor_end ? { start: base64(bytes(r.anchor_start)), end: base64(bytes(r.anchor_end)), quote: r.quote } : null,

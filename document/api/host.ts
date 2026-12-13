@@ -23,7 +23,7 @@ import type { RestoreResult, Version, VersionsState } from "../history/versions.
 import { versionNumber } from "../history/versions.ts";
 import { Document, type DocumentDeps, type DocumentInfo, type FileData, type Open, type RenderJob } from "../life/document.ts";
 import { personOf, viaOf, type Asker, type Person, type Role } from "../model/access.ts";
-import { assets, files as texts } from "../model/content.ts";
+import { filePaths, textAt } from "../model/content.ts";
 import { namingFor, type Naming } from "../model/names.ts";
 import { cleanRel, pageCandidates, resolvePage, documentTitle } from "../model/pages.ts";
 import { openRoom, type Opened } from "../room/open.ts";
@@ -32,6 +32,7 @@ import { blobPointer, isBlobRef, type BlobRef } from "../store/blobs.ts";
 import { io, KEYS, NoSuchDocument, StoreError } from "../store/storage.ts";
 import { DOC_HEADERS, type DocName, type Hello } from "../../contracts/http/document.ts";
 import { makeHttp, relativeUrl, type EditorCalls } from "./http.ts";
+import { fileNames, type FileNames } from "./comments.ts";
 import { Permissions } from "./permissions.ts";
 import { decodeIncomingProblem, parseRenderError, ProblemTracker } from "./problems.ts";
 import { isArrival, isUpload, unwait, Uploads, uploadsNow, type Written } from "./uploads.ts";
@@ -362,14 +363,19 @@ export class DocumentHost<S extends TabSocket = TabSocket> extends Document<Serv
   /** A page's text in the room (opened if it isn't), or null: a comment's quote finds its place there. */
   async roomText(path: string) {
     const opened = await this.room();
-    return (opened && texts(opened.room.doc).get(path)) ?? null;
+    return (opened && textAt(opened.room.doc, path)) ?? null;
+  }
+
+  /** Which file each path names, and where each file is now (the room's: opened if it isn't): its comments are kept by file. */
+  async fileNames(): Promise<FileNames> {
+    return fileNames((await this.room())?.room.doc ?? null);
   }
 
   /** Every file the document holds (the room's view: text files and others). */
   paths(): Effect.Effect<string[], StoreError> {
     return Effect.map(
       io(() => this.room()),
-      (opened) => (opened ? [...new Set([...texts(opened.room.doc).keys(), ...assets(opened.room.doc).keys()])].sort() : [])
+      (opened) => (opened ? filePaths(opened.room.doc) : [])
     );
   }
 

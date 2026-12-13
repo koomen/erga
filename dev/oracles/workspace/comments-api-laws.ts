@@ -3,10 +3,10 @@
 
 import { Arbitrary, Schema } from "effect";
 import * as Y from "yjs";
-import { CommentTables, placeQuote, type CommentAnswer, type CommentCall, type Thread } from "../../../document/api/comments.ts";
+import { CommentTables, fileNames, placeQuote, type CommentAnswer, type CommentCall, type Thread } from "../../../document/api/comments.ts";
 import { inputProblem } from "../../../document/api/edit-input.ts";
 import { applyPageEdit, describePageApi, type Sandbox } from "../../../document/api/page-api.ts";
-import { files as yFiles } from "../../../document/model/content.ts";
+import { putText, textAt } from "../../../document/model/content.ts";
 import { objectSql } from "../../../tests/helpers/memory-sql.ts";
 import { testSandbox } from "../../../tests/helpers/sandbox.ts";
 import { defineOracle, differs, pass, type OracleTarget } from "../index.ts";
@@ -126,11 +126,11 @@ const PAGE_BODY = "<p>We go to Lisbon in May. Lisbon is warm.</p>";
 function runCommentsTrace(h: CommentHistory, mode: "real" | "toy") {
   const sql = mode === "real" ? objectSql() : null;
   const realTables = sql ? new CommentTables(sql) : null;
-  const toy = mode === "toy" ? new ToyComments() : null;
+  const toy = mode === "toy" ? new ToyComments(["index.html", "notes.html"]) : null;
   const ydoc = mode === "real" ? new Y.Doc() : null;
   if (ydoc) {
-    yFiles(ydoc).set("index.html", new Y.Text(PAGE_BODY));
-    yFiles(ydoc).set("notes.html", new Y.Text("<p>Notes only</p>"));
+    putText(ydoc, "index.html", new Y.Text(PAGE_BODY));
+    putText(ydoc, "notes.html", new Y.Text("<p>Notes only</p>"));
   }
 
   const threadIds: string[] = [];
@@ -143,9 +143,9 @@ function runCommentsTrace(h: CommentHistory, mode: "real" | "toy") {
   const execCall = (call: CommentCall): CommentAnswer => {
     now += 1000;
     if (mode === "real") {
-      const placed = placeQuote(call, call.op === "add" ? (yFiles(ydoc!).get(call.page) ?? null) : null);
+      const placed = placeQuote(call, call.op === "add" ? (textAt(ydoc!, call.page) ?? null) : null);
       if ("ok" in placed) return placed;
-      return realTables!.run(placed, now);
+      return realTables!.run(placed, fileNames(ydoc), now);
     }
     const pageStr =
       call.op === "add" ? (call.page === "index.html" ? PAGE_BODY : call.page === "notes.html" ? "<p>Notes only</p>" : null) : null;

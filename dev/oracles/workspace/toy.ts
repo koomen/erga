@@ -324,6 +324,9 @@ export class ToyComments {
   private threadSeq = 0;
   private commentSeq = 0;
 
+  /** The document's pages: a thread is only made on one of them. */
+  constructor(private pages: readonly string[]) {}
+
   setHidden(threadId: string, hidden: boolean): void {
     const t = this.threads.get(threadId);
     if (t) t.hidden = hidden;
@@ -355,6 +358,7 @@ export class ToyComments {
         return { ok: true, threads: list.map((t) => this.materialize(t)) };
       }
       case "add": {
+        if (!this.pages.includes(call.page)) return { ok: false, status: 404, error: `There's no page "${call.page}" in this document.` };
         let anchor: Anchor | null = null;
         if (call.anchor) {
           if (!isValidBase64(call.anchor.start) || !isValidBase64(call.anchor.end)) {
