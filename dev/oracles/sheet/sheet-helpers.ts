@@ -40,7 +40,8 @@ export function merged(html: string, a: Edit, b: Edit, first: "a" | "b") {
 }
 
 export type Cell = { t: string; s: string; h: boolean; f: string };
-export type Sheet = { name: string; cells: Map<number, Cell>; widths: Map<number, number>; formats: Map<number, string> };
+export type Freeze = [rows: number, columns: number];
+export type Sheet = { name: string; cells: Map<number, Cell>; widths: Map<number, number>; formats: Map<number, string>; freeze: Freeze };
 export type Book = { sheets: Sheet[] };
 const unesc = (s: string) =>
   s
@@ -72,19 +73,28 @@ export function bookOf(html: string): Book {
     const formats = new Map<number, string>();
     for (const m of unesc(/\sdata-formats="([^"]*)"/.exec(open)?.[1] ?? "").matchAll(/([A-Z]{1,2}):([^;]+)/g))
       formats.set(core.colIndex(m[1]), m[2].trim());
-    sheets.push({ name: unesc(/\sdata-name="([^"]*)"/.exec(open)?.[1] ?? ""), cells, widths, formats });
+    const fz = /\sdata-freeze="(\d+) (\d+)"/.exec(open);
+    sheets.push({
+      name: unesc(/\sdata-name="([^"]*)"/.exec(open)?.[1] ?? ""),
+      cells,
+      widths,
+      formats,
+      freeze: fz ? [+fz[1], +fz[2]] : [0, 0],
+    });
   }
   return { sheets };
 }
 
 /**
  * What a page shows of its sheets, for a comparison: each sheet's name, its cells with a text or a look ("7 {font-weight:
- * bold} [0.00]": the text, the style, the cell's own format), its columns' widths and formats ("B": 160, "B format": "0%").
+ * bold} [0.00]": the text, the style, the cell's own format), its columns' widths and formats ("B": 160, "B format": "0%"),
+ * and the rows and columns that stay in place, if any ("freeze": "1 0").
  */
 export type Shown = [name: string, cells: Record<string, string>, columns: Record<string, number | string>][];
 const cellShown = (text: string, style: string, format: string) => text + (style ? ` {${style}}` : "") + (format ? ` [${format}]` : "");
-const columnsShown = (widths: Map<number, number>, formats: Map<number, string>) =>
+const columnsShown = (widths: Map<number, number>, formats: Map<number, string>, freeze: Freeze) =>
   Object.fromEntries([
+    ...(freeze[0] + freeze[1] ? [["freeze", freeze.join(" ")] as const] : []),
     ...[...widths].sort((x, y) => x[0] - y[0]).map(([c, px]) => [colName(c), px] as const),
     ...[...formats].sort((x, y) => x[0] - y[0]).map(([c, f]) => [`${colName(c)} format`, f] as const),
   ]);
@@ -94,7 +104,7 @@ export function shownOf(html: string): Shown {
     Object.fromEntries(
       [...s.cells].sort((x, y) => x[0] - y[0]).map(([k, cell]) => [a1(Math.floor(k / 1024), k % 1024), cellShown(cell.t, cell.s, cell.f)])
     ),
-    columnsShown(s.widths, s.formats),
+    columnsShown(s.widths, s.formats, s.freeze),
   ]);
 }
 
@@ -107,8 +117,8 @@ export function shownOf(html: string): Shown {
  */
 export type Ref = { sheet: string | null; r: number; c: number; r2: number; c2: number; block: boolean; abs: boolean };
 export type MCell = { text: string; style: string; format: string; f?: { pre: string; ref: Ref | null; post: string } };
-export type MSheet = { name: string; cells: Map<string, MCell>; widths: Map<number, number>; formats: Map<number, string> };
-export const sheetOf = (name: string): MSheet => ({ name, cells: new Map(), widths: new Map(), formats: new Map() });
+export type MSheet = { name: string; cells: Map<string, MCell>; widths: Map<number, number>; formats: Map<number, string>; freeze: Freeze };
+export const sheetOf = (name: string): MSheet => ({ name, cells: new Map(), widths: new Map(), formats: new Map(), freeze: [0, 0] });
 export type Model = MSheet[];
 
 const at = (r: number, c: number) => `${r},${c}`;
@@ -128,7 +138,7 @@ export function shownModel(m: Model): Shown {
     return [
       s.name,
       Object.fromEntries(cells.map((x) => [a1(x.r, x.c), cellShown(textOf(x.cell), x.cell.style, x.cell.format)])),
-      columnsShown(s.widths, s.formats),
+      columnsShown(s.widths, s.formats, s.freeze),
     ];
   });
 }
@@ -165,7 +175,8 @@ export function setFormat(s: MSheet, rows: [number, number] | null, c1: number, 
 /**
  * Lines of a sheet come or go: `n` rows (rows true) or columns before line `from` (n > 0), or -n of them from line
  * `from` on (n < 0). The cells move, the widths and formats with columns, and every reference to the sheet follows: one whose cells
- * all went is lost, and a block keeps the cells that stay.
+ * all went is lost, and a block keeps the cells that stay. Of the lines that stay in place (the freeze), a new one among
+ * them is one more, and each that goes is one fewer.
  */
 export function reshape(m: Model, sheet: MSheet, rows: boolean, from: number, n: number) {
   const end = from - n;
@@ -180,6 +191,8 @@ export function reshape(m: Model, sheet: MSheet, rows: boolean, from: number, n:
   const columns = <V>(map: Map<number, V>) =>
     new Map([...map].flatMap(([c, v]) => ((to) => (to == null ? [] : [[to, v] as const]))(line(c))));
   if (!rows) [sheet.widths, sheet.formats] = [columns(sheet.widths), columns(sheet.formats)];
+  const held = sheet.freeze[rows ? 0 : 1];
+  if (from < held) sheet.freeze[rows ? 0 : 1] = n > 0 ? held + n : held - (Math.min(held, end) - from);
   for (const s of m)
     for (const cell of s.cells.values()) {
       const x = cell.f?.ref;
@@ -201,6 +214,27 @@ export function reshape(m: Model, sheet: MSheet, rows: boolean, from: number, n:
       if (rows) [x.r, x.r2] = [lo2, x.block ? hi2 : x.r2];
       else [x.c, x.c2] = [lo2, x.block ? hi2 : x.c2];
     }
+}
+/**
+ * The rows from `from` on in another order: `order` has their numbers (from 1) as they come then. Each row's cells
+ * move whole, with their looks. A formula's reference moves with it as a copy's does: one not held by $ names the
+ * cell as far from the formula as before, and is lost if that is off the sheet. No other formula follows the rows.
+ */
+export function sortRows(sheet: MSheet, from: number, order: number[]) {
+  const rows = order.map((n) => [...sheet.cells].filter(([k]) => +k.split(",")[0] == n - 1));
+  for (const row of rows) for (const [k] of row) sheet.cells.delete(k);
+  rows.forEach((row, i) => {
+    for (const [k, cell] of row) {
+      const [r, c] = k.split(",").map(Number),
+        d = from + i - r,
+        x = cell.f?.ref;
+      if (x && !x.abs) {
+        if (x.r + d < 0) cell.f!.ref = null;
+        else [x.r, x.r2] = [x.r + d, x.r2 + d];
+      }
+      sheet.cells.set(at(from + i, c), cell);
+    }
+  });
 }
 /** A sheet goes: every reference that names it is lost. */
 export function dropSheet(m: Model, sheet: MSheet) {

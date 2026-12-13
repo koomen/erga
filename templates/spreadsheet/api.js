@@ -5,7 +5,8 @@
 // A sheet is one <table class="sheet" data-name="…"> of the page: one <tr> for each row, and each <td> holds what was
 // typed, a value or a formula ("=SUM(B2:B9)"). Results are never saved. A cell's style attribute is its look
 // (font-weight: bold), its data-format how its number shows ("$#,##0.00"). On the table, data-widths keeps the column
-// widths that are not the default ("A:132 D:160"), and data-formats the columns' formats ("B:$0.00; D:0%").
+// widths that are not the default ("A:132 D:160"), data-formats the columns' formats ("B:$0.00; D:0%"), and data-freeze
+// how many rows and columns stay in place ("1 0").
 //
 // A sheet keeps empty cells around its content (pad). An edit to a cell that is there changes that cell's text only,
 // and new rows and cells are empty ones. So two people who type at one time, each in a cell of their own, do not move
@@ -117,6 +118,9 @@ const formatsText = (f) =>
     .map(([c, p]) => `${colName(c)}:${p}`)
     .join("; ");
 
+/** How many rows and columns of a sheet stay in place: [rows, columns], as data-freeze="1 0" says it. */
+const freezeOf = (text) => ((m) => (m ? [Math.min(+m[1], 100), Math.min(+m[2], 26)] : [0, 0]))(/^\s*(\d+)\s+(\d+)\s*$/.exec(text ?? ""));
+const freezeText = (f) => (f[0] || f[1] ? f.join(" ") : null);
 function widthsOf(text) {
   const out = new Map();
   for (const m of (text ?? "").matchAll(/([A-Za-z]{1,2})\s*:\s*(\d+(?:\.\d+)?)/g)) out.set(colIndex(m[1]), Math.round(+m[2]));
@@ -276,6 +280,7 @@ function readSheet(open, inner, raw) {
     into: lastBody,
     widths: widthsOf(attrOf(open, "data-widths")),
     formats: formatsOf(attrOf(open, "data-formats")),
+    freeze: freezeOf(attrOf(open, "data-freeze")),
   };
 }
 
@@ -284,6 +289,7 @@ function tableHtml(s) {
   let open = setAttr(s.open, "data-name", s.name);
   open = setAttr(open, "data-widths", widthsText(s.widths) || null);
   open = setAttr(open, "data-formats", formatsText(s.formats) || null);
+  open = setAttr(open, "data-freeze", freezeText(s.freeze));
   const lines = [...(s.shaped ? [`<!--shaped ${s.shaped}-->`] : []), ...(s.shapes ?? []).map(shapeText), ...s.rows.map(rowHtml)];
   return lines.length ? `${open}\n${lines.join("\n")}\n</table>` : `${open}</table>`;
 }
@@ -376,6 +382,8 @@ function opsFor(s) {
   const formats = formatsText(s.formats);
   if (formats != formatsText(formatsOf(attrOf(s.open, "data-formats"))))
     ops.push({ op: "attr", el: s.sel, name: "data-formats", value: formats || null });
+  if (freezeText(s.freeze) != freezeText(freezeOf(attrOf(s.open, "data-freeze"))))
+    ops.push({ op: "attr", el: s.sel, name: "data-freeze", value: freezeText(s.freeze) });
   // (A new edit of rows or columns: its comment, before the first row that stays.)
   const shapes = (s.shapes ?? []).slice(s.shapesHad ?? 0),
     first = s.before.find((r) => alive.has(r));
@@ -414,19 +422,21 @@ function mapRefs(book, f, only) {
     for (const row of s.rows)
       for (const cell of row.cells) {
         if (cell.text[0] != "=" || cell.text.length < 2 || (only && !only(cell))) continue;
-        const next = cell.text.replace(scan(), (m, sheetText, area) => {
-          if (area == null) return m;
-          const quoted = sheetText?.[0] == "'";
-          const sheet = sheetText ? (quoted ? sheetText.slice(1, -2).replace(/''/g, "'") : sheetText.slice(0, -1)) : null;
-          const [a, b] = area.split(":");
-          const out = f({ sheet, a: partOf(a), b: b == null ? null : partOf(b) }, s);
-          if (out === undefined) return m;
-          if (out === null) return "#REF!";
-          return (out.sheet == null ? "" : sheetRef(out.sheet)) + partText(out.a) + (out.b ? ":" + partText(out.b) : "");
-        });
-        if (write(cell, next)) row.touched = true;
+        if (write(cell, mapText(cell.text, f, s))) row.touched = true;
       }
 }
+/** One formula's text with each reference rewritten, as mapRefs says. */
+const mapText = (text, f, s) =>
+  text.replace(scan(), (m, sheetText, area) => {
+    if (area == null) return m;
+    const quoted = sheetText?.[0] == "'";
+    const sheet = sheetText ? (quoted ? sheetText.slice(1, -2).replace(/''/g, "'") : sheetText.slice(0, -1)) : null;
+    const [a, b] = area.split(":");
+    const out = f({ sheet, a: partOf(a), b: b == null ? null : partOf(b) }, s);
+    if (out === undefined) return m;
+    if (out === null) return "#REF!";
+    return (out.sheet == null ? "" : sheetRef(out.sheet)) + partText(out.a) + (out.b ? ":" + partText(out.b) : "");
+  });
 
 /**
  * A reference after rows or columns (k: "r" or "c") of its sheet came or went: n lines came before line `at` (n > 0),
@@ -456,6 +466,9 @@ function shiftRefs(book, sheet, k, at, n, only) {
 /** An edit of the rows or columns of a sheet: the formulas follow, and the sheet's table keeps it for a while (see the top). */
 function reshape(book, sheet, k, at, n) {
   (sheet.shapes ??= []).push({ v: ++version, k, at, n });
+  // (Lines that come or go among the frozen ones: as many more or fewer stay in place.)
+  const i = k == "r" ? 0 : 1;
+  if (at < sheet.freeze[i]) sheet.freeze[i] = n > 0 ? sheet.freeze[i] + n : Math.max(at, sheet.freeze[i] + n);
   shiftRefs(book, sheet, k, at, n);
 }
 /**
@@ -652,6 +665,55 @@ const EDITS = {
         }
     }
   },
+  set_freeze(book, input) {
+    const s = pick(book, input.sheet);
+    [input.rows, input.columns].forEach((v, i) => {
+      if (v == null) return;
+      const max = i ? 26 : 100;
+      s.freeze[i] = Number.isInteger(v) && v >= 0 && v <= max ? v : refuse(`${i ? "columns" : "rows"} is a whole number from 0 to ${max}.`);
+    });
+  },
+  sort_rows(book, input) {
+    const s = pick(book, input.sheet),
+      order = input.order;
+    const at =
+      Number.isInteger(input.row) && input.row >= 1 && input.row <= MAX_ROWS
+        ? input.row - 1
+        : refuse("row is the first row's number, from 1.");
+    const n = Array.isArray(order) ? order.length : 0;
+    if (!n || n > 20000 || at + n > MAX_ROWS || [...order].sort((a, b) => a - b).some((v, i) => v !== at + 1 + i))
+      refuse(
+        `order has the numbers of the rows from ${at + 1} on, each one time, in their new order, as [${at + 3}, ${at + 1}, ${at + 2}].`
+      );
+    // Each row's cells go to their new row whole: text, look and format. A formula's references move with it, as a
+    // copy's do (not those held by $).
+    const was = Array.from({ length: n }, (_, i) => (s.rows[at + i]?.cells ?? []).map((c) => ({ ...c })));
+    const wide = Math.max(...was.map((cells) => cells.length));
+    order.forEach((from, i) => {
+      const d = at + i - (from - 1);
+      if (!d) return;
+      for (let c = 0; c < wide; c++) {
+        const src = was[from - 1 - at][c] ?? emptyCell();
+        if (!s.rows[at + i]?.cells[c] && isEmpty(src)) continue;
+        const cell = cellAt(s, at + i, c);
+        const move = (q) => (q && q.r != null && !q.ar ? { ...q, r: q.r + d } : q);
+        const text =
+          src.text[0] != "="
+            ? src.text
+            : mapText(
+                src.text,
+                (p) => {
+                  const out = { sheet: p.sheet, a: move(p.a), b: move(p.b) };
+                  return [out.a, out.b].some((q) => q && q.r != null && (q.r < 0 || q.r >= MAX_ROWS)) ? null : out;
+                },
+                s
+              );
+        write(cell, text);
+        cell.tag = src.tag;
+        cell.attrs = src.attrs;
+      }
+    });
+  },
   add_sheet(book, input) {
     const last = pick(book, book.length);
     let name = input.name;
@@ -669,6 +731,7 @@ const EDITS = {
       before: [],
       widths: new Map(),
       formats: new Map(),
+      freeze: [0, 0],
       sel: null,
       into: "",
       added: next ?? last,
@@ -830,6 +893,36 @@ export default {
           format: { type: ["string", "null"], description: FORMAT_NOTE },
           formats: { type: "object", description: 'Or a format for each range: { "B:B": "$#,##0.00", "D2:D9": "0%", "A1": null }.' },
         },
+      },
+    },
+    {
+      name: "set_freeze",
+      description: "Keeps a sheet's first rows and columns in place while the rest scrolls.",
+      input: {
+        type: "object",
+        properties: {
+          sheet: SHEET_ARG,
+          rows: { type: "integer", minimum: 0, description: "How many rows from the top, 0 for none. Default: as it is." },
+          columns: { type: "integer", minimum: 0, description: "How many columns from the left, 0 for none. Default: as it is." },
+        },
+      },
+    },
+    {
+      name: "sort_rows",
+      description: "Puts rows in another order. Each row moves whole, with its looks; its formulas' references move as a copy's do.",
+      input: {
+        type: "object",
+        properties: {
+          sheet: SHEET_ARG,
+          row: { type: "integer", minimum: 1, description: "The first of the rows, from 1." },
+          order: {
+            type: "array",
+            items: { type: "integer" },
+            description:
+              'The rows\' numbers in their new order: [4, 2, 3] puts row 4 where row 2 was. Read the values first: sheet.values("A2:D9") in the open page.',
+          },
+        },
+        required: ["row", "order"],
       },
     },
     {

@@ -40,6 +40,8 @@ import { installGrid } from "./sheet/grid.js";
 import { installEdit } from "./sheet/edit.js";
 import { installInput } from "./sheet/input.js";
 import { installLooks } from "./sheet/looks.js";
+import { installFind } from "./sheet/find.js";
+import { installTable } from "./sheet/table.js";
 import { installMerge } from "./sheet/merge.js";
 import { installParts, SKELETON, UNSAVED } from "./sheet/parts.js";
 import { again, back, cellInput, record } from "./sheet/undo.js";
@@ -146,6 +148,9 @@ function readSheet(table, i, tables) {
     nc,
     widths,
     formats,
+    freeze: ((m) => (m ? [Math.min(+m[1], 100), Math.min(+m[2], 26)] : [0, 0]))(
+      /^\s*(\d+)\s+(\d+)\s*$/.exec(table.getAttribute("data-freeze") ?? "")
+    ),
     marked,
     torn,
     stray,
@@ -271,7 +276,18 @@ export function sheets(options = {}) {
       editing = app.edit && app.book.sheets[app.edit.si]?.name;
     const list = tables().map(readSheet);
     if (!list.length)
-      list.push({ name: "Sheet1", cells: new Map(), nr: 0, nc: 0, widths: new Map(), formats: new Map(), torn: [], shapes: 0, ver: 0 });
+      list.push({
+        name: "Sheet1",
+        cells: new Map(),
+        nr: 0,
+        nc: 0,
+        widths: new Map(),
+        formats: new Map(),
+        freeze: [0, 0],
+        torn: [],
+        shapes: 0,
+        ver: 0,
+      });
     app.book = { sheets: list };
     const find = (name) => list.findIndex((s) => s.name.toLowerCase() == name?.toLowerCase());
     // The sheet to show: the one an edit asked for (a new sheet, an undo's sheet), else the same one as before.
@@ -413,7 +429,7 @@ export function sheets(options = {}) {
 
   /** A new step for undo: the newest of the list, and no step is left to make again. */
   function keep(u, o) {
-    undos.push({ ...u, sel: { ...app.sel }, sheet: app.sheet().name, goto: o.goto });
+    undos.push({ ...u, sel: { ...app.sel }, sheet: app.sheet().name, goto: o.goto, holds: o.holds });
     if (undos.length > 200) undos.shift();
     redos.length = 0;
     if (o.goto) app.goto = { name: o.goto };
@@ -431,13 +447,14 @@ export function sheets(options = {}) {
   /** The last edit is on the page. */
   function landed() {
     merge.landed();
-    if (!due) return;
-    // This person's edit of rows or columns is there. With another person's of the same moment the lines are not
-    // where this step has them: the steps of that sheet can not be taken back.
-    const s = sheetOf(due.name);
-    if (s && due.ver != null && s.ver != due.ver) drop(due.name);
-    s ? mine.set(due.name.toLowerCase(), s.ver) : mine.delete(due.name.toLowerCase());
-    due = null;
+    if (due) {
+      // This person's edit of rows or columns is there. With another person's of the same moment the lines are not
+      // where this step has them: the steps of that sheet can not be taken back.
+      const s = sheetOf(due.name);
+      if (s && due.ver != null && s.ver != due.ver) drop(due.name);
+      s ? mine.set(due.name.toLowerCase(), s.ver) : mine.delete(due.name.toLowerCase());
+      due = null;
+    }
     while (!pending && !due && waiting.length) waiting.shift()();
   }
   /**
@@ -499,11 +516,17 @@ export function sheets(options = {}) {
   const step = (from, to, way) => {
     if (app.edit) return;
     if (!app.canEdit()) return;
-    // (A step of rows or columns on its way: the next step waits for the page, which the grid reads then.)
-    if (due) return void waiting.push(() => step(from, to, way));
+    // (A step of rows or columns on its way: the next step waits for the page, which the grid reads then. So does a
+    // sort's step while any edit is on its way: it looks at the rows as the page has them.)
+    if (due || (from.at(-1)?.holds && pending)) return void waiting.push(() => step(from, to, way));
     const u = from.at(-1);
     if (!u) return app.toast(way == "inverse" ? "Nothing to undo." : "Nothing to redo.");
     let edit = u[way];
+    // (A sort names its rows by their place: sheet/undo.js, sortStep.)
+    if (u.holds && !u.holds(app.book, way)) {
+      from.pop();
+      return app.toast(`These rows changed since: this step can not be ${way == "inverse" ? "taken back" : "made again"}.`);
+    }
     if (u.rec) {
       drifted(u.rec);
       const plan = u.dead
@@ -542,7 +565,7 @@ export function sheets(options = {}) {
       }
       for (const row of values) for (let c = 0; c < row.length; c++) row[c] ??= "";
       const columns = (map) => Object.fromEntries([...map].map(([c, v]) => [colName(c), v]));
-      return { name: s.name, values, widths: columns(s.widths), formats: columns(s.formats) };
+      return { name: s.name, values, widths: columns(s.widths), formats: columns(s.formats), freeze: s.freeze.join(" ") };
     }),
   });
 
@@ -604,7 +627,7 @@ export function sheets(options = {}) {
       const b = app.box(),
         one = b.r1 == b.r2 && b.c1 == b.c2;
       const cell = a1(b.r1, b.c1) + (one ? "" : ":" + a1(Math.min(b.r2, MAX_ROWS - 1), b.c2));
-      const hash = "#" + (app.si ? encodeURIComponent(app.sheet().name) + "!" : "") + cell;
+      const hash = "#" + (app.si ? encodeURIComponent(app.sheet().name) + "!" : "") + cell + app.filterText();
       if (hash == location.hash || (hash == "#A1" && !location.hash)) return;
       try {
         history.replaceState(history.state, "", hash);
@@ -620,7 +643,8 @@ export function sheets(options = {}) {
     return si < 0 ? null : { si, ...boxOf(p) };
   };
   function readHash() {
-    let text = location.hash.slice(1);
+    // (After the selection, the view's filter: sheet/table.js.)
+    let [text, ...filter] = location.hash.slice(1).split(";");
     try {
       text = decodeURIComponent(text);
     } catch {}
@@ -628,13 +652,16 @@ export function sheets(options = {}) {
     if (!at) return false;
     app.si = at.si;
     app.sel = { r: at.r1, c: at.c1, r2: at.r2, c2: at.c2 };
+    app.readFilter(filter);
     return true;
   }
   let liveDue = 0;
   /** Selects cells: (r, c) is the active cell, (r2, c2) the other corner. */
   app.select = (r, c, r2 = r, c2 = c, o = {}) => {
     const fit = (v, max) => Math.max(0, Math.min(max - 1, v));
-    app.sel = { r: fit(r, MAX_ROWS), c: fit(c, MAX_COLS), r2: fit(r2, MAX_ROWS), c2: fit(c2, MAX_COLS) };
+    // (A row that the filter hides is no place for the selection's ends: the next row that shows is, on the way there.)
+    const row = (v, was) => app.shownRow(fit(v, MAX_ROWS), v < was ? -1 : 1);
+    app.sel = { r: row(r, app.sel.r), c: fit(c, MAX_COLS), r2: row(r2, app.sel.r2), c2: fit(c2, MAX_COLS) };
     if (o.reveal !== false) {
       const far = o.reveal == "corner";
       app.reveal(far ? app.sel.r2 : app.sel.r, far ? app.sel.c2 : app.sel.c);
@@ -664,10 +691,14 @@ export function sheets(options = {}) {
   installEdit(app);
   installInput(app);
   installLooks(app);
+  installTable(app);
+  installFind(app);
   /** Draws all that shows the state: the grid, the formula bar, the tabs. */
   app.draw = () => {
     app.render();
     app.drawParts();
+    app.drawTable();
+    app.drawFind();
     app.drawMirrors();
   };
 
@@ -702,11 +733,13 @@ export function sheets(options = {}) {
     childList: true,
     characterData: true,
     attributes: true,
-    attributeFilter: ["style", "data-name", "data-widths", "data-format", "data-formats", "class"],
+    attributeFilter: ["style", "data-name", "data-widths", "data-format", "data-formats", "data-freeze", "class"],
   });
   addEventListener("erga-editing", () => app.draw());
   // Erga's zoom keys and pinch zoom the grid, not the page's picture: the bars stay in the window.
   window.ergaZoom = (k) => app.zoomBy(k);
+  // Erga's find key opens the sheet's own find: it looks in every cell, where Erga's looks in the cells in view.
+  window.ergaFind = () => app.openFind(false);
   addEventListener("erga-edited", reloadSoon);
   addEventListener("hashchange", () => readHash() && (app.reveal(app.sel.r, app.sel.c), app.draw()));
   let frame = 0;

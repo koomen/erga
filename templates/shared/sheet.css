@@ -367,6 +367,53 @@ table.sheet th {
   background: var(--sg-head-all);
   color: var(--sg-on-accent);
 }
+/* The frozen rows, the frozen columns and their corner: each layer stays in place as the pane scrolls (sheet/grid.js). */
+.sg-fz {
+  position: sticky;
+  z-index: 1;
+  width: 0;
+  height: 0;
+}
+.sg-fz-r {
+  top: var(--sg-hh);
+  width: auto;
+}
+.sg-fz-c {
+  left: var(--sg-hw);
+}
+.sg-fz-x {
+  top: var(--sg-hh);
+  left: var(--sg-hw);
+  z-index: 2;
+}
+.sg-fz-bg {
+  position: absolute;
+  background: var(--sg-bg);
+}
+.sg-fz-r .sg-fz-bg,
+.sg-fz-x .sg-fz-bg {
+  border-bottom: 1px solid var(--sg-faint);
+}
+.sg-fz-c .sg-fz-bg,
+.sg-fz-x .sg-fz-bg {
+  border-right: 1px solid var(--sg-faint);
+}
+.sg-fz-rh {
+  position: sticky;
+  top: var(--sg-hh);
+  z-index: 1;
+  height: 0;
+}
+.sg-fz-rh .sg-rh:not(.sg-on, .sg-all),
+.sg-corner .sg-ch:not(.sg-on, .sg-all) {
+  background: var(--sg-head);
+}
+.sg-corner .sg-ch {
+  border-bottom: 1px solid var(--sg-line);
+}
+.sg-lift {
+  z-index: 2;
+}
 .sg-lines,
 .sg-cells,
 .sg-over {
@@ -669,6 +716,174 @@ table.sheet th {
   height: 1px;
   margin: 4px 6px;
   background: var(--erga-line);
+}
+/* The panel: a column's filter, or find and replace (sheet/table.js, sheet/find.js). */
+.sg-panel {
+  position: absolute;
+  z-index: 45;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 248px;
+  max-height: min(420px, calc(100% - 12px));
+  padding: 8px;
+  font-size: 13px;
+  /* (Its lists are over the cells' text: its ground is whole.) */
+  background: var(--sg-bg);
+}
+.sg-panel[hidden] {
+  display: none;
+}
+.sg-panel[data-kind="find"] {
+  right: 14px;
+  width: 340px;
+}
+.sg-p-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.sg-p-end {
+  justify-content: space-between;
+}
+.sg-panel input:not([type="checkbox"]) {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--sg-line);
+  border-radius: 6px;
+  background: var(--sg-bg);
+  color: var(--sg-ink);
+  font: inherit;
+}
+.sg-panel > input:not([type="checkbox"]) {
+  flex: none;
+}
+.sg-panel input:focus-visible {
+  outline: 2px solid var(--sg-accent);
+  outline-offset: -1px;
+}
+.sg-panel .erga-btn {
+  height: 28px;
+  padding: 0 8px;
+}
+.sg-p-list {
+  flex: 1 1 auto;
+  min-height: 48px;
+  overflow: auto;
+  border: 1px solid var(--sg-line);
+  border-radius: 6px;
+  padding: 4px 0;
+}
+.sg-p-list label,
+.sg-p-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 26px;
+  padding: 0 8px;
+}
+.sg-p-list label[hidden] {
+  display: none;
+}
+.sg-p-list span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sg-p-list i,
+.sg-p-note,
+.sg-q-count {
+  color: var(--sg-soft);
+}
+.sg-q-count {
+  flex: none;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+/* (On a phone the panel is a sheet at the window's foot.) */
+.sg[data-view="phone"] .sg-panel {
+  left: 0;
+  right: 0;
+  bottom: 0;
+  width: auto;
+  /* (A low window, a phone on its side, gives it all its height: its last row is the way out.) */
+  max-height: min(100% - 8px, max(62%, 300px));
+  padding: 12px 12px calc(12px + env(safe-area-inset-bottom, 0px));
+  border-radius: 16px 16px 0 0;
+  font-size: 15px;
+}
+.sg[data-view="phone"] .sg-panel .erga-btn,
+.sg[data-view="phone"] .sg-panel input:not([type="checkbox"]) {
+  height: 40px;
+}
+.sg[data-view="phone"] .sg-p-list label,
+.sg[data-view="phone"] .sg-p-check {
+  min-height: 40px;
+}
+/* (Erga's own button is at the window's lower left corner: the panel's last row starts beside it.) */
+.sg-erga[data-view="phone"] .sg-panel > :last-child {
+  padding-left: 54px;
+}
+/* The arrow of a header's cell: the column's sort and filter. It shows under the pointer, on a touch screen always,
+   and while its column has a filter. */
+.sg-arrow {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 20px;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: inherit;
+  color: var(--sg-soft);
+  cursor: pointer;
+  display: none;
+}
+.sg-arrow::before {
+  content: "";
+  position: absolute;
+  left: 6px;
+  top: calc(50% - 2px);
+  border: 4px solid transparent;
+  border-top-color: currentColor;
+  border-bottom: 0;
+}
+.sg-head:hover .sg-arrow,
+.sg-arrow.sg-on,
+.sg[data-view="phone"] .sg-arrow {
+  display: block;
+}
+.sg-arrow.sg-on {
+  color: var(--sg-accent);
+}
+.sg[data-view="phone"] .sg-arrow {
+  width: 30px;
+}
+.sg[data-view="phone"] .sg-arrow::before {
+  left: 11px;
+}
+/* (A row's head beside rows that the filter hides.) */
+.sg-rh.sg-cut {
+  color: var(--sg-accent);
+  font-weight: 700;
+}
+.sg-fnote {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding-left: 8px;
+  color: var(--sg-soft);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.sg-fnote[hidden] {
+  display: none;
+}
+.sg-fnote .erga-btn {
+  color: var(--sg-accent);
 }
 .sg-toast {
   position: absolute;

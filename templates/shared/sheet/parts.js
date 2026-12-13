@@ -33,7 +33,10 @@ export const SKELETON = `<div class="sg">
   <div class="sg-scroll" tabindex="-1" role="application" aria-roledescription="spreadsheet" aria-label="Sheet">
     <div class="sg-pane">
       <div class="sg-colhead"><div class="sg-corner"></div></div>
-      <div class="sg-rowhead"></div>
+      <div class="sg-fz sg-fz-r"></div>
+      <div class="sg-fz sg-fz-c"></div>
+      <div class="sg-fz sg-fz-x"></div>
+      <div class="sg-rowhead"><div class="sg-fz-rh"></div></div>
       <div class="sg-lines"></div>
       <div class="sg-cells"></div>
       <div class="sg-over">
@@ -53,9 +56,11 @@ export const SKELETON = `<div class="sg">
   <div class="sg-foot">
     <div class="sg-tabs" role="tablist" aria-label="Sheets"></div>
     ${button({ icon: icons.plus, name: "Add a sheet", cls: "sg-add" }).html}
+    <div class="sg-fnote" hidden><span></span>${button({ label: "Clear", name: "Clear the filter" }).html}</div>
     <div class="sg-status"></div>
   </div>
   <div class="sg-menu erga-menu erga-pop" role="menu" hidden></div>
+  <div class="sg-panel erga-pop" role="dialog" aria-label="Filter, or find and replace" hidden></div>
   <div class="sg-toast" role="status" aria-live="polite" hidden></div>
   <div class="sg-live" aria-live="polite"></div>
 </div>
@@ -360,8 +365,10 @@ export function installParts(app) {
       filled = 0;
     // The numbers' unit: money of one kind, percentages or times keep it in the sum; dates, or two kinds, have no sum.
     const looks = new Map();
+    // (Not the rows that a filter hides.)
+    const hid = app.hidden();
     for (let i = b.r1; i <= r2; i++)
-      for (let j = b.c1; j <= c2; j++) {
+      for (let j = b.c1; !hid?.set.has(i) && j <= c2; j++) {
         const v = app.calc.value(app.si, i, j);
         if (v == null || v === "") continue;
         filled++;
@@ -400,10 +407,15 @@ export function installParts(app) {
         (c) => app.calc.show(si, 0, c),
         (c, r) => app.calc.kind(si, r, c)
       );
-      const thead = headRow ? table.createTHead() : null;
+      // The frozen rows (or a first row of names) are the table's head: paper has them on each page. The rows that
+      // the view's filter hides are not on paper.
+      const head = Math.max(s.freeze[0], headRow ? 1 : 0),
+        hid = si == app.si ? app.hidden() : null;
+      const thead = head ? table.createTHead() : null;
       const tbody = table.createTBody();
       for (let r = 0; r < rows; r++) {
-        const inHead = headRow && r == 0;
+        if (hid?.set.has(r)) continue;
+        const inHead = r < head;
         const tr = (inHead ? thead : tbody).insertRow();
         for (let c = 0; c < ext.nc; c++) {
           const td = document.createElement(inHead ? "th" : "td"),
