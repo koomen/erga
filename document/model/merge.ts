@@ -501,7 +501,7 @@ export function describeUnapplied(items: readonly { path: string; line: number; 
  * start with the first one's text ("\n<p>two</p>" out, "two" in further on), and a word put in after "two" by the
  * other side then lands after the paragraph before (step 67). Cut, it is "</p>\n<p>" out, and the word stays.
  */
-function tight(base: string, ours: ChangeSet, theirs: ChangeSet, only = (_from: number, _to: number, _put: string) => true): ChangeSet {
+function tight(base: string, ours: ChangeSet, theirs: ChangeSet, only = (_from: number, _to: number, _cut: Hunk) => true): ChangeSet {
   /** Where `theirs` puts tags in (a paragraph of its own), and what it takes out: a cut around the one would put it
    * inside the join, and a cut across the other would leave half a paragraph. */
   const blocks: number[] = [];
@@ -540,9 +540,7 @@ function tight(base: string, ours: ChangeSet, theirs: ChangeSet, only = (_from: 
     const bare = (t: string) => !t.replace(/<[^<>]*>/g, "").trim();
     const across = (at: number) => outs.some(([f, t]) => f < at && t > at);
     const around = blocks.some((at) => at > cut.from && at < cut.to) || across(cut.from) || across(cut.to);
-    return (a || z) && !around && bare(base.slice(cut.from, cut.to)) && bare(cut.insert) && only(from, to, cut.insert.trim())
-      ? [cut]
-      : group;
+    return (a || z) && !around && bare(base.slice(cut.from, cut.to)) && bare(cut.insert) && only(from, to, cut) ? [cut] : group;
   });
   return ChangeSet.of(hunks, base.length);
 }
@@ -569,13 +567,25 @@ export function rebaseWithDrops(base: string, current: string, incoming: string)
   // touches the tags around the next paragraph, which the join keeps.)
   const wordRanges: [number, number][] = [];
   words.iterChangedRanges((from, to) => wordRanges.push([from, to]));
+  /**
+   * Whether `ours` breaks an unsound change of theirs at from..to, as a paragraph cut in two with "</p>\n<p>": it
+   * overlaps it, or touches the tags of the element around it, which the change needs whole.
+   */
+  const breaks = (from: number, to: number) =>
+    ourRanges.some(([cf, ct]) => (from < to ? cf < to && ct > from : cf < from && from < ct)) ||
+    enclosingTagTouched(base, tags, from, to, wordRanges);
   /** Where `ours` put words in, and whether an element that `theirs` takes out keeps its tags for them. */
   const ourWords: number[] = [];
   ours.iterChanges((from, _to, _fb, _tb, text) => void (WORD.test(text.toString()) && ourWords.push(from)));
   const els = ourWords.map((at) => innermost(base, tags, at, at));
   // (A join of theirs where `ours` put words, in it or at its end, is cut to its tags too: the words stay with their
-  // block's text, in the join, and not in a block of their own or before the text of the block before.)
-  const theirs = tight(base, theirWords, words, (from, to, put) => !put && ourWords.some((at) => at >= from && at <= to));
+  // block's text, in the join, and not in a block of their own or before the text of the block before. And each block
+  // that they cut in two: by words, a cut before the last word takes that word out and puts it in after the block, and
+  // a word of ours after the cut would stay in the first half. Not where `ours` breaks the cut, and it would stay out
+  // as tags alone: there it is as the word diff has it, and goes in.)
+  const theirs = tight(base, theirWords, words, (from, to, cut) =>
+    cut.insert.trim() ? !breaks(cut.from, cut.to) : ourWords.some((at) => at >= from && at <= to)
+  );
   /** The merge without some of their changes (`out`, by number). */
   const merge = (out: ReadonlySet<number>): { changes: ChangeSet; dropped: DroppedChange[] } => {
     if (!tags.length && !out.size) return { changes: apart(current, incoming, theirs, words), dropped: [] };
@@ -620,18 +630,17 @@ export function rebaseWithDrops(base: string, current: string, incoming: string)
         if (broken) return drop();
       } else if (unsound) {
         // An unsound hunk (e.g. splitting a paragraph with "</p>\n<p>") relies on its enclosing element staying intact.
-        const broken =
-          ourRanges.some(([cf, ct]) => (from < to ? cf < to && ct > from : cf < from && from < ct)) ||
-          enclosingTagTouched(base, tags, from, to, wordRanges);
-        if (broken) return drop();
+        if (breaks(from, to)) return drop();
       }
       // An element that `theirs` takes out whole, in which `ours` put words: its tags stay, with those words (step 68).
       let at = from;
       for (const el of els) {
         if (!el || el.open.from < at || el.close.to > to) continue;
-        // (Its line break stays with it: the one after it, or else the one before it, if `theirs` takes that out.)
-        const after = base[el.close.to] == "\n" && el.close.to < to,
-          start = el.open.from - (!after && base[el.open.from - 1] == "\n" && el.open.from > at ? 1 : 0),
+        // (Its line break stays with it: the one before it, where `theirs` takes lines out from a line break on, so
+        // that it is on a line of its own after the line before; else the one after it, or the one before it.)
+        const before = base[el.open.from - 1] == "\n" && el.open.from > at,
+          after = !(before && base[from] == "\n") && base[el.close.to] == "\n" && el.close.to < to,
+          start = el.open.from - (!after && before ? 1 : 0),
           end = el.close.to + (after ? 1 : 0);
         kept.push({ from: at, to: start, insert: at == from ? insert : "" }, { from: el.open.to, to: el.close.from, insert: "" });
         at = end;
@@ -641,15 +650,17 @@ export function rebaseWithDrops(base: string, current: string, incoming: string)
     });
     if (!dropped.length && !gone.size && !split) return { changes: apart(current, incoming, theirs, ours), dropped };
     for (const { el, words } of gone.values()) {
-      // Where `ours` took it out, with the line break that `ours` took with it: after the element's line or before it.
+      // Where `ours` took it out, with the line break that `ours` took with it: before it, where `ours` took lines out
+      // from a line break on; else after the element's line, or before it.
       const [cf, ct] = ourRanges.find(([cf, ct]) => cf <= el.open.from && ct >= el.close.to)!;
       // (Where `ours` joined the paragraphs around it too, the words go in the join, as words of that paragraph.)
       const joined = !sound(base.slice(cf, el.open.from) + base.slice(el.close.to, ct));
       const line = joined
         ? words.join(" ")
         : base.slice(el.open.from, el.open.to) + words.join(" ") + base.slice(el.close.from, el.close.to);
-      const after = !joined && base[el.close.to] == "\n" && ct > el.close.to,
-        before = !joined && !after && base[el.open.from - 1] == "\n" && cf < el.open.from;
+      const lead = base[el.open.from - 1] == "\n" && cf < el.open.from;
+      const after = !joined && !(lead && base[cf] == "\n") && base[el.close.to] == "\n" && ct > el.close.to,
+        before = !joined && !after && lead;
       const at = el.close.to + (after ? 1 : 0);
       // (First of what goes in at that place: the element was before the other side's text there.)
       kept.unshift({ from: at, to: at, insert: after ? `${line}\n` : before ? `\n${line}` : line });
@@ -852,8 +863,26 @@ export function rebaseOnce(base: string, current: string, incoming: string): Cha
   if (incoming == base || current == incoming) return ChangeSet.empty(current.length);
   // Which edits both made is a question of words: by lines, two paragraphs put in at one place, a word apart, would be
   // one edit (agreedSlice keeps a text that the other extends).
-  const ours = changesBetween(base, current, false),
-    theirs = changesBetween(base, incoming, false);
+  const ourWords = changesBetween(base, current, false),
+    theirWords = changesBetween(base, incoming, false);
+  // (A block that one side cut in two, where the other put words, is cut to its tags, as in rebaseWithDrops: by words,
+  // a cut before a block's last word takes that word out and puts it in after the block, and with a word of the
+  // other's there the two would read as a text that both changed, and the word would be there two times. Not a cut
+  // that the other made too, which has a change of the other's as its own: it stays as the other's has it.)
+  const meets = (side: ChangeSet, own: ChangeSet) => {
+    const mine = new Set<string>(),
+      words: number[] = [],
+      both: number[] = [];
+    own.iterChanges((from, to, _fb, _tb, text) => void mine.add(`${from} ${to} ${text}`));
+    side.iterChanges((from, to, _fb, _tb, text) => {
+      if (WORD.test(text.toString())) words.push(from);
+      if (mine.has(`${from} ${to} ${text}`)) both.push(from);
+    });
+    const has = (at: number[], from: number, to: number) => at.some((p) => p >= from && p <= to);
+    return (from: number, to: number, cut: Hunk) => !!cut.insert.trim() && has(words, from, to) && !has(both, from, to);
+  };
+  const ours = tight(base, ourWords, theirWords, meets(theirWords, ourWords)),
+    theirs = tight(base, theirWords, ourWords, meets(ourWords, theirWords));
   const spans: { from: number; to: number; side: 1 | 2 }[] = [];
   ours.iterChangedRanges((from, to) => spans.push({ from, to, side: 1 }));
   theirs.iterChangedRanges((from, to) => spans.push({ from, to, side: 2 }));

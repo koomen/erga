@@ -888,6 +888,44 @@ const TEXTS: Record<string, { base: string; room: string; back: string; want?: s
     want: "<p>z</p>\n<p>NEW</p>",
     html: true,
   },
+  // (A paragraph cut in two before its last word is, by words, that word out and a paragraph with it in. Where the
+  // other side typed there, the cut is taken as the tags alone, and the two are not one text that both changed; but
+  // not a cut that both made, and not where the other took a word out.)
+  "she-cut-a-paragraph-in-two-while-the-agent-put-in-a-copy-of-it": {
+    base: "<p>z</p>\n<p>in one</p>\n<p>end</p>\n",
+    room: "<p>z</p>\n<p>in</p>\n<p>one</p>\n<p>end</p>\n",
+    back: "<p>z</p>\n<p>in one</p>\n<p>in one</p>\n<p>end</p>\n",
+    want: "<p>z</p>\n<p>in one</p>\n<p>in</p>\n<p>one</p>\n<p>end</p>\n",
+  },
+  "both-cut-a-paragraph-in-two-at-one-place-and-each-typed-a-word-in-the-first-half": {
+    base: "<p>one two three</p>\n",
+    room: "<p>R0 one two</p>\n<p>three</p>\n",
+    back: "<p>one two NEW</p>\n<p>three</p>\n",
+    want: "<p>R0 one two NEW</p>\n<p>three</p>\n",
+  },
+  "she-cut-a-paragraph-in-two-while-the-agent-took-out-the-word-after-the-cut": {
+    base: "<p>in a one two</p>\n",
+    room: "<p>in a</p>\n<p>one two</p>\n",
+    back: "<p>in a two</p>\n",
+    want: "<p>in a</p>\n<p>two</p>\n",
+  },
+  // (Lines taken out from a line break on: the kept item is on a line of its own, after that line break. It was on
+  // the line of the item before, with an empty line after it. The space before her word is the one she typed with it,
+  // as in the section's last paragraph above.)
+  "she-took-out-the-last-two-items-of-a-list-while-the-agent-put-a-word-in-the-first-of-them": {
+    base: "<ul>\n<li>one</li>\n<li>two</li>\n<li>three</li>\n</ul>\n",
+    room: "<ul>\n<li>one</li>\n</ul>\n",
+    back: "<ul>\n<li>one</li>\n<li>two NEW</li>\n<li>three</li>\n</ul>\n",
+    want: "<ul>\n<li>one</li>\n<li>NEW</li>\n</ul>\n",
+    html: true,
+  },
+  "the-agent-took-out-the-last-two-items-of-a-list-in-the-first-of-which-she-put-a-word": {
+    base: "<ul>\n<li>one</li>\n<li>two</li>\n<li>three</li>\n</ul>\n",
+    room: "<ul>\n<li>one</li>\n<li>two R0</li>\n<li>three</li>\n</ul>\n",
+    back: "<ul>\n<li>one</li>\n</ul>\n",
+    want: "<ul>\n<li>one</li>\n<li> R0</li>\n</ul>\n",
+    html: true,
+  },
 };
 
 /**
@@ -896,7 +934,7 @@ const TEXTS: Record<string, { base: string; room: string; back: string; want?: s
  * gets wrong today. One that it gets right goes out of the list; one that it gets wrong goes in only with the reason.
  */
 const WRONG = new Set(
-  "5o 6o 6w 6f 9w 11w 18o 18w 19o 19w 21f 30o 30w 33w 36o 36w 37o 37w 40w 49o 49w 52o 52w 54o 58o 58w 67o 67w 68o 68w 68f 74w 76o 76w 80o 80w 81w 86o 86w 87o 87w 89o 89w 92o 92w 92f 96w 98o 98w 101w 104o 104w 106w 110w 112w 115w 117w 123o 123w 125o 125w 127w 129o 129w 133o 133w 134o 139w 141o 145o 145w 146w 151o 151w 157w 158o 158w 161o 161w 162o 162w 166o 166w 170o 170w 173w 179o 180o 180w 183w 185o 185w 187w 187f 188o 188w 190o 190w 192o 192w 196o 199w 208o 208w 211o 211w 211f 212o 212w 223w 223f 225o 225w 226o 226w 227w 230o 230w 237o 237w 246w 250w 252o 252w 254o 254w 263w 264o 264w 264f 265w 269o 269w 275o 275w 276w 287o 287w 292w 293o 293w 296o 296w 298o 298w 302o 302w 302f 308o 313w 314o 314w 317o 322w 325o 325w 325f 327o 327w 335o 335w 336o 336w 341o 341w 346o 346w 351o 351w 351f 354w 360o 360w 362o 362w 365o 365w 370w 374w 378o 378w 382o 382w 383o 383w 386o 386w 386f 390o 390w 392w 394o 394w 397w 409o 409w 415o 415w 417o 417w 417f 423o 423w 424o 424w 425o 425w 426o 426w 431o 431w 432w 439o 439w 439f 445w 448w 450o 450w 453w 455o 455w 466o 466w 470w 475w 476o 476w 476f 478o 478w 478f 479o 479w 479f 480o 480w 485o 485w 486o 486w 496o 496w 496f 497w 500o 500w 506o 506w 507w 517w 524o 525w 529w 531w 537o 537w 538o 538w 540w 541o 541w 542w 554w 558o 561o 561w 561f 562o 563o 563w 565o 565w 565f 572o 572w 572f 577o 577w 578o 578w 579o 582o 582w 586w 586f 591o 591w 591f 602o 607w 608o 608w 620o 621o 621w 624w 626o 626w 631o 632w 639o 639w 647o 647w 648w 651w 653w 660o 660w 661o 664o 667o 670w 672o 672w 675w 679o 679w 681o 681w 682o 690o 690w 692w 699o 699w 712o 712w 712f 723o 723w 726o 726w 732o 733o 733w 739o 739w 743o 743w 745w 747o 747w 751o 751w 751f 756o 756w 757o 757w 757f 766o 768o 768w 769o 773o 773w 774w 777o 777w 777f 779o 779w 780o 780w 781o 781w 783o 783w 790o 790w 792w 794o 794w 796o 796w 800w 806o 807o 807w 808o 808w 808f 812w 818o 818w 820o 820w 820f 823w 825f 826w 827o 827w 834o 834w 834f 842w 845o 845w 845f 850w 852o 852w 852f 857w 858o 858w 858f 862o 862w 862f 863w 864w 866o 866w 868w 869o 869w 880o 882o 883w 884w 885o 885w 892w 894o 894w 898o 898w 903o 903w 904o 904w 907w 913w 915o 925o 925w 926o 926w 926f 931w 932w 954o 957w 960o 960w 974o 974w 974f 976o 976w 981o 981w 982o 982w 983o 985o 985w 986w 991w 995o 995w".split(
+  "5o 6o 6w 6f 9w 11w 18o 18w 19o 19w 30o 30w 33w 36o 36w 37o 37w 40w 49o 49w 52o 52w 54o 58o 58w 67o 67w 68o 68w 68f 74w 76o 76w 80o 80w 81w 86o 86w 87o 87w 89o 89w 92o 92w 92f 96w 98o 98w 101w 104o 104w 106w 110w 112w 115w 117w 123o 123w 125o 125w 127w 129o 129w 133o 133w 134o 139w 141o 145o 145w 146w 151o 151w 157w 158o 158w 161o 161w 166o 166w 170o 170w 173w 179o 180o 180w 183w 185o 185w 188o 188w 192o 192w 196o 199w 208o 208w 211o 211w 211f 212o 212w 223w 223f 225o 225w 226o 226w 227w 230o 230w 237o 237w 246w 250w 252o 252w 254o 254w 263w 264o 264w 264f 265w 269o 269w 275o 275w 276w 287o 287w 292w 293o 293w 296o 296w 298o 298w 302o 308o 313w 314o 314w 317o 322w 325o 325w 325f 327o 327w 335o 335w 336o 336w 341o 341w 346o 346w 351o 351w 351f 354w 360o 360w 365o 365w 370w 374w 378o 378w 382o 382w 383o 383w 386o 386w 386f 390o 390w 392w 394o 394w 397w 409o 409w 415o 415w 417o 417w 417f 423o 423w 424o 424w 425o 425w 426o 426w 431o 431w 432w 439o 439w 439f 445w 450o 450w 453w 455o 455w 466o 466w 470w 475w 476o 476w 476f 478o 478w 478f 479o 479w 479f 480o 480w 485o 485w 486o 486w 496o 496w 496f 497w 500o 500w 506o 506w 507w 517w 524o 525w 529w 531w 537o 537w 538o 538w 540w 541o 541w 542w 554w 558o 561o 561w 561f 562o 563o 563w 565o 565w 565f 572o 572w 572f 577o 577w 578o 578w 579o 582o 582w 586w 586f 591o 591w 591f 602o 607w 608o 608w 620o 621o 621w 624w 626o 626w 631o 632w 639o 639w 648w 651w 653w 660o 660w 661o 664o 667o 670w 672o 672w 675w 679o 679w 681o 681w 682o 690o 690w 692w 699o 699w 712o 712w 712f 723o 723w 726o 726w 732o 733o 733w 739o 739w 743o 743w 745w 747o 747w 751o 751w 751f 756o 756w 757o 757w 757f 766o 768o 768w 769o 773o 773w 774w 777o 777w 777f 779o 779w 780o 780w 781o 781w 783o 783w 790o 790w 792w 794o 794w 796o 796w 800w 806o 807o 807w 808o 808w 808f 812w 818o 818w 820o 820w 820f 823w 825f 826w 827o 827w 834o 834w 834f 842w 845o 845w 845f 850w 852o 852w 852f 857w 863w 864w 866o 866w 868w 869o 869w 880o 882o 883w 884w 885o 885w 892w 894o 894w 898o 898w 903o 903w 904o 904w 907w 913w 915o 925o 925w 926o 926w 926f 931w 932w 954o 957w 960o 960w 974o 974w 974f 976o 976w 981o 981w 982o 982w 983o 985o 985w 986w 991w 995o 995w".split(
     " "
   )
 );

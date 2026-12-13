@@ -1,11 +1,15 @@
-// Whole words after a merge (document/model/merge.ts and words.ts, rebaseWithDrops and rebaseOnce). Three cases lost
-// a person's words, or a join, with no notice (held since 2026-12-13):
+// Whole words after a merge (document/model/merge.ts and words.ts, rebaseWithDrops and rebaseOnce). Four cases lost
+// a person's words, or a join, or put a word in the wrong block, with no notice (held since 2026-12-13):
 //   - One put letters in a word ("a" to "as") and the other took that word out: the letters landed on the next word
 //     ("one stwo"). The changed word stays whole, as a word that one changed whole and the other took out did before.
 //   - One joined two blocks and the other put a word in the second. With the join incoming, the word landed in a
 //     block of its own ("<li> three</li>"): it stays with its block's text, in the join.
 //   - The same, with the word at the start of the second block: rebaseOnce read the join's space as the space after
 //     the new word, so as a change that both made, and took the join out of the page that had it.
+//   - One cut a block in two and the other changed the word after the cut, or put a word in after it. With the cut
+//     incoming, the new word landed in the first half ("<li>one three</li>", then "<li>two</li>"), the old word came
+//     back beside the changed one, or its bold was lost; rebaseOnce had the word two times. The word stays in the
+//     second half, with the words around it.
 // Each way round, by both functions, with nothing dropped. Imported by merge-tree-laws.ts.
 
 import { Arbitrary, Schema } from "effect";
@@ -65,6 +69,42 @@ const CASES: readonly [name: string, base: string, a: string, b: string, want: s
     "<div>one</div>\n<p>two</p>",
     ["<div>one</div>\n<p>two</p>", 0, "<div>one</div>\n<p>two</p>", "<p>one</p>\n<p>two</p>", 2, "<p>one</p>\n<p>two</p>"],
   ],
+  [
+    "paragraph-cut-in-two-and-its-last-word-changed",
+    "<p>one the</p>",
+    "<p>one two</p>",
+    "<p>one</p>\n<p>the</p>",
+    "<p>one</p>\n<p>two</p>",
+  ],
+  [
+    "paragraph-cut-in-two-and-its-last-word-made-bold",
+    "<p>five four</p>",
+    "<p>five <b>four</b></p>",
+    "<p>five</p>\n<p>four</p>",
+    "<p>five</p>\n<p><b>four</b></p>",
+  ],
+  [
+    "paragraph-cut-in-two-and-a-block-put-in-after-it",
+    "<p>one two</p>\n<p>end</p>",
+    "<p>one two</p>\n<h2>new</h2>\n<p>end</p>",
+    "<p>one</p>\n<p>two</p>\n<p>end</p>",
+    "<p>one</p>\n<p>two</p>\n<h2>new</h2>\n<p>end</p>",
+  ],
+  // (A word put in at the cut itself is in the second half, whichever of the two is current.)
+  [
+    "paragraph-cut-in-two-and-a-word-put-in-at-the-cut",
+    "<p>one two</p>",
+    "<p>one more two</p>",
+    "<p>one</p>\n<p>two</p>",
+    "<p>one</p>\n<p>more two</p>",
+  ],
+  [
+    "heading-cut-in-two-and-a-break-put-in-at-its-start",
+    "<h2>one two three</h2>",
+    "<h2><br> one two three</h2>",
+    "<h2>one</h2>\n\n<h2>two three</h2>",
+    "<h2><br> one</h2>\n\n<h2>two three</h2>",
+  ],
 ];
 
 const WORDS = ["cat", "dog", "bird", "fish", "tree", "leaf", "root", "seed", "rain", "wind", "snow", "hail"] as const;
@@ -76,7 +116,7 @@ const WordsSchema = Schema.Struct({
   wrap: Schema.Boolean,
   /** How many words each block has: the first block has the first words of the list, the next the next four's. */
   blocks: Schema.Array(Schema.Int.check(Schema.isBetween({ minimum: 2, maximum: 4 }))).check(Schema.isMinLength(2), Schema.isMaxLength(3)),
-  kind: Schema.Literals(["letters", "join"]),
+  kind: Schema.Literals(["letters", "join", "cut"]),
   block: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 2 })),
   word: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 3 })),
   where: Schema.Literals(["start", "inside", "end"]),
@@ -115,6 +155,17 @@ function texts(h: Words): Texts {
       want: a,
     };
   }
+  if (h.kind == "cut") {
+    // A block cut in two, and the word after the cut changed, or a word put in at the block's end.
+    const at = h.block % base.length,
+      block = base[at],
+      cut = 1 + (h.word % (block.length - 1)),
+      word = block[cut];
+    const changed = h.where == "start" ? `x${word}` : h.where == "inside" ? `${word}s` : word;
+    const edited = [...block.slice(0, cut), changed, ...block.slice(cut + 1), ...(h.where == "end" ? ["more"] : [])];
+    const halves = (b: readonly string[]) => [...base.slice(0, at), b.slice(0, cut), b.slice(cut), ...base.slice(at + 1)];
+    return { base: page(base), a: page(halves(block)), b: page(withBlock(at, edited)), want: page(halves(edited)) };
+  }
   // The two blocks from `at` made one, and a word put in the second of them.
   const at = h.block % (base.length - 1),
     second = base[at + 1],
@@ -130,7 +181,7 @@ defineOracle<Words, Texts, readonly (string | number)[]>({
   law: {
     id: "merge-keeps-words-whole",
     statement:
-      "A word that one person put letters in and the other took out stays whole as changed, and a word put in the second of two blocks that the other joined stays with that block's text, in the join: by rebaseWithDrops, with nothing dropped, and by rebaseOnce, whichever of the two is current.",
+      "A word that one person put letters in and the other took out stays whole as changed; a word put in the second of two blocks that the other joined stays with that block's text, in the join; and a word changed or put in after the place where the other cut a block in two stays in the second half: by rebaseWithDrops, with nothing dropped, and by rebaseOnce, whichever of the two is current.",
     authority: "document/model/merge.ts",
   },
   arbitrary: Arbitrary.schema(WordsSchema),
