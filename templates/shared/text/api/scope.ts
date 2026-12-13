@@ -20,13 +20,14 @@ import { rules, type Intent, type Page, type Step } from "./rules";
 /** The scope a block of text is in: an element of the source around it, or null where the page names none. */
 export type ScopeOf = (u: M.Unit) => M.ElementNode | null;
 
-/** Whether a step changes nothing outside `home` (all of the source, with none), and leaves the caret in it. */
-function within(src: string, home: M.ElementNode | null, others: (M.ElementNode | null)[], step: Step): boolean {
+/** Whether a step changes nothing outside `home`, and leaves the caret in it. From outside every scope: no scope. */
+function within(page: Page, of: ScopeOf, home: M.ElementNode | null, step: Step): boolean {
   const ends = step.changes.map((c) => [c.from, c.to ?? c.from]);
-  // (From outside every scope: no scope beside the caret changes.)
-  if (!home) return !others.some((o) => o && ends.some(([from, to]) => to > o.from && from < o.to));
+  // (Every scope of the page: a range from the text before a slide to the text after it holds the slide's boxes. A
+  // join with a block in a scope has a change there, also where it puts nothing in it: the caret would go into it.)
+  if (!home) return !page.units.map(of).some((o) => o && ends.some(([from, to]) => to > o.from && from < o.to));
   if (!ends.every(([from, to]) => from >= home.openTo && to <= home.closeFrom)) return false;
-  const set = ChangeSet.of(step.changes, src.length),
+  const set = ChangeSet.of(step.changes, page.src.length),
     lo = set.mapPos(home.openTo, -1),
     hi = set.mapPos(home.closeFrom, 1);
   return [step.selection.anchor, step.selection.head ?? step.selection.anchor].every((p) => p >= lo && p <= hi);
@@ -44,9 +45,9 @@ export function scoped(page: Page, of: ScopeOf, sel: { anchor: number; head: num
   if (intent.kind == "indent" && home && !(a && b && units.slice(a.id, b.id + 1).every((u) => u.tag == "pre" || itemOf(u)))) return "stay";
   const step = rules(page, sel, intent);
   if (!step || step == "stay") return step;
-  const others = a && b ? [units[a.id - 1], units[b.id + 1]].map((u) => (u ? of(u) : null)) : units.map(of);
-  if (within(src, home, others, step)) return step;
+  if (within(page, of, home, step)) return step;
   // Backspace at the scope's start: what the block itself does there, with no block before it to join.
-  const own = intent.kind == "delete" && !intent.forward && from == to && a && page.editable(a) ? backspaceBlock(src, a, from) : null;
-  return own && within(src, home, others, { ...own, undo: "own" }) ? { ...own, undo: "own" } : "stay";
+  const block = intent.kind == "delete" && !intent.forward && from == to && a && page.editable(a) ? backspaceBlock(src, a, from) : null,
+    own: Step | null = block && { ...block, undo: "own" };
+  return own && within(page, of, home, own) ? own : "stay";
 }

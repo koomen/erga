@@ -2,10 +2,23 @@
 // box, or reaches into another, loses a person's work where they cannot see it: Backspace at a box's start joined it to
 // the box before, which may be on a slide that does not show. One law, against a toy: the box alone is the page. The
 // rules run on a page that holds nothing but the box's own content, and the real code, on the whole deck, makes that
-// same change in that box and no other; where the box alone has no change (or the key is Tab on a paragraph, or the
-// selection ends in another box), the deck does not change. The HTML stays well-formed.
+// same change in that box and no other, as the same undo step; where the box alone has no change (or the key is Tab on
+// a paragraph, or the selection ends in another box), the editor takes the key and the deck does not change ("stay").
+// A key that the rules do not take on the whole page is not taken ("pass"): the editor leaves such a key to the
+// browser, so a "stay" that became a "pass" would let the browser's own Delete work across two boxes. Text in no box
+// has the rules' own step, unless it changes a box or leaves the caret in one (Backspace in an empty paragraph after
+// a slide stays). The HTML stays well-formed.
 //
-// Survivors: none known.
+// Survivors: 11 faults in scope.ts, each with no effect that a key can show.
+// - `within`, from outside every box: `>=` for `>` and `<=` for `<`. No key's change ends where a box starts.
+// - `within`: `return undefined` for `return false`.
+// - `within`, the caret: the anchor read twice, and no `p >= lo`. No step of the rules leaves its head outside a box
+//   that holds its anchor, or its caret before a box that holds its changes.
+// - `scoped`, the caret's box: `home = b ? of(b) : null`. It differs from the code where the range's start is in a
+//   box and its end is not: the step then changes that box from outside every box, and stays as well.
+// - `scoped`, the range in two boxes: `b &&` for `a && b &&`. With the start in no text, the box is the end's own.
+// - `scoped`, a box's own Backspace: without `kind == "delete"`, `from == to`, `a` or `editable(a)`. No other key at a
+//   caret, and no range in one box, leaves its box; the rules take no key from an end in no text or in a locked block.
 import { ChangeSet, Text } from "@codemirror/state";
 import { Arbitrary, Schema } from "effect";
 import type { Block } from "../../../contracts/page/clipboard.ts";
@@ -66,9 +79,12 @@ const ActionSchema = Schema.Struct({
     "paste-inline",
     "paste-blocks",
     "paste-list",
+    // (Text put in a range that is not the selection: a keyboard that mends a word away from the caret.)
+    "retype",
   ]),
   unit: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 7 })),
-  at: Schema.Literals(["start", "mid", "end", "span-one", "span-two"]),
+  // ("span-far": to the block after the next. "to-gap", "from-gap": one end is between two blocks, in no text.)
+  at: Schema.Literals(["start", "mid", "end", "span-one", "span-two", "span-far", "to-gap", "from-gap"]),
 });
 type Action = typeof ActionSchema.Type;
 const HistorySchema = Schema.Struct({
@@ -82,14 +98,15 @@ const DECKS: Record<History["deck"], string> = {
     '<body>\n<section class="slide">\n  <div class="box title"><h1>Title</h1></div>\n  <div class="box body"><p>Sub</p></div>\n</section>\n<section class="slide">\n  <div class="box heading"><h2>Head</h2></div>\n  <div class="box body">\n    <ul>\n      <li>First</li>\n      <li>Second</li>\n    </ul>\n  </div>\n</section>\n</body>',
   "many-blocks":
     '<body>\n<section class="slide">\n  <div class="box body"><p>One</p><p>Two <b>bold</b></p></div>\n  <img class="box" src="a.png">\n  <div class="box body"><blockquote><p>Quote</p></blockquote><pre><code>code</code></pre><p><br></p></div>\n  <div class="box body"><p><br></p></div>\n</section>\n</body>',
-  // (Text that is in no box, and boxes that are themselves the block.)
+  // (Text that is in no box, boxes that are themselves the block, and a slide between two texts in no box.)
   "loose-text":
-    '<body>\n<p>Before</p>\n<section class="slide">\n  <h2 class="box">Head</h2>\n  <ul class="box"><li>Item</li><li><br></li></ul>\n  <div class="box"><h2>Title</h2><p>Body</p></div>\n</section>\n<p>After</p>\n</body>',
+    '<body>\n<p>Before</p>\n<section class="slide">\n  <h2 class="box">Head</h2>\n  <ul class="box"><li>Item</li><li><br></li></ul>\n  <div class="box"><h2>Title</h2><p>Body</p></div>\n</section>\n<p>After</p>\n<section class="slide">\n  <h2 class="box">Last</h2>\n</section>\n<p>End</p>\n</body>',
 };
 
 const intentOf = (a: Action, from: number, to: number): Intent => {
   switch (a.kind) {
     case "type":
+    case "retype":
       return { kind: "type", from, to, text: "x", userEvent: "input.type" };
     case "cut":
       return { kind: "type", from, to, text: "", userEvent: "delete" };
@@ -131,46 +148,69 @@ function selectionOf(page: Page, a: Action): [number, number] {
   if (a.at == "end") return [M.textEnd(u), M.textEnd(u)];
   if (a.at == "span-one") return [M.textStart(u), M.textEnd(u)];
   if (a.at == "span-two") return [mid(u), mid(next)];
+  if (a.at == "span-far") return [mid(u), mid(page.units[Math.min(page.units.length - 1, u.id + 2)]!)];
+  if (a.at == "to-gap") return [mid(u), u.node.to];
+  if (a.at == "from-gap") return [u.node.from, mid(u)];
   return [mid(u), mid(u)];
 }
+/** The editor's selection at the action: the range itself, but for "retype" a caret at the start of the page's text. */
+function caretOf(page: Page, a: Action, from: number, to: number): { anchor: number; head: number } {
+  const first = M.textStart(page.units[0]!);
+  return a.kind == "retype" ? { anchor: first, head: first } : { anchor: from, head: to };
+}
 
-/** One step of the walk: the page after the action, and its caret. "none": the page does not change. */
-type After = { src: string; caret: number } | "none";
+/** One step of the walk: the page after the action, its caret and its undo step. "stay": the editor takes the key, and
+ * the page does not change. "pass": the editor does not take the key. */
+type Made = { src: string; caret: number; undo: string };
+type After = Made | "stay" | "pass";
 const done = (src: string, step: Step | "stay" | null): After =>
-  !step || step == "stay" ? "none" : { src: apply(src, step), caret: step.selection.head ?? step.selection.anchor };
+  !step
+    ? "pass"
+    : step == "stay"
+      ? "stay"
+      : { src: apply(src, step), caret: step.selection.head ?? step.selection.anchor, undo: step.undo };
 
 /** The toy: the box alone is the page. Its change is the deck's change, in that box. */
 function toy(src: string, a: Action): After {
   const page = pageOf(src),
     [from, to] = selectionOf(page, a);
-  const ua = M.unitAt(page.units, from)!,
-    ub = M.unitAt(page.units, to)!,
-    home = boxOf(ua);
-  if (boxOf(ub) != home) return "none";
+  // (An end between two blocks is in no text: the box is the other end's.)
+  const ua = M.unitAt(page.units, from),
+    ub = M.unitAt(page.units, to),
+    home = ua ? boxOf(ua) : ub ? boxOf(ub) : null;
+  if (ua && ub && boxOf(ub) != home) return "stay";
+  if (
+    (a.kind == "tab" || a.kind == "shift-tab") &&
+    home &&
+    !(ua && ub && page.units.slice(ua.id, ub.id + 1).every((u) => u.tag == "pre" || itemOf(u)))
+  )
+    return "stay";
+  // A key that the rules do not take on the whole page, or take with no change, is the same on a page with boxes.
+  const whole = done(src, rules(page, caretOf(page, a, from, to), intentOf(a, from, to)));
+  if (typeof whole == "string") return whole;
+  // In no box: the rules' own step, unless it reaches a box: changes one, or leaves the caret in one.
   if (!home) {
-    // In no box: the rules' own step, unless it reaches a box.
-    const out = done(src, rules(page, { anchor: from, head: to }, intentOf(a, from, to)));
-    return out != "none" && parts(out.src).boxes.join("\0") == parts(src).boxes.join("\0") ? out : "none";
+    const at = M.unitAt(pageOf(whole.src).units, whole.caret);
+    return parts(whole.src).boxes.join("\0") == parts(src).boxes.join("\0") && !(at && boxOf(at)) ? whole : "stay";
   }
-  if ((a.kind == "tab" || a.kind == "shift-tab") && !page.units.slice(ua.id, ub.id + 1).every((u) => u.tag == "pre" || itemOf(u)))
-    return "none";
   // The box's content, alone in a body. (A box that is itself the block is alone with its own tags: a change to them
   // is a change to the box, which stays.)
-  const own = home.from == ua.node.from || home.tag == "ul",
+  const own = home.from == (ua ?? ub)!.node.from || home.tag == "ul",
     [lo, hi] = own ? [home.from, home.to] : [home.openTo, home.closeFrom];
   const alone = "<body>" + src.slice(lo, hi) + "</body>",
     shift = lo - 6;
   const step = rules(pageOf(alone), { anchor: from - shift, head: to - shift }, intentOf(a, from - shift, to - shift));
-  if (!step || step == "stay") return "none";
-  if (own && step.changes.some((c) => c.from < home.openTo - shift || (c.to ?? c.from) > home.closeFrom - shift)) return "none";
-  const out = done(alone, step) as { src: string; caret: number };
+  if (!step || step == "stay") return "stay";
+  if (own && step.changes.some((c) => c.from < home.openTo - shift || (c.to ?? c.from) > home.closeFrom - shift)) return "stay";
+  const out = done(alone, step) as Made;
   const caret = out.caret + shift;
-  if (own && (caret < home.openTo || caret > out.src.length - 7 - (home.to - home.closeFrom) + shift)) return "none";
-  return { src: src.slice(0, lo) + out.src.slice(6, -7) + src.slice(hi), caret };
+  if (own && (caret < home.openTo || caret > out.src.length - 7 - (home.to - home.closeFrom) + shift)) return "stay";
+  return { src: src.slice(0, lo) + out.src.slice(6, -7) + src.slice(hi), caret, undo: out.undo };
 }
 
-/** What a walk shows: each step's page and caret, "none" where the page does not change, or an error's words. */
-type Seen = ({ src: string; caret: number; wellFormed: string } | string)[];
+/** What a walk shows: each step's page, caret and undo step, "stay" or "pass" where the page does not change, or an
+ * error's words. */
+type Seen = ((Made & { wellFormed: string }) | string)[];
 function walk(plan: History, key: (src: string, a: Action) => After): Seen {
   let src = DECKS[plan.deck];
   const steps: Seen = [];
@@ -182,14 +222,19 @@ function walk(plan: History, key: (src: string, a: Action) => After): Seen {
       steps.push(`${a.kind}/${a.at}: ${String(err)}`);
       break;
     }
-    if (out == "none") {
-      steps.push("none");
+    if (typeof out == "string") {
+      steps.push(out);
       continue;
     }
     const wf = toyHtmlWellFormed(out.src);
     // (A new line's indent is its place's: the box alone has none. The walk compares the pages without it.)
     const flat = (t: string) => t.replace(/\n[ \t]*/g, "\n");
-    steps.push({ src: flat(out.src), caret: flat(out.src.slice(0, out.caret)).length, wellFormed: wf.ok ? "" : wf.reason });
+    steps.push({
+      src: flat(out.src),
+      caret: flat(out.src.slice(0, out.caret)).length,
+      undo: out.undo,
+      wellFormed: wf.ok ? "" : wf.reason,
+    });
     src = out.src;
   }
   return steps;
@@ -201,7 +246,7 @@ defineOracle<History, History, Seen>({
   law: {
     id: "TEXT.SCOPE_BOX_IS_THE_PAGE",
     statement:
-      "On a page with scopes (a deck's boxes), every key changes the caret's box as the rules change a page that holds only that box's content, and changes nothing else: no other box, nothing between boxes, and the caret stays in its box. A key with no change on the box alone, Tab on a paragraph, and a selection that ends in another box change nothing. The HTML stays well-formed.",
+      "On a page with scopes (a deck's boxes), every key changes the caret's box as the rules change a page that holds only that box's content, and changes nothing else: no other box, nothing between boxes, and the caret stays in its box. A key with no change on the box alone, Tab on a paragraph, and a selection that ends in another box change nothing, and the editor takes the key; it leaves a key to the browser only where the rules do on the whole page. A key in text that is in no box changes no box, and leaves the caret in none. The HTML stays well-formed.",
     authority: "templates/shared/text/api/scope.ts",
   },
   arbitrary: Arbitrary.schema(HistorySchema),
@@ -287,18 +332,79 @@ defineOracle<History, History, Seen>({
           ],
         }),
       },
+      {
+        // (Backspace in an empty heading that starts a box: on the whole page it joins the box before; alone it is
+        // a paragraph, a step of its own.)
+        name: "an-empty-heading-at-a-box-start",
+        enters: ["edge", "list"],
+        build: () => ({
+          deck: "title-and-list",
+          actions: [
+            { kind: "cut", unit: 2, at: "span-one" },
+            { kind: "back", unit: 2, at: "start" },
+          ],
+        }),
+      },
+      {
+        name: "an-end-between-two-blocks-and-a-code-block",
+        enters: ["gap", "tab", "retype"],
+        build: () => ({
+          deck: "many-blocks",
+          actions: [
+            { kind: "tab", unit: 0, at: "to-gap" },
+            { kind: "tab", unit: 1, at: "from-gap" },
+            { kind: "type", unit: 0, at: "to-gap" },
+            { kind: "tab", unit: 3, at: "mid" },
+            { kind: "shift-tab", unit: 3, at: "mid" },
+            { kind: "retype", unit: 2, at: "mid" },
+            { kind: "retype", unit: 1, at: "span-two" },
+          ],
+        }),
+      },
+      {
+        name: "text-in-no-box-beside-a-box",
+        enters: ["gap", "edge", "loose", "tab", "across"],
+        build: () => ({
+          deck: "loose-text",
+          actions: [
+            // (Backspace at the start of the text after a slide, whose last box is before it. In the history above
+            // an Enter comes first, and block 6 is another.)
+            { kind: "back", unit: 6, at: "start" },
+            { kind: "type", unit: 7, at: "span-two" },
+            // (From the text before a slide to the text after it: the slide stays.)
+            { kind: "cut", unit: 6, at: "span-far" },
+            { kind: "tab", unit: 0, at: "to-gap" },
+          ],
+        }),
+      },
+      {
+        // (An empty paragraph beside a slide stays: Backspace or Delete there would leave the caret in a box.)
+        name: "an-empty-paragraph-in-no-box-beside-a-box",
+        enters: ["edge", "loose"],
+        build: () => ({
+          deck: "loose-text",
+          actions: [
+            { kind: "back", unit: 6, at: "span-one" },
+            { kind: "back", unit: 6, at: "start" },
+            { kind: "cut", unit: 0, at: "span-one" },
+            { kind: "fwd", unit: 0, at: "start" },
+          ],
+        }),
+      },
     ],
   },
-  states: ["edge", "across", "inside", "paste", "tab", "list", "loose"],
+  states: ["edge", "across", "inside", "paste", "tab", "list", "loose", "gap", "retype"],
   reached: (plan) => {
     const r = new Set<string>();
     if (plan.actions.some((a) => (a.kind == "back" && a.at == "start") || (a.kind == "fwd" && a.at == "end"))) r.add("edge");
-    if (plan.actions.some((a) => a.at == "span-two")) r.add("across");
+    if (plan.actions.some((a) => a.at == "span-two" || a.at == "span-far")) r.add("across");
     if (plan.actions.some((a) => a.kind == "type" || a.kind == "enter")) r.add("inside");
     if (plan.actions.some((a) => a.kind.startsWith("paste"))) r.add("paste");
     if (plan.actions.some((a) => a.kind == "tab" || a.kind == "shift-tab")) r.add("tab");
     if (plan.deck != "many-blocks") r.add("list");
     if (plan.deck == "loose-text") r.add("loose");
+    if (plan.actions.some((a) => a.at == "to-gap" || a.at == "from-gap")) r.add("gap");
+    if (plan.actions.some((a) => a.kind == "retype")) r.add("retype");
     return r;
   },
   model: (plan) => walk(plan, toy),
@@ -312,7 +418,7 @@ defineOracle<History, History, Seen>({
           walk(plan, (src, a) => {
             const page = pageOf(src),
               [from, to] = selectionOf(page, a);
-            return done(src, scoped(page, boxOf, { anchor: from, head: to }, intentOf(a, from, to)));
+            return done(src, scoped(page, boxOf, caretOf(page, a, from, to), intentOf(a, from, to)));
           })
         );
       },
@@ -320,7 +426,7 @@ defineOracle<History, History, Seen>({
   ],
   check(_plan, trace, expected) {
     const steps = trace.find((o) => o.checkpoint == "steps")?.value as Seen;
-    const bad = steps.find((s) => (typeof s == "string" ? s != "none" : s.wellFormed));
+    const bad = steps.find((s) => (typeof s == "string" ? s != "stay" && s != "pass" : s.wellFormed));
     return differs("TEXT.SCOPE_BOX_IS_THE_PAGE", "steps", bad ?? steps, bad ? "no error, and well-formed HTML" : expected) ?? pass;
   },
   calibrations: [
@@ -334,7 +440,12 @@ defineOracle<History, History, Seen>({
             ? {
                 ...o,
                 value: [
-                  { src: DECKS["title-and-list"].replace('</h1></div>\n  <div class="box body"><p>', ""), caret: 60, wellFormed: "" },
+                  {
+                    src: DECKS["title-and-list"].replace('</h1></div>\n  <div class="box body"><p>', ""),
+                    caret: 60,
+                    undo: "own",
+                    wellFormed: "",
+                  },
                 ],
               }
             : o
