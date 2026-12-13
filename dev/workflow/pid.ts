@@ -1,6 +1,8 @@
 // A process by its pid and its start time: a lock or a job record names both, so a pid that the system gives to
 // another process later does not keep a lock held, or a job "running", for ever.
 
+import { spawnSync } from "node:child_process";
+
 /** The process's start time, as `ps` says it, or null: no such process. */
 export function processStart(pid: number): string | null {
   try {
@@ -32,10 +34,11 @@ export function alive(pid: number, start: unknown, startOf = processStart): bool
   return now == null || now == start;
 }
 
+// (Node's spawn, not Bun's: the browser tests' server helpers run in Node.)
 /** Every process under `pid` (one `ps` snapshot instead of recursive `pgrep` spawns). */
 export function descendants(pid: number): number[] {
   const children = new Map<number, number[]>();
-  const raw = Bun.spawnSync(["ps", "-eo", "pid=,ppid="], { stdout: "pipe", stderr: "ignore", timeout: 30_000 }).stdout.toString();
+  const raw = spawnSync("ps", ["-eo", "pid=,ppid="], { encoding: "utf8", timeout: 30_000 }).stdout ?? "";
   for (const line of raw.split("\n")) {
     const m = /^\s*(\d+)\s+(\d+)/.exec(line);
     if (!m) continue;
