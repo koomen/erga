@@ -98,6 +98,8 @@ export function makeHttpsApp(
   opts: {
     sql?: Sql;
     signInMode?: "oauth" | "gate";
+    /** The deploy's defaults (SERVER_DEFAULTS), over the ones here. */
+    defaults?: Record<string, unknown>;
     ssoExchange?: Sso["exchange"];
     onRevoked?: (login: string, id: string) => Promise<void>;
     appHost?: string;
@@ -114,7 +116,7 @@ export function makeHttpsApp(
   const blobs = new MemoryBlobs();
   const dir = new Directory(sql, {
     admins: ["root"],
-    defaults: { sign_in: "people", public_sharing: false, delete_docs_after_hours: null },
+    defaults: { sign_in: "people", public_sharing: false, delete_docs_after_hours: null, ...opts.defaults },
     providers: opts.signInMode == "gate" ? ["sso"] : ["github", "google"],
     changed: async (key) => {
       if (key == "public_sharing" || key == "sign_in") forgetDecisions();

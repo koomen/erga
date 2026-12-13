@@ -21,6 +21,7 @@
 //   POST /__erga/open    path=<file or folder>: links it for whoever's signed in and goes to it
 //   POST /__erga/flush   ?link=<secret>: every linked document writes what it holds to disk now (dev/start.ts, before stopping)
 //   /__github/...        a stand-in for GitHub's sign-in and API (github-mock.ts)
+//   /__sso/...           a stand-in for an organization's sign-in, for a server with SSO (sso-mock.ts)
 //   /__providers/<name>  a stand-in for each model provider's answer to an API key's check
 //   /__deployer          a stand-in for the server's deployer (worker/platform.ts, deployerOf), for a server whose
 //                        deploy facts (ERGA_DEPLOY) name an account and a Worker: it holds no token until one is
@@ -39,6 +40,7 @@ import type { Plugin, PreviewServer, ViteDevServer } from "vite";
 import { ALPHABET } from "../server/directory/model.ts";
 import { ignored } from "../document/model/pages.ts";
 import { mockGithub } from "../tests/mocks/github-mock.ts";
+import { mockSso } from "../tests/mocks/sso-mock.ts";
 import type { FromDisk, ToDisk } from "../document/store/disk.ts";
 import { liveReload, type LiveReload } from "./reload.ts";
 import { delayRooms, latencyOf } from "./latency.ts";
@@ -197,7 +199,8 @@ export function ergaDev(opts: DevOptions): Plugin {
     server.middlewares.use((req, res, next) => {
       const url = new URL(req.url ?? "/", "http://localhost");
       if (req.method == "POST" && url.pathname == "/__erga/open") return void open(req, res, url).catch(next);
-      if (url.pathname.startsWith("/__github/")) return void pretendGithub(req, res, url).catch(next);
+      if (url.pathname.startsWith("/__github/")) return void pretend(github.fetch, req, res, url).catch(next);
+      if (url.pathname.startsWith("/__sso/")) return void pretend(mockSso, req, res, url).catch(next);
       // The pretend model providers, for an API key's check (server/directory/api-keys.ts, keyCheck). Each takes any
       // key but one with "refused" in it, which it refuses in the provider's own words (read on 2026-11-19).
       const refusal = REFUSALS[url.pathname.replace("/__providers/", "")];
@@ -241,13 +244,13 @@ export function ergaDev(opts: DevOptions): Plugin {
       next();
     });
 
-    /** The pretend GitHub's pages and API (github-mock.ts), on this server. */
-    async function pretendGithub(req: IncomingMessage, res: ServerResponse, url: URL) {
+    /** A pretend service's pages and API, on this server: GitHub's (github-mock.ts), an organization's sign-in (sso-mock.ts). */
+    async function pretend(answer: (request: Request) => Promise<Response | null>, req: IncomingMessage, res: ServerResponse, url: URL) {
       const body = req.method == "GET" || req.method == "HEAD" ? undefined : new Uint8Array(Buffer.from(await readBytes(req)));
       const headers = new Headers();
       for (const [k, v] of Object.entries(req.headers)) if (v) headers.set(k, Array.isArray(v) ? v.join(", ") : v);
       // The request's own origin (localhost or 127.0.0.1, as the browser has it): the App's callback is put there.
-      const r = await github.fetch(
+      const r = await answer(
         new Request(`http://${req.headers.host || new URL(devOrigin).host}${url.pathname}${url.search}`, {
           method: req.method ?? "GET",
           headers,

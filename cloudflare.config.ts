@@ -93,6 +93,11 @@ export default defineConfig(({ mode }) => ({
             DEV_LOGIN: bindings.secret(),
             // "script" swaps the agent's model for the free scripted one, for the test suite.
             ...optionalSecret(mode, "ERGA_AGENT_MODEL"),
+            // A members-only server's sign-in, for its tests: SSO, and a stand-in for its issuer (the dev server's pretend one,
+            // tests/mocks/sso-mock.ts) that the gate's exchange of a code asks.
+            ...optionalSecret(mode, "SSO"),
+            ...optionalSecret(mode, "SSO_CLIENT_SECRET"),
+            ERGA_SSO_ORIGIN: local(process.env.ERGA_SSO_ORIGIN ?? ""),
             // From the process that runs the dev server, not .dev.vars: the
             // secret that lets it link files on disk to documents, and a shorter write delay for tests.
             ERGA_LINK_SECRET: local(process.env.ERGA_LINK_SECRET ?? ""),

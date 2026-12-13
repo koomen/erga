@@ -105,6 +105,15 @@ export const signInOfEnv = (env: Env): SignIn => {
     oidcSecret: s.oidcSecret,
     apps: s.apps,
     origins: { github: standIn(s.origins.github), google: standIn(s.origins.google) },
+    // The tests' stand-in for the SSO issuer (tests/mocks/sso-mock.ts): the gate asks it in the issuer's place.
+    ...(standIn(env.ERGA_SSO_ORIGIN ?? "")
+      ? {
+          ssoAsk: ((input: RequestInfo | URL, init?: RequestInit) => {
+            const at = new URL(input instanceof Request ? input.url : input);
+            return fetch(`${env.ERGA_SSO_ORIGIN}${at.pathname}${at.search}`, init);
+          }) as typeof fetch,
+        }
+      : {}),
   });
 };
 

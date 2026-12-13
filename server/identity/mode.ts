@@ -59,6 +59,8 @@ export const signInOf = (o: {
   oidcSecret: string;
   apps: Record<Provider, AppValues>;
   origins: Record<Provider, string | null>;
+  /** Local development's stand-in for the SSO issuer's network (worker/platform.ts); else the network. */
+  ssoAsk?: typeof fetch;
 }): SignIn => {
   const sso = o.sso.trim(),
     gateKey = (o.gateKey ?? "").trim(),
@@ -71,7 +73,7 @@ export const signInOf = (o: {
   if (sso) {
     const alb = parseAlbSetting(sso);
     if (alb) return { mode: "gate", at: "alb", alb };
-    return { mode: "gate", at: "inside", sso: ssoOf(sso, o.ssoSecret.trim()) };
+    return { mode: "gate", at: "inside", sso: ssoOf(sso, o.ssoSecret.trim(), o.ssoAsk) };
   }
   return { mode: "oauth", apps: o.apps, origins: o.origins, issuer: oidc ? issuerOf(oidc, o.oidcSecret.trim()) : null };
 };
