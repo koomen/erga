@@ -145,7 +145,91 @@ function applyLayout(sim: MountedSim): void {
   }
 }
 
+// A click beside a line starts at its edge. While pressed the selection follows the
+// pointer, even backwards. Losing the button or window ends it just like releasing.
+function dragFromMargin() {
+  const html = '<body><p id="line">Alpha</p><p id="next">Beta</p></body>';
+  const { doc, win, page } = mountSimEditor(html);
+  const line = doc.querySelector("#line")!,
+    next = doc.querySelector("#next")!;
+  line.rect = rect(60, 20, 50, 24);
+  next.rect = rect(60, 60, 40, 24);
+  Object.assign(doc, {
+    caretRangeFromPoint: (x: number, y: number) =>
+      x <= 60 || x >= 110 ? null : { startContainer: (y < 50 ? line : next).firstChild, startOffset: Math.round((x - 60) / 10) },
+  });
+  const down = (x: number, target = doc.body) =>
+    doc.dispatch({ type: "mousedown", target, button: 0, detail: 1, clientX: x, clientY: 30, cancelable: true });
+  const move = (x: number, y: number, buttons = 1) => {
+    const event = {
+      type: "mousemove",
+      target: x < 60 ? doc.body : y < 50 ? line : next,
+      clientX: x,
+      clientY: y,
+      buttons,
+      cancelable: true,
+    };
+    doc.dispatch(event);
+  };
+  const at = (anchor: number, head: number) => {
+    const sel = page.state.selection.main;
+    return sel.anchor === anchor && sel.head === head;
+  };
+  const a = html.indexOf("Alpha"),
+    b = html.indexOf("Beta");
+  down(20);
+  move(80, 30);
+  if (!at(a, a + 2)) return false;
+  move(70, 70);
+  if (!at(a, b + 1)) return false;
+  move(20, 70);
+  if (!at(a, b)) return false;
+  doc.dispatch({ type: "mouseup", target: next, button: 0, cancelable: true });
+  move(90, 30);
+  if (!at(a, b)) return false;
+  down(150);
+  move(80, 30);
+  if (!at(a + 5, a + 2)) return false;
+  move(70, 30, 0);
+  move(90, 30);
+  if (!at(a + 5, a + 2)) return false;
+  down(150);
+  win.dispatchEvent({ type: "blur" });
+  move(80, 30);
+  if (!at(a + 5, a + 5)) return false;
+  down(20);
+  down(80, line);
+  move(90, 30);
+  if (!at(a, a)) return false;
+  for (const mode of ["readOnly", "rendering", "composing", "outside"]) {
+    down(20);
+    if (mode === "readOnly") page.core.readOnly = true;
+    if (mode === "rendering") page.core.rendering = true;
+    if (mode === "composing") page.core.composing = { el: null, phase: "draft" };
+    if (mode === "outside") doc.activeElement = line;
+    move(90, 30);
+    page.core.readOnly = page.core.rendering = false;
+    page.core.composing = null;
+    doc.activeElement = doc.body;
+    move(80, 30);
+    if (!at(a, a)) return false;
+  }
+  // A board may have taken the press to pan, before the editor hears it.
+  const pan = { type: "mousedown", target: doc.body, button: 0, detail: 1, clientX: 150, clientY: 30, defaultPrevented: true };
+  doc.dispatchEvent(pan);
+  move(90, 30);
+  if (!at(a, a)) return false;
+  Object.assign(doc, {
+    caretRangeFromPoint: undefined,
+    caretPositionFromPoint: (x: number) => ({ offsetNode: line.firstChild, offset: Math.round((x - 60) / 10) }),
+  });
+  down(150);
+  move(80, 30);
+  return at(a + 5, a + 2) && page.state.doc.toString() === html;
+}
+
 interface PageEmptyObs {
+  readonly marginDrag: boolean;
   readonly emptiedDomMatchesFile: boolean;
   readonly hasBrInDomAndFile: boolean;
   readonly hasEmptyClass: boolean;
@@ -168,7 +252,7 @@ defineOracle<PageEmptyHistory, PageEmptyHistory, { ok: true }>({
   law: {
     id: "PAGE.EMPTY_BLOCKS_RENDER_EQUALS_FILE_AND_CLICK_RECLAIMS_CARET",
     statement:
-      "Emptying any block keeps the empty block with <br> identically in live DOM and saved file, round-trips DOM<->source caret positions before <br>, survives focus loss and save+reload, reclaims focus and caret when clicking near the empty block (including after Escape/focusout/unfocused window and inside styled cards without hijacking controls or distant card clicks), and keeps live DOM == file across second-Backspace deletion and Undo.",
+      "Emptying any block keeps the empty block with <br> identically in live DOM and saved file, round-trips DOM<->source caret positions before <br>, survives focus loss and save+reload, reclaims focus and caret when clicking near the empty block (including after Escape/focusout/unfocused window and inside styled cards without hijacking controls or distant card clicks), and keeps live DOM == file across second-Backspace deletion and Undo. Dragging from either margin selects from the edge until release, a lost button or blur.",
     authority: "page-runtime/room/core.ts, page-runtime/room/render.ts, templates/shared/text/ui/input.ts",
   },
   arbitrary: Arbitrary.schema(PageEmptyHistorySchema),
@@ -378,6 +462,7 @@ defineOracle<PageEmptyHistory, PageEmptyHistory, { ok: true }>({
           (h.block === "td" || (keptElOnEmpty && keptElOnRetype && keptElOnUndo));
 
         observe("out", {
+          marginDrag: dragFromMargin(),
           emptiedDomMatchesFile,
           hasBrInDomAndFile,
           hasEmptyClass,
@@ -412,6 +497,7 @@ defineOracle<PageEmptyHistory, PageEmptyHistory, { ok: true }>({
     const out = trace.find((o) => o.checkpoint === "out")?.value as PageEmptyObs | undefined;
     if (!out) return violation("PAGE.EMPTY_BLOCKS_RENDER_EQUALS_FILE_AND_CLICK_RECLAIMS_CARET", "out", "missing observation");
     const want = {
+      marginDrag: true,
       emptiedDomMatchesFile: true,
       hasBrInDomAndFile: true,
       hasEmptyClass: true,
@@ -427,6 +513,7 @@ defineOracle<PageEmptyHistory, PageEmptyHistory, { ok: true }>({
       noFlashOrReload: true,
     };
     const actual = {
+      marginDrag: out.marginDrag,
       emptiedDomMatchesFile: out.emptiedDomMatchesFile,
       hasBrInDomAndFile: out.hasBrInDomAndFile,
       hasEmptyClass: out.hasEmptyClass,

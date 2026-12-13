@@ -216,6 +216,26 @@ journey("a selection by mouse across blocks", () => {
     expect(await ed.count("h2 strong")).toBe(0);
   });
 
+  test("drag from either margin of the heading, across lines and back, until release", async () => {
+    const title = await ed.textOf("h2");
+    const left = await ed.rectOf("h2", 0),
+      right = await ed.rectOf("h2", 1);
+    const word = await ed.charAt("h2", 5),
+      next = await ed.charAt("p strong", 1);
+    await ed.drag(left.x - 14, left.y, word.x, word.y, 2);
+    expect(await domText(ed)).toBe("Under");
+    await ed.drag(left.x - 14, left.y, next.x, next.y, 3);
+    expect((await domText(ed)).replace(/\s+/g, " ")).toBe(title + " D");
+    await ed.page.mouse.move(word.x, word.y);
+    expect((await domText(ed)).replace(/\s+/g, " ")).toBe(title + " D");
+    await ed.drag(right.x + 14, right.y, word.x, word.y, 2);
+    expect(await domText(ed)).toBe(title.slice(5));
+    await ed.type("!");
+    expect(await ed.textOf("h2")).toBe("Under!");
+    await ed.press("ControlOrMeta+z");
+    expect(await ed.textOf("h2")).toBe(title);
+  });
+
   // Was a bug: "Images and files kept whole." selected and deleted pulled the "Lines" heading up into the paragraph.
   test(`a double-click on "Images", a shift-click on the last ".", then Backspace: the words go and "Lines" stays a heading`, async () => {
     const w = await wordAndEnd(ed, "p:nth-of-type(2)", "Images");

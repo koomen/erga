@@ -1,18 +1,33 @@
-// The presses held among the keys across the page's reload (page-runtime/reader/reader.ts holds them, input.ts
+// Pointer actions on the text and the presses held among the keys across the page's reload (page-runtime/reader/reader.ts holds them, input.ts
 // replays them): each is where it was on the page as it was pressed, read as a place in the text when the keys are
 // handed over, and moved with the text as the keys before it change it.
 
 import type { HeldInput } from "../../../../contracts/page/editor";
-import { findDiff } from "../../../../contracts/page/source";
+import * as M from "../../../../shared/manuscript";
+import { findDiff, textIn } from "../../../../contracts/page/source";
 import { EditorSelection } from "@codemirror/state";
 import type { TextState } from "./edit";
 
 /** Where each held press is in the text (handOver), as the keys before it change the text. */
 const pressed = new WeakMap<HeldInput, number | null>();
 
+/** The browser's caret under a pointer. Some browsers return a position instead of a range. */
+export function rangeAtPoint(doc: Document | null, x: number, y: number): Range | null {
+  if (!doc) return null;
+  if (doc.caretRangeFromPoint) return doc.caretRangeFromPoint(x, y);
+  const at = (
+    doc as Document & { caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null }
+  ).caretPositionFromPoint?.(x, y);
+  if (!at) return null;
+  const range = doc.createRange();
+  range.setStart(at.offsetNode, at.offset);
+  range.setEnd(at.offsetNode, at.offset);
+  return range;
+}
+
 /** A held press's place in the text, from its point in the window: null if it was on no text. */
 function pressAt(ts: TextState, p: { x: number; y: number }): number | null {
-  const r = ts.host.doc?.caretRangeFromPoint?.(p.x, p.y);
+  const r = rangeAtPoint(ts.host.doc, p.x, p.y);
   return r ? ts.host.posFromDOM(r.startContainer, r.startOffset) : null;
 }
 
@@ -39,4 +54,24 @@ export function findPresses(ts: TextState): void {
 export function press(ts: TextState, k: Extract<HeldInput, { click: unknown }>): void {
   const at = pressed.has(k) ? pressed.get(k)! : pressAt(ts, k.click);
   if (at != null) ts.host.setSelection(EditorSelection.single(at)), ts.host.syncDOMSelection(true);
+}
+
+/** A double click beyond the last letter selects the last word, not the invisible block break. */
+export function lastWord(ts: TextState, e: MouseEvent): void {
+  const h = ts.host;
+  const dom = h.doc?.getSelection();
+  const sel = dom ? h.readSelection()?.main : null;
+  const u = sel && M.unitAt(h.units, sel.from);
+  if (!dom || !sel || !u || sel.from != M.textEnd(u) || sel.from == M.textStart(u)) return;
+  if (sel.empty) {
+    // (Beside the block's own lines: a click in the space under it is not on a word.)
+    const box = h.elOf(u)?.getBoundingClientRect();
+    if (!box || e.clientY < box.top || e.clientY > box.bottom) return;
+  } else if (M.unitAt(h.units, sel.to) == u || textIn(h.units, sel.from, sel.to)) return;
+  const end = h.domAtPos(sel.from, -1);
+  if (!end) return;
+  dom.collapse(end.node, end.offset);
+  dom.modify("extend", "backward", "word");
+  const r = dom.rangeCount ? dom.getRangeAt(0) : null;
+  if (r && !r.collapsed) dom.setBaseAndExtent(r.startContainer, r.startOffset, r.endContainer, r.endOffset);
 }

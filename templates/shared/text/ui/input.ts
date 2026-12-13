@@ -7,7 +7,7 @@ import { escapeAttr, escapeHtmlText } from "../../../../shared/html";
 import { TEXT_ATTR } from "../../../../shared/page-html";
 import { followMod, isMac } from "../../../../shared/browser/app-keys";
 import type { EditorHost, HeldInput, ImageSpot, TextHalf } from "../../../../contracts/page/editor";
-import { contentIn, exitAnchorEnd, findDiff, norm, placeholderBr, same, setChecked, textIn } from "../../../../contracts/page/source";
+import { contentIn, exitAnchorEnd, findDiff, norm, placeholderBr, same, setChecked } from "../../../../contracts/page/source";
 import * as MD from "../api/markdown";
 import { clickBelow, documentEnd, leaveCode } from "../api/blocks";
 import { blockRange, editableAt, placeholderDrops, rules } from "../api/rules";
@@ -15,7 +15,7 @@ import { deleteChar, enter, indentItem, insertText, page, replaceRange, selectAl
 import { clearStyles, styleKey } from "./format";
 import { tableRow } from "./markdown";
 import { copy, cut, paste } from "./clipboard";
-import { findPresses, movePresses, press } from "./presses";
+import { findPresses, lastWord, movePresses, press, rangeAtPoint } from "./presses";
 
 /** The selection moves a held arrow, Home or End key makes, if the editor doesn't take the key itself. */
 const MOVES: Record<string, [string, string]> = {
@@ -153,7 +153,22 @@ export function bind(ts: TextState): void {
   on("drop", (e) => {
     if (!h.hasFiles(e) && ours(ts, e)) e.preventDefault();
   });
-  on("mousedown", (e) => mousedown(ts, e));
+  // A press beside a line places the caret and cancels native selection. Extend from
+  // that same anchor (which the editor maps through concurrent edits) until release.
+  let margin = false;
+  on("mousedown", (e) => {
+    margin = !!mousedown(ts, e);
+  });
+  on("mousemove", (e) => {
+    if (!margin) return;
+    if (!(e.buttons & 1) || h.readOnly || h.rendering || h.composing || !h.inText()) {
+      margin = false;
+      return;
+    }
+    const head = ours(ts, e) ? textAtPoint(ts, e)?.pos : caretBeside(ts, e);
+    const sel = h.state.selection.main;
+    if (head != null && head != sel.head) h.dispatch({ selection: { anchor: sel.anchor, head }, userEvent: "select" });
+  });
   on("dblclick", (e) => {
     if (ours(ts, e)) lastWord(ts, e as MouseEvent);
   });
@@ -163,7 +178,10 @@ export function bind(ts: TextState): void {
   on("keydown", (e) => setMod(followMod(e)), { capture: true });
   on("keyup", (e) => setMod(followMod(e)), { capture: true });
   on("pointermove", (e) => setMod(followMod(e)), { capture: true, passive: true });
-  const clearMod = () => setMod(false);
+  const clearMod = () => {
+    margin = false;
+    setMod(false);
+  };
   win.addEventListener("blur", clearMod);
   doc.addEventListener("visibilitychange", clearMod);
   h.onCleanup(() => {
@@ -172,14 +190,17 @@ export function bind(ts: TextState): void {
     clearMod();
   });
   // A caret the browser put outside the text goes into it before the next paint (see snapCaret).
-  on("mouseup", () => win.requestAnimationFrame(() => snapCaret(ts, true)));
+  on("mouseup", () => {
+    margin = false;
+    win.requestAnimationFrame(() => snapCaret(ts, true));
+  });
   on("keydown", () => win.requestAnimationFrame(() => snapCaret(ts, false)));
 }
 
-/** Where files dragged over the page would go in: a source position in editable text, and the DOM's caret there. */
-function dropAt(ts: TextState, e: DragEvent): { pos: number; range: Range } | null {
+/** The editable text position under a drag, with its DOM range for the drop indicator. */
+function textAtPoint(ts: TextState, e: MouseEvent): { pos: number; range: Range } | null {
   const h = ts.host;
-  const range = h.doc?.caretRangeFromPoint?.(e.clientX, e.clientY);
+  const range = rangeAtPoint(h.doc, e.clientX, e.clientY);
   if (!range) return null;
   const node = range.startContainer,
     el = node.nodeType == 1 ? (node as Element) : node.parentElement;
@@ -195,7 +216,7 @@ function dropAt(ts: TextState, e: DragEvent): { pos: number; range: Range } | nu
  */
 function imageDropAt(ts: TextState, e: DragEvent): { pos: number; spot: ImageSpot } | null {
   const h = ts.host;
-  const at = dropAt(ts, e),
+  const at = textAtPoint(ts, e),
     u = at && M.unitAt(h.units, at.pos),
     el = u && h.elOf(u);
   if (!u || !el || !/^(p|h[1-6])$/.test(u.tag)) return null;
@@ -208,7 +229,7 @@ function imageDropAt(ts: TextState, e: DragEvent): { pos: number; spot: ImageSpo
 export function textDrop(ts: TextState, e: DragEvent, images: boolean): ReturnType<TextHalf["dropAt"]> {
   const spot = images ? imageDropAt(ts, e) : null;
   if (spot) return { pos: spot.pos, sign: { spot: spot.spot } };
-  const at = dropAt(ts, e);
+  const at = textAtPoint(ts, e);
   return at && { pos: at.pos, sign: { range: at.range } };
 }
 
@@ -307,31 +328,7 @@ function snapCaret(ts: TextState, click: boolean): void {
   h.dispatch({ selection: { anchor: pos }, userEvent: "select" });
 }
 
-/**
- * A double-click on the right half of a block's last letter, or beside its last line: the browser selects the break
- * after the block (from its end to the start of the next), which shows nothing, or, after the page's last block,
- * nothing at all. The block's last word is selected, as in a word processor.
- */
-function lastWord(ts: TextState, e: MouseEvent): void {
-  const h = ts.host;
-  const dom = h.doc?.getSelection();
-  const sel = dom ? h.readSelection()?.main : null;
-  const u = sel && M.unitAt(h.units, sel.from);
-  if (!dom || !sel || !u || sel.from != M.textEnd(u) || sel.from == M.textStart(u)) return;
-  if (sel.empty) {
-    // (Beside the block's own lines: a click in the space under it is not on a word.)
-    const box = h.elOf(u)?.getBoundingClientRect();
-    if (!box || e.clientY < box.top || e.clientY > box.bottom) return;
-  } else if (M.unitAt(h.units, sel.to) == u || textIn(h.units, sel.from, sel.to)) return;
-  const end = h.domAtPos(sel.from, -1);
-  if (!end) return;
-  dom.collapse(end.node, end.offset);
-  dom.modify("extend", "backward", "word");
-  const r = dom.rangeCount ? dom.getRangeAt(0) : null;
-  if (r && !r.collapsed) dom.setBaseAndExtent(r.startContainer, r.startOffset, r.endContainer, r.endOffset);
-}
-
-function mousedown(ts: TextState, e: MouseEvent): void {
+function mousedown(ts: TextState, e: MouseEvent): true | void {
   const h = ts.host;
   // Inside manuscript the browser doesn't follow links; a ⌘-click (Mac) or Ctrl-click (other) opens one in a new tab
   // (page-runtime/reader/reader.ts, on the click), leaving the caret and any selection where they were.
@@ -366,7 +363,7 @@ function mousedown(ts: TextState, e: MouseEvent): void {
     }
     // A click in the empty space below the document's last element places the caret in a trailing empty paragraph or
     // creates one; a click beside text puts the caret in the nearest unit so typed keys aren't lost.
-    if (!e.shiftKey && e.detail <= 1 && !ours(ts, e)) {
+    if (!e.defaultPrevented && !e.shiftKey && e.detail <= 1 && !ours(ts, e)) {
       const below = !h.readOnly ? belowEnd(ts, e) : null;
       if (below) {
         e.preventDefault();
@@ -381,7 +378,7 @@ function mousedown(ts: TextState, e: MouseEvent): void {
         h.leftText = false;
         h.dispatch({ selection: { anchor: beside }, userEvent: "select" });
         if (!h.hasFocus()) h.focus();
-        return;
+        return true;
       }
     }
   }
@@ -499,7 +496,7 @@ function caretBeside(ts: TextState, e: MouseEvent): number | null {
   if (e.clientY < r.top) return M.textStart(u);
   if (e.clientY > r.bottom) return M.textEnd(u);
   const x = Math.min(Math.max(e.clientX, r.left + 1), r.right - 1);
-  const hit = h.doc!.caretRangeFromPoint?.(x, e.clientY);
+  const hit = rangeAtPoint(h.doc, x, e.clientY);
   const pos = hit && best.el.contains(hit.startContainer) ? h.posFromDOM(hit.startContainer, hit.startOffset) : null;
   return pos ?? (e.clientX < r.left ? M.textStart(u) : M.textEnd(u));
 }
