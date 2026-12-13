@@ -402,6 +402,8 @@ export default {
           for (const o of stops) if (o.in == out[n].id && !out.includes(o)) out.push(o);
       return out.slice(1);
     };
+    /** An image's `stop` that names the canvas itself. */
+    const onCanvas = (stop) => stop === 0 || stop === "" || stop == null;
     /** The stop that a box lies in: the smallest one, of those in `among`. */
     const around = (b, among) => among.filter((o) => inside(o, b)).sort((a, c) => a.w - c.w)[0] ?? null;
 
@@ -502,7 +504,7 @@ export default {
       return [...ops, { op: "caret", el: sel(s) }];
     }
     if (edit == "place_item" || edit == "delete_item") {
-      const s = i.stop === 0 || i.stop === "" || i.stop == null ? null : find(i.stop);
+      const s = onCanvas(i.stop) ? null : find(i.stop);
       if (s?.refused) return { refused: `stop is a stop (its id, or its number), or 0 for the canvas. ${s.refused}` };
       const images = (s ? s.kids : kids).filter((b) => b.tag == "img"),
         it = Number.isInteger(i.item) ? images[i.item - 1] : null,
@@ -618,8 +620,7 @@ export default {
     }
     if (edit == "add_image") {
       const { x, y, file, index = 0 } = i,
-        canvas = i.stop === 0 || i.stop === "" || i.stop == null,
-        s = canvas ? null : find(i.stop);
+        s = onCanvas(i.stop) ? null : find(i.stop);
       if (s?.refused) return { refused: `stop is a stop (its id, or its number), or 0 for the canvas. ${s.refused}` };
       if (!num(x) || !num(y))
         return { refused: s ? "x and y are numbers: % of the stop's width and height." : "x and y are numbers of px." };

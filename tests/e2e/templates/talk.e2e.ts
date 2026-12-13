@@ -297,10 +297,11 @@ journey("the Canvas Slides template: a talk of five stops", () => {
     await expect.poll(async () => (await stops())[5].style).toBe(was);
     await page.keyboard.press("ControlOrMeta+Shift+z");
     await expect.poll(moved).toBe(true);
-    // An agent puts an image in the stop. A press on it selects it, and the bar is the image's; a drag moves the image
-    // a tenth of the stop to the left and down, and the stop stays; Delete takes it out, and undo brings it back.
+    // An agent puts an image in the stop, over its upper edge. A press on it selects it, and the bar is the image's:
+    // under it, where over it there is no room. A drag moves the image a tenth of the stop to the left and down, and
+    // the stop stays; Esc lets it go; Delete takes it out, and undo brings it back.
     const image = async () =>
-      /<img [^>]*style="[^"]*left: ([\d.]+)%; top: ([\d.]+)%; width: ([\d.]+)%/
+      /<img [^>]*style="[^"]*left: ([\d.]+)%; top: (-?[\d.]+)%; width: ([\d.]+)%/
         .exec(await (await fetch(`${s.root}/d/${id}/doc/index.html`)).text())
         ?.slice(1)
         .map(Number) ?? null;
@@ -316,7 +317,7 @@ journey("the Canvas Slides template: a talk of five stops", () => {
           document: id,
           path: "index.html",
           edit: "add_image",
-          input: { stop: "s6", x: 60, y: 10, width: 20, file },
+          input: { stop: "s6", x: 60, y: -12, width: 20, file },
         })
       ).ok
     ).toBe(true);
@@ -331,14 +332,25 @@ journey("the Canvas Slides template: a talk of five stops", () => {
       controls = () => inPage<string>(page, `[...${TOOLS}.querySelectorAll(".bar [data-act]")].map((b) => b.dataset.act).join()`);
     await clickAway(page, p.x, p.y);
     await expect.poll(controls).toBe("item-delete");
+    expect(
+      await inPage<boolean>(
+        page,
+        `${TOOLS}.querySelector(".bar").getBoundingClientRect().top >= document.querySelector("#s6 > img").getBoundingClientRect().bottom`
+      )
+    ).toBe(true);
     await dragTo(page, { x: f.x + p.x, y: f.y + p.y }, { x: f.x + p.x - size / 10, y: f.y + p.y + (size * 9) / 160 });
-    await expect.poll(async () => near((await image()) ?? [], [50, 20, 20])).toBe(true);
+    await expect.poll(async () => near((await image()) ?? [], [50, -2, 20])).toBe(true);
     expect(await moved()).toBe(true);
+    await page.keyboard.press("Escape");
+    await expect.poll(controls).toBe("layout,tone,dup,delete");
+    const q = (await mid())!;
+    await clickAway(page, q.x, q.y);
+    await expect.poll(controls).toBe("item-delete");
     await page.keyboard.press("Delete");
     await expect.poll(image).toBeNull();
     await expect.poll(controls).toBe("layout,tone,dup,delete");
     await page.keyboard.press("ControlOrMeta+z");
-    await expect.poll(async () => near((await image()) ?? [], [50, 20, 20])).toBe(true);
+    await expect.poll(async () => near((await image()) ?? [], [50, -2, 20])).toBe(true);
     // The camera is still on the stop that the hand moved: back goes to the stop before it.
     await clickOn(page, ".back");
     await atStep(page, 4, 6);
@@ -399,14 +411,14 @@ journey("the Canvas Slides template: a talk of five stops", () => {
   });
 });
 
-test("served as it is, with no viewer: the bar shows the stops; → goes to the next one, and the ground's dots keep to the canvas; a path's line with an arrowhead joins each stop to the next; O shows them all, and the bar's overview button leaves that; an address with a stop's id goes to the stop, and the stop that holds a zoom-in clears its words; in the page's own editor a drag on an image moves the image", async ({
+test("served as it is, with no viewer: the bar shows the stops; → goes to the next one, and the ground's dots keep to the canvas; a path's line with an arrowhead joins each stop to the next; O shows them all, and the bar's overview button leaves that; an address with a stop's id goes to the stop, and the stop that holds a zoom-in clears its words; in the page's own editor a drag on the canvas's image moves the image", async ({
   tab,
 }) => {
   const page = tab.page,
     SITE = "https://site.example/";
-  // (The talk as an agent could write it: with an image in its first stop.)
-  const image = `<img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==" width="40" height="30" alt="" style="position: absolute; left: 2%; top: 4%; width: 10%; height: auto">`;
-  await servedAsItIs(page, s, SITE, (html) => html.replace(/(<section class="stop title" id="s1"[^>]*>)/, `$1${image}`));
+  // (The talk as an agent could write it: with an image on its canvas, over a corner of the first stop.)
+  const image = `<img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==" alt="" style="position: absolute; left: 20px; top: 20px; width: 96px; height: auto">`;
+  await servedAsItIs(page, s, SITE, (html) => html.replace("  </div>\n</main>", `    ${image}\n  </div>\n</main>`));
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto(`${SITE}canvas-slides/index.html`);
   const talk = () =>
@@ -451,12 +463,12 @@ test("served as it is, with no viewer: the bar shows the stops; → goes to the 
       [...document.querySelectorAll(".stop.host")].map((e) => `${e.id} ${getComputedStyle(e.querySelector("h2")!).opacity}`)
     )
   ).toEqual(["s3 0"]);
-  // The page's own editor (?edit), with no Erga: a drag on the image moves it a tenth of its stop to the right, by the
-  // talk's own edit made on the page.
+  // The page's own editor (?edit), with no Erga: a drag on the canvas's image moves it a tenth of the stop's width to
+  // the right, 96 px of the canvas, by the talk's own edit made on the page.
   await page.goto(`${SITE}canvas-slides/index.html?edit#s1`);
   const pic = () =>
     page.evaluate(() => {
-      const img = document.querySelector<HTMLElement>("#s1 > img")!,
+      const img = document.querySelector<HTMLElement>(".canvas > img")!,
         r = img.getBoundingClientRect(),
         on = !!document.querySelector("talk-tools")?.shadowRoot?.querySelector(".strip:not([hidden])");
       return {
@@ -464,7 +476,6 @@ test("served as it is, with no viewer: the bar shows the stops; → goes to the 
         y: r.top + r.height / 2,
         left: Number.parseFloat(img.style.left),
         on,
-        w: img.parentElement!.offsetWidth,
       };
     });
   await expect.poll(async () => (await pic()).on).toBe(true);
@@ -472,5 +483,5 @@ test("served as it is, with no viewer: the bar shows the stops; → goes to the 
   const from = await pic(),
     wide = await page.evaluate(() => document.querySelector("#s1")!.getBoundingClientRect().width);
   await dragTo(page, from, { x: from.x + wide / 10, y: from.y }, false);
-  await expect.poll(async () => Math.abs((await pic()).left - 12) < 0.3).toBe(true);
+  await expect.poll(async () => Math.abs((await pic()).left - 116) <= 1).toBe(true);
 });
