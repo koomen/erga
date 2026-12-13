@@ -147,6 +147,28 @@ journey("the Spreadsheet template: a grid with formulas", () => {
       .poll(() => inPage<string>(page, `document.querySelector(".sg-panel").dataset.kind + " " + document.activeElement.className`))
       .toBe("find sg-q-text");
     await page.keyboard.press("Escape");
+    // A sort of the selected rows (the menu's item, by its keys) and its undo at once, before the sort is on the
+    // page: the undo waits for it, and takes it back.
+    const rows34 = async () => (await file()).slice(2, 4).flat();
+    const pick = async () => {
+      await goTo("A3");
+      await page.keyboard.press("Shift+ArrowDown");
+      await page.keyboard.press("Shift+F10");
+      for (let i = 0; i < 4; i++) await page.keyboard.press("ArrowUp");
+      expect(await inPage<string>(page, `document.activeElement.textContent`)).toBe("Sort A to Z");
+    };
+    await pick();
+    await Promise.all([page.keyboard.press("Enter"), page.keyboard.press("ControlOrMeta+z")]);
+    await page.keyboard.press("ControlOrMeta+Shift+z");
+    await expect.poll(rows34).toEqual(["3", "theirs"]);
+    // (The redo made the sort again: the undo was a step, not a refusal that left the rows sorted.)
+    expect(await toast()).not.toBe("Nothing to redo.");
+    // An agent's text in a sorted row since: the sort's undo would move other rows than its own, and says that it can not.
+    expect((await agent({ A4: "more" })).ok).toBe(true);
+    await expect.poll(() => shown("A4")).toEqual(["more"]);
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect.poll(toast).toBe("These rows changed since: this step can not be taken back.");
+    expect(await rows34()).toEqual(["3", "more"]);
   });
 
   test("a new load as a reader shows the same results from the file; the sheet is read only: a key changes nothing, and a notice says how to edit", async ({
@@ -401,8 +423,8 @@ journey("the Spreadsheet template served as it is, on a plain server", () => {
     await pressOn(page, ".sg-fnote button");
     await expect.poll(heads).toEqual([1, 2, 3, 4]);
     // A link carries a filter: the address's one hides its rows.
-    await page.goto(`${url}#Sheet2!A2;A!=Rent,Food`);
-    await expect.poll(heads).toEqual([1, 4, 5, 6]);
+    await page.goto(`${url}#Sheet2!A1;A=Food`);
+    await expect.poll(heads).toEqual([1, 3, 6, 7]);
     await pressOn(page, ".sg-fnote button");
     // A row's menu keeps the rows down to it in place: the table has that, the row shows wherever the grid scrolls,
     // and undo takes it off.

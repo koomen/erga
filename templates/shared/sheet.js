@@ -447,13 +447,14 @@ export function sheets(options = {}) {
   /** The last edit is on the page. */
   function landed() {
     merge.landed();
-    if (!due) return;
-    // This person's edit of rows or columns is there. With another person's of the same moment the lines are not
-    // where this step has them: the steps of that sheet can not be taken back.
-    const s = sheetOf(due.name);
-    if (s && due.ver != null && s.ver != due.ver) drop(due.name);
-    s ? mine.set(due.name.toLowerCase(), s.ver) : mine.delete(due.name.toLowerCase());
-    due = null;
+    if (due) {
+      // This person's edit of rows or columns is there. With another person's of the same moment the lines are not
+      // where this step has them: the steps of that sheet can not be taken back.
+      const s = sheetOf(due.name);
+      if (s && due.ver != null && s.ver != due.ver) drop(due.name);
+      s ? mine.set(due.name.toLowerCase(), s.ver) : mine.delete(due.name.toLowerCase());
+      due = null;
+    }
     while (!pending && !due && waiting.length) waiting.shift()();
   }
   /**
@@ -515,8 +516,9 @@ export function sheets(options = {}) {
   const step = (from, to, way) => {
     if (app.edit) return;
     if (!app.canEdit()) return;
-    // (A step of rows or columns on its way: the next step waits for the page, which the grid reads then.)
-    if (due) return void waiting.push(() => step(from, to, way));
+    // (A step of rows or columns on its way: the next step waits for the page, which the grid reads then. So does a
+    // sort's step while any edit is on its way: it looks at the rows as the page has them.)
+    if (due || (from.at(-1)?.holds && pending)) return void waiting.push(() => step(from, to, way));
     const u = from.at(-1);
     if (!u) return app.toast(way == "inverse" ? "Nothing to undo." : "Nothing to redo.");
     let edit = u[way];
