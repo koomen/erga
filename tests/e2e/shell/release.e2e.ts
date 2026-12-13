@@ -15,7 +15,7 @@ const s = await servers.main();
 
 // The editor's scripts before it takes typing (shared/assets.ts), in KB: a change that makes them larger raises this
 // number, in its diff; one that makes them smaller lowers it.
-const BEFORE_TYPING_KB = 649;
+const BEFORE_TYPING_KB = 650;
 
 test(`the editor's scripts before it takes typing are at most ${BEFORE_TYPING_KB} KB`, () => {
   const built = join(ROOT, ".build");

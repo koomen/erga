@@ -14,6 +14,7 @@ import {
   clickBox,
   conversation,
   onScreen,
+  scrollOf,
   selectText,
   signIn,
   slotOnScreen,
@@ -273,34 +274,59 @@ journey("comments in the editor", () => {
     await expect.poll(async () => (await onScreen(ed, thread)).card?.width).toBe(272);
   });
 
-  test("a long thread scrolls in its card: the card stays in the window, with its box; every caret is under it", async ({ tab }) => {
+  test("a long thread scrolls in its card, and shows its newest comment until the person scrolls up: the card stays in the window, with its box; every caret is under it", async ({
+    tab,
+  }) => {
     const long = "May is mild, and the trams are less full. ".repeat(8).trim();
-    for (const by of ["Ana", "Ben", "Cy"])
+    const reply = async (by: string) => {
       expect((await runTool(s.root, "comment", { document: id, action: "reply", thread, text: `${by}: ${long}` })).ok).toBe(true);
-    await until(async () => (await cards(ed))?.some((c) => c.endsWith(`Cy: ${long}`)), 5000, "the long replies show");
+      await until(async () => (await cards(ed))?.some((c) => c.endsWith(`${by}: ${long}`)), 5000, `${by}'s long reply shows`);
+    };
+    for (const by of ["Ana", "Ben", "Cy"]) await reply(by);
     // What the person sees: the card at most 60% of the window high, its box in the window, and the newest reply in view.
-    const seen = () =>
-      ed.comments<{ card: number; box: number; last: boolean; place: number }>(`(() => {
-        const card = C.querySelector(".card.th:not(.dim)"), box = card.querySelector(".slot").getBoundingClientRect();
-        const scroll = card.querySelector(".msgs").getBoundingClientRect(), last = [...card.querySelectorAll(".msg")].at(-1).getBoundingClientRect();
-        return { card: card.offsetHeight, box: box.bottom, last: last.bottom <= scroll.bottom + 1 && last.top >= scroll.top, place: innerHeight };
-      })()`);
-    const at = (await seen())!;
+    const at = (await ed.comments<{ card: number; box: number; place: number }>(`(() => {
+        const card = C.querySelector(".card.th:not(.dim)");
+        return { card: card.offsetHeight, box: card.querySelector(".slot").getBoundingClientRect().bottom, place: innerHeight };
+      })()`))!;
     expect(at.card).toBeLessThanOrEqual(Math.ceil(at.place * 0.6));
     expect(at.box).toBeLessThanOrEqual(at.place);
-    expect(at.last).toBe(true);
+    expect((await scrollOf(ed))!.newest).toBe(true);
     // The wheel over the card scrolls the thread, not the page.
     const msgs = await ed.comments<{ x: number; y: number }>(
       `(() => { const r = C.querySelector(".card.th:not(.dim) .msgs").getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`
     );
     const f = await ed.frameAt();
-    const top = () => ed.comments<number>(`C.querySelector(".card.th:not(.dim) .msgs").scrollTop`);
-    const was = (await top())!;
-    await tab.page.mouse.move(f.x + msgs!.x, f.y + msgs!.y);
-    await tab.page.mouse.wheel(0, -400);
-    await until(async () => (await top())! < was, 3000, "the thread scrolls up");
-    // The page's caret, in the text again: drawn under the cards, never over them.
+    /** The thread's place after a turn of the wheel up, once it rests there. */
+    const up = async (by: number) => {
+      let last = (await scrollOf(ed))!.top;
+      const was = last;
+      await tab.page.mouse.move(f.x + msgs!.x, f.y + msgs!.y);
+      await tab.page.mouse.wheel(0, -by);
+      const rests = async () => last == (last = (await scrollOf(ed))!.top) && last < was;
+      await until(rests, 3000, "the thread scrolls up, and rests");
+      return last;
+    };
+    const held = await up(200);
+    expect(held).toBeGreaterThan(0);
+    // A reply that comes while the person reads there leaves them there; their own reply shows, at the thread's end.
+    await reply("Dee");
+    expect(await scrollOf(ed)).toMatchObject({ top: held, newest: false });
+    await clickBox(ed, "Reply");
+    await ed.type("May, then.");
+    await ed.press("Enter");
+    await until(async () => (await cards(ed))?.some((c) => c.endsWith("now May, then.")), 5000, "the person's reply shows");
+    expect((await scrollOf(ed))!.newest).toBe(true);
+    // Closed and opened again, the thread forgets where the person scrolled: its newest comment shows, from its first paint.
+    await up(4000);
     const word = await ed.charAt("p", 2);
+    await ed.click(word.x, word.y);
+    await scrollOf(ed, "start");
+    const lisbon = await ed.charAt("p", TEXT.indexOf("Lisbon") + 2);
+    await ed.click(lisbon.x, lisbon.y);
+    await until(async () => (await scrollOf(ed))?.newest, 3000, "the thread, opened again, shows its newest comment");
+    const { ends } = (await scrollOf(ed, "stop"))!;
+    expect(ends.length && !ends.includes(false)).toBe(true);
+    // The page's caret, in the text again: drawn under the cards, never over them.
     await ed.click(word.x, word.y);
     await ed.idle();
     const z = await ed.frame<number[]>(

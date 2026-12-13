@@ -6,7 +6,8 @@
 // rail there, each beside its text; with less, a click on a highlight opens its thread under its text; on a phone
 // (a narrow place), in a sheet at the bottom, and the page scrolls its text over the sheet.
 // A card is at most 60% of the place high (a sheet: half of it): a long thread scrolls in it, and its box for a reply
-// stays at its bottom.
+// stays at its bottom. It shows its newest comment, until its person scrolls up in it: then it keeps their place, until
+// they send a comment in it, or it closes, or its card goes.
 //
 // The box a person types in is not here: a script of the page could read it, type in it and send it as the person.
 // The window around the page draws it (client/common/comment-box.ts) over the open card's empty place for it (.slot),
@@ -245,6 +246,8 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
   const timers = new Set<number>();
   /** The cards on the page, by thread ("" for the new comment's), with what each was drawn from. */
   const cards = new Map<string, { el: HTMLElement; drawn: string }>();
+  /** The cards in whose thread the person scrolled up, with where to: these keep that place (settle()). */
+  const up = new WeakMap<HTMLElement, number>();
   /** Each thread's anchor, decoded once. */
   const anchors = new WeakMap<object, Anchor | null>();
 
@@ -312,8 +315,12 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
       const slot = [...cards.values()].map((c) => c.el.querySelector<HTMLElement>(".slot")).find(Boolean);
       if (slot) slot.style.height = boxHeight.height + "px";
       queue();
-    } else if (m.type == "erga-comment-sent" && typeof m.text == "string") send({ type: "sent", card, text: m.text });
-    else if (m.type == "erga-comment-cancel") send({ type: "cancel" });
+    } else if (m.type == "erga-comment-sent" && typeof m.text == "string") {
+      // The person's own comment shows at its thread's end.
+      const el = cards.get(card)?.el;
+      if (el) up.delete(el);
+      send({ type: "sent", card, text: m.text });
+    } else if (m.type == "erga-comment-cancel") send({ type: "cancel" });
     else if (m.type == "erga-comment-answered" && ["add", "reply", "edit"].includes(action)) {
       const agent = m.agent as AgentNote | undefined;
       send({
@@ -511,6 +518,9 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
       const on = t.id == state.active;
       if (!rail && !on) continue;
       want.add(t.id);
+      // A thread that closes forgets where its person scrolled to.
+      const had = cards.get(t.id)?.el;
+      if (had && !on && !had.classList.contains("dim")) up.delete(had);
       const editing = state.editing?.thread == t.id ? state.editing : null;
       const el = card(t.id, JSON.stringify([t.comments, on, state.sending, state.errors, editing, state.asked[t.id]]), () =>
         threadHTML(t, on)
@@ -577,7 +587,7 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
           over = (first?.top ?? 0) * z - 8 - h;
         el.style.top = (under + h > tall - 8 && over >= 8 ? over : under) + "px";
       }
-    for (const c of cards.values()) fade(c.el);
+    settle();
     askBox();
     pill.hidden = !state.resolved;
     if (o.button) placeButton(z, view);
@@ -615,11 +625,27 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
     cbtn.style.top = r.bottom * z + 8 + "px";
   }
 
+  /** Whether a thread shows its end. */
+  const atEnd = (msgs: HTMLElement) => msgs.scrollTop + msgs.clientHeight >= msgs.scrollHeight - 2;
+
   /** The fade over a thread's last line, while more of it is below. */
   function fade(el: Element) {
     const msgs = el.querySelector<HTMLElement>(".msgs"),
       more = el.querySelector<HTMLElement>(".more");
-    if (msgs && more) more.hidden = msgs.scrollTop + msgs.clientHeight >= msgs.scrollHeight - 2;
+    if (msgs && more) more.hidden = atEnd(msgs);
+  }
+
+  /**
+   * Each thread's place in its card's scroll, once the card has its size: where its person scrolled up to, else its
+   * end, with its newest comment. In the draw that makes or changes the card: the page never paints another place.
+   */
+  function settle() {
+    for (const { el } of cards.values()) {
+      const msgs = el.querySelector<HTMLElement>(".msgs"),
+        to = up.get(el);
+      if (msgs && msgs.scrollTop != to) msgs.scrollTop = to ?? msgs.scrollHeight;
+      fade(el);
+    }
   }
 
   function paint(dim: Range[], on: Range[]) {
@@ -632,22 +658,16 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
       else registry.delete(name);
   }
 
-  /** The card for `id`, made again when what it shows (`drawn`) changed; its thread keeps its place in its scroll. */
+  /** The card for `id`, made again when what it shows (`drawn`) changed (its thread's place in its scroll: settle()). */
   function card(id: string, drawn: string, html: () => string): HTMLElement {
     const had = cards.get(id);
     if (had?.drawn == drawn) return had.el;
-    // Its thread's place in its scroll: the same again, or the end when it was at the end (a new comment shows there).
-    const was = had?.el.querySelector<HTMLElement>(".msgs");
-    const end = !!was && was.scrollTop + was.clientHeight >= was.scrollHeight - 2,
-      scrolled = was?.scrollTop ?? 0;
     const el = had?.el ?? doc.createElement("div");
     el.className = `card th${id ? "" : " draft"}`;
     if (id) el.dataset.thread = id;
     el.innerHTML = `<div class="grab" aria-hidden="true"></div>${html()}`;
     if (!had) box.append(el);
     cards.set(id, { el, drawn });
-    const msgs = el.querySelector<HTMLElement>(".msgs");
-    if (msgs && was) msgs.scrollTop = end ? msgs.scrollHeight : scrolled;
     return el;
   }
 
@@ -743,8 +763,14 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
   root.addEventListener(
     "scroll",
     (e) => {
-      const card = (e.target as Element).closest?.(".card");
-      if (card) fade(card);
+      const msgs = e.target as HTMLElement,
+        card = msgs.closest?.<HTMLElement>(".card");
+      if (!card) return;
+      fade(card);
+      // The person's place in the thread: its end, or where they scrolled up to.
+      if (!msgs.classList.contains("msgs")) return;
+      if (atEnd(msgs)) up.delete(card);
+      else up.set(card, msgs.scrollTop);
     },
     true
   );

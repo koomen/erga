@@ -76,10 +76,15 @@ export async function boxFocused(ed: Editor, label: string) {
     .toBe(label);
 }
 
-/** A click on the open card (its first line): the box with this label, in it, takes the focus. */
+/** A click on the open card (its corner: a long thread's lines scroll in it): the box with this label, in it, takes the focus. */
 export async function clickBox(ed: Editor, label: string) {
   await expect.poll(async () => (await theBox(ed))?.label ?? null).toBe(label);
-  await ed.clickIn("erga-comments", ".card.th:not(.dim) .who .nm");
+  const r = await ed.comments<{ x: number; y: number; z: number }>(`(() => {
+    const r = C.querySelector(".card.th:not(.dim)").getBoundingClientRect();
+    return { x: r.left + 8, y: r.top + 8, z: window.ergaFrame.zoom };
+  })()`);
+  const f = await ed.frameAt();
+  await ed.click(f.x + r!.x * r!.z, f.y + r!.y * r!.z);
   await boxFocused(ed, label);
 }
 
@@ -97,6 +102,23 @@ export async function slotOnScreen(ed: Editor) {
     height: Math.round(r!.height * r!.z),
   };
 }
+
+/**
+ * The open thread's scroll in its card: how far down it is, and whether its newest comment is whole in view. `ends`: at
+ * each change of the cards between a call with `watch` "start" and one with "stop", before the page painted it, whether
+ * the thread was at its end.
+ */
+export const scrollOf = (ed: Editor, watch?: "start" | "stop") =>
+  ed.comments<{ top: number; newest: boolean; ends: boolean[] }>(`(() => {
+    const open = () => C.querySelector(".card.th:not(.dim) .msgs");
+    const atEnd = () => { const m = open(); if (m) window.ends.push(m.scrollTop + m.clientHeight >= m.scrollHeight - 2); };
+    if (${!!watch}) window.endsWatch?.disconnect();
+    if (${watch == "start"}) { window.ends = []; (window.endsWatch = new MutationObserver(atEnd)).observe(C, { childList: true, subtree: true }); }
+    const m = open();
+    if (!m) return null;
+    const box = m.getBoundingClientRect(), last = [...m.querySelectorAll(".msg")].at(-1).getBoundingClientRect();
+    return { top: m.scrollTop, newest: last.bottom <= box.bottom + 1 && last.top >= box.top, ends: window.ends ?? [] };
+  })()`);
 
 /** Selects characters [from, to) of an element's first text node with the mouse, as a reader does (no editor's keys). */
 export async function selectText(ed: Editor, selector: string, from: number, to: number) {
