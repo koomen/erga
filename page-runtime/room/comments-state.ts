@@ -10,6 +10,8 @@
 //   compose --sent--> pending --answered--> the new thread, in use
 //   sent: the text shows in its card at once, pending; on an error, the reason shows over its box (a card's key: its
 //   thread's id, "" for the new comment's, editKey for an edit's)
+//   pending --listed, with the comment--> as its thread has it: a comment never shows twice (the document tells of it
+//   before its call's answer comes, which waits for the agent that an @erga in it asks)
 //   edit (✎, one's own comment) --> its box in its place --sent--> pending --answered--> as edited
 //                                                   --cancel--> as it was
 //   answered with @erga: the thread shows the person's agent at work, or why it didn't start, until its reply comes;
@@ -154,10 +156,21 @@ export function step(s: State, e: CommentEvent): { state: State; effects: Effect
       // (The thread just resolved stays out, though the server's list came before its resolve.)
       const threads = e.threads.filter((t) => t.id != s.resolved?.thread.id);
       const has = (id: string | undefined) => threads.some((t) => t.id == id);
+      // A comment on its way that a thread has now, and had not: its card shows it as the thread has it, one time.
+      const came = (t: Thread, text: string) => {
+        const old = s.threads.find((x) => x.id == t.id)?.comments ?? [];
+        return t.comments.some((c) => !c.via && c.text == text && !old.some((o) => o.id == c.id));
+      };
+      const added = s.draft && "" in s.sending ? threads.find((t) => !s.threads.some((x) => x.id == t.id) && came(t, s.sending[""])) : null;
+      const sending = Object.fromEntries(
+        Object.entries(s.sending).filter(([card, text]) => (card ? !threads.some((t) => t.id == card && came(t, text)) : !added))
+      );
       const next = {
         ...s,
         threads,
-        active: has(s.active ?? undefined) ? s.active : null,
+        sending,
+        draft: added ? null : s.draft,
+        active: added ? added.id : has(s.active ?? undefined) ? s.active : null,
         editing: has(s.editing?.thread) ? s.editing : null,
       };
       // (An agent that replied, or a thread that went: no more to show of it. A turn that ended with none: why.)
@@ -166,7 +179,7 @@ export function step(s: State, e: CommentEvent): { state: State; effects: Effect
           .filter(([id]) => threads.some((t) => t.id == id && agentOf(next, t)))
           .map(([id, { ending, ...a }]) => [id, ending && a.reason == null ? { ...a, reason: ending } : a])
       );
-      return done({ ...next, asked });
+      return done({ ...next, asked }, added ? [{ do: "focus" }] : []);
     }
     case "show":
       return done({ ...s, shown: e.on, active: e.on ? s.active : null });
@@ -231,15 +244,21 @@ export function step(s: State, e: CommentEvent): { state: State; effects: Effect
       return done(s.resolved?.n == e.n ? { ...s, resolved: null } : s);
     case "answered": {
       if (e.action == "resolve" || !e.thread) return done(s);
-      const threads = upsert(s.threads, e.thread);
-      // Its @erga: the comment just written, last in the thread, is what the agent answers.
-      const mine = e.agent && e.thread.comments.at(-1);
+      // The comment just written: the last in the thread, as the answer has it.
+      const last = e.thread.comments.at(-1);
+      // Its @erga: that comment is what the agent answers.
+      const mine = e.agent && last;
       const asked = mine
         ? {
             ...s.asked,
             [e.thread.id]: { after: mine.id, ...("reason" in e.agent! ? { reason: `It didn't start: ${e.agent.reason}.` } : {}) },
           }
         : s.asked;
+      // The list brought the comment before this answer (listed): the thread here is as new, or newer, and what its
+      // card sends now, or a draft that is open, is another comment's.
+      const here = (e.action == "add" || e.action == "reply") && !!last;
+      if (here && s.threads.some((t) => t.id == e.thread!.id && t.comments.some((c) => c.id == last.id))) return done({ ...s, asked });
+      const threads = upsert(s.threads, e.thread);
       if (e.action == "add")
         return done({ ...s, threads, asked, draft: null, sending: without(s.sending, ""), active: e.thread.id }, [{ do: "focus" }]);
       if (e.action == "reply") return done({ ...s, threads, asked, sending: without(s.sending, e.card ?? e.thread.id) });

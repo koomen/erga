@@ -113,7 +113,19 @@ export async function runCommentsDeepChecks(): Promise<void> {
     makeThread([askedComment], longQuote),
     askedComment
   );
-  assert(tWithQuote.text === 'In a comment on "My Notes": @erga fix typo', "agentTask text");
+  assert(
+    tWithQuote.text ===
+      'In a comment on "My Notes": @erga fix typo\n\nAnswer in its thread with the comment tool (edit op comment, action reply, thread th-42), in document /ada/notes, page notes.html.',
+    "agentTask text names the thread and the tool that answers in it"
+  );
+  assert(tWithQuote.context.includes("wrote tagging you"), "agentTask says the comment tags the agent");
+  const untagged: Comment = { ...askedComment, text: "fix typo" };
+  assert(
+    agentTask({ id: "doc11111", owner: "ada", slug: "notes", title: "My Notes" }, makeThread([untagged], ""), untagged).context.includes(
+      "wrote in a thread where an agent of theirs commented"
+    ),
+    "agentTask says a reply with no tag is in the agent's thread"
+  );
   assert(tWithQuote.context.includes(`, on the text "${"Q".repeat(200)}"`), "agentTask clips quote to 200");
   assert(!tWithQuote.context.includes("Q".repeat(201)), "agentTask does not exceed 200 chars");
   assert(
@@ -307,7 +319,7 @@ export async function runCommentsDeepChecks(): Promise<void> {
         promptCalls[0]!.name === "Ada Lovelace",
       "agentPrompt args"
     );
-    assert(promptCalls[0]!.text === 'In a comment on "Notes": @agent polish this', "lastOwn picked c2 (not c0 or c3 via)");
+    assert(promptCalls[0]!.text.startsWith('In a comment on "Notes": @agent polish this\n'), "lastOwn picked c2 (not c0 or c3 via)");
 
     // b) reply in person -> also calls agentPrompt!
     promptCalls.length = 0;
@@ -333,6 +345,39 @@ export async function runCommentsDeepChecks(): Promise<void> {
       agent?: unknown;
     };
     assert(!("agent" in viaAdd) && !("agent" in viaReply) && promptCalls.length === 0, "via never triggers agentPrompt");
+
+    // c2) a reply with no tag, in person, in a thread with a comment of the person's agent (c3) -> asks it; an add with
+    // no tag, an agent's reply there, and another person's reply there, ask none; nor a reply in a thread with no
+    // comment of an agent of theirs.
+    promptCalls.length = 0;
+    const plain = { document: doc.id, action: "reply", thread: "th-42", text: "and the title too" };
+    const plainReply = (await runOperation(commentOp, plain, ada)) as { agent?: { working?: boolean } };
+    assert(plainReply.agent?.working === true && promptCalls.length === 1, "a reply in the agent's thread asks it with no tag");
+    assert(promptCalls[0]!.text.startsWith('In a comment on "Notes": and the title too\n'), "the reply is the request");
+    promptCalls.length = 0;
+    const plainAdd = (await runOperation(commentOp, { document: doc.id, action: "add", page: "index", text: "no tag" }, ada)) as object;
+    const plainVia = (await runOperation(commentOp, plain, adaVia)) as object;
+    nextCommentAnswer = (call) => ({
+      ok: true,
+      thread: makeThread([
+        { id: "c3", by: "ada", via: "mcp", text: "agent reply", at: "2026-01-01T00:00:03.000Z" },
+        { id: "c4", by: (call as { by: string }).by, text: "and the title too", at: "2026-01-01T00:00:04.000Z" },
+      ]),
+    });
+    const plainOther = (await runOperation(commentOp, plain, bob)) as object;
+    nextCommentAnswer = () => ({
+      ok: true,
+      thread: makeThread([
+        { id: "c1", by: "bob", via: "mcp", text: "another's agent", at: "2026-01-01T00:00:03.000Z" },
+        { id: "c4", by: "ada", text: "and the title too", at: "2026-01-01T00:00:04.000Z" },
+      ]),
+    });
+    const plainNone = (await runOperation(commentOp, plain, ada)) as object;
+    nextCommentAnswer = null;
+    assert(
+      ![plainAdd, plainVia, plainOther, plainNone].some((r) => "agent" in r) && promptCalls.length === 0,
+      "no tag asks an agent only in a reply, in person, in a thread where an agent of the same person commented"
+    );
 
     // d) edit with @erga NEVER calls agentPrompt!
     promptCalls.length = 0;

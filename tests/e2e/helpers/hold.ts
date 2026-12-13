@@ -48,10 +48,11 @@ type Args = [
   body: string | null,
   header: [string, string] | null,
   each: Fate | null,
+  answers: boolean,
 ];
 
 /** In the tab: the hold `id`, and (one time for each document) the tab's fetch and XMLHttpRequest that ask the holds first. */
-function install([id, url, flags, method, body, header, each]: Args) {
+function install([id, url, flags, method, body, header, each, answers]: Args) {
   type Decide = (fate: Fate) => Promise<void>;
   interface Held {
     url: RegExp;
@@ -59,13 +60,14 @@ function install([id, url, flags, method, body, header, each]: Args) {
     body: string | null;
     header: [string, string] | null;
     each: Fate | null;
+    answers: boolean;
     seen: number;
     queue: Decide[];
     ended: boolean;
   }
   const w = window as unknown as { __holds?: Record<string, Held>; __holding?: boolean };
   const holds = (w.__holds ??= {});
-  holds[id] ??= { url: new RegExp(url, flags), method, body, header, each, seen: 0, queue: [], ended: false };
+  holds[id] ??= { url: new RegExp(url, flags), method, body, header, each, answers, seen: 0, queue: [], ended: false };
   if (w.__holding) return;
   w.__holding = true;
   const taker = (url: string, method: string, body: string, head: (name: string) => string | null) =>
@@ -94,6 +96,9 @@ function install([id, url, flags, method, body, header, each]: Args) {
       (name) => headers.get(name)
     );
     if (!h) return send.call(this, input, init);
+    // A hold of answers: the request is on its way to the server now, and its answer waits.
+    const sent = h.answers ? send.call(window, input, init) : null;
+    sent?.catch(() => {});
     return new Promise<Response>((answer, fail) => {
       // (Given up meanwhile, as a request on its way is.)
       init?.signal?.addEventListener("abort", () => fail(init.signal!.reason));
@@ -102,7 +107,7 @@ function install([id, url, flags, method, body, header, each]: Args) {
         else if (fate != "pass")
           answer(new Response(JSON.stringify(fate.body), { status: fate.status, headers: { "content-type": "application/json" } }));
         else {
-          const real = send.call(window, input, init);
+          const real = sent ?? send.call(window, input, init);
           answer(real);
           return real.then(
             () => {},
@@ -151,9 +156,10 @@ let holds = 0;
 
 /**
  * Holds the tab's requests that `match` names, from now on, in the document that the tab shows. `each`: none waits,
- * each one gets this at once. `loads`: in each document that the tab loads after this one too.
+ * each one gets this at once. `loads`: in each document that the tab loads after this one too. `answers`: a fetch
+ * goes to the server at once, and what waits for `pass` is its answer, as from a server that is slow to answer.
  */
-export async function hold(page: Page, match: Match, o: { each?: Fate; loads?: boolean } = {}): Promise<Hold> {
+export async function hold(page: Page, match: Match, o: { each?: Fate; loads?: boolean; answers?: boolean } = {}): Promise<Hold> {
   const id = `hold${++holds}`;
   const args: Args = [
     id,
@@ -163,6 +169,7 @@ export async function hold(page: Page, match: Match, o: { each?: Fate; loads?: b
     match.body ?? null,
     match.header ?? null,
     o.each ?? null,
+    o.answers ?? false,
   ];
   const later = o.loads ? await page.addInitScript(install, args) : null;
   await page.evaluate(install, args);

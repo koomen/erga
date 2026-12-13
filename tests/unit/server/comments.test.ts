@@ -146,7 +146,7 @@ test("@erga in a person's own comment asks their agent to take the thread; in an
   expect([login, origin, text, files, doc]).toEqual([
     "ada",
     "https://erga.test",
-    'In a comment on "Trip": @erga change it to June.',
+    expect.stringMatching(/^In a comment on "Trip": @erga change it to June\.\n/),
     undefined,
     "doc12345",
   ]);

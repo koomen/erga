@@ -122,13 +122,8 @@ ${LOOK}
 /* A comment open for editing: its box in its place, under its name. */
 .slot.edit { margin: 4px 0 10px 30px; }
 .err.edit { margin: 4px 0 0 30px; }
-/* The person's agent, asked with @erga: at work until its reply comes, or why it didn't start. */
-.dots { display: inline-flex; gap: 3px; vertical-align: middle; margin-left: 2px; }
-.dots i { width: 4px; height: 4px; border-radius: 50%; background: var(--chrome); display: block; animation: dot 1.2s ease-in-out infinite; }
-.dots i:nth-child(2) { animation-delay: 0.2s; }
-.dots i:nth-child(3) { animation-delay: 0.4s; }
-@keyframes dot { 50% { opacity: 0.35; } }
-.msg.why { color: var(--soft); }
+/* The person's agent, asked by them: "Agent is typing…" until its reply comes, or why there is none. */
+.msg.why, .msg.typing { color: var(--soft); }
 button { border: 0; background: transparent; padding: 0; font: inherit; color: inherit; cursor: pointer; display: grid; place-items: center; flex: none; }
 button:focus-visible { outline: 2px solid var(--caret); outline-offset: 1px; }
 svg { fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; }
@@ -721,15 +716,15 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
     if (state.editing?.comment == c.id) return who(false) + slotHTML(key, true);
     return who(true) + `<p class="msg">${messageHTML(c.text)}</p>`;
   }
-  /** The person's agent, asked in this thread with @erga: at work, or why it didn't start. */
+  /**
+   * The person's agent, asked by them in this thread: "Agent is typing…" while it works (whichever agent of theirs
+   * it is: the line names none, and no person), or why there is no reply.
+   */
   const agentHTML = (t: Thread) => {
     const a = agentOf(state, t);
     if (!a) return "";
-    const working = `<span class="t">working <span class="dots" aria-hidden="true"><i></i><i></i><i></i></span></span>`;
-    return (
-      whoHTML(o.me, VIA.agent, null, false).replace(/<\/p>$/, `${a.reason == null ? working : ""}</p>`) +
-      `<p class="msg${a.reason == null ? "" : " why"}">${esc(a.reason ?? "")}</p>`
-    );
+    if (a.reason == null) return `<p class="msg typing" role="status">Agent is typing…</p>`;
+    return whoHTML(o.me, VIA.agent, null, false) + `<p class="msg why">${esc(a.reason)}</p>`;
   };
   const threadHTML = (t: Thread, on: boolean) =>
     `<div class="msgs">${t.comments.map((c, i) => commentHTML(c, i == 0, on)).join("") + pendingHTML(t.id, true) + agentHTML(t)}</div><div class="more" hidden></div>` +

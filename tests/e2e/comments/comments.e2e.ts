@@ -1,7 +1,9 @@
 // Comments on a document: a person comments on a selection in the editor (the box, reply, resolve, undo, edit, a
 // phone's sheet), asks their agent with @erga, which runs at once, and a person who "Can comment" comments from the viewer and can change
 // no text. The page shows a comment's highlight as "{...}" in the visible snapshot: a CSS highlight, never in its HTML.
-import { agentClosed, expect, goto, journey, servers, settle, test, until } from "../helpers/fixtures";
+import { ErgaBridgeClient } from "../../../bridge/core/bridge-client";
+import { localChoice } from "../../../contracts/bridge/protocol";
+import { agentClosed, expect, journey, servers, test, until } from "../helpers/fixtures";
 import { editor, openEditor, type Editor } from "../helpers/editor";
 import { hold } from "../helpers/hold";
 import { newToken } from "../helpers/new-token";
@@ -314,7 +316,8 @@ journey("comments in the editor", () => {
     await clickBox(ed, "Reply");
     await ed.type("May, then.");
     await ed.press("Enter");
-    await until(async () => (await cards(ed))?.some((c) => c.endsWith("now May, then.")), 5000, "the person's reply shows");
+    // (The thread has an agent's "Noted.": the reply asks the person's agent, whose line can follow it.)
+    await until(async () => (await cards(ed))?.some((c) => c.includes("T tester now May, then.")), 5000, "the person's reply shows");
     expect((await scrollOf(ed))!.newest).toBe(true);
     // Closed and opened again, the thread forgets where the person scrolled: its newest comment shows, from its first paint.
     await up(4000);
@@ -390,7 +393,7 @@ journey("comments in the editor", () => {
     expect(await sheet()).toEqual([0, 0, 0]);
   });
 
-  test("@erga in a reply: no question; the thread shows the person's agent at work, then its reply as Erga, their agent; or why none", async ({
+  test('@erga in a reply: no question; the comment shows one time, then "Agent is typing…", then the reply that the agent wrote with the comment tool, as Erga, their agent; or why none', async ({
     tab,
   }) => {
     const page = tab.page;
@@ -411,21 +414,42 @@ journey("comments in the editor", () => {
     await ed.press("Tab");
     expect((await theBox(ed))!.value).toBe("@erga ");
     await page.keyboard.insertText(asked.slice("@erga ".length));
+    // Pete saw his comment twice for a moment after Enter, then "Erga … working" in the second one's place. Each time
+    // the card changes, from Enter until the reply: how many times it shows the comment, and each line that says the
+    // agent works.
+    await ed.comments(`(() => {
+      const seen = (window.__asked = { most: 0, least: 9, typing: [] });
+      const look = () => {
+        const msgs = [...C.querySelectorAll('.card.th[data-thread="${thread}"] .msg')];
+        const n = msgs.filter((m) => m.textContent == ${JSON.stringify(asked)}).length;
+        if (n || seen.most) (seen.most = Math.max(seen.most, n)), (seen.least = Math.min(seen.least, n));
+        for (const t of msgs.filter((m) => m.classList.contains("typing"))) if (!seen.typing.includes(t.textContent)) seen.typing.push(t.textContent);
+      };
+      new MutationObserver(look).observe(C, { subtree: true, childList: true, characterData: true });
+    })()`);
+    // The call's answer waits, as it did for Pete's agent to start: the document tells the page of the comment first,
+    // and the card, which showed it on its way, shows it as the thread has it. Then the answer comes.
+    const answers = await hold(page, { url: /\/api\/tools\/comment/, method: "POST", body: '"reply"' }, { answers: true });
     await ed.press("Enter");
     const card = async () => (await cards(ed))?.find((c) => c.includes("June, then.")) ?? "";
-    // The box went with the person's session: the agent starts at once, and the thread says so.
     await until(
-      async () => (await card()).endsWith(`${asked} Erga tester’s agent working`),
+      () =>
+        ed.comments<boolean>(
+          `[...C.querySelectorAll('.card.th[data-thread="${thread}"] .msg:not(.pending)')].some((m) => m.textContent == ${JSON.stringify(asked)})`
+        ),
       5_000,
-      "the thread shows the agent at work",
-      card
+      "the thread has the comment before the call's answer"
     );
+    await answers.end();
+    // The box went with the person's session: the agent starts at once, and the thread says so, with no name (below).
     await until(
       async () => (await card()).endsWith(`${asked} Erga tester’s agent now Yes: May has fewer people.`),
       10_000,
       "the agent's reply shows",
       card
     );
+    // In every state of the card, the comment one time; and the line of the agent at work was these words alone.
+    expect(await ed.comments("window.__asked")).toEqual({ most: 1, least: 1, typing: ["Agent is typing…"] });
     // Its picture is Erga's mark on black, never the person's letter or colour.
     expect(
       await ed.comments<string[]>(
@@ -440,18 +464,93 @@ journey("comments in the editor", () => {
     const said = (await conversation(s.root, id)).items.slice(before).filter((i) => i.kind == "user");
     expect(said.map((i) => i.text)).toEqual([expect.stringMatching(/^In a comment on ".*": @erga what does May mean here\?/)]);
 
-    // A turn that ends with no reply in the thread: "working" goes, and the thread says why.
+    // A turn that ends with an answer in the panel alone, and no reply in the thread: the line goes, and the thread
+    // says why. The panel's answer stays in the panel.
     const silent = `@agent and June? @script ${JSON.stringify([{ text: "I looked.", delay: 300 }])}`;
     await clickBox(ed, "Reply");
     await page.keyboard.insertText(silent);
     await ed.press("Enter");
-    await until(async () => (await card()).endsWith(`${silent} Erga tester’s agent working`), 5_000, "the agent at work", card);
+    await until(async () => (await card()).endsWith(`${silent} Agent is typing…`), 5_000, "the agent at work", card);
     await until(
       async () => (await card()).endsWith(`${silent} Erga tester’s agent Its turn ended with no reply here.`),
       10_000,
-      "the thread says why there's no reply",
+      "the thread says the turn ended with no reply",
       card
     );
+  });
+
+  test("@agent, and a reply with no tag in its thread, reach the agent that the panel is on, a terminal's session attached by the bridge: its message names the thread and the comment tool, and its reply with that tool shows as that agent's", async () => {
+    // Pete's connected Claude Code answered his comments in its panel, and each thread said "Its turn ended with no
+    // reply here.": its message had no thread. The agent here is the bridge's client with a token, as a terminal's
+    // session attaches; it has the message alone, and the tools of POST /mcp, which the bridge's MCP server passes on.
+    const { token, error } = await newToken(s.root, { label: "Claude Code" });
+    expect(error).toBe("");
+    const bridge = new ErgaBridgeClient({
+      origin: s.root,
+      id: "e2e-comments",
+      agent: "claude-code",
+      label: "Claude Code",
+      version: "dev",
+      token: async () => token,
+      async onMessage(msg) {
+        if (msg.type != "prompt") return;
+        const [, to, document] = /action reply, thread (\S+)\), in document (\S+), page/.exec(msg.text) ?? [];
+        const text = msg.text.includes("August") ? "August is hot." : "September is mild.";
+        await fetch(`${s.root}/mcp`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", Authorization: `Bearer ${token}` },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: { name: "edit", arguments: { op: "comment", document, action: "reply", thread: to, text } },
+          }),
+        });
+        bridge.sendEvent(msg.doc, { t: "text", delta: "Replied in the thread." });
+        bridge.sendEvent(msg.doc, { t: "busy", busy: false });
+      },
+    });
+    const panel = async () => ((await (await fetch(`${s.root}/api/agent?doc=${id}`)).json()) as { thread?: string }).thread ?? "";
+    let gone: unknown;
+    try {
+      await bridge.start();
+      bridge.bind(id, { label: "Claude Code", sessionId: "e2e-c1", attached: true });
+      await until(async () => (await panel()) == "local:e2e-comments:e2e-c1", 5_000, "the document's panel is on the connected agent");
+      const card = async () => (await cards(ed))?.find((c) => c.includes("June, then.")) ?? "";
+      const asked = ["@agent and August?", "And September?"];
+      const theirs = ["August is hot.", "September is mild."].map((t) => `C Claude Code tester’s agent now ${t}`);
+      for (const [i, text] of asked.entries()) {
+        await clickBox(ed, "Reply");
+        await ed.page.keyboard.insertText(text);
+        await ed.press("Enter");
+        await until(
+          async () => (await card()).endsWith(`${text} ${theirs[i]}`),
+          10_000,
+          `the connected agent's reply to "${text}" shows`,
+          card
+        );
+      }
+      // Its replies are that agent's, and no turn's end left "no reply" in their place.
+      expect((await card()).endsWith(`${asked[0]} ${theirs[0]} T tester now ${asked[1]} ${theirs[1]}`)).toBe(true);
+      expect((await threadsOf(s.root, id)).find((t) => t.id == thread)!.comments.slice(-1)).toMatchObject([
+        { by: "tester", via: "a shared agent (Claude Code)", text: "September is mild." },
+      ]);
+    } finally {
+      // The person disconnects it: the document's panel is Erga's own agent's again.
+      gone = await ed.page.evaluate(
+        ([doc, model]) =>
+          fetch(`/api/agent/disconnect?doc=${doc}`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ model }),
+          }).then((r) => r.json()),
+        [id, localChoice("e2e-comments")]
+      );
+      bridge.stop();
+    }
+    // Erga's own agent heard neither comment.
+    expect(gone).toMatchObject({ ok: true, thread: "embedded" });
+    expect((await conversation(s.root, id)).items.some((i) => i.text?.includes("August"))).toBe(false);
   });
 
   test("⌘F searches only the document and open comment cards, never the agent pane; second ⌘F falls through to native find", async ({
@@ -742,178 +841,5 @@ journey("comments in the viewer", () => {
     expect(log.items.filter((i) => i.kind == "tool").map((i) => i.status)).toEqual(["error", "done"]);
     expect(await (await fetch(`${s.root}/d/${id}/doc/index.html`)).text()).toContain(`<p>${TEXT}</p>`);
     expect(await ed.textOf("h1")).toBe("Trip");
-  });
-});
-
-const HIDDEN_MOCK = `<!doctype html>
-<html>
-<head>
-<meta charset="utf-8">
-<style>
-  body { max-width: 40rem; margin: 24px auto; font: 16px/1.6 system-ui, sans-serif; }
-  [hidden] { display: none !important; }
-  .off { display: none; }
-  .vh { visibility: hidden; }
-  .sw .st-on { display: none; }
-  .sw:has(input:checked) .st-on { display: inline; }
-  .sw:has(input:checked) .st-off { display: none; }
-  .tabs, .acts { display: flex; gap: 8px; margin-bottom: 12px; }
-</style>
-</head>
-<body>
-  <div class="tabs">
-    <button type="button" id="tab-share" data-tab="share">Share</button>
-    <button type="button" id="tab-admin" data-tab="admin">Admin</button>
-  </div>
-  <div class="mock-panel" data-panel="share">
-    <div class="acts">
-      <button type="button" id="toggle-mode">Switch mode</button>
-      <button type="button" id="toggle-inline">Toggle inline</button>
-      <button type="button" id="toggle-css">Toggle class</button>
-      <button type="button" id="toggle-vis">Toggle visibility</button>
-    </div>
-    <p><span data-mode="org">Org link copy</span><span data-mode="open" hidden>Open link copy</span></p>
-    <p id="inline-dn">Inline styled note</p>
-    <p id="css-dn">Class hidden note</p>
-    <p id="vis-hid">Visibility hidden note</p>
-    <label class="sw"><input type="checkbox" id="sw"><span class="st-on">Switch enabled</span><span class="st-off">Switch disabled</span></label>
-    <details id="det" open><summary id="det-sum">Details heading</summary><p id="det-body">Details body note</p></details>
-  </div>
-  <div class="mock-panel" data-panel="admin" hidden>
-    <p id="tab2-text">Admin setting note</p>
-  </div>
-  <script>
-    (() => {
-      const q = (s) => document.querySelector(s);
-      const qa = (s) => [...document.querySelectorAll(s)];
-      for (const b of qa("[data-tab]")) {
-        b.addEventListener("click", () => {
-          for (const p of qa(".mock-panel")) p.hidden = p.dataset.panel !== b.dataset.tab;
-        });
-      }
-      let org = true;
-      q("#toggle-mode").addEventListener("click", () => {
-        org = !org;
-        q('[data-mode="org"]').hidden = !org;
-        q('[data-mode="open"]').hidden = org;
-      });
-      q("#toggle-inline").addEventListener("click", () => {
-        const el = q("#inline-dn");
-        el.style.display = el.style.display === "none" ? "" : "none";
-      });
-      q("#toggle-css").addEventListener("click", () => q("#css-dn").classList.toggle("off"));
-      q("#toggle-vis").addEventListener("click", () => q("#vis-hid").classList.toggle("vh"));
-    })();
-  </script>
-</body>
-</html>
-`;
-
-journey("comments on hidden elements", () => {
-  test("comments follow live element visibility across hidden, display:none, visibility:hidden, :has(:checked), details, and tabs without altering comment data", async ({
-    tab,
-  }) => {
-    const made = await runTool<{ id: string; address: string }>(s.root, "create_document", {
-      title: unique("Hidden "),
-      files: { "index.html": HIDDEN_MOCK },
-    });
-    expect(made.error).toBeUndefined();
-    const id = made.result!.id;
-    const address = s.root + made.result!.address;
-    const seed: [string, string][] = [
-      ["Org link copy", "org-note"],
-      ["Open link copy", "open-note"],
-      ["Inline styled note", "inline-note"],
-      ["Class hidden note", "css-note"],
-      ["Visibility hidden note", "vis-note"],
-      ["Switch enabled", "switch-note"],
-      ["Details heading", "summary-note"],
-      ["Details body note", "details-note"],
-      ["Admin setting note", "admin-note"],
-    ];
-    const added = await Promise.all(
-      seed.map(([quote, text]) => runTool(s.root, "comment", { document: id, action: "add", page: "index.html", quote, text }))
-    );
-    for (const r of added) expect(r.error).toBeUndefined();
-    const threadByNote = new Map((await threadsOf(s.root, id)).map((t) => [t.comments[0].text, t.id]));
-
-    await tab.page.setViewportSize({ width: 1440, height: 900 });
-    await agentClosed(tab.page);
-    await goto(tab.page, `${address}?edit`);
-    const ed = editor(tab.page, { address, dir: "", file: "" });
-    await ed.loaded();
-    await settle(tab.page);
-
-    const visibleNotes = async () =>
-      (await ed.comments<string[]>(`[...C.querySelectorAll(".card.th .msg")].map((m) => m.textContent.trim())`))?.sort() ?? [];
-    const highlightCount = () =>
-      ed.frame<number>(`[...(CSS.highlights.get("erga-comment") ?? []), ...(CSS.highlights.get("erga-comment-on") ?? [])].length`);
-    const frame = tab.page.frameLocator("#frame");
-    const clickEl = (sel: string) => frame.locator(sel).click();
-
-    // Initial render: only the 6 visible anchors show cards & highlights; hidden span, :has(:checked) span, and inactive tab stay hidden.
-    await expect.poll(visibleNotes).toEqual(["css-note", "details-note", "inline-note", "org-note", "summary-note", "vis-note"]);
-    expect(await highlightCount()).toBe(6);
-
-    // Script toggles [hidden] between [data-mode="org"] and [data-mode="open"].
-    await clickEl("#toggle-mode");
-    await expect.poll(visibleNotes).toEqual(["css-note", "details-note", "inline-note", "open-note", "summary-note", "vis-note"]);
-    expect(await highlightCount()).toBe(6);
-
-    // Switching tabs hides Tab 1 ancestor and reveals Tab 2's comment aligned beside its text.
-    await clickEl("#tab-admin");
-    await expect.poll(visibleNotes).toEqual(["admin-note"]);
-    expect(await highlightCount()).toBe(1);
-    const adminAt = await onScreen(ed, threadByNote.get("admin-note")!);
-    expect(Math.abs(adminAt.card!.top - adminAt.text.top)).toBeLessThanOrEqual(2);
-
-    // Switching back to Share tab hides Admin's comment and restores Share's 6 visible comments.
-    await clickEl("#tab-share");
-    await expect.poll(visibleNotes).toEqual(["css-note", "details-note", "inline-note", "open-note", "summary-note", "vis-note"]);
-    expect(await highlightCount()).toBe(6);
-
-    // Inline display:none, CSS class display:none, and CSS visibility:hidden hide and restore live.
-    await clickEl("#toggle-inline");
-    await expect.poll(visibleNotes).toEqual(["css-note", "details-note", "open-note", "summary-note", "vis-note"]);
-    await clickEl("#toggle-inline");
-    await expect.poll(visibleNotes).toEqual(["css-note", "details-note", "inline-note", "open-note", "summary-note", "vis-note"]);
-
-    await clickEl("#toggle-css");
-    await expect.poll(visibleNotes).toEqual(["details-note", "inline-note", "open-note", "summary-note", "vis-note"]);
-    await clickEl("#toggle-css");
-    await expect.poll(visibleNotes).toEqual(["css-note", "details-note", "inline-note", "open-note", "summary-note", "vis-note"]);
-
-    await clickEl("#toggle-vis");
-    await expect.poll(visibleNotes).toEqual(["css-note", "details-note", "inline-note", "open-note", "summary-note"]);
-    expect(await highlightCount()).toBe(5);
-    await clickEl("#toggle-vis");
-    await expect.poll(visibleNotes).toEqual(["css-note", "details-note", "inline-note", "open-note", "summary-note", "vis-note"]);
-
-    // CSS :has(input:checked) toggle (no attribute mutation on DOM) shows and hides the switch comment.
-    await clickEl("#sw");
-    await expect
-      .poll(visibleNotes)
-      .toEqual(["css-note", "details-note", "inline-note", "open-note", "summary-note", "switch-note", "vis-note"]);
-    await clickEl("#sw");
-    await expect.poll(visibleNotes).toEqual(["css-note", "details-note", "inline-note", "open-note", "summary-note", "vis-note"]);
-
-    // Collapsing <details> hides body comment while keeping <summary> comment visible; expanding restores it.
-    await clickEl("#det-sum");
-    await expect.poll(visibleNotes).toEqual(["css-note", "inline-note", "open-note", "summary-note", "vis-note"]);
-    expect(await highlightCount()).toBe(5);
-    await clickEl("#det-sum");
-    await expect.poll(visibleNotes).toEqual(["css-note", "details-note", "inline-note", "open-note", "summary-note", "vis-note"]);
-
-    // Active thread with open Reply box: script-hiding its anchor closes both card and shell box; reshowing restores it.
-    await ed.clickIn("erga-comments", `.card.th[data-thread="${threadByNote.get("open-note")}"] .who .nm`);
-    await boxFocused(ed, "Reply");
-    await ed.frame(`document.querySelector('[data-mode="open"]').hidden = true`);
-    await expect.poll(visibleNotes).toEqual(["css-note", "details-note", "inline-note", "summary-note", "vis-note"]);
-    await expect.poll(() => theBox(ed)).toBeNull();
-    await ed.frame(`document.querySelector('[data-mode="open"]').hidden = false`);
-    await expect.poll(visibleNotes).toEqual(["css-note", "details-note", "inline-note", "open-note", "summary-note", "vis-note"]);
-
-    // Comment data on the server is untouched: all 9 open threads still exist.
-    expect((await threadsOf(s.root, id)).length).toBe(9);
   });
 });

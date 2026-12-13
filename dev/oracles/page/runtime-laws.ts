@@ -54,7 +54,7 @@ const makeThread = (id: string, ...texts: string[]): Thread => ({
 });
 
 const CommentOpSchema = Schema.Union([
-  Schema.Struct({ type: Schema.Literal("listed"), ids: Schema.Literals(["none", "t1", "t1t2", "t1bot"]) }),
+  Schema.Struct({ type: Schema.Literal("listed"), ids: Schema.Literals(["none", "t1", "t1t2", "t1bot", "t1hi", "t1t3hi"]) }),
   Schema.Struct({ type: Schema.Literal("show"), on: Schema.Boolean }),
   Schema.Struct({ type: Schema.Literal("compose") }),
   Schema.Struct({ type: Schema.Literal("cancel") }),
@@ -104,7 +104,11 @@ function resolveCommentsHistory(h: CommentsHistory): { shown: boolean; events: r
                 ? [makeThread("t1", "a")]
                 : op.ids === "t1t2"
                   ? [makeThread("t1", "a"), makeThread("t2", "b")]
-                  : [makeThread("t1", "a", "bot:ok")],
+                  : op.ids === "t1hi"
+                    ? [makeThread("t1", "a", "hi")]
+                    : op.ids === "t1t3hi"
+                      ? [makeThread("t1", "a"), makeThread("t3", "hi")]
+                      : [makeThread("t1", "a", "bot:ok")],
         };
       case "compose":
         return { type: "compose", anchor: ANCHOR };
@@ -153,6 +157,9 @@ function driveComments(
     if (e.type === "answered" && e.action === "edit" && prev.editing && s.editing) observe("reach", "stale-edit-answer-kept");
     if (e.type === "ended" && r.effects.some((x) => x.do === "refresh")) observe("reach", "agent-turn-ended");
     if (e.type === "undo" && r.effects.some((x) => x.do === "call" && x.action === "reopen")) observe("reach", "resolve-undone");
+    if (e.type === "listed" && Object.keys(prev.sending).some((card) => !(card in s.sending))) observe("reach", "sent-comment-listed");
+    if (e.type === "answered" && (e.action === "add" ? !!prev.draft && !!s.draft : e.action === "reply" && (e.card ?? "") in s.sending))
+      observe("reach", "late-answer-kept-the-next");
     return { state: s, effects: r.effects, box, agents };
   });
   observe("steps", steps);
@@ -164,12 +171,20 @@ defineOracle({
   law: {
     id: "comments-state-machine",
     statement:
-      "comments-state maintains exact thread/draft/editing/sending/asked state, monotonic resolve timers across undo/failed, compose clearing editing so boxOf opens add, and edit answers closing editing only for the matching edit card.",
+      "comments-state maintains exact thread/draft/editing/sending/asked state, monotonic resolve timers across undo/failed, compose clearing editing so boxOf opens add, edit answers closing editing only for the matching edit card, a sent comment that the server's list brings no longer on its way (it never shows twice), and its late answer leaving the next comment of its card alone.",
     authority: "page-runtime/room/comments-state.ts",
   },
   arbitrary: Arbitrary.schema(CommentsHistorySchema),
   resolve: resolveCommentsHistory,
-  states: ["compose-clears-editing", "stale-timer-ignored", "stale-edit-answer-kept", "agent-turn-ended", "resolve-undone"],
+  states: [
+    "compose-clears-editing",
+    "stale-timer-ignored",
+    "stale-edit-answer-kept",
+    "agent-turn-ended",
+    "resolve-undone",
+    "sent-comment-listed",
+    "late-answer-kept-the-next",
+  ],
   histories: {
     fixedSeeds: [0, 1],
     runs: 40,
@@ -217,6 +232,29 @@ defineOracle({
           ],
         }),
       },
+      {
+        name: "sent-comment-listed-before-its-answer",
+        enters: ["sent-comment-listed", "late-answer-kept-the-next"],
+        build: (): CommentsHistory => ({
+          shown: true,
+          ops: [
+            { type: "listed", ids: "t1" },
+            { type: "activate", id: "t1" },
+            { type: "sent", card: "t1", text: "hi" },
+            { type: "listed", ids: "t1hi" },
+            // A second reply, sent before the first one's answer: the answer leaves it on its way.
+            { type: "sent", card: "t1", text: "v2" },
+            { type: "answered", action: "reply", tid: "t1", card: "t1", agent: "working" },
+            { type: "compose" },
+            { type: "sent", card: "", text: "hi" },
+            { type: "listed", ids: "t1t3hi" },
+            // A new comment's box, open before the answer of one that the list has: it stays open.
+            { type: "listed", ids: "t1hi" },
+            { type: "compose" },
+            { type: "answered", action: "add", tid: "t1", card: "", agent: "none" },
+          ],
+        }),
+      },
     ],
   },
   model: (plan) => {
@@ -244,10 +282,25 @@ defineOracle({
       drive: (p, observe) => driveComments(p, observe, toyCommentsInitial, toyCommentsStep, toyCommentsBoxOf, toyCommentsAgentOf),
     },
   ],
-  check: (_plan, trace, exp) => {
+  check: (plan, trace, exp) => {
     const steps = obsOf(trace, "steps") as typeof exp;
     let lastTimer = 0;
     for (let i = 0; i < steps.length; i++) {
+      // The server's list brought a comment in person that a card still shows as on its way: the comment shows twice.
+      if (plan.events[i]!.type === "listed") {
+        const { threads, sending, draft } = steps[i]!.state;
+        const before = i ? steps[i - 1]!.state.threads : [];
+        const had = new Set(before.flatMap((t) => t.comments.map((c) => c.id)));
+        const twice = threads.find((t) => {
+          const text = before.some((x) => x.id === t.id) ? sending[t.id] : draft ? sending[""] : undefined;
+          return text !== undefined && t.comments.some((c) => !c.via && c.text === text && !had.has(c.id));
+        });
+        if (twice)
+          return violation("comments-state-machine", `steps[${i}]`, "a sent comment that the list brought still showed as on its way", {
+            actual: sending,
+            expected: `no text of thread ${twice.id}'s new comment`,
+          });
+      }
       for (const ef of steps[i]!.effects) {
         if (ef.do === "timer") {
           if (ef.n <= lastTimer) {

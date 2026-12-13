@@ -586,7 +586,7 @@ defineOracle({
   law: {
     id: "ops-comments-feedback",
     statement:
-      "comment rejects unknown actions 400 (never defaulting to delete), dispatches all 6 actions cleanly, and validates pages/anchors/length; asksAgent matches standalone @erga and @agent only; feedback.pageOf rejects protocol-relative URLs; send_feedback preserves bare doc id caller.here as /d/<id> and honors config toggle.",
+      "comment rejects unknown actions 400 (never defaulting to delete), dispatches all 6 actions cleanly, and validates pages/anchors/length; asksAgent matches standalone @erga and @agent only; a reply with no tag asks the person's agent only in person, in a thread where an agent of theirs commented; the agent's message names the thread and the tool that answers in it; feedback.pageOf rejects protocol-relative URLs; send_feedback preserves bare doc id caller.here as /d/<id> and honors config toggle.",
     authority: "server/operations/comments.ts; server/operations/feedback.ts",
   },
   arbitrary: Arbitrary.schema(CommentFeedbackCaseSchema),

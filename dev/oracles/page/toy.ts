@@ -216,10 +216,25 @@ export function toyCommentsStep(s: CommentState, e: CommentEvent): { state: Comm
     case "listed": {
       const threads = e.threads.filter((t) => t.id !== s.resolved?.thread.id);
       const has = (id?: string | null) => !!id && threads.some((t) => t.id === id);
+      // A sent comment that its thread has now, and had not before, is no longer on its way.
+      const arrived = (t: CommentThread, text: string) => {
+        const before = new Set((s.threads.find((x) => x.id === t.id)?.comments ?? []).map((c) => c.id));
+        return t.comments.some((c) => !c.via && c.text === text && !before.has(c.id));
+      };
+      const known = new Set(s.threads.map((t) => t.id));
+      const draftText = s.draft ? s.sending[""] : undefined;
+      const added = draftText === undefined ? undefined : threads.find((t) => !known.has(t.id) && arrived(t, draftText));
+      const sending: Record<string, string> = {};
+      for (const [card, text] of Object.entries(s.sending)) {
+        const shown = card === "" ? !!added : threads.some((t) => t.id === card && arrived(t, text));
+        if (!shown) sending[card] = text;
+      }
       const next: CommentState = {
         ...s,
         threads,
-        active: has(s.active) ? s.active : null,
+        sending,
+        draft: added ? null : s.draft,
+        active: added ? added.id : has(s.active) ? s.active : null,
         editing: has(s.editing?.thread) ? s.editing : null,
       };
       const asked: CommentState["asked"] = {};
@@ -229,7 +244,7 @@ export function toyCommentsStep(s: CommentState, e: CommentEvent): { state: Comm
         const { ending, ...rest } = entry;
         asked[id] = ending && rest.reason == null ? { ...rest, reason: ending } : rest;
       }
-      return out({ ...next, asked });
+      return out({ ...next, asked }, added ? [{ do: "focus" }] : []);
     }
     case "show":
       return out({ ...s, shown: e.on, active: e.on ? s.active : null });
@@ -291,14 +306,21 @@ export function toyCommentsStep(s: CommentState, e: CommentEvent): { state: Comm
       return out(s.resolved?.n === e.n ? { ...s, resolved: null } : s);
     case "answered": {
       if (e.action === "resolve" || !e.thread) return out(s);
-      const threads = upsertThread(s.threads, e.thread);
-      const last = e.agent ? e.thread.comments.at(-1) : undefined;
+      const written = e.thread.comments.at(-1);
+      const last = e.agent ? written : undefined;
       const asked = last
         ? {
             ...s.asked,
             [e.thread.id]: { after: last.id, ...("reason" in e.agent! ? { reason: `It didn't start: ${e.agent.reason}.` } : {}) },
           }
         : s.asked;
+      const tid = e.thread.id;
+      const listed =
+        (e.action === "add" || e.action === "reply") &&
+        written !== undefined &&
+        s.threads.some((t) => t.id === tid && t.comments.some((c) => c.id === written.id));
+      if (listed) return out({ ...s, asked });
+      const threads = upsertThread(s.threads, e.thread);
       if (e.action === "add")
         return out({ ...s, threads, asked, draft: null, sending: omitKey(s.sending, ""), active: e.thread.id }, [{ do: "focus" }]);
       if (e.action === "reply") return out({ ...s, threads, asked, sending: omitKey(s.sending, e.card ?? e.thread.id) });
