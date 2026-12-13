@@ -19,6 +19,7 @@
 // auto-deploy, and shows its jobs, with no commits and no button. The page's script (client/admin/deploy.ts)
 // draws the live part, the status and the token section's words again (GET /admin/deploy/view) while the page is open.
 
+import * as Effect from "effect/Effect";
 import { autoText, blocked, AWAY, type Deployer, deployerOf, deploys, NO_TOKEN, status, tokenText } from "../../shared/deployer.ts";
 import { esc } from "../../shared/html.ts";
 import { type InstanceView, instanceHtml } from "./deploy-view.ts";
@@ -124,7 +125,7 @@ export async function deployLive(
 ): Promise<{ html: string; status: string; token: string | null; deployer: Deployer }> {
   const who = whoOf(session);
   const jobs = platform.directory.deploys;
-  const state = await jobs.state(who, now);
+  const state = await Effect.runPromise(jobs.state(who, now));
   const deployer = await deployerNow(platform, !!state.look);
   const at = deployer.at;
   const host = url.host;
@@ -142,7 +143,7 @@ export async function deployLive(
   // Logs shows one job: the one named, else the one that runs, else the last one (deploy-view.ts, logs). Only its log is read.
   const shown =
     tab == "logs" ? (state.jobs.find((j) => String(j.id) == id) ?? state.jobs.find((j) => j.phase == "running") ?? state.jobs[0]) : null;
-  const log = shown ? await jobs.log(who, shown.id) : null;
+  const log = shown ? await Effect.runPromise(jobs.log(who, shown.id)) : null;
   const runs = platform.deploy.version;
   const ask = state.ask;
   const running = state.jobs.filter((j) => j.phase == "running");

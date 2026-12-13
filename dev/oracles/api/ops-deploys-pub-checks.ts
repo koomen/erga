@@ -2,6 +2,7 @@
 // Survivors: in deploy, the latest release found by its tag for a commit's name too (`latest.tag == wanted` with no
 // `byTag`) changes no answer: a tag is vX.Y.Z and a commit's name is hex digits, so neither is ever the other.
 
+import * as Effect from "effect/Effect";
 import type { DeployJob, DeployState } from "../../../server/directory/index.ts";
 import { DEPLOY_OPERATIONS } from "../../../server/operations/deploys.ts";
 import { OperationError, runOperation, type Caller, type Operation } from "../../../server/operations/operation.ts";
@@ -155,15 +156,11 @@ export async function runDeploysDeepChecks(): Promise<void> {
           actsAsAdmin: async () => true,
         },
         deploys: {
-          state: async () => state,
-          log: async (_w: unknown, id: number) => (id in logs ? logs[id] : null),
+          state: () => Effect.succeed(state),
+          log: (_w: unknown, id: number) => Effect.succeed(id in logs ? logs[id] : null),
           hasDeployer: async () => opts.hasDeployer ?? true,
-          setAuto: async (_w: unknown, m: string) => {
-            opts.onAuto?.(m);
-          },
-          ask: async (_w: unknown, a: { kind: string; sha?: string }) => {
-            opts.onAsk?.(a);
-          },
+          setAuto: (_w: unknown, m: string) => Effect.sync(() => opts.onAuto?.(m)),
+          ask: (_w: unknown, a: { kind: string; sha?: string }) => Effect.sync(() => opts.onAsk?.(a)),
         },
       } as unknown as Caller["dir"],
       who: { login: "ada", admin: true },

@@ -1,6 +1,7 @@
 // Deep behavioral checks for server/operations/admin.ts wired into ops-admin-comments-laws.ts: settings and
 // set_setting. Those of sign_in, people, set_user and set_access are in ops-admin-people-checks.ts.
 
+import * as Effect from "effect/Effect";
 import { Directory } from "../../../server/directory/index.ts";
 import { RULE_ENDS, type AuthStatus } from "../../../server/identity/index.ts";
 import { ADMIN_OPERATIONS } from "../../../server/operations/admin.ts";
@@ -326,7 +327,7 @@ export async function runAdminSetSettingAndUsernamesChecks(): Promise<void> {
 
     // Configure Google-only OAuth (via platform.own "auth:providers") + the one group, a Workspace, + sign_in=group so usernames="email" applies
     await s.platform.own.put("auth:providers", { github: false, google: true });
-    await s.dir.rules.set({ login: "ada", admin: true }, { kind: "workspace", value: "example.com" });
+    await Effect.runPromise(s.dir.rules.set({ login: "ada", admin: true }, { kind: "workspace", value: "example.com" }));
     const googleOnlyPlatform = {
       ...s.platform,
       directory: s.dir,

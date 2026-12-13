@@ -8,6 +8,7 @@
 //
 // Trap: a token goes in no path, query, log or error: a page sends it in a request's body (client/inline/open-link.ts).
 
+import * as Effect from "effect/Effect";
 import { randomToken, sha256Hex } from "../../shared/bytes.ts";
 import { KeyBox } from "./api-keys.ts";
 import type { Role } from "../../document/model/access.ts";
@@ -45,16 +46,23 @@ export class Links {
   }
 
   /** Document `id` has a link: the one it had, or with `fresh` a new one in its place, which nobody holds. */
-  async make(id: string, fresh: boolean): Promise<void> {
-    if (!this.box)
-      throw new NotAllowed({ message: "This server has no SECRETS_KEY to keep a share link with: bun deploy/setup.ts makes it." });
-    if (!fresh && (await this.has(id))) return;
-    const token = randomToken();
-    const { iv, data } = await this.box.seal(id, token);
-    await this.sql.batch([
-      ...this.gone(id),
-      ["INSERT INTO share_links (doc_id, hash, iv, data) VALUES (?1, ?2, ?3, ?4)", id, await sha256Hex(token), iv, data],
-    ]);
+  make(id: string, fresh: boolean): Effect.Effect<void, NotAllowed> {
+    return Effect.gen({ self: this }, function* () {
+      const box = this.box;
+      if (!box)
+        return yield* new NotAllowed({
+          message: "This server has no SECRETS_KEY to keep a share link with: bun deploy/setup.ts makes it.",
+        });
+      if (!fresh && (yield* Effect.promise(() => this.has(id)))) return;
+      const token = randomToken();
+      const { iv, data } = yield* Effect.promise(() => box.seal(id, token));
+      yield* Effect.promise(async () =>
+        this.sql.batch([
+          ...this.gone(id),
+          ["INSERT INTO share_links (doc_id, hash, iv, data) VALUES (?1, ?2, ?3, ?4)", id, await sha256Hex(token), iv, data],
+        ])
+      );
+    });
   }
 
   /**

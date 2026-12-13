@@ -5,6 +5,7 @@
 //
 // The charts are inline SVG, a bar for each day (UTC), with the day's numbers in its title (the hover).
 
+import * as Effect from "effect/Effect";
 import type { Actor, DayActivity, Directory, PersonActivity } from "../directory/index.ts";
 import { esc } from "../../shared/html.ts";
 import {
@@ -60,17 +61,18 @@ const personOut = (p: PersonActivity): AnalyticsPerson => ({
 /** One list's people from `offset`, and whether there are more. Admins only (the directory checks). */
 export async function analyticsList(dir: Directory, who: Actor, list: AnalyticsList, offset = 0, limit = LIST_PAGE) {
   const o = { days: ACTIVE_DAYS, offset, limit };
-  const page = list == "active" ? await dir.activity.active(who, o) : await dir.activity.newest(who, o);
+  const page =
+    list == "active" ? await Effect.runPromise(dir.activity.active(who, o)) : await Effect.runPromise(dir.activity.newest(who, o));
   return { people: page.people.map(personOut), more: page.more };
 }
 
 /** Everything the page shows: each day of the span, and the first page of each list. Admins only. */
 export async function analytics(dir: Directory, who: Actor, days: Span) {
   const [each, active, newest, fallbacks] = await Promise.all([
-    dir.activity.days(who, days),
+    Effect.runPromise(dir.activity.days(who, days)),
     analyticsList(dir, who, "active"),
     analyticsList(dir, who, "newest"),
-    dir.activity.mergeFallbacks(who, days),
+    Effect.runPromise(dir.activity.mergeFallbacks(who, days)),
   ]);
   return {
     days: each.map(dayOut),

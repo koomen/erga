@@ -4,6 +4,7 @@
 // (client/common/load-more.ts). The Document LLM API's tokens count once, at the end of a call; the migration brings in
 // the log's last 30 days.
 
+import * as Effect from "effect/Effect";
 import { expect, test } from "bun:test";
 import { Activity, type Counts, DAY_MS, dayOf, Directory, NotAllowed } from "../../../server/directory/index.ts";
 import { OPERATIONS, runOperation } from "../../../server/operations/index.ts";
@@ -72,7 +73,7 @@ function expected(events: Event[], day: number) {
 
 test("each day of the span: its active people, views, edits and tokens by whose key; a day nobody worked has zeros", async () => {
   const { dir, events } = await setup();
-  const days = await dir.activity.days(ada, 30, NOW);
+  const days = await Effect.runPromise(dir.activity.days(ada, 30, NOW));
   expect(days.length).toBe(30);
   expect(days[29].day).toBe(TODAY);
   for (const d of days) expect({ ...d, day: undefined }).toEqual({ ...expected(events, d.day), day: undefined });
@@ -86,10 +87,10 @@ test("each day of the span: its active people, views, edits and tokens by whose 
     ).views
   );
   // 90 days: the 60 before the month have nothing.
-  const quarter = await dir.activity.days(ada, 90, NOW);
+  const quarter = await Effect.runPromise(dir.activity.days(ada, 90, NOW));
   expect(quarter.slice(0, 60).every((d) => d.people == 0 && d.views == 0)).toBe(true);
   // Only an admin reads them.
-  await expect(dir.activity.days({ login: "p01" }, 30, NOW)).rejects.toBeInstanceOf(NotAllowed);
+  await expect(Effect.runPromise(dir.activity.days({ login: "p01" }, 30, NOW))).rejects.toBeInstanceOf(NotAllowed);
 });
 
 test("the operation: the most active of the last 7 days, 10 at a time, and the newest users, with Load more's next page", async () => {
@@ -130,7 +131,7 @@ test("the operation: the most active of the last 7 days, 10 at a time, and the n
 test("the Document LLM API call counts its tokens once, when it finishes; a failed one's reservation doesn't count", async () => {
   const { sql, dir } = await setup();
   const now = Date.now();
-  const before = await dir.activity.days(ada, 1, now);
+  const before = await Effect.runPromise(dir.activity.days(ada, 1, now));
   // On a weekday (UTC), the month's events already gave p01 tokens today.
   const p01 = () =>
     (
@@ -145,7 +146,7 @@ test("the Document LLM API call counts its tokens once, when it finishes; a fail
   await dir.pageLlm.write(id, { state: "finished", used: { input: 320, output: 80 } });
   await dir.pageLlm.write(id, { state: "finished", used: { input: 320, output: 80 } });
   await dir.pageLlm.write(await call(), { state: "failed", counted: { input: 500, output: 1024 } });
-  const [after] = await dir.activity.days(ada, 1, now);
+  const [after] = await Effect.runPromise(dir.activity.days(ada, 1, now));
   expect(after.tokens.server.input - before[0].tokens.server.input).toBe(320);
   expect(after.tokens.server.output - before[0].tokens.server.output).toBe(80);
   expect(p01() - had).toBe(320);

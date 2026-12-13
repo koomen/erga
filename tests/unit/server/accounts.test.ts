@@ -2,6 +2,7 @@
 // database with the migrations D1 gets: identities kept by the provider's subject id, the accounts from before keeping
 // their GitHub login, usernames for new accounts.
 
+import * as Effect from "effect/Effect";
 import { expect, test } from "bun:test";
 import { Directory, type Vouched } from "../../../server/directory/index.ts";
 import { resolve } from "../../../server/identity/accounts.ts";
@@ -152,7 +153,7 @@ test("a person who waits as an email an account verified later waits no more onc
   expect(person).toBeDefined();
   // Erin's Google account changes its email to the one the admin added, and signs in: her account, and no wait.
   expect(await resolve(dir, google("g-5", "erin@b.example"), { join: false })).toEqual({ kind: "in", login: "erin" });
-  expect(await dir.people.list(ADMIN)).toEqual([]);
+  expect(await Effect.runPromise(dir.people.list(ADMIN))).toEqual([]);
   expect((await dir.users.get("erin"))?.role).toBe("user");
 });
 
@@ -204,7 +205,7 @@ test("a server that moves to single sign-on: each account keeps its person by th
   ]);
   // The rows are no people who wait: the Users page lists none. (Who may join is not theirs to say: with single
   // sign-on, whoever the sign-in lets through may, and an address with no row makes a new account, not one of these.)
-  expect(await dir.people.list({ login: "koomen", admin: true })).toEqual([]);
+  expect(await Effect.runPromise(dir.people.list({ login: "koomen", admin: true }))).toEqual([]);
   expect(await dir.people.any()).toBe(false);
   expect(await dir.mayJoin(sso("s-x", "nobody@example.com"))).toBe(true);
   expect(await resolve(dir, sso("s-x", "nobody@example.com"), { join: true })).toMatchObject({ kind: "new" });

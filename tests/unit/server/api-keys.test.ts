@@ -3,6 +3,7 @@
 // encrypted, never answered back (only set, the last four characters, and who
 // set it when), in the changelog without the value, and admins only.
 
+import * as Effect from "effect/Effect";
 import { afterAll, expect, test } from "bun:test";
 import { adminRoutes } from "../../../server/admin/index.ts";
 import { checkKey, CredentialError, Credentials, Directory, keyCheck, NotAllowed } from "../../../server/directory/index.ts";
@@ -261,9 +262,9 @@ test("the changelog shows who can sign in by the setting's name, the group that 
   await dir.config.record("ada", old as never, Date.UTC(2026, 9, 2));
   const ada = { login: "ada", admin: true };
   await dir.setSignIn(ada, "anyone");
-  await dir.rules.set(ada, { kind: "github_org", value: "acme" });
-  await dir.rules.set(ada, { kind: "workspace", value: "example.com" });
-  await dir.rules.clear(ada);
+  await Effect.runPromise(dir.rules.set(ada, { kind: "github_org", value: "acme" }));
+  await Effect.runPromise(dir.rules.set(ada, { kind: "workspace", value: "example.com" }));
+  await Effect.runPromise(dir.rules.clear(ada));
   const log = await (await fetch(`${origin}/admin/changes`)).text();
   const to = `<span class="to" aria-label="to">→</span>`;
   expect(log).toContain(

@@ -21,6 +21,7 @@
 //     its owner alone, or its owner and its editors by name;
 //   - a scratch document is on its owner's scratch list alone, whoever it is shared with and whoever holds its link.
 
+import * as Effect from "effect/Effect";
 import { Arbitrary, Schema } from "effect";
 import { Directory } from "../../../server/directory/directory.ts";
 import { memory } from "../../../tests/helpers/memory-sql.ts";
@@ -590,7 +591,7 @@ defineOracle<History, History, Seen[]>({
                           ? await done(dir.setPublicSharing(admin, op.on))
                           : op.t == "signIn"
                             ? await done(dir.setSignIn(admin, op.anyone ? "anyone" : "people"))
-                            : await done(dir.lists.archive(op.id, op.who, op.on));
+                            : await done(Effect.runPromise(dir.lists.archive(op.id, op.who, op.on)));
           // The same database where the deploy keeps link sharing off (read afresh: it remembers no setting).
           const locked = new Directory(sql, { ...OPTIONS, locked: { public_sharing: false } });
           const each = async (of: (who: Reader) => Promise<string[]>) => {

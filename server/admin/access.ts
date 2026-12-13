@@ -4,6 +4,7 @@
 // by link, and whether a share link opens signed out (client/admin/access.ts and users.ts change them). Where a group
 // or single sign-on decides who signs in, the Organization name is with it: what a Share dialog calls everyone here.
 
+import * as Effect from "effect/Effect";
 import {
   type AccessRule,
   type ConfigEntry,
@@ -163,8 +164,8 @@ export async function accessPage(platform: Platform, session: Session) {
     { rules, config } = platform.directory;
   const gated = platform.signIn.mode == "gate";
   const [list, suggestions, rule, sharing, signedOut, named, people, admins] = await Promise.all([
-    rules.list(who),
-    rules.suggestions(who),
+    Effect.runPromise(rules.list(who)),
+    Effect.runPromise(rules.suggestions(who)),
     gated ? null : config.entry("sign_in"),
     config.entry("public_sharing"),
     config.entry("signed_out_links"),
@@ -205,7 +206,7 @@ export const accessRows: LiveRows = async (platform, session, keys) => {
   // (the settings: server/news/routes.ts).
   if (SIGN_IN_KEY in out && !gated) {
     rules.forget();
-    const [list, rule] = await Promise.all([rules.list(whoOf(session)), config.entry("sign_in", { fresh: true })]);
+    const [list, rule] = await Promise.all([Effect.runPromise(rules.list(whoOf(session))), config.entry("sign_in", { fresh: true })]);
     out[SIGN_IN_KEY] = { html: signInRow(rule.value as SignInRule, list[0]), sort: 0 };
   }
   if ("setting:public_sharing" in out)

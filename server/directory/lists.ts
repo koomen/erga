@@ -118,45 +118,53 @@ export class Lists {
    * recently edited first, at most `limit` (and at most 100); with no query, the most recent. `total`: how many match.
    * Admins only (list_documents with all), since it names everyone's documents.
    */
-  async search(by: Actor, query: string, limit = 20): Promise<{ documents: DocFound[]; total: number }> {
-    await Effect.runPromise(this.users.mustAdmin(by));
-    let q = query.trim();
-    try {
-      if (/^https?:\/\//i.test(q)) q = new URL(q).pathname;
-    } catch {
-      /* searched as typed */
-    }
-    q = q.replace(/^\/+|\/+$/g, "").toLowerCase();
-    // instr, not LIKE: D1 refuses a LIKE pattern over 50 bytes, and a query is a person's text. An owner and a slug are
-    // kept in lower case (add, slugify), and "owner/slug" holds every part of the owner: the title alone needs LOWER.
-    const match = `scratch = 0 AND (?1 = '' OR instr(LOWER(title), ?1) > 0 OR instr(owner || '/' || slug, ?1) > 0 OR id = ?1)`;
-    const [rows, [count]] = await Promise.all([
-      this.sql.all<Row>(
-        `SELECT * FROM documents WHERE ${match} ORDER BY COALESCE(modified, created) DESC LIMIT ?2`,
-        q,
-        Math.max(1, Math.min(100, Math.floor(typeof limit == "number" && !Number.isNaN(limit) ? limit : 20)))
-      ),
-      this.sql.all<{ n: number }>(`SELECT COUNT(*) AS n FROM documents WHERE ${match}`, q),
-    ]);
-    return {
-      documents: rows.map(fromRow).map((d) => ({ id: d.id, title: d.title, owner: d.owner, address: addressOf(d) })),
-      total: Number(count?.n ?? 0),
-    };
+  search(by: Actor, query: string, limit = 20): Effect.Effect<{ documents: DocFound[]; total: number }, NotAllowed> {
+    return Effect.gen({ self: this }, function* () {
+      yield* this.users.mustAdmin(by);
+      let q = query.trim();
+      try {
+        if (/^https?:\/\//i.test(q)) q = new URL(q).pathname;
+      } catch {
+        /* searched as typed */
+      }
+      q = q.replace(/^\/+|\/+$/g, "").toLowerCase();
+      // instr, not LIKE: D1 refuses a LIKE pattern over 50 bytes, and a query is a person's text. An owner and a slug are
+      // kept in lower case (add, slugify), and "owner/slug" holds every part of the owner: the title alone needs LOWER.
+      const match = `scratch = 0 AND (?1 = '' OR instr(LOWER(title), ?1) > 0 OR instr(owner || '/' || slug, ?1) > 0 OR id = ?1)`;
+      const [rows, [count]] = yield* Effect.promise(() =>
+        Promise.all([
+          this.sql.all<Row>(
+            `SELECT * FROM documents WHERE ${match} ORDER BY COALESCE(modified, created) DESC LIMIT ?2`,
+            q,
+            Math.max(1, Math.min(100, Math.floor(typeof limit == "number" && !Number.isNaN(limit) ? limit : 20)))
+          ),
+          this.sql.all<{ n: number }>(`SELECT COUNT(*) AS n FROM documents WHERE ${match}`, q),
+        ])
+      );
+      return {
+        documents: rows.map(fromRow).map((d) => ({ id: d.id, title: d.title, owner: d.owner, address: addressOf(d) })),
+        total: Number(count?.n ?? 0),
+      };
+    });
   }
 
   /** Moves a document off `login`'s list into their archive (/documents/archived), or back: theirs only, by their own permission. */
-  async archive(id: string, login: string, archived: boolean): Promise<void> {
-    const who = login.toLowerCase();
-    const [row] = await this.sql.all<{ archived: number | null }>(
-      "SELECT archived FROM permissions WHERE doc_id = ?1 AND login = ?2",
-      id,
-      who
-    );
-    if (!row)
-      throw new NotAllowed({ message: "That document isn't on your list: only a document shared with you by name can be archived." });
-    if ((row.archived != null) == archived) return;
-    await this.sql.run("UPDATE permissions SET archived = ?3 WHERE doc_id = ?1 AND login = ?2", id, who, archived ? Date.now() : null);
-    await this.publish([{ key: `doc:${id}`, to: [who] }]);
+  archive(id: string, login: string, archived: boolean): Effect.Effect<void, NotAllowed> {
+    return Effect.gen({ self: this }, function* () {
+      const who = login.toLowerCase();
+      const [row] = yield* Effect.promise(() =>
+        this.sql.all<{ archived: number | null }>("SELECT archived FROM permissions WHERE doc_id = ?1 AND login = ?2", id, who)
+      );
+      if (!row)
+        return yield* new NotAllowed({
+          message: "That document isn't on your list: only a document shared with you by name can be archived.",
+        });
+      if ((row.archived != null) == archived) return;
+      yield* Effect.promise(() =>
+        this.sql.run("UPDATE permissions SET archived = ?3 WHERE doc_id = ?1 AND login = ?2", id, who, archived ? Date.now() : null)
+      );
+      yield* Effect.promise(() => this.publish([{ key: `doc:${id}`, to: [who] }]));
+    });
   }
 
   /** Whether the document is one of `login`'s own templates. */

@@ -80,28 +80,31 @@ const fromRow = (r: Row): Person => ({
  * The provider account a person is, as given: checked and tidied; a NotAllowed says what's wrong. `providers`: those an
  * admin may add a person by on this server.
  */
-export function personHandle(
+export const personHandle = Effect.fnUntraced(function* (
   provider: unknown,
   raw: unknown,
   providers: readonly SignInProvider[]
-): { provider: SignInProvider; handle: string } {
+): Effect.fn.Return<{ provider: SignInProvider; handle: string }, NotAllowed> {
   const p = String(provider ?? "")
     .trim()
     .toLowerCase();
   const info = providers.includes(p) ? SIGN_IN_PROVIDERS[p] : undefined;
-  if (!info) throw new NotAllowed({ message: `"${provider}" isn't a provider here: ${providers.join(" or ")}.` });
+  if (!info) return yield* new NotAllowed({ message: `"${provider}" isn't a provider here: ${providers.join(" or ")}.` });
   let h = String(raw ?? "")
     .trim()
     .toLowerCase()
     .replace(/^@/, "");
   // A profile's URL, pasted: its login.
   if (info.profile) h = h.replace(info.profile, "$1");
-  if (!h) throw new NotAllowed({ message: info.handle == "login" ? `Give the ${info.name} login.` : "Give the account's email address." });
-  if (info.handle == "login" && !LOGIN.test(h)) throw new NotAllowed({ message: `"${h}" isn't a ${info.name} login.` });
+  if (!h)
+    return yield* new NotAllowed({
+      message: info.handle == "login" ? `Give the ${info.name} login.` : "Give the account's email address.",
+    });
+  if (info.handle == "login" && !LOGIN.test(h)) return yield* new NotAllowed({ message: `"${h}" isn't a ${info.name} login.` });
   if (info.handle == "email" && (!EMAIL.test(h) || h.endsWith("@users.noreply.github.com")))
-    throw new NotAllowed({ message: `"${h}" isn't an account's email address.` });
+    return yield* new NotAllowed({ message: `"${h}" isn't an account's email address.` });
   return { provider: p, handle: h };
-}
+});
 
 export class People {
   /** `providers`: those an admin adds a person by on this server; `lookup`: how a login's account is found. */
@@ -109,14 +112,18 @@ export class People {
     private sql: Sql,
     private users: Users,
     private identities: Identities,
-    private providers: readonly SignInProvider[] = [],
-    private lookup: AccountLookup | null = null
+    private providers: readonly SignInProvider[],
+    private lookup: AccountLookup | null
   ) {}
 
   /** Everyone waiting, by provider and handle. Admins only. */
-  async list(by: Actor): Promise<Person[]> {
-    await Effect.runPromise(this.users.mustAdmin(by));
-    return (await this.sql.all<Row>("SELECT * FROM people WHERE login IS NULL ORDER BY provider, handle")).map(fromRow);
+  list(by: Actor): Effect.Effect<Person[], NotAllowed> {
+    return Effect.gen({ self: this }, function* () {
+      yield* this.users.mustAdmin(by);
+      return (yield* Effect.promise(() => this.sql.all<Row>("SELECT * FROM people WHERE login IS NULL ORDER BY provider, handle"))).map(
+        fromRow
+      );
+    });
   }
 
   async get(id: number): Promise<Person | null> {
@@ -196,50 +203,68 @@ export class People {
     return p.id;
   }
 
-  /** Adds a person, or changes the role of the one waiting for that account. Admins only; the directory decides first whether they're a user already. */
-  async add(by: Actor, p: { provider: SignInProvider; handle: string; subject: string | null }, role: UserRole): Promise<Person> {
-    await Effect.runPromise(this.users.mustAdmin(by));
-    const at = Date.now();
-    await this.sql.batch([
-      [
-        `INSERT INTO people (provider, handle, subject, role, created, added_by, added_via) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+  /** Adds a person, or changes the role of the one waiting for that account. Admins only; addUser decides first whether they're a user already. */
+  add(
+    by: Actor,
+    p: { provider: SignInProvider; handle: string; subject: string | null },
+    role: UserRole
+  ): Effect.Effect<Person, NotAllowed> {
+    return Effect.gen({ self: this }, function* () {
+      yield* this.users.mustAdmin(by);
+      const at = Date.now();
+      yield* Effect.promise(() =>
+        this.sql.batch([
+          [
+            `INSERT INTO people (provider, handle, subject, role, created, added_by, added_via) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
         ON CONFLICT (provider, handle) DO UPDATE SET role = ?4, subject = COALESCE(?3, subject)`,
-        p.provider,
-        p.handle,
-        p.subject,
-        role,
-        at,
-        by.login.toLowerCase(),
-        by.via ?? null,
-      ],
-      logged(by, at, `${providerName(p.provider)} ${p.handle}`, "added", role),
-    ]);
-    const [row] = await this.sql.all<Row>("SELECT * FROM people WHERE provider = ?1 AND handle = ?2", p.provider, p.handle);
-    await this.users.pagesChanged([`person:${row.id}`]);
-    return fromRow(row);
+            p.provider,
+            p.handle,
+            p.subject,
+            role,
+            at,
+            by.login.toLowerCase(),
+            by.via ?? null,
+          ],
+          logged(by, at, `${providerName(p.provider)} ${p.handle}`, "added", role),
+        ])
+      );
+      const [row] = yield* Effect.promise(() =>
+        this.sql.all<Row>("SELECT * FROM people WHERE provider = ?1 AND handle = ?2", p.provider, p.handle)
+      );
+      yield* Effect.promise(() => this.users.pagesChanged([`person:${row.id}`]));
+      return fromRow(row);
+    });
   }
 
-  async setRole(by: Actor, id: number, role: UserRole): Promise<Person> {
-    await Effect.runPromise(this.users.mustAdmin(by));
-    const p = await this.get(id);
-    if (!p) throw new NotAllowed({ message: `Nobody waits as ${id}: people lists them.` });
-    await this.sql.batch([
-      ["UPDATE people SET role = ?2 WHERE id = ?1 AND login IS NULL", id, role],
-      logged(by, Date.now(), `${providerName(p.provider)} ${p.handle}`, "role", role),
-    ]);
-    await this.users.pagesChanged([`person:${id}`]);
-    return { ...p, role };
+  setRole(by: Actor, id: number, role: UserRole): Effect.Effect<Person, NotAllowed> {
+    return Effect.gen({ self: this }, function* () {
+      yield* this.users.mustAdmin(by);
+      const p = yield* Effect.promise(() => this.get(id));
+      if (!p) return yield* new NotAllowed({ message: `Nobody waits as ${id}: people lists them.` });
+      yield* Effect.promise(() =>
+        this.sql.batch([
+          ["UPDATE people SET role = ?2 WHERE id = ?1 AND login IS NULL", id, role],
+          logged(by, Date.now(), `${providerName(p.provider)} ${p.handle}`, "role", role),
+        ])
+      );
+      yield* Effect.promise(() => this.users.pagesChanged([`person:${id}`]));
+      return { ...p, role };
+    });
   }
 
-  async remove(by: Actor, id: number): Promise<void> {
-    await Effect.runPromise(this.users.mustAdmin(by));
-    const p = await this.get(id);
-    if (!p) throw new NotAllowed({ message: `Nobody waits as ${id}: people lists them.` });
-    await this.sql.batch([
-      ["DELETE FROM people WHERE id = ?1 AND login IS NULL", id],
-      logged(by, Date.now(), `${providerName(p.provider)} ${p.handle}`, "removed"),
-    ]);
-    await this.users.pagesChanged([`person:${id}`]);
+  remove(by: Actor, id: number): Effect.Effect<void, NotAllowed> {
+    return Effect.gen({ self: this }, function* () {
+      yield* this.users.mustAdmin(by);
+      const p = yield* Effect.promise(() => this.get(id));
+      if (!p) return yield* new NotAllowed({ message: `Nobody waits as ${id}: people lists them.` });
+      yield* Effect.promise(() =>
+        this.sql.batch([
+          ["DELETE FROM people WHERE id = ?1 AND login IS NULL", id],
+          logged(by, Date.now(), `${providerName(p.provider)} ${p.handle}`, "removed"),
+        ])
+      );
+      yield* Effect.promise(() => this.users.pagesChanged([`person:${id}`]));
+    });
   }
 
   /**
@@ -254,7 +279,7 @@ export class People {
     role: UserRole
   ): Promise<{ user?: User; person?: Person; note?: string }> {
     await Effect.runPromise(this.users.mustAdmin(by));
-    const { provider, handle } = personHandle(input.provider, input.handle, this.providers);
+    const { provider, handle } = Effect.runSync(personHandle(input.provider, input.handle, this.providers));
     if (SIGN_IN_PROVIDERS[provider].handle == "login") {
       if (this.users.isBootstrapAdmin(handle)) return { user: (await this.users.get(handle))!, note: `${handle} is already an admin.` };
       if (!this.lookup) throw new NotAllowed({ message: `This server can't ask ${providerName(provider)} for an account's id.` });
@@ -262,7 +287,9 @@ export class People {
       if (!found) throw new NotAllowed({ message: `${providerName(provider)} has no account "${handle}": check the login.` });
       const known = await this.identities.find(provider, found.subject);
       if (known) return this.roleOfUser(by, known.login, role);
-      return { person: await this.add(by, { provider, handle: found.handle.toLowerCase(), subject: found.subject }, role) };
+      return {
+        person: await Effect.runPromise(this.add(by, { provider, handle: found.handle.toLowerCase(), subject: found.subject }, role)),
+      };
     }
     const [had] = await this.sql.all<{ login: string }>("SELECT login FROM emails WHERE provider = ?1 AND email = ?2", provider, handle);
     if (had) return this.roleOfUser(by, had.login, role);
@@ -273,7 +300,7 @@ export class People {
       handle
     );
     if (keeps && (await this.users.get(keeps.login))) return this.roleOfUser(by, keeps.login, role);
-    return { person: await this.add(by, { provider, handle, subject: null }, role) };
+    return { person: await Effect.runPromise(this.add(by, { provider, handle, subject: null }, role)) };
   }
 
   /** Gives a user that role. An admin stays one: asked as an admin, they are one already; as a user, it is refused. */

@@ -3,6 +3,7 @@
 // stores an undefined value as NULL, so both give the same row.
 //   - model.ts roleMay, `role != null &&` taken out: RANK[null] is undefined, and the comparison false, so the answer
 //     is the same.
+import * as Effect from "effect/Effect";
 import { Database } from "bun:sqlite";
 import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -37,7 +38,7 @@ import {
 
 defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
   id: "data.directory-access",
-  owns: ["server/directory/directory.ts", "server/directory/access.ts"],
+  owns: ["server/directory/directory.ts", "server/directory/access.ts", "server/directory/people.ts"],
   law: {
     id: "DATA.DIRECTORY_ACCESS_CONSISTENCY",
     statement:
@@ -151,12 +152,20 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
             observe(`step:${i}`, { ok: true, sharing: await dir.sharing() });
           } else if (op.t === "group") {
             const val = normalizeRuleVal(op.kind, op.value);
-            const set = await dir.rules.set(admin, { kind: op.kind, value: op.kind === "workspace" ? `@${val.toUpperCase()}` : val });
+            const set = await Effect.runPromise(
+              dir.rules.set(admin, { kind: op.kind, value: op.kind === "workspace" ? `@${val.toUpperCase()}` : val })
+            );
             if (!set || set.kind !== op.kind || set.value !== val) throw new Error("rules.set returned wrong rule");
-            observe(`step:${i}`, { groups: (await dir.rules.list(admin)).map((r) => `${r.kind}:${r.value}`), ...(await mayNow()) });
+            observe(`step:${i}`, {
+              groups: (await Effect.runPromise(dir.rules.list(admin))).map((r) => `${r.kind}:${r.value}`),
+              ...(await mayNow()),
+            });
           } else if (op.t === "noGroup") {
-            await dir.rules.clear(admin);
-            observe(`step:${i}`, { groups: (await dir.rules.list(admin)).map((r) => `${r.kind}:${r.value}`), ...(await mayNow()) });
+            await Effect.runPromise(dir.rules.clear(admin));
+            observe(`step:${i}`, {
+              groups: (await Effect.runPromise(dir.rules.list(admin))).map((r) => `${r.kind}:${r.value}`),
+              ...(await mayNow()),
+            });
           } else if (op.t === "list") {
             const user = op.on ? await dir.users.add(admin, op.who, { role: "user" }) : await dir.users.unlist(admin, op.who);
             observe(`step:${i}`, { listed: !!user.access, ...(await mayNow()) });
@@ -174,7 +183,9 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
             observe(`step:${i}`, { ok: why === null, why, everyone, with: logins });
           } else if (op.t === "invite") {
             // (Every other one by the admin's agent: the account an invite lists keeps who added it, and how.)
-            await dir.people.add(i % 2 ? { ...admin, via: VIA } : admin, { provider: "google", handle: op.who, subject: null }, op.role);
+            await Effect.runPromise(
+              dir.people.add(i % 2 ? { ...admin, via: VIA } : admin, { provider: "google", handle: op.who, subject: null }, op.role)
+            );
             observe(`step:${i}`, { ok: true });
           } else if (op.t === "join") {
             // As a sign-in makes an account (server/identity/accounts.ts): where she may join, then the shares she waited for.
@@ -226,7 +237,7 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
         // Where no sign-in adds a person by email (GitHub's alone), an admin can't let an address in: the refusal says
         // what to do instead, with no offer, and add_user changes nothing.
         const byLogin = new Directory(memory(), { admins: ["admin"], providers: ["github"] });
-        await byLogin.rules.set(admin, { kind: "github_org", value: "acme" });
+        await Effect.runPromise(byLogin.rules.set(admin, { kind: "github_org", value: "acme" }));
         await byLogin.add({ id: "docgh001", owner: "admin", title: "Mine", created: 1 });
         for (const add of [false, true]) {
           let refused: unknown = null;
@@ -239,7 +250,10 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
 
         // Exercise pure access.ts validation helpers + suggestions + SSO guard so every boundary rule is verified.
         if (SIGN_IN_KEY !== "signin:rule") throw new Error("SIGN_IN_KEY mismatch");
-        if (ruleValue("workspace", " @Example.COM ") !== "example.com" || ruleValue("github_org", " Acme ") !== "acme") {
+        if (
+          Effect.runSync(ruleValue("workspace", " @Example.COM ")) !== "example.com" ||
+          Effect.runSync(ruleValue("github_org", " Acme ")) !== "acme"
+        ) {
           throw new Error("ruleValue normalization failed");
         }
         const assertThrows = (fn: () => unknown, match: string) => {
@@ -251,18 +265,18 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
           }
           if (!msg.includes(match)) throw new Error(`expected error matching ${JSON.stringify(match)}, got ${JSON.stringify(msg)}`);
         };
-        assertThrows(() => ruleValue("workspace", ""), "Google Workspace organization's domain");
-        assertThrows(() => ruleValue("github_org", ""), "GitHub organization's login");
-        assertThrows(() => ruleValue("workspace", "notadomain"), "isn't a domain");
-        assertThrows(() => ruleValue("github_org", "-bad"), "isn't a GitHub");
+        assertThrows(() => Effect.runSync(ruleValue("workspace", "")), "Google Workspace organization's domain");
+        assertThrows(() => Effect.runSync(ruleValue("github_org", "")), "GitHub organization's login");
+        assertThrows(() => Effect.runSync(ruleValue("workspace", "notadomain")), "isn't a domain");
+        assertThrows(() => Effect.runSync(ruleValue("github_org", "-bad")), "isn't a GitHub");
         let badKindMsg = "";
         try {
-          await dir.rules.set(admin, { kind: "bad", value: "example.com" });
+          await Effect.runPromise(dir.rules.set(admin, { kind: "bad", value: "example.com" }));
         } catch (e) {
           badKindMsg = e instanceof Error ? e.message : String(e);
         }
         if (!badKindMsg.includes("isn't a kind of group")) throw new Error(`expected invalid kind error, got: ${badKindMsg}`);
-        const sug = await dir.rules.suggestions(admin);
+        const sug = await Effect.runPromise(dir.rules.suggestions(admin));
         if (sug.workspaces[0] !== "example.com" || sug.orgs[0] !== "acme") {
           throw new Error("suggestions() mismatch");
         }
@@ -399,7 +413,7 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
           }
           await defDir.setSignIn(admin, "people");
           if ((await defDir.defaultRules()) !== true) throw new Error("defaultRules must be true again with the listed people");
-          await defDir.rules.set(admin, { kind: "github_org", value: "acme" });
+          await Effect.runPromise(defDir.rules.set(admin, { kind: "github_org", value: "acme" }));
           if ((await defDir.defaultRules()) !== false) throw new Error("defaultRules must be false when a group is set");
           const waitGh = await colDir.people.addUser(admin, { provider: "github", handle: "newdev" }, "user");
           if (!waitGh.person || waitGh.person.subject !== "gh-newdev") throw new Error("addUser github waiting person failed");
