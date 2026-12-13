@@ -1,5 +1,6 @@
 // The talk's own edits (<meta name="erga-api" content="api.js">): add, delete, place, split, copy and restyle a stop,
-// change the order of the stops, and put an image on the canvas or in a stop. The editor's controls on the page call them (talk.js), Erga
+// change the order of the stops, and put an image on the canvas or in a stop, place it and take it out. The editor's
+// controls on the page call them (talk.js), Erga
 // calls add_image when a person drops an image on the canvas (talk.js says where: window.ergaDrop), and agents do
 // (call_edit). A stop is a <section class="stop"> that is a child of the canvas, placed by the left, top and width of
 // its style (px), and turned by its rotate. The talk's order is the page's order.
@@ -66,7 +67,7 @@ const TAG = /<!--[\s\S]*?(?:-->|$)|<(script|style)\b[\s\S]*?(?:<\/\1\s*>|$)|<(\/
 /**
  * The canvas, as the page's HTML has it: its child elements in order, each with its place among them (k, from 1: the
  * operations name it by that), and its stops, each with its id, its classes and tone, the stop it is in, its box in px
- * and degrees, and its own child elements. Every id of the page, too, and those that no stop holds. Null where the HTML has no canvas, or one with a tag left open.
+ * and degrees, and its own child elements (each with its style). Every id of the page, too, and those that no stop holds. Null where the HTML has no canvas, or one with a tag left open.
  */
 function read(html) {
   const kids = [],
@@ -126,14 +127,14 @@ function read(html) {
       });
     } else if (open.length == 2) {
       const all = kids.at(-1).kids;
-      all.push({ ...el, k: all.length + 1 });
+      all.push({ ...el, k: all.length + 1, style: attr("style") });
     }
     if (m[1] || VOID.test(tag) || /\/\s*$/.test(m[4])) {
       if (found && open.length == 2) kids.at(-1).kids.at(-1).to = el.inner;
       else if (found && open.length == 1) kids.at(-1).to = el.inner;
     } else open.push(tag);
   }
-  return closed ? { ids, outside, stops: kids.filter((k) => k.stop) } : null;
+  return closed ? { ids, outside, kids, stops: kids.filter((k) => k.stop) } : null;
 }
 
 /** (x, y) turned by `deg`, as CSS rotate() turns it. */
@@ -203,10 +204,14 @@ function retag(tag, set) {
 
 const STOP = { type: ["string", "integer"], description: "The stop: its id (s3), or its number in the talk's order, from 1." };
 const PX = (what) => ({ type: "number", description: what });
+const ITEM = { type: "integer", minimum: 1, description: "The image: its number among the images of the stop (or of the canvas), from 1." };
+/** An image's least and most width: in a stop in % of the stop's width, on the canvas in px (hands: edit.js has the same). */
+const ITEM_WIDTH = { "%": [1, 400], px: [8, MOST] };
 
 export default {
   name: "talk",
-  description: "The talk's stops: add, copy, delete, order, place, restyle, split, start blank; an image on the canvas or in a stop.",
+  description:
+    "The talk's stops: add, copy, delete, order, place, restyle, split, start blank; an image on the canvas or in a stop: add, place, delete.",
   edits: [
     {
       name: "add_stop",
@@ -325,12 +330,41 @@ export default {
         required: ["stop", "x", "y", "file"],
       },
     },
+    {
+      name: "place_item",
+      description: "Places an image of a stop, or of the canvas: its left, top and width. Give only what changes.",
+      input: {
+        type: "object",
+        properties: {
+          stop: { ...STOP, description: "The stop that the image is in (its id, or its number); 0: the canvas itself." },
+          item: ITEM,
+          x: PX("Its left edge: on the canvas in px; in a stop, in % of the stop's width."),
+          y: PX("Its top edge: on the canvas in px; in a stop, in % of the stop's height."),
+          width: PX(
+            "Its width: on the canvas in px (8 to 20000); in a stop, in % of the stop's width (1 to 400). An image in the stop's flow (a layout's, with no place of its own) takes x, y and width together."
+          ),
+        },
+        required: ["stop", "item"],
+      },
+    },
+    {
+      name: "delete_item",
+      description: "Takes an image out of a stop, or off the canvas.",
+      input: {
+        type: "object",
+        properties: {
+          stop: { ...STOP, description: "The stop that the image is in (its id, or its number); 0: the canvas itself." },
+          item: ITEM,
+        },
+        required: ["stop", "item"],
+      },
+    },
   ],
   apply(html, edit, input) {
     const page = read(html);
     if (!page)
       return { refused: 'The page has no canvas that this can read: one <div class="canvas"> with the stops in it, each tag closed.' };
-    const { stops, ids, outside } = page,
+    const { stops, ids, outside, kids } = page,
       count = stops.length,
       i = input ?? {};
     /** An element of the canvas, for an operation: by its place among the canvas's children, as the source has them. */
@@ -368,6 +402,8 @@ export default {
           for (const o of stops) if (o.in == out[n].id && !out.includes(o)) out.push(o);
       return out.slice(1);
     };
+    /** An image's `stop` that names the canvas itself. */
+    const onCanvas = (stop) => stop === 0 || stop === "" || stop == null;
     /** The stop that a box lies in: the smallest one, of those in `among`. */
     const around = (b, among) => among.filter((o) => inside(o, b)).sort((a, c) => a.w - c.w)[0] ?? null;
 
@@ -467,6 +503,45 @@ export default {
       if (!ops.length) return { refused: "The stop has that look already." };
       return [...ops, { op: "caret", el: sel(s) }];
     }
+    if (edit == "place_item" || edit == "delete_item") {
+      const s = onCanvas(i.stop) ? null : find(i.stop);
+      if (s?.refused) return { refused: `stop is a stop (its id, or its number), or 0 for the canvas. ${s.refused}` };
+      const images = (s ? s.kids : kids).filter((b) => b.tag == "img"),
+        it = Number.isInteger(i.item) ? images[i.item - 1] : null,
+        where = s ? "stop" : "canvas";
+      if (!it)
+        return {
+          refused: images.length
+            ? `item is an image's number among the ${where}'s images: 1 to ${images.length}.`
+            : `The ${where} has no image.`,
+        };
+      const el = `${s ? sel(s) : ".canvas"} > :nth-child(${it.k})`,
+        // (The caret stays in the stop.)
+        caret = s ? [{ op: "caret", el: sel(s) }] : [];
+      if (edit == "delete_item") return [{ op: "remove", el }, ...caret];
+      const { x, y, width } = i,
+        unit = s ? "%" : "px",
+        [least, most] = ITEM_WIDTH[unit];
+      if ([x, y, width].some((v) => v != null && !num(v)))
+        return {
+          refused: s ? "x, y and width are numbers: % of the stop's width (y: of its height)." : "x, y and width are numbers of px.",
+        };
+      if (width != null && !(width >= least && width <= most)) return { refused: `width is ${least} to ${most} ${unit}.` };
+      if ([x, y, width].every((v) => v == null)) return { refused: "Give what changes: x, y or width." };
+      const of = Object.fromEntries(declarations(it.style).map(([k, v]) => [k.toLowerCase(), v]));
+      // (An image with no place of its own is in the stop's flow, where a layout puts it: its place is all three.)
+      if (!(of.position == "absolute" && of.left && of.top && of.width) && [x, y, width].some((v) => v == null))
+        return { refused: "The image has no place of its own yet: give x, y and width." };
+      const at = (v) => `${Math.round(v * 10) / 10}${unit}`,
+        to = restyle(it.style, {
+          position: "absolute",
+          ...(x == null ? {} : { left: at(x) }),
+          ...(y == null ? {} : { top: at(y) }),
+          ...(width == null ? {} : { width: at(width), height: "auto" }),
+        });
+      if (to == it.style) return { refused: "The image is there already." };
+      return [{ op: "attr", el, name: "style", value: to }, ...caret];
+    }
     if (edit == "move_stop") {
       const s = find(i.stop),
         to = i.to;
@@ -545,8 +620,7 @@ export default {
     }
     if (edit == "add_image") {
       const { x, y, file, index = 0 } = i,
-        canvas = i.stop === 0 || i.stop === "" || i.stop == null,
-        s = canvas ? null : find(i.stop);
+        s = onCanvas(i.stop) ? null : find(i.stop);
       if (s?.refused) return { refused: `stop is a stop (its id, or its number), or 0 for the canvas. ${s.refused}` };
       if (!num(x) || !num(y))
         return { refused: s ? "x and y are numbers: % of the stop's width and height." : "x and y are numbers of px." };

@@ -1,5 +1,5 @@
 // The Canvas Slides talk's own edits (templates/canvas-slides/api.js): add, delete, move, place, split, copy and
-// restyle a stop, an image, and a start from one empty stop. An oracle, because a fault here loses a person's work: a delete that takes
+// restyle a stop, an image (add, place, delete), and a start from one empty stop. An oracle, because a fault here loses a person's work: a delete that takes
 // another stop, a split that drops a line, an edit that names one stop and changes another. The model is the talk as
 // a list of stops (id, the stop it is in, its box, its blocks); each edit of a random history runs on the real page
 // (the edit's answer, made one change by contracts/page/ops.ts) and on the model, from the same page.
@@ -22,10 +22,12 @@ const EDITS = [
   "style_stop",
   "start_blank",
   "add_image",
+  "place_item",
+  "delete_item",
 ] as const;
 const LAYOUTS = ["text", "title", "split", "stat", "quote", "blank"],
   TONES = ["paper", "soft", "accent", "ink", "open"];
-const PAGES = ["ids", "bare", "foreign", "twins", "open", "none"] as const;
+const PAGES = ["ids", "bare", "foreign", "twins", "pics", "open", "none"] as const;
 const TITLES = { "": "<h2></h2>", 'A <b> & "you"': "<h2>A &lt;b&gt; &amp; &quot;you&quot;</h2>" } as const;
 const stepSchema = Schema.Struct({
   edit: Schema.Literals(EDITS),
@@ -38,6 +40,7 @@ const stepSchema = Schema.Struct({
   title: Schema.Literals(["", 'A <b> & "you"']),
   layout: Schema.NullOr(Schema.Literals(["text", "title", "stat", "quote", "nope"])),
   tone: Schema.NullOr(Schema.Literals(["paper", "soft", "ink", "open", "nope"])),
+  item: Schema.Literals([0, 1, 2, 3]),
 });
 const historySchema = Schema.Struct({
   page: Schema.Literals(PAGES),
@@ -59,7 +62,8 @@ const SEEDS = [
 /**
  * "bare": no stop has an id. "foreign": the canvas has a path with stop 1's id, a comment and a section that is no
  * stop (its id counts for a new one), stop 1 has a section in it (with ids of its own), and stop 5 has a layout, a class of its own and a tone. "twins": stop 5 has stop 2's id. "open": a line
- * of stop 1 has no end tag. "none": no canvas.
+ * of stop 1 has no end tag. "pics": the canvas has an image, and stop 1 two: one in its flow, one with a place.
+ * "none": no canvas.
  */
 function pageOf(kind: History["page"]): string {
   const f = kind == "foreign";
@@ -67,20 +71,30 @@ function pageOf(kind: History["page"]): string {
     const id = kind == "bare" ? "" : kind == "twins" && n == 5 ? "s2" : s.id,
       home = kind == "bare" ? "" : s.in,
       blocks = [`<h2>T${n}</h2>`, kind == "open" && n == 1 ? `<p>W${n}a` : `<p>W${n}a</p>`, `<p>W${n}b</p>`, `<ul><li>W${n}c</li></ul>`];
+    if (kind == "pics" && n == 1)
+      blocks.push(
+        `<img src="flow.png" alt="">`,
+        `<img src="a.png" width="640" height="480" alt="" style="position: absolute; left: 10%; top: 20%; width: 25%; height: auto; border-radius: 6px">`
+      );
     if (f && n == 1) blocks.push(`<section class="stop" id="n1"><p title="x id=y" id='n2'>W1n</p></section>`);
     return `    <section class="stop${f && n == 5 ? " mine stat" : ""}"${id ? ` id="${id}"` : ""}${f && n == 5 ? ' data-tone="soft"' : ""}${home ? ` data-in="${home}"` : ""} style="left: ${s.x}px; top: ${s.y}px; width: ${s.w}px">\n${blocks.map((b) => `      ${b}\n`).join("")}    </section>\n`;
   };
   const stops = SEEDS.map((s, i) => stop(s, i + 1) + (f && i == 0 ? `    <section class="note" id="s9"><p>N1</p></section>\n` : "")).join(
     ""
   );
-  return `<!doctype html>\n<html><head><meta name="erga-api" content="api.js"><style>.stop { position: absolute }</style></head>\n<body>\n<div class="stage">\n  <div class="${kind == "none" ? "board" : "canvas"}">\n${f ? `    <svg class="path" id="s1"></svg>\n    <!-- <section class="stop"> is no stop here -->\n` : ""}${stops}  </div>\n</div>\n</body></html>\n`;
+  return `<!doctype html>\n<html><head><meta name="erga-api" content="api.js"><style>.stop { position: absolute }</style></head>\n<body>\n<div class="stage">\n  <div class="${kind == "none" ? "board" : "canvas"}">\n${kind == "pics" ? `    <img src="c.png" alt="" style="position: absolute; left: 100px; top: 50px; width: 480px; height: auto">\n` : ""}${f ? `    <svg class="path" id="s1"></svg>\n    <!-- <section class="stop"> is no stop here -->\n` : ""}${stops}  </div>\n</div>\n</body></html>\n`;
 }
 
 // ---------------------------------------------------------------- what a page shows of its talk
 
 type Box = { x: number; y: number; w: number; r: number };
 type Seen = Box & { id: string; in: string; cls: string; tone: string; blocks: string[]; outer: string };
-type Talk = { stops: Seen[]; rest: string; images: number; otherIds: string[] };
+/** `canvas`: the images in no stop. An image is "IMG", its address, and its left, top and width ("-": none). */
+type Talk = { stops: Seen[]; rest: string; canvas: string[]; otherIds: string[] };
+const pic = (tag: string) => {
+  const of = (name: string) => new RegExp(`(?:"|; )${name}: ([^;"]*)`).exec(tag)?.[1] ?? "-";
+  return `IMG ${/ src="([^"]*)"/.exec(tag)?.[1]} ${of("left")} ${of("top")} ${of("width")}`;
+};
 /** The page's stops, read with no code of the edits': the sections of class stop that are children of the canvas. */
 function see(html: string): Talk {
   const stops: Seen[] = [],
@@ -114,9 +128,7 @@ function see(html: string): Talk {
         w: px("width", 960),
         r: px("rotate", 0),
         blocks: (inner.match(/<(h[1-6]|p|ul|section)\b[^>]*>[\s\S]*?<\/\1>|<img\b[^>]*>/g) ?? []).map((b) =>
-          b.startsWith("<img")
-            ? `IMG ${/ src="([^"]*)"/.exec(b)?.[1]} ${/left: ([^;]*);/.exec(b)?.[1]} ${/top: ([^;]*);/.exec(b)?.[1]}`
-            : b.replace(/\s+/g, " ")
+          b.startsWith("<img") ? pic(b) : b.replace(/\s+/g, " ")
         ),
         outer,
       });
@@ -129,7 +141,7 @@ function see(html: string): Talk {
   return {
     stops,
     rest: rest.replace(/<img\b[^>]*>/g, "").replace(/\s+/g, " "),
-    images: html.split("<img").length - 1,
+    canvas: (rest.match(/<img\b[^>]*>/g) ?? []).map(pic),
     otherIds: [...rest.matchAll(/ id="([^"]*)"/g)].map((m) => m[1]!),
   };
 }
@@ -173,8 +185,32 @@ const input = (s: Step) => {
   if (s.edit == "duplicate_stop") return { stop: s.stop };
   if (s.edit == "style_stop") return some({ stop: s.stop, layout: s.layout, tone: s.tone });
   if (s.edit == "start_blank") return {};
+  if (s.edit == "place_item") return some({ stop: s.stop, item: s.item, x: s.x, y: s.y, width: s.width });
+  if (s.edit == "delete_item") return { stop: s.stop, item: s.item };
   return { stop: s.stop, x: s.x ?? 10, y: s.y ?? 20, file: { src: "pic.png" } };
 };
+/**
+ * An image after place_item: what is given changes (to one decimal, in % in a stop and in px on the canvas), and an
+ * image with no place takes all three. Null where the edit is refused: nothing given, a width out of range, no change.
+ */
+function placed(image: string, s: Step, unit: "%" | "px"): string | null {
+  const [, src, ...was] = image.split(" "),
+    given = [s.x, s.y, s.width],
+    [least, most] = unit == "%" ? [1, 400] : [8, 20000];
+  if (given.every((v) => v == null) || (s.width != null && (s.width < least || s.width > most))) return null;
+  if (was.includes("-") && given.includes(null)) return null;
+  const now = `IMG ${src} ${given.map((v, k) => (v == null ? was[k] : `${Math.round(v * 10) / 10}${unit}`)).join(" ")}`;
+  return now == image ? null : now;
+}
+/** The canvas's images after an edit that is not refused. */
+function canvasAfter(talk: Talk, s: Step): string[] {
+  const all = [...talk.canvas];
+  if (s.stop !== 0) return all;
+  if (s.edit == "add_image") all.push(`IMG pic.png ${s.x ?? 10}px ${s.y ?? 20}px 480px`);
+  if (s.edit == "delete_item") all.splice(s.item - 1, 1);
+  if (s.edit == "place_item") all[s.item - 1] = placed(all[s.item - 1]!, s, "px")!;
+  return all;
+}
 /** The talk after an edit; null where the edit is refused. */
 function expect(talk: Talk, s: Step): Want[] | null {
   const all: Want[] = talk.stops.map((o) => ({ ...o, blocks: [...o.blocks], same: o, free: false }));
@@ -235,7 +271,22 @@ function expect(talk: Talk, s: Step): Want[] | null {
     const o = s.stop === 0 ? null : find(s.stop);
     if (s.stop !== 0 && !o) return null;
     if (o) {
-      o.blocks.push(`IMG pic.png ${s.x ?? 10}% ${s.y ?? 20}%`);
+      o.blocks.push(`IMG pic.png ${s.x ?? 10}% ${s.y ?? 20}% 25%`);
+      o.same = null;
+    }
+    return all;
+  }
+  // place_item, delete_item: the image of that number among its stop's (or the canvas's) images, and no other.
+  if (s.edit == "place_item" || s.edit == "delete_item") {
+    const o = s.stop === 0 ? null : find(s.stop);
+    if (s.stop !== 0 && !o) return null;
+    const list = o ? o.blocks : talk.canvas,
+      at = list.flatMap((b, k) => (b.startsWith("IMG") ? [k] : []))[s.item - 1];
+    if (at == null) return null;
+    const now = s.edit == "delete_item" ? "" : placed(list[at]!, s, o ? "%" : "px");
+    if (now == null) return null;
+    if (o) {
+      o.blocks.splice(at, 1, ...(now ? [now] : []));
       o.same = null;
     }
     return all;
@@ -393,8 +444,7 @@ function judge(m: Made, page: History["page"], n: number): Verdict {
     fail = (difference: string, actual: unknown, expected: unknown) => violation(LAW, at, difference, { actual, expected });
   if (!want) return m.said == "refused" ? pass : fail("the edit is refused", m.said || "made a change", "refused");
   if (m.after == null) return fail("the edit makes its change", m.said, "a change");
-  const now = see(m.after),
-    canvasImage = m.step.edit == "add_image" && m.step.stop === 0;
+  const now = see(m.after);
   const brief = (o: Box & { id: string; in: string; cls: string; tone: string; blocks: string[] }) =>
     `${o.id}${o.in ? ` in ${o.in}` : ""} [${o.cls.split(" ").sort().join(" ")}${o.tone ? ` ~${o.tone}` : ""}]: ${o.blocks.join(" ")}`;
   // (A zoom-in's copy is in the stop that its source is in, where it lies in that stop.)
@@ -406,9 +456,8 @@ function judge(m: Made, page: History["page"], n: number): Verdict {
       want.map(brief)
     );
   if (now.rest != talk.rest) return fail("the page around the stops stays as it is", now.rest, talk.rest);
-  const onCanvas = (t: Talk) => t.images - t.stops.flatMap((o) => o.blocks).filter((b) => b.startsWith("IMG")).length;
-  if (onCanvas(now) != onCanvas(talk) + (canvasImage ? 1 : 0))
-    return fail("the images on the canvas, in no stop", onCanvas(now), onCanvas(talk) + (canvasImage ? 1 : 0));
+  const canvas = canvasAfter(talk, m.step);
+  if (now.canvas.join("\n") != canvas.join("\n")) return fail("the images on the canvas, in no stop", now.canvas, canvas);
   for (const [k, w] of want.entries()) {
     const o = now.stops[k]!;
     if (w.same) {
@@ -452,6 +501,7 @@ const st = (edit: Step["edit"], stop: Step["stop"], more: Partial<Step> = {}): S
   title: "",
   layout: null,
   tone: null,
+  item: 0,
   ...more,
 });
 const fixed: { name: string; history: History }[] = [
@@ -725,6 +775,62 @@ const fixed: { name: string; history: History }[] = [
   },
   { name: "a tag left open: every edit is refused", history: { page: "open", steps: EDITS.map((e) => st(e, 2, { to: 2, x: 40, y: 20 })) } },
   { name: "no canvas: every edit is refused", history: { page: "none", steps: EDITS.map((e) => st(e, 1, { to: 2, x: 40, y: 20 })) } },
+  {
+    name: "item: an image with a place moves and sizes; one in the flow takes all three; what cannot be is refused",
+    history: {
+      page: "pics",
+      steps: [
+        st("place_item", "s1", { item: 2, x: 40 }),
+        st("place_item", "s1", { item: 2, x: 40 }),
+        st("place_item", 1, { item: 1, x: 40 }),
+        st("place_item", "s1", { item: 1, x: 40, y: 20, width: 60 }),
+        st("place_item", 1, { item: 2, width: 230 }),
+        st("place_item", "s1", { item: 2, width: 960 }),
+      ],
+    },
+  },
+  {
+    name: "item: no such image, nothing given, no such stop; a stop with no image",
+    history: {
+      page: "pics",
+      steps: [
+        st("place_item", "s1", { item: 3, x: 40 }),
+        st("place_item", "s1", { item: 0, x: 40 }),
+        st("place_item", "s1", { item: 2 }),
+        st("place_item", "nope", { item: 1, x: 40 }),
+        st("place_item", "s2", { item: 1, x: 40 }),
+        st("delete_item", "s2", { item: 1 }),
+      ],
+    },
+  },
+  {
+    name: "item: the canvas's image moves and sizes in px, and goes; then the canvas has none",
+    history: {
+      page: "pics",
+      steps: [
+        st("place_item", 0, { item: 1, x: 1600, y: 1000 }),
+        st("place_item", 0, { item: 1, width: 60 }),
+        st("place_item", 0, { item: 1, width: 30000 }),
+        st("delete_item", 0, { item: 2 }),
+        st("delete_item", 0, { item: 1 }),
+        st("delete_item", 0, { item: 1 }),
+      ],
+    },
+  },
+  {
+    name: "item: the first image of a stop goes, and the second is the first; an image added is placed and goes",
+    history: {
+      page: "pics",
+      steps: [
+        st("delete_item", "s1", { item: 1 }),
+        st("place_item", "s1", { item: 1, y: 70 }),
+        st("delete_item", "s1", { item: 2 }),
+        st("add_image", "s2", { x: 40, y: 30 }),
+        st("place_item", "s2", { item: 1, x: 2050, width: 20 }),
+        st("delete_item", 2, { item: 1 }),
+      ],
+    },
+  },
 ];
 
 defineOracle<History>({

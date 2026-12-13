@@ -79,9 +79,9 @@ const PRESSES: Record<string, number> = {
   // (Presses and drags on a design board, in the page's frame, at points with no element of their own: a frame's
   // ground, its corner, half off the frame, the gap between two frames.)
   "tests/e2e/templates/board.e2e.ts": 1,
-  // (A drag on a stop of the talk, in the page's frame: from a point of the stop that is off its text. And a drag on
-  // a chip of its strip, in a shadow root of that frame: pressOn reaches the tab's own document.)
-  "tests/e2e/templates/talk.e2e.ts": 2,
+  // (Drags on the talk, in the page's frame: on a stop off its text, on an image of a stop, and on a chip of its strip,
+  // in a shadow root of that frame: pressOn reaches the tab's own document.)
+  "tests/e2e/templates/talk.e2e.ts": 1,
   "tests/e2e/templates/templates.e2e.ts": 3,
   // (A click on a block of a paper under the document's zoom, in a shadow root of the page's frame: the viewer draws
   // the frame larger, and a locator's box is where the frame is at 100%.)
