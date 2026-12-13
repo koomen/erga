@@ -354,12 +354,13 @@ export async function headerJourney(page: Page, url: string, server: Server) {
   await expect.poll(state).toEqual(closed);
   await page.setViewportSize({ width: 390, height: 844 });
   await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
-  const tap = async (sel: string, dx = 0) => {
+  const touch = async (sel: string, ...moves: [dx: number, dy?: number][]) => {
     const b = (await page.locator(sel).boundingBox())!;
     const x = b.x + b.width / 2,
       y = b.y + b.height / 2;
     await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
-    if (dx) await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: x + dx, y }] });
+    for (const [dx, dy = 0] of moves)
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: x + dx, y: y + dy }] });
     await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
   };
   // A different document opens with its bars. The original keeps its own choice.
@@ -369,10 +370,14 @@ export async function headerJourney(page: Page, url: string, server: Server) {
   // A faded button must take the very first touch, without any mouse move or avatar tap.
   await docFrame(page)!.evaluate("scrollTo(0, 480)");
   await expect.poll(() => barOpacity(page)).toEqual(["0.55", "0.55"]);
-  await tap("#btn-full");
+  await touch("#btn-full");
   await expect.poll(() => page.evaluate(() => !!document.fullscreenElement)).toBe(true);
   await expect.poll(() => barOpacity(page)).toEqual(["1", "1"]);
   await page.evaluate(() => document.exitFullscreen());
+  await expect.poll(state).toEqual(open);
+  // A mostly vertical swipe crosses the horizontal threshold without folding.
+  await touch(left, [32, 80]);
+  expect(await state(), "vertical swipe on the grip").toEqual(open);
   // At the bottom the browser already shortens the scroll range. Don't move the last line twice.
   await page.emulateMedia({ reducedMotion: "reduce" });
   await docFrame(page)!.evaluate("scrollTo(0, document.documentElement.scrollHeight)");
@@ -381,20 +386,20 @@ export async function headerJourney(page: Page, url: string, server: Server) {
       .locator("main p:last-of-type")
       .evaluate((p) => p.getBoundingClientRect().bottom);
   const bottom = await last();
-  await tap(left, 35);
+  await touch(left, [35]);
   await expect.poll(padding).toBe(0);
   expect(await last()).toBeCloseTo(bottom, 0);
-  await tap(right, -35);
+  await touch(right, [-35]);
   await expect.poll(padding).toBe(full);
   expect(await last()).toBeCloseTo(bottom, 0);
   // At the top of a long page, revealing the bars must push the first line back down without scrolling.
   await docFrame(page)!.evaluate("scrollTo(0, 0)");
   const first = () => docFrame(page)!.evaluate(() => [scrollY, document.querySelector("h1")!.getBoundingClientRect().top]);
   const [, top] = await first();
-  await tap(left, 35);
+  await touch(left, [35]);
   await expect.poll(padding).toBe(0);
   expect(await first()).toEqual([0, top - full]);
-  await tap(right, -35);
+  await touch(right, [-35]);
   await expect.poll(padding).toBe(full);
   expect(await first()).toEqual([0, top]);
   await page.emulateMedia({ reducedMotion: "no-preference" });
@@ -402,22 +407,23 @@ export async function headerJourney(page: Page, url: string, server: Server) {
   await docShows(page, "The blog");
   await expect.poll(state).toEqual(closed);
   await expect.poll(padding).toBe(0);
-  await tap(".erga-account-btn");
+  await touch(".erga-account-btn");
   await expect.poll(state).toEqual(peek);
   await expect.poll(padding).toBe(0);
-  await tap(".erga-account-arrow");
+  await touch(".erga-account-arrow");
   await page.locator(".erga-account-menu").waitFor();
-  await tap(".erga-account-btn");
+  await touch(".erga-account-btn");
   await expect.poll(state).toEqual(closed);
   expect(await page.isVisible(".erga-account-menu")).toBe(false);
-  await tap(".erga-account-btn");
+  await touch(".erga-account-btn");
   await expect.poll(state).toEqual(peek);
-  await tap("#frame");
+  await touch("#frame");
   await expect.poll(state).toEqual(closed);
-  await tap(".erga-account-btn");
+  await touch(".erga-account-btn");
   await expect.poll(state).toEqual(peek);
-  await tap(right, -36);
-  await expect.poll(state).toEqual(open);
+  // Pull left to expand, then pass the opposite threshold without lifting the finger.
+  await touch(right, [-36], [36]);
+  await expect.poll(state, { message: "one toggle per press" }).toEqual(open);
   await expect.poll(padding).toBe(full);
   await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false });
   await cdp.send("Animation.setPlaybackRate", { playbackRate: 1 });
