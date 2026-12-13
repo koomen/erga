@@ -209,6 +209,8 @@ journey("where the comments' cards stand, and what closes one", () => {
     await expect.poll(async () => (await layout(ed)).cards.some((c) => c.open)).toBe(false);
     // A card far under its text, clicked: the page scrolls its text into view, and the card stands at it.
     await toEnd();
+    // (The cards go with the page in its next frame: the click waits for the card to be in the window.)
+    await expect.poll(async () => (await layout(ed)).cards.find((c) => c.id == ids[3])!.bottom).toBeLessThanOrEqual(at.tall);
     await ed.clickIn("erga-comments", delta);
     await expect
       .poll(async () => {

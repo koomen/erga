@@ -8,6 +8,11 @@
 //
 // The state is comment-box-state.ts; this draws it and does what its steps say. Everything from the page is checked:
 // the page itself could have sent it.
+//
+// Trap: in Firefox, once the keys have gone from this box to the page's frame, the box still counts as focused (no
+// blur comes), and its focus() alone does nothing: ✎ after a reply left the keys in the page, and they changed its
+// text. The window's focus before the box's, in that state only, takes them out of the frame. (No test: the suite
+// has no Firefox, and deploy/verify's Firefox checks the gate and that documents open.)
 
 import { decodeFromPage } from "../../contracts/page/messages";
 import { messageHTML } from "../../shared/browser/mentions";
@@ -189,6 +194,8 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
       area.value = f.text;
       grow();
     } else if (f.do == "focus") {
+      // (The Trap above.)
+      if (root.activeElement != area && area.matches(":focus")) window.focus();
       area.focus();
       area.setSelectionRange(area.value.length, area.value.length);
     } else if (f.do == "page") {
