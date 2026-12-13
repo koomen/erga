@@ -76,7 +76,7 @@ journey("a document's page calls the model: its owner, the admin's limits, then 
     expect((await page.locator("#ds-standard-ask").innerText()).replace(/\s+/g, " ")).toBe(
       "Everyone on this server will be able to copy this document, now and after later edits. Add for everyone Cancel"
     );
-    expect(await owner(s, "template_document", { document: doc.id })).toMatchObject({ standard: false });
+    expect((await owner<{ standard: boolean }>(s, "template_document", { document: doc.id })).standard).toBe(false);
     await page.locator("#ds-standard-add").click();
     await expect.poll(() => owner(s, "template_document", { document: doc.id })).toMatchObject({ standard: true });
     await page.locator("#ds-standard-on").click();
