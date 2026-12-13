@@ -44,8 +44,9 @@ export async function conversation(root: string, doc: string, cookie?: string) {
 
 /**
  * The comment box, as the window around the page draws it over the page (client/common/comment-box.ts): its label, its
- * text, the hint under it, whether it has the focus, and where it is on the screen; null while none shows. `lines`: its height without the hint's, its line's
- * height, and how far from the line's middle the box's middle and the send button's middle are (px).
+ * text, what it tells a screen reader about itself (`hint`: the card's note, noteOf), whether it has the focus, and
+ * where it is on the screen; null while none shows. `lines`: its height, its line's height, and how far from the line's
+ * middle the box's middle and the send button's middle are (px).
  */
 export const theBox = (ed: Editor) =>
   ed.eval<{
@@ -62,12 +63,23 @@ export const theBox = (ed: Editor) =>
     const s = getComputedStyle(area), lh = parseFloat(s.lineHeight);
     const b = box.getBoundingClientRect(), a = area.getBoundingClientRect(), g = go.getBoundingClientRect();
     const line = a.top + parseFloat(s.borderTopWidth) + parseFloat(s.paddingTop) + lh / 2;
-    const hint = R.getElementById("hint"), hs = getComputedStyle(hint);
-    // (The hint's lines, under the text's, are not the box's own.)
-    const under = hint.hidden ? 0 : hint.getBoundingClientRect().height + parseFloat(hs.marginTop) + parseFloat(hs.marginBottom);
+    const hint = R.getElementById(area.getAttribute("aria-describedby"));
     return { label: area.placeholder, value: area.value, hint: hint.hidden ? null : hint.textContent, focused: R.activeElement == area,
       rect: { left: Math.round(b.left), top: Math.round(b.top), width: Math.round(b.width), height: Math.round(b.height) },
-      lines: { box: Math.round(b.height - under), line: Math.round(lh), boxMid: Math.round(b.top + (b.height - under) / 2 - line), goMid: Math.round(g.top + g.height / 2 - line) } };
+      lines: { box: Math.round(b.height), line: Math.round(lh), boxMid: Math.round(b.top + b.height / 2 - line), goMid: Math.round(g.top + g.height / 2 - line) } };
+  })()`);
+
+/**
+ * The note about the tag in the open card (page-runtime/room/comments.ts): its words, and where it is: `under` the
+ * box's border by this much (px; in the box: less than 0), and whether all of it is in the card. Null: no note shows.
+ */
+export const noteOf = (ed: Editor) =>
+  ed.comments<{ says: string; under: number; inCard: boolean } | null>(`(() => {
+    const card = C.querySelector(".card.th:not(.dim)"), note = card?.querySelector(".hint"), box = card?.querySelector(".reply");
+    if (!note || !box || getComputedStyle(note).visibility != "visible") return null;
+    const n = note.getBoundingClientRect(), b = box.getBoundingClientRect(), c = card.getBoundingClientRect();
+    return { says: getComputedStyle(note, "::before").content.slice(1, -1), under: Math.round(n.top - b.bottom),
+      inCard: n.height > 0 && n.left >= c.left && n.right <= c.right && n.bottom <= c.bottom };
   })()`);
 
 /** One frame's picture of a thread's card, as the page painted it. */

@@ -34,8 +34,8 @@ ${BOX}
 .reply:not(.has) .go { background: transparent; color: transparent; }
 .reply.has .go { background: var(--caret); color: #fff; }
 .reply.sent .acts { visibility: hidden; }
-/* (The card draws the hint too, from its first frame: here it only has its place, and its words for a screen reader.) */
-.hint { color: transparent; }
+/* (The card draws the hint, under the box: here it is the box's description for a screen reader.) */
+.hint { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 textarea { position: relative; outline: none; resize: none; background: transparent; height: 24px; }
 textarea::placeholder { color: transparent; }
 .marks { position: absolute; inset: 0; height: 100%; overflow: hidden; pointer-events: none; color: transparent; }
@@ -90,7 +90,7 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
   root.innerHTML = `<style>${STYLE}</style><div class="c" id="c"><div class="reply" id="box" hidden>
     <div class="draft">
       <div class="marks" aria-hidden="true"></div>
-      <textarea rows="1" aria-autocomplete="list" aria-controls="mentions" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore></textarea>
+      <textarea rows="1" aria-autocomplete="list" aria-controls="mentions" aria-describedby="hint" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore></textarea>
     </div>
     <button type="button" class="go" aria-label="Send (Enter)" title="Send  Enter"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V6M6.5 11.5 12 6l5.5 5.5"/></svg></button>
     <p class="hint" id="hint"></p>

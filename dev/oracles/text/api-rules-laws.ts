@@ -397,7 +397,7 @@ defineOracle<ContractCase, ContractCase, { ok: true }>({
   law: {
     id: "TEXT.RULES_EXACT_CONTRACTS",
     statement:
-      "replace, deleteKey, joinBlocks, enter, indent, paste, blockRange, editableAt, placeholderDrops, and inlineAt produce exact expected HTML and caret positions across single-block, cross-block, inline-pruning, line-holder, hr-list-merge, table-boundary, code-tab, and paste-list-merge branches.",
+      "replace, deleteKey, joinBlocks, enter, indent, paste, blockRange, editableAt, placeholderDrops, and inlineAt produce exact expected HTML and caret positions across single-block, cross-block, inline-pruning, line-holder, hr-list-merge, table-boundary, code-tab, and paste-list-merge branches; Enter in an empty block changes nothing of that block (the new block comes after it), so a comment on its line stays there.",
     authority: "templates/shared/text/api/rules.ts",
   },
   arbitrary: Arbitrary.schema(ContractCaseSchema),
@@ -599,10 +599,15 @@ defineOracle<ContractCase, ContractCase, { ok: true }>({
           !!ujJoin &&
           applyChanges(unwrapJoinSrc, ujJoin) === "<ul>\n  <li>AB</li>\n</ul>";
 
-        // 4. enter & indent: heading end -> <p><br></p>, heading end over empty <p> moves caret, start of block -> blank before, Shift+Enter end -> <br><br>, <pre> Tab 2-spaces vs \t
+        // 4. enter & indent: heading end -> <p><br></p>, heading end over empty <p> moves caret, start of block -> blank before, empty block -> blank after, Shift+Enter end -> <br><br>, <pre> Tab 2-spaces vs \t
         const h1End = runRule("<h1>Title</h1>", 9, 9, { kind: "enter", shift: false });
         const h1OverEmpty = runRule("<h1>Title</h1>\n<p><br></p>", 9, 9, { kind: "enter", shift: false });
         const pStart = runRule("<p>Hello</p>", 3, 3, { kind: "enter", shift: false });
+        // (An empty block stays where it is, with what is on its line, a comment: the blank block goes after it.)
+        const pEmpty = rules(makePage("<p>A</p>\n  <p><br></p>"), { anchor: 14, head: 14 }, { kind: "enter", shift: false });
+        const pSlash = rules(makePage("<p><br/></p>"), { anchor: 3, head: 3 }, { kind: "enter", shift: false });
+        // (Its <br> in a style's tags: the caret keeps the style, in its block; the blank block goes before, as before text.)
+        const pStyled = rules(makePage("<p><b><br></b></p>"), { anchor: 6, head: 6 }, { kind: "enter", shift: false });
         const sEnterEnd = runRule("<p>Hello</p>", 8, 8, { kind: "enter", shift: true });
         const preTabSpace = runRule("<pre>a</pre>", 5, 5, { kind: "indent", out: false });
         const preTabTab = runRule("<pre>\ta</pre>", 6, 6, { kind: "indent", out: false });
@@ -618,6 +623,15 @@ defineOracle<ContractCase, ContractCase, { ok: true }>({
           !!pStart &&
           pStart !== "stay" &&
           pStart.html === "<p><br></p>\n<p>Hello</p>" &&
+          !!pEmpty &&
+          pEmpty !== "stay" &&
+          JSON.stringify([pEmpty.changes, pEmpty.selection.anchor]) === JSON.stringify([[{ from: 22, insert: "\n  <p><br></p>" }], 28]) &&
+          !!pSlash &&
+          pSlash !== "stay" &&
+          JSON.stringify([pSlash.changes, pSlash.selection.anchor]) === JSON.stringify([[{ from: 12, insert: "\n<p><br></p>" }], 16]) &&
+          !!pStyled &&
+          pStyled !== "stay" &&
+          JSON.stringify([pStyled.changes, pStyled.selection.anchor]) === JSON.stringify([[{ from: 0, insert: "<p><br></p>\n" }], 18]) &&
           !!sEnterEnd &&
           sEnterEnd !== "stay" &&
           sEnterEnd.html === "<p>Hello<br><br></p>" &&

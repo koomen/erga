@@ -658,9 +658,13 @@ function enterAt(page: Page, pos: number, shift: boolean): Step | null {
     return step([{ from: pos, to: u.to, insert: head + `${brAfter}</${newTag}>` }], { anchor: pos + head.length }, "input", src);
   }
   if (brBefore && !brAfter) {
-    // At the start of the text: a blank block goes before, and the text stays in its block.
+    // At the start of the text: a blank block goes before, and the text stays in its block. A block with a <br> alone
+    // stays too, with what is on its line (a comment): the blank one goes after it.
     const insert = openTag + `<br></${u.tag}>\n${indent}`;
-    return step([{ from: u.from, insert }], { anchor: pos + insert.length }, "input", src);
+    if (ph?.from != u.contentFrom || ph.to != u.contentTo)
+      return step([{ from: u.from, insert }], { anchor: pos + insert.length }, "input", src);
+    const open = `\n${indent}${openTag}`;
+    return step([{ from: u.to, insert: `${open}<br></${u.tag}>` }], { anchor: u.to + open.length }, "input", src);
   }
   const insert = brBefore + M.closeTags(stack) + `</${u.tag}>\n${indent}` + openTag + box + M.openTags(stack);
   return at(insert + brAfter, pos + insert.length);

@@ -80,6 +80,7 @@ export function createTextEditor(host: EditorHost): TextEditor & { readonly ts: 
     syncDOMSelection: (force = false) => host.syncDOMSelection(force),
     coordsAtPos: (pos: number) => host.coordsAtPos(pos),
     textRanges: (from: number, to: number) => host.textRanges(from, to),
+    lineAt: (from: number, to: number) => host.lineAt(from, to),
     selectionNow: () => {
       if (host.doc) {
         const sel = host.readSelection()?.main;

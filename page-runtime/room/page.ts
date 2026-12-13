@@ -11,7 +11,7 @@
 
 import type { ChangeSet, EditorSelection, EditorState } from "@codemirror/state";
 import type { EditorHost, PageEditorConfig, Peer, TextEditor, TypingAgent } from "../../contracts/page/editor";
-import { stepTypedSpan } from "../../contracts/page/source";
+import { stepTypedSpan, unitsIn } from "../../contracts/page/source";
 import { bindDrops, dropEdit, hasFiles, LOADING_AGAIN, placeAt, type DropFile, type PagePlace } from "./drop";
 import {
   analyze,
@@ -131,6 +131,7 @@ function createHost(ed: EditorCore): EditorHost {
     posNear: (node, offset, after) => posNear(ed, node, offset, after),
     coordsAtPos: (pos, side) => coordsAtPos(ed, pos, side),
     textRanges: (from, to) => (ed.doc && !ed.rendering ? rangesIn(ed, from, to) : []),
+    lineAt: (from, to) => lineAt(ed, from, to),
     sameSpot: (a, b) => sameSpot(ed, a, b),
     readSelection: () => readSelection(ed),
     currentSelection: () => currentSelection(ed),
@@ -262,6 +263,10 @@ export class Page {
     return this.core.doc && !this.core.rendering ? rangesIn(this.core, from, to) : [];
   }
 
+  lineAt(from: number, to: number): { el: Element; rect: DOMRect } | null {
+    return lineAt(this.core, from, to);
+  }
+
   posFromDOM(node: Node, offset: number): number | null {
     return posFromDOM(this.core, node, offset);
   }
@@ -342,6 +347,20 @@ export class Page {
 }
 
 /**
+ * The first block of source [from, to), for a comment on a line with no text (comments.ts): its element, and where
+ * its text starts (the caret's place there).
+ */
+function lineAt(ed: EditorCore, from: number, to: number): { el: Element; rect: DOMRect } | null {
+  const u = ed.doc && !ed.rendering ? unitsIn(ed.units, from, to)[0] : undefined;
+  const el = u && elOf(ed, u),
+    at = u && domAtPos(ed, u.contentFrom),
+    br = at?.node.childNodes[at.offset] as Element | undefined;
+  // (An empty block's <br> is as high as its line's text would be; a caret before it has no box of its own.)
+  const rect = br?.localName == "br" ? br.getBoundingClientRect() : u && coordsAtPos(ed, u.contentFrom);
+  return el && rect ? { el, rect } : null;
+}
+
+/**
  * The page as a commenter's comments see it, and those of a page with an editor of its own: the browser's own
  * selection (the page has no caret of the text editor's), and no focus to give back.
  */
@@ -351,5 +370,6 @@ export const commenterPage = (p: Page) => ({
     return s ? { from: s.from, to: s.to } : { from: 0, to: 0 };
   },
   textRanges: (from: number, to: number) => p.textRanges(from, to),
+  lineAt: (from: number, to: number) => p.lineAt(from, to),
   focus() {},
 });

@@ -22,7 +22,7 @@ import * as Effect from "effect/Effect";
 import { LOGIN, type DocRow } from "../directory/index.ts";
 import type { Anchor, Comment, CommentAnswer, CommentCall, Thread } from "../../document/api/comments.ts";
 import { addressOf } from "../../document/model/names.ts";
-import { asksAgent } from "../../shared/agent-tag.ts";
+import { asksAgent, namesEmptyLine } from "../../shared/agent-tag.ts";
 import type { AgentNote } from "../../shared/attribution.ts";
 import { fromBase64 } from "../../shared/bytes.ts";
 import { COMMENT_ACTIONS, COMMENT_TOOL_SPECS, type ToolResult } from "../../contracts/tools/index.ts";
@@ -60,7 +60,9 @@ const lastOwn = (thread: Thread, by: string) => thread.comments.filter((c) => c.
  * tool that answers in it: an agent attached from a terminal gets no note (bridge/core/daemon.ts).
  */
 export function agentTask(doc: Pick<DocRow, "id" | "owner" | "slug" | "title">, thread: Thread, asked: Comment) {
-  const on = thread.quote ? `, on the text "${thread.quote.slice(0, 200)}"` : "";
+  // (A comment on an empty line has no text of the page: its thread names the line.)
+  const quote = thread.quote.slice(0, 200),
+    on = !quote ? "" : namesEmptyLine(quote) ? `, on the ${quote}` : `, on the text "${quote}"`;
   const how = asksAgent(asked.text) ? "tagging you" : "in a thread where an agent of theirs commented";
   return {
     text: [

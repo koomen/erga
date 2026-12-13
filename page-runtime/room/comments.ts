@@ -22,6 +22,7 @@
 //
 // "@agent" typed in the page's text (agent-tag.ts, the editor's page alone) starts a new comment on its paragraph,
 // whose box starts with the tag. Sent, the typed tag goes out of the text; not sent, the text stays as typed.
+// A thread whose place has no text (the empty line that such a tag left) has a mark at its line's start, which opens it.
 //
 // The state and what moves it are comments-state.ts. This draws it, and does what its steps say: the edit op comment
 // (through `o.call`: resolve and reopen), the undo's timer, the focus.
@@ -50,7 +51,7 @@ import type { Shows } from "../../shared/browser/zoom";
 import { ms } from "../../shared/browser/timescale";
 import type { PageUpdate } from "../../contracts/page/editor";
 import { TAG_HINT } from "../../shared/agent-tag";
-import { typedTag, type Tag } from "./agent-tag";
+import { tagOut, typedTag } from "./agent-tag";
 import { dispatch } from "./change";
 import { src, type EditorCore } from "./core";
 import { watchMoves } from "./moves";
@@ -60,6 +61,8 @@ export interface CommentsPage {
   selectionNow(): { from: number; to: number };
   /** DOM ranges over the page's text of source [from, to). */
   textRanges(from: number, to: number): Range[];
+  /** The first block of source [from, to): its element, and where its text starts. */
+  lineAt(from: number, to: number): { el: Element; rect: DOMRect } | null;
   focus(): void;
 }
 
@@ -101,6 +104,8 @@ const UNDER = 320;
 const NARROW = 720;
 /** A card's largest height: this fraction of the window's. */
 const TALL = 0.6;
+/** The mark of a thread on a line with no text: its width, px of the page. */
+const PIN = 7;
 
 const STYLE = `
 :host { all: initial; }
@@ -145,8 +150,13 @@ ${BOX}
 .reply.edit:not(.was) .acts { visibility: hidden; }
 /* A comment open for editing: its box around its text, which stays where it was; the card as high as with its box for a reply. */
 .slot.edit { margin: -1px 0 11px 22px; min-height: 0; }
-/* (The reply box's hint has its room under it, as wide as in the box.) */
-.hint.gap { flex: none; visibility: hidden; margin: 2px 6px 1px 11px; }
+/* Under a new comment's or a reply's box: how its words reach the agent. (An edit's card keeps its room.) */
+.hint { flex: none; margin: 4px 2px 0 11px; color: var(--soft); font: 12px/16px var(--font); }
+.hint.gap { visibility: hidden; }
+/* A thread on a line with no text: a mark at the line's start, in its highlight's colours (render.ts). */
+.pin { position: fixed; z-index: 2147483644; box-sizing: border-box; border-radius: 2px; background: rgba(250, 204, 21, 0.3);
+  border-bottom: 2px solid #e0b100; }
+.pin.on { background: rgba(250, 204, 21, 0.55); }
 .err.edit { margin: 4px 0 6px 30px; }
 /* The person's agent, asked by them: "Agent is typing…" until its reply comes, or why there is none. */
 .msg.why, .msg.typing { color: var(--soft); }
@@ -178,6 +188,8 @@ const ICON = {
   comment: '<path d="M5 6.5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-5.5L7.5 19v-3.5H7a2 2 0 0 1-2-2z"/>',
   pen: '<path d="M4.75 19.25l1-4L15.6 5.4a1.4 1.4 0 0 1 2 0l1 1a1.4 1.4 0 0 1 0 2L8.75 18.25zM13.75 7.25l3 3"/>',
 };
+/** The line under a new comment's or a reply's box; `gap`: its room alone, in a card with an edit open. */
+const hint = (gap = "") => `<p class="hint${gap}" data-l="${TAG_HINT}"></p>`;
 const svg = (d: string) => `<svg viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
 
 /**
@@ -193,6 +205,17 @@ export function shortTime(at: string, now = Date.now()): string {
   if (s < 30 * 86400) return `${Math.floor(s / 86400)} d`;
   return new Date(at).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
+
+/** Where an anchor is on the page (placeOf). */
+interface Place {
+  raw: Range[];
+  ranges: Range[];
+  rects: DOMRect[];
+  el: Element | null;
+  line: boolean;
+}
+/** A thread with no anchor: on the page as a whole. */
+const NOWHERE: Place = { raw: [], ranges: [], rects: [], el: null, line: false };
 
 /** The element that owns `r`'s start (an element itself, or a text node's parent). */
 const rangeElement = (r: Range): Element | null =>
@@ -259,6 +282,9 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
   const box = root.getElementById("c")!,
     pill = root.getElementById("pill")!,
     cbtn = root.getElementById("cbtn")!;
+  // The marks' place: in the root only while a mark shows (a zoom step styles each of the root's elements again).
+  const pins = doc.createElement("div");
+  pins.id = "pins";
   const registry = ((win as Window & typeof globalThis).CSS as unknown as { highlights?: Map<string, unknown> }).highlights;
   const Highlight = (win as Window & { Highlight?: new (...r: Range[]) => unknown }).Highlight;
 
@@ -416,26 +442,28 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
     return anchors.get(t)!;
   }
 
-  /** The page's ranges over an anchor's text now (before visibility filtering); [] when its text is deleted. */
-  function rawRangesOf(a: Anchor): Range[] {
-    const text = o.text();
-    if (!text) return [];
-    const at = resolveAnchor(text, a);
-    return at.kind == "found" ? page.textRanges(at.from, at.to) : [];
-  }
-
-  /** Visible ranges and their non-zero rects for `a`; empty when its text is deleted or hidden. */
-  function visibleOf(a: Anchor): { ranges: Range[]; rects: DOMRect[] } {
+  /**
+   * Where an anchor is on the page now: its text's ranges (`raw`), those that show, with their rects, and the element
+   * that its card stands beside. A place with no text (`line`: an empty line) has one rect, where its text would start.
+   * No rects: its text is deleted or hidden.
+   */
+  function placeOf(a: Anchor): Place {
+    const text = o.text(),
+      at = text && resolveAnchor(text, a),
+      found = at && at.kind == "found" ? at : null;
+    const raw = found ? page.textRanges(found.from, found.to) : [];
     const ranges: Range[] = [];
     const rects: DOMRect[] = [];
-    for (const r of rawRangesOf(a)) {
+    for (const r of raw) {
       const rs = visibleRects(r, win);
       if (rs.length) {
         ranges.push(r);
         rects.push(...rs);
       }
     }
-    return { ranges, rects };
+    const line = found && !raw.length ? page.lineAt(found.from, found.to) : null;
+    if (line && line.rect.height > 0 && isContentVisible(line.el, win)) return { raw, ranges, rects: [line.rect], el: line.el, line: true };
+    return { raw, ranges, rects, el: ranges[0] ? rangeElement(ranges[0]) : null, line: false };
   }
 
   /** Nearest element around `el` that ResizeObserver observes (skips non-replaced inline / display:contents wrappers). */
@@ -506,10 +534,9 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
    * The right edge of the text's column, px of the page: the outermost element around the text that leaves room at
    * the window's sides (more than 16 px at each); else the text's own element.
    */
-  function columnRight(r: Range): number {
-    const first = r.startContainer.nodeType == 1 ? (r.startContainer as Element) : r.startContainer.parentElement;
-    let col = first;
-    for (let el = first; el && el != doc.documentElement; el = el.parentElement) {
+  function columnRight(first: Element): number {
+    let col: Element | null = first;
+    for (let el: Element | null = first; el && el != doc.documentElement; el = el.parentElement) {
       if (el.getBoundingClientRect().width >= win.innerWidth - 32) break;
       col = el;
     }
@@ -525,49 +552,30 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
     const narrow = win.innerWidth < NARROW;
     // The threads that show, each with its visible ranges on the page (a thread with no anchor: on the page as a whole).
     const wantObserved = new Set<Element>();
-    const collectObserved = (raw: Range[]) => {
-      for (const r of raw) {
-        const el = rangeElement(r);
+    const where = (a: Anchor) => {
+      const p = placeOf(a);
+      for (const el of [...p.raw.map(rangeElement), p.el]) {
         const boxEl = el && observableBox(el);
         if (boxEl) wantObserved.add(boxEl);
       }
+      return p;
     };
     const placed = state.shown
       ? state.threads.flatMap((t) => {
           const a = anchorOfThread(t);
-          if (!a) return [{ t, ranges: [] as Range[], rects: [] as DOMRect[] }];
-          const raw = rawRangesOf(a);
-          collectObserved(raw);
-          const ranges: Range[] = [];
-          const rects: DOMRect[] = [];
-          for (const r of raw) {
-            const rs = visibleRects(r, win);
-            if (rs.length) {
-              ranges.push(r);
-              rects.push(...rs);
-            }
-          }
-          return ranges.length ? [{ t, ranges, rects }] : [];
+          if (!a) return [{ t, ...NOWHERE }];
+          const p = where(a);
+          return p.rects.length ? [{ t, ...p }] : [];
         })
       : [];
-    const draftRaw = state.draft ? rawRangesOf(anchorFromJSON(state.draft.anchor)) : [];
-    collectObserved(draftRaw);
-    const draftRanges: Range[] = [];
-    const draftRects: DOMRect[] = [];
-    for (const r of draftRaw) {
-      const rs = visibleRects(r, win);
-      if (rs.length) {
-        draftRanges.push(r);
-        draftRects.push(...rs);
-      }
-    }
+    const draft = state.draft ? where(anchorFromJSON(state.draft.anchor)) : null;
     syncObserved(wantObserved);
     paint(
       placed.filter((p) => p.t.id != state.active).flatMap((p) => p.ranges),
-      [...(placed.find((p) => p.t.id == state.active)?.ranges ?? []), ...draftRanges]
+      [...(placed.find((p) => p.t.id == state.active)?.ranges ?? []), ...(draft?.ranges ?? [])]
     );
     // The rail: beside the widest column of the threads' texts, where the room that shows there takes a card.
-    const column = Math.max(...[...placed.map((p) => p.ranges), draftRanges].flatMap((r) => (r[0] ? [columnRight(r[0]) * z] : [])));
+    const column = Math.max(...[...placed, ...(draft ? [draft] : [])].flatMap((p) => (p.el ? [columnRight(p.el) * z] : [])));
     const railLeft = Number.isFinite(column) ? column + RAIL.gap : view.right - RAIL.width - RAIL.after;
     const rail = !narrow && view.right - railLeft >= RAIL.width + RAIL.after;
 
@@ -590,13 +598,24 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
       shown.push({ el, id: t.id, rects });
     }
     // The new comment's card stands where its thread's card will: sent, it is in its place already.
-    if (state.draft && draftRanges.length && (!narrow || !state.active)) {
+    if (draft?.rects.length && (!narrow || !state.active)) {
       want.add("");
       const el = card("", JSON.stringify([state.sending[""], state.errors[""]]), draftHTML);
       el.classList.toggle("sheet", narrow);
       el.classList.toggle("under", !rail && !narrow);
-      shown.push({ el, id: "", rects: draftRects });
+      shown.push({ el, id: "", rects: draft.rects });
     }
+    // The marks of the threads on a line with no text, and of a new comment there.
+    const marks = [...placed.map((p) => ({ ...p, id: p.t.id })), ...(draft ? [{ ...draft, id: "" }] : [])].filter((p) => p.line);
+    const html = marks
+      .map(({ id, rects: [r] }) => {
+        const at = `left:${r.left * z}px;top:${r.top * z}px;width:${PIN * z}px;height:${r.height * z}px`;
+        return `<button type="button" class="pin${!id || id == state.active ? " on" : ""}" data-thread="${esc(id)}" aria-label="Comment on this line" style="${at}"></button>`;
+      })
+      .join("");
+    if (pins.innerHTML != html) pins.innerHTML = html;
+    if (!html) pins.remove();
+    else if (!pins.isConnected) box.append(pins);
     for (const [id, c] of cards)
       if (!want.has(id)) {
         c.el.remove();
@@ -769,8 +788,8 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
     return `${error ? `<p class="err${edit}" role="alert">${esc(error)}</p>` : ""}<div class="slot${edit}"><div class="reply${edit && `${edit} was`}" aria-hidden="true"><div class="draft"><div class="text" data-ph="${label}"${text == null ? "" : ` data-text="${esc(text)}"`}></div></div>${
       edit
         ? '<div class="acts"><span class="act" data-l="Cancel"></span><span class="act save" data-l="Save"></span></div>'
-        : `<span class="go">${svg(ICON.up)}</span><p class="hint" data-l="${TAG_HINT}"></p>`
-    }</div></div>`;
+        : `<span class="go">${svg(ICON.up)}</span>`
+    }</div></div>${edit ? "" : hint()}`;
   };
   /** The comment a card sent, on its way: as it will show, with its ✎ (and its thread's ✓, on a new comment). */
   const sentHTML = (card: string, resolve: boolean) =>
@@ -802,7 +821,7 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
   };
   const threadHTML = (t: Thread, on: boolean) =>
     `<div class="msgs">${t.comments.map((c, i) => commentHTML(c, i == 0, on)).join("") + sentHTML(t.id, false) + agentHTML(t)}</div><div class="more" hidden></div>` +
-    (!on ? "" : state.editing?.thread != t.id ? slotHTML(t.id, "Reply") : `<p class="hint gap" data-l="${TAG_HINT}"></p>`);
+    (!on ? "" : state.editing?.thread != t.id ? slotHTML(t.id, "Reply") : hint(" gap"));
   /** The new comment's card: who writes it, and its box; sent, as the thread that it will be. */
   const draftHTML = () =>
     `<div class="msgs">${sentHTML("", true) || whoHTML(o.me, undefined, null, false)}</div><div class="more" hidden></div>` +
@@ -848,21 +867,19 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
     if ((e.target as Element | null)?.localName == "erga-comments" || !state.shown) return;
     const hit = state.threads.find((t) => {
       const a = anchorOfThread(t);
-      return (
-        a && visibleOf(a).rects.some((b) => e.clientX >= b.left && e.clientX <= b.right && e.clientY >= b.top && e.clientY <= b.bottom)
-      );
+      return a && placeOf(a).rects.some((b) => e.clientX >= b.left && e.clientX <= b.right && e.clientY >= b.top && e.clientY <= b.bottom);
     });
     if (hit) press({ type: "activate", id: hit.id });
-    else if (state.active || "" in state.sending || state.draft?.tag !== undefined) press({ type: "activate", id: null });
+    else if (state.active || "" in state.sending || state.draft?.tag) press({ type: "activate", id: null });
   };
   doc.addEventListener("click", onClick, true);
 
-  /** The Comment button, or ⌘⌥M: a new comment on the selection. Or a typed tag's (`of`), on its text. */
-  function compose(of?: { anchor: Anchor | null; tag: AnchorJSON | null }) {
+  /** The Comment button, or ⌘⌥M: a new comment on the selection. Or a typed tag's (`of`), on its paragraph. */
+  function compose(of?: { anchor: Anchor; tag: AnchorJSON }) {
     const text = o.text(),
       { from, to } = page.selectionNow();
     const a = of ? of.anchor : text && anchorOf(text, from, to);
-    if (!a || !visibleOf(a).ranges.length) return of ? undefined : o.explain("Select the text to comment on, then press Comment.");
+    if (!a || !placeOf(a).rects.length) return of ? undefined : o.explain("Select the text to comment on, then press Comment.");
     const was = state.draft;
     press({ type: "compose", anchor: anchorToJSON(a), ...(of ? { tag: of.tag } : {}) });
     // (The comment just sent keeps its card until it has come: no keys go to its box for a reply meanwhile.)
@@ -872,27 +889,20 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
     draw();
   }
 
-  /**
-   * "@agent" typed in the text: a new comment on its paragraph, whose box starts with the tag. Its quote is the
-   * paragraph as it will be without the tag. A tag alone in its paragraph: on the tag, which stays.
-   */
-  function tagged(tag: Tag) {
+  /** "@agent" typed in the text: a new comment on what the tag is on, whose box starts with the tag. */
+  function tagged(tag: NonNullable<ReturnType<typeof typedTag>>) {
     const text = o.text(),
-      { on } = tag;
-    if (!text) return;
-    if (!on) return compose({ anchor: anchorOf(text, tag.at, tag.end), tag: null });
-    const a = anchorOf(text, on.from, on.to),
-      out = anchorOf(text, tag.out, tag.end);
-    if (!a || !out) return;
-    const quote = (a.quote.slice(0, tag.out - on.from) + a.quote.slice(tag.end - on.from)).trim();
-    compose({ anchor: { ...a, quote }, tag: anchorToJSON(out) });
+      a = text && anchorOf(text, tag.on.from, tag.on.to),
+      out = text && anchorOf(text, tag.out, tag.end);
+    if (a && out) compose({ anchor: { ...a, quote: tag.quote }, tag: anchorToJSON(out) });
   }
-  /** The typed tag of the comment just sent goes out of the text, with the space before it, if it is still there. */
+  /** The typed tag of the comment just sent goes out of the text, if it is still there. */
   function untag(tag: AnchorJSON) {
     const text = o.text(),
+      ed = o.tags!,
       at = text && resolveAnchor(text, anchorFromJSON(tag));
-    if (at?.kind == "found" && /^( |\u00a0|&nbsp;)?@agent$/i.test(text!.toString().slice(at.from, at.to)))
-      dispatch(o.tags!, { changes: { from: at.from, to: at.to }, userEvent: "delete" });
+    const changes = at && at.kind == "found" && tagOut(ed.units, src(ed), at.from, at.to);
+    if (changes) dispatch(ed, { changes, userEvent: "delete" });
   }
   const onTyped = (u: PageUpdate) => {
     const ed = o.tags!;

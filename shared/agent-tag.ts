@@ -12,6 +12,15 @@ const TAG = new RegExp(`${BEFORE}@agent${AFTER}`, "gi");
 /** A tag's length. */
 export const TAG_LENGTH = "@agent".length;
 
+/**
+ * What the thread of a comment on an empty line says it is on, in place of text of the page: the line, by the end of
+ * the text before it (`after`; none: the page's first line). An agent hears it as a place (server/operations/comments.ts).
+ */
+export const emptyLine = (after: string): string => (after ? `empty line after "${after}"` : "empty line at the start of the page");
+
+/** Whether a thread's quote names an empty line (emptyLine): no text of the page. */
+export const namesEmptyLine = (quote: string): boolean => /^empty line (after ".*"|at the start of the page)$/s.test(quote);
+
 /** The line under a new comment's or a reply's box. */
 export const TAG_HINT = "Tag @agent to send this comment to the agent";
 

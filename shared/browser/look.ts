@@ -17,7 +17,7 @@ export const LOOK = `.c { --bg: #ffffff; --fg: #1c1c1f; --soft: #6b6b73; --chrom
  * the window around the page draws over it what the person types and presses (client/common/comment-box.ts). An
  * edit's box (.edit) is around its comment's text, where the text was (.msg: comments.ts), with Cancel and Save.
  */
-export const BOX = `.reply { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0 6px; box-sizing: border-box; background: var(--bg); border: 1px solid var(--rule);
+export const BOX = `.reply { display: flex; align-items: flex-end; gap: 6px; box-sizing: border-box; background: var(--bg); border: 1px solid var(--rule);
   border-radius: 9px; padding: 5px 5px 5px 10px; }
 .reply.focus { border-color: var(--caret); }
 .draft { position: relative; flex: 1; min-width: 0; }
@@ -26,8 +26,6 @@ export const BOX = `.reply { display: flex; flex-wrap: wrap; align-items: flex-e
 .go, .act { border: 0; padding: 0; cursor: pointer; display: grid; place-items: center; flex: none; height: 24px; border-radius: 6px; }
 .go { width: 24px; background: var(--rule); color: var(--soft); }
 .go svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-/* Under a new comment's or a reply's box: how its words reach the agent. */
-.hint { flex: 0 0 100%; margin: 2px 0 1px; color: var(--soft); font: 12px/16px var(--font); }
 .acts { display: none; justify-content: flex-end; gap: 4px; margin-top: 4px; }
 .act { padding: 0 9px; font: 600 12px/1 var(--font); background: var(--bg); color: var(--soft); }
 .act.save { background: var(--caret); color: #fff; }

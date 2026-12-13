@@ -199,9 +199,7 @@ const upsertThread = (list: CommentThread[], t: CommentThread) =>
 export function toyCommentsBoxOf(s: CommentState): CommentBox | null {
   if (s.editing) return { card: toyEditKey(s.editing.comment), act: "edit", comment: s.editing.comment };
   if (s.draft)
-    return s.draft.tag === undefined
-      ? { card: "", act: "add", anchor: s.draft.anchor }
-      : { card: "", act: "add", anchor: s.draft.anchor, tag: true };
+    return s.draft.tag ? { card: "", act: "add", anchor: s.draft.anchor, tag: true } : { card: "", act: "add", anchor: s.draft.anchor };
   if (s.active) return { card: s.active, act: "reply", thread: s.active };
   return null;
 }
@@ -275,7 +273,7 @@ export function toyCommentsStep(was: CommentState, e: CommentEvent): { state: Co
       if (s.draft && "" in s.sending) return out(s);
       return out({
         ...s,
-        draft: e.tag === undefined ? { anchor: e.anchor } : { anchor: e.anchor, tag: e.tag },
+        draft: e.tag ? { anchor: e.anchor, tag: e.tag } : { anchor: e.anchor },
         errors: omitKey(s.errors, ""),
         active: null,
         editing: null,
@@ -325,7 +323,7 @@ export function toyCommentsStep(was: CommentState, e: CommentEvent): { state: Co
       return out({
         ...s,
         active: e.id,
-        draft: e.id || (s.draft !== null && s.draft.tag !== undefined) ? null : s.draft,
+        draft: e.id || (s.draft !== null && s.draft.tag) ? null : s.draft,
         editing: s.editing?.thread === e.id ? s.editing : null,
       });
     case "resolve": {

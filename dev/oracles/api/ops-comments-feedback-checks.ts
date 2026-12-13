@@ -129,6 +129,23 @@ export async function runCommentsDeepChecks(): Promise<void> {
   );
   assert(tWithQuote.context.includes(`, on the text "${"Q".repeat(200)}"`), "agentTask clips quote to 200");
   assert(!tWithQuote.context.includes("Q".repeat(201)), "agentTask does not exceed 200 chars");
+  const onLine = agentTask(
+    { id: "doc11111", owner: "ada", slug: "notes", title: "My Notes" },
+    makeThread([askedComment], 'empty line after "Costs"'),
+    askedComment
+  ).context;
+  assert(
+    onLine.includes('page notes.html, on the empty line after "Costs".') && !onLine.includes("on the text"),
+    "agentTask names an empty line as a place, not as text of the page"
+  );
+  assert(
+    agentTask(
+      { id: "doc11111", owner: "ada", slug: "notes", title: "My Notes" },
+      makeThread([askedComment], "empty lines are ignored"),
+      askedComment
+    ).context.includes(', on the text "empty lines are ignored".'),
+    "agentTask takes text that starts with the words of an empty line's name as text of the page"
+  );
   assert(
     tWithQuote.context.includes("thread th-42") &&
       tWithQuote.context.includes("/ada/notes (id doc11111)") &&

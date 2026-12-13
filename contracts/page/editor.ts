@@ -165,6 +165,7 @@ export interface EditorHost {
   posNear(node: Node, offset: number, after: boolean): number | null;
   coordsAtPos(pos: number, side?: number): DOMRect | null;
   textRanges(from: number, to: number): Range[];
+  lineAt(from: number, to: number): { el: Element; rect: DOMRect } | null;
   sameSpot(a: SelectionRange, b: SelectionRange): boolean;
   readSelection(): EditorSelection | null;
   currentSelection(): SelectionRange;
@@ -236,6 +237,7 @@ export interface ControlsPage {
   readonly composing: boolean;
   coordsAtPos(pos: number): { top: number; bottom: number } | null;
   textRanges(from: number, to: number): Range[];
+  lineAt(from: number, to: number): { el: Element; rect: DOMRect } | null;
   styleKey(style: InlineStyle): void;
   styleOn(style: InlineStyle): boolean;
   indentItem(out: boolean): boolean;

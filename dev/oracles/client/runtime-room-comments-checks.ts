@@ -179,6 +179,15 @@ export class CommentEl extends MiniEl {
       this.append(style, c);
       return;
     }
+    // The marks of the threads on a line with no text (comments.ts, draw): one button each.
+    if (this.id === "pins") {
+      for (const m of v.matchAll(/<button type="button" class="(pin[^"]*)" data-thread="([^"]*)"[^>]*style="([^"]*)"/g)) {
+        const mark = new CommentEl("button", { class: m[1]!, style: m[3]! });
+        mark.dataset.thread = m[2]!;
+        this.append(mark);
+      }
+      return;
+    }
     if (v.includes('class="msgs"')) {
       const msgs = new CommentEl("div", { class: "msgs" }, [new MiniText(v)]);
       const more = new CommentEl("div", { class: "more" });
@@ -440,6 +449,7 @@ export interface CommentsHarness {
   fireWinEvent: (type: string, ev?: Record<string, unknown>) => void;
   cards: () => CommentEl[];
   host: () => CommentEl | null;
+  marks: () => { el: CommentEl; thread: string | undefined; on: boolean; at: string | null }[];
   cbtnHidden: () => boolean;
   roEls: () => Set<Element>;
   stats: () => {
@@ -618,6 +628,16 @@ export function makeCommentsHarness(opts: { innerWidth?: number; innerHeight?: n
     },
     cards,
     host,
+    /** The marks of the threads on a line with no text: each one's thread, whether it is the one in use, and its place. */
+    marks() {
+      const pins = (host()?.shadowRoot as CommentEl | null)?.getElementById("pins");
+      return ((pins?.children ?? []) as CommentEl[]).map((m) => ({
+        el: m,
+        thread: m.dataset.thread,
+        on: m.className.split(/\s+/).includes("on"),
+        at: m.getAttribute("style"),
+      }));
+    },
     cbtnHidden() {
       const sr = host()?.shadowRoot as CommentEl | null;
       return sr?.getElementById("cbtn")?.hidden ?? true;
@@ -689,6 +709,7 @@ export async function checkCommentsVisibilityBoundaries(): Promise<string | null
       if (from < 22 && to > 13) out.push(makeRangeFor(betaNode.textNode, betaNode.el));
       return out;
     },
+    lineAt: () => null,
     focus() {},
   };
 
@@ -840,6 +861,77 @@ export async function checkCommentsVisibilityBoundaries(): Promise<string | null
   if (after.docListeners !== 0 || after.winListeners !== 0 || after.moActive !== 0 || after.roActive !== 0)
     return `remove() leaked listeners/observers: ${JSON.stringify(after)}`;
 
+  // 1b. A thread on a line with no text (the empty line that a typed "@agent" left): no highlight; a mark where the
+  // line's text would start, and its card beside it. The mark opens the thread, and goes with the line when that
+  // hides, and with the comments when they are hidden. A place with no line on the page (lineAt: null) shows nothing.
+  {
+    const e = makeCommentsHarness();
+    const t = new Y.Doc().getText("p");
+    t.insert(0, "<p>Costs</p><p><br></p><p><br></p>");
+    const line = buildVisibilityNode("visible", "", 300);
+    e.body.append(line.root!);
+    const at = { left: 100, right: 100, top: 302, bottom: 318, width: 0, height: 16 } as DOMRect;
+    const on = (id: string, from: number): Thread => ({
+      id,
+      quote: 'empty line after "Costs"',
+      anchor: anchorToJSON(anchorOf(t, from, from + 11)!),
+      created_by: "ada",
+      comments: [{ id: `c-${id}`, by: "ada", text: "@agent a list here", at: "2026-12-09T10:00:00Z" }],
+    });
+    const ths = [on("t-line", 12), on("t-gone", 23)];
+    const boxes: unknown[] = [];
+    const c = mountComments(
+      e.win,
+      {
+        selectionNow: () => ({ from: 0, to: 0 }),
+        textRanges: () => [],
+        lineAt: (from, to) => (from == 12 && to == 23 ? { el: line.el as unknown as Element, rect: at } : null),
+        focus() {},
+      },
+      {
+        text: () => t,
+        person: (l) => ({ name: l, color: "#000" }),
+        me: "ada",
+        call: async () => ({ threads: ths }),
+        explain() {},
+        zoom: () => 2,
+        shows: () => ({ left: 0, right: 1440, top: 0, bottom: 900 }),
+        shown: true,
+        box: (b) => boxes.push(b),
+      }
+    );
+    await Promise.resolve();
+    e.flushRaf();
+    const seen = () =>
+      JSON.stringify([e.marks().map((m) => [m.thread, m.on, m.at]), e.cards().map((x) => [x.dataset.thread, x.style.top])]);
+    // (At a zoom of 2: the mark's place and size are the line's, on the screen.)
+    const place = "left:200px;top:604px;width:14px;height:32px";
+    if (seen() !== JSON.stringify([[["t-line", false, place]], [["t-line", "604px"]]])) return `an empty line's thread: ${seen()}`;
+    if (e.highlights.size) return "an empty line's thread has no highlight";
+    (e.host()!.shadowRoot as CommentEl).getElementById("c")!.dispatch("click", { target: e.marks()[0]!.el });
+    e.flushRaf();
+    if (seen() !== JSON.stringify([[["t-line", true, place]], [["t-line", "604px"]]]))
+      return `a click on the mark opens its thread: ${seen()}`;
+    if ((boxes.at(-1) as { card?: string } | null)?.card !== "t-line") return "the mark's thread has its box for a reply";
+    line.el.setAttribute("hidden", "");
+    e.fireMutation([{ type: "attributes", target: line.el }]);
+    e.flushRaf();
+    if (seen() !== "[[],[]]" || boxes.at(-1) !== null) return `a hidden line's thread shows nothing: ${seen()}`;
+    line.el.removeAttribute("hidden");
+    e.fireMutation([{ type: "attributes", target: line.el }]);
+    e.flushRaf();
+    if (e.marks().length !== 1 || e.cards().length !== 1) return `a line that shows again has its mark and card: ${seen()}`;
+    at.height = 0;
+    e.fireResize();
+    e.flushRaf();
+    if (seen() !== "[[],[]]") return `a line with no height shows nothing: ${seen()}`;
+    at.height = 16;
+    c.show(false);
+    e.flushRaf();
+    if (seen() !== "[[],[]]") return `comments hidden: no mark: ${seen()}`;
+    c.remove();
+  }
+
   // 2. Exhaustive deterministic check of ALL VisibilityCases (with checkVisibility) + nested display:contents + custom checkVisibility + rect shapes + detached/Element startContainer
   const checkSingle = async (
     node: { root: CommentEl | null; el: CommentEl; textNode: MiniText },
@@ -867,7 +959,7 @@ export async function checkCommentsVisibilityBoundaries(): Promise<string | null
     } as unknown as Range;
     const c = mountComments(
       e.win,
-      { selectionNow: () => ({ from: 0, to: 0 }), textRanges: () => [range], focus() {} },
+      { selectionNow: () => ({ from: 0, to: 0 }), textRanges: () => [range], lineAt: () => null, focus() {} },
       {
         text: () => t,
         person: (l) => ({ name: l, color: "#000" }),
@@ -998,7 +1090,12 @@ export async function checkCommentsVisibilityBoundaries(): Promise<string | null
   ];
   const obCtrl = mountComments(
     obEnv.win,
-    { selectionNow: () => ({ from: 0, to: 16 }), textRanges: () => [makeRangeFor(sp.firstChild as MiniText, sp)], focus() {} },
+    {
+      selectionNow: () => ({ from: 0, to: 16 }),
+      textRanges: () => [makeRangeFor(sp.firstChild as MiniText, sp)],
+      lineAt: () => null,
+      focus() {},
+    },
     {
       text: () => obText,
       person: (l) => ({ name: l, color: "#000" }),
@@ -1060,6 +1157,7 @@ export async function checkCommentsVisibilityBoundaries(): Promise<string | null
     {
       selectionNow: () => ({ from: 0, to: 0 }),
       textRanges: () => [makeRangeFor(pNode.textNode, pNode.el)],
+      lineAt: () => null,
       focus() {},
     },
     {

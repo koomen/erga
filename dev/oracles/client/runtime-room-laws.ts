@@ -897,7 +897,7 @@ defineOracle<CommentVisibilityHistory, CommentVisibilityHistory, null>({
   law: {
     id: "page-runtime.room.comments.visibility",
     statement:
-      "An anchored comment (card, highlight, active box, draft, commenter button, and click target) shows iff comments are shown and its anchor element has visible content (covering hidden, until-found, display:none, hidden ancestors, collapsed <details>, closed <dialog>/[popover], visibility:hidden/collapse, content-visibility:hidden, opacity:0, display:contents, zero rects, and detached nodes); unanchored comments still show; chips mark standalone agent tags and bracketed people in escaped text; runtime hiding/showing reacts live without polling or mutating comment data.",
+      "An anchored comment (card, highlight, the mark of a comment on a line with no text, active box, draft, commenter button, and click target) shows iff comments are shown and its anchor element has visible content (covering hidden, until-found, display:none, hidden ancestors, collapsed <details>, closed <dialog>/[popover], visibility:hidden/collapse, content-visibility:hidden, opacity:0, display:contents, zero rects, and detached nodes); unanchored comments still show; chips mark standalone agent tags and bracketed people in escaped text; runtime hiding/showing reacts live without polling or mutating comment data.",
     authority: "page-runtime/room/comments.ts",
   },
   arbitrary: Arbitrary.schema(CommentVisibilitySchema),
@@ -975,6 +975,7 @@ defineOracle<CommentVisibilityHistory, CommentVisibilityHistory, null>({
           {
             selectionNow: () => ({ from: 0, to: 11 }),
             textRanges: () => [makeRangeFor(node.textNode, node.el)],
+            lineAt: () => null,
             focus() {},
           },
           {

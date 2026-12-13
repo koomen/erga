@@ -57,9 +57,9 @@ export interface State {
   active: string | null;
   /**
    * The new comment being written, on this text. `tag`: "@agent" typed in the text started it; where that is, to take
-   * out when the comment goes (null: it stays, as the text its comment is on).
+   * out when the comment goes.
    */
-  draft: { anchor: AnchorJSON; tag?: AnchorJSON | null } | null;
+  draft: { anchor: AnchorJSON; tag?: AnchorJSON } | null;
   /** The comment open for editing, in its thread. */
   editing: { thread: string; comment: string } | null;
   /** The text each card sent, until the server answers: it shows in the card as its comment. (An edit's key: "e:" and its comment.) */
@@ -94,7 +94,7 @@ export type CommentEvent =
   | { type: "listed"; threads: Thread[] }
   | { type: "show"; on: boolean }
   /** The Comment button, or ⌘⌥M, on a selection; or "@agent" typed in the text (`tag`: as the draft's). */
-  | { type: "compose"; anchor: AnchorJSON; tag?: AnchorJSON | null }
+  | { type: "compose"; anchor: AnchorJSON; tag?: AnchorJSON }
   /** Esc: the new comment closes, or the thread in use. */
   | { type: "cancel" }
   /** The box sent this card's text (the window around the page sends it, with the person's session). */
@@ -145,7 +145,7 @@ export const editKey = (comment: string) => `e:${comment}`;
 /** The box the open card has: the comment being edited, else the new comment, else a reply to the thread in use. */
 export function boxOf(s: State): Box | null {
   if (s.editing) return { card: editKey(s.editing.comment), act: "edit", comment: s.editing.comment };
-  if (s.draft) return { card: "", act: "add", anchor: s.draft.anchor, ...(s.draft.tag !== undefined ? { tag: true as const } : {}) };
+  if (s.draft) return { card: "", act: "add", anchor: s.draft.anchor, ...(s.draft.tag ? { tag: true as const } : {}) };
   if (s.active) return { card: s.active, act: "reply", thread: s.active };
   return null;
 }
@@ -230,7 +230,7 @@ export function step(was: State, e: CommentEvent): { state: State; effects: Effe
       if (s.draft && "" in s.sending) return done(s);
       return done({
         ...s,
-        draft: { anchor: e.anchor, ...(e.tag !== undefined ? { tag: e.tag } : {}) },
+        draft: { anchor: e.anchor, ...(e.tag ? { tag: e.tag } : {}) },
         errors: without(s.errors, ""),
         active: null,
         editing: null,
@@ -271,7 +271,7 @@ export function step(was: State, e: CommentEvent): { state: State; effects: Effe
       return done({
         ...s,
         active: e.id,
-        draft: e.id || s.draft?.tag !== undefined ? null : s.draft,
+        draft: e.id || s.draft?.tag ? null : s.draft,
         editing: s.editing?.thread == e.id ? s.editing : null,
       });
     case "resolve": {
