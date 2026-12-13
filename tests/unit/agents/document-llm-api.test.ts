@@ -3,6 +3,7 @@
 // what the document's script gets from the route (agents/page-llm.ts, on the whole app in memory, with the scripted
 // model).
 
+import * as Effect from "effect/Effect";
 import { expect, test } from "bun:test";
 import * as Redacted from "effect/Redacted";
 import { ADMIN_OFF, Directory, modelOff } from "../../../server/directory/index.ts";
@@ -198,7 +199,7 @@ test("the Agents and models page: the Document LLM API's section; unauthenticate
   const boxes = (html: string) => [...html.matchAll(/value="([^"]+)"( checked)?>/g)].map((m) => m[1] + (m[2] ? "" : ":off"));
   const models = async () => boxes(await llmRow());
   expect(html).toContain("No model yet: set a provider's key above.");
-  await s.platform.directory.credentials.set(root, "google", "AIzaSyExampleExampleExampleExampleExamp");
+  await Effect.runPromise(s.platform.directory.credentials.set(root, "google", "AIzaSyExampleExampleExampleExampleExamp"));
   expect(await models()).toEqual([
     "gemini-3.8-flash",
     "gemini-4-argon",

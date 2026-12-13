@@ -2,6 +2,7 @@
 // for dev/oracles/api/admin-pages-laws.ts.
 // Pure helpers — never calls defineOracle().
 
+import * as Effect from "effect/Effect";
 import { Schema } from "effect";
 import { NOBODY, type Caller } from "../../../gate/caller.ts";
 import { adminGate } from "../../../server/admin/layout.ts";
@@ -352,9 +353,7 @@ export async function checkRoutesAndGate(p: RoutesGateProbe): Promise<CheckResul
         ["AuthError", new AuthError({ message: "nope-auth" }), 400],
       ];
       for (const [label, errObj, expectedStatus] of refusalCases) {
-        (s.platform.directory.credentials as { set: typeof origSet }).set = async () => {
-          throw errObj;
-        };
+        (s.platform.directory.credentials as { set: typeof origSet }).set = (() => Effect.fail(errObj)) as never;
         const res = await respond(
           adminRoutes,
           formReq("/admin/credentials", adaCaller, { name: "anthropic", value: "x" }, { Origin: ROOT }),
@@ -369,9 +368,7 @@ export async function checkRoutesAndGate(p: RoutesGateProbe): Promise<CheckResul
       const origConsoleError = console.error;
       console.error = () => {};
       try {
-        (s.platform.directory.credentials as { set: typeof origSet }).set = async () => {
-          throw new Error("internal-db-boom");
-        };
+        (s.platform.directory.credentials as { set: typeof origSet }).set = () => Effect.die(new Error("internal-db-boom"));
         const defectRes = await respond(
           adminRoutes,
           formReq("/admin/credentials", adaCaller, { name: "anthropic", value: "x" }, { Origin: ROOT }),

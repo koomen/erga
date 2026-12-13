@@ -1,5 +1,6 @@
 // Deep behavioral checks for server/operations/documents.ts wired into ops-docs-files-laws.ts.
 
+import * as Effect from "effect/Effect";
 import { ADMIN_OFF, ANYONE, modelOff } from "../../../server/directory/index.ts";
 import { accessOf, addFile, DOCUMENT_OPERATIONS, guideFor, guideForToolCall, viewersOf } from "../../../server/operations/documents.ts";
 import { OperationError, runOperation, type Caller, type Operation } from "../../../server/operations/operation.ts";
@@ -173,7 +174,7 @@ export async function runDocumentsGuideWhoamiListChecks(): Promise<void> {
           { name: "anthropic", label: "Anthropic", set: true, last4: "9999", updated: 1000, unreadable: true },
           { name: "openai", label: "OpenAI", set: false, last4: null, updated: null, unreadable: false },
         ],
-        clear: async (_w: unknown, name: string) => ({ name, label: "Anthropic" }),
+        clear: (_w: unknown, name: string) => Effect.sync(() => ({ name, label: "Anthropic" })),
       },
     });
     const wFull = (await runOperation(

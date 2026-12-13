@@ -77,7 +77,11 @@ export const ADMIN_OPERATIONS = byContract([
           changes: versions.map((v) => ({ n: v.n, at: iso(v.at), by: v.by, ...(v.via ? { via: v.via } : {}), changes: v.changes })),
         };
       }
-      const [settings, keys, use] = await Promise.all([dir.config.list(who), dir.credentials.list(who), pageLlmUsage(dir)]);
+      const [settings, keys, use] = await Promise.all([
+        dir.config.list(who),
+        Effect.runPromise(dir.credentials.list(who)),
+        pageLlmUsage(dir),
+      ]);
       // usernames: the rule that applies now (its condition may hold no more: server/identity/usernames.ts).
       const facts = platform ? await usernameFacts(platform) : null;
       const inEffect = (e: ConfigEntry) => {
@@ -255,7 +259,7 @@ export const ADMIN_OPERATIONS = byContract([
     ...ADMIN_TOOL_SPECS.clear_api_key,
     asks: (args) => `Clear the server's API key ${said(args.name)}`,
     run: legacy(async (args, { dir, who }) => {
-      const c = await dir.credentials.clear(who, String(args.name ?? ""));
+      const c = await Effect.runPromise(dir.credentials.clear(who, String(args.name ?? "")));
       return { cleared: c.name, label: c.label, stored: c.set, workerSecret: c.fallback };
     }),
   },
