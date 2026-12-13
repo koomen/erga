@@ -2,6 +2,11 @@
 // page's own script gave (ergaEditor.register({ text: true, scope }): page-runtime/inline/page-editing-api.ts), and
 // the selection, which stays in one: a key that moves the caret stops at its scope's edge, and a selection that a
 // drag or Shift+click pulls out of its scope ends at the edge too. A click puts the caret in any scope.
+//
+// The two values here (`from`, `down`) are no machine of states: each lives from one event to the next. The one timer
+// (clamp's `tries`) stands for an event that the editor does not give: "the last key's work is done". The page says
+// only once that the selection changed, and that may come while the editor still writes; with no second look, a fast
+// key leaves the selection outside its scope.
 
 import { EditorSelection } from "@codemirror/state";
 import * as M from "../../../../shared/manuscript";
