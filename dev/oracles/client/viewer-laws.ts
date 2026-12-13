@@ -4,7 +4,6 @@
 
 import "./viewer-live-edit.ts";
 import "./viewer-show-laws.ts";
-import "./viewer-mode-laws.ts";
 
 // A concealed toolbar must never catch a press intended for the page, or keep a person from getting back to their work.
 import { Arbitrary, Schema } from "effect";

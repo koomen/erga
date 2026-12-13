@@ -390,19 +390,6 @@ export function startLoop(opts: LoopOptions): AgentLoop {
       // Another prompt or tool list than the thinking so far was made under (a deploy): that thinking stays out from here on.
       const digest = yield* Effect.promise(() => sideDigest(s));
       if (bound?.side != digest) bound = { side: digest, from: messages.length };
-      // Hold just the first response to a possible Watch Mode message. Even a split
-      // silence marker, or reasoning before it, must never flash in the transcript.
-      const last = messages.at(-1);
-      const optional =
-        last?.role == "user" &&
-        typeof last.content == "string" &&
-        last.content.startsWith(`<${opts.tag}>\nWatch Mode sent a possible message.`);
-      const show = (part: Response.AnyPart) => {
-        if (part.type == "text-delta" && part.delta) emit({ t: "text", delta: part.delta });
-        else if (part.type == "reasoning-delta" && part.delta) emit({ t: "thinking", delta: part.delta });
-        else return;
-        shown = true;
-      };
       // The provider parses arguments before any call runs. Discard the whole
       // failed response and ask once with a correction, even after visible text.
       const from = bound.from;
@@ -423,7 +410,10 @@ export function startLoop(opts: LoopOptions): AgentLoop {
             Stream.runForEach((part) =>
               Effect.sync(() => {
                 parts.push(part);
-                if (!optional) show(part);
+                if (part.type == "text-delta" && part.delta) emit({ t: "text", delta: part.delta });
+                else if (part.type == "reasoning-delta" && part.delta) emit({ t: "thinking", delta: part.delta });
+                else return;
+                shown = true;
               })
             ),
             Effect.provide(languageModel(c, choice)),
@@ -464,17 +454,6 @@ export function startLoop(opts: LoopOptions): AgentLoop {
       if (!finish) return yield* Effect.fail(cut!);
       // (The scripted model's too, with no model chosen: its tokens count as the server's, for a test of the limit.)
       hooks.used?.({ input: finish.usage.inputTokens.total ?? 0, output: finish.usage.outputTokens.total ?? 0, own: ownKey(c) });
-      if (optional) {
-        const text = parts
-          .map((p) => (p.type == "text-delta" ? p.delta : ""))
-          .join("")
-          .trim();
-        // A tool call is visible work even when the model mistakenly includes the silence marker.
-        if (text != "[NO_REPLY]") parts.forEach(show);
-        else if (parts.some((p) => p.type == "tool-call")) {
-          for (const part of parts) if (part.type == "reasoning-delta") show(part);
-        }
-      }
       const answer = encodeMessages(Prompt.fromResponseParts(parts)).content.filter((m) => m.role == "assistant");
       messages = [...messages, ...answer];
       yield* Effect.promise(() => checkpoints.answered());
@@ -712,9 +691,6 @@ export function startLoop(opts: LoopOptions): AgentLoop {
         emit({ t: "error", text: "The agent is off." });
         return;
       }
-      if (context?.startsWith("Watch Mode sent a possible message."))
-        context +=
-          "\nDecide afresh for this edit. For ordinary writing, call no tools and output only [NO_REPLY]. If the words after the page block ask you to do something or answer you, respond normally. An explicit request for a chat reply is for you.";
       const message: ChatMessage = {
         role: "user",
         // The note has text from the page (its title, the selection): nothing in it can close the note (noMarks),

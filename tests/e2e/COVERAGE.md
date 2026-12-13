@@ -17,14 +17,8 @@ of test time in all, 316 s at 11Z; X1's is below). The stillness law's two pictu
 (tests/e2e/viewer/frames.ts): 1.3 s of canvas's time, 1.9 s each of panels' and open's. `bun run test`
 names each file that is over its budget, `bun erga test` says so in a WARN line, and the run fails when it takes more
 than 60 seconds. tests/unit/dev/suite.test.ts holds this map to the files: a file with no row fails, and the budgets sum
-to 381 seconds at most (378 until V3's journeys of a zoom and a slow start had files of their own, 2026-12-13; 377 until T1's step for the admins' standard templates, 2026-12-13; 374 until C3, the journey of @agent typed in a page's text, 2026-12-13; 370 until the zoom's Fit, its journey of its own and its step in T4, 2026-12-13; 369 until T4's zoom step held its cost, 2026-12-13, 367.5 until T4's steps for the agent's panel over a zoomed paper, 2026-12-12, 366 until T4's steps for the zoom of a paper, 2026-12-12, 364 until Watch Mode in E1, 2026-12-12, 362.5 until T8, the Design Board's journey, 2026-12-11; 360 until 2026-12-11 19Z: G1's steps for a long thread's place and the agent service's pane
+to 379.5 seconds at most (381 until Watch Mode and its step, 1.2 to 1.9 s, left E1, 2026-12-13; 378 until V3's journeys of a zoom and a slow start had files of their own, 2026-12-13; 377 until T1's step for the admins' standard templates, 2026-12-13; 374 until C3, the journey of @agent typed in a page's text, 2026-12-13; 370 until the zoom's Fit, its journey of its own and its step in T4, 2026-12-13; 369 until T4's zoom step held its cost, 2026-12-13, 367.5 until T4's steps for the agent's panel over a zoomed paper, 2026-12-12, 366 until T4's steps for the zoom of a paper, 2026-12-12, 364 until Watch Mode in E1, 2026-12-12, 362.5 until T8, the Design Board's journey, 2026-12-11; 360 until 2026-12-11 19Z: G1's steps for a long thread's place and the agent service's pane
 took its median to 30.7 s; the browser tests' step then took 52 to 56 s of the 60).
-
-E1 gained 2 seconds for Watch Mode on 2026-12-12. The step took 1.81 s in Chrome, including opening the agent,
-typing under a question, editing a second paragraph and waiting for the real 0.9 s pause in each paragraph.
-The pauses overlap. The model is simulated. The extra 2 s includes 10% headroom. The gate measured E1 at
-15.6 s with the step. Shortening the 900 ms pause to 200 ms in the test tab took the step from 1.88 s to
-1.19 s in focused runs. The real-model journey keeps the full pause. The suite still has 60 seconds.
 
 Measured (2026-11-10, 10 runs with no failure): 436 browser tests in 28 files, 186 s of test time, 35 to 36 s for the
 whole run with the 1,100 unit tests beside them. Before: 861 browser tests in 282 files, 5 to 11 minutes.
@@ -134,7 +128,7 @@ The rules:
 
 | Id | Journey file | The risk it covers | Budget (s) |
 |---|---|---|---|
-| E1 | `tests/e2e/editor/typing.e2e.ts` | Typed or dictated text is lost (a release reloads the tab mid-sentence), lands in the wrong place, or the page, the source and the file on disk differ. Undo does not give the text back. Watch Mode misses an answer under a question, sends twice or filters settled edits. After keys, the page is not the page that its file renders, in elements, boxes or pixels (one seed; many: tests/e2e/live/keys.e2e.ts, by name). What a key styles and lays out in the page differs from the counts the journey holds, or it sends the room more bytes (tests/e2e/helpers/cost.ts). | 16.5 |
+| E1 | `tests/e2e/editor/typing.e2e.ts` | Typed or dictated text is lost (a release reloads the tab mid-sentence), lands in the wrong place, or the page, the source and the file on disk differ. Undo does not give the text back. After keys, the page is not the page that its file renders, in elements, boxes or pixels (one seed; many: tests/e2e/live/keys.e2e.ts, by name). What a key styles and lays out in the page differs from the counts the journey holds, or it sends the room more bytes (tests/e2e/helpers/cost.ts). | 15 |
 | E2 | `tests/e2e/editor/lists.e2e.ts` | A list breaks under Enter, Tab, Shift+Tab or Backspace; the focus leaves the editor on Tab. On a phone, which has no Tab and no ⌘Z, an item cannot be nested or an edit undone. | 5 |
 | E3 | `tests/e2e/editor/caret.e2e.ts` | The caret is drawn in the wrong place or skips text; a selection by keys or mouse takes the wrong range. | 16 |
 | E4 | `tests/e2e/editor/clipboard.e2e.ts` | A paste brings styles or scripts in, or loses the formatting (a spreadsheet's cells come as loose lines); a copy leaves Erga broken outside. | 3.5 |

@@ -116,7 +116,6 @@ body.layout-dragging, body.layout-dragging * { cursor: grabbing !important; user
   content: attr(data-thread-note); margin: auto 8px; text-align: center; font-size: 12.5px; line-height: 1.45; color: var(--soft);
   padding: 10px 14px; border-radius: 10px; background: color-mix(in srgb, #12a594 8%, transparent); border: 1px dashed color-mix(in srgb, #12a594 35%, transparent);
 }
-.msg-watch { display: block; margin-bottom: 2px; font-size: 11px; font-weight: 600; color: var(--muted); }
 .msg-user.pending { opacity: 0.55; }
 .msg-user.failed { box-shadow: inset 0 0 0 1px #d0453a; }
 .send-failed { display: block; margin-top: 4px; color: #d0453a; font-size: 12.5px; }
@@ -248,12 +247,11 @@ body.layout-dragging, body.layout-dragging * { cursor: grabbing !important; user
 /* Attachments: the paperclip, the chips above the box, the panel lit up while files are dragged over it, and the chips in a sent message. */
 .agent-attach { flex: none; height: 38px; width: 34px; color: var(--soft); }
 .agent-attach svg { width: 19px; height: 19px; }
-/* Both modes stay blue while pressed. Keep keyboard focus visible when off. */
-.agent-watch, .agent-voice { flex: none; height: 38px; width: 34px; border-radius: 10px; border: 1px solid transparent; color: var(--chrome-hover); }
-:is(.agent-watch, .agent-voice)[aria-pressed="false"]:focus-visible { outline-color: currentColor; transition: none; }
-.agent-watch[data-settling] svg, .agent-fab-watch[data-active="true"] svg { animation: agent-pulse .7s ease-in-out infinite alternate; }
-.agent-watch svg, .agent-voice svg { width: 19px; height: 19px; stroke-width: 1.75; }
-:is(.agent-watch, .agent-voice)[aria-pressed="true"] {
+/* Voice Mode stays blue while pressed. Keep keyboard focus visible when off. */
+.agent-voice { flex: none; height: 38px; width: 34px; border-radius: 10px; border: 1px solid transparent; color: var(--chrome-hover); }
+.agent-voice[aria-pressed="false"]:focus-visible { outline-color: currentColor; transition: none; }
+.agent-voice svg { width: 19px; height: 19px; stroke-width: 1.75; }
+.agent-voice[aria-pressed="true"] {
   background: color-mix(in srgb, var(--caret) 13%, transparent);
   color: var(--caret);
   border-color: color-mix(in srgb, var(--caret) 40%, transparent);
@@ -285,21 +283,19 @@ body.layout-dragging, body.layout-dragging * { cursor: grabbing !important; user
   background: var(--bg); color: var(--fg); font: 600 11.5px var(--font-text); cursor: pointer;
 }
 .agent-hint.error { background: color-mix(in srgb, #d0453a 12%, transparent); color: #d0453a; }
-/* The waveform and eye sit on opposite lower corners of the minimized agent, on either side of the page. */
-:is(.agent-fab-voice, .agent-fab-watch) {
+/* The waveform sits on a lower corner of the minimized agent. */
+.agent-fab-voice {
   position: absolute; left: -4px; bottom: -4px; z-index: 2; width: 22px; height: 22px; border-radius: 50%;
   display: grid; place-items: center; pointer-events: none;
   background: var(--caret); color: #fff; box-shadow: 0 0 0 2px var(--bg), 0 1px 4px rgba(0, 0, 0, 0.18);
   opacity: 0; transform: scale(0.6); transition: opacity 150ms ease, transform 150ms ease;
 }
-:is(.agent-fab-voice, .agent-fab-watch) svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
-.agent-fab-watch { left: calc(var(--agent-fab) - 18px); }
-body.agent-right .agent-fab-watch { left: auto; right: -4px; }
+.agent-fab-voice svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
 body.agent-right .agent-fab-voice { left: auto; right: calc(var(--agent-fab) - 18px); }
-body:not(.agent-open) :is(.agent-fab-voice, .agent-fab-watch)[data-on="true"] { opacity: 1; transform: none; transition-delay: 260ms; }
+body:not(.agent-open) .agent-fab-voice[data-on="true"] { opacity: 1; transform: none; transition-delay: 260ms; }
 @media (prefers-reduced-motion: reduce) {
-  .agent-watch svg, .agent-fab-watch svg, .agent-voice .voice-wave .bar, .agent-fab-voice .voice-wave .bar { animation: none !important; }
-  :is(.agent-fab-voice, .agent-fab-watch) { transition: none !important; }
+  .agent-voice .voice-wave .bar, .agent-fab-voice .voice-wave .bar { animation: none !important; }
+  .agent-fab-voice { transition: none !important; }
 }
 .agent-attachments { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 10px 0; border-top: 1px solid var(--rule); }
 .agent-attachments[hidden] { display: none; }

@@ -581,8 +581,7 @@ export class PersonAgents {
     page?: unknown
   ): Promise<{ ok: boolean; reason?: string }> {
     const targetDoc = doc ?? null;
-    // A Watch Mode diff has up to 3800 characters before JSON escaping (up to six per character).
-    const ctx = context?.slice(0, context.startsWith("Watch Mode sent ") ? 24000 : 4000) || null;
+    const ctx = context?.slice(0, 4000) || null;
     this.origins.set(login, origin);
     const active = activeBridge(this.bridgesOf(login), targetDoc);
     if (active) {

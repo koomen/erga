@@ -21,7 +21,6 @@
 import { chat, END, type Place } from "./agent-chat";
 import { classify, fileRefs, type Attachment } from "../../shared/attach";
 import { attachments } from "./attach-ui";
-import { messageId } from "./sends";
 import { canSend, type SendPath } from "./send-gate";
 import { turnEnded, type Log, type LogEvent } from "../../contracts/http/agent-log";
 import type { AgentState } from "../../contracts/http/agent";
@@ -64,7 +63,6 @@ import { context, feedbackContext, mountDialogs, store, VERBS } from "./panel-pa
 import { CONNECT_CARD } from "./service-connect";
 import type { AgentServiceThreadSummary } from "./service-adapter";
 import { mountTurn, type TurnFacts } from "./turn-summary";
-import { mountWatch } from "./watch";
 import { mountVoice, type VoiceControl } from "./voice";
 
 const $ = (id: string) => document.getElementById(id)!;
@@ -382,7 +380,7 @@ function noKeyLinks() {
 
 /** Sends a message, with the tab's own id for it (sends.ts): Try again sends it again with the same id. */
 function ask(text: string, ctx: string | null, files: Attachment[] = []) {
-  const id = messageId(ctx);
+  const id = crypto.randomUUID();
   if (service) {
     if (files.length) showHint("File attachments aren't sent to external agent services yet.");
     const post = () =>
@@ -465,7 +463,6 @@ function sizeInput() {
   }
   renderSend();
 }
-const lastReply = () => [...$("agent-log").querySelectorAll(".msg-assistant")].at(-1)?.textContent ?? "";
 // Persistent Voice Mode (client/agent/voice.ts): waveform button, Google's transcription (else Web Speech), turns, and queue.
 voice = mountVoice({
   form: $("agent-form"),
@@ -486,15 +483,8 @@ voice = mountVoice({
   clearVoiceHint: () => {
     if (hint.dataset.voice) hideHint();
   },
-  lastReply,
+  lastReply: () => [...$("agent-log").querySelectorAll(".msg-assistant")].at(-1)?.textContent ?? "",
 });
-const watch = DOC
-  ? mountWatch(send, (text, ctx) => {
-      const why = gate("editor", text);
-      if (why) showHint(why);
-      else ask(text, ctx);
-    })
-  : null;
 
 // (In the next frame, not in the observer's own call: the wrapper's height changes the log's, which has an observer too
 // (agent-chat.ts), and a size that an observer's call changes gives the window an error event, "ResizeObserver loop
@@ -572,7 +562,6 @@ send.addEventListener("click", (e) => {
 stopBtn.addEventListener("click", () => service?.cancel());
 $("agent-reset").addEventListener("click", () => {
   if (service) {
-    watch?.stop();
     voice?.resetConversation();
     service.reset();
     if (!matchMedia("(pointer: coarse)").matches) input.focus();
@@ -582,7 +571,6 @@ $("agent-reset").addEventListener("click", () => {
     syncConnection({ t: "remind" });
     return;
   }
-  watch?.stop();
   voice?.resetConversation();
   call("/api/agent/conversation", { method: "DELETE" }).then(
     (r) => {
@@ -649,10 +637,7 @@ function applyThreadState(
   const target = nextThread ?? activeThread ?? "embedded";
   const res = threadEventStep(activeThread, { t: "sync", thread: target });
   const switched = res.effect.action == "swap" && res.effect.switched;
-  if (switched && activeThread) {
-    watch?.stop();
-    places.set(activeThread, talk.kept());
-  }
+  if (switched && activeThread) places.set(activeThread, talk.kept());
   onThread(res.thread);
   if (switched) {
     blocked = IDLE_BLOCKED;
@@ -690,7 +675,6 @@ const picker = mountPicker({
   connect: () => window.dispatchEvent(new Event(CONNECT_AGENT)),
   pickRun: (ref) => void service?.selectThread(ref),
   newRun: () => {
-    watch?.stop();
     voice?.resetConversation();
     service?.reset();
   },
@@ -1049,15 +1033,11 @@ declare global {
     ergaAgentPanel?: {
       ask(text: string, context: string | null): void;
       readonly off: string | null;
-      readonly onComment: ReturnType<typeof mountWatch>["onComment"] | undefined;
       readonly busy: boolean;
     };
   }
 }
 window.ergaAgentPanel = {
-  get onComment() {
-    return watch?.onComment;
-  },
   ask: (text, ctx) => {
     window.ergaAgent?.show(true);
     const why = gate("editor", text);

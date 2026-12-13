@@ -17,7 +17,7 @@
 import { asked, emptyLog, lastLine, reduce, showsWork, type Log, type LogEvent, type LogItem } from "../../contracts/http/agent-log";
 import type { FileRef } from "../../shared/attach";
 import { fileChip } from "./attach-ui";
-import { messageLabel, sendStep, type SendEvent, type SendState } from "./sends";
+import { sendStep, type SendEvent, type SendState } from "./sends";
 import { esc } from "../../shared/html";
 import { markdown } from "./markdown";
 import {
@@ -211,9 +211,7 @@ export function chat(opts: ChatOptions): Chat {
   }
 
   /** A message of yours: its text, and what was attached, as chips (thumbnails for images); its time. */
-  function userMessage(el: HTMLElement, text: string, files: FileRef[] | undefined, at: number | undefined, id?: string) {
-    const label = messageLabel(id);
-    if (label) el.append(Object.assign(document.createElement("span"), { className: "msg-watch", textContent: label }));
+  function userMessage(el: HTMLElement, text: string, files: FileRef[] | undefined, at: number | undefined) {
     if (at != null) el.dataset.time = clock.format(at);
     if (text) el.append(text);
     if (!files?.length) return;
@@ -229,7 +227,7 @@ export function chat(opts: ChatOptions): Chat {
     if (as != "line") el.classList.add("step");
     el.hidden = as == "hidden";
     if (item.kind == "user") {
-      userMessage(el, item.text, item.files, item.at, item.id);
+      userMessage(el, item.text, item.files, item.at);
       return el;
     }
     if (item.at != null && !(item.kind == "tool" && item.status == "asking")) el.dataset.time = clock.format(item.at);
@@ -845,7 +843,7 @@ export function chat(opts: ChatOptions): Chat {
   function pending(id: string, text: string, files: FileRef[] | undefined, resend: () => void) {
     const el = document.createElement("div");
     el.className = "msg-user pending";
-    userMessage(el, text, files, Date.now(), id);
+    userMessage(el, text, files, Date.now());
     sends.set(id, { state: "pending", el, resend });
     if (!win.virtualized || win.end >= rows.length) logEl.append(el);
     mark();

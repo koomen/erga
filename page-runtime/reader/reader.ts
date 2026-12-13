@@ -36,7 +36,6 @@ import { handPortToWorker, watchParentFetchPort } from "./parent-fetch";
 import { watchPageEdges } from "./page-edges";
 import { keepScrollBack } from "./scroll-back";
 import { watchPageHead } from "./page-head";
-import { watchTyping } from "./watch";
 import { tellEditing, tellReading } from "./reading";
 
 /** The page's canvas, as it goes to the viewer (client/viewer/band.ts draws it). */
@@ -82,7 +81,6 @@ export default function reader(C: ReaderConfig): void {
     const mode = window.__ergaReader?.mode as { mode?: string; comment?: boolean } | undefined;
     return mode?.mode == "edit" && !mode.comment;
   };
-  const watch = C.editor ? watchTyping(C.shell, editing) : undefined;
   // Document LLM API (client/common/page-llm.ts): proxied via viewer (client/viewer/viewer.ts).
   let llmId = 0;
   const llmWaits = new Map<number, (a: LlmAnswer) => void>();
@@ -296,7 +294,6 @@ export default function reader(C: ReaderConfig): void {
     /* no storage */
   }
   window.__ergaReader = {
-    watch,
     config: C,
     keys: {
       held: keys,

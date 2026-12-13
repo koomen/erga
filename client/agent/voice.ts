@@ -7,7 +7,7 @@
 // "send prompt" dispatches. Either way speech streams live into #agent-input, and Voice Mode stays armed until the
 // user turns it off.
 
-import { modeMarker } from "../common/agent-logo";
+import { voiceMarker } from "../common/agent-logo";
 import {
   initialVoiceState,
   isArmed,
@@ -140,7 +140,7 @@ export function mountVoice(o: VoiceOptions): VoiceControl {
   btn.innerHTML = WAVE_ICON;
   sendBtn.before(btn);
 
-  const markVoice = modeMarker("voice", WAVE_ICON);
+  const markVoice = voiceMarker(WAVE_ICON);
 
   let state: VoiceState = initialVoiceState(!!speechCtor() || !!navigator.mediaDevices?.getUserMedia, "google");
   let rec: SpeechRecognitionLike | null = null;

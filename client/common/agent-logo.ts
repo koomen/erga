@@ -15,18 +15,16 @@ export function keptName(): string | null {
 }
 
 function labelButton(fab: HTMLElement, name: string | null) {
-  const voice = fab.classList.contains("voice-on");
-  const watch = fab.classList.contains("watch-on");
-  const status = voice && watch ? "Voice Mode and Watch Mode are on" : voice ? "Voice Mode is on" : watch ? "Watch Mode is on" : "";
+  const status = fab.classList.contains("voice-on") ? "Voice Mode is on" : "";
   fab.setAttribute("aria-label", `Open ${name ?? "the agent"} (${status || "⌘J"})`);
   fab.setAttribute("title", [name ?? "Agent", status, "⌘J"].filter(Boolean).join("  "));
 }
 
-/** A badge outside the glass so the circle never clips it. The two controls own their own mode states. */
-export function modeMarker(mode: "voice" | "watch", icon: string) {
+/** Voice Mode's badge on the minimized agent, outside the glass so the circle never clips it. */
+export function voiceMarker(icon: string) {
   const fab = document.getElementById("agent-fab")!;
   const badge = document.createElement("span");
-  badge.className = "agent-fab-" + mode;
+  badge.className = "agent-fab-voice";
   badge.setAttribute("aria-hidden", "true");
   badge.innerHTML = icon;
   document.getElementById("agent")!.append(badge);
@@ -34,7 +32,7 @@ export function modeMarker(mode: "voice" | "watch", icon: string) {
     if (badge.dataset.active != String(active)) badge.dataset.active = String(active);
     if (badge.dataset.on == String(on)) return;
     badge.dataset.on = String(on);
-    fab.classList.toggle(mode + "-on", on);
+    fab.classList.toggle("voice-on", on);
     labelButton(fab, keptName());
   };
 }

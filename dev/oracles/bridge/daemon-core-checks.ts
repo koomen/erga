@@ -470,7 +470,7 @@ export async function runDaemonCoreChecks(): Promise<void> {
                     type: "prompt",
                     doc: "doc-1",
                     text: "fix bug",
-                    context: "Watch Mode sent an edit on line 5",
+                    context: "line 5",
                     files: [
                       { name: "clip.txt", kind: "text", mimeType: "text/plain", data: "abc", size: 3 },
                       { name: "shot.png", kind: "image", mimeType: "image/png", data: Buffer.from([9, 8]).toString("base64"), size: 2 },
@@ -479,12 +479,11 @@ export async function runDaemonCoreChecks(): Promise<void> {
                 );
                 await waitUntil(() => h0.prompts.length === 1, "prompt delivered to ACP handle");
                 assert(
-                  h0.prompts[0]!.text.includes("Watch Mode sent an edit on line 5") &&
-                    !h0.prompts[0]!.context &&
+                  h0.prompts[0]!.text.includes("line 5") &&
                     h0.prompts[0]!.text.includes("fix bug") &&
                     h0.prompts[0]!.attachments?.length === 2 &&
                     readEvents().some((e) => e.ev === "prompt" && e.steer === true),
-                  "ACP gets Watch Mode context only in the prompt, with attachments and steer:true"
+                  "prompt stages attachments, formats mount+context, logs prompt with steer:true"
                 );
 
                 wsBridge1Live.serverSendText(
@@ -705,9 +704,7 @@ export async function runDaemonCoreChecks(): Promise<void> {
                 assert(readFileSync(bindFile, "utf8").includes('"attached": true'), "bindings.json persists attached");
 
                 const wsAtt = router.bridgeSockets.at(-1)!;
-                const context =
-                  'Watch Mode sent the person’s paragraph 6 on index.html.\n{"before":"When?","removed":"May","added":"Friday","after":""}';
-                wsAtt.serverSendText(JSON.stringify({ type: "prompt", doc: "doc-1", text: "Friday", context }));
+                wsAtt.serverSendText(JSON.stringify({ type: "prompt", doc: "doc-1", text: "hello waiter", context: "ctx" }));
                 await flushTurns(4);
                 const waitRes = await postJson<{ ok: boolean; kind: string; text: string; rawText: string; id: string }>("/wait", {
                   id: attRes.id,
@@ -716,11 +713,10 @@ export async function runDaemonCoreChecks(): Promise<void> {
                 assert(
                   waitRes.ok === true &&
                     waitRes.kind === "prompt" &&
-                    waitRes.rawText === "Friday" &&
-                    waitRes.text === "[erga-pane] Friday\n\n" + context &&
-                    !waitRes.text.includes("has a live copy on this disk") &&
+                    waitRes.rawText === "hello waiter" &&
+                    waitRes.text === "[erga-pane] hello waiter" &&
                     waitRes.id === attRes.id,
-                  "attached waiter keeps Watch Mode location and diff"
+                  "attached waiter receives raw text (not buildPromptText or page context)"
                 );
                 const replyRes = await postJson<{ ok: boolean; id: string }>("/reply", { id: attRes.id, text: "waiter reply!" });
                 assert(

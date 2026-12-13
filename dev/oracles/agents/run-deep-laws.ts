@@ -33,7 +33,6 @@ function withDeadline<T>(p: Promise<T>, label: string, ms = 200): Promise<T> {
 
 type DeepRunScenario =
   | { readonly kind: "approval-boundaries" }
-  | { readonly kind: "quiet-watch" }
   | { readonly kind: "multi-turn-hooks" }
   | { readonly kind: "tool-errors-and-schema" }
   | { readonly kind: "multi-call"; readonly answer: "approve" | "deny" | "access-failure" }
@@ -56,7 +55,6 @@ defineOracle<DeepRunScenario>({
   histories: {
     enumerated: [
       { name: "approval-boundaries", history: { kind: "approval-boundaries" } },
-      { name: "quiet-watch", history: { kind: "quiet-watch" } },
       { name: "multi-turn-hooks", history: { kind: "multi-turn-hooks" } },
       { name: "tool-errors-and-schema", history: { kind: "tool-errors-and-schema" } },
       { name: "multi-call-approve", history: { kind: "multi-call", answer: "approve" } },
@@ -75,7 +73,6 @@ defineOracle<DeepRunScenario>({
   },
   states: [
     "approval-boundaries",
-    "quiet-watch",
     "multi-turn-hooks",
     "tool-errors-and-schema",
     "multi-call-approve",
@@ -132,46 +129,6 @@ defineOracle<DeepRunScenario>({
           return;
         }
 
-        if (s.kind === "quiet-watch") {
-          observe("reach", "quiet-watch");
-          const optional = "Watch Mode sent a possible message. You may give no reply.";
-          const show = async (context: string | null, text: string, call = false) => {
-            const loop = startLoop({ cfg: scriptCfg, stored: null, store: null, meta: {}, tag: "page", hooks: { about: () => null } });
-            const visible: string[] = [];
-            loop.subscribe((e) => {
-              if (e.t == "text" || e.t == "thinking") visible.push(e.delta);
-              if (e.t == "tool" && e.status == "done") visible.push("tool");
-            });
-            const read: AgentTool = {
-              name: "read",
-              description: "Read",
-              parameters: Schema.Struct({}),
-              execute: async () => ({ content: [{ type: "text", text: "ok" }] }),
-            };
-            loop.start(scriptCfg, "sys", [read]);
-            const idle = waitIdle(loop, "quiet-watch");
-            const steps = call
-              ? [{ thinking: ["checking"], text, tool: "read" }, { text: "finished" }]
-              : [{ thinking: ["private"], text, more: "]" }];
-            loop.prompt("@script " + JSON.stringify(steps), context, []);
-            await idle;
-            const prompt = JSON.stringify(loop.messages[0]);
-            for (const instruction of ["call no tools and output only [NO_REPLY]", "respond normally"]) {
-              if (prompt.includes(instruction) !== (context === optional)) throw new Error("Wrong Watch Mode instruction: " + instruction);
-            }
-            return visible;
-          };
-          // Only a response without a tool can be silent. A mixed response must still show the agent's work.
-          const mixed = await show(optional, "[NO_REPLY]", true);
-          if (mixed.join("|") !== "checking|tool|finished") throw new Error("Unexpected visible tool response " + mixed.join("|"));
-          observe("result", {
-            ok:
-              (await show(optional, "[NO_REPLY")).length === 0 &&
-              (await show(optional, "[yes")).join("").endsWith("[yes]") &&
-              (await show(null, "[NO_REPLY")).join("").endsWith("[NO_REPLY]"),
-          });
-          return;
-        }
         if (s.kind === "multi-turn-hooks") {
           observe("reach", "multi-turn-hooks");
           const started: { name: string; about: string | null }[] = [];
