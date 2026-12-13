@@ -58,7 +58,8 @@ ${owner} is an admin of this Erga server. For the server (the admin pages, /admi
   the list. To add several people, call people once per provider and role, with "op",
   "action" and an array of logins or emails in "handle" (omit display names), as in
   ${shown(TAUGHT.addUsers)}
-  Check each result and tell ${owner} about any refusals. Admins can always sign in. op set_access sets the rule, sets the group (a
+  Check each result and tell ${owner} about any refusals. Admins can always sign in.
+  op set_access sets the rule, sets the group (a
   Google Workspace organization or a GitHub organization: one, a new one takes its place;
   OAuth servers only; in the mode gate the organization's sign-in decides who is in), or
   turns link sharing on or off, or (action signed_out, only while link sharing is on)
