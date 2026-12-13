@@ -299,7 +299,8 @@ journey("the Canvas Slides template: a talk of five stops", () => {
     await expect.poll(moved).toBe(true);
     // An agent puts an image in the stop, over its upper edge. A press on it selects it, and the bar is the image's:
     // under it, where over it there is no room. A drag moves the image a tenth of the stop to the left and down, and
-    // the stop stays; Esc lets it go; Delete takes it out, and undo brings it back.
+    // the stop stays; a drag on its corner makes it a tenth of the stop wider, where it is; a press on the stop off the
+    // image lets it go, and so does Esc; Delete takes it out, and undo brings it back.
     const image = async () =>
       /<img [^>]*style="[^"]*left: ([\d.]+)%; top: (-?[\d.]+)%; width: ([\d.]+)%/
         .exec(await (await fetch(`${s.root}/d/${id}/doc/index.html`)).text())
@@ -341,16 +342,27 @@ journey("the Canvas Slides template: a talk of five stops", () => {
     await dragTo(page, { x: f.x + p.x, y: f.y + p.y }, { x: f.x + p.x - size / 10, y: f.y + p.y + (size * 9) / 160 });
     await expect.poll(async () => near((await image()) ?? [], [50, -2, 20])).toBe(true);
     expect(await moved()).toBe(true);
+    const corner = (await inPage<{ x: number; y: number }>(
+      page,
+      `((r) => ({ x: r.left + r.width / 2, y: r.top + r.height / 2 }))(${TOOLS}.querySelector('.erga-handle[data-handle="se"]').getBoundingClientRect())`
+    ))!;
+    await dragTo(page, { x: f.x + corner.x, y: f.y + corner.y }, { x: f.x + corner.x + size / 10, y: f.y + corner.y + size / 10 });
+    await expect.poll(async () => near((await image()) ?? [], [50, -2, 30])).toBe(true);
+    await expect.poll(controls).toBe("item-delete");
+    const q = (await mid())!;
+    await clickAway(page, q.x, q.y + size / 3);
+    await expect.poll(controls).toBe("layout,tone,dup,delete");
+    await clickAway(page, q.x, q.y);
+    await expect.poll(controls).toBe("item-delete");
     await page.keyboard.press("Escape");
     await expect.poll(controls).toBe("layout,tone,dup,delete");
-    const q = (await mid())!;
     await clickAway(page, q.x, q.y);
     await expect.poll(controls).toBe("item-delete");
     await page.keyboard.press("Delete");
     await expect.poll(image).toBeNull();
     await expect.poll(controls).toBe("layout,tone,dup,delete");
     await page.keyboard.press("ControlOrMeta+z");
-    await expect.poll(async () => near((await image()) ?? [], [50, -2, 20])).toBe(true);
+    await expect.poll(async () => near((await image()) ?? [], [50, -2, 30])).toBe(true);
     // The camera is still on the stop that the hand moved: back goes to the stop before it.
     await clickOn(page, ".back");
     await atStep(page, 4, 6);

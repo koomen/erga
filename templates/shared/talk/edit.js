@@ -9,7 +9,7 @@ import { button, icons, menuKey, openMenu, sep } from "../controls.js";
 import { applyOps, downloadHtml, editorHistory, esc, loadApi } from "../local.js";
 import { snapMove } from "../place.js";
 import { turn } from "../stage.js";
-import { hands } from "./hands.js";
+import { hands, MOST } from "./hands.js";
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
@@ -116,8 +116,7 @@ export async function makeTools(talk) {
     imagesOf = (host) => [...(host ?? canvas).children].filter(isImage),
     isItem = (el) => isImage(el) && (el.parentElement == canvas || (stops().includes(el.parentElement) && !box(el.parentElement).r));
   let item = null,
-    // (Its stop's place in the talk, -1 for the canvas, and its own among the images there: the editor may write
-    // the element anew after an edit.)
+    // (What tells it from the others: its stop's place in the talk, c for the canvas, and its own among the images there.)
     itemAt = "";
   /** An item's box on the canvas, as the hands have a stop's. */
   function itemBox(img) {
@@ -138,7 +137,7 @@ export async function makeTools(talk) {
   function pick(img) {
     const host = img && hostOf(img);
     item = img;
-    itemAt = img ? `${stops().indexOf(host)} ${imagesOf(host).indexOf(img)}` : "";
+    itemAt = img ? `${host ? stops().indexOf(host) : "c"} ${imagesOf(host).indexOf(img)}` : "";
     if (host && host != talk.cur) select(stops().indexOf(host));
     else paintTools();
   }
@@ -151,7 +150,7 @@ export async function makeTools(talk) {
     moving: () => (talk.drawPath(), seatMarks(), seatBar()),
     carry: (el) => (isImage(el) ? [] : within(el)),
     // An image's least and most width: as the edit place_item has them (api.js).
-    range: (el) => (!isImage(el) ? null : hostOf(el) ? [hostOf(el).clientWidth / 100, hostOf(el).clientWidth * 4] : [8, 20000]),
+    range: (el) => (!isImage(el) ? null : hostOf(el) ? [hostOf(el).clientWidth / 100, hostOf(el).clientWidth * 4] : [8, MOST]),
     commit(el, to, kind) {
       const i = stops().indexOf(el);
       if (i >= 0) return edit("place", "place_stop", { stop: talk.name(el), x: to.x, y: to.y, width: to.w }, i);
@@ -249,11 +248,7 @@ export async function makeTools(talk) {
       at = talk.at;
     strip.hidden = !on;
     paintMarks();
-    // The selected item is of the current stop, or of the canvas. (The editor may write its element anew after an edit.)
-    if (item && !item.isConnected) {
-      const [host, k] = itemAt.split(" ");
-      item = imagesOf(all[host])[k] ?? null;
-    }
+    // The selected item is of the current stop, or of the canvas.
     if (item && (!on || !isItem(item) || (hostOf(item) ?? talk.cur) != talk.cur)) item = null;
     paintBar();
     // (The stop's number tells it: the editor may write its element anew after an edit.)
