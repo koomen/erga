@@ -21,7 +21,7 @@ const READERS = ["bob", "cy"] as const;
 type Reader = (typeof READERS)[number];
 const Who = Schema.Literals(READERS);
 /** The admin. He has the document only while Ada shares it with him. */
-const ADMIN = "root";
+const ADMIN = "dee";
 const Role = Schema.Literals(["editor", "commenter", "viewer"]);
 const Op = Schema.Union([
   // Ada shares her document with someone or with the admin, or stops.

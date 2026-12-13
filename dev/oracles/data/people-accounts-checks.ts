@@ -729,7 +729,51 @@ async function checkPeopleBoundaries(failures: string[]): Promise<void> {
   );
 }
 
+/** A reserved name (shared/reserved-names.ts) is no new account's: by an admin, by local development's sign-in. One from before stays, and is named. */
+async function checkReservedNames(failures: string[]): Promise<void> {
+  const sql = memory();
+  const users = new Users(sql, ["root"]);
+  const reservedSays = (name: string, reads?: string) => (m: string) =>
+    m === (reads ? `"${name}" reads as "${reads}", which is reserved: choose another.` : `"${name}" is reserved: choose another.`);
+  await expectError(failures, () => users.add(ROOT, "agent"), NotAllowed, "add reserved name", reservedSays("agent"));
+  await expectError(failures, () => users.add(ROOT, " Admin "), NotAllowed, "add reserved name, any case", reservedSays("admin"));
+  await expectError(
+    failures,
+    () => users.add(ROOT, "adm1n"),
+    NotAllowed,
+    "add a name that reads as reserved",
+    reservedSays("adm1n", "admin")
+  );
+  assert(
+    failures,
+    (await users.signedIn("mcp", "Mcp", { create: true })) === null && (await users.signedIn("r00t", null, { create: true })) === null,
+    "signedIn create:true makes no account under a reserved name"
+  );
+  assert(
+    failures,
+    (await users.signedIn("mcpx", null, { create: true }))?.login === "mcpx",
+    "signedIn create:true: a free name gets its account"
+  );
+  assert(
+    failures,
+    JSON.stringify((await sql.all<{ login: string }>("SELECT login FROM users ORDER BY login")).map((r) => r.login)) === '["mcpx"]',
+    "no row under a reserved name"
+  );
+  assert(failures, (await users.reserved()).length === 0, "reserved(): none held");
+  // Accounts from before the names were reserved: they sign in, an admin changes their role, and reserved() names them.
+  await sql.run("INSERT INTO users (login, name, role, access, created) VALUES ('support', 'Support', 'user', 'user', 1)");
+  await sql.run("INSERT INTO users (login, name, role, access, created) VALUES ('agent', 'Agent', 'user', 'user', 1)");
+  assert(failures, (await users.signedIn("support", null, { create: true }))?.login === "support", "an account from before signs in");
+  assert(
+    failures,
+    (await users.add(ROOT, "support", { role: "admin" })).role === "admin",
+    "add changes the role of an account from before"
+  );
+  assert(failures, JSON.stringify(await users.reserved()) === '["agent","support"]', "reserved(): the accounts that hold one, sorted");
+}
+
 export async function checkUsersAndPeopleBoundaries(failures: string[]): Promise<void> {
+  await checkReservedNames(failures);
   await checkUsersBoundaries(failures);
   await checkPeopleBoundaries(failures);
 }

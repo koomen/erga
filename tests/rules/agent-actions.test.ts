@@ -14,31 +14,13 @@ import { systemPrompt } from "../../agents/person/prompt";
 import { auditOf, DOCUMENT_ACTIONS, HTTP_APIS, routeFor, type Action } from "../../contracts/http/index.ts";
 import { KINDS, toolOf } from "../../contracts/tools/index.ts";
 import { OPERATIONS } from "../../server/operations/index.ts";
+import { ROOT, ROUTE_FILES, routeLists } from "./route-lists.ts";
 
 // worker/dev.ts reaches the Worker's platform, which only Vite loads (import.meta.glob): no test can import it.
 mock.module("../../worker/platform", () => ({ isDev: () => false, platform: () => null, signInOfEnv: () => null }));
 
-const ROOT = new URL("../../", import.meta.url).pathname;
+const ROUTES = await routeLists();
 const read = (file: string) => readFileSync(ROOT + file, "utf8");
-const listsOf = async (file: string): Promise<Action[]> => {
-  const m = (await import(ROOT + file)) as { ROUTES?: Action[]; PAGES?: Action[] };
-  return [...(m.ROUTES ?? []), ...(m.PAGES ?? [])];
-};
-
-/** The files that answer routes from a RouteRow list (ROUTES; server/documents/routes.ts has PAGES too). */
-const ROUTE_FILES = [
-  "server/app.ts",
-  "server/api.ts",
-  "server/admin/routes.ts",
-  "server/documents/routes.ts",
-  "server/identity/tokens-page.ts",
-  "server/news/routes.ts",
-  "agents/person/routes.ts",
-  "worker/dev.ts",
-];
-const ROUTES: Record<string, Action[]> = Object.fromEntries(
-  await Promise.all(ROUTE_FILES.map(async (f) => [f, await listsOf(f)] as const))
-);
 
 /** Every HttpApi endpoint across contracts/http/ (DocumentApi, AgentApi, PageLlmApi, NewsRowsApi, DeployViewApi, HealthApi, ReleaseApi). */
 const API = HTTP_APIS.flatMap(({ api, prefix }) => auditOf(api, prefix));

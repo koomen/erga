@@ -35,6 +35,7 @@ import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:
 import { createHash, randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { ROOT } from "../deploy/root";
+import { reservedAs, reservedProblem } from "../shared/reserved-names";
 
 const args = process.argv.slice(2);
 if (args.includes("--help") || args.includes("-h")) {
@@ -116,7 +117,16 @@ if (asked && !free(port)) {
 const inspector = process.env.ERGA_INSPECTOR == "0" ? 0 : ([port + 10000].find(free) ?? (await pickPort()));
 
 // Who you are locally, and what signs your session: .dev.vars, made the first time.
-if (!process.env.ERGA_ENV_DIR) ensureDevVars(join(ROOT, ".dev.vars"));
+// No account holds a reserved name (shared/reserved-names.ts), the dev server's own admin (DEV_LOGIN) neither: a
+// .dev.vars that names one (from before, or made just now from a name of this machine: "root") stops here, saying
+// where to change it.
+const DEV_VARS = join(process.env.ERGA_ENV_DIR || ROOT, ".dev.vars");
+if (!process.env.ERGA_ENV_DIR) ensureDevVars(DEV_VARS);
+const devLogin = existsSync(DEV_VARS) ? /^DEV_LOGIN=(.+)$/m.exec(readFileSync(DEV_VARS, "utf8"))?.[1].trim() : undefined;
+if (devLogin && reservedAs(devLogin)) {
+  console.error(`${reservedProblem(devLogin.toLowerCase())} Change DEV_LOGIN in ${DEV_VARS}.`);
+  process.exit(2);
+}
 
 // Tests build the editor once for all the servers they start (ERGA_BUILT).
 if (!process.env.ERGA_BUILT) {
@@ -230,7 +240,7 @@ function ensureDevVars(file: string) {
   const add: string[] = [];
   if (!has("DEV_LOGIN")) {
     const git = (key: string) => Bun.spawnSync(["git", "config", key]).stdout.toString().trim();
-    const login = (git("github.user") || git("user.name").split(/\s+/)[0] || process.env.USER || "me")
+    const login = (git("github.user") || git("user.name").split(/\s+/)[0] || process.env.USER || "developer")
       .toLowerCase()
       .replace(/[^a-z0-9-]+/g, "-");
     add.push(`# Who you are locally: signed in as this login, without GitHub.\nDEV_LOGIN=${login}`);

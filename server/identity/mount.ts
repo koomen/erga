@@ -43,7 +43,7 @@ const loginOf = (name: string) =>
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
-    .slice(0, 39) || "me";
+    .slice(0, 39) || "developer";
 
 /** Local development's request, signed in as the top of this file says; any other request as it is. */
 async function devRequest(platform: Platform, request: Request): Promise<Request> {
