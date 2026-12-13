@@ -198,8 +198,19 @@ html.page-dark .erga-find-btn { color: #9a9aa4; }
 }
 @media print { .erga-find { display: none !important; } }
 
-/* A document's bars. While folded the right bar's glass moves on its own layer, leaving the real
-   avatar and its menu in place. The quick actions keep their width, so no page or crumb reflows. */
+/* The grip at the leading edge of each bar. Only one is in reach at a time. */
+.erga-bar .erga-grip {
+  display: grid; place-items: center; align-self: center; flex: none; width: 24px; height: 34px;
+  margin: 0 0 0 -5px; padding: 0; border: none; border-radius: 9px; background: transparent;
+  color: var(--chrome); cursor: grab; touch-action: none; -webkit-touch-callout: none;
+}
+.erga-bar .erga-grip[hidden] { display: none; }
+.erga-grip svg { pointer-events: none; }
+.erga-bar .erga-grip:is(:hover,:focus-visible) { color: var(--chrome-hover); background: color-mix(in srgb, currentColor 7%, transparent); }
+body.shell-selecting:has(.erga-grip:active), .erga-bar .erga-grip:active { cursor: grabbing; }
+.erga-bar .erga-grip:focus-visible { outline: 2px solid var(--caret); outline-offset: -1px; }
+@media (pointer: coarse) { .erga-bar .erga-grip { width: 30px; height: 40px; } }
+
 body[data-header] { --fade: opacity 200ms ease; }
 body.chrome-hidden[data-translucent] { --fade: opacity var(--hide-ms) ease; }
 html body[data-header] .erga-crumbs.erga-bar-l {
@@ -207,7 +218,6 @@ html body[data-header] .erga-crumbs.erga-bar-l {
   transition: transform var(--fold), var(--fade), left var(--agent-ms, 560ms) cubic-bezier(.45,0,.15,1);
 }
 html body[data-header] .erga-view-buttons.erga-bar-r { transition: var(--fade), right var(--agent-ms, 560ms) cubic-bezier(.45,0,.15,1); }
-body[data-header=revealed] #btn-minimize svg { transform: scaleX(-1); }
 body[data-header] .erga-account-arrow {
   position: absolute; top: calc(100% + 6px); right: 3px; border-radius: 50%;
   border: 1px solid color-mix(in srgb, var(--fg) 14%, transparent); color: var(--fg); background: var(--glass-pg); box-shadow: var(--glass-shadow);
@@ -215,24 +225,28 @@ body[data-header] .erga-account-arrow {
 body[data-translucent] .erga-bar [data-tip]::after, body[data-translucent] .erga-bar [data-tip]::before { opacity: 0; }
 body[data-header] .erga-account-arrow::after { display: none; }
 body[data-header]:has(.me-slot [aria-expanded=true]) .erga-account-arrow { display: none; }
-html body:is([data-header=minimized],[data-header=revealed]) .erga-view-buttons.erga-bar-r {
+/* The right bar keeps its own glass around the avatar and grip. Only the quick actions
+   come back on hover or tap. The document, its tools and the space above it stay folded. */
+html body[data-header] .erga-bar-r.folding {
   background: none; border-color: transparent; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none;
 }
-body[data-header=expanded] .erga-bar-r::before { visibility: hidden; }
-html body[data-header] .erga-bar-r::before {
-  content: ""; position: absolute; inset: 0; height: auto; z-index: -1; pointer-events: none;
-  transform-origin: calc(100% - 23px) center;
+html body[data-header] .erga-bar-r.folding::before {
+  content: ""; position: absolute; inset: -1px; height: auto; z-index: -1; pointer-events: none; transform-origin: right center;
 }
-body[data-header] .erga-bar-r .quick { display: flex; align-items: center; gap: 2px; transform-origin: calc(100% + 27px) center; }
-body[data-header] .erga-bar-r::before, body[data-header] .erga-bar-r .quick { transition: transform var(--fold), opacity 210ms ease; }
+body[data-header] .erga-bar-r .quick {
+  display: flex; align-items: center; justify-content: flex-end; gap: 2px; transform-origin: right center;
+  transition: transform var(--fold), opacity 210ms ease;
+}
+body[data-header] .quick-inner > * { flex-shrink: 0; }
 html body[data-translucent] :is(.erga-bar-l,.erga-bar-r):not(:has(.save-state[data-at=error])) { opacity: .55; }
-html body[data-header=minimized] .erga-bar-l, body[data-header=minimized] .erga-bar-r::before, body[data-header=minimized] .quick {
+html body:is([data-header=minimized],[data-header=revealed]) .erga-bar-l, body[data-header=minimized] .quick {
   transform: scale(.04,.45); opacity: 0; pointer-events: none;
 }
-body[data-header=minimized] .erga-bar-r { pointer-events: none; }
+body[data-header=minimized] .erga-bar-r .quick { width: 0; }
+body[data-header=minimized] .erga-bar-r .erga-grip { margin-right: -8px; }
 body[data-header=minimized] .me-slot :is(.erga-account-btn,.avatar.me)::before { display:none; }
-body[data-header=minimized] .erga-bar-r > :is(.people,.save-state), body[data-header=minimized] :is(.me-slot .agent-badge,#erga-writer) { visibility: hidden; }
-body[data-header] .me-slot :is(.erga-account-btn,.avatar.me) { pointer-events: auto; }
+body:is([data-header=minimized],[data-header=revealed]) .erga-bar-r > :is(.people,.save-state),
+body:is([data-header=minimized],[data-header=revealed]) .me-slot :is(.agent-badge,#erga-writer) { visibility: hidden; }
 @media (prefers-reduced-motion: reduce) {
-  html body[data-header] .erga-crumbs.erga-bar-l, html body[data-header] .erga-view-buttons.erga-bar-r, body[data-header] .erga-bar-r::before, body[data-header] .erga-bar-r .quick { transform: none; transition: opacity 120ms; }
+  html body[data-header] .erga-crumbs.erga-bar-l, html body[data-header] .erga-view-buttons.erga-bar-r, body[data-header] .erga-bar-r .quick { transform: none; transition: opacity 120ms; }
 }

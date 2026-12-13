@@ -93,12 +93,14 @@ journey("a reader opens a document with several pages", () => {
 
   // Pete: "when space is limited ... the breadcrumbs shhould go from this: erga > Documents > Page to Page > Subpage —
   // that should not change on hover".
-  test("the breadcrumbs: the whole trail where it fits, else erga › then Documents › go; hover and Tab change nothing; a screen reader has them all", async () => {
+  test("breadcrumbs fit the bar and stay put on hover and Tab", async () => {
     /** The crumbs that show, or where the title moved (not `x`). */
     const trail = (x?: number) =>
       page.evaluate((x) => {
         const nav = document.querySelector(".erga-crumbs")!;
-        const shows = [...nav.children].filter((e) => (e as HTMLElement).offsetWidth > 1 && e.checkVisibility());
+        const shows = [...nav.children].filter(
+          (e) => (e as HTMLElement).offsetWidth > 1 && e.checkVisibility() && !e.matches(".erga-grip")
+        );
         const at = nav.querySelector(":scope > .erga-here > span")!.getBoundingClientRect().left;
         if (x != null && at != x) return `the title moved to ${at}`;
         return shows.map((e) => (e.matches(".erga-brand") ? "erga" : (e as HTMLElement).innerText.trim())).join(" ");
@@ -113,7 +115,9 @@ journey("a reader opens a document with several pages", () => {
       await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
       for (let i = 0; i < 20 && !(await page.evaluate(() => !!document.activeElement?.closest(".erga-crumbs"))); i++)
         await page.keyboard.press("Tab");
-      expect(await page.evaluate((q) => document.activeElement?.matches(`.erga-crumbs > ${q}`), qs[0])).toBe(true);
+      expect(await page.evaluate(() => document.activeElement?.matches(".erga-grip"))).toBe(true);
+      await page.keyboard.press("Tab");
+      expect(await page.evaluate((q) => document.activeElement?.matches(q), qs[0])).toBe(true);
       expect(await trail(at), "the focus in the bar").toBe(want);
       await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
     };
@@ -551,11 +555,10 @@ journey("a reader opens a document with several pages", () => {
     expect(await ed.textOf("h1")).toBe("The blog");
   });
 
-  test("Minimize stays with one document across reloads. Hover and tap reveal its bars.", async () => {
+  test("The grip folds one document. Hover and tap show only quick actions.", async () => {
     const shown = async (mode: "view" | "edit") => Object.keys((await bars(page, mode)).parts);
     await headerJourney(page, `${doc.address}/blog`, s);
     await expect.poll(async () => (await styled(page))?.h1).toBe("The blog");
-    // Quick actions are open by default, and the Erga logo is hidden so the document title gets full width.
     await expect.poll(() => shown("view")).toEqual(["left", "right", "full", "edit", "agent", "documents", "me"]);
     await expect
       .poll(
@@ -625,7 +628,7 @@ journey("a reader opens a document with several pages", () => {
       expect(out.parts.brand).toEqual(owner.brand);
       expect(
         await page.evaluate(() =>
-          [...document.querySelectorAll(".erga-crumbs > :not(.erga-sep, [hidden])")].map((e) => e.textContent!.trim())
+          [...document.querySelectorAll(".erga-crumbs > :not(.erga-grip, .erga-sep, [hidden])")].map((e) => e.textContent!.trim())
         )
       ).toEqual(["Erga", "Field guide"]);
     } finally {

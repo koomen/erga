@@ -4,7 +4,7 @@
 // where its links open.
 import { expect, journey, servers, test } from "../helpers/fixtures";
 import { F, openEmpty, type Editor } from "../helpers/editor";
-import { clickOn, pointerOnPage } from "../helpers/press";
+import { clickOn, pointerOnPage, pressOn } from "../helpers/press";
 import { play } from "../viewer/frames";
 
 const s = await servers.main();
@@ -58,11 +58,13 @@ journey("the format bar, the link bar, Markdown and the slash menu", () => {
     await expect.poll(() => styleBar(ed)).toBe(true);
     // The same selection and its controls survive a trip into the avatar.
     const opacity = () => bar<string>(ed, 'getComputedStyle(C.getElementById("fmt")).opacity');
-    await clickOn(ed.page, "#btn-minimize");
+    await pressOn(ed.page, ".erga-bar-l .erga-grip", true, 32);
     await expect.poll(opacity).toBe("0");
     await ed.page.locator("#me .avatar.me").hover();
+    await expect.poll(() => ed.page.getAttribute("body", "data-header")).toBe("revealed");
+    expect(await opacity()).toBe("0");
+    await pressOn(ed.page, ".erga-bar-r .erga-grip", true, -35);
     await expect.poll(opacity).toBe("1");
-    await clickOn(ed.page, "#btn-minimize");
     await ed.clickIn("erga-controls", "#fmt [data-style=strong]");
     await expect.poll(() => ed.source()).toContain("<p>Hello <strong>brave</strong> world</p>");
     await ed.shows("Hello [brave] world");

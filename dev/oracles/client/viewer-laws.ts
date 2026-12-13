@@ -11,7 +11,13 @@ import { Arbitrary, Schema } from "effect";
 import { headerKey, start, step, view } from "../../../client/viewer/header-state";
 import { defineOracle, differs, pass } from "../index";
 
+const drags = { left: -24, right: 24, shortLeft: -23, shortRight: 23, click: 0 };
 const events = Schema.Literals([
+  "left",
+  "right",
+  "shortLeft",
+  "shortRight",
+  "click",
   "reload",
   "switch-document",
   "switch-person",
@@ -30,7 +36,7 @@ const events = Schema.Literals([
   "wake",
 ]);
 const states = ["expanded", "minimized", "revealed", "solid", "translucent"];
-const law = "only-the-avatar-remains";
+const law = "grip-and-quick-actions";
 defineOracle({
   id: "client.viewer.header",
   owns: ["client/viewer/header-state.ts"],
@@ -38,7 +44,7 @@ defineOracle({
     id: law,
     authority: "client/viewer/header-state.ts",
     statement:
-      "Only the avatar remains after minimizing. Reloads restore this choice only for that person and document. Crossing a gap, focusing a control or tapping to reveal keeps the bars open. Scrolling and typing fade the bars until the top, proximity or focus restores them.",
+      "Drag the grip 24 pixels right to fold or left to expand. Enter toggles. Clicks and short drags do nothing. A peek shows quick actions while the document stays folded. Only a deliberate toggle changes the saved choice for this person and document. Scrolling and typing fade the bars until the top, proximity or focus restores them.",
   },
   arbitrary: Arbitrary.schema(Schema.Array(events).check(Schema.isMaxLength(35))),
   histories: {
@@ -71,6 +77,26 @@ defineOracle({
           "tap",
           "outside",
           "toggle",
+        ],
+      },
+      {
+        name: "drag-the-grip",
+        enters: ["expanded", "minimized", "revealed"],
+        history: [
+          "left",
+          "click",
+          "shortRight",
+          "right",
+          "reload",
+          "right",
+          "shortLeft",
+          "hover",
+          "reload",
+          "tap",
+          "left",
+          "reload",
+          "right",
+          "left",
         ],
       },
       {
@@ -124,7 +150,7 @@ defineOracle({
         folded = choices[person]![doc]!;
         open = touch = near = focus = scroll = typing = false;
       }
-      if (e == "toggle") {
+      if (e == "toggle" || (folded ? e == "left" : e == "right")) {
         choices[person]![doc] = folded = !folded;
         open = touch = false;
       }
@@ -145,6 +171,7 @@ defineOracle({
       return [
         folded ? (open ? "revealed" : "minimized") : "expanded",
         folded || focus || near || !(scroll || typing) ? "solid" : "translucent",
+        folded,
         open && !touch && !near && !focus,
         touch,
       ];
@@ -163,15 +190,19 @@ defineOracle({
           if (e == "switch-document") page = page == "notes" ? "slides" : "notes";
           if (e == "switch-person") user = user == "ann" ? "sam" : "ann";
           const key = headerKey(user, page);
-          s = e == "reload" || e == "switch-person" || e == "switch-document" ? start(saved.has(key)) : step(s, e);
-          if (e == "toggle") {
-            if (view(s).mode == "expanded") saved.delete(key);
-            else saved.add(key);
+          const was = view(s).folded;
+          if (e == "reload" || e == "switch-person" || e == "switch-document") s = start(saved.has(key));
+          else {
+            s = step(s, e == "left" || e == "right" || e == "shortLeft" || e == "shortRight" || e == "click" ? { drag: drags[e] } : e);
+            if (view(s).folded != was) {
+              if (view(s).mode == "expanded") saved.delete(key);
+              else saved.add(key);
+            }
           }
           const v = view(s);
           observe("reach", v.mode);
           observe("reach", v.tone);
-          return [v.mode, v.tone, v.wait, v.arrow];
+          return [v.mode, v.tone, v.folded, v.wait, v.arrow];
         });
         observe("bars", seen);
       },

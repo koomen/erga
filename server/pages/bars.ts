@@ -40,8 +40,8 @@ const SEP_EDIT = `<span class="erga-sep edit-only" aria-hidden="true">›</span>
  * to your documents at `home` (someone signed out: to its homepage). There is one bar, viewing and editing (.chrome,
  * .chrome-nav and the ids: the editor's names for it and its parts). `editor`: with the editor's own title too.
  */
-const crumbsBar = (session: Session | null, home: string, steps: string[], editor = false, editOnly = false, last = "") =>
-  `<nav class="erga-crumbs erga-bar erga-bar-l${editor ? ' chrome chrome-nav" id="nav-documents' : ""}" aria-label="Breadcrumbs"><a class="erga-brand${editor ? ' nav-brand" id="nav-brand' : ""}" href="${esc(link(`${home}${session ? "/documents" : "/"}`, session))}" draggable="false"><span>${WORDMARK}</span></a>${steps.map((s) => (editOnly ? SEP_EDIT : SEP) + s).join("")}${editor ? (editOnly ? SEP_EDIT : "") + EDITOR_TITLE : ""}${last}</nav>`;
+const crumbsBar = (session: Session | null, home: string, steps: string[], editor = false, editOnly = false, last = "", grip = "") =>
+  `<nav class="erga-crumbs erga-bar erga-bar-l${editor ? ' chrome chrome-nav" id="nav-documents' : ""}" aria-label="Breadcrumbs">${grip}<a class="erga-brand${editor ? ' nav-brand" id="nav-brand' : ""}" href="${esc(link(`${home}${session ? "/documents" : "/"}`, session))}" draggable="false"><span>${WORDMARK}</span></a>${steps.map((s) => (editOnly ? SEP_EDIT : SEP) + s).join("")}${editor ? (editOnly ? SEP_EDIT : "") + EDITOR_TITLE : ""}${last}</nav>`;
 
 /** The breadcrumbs fit their room from the first paint, on a document's page (client/inline/crumbs.ts): after the bars. */
 const CRUMBS_FIT = inlineScript("crumbs");
@@ -73,8 +73,8 @@ const EDITOR_TITLE = `<button type="button" class="nav-title" id="doc-title" ari
  * here, left of the bar, the save mark between them and the bar, and their own avatar's slot, which the editor fills
  * (client/shell/people.ts).
  */
-const buttonsBar = (actions: string, corner: string, editor = false, save = editor, arrow = "") =>
-  `<div class="erga-view-buttons erga-bar erga-bar-r chrome chrome-top">${editor ? `<div class="people" id="people" aria-label="Who's here"></div>` : ""}${save ? SAVE_MARK : ""}<div class="quick" id="quick"><div class="quick-inner">${actions}</div></div><div class="me-slot">${corner}</div>${editor ? `<div class="me-slot" id="me" aria-label="You"></div>` : ""}${arrow}</div>`;
+const buttonsBar = (actions: string, corner: string, editor = false, save = editor, fold = false) =>
+  `<div class="erga-view-buttons erga-bar erga-bar-r chrome chrome-top">${editor ? `<div class="people" id="people" aria-label="Who's here"></div>` : ""}${save ? SAVE_MARK : ""}${fold ? grip("Expand") : ""}<div class="quick" id="quick"><div class="quick-inner">${actions}</div></div><div class="me-slot">${corner}</div>${editor ? `<div class="me-slot" id="me" aria-label="You"></div>` : ""}${fold ? ACCOUNT_ARROW : ""}</div>`;
 
 /**
  * The save mark, left of the buttons' bar and touching it, outside its glass: a gray circle that turns (saving; three
@@ -133,15 +133,16 @@ export function barsHtml(o: {
     : o.clone
       ? cloneButton(o.clone)
       : "";
-  const actions = `${ZOOM_BUTTON}${o.full ? MINIMIZE + id(FULL_BUTTON, "btn-full") : ""}${pencil}${editor ? EDIT_GROUP : ""}${id(AGENT_SHARE_BUTTON, "btn-agent-share")}${mine ? id(documentsButton(link("/documents", s)), "btn-documents") : ""}`;
-  return `${s?.agent ? "" : crumbsBar(s, "", steps, editor, o.title == null, sub)}${card}${buttonsBar(actions, o.corner, editor, editor, o.full ? ACCOUNT_ARROW : "")}${s?.agent ? "" : CRUMBS_FIT}`;
+  const actions = `${ZOOM_BUTTON}${o.full ? id(FULL_BUTTON, "btn-full") : ""}${pencil}${editor ? EDIT_GROUP : ""}${id(AGENT_SHARE_BUTTON, "btn-agent-share")}${mine ? id(documentsButton(link("/documents", s)), "btn-documents") : ""}`;
+  return `${s?.agent ? "" : crumbsBar(s, "", steps, editor, o.title == null, sub, o.full ? grip("Collapse") : "")}${card}${buttonsBar(actions, o.corner, editor, editor, o.full)}${s?.agent ? "" : CRUMBS_FIT}`;
 }
 
 /** Clone, at `href` (/new?from=<id>, which asks someone signed out to sign in first): your own copy of the document. */
 const cloneButton = (href: string) =>
   `<a href="${esc(href)}" class="erga-view-button erga-clone-button" draggable="false" aria-label="Clone" data-tip="Clone: your own copy"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8.75" y="8.75" width="10.5" height="10.5" rx="2"/><path d="M15.25 8.75v-2a2 2 0 0 0-2-2h-6.5a2 2 0 0 0-2 2v6.5a2 2 0 0 0 2 2h2"/></svg></a>`;
 
-const MINIMIZE = `<button type="button" id="btn-minimize" class="erga-view-button icon-btn" aria-label="Minimize" data-tip="Minimize"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16M13 5l7 7-7 7"/></svg></button>`;
+const grip = (action: "Collapse" | "Expand") =>
+  `<button type="button" class="erga-grip" aria-label="${action} header" title="Drag ${action == "Collapse" ? "right" : "left"} or press Enter to ${action.toLowerCase()}"${action == "Expand" ? " hidden" : ""}><svg width="10" height="18" viewBox="0 0 10 18" aria-hidden="true"><path d="M2.5 3h0m0 6h0m0 6h0M7.5 3h0m0 6h0m0 6h0" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg></button>`;
 const ACCOUNT_ARROW = `<button type="button" class="erga-view-button erga-account-arrow" aria-label="Account menu" aria-haspopup="true" hidden>${CARET}</button>`;
 
 /** The viewer's Full screen button, as the editor's (client/editor.html, #btn-full): the page's frame fills the screen (client/viewer/full.ts), where it can. */

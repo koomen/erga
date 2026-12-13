@@ -4,7 +4,7 @@
 
 import type { Frame, Page } from "playwright-core";
 import { agentClosed, expect, until, type Server } from "../helpers/fixtures";
-import { clickOn } from "../helpers/press";
+import { clickOn, pressOn } from "../helpers/press";
 import { idOf, runTool } from "../helpers/tools";
 
 /** Opens `url` in the tab at this size, as someone who keeps the agent pane closed unless `agent`. */
@@ -286,16 +286,27 @@ export async function headerJourney(page: Page, url: string, server: Server) {
   const state = () =>
     page.evaluate(() => {
       const opacity = (sel: string) => getComputedStyle(document.querySelector(sel)!).opacity;
-      const min = document.getElementById("btn-minimize")!;
+      const grip = document.querySelector<HTMLElement>(".erga-bar:not([inert]) .erga-grip:not([hidden])")!;
+      const r = grip.getBoundingClientRect(),
+        bar = grip.closest(".erga-bar")!.getBoundingClientRect();
       const face = document.querySelector<HTMLElement>(".me-slot .avatar.me") ?? document.querySelector<HTMLElement>(".erga-account-btn")!;
       const at = (el: Element) => {
         const b = el.getBoundingClientRect();
         return el.contains(document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2));
       };
-      return [opacity(".erga-crumbs"), opacity(".quick"), at(min), at(face)];
+      const glass = getComputedStyle(grip.closest(".erga-bar")!).boxShadow != "none";
+      const edge = glass && r.left >= bar.left && r.left - bar.left < 12 && at(grip) && at(face);
+      return [opacity(".erga-crumbs"), opacity(".quick"), edge, at(document.getElementById("btn-edit")!), bar.width < 90];
     });
-  const closed = ["0", "0", false, true],
-    open = ["1", "1", true, true];
+  const closed = ["0", "0", true, false, true],
+    peek = ["0", "1", true, true, false],
+    open = ["1", "1", true, true, false];
+  const left = ".erga-bar-l .erga-grip",
+    right = ".erga-bar-r .erga-grip";
+  expect(await page.locator("#btn-minimize").count()).toBe(0);
+  await clickOn(page, left);
+  await pressOn(page, left, true, 23);
+  expect(await state()).toEqual(open);
   // Follow a real line inside the document. Every frame must move by just the space Erga removes.
   const padding = () => docFrame(page)!.evaluate(() => parseFloat(getComputedStyle(document.documentElement).paddingTop));
   const full = await padding();
@@ -310,7 +321,7 @@ export async function headerJourney(page: Page, url: string, server: Server) {
     };
     sample();
   });
-  await clickOn(page, "#btn-minimize");
+  await pressOn(page, left, true, 24);
   await expect.poll(state).toEqual(closed);
   await expect.poll(padding).toBe(0);
   const samples = await docFrame(page)!.evaluate(() => (window as any).__room as number[][]);
@@ -324,18 +335,31 @@ export async function headerJourney(page: Page, url: string, server: Server) {
   ).toEqual([]);
   await cdp.send("Animation.setPlaybackRate", { playbackRate: 6 });
   await page.locator("#me .avatar.me").hover();
+  await expect.poll(state).toEqual(peek);
+  expect(await padding()).toBe(0);
+  await page.locator("#btn-full").hover();
+  await page.mouse.move(480, 29);
+  await expect.poll(state).toEqual(closed);
+  await pressOn(page, right, true, -23);
+  expect(await state()).toEqual(closed);
+  await pressOn(page, right, true, -24);
   await expect.poll(state).toEqual(open);
   await expect.poll(padding).toBe(full);
-  await page.locator("#btn-full").hover();
-  await page.mouse.move(480, 260);
+  await page.locator(left).press("Enter");
   await expect.poll(state).toEqual(closed);
-  await page.locator("#me .avatar.me").hover();
+  expect(await page.evaluate(() => document.activeElement?.getAttribute("aria-label"))).toBe("Expand header");
+  await page.keyboard.press("Enter");
   await expect.poll(state).toEqual(open);
+  await pressOn(page, left, true, 32);
+  await expect.poll(state).toEqual(closed);
   await page.setViewportSize({ width: 390, height: 844 });
   await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
-  const tap = async (sel: string) => {
+  const tap = async (sel: string, dx = 0) => {
     const b = (await page.locator(sel).boundingBox())!;
-    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: b.x + b.width / 2, y: b.y + b.height / 2 }] });
+    const x = b.x + b.width / 2,
+      y = b.y + b.height / 2;
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+    if (dx) await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: x + dx, y }] });
     await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
   };
   // A different document opens with its bars. The original keeps its own choice.
@@ -357,20 +381,20 @@ export async function headerJourney(page: Page, url: string, server: Server) {
       .locator("main p:last-of-type")
       .evaluate((p) => p.getBoundingClientRect().bottom);
   const bottom = await last();
-  await tap("#btn-minimize");
+  await tap(left, 35);
   await expect.poll(padding).toBe(0);
   expect(await last()).toBeCloseTo(bottom, 0);
-  await tap(".erga-account-btn");
+  await tap(right, -35);
   await expect.poll(padding).toBe(full);
   expect(await last()).toBeCloseTo(bottom, 0);
   // At the top of a long page, revealing the bars must push the first line back down without scrolling.
   await docFrame(page)!.evaluate("scrollTo(0, 0)");
   const first = () => docFrame(page)!.evaluate(() => [scrollY, document.querySelector("h1")!.getBoundingClientRect().top]);
   const [, top] = await first();
-  await tap(".erga-account-btn");
+  await tap(left, 35);
   await expect.poll(padding).toBe(0);
   expect(await first()).toEqual([0, top - full]);
-  await tap(".erga-account-btn");
+  await tap(right, -35);
   await expect.poll(padding).toBe(full);
   expect(await first()).toEqual([0, top]);
   await page.emulateMedia({ reducedMotion: "no-preference" });
@@ -379,21 +403,22 @@ export async function headerJourney(page: Page, url: string, server: Server) {
   await expect.poll(state).toEqual(closed);
   await expect.poll(padding).toBe(0);
   await tap(".erga-account-btn");
-  await expect.poll(state).toEqual(open);
-  await expect.poll(padding).toBe(full);
+  await expect.poll(state).toEqual(peek);
+  await expect.poll(padding).toBe(0);
   await tap(".erga-account-arrow");
   await page.locator(".erga-account-menu").waitFor();
   await tap(".erga-account-btn");
   await expect.poll(state).toEqual(closed);
   expect(await page.isVisible(".erga-account-menu")).toBe(false);
   await tap(".erga-account-btn");
-  await expect.poll(state).toEqual(open);
+  await expect.poll(state).toEqual(peek);
   await tap("#frame");
   await expect.poll(state).toEqual(closed);
   await tap(".erga-account-btn");
+  await expect.poll(state).toEqual(peek);
+  await tap(right, -36);
   await expect.poll(state).toEqual(open);
-  await tap("#btn-minimize");
-  await expect.poll(() => page.getAttribute("#btn-minimize", "aria-label")).toBe("Minimize");
+  await expect.poll(padding).toBe(full);
   await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false });
   await cdp.send("Animation.setPlaybackRate", { playbackRate: 1 });
   await cdp.detach();

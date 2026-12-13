@@ -536,7 +536,7 @@ const TITLE_NOT_SAVED = {
   // The controls act as the press starts (client/common/fast-click.ts): the top bar's, the title, the agent's open and
   // close. The agent's undo and reset keep their click. (The account corner's button, in the same bar, has its own:
   // client/inline/account-menu.ts. Two would click it twice on one press, and its menu would open and close.)
-  fastClick(document, `.chrome-top button:not(.erga-account-btn), #doc-title, #agent-fab, #agent-close`);
+  fastClick(document, `.chrome-top button:not(.erga-account-btn,.erga-grip), #doc-title, #agent-fab, #agent-close`);
   document.addEventListener("mousedown", (e) => {
     const at = e.target as Node;
     if (!$("sharing").hidden && !$("sharing").contains(at) && !$("btn-share").contains(at)) shell.sharing.toggleSharing(false);

@@ -1,6 +1,7 @@
 // A reveal is temporary. Its grace timer runs only while neither pointer nor keyboard holds it open.
 // An interrupted animation has no completion event to wait for: CSS goes straight to the new destination.
 export type HeaderEvent =
+  | { drag: number }
   | "toggle"
   | "hover"
   | "tap"
@@ -34,6 +35,7 @@ export function view(s: Header) {
   const held = s.near || s.focus;
   return {
     mode: s.mode == "hover" || s.mode == "touch" ? "revealed" : s.mode,
+    folded: s.mode != "expanded",
     tone: s.mode == "expanded" && !held && (s.down || s.typing) ? "translucent" : "solid",
     wait: s.mode == "hover" && !held,
     arrow: s.mode == "touch",
@@ -41,6 +43,10 @@ export function view(s: Header) {
 }
 
 export function step(s: Header, e: HeaderEvent): Header {
+  if (typeof e == "object") {
+    const toward = s.mode == "expanded" ? e.drag : -e.drag;
+    return toward >= 24 ? step(s, "toggle") : s;
+  }
   switch (e) {
     case "toggle":
       return { ...s, mode: s.mode == "expanded" ? "minimized" : "expanded" };

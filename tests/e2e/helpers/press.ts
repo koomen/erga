@@ -117,9 +117,9 @@ const landed = (drawn: boolean) =>
 
 /**
  * Presses the first element that `selector` names, in its middle, once it is on the page with nothing over it and
- * shows. The pointer goes to it first, as a person's does. `drawn`: and waits until the tab has drawn what the press did.
+ * shows. The pointer goes to it first. `dragX` moves it horizontally before release. `drawn`: and waits until the tab has drawn what the press did.
  */
-export function pressOn(page: Page, selector: string, drawn = false) {
+export function pressOn(page: Page, selector: string, drawn = false, dragX = 0) {
   let tries = 0;
   return until(
     async () => {
@@ -138,6 +138,7 @@ export function pressOn(page: Page, selector: string, drawn = false) {
       // on the viewer's element beside the page's frame, or over it, goes to the page).
       if (!(await page.evaluate(() => (window as unknown as { __press?: Press }).__press?.over))) return false;
       await page.mouse.down();
+      if (dragX) await page.mouse.move(at.x + dragX, at.y, { steps: 3 });
       await page.mouse.up();
       // (A press that left the page landed: there is no page to ask.)
       return (await page.evaluate(landed, drawn).catch(() => true)) !== false;
