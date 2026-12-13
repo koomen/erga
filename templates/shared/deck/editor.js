@@ -25,7 +25,7 @@
 // after an edit the focus goes back where this editor's state says it is (settle).
 
 import { openMenu } from "../controls.js";
-import { clamp, FILM, flowTop, isLong, isOver, moveBox, panTo, placeIn, r1, resizeBox, slidePlace, snapLines, under } from "./hands.js";
+import { clamp, flowTop, isLong, isOver, moveBox, panTo, placeIn, r1, resizeBox, slidePlace, snapLines, under } from "./hands.js";
 import { makeActs } from "./acts.js";
 import { alignOf, bars, hintLook, isText, ROLE, roleOf, slideItems } from "./bars.js";
 import { makeFilm } from "./film.js";
@@ -54,10 +54,10 @@ export async function mount(deck) {
     `<div class="ed desktop" tabindex="-1" role="application" aria-label="Deck editor" hidden>
 <div class="curtains"></div>
 <nav class="film" aria-label="Slides"><ol></ol></nav>
-<div class="stagewin"><div class="shield"></div><div class="frames"></div><div class="guides"></div></div>
+<div class="stagewin"><div class="shield"></div><div class="blank" hidden></div><div class="frames"></div><div class="guides"></div></div>
 <div class="boxbar erga-pop bar" role="toolbar" aria-label="Box" hidden></div>
-<div class="deckbar erga-pop bar" role="toolbar" aria-label="Deck"></div>
-<div class="dock erga-pop bar" role="toolbar" aria-label="Deck"></div>
+<div class="deckbar erga-glass bar" role="toolbar" aria-label="Deck"></div>
+<div class="dock erga-glass bar" role="toolbar" aria-label="Deck"></div>
 <div class="menu erga-menu erga-pop" role="menu" hidden></div>
 <div class="sr" aria-live="polite"></div>
 </div>`;
@@ -67,6 +67,7 @@ export async function mount(deck) {
     filmList = $(".film ol"),
     stagewin = $(".stagewin"),
     shield = $(".shield"),
+    blank = $(".blank"),
     frames = $(".frames"),
     guides = $(".guides"),
     curtains = $(".curtains"),
@@ -92,7 +93,7 @@ export async function mount(deck) {
     /** The caret as it was when the text style's menu opened: the style goes on, and the caret comes back. */
     kept = null,
     /** The slide's place in the window. */
-    geo = { x: 0, y: 0, w: 0, h: 0 },
+    geo = { film: 0, x: 0, y: 0, w: 0, h: 0 },
     /** A phone, typing: how the slide is zoomed ({ s, x, y }), so the text is easy to read. */
     zoom = null,
     hoverEl = null,
@@ -139,13 +140,14 @@ export async function mount(deck) {
     topRoom = top;
     ed.className = `ed ${phone ? "phone" : "desktop"}${touch ? " touch" : ""}${W < 780 ? " tight" : ""}`;
     ed.style.setProperty("--top", top + "px");
+    ed.style.setProperty("--film", geo.film - 4 + "px");
     ed.style.setProperty("--dock-top", geo.y + geo.h + 10 + "px");
     ed.style.setProperty("--film-top", geo.y + geo.h + 68 + "px");
     Object.assign(
       stagewin.style,
       phone
         ? { inset: "auto", left: x + "px", top: y + "px", width: w + "px", height: geo.h + "px" }
-        : { inset: "0", left: FILM + "px", top: "", width: "", height: "" }
+        : { inset: "0", left: geo.film + "px", top: "", width: "", height: "" }
     );
     // A phone: what the zoomed slide would cover around its window is covered instead, in the page's own colour.
     const desk = getComputedStyle(document.body).backgroundColor;
@@ -167,7 +169,8 @@ export async function mount(deck) {
       `erga-steps { display: none !important; }
 body > section > .box:focus { outline: none; }
 @media screen { html body > section { position: fixed !important; left: ${geo.x}px !important; top: ${geo.y}px !important; width: ${geo.w}px !important; margin: 0 !important;
-  overflow: ${phone && !z ? "clip" : "visible"} !important;${phone ? "" : ` clip-path: inset(-200vh -200vw -200vh ${FILM - geo.x}px);`} transform-origin: 0 0; transform: ${z ? `translate(${z.x.toFixed(1)}px, ${z.y.toFixed(1)}px) scale(${z.s.toFixed(3)})` : "none"};${phone ? " transition: transform 260ms cubic-bezier(.3, 0, .15, 1);" : ""} } }
+  border-radius: ${geo.w < innerWidth ? 6 : 0}px; box-shadow: var(--erga-pop-shadow) !important;
+  overflow: ${phone && !z ? "clip" : "visible"} !important;${phone ? "" : ` clip-path: inset(-200vh -200vw -200vh ${geo.film - geo.x}px);`} transform-origin: 0 0; transform: ${z ? `translate(${z.x.toFixed(1)}px, ${z.y.toFixed(1)}px) scale(${z.s.toFixed(3)})` : "none"};${phone ? " transition: transform 260ms cubic-bezier(.3, 0, .15, 1);" : ""} } }
 @media (prefers-reduced-motion: reduce) { html body > section { transition: none !important; } }`
     );
     drawFrames();
@@ -223,6 +226,24 @@ body > section > .box:focus { outline: none; }
     while (frames.children.length > list.length) frames.lastChild.remove();
     while (frames.children.length < list.length) frames.insertAdjacentHTML("beforeend", FRAME);
     const o = stagewin.getBoundingClientRect();
+    // A slide with nothing on it says how to start, to the one who edits it.
+    const empty = list.length ? null : slide()?.getBoundingClientRect();
+    blank.hidden = !empty;
+    if (empty) {
+      blank.textContent = phone
+        ? "Tap T below to add text"
+        : touch
+          ? "Tap Text box to add text"
+          : "Double-click for text, or drop an image";
+      Object.assign(blank.style, {
+        // (In the slide's own ink: it shows over the slide, whose theme may be dark on a light page.)
+        color: getComputedStyle(slide()).color,
+        left: empty.left - o.left + "px",
+        top: empty.top - o.top + "px",
+        width: empty.width + "px",
+        height: empty.height + "px",
+      });
+    }
     list.forEach((el, i) => {
       const fr = frames.children[i],
         r = el.getBoundingClientRect(),
@@ -242,7 +263,7 @@ body > section > .box:focus { outline: none; }
         (over && isText(el) && isLong(p) ? " long" : "") +
         (nofit?.el == el && nofit.html == el.outerHTML ? " nofit" : "");
       // (A handle, or the mark, at the window's edge moves in: it stays in sight and in reach.)
-      const b = phone ? o : { left: FILM, right: innerWidth, top: topRoom, bottom: innerHeight };
+      const b = phone ? o : { left: geo.film, right: innerWidth, top: topRoom, bottom: innerHeight };
       if (here) {
         // An edge that is far out of sight has no handle: a handle is on its edge, or nowhere.
         const out = touch ? 5.5 : 5,
@@ -329,7 +350,7 @@ body > section > .box:focus { outline: none; }
     // (And never under the page's own bar at the top.)
     let top = r.top - bh - 9;
     if (top < topRoom || (store.erga && sel.text && !document.getSelection()?.isCollapsed)) top = Math.min(r.bottom + 9, floor);
-    boxbar.style.transform = `translate(${Math.round(clamp(r.left - 1, FILM, innerWidth - bw - 8))}px, ${Math.round(clamp(top, topRoom, Math.max(topRoom, floor)))}px)`;
+    boxbar.style.transform = `translate(${Math.round(clamp(r.left - 1, geo.film, innerWidth - bw - 8))}px, ${Math.round(clamp(top, topRoom, Math.max(topRoom, floor)))}px)`;
   }
   /** Everything that follows the selection. */
   function draw() {

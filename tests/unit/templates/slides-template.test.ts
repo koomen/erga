@@ -17,6 +17,7 @@ import {
   resizeBox,
   slidePlace,
   snapLines,
+  sortAt,
   under,
   // @ts-expect-error: the deck editor's module is plain JavaScript, as every Erga gives it out.
 } from "../../../templates/shared/deck/hands.js";
@@ -489,10 +490,19 @@ describe("a box of a slide under a hand", () => {
     expect([Math.round(zoom.x), Math.round(zoom.y)]).toEqual([-195, -31]);
   });
 
+  test("a small slide dragged along the list lands where its middle is, and the ones it passes ease aside by one place", () => {
+    const mids = [50, 150, 250, 350];
+    expect(sortAt(mids, 100, 0, 40)).toEqual({ to: 0, shifts: [0, 0, 0, 0] });
+    expect(sortAt(mids, 100, 0, 210)).toEqual({ to: 2, shifts: [0, -100, -100, 0] });
+    expect(sortAt(mids, 100, 0, 900)).toEqual({ to: 3, shifts: [0, -100, -100, -100] });
+    expect(sortAt(mids, 100, 2, -120)).toEqual({ to: 1, shifts: [0, 100, 0, 0] });
+    expect(sortAt(mids, 100, 3, -900)).toEqual({ to: 0, shifts: [100, 100, 100, 0] });
+  });
+
   test("the slide's place in the window: beside the list of slides on a desktop, over a row of tools on a phone", () => {
-    expect(slidePlace(1280, 800, 58)).toEqual({ phone: false, x: 160, y: 89.875, w: 1092, h: 614.25 });
+    expect(slidePlace(1280, 800, 58)).toEqual({ phone: false, film: 188, x: 196, y: 100, w: 1056, h: 594 });
     expect(slidePlace(390, 844, 8)).toMatchObject({ phone: true, x: 0, y: 8, w: 390 });
-    // (A phone on its side: the desktop's layout.)
-    expect(slidePlace(667, 375, 8).phone).toBe(false);
+    // (A phone on its side: the desktop's layout, with a narrower list, so the slide is as large as it was.)
+    expect(slidePlace(844, 390, 8)).toMatchObject({ phone: false, film: 152, w: 544 });
   });
 });

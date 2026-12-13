@@ -110,6 +110,31 @@ export async function runDeckLooksChecks(ed: Editor): Promise<void> {
     ed.frame<string[]>(
       `[...${F}.querySelector("deck-editor").shadowRoot.querySelectorAll('.menu [data-act^="${kind}-"]')].filter((b) => b.querySelector("${mark}")).map((b) => b.dataset.act.slice(${kind.length + 1}))`
     );
+  // A slide with nothing on it says how to start, over the slide, to the one who edits; with a box on it, it says nothing.
+  const hint = () =>
+    ed.frame<string | null>(
+      `((b) => (b.hidden ? null : b.textContent))(${F}.querySelector("deck-editor").shadowRoot.querySelector(".blank"))`
+    );
+  await press('.deckbar [data-act="layouts"]');
+  await press('.menu [data-act="layout-blank"]');
+  await expect.poll(hint).toBe("Double-click for text, or drop an image");
+  await press('.deckbar [data-act="undo"]');
+  await expect.poll(async () => [await ed.count("section.slide"), await hint()]).toEqual([2, null]);
+  // The first small slide dragged under the second: it lands there, and one Undo puts it back.
+  const first = () => ed.frame<string>(`${F}.querySelector("section.slide .box").className`);
+  const thumb = async (i: number) => {
+    const f = await ed.frameAt(),
+      r = await ed.frame<{ x: number; y: number }>(
+        `((r) => ({ x: r.left + r.width / 2, y: r.top + r.height / 2 }))(${F}.querySelector("deck-editor").shadowRoot.querySelectorAll(".thumb .pick")[${i}].getBoundingClientRect())`
+      );
+    return [f.x + r.x, f.y + r.y] as const;
+  };
+  const [x, y] = await thumb(0),
+    [, y2] = await thumb(1);
+  await ed.drag(x, y, x, y2 + 30);
+  await expect.poll(first).toBe("box heading");
+  await press('.deckbar [data-act="undo"]');
+  await expect.poll(first).toBe("box title");
   // The arrow beside Slide: the layouts, drawn. Two columns is a new slide after this one, shown, with its three boxes.
   await press('.deckbar [data-act="layouts"]');
   await press('.menu [data-act="layout-two"]');

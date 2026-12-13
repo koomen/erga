@@ -11,7 +11,7 @@
 svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 
 /* (Colours of the deck editor's own, the same in light and dark: they show over the slide, not over the page.) */
-.ed { --deck-warn: #d97706; --deck-warn-strong: #b45309; --deck-primary: #2563eb; --deck-primary-strong: #1d4ed8; }
+.ed { --deck-warn: #d97706; --deck-warn-strong: #b45309; --deck-primary: #2457c5; --deck-primary-strong: #1d479f; }
 .bar { display: flex; align-items: center; gap: 2px; padding: 3px; white-space: nowrap; }
 .ed { position: fixed; inset: 0; z-index: 2147483000; pointer-events: none; outline: none; font: 14px/1.5 var(--erga-ui); color: var(--erga-ink);
   -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; -webkit-font-smoothing: antialiased; }
@@ -19,7 +19,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round
 
 /* The deck's bar: at the bottom on a desktop, under the slide on a phone. */
 .deckbar, .dock, .boxbar { position: absolute; z-index: 22; pointer-events: auto; }
-.deckbar { left: calc(50% + 74px); bottom: 14px; transform: translateX(-50%); }
+.deckbar { left: calc(50% + var(--film) / 2); bottom: 14px; transform: translateX(-50%); }
 .phone .deckbar, .desktop .dock { display: none; }
 .dock { left: 10px; right: 10px; top: var(--dock-top); height: 46px; padding: 4px 5px; box-shadow: 0 1px 3px rgba(0, 0, 0, .12); }
 .dock .grow { flex: 1; }
@@ -33,7 +33,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round
 .film { position: absolute; z-index: 5; pointer-events: auto; scrollbar-width: none; overscroll-behavior: contain; }
 .film::-webkit-scrollbar { display: none; }
 .film ol { position: relative; list-style: none; margin: 0; padding: 0; display: flex; gap: 10px; }
-.desktop .film { left: 0; top: var(--top); bottom: 0; width: 148px; overflow-y: auto; padding: 6px 0 72px; scroll-padding-block: 10px 16px; }
+.desktop .film { left: 0; top: var(--top); bottom: 0; width: var(--film); overflow-y: auto; padding: 6px 0 72px; scroll-padding-block: 10px 16px; }
 .desktop .film ol { flex-direction: column; }
 .phone .film { left: 0; right: 0; top: var(--film-top); overflow-x: auto; padding: 4px 12px 10px; scroll-padding-inline: 12px; }
 .thumb { position: relative; display: flex; gap: 6px; }
@@ -69,10 +69,9 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round
 .addtile svg { width: 20px; height: 20px; }
 .desktop .addtile button { width: calc(100% - 42px); margin-left: 28px; }
 .phone .addtile button { width: 108px; }
-.ins { position: absolute; display: none; border-radius: 2px; background: var(--erga-caret); pointer-events: none; }
-.ins.on { display: block; }
-.desktop .ins { left: 28px; right: 14px; height: 3px; margin-top: -1.5px; }
-.phone .ins { top: 0; width: 3px; height: 61px; margin-left: -1.5px; }
+/* While one is dragged to a new place, the others ease aside: the gap is where it lands. */
+.film.sorting .thumb:not(.lift) { transition: transform .16s ease; }
+@media (prefers-reduced-motion: reduce) { .film.sorting .thumb:not(.lift) { transition: none; } }
 
 /* Over the slide: each box's frame (its outline, the edges that move it, the handles that set its width, its hint). */
 .curtains i { position: absolute; pointer-events: auto; }
@@ -80,6 +79,8 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round
 /* (Nothing of a box shows outside the slide's window on a phone, or over the list of slides on a desktop.) */
 .stagewin { overflow: hidden; }
 .shield { position: absolute; inset: 0; display: none; touch-action: manipulation; }
+/* On a slide with nothing on it: how to start. */
+.blank { position: absolute; display: grid; place-items: center; padding: 0 8%; text-align: center; font: 500 14px/1.4 var(--erga-ui); opacity: .45; pointer-events: none; }
 .touch .shield.on { display: block; pointer-events: auto; }
 .fr { position: absolute; left: 0; top: 0; border-radius: 2px; outline: 1.5px solid transparent; pointer-events: none; }
 .ed:not(.touch) .fr.hover, .ed:not(.touch) .fr:has(.edge:hover) { outline-color: color-mix(in srgb, var(--erga-caret) 45%, transparent); }

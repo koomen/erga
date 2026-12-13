@@ -100,23 +100,34 @@ export const under = (typed, others) =>
 /** Where such a box goes as the typed box's bottom edge moves: it keeps its distance, and never goes above where it was. */
 export const flowTop = (bottom, { home, gap }) => r1(Math.max(home, bottom + gap));
 
-/** The room at the left of a desktop's window for the list of slides (px): nothing of the slide shows over it. */
-export const FILM = 152;
+/**
+ * A small slide of the list dragged `by` px along it. `mids`: each one's middle as the list is laid out; `room`: what
+ * one takes in it. Gives the place it lands at (`to`, from 0) and how far each other one eases aside for it (px).
+ */
+export function sortAt(mids, room, i, by) {
+  const at = mids[i] + by,
+    slot = mids.findIndex((m) => at < m),
+    to = slot < 0 ? mids.length - 1 : slot > i ? slot - 1 : slot;
+  return { to, shifts: mids.map((_, k) => (k > i && k <= to ? -room : k < i && k >= to ? room : 0)) };
+}
 
 /**
- * Where the slide sits in a window of W by H px, under `top` px of bars: { phone, x, y, w, h }. `phone`: the layout
- * with the tools in a row under the slide. (A phone on its side has no height for that row: it gets the desktop's
+ * Where the slide sits in a window of W by H px, under `top` px of bars: { phone, film, x, y, w, h }. `phone`: the
+ * layout with the tools in a row under the slide; `film`: the list's room at the left, in the other layout. (A phone on its side has no height for that row: it gets the desktop's
  * layout.)
  */
 export function slidePlace(W, H, top) {
-  const phone = W < 640 && !(W > H && W >= 480);
+  const phone = W < 640 && !(W > H && W >= 480),
+    // (The list's room at the left: nothing of the slide shows over it. A small window, as a phone on its side, has a
+    // narrower list, so the slide keeps its size.)
+    film = phone ? 0 : W < 900 || H < 480 ? 152 : 188;
   let x, y, w;
   if (phone) {
     w = Math.min(W, (Math.max(160, (H - top) * 0.46) * 16) / 9);
     x = (W - w) / 2;
     y = top;
   } else {
-    const L = FILM + 8,
+    const L = film + 8,
       R = W - 28,
       T = top + 6,
       B = H - 70;
@@ -124,7 +135,7 @@ export function slidePlace(W, H, top) {
     x = L + Math.max(0, (R - L - w) / 2);
     y = T + Math.max(0, (B - T - (w * 9) / 16) / 2);
   }
-  return { phone, x, y, w, h: (w * 9) / 16 };
+  return { phone, film, x, y, w, h: (w * 9) / 16 };
 }
 
 /**
