@@ -373,4 +373,47 @@ journey("an editor slow to start", () => {
     await page.locator("#btn-edit").click();
     await soon(said).toEqual([true, false]);
   });
+
+  // The pencil on, off and on again while the editor's code is on its way: the note waits half a second from the last
+  // press, and its reload a minute after it, not after the first (the merger's N13: the first press's timer, run again in
+  // the wait it found, showed it early).
+  test("the pencil on, off and on again as the editor loads: the note shows half a second after the last press", async ({ tab }) => {
+    const page = tab.page;
+    // (The editor's timers at a hundredth: its minute, before the note offers a reload, is 600 ms.)
+    await asTester(page, 0.01);
+    await page.addInitScript(() => {
+      if (window.top != window) return;
+      const w = window as any;
+      w.__presses = [];
+      document.addEventListener(
+        "click",
+        (e) => (e.target as Element).closest?.(".erga-edit-button") && w.__presses.push(performance.now()),
+        true
+      );
+      new MutationObserver(() => {
+        if (!w.__lastNoteAt && document.querySelector(".erga-start-note")) w.__lastNoteAt = performance.now();
+        if (!w.__reloadAt && document.querySelector(".erga-start-note button")) w.__reloadAt = performance.now();
+      }).observe(document, { subtree: true, childList: true });
+    });
+    const { address } = await fixtureWith(s, "long", {});
+    const script = await holdLoads(page, /\/erga\/room\.js/);
+    await openViewer(page, address);
+    const since = () => page.evaluate(() => performance.now() - (window as any).__presses[0]);
+    await clickOn(page, ".erga-edit-button");
+    await clickOn(page, ".erga-edit-button");
+    // (The first press's half second is well under way.)
+    await until(async () => (await since()) > 250, 2000, "a moment after the first press");
+    await clickOn(page, ".erga-edit-button");
+    await until(() => page.evaluate(() => (window as any).__lastNoteAt), 5000, "the note");
+    const [presses, at] = await page.evaluate(
+      () => [(window as any).__presses as number[], (window as any).__lastNoteAt as number] as const
+    );
+    expect(presses).toHaveLength(3);
+    expect(at - presses[2], "the note, from the last press").toBeGreaterThanOrEqual(500);
+    await until(() => page.evaluate(() => (window as any).__reloadAt), 5000, "the reload");
+    const reload = await page.evaluate(() => (window as any).__reloadAt as number);
+    expect(reload - presses[2], "the reload, from the last press").toBeGreaterThanOrEqual(600);
+    script.release();
+    await until(() => editorUp(page), 10_000, "the editor runs");
+  });
 });
