@@ -596,9 +596,9 @@ export async function checkViewDocumentBoundaries(): Promise<string | null> {
 
     // A share with everyone on the server opens nothing for someone who isn't signed in, with link sharing on and a link
     // opening signed out too: the document is not asked, and its file is not fetched.
-    await dir.setPublicSharing(ROOT, true);
+    await Effect.runPromise(dir.setPublicSharing(ROOT, true));
     await Effect.runPromise(dir.config.set(ROOT, "signed_out_links", true));
-    await dir.share({ login: "ada" }, "vw000001", "*", "viewer");
+    await Effect.runPromise(dir.share({ login: "ada" }, "vw000001", "*", "viewer"));
     nextView = async () => ({ role: "viewer", name: null, ver: "v1", file: null, canonical: "", quiet: false });
     nextFetch = () => new Response("pub-css", { status: 200, headers: { "Content-Type": "text/css" } });
     lastFetchReq = null;
@@ -613,7 +613,7 @@ export async function checkViewDocumentBoundaries(): Promise<string | null> {
     );
 
     // By the share link this browser opened (its cookie): raw file -> forwards x-erga-checked=files; non-canonical -> 302
-    await dir.share({ login: "ada" }, "vw000001", LINK, "viewer");
+    await Effect.runPromise(dir.share({ login: "ada" }, "vw000001", LINK, "viewer"));
     const held = await dir.links.find((await dir.links.token("vw000001"))!);
     const sealed = await signed("link-reader", Schema.Struct({ doc: Schema.String, hash: Schema.String }), 60).seal(plat.secret, held!);
     const byLink = { headers: { cookie: `__Host-erga_link_vw000001=${sealed}` } };

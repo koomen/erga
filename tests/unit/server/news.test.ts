@@ -30,9 +30,9 @@ test("each change of a document's row sends its key to everyone whose list shows
   const { dir, take } = directory();
   await dir.add(doc("aaaaaaaa"));
   expect(take()).toEqual(["doc:aaaaaaaa>ada"]);
-  await dir.share(ada, "aaaaaaaa", "bo", "viewer");
+  await Effect.runPromise(dir.share(ada, "aaaaaaaa", "bo", "viewer"));
   expect(take()).toEqual(["doc:aaaaaaaa>ada,bo"]);
-  await dir.share(ada, "aaaaaaaa", "*", null);
+  await Effect.runPromise(dir.share(ada, "aaaaaaaa", "*", null));
   expect(take()).toEqual(["doc:aaaaaaaa>ada,bo"]);
   await dir.rename("aaaaaaaa", { title: "Q3" }, null);
   expect(take()).toEqual(["doc:aaaaaaaa>ada,bo"]);
@@ -45,9 +45,9 @@ test("each change of a document's row sends its key to everyone whose list shows
   expect(take()).toEqual(["doc:aaaaaaaa>ada,bo"]);
   await dir.setPages("aaaaaaaa", 2);
   expect(take()).toEqual([]);
-  await dir.share(ada, "aaaaaaaa", "bo", null);
+  await Effect.runPromise(dir.share(ada, "aaaaaaaa", "bo", null));
   expect(take()).toEqual(["doc:aaaaaaaa>ada,bo"]);
-  await dir.share(ada, "aaaaaaaa", "cy", "editor");
+  await Effect.runPromise(dir.share(ada, "aaaaaaaa", "cy", "editor"));
   take();
   await dir.remove("aaaaaaaa");
   expect(take()).toEqual(["doc:aaaaaaaa>ada,cy"]);
@@ -69,7 +69,7 @@ test("each change on the admin pages sends its row's key to the admins, with the
   expect(take()).toEqual([]);
   await Effect.runPromise(dir.rules.set(admin, { kind: "workspace", value: "example.com" }));
   expect(take()).toEqual([...signIn, `change:${await log()}>admins`]);
-  await dir.setSignIn(admin, "group");
+  await Effect.runPromise(dir.setSignIn(admin, "group"));
   expect(take()).toEqual(["setting:sign_in>admins", ...signIn, `change:${await log()}>admins`]);
   await Effect.runPromise(dir.rules.clear(admin));
   expect(take()).toEqual([...signIn, `change:${await log()}>admins`]);

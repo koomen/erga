@@ -14,7 +14,7 @@ export async function linkReader(platform: Platform, origin: string, id: string,
   const dir = platform.directory;
   await Effect.runPromise(dir.config.set({ login: admin, admin: true }, "public_sharing", true));
   await Effect.runPromise(dir.config.set({ login: admin, admin: true }, "signed_out_links", true));
-  await dir.share({ login: owner }, id, "/s", "viewer");
+  await Effect.runPromise(dir.share({ login: owner }, id, "/s", "viewer"));
   const opened = await respond(
     documentRoutes,
     new Request(`${origin}/s/`, { method: "POST", headers: { Origin: origin }, body: (await dir.links.token(id))! }),

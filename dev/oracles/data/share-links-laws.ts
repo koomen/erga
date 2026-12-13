@@ -6,6 +6,7 @@
 // (directory.ts, `changed`): Links.unshared deletes only the permission of a link that is gone, and none is but after
 // that key's own write, so after another key's change it finds nothing.
 
+import * as Effect from "effect/Effect";
 import { Arbitrary, Schema } from "effect";
 import type { Role } from "../../../document/model/access.ts";
 import { Directory } from "../../../server/directory/directory.ts";
@@ -405,7 +406,7 @@ defineOracle<History, History, ReturnType<typeof model>>({
         });
         for (const [i, op] of plan.ops.entries()) {
           if (op.t == "link") {
-            const said = await dir.share({ login: op.by }, op.id, "/s", op.role, { reset: op.reset }).then(
+            const said = await Effect.runPromise(dir.share({ login: op.by }, op.id, "/s", op.role, { reset: op.reset })).then(
               () => null,
               (e: Error) => e.message
             );
@@ -430,7 +431,7 @@ defineOracle<History, History, ReturnType<typeof model>>({
             const doc = await dir.openLink({ login: op.who }, m?.token ?? "no-such-link");
             observe(`step:${i}`, { opened: doc?.id ?? null, told: told > before, ...(m ? await state(m.id) : {}) });
           } else if (op.t == "share") {
-            const said = await dir.share({ login: "alice" }, op.id, op.who, op.role).then(
+            const said = await Effect.runPromise(dir.share({ login: "alice" }, op.id, op.who, op.role)).then(
               () => null,
               (e: Error) => e.message
             );
@@ -438,7 +439,7 @@ defineOracle<History, History, ReturnType<typeof model>>({
             if (said && (await dir.get(op.id)) && said != NO_ORGANIZATION) throw new Error(`a share refused with: ${said}`);
             observe(`step:${i}`, { ok: !said, ...(await state(op.id)) });
           } else if (op.t == "sharing") {
-            await dir.setPublicSharing({ login: "admin", admin: true }, op.on);
+            await Effect.runPromise(dir.setPublicSharing({ login: "admin", admin: true }, op.on));
             const links = (await Promise.all(IDS.map((id) => dir.links.token(id)))).filter(Boolean).length;
             for (const id of IDS) if (!(await dir.links.token(id))) now.delete(id);
             const hosts = IDS.map((id) =>
@@ -450,7 +451,7 @@ defineOracle<History, History, ReturnType<typeof model>>({
             );
             observe(`step:${i}`, { sharing: await dir.sharing(), links, hosts });
           } else if (op.t == "signIn") {
-            await dir.setSignIn({ login: "admin", admin: true }, op.anyone ? "anyone" : "people");
+            await Effect.runPromise(dir.setSignIn({ login: "admin", admin: true }, op.anyone ? "anyone" : "people"));
             observe(`step:${i}`, { org: await dir.org() });
           } else if (op.t == "remove") {
             await dir.remove(op.id);

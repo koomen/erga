@@ -79,7 +79,7 @@ export async function checkAgentsToolsBoundaries(): Promise<void> {
   await Effect.runPromise(dir.users.add(root, "ada"));
   await Effect.runPromise(dir.users.add(root, "bo"));
   const { doc } = await dir.add({ id: "aaaaaaaa", owner: "ada", slug: "notes", title: "Notes", created: 1 });
-  await dir.share({ login: "ada" }, doc.id, "bo", "viewer");
+  await Effect.runPromise(dir.share({ login: "ada" }, doc.id, "bo", "viewer"));
   await dir.add({ id: "hhhhhhhh", owner: HOME_OWNER, slug: HOME_SLUG, title: "Home", created: 1 });
 
   const hostCalls: { docId: string; path: string; body: Record<string, unknown> }[] = [];

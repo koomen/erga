@@ -40,7 +40,7 @@ async function serverWith(sso: ReturnType<typeof ssoOf>) {
   (s.platform.deploy as { app: string | null }).app = SHELL;
   const admin = { login: "tester", admin: true };
   // Everybody whom the organization's sign-in lets through may make an account, named from their address.
-  await s.dir.setSignIn(admin, "anyone");
+  await Effect.runPromise(s.dir.setSignIn(admin, "anyone"));
   await Effect.runPromise(s.dir.config.set(admin, "usernames", "email"));
   return s;
 }
@@ -524,7 +524,7 @@ test("EXTERNAL_AGENTS switch (off | bridge | oauth) is enforced across Worker ga
   expect(() => parseAgentMode("invalid")).toThrow("EXTERNAL_AGENTS");
 
   const s = app();
-  await s.dir.setSignIn({ login: "tester", admin: true }, "anyone");
+  await Effect.runPromise(s.dir.setSignIn({ login: "tester", admin: true }, "anyone"));
   await Effect.runPromise(s.dir.config.set({ login: "tester", admin: true }, "usernames", "email"));
   s.platform.deploy.app = SHELL;
   (s.platform as { signIn: unknown }).signIn = {

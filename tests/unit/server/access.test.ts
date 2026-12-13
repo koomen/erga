@@ -46,7 +46,7 @@ test("who may sign in: admins always; a user only by the one rule that is set: a
   await Effect.runPromise(dir.rules.set(ADMIN, { kind: "github_org", value: "acme" }));
   const PEOPLE = ["dee", "lu", "mo", "pat", "ann", "koomen"];
   const under = async (rule: SignInRule) => {
-    await dir.setSignIn(ADMIN, rule);
+    await Effect.runPromise(dir.setSignIn(ADMIN, rule));
     const may = await Promise.all(PEOPLE.map((login) => dir.users.allowed(login)));
     return PEOPLE.filter((_, i) => may[i]);
   };
@@ -80,7 +80,7 @@ test("the sign-in rule: people as a server starts; anyone lets every account in,
   const pat = github(20, "pat");
   await joined(dir, "pat", pat);
   const at = async (rule: SignInRule) => {
-    expect(await dir.setSignIn(ADMIN, rule)).toBe(rule);
+    expect(await Effect.runPromise(dir.setSignIn(ADMIN, rule))).toBe(rule);
     return [await dir.signIn(), await dir.users.allowed("pat"), await dir.mayJoin(github(21, "new"))];
   };
   expect([...SIGN_IN_RULES].sort()).toEqual(["anyone", "group", "people"]);
@@ -98,12 +98,12 @@ test("the sign-in rule: people as a server starts; anyone lets every account in,
   expect(await dir.users.allowed("koomen")).toBe(true);
   expect(await dir.defaultRules()).toBe(false);
   // Only an admin sets it, and only to one of the three.
-  await expect(dir.setSignIn({ login: "pat" }, "anyone")).rejects.toThrow("Only an admin");
-  await expect(dir.setSignIn(ADMIN, "everyone" as SignInRule)).rejects.toThrow("anyone, group, people");
-  await expect(dir.setSignIn(ADMIN, true as unknown as SignInRule)).rejects.toThrow("anyone, group, people");
+  await expect(Effect.runPromise(dir.setSignIn({ login: "pat" }, "anyone"))).rejects.toThrow("Only an admin");
+  await expect(Effect.runPromise(dir.setSignIn(ADMIN, "everyone" as SignInRule))).rejects.toThrow("anyone, group, people");
+  await expect(Effect.runPromise(dir.setSignIn(ADMIN, true as unknown as SignInRule))).rejects.toThrow("anyone, group, people");
   expect(await dir.signIn()).toBe("group");
   // A group alone, while the rule is people, is not the rules a server starts with.
-  await dir.setSignIn(ADMIN, "people");
+  await Effect.runPromise(dir.setSignIn(ADMIN, "people"));
   expect(await dir.defaultRules()).toBe(true);
   await Effect.runPromise(dir.rules.set(ADMIN, { kind: "github_org", value: "acme" }));
   expect(await dir.defaultRules()).toBe(false);
@@ -112,7 +112,7 @@ test("the sign-in rule: people as a server starts; anyone lets every account in,
 test("single sign-on: the provider decides, so the rule reads anyone whatever is stored, everyone it admits signs in, and the rule can't be set", async () => {
   const sql = memory();
   // The same database, as a server with its own sign-in left it: the listed people only.
-  await new Directory(sql, { admins: ["koomen"], providers: ["github"] }).setSignIn(ADMIN, "people");
+  await Effect.runPromise(new Directory(sql, { admins: ["koomen"], providers: ["github"] }).setSignIn(ADMIN, "people"));
   const dir = new Directory(sql, { admins: ["koomen"], providers: ["sso"] });
   const pat: Vouched = { provider: "sso", subject: "s-pat", handle: "pat@example.com", name: null, emails: [], groups: [] };
   expect(await dir.config.get("sign_in")).toBe("people");
@@ -121,7 +121,7 @@ test("single sign-on: the provider decides, so the rule reads anyone whatever is
   await joined(dir, "pat", pat);
   expect((await dir.users.get("pat"))?.access).toBe(false);
   expect(await dir.users.allowed("pat")).toBe(true);
-  for (const rule of SIGN_IN_RULES) await expect(dir.setSignIn(ADMIN, rule)).rejects.toThrow("With single sign-on");
+  for (const rule of SIGN_IN_RULES) await expect(Effect.runPromise(dir.setSignIn(ADMIN, rule))).rejects.toThrow("With single sign-on");
   // The tools too: not the rule, not its default, not the group.
   const run = (name: string, args: Record<string, unknown>) => runTool(allTools().find((t) => t.name == name)!, args, { dir, who: ADMIN });
   for (const [name, args] of [
@@ -149,7 +149,7 @@ test("joining, with no account yet: an invited admin always; a user by the rule 
   };
   const invited: Record<string, UserRole> = { boss: "admin", jo: "user" };
   const under = async (rule: SignInRule) => {
-    await dir.setSignIn(ADMIN, rule);
+    await Effect.runPromise(dir.setSignIn(ADMIN, rule));
     const out: string[] = [];
     for (const [name, v] of Object.entries(WHO)) {
       const { may, person } = await dir.joining(v);
@@ -205,7 +205,7 @@ test("the list of people: unlist takes a user off it, and under people they sign
   // Not a ban: the group they are in lets them in while it is the rule, and listed again they are in under people.
   await group(dir, "github_org", "acme");
   expect(await dir.users.allowed("lu")).toBe(true);
-  await dir.setSignIn(ADMIN, "people");
+  await Effect.runPromise(dir.setSignIn(ADMIN, "people"));
   expect(await dir.users.allowed("lu")).toBe(false);
   await Effect.runPromise(dir.users.setRole(ADMIN, "lu", "user"));
   expect(await dir.users.allowed("lu")).toBe(true);
@@ -249,7 +249,7 @@ test("one group at most: set takes the place of the group before it, clear takes
   await expect(Effect.runPromise(dir.rules.set({ login: "bo" }, { kind: "github_org", value: "acme" }))).rejects.toThrow("Only an admin");
   expect([await now(), take()]).toEqual([["workspace:example.com"], []]);
   // Taken away: no group, and while the group is the rule only admins sign in.
-  await dir.setSignIn(ADMIN, "group");
+  await Effect.runPromise(dir.setSignIn(ADMIN, "group"));
   expect(take()).toEqual(["setting:sign_in", ...HEARD]);
   await joined(dir, "eve", google("g-eve", "eve@example.com", "example.com"));
   await Effect.runPromise(dir.users.setRole(ADMIN, "eve", "user"));
@@ -342,11 +342,11 @@ test("Google Workspace: the hd claim, never the email's domain; a personal accou
 
 test("an account added by an address it verifies later takes the invite at its next sign-in, where the rule lets it in", async () => {
   const dir = fresh();
-  await dir.setSignIn(ADMIN, "anyone");
+  await Effect.runPromise(dir.setSignIn(ADMIN, "anyone"));
   // Two accounts whose provider did not verify their address when they came in.
   await joined(dir, "gia", google("g1", "gia@example.com", null, false));
   await joined(dir, "hal", google("g2", "hal@example.com", null, false));
-  await dir.setSignIn(ADMIN, "people");
+  await Effect.runPromise(dir.setSignIn(ADMIN, "people"));
   expect((await resolve(dir, google("g1", "gia@example.com", null, false), { join: false })).kind).toBe("refused");
   // An admin adds each by its address: nobody signs in with it yet, so each waits.
   const { person: gia } = await Effect.runPromise(dir.people.addUser(ADMIN, { provider: "google", handle: "gia@example.com" }, "user"));
@@ -363,7 +363,7 @@ test("an account added by an address it verifies later takes the invite at its n
   expect(await Effect.runPromise(dir.people.list(ADMIN))).toEqual([]);
 
   // With the group as the rule, a user's invite does not let an account outside the group in: it waits on.
-  await dir.setSignIn(ADMIN, "anyone");
+  await Effect.runPromise(dir.setSignIn(ADMIN, "anyone"));
   await joined(dir, "ivy", google("g3", "ivy@example.com", null, false));
   await group(dir, "workspace", "example.org");
   const { person: ivy } = await Effect.runPromise(dir.people.addUser(ADMIN, { provider: "google", handle: "ivy@example.com" }, "user"));
@@ -434,7 +434,7 @@ test("users added before their first sign-in: a GitHub account by its id, a Goog
 
 test("document roles are never capped by server role: a regular user owns and edits documents shared with them", async () => {
   const dir = fresh();
-  await dir.setSignIn(ADMIN, "anyone");
+  await Effect.runPromise(dir.setSignIn(ADMIN, "anyone"));
   await joined(dir, "kit", google("g-kit", "kit@example.com"));
   await dir.add({ id: "aaaaaaaa", owner: "kit", title: "Plan", created: 1, expires: null });
   expect(await dir.access({ login: "kit" }, (await dir.get("aaaaaaaa"))!)).toBe("owner");
@@ -467,17 +467,17 @@ test("maySignIn reads only what the rule that is set decides with; an admin is i
   };
   // An admin: their row, and nothing more, whatever the rule.
   for (const rule of SIGN_IN_RULES) {
-    await dir.setSignIn(ADMIN, rule);
+    await Effect.runPromise(dir.setSignIn(ADMIN, rule));
     expect(await cold("ann")).toEqual({ may: true, tables: ["users"] });
   }
   // Anyone, and the listed people: the rule, and the row has the rest. No group is read, nor what a sign-in said.
-  await dir.setSignIn(ADMIN, "anyone");
+  await Effect.runPromise(dir.setSignIn(ADMIN, "anyone"));
   expect(await cold("kit")).toEqual({ may: true, tables: ["server_config", "users"] });
-  await dir.setSignIn(ADMIN, "people");
+  await Effect.runPromise(dir.setSignIn(ADMIN, "people"));
   expect(await cold("lee")).toEqual({ may: true, tables: ["server_config", "users"] });
   expect(await cold("kit")).toEqual({ may: false, tables: ["server_config", "users"] });
   // The group: the group, and the groups their sign-ins said they are in.
-  await dir.setSignIn(ADMIN, "group");
+  await Effect.runPromise(dir.setSignIn(ADMIN, "group"));
   const kit = await cold("kit");
   expect(kit.may).toBe(true);
   expect(kit.tables).toEqual(expect.arrayContaining(["access_rules", "identities", "server_config", "users"]));

@@ -325,7 +325,7 @@ export async function runDocumentsCreateSaveShareWriteChecks(): Promise<void> {
     await Effect.runPromise(s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin"));
     const doc = (await s.dir.add({ id: "cr111111", owner: "ada", title: "Src", slug: "src", created: 1000 })).doc;
     await s.platform.docs.create(doc, { "index.html": "<h1>Src</h1>", "a.txt": "hi" }, "index.html", { expires: null });
-    await s.dir.share({ login: "ada", admin: true }, doc.id, "bob", "editor");
+    await Effect.runPromise(s.dir.share({ login: "ada", admin: true }, doc.id, "bob", "editor"));
 
     const ada: Caller = { dir: s.dir, who: { login: "ada", admin: true }, name: "Ada", origin: ROOT, platform: s.platform };
     const bob: Caller = { dir: s.dir, who: { login: "bob" }, name: "Bob", origin: ROOT, platform: s.platform };
@@ -425,7 +425,7 @@ export async function runDocumentsCreateSaveShareWriteChecks(): Promise<void> {
 
     // 4. save_document: non-owner 403, exact 409 on non-scratch, titleSet true vs false, rename error 400, fallback dir.get null & name null
     const saveOp = docOp("save_document");
-    await s.dir.share({ login: "ada", admin: true }, scMade.id, "bob", "editor");
+    await Effect.runPromise(s.dir.share({ login: "ada", admin: true }, scMade.id, "bob", "editor"));
     const nonOwnerSave = await safe(() => runOperation(saveOp, { document: scMade.id }, bob));
     assert(!nonOwnerSave.ok && nonOwnerSave.status === 403 && nonOwnerSave.message.includes("Only its owner"), "save non-owner 403");
     const alreadySaved = await safe(() => runOperation(saveOp, { document: doc.id }, ada));
@@ -645,7 +645,7 @@ export async function runDocumentsCreateSaveShareWriteChecks(): Promise<void> {
     );
 
     // Who a share with "*" would be with is answered with or without one: everyone on this server (no name is set).
-    await s.dir.setPublicSharing(ada.who, true);
+    await Effect.runPromise(s.dir.setPublicSharing(ada.who, true));
     const accBeforeStar = await accessOf(ada, doc);
     assert(
       JSON.stringify(accBeforeStar.organization) === '{"name":null}' && !("anyoneWithLink" in accBeforeStar),
@@ -666,10 +666,11 @@ export async function runDocumentsCreateSaveShareWriteChecks(): Promise<void> {
     const loginsOfArgs: string[] = [];
     const shareDeleted: string[] = [];
     const spyShareDir = Object.assign(Object.create(Object.getPrototypeOf(s.dir)), s.dir, {
-      share: async (w: unknown, id: string, l: string, r: unknown, opts?: { add?: boolean }) => {
-        shareCalls.push({ login: l, role: r, add: opts?.add });
-        return s.dir.share(w as never, id, l, r as never, opts);
-      },
+      share: (w: unknown, id: string, l: string, r: unknown, opts?: { add?: boolean }) =>
+        Effect.suspend(() => {
+          shareCalls.push({ login: l, role: r, add: opts?.add });
+          return s.dir.share(w as never, id, l, r as never, opts);
+        }),
       identities: Object.assign(Object.create(Object.getPrototypeOf(s.dir.identities)), s.dir.identities, {
         loginsOf: async (email: string) => {
           loginsOfArgs.push(email);

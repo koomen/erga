@@ -109,7 +109,7 @@ test("the archive is each person's own: off their list, on their archived list, 
   await Effect.runPromise(dir.users.add({ login: "root", admin: true }, "bo"));
   await dir.add(doc("aaaaaaaa", "One"));
   await dir.add(doc("bbbbbbbb", "Two"));
-  await dir.share({ login: "ada" }, "aaaaaaaa", "bo", "viewer");
+  await Effect.runPromise(dir.share({ login: "ada" }, "aaaaaaaa", "bo", "viewer"));
   const ids = async (login: string, archived = false) =>
     (await dir.lists.list(login, { view: archived ? "archived" : "documents" })).map((d) => d.id).sort();
   await Effect.runPromise(dir.lists.archive("aaaaaaaa", "Ada", true));
@@ -138,29 +138,29 @@ test("sharing: editors, viewers and anyone with the link", async () => {
   for (const l of ["bo", "cy"]) await Effect.runPromise(dir.users.add({ login: "root", admin: true }, l));
   const one = (await dir.add(doc("aaaaaaaa", "One"))).doc;
   // An editor may open, edit and rename, and share while the owner lets editors; a viewer only open; neither deletes.
-  await dir.share({ login: "ada" }, one.id, "Bo", "editor");
-  await dir.share({ login: "ada" }, one.id, "cy", "viewer");
+  await Effect.runPromise(dir.share({ login: "ada" }, one.id, "Bo", "editor"));
+  await Effect.runPromise(dir.share({ login: "ada" }, one.id, "cy", "viewer"));
   const can = async (login: string) =>
     Promise.all((["open", "edit", "rename", "delete", "share"] as const).map((a) => dir.may({ login }, a, one)));
   expect(await can("bo")).toEqual([true, true, true, false, true]);
   expect(await can("cy")).toEqual([true, false, false, false, false]);
-  await dir.setEditorsShare({ login: "ada" }, one, false);
+  await Effect.runPromise(dir.setEditorsShare({ login: "ada" }, one, false));
   expect(await can("bo")).toEqual([true, true, true, false, false]);
-  await dir.setEditorsShare({ login: "ada" }, one, true);
+  await Effect.runPromise(dir.setEditorsShare({ login: "ada" }, one, true));
   expect(await dir.access({ login: "dee" }, one)).toBeNull();
   // Shared documents are on the list of whoever they're shared with, with their role.
   expect((await dir.lists.list("bo")).map((d) => [d.id, d.role])).toEqual([["aaaaaaaa", "editor"]]);
   // And each listed document says to its owner who it's shared with.
   expect((await dir.lists.list("ada")).map((d) => d.shares.people.length)).toEqual([2]);
   // Only the owner may share, and the owner's own permission can't change.
-  await expect(dir.share({ login: "bo" }, one.id, "dee", "editor")).rejects.toBeInstanceOf(NotAllowed);
-  await expect(dir.share({ login: "ada" }, one.id, "ada", "viewer")).rejects.toBeInstanceOf(NotAllowed);
-  await expect(dir.share({ login: "ada" }, one.id, "dee", "owner" as never)).rejects.toBeInstanceOf(NotAllowed);
+  await expect(Effect.runPromise(dir.share({ login: "bo" }, one.id, "dee", "editor"))).rejects.toBeInstanceOf(NotAllowed);
+  await expect(Effect.runPromise(dir.share({ login: "ada" }, one.id, "ada", "viewer"))).rejects.toBeInstanceOf(NotAllowed);
+  await expect(Effect.runPromise(dir.share({ login: "ada" }, one.id, "dee", "owner" as never))).rejects.toBeInstanceOf(NotAllowed);
   // Anyone with the link: everyone signed in gets at least that; someone's own better role stands.
-  await dir.share({ login: "ada" }, one.id, "*", "viewer");
+  await Effect.runPromise(dir.share({ login: "ada" }, one.id, "*", "viewer"));
   expect(await dir.access({ login: "dee" }, one)).toBe("viewer");
   expect(await dir.access({ login: "bo" }, one)).toBe("editor");
-  await dir.share({ login: "ada" }, one.id, "*", "editor");
+  await Effect.runPromise(dir.share({ login: "ada" }, one.id, "*", "editor"));
   expect(await dir.access({ login: "cy" }, one)).toBe("editor");
   expect((await dir.permissions(one.id)).map((p) => [p.login, p.role])).toEqual([
     ["ada", "owner"],
@@ -169,8 +169,8 @@ test("sharing: editors, viewers and anyone with the link", async () => {
     ["cy", "viewer"],
   ]);
   // Taking it away.
-  await dir.share({ login: "ada" }, one.id, "*", null);
-  await dir.share({ login: "ada" }, one.id, "bo", null);
+  await Effect.runPromise(dir.share({ login: "ada" }, one.id, "*", null));
+  await Effect.runPromise(dir.share({ login: "ada" }, one.id, "bo", null));
   expect(await dir.access({ login: "bo" }, one)).toBeNull();
   expect(await dir.access({ login: "dee" }, one)).toBeNull();
   // A document made shared with everyone (local development's on disk).

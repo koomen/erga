@@ -175,7 +175,7 @@ test("the sign-in page says what the person will open, or that they canceled; th
   expect(list).toContain("<h1>Sign in to Erga</h1><p><style>");
   expect(list).not.toContain('class="asked"');
   // The same page where anyone may make an account: it says nothing of who may join.
-  await directory.setSignIn(koomen, "anyone");
+  await Effect.runPromise(directory.setSignIn(koomen, "anyone"));
   expect(main(await pageOf("next=%2Fdocuments"))).toBe(list);
   // After Cancel on a provider's page: the same page, which says so, and keeps the way back.
   const canceled = main(await pageOf("next=%2Fkoomen%2Ftrip&canceled"));
@@ -227,7 +227,7 @@ test("a sign-in from start to session, by the sub; someone unknown is refused; G
   // Nobody has this Google account yet, and the one group that signs in is not hers: the page says how she signed in
   // and what to do, and nothing of who may join (the group's domain stays private).
   await Effect.runPromise(directory.rules.set({ login: "koomen", admin: true }, { kind: "workspace", value: "secret-corp.example" }));
-  await directory.setSignIn({ login: "koomen", admin: true }, "group");
+  await Effect.runPromise(directory.setSignIn({ login: "koomen", admin: true }, "group"));
   const refused = await signInWithGoogle(platform);
   expect(refused.status).toBe(403);
   const said = await refused.text();
@@ -247,7 +247,7 @@ test("a sign-in from start to session, by the sub; someone unknown is refused; G
   );
   const outside = await signInWithGoogle(platform);
   expect([outside.status, (await outside.text()).includes("secret-corp")]).toEqual([403, false]);
-  await directory.setSignIn({ login: "koomen", admin: true }, "people");
+  await Effect.runPromise(directory.setSignIn({ login: "koomen", admin: true }, "people"));
   const ok = await signInWithGoogle(platform);
   expect(ok.status).toBe(302);
   expect(ok.headers.get("location")).toBe("/documents");
@@ -324,7 +324,7 @@ test("usernames: email. Erga names the account from the address when only her Wo
   // goes on to where she was going.
   const workspace = async (d: Directory) => {
     await Effect.runPromise(d.rules.set(koomen, { kind: "workspace", value: "example.com" }));
-    await d.setSignIn(koomen, "group");
+    await Effect.runPromise(d.setSignIn(koomen, "group"));
   };
   google = mockGoogle({
     clientId: APP.clientId,
@@ -345,11 +345,11 @@ test("usernames: email. Erga names the account from the address when only her Wo
   // before the @ is not one person's, so she chooses. So too when the listed people sign in, and she is one.
   google.state.user = { ...ADA, hd: "example.com" };
   const open = await only(workspace);
-  await open.directory.setSignIn(koomen, "anyone");
+  await Effect.runPromise(open.directory.setSignIn(koomen, "anyone"));
   expect((await signInWithGoogle(open.platform)).headers.get("location")).toBe("/auth/username");
   expect(await open.directory.identities.find("google", "1001")).toBeNull();
   const listed = await only(workspace);
-  await listed.directory.setSignIn(koomen, "people");
+  await Effect.runPromise(listed.directory.setSignIn(koomen, "people"));
   expect((await signInWithGoogle(listed.platform)).status).toBe(403);
   await Effect.runPromise(listed.directory.people.addUser(koomen, { provider: "google", handle: ADA.email }, "user"));
   expect((await signInWithGoogle(listed.platform)).headers.get("location")).toBe("/auth/username");

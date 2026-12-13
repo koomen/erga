@@ -23,7 +23,7 @@ async function server(id: string) {
   const root = { login: "root", admin: true };
   for (const login of ["ada", "bo"]) await Effect.runPromise(dir.users.add(root, login));
   const { doc } = await dir.add({ id, owner: "ada", title: `Plan ${id}`, created: 1, expires: null });
-  await dir.share({ login: "ada" }, doc.id, "bo", "viewer");
+  await Effect.runPromise(dir.share({ login: "ada" }, doc.id, "bo", "viewer"));
   let session: (request: Request) => Promise<Session | null> = async (request) => {
     const login = new URL(request.url).searchParams.get("user");
     return login && (await dir.users.signedIn(login)) ? { login, name: login } : null;
@@ -80,7 +80,7 @@ test("signed out, a share with everyone opens nothing; a share link's reader is 
   const { seen, dir, doc, view, root, platform } = await server("viewtwo2");
   const at = `/ada/${doc.slug}`;
   expect((await view(at)).status).toBe(302);
-  await dir.share({ login: "ada" }, doc.id, "*", "viewer");
+  await Effect.runPromise(dir.share({ login: "ada" }, doc.id, "*", "viewer"));
   forgetDecisions(doc.id);
   expect((await view(at)).status).toBe(302);
   const Cookie = await linkReader(platform, "https://erga.test", doc.id, "ada", "root");
@@ -208,8 +208,8 @@ test("parent-fetch /d/<id>/files/* loads doc+permissions in 1 query overlapped w
   await Effect.runPromise(dir.users.add(root, "ada", { role: "user" }));
   await Effect.runPromise(dir.users.add(root, "bo", { role: "user" }));
   const { doc } = await dir.add({ id: "pffile01", owner: "ada", title: "Deck", created: 1, expires: null });
-  await dir.share({ login: "ada" }, doc.id, "bo", "viewer");
-  await dir.share({ login: "ada" }, doc.id, "*", "viewer");
+  await Effect.runPromise(dir.share({ login: "ada" }, doc.id, "bo", "viewer"));
+  await Effect.runPromise(dir.share({ login: "ada" }, doc.id, "*", "viewer"));
   await dir.users.signedIn("bo");
 
   let viewCalls = 0;
@@ -267,7 +267,7 @@ test("parent-fetch /d/<id>/files/* loads doc+permissions in 1 query overlapped w
   }
 
   // 3. The link turned off cuts the reader's file access off immediately (401 without calling the document).
-  await dir.share({ login: "ada" }, doc.id, "/s", null);
+  await Effect.runPromise(dir.share({ login: "ada" }, doc.id, "/s", null));
   const prevFetch = fetchCalls;
   const revoked = await pfReq("style.css", reader);
   expect([revoked.status, viewCalls, fetchCalls]).toEqual([401, 0, prevFetch]);
@@ -315,7 +315,7 @@ test("cold isolate Identities.find hydrates Users, maySignIn short-circuits expl
   // The rule that came with the identity is what the isolate knows, with no query; a change here is known at once.
   seen.reads = 0;
   expect([await cold2.signIn(), seen.reads]).toEqual(["people", 0]);
-  await cold2.setSignIn(root, "anyone");
+  await Effect.runPromise(cold2.setSignIn(root, "anyone"));
   expect(await cold2.signIn()).toBe("anyone");
   await cold2.identities.find("github", "42");
   await Effect.runPromise(cold2.config.reset(root, "sign_in"));
@@ -409,7 +409,7 @@ test("cross-isolate sign-out, role demotion, a role taken away, and a share link
     "INSERT INTO identities (provider, subject, login, handle, created) VALUES ('sso', 'sub-bob', 'bob', 'bob@example.com', 1)"
   );
   const { doc } = await isoA.add({ id: "xiso0001", owner: "ada", title: "Shared", created: 1, expires: null });
-  await isoA.share({ login: "ada" }, doc.id, "bob", "editor");
+  await Effect.runPromise(isoA.share({ login: "ada" }, doc.id, "bob", "editor"));
 
   // Warm Isolate B's caches: Users.known.
   await isoB.identities.find("sso", "sub-bob");
@@ -470,7 +470,7 @@ test("cross-isolate sign-out, role demotion, a role taken away, and a share link
   expect(await isoB.users.signedIn("bob")).toBeNull();
 
   // 3. The share link turned off on Isolate A -> Isolate B refuses 401 immediately with 0 DO calls.
-  await isoA.share({ login: "ada" }, doc.id, "/s", null);
+  await Effect.runPromise(isoA.share({ login: "ada" }, doc.id, "/s", null));
   const vBeforeDirect = viewCalls;
   const fBeforeDirect = fetchCalls;
   expect([(await pfB()).status, viewCalls, fetchCalls]).toEqual([401, vBeforeDirect, fBeforeDirect]);

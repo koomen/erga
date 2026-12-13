@@ -22,8 +22,8 @@ async function server() {
   const root = { login: "root", admin: true };
   for (const login of ["ada", "bo", "cy", "dee"]) await Effect.runPromise(dir.users.add(root, login));
   const { doc } = await dir.add({ id: "planplan", owner: "ada", title: "Plan", created: 1, expires: null });
-  await dir.share({ login: "ada" }, doc.id, "bo", "editor");
-  await dir.share({ login: "ada" }, doc.id, "cy", "viewer");
+  await Effect.runPromise(dir.share({ login: "ada" }, doc.id, "bo", "editor"));
+  await Effect.runPromise(dir.share({ login: "ada" }, doc.id, "cy", "viewer"));
   const caller = (login: string, onlyDoc?: string): Caller => ({ dir, who: { login, ...(onlyDoc ? { onlyDoc } : {}) } }) as Caller;
   return { sql, seen, dir, doc, caller, root };
 }

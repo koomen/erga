@@ -281,7 +281,7 @@ defineOracle<AccountPlan, AccountPlan, AccountObs>({
           httpStatus = resp.status;
           httpLocation = resp.headers.get("location");
         } else if (plan.scenario.startsWith("usernameFlow")) {
-          await dir.setSignIn(ADMIN, "anyone");
+          await Effect.runPromise(dir.setSignIn(ADMIN, "anyone"));
           const reqStart = new Request(`${ORIGIN}/auth/callback`, { headers: { cookie: `${SIGNED_OUT}=1` } });
           const end = await runOn(vouchedSignIn(platform, reqStart, baseV, plan.nextUrl, {}), reqStart, platform);
           const endWeb = toWeb(ended(end, reqStart, plan.nextUrl));
@@ -358,7 +358,7 @@ defineOracle<AccountPlan, AccountPlan, AccountObs>({
           }
           if (plan.scenario === "newRefused") {
             if (endWeb.status !== 403) throw new Error("refused user must get 403");
-            await dir.setSignIn(ADMIN, "anyone");
+            await Effect.runPromise(dir.setSignIn(ADMIN, "anyone"));
             await Effect.runPromise(dir.config.set(ADMIN, "usernames", "github"));
             const autoV: Vouched = { provider: "github", subject: "auto-1", handle: "zoe", name: "Zoe", emails: [] };
             const autoEnd = await runOn(vouchedSignIn(platform, req, autoV, "/docs", {}), req, platform);
@@ -372,7 +372,7 @@ defineOracle<AccountPlan, AccountPlan, AccountObs>({
             ) {
               throw new Error("auto-assigned username failed or gave explicit access to open-sign-in user");
             }
-            await dir.setSignIn(ADMIN, "people");
+            await Effect.runPromise(dir.setSignIn(ADMIN, "people"));
             // Waiting invited person gets their invited role and their waiting row is removed
             const waitPerson = await Effect.runPromise(
               dir.people.add(ADMIN, { provider: "github", handle: "waiter", subject: "wait-1" }, "admin")

@@ -474,9 +474,9 @@ defineOracle<FilesAccess, FilesAccess, FilesAccessObs>({
         const bob = await h.seedUser("bob", { role: "user" });
         await h.seedDoc("ada", "docfa001", "shared-doc");
 
-        if (plan.bobShared) await h.dir.share(owns, "docfa001", "bob", "viewer");
+        if (plan.bobShared) await Effect.runPromise(h.dir.share(owns, "docfa001", "bob", "viewer"));
         // (Made while only the listed people sign in: where anyone may, the server refuses it.)
-        if (plan.everyoneShared) await h.dir.share(owns, "docfa001", "*", "viewer");
+        if (plan.everyoneShared) await Effect.runPromise(h.dir.share(owns, "docfa001", "*", "viewer"));
         if (plan.bobRoleCleared) await Effect.runPromise(h.dir.users.add(root, "bob", { access: false }));
         // The browser where nobody is signed in opens the share link, as the link's page does: POST /s/ with the token.
         let anonCookie = "";
@@ -486,7 +486,7 @@ defineOracle<FilesAccess, FilesAccess, FilesAccessObs>({
           // (The harness's directory has no key to seal a link with: another isolate of the same database, which has
           // one, makes the link.)
           const keyed = new Directory(h.sql, { admins: ["root"], providers: ["github", "google"], credentialSecret: "local:secret" });
-          await keyed.share(owns, "docfa001", "/s", "viewer");
+          await Effect.runPromise(keyed.share(owns, "docfa001", "/s", "viewer"));
           const opened = await h.callApp(
             asCaller(
               `https://${APP_HOST}/s/`,

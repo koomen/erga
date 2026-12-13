@@ -650,9 +650,9 @@ export async function checkSettingsActivityListsDirectoryHardening(): Promise<st
   const permsA = await dir.permissions(docA.id);
   if (!permsA.some((p) => p.login === "*" && p.role === "viewer")) return fail("directory.add everyone=viewer");
   permNotifs.length = 0;
-  await dir.share(admin, docA.id, "ada", "editor");
+  await Effect.runPromise(dir.share(admin, docA.id, "ada", "editor"));
   if (!permNotifs.includes(docA.id)) return fail("directory.share fires permissionsChanged");
-  await dir.share(admin, docA.id, "ada", null);
+  await Effect.runPromise(dir.share(admin, docA.id, "ada", null));
   if (
     (await dir.find(docA.id))?.id !== docA.id ||
     (await dir.find("/root/custom"))?.id !== docA.id ||

@@ -187,8 +187,8 @@ export async function runDocRoutesCase(kind: DocRoutesCase): Promise<boolean> {
     await s.platform.docs.create(doc, { "index.html": "<h1>Doc</h1>", "sub/page.html": "<h1>Sub</h1>" }, "index.html", { expires: null });
     const pubDoc = (await s.dir.add({ id: "docpub11", owner: "ada", title: "Pub", slug: "pub-doc", created: 1000 })).doc;
     await s.platform.docs.create(pubDoc, { "index.html": "<h1>Public</h1>" }, "index.html", { expires: null });
-    await s.dir.setPublicSharing({ login: "ada", admin: true }, true);
-    await s.dir.share({ login: "ada" }, pubDoc.id, "*", "viewer");
+    await Effect.runPromise(s.dir.setPublicSharing({ login: "ada", admin: true }, true));
+    await Effect.runPromise(s.dir.share({ login: "ada" }, pubDoc.id, "*", "viewer"));
     const homeDoc = (await s.dir.add({ id: "dochome1", owner: HOME_OWNER, title: "Home", slug: HOME_SLUG, created: 1000 })).doc;
     await s.platform.docs.create(homeDoc, { "index.html": "<h1>HomeDoc</h1>" }, "index.html", { expires: null });
     const pAda = asSession(s.platform, ADA_SESSION);

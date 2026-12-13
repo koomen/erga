@@ -128,7 +128,7 @@ let cachedDocOpsFixture: Promise<{
 export function getDocOpsFixture() {
   return (cachedDocOpsFixture ??= (async () => {
     const { s, adaCookie, bobCookie, docA, docB } = await setupBaseReal();
-    await s.dir.share({ login: "bob" }, docB.id, "ada", "viewer");
+    await Effect.runPromise(s.dir.share({ login: "bob" }, docB.id, "ada", "viewer"));
     const [adaDocs, bobDocs, adaDocA, adaDocB] = await Promise.all([
       mint(s, adaCookie, { label: "a-docs", scope: "documents" }),
       mint(s, bobCookie, { label: "b-docs", scope: "documents" }),

@@ -406,7 +406,7 @@ test("server/documents/view.ts emits meta erga-person only for a person's own br
   const root = { login: "root", admin: true };
   for (const login of ["ada", "bo"]) await Effect.runPromise(dir.users.add(root, login));
   const { doc } = await dir.add({ id: "epmeta01", owner: "ada", title: "Meta Check", created: 1, expires: null });
-  await dir.share({ login: "ada" }, doc.id, "bo", "viewer");
+  await Effect.runPromise(dir.share({ login: "ada" }, doc.id, "bo", "viewer"));
 
   let activeSession: Session | null = null;
   const platform = {

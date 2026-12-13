@@ -48,8 +48,8 @@ export async function runEditorDeepChecks(): Promise<void> {
       { expires: null }
     );
     await s.platform.docs.create(doc2, { "index.html": "<h1>Two</h1>", "dest/existing.txt": "old" }, "index.html", { expires: null });
-    await s.dir.share({ login: "ada", admin: true }, doc1.id, "bob", "viewer");
-    await s.dir.share({ login: "bob" }, doc2.id, "ada", "editor");
+    await Effect.runPromise(s.dir.share({ login: "ada", admin: true }, doc1.id, "bob", "viewer"));
+    await Effect.runPromise(s.dir.share({ login: "bob" }, doc2.id, "ada", "editor"));
 
     const ada: Caller = { dir: s.dir, who: { login: "ada", admin: true }, name: "Ada", origin: ROOT, platform: s.platform };
     const bob: Caller = { dir: s.dir, who: { login: "bob" }, name: "Bob", origin: ROOT, platform: s.platform };

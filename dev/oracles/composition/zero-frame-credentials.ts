@@ -163,6 +163,8 @@ defineOracle<ZeroCredConfig, ZeroCredConfig, ZeroCredExpected>({
         await Effect.runPromise(h.dir.config.set({ login: "ada", admin: true }, "feedback", true));
         await Effect.runPromise(h.dir.config.set({ login: "ada", admin: true }, "feedback_context", true));
         const docId = `doczc${String(plan.docSuffix).padStart(3, "0")}`;
+        const share = (login: string, role: "editor" | "commenter" | "viewer" | null) =>
+          Effect.runPromise(h.dir.share({ login: "ada" }, docId, login, role));
         const slug = `doc-${plan.docSuffix}`;
         await h.seedDoc("ada", docId, slug, {
           "sub/index.html": "<!doctype html><html><head><title>Sub</title></head><body><h1>Sub</h1></body></html>",
@@ -388,16 +390,16 @@ defineOracle<ZeroCredConfig, ZeroCredConfig, ZeroCredExpected>({
 
         // Non-admin Editor (Bob, feedback off), Commenter, Viewer (+ ?edit ignored), and Agent views.
         await Effect.runPromise(h.dir.config.set({ login: "ada", admin: true }, "feedback", false));
-        await h.dir.share({ login: "ada" }, docId, "bob", "editor");
+        await share("bob", "editor");
         const bobEditRes = await appReq(`/ada/${slug}`, { caller: bobAuth });
         const bobEditHtml = await bobEditRes.text();
         const bobEditAcct = JSON.parse(metaContent(bobEditHtml, "erga-account") ?? "null") as Record<string, unknown> | null;
-        await h.dir.share({ login: "ada" }, docId, "bob", "commenter");
+        await share("bob", "commenter");
         const bobCommentRes = await appReq(`/ada/${slug}`, { caller: bobAuth });
         const bobCommentHtml = await bobCommentRes.text();
         const bobCommentPf = await appReq(`/d/${docId}/files/index.html`, { caller: bobAuth, headers: pfHeaders({ [PAGE_HEADER]: "1" }) });
         const bobCommentPfBody = await bobCommentPf.text();
-        await h.dir.share({ login: "ada" }, docId, "bob", "viewer");
+        await share("bob", "viewer");
         const bobViewRes = await appReq(`/ada/${slug}?edit`, { caller: bobAuth });
         const bobViewHtml = await bobViewRes.text();
         const agentViewRes = await appReq(`/ada/${slug}`, { caller: adaDocAgentAuth });
@@ -796,7 +798,7 @@ defineOracle<ZeroCredConfig, ZeroCredConfig, ZeroCredExpected>({
 
         // Shared with everyone on the server: nobody reads it before they sign in, whatever the link-sharing switch says.
         await Effect.runPromise(h.dir.config.set({ login: "ada", admin: true }, "public_sharing", true));
-        await h.dir.share({ login: "ada" }, docId, "*", "viewer");
+        await share("*", "viewer");
         const everyoneAnonView = await appReq(`/ada/${slug}`);
         const everyoneAnonRaw = await appReq(`/ada/${slug}/style.css`);
         const everyoneAnonPf = await appReq(`/d/${docId}/files/index.html`, { headers: pfHeaders({ [PAGE_HEADER]: "1" }) });
@@ -860,11 +862,11 @@ defineOracle<ZeroCredConfig, ZeroCredConfig, ZeroCredExpected>({
           await forgetDecisions(docId, h.platform, { address: `/ada/${slug}`, who: { login: "ada", admin: true }, logins: ["bob"] });
         };
         // Bob's own permission goes: he still reads by everyone's. Then everyone's goes, and he reads nothing.
-        await h.dir.share({ login: "ada" }, docId, "bob", null);
+        await share("bob", null);
         await forgetBob();
         const bobByEveryoneView = await appReq(`/ada/${slug}`, { caller: bobAuth });
         const bobByEveryonePf = await appReq(`/d/${docId}/files/index.html`, { caller: bobAuth, headers: pfHeaders() });
-        await h.dir.share({ login: "ada" }, docId, "*", null);
+        await share("*", null);
         await forgetBob();
         const afterRevokeBobView = await appReq(`/ada/${slug}`, { caller: bobAuth });
         const afterRevokeBobPf = await appReq(`/d/${docId}/files/index.html`, { caller: bobAuth, headers: pfHeaders() });

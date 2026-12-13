@@ -16,7 +16,7 @@ async function world() {
   const dir = new Directory(memory(), { admins: ["root"] });
   for (const login of ["ada", "bo"]) await Effect.runPromise(dir.users.add({ login: "root", admin: true }, login));
   await dir.add(doc("aaaaaaaa", "Scorecard"));
-  await dir.share({ login: "ada" }, "aaaaaaaa", "bo", "viewer");
+  await Effect.runPromise(dir.share({ login: "ada" }, "aaaaaaaa", "bo", "viewer"));
   return dir;
 }
 

@@ -273,8 +273,8 @@ defineOracle<AccessHistory, AccessHistory, AccessMatrix[]>({
         const whoAda = { login: "ada", admin: true };
         // cy and dan get their document shares first, and then come off the people's list: from there the sign-in rule decides.
         let clockMs = PLAN_NOW_MS;
-        await h.dir.share(whoAda, "docacc01", "cy", "viewer");
-        await h.dir.share(whoAda, "docacc01", "dan", "viewer");
+        await Effect.runPromise(h.dir.share(whoAda, "docacc01", "cy", "viewer"));
+        await Effect.runPromise(h.dir.share(whoAda, "docacc01", "dan", "viewer"));
         await Effect.runPromise(h.dir.users.unlist(root, "cy"));
         await Effect.runPromise(h.dir.users.unlist(root, "dan"));
         // eve has no share: off the list too, she views only by the share with everyone.
@@ -307,19 +307,19 @@ defineOracle<AccessHistory, AccessHistory, AccessMatrix[]>({
         for (const step of plan.steps) {
           switch (step) {
             case "share-bob-viewer":
-              await h.dir.share(whoAda, "docacc01", "bob", "viewer").catch(() => {});
+              await Effect.runPromise(h.dir.share(whoAda, "docacc01", "bob", "viewer")).catch(() => {});
               break;
             case "share-bob-editor":
-              await h.dir.share(whoAda, "docacc01", "bob", "editor").catch(() => {});
+              await Effect.runPromise(h.dir.share(whoAda, "docacc01", "bob", "editor")).catch(() => {});
               break;
             case "unshare-bob":
-              await h.dir.share(whoAda, "docacc01", "bob", null);
+              await Effect.runPromise(h.dir.share(whoAda, "docacc01", "bob", null));
               break;
             case "share-everyone":
-              await h.dir.share(whoAda, "docacc01", "*", "viewer").catch(() => {});
+              await Effect.runPromise(h.dir.share(whoAda, "docacc01", "*", "viewer")).catch(() => {});
               break;
             case "unshare-everyone":
-              await h.dir.share(whoAda, "docacc01", "*", null);
+              await Effect.runPromise(h.dir.share(whoAda, "docacc01", "*", null));
               break;
             case "public-sharing-on":
               await Effect.runPromise(h.dir.config.set(root, "public_sharing", true)).catch(() => {});
@@ -328,13 +328,13 @@ defineOracle<AccessHistory, AccessHistory, AccessMatrix[]>({
               await Effect.runPromise(h.dir.config.set(root, "public_sharing", false));
               break;
             case "sign-in-anyone":
-              await h.dir.setSignIn(root, "anyone");
+              await Effect.runPromise(h.dir.setSignIn(root, "anyone"));
               break;
             case "sign-in-group":
-              await h.dir.setSignIn(root, "group");
+              await Effect.runPromise(h.dir.setSignIn(root, "group"));
               break;
             case "sign-in-people":
-              await h.dir.setSignIn(root, "people");
+              await Effect.runPromise(h.dir.setSignIn(root, "people"));
               break;
             case "set-domain-group":
               await Effect.runPromise(h.dir.rules.set(root, { kind: "workspace", value: "example.com" }));
@@ -558,7 +558,7 @@ defineOracle<SignInWorld, SignInWorld, Admitted>({
         const dir = new Directory(memory(), { admins: ["root"], providers: w.sso ? ["sso"] : ["github", "google"] });
         // With single sign-on the rule can't be set on the page (setSignIn refuses): a rule stored before decides nothing.
         if (w.sso) await Effect.runPromise(dir.config.set(root, "sign_in", w.rule));
-        else await dir.setSignIn(root, w.rule);
+        else await Effect.runPromise(dir.setSignIn(root, w.rule));
         if (w.group === "theirs") await Effect.runPromise(dir.rules.set(root, { kind: "workspace", value: "example.com" }));
         if (w.group === "other") await Effect.runPromise(dir.rules.set(root, { kind: "github_org", value: "acme" }));
         const admitted: Record<string, boolean> = {};

@@ -440,7 +440,7 @@ defineOracle<
           await Effect.runPromise(server.dir.rules.set(root, { kind: "workspace", value: "example.org" }));
         if (plan.groupKind === "githubOrg") await Effect.runPromise(server.dir.rules.set(root, { kind: "github_org", value: "acme" }));
         if (sso) await Effect.runPromise(server.dir.config.set(root, "sign_in", plan.signIn));
-        else await server.dir.setSignIn(root, plan.signIn);
+        else await Effect.runPromise(server.dir.setSignIn(root, plan.signIn));
         const { group } = await usernameFacts(server.platform);
         const f = { ways, group: group && { kind: group.kind, value: group.value } };
         observe("facts", { group: f.group });

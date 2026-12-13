@@ -231,7 +231,7 @@ defineOracle<OneRuleScenario, OneRuleScenario, OneRuleObs>({
           else await Effect.runPromise(h.dir.rules.set(root, { kind: "workspace", value: group == "theirs" ? THEIRS : OTHER }));
         };
         await setGroup(plan.group);
-        await h.dir.setSignIn(root, plan.rule);
+        await Effect.runPromise(h.dir.setSignIn(root, plan.rule));
 
         const maker: Maker = { login: "bob", provider: bob.provider, subject: bob.sub };
         const gDoc = await h.grants.make(maker, "Bob Laptop", { scope: "documents" });
@@ -366,9 +366,9 @@ defineOracle<OneRuleScenario, OneRuleScenario, OneRuleObs>({
 
         // 3. Every change of the rule and of the group, with no new sign-in: the one rule decides, on the next check.
         const underEach: Record<string, Seen> = {};
-        await h.dir.setSignIn(root, "anyone");
+        await Effect.runPromise(h.dir.setSignIn(root, "anyone"));
         underEach.anyone = await seen();
-        await h.dir.setSignIn(root, "group");
+        await Effect.runPromise(h.dir.setSignIn(root, "group"));
         for (const group of GROUPS) {
           await setGroup(group);
           underEach[`group:${group}`] = await seen();
@@ -380,10 +380,10 @@ defineOracle<OneRuleScenario, OneRuleScenario, OneRuleObs>({
           clearedTo && clearedTo.group === null && (await h.dir.rules.all({ fresh: true })).length === 0
             ? await seen()
             : `not cleared: ${cleared.status}`;
-        await h.dir.setSignIn(root, "people");
+        await Effect.runPromise(h.dir.setSignIn(root, "people"));
         underEach.people = await seen();
         await setGroup(plan.group);
-        await h.dir.setSignIn(root, plan.rule);
+        await Effect.runPromise(h.dir.setSignIn(root, plan.rule));
 
         // 4. Bob's own sign-out ends his browser session from before at once, whatever the rule.
         await h.dir.users.endSessions("bob", nowMs);

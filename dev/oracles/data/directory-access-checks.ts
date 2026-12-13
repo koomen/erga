@@ -432,10 +432,10 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
       (await dir.access(null, { id: "full0001", owner: "alice" })) === null,
       "access gives nobody signed out the share with everyone"
     );
-    const pubOn = await dir.setPublicSharing(ADMIN, true);
+    const pubOn = await Effect.runPromise(dir.setPublicSharing(ADMIN, true));
     assert(failures, pubOn === true, "setPublicSharing returns true");
-    await dir.share({ login: "alice" }, "full0001", "*", "editor");
-    await dir.share({ login: "alice" }, "full0001", "bob", "viewer");
+    await Effect.runPromise(dir.share({ login: "alice" }, "full0001", "*", "editor"));
+    await Effect.runPromise(dir.share({ login: "alice" }, "full0001", "bob", "viewer"));
     const oaBoth = await dir.openAs({ login: "bob" }, "alice", "full-doc");
     assert(failures, oaBoth?.role === "editor", "openAs picks higher of own and everyone");
     assert(
@@ -443,11 +443,11 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
       (await dir.access(null, { id: "full0001", owner: "alice" })) === null,
       "access: link sharing on opens no share with everyone signed out"
     );
-    const pubOff = await dir.setPublicSharing(ADMIN, false);
+    const pubOff = await Effect.runPromise(dir.setPublicSharing(ADMIN, false));
     assert(failures, pubOff === false, "setPublicSharing returns false");
     const oaStill = await dir.openAs({ login: "bob" }, "alice", "full-doc");
     assert(failures, oaStill?.role === "editor", "openAs keeps the share with everyone when public_sharing goes off");
-    await dir.setSignIn(ADMIN, "anyone");
+    await Effect.runPromise(dir.setSignIn(ADMIN, "anyone"));
     const oaOwn = await dir.openAs({ login: "bob" }, "alice", "full-doc");
     assert(failures, oaOwn?.role === "viewer", "openAs falls back to own while anyone may sign in");
     assert(
@@ -455,7 +455,7 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
       (await dir.permissions("full0001")).some((p) => p.login === "*" && p.role === "editor"),
       "the share with everyone is kept while anyone may sign in"
     );
-    await dir.setSignIn(ADMIN, "people");
+    await Effect.runPromise(dir.setSignIn(ADMIN, "people"));
     const oaAgain = await dir.openAs({ login: "bob" }, "alice", "full-doc");
     assert(failures, oaAgain?.role === "editor", "openAs counts the share with everyone again under the list");
 
@@ -650,7 +650,7 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
 
     // 7. maySignIn exact 10s TTL (< vs <=) & fresh:true & factsOfVouched
     await Effect.runPromise(dir.rules.set(ADMIN, { kind: "workspace", value: "example.com" }));
-    await dir.setSignIn(ADMIN, "group");
+    await Effect.runPromise(dir.setSignIn(ADMIN, "group"));
     await Effect.runPromise(
       dir.identities.createAccount("grpuser", {
         provider: "google",
@@ -675,12 +675,12 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
     // The rule's change is heard at once (no 10s wait): back in the group, grpuser is out again as soon as the listed people sign in
     await sql.run("UPDATE identities SET groups = '[\"workspace:example.com\"]' WHERE login = 'grpuser'");
     assert(failures, (await dir.maySignIn(grpU, { fresh: true })) === true, "maySignIn re-warmed in the group");
-    await dir.setSignIn(ADMIN, "people");
+    await Effect.runPromise(dir.setSignIn(ADMIN, "people"));
     assert(failures, (await dir.maySignIn(grpU)) === false, "maySignIn forgets what it remembered when the rule changes");
     // The rule comes with each request's identity (Identities.find): another isolate's change of it counts at this
     // one's next request, with no wait; before that request this isolate still has what it read.
     const elsewhere = new Directory(sql, { admins: [ADMIN.login] });
-    await elsewhere.setSignIn(ADMIN, "group");
+    await Effect.runPromise(elsewhere.setSignIn(ADMIN, "group"));
     assert(failures, (await dir.signIn()) === "people", "another isolate's rule isn't known before a request reads it");
     await dir.identities.find("google", "g-grpuser");
     assert(
@@ -688,7 +688,7 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
       (await dir.signIn()) === "group" && (await dir.maySignIn(grpU)) === true,
       "the rule read with a request's identity counts at once"
     );
-    await elsewhere.setSignIn(ADMIN, "people");
+    await Effect.runPromise(elsewhere.setSignIn(ADMIN, "people"));
     await dir.identities.find("google", "g-grpuser");
     assert(
       failures,
@@ -832,7 +832,7 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
       (await localDir.mayJoin(member)) === false && (await localDir.mayJoin(stranger)) === false,
       "mayJoin: the group lets nobody in while the listed people sign in"
     );
-    await localDir.setSignIn(ADMIN, "group");
+    await Effect.runPromise(localDir.setSignIn(ADMIN, "group"));
     assert(
       failures,
       (await localDir.mayJoin(member)) === true && (await localDir.mayJoin(stranger)) === false,
@@ -850,33 +850,43 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
     // 10. share validation, grantedVia, requests.answered (* vs person, grant vs revoke), permissionsChanged retry, docChanged also=[login], remove readers news
     await expectError(
       failures,
-      () => dir.share({ login: "alice" }, "no000001", "bob", "viewer"),
+      () => Effect.runPromise(dir.share({ login: "alice" }, "no000001", "bob", "viewer")),
       NotFound,
       "share missing doc",
       (m) => m === "There's no such document."
     );
     await expectError(
       failures,
-      () => dir.share({ login: "bob" }, "mini0001", "eve", "viewer"),
+      () => Effect.runPromise(dir.share({ login: "bob" }, "mini0001", "eve", "viewer")),
       NotAllowed,
       "share non-owner",
       (m) => m === "Only the owner, and an editor this document is shared with by name, can share it."
     );
-    await expectError(failures, () => dir.share({ login: "alice" }, "mini0001", "bad_login!", "viewer"), NotAllowed, "share bad login");
-    await expectError(failures, () => dir.share({ login: "alice" }, "mini0001", "alice", "viewer"), NotAllowed, "share owner self");
     await expectError(
       failures,
-      () => dir.share({ login: "alice" }, "mini0001", "bob", "superuser" as never),
+      () => Effect.runPromise(dir.share({ login: "alice" }, "mini0001", "bad_login!", "viewer")),
+      NotAllowed,
+      "share bad login"
+    );
+    await expectError(
+      failures,
+      () => Effect.runPromise(dir.share({ login: "alice" }, "mini0001", "alice", "viewer")),
+      NotAllowed,
+      "share owner self"
+    );
+    await expectError(
+      failures,
+      () => Effect.runPromise(dir.share({ login: "alice" }, "mini0001", "bob", "superuser" as never)),
       NotAllowed,
       "share invalid role"
     );
     // A share with everyone on the server: refused while anyone may sign in, with link sharing on too; made under the
     // list with link sharing off (it is no link). The share link is the one that link sharing gates.
-    await dir.setPublicSharing(ADMIN, true);
-    await dir.setSignIn(ADMIN, "anyone");
+    await Effect.runPromise(dir.setPublicSharing(ADMIN, true));
+    await Effect.runPromise(dir.setSignIn(ADMIN, "anyone"));
     await expectError(
       failures,
-      () => dir.share({ login: "alice" }, "mini0001", "*", "viewer"),
+      () => Effect.runPromise(dir.share({ login: "alice" }, "mini0001", "*", "viewer")),
       NotAllowed,
       "share * while anyone may sign in",
       (m) => m === NO_ORGANIZATION
@@ -886,22 +896,22 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
       !(await dir.permissions("mini0001")).some((p) => p.login === "*"),
       "a refused share with everyone makes no permission"
     );
-    await dir.setSignIn(ADMIN, "people");
-    await dir.setPublicSharing(ADMIN, false);
+    await Effect.runPromise(dir.setSignIn(ADMIN, "people"));
+    await Effect.runPromise(dir.setPublicSharing(ADMIN, false));
     await expectError(
       failures,
-      () => dir.share({ login: "alice" }, "mini0001", LINK, "viewer"),
+      () => Effect.runPromise(dir.share({ login: "alice" }, "mini0001", LINK, "viewer")),
       NotAllowed,
       "share link when sharing off",
       (m) => m === NO_LINK_SHARING
     );
     // Access request for bob: sharing with * does NOT answer bob's request; sharing with bob DOES answer (granted=true); unsharing bob answers (granted=false)
     await Effect.runPromise(dir.requests.ask("mini0001", "bob"));
-    await dir.share({ login: "alice" }, "mini0001", "*", "viewer");
+    await Effect.runPromise(dir.share({ login: "alice" }, "mini0001", "*", "viewer"));
     assert(failures, (await dir.requests.state("mini0001", "bob")) === "asked", "share * does not answer bob's access request");
 
     failPermOnce = 1; // retry once succeeds!
-    const permsWithVia = await dir.share({ login: "alice", via: "their agent" }, "mini0001", "bob", "viewer");
+    const permsWithVia = await Effect.runPromise(dir.share({ login: "alice", via: "their agent" }, "mini0001", "bob", "viewer"));
     assert(
       failures,
       Array.isArray(permsWithVia) &&
@@ -915,7 +925,7 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
     // Unshare bob notifies bob via also=[login] in docChanged AND marks pending request declined (state stays "asked", waiting is empty)!
     await Effect.runPromise(dir.requests.ask("mini0001", "bob"));
     newsEvents.length = 0;
-    await dir.share({ login: "alice" }, "mini0001", "bob", null);
+    await Effect.runPromise(dir.share({ login: "alice" }, "mini0001", "bob", null));
     assert(
       failures,
       newsEvents.some((batch) => batch.some((n) => n.key === "doc:mini0001" && Array.isArray(n.to) && n.to.includes("bob"))) &&
@@ -925,7 +935,7 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
     );
 
     // remove notifies former readers & clears route cache
-    await dir.share({ login: "alice" }, "full0001", "bob", "viewer");
+    await Effect.runPromise(dir.share({ login: "alice" }, "full0001", "bob", "viewer"));
     newsEvents.length = 0;
     await dir.remove("full0001");
     assert(

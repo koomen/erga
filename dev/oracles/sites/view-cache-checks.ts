@@ -200,7 +200,7 @@ export function makeViewHarness(
      */
     async readerOf(id: string): Promise<RequestInit> {
       await Effect.runPromise(dir.config.set({ login: "ada", admin: true }, "signed_out_links", true));
-      await dir.share({ login: "ada" }, id, "/s", "viewer");
+      await Effect.runPromise(dir.share({ login: "ada" }, id, "/s", "viewer"));
       const link = await dir.links.find((await dir.links.token(id))!);
       const held = signed("link-reader", Schema.Struct({ doc: Schema.String, hash: Schema.String }), 60);
       return { headers: { cookie: `__Host-erga_link_${id}=${await held.seal(platform.secret, link!)}` } };
@@ -247,7 +247,7 @@ export async function runViewCheckCase(kind: ViewCheckCase): Promise<boolean> {
         await h.dir.add({ id: `vf01${tag}`, owner: "ada", title: "Fresh", slug: sFresh, slugSet: true, created: 1, expires: null })
       ).doc;
       await h.dir.add({ id: `vn01${tag}`, owner: "ada", title: "Norm", slug: sNorm, slugSet: true, created: 1, expires: null });
-      await h.dir.share({ login: "ada" }, doc1.id, "bo", "viewer");
+      await Effect.runPromise(h.dir.share({ login: "ada" }, doc1.id, "bo", "viewer"));
       const adaSess: Session = { login: "ada", name: "Ada", admin: true };
       const adaWhoEnc = encodeURIComponent(JSON.stringify({ login: "ada", admin: true }));
 
@@ -522,7 +522,7 @@ export async function runViewCheckCase(kind: ViewCheckCase): Promise<boolean> {
 
       // Non-zero pre-existing epochs (docEpoch > 0, addressEpoch(reqAddr) > 0, addressEpoch(rowAddr) > 0) MUST STILL CACHE subsequent clean requests (both viewAddress and viewPublic)!
       // (Signed out only the default homepage's decision is kept: asked as /-home/home, its address is /_home.)
-      await h.dir.share({ login: "ada" }, aliasId, "*", "viewer");
+      await Effect.runPromise(h.dir.share({ login: "ada" }, aliasId, "*", "viewer"));
       const homeId = `vh01${tag}`;
       await h.dir.add({ id: homeId, owner: HOME_OWNER, title: "Home", slug: "home", slugSet: true, created: 1, expires: null });
       await forgetDecisions(aliasId, h.platform);
@@ -645,7 +645,7 @@ export async function runViewCheckCase(kind: ViewCheckCase): Promise<boolean> {
         await h.dir.add({ id: "vhome111", owner: HOME_OWNER, title: "Home", slug: "home", slugSet: true, created: 1, expires: null })
       ).doc;
       // Shared with everyone: that opens nothing signed out. `reader` is a browser that opened the document's share link.
-      await h.dir.share({ login: "ada" }, doc.id, "*", "viewer");
+      await Effect.runPromise(h.dir.share({ login: "ada" }, doc.id, "*", "viewer"));
       const reader = await h.readerOf(doc.id);
       const adaSess: Session = { login: "ada", name: "Ada", admin: true };
       const boSess: Session = { login: "bo", name: "Bo" };

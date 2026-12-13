@@ -51,11 +51,11 @@ export async function runMentionChecks(): Promise<void> {
     const owner = { login: "zoe" };
     const { doc } = await dir.add({ id: "doc12345", owner: owner.login, title: "Trip", slug: "trip", created: 1 });
     for (const login of ["zoe", "ada", "bob", "cy", "dan", "eli"]) await dir.users.signedIn(login, login, { create: true });
-    await dir.share(owner, doc.id, "ada", "editor");
-    await dir.share(owner, doc.id, "bob", "commenter");
-    await dir.share(owner, doc.id, "cy", "viewer");
-    await dir.share(owner, doc.id, "pending@example.com", "editor");
-    await dir.share(owner, doc.id, LINK, "editor");
+    await Effect.runPromise(dir.share(owner, doc.id, "ada", "editor"));
+    await Effect.runPromise(dir.share(owner, doc.id, "bob", "commenter"));
+    await Effect.runPromise(dir.share(owner, doc.id, "cy", "viewer"));
+    await Effect.runPromise(dir.share(owner, doc.id, "pending@example.com", "editor"));
+    await Effect.runPromise(dir.share(owner, doc.id, LINK, "editor"));
     // The account check must never receive a pending address or a collective grant, even if it would reject it.
     const allowed = dir.users.allowed.bind(dir.users);
     dir.users.allowed = (login) => {
@@ -74,11 +74,11 @@ export async function runMentionChecks(): Promise<void> {
       const r = await safe(denied);
       assert(!r.ok && r.status === 403, "mention lookup without comment access");
     }
-    await dir.share(owner, doc.id, ANYONE, "editor");
+    await Effect.runPromise(dir.share(owner, doc.id, ANYONE, "editor"));
     await check("dan", ["ada"]);
-    await dir.share(owner, doc.id, "ada", "viewer");
+    await Effect.runPromise(dir.share(owner, doc.id, "ada", "viewer"));
     await check("bob", []);
-    await dir.share(owner, doc.id, "eli", "editor");
+    await Effect.runPromise(dir.share(owner, doc.id, "eli", "editor"));
     await check("bob", ["eli"]);
     await Effect.runPromise(dir.users.unlist({ login: "tester", admin: true }, "eli"));
     await check("bob", []);
@@ -150,7 +150,7 @@ export async function runCommentsDeepChecks(): Promise<void> {
     await s.dir.users.signedIn("ada", "Ada", { create: true });
     await s.dir.users.signedIn("bob", "Bob", { create: true });
     const doc = (await s.dir.add({ id: "doc11111", owner: "ada", title: "Notes", slug: "notes", created: 1000 })).doc;
-    await s.dir.share({ login: "ada" }, doc.id, "bob", "commenter");
+    await Effect.runPromise(s.dir.share({ login: "ada" }, doc.id, "bob", "commenter"));
     await s.platform.docs.create(doc, { "index.html": "<h1>Home</h1>", "notes.html": "<h1>Notes</h1>" }, "index.html", { expires: null });
 
     const seenCalls: CommentCall[] = [];

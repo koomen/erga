@@ -454,7 +454,7 @@ const realEditorSharedTarget: OracleTarget<EditorSharedCase> = {
         { expires: null }
       );
       await s.platform.docs.create(doc2, { "index.html": "<h1>Two</h1>" }, "index.html", { expires: null });
-      await s.dir.share({ login: "ada", admin: true }, doc1.id, "bob", "viewer");
+      await Effect.runPromise(s.dir.share({ login: "ada", admin: true }, doc1.id, "bob", "viewer"));
       const ada = callerFor(s, "ada", true);
       const bob = callerFor(s, "bob", false);
 

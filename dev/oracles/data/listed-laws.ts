@@ -574,9 +574,9 @@ defineOracle<History, History, Seen[]>({
         for (const [i, op] of plan.ops.entries()) {
           const ok =
             op.t == "share"
-              ? await done(dir.share(alice, op.id, op.to, op.role))
+              ? await done(Effect.runPromise(dir.share(alice, op.id, op.to, op.role)))
               : op.t == "link"
-                ? await done(dir.share(alice, op.id, "/s", op.role, { reset: op.reset }))
+                ? await done(Effect.runPromise(dir.share(alice, op.id, "/s", op.role, { reset: op.reset })))
                 : op.t == "open"
                   ? !!(await dir.openLink({ login: op.who }, (await dir.links.token(op.id)) ?? "no-such-link"))
                   : op.t == "seen"
@@ -586,11 +586,11 @@ defineOracle<History, History, Seen[]>({
                           sql.run("INSERT OR IGNORE INTO everyone_visits (doc_id, login, opened) VALUES (?1, ?2, 1)", op.id, op.who)
                         )
                       : op.t == "editors"
-                        ? await done(dir.setEditorsShare(alice, { id: op.id, owner: "alice" }, op.on))
+                        ? await done(Effect.runPromise(dir.setEditorsShare(alice, { id: op.id, owner: "alice" }, op.on)))
                         : op.t == "sharing"
-                          ? await done(dir.setPublicSharing(admin, op.on))
+                          ? await done(Effect.runPromise(dir.setPublicSharing(admin, op.on)))
                           : op.t == "signIn"
-                            ? await done(dir.setSignIn(admin, op.anyone ? "anyone" : "people"))
+                            ? await done(Effect.runPromise(dir.setSignIn(admin, op.anyone ? "anyone" : "people")))
                             : await done(Effect.runPromise(dir.lists.archive(op.id, op.who, op.on)));
           // The same database where the deploy keeps link sharing off (read afresh: it remembers no setting).
           const locked = new Directory(sql, { ...OPTIONS, locked: { public_sharing: false } });
