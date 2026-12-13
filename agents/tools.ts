@@ -85,11 +85,10 @@ function docTool(spec: DocumentOperation, document: Schema.Top): Tool {
     result: spec.result,
     // (No `document`: the one open on the person's page, if their agent has one: findDocument.)
     // (Erga's shared parts, named as a document: read and grep read them there, and nothing changes them.)
-    run: legacy(async ({ document: ref, ...rest }, caller) =>
+    run: ({ document: ref, ...rest }, caller) =>
       isSharedDocument(ref)
-        ? sharedTool(spec.name, rest, caller)
-        : runInDocument(caller, await findDocument(caller, ref, spec.changes ? "edit" : "open"), spec.name, rest)
-    ),
+        ? legacy(sharedTool)(spec.name, rest, caller)
+        : Effect.flatMap(findDocument(caller, ref, spec.changes ? "edit" : "open"), (doc) => runInDocument(caller, doc, spec.name, rest)),
   };
 }
 
@@ -347,7 +346,7 @@ export function agentTools(tools: Tool[], caller: Caller | (() => Caller) | null
       if (off) throw new Error(off);
       const display = tool.beforeAsk ? await tool.beforeAsk(input, as) : input;
       if ("document" in fieldsOf(tool) && tool.asks(display) != null)
-        return tool.asks({ ...display, document: await approvalDocument(as, display.document, tool.name) });
+        return tool.asks({ ...display, document: await Effect.runPromise(approvalDocument(as, display.document, tool.name)) });
       return tool.asks(display);
     },
     execute: async (_id, params) => {

@@ -8,6 +8,7 @@
 // document/api/operations.ts), not here. Two calls run there, as the person's agent, since only the host knows what
 // they need: write's one file (its differences, one undo step: documents.ts) and versions' diff (from "last_turn").
 
+import * as Effect from "effect/Effect";
 import { roleMay } from "../directory/index.ts";
 import type { DocName } from "../../contracts/http/document.ts";
 import { EDITORS_READ_VERSIONS } from "../../document/model/content.ts";
@@ -56,7 +57,7 @@ function named(n: DocName, caller: Caller) {
 
 /** A tree operation, as an editor: the tree after it, or what's wrong. */
 async function treeOp(caller: Caller, ref: unknown, op: TreeOp) {
-  const doc = await findDocument(caller, ref, "edit");
+  const doc = await Effect.runPromise(findDocument(caller, ref, "edit"));
   const r = await platformOf(caller).docs.treeOp(doc, op, actOf(caller));
   if (!r.ok) throw new OperationError({ message: r.error, status: r.status });
   return { document: described(doc, caller), entries: r.entries };
@@ -71,8 +72,8 @@ async function treeOp(caller: Caller, ref: unknown, op: TreeOp) {
 async function copyFiles(caller: Caller, args: Record<string, unknown>, move: boolean) {
   const platform = platformOf(caller);
   const other = args.to_document != null && String(args.to_document).trim() != "";
-  const src = await findDocument(caller, args.document, move || !other ? "edit" : "open");
-  const dst = other ? await findDocument({ ...caller, here: undefined }, args.to_document, "edit") : src;
+  const src = await Effect.runPromise(findDocument(caller, args.document, move || !other ? "edit" : "open"));
+  const dst = other ? await Effect.runPromise(findDocument({ ...caller, here: undefined }, args.to_document, "edit")) : src;
   if (move && dst.id == src.id) {
     const r = await platform.docs.treeOp(src, { op: "move", from: String(args.from ?? ""), to: String(args.to ?? "") }, actOf(caller));
     if (!r.ok) throw new OperationError({ message: r.error, status: r.status });
@@ -125,7 +126,7 @@ export const EDITOR_OPERATIONS: Operation[] = [
       if (isSharedDocument(args.document)) return lsShared(args, caller);
       // What the caller may do comes with the document's row. The rest is asked at the same time, never one after another:
       // a page asks this as it opens (tests/unit/agents/editor-operations.test.ts counts the trips to the database).
-      const { doc, role, shares: owner } = await findWithRole(caller, args.document, "open");
+      const { doc, role, shares: owner } = await Effect.runPromise(findWithRole(caller, args.document, "open"));
       const docs = platformOf(caller).docs;
       const edits = roleMay(role, "edit");
       const [tree, list, publishing, access] = await Promise.all([
@@ -171,7 +172,7 @@ export const EDITOR_OPERATIONS: Operation[] = [
     run: legacy(async (args, caller) => {
       if (args.title === undefined && args.slug === undefined)
         throw new OperationError({ message: "Give a title, a slug, or both.", status: 400 });
-      const doc = await findDocument(caller, args.document, "rename");
+      const doc = await Effect.runPromise(findDocument(caller, args.document, "rename"));
       const patch = {
         ...(typeof args.title == "string" ? { title: args.title } : {}),
         ...(typeof args.slug == "string" ? { slug: args.slug } : {}),
@@ -216,7 +217,7 @@ export const EDITOR_OPERATIONS: Operation[] = [
   {
     ...EDITOR_TOOL_SPECS.set_head,
     run: legacy(async (args, caller) => {
-      const doc = await findDocument(caller, args.document, "edit");
+      const doc = await Effect.runPromise(findDocument(caller, args.document, "edit"));
       const changes: PageHead = {};
       for (const f of HEAD_FIELDS) if (typeof args[f] == "string") changes[f] = args[f];
       if (!Object.keys(changes).length)
@@ -245,13 +246,13 @@ export const EDITOR_OPERATIONS: Operation[] = [
   {
     ...EDITOR_TOOL_SPECS.versions,
     run: legacy(async (args, caller) => {
-      const { doc, role } = await findWithRole(caller, args.document, "open");
+      const { doc, role } = await Effect.runPromise(findWithRole(caller, args.document, "open"));
       // A version may hold text that its authors removed before they shared the document: for those who may edit only.
       if (!roleMay(role, "edit")) throw new OperationError({ message: EDITORS_READ_VERSIONS, status: 403 });
       // A diff in the document's host: only it knows where this agent's last turn ended.
       if (args.from != null || args.to != null) {
         const { from, to, path, context } = args;
-        return runInDocument(caller, doc, "diff_versions", { from, to, path, context });
+        return Effect.runPromise(runInDocument(caller, doc, "diff_versions", { from, to, path, context }));
       }
       const state = await platformOf(caller).docs.versions(doc, {
         before: typeof args.before == "string" ? args.before : null,
@@ -264,7 +265,7 @@ export const EDITOR_OPERATIONS: Operation[] = [
   {
     ...EDITOR_TOOL_SPECS.restore_version,
     run: legacy(async (args, caller) => {
-      const doc = await findDocument(caller, args.document, "edit");
+      const doc = await Effect.runPromise(findDocument(caller, args.document, "edit"));
       const path = typeof args.path == "string" && args.path ? args.path : null;
       // A person's restore is theirs; an agent's is its person's, via it ("ada, via their agent").
       const r = await platformOf(caller).docs.restore(doc, String(args.version ?? ""), actOf(caller), path);

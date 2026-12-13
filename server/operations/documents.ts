@@ -4,6 +4,7 @@
 // document (its name, pages, files and versions) is editor.ts's; its text is edited over the room's socket, and by the
 // document tools (document/api/operations.ts), which agents/tools.ts offers for any document.
 
+import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { Base64 } from "effect/encoding";
@@ -244,7 +245,7 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
         const template = named ? templateById(named) : undefined;
         if (named && !template)
           throw new OperationError({ message: `There's no template "${named}": ${TEMPLATES.map((t) => t.id).join(", ")}.`, status: 400 });
-        from = args.from ? (await findDocument({ ...caller, here: undefined }, args.from, "open")).id : null;
+        from = args.from ? (await Effect.runPromise(findDocument({ ...caller, here: undefined }, args.from, "open"))).id : null;
         const start = await startingFiles(platform, from, who, template);
         if (!start) throw new OperationError({ message: "There's nothing there you can copy.", status: 404 });
         ({ files, index } = start);
@@ -273,7 +274,7 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
   {
     ...DOCUMENT_TOOL_SPECS.save_document,
     run: legacy(async (args, caller) => {
-      const doc = await findDocument(caller, args.document, "edit");
+      const doc = await Effect.runPromise(findDocument(caller, args.document, "edit"));
       if (!(await caller.dir.may(caller.who, "delete", doc)))
         throw new OperationError({ message: "Only its owner can save a scratch document.", status: 403 });
       if (!doc.scratch) throw new OperationError({ message: "That document is saved already: it isn't a scratch document.", status: 409 });
@@ -299,7 +300,7 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
     ...DOCUMENT_TOOL_SPECS.delete_document,
     asks: (args) => `Delete ${named(args.document)} for good`,
     run: legacy(async (args, caller) => {
-      const doc = await findDocument({ ...caller, here: undefined }, args.document, "delete");
+      const doc = await Effect.runPromise(findDocument({ ...caller, here: undefined }, args.document, "delete"));
       if (doc.id == caller.here)
         throw new OperationError({
           message: "That's the document open on the user's page: they delete it on the documents list (/documents).",
@@ -316,7 +317,7 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
     (archived): Operation => ({
       ...(archived ? DOCUMENT_TOOL_SPECS.archive_document : DOCUMENT_TOOL_SPECS.unarchive_document),
       run: legacy(async (args, caller) => {
-        const doc = await findDocument(caller, args.document, "open");
+        const doc = await Effect.runPromise(findDocument(caller, args.document, "open"));
         await caller.dir.lists.archive(doc.id, caller.who.login, archived);
         return { [archived ? "archived" : "unarchived"]: described(doc, caller) };
       }),
@@ -326,7 +327,7 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
     ...DOCUMENT_TOOL_SPECS.template_document,
     run: legacy(async (args, caller) => {
       // Anyone who may open it, as Clone: a template gives its maker nothing they had not.
-      const doc = await findDocument(caller, args.document, "open");
+      const doc = await Effect.runPromise(findDocument(caller, args.document, "open"));
       const { login } = caller.who;
       if (typeof args.make_template == "boolean") await caller.dir.lists.template(doc.id, login, args.make_template);
       return { is_template: await caller.dir.lists.isTemplate(doc.id, login), document: described(doc, caller) };
@@ -335,7 +336,7 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
   {
     ...DOCUMENT_TOOL_SPECS.request_access,
     run: legacy(async (args, caller) => {
-      const doc = await namedDocument(caller, args.document);
+      const doc = await Effect.runPromise(namedDocument(caller, args.document));
       if (await caller.dir.may(caller.who, "open", doc))
         throw new OperationError({ message: "You already have access to that document.", status: 409 });
       await caller.dir.requests.ask(doc.id, caller.who.login);
@@ -368,7 +369,7 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
       // Roles are theirs who may share it (mayShare); whether its editors may, the owner's (the directory refuses
       // anyone else: setEditorsShare); the Document LLM API, anyone's who may edit it.
       const editors = args.editors_share as boolean | undefined;
-      const found = await findWithRole(caller, args.document, login ? null : "edit");
+      const found = await Effect.runPromise(findWithRole(caller, args.document, login ? null : "edit"));
       const { shares } = found;
       // (Someone with no role in it is not told whether its editors may.)
       if (login && !shares) throw new OperationError({ message: noShare(found.role ? found.doc : null), status: 403 });
@@ -446,14 +447,14 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
   {
     ...DOCUMENT_TOOL_SPECS.write,
     run: legacy(async (args, caller) => {
-      const doc = await findDocument(caller, args.document, "edit");
+      const doc = await Effect.runPromise(findDocument(caller, args.document, "edit"));
       const one = args.path != null;
       if (one == (args.files != null))
         throw new OperationError({ message: "Give one file (path, with content or content_base64), or files.", status: 400 });
       // One file: in the document's host, as the person's agent (only the differences of a text file, one undo step).
       if (one) {
         const { path, content, content_base64 } = args;
-        return runInDocument(caller, doc, "write", { path, content, content_base64 });
+        return Effect.runPromise(runInDocument(caller, doc, "write", { path, content, content_base64 }));
       }
       // Many: as an upload, each file an edit (open editors show it at once, and anyone's undo history stays).
       const platform = platformOf(caller);

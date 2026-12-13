@@ -2,6 +2,7 @@
 // flow with zero unauthenticated DB writes), Finding G (revoking a grant or removing a user evicts
 // live bridge and document room sockets), and preservation of browser sign-out leaving agent grants alive.
 
+import * as Effect from "effect/Effect";
 import { Database } from "bun:sqlite";
 import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -707,11 +708,11 @@ defineOracle<GrantScenario, GrantScenario, Record<string, boolean>>({
 
         let docTokenBlockedOnOtherDoc = false;
         try {
-          await findDocument(docCaller, docB.id, "open");
+          await Effect.runPromise(findDocument(docCaller, docB.id, "open"));
         } catch (e) {
           docTokenBlockedOnOtherDoc = e instanceof OperationError && e.status === 403;
         }
-        const docATouchable = (await findDocument(docCaller, docA.id, "open")).id === docA.id;
+        const docATouchable = (await Effect.runPromise(findDocument(docCaller, docA.id, "open"))).id === docA.id;
         docTokenBlockedOnOtherDoc = docTokenBlockedOnOtherDoc && docATouchable;
 
         // 4. Server's own browser (`viewRequest`): strips spoofed auth/caller headers, isolates to one doc, no admin
