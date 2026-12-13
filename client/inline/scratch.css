@@ -12,7 +12,4 @@
   background: var(--tip-bg); box-shadow: var(--tip-edge);
   opacity: 0; pointer-events: none; transition: opacity 120ms ease; }
 :is(.erga-scratch-tip, .erga-scratch-save):is(:hover, :focus-visible)::after, .erga-scratch-save.failed::after { opacity: 1; }
-.erga-scratch-save.failed::after { color: #b45309; }
-@media (prefers-color-scheme: dark) {
-  .erga-scratch-save.failed::after { color: #fbbf24; }
-}
+.erga-scratch-save.failed::after { color: var(--tip-bad); }

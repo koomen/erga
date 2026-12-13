@@ -1,16 +1,15 @@
 /* Every control's hover label, the same on every page: a soft pill on the page's own ground, so it reads over text and
    pictures (projects/hover-labels, Pete's pick A). It hangs centred under its control, 6px below; one that would cross
-   the window's edge moves in to 8px from it (--tip-shift: client/inline/account-menu.ts, site-controls.ts). It shows the
+   the window's edge moves in to 8px from it (--tip-shift: client/common/tip-edge.ts). It shows the
    moment the pointer is on the control, or the keys are; never on a touch screen. It comes with the account corner
    (server/pages/account-menu.ts, ACCOUNT_STYLE), which every page has. Avatars use ::before: their ::after widens them
    for a finger. The save mark's label is its aria-label, shown while the pointer is on it (client/inline/bars.css). */
 
-:root, :host { --tip-fg: #3f3f46; --tip-bg: rgba(255, 255, 255, 0.94); --tip-edge: 0 0 0 0.5px rgba(0, 0, 0, 0.12), 0 4px 14px rgba(0, 0, 0, 0.1); }
-@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]), :host { --tip-fg: #dcdce2; --tip-bg: rgba(36, 36, 40, 0.94); --tip-edge: 0 0 0 0.5px rgba(255, 255, 255, 0.1), 0 6px 18px rgba(0, 0, 0, 0.45); } }
-:root[data-theme="dark"] { --tip-fg: #dcdce2; --tip-bg: rgba(36, 36, 40, 0.94); --tip-edge: 0 0 0 0.5px rgba(255, 255, 255, 0.1), 0 6px 18px rgba(0, 0, 0, 0.45); }
+:root, :host { --tip-fg: #3f3f46; --tip-bg: rgba(255, 255, 255, 0.94); --tip-edge: 0 0 0 0.5px rgba(0, 0, 0, 0.12), 0 4px 14px rgba(0, 0, 0, 0.1); --tip-bad: #b45309; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]), :host { --tip-fg: #dcdce2; --tip-bg: rgba(36, 36, 40, 0.94); --tip-edge: 0 0 0 0.5px rgba(255, 255, 255, 0.1), 0 6px 18px rgba(0, 0, 0, 0.45); --tip-bad: #fbbf24; } }
 /* A document's page (the viewer, the editor, a published site) has the tone of its own colour, as its controls do. */
-html.page-dark:root, :host(.page-dark) { --tip-fg: #dcdce2; --tip-bg: rgba(36, 36, 40, 0.94); --tip-edge: 0 0 0 0.5px rgba(255, 255, 255, 0.1), 0 6px 18px rgba(0, 0, 0, 0.45); }
-html.page-light:root, :host(.page-light) { --tip-fg: #3f3f46; --tip-bg: rgba(255, 255, 255, 0.94); --tip-edge: 0 0 0 0.5px rgba(0, 0, 0, 0.12), 0 4px 14px rgba(0, 0, 0, 0.1); }
+:root[data-theme="dark"], html.page-dark:root, :host(.page-dark) { --tip-fg: #dcdce2; --tip-bg: rgba(36, 36, 40, 0.94); --tip-edge: 0 0 0 0.5px rgba(255, 255, 255, 0.1), 0 6px 18px rgba(0, 0, 0, 0.45); --tip-bad: #fbbf24; }
+html.page-light:root, :host(.page-light) { --tip-fg: #3f3f46; --tip-bg: rgba(255, 255, 255, 0.94); --tip-edge: 0 0 0 0.5px rgba(0, 0, 0, 0.12), 0 4px 14px rgba(0, 0, 0, 0.1); --tip-bad: #b45309; }
 
 :is(.icon-btn, .erga-view-button, .act)[data-tip]::after, :is(.avatar, .agent-badge, .erga-account-btn)[data-tip]::before, .save-mark::after {
   content: attr(data-tip);
@@ -26,5 +25,5 @@ html.page-light:root, :host(.page-light) { --tip-fg: #3f3f46; --tip-bg: rgba(255
 }
 :is(.icon-btn, .erga-view-button, .act)[data-tip]:focus-visible::after, :is(.avatar, .agent-badge, .erga-account-btn)[data-tip]:focus-visible::before { opacity: 1; }
 /* Its menu or card is open, where the label would be. */
-[aria-expanded="true"][data-tip]::after, :is(.avatar, .erga-account-btn)[aria-expanded="true"][data-tip]::before { display: none; }
+:is(.icon-btn, .erga-view-button, .act)[aria-expanded="true"][data-tip]::after, :is(.avatar, .erga-account-btn)[aria-expanded="true"][data-tip]::before { display: none; }
 .save-mark::after { content: attr(aria-label); }
