@@ -50,7 +50,7 @@
 
 /* The page's heading and its one line; a section's heading and its line. */
 main.admin-main > header.page-head { display: block; margin: 0 0 24px; }
-.page-head h2 { margin: 0; font-size: 22px; line-height: 1.25; font-weight: 650; letter-spacing: -0.015em; color: var(--fg-strong); }
+.page-head h1 { margin: 0; font-size: 22px; line-height: 1.25; font-weight: 650; letter-spacing: -0.015em; color: var(--fg-strong); }
 .page-head .lede { margin: 4px 0 0; }
 .lede { margin: 0 0 16px; font-size: 13.5px; line-height: 1.5; color: var(--soft); }
 .sub-head { margin: 0 0 4px; font-size: 15px; line-height: 1.3; font-weight: 600; color: var(--fg-strong); }

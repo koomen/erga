@@ -10,10 +10,9 @@
 //   shared/logo/erga-ink.svg    the wordmark in dark ink, for light backgrounds
 //   shared/logo/erga-light.svg  the wordmark in light ink, for dark backgrounds
 //   shared/logo/favicon.svg     a typed "e" in dark ink on a white rounded square
-//   shared/logo/logo.ts         the wordmark sized for the header, the favicon as a data: URL, and the "e"
-//                        alone (MARK: the agent's button), for the pages (server/pages/viewer.ts, server/admin/layout.ts)
-// and puts the favicon and the mark into client/editor.html and the wordmark into templates/landing/index.html (the
-// bars' wordmark is logo.ts's: server/pages/bars.ts),
+//   shared/logo/logo.ts         the favicon as a data: URL, and the "e" alone (MARK: the agent's button), for the
+//                        pages (server/pages/viewer.ts, server/admin/layout.ts)
+// and puts the favicon and the mark into client/editor.html and the wordmark into templates/landing/index.html,
 // which can't import logo.ts. It does not write shared/logo/logo.png (the 512 px PNG served at /logo.png):
 // that is erga-ink.svg at 368 px wide, centred on white, captured in a browser; make it again the same way after a change. No dependencies: the script reads the TrueType
 // tables it needs (cmap, hmtx, loca, glyf) itself.
@@ -21,8 +20,6 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const WORD = "erga";
-/** The header's wordmark: its x-height, in CSS pixels (the letters sit on the breadcrumbs' baseline, the g below it). */
-const HEADER_X_HEIGHT = 9.4;
 const INK = "#1c1c1f",
   LIGHT = "#f4f4f5";
 const here = import.meta.dir,
@@ -221,21 +218,9 @@ const mx = Math.round(e.x - (markSide - e.w) / 2),
   my = Math.round(e.y - (markSide - e.h) / 2);
 const mark = `<svg class="erga-mark" viewBox="${mx} ${my} ${markSide} ${markSide}" aria-hidden="true"><path fill="currentColor" d="${e.d}"/></svg>`;
 
-// In the header: px per font unit from the x-height, and the g's descent below the baseline (vertical-align) as the box's foot.
-const xHeight = -set("x").y - Math.round(upm * 0.02);
-const k = HEADER_X_HEIGHT / xHeight;
-const px = (n: number) => String(Math.round(n * k * 10) / 10);
-const header = wordmark(
-  "currentColor",
-  ` class="wordmark" width="${px(word.w)}" height="${px(word.h)}" style="vertical-align:-${px(word.y + word.h)}px"`
-);
-
 writeFileSync(
   join(here, "logo.ts"),
   `// Made by shared/logo/make.ts: don't edit it, run \`bun shared/logo/make.ts\`.
-
-/** Erga's wordmark ("erga" in Special Elite, as outlines), sized for the breadcrumbs: the text colour, on the baseline. */
-export const WORDMARK = ${JSON.stringify(header)};
 
 /** The favicon (shared/logo/favicon.svg) as a data: URL, so a page needs no request for it. */
 export const FAVICON = ${JSON.stringify(faviconUrl)};
@@ -263,6 +248,4 @@ put("client/editor.html", /<link rel="icon"[^>]*>/, `<link rel="icon" type="imag
 put("client/editor.html", /<svg class="erga-mark"[\s\S]*?<\/svg>/, mark);
 put("templates/landing/index.html", made, wordmark("currentColor", ` class="wordmark"`));
 
-console.log(
-  `erga: viewBox ${viewBox}, ${word.d.length} bytes of path; header ${px(word.w)}×${px(word.h)} px; favicon ${favicon.length} bytes`
-);
+console.log(`erga: viewBox ${viewBox}, ${word.d.length} bytes of path; favicon ${favicon.length} bytes`);

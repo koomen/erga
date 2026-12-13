@@ -243,11 +243,10 @@ export function documentsPage(
           ["/documents/scratch", "Scratch"],
         ]
       : [["/documents", "Documents"]];
-  const trail = view == "documents" ? [{ label: title }] : [{ label: "Documents", href: "/documents" }, { label: title }];
   return appPage(
     title,
     inlineStyle("documents") + inlineStyle("scratch"),
-    `${pageBars(session, trail, { documents: homeButton(link(HOME_ADDRESS, session)) })}${NEW_DOC_STYLE}${newDocDialog((path) => link(path, session), off, session.login)}${inlineScript("new-doc")}<main>
+    `${pageBars(session, { documents: homeButton(link(HOME_ADDRESS, session)) })}${NEW_DOC_STYLE}${newDocDialog((path) => link(path, session), off, session.login)}${inlineScript("new-doc")}<main>
   <header>
     <div><div class="heading"><h1>${title}</h1>${others.map(([to, label]) => `<a class="other-list" href="${esc(link(to, session))}">${label}</a>`).join("")}</div><p class="sub" id="documents-count"${docs.length ? "" : " hidden"}>${count}</p></div>
     <div class="make">

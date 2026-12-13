@@ -13,7 +13,7 @@
 //   /<owner>/<slug>            the viewer on that document (for those it's shared with; for people not signed in, the
 //                              default homepage, and a document by its share link where the admins let one open so): its canonical address;
 //                              Clone, and Edit for those who may edit it
-//   /<owner>/<slug>?edit       the editor on it, under Documents (its breadcrumbs): the same page, which
+//   /<owner>/<slug>?edit       the editor on it: the same page, which
 //                              goes into the editor (the pencil goes there and back without a reload)
 //   /_home[/<page>]            the default homepage (nobody's: document/model/names.ts), as /<owner>/<slug>[/<page>] above
 //   /<owner>/<slug>/<page>     another of its pages (document/model/pages.ts: blog is blog.html, else blog/index.html), ?edit

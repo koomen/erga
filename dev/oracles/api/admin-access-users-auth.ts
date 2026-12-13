@@ -103,7 +103,7 @@ export async function checkAccessAndUsers(p: AccessUsersProbe): Promise<CheckRes
           body,
           [
             `<main class="admin-main" id="admin-panes" data-section="access" data-me="ada">`,
-            `<h2 id="page-head">Access</h2>`,
+            `<h1 id="page-head">Access</h1>`,
             // Sign-in: one choice of three, the one that is set checked; the deploy fixed it, so every option is off.
             `<section class="signin" aria-labelledby="signin-head">`,
             `<h3 class="sub-head" id="signin-head">Sign-in</h3>`,

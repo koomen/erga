@@ -1,5 +1,5 @@
 // What every page of the site's own shares: escaping, the plain page, the app page's
-// shell and style, the breadcrumbs, the icons, and the small helpers around redirects.
+// shell and style, the icons, and the small helpers around redirects.
 
 import { inlineCall, inlineStyle } from "./inline.ts";
 import { FAVICON_LINK } from "../../shared/logo/logo.ts";
@@ -17,12 +17,6 @@ export const withEdit = (href: string) => href + (href.includes("?") ? "&" : "?"
 
 /** The footer at the foot of Erga's own pages (not the editor's, nor a document's): the copyright, this year. */
 export const siteFooter = () => `<footer class="site-foot">© ${new Date().getUTCFullYear()} Erga</footer>`;
-
-/** One step of the breadcrumbs: a page above this one (with its address), or this page (without). */
-export interface Crumb {
-  label: string;
-  href?: string;
-}
 
 /** The breadcrumbs' type (Inter, as the editor's), for a page that shows them (viewCrumbs) but has none of the app's style: its rules only, which wait for nothing. Signed out, only where they show (`signedOut`). */
 export const crumbsFont = (session: Session | null, signedOut = false) => ((session ? !session.agent : signedOut) ? fontTags() : "");

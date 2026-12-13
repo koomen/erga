@@ -12,7 +12,7 @@ import { expect, test } from "bun:test";
 import { readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { deflateSync } from "node:zlib";
-import { MARK, WORDMARK } from "../../../shared/logo/logo.ts";
+import { MARK } from "../../../shared/logo/logo.ts";
 import {
   adaptErgaCssForViewport,
   buildAdaptedViewportCss,
@@ -375,13 +375,12 @@ test("adaptErgaCssForViewport preserves specificity, balanced braces, and contai
   expect(full).not.toMatch(/:root\b|:host\b|\b\d+vw\b/);
 });
 
-test("generateDemoUiScript outputs valid JS containing current hash and real Erga wordmark/mark", () => {
+test("generateDemoUiScript outputs valid JS containing current hash and real Erga mark", () => {
   const hash = computeUiSourceHash();
   expect(hash).toMatch(/^[0-9a-f]{10}$/);
   const built = generateDemoUiScript();
   expect(built.hash).toBe(hash);
   expect(built.code).toContain(hash);
-  expect(built.code).toContain(JSON.stringify(WORDMARK));
   expect(built.code).toContain(JSON.stringify(MARK));
   expect(() => new Function(built.code)).not.toThrow();
 });
@@ -445,17 +444,13 @@ test("L6 pure evaluators catch stale kit, planned-UI status rules, mobile-quick-
     rect: { x: 6, y: 8, width: 240, height: 42 },
     interFontLoaded: true,
     props: {
-      crumbs: ["Documents"],
       title: "Plan",
       tree: false,
       treeOpen: false,
-      tight: false,
       editor: false,
-      brandVisible: true,
-      brandHasSpanWrapper: true,
+      brandVisible: false,
       hasDeprecatedAfterSep: false,
       barHeight: 42,
-      brandSvgRelY: 16.41,
       alignItems: "baseline",
     },
     ...overrides,
@@ -479,25 +474,21 @@ test("L6 pure evaluators catch stale kit, planned-UI status rules, mobile-quick-
   });
   expect(verPlanned.issues.map((i) => i.code)).toEqual(["PLANNED_UI_IN_VERIFIED"]);
 
-  // 2. Exact mobile-quick-actions drift (-2.86 px wordmark, missing <span>, align-items: center, ::after sep, missing font)
+  // 2. A drifted breadcrumb bar (the wordmark real Erga no longer shows, a bar 2px short, align-items: center, ::after sep, missing font)
   const driftedBreadcrumbs = makeComp({
     interFontLoaded: false,
     props: {
-      crumbs: ["Documents"],
       title: "Plan",
       tree: false,
       treeOpen: false,
-      tight: false,
       editor: false,
       brandVisible: true,
-      brandHasSpanWrapper: false,
       hasDeprecatedAfterSep: true,
-      barHeight: 42,
-      brandSvgRelY: 13.55,
+      barHeight: 40,
       alignItems: "center",
     },
   });
-  const refGeom = { width: 240, height: 42, alignItems: "baseline", svgRelY: 16.41, svgWidth: 44.3, avatarWidth: null, avatarHeight: null };
+  const refGeom = { width: 240, height: 42, alignItems: "baseline", svgWidth: 44.3, avatarWidth: null, avatarHeight: null };
   const driftIssues = evaluateComponentParity(driftedBreadcrumbs, refGeom, "desktop-light:breadcrumbs#0");
   expect(driftIssues.map((i) => i.code)).toEqual([
     "FONT_NOT_LOADED",
@@ -506,7 +497,7 @@ test("L6 pure evaluators catch stale kit, planned-UI status rules, mobile-quick-
     "UI_GEOMETRY_DRIFT",
     "UI_STYLE_DRIFT",
   ]);
-  expect(driftIssues.some((i) => i.message.includes("-2.86px"))).toBe(true);
+  expect(driftIssues.some((i) => i.message.includes("40.00px"))).toBe(true);
 
   // Clean real-matching breadcrumb produces 0 issues
   expect(evaluateComponentParity(makeComp({}), refGeom, "desktop-light:breadcrumbs#0")).toEqual([]);
@@ -526,10 +517,9 @@ test("L6 pure evaluators catch stale kit, planned-UI status rules, mobile-quick-
   });
   expect(evaluateComponentParity(badStyleBar, null, "desktop-light:style-bar#2").map((i) => i.code)).toEqual(["UI_STRUCTURE_DRIFT"]);
 
-  // 4. Canonical reference HTML uses real WORDMARK wrapped in <span>, real <span class="erga-sep">, real FAB MARK, and 7-control style-bar
+  // 4. Canonical reference HTML: the document's crumb alone (no wordmark, no Documents), real FAB MARK, and 7-control style-bar
   const refDoc = buildLiveReferenceDoc(makeComp({}), 43210);
-  expect(refDoc.html).toContain(`<span>${WORDMARK}</span>`);
-  expect(refDoc.html).toContain('<span class="erga-sep" aria-hidden="true">›</span>');
+  expect(refDoc.html).toContain('aria-label="Breadcrumbs"><span class="erga-here" aria-current="page"><span>Plan</span></span></nav>');
   const qbRef = buildLiveReferenceDoc(
     makeComp({
       kind: "quick-bar",

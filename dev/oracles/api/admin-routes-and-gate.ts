@@ -235,7 +235,7 @@ export async function checkRoutesAndGate(p: RoutesGateProbe): Promise<CheckResul
           return fail(`GET ${path}: the sidebar does not mark ${own} alone`);
         // Each page is linked under its own name: the marked link says what the page's heading says, and every page
         // has the same nine links, so each of the nine names is held on its own page.
-        const heading = /<h2 id="page-head">([^<]+)<\/h2>/.exec(html)?.[1];
+        const heading = /<h1 id="page-head">([^<]+)<\/h1>/.exec(html)?.[1];
         const label = (li: string) => /<span class="label">([^<]*)<\/span>/.exec(li)?.[1];
         if (!heading || label(marked[0]) != heading)
           return fail(

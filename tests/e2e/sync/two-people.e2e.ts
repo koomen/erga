@@ -447,7 +447,7 @@ journey("two people on one page", () => {
     expect(tip.color).toBe(tip.own);
     // The pointer away: they stack again. (By the breadcrumbs: DevTools does not tell the viewer of a pointer that goes
     // straight into the page's frame, as a browser does: tests/e2e/helpers/engine.ts.)
-    await a.page.hover("#nav-brand");
+    await a.page.hover("#nav-documents");
     await a.page.mouse.move(600, 400);
     await until(
       async () => {
@@ -483,18 +483,17 @@ journey("two people on one page", () => {
           const top = document.querySelector(".chrome-top")!.getBoundingClientRect();
           return {
             navBeforeTop: nav.right <= top.left - 7,
-            brandHidden: document.getElementById("nav-brand")!.offsetWidth <= 1,
             titleIn: Math.round(document.getElementById("doc-title")!.getBoundingClientRect().width) > 30,
           };
         })
       )
-      .toEqual({ navBeforeTop: true, brandHidden: true, titleIn: true });
+      .toEqual({ navBeforeTop: true, titleIn: true });
     await a.page.setViewportSize({ width: 780, height: 760 });
     await a.page.mouse.move(200, 600);
     const rest = await atRest(a, 5);
     const crumbs = await a.page.evaluate(() => {
       const r = (id: string) => document.getElementById(id)!.getBoundingClientRect();
-      return { nav: r("nav-documents"), brand: r("nav-brand"), title: r("doc-title") };
+      return { nav: r("nav-documents"), title: r("doc-title") };
     });
     expect(rest.faces.filter((f) => f.shown).length).toBe(4);
     expect(rest.more).toBe("+1");
@@ -502,8 +501,8 @@ journey("two people on one page", () => {
     // The save mark is between them and the bar: the stack ends 32px from the bar. (Boxes are in whole pixels: 31 to 33.)
     expect(Math.abs(rest.bar.l - rest.stack!.r - 32)).toBeLessThanOrEqual(1);
     expect(rest.stack!.l - Math.round(crumbs.nav.right)).toBeGreaterThanOrEqual(2);
-    // Erga's logo whole, in the breadcrumbs' bar, and the title in sight.
-    expect(crumbs.brand.left).toBeGreaterThanOrEqual(crumbs.nav.left);
+    // The title in sight, in the breadcrumbs' bar.
+    expect(crumbs.title.left).toBeGreaterThanOrEqual(crumbs.nav.left);
     expect(crumbs.title.right).toBeLessThanOrEqual(crumbs.nav.right);
     expect(crumbs.title.width).toBeGreaterThan(30);
   });

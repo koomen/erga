@@ -1,13 +1,13 @@
 // The header of every page Erga serves: two glass bars at the top (client/inline/bars.css), the same on a document's
 // page (the viewer and the editor), a published site, Documents, Settings, the admin pages, sign-in and the error pages.
-// Upper left the breadcrumbs (erga › where you are); upper right the page's quick actions, then your avatar and its
-// menu. Each bar is one element, viewing and editing: the editor's own parts of it are in it for whoever may edit, out
-// of sight until they edit (client/inline/viewer.css).
+// Upper right the page's quick actions (Documents among them: the way back to your documents from every page), then
+// your avatar and its menu. Upper left, on a document's page only, the breadcrumbs: the document, then the page of it
+// that shows, where that is another. Each bar is one element, viewing and editing: the editor's own parts of it are in
+// it for whoever may edit, out of sight until they edit (client/inline/viewer.css).
 
-import { WORDMARK } from "../../shared/logo/logo.ts";
 import type { Session } from "../platform.ts";
 import { esc } from "../../shared/html.ts";
-import { appPage, type Crumb, link } from "./chrome.ts";
+import { appPage, link } from "./chrome.ts";
 import { html, NO_STORE } from "../http.ts";
 import { inlineScript, inlineStyle } from "./inline.ts";
 import { ACCOUNT_SLOT } from "./account-menu.ts";
@@ -30,18 +30,13 @@ export const homeButton = (href: string) =>
 /** The bars' look (client/inline/bars.css). */
 export const BARS_STYLE = `<style>${inlineStyle("bars")}</style>`;
 
-/** The caret between two steps: outside both, so a step's hover, focus ring and click are its word's alone. */
-const SEP = `<span class="erga-sep" aria-hidden="true">›</span>`;
-/** A caret that shows only while someone edits (client/inline/viewer.css, .edit-only). */
-const SEP_EDIT = `<span class="erga-sep edit-only" aria-hidden="true">›</span>`;
-
 /**
- * The breadcrumbs' bar: the wordmark, then each step (`steps`, made already), a caret before each. The wordmark goes
- * to your documents at `home` (someone signed out: to its homepage). There is one bar, viewing and editing (.chrome,
- * .chrome-nav and the ids: the editor's names for it and its parts). `editor`: with the editor's own title too.
+ * A document's breadcrumbs' bar: the document (`crumb`), then the page of it that shows, where that is another (`sub`).
+ * There is one bar, viewing and editing (.chrome, .chrome-nav and the id: the editor's names for it). `editor`: with
+ * the editor's own title too, in the document's place while someone edits.
  */
-const crumbsBar = (session: Session | null, home: string, steps: string[], editor = false, editOnly = false, last = "", grip = "") =>
-  `<nav class="erga-crumbs erga-bar erga-bar-l${editor ? ' chrome chrome-nav" id="nav-documents' : ""}" aria-label="Breadcrumbs">${grip}<a class="erga-brand${editor ? ' nav-brand" id="nav-brand' : ""}" href="${esc(link(`${home}${session ? "/documents" : "/"}`, session))}" draggable="false"><span>${WORDMARK}</span></a>${steps.map((s) => (editOnly ? SEP_EDIT : SEP) + s).join("")}${editor ? (editOnly ? SEP_EDIT : "") + EDITOR_TITLE : ""}${last}</nav>`;
+const crumbsBar = (crumb: string, sub: string, editor: boolean, grip: string) =>
+  `<nav class="erga-crumbs erga-bar erga-bar-l${editor ? ' chrome chrome-nav" id="nav-documents' : ""}" aria-label="Breadcrumbs">${grip}${crumb}${editor ? EDITOR_TITLE : ""}${sub}</nav>`;
 
 /** The breadcrumbs fit their room from the first paint, on a document's page (client/inline/crumbs.ts): after the bars. */
 const CRUMBS_FIT = inlineScript("crumbs");
@@ -94,8 +89,8 @@ const EXPORT_BUTTON = `<button type="button" class="erga-view-button icon-btn er
 const EDIT_GROUP = `<div class="edit-group" id="edit-group"><div class="edit-group-inner"><button type="button" class="icon-btn" id="btn-settings" aria-label="Document settings" data-tip="Document settings" aria-haspopup="dialog" aria-expanded="false" aria-controls="doc-settings"><svg viewBox="0 0 24 24" aria-hidden="true"><g transform="translate(12 12) scale(0.96) translate(-12 -11.55)" stroke-width="1.6667"><path d="M12.22 2.75h-.44a1.75 1.75 0 0 0-1.75 1.75v.16a1.75 1.75 0 0 1-.88 1.51l-.38.22a1.75 1.75 0 0 1-1.75 0l-.13-.07a1.75 1.75 0 0 0-2.39.64l-.22.38a1.75 1.75 0 0 0 .64 2.39l.13.09a1.75 1.75 0 0 1 .88 1.5v.45a1.75 1.75 0 0 1-.88 1.52l-.13.08a1.75 1.75 0 0 0-.64 2.39l.22.38a1.75 1.75 0 0 0 2.39.64l.13-.07a1.75 1.75 0 0 1 1.75 0l.38.22a1.75 1.75 0 0 1 .88 1.51v.16a1.75 1.75 0 0 0 1.75 1.75h.44a1.75 1.75 0 0 0 1.75-1.75v-.16a1.75 1.75 0 0 1 .88-1.51l.38-.22a1.75 1.75 0 0 1 1.75 0l.13.07a1.75 1.75 0 0 0 2.39-.64l.22-.39a1.75 1.75 0 0 0-.64-2.39l-.13-.07a1.75 1.75 0 0 1-.88-1.52v-.44a1.75 1.75 0 0 1 .88-1.52l.13-.08a1.75 1.75 0 0 0 .64-2.39l-.22-.38a1.75 1.75 0 0 0-2.39-.64l-.13.07a1.75 1.75 0 0 1-1.75 0l-.38-.22a1.75 1.75 0 0 1-.88-1.51V4.5a1.75 1.75 0 0 0-1.75-1.75Z"/><circle cx="12" cy="12" r="2.75"/></g></svg></button><button type="button" class="icon-btn" id="btn-share" aria-label="Share this page" data-tip="Share" aria-haspopup="dialog" aria-expanded="false" aria-controls="sharing"><svg viewBox="0 0 24 24" aria-hidden="true"><g transform="translate(12 12) scale(1.0714) translate(-12.5 -13.5)" stroke-width="1.4933"><g transform="translate(0 1.5)"><circle class="head" cx="9.5" cy="8.5" r="3.5"/><path class="body" d="M3.5 19c.6-3.2 3-5 6-5s5.4 1.8 6 5"/><path class="plus" d="M18.5 8v6M15.5 11h6"/></g></g></svg></button></div></div>`;
 
 /**
- * A document's two bars, in the viewer and on a published site, as the editor's and in the same places: erga › Documents ›
- * the document (signed out: erga › the document; a published site: erga), and the buttons with who you are (`corner`).
+ * A document's two bars, in the viewer and on a published site, as the editor's and in the same places: the document's
+ * breadcrumbs (a published site has none), and the buttons with who you are (`corner`).
  * Full screen only where there's a frame to fill the screen (`full`). The editor's own actions (Document settings,
  * Share) are folded into the pencil until someone edits, and open out to its right; someone who can't edit has Clone
  * (`clone`: their own copy) in the pencil's place. With more than one page, the title opens them
@@ -119,12 +114,6 @@ export function barsHtml(o: {
   const crumb = tree
     ? `<button type="button" class="erga-here erga-tree-btn" aria-expanded="false" aria-controls="erga-tree" aria-label="${esc(o.title ?? "")}: its pages"><span>${esc(o.title ?? "")}</span>${CARET}</button>`
     : `<span class="erga-here" aria-current="page"><span>${esc(o.title ?? "")}</span></span>`;
-  const documents = (only = "") =>
-    `<a class="erga-crumb${o.editor ? ` nav-back${only}" id="nav-back` : ""}" href="${esc(link("/documents", s))}">${o.editor ? "<span>Documents</span>" : "Documents"}</a>`;
-  // (A published site has no steps; editing, the editor's own: Documents and its title, .edit-only.)
-  const steps = o.title != null ? [...(mine ? [documents()] : []), crumb] : o.editor ? [documents(" edit-only")] : [];
-  // A page of the document other than its own: its name, last, viewing and editing (client/viewer/nav.ts shows it).
-  const sub = o.title != null ? subCrumb(tree) : "";
   const card = tree ? `<div id="erga-tree" class="erga-tree-card" role="dialog" aria-label="Pages" hidden></div>` : "";
   const editor = !!o.editor;
   // On a document's page each button has the id the editor knows it by (client/shell/), and its class there too
@@ -137,7 +126,9 @@ export function barsHtml(o: {
       ? cloneButton(o.clone)
       : "";
   const actions = `${o.full ? id(FULL_BUTTON, "btn-full") : ""}${ZOOM_BUTTON}${o.full ? EXPORT_BUTTON : ""}${pencil}${editor ? EDIT_GROUP : ""}${id(AGENT_SHARE_BUTTON, "btn-agent-share")}${mine ? id(documentsButton(link("/documents", s)), "btn-documents") : ""}`;
-  return `${s?.agent ? "" : crumbsBar(s, "", steps, editor, o.title == null, sub, o.full ? grip("Collapse") : "")}${card}${buttonsBar(actions, o.corner, editor, editor, o.full)}${s?.agent ? "" : CRUMBS_FIT}`;
+  // A page of the document other than its own: its name, last, viewing and editing (client/viewer/nav.ts shows it).
+  const nav = s?.agent || o.title == null ? "" : crumbsBar(crumb, subCrumb(tree), editor, o.full ? grip("Collapse") : "");
+  return `${nav}${card}${buttonsBar(actions, o.corner, editor, editor, o.full)}${nav ? CRUMBS_FIT : ""}`;
 }
 
 /** Clone, at `href` (/new?from=<id>, which asks someone signed out to sign in first): your own copy of the document. */
@@ -153,8 +144,7 @@ export const FULL_BUTTON = `<button type="button" class="erga-view-button erga-f
 
 /**
  * The header of the app's own pages (appPage: Documents, Settings, the admin pages, the start page, sign-in, the error
- * pages): erga › each step of `trail` (the last is this page, in a `here` tag: the admin
- * pages' is their <h1>), and the quick actions: the page's own (`actions`), Documents (`documents` puts
+ * pages): no breadcrumbs, and the quick actions: the page's own (`actions`), Documents (`documents` puts
  * another button in its place: Documents itself has Home page there), then who you are. `save`: with the save mark left
  * of the buttons' bar, for a page whose settings save by themselves (the admin pages). Connect an agent is on every page, before
  * Documents (`share`: a page's own, as the admin pages' with its admin token). The account corner goes in `corner`, or where the
@@ -163,20 +153,13 @@ export const FULL_BUTTON = `<button type="button" class="erga-view-button erga-f
  */
 export function pageBars(
   session: Session | null,
-  trail: Crumb[],
-  o: { here?: string; actions?: string; share?: string; documents?: string; corner?: string; agent?: false; save?: boolean } = {}
+  o: { actions?: string; share?: string; documents?: string; corner?: string; agent?: false; save?: boolean } = {}
 ): string {
-  const here = o.here ?? "span";
-  const steps = trail.map((c) =>
-    c.href
-      ? `<a class="erga-crumb" href="${esc(link(c.href, session))}">${esc(c.label)}</a>`
-      : `<${here} class="erga-here" aria-current="page"><span>${esc(c.label)}</span></${here}>`
-  );
   const mine = !!session && !session.agent;
   const at = (path: string) => link(path, session);
   const actions = `${o.actions ?? ""}${o.share ?? AGENT_SHARE_BUTTON}${mine ? (o.documents ?? documentsButton(at("/documents"))) : ""}`;
   // (The sheets before the bars, as on a document's page: server/pages/viewer.ts.)
-  return `<script>${PAGE_TONE}</script>${BARS_STYLE}${crumbsBar(session, "", steps)}${buttonsBar(actions, o.corner ?? ACCOUNT_SLOT, false, !!o.save)}${inlineScript("page-bars")}${o.agent === false ? "" : agentPanel(session)}`;
+  return `<script>${PAGE_TONE}</script>${BARS_STYLE}${buttonsBar(actions, o.corner ?? ACCOUNT_SLOT, false, !!o.save)}${inlineScript("page-bars")}${o.agent === false ? "" : agentPanel(session)}`;
 }
 
 /**
@@ -188,7 +171,7 @@ const PAGE_TONE = `(()=>{const m=matchMedia("(prefers-color-scheme: dark)"),tone
 
 /** The plain page's HTML. Sign-in supplies its own heading and the lines around it. */
 const plainPage = (title: string, body: string, intro = `<h1>${title}</h1>`) =>
-  appPage(title, inlineStyle("plain"), `${pageBars(null, [{ label: title }])}<main class="plain">${intro}<p>${body}</p></main>`);
+  appPage(title, inlineStyle("plain"), `${pageBars(null)}<main class="plain">${intro}<p>${body}</p></main>`);
 
 /**
  * A small page for when there's nothing to show, or something about signing in goes wrong: the app's look (its type and
