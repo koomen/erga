@@ -17,7 +17,7 @@ of test time in all, 316 s at 11Z; X1's is below). The stillness law's two pictu
 (tests/e2e/viewer/frames.ts): 1.3 s of canvas's time, 1.9 s each of panels' and open's. `bun run test`
 names each file that is over its budget, `bun erga test` says so in a WARN line, and the run fails when it takes more
 than 60 seconds. tests/unit/dev/suite.test.ts holds this map to the files: a file with no row fails, and the budgets sum
-to 374 seconds at most (370 until the zoom's Fit, its journey of its own and its step in T4, 2026-12-13; 369 until T4's zoom step held its cost, 2026-12-13, 367.5 until T4's steps for the agent's panel over a zoomed paper, 2026-12-12, 366 until T4's steps for the zoom of a paper, 2026-12-12, 364 until Watch Mode in E1, 2026-12-12, 362.5 until T8, the Design Board's journey, 2026-12-11; 360 until 2026-12-11 19Z: G1's steps for a long thread's place and the agent service's pane
+to 377 seconds at most (374 until C3, the journey of @agent typed in a page's text, 2026-12-13; 370 until the zoom's Fit, its journey of its own and its step in T4, 2026-12-13; 369 until T4's zoom step held its cost, 2026-12-13, 367.5 until T4's steps for the agent's panel over a zoomed paper, 2026-12-12, 366 until T4's steps for the zoom of a paper, 2026-12-12, 364 until Watch Mode in E1, 2026-12-12, 362.5 until T8, the Design Board's journey, 2026-12-11; 360 until 2026-12-11 19Z: G1's steps for a long thread's place and the agent service's pane
 took its median to 30.7 s; the browser tests' step then took 52 to 56 s of the 60).
 
 E1 gained 2 seconds for Watch Mode on 2026-12-12. The step took 1.81 s in Chrome, including opening the agent,
@@ -108,6 +108,8 @@ the panel, in the caret that brings the page across and in the column that the p
 T4's budget is 7 (2026-12-13) since a zoom step's cost is held exactly (tests/e2e/helpers/cost.ts): the journey
 waits for a quiet page and reads Chromium's trace, about 0.4 s (T4 took 6.4 s in the gate). The 1 s is new: the
 budgets' sum is 370.
+C3 is new (2026-12-13): "@agent" typed in a page's text, with a page load of its own (C1's page has threads that
+its steps count, and no agent of the person's own connected). It took 2 s alone, and 2.9 s in the whole suite on a busy machine: its budget is 3, and the budgets' sum is 377.
 
 The rules:
 
@@ -156,6 +158,7 @@ The rules:
 | A5 | `tests/e2e/access/access-page.e2e.ts` | Someone who is not signed in reads by a share link while the admins have that off, or after its reset. A share with everyone on the server opens for someone who is not signed in, or stays offered where anyone may sign in. | 10.5 |
 | C1 | `tests/e2e/comments/comments.e2e.ts` | A comment is lost, lands on the wrong text, or a commenter changes the text. A card covers its text, or leaves the screen at a zoom or on a phone. | 9.2 |
 | C2 | `tests/e2e/comments/hidden.e2e.ts` | A comment on an element that the page hides stays on the screen, or one on an element that it shows again does not come back; hiding changes the comments' data. | 1.8 |
+| C3 | `tests/e2e/comments/agent-tag.e2e.ts` | "@agent" typed in a page's text sends other words than its note or its line, or shows a wrong state on the tag. A pasted tag sends. Words that the person didn't type, or keys that a script in the page makes up, send with no question. With the person's own agent connected to the document, a tag in the text or in a comment goes elsewhere than to that agent. | 3 |
 | R1 | `tests/e2e/versions/versions.e2e.ts` | A version is not cut; Restore gives the wrong text; a document publishes by itself. | 8 |
 | H1 | `tests/e2e/publishing/publishing.e2e.ts` | A domain shows the wrong document, or a site that was unpublished; a publish breaks the site; a new server has no homepage; someone who is not an admin publishes. | 7.5 |
 | P1 | `tests/e2e/page-model/page-model.e2e.ts` | A page spends the owner's model budget for a visitor who may not, or past the limit. | 5 |

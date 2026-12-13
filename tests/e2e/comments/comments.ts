@@ -44,13 +44,14 @@ export async function conversation(root: string, doc: string, cookie?: string) {
 
 /**
  * The comment box, as the window around the page draws it over the page (client/common/comment-box.ts): its label, its
- * text, whether it has the focus, and where it is on the screen; null while none shows. `lines`: its height, its line's
+ * text, the hint under it, whether it has the focus, and where it is on the screen; null while none shows. `lines`: its height without the hint's, its line's
  * height, and how far from the line's middle the box's middle and the send button's middle are (px).
  */
 export const theBox = (ed: Editor) =>
   ed.eval<{
     label: string;
     value: string;
+    hint: string | null;
     focused: boolean;
     rect: { left: number; top: number; width: number; height: number };
     lines: { box: number; line: number; boxMid: number; goMid: number };
@@ -61,9 +62,12 @@ export const theBox = (ed: Editor) =>
     const s = getComputedStyle(area), lh = parseFloat(s.lineHeight);
     const b = box.getBoundingClientRect(), a = area.getBoundingClientRect(), g = go.getBoundingClientRect();
     const line = a.top + parseFloat(s.borderTopWidth) + parseFloat(s.paddingTop) + lh / 2;
-    return { label: area.placeholder, value: area.value, focused: R.activeElement == area,
+    const hint = R.getElementById("hint"), hs = getComputedStyle(hint);
+    // (The hint's lines, under the text's, are not the box's own.)
+    const under = hint.hidden ? 0 : hint.getBoundingClientRect().height + parseFloat(hs.marginTop) + parseFloat(hs.marginBottom);
+    return { label: area.placeholder, value: area.value, hint: hint.hidden ? null : hint.textContent, focused: R.activeElement == area,
       rect: { left: Math.round(b.left), top: Math.round(b.top), width: Math.round(b.width), height: Math.round(b.height) },
-      lines: { box: Math.round(b.height), line: Math.round(lh), boxMid: Math.round(b.top + b.height / 2 - line), goMid: Math.round(g.top + g.height / 2 - line) } };
+      lines: { box: Math.round(b.height - under), line: Math.round(lh), boxMid: Math.round(b.top + (b.height - under) / 2 - line), goMid: Math.round(g.top + g.height / 2 - line) } };
   })()`);
 
 /** Waits until the box with this label has the focus, as a person sees its caret before they type. */

@@ -75,6 +75,11 @@ const CommentOpSchema = Schema.Union([
     card: Schema.Literals(["", "t1", "e:t1c0", "e:t2c0"]),
     agent: Schema.Literals(["none", "working", "refused"]),
   }),
+  Schema.Struct({
+    type: Schema.Literal("tagged"),
+    tid: Schema.Literals(["t1", "t2"]),
+    agent: Schema.Literals(["none", "working", "refused"]),
+  }),
   Schema.Struct({ type: Schema.Literal("ended"), why: Schema.Literals(["no reply"]) }),
   Schema.Struct({
     type: Schema.Literal("failed"),
@@ -122,6 +127,12 @@ function resolveCommentsHistory(h: CommentsHistory): { shown: boolean; events: r
           card: op.card,
           ...(op.agent === "working" ? { agent: { working: true } } : op.agent === "refused" ? { agent: { reason: "no key" } } : {}),
         };
+      case "tagged":
+        return {
+          type: "tagged",
+          thread: makeThread(op.tid, "@agent do"),
+          ...(op.agent === "working" ? { agent: { working: true } } : op.agent === "refused" ? { agent: { reason: "no key" } } : {}),
+        };
       case "failed":
         return {
           type: "failed",
@@ -156,6 +167,8 @@ function driveComments(
     if (e.type === "expired" && prev.resolved && s.resolved) observe("reach", "stale-timer-ignored");
     if (e.type === "answered" && e.action === "edit" && prev.editing && s.editing) observe("reach", "stale-edit-answer-kept");
     if (e.type === "ended" && r.effects.some((x) => x.do === "refresh")) observe("reach", "agent-turn-ended");
+    if (e.type === "tagged" && prev.active && prev.active !== e.thread.id && agents[e.thread.id])
+      observe("reach", "tag-asked-beside-open-thread");
     if (e.type === "undo" && r.effects.some((x) => x.do === "call" && x.action === "reopen")) observe("reach", "resolve-undone");
     if (e.type === "listed" && Object.keys(prev.sending).some((card) => !(card in s.sending))) observe("reach", "sent-comment-listed");
     if (e.type === "answered" && (e.action === "add" ? !!prev.draft && !!s.draft : e.action === "reply" && (e.card ?? "") in s.sending))
@@ -171,7 +184,7 @@ defineOracle({
   law: {
     id: "comments-state-machine",
     statement:
-      "comments-state maintains exact thread/draft/editing/sending/asked state, monotonic resolve timers across undo/failed, compose clearing editing so boxOf opens add, edit answers closing editing only for the matching edit card, a sent comment that the server's list brings no longer on its way (it never shows twice), and its late answer leaving the next comment of its card alone.",
+      "comments-state maintains exact thread/draft/editing/sending/asked state, monotonic resolve timers across undo/failed, compose clearing editing so boxOf opens add, edit answers closing editing only for the matching edit card, a sent comment that the server's list brings no longer on its way (it never shows twice), its late answer leaving the next comment of its card alone, and a tag's thread (typed in the page's text) arriving asked without taking the open thread, the draft or the focus.",
     authority: "page-runtime/room/comments-state.ts",
   },
   arbitrary: Arbitrary.schema(CommentsHistorySchema),
@@ -184,6 +197,7 @@ defineOracle({
     "resolve-undone",
     "sent-comment-listed",
     "late-answer-kept-the-next",
+    "tag-asked-beside-open-thread",
   ],
   histories: {
     fixedSeeds: [0, 1],
@@ -252,6 +266,20 @@ defineOracle({
             { type: "listed", ids: "t1hi" },
             { type: "compose" },
             { type: "answered", action: "add", tid: "t1", card: "", agent: "none" },
+          ],
+        }),
+      },
+      {
+        name: "tag-typed-while-a-thread-is-open",
+        enters: ["tag-asked-beside-open-thread"],
+        build: (): CommentsHistory => ({
+          shown: true,
+          ops: [
+            { type: "listed", ids: "t1" },
+            { type: "activate", id: "t1" },
+            { type: "tagged", tid: "t2", agent: "working" },
+            { type: "ended", why: "no reply" },
+            { type: "tagged", tid: "t2", agent: "refused" },
           ],
         }),
       },

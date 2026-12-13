@@ -4,7 +4,7 @@
 
 import { Arbitrary, Schema } from "effect";
 import { Directory } from "../../../server/directory/index.ts";
-import { asksAgent } from "../../../server/operations/comments.ts";
+import { asksAgent } from "../../../shared/agent-tag.ts";
 import { pageOf as feedbackPageOf } from "../../../server/operations/feedback.ts";
 import { OPERATIONS, OperationError, runOperation, type Caller } from "../../../server/operations/index.ts";
 import { memory } from "../../../tests/helpers/memory-sql.ts";
@@ -450,10 +450,10 @@ const realCommentFeedbackTarget: OracleTarget<CommentFeedbackCase> = {
   async drive(c, observe) {
     if (c.kind === "asks_agent_boundaries") {
       observe("res", {
-        standalone: asksAgent("please fix this @erga"),
-        punctuated: asksAgent("@Erga, can you check?"),
-        email: asksAgent("mail foo@erga.example"),
-        longer: asksAgent("ask @ergas about it"),
+        standalone: asksAgent("please fix this @agent"),
+        punctuated: asksAgent("@Agent, can you check?"),
+        email: asksAgent("mail foo@agent.example"),
+        longer: asksAgent("ask @agents about it"),
       });
       return;
     }
@@ -586,7 +586,7 @@ defineOracle({
   law: {
     id: "ops-comments-feedback",
     statement:
-      "comment rejects unknown actions 400 (never defaulting to delete), dispatches all 6 actions cleanly, and validates pages/anchors/length; asksAgent matches standalone @erga and @agent only; a reply with no tag asks the person's agent only in person, in a thread where an agent of theirs commented; the agent's message names the thread and the tool that answers in it; feedback.pageOf rejects protocol-relative URLs; send_feedback preserves bare doc id caller.here as /d/<id> and honors config toggle.",
+      "comment rejects unknown actions 400 (never defaulting to delete), dispatches all 6 actions cleanly, and validates pages/anchors/length; asksAgent matches standalone @agent only; a reply with no tag asks the person's agent only in person, in a thread where an agent of theirs commented; the agent's message names the thread and the tool that answers in it; feedback.pageOf rejects protocol-relative URLs; send_feedback preserves bare doc id caller.here as /d/<id> and honors config toggle.",
     authority: "server/operations/comments.ts; server/operations/feedback.ts",
   },
   arbitrary: Arbitrary.schema(CommentFeedbackCaseSchema),
@@ -643,7 +643,7 @@ defineOracle<"mentions" | "comments-deep" | "feedback-deep">({
   law: {
     id: "ops-comments-feedback-deep",
     statement:
-      "Only callers who can comment may see mention choices, limited to the owner and named editors with server access. Comments enforce own-thread resolve/reopen for non-editors, anchor/quote precedence, exact 10k length, and @erga agentPrompt dispatch (never on via or edit); feedback enforces auth 401, context toggle, page precedence, and answerOf formatting.",
+      "Only callers who can comment may see mention choices, limited to the owner and named editors with server access. Comments enforce own-thread resolve/reopen for non-editors, anchor/quote precedence, exact 10k length, and @agent agentPrompt dispatch (never on via or edit); feedback enforces auth 401, context toggle, page precedence, and answerOf formatting.",
     authority: "server/operations/comments.ts; server/operations/feedback.ts",
   },
   histories: {

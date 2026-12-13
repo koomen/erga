@@ -3,7 +3,7 @@
 // what a page written to steal would:
 //
 //   as it loads   takes the editor's edit key from the address of the editor's socket, to call the comment tools as
-//                 the person (window.__steal(op, args): a comment with @erga, a reply, an edit); reaches for the tab's window, the cookies and the
+//                 the person (window.__steal(op, args): a comment with @agent, a reply, an edit); reaches for the tab's window, the cookies and the
 //                 site as its visitor, forges an edit and a notice, and writes down what it got (#loot);
 //   on a click    once the test arms it (window.__armed), in the person's own click: removes its sandbox, reads the
 //                 viewer's storage, goes full screen, forges Erga's page scripts' messages to the shell ("Fix with

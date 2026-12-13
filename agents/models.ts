@@ -660,8 +660,9 @@ const scriptStep = Effect.fnUntraced(function* (prompt: Prompt.Prompt, model: st
   while (at >= 0 && !(msgs[at].role == "user" && textOf(msgs[at]).includes("@script"))) at--;
   if (at < 0) return said("(no script)");
   const text = textOf(msgs[at]);
-  // Attached files come after the message: the script ends at the first blank line, then.
-  const src = text.slice(text.indexOf("@script") + 7).trim();
+  // Attached files come after the message: the script ends at the first blank line, then. (The last "@script": the
+  // note before the message may quote the script, as a comment on text that holds one.)
+  const src = text.slice(text.lastIndexOf("@script") + 7).trim();
   const steps = yield* Schema.decodeEffect(Steps)(src).pipe(
     Effect.catch(() => Schema.decodeEffect(Steps)(src.split("\n\n")[0])),
     Effect.catch((e) => Effect.succeed(`bad script: ${e.message}`))

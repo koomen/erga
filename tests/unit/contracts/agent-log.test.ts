@@ -24,7 +24,7 @@ import {
 const log = (...items: Log["items"]): Log => ({ items, busy: false, undoable: 0 });
 
 test("a turn's end says why there's no reply: an error, a call that waits for the person, or none", () => {
-  const user = { kind: "user", text: "@erga x" } as const;
+  const user = { kind: "user", text: "@agent x" } as const;
   expect(turnEnded(log({ kind: "error", text: "old." }, user, { kind: "assistant", text: "Done." }))).toBe(
     "Its turn ended with no reply here."
   );

@@ -27,7 +27,7 @@ test("Escape and a second @ discard the first answer, typing meanwhile filters t
 });
 
 test("a person named agent stays distinct from the agent, and an email never asks for names", () => {
-  for (const text of ["sam@", "@@", "/@", "a-@ag", "@erga.com"]) expect(type(text).effect).toBeUndefined();
+  for (const text of ["sam@", "@@", "/@", "a-@ag", "@agent.com"]) expect(type(text).effect).toBeUndefined();
   const open = type("(@ag").state;
   const loaded = step(open, { type: "loaded", request: open.request, people: [{ login: "agent", role: "owner" }] }).state;
   const up = step(loaded, { type: "move", by: -1 }).state;

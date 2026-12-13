@@ -356,7 +356,6 @@ body:not(.agent-open) :is(.agent-fab-voice, .agent-fab-watch)[data-on="true"] { 
   display: grid; place-items: center; margin: -2px -4px -2px 0;
 }
 .agent-banner .b-close:hover { background: color-mix(in srgb, var(--fg) 8%, transparent); color: var(--fg-strong); }
-/* A comment with @erga written in the page: the person's click here runs it (person-agent.ts). */
 /* The end of the agent's turn (client/agent/turn-summary.ts): what it changed, See changes, Undo the turn. */
 .agent-turn { margin: 0 10px 8px; padding: 7px 8px 7px 10px; border-radius: 10px; background: var(--code-bg); color: var(--fg); font-size: 12.5px; line-height: 1.45;
   display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }

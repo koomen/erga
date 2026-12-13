@@ -6,7 +6,7 @@
 // take any thread for one who may edit, else only their own. Edit and delete take only one's own comment. Viewers see
 // no comments.
 //
-// "@erga" or "@agent" in a comment a person writes in person (add, reply) is their request to their own agent
+// "@agent" (shared/agent-tag.ts) in a comment a person writes in person (add, reply) is their request to their own agent
 // (agents/person/): the one their panel for the document is on, Erga's own or one they connected. So is their reply,
 // with no tag, in a thread that has a comment of an agent of theirs. The agent gets the thread as its task, in their
 // panel's conversation, and replies in the thread with the comment tool: its message says so, with the thread's id
@@ -14,13 +14,15 @@
 // comment never asks one, so agents don't ask each other, or themselves.
 //
 // A person types a comment in the box that the window around the page draws (client/common/comment-box.ts), and it
-// comes with their session: their @erga runs at once, and the answer says so (`agent`: working, or why not).
+// comes with their session: their @agent runs at once, and the answer says so (`agent`: working, or why not).
+// "@agent" typed in a page's text comes the same way, as a comment on its line or note (client/shell/agent-tag.ts).
 // A document's page never writes comments directly: it uses the shell's narrow bridge (list, resolve, reopen only).
 
 import * as Effect from "effect/Effect";
 import { LOGIN, type DocRow } from "../directory/index.ts";
 import type { Anchor, Comment, CommentAnswer, CommentCall, Thread } from "../../document/api/comments.ts";
 import { addressOf } from "../../document/model/names.ts";
+import { asksAgent } from "../../shared/agent-tag.ts";
 import type { AgentNote } from "../../shared/attribution.ts";
 import { fromBase64 } from "../../shared/bytes.ts";
 import { COMMENT_ACTIONS, COMMENT_TOOL_SPECS } from "../../contracts/tools/index.ts";
@@ -43,9 +45,6 @@ async function ask(caller: Caller, doc: DocRow, call: CommentCall) {
   if (!r.ok) throw new OperationError({ message: r.error, status: r.status });
   return "threads" in r ? { note: DATA, threads: r.threads } : { note: DATA, thread: r.thread };
 }
-
-/** "@erga" or "@agent" in a comment: its author asks their own agent. Not in an address or a longer name ("x@erga.example", "@ergas"). */
-export const asksAgent = (text: string) => /(^|[^\w@.\/-])@(?:agent|erga)(?![\w.-]*\w)/i.test(text);
 
 /** A reply that `by` wrote in person in `thread` asks their agent with no tag: an agent of theirs has a comment there. */
 const repliesToAgent = (thread: Thread, by: string) => thread.comments.some((c) => c.by == by && c.via);
@@ -77,7 +76,7 @@ export function agentTask(doc: Pick<DocRow, "id" | "owner" | "slug" | "title">, 
   };
 }
 
-/** A person's comment with @erga, `asked`: their agent takes the thread. */
+/** A person's comment with @agent, `asked`: their agent takes the thread. */
 async function askAgent(caller: Caller, doc: DocRow, thread: Thread, asked: Comment): Promise<{ ok: boolean; reason?: string }> {
   const login = caller.who.login.toLowerCase();
   if (!caller.origin) return { ok: false, reason: "your agent can't be asked from here" };

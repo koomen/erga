@@ -1,5 +1,6 @@
 // Each paragraph has one pending pause or held fragment. An old timer never sends a newer edit.
 // A posted comment is already settled. Only the main agent decides whether to answer.
+import { asksAgent } from "../../shared/agent-tag";
 import type { WatchPosition } from "../../contracts/page/reader";
 
 export interface Change {
@@ -135,7 +136,9 @@ export function step(s: WatchState, e: WatchEvent): { state: WatchState; effects
       if (trailsOff(added) && !suffix(after).trim()) {
         jobs.set(key, { ticket: change, at: "unfinished", change });
         effects.push({ type: "keep", change });
-      } else if (added.trim() && !typo) effects.push({ type: "send", change });
+      }
+      // (Words with a tag go to the agent as a comment of their own: client/shell/agent-tag.ts.)
+      else if (added.trim() && !typo && !asksAgent(added)) effects.push({ type: "send", change });
     }
   }
   return { state: { at: "on", jobs }, effects };

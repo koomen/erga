@@ -1,9 +1,9 @@
 // The box a person types a comment in. The window around the document's page draws it (the editor's shell, and a
 // commenter's viewer), over the page's frame, where the page's open card has its place for it (page-runtime/room/comments.ts).
 // It is on this origin, so the page's scripts can't read it, type in it or send it. Its comment goes with the person's
-// session (runTool), never with the page's edit key: it is always the person's own words, and their @erga runs at once
+// session (runTool), never with the page's edit key: it is always the person's own words, and their @agent runs at once
 // (server/operations/comments.ts). The page asks for a box by its card, never with text; an edit's text comes from the
-// server. The page hears what was sent and the answer (with what an @erga did), and its card shows them; and the end of
+// server. The page hears what was sent and the answer (with what an @agent did), and its card shows them; and the end of
 // each turn of the person's agent, so a thread that waits for its reply never waits for good.
 //
 // The state is comment-box-state.ts; this draws it and does what its steps say. Everything from the page is checked:
@@ -12,7 +12,7 @@
 import { decodeFromPage } from "../../contracts/page/messages";
 import { messageHTML } from "../../shared/browser/mentions";
 import { LOOK } from "../../shared/browser/look";
-import { initial, step, type Ask, type BoxEvent, type Effect } from "./comment-box-state";
+import { hintOf, initial, step, type Ask, type BoxEvent, type Effect } from "./comment-box-state";
 import * as mentions from "./mention-state";
 import { runTool } from "./tools";
 
@@ -26,7 +26,7 @@ interface Place {
 const STYLE = `
 :host { all: initial; position: fixed; inset: 0; pointer-events: none; }
 ${LOOK}
-.reply { position: absolute; display: flex; align-items: flex-end; gap: 6px; box-sizing: border-box; pointer-events: auto; background: var(--bg);
+.reply { position: absolute; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0 6px; box-sizing: border-box; pointer-events: auto; background: var(--bg);
   border: 1px solid var(--rule); border-radius: 9px; padding: 5px 5px 5px 10px; }
 .menu { position: absolute; left: -1px; right: -1px; box-sizing: border-box; padding: 4px; overflow-y: auto; overscroll-behavior: contain;
   background: var(--bg); border: 1px solid var(--panel-border); border-radius: 9px; box-shadow: var(--shadow); }
@@ -37,6 +37,8 @@ ${LOOK}
 .menu small { color: var(--soft); font-size: 12px; flex: none; }
 @media (pointer: coarse) { .menu [role=option] { min-height: 44px; } }
 .reply[hidden] { display: none; }
+/* How a comment reaches the agent, under what the person types. */
+.hint { flex: 0 0 100%; margin: 2px 0 1px; color: var(--soft); font: 12px/16px var(--font); }
 .reply:focus-within { border-color: var(--caret); }
 .reply.busy { opacity: 0.6; }
 .draft { position: relative; flex: 1; min-width: 0; }
@@ -92,11 +94,13 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
       <textarea rows="1" aria-autocomplete="list" aria-controls="mentions" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore></textarea>
     </div>
     <button type="button" class="go" aria-label="Send (Enter)" title="Send  Enter"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V6M6.5 11.5 12 6l5.5 5.5"/></svg></button>
+    <p class="hint" id="hint"></p>
     <div class="menu" role="listbox" aria-label="Mentions" id="mentions" hidden></div>
   </div></div>`;
   const look = root.getElementById("c")!,
     box = root.getElementById("box")!,
     menu = root.getElementById("mentions")!,
+    hint = root.getElementById("hint")!,
     marks = box.querySelector<HTMLElement>(".marks")!,
     area = box.querySelector("textarea")!;
 
@@ -243,6 +247,9 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
     box.hidden = !ask || !place;
     if (!ask || !place) return;
     area.placeholder = LABEL[ask.act];
+    const says = hintOf(ask);
+    hint.textContent = says;
+    hint.hidden = !says;
     area.setAttribute("aria-label", LABEL[ask.act]);
     const busy = state.busy.includes(ask.card) || (ask.act == "edit" && state.was == null);
     area.readOnly = busy;

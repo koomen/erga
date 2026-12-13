@@ -14,6 +14,10 @@
 // and sends its comment with the person's session. This asks for it (`o.box`: the card, what it is for, and where,
 // never text), makes its place as high as the box says, and hears what was sent and the answer (`fromShell`).
 //
+// "@agent" typed in the page's text (agent-tag.ts, the editor's page alone) goes the same way: the window around the
+// page sends it as the person's comment on its text, and its thread comes back here. The tag then shows what its
+// agent does, in a small flag over it (tagOf).
+//
 // The state and what moves it are comments-state.ts. This draws it, and does what its steps say: the edit op comment
 // (through `o.call`: resolve and reopen), the undo's timer, the focus.
 
@@ -28,6 +32,7 @@ import {
   editKey,
   initial,
   step,
+  tagOf,
   type Action,
   type Comment,
   type CommentEvent,
@@ -38,6 +43,9 @@ import { messageHTML } from "../../shared/browser/mentions";
 import { KEPT, LOOK } from "../../shared/browser/look";
 import type { Shows } from "../../shared/browser/zoom";
 import { ms } from "../../shared/browser/timescale";
+import { askingTag, TAG_LENGTH } from "../../shared/agent-tag";
+import { watchAgentTags, type AgentTagOptions } from "./agent-tag";
+import type { EditorCore } from "./core";
 import { watchMoves } from "./moves";
 
 /** What the comments ask of the editor on the page. */
@@ -72,6 +80,8 @@ export interface CommentsOptions {
   button?: boolean;
   /** Asks the window around the page for the box (comment-box.ts), or none (null). */
   box: (box: unknown) => void;
+  /** The editor's page: "@agent" typed in its text asks the person's agent, through the window around the page. */
+  tags?: { core: EditorCore; send: AgentTagOptions["send"] };
 }
 
 /** How long "Resolved · Undo" stays. */
@@ -130,6 +140,11 @@ svg { fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: 
 .rs { width: 26px; height: 26px; border-radius: 7px; color: var(--chrome); }
 .rs:hover { color: var(--chrome-hover); background: color-mix(in srgb, var(--chrome) 14%, transparent); }
 .rs svg { width: 17px; height: 17px; stroke-width: 1.8; }
+/* A tag in the page's text that asked the agent: what the agent does, over the tag. */
+.flag { position: fixed; z-index: 2147483644; transform: translateY(-100%); pointer-events: none; white-space: nowrap; padding: 0 5px;
+  border-radius: 5px 5px 5px 0; background: var(--chrome); color: #fff; font: 600 10px/15px var(--font); }
+.flag[data-state=working] { background: var(--caret); }
+.flag[data-state=done] { background: #16a34a; }
 .pill { left: 50%; bottom: 20px; transform: translateX(-50%); display: flex; align-items: center; gap: 10px; border-radius: 10px;
   padding: 7px 8px 7px 12px; white-space: nowrap; }
 /* The button at the selection, on a commenter's page. */
@@ -302,6 +317,14 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
   /** What the window around the page says of its box (frame.ts hears it from there, and only from there). */
   function fromShell(m: Record<string, unknown>) {
     if (m.type == "erga-comment-turn" && typeof m.why == "string") return send({ type: "ended", why: m.why.slice(0, 300) });
+    // A tag's request: its thread, with what its agent did; or why it didn't go (none: the person said no).
+    if (m.type == "erga-comment-tag" && typeof m.id == "number") {
+      tags?.answered(m.id);
+      const agent = m.agent as AgentNote | undefined;
+      if (m.thread) send({ type: "tagged", thread: m.thread as Thread, ...(agent ? { agent } : {}) });
+      else if (typeof m.message == "string") o.explain(`Your agent wasn't asked: ${m.message.slice(0, 300)}`);
+      return;
+    }
     const card = typeof m.card == "string" ? m.card : null,
       action = m.action as Action;
     if (card == null) return;
@@ -385,7 +408,8 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
     return doc.body;
   }
 
-  const hasWork = () => state.shown && (state.threads.length > 0 || !!state.draft || !!o.button);
+  const tags = o.tags && watchAgentTags(o.tags.core, { text: o.text, send: o.tags.send, changed: () => queue() });
+  const hasWork = () => state.shown && (state.threads.length > 0 || !!state.draft || !!o.button || !!tags?.sending().length);
   const onLayout = () => {
     if (hasWork()) queue();
   };
@@ -583,6 +607,7 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
         el.style.top = (under + h > tall - 8 && over >= 8 ? over : under) + "px";
       }
     settle();
+    flag(z, placed);
     askBox();
     pill.hidden = !state.resolved;
     if (o.button) placeButton(z, view);
@@ -622,6 +647,39 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
 
   /** Whether a thread shows its end. */
   const atEnd = (msgs: HTMLElement) => msgs.scrollTop + msgs.clientHeight >= msgs.scrollHeight - 2;
+
+  /** The flags as drawn, and their place: made with the first one (a page with no tag has nothing more to lay out). */
+  let flagged = "",
+    flags: HTMLElement | undefined;
+  /** A flag over each tag in the text that asked the agent: its request on its way, then what its thread says of it. */
+  function flag(z: number, placed: { t: Thread }[]) {
+    const text = o.text(),
+      src = text?.toString() ?? "";
+    const at = (t: Thread) => {
+      const a = text && anchorOfThread(t),
+        found = a ? resolveAnchor(text, a) : null;
+      const tag = found?.kind == "found" ? askingTag(src.slice(found.from, found.to)) : undefined;
+      return tag == null || found?.kind != "found" ? [] : [found.from + tag];
+    };
+    const shown = [
+      ...((state.shown && tags?.sending()) || []).map((pos) => ({ pos, state: "sending" })),
+      ...placed.flatMap(({ t }) => {
+        const is = tagOf(state, t);
+        return is ? at(t).map((pos) => ({ pos, state: is })) : [];
+      }),
+    ].flatMap(({ pos, state }) => {
+      const r = page.textRanges(pos, pos + TAG_LENGTH).flatMap((range) => visibleRects(range, win))[0];
+      return r ? [`<span class="flag" data-state="${state}" style="left:${r.left * z}px;top:${r.top * z}px">${state}</span>`] : [];
+    });
+    const html = shown.join("");
+    if (html == flagged) return;
+    if (!flags) {
+      flags = doc.createElement("div");
+      flags.id = "flags";
+      box.append(flags);
+    }
+    flags.innerHTML = flagged = html;
+  }
 
   /** The fade over a thread's last line, while more of it is below. */
   function fade(el: Element) {
@@ -827,6 +885,7 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
       for (const type of ["toggle", "change", "input"]) doc.removeEventListener(type, onLayout, true);
       for (const type of ["ergastep", "ergaplaced"]) win.removeEventListener(type, onLayout);
       unwatchMoves();
+      tags?.stop();
       mo?.disconnect();
       ro?.disconnect();
       observed.clear();

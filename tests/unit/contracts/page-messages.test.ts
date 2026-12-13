@@ -202,3 +202,20 @@ test("decodeFromPage: the frame's ask for the page it was served has a number id
   expect(decodeFromPage({ ...ask, path: 7 })).toBeNull();
   for (const id of ["3", null, undefined, {}, NaN]) expect(decodeFromPage({ ...ask, id })).toBeNull();
 });
+
+test("decodeFromPage: a tag's request is a number, a bounded anchor, and words of a comment's length that ask the agent", () => {
+  const anchor = { start: "a", end: "b" };
+  const tag = { id: 1, anchor, text: "@agent sum these" };
+  expect(decodeFromPage({ type: "erga-agent-tag", tag })).toEqual({ type: "erga-agent-tag", ...tag });
+  for (const bad of [
+    { ...tag, id: "1" },
+    { ...tag, text: "sum these" },
+    { ...tag, text: "mail me@agent.example" },
+    { ...tag, text: `@agent ${"x".repeat(10_000)}` },
+    { ...tag, anchor: { ...anchor, start: 5 } },
+    { ...tag, anchor: { ...anchor, end: "x".repeat(1001) } },
+    { ...tag, anchor: null },
+  ])
+    expect(decodeFromPage({ type: "erga-agent-tag", tag: bad })).toBeNull();
+  expect(decodeFromPage({ type: "erga-agent-tag", ...tag })).toBeNull();
+});

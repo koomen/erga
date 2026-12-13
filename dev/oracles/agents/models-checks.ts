@@ -581,7 +581,12 @@ export async function runModelsDeepCase(kind: ModelsDeepCase): Promise<boolean> 
 
   // Thinking + text + more + tokens (generateText exercises toParts; streamText checks ids 't'/'r' & usage)
   const rThink = await gen([
-    { role: "user", content: [{ type: "text", text: 'prefix @script [{"thinking":["a","b"],"text":"hi","more":"!","tokens":42}]' }] },
+    {
+      role: "user",
+      content: [
+        { type: "text", text: 'on "@script [{"text":"no"}]": @script [{"thinking":["a","b"],"text":"hi","more":"!","tokens":42}]' },
+      ],
+    },
   ]);
   const sThink = await strm([
     { role: "user", content: [{ type: "text", text: '@script [{"thinking":["a","b"],"text":"hi","more":"!","tokens":42}]' }] },
@@ -608,7 +613,7 @@ export async function runModelsDeepCase(kind: ModelsDeepCase): Promise<boolean> 
       sParts.some((p) => p.type === "text-delta" && p.id === "t" && p.delta === "!") &&
       sParts.some((p) => p.type === "text-end" && p.id === "t") &&
       sParts.some((p) => p.type === "finish" && p.usage?.outputTokens?.total === 42),
-    "scriptModel emits reasoning, text+more, exact ids, prefix @script slicing, empty step text, and token usage"
+    "scriptModel emits reasoning, text+more, exact ids, the last @script after words that quote one, empty step text, and token usage"
   );
 
   // Tool call with args and NO text, plus default empty args

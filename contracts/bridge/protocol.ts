@@ -90,7 +90,7 @@ export type FromBridge = typeof FromBridge.Type;
 
 /**
  * Messages PersonAgent sends to the local bridge daemon.
- * `prompt`: a user message from the browser chat panel (or @erga comment) for `doc`; it steers a turn that runs.
+ * `prompt`: a user message from the browser chat panel (or @agent comment) for `doc`; it steers a turn that runs.
  * `reset`: start a fresh conversation on `doc`.
  * `disconnect`: the person disconnected this agent from the page: the bridge ends its session and forgets it.
  * `answer`: the user's Approve/Deny answer to a pending permission/question card `id`.

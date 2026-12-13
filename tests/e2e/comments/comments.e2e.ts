@@ -1,5 +1,5 @@
 // Comments on a document: a person comments on a selection in the editor (the box, reply, resolve, undo, edit, a
-// phone's sheet), asks their agent with @erga, which runs at once, and a person who "Can comment" comments from the viewer and can change
+// phone's sheet), asks their agent with @agent, which runs at once, and a person who "Can comment" comments from the viewer and can change
 // no text. The page shows a comment's highlight as "{...}" in the visible snapshot: a CSS highlight, never in its HTML.
 import { ErgaBridgeClient } from "../../../bridge/core/bridge-client";
 import { localChoice } from "../../../contracts/bridge/protocol";
@@ -63,6 +63,7 @@ journey("comments in the editor", () => {
     // The box is the window's, not the page's (the page's scripts can't reach it), in the card's place for it.
     await boxFocused(ed, "Comment");
     expect(await ed.comments<number>(`C.querySelectorAll("textarea").length`)).toBe(0);
+    expect((await theBox(ed))!.hint).toBe("Tag @agent to send this comment to the agent");
     await ed.type("@");
     await ed.press("Enter");
     expect((await theBox(ed))!.value).toBe("@agent ");
@@ -393,7 +394,7 @@ journey("comments in the editor", () => {
     expect(await sheet()).toEqual([0, 0, 0]);
   });
 
-  test('@erga in a reply: no question; the comment shows one time, then "Agent is typing…", then the reply that the agent wrote with the comment tool, as Erga, their agent; or why none', async ({
+  test('@agent in a reply: no question; the comment shows one time, then "Agent is typing…", then the reply that the agent wrote with the comment tool, as Erga, their agent; or why none', async ({
     tab,
   }) => {
     const page = tab.page;
@@ -404,7 +405,7 @@ journey("comments in the editor", () => {
       { tool: "edit", args: { op: "comment", action: "reply", thread, text: "Yes: May has fewer people." }, delay: 500 },
       { text: "Replied." },
     ];
-    const asked = `@erga what does May mean here? @script ${JSON.stringify(steps)}`;
+    const asked = `@agent what does May mean here? @script ${JSON.stringify(steps)}`;
     // A click on the thread's highlight opens it, with its box for a reply.
     const word = await ed.charAt("p", TEXT.indexOf("Lisbon") + 2);
     await ed.click(word.x, word.y);
@@ -412,8 +413,8 @@ journey("comments in the editor", () => {
     await ed.type("@");
     await ed.press("ArrowDown");
     await ed.press("Tab");
-    expect((await theBox(ed))!.value).toBe("@erga ");
-    await page.keyboard.insertText(asked.slice("@erga ".length));
+    expect((await theBox(ed))!.value).toBe("@agent ");
+    await page.keyboard.insertText(asked.slice("@agent ".length));
     // Pete saw his comment twice for a moment after Enter, then "Erga … working" in the second one's place. Each time
     // the card changes, from Enter until the reply: how many times it shows the comment, and each line that says the
     // agent works.
@@ -462,7 +463,7 @@ journey("comments in the editor", () => {
     ]);
     // It ran in the person's own thread for the document, as their message.
     const said = (await conversation(s.root, id)).items.slice(before).filter((i) => i.kind == "user");
-    expect(said.map((i) => i.text)).toEqual([expect.stringMatching(/^In a comment on ".*": @erga what does May mean here\?/)]);
+    expect(said.map((i) => i.text)).toEqual([expect.stringMatching(/^In a comment on ".*": @agent what does May mean here\?/)]);
 
     // A turn that ends with an answer in the panel alone, and no reply in the thread: the line goes, and the thread
     // says why. The panel's answer stays in the panel.
@@ -557,7 +558,7 @@ journey("comments in the editor", () => {
     tab,
   }) => {
     const page = tab.page;
-    // Open the agent pane, which already holds "May" from the @erga turn above, and verify assistive tech can read it.
+    // Open the agent pane, which already holds "May" from the @agent turn above, and verify assistive tech can read it.
     await clickOn(page, "#agent-fab");
     await until(() => page.evaluate(() => document.body.classList.contains("agent-open")), 3000, "agent pane opens");
     await until(
@@ -787,7 +788,7 @@ journey("comments in the viewer", () => {
     await boxFocused(ed, "Comment");
     await page.keyboard.type("@");
     const choices = page.locator("erga-comment-box [role=option]");
-    await expect.poll(() => choices.allTextContents()).toEqual(["@agentAgent", "@ergaAgent", "@testerOwner", "@" + editorLogin + "Editor"]);
+    await expect.poll(() => choices.allTextContents()).toEqual(["@agentAgent", "@testerOwner", "@" + editorLogin + "Editor"]);
     await page.keyboard.type("ma");
     await expect.poll(() => choices.count()).toBe(1);
     await page.keyboard.press("Enter");
@@ -815,7 +816,7 @@ journey("comments in the viewer", () => {
     expect(await (await fetch(`${s.root}/d/${id}/doc/index.html`)).text()).toContain(`<p>${TEXT}</p>`);
   });
 
-  test("@erga from a commenter: their agent takes the thread and replies in it, and its edit of the text is refused", async () => {
+  test("@agent from a commenter: their agent takes the thread and replies in it, and its edit of the text is refused", async () => {
     const mine = (await threadsOf(s.root, id)).find((t) => t.quote == "Lisbon in May")!.id;
     const steps = [
       { tool: "edit", args: { op: "write", files: { "index.html": "<h1>Gone</h1>" } } },
@@ -824,7 +825,7 @@ journey("comments in the viewer", () => {
     ];
     // In person, with her session (not from a page, with its key): her agent starts at once.
     const cookie = await signIn(s.root, ada);
-    const text = `@erga fix the title @script ${JSON.stringify(steps)}`;
+    const text = `@agent fix the title @script ${JSON.stringify(steps)}`;
     const asked = await runTool<{ agent: unknown }>(s.root, "comment", { document: id, action: "reply", thread: mine, text }, { cookie });
     expect(asked.result?.agent).toEqual({ working: true });
     // Its reply comes to her open page by itself: in her thread's card, which a click on its highlight opens.

@@ -35,6 +35,7 @@ import { handPortToWorker, watchParentFetchPort } from "./parent-fetch";
 import { watchPageEdges } from "./page-edges";
 import { keepScrollBack } from "./scroll-back";
 import { watchPageHead } from "./page-head";
+import { typedWords } from "./typed";
 import { watchTyping } from "./watch";
 import { tellEditing, tellReading } from "./reading";
 
@@ -77,6 +78,7 @@ export default function reader(C: ReaderConfig): void {
   mountPageFind(window, tell, C.shell);
   const editing = () => root.hasAttribute("data-erga-editing");
   const watch = C.editor ? watchTyping(C.shell, editing) : undefined;
+  if (C.editor) typedWords(C.shell, editing);
   // Document LLM API (client/common/page-llm.ts): proxied via viewer (client/viewer/viewer.ts).
   let llmId = 0;
   const llmWaits = new Map<number, (a: LlmAnswer) => void>();

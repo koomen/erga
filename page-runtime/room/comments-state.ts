@@ -11,14 +11,17 @@
 //   sent: the text shows in its card at once, pending; on an error, the reason shows over its box (a card's key: its
 //   thread's id, "" for the new comment's, editKey for an edit's)
 //   pending --listed, with the comment--> as its thread has it: a comment never shows twice (the document tells of it
-//   before its call's answer comes, which waits for the agent that an @erga in it asks)
+//   before its call's answer comes, which waits for the agent that an @agent in it asks)
 //   edit (✎, one's own comment) --> its box in its place --sent--> pending --answered--> as edited
 //                                                   --cancel--> as it was
-//   answered with @erga: the thread shows the person's agent at work, or why it didn't start, until its reply comes;
+//   answered with @agent: the thread shows the person's agent at work, or why it didn't start, until its reply comes;
 //   ended (the agent's turn) --> (the threads read again) --listed--> no reply in the thread: why, in its place
+//   tagged: "@agent" typed in the page's text went as the person's comment on it (agent-tag.ts): its thread, not in
+//   use; the tag shows what its agent does (tagOf)
 //   resolve --> gone, with "Resolved · Undo" --undo--> (reopen) --answered--> back
 //                                            --expired--> the pill goes
 
+import { asksAgent } from "../../shared/agent-tag";
 import type { AgentNote } from "../../shared/attribution";
 import type { AnchorJSON } from "../../contracts/page/anchors";
 
@@ -61,7 +64,7 @@ export interface State {
   /** Monotonic resolve counter so stale timers from undone or failed resolves never match a newer resolve. */
   resolveSeq: number;
   /**
-   * Each thread whose agent this tab's person asked (@erga): their comment; why there is no reply (it didn't start, or
+   * Each thread whose agent this tab's person asked (@agent): their comment; why there is no reply (it didn't start, or
    * its turn ended); and, while the threads are read again after the turn's end, why that would be.
    */
   asked: Record<string, { after: string; reason?: string; ending?: string }>;
@@ -90,8 +93,10 @@ export type CommentEvent =
   | { type: "resolve"; id: string }
   | { type: "undo" }
   | { type: "expired"; n: number }
-  /** A call's answer; `card`: the card whose text it sent; `agent`: what an @erga in it did. */
+  /** A call's answer; `card`: the card whose text it sent; `agent`: what an @agent in it did. */
   | { type: "answered"; action: Action; thread: Thread | null; card?: string; agent?: AgentNote }
+  /** A tag typed in the page's text went as a comment on it: its thread, and what its agent did. */
+  | { type: "tagged"; thread: Thread; agent?: AgentNote }
   /** The person's agent ended its turn (`why`: a sentence for a thread that has no reply from it). */
   | { type: "ended"; why: string }
   /** A call that failed: `card`, the card whose text it sent (add, reply); `thread`, the thread it changed (resolve, reopen). */
@@ -139,6 +144,17 @@ export function agentOf(s: State, t: Thread): { reason?: string } | null {
   return a.reason == null ? {} : { reason: a.reason };
 }
 
+/**
+ * What a tag in the page's text shows of the thread that asked the agent with it: sent, the agent at work, or done (it
+ * replied). null: the thread is no tag's (its text has none, or its first comment asked no agent).
+ */
+export function tagOf(s: State, t: Thread): "sent" | "working" | "done" | null {
+  const first = t.comments[0];
+  if (!first || first.via || !asksAgent(t.quote) || !asksAgent(first.text)) return null;
+  if (t.comments.some((c) => c.via)) return "done";
+  return s.asked[t.id] && s.asked[t.id].reason == null ? "working" : "sent";
+}
+
 /** `r` without `key`. */
 const without = <T>(r: Record<string, T>, key: string) => {
   const { [key]: _, ...rest } = r;
@@ -148,6 +164,13 @@ const without = <T>(r: Record<string, T>, key: string) => {
 /** Puts a thread in the list, in place of the one with its id. */
 const upsert = (threads: Thread[], t: Thread) =>
   threads.some((x) => x.id == t.id) ? threads.map((x) => (x.id == t.id ? t : x)) : [...threads, t];
+
+/** `s.asked` after a comment with @agent in `thread`: the comment just written, last in it, is what the agent answers. */
+function askedIn(s: State, thread: Thread, agent: AgentNote | undefined): State["asked"] {
+  const mine = agent && thread.comments.at(-1);
+  if (!mine) return s.asked;
+  return { ...s.asked, [thread.id]: { after: mine.id, ...("reason" in agent ? { reason: `It didn't start: ${agent.reason}.` } : {}) } };
+}
 
 export function step(s: State, e: CommentEvent): { state: State; effects: Effect[] } {
   const done = (state: State, effects: Effect[] = []) => ({ state, effects });
@@ -242,18 +265,13 @@ export function step(s: State, e: CommentEvent): { state: State; effects: Effect
     }
     case "expired":
       return done(s.resolved?.n == e.n ? { ...s, resolved: null } : s);
+    case "tagged":
+      return done({ ...s, threads: upsert(s.threads, e.thread), asked: askedIn(s, e.thread, e.agent) });
     case "answered": {
       if (e.action == "resolve" || !e.thread) return done(s);
       // The comment just written: the last in the thread, as the answer has it.
       const last = e.thread.comments.at(-1);
-      // Its @erga: that comment is what the agent answers.
-      const mine = e.agent && last;
-      const asked = mine
-        ? {
-            ...s.asked,
-            [e.thread.id]: { after: mine.id, ...("reason" in e.agent! ? { reason: `It didn't start: ${e.agent.reason}.` } : {}) },
-          }
-        : s.asked;
+      const asked = askedIn(s, e.thread, e.agent);
       // The list brought the comment before this answer (listed): the thread here is as new, or newer, and what its
       // card sends now, or a draft that is open, is another comment's.
       const here = (e.action == "add" || e.action == "reply") && !!last;

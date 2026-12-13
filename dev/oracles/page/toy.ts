@@ -304,6 +304,15 @@ export function toyCommentsStep(s: CommentState, e: CommentEvent): { state: Comm
       ]);
     case "expired":
       return out(s.resolved?.n === e.n ? { ...s, resolved: null } : s);
+    case "tagged": {
+      const last = e.agent ? e.thread.comments.at(-1) : undefined;
+      const reason = e.agent && "reason" in e.agent ? { reason: `It didn't start: ${e.agent.reason}.` } : {};
+      return out({
+        ...s,
+        threads: upsertThread(s.threads, e.thread),
+        asked: last ? { ...s.asked, [e.thread.id]: { after: last.id, ...reason } } : s.asked,
+      });
+    }
     case "answered": {
       if (e.action === "resolve" || !e.thread) return out(s);
       const written = e.thread.comments.at(-1);

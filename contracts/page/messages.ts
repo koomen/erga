@@ -6,6 +6,7 @@
 // every field (finite numbers, bounded strings, safe URL schemes and relative HTML paths) or returns null.
 // `ToPage` names every message the shell may send to the document frame.
 
+import { asksAgent } from "../../shared/agent-tag";
 import type { Pending } from "../room/socket";
 import type { EditMode } from "./mode";
 import type { ToolAsk } from "./reader";
@@ -103,6 +104,8 @@ export type FromPage =
   | { type: "erga-quick-search" }
   | { type: "erga-commenting" }
   | { type: "erga-comment-box"; raw: Record<string, unknown> }
+  /** "@agent" typed in the page's text (page-runtime/room/agent-tag.ts): its request, as a comment on that text. */
+  | { type: "erga-agent-tag"; id: number; anchor: { start: string; end: string }; text: string }
   | { type: "erga-comment-op"; id: number; op: "list" }
   | { type: "erga-comment-op"; id: number; op: "resolve" | "reopen"; thread: string }
   | { type: "erga-keep-page"; id: number; path: string; text: string }
@@ -156,6 +159,8 @@ export type ToPage =
   | { type: "erga-comment-turn"; card: string; thread: string }
   | { type: "erga-comment-answered"; card: string; thread: string }
   | { type: "erga-comment-failed"; card: string; error: string }
+  /** A tag's request (erga-agent-tag) went: its thread; or didn't, with why (none: the person said no). */
+  | { type: "erga-comment-tag"; id: number; thread?: unknown; agent?: unknown; message?: string }
   | { type: "erga-comment-op-answer"; id: number; ok: true; result: unknown }
   | { type: "erga-comment-op-answer"; id: number; ok: false; error: string }
   | { type: "erga-keep-page-done"; id: number; ok: boolean }
@@ -434,6 +439,15 @@ export function decodeFromPage(raw: unknown): FromPage | null {
       return { type: "erga-commenting" };
     case "erga-comment-box":
       return { type: "erga-comment-box", raw };
+    case "erga-agent-tag": {
+      const t = isObj(raw.tag) ? raw.tag : {},
+        a = isObj(t.anchor) ? t.anchor : {};
+      const short = (v: unknown, max: number): v is string => typeof v == "string" && v.length <= max;
+      if (!num(t.id) || !short(a.start, 1000) || !short(a.end, 1000)) return null;
+      // (Only words that ask the agent, of a comment's length.)
+      if (!short(t.text, 10_000) || !asksAgent(t.text)) return null;
+      return { type: "erga-agent-tag", id: t.id, anchor: { start: a.start, end: a.end }, text: t.text };
+    }
     case "erga-comment-op": {
       if (!num(raw.id)) return null;
       if (raw.op === "list") return { type: "erga-comment-op", id: raw.id, op: "list" };

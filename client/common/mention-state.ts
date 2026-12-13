@@ -3,10 +3,7 @@ import type { ToolResult } from "../../contracts/tools/index";
 
 type People = ToolResult<"mention_people">["people"];
 type Choice = People[number] | { login: string; role: "agent" };
-const agents: Choice[] = [
-  { login: "agent", role: "agent" },
-  { login: "erga", role: "agent" },
-];
+const agents: Choice[] = [{ login: "agent", role: "agent" }];
 
 export type State =
   | { kind: "closed"; request: number }

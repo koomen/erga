@@ -954,7 +954,7 @@ defineOracle<CommentVisibilityHistory, CommentVisibilityHistory, null>({
             anchor,
             created_by: "ada",
             comments: [
-              { id: "c1", by: "ada", text: "<b> @agent @[agent] @[ada] (@ERGA) x@erga @agent-x @erga.com", at: "2026-12-09T10:00:00Z" },
+              { id: "c1", by: "ada", text: "<b> @agent @[agent] @[ada] (@AGENT) x@agent @agent-x @agent.com", at: "2026-12-09T10:00:00Z" },
             ],
           },
           ...(plan.unanchored
@@ -1012,7 +1012,7 @@ defineOracle<CommentVisibilityHistory, CommentVisibilityHistory, null>({
             !html.includes('title="Person">@ada</span>') ||
             !messageHTML("@[ada]", true).includes('title="Person">@[ada]</span>') ||
             html.match(/class="mention"/g)?.length !== 4 ||
-            !html.includes("x@erga @agent-x @erga.com")
+            !html.includes("x@agent @agent-x @agent.com")
           )
             throw new Error("Only whole agent tags and bracketed people become chips in escaped comments: " + html);
         }

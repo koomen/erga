@@ -11,6 +11,7 @@ import { watchUnsaved } from "../../shared/browser/unsaved";
 import { mountPageFrame } from "./page-frame";
 import { pageForNav } from "./reload-state";
 import { mountCommentBox } from "../common/comment-box";
+import { mountAgentTag } from "./agent-tag";
 import { isMac, type Keys } from "../../shared/browser/app-keys";
 import { describeProblem, ergaFileMissed } from "./problems";
 import { mountProblemHold } from "./problem-hold";
@@ -431,6 +432,8 @@ const TITLE_NOT_SAVED = {
     () => shell.pagePath,
     () => editing()
   );
+  // "@agent" typed in the page's text: its request goes as the person's comment.
+  mountAgentTag(shell.docId, () => shell.pagePath);
   rememberOrigin(pagesOrigin);
   const coarse = () => matchMedia("(pointer: coarse)").matches;
   // The page's editor starts, if it should (client/shell/editor.ts).

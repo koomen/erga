@@ -68,6 +68,9 @@ export type Effect =
 
 export const initial: State = { ask: null, was: null, busy: [], held: null, ended: null };
 
+/** The line at the bottom of a new comment's or a reply's box: how its words reach the agent. An edit asks none, and has no line. */
+export const hintOf = (ask: Ask): string | null => (ask.act != "edit" ? "Tag @agent to send this comment to the agent" : null);
+
 export function step(s: State, e: BoxEvent): { state: State; effects: Effect[] } {
   const done = (state: State, effects: Effect[] = []) => ({ state, effects });
   switch (e.type) {

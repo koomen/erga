@@ -31,6 +31,7 @@ const cases = [
   "posted-repair",
   "typo-left",
   "typo-right",
+  "tagged",
 ] as const;
 const law = "watch-keeps-the-whole-note";
 defineOracle<(typeof cases)[number]>({
@@ -40,13 +41,14 @@ defineOracle<(typeof cases)[number]>({
     id: law,
     authority: "client/agent/watch-state.ts",
     statement:
-      "One inline request survives pauses and edits outside its block. A trailing phrase cannot start a turn. Ordinary prose goes to the main agent.",
+      "One inline request survives pauses and edits outside its block. A trailing phrase cannot start a turn. Ordinary prose goes to the main agent. Words with an @agent tag go as the tag's own request, never from here.",
   },
   histories: { fixed: cases.map((history) => ({ name: history, history })) },
   model: (h) => {
     if (h == "whitespace" || h == "blank-comment" || h == "oversize-comment") return [];
     if (h == "limit-comment") return ["x".repeat(2000)];
     if (h == "prose") return ["The meeting ended on Friday.", " People went home."];
+    if (h == "tagged") return [" It rose."];
     if (h == "number") return ["1"];
     if (h == "double-letter" || h == "posted-repair") return ["o"];
     if (h == "typo-left" || h == "typo-right") return [];
@@ -164,6 +166,9 @@ defineOracle<(typeof cases)[number]>({
           const change = pause(opening);
           dispatch({ type: "expire", change });
           pause(" Please check this.");
+        } else if (h == "tagged") {
+          pause("(@agent check this number)");
+          pause(" It rose.");
         } else if (h == "prose") {
           pause("The meeting ended on Friday.");
           pause(" People went home.");

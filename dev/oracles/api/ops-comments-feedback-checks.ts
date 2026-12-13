@@ -3,7 +3,8 @@
 import { COMMENT_ACTIONS } from "../../../contracts/tools/index.ts";
 import type { Comment, CommentAnswer, CommentCall, Thread } from "../../../document/api/comments.ts";
 import { ANYONE, FEEDBACK_MAX, LINK, type FeedbackRow } from "../../../server/directory/index.ts";
-import { agentTask, asksAgent, COMMENT_OPERATIONS } from "../../../server/operations/comments.ts";
+import { agentTask, COMMENT_OPERATIONS } from "../../../server/operations/comments.ts";
+import { asksAgent } from "../../../shared/agent-tag.ts";
 import { FEEDBACK_OPERATIONS, pageOf as feedbackPageOf, WITH_CONTEXT } from "../../../server/operations/feedback.ts";
 import { OperationError, runOperation, type Caller, type Operation } from "../../../server/operations/operation.ts";
 import { ROOT, server } from "../../../tests/helpers/app.ts";
@@ -91,23 +92,22 @@ export async function runCommentsDeepChecks(): Promise<void> {
   const commentOp = findOp(COMMENT_OPERATIONS, "comment");
 
   // A picked person, address or longer name cannot start a turn.
-  assert(["@agent", "hey @AGENT!", "(@agent)"].every(asksAgent), "agent alias");
-  assert(!["@[agent]", "@[erga]", "a@agent", "@agents", "@agent.net", "@agent-b"].some(asksAgent), "not a tag");
+  assert(!["@[agent]", "@erga", "a@agent", "@agents", "@agent.net", "@agent-b"].some(asksAgent), "not a tag");
   // 1. asksAgent edge cases
-  assert(asksAgent("@erga") === true, "bare @erga");
-  assert(asksAgent("(@erga)") === true, "paren @erga");
-  assert(asksAgent("check @ERGA!") === true, "uppercase punctuated @erga");
-  assert(asksAgent("hi @erga.") === true, "trailing dot @erga");
+  assert(asksAgent("@agent") === true, "bare @agent");
+  assert(asksAgent("(@agent)") === true, "paren @agent");
+  assert(asksAgent("check @AGENT!") === true, "uppercase punctuated @agent");
+  assert(asksAgent("hi @agent.") === true, "trailing dot @agent");
   assert(asksAgent("") === false, "empty");
-  assert(asksAgent("x@erga") === false, "letter before @erga");
-  assert(asksAgent("a/b@erga") === false, "slash before @erga");
-  assert(asksAgent("foo-bar@erga") === false, "hyphen before @erga");
-  assert(asksAgent("@erga.com") === false, "domain after @erga");
-  assert(asksAgent("@ergas") === false, "plural @ergas");
+  assert(asksAgent("x@agent") === false, "letter before @agent");
+  assert(asksAgent("a/b@agent") === false, "slash before @agent");
+  assert(asksAgent("foo-bar@agent") === false, "hyphen before @agent");
+  assert(asksAgent("@agent.com") === false, "domain after @agent");
+  assert(asksAgent("@agents") === false, "plural @agents");
 
   // 2. agentTask direct unit check (with >200 char quote vs empty quote)
   const longQuote = "Q".repeat(250);
-  const askedComment: Comment = { id: "c1", by: "ada", text: "@erga fix typo", at: "2026-01-01T00:00:00.000Z" };
+  const askedComment: Comment = { id: "c1", by: "ada", text: "@agent fix typo", at: "2026-01-01T00:00:00.000Z" };
   const tWithQuote = agentTask(
     { id: "doc11111", owner: "ada", slug: "notes", title: "My Notes" },
     makeThread([askedComment], longQuote),
@@ -115,7 +115,7 @@ export async function runCommentsDeepChecks(): Promise<void> {
   );
   assert(
     tWithQuote.text ===
-      'In a comment on "My Notes": @erga fix typo\n\nAnswer in its thread with the comment tool (edit op comment, action reply, thread th-42), in document /ada/notes, page notes.html.',
+      'In a comment on "My Notes": @agent fix typo\n\nAnswer in its thread with the comment tool (edit op comment, action reply, thread th-42), in document /ada/notes, page notes.html.',
     "agentTask text names the thread and the tool that answers in it"
   );
   assert(tWithQuote.context.includes("wrote tagging you"), "agentTask says the comment tags the agent");
@@ -301,7 +301,7 @@ export async function runCommentsDeepChecks(): Promise<void> {
     await runOperation(commentOp, { document: doc.id, action: "reopen", thread: "th-42" }, bob);
     assert((seenCalls.at(-1) as Extract<CommentCall, { op: "reopen" }>).own === true, "commenter reopen own=true");
 
-    // @erga agent invocation:
+    // @agent agent invocation:
     // a) add in person -> calls personAgent("ada").agentPrompt with latest own non-via comment!
     promptCalls.length = 0;
     const addAgent = (await runOperation(
@@ -311,7 +311,7 @@ export async function runCommentsDeepChecks(): Promise<void> {
     )) as {
       agent?: { working?: boolean; reason?: string };
     };
-    assert(addAgent.agent?.working === true && promptCalls.length === 1, "add @erga starts agent");
+    assert(addAgent.agent?.working === true && promptCalls.length === 1, "add @agent starts agent");
     assert(
       promptCalls[0]!.login === "ada:ada" &&
         promptCalls[0]!.origin === ROOT &&
@@ -325,12 +325,12 @@ export async function runCommentsDeepChecks(): Promise<void> {
     promptCalls.length = 0;
     const replyAgent = (await runOperation(
       commentOp,
-      { document: doc.id, action: "reply", thread: "th-42", text: "thanks @agent and @erga" },
+      { document: doc.id, action: "reply", thread: "th-42", text: "thanks @agent" },
       ada
     )) as {
       agent?: { working?: boolean };
     };
-    assert(replyAgent.agent?.working === true && promptCalls.length === 1, "reply @erga starts agent");
+    assert(replyAgent.agent?.working === true && promptCalls.length === 1, "reply @agent starts agent");
 
     // c) security: via set on add or reply NEVER calls agentPrompt!
     promptCalls.length = 0;
@@ -379,9 +379,9 @@ export async function runCommentsDeepChecks(): Promise<void> {
       "no tag asks an agent only in a reply, in person, in a thread where an agent of the same person commented"
     );
 
-    // d) edit with @erga NEVER calls agentPrompt!
+    // d) edit with @agent NEVER calls agentPrompt!
     promptCalls.length = 0;
-    const editRes = (await runOperation(commentOp, { document: doc.id, action: "edit", comment: "c2", text: "@erga edited" }, ada)) as {
+    const editRes = (await runOperation(commentOp, { document: doc.id, action: "edit", comment: "c2", text: "@agent edited" }, ada)) as {
       agent?: unknown;
     };
     assert(!("agent" in editRes) && promptCalls.length === 0, "edit never triggers agentPrompt");
@@ -390,9 +390,9 @@ export async function runCommentsDeepChecks(): Promise<void> {
     promptCalls.length = 0;
     nextCommentAnswer = () => ({
       ok: true,
-      thread: makeThread([{ id: "c9", by: "ada", via: "mcp", text: "@erga", at: "2026-01-01T00:00:00.000Z" }]),
+      thread: makeThread([{ id: "c9", by: "ada", via: "mcp", text: "@agent", at: "2026-01-01T00:00:00.000Z" }]),
     });
-    const goneRes = (await runOperation(commentOp, { document: doc.id, action: "add", page: "index", text: "@erga hi" }, ada)) as {
+    const goneRes = (await runOperation(commentOp, { document: doc.id, action: "add", page: "index", text: "@agent hi" }, ada)) as {
       agent?: { reason?: string };
     };
     assert(goneRes.agent?.reason === "the comment is gone" && promptCalls.length === 0, "missing own comment reason");
@@ -402,19 +402,19 @@ export async function runCommentsDeepChecks(): Promise<void> {
     promptCalls.length = 0;
     const noOrigRes = (await runOperation(
       commentOp,
-      { document: doc.id, action: "add", page: "index", text: "@erga hi" },
+      { document: doc.id, action: "add", page: "index", text: "@agent hi" },
       { ...ada, origin: undefined }
     )) as { agent?: { reason?: string } };
     assert(noOrigRes.agent?.reason === "your agent can't be asked from here" && promptCalls.length === 0, "no origin reason");
 
     // g) agentPrompt failure with custom reason vs default reason
     nextPromptResult = { ok: false, reason: "agent busy" };
-    const busyRes = (await runOperation(commentOp, { document: doc.id, action: "add", page: "index", text: "@erga hi" }, ada)) as {
+    const busyRes = (await runOperation(commentOp, { document: doc.id, action: "add", page: "index", text: "@agent hi" }, ada)) as {
       agent?: { reason?: string };
     };
     assert(busyRes.agent?.reason === "agent busy", "custom failure reason");
     nextPromptResult = { ok: false };
-    const defFailRes = (await runOperation(commentOp, { document: doc.id, action: "add", page: "index", text: "@erga hi" }, ada)) as {
+    const defFailRes = (await runOperation(commentOp, { document: doc.id, action: "add", page: "index", text: "@agent hi" }, ada)) as {
       agent?: { reason?: string };
     };
     assert(defFailRes.agent?.reason === "it didn't start", "default failure reason");

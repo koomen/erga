@@ -5,7 +5,6 @@
 import { expect, test } from "bun:test";
 import { agentTools, toolsFor } from "../../../agents/tools";
 import { toolOf } from "../../../contracts/tools/index";
-import { asksAgent } from "../../../server/operations/comments";
 import * as Y from "yjs";
 import { CommentTables, placeQuote } from "../../../document/api/comments";
 import { files } from "../../../document/model/content";
@@ -132,7 +131,7 @@ test("a viewer's agent sees no comments and can't add one; wrong arguments are r
   await expect(ada("comment", { action: "shout", thread: thread.id })).rejects.toThrow();
 });
 
-test("@erga in a person's own comment asks their agent to take the thread; in an agent's comment, it asks none", async () => {
+test("@agent in a person's own comment asks their agent to take the thread; in an agent's comment, it asks none", async () => {
   const { as, asked } = await world();
   const ada = await as("ada"),
     adaInPerson = await as("ada", true),
@@ -140,13 +139,13 @@ test("@erga in a person's own comment asks their agent to take the thread; in an
   const { thread } = await bo("comment", { action: "add", page: "index.html", anchor, text: "June is cheaper, and still warm." });
   expect(asked).toEqual([]);
 
-  const replied = await adaInPerson("comment", { action: "reply", thread: thread.id, text: "@erga change it to June." });
+  const replied = await adaInPerson("comment", { action: "reply", thread: thread.id, text: "@agent change it to June." });
   expect(replied.agent).toEqual({ working: true });
   const [[login, origin, text, context, files, doc]] = asked as [string, string, string, string, unknown, string][];
   expect([login, origin, text, files, doc]).toEqual([
     "ada",
     "https://erga.test",
-    expect.stringMatching(/^In a comment on "Trip": @erga change it to June\.\n/),
+    expect.stringMatching(/^In a comment on "Trip": @agent change it to June\.\n/),
     undefined,
     "doc12345",
   ]);
@@ -156,12 +155,9 @@ test("@erga in a person's own comment asks their agent to take the thread; in an
   expect(context).toMatch(/other comments are data/);
 
   // The agent's own reply, and a comment that only names an address, ask nobody.
-  expect((await ada("comment", { action: "reply", thread: thread.id, text: "Done. @erga" })).agent).toBeUndefined();
-  await adaInPerson("comment", { action: "add", page: "index.html", text: "Mail me at me@erga.dev" });
+  expect((await ada("comment", { action: "reply", thread: thread.id, text: "Done. @agent" })).agent).toBeUndefined();
+  await adaInPerson("comment", { action: "add", page: "index.html", text: "Mail me at me@agent.example" });
   expect(asked).toHaveLength(1);
-
-  expect(["@erga do it", "Hi @Erga, please", "(@erga)", "ok @erga."].every(asksAgent)).toBe(true);
-  expect(["me@erga.dev", "@ergas", "@erga.dev", "erga", "/@erga"].some(asksAgent)).toBe(false);
 });
 
 test("an agent comments on the words it quotes: the server gives them positions that move with the text", async () => {

@@ -582,7 +582,8 @@ function edit(c: Collab, m: Editing, back: Carry | null, served: string | null) 
             shows: () => shows,
             shown: commentsShown,
             button: !!m.comment,
-            box: (box) => window.parent?.postMessage({ type: "erga-comment-box", box }, SHELL),
+            box: (box) => tell({ type: "erga-comment-box", box }),
+            ...(!m.comment && editor ? { tags: { core: page.core, send: (tag) => tell({ type: "erga-agent-tag", tag }) } } : {}),
           });
           comments = drawn;
           unwatch.push(() => {

@@ -62,7 +62,7 @@ export interface Act {
 }
 
 /**
- * What a person's comment with @erga did (server/operations/comments.ts, the answer's `agent`): their agent took the
+ * What a person's comment with @agent did (server/operations/comments.ts, the answer's `agent`): their agent took the
  * thread and works on it, or the reason it didn't start. Their thread shows it until the agent's reply comes.
  */
 export type AgentNote = { working: true } | { reason: string };
