@@ -5,6 +5,7 @@
 // assigned (usernamesRow: a radio, with what each option requires under it), and the deploy's secrets that
 // sign-in needs.
 
+import * as Effect from "effect/Effect";
 import { link } from "../pages/index.ts";
 import { esc } from "../../shared/html.ts";
 import { OIDC } from "../../shared/sign-in.ts";
@@ -230,7 +231,7 @@ export const authSettingsRows: LiveRows = async (platform, session, keys) => {
   };
   if (!keys.includes(USERNAMES)) return rows;
   const { users, rules } = platform.directory;
-  await users.mustAdmin(whoOf(session));
+  await Effect.runPromise(users.mustAdmin(whoOf(session)));
   // As the database has them now: the change was likely made in another isolate, whose memory this one doesn't share
   // (the settings: server/news/routes.ts).
   rules.forget();

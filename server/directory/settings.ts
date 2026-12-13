@@ -652,7 +652,7 @@ export class ServerConfig<S extends Settings = typeof SETTINGS> {
 
   /** Every setting, as an admin sees it. Admins only. */
   async list(by: Actor): Promise<ConfigEntry[]> {
-    await this.users.mustAdmin(by);
+    await Effect.runPromise(this.users.mustAdmin(by));
     return Promise.all(
       Object.keys(this.settings)
         .sort()
@@ -678,7 +678,7 @@ export class ServerConfig<S extends Settings = typeof SETTINGS> {
 
   /** Sets a setting (a JSON-able value it takes). Admins only; a locked one can't be. */
   async set(by: Actor, key: string, value: unknown): Promise<ConfigEntry> {
-    await this.users.mustAdmin(by);
+    await Effect.runPromise(this.users.mustAdmin(by));
     const parsed = this.parse(key, value);
     const s = this.setting(key);
     // (Read afresh. A write that slips in beside that one's off is deleted by its next change, on as well as off.)
@@ -699,7 +699,7 @@ export class ServerConfig<S extends Settings = typeof SETTINGS> {
 
   /** Puts a setting back to its default. Admins only; a locked one can't be. */
   async reset(by: Actor, key: string): Promise<ConfigEntry> {
-    await this.users.mustAdmin(by);
+    await Effect.runPromise(this.users.mustAdmin(by));
     this.setting(key);
     if (this.isLocked(key))
       throw new NotAllowed({
@@ -718,7 +718,7 @@ export class ServerConfig<S extends Settings = typeof SETTINGS> {
    * many (20 by default). `total`: how many there are. Admins only.
    */
   async history(by: Actor, opts: { before?: number; limit?: number } = {}): Promise<{ versions: SettingsVersion[]; total: number }> {
-    await this.users.mustAdmin(by);
+    await Effect.runPromise(this.users.mustAdmin(by));
     const rawLimit = typeof opts.limit == "number" && !Number.isNaN(opts.limit) ? opts.limit : 20;
     const limit = Math.max(1, Math.min(Math.floor(rawLimit), 1000));
     const before = typeof opts.before == "number" && Number.isFinite(opts.before) ? opts.before : Number.MAX_SAFE_INTEGER;

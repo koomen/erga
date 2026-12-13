@@ -11,6 +11,7 @@
 // Trap: an ask has the form that control.ts reads, and no other: `deploy <40 hex>` or `rollback`, and who asked in one
 // line of 100 characters at most. The deployer refuses a row that it can't read, and then deploys nothing.
 
+import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type { Sql } from "./model.ts";
@@ -115,7 +116,7 @@ export class Deploys {
 
   /** What the instance tracks, its jobs, and what it and its deployer told each other (admins only). */
   async state(by: Actor, now = Date.now()): Promise<DeployState> {
-    await this.users.mustAdmin(by);
+    await Effect.runPromise(this.users.mustAdmin(by));
     const [[spec], [control], jobs] = await Promise.all([
       this.sql.all<{ spec: string }>("SELECT spec FROM deploy_spec WHERE id = 1"),
       this.sql.all<{
@@ -177,14 +178,14 @@ export class Deploys {
 
   /** The end of a job's log (admins only); null: no such job. */
   async log(by: Actor, id: number): Promise<string | null> {
-    await this.users.mustAdmin(by);
+    await Effect.runPromise(this.users.mustAdmin(by));
     const [row] = await this.sql.all<{ log: string }>("SELECT substr(log, ?2) AS log FROM deploy_jobs WHERE id = ?1", id, -LOG_CHARS);
     return row ? row.log : null;
   }
 
   /** Sets auto-deploy (off, releases, or commits): the deployer reads it at its next look (admins only). */
   async setAuto(by: Actor, mode: AutoDeployMode): Promise<void> {
-    await this.users.mustAdmin(by);
+    await Effect.runPromise(this.users.mustAdmin(by));
     if (mode == "off") {
       await this.sql.run("INSERT INTO deploy_control (id, auto) VALUES (1, 0) ON CONFLICT (id) DO UPDATE SET auto = 0");
       return;
@@ -200,7 +201,7 @@ export class Deploys {
    * that waits. The deployer starts it at its next look, as a job.
    */
   async ask(by: Actor, ask: { kind: "deploy"; sha: string } | { kind: "rollback" }, now = Date.now()): Promise<void> {
-    await this.users.mustAdmin(by);
+    await Effect.runPromise(this.users.mustAdmin(by));
     if (ask.kind == "deploy" && !SHA.test(ask.sha))
       throw new ConfigError({ message: `"${ask.sha}" is not a commit's full name (40 hex characters).` });
     // One line, 100 characters at most: it goes into the job's row as where the job came from.

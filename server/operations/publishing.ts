@@ -8,7 +8,7 @@ import { domainName, domainNamed, ERGA, ergaName, forgetSite, isServed, LIVE_FIL
 import { PUBLISHING_TOOL_SPECS } from "../../contracts/tools/index.ts";
 import { byLine } from "../../shared/attribution.ts";
 import { addressOf } from "../../document/model/names.ts";
-import { type Caller, described, findDocument, iso, type Operation, OperationError, platformOf, said } from "./operation.ts";
+import { type Caller, described, findDocument, iso, legacy, type Operation, OperationError, platformOf, said } from "./operation.ts";
 
 /** A domain as "Publish to" lists it: its name, and the document that has it now (null: free). */
 interface Choice {
@@ -81,7 +81,7 @@ export const PUBLISHING_OPERATIONS: Operation[] = [
           : typeof args.bars == "boolean"
             ? `Turn ${args.bars ? "on" : "off"} the Erga header bar on the published site of ${named(args.document)}`
             : `Change the publishing of ${named(args.document)}`,
-    run: async (args, caller) => {
+    run: legacy(async (args, caller) => {
       const platform = platformOf(caller);
       const doc = await findDocument(caller, args.document, "edit");
       const erga = ergaName(platform, caller.origin);
@@ -114,12 +114,12 @@ export const PUBLISHING_OPERATIONS: Operation[] = [
       if (now && now.domain != to) await platform.site(now.domain).unlink(doc.id);
       await changed(caller, [now?.domain, to]);
       return { document: described(doc, caller), publishing: await publishingOf(caller, doc) };
-    },
+    }),
   },
   {
     ...PUBLISHING_TOOL_SPECS.publish_document,
     asks: (args) => `Publish ${named(args.document)} to its domain as it is now`,
-    run: async (args, caller) => {
+    run: legacy(async (args, caller) => {
       const platform = platformOf(caller);
       const doc = await findDocument(caller, args.document, "edit");
       const at = (await sitesOf(platform)).find((s) => s.status.doc == doc.id);
@@ -152,7 +152,7 @@ export const PUBLISHING_OPERATIONS: Operation[] = [
         ),
       };
       return { document: described(doc, caller), publishing: await publishingOf(caller, doc), live };
-    },
+    }),
   },
 ];
 

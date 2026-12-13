@@ -1,8 +1,8 @@
 // Deep behavioral checks for server/operations/operation.ts wired into ops-docs-files-laws.ts.
 
+import * as Effect from "effect/Effect";
 import { DOC_HEADERS } from "../../../contracts/http/document.ts";
-import { ConfigError, CredentialError, LOCKED, NotAllowed, NotFound } from "../../../server/directory/index.ts";
-import { AuthError } from "../../../server/identity/index.ts";
+import { LOCKED, NotAllowed } from "../../../server/directory/index.ts";
 import {
   actOf,
   approvalDocument,
@@ -26,6 +26,7 @@ import {
 } from "../../../server/operations/operation.ts";
 import { DocumentBehind, DocumentReset } from "../../../server/platform.ts";
 import { ROOT, server } from "../../../tests/helpers/app.ts";
+import { REFUSAL_KINDS, REFUSALS } from "../../../tests/helpers/refusals.ts";
 import { disposeServer } from "./fixtures.ts";
 
 function assert(cond: unknown, msg: string): asserts cond {
@@ -120,7 +121,7 @@ export async function runOperationCoreChecks(): Promise<void> {
         name: "test_op",
         description: "t",
         parameters: {} as Operation["parameters"],
-        run: async () => ({ ok: true }),
+        run: () => Effect.succeed({ ok: true }),
         ...extra,
       }) as Operation;
 
@@ -194,109 +195,31 @@ export async function runOperationCoreChecks(): Promise<void> {
     assert(!offBlocked.ok && offBlocked.status === 403 && offBlocked.message === "turned off now", "off 403");
 
     // Error translations in runOperation
-    const tOpErr = await safe(() =>
-      runOperation(
-        mkOp({
-          run: async () => {
-            throw new OperationError({ message: "op-err", status: 418 });
-          },
-        }),
-        {},
-        ada
-      )
-    );
-    assert(!tOpErr.ok && tOpErr.status === 418 && tOpErr.message === "op-err", "OperationError passthrough");
-    const tNotFound = await safe(() =>
-      runOperation(
-        mkOp({
-          run: async () => {
-            throw new NotFound({ message: "gone" });
-          },
-        }),
-        {},
-        ada
-      )
-    );
-    assert(!tNotFound.ok && tNotFound.status === 404 && tNotFound.message === "gone", "NotFound -> 404");
-    const tNotAllowedOffer = await safe(() =>
-      runOperation(
-        mkOp({
-          run: async () => {
-            throw new NotAllowed({ message: "no", offer: "upgrade" });
-          },
-        }),
-        {},
-        ada
-      )
-    );
-    assert(!tNotAllowedOffer.ok && tNotAllowedOffer.status === 403 && tNotAllowedOffer.offer === "upgrade", "NotAllowed with offer");
     const tNotAllowedPlain = await safe(() =>
       runOperation(
         mkOp({
-          run: async () => {
-            throw new NotAllowed({ message: "no" });
-          },
+          run: () => Effect.fail(new NotAllowed({ message: "no" })),
         }),
         {},
         ada
       )
     );
     assert(!tNotAllowedPlain.ok && tNotAllowedPlain.status === 403 && !("offer" in tNotAllowedPlain), "NotAllowed without offer");
-    const tCfg = await safe(() =>
-      runOperation(
-        mkOp({
-          run: async () => {
-            throw new ConfigError({ message: "bad cfg" });
-          },
-        }),
-        {},
-        ada
-      )
-    );
-    assert(!tCfg.ok && tCfg.status === 400 && tCfg.message === "bad cfg", "ConfigError -> 400");
-    const tCred = await safe(() =>
-      runOperation(
-        mkOp({
-          run: async () => {
-            throw new CredentialError({ message: "bad cred" });
-          },
-        }),
-        {},
-        ada
-      )
-    );
-    assert(!tCred.ok && tCred.status === 400 && tCred.message === "bad cred", "CredentialError -> 400");
-    const tAuth = await safe(() =>
-      runOperation(
-        mkOp({
-          run: async () => {
-            throw new AuthError({ message: "bad auth" });
-          },
-        }),
-        {},
-        ada
-      )
-    );
-    assert(!tAuth.ok && tAuth.status === 400 && tAuth.message === "bad auth", "AuthError -> 400");
-    const tBehind = await safe(() =>
-      runOperation(
-        mkOp({
-          run: async () => {
-            throw new DocumentBehind("write");
-          },
-        }),
-        {},
-        ada
-      )
-    );
-    assert(!tBehind.ok && tBehind.status === 503 && tBehind.message.includes("before the last update"), "DocumentBehind -> 503");
+    // Each kind of refusal there is, as its own words and status (the law: tests/unit/server/error-status.test.ts).
+    for (const kind of REFUSAL_KINDS) {
+      const refusal = REFUSALS[kind]("its words");
+      const t = await safe(() => runOperation(mkOp({ run: () => Effect.fail(refusal) }), {}, ada));
+      const offer = "offer" in refusal ? refusal.offer : undefined;
+      assert(
+        !t.ok && t.status === refusal.status && t.message === refusal.message && t.offer === offer,
+        `${kind} -> its own status, words and offer`
+      );
+    }
     // A deploy reset a document during a write (worker/objects/document-door.ts): try again, not "The tool failed" (500).
     const tReset = await safe(() =>
       runOperation(
         mkOp({
-          run: async () => {
-            throw new DocumentReset("write");
-          },
+          run: () => Effect.fail(new DocumentReset("write")),
         }),
         {},
         ada
@@ -306,9 +229,10 @@ export async function runOperationCoreChecks(): Promise<void> {
     const tRaw = await safe(() =>
       runOperation(
         mkOp({
-          run: async () => {
-            throw new Error("unexpected");
-          },
+          run: () =>
+            Effect.promise(async () => {
+              throw new Error("unexpected");
+            }),
         }),
         {},
         ada

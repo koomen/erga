@@ -2,6 +2,7 @@
 // Pure helper module (no defineOracle), imported only by `dev/oracles/security/agent-auth-fixes-laws.ts`.
 // Exercises `server/operations/operation.ts`, `agents/tools.ts`, and (via `grants-revocation-checks.ts`) `grants.ts` + `admit.ts`.
 
+import * as Effect from "effect/Effect";
 import { checkDocumentTokenShares } from "./document-token-shares-checks.ts";
 import * as Schema from "effect/Schema";
 import {
@@ -18,8 +19,8 @@ import {
 } from "../../../agents/tools.ts";
 import { DOC_HEADERS } from "../../../contracts/http/document.ts";
 import { HOME_OWNER, HOME_SLUG } from "../../../document/model/names.ts";
-import { ConfigError, CredentialError, Directory, LOCKED, NotAllowed, NotFound, type Route } from "../../../server/directory/index.ts";
-import { AuthError, Grants } from "../../../server/identity/index.ts";
+import { Directory, LOCKED, type Route } from "../../../server/directory/index.ts";
+import { Grants } from "../../../server/identity/index.ts";
 import {
   actOf,
   type Caller,
@@ -105,7 +106,7 @@ async function checkOperationBoundaries(failures: string[]): Promise<void> {
       offChecks++;
       return "turned off";
     },
-    run: async () => "ok",
+    run: () => Effect.succeed("ok"),
   };
   const wideOp: Operation = {
     name: "wide_test",
@@ -114,7 +115,7 @@ async function checkOperationBoundaries(failures: string[]): Promise<void> {
     ui: "test",
     result: Schema.String,
     parameters: Schema.Struct({}),
-    run: async () => "wide-ok",
+    run: () => Effect.succeed("wide-ok"),
   };
   const plainOp: Operation = {
     name: "plain_test",
@@ -122,7 +123,7 @@ async function checkOperationBoundaries(failures: string[]): Promise<void> {
     ui: "test",
     result: Schema.String,
     parameters: Schema.Struct({}),
-    run: async () => "plain-ok",
+    run: () => Effect.succeed("plain-ok"),
   };
   const adaAdmin: Caller = { dir, who: { login: "ada", admin: true }, origin: "https://erga.example.com" };
   const adaNoAdmin: Caller = { dir, who: { login: "ada" } };
@@ -169,10 +170,11 @@ async function checkOperationBoundaries(failures: string[]): Promise<void> {
       {
         ...plainOp,
         off: async () => "feature disabled",
-        run: async () => {
-          ranOffOp = true;
-          return "bad";
-        },
+        run: () =>
+          Effect.promise(async () => {
+            ranOffOp = true;
+            return "bad";
+          }),
       },
       {},
       adaAdmin
@@ -180,26 +182,8 @@ async function checkOperationBoundaries(failures: string[]): Promise<void> {
   );
   const runOk = await runOperation(plainOp, {}, adaAdmin);
   const origOpErr = new OperationError({ message: "keep-me", status: 409 });
-  const eOpPass = await catchOpErr(() => runOperation({ ...plainOp, run: async () => Promise.reject(origOpErr) }, {}, adaAdmin));
-  const eNotFound = await catchOpErr(() =>
-    runOperation({ ...plainOp, run: async () => Promise.reject(new NotFound({ message: "nf" })) }, {}, adaAdmin)
-  );
-  const eNotAllowed = await catchOpErr(() =>
-    runOperation({ ...plainOp, run: async () => Promise.reject(new NotAllowed({ message: "na" })) }, {}, adaAdmin)
-  );
-  const eConfig = await catchOpErr(() =>
-    runOperation({ ...plainOp, run: async () => Promise.reject(new ConfigError({ message: "cfg" })) }, {}, adaAdmin)
-  );
-  const eCred = await catchOpErr(() =>
-    runOperation({ ...plainOp, run: async () => Promise.reject(new CredentialError({ message: "cred" })) }, {}, adaAdmin)
-  );
-  const eAuth = await catchOpErr(() =>
-    runOperation({ ...plainOp, run: async () => Promise.reject(new AuthError({ message: "auth" })) }, {}, adaAdmin)
-  );
-  const eBehind = await catchOpErr(() =>
-    runOperation({ ...plainOp, run: async () => Promise.reject(new DocumentBehind("r1")) }, {}, adaAdmin)
-  );
-  const eUnknown = await catchAny(() => runOperation({ ...plainOp, run: async () => Promise.reject(new TypeError("boom")) }, {}, adaAdmin));
+  const eOpPass = await catchOpErr(() => runOperation({ ...plainOp, run: () => Effect.fail(origOpErr) }, {}, adaAdmin));
+  const eUnknown = await catchAny(() => runOperation({ ...plainOp, run: () => Effect.die(new TypeError("boom")) }, {}, adaAdmin));
   check(
     failures,
     eAdminToken?.status === 403 &&
@@ -221,17 +205,6 @@ async function checkOperationBoundaries(failures: string[]): Promise<void> {
       eOpPass === origOpErr &&
       eOpPass?.status === 409 &&
       eOpPass.message === "keep-me" &&
-      eNotFound?.status === 404 &&
-      eNotFound.message === "nf" &&
-      eNotAllowed?.status === 403 &&
-      eNotAllowed.message === "na" &&
-      eConfig?.status === 400 &&
-      eConfig.message === "cfg" &&
-      eCred?.status === 400 &&
-      eCred.message === "cred" &&
-      eAuth?.status === 400 &&
-      eAuth.message === "auth" &&
-      eBehind?.status === 503 &&
       eUnknown instanceof TypeError &&
       !(eUnknown instanceof OperationError),
     "operation.ts runOperation() denial and error-mapping checks failed"
@@ -660,39 +633,39 @@ async function checkAgentsToolsBoundaries(failures: string[]): Promise<void> {
     name: "strict_t",
     description: "strict",
     parameters: Schema.Struct({ reqArg: Schema.String, optArg: Schema.optionalKey(Schema.Number) }),
-    run: async (args) => args,
+    run: (args) => Effect.succeed(args),
   };
   const docNoPathTool: Tool = {
     name: "doc_no_path_t",
     description: "takes document without path",
     parameters: Schema.Struct({ document: Schema.String }),
-    run: async (args) => args,
+    run: (args) => Effect.succeed(args),
   };
   const looseTool: Tool = {
     name: "loose_t",
     description: "loose",
     loose: true,
     parameters: Schema.Struct({ reqArg: Schema.String }),
-    run: async (args) => args,
+    run: (args) => Effect.succeed(args),
   };
   const adminStrictTool: Tool = {
     name: "admin_strict_t",
     description: "admin strict",
     admin: true,
     parameters: Schema.Struct({ reqArg: Schema.String }),
-    run: async () => "secret",
+    run: () => Effect.succeed("secret"),
   };
   const nobodyTouchTool: Tool = {
     name: "touch_caller_t",
     description: "reads caller",
     parameters: Schema.Struct({}),
-    run: async (_args, c) => String(c.who.login),
+    run: (_args, c) => Effect.succeed(String(c.who.login)),
   };
   const nobodyFreeTool: Tool = {
     name: "free_t",
     description: "no caller",
     parameters: Schema.Struct({}),
-    run: async () => "free-ok",
+    run: () => Effect.succeed("free-ok"),
   };
 
   const eMissing = await catchOpErr(() => runTool(strictTool, {}, adaAdmin, true));
@@ -748,23 +721,25 @@ async function checkAgentsToolsBoundaries(failures: string[]): Promise<void> {
     description: "asks",
     parameters: Schema.Struct({ target: Schema.String }),
     asks: (a) => (a.target ? `Confirm ${a.target}` : null),
-    run: async (a, c) => `${c.who.login}:${a.target}`,
+    run: (a, c) => Effect.succeed(`${c.who.login}:${a.target}`),
   };
   const failStrTool: Tool = {
     name: "fail_str_t",
     description: "throws non-error",
     parameters: Schema.Struct({}),
-    run: async () => {
-      throw "raw-boom";
-    },
+    run: () =>
+      Effect.promise(async () => {
+        throw "raw-boom";
+      }),
   };
   const failErrTool: Tool = {
     name: "fail_err_t",
     description: "throws Error",
     parameters: Schema.Struct({}),
-    run: async () => {
-      throw new Error("plain-boom");
-    },
+    run: () =>
+      Effect.promise(async () => {
+        throw new Error("plain-boom");
+      }),
   };
   const wrapped = agentTools(
     [askTool, failStrTool, failErrTool, readKindClosed, docsKindClosed],

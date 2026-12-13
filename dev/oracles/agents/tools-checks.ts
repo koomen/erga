@@ -1,6 +1,7 @@
 // Deep security, schema, access-control & dispatch checks for agents/tools.ts,
 // imported by dev/oracles/agents/tools-laws.ts.
 
+import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import {
   agentTools,
@@ -326,7 +327,7 @@ export async function checkAgentsToolsBoundaries(): Promise<void> {
     name: "strict_multi",
     description: "strict multi-field check",
     parameters: Schema.Struct({ firstField: Schema.Number, secondField: Schema.Boolean }),
-    run: async () => "ok",
+    run: () => Effect.succeed("ok"),
   };
   const multiErr = await expectError(
     () => runTool(multiFieldTool, { firstField: "not-num", secondField: "not-bool" }, null, true),
@@ -346,7 +347,7 @@ export async function checkAgentsToolsBoundaries(): Promise<void> {
     description: "admin only",
     admin: true,
     parameters: Schema.Struct({}),
-    run: async () => "ok",
+    run: () => Effect.succeed("ok"),
   };
   const adminNullErr = await expectError(() => runTool(adminOnlyTool, {}, null), "null caller on admin tool");
   check(
@@ -358,7 +359,7 @@ export async function checkAgentsToolsBoundaries(): Promise<void> {
     name: "needs_caller",
     description: "reads caller.dir",
     parameters: Schema.Struct({}),
-    run: async (_args, c) => String(c.dir),
+    run: (_args, c) => Effect.succeed(String(c.dir)),
   };
   const nobodyErr = await expectError(() => runTool(needsCallerTool, {}, null), "null caller reading NOBODY");
   check(
@@ -373,17 +374,19 @@ export async function checkAgentsToolsBoundaries(): Promise<void> {
     description: "has label and asks",
     parameters: Schema.Struct({ x: Schema.String }),
     asks: (a) => `Really run ${String(a.x)}?`,
-    run: async () => {
-      throw new Error("boom-error-msg");
-    },
+    run: () =>
+      Effect.promise(async () => {
+        throw new Error("boom-error-msg");
+      }),
   };
   const plainTool: Tool = {
     name: "plain_tool",
     description: "no label, no asks, throws raw string",
     parameters: Schema.Struct({}),
-    run: async () => {
-      throw "raw-string-boom";
-    },
+    run: () =>
+      Effect.promise(async () => {
+        throw "raw-string-boom";
+      }),
   };
   const [wrappedLabeled, wrappedPlain] = agentTools([labeledTool, plainTool], null);
   check(
