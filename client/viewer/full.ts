@@ -5,8 +5,9 @@
 // stays where it was, with the focus back where it was. It says so to the editor (client/shell/main.ts) with an
 // "erga-full" event: { on }.
 //
-// And the arrows pressed here, outside the viewer's text, go to the page ("erga-arrow"): a presentation steps by them,
-// whichever has the focus.
+// And the keys of a presentation pressed here, outside the viewer's text, go to the page ("erga-step-key"): it steps by
+// the arrows, Space (back with Shift), Page Up and Down, Home and End, and O shows all of it, whichever has the focus.
+// (Not Escape: it closes the viewer's own menus.)
 //
 // A page with a button of its own for it (a deck's Present) asks for it the same way: "erga-full" { on: true }, at a
 // person's press in the page, which lets the browser allow it. Where the browser has no full screen (an iPhone), or
@@ -22,14 +23,19 @@ import { decodeFromPage } from "../../contracts/page/messages";
 type Doc = Document & { webkitFullscreenElement?: Element | null; webkitFullscreenEnabled?: boolean; webkitExitFullscreen?: () => void };
 type Root = HTMLElement & { webkitRequestFullscreen?: () => void };
 
+const KEYS = ["ArrowLeft", "ArrowRight", "PageUp", "PageDown", "Home", "End", " ", "o"] as const;
+
 export function mountFull(): void {
   const d = document as Doc,
     root = document.documentElement as Root;
   document.addEventListener("keydown", (e) => {
-    const t = e.target as HTMLElement | null;
-    if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || (e.key != "ArrowLeft" && e.key != "ArrowRight")) return;
+    const t = e.target as HTMLElement | null,
+      key = KEYS.find((k) => k == e.key);
+    if (!key || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || (e.shiftKey && key != " ")) return;
     if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName || ""))) return;
-    ergaFrames.send({ type: "erga-arrow", key: e.key });
+    // (A button or a link with the focus keeps the key that presses it.)
+    if (key == " " && t?.closest("button, a[href], summary, [role=button]")) return;
+    ergaFrames.send({ type: "erga-step-key", key, shift: e.shiftKey });
   });
   const can = !!(d.fullscreenEnabled || d.webkitFullscreenEnabled);
   if (can) root.classList.add("erga-can-full");

@@ -3,8 +3,9 @@
 // (Erga's stage: /erga/stage.js) moves over the canvas: each stop is a step (window.ergaSteps: erga/steps draws back,
 // forward, the overview and the list of the stops), and the camera glides to the next stop in one smooth move. The
 // overview shows all the stops with their path and numbers (the bar's button, the key O, or a pinch far out). The
-// address says where the camera is: "#3" on stop 3, "#3@all" in the overview, "#3@1280,640,0.5" once a hand moved it
-// (and "#3@all@1280,640,0.5" once a hand moved it in the overview).
+// address says where the camera is, by the stop's id: "#s3" on that stop, "#s3@all" in the overview, "#s3@1280,640,0.5"
+// once a hand moved it (and "#s3@all@1280,640,0.5" once a hand moved it in the overview). A stop with no id of its own
+// is named by its number ("#3"): an address written so opens too.
 //
 // In the editor the text is the editor's, as on any page. The stops are the talk's: a drag on a stop's frame moves
 // it, a drag on a corner sizes it (hands.js), and the strip under the top bars adds and deletes stops and changes
@@ -30,11 +31,13 @@ erga?.register({ text: true });
 let own = false;
 const editing = () => (erga ? !!erga.editing : own);
 
-// The stop the talk is at (and its element); whether a hand has the camera; whether the overview shows.
+// The stop the talk is at (and its element); whether a hand has the camera; whether the overview shows; and whether
+// the camera is still on the stop, which a hand moved under it (then a step goes on from the stop).
 let at = 0,
   cur = null,
   free = false,
-  over = false;
+  over = false,
+  onIt = false;
 // An edit of this hand's that the page has not shown yet: its kind, the stop to be at after it, and when it was made
 // (an edit that changed nothing is forgotten: it says nothing of a later change).
 let mine = null,
@@ -168,6 +171,7 @@ st.onMove(() => {
     bound = null;
     canvas.style.willChange = "";
     free = true;
+    onIt = false;
     noteSoon();
   }
   tools?.hands.seat();
@@ -386,6 +390,11 @@ function box(el) {
   };
 }
 const middle = (b) => ({ x: b.x + b.w / 2, y: b.y + b.h / 2 });
+/** A stop's name, for an edit (api.js) and for the address: its id, or its number from 1 where it has no id of its own. */
+function nameOf(el) {
+  const all = stops();
+  return el.id && all.filter((s) => s.id == el.id).length == 1 ? el.id : all.indexOf(el) + 1;
+}
 const title = (el, i) => el?.querySelector("h1, h2, h3")?.textContent?.trim() || el?.textContent?.trim().slice(0, 60) || `Stop ${i + 1}`;
 
 /** The camera on stop i, and the camera that shows every stop. */
@@ -434,7 +443,7 @@ function mark(i) {
   const all = stops();
   at = clamp(i | 0, 0, Math.max(0, all.length - 1));
   cur = all[at] ?? null;
-  known = { sign: cur ? signOf(cur) : "", count: all.length };
+  known = { sign: cur ? signOf(cur) : "", id: cur?.id ?? "", count: all.length };
   all.forEach((s, k) => {
     s.classList.toggle("current", k == at);
     // (Each stop's number, for the page's style: content: attr(data-n).)
@@ -444,18 +453,18 @@ function mark(i) {
 }
 /** What tells a stop from the others: its place and its words. */
 const signOf = (el) => `${el.getAttribute("style")}\n${el.textContent}`;
-/** The current stop's sign, and how many stops there were, when it was marked. */
-let known = { sign: "", count: 0 };
+/** The current stop's sign and its id, and how many stops there were, when it was marked. */
+let known = { sign: "", id: "", count: 0 };
 /**
  * The current stop after a change to the canvas. The editor, or the viewer, may write a stop anew or write another
  * stop's content into its element (an undo, an agent's or another person's edit before it): then the stop with the
- * same place and words is the current one. With none, the current stop was changed (it stays), or deleted (the stop
- * before it is the current one, as after the strip's delete).
+ * same id, or the same place and words, is the current one. With none, the current stop was changed (it stays), or
+ * deleted (the stop before it is the current one, as after the strip's delete).
  */
 function follow(all) {
   if (!cur) return at;
   if (cur.isConnected && signOf(cur) == known.sign) return all.indexOf(cur);
-  const same = all.findIndex((s) => signOf(s) == known.sign);
+  const same = all.findIndex((s) => (known.id ? s.id == known.id : signOf(s) == known.sign));
   if (same >= 0) return same;
   if (all.length < known.count) return Math.max(0, at - 1);
   return cur.isConnected ? all.indexOf(cur) : at;
@@ -466,12 +475,15 @@ function paint() {
   stageEl.classList.toggle("editing", editing());
   tools?.paint();
 }
-/** In the editor: a caret in another stop's text goes to the end of this stop's first text. Typing is where the camera is. */
-function caretTo(el) {
+/**
+ * In the editor: a caret in another stop's text goes to the end of this stop's first text. Typing is where the camera
+ * is. `first`: also a caret in this stop's later text (a new stop with no words: Erga's caret is in its last text).
+ */
+function caretTo(el, first = false) {
   const sel = document.getSelection(),
     n = sel?.focusNode,
     text = el?.querySelector(TEXT);
-  if (!text || !n || !canvas.contains(n) || el.contains(n)) return;
+  if (!text || !n || !canvas.contains(n) || (first ? text.contains(n) : el.contains(n))) return;
   if (own) text.focus({ preventScroll: true });
   sel.selectAllChildren(text);
   sel.collapseToEnd();
@@ -480,7 +492,7 @@ function caretTo(el) {
 function show(i, animate = true) {
   mark(i);
   over = false;
-  free = false;
+  free = onIt = false;
   if (editing()) caretTo(cur);
   paint();
   note();
@@ -496,19 +508,21 @@ function overview(on = !over) {
   const to = onAll();
   if (!to) return;
   over = true;
-  free = false;
+  free = onIt = false;
   paint();
   note();
   void cam.fly(to);
 }
+/** Whether the camera is away from the current stop: in the overview, or where a hand left it. */
+const away = () => over || (free && !onIt);
 /**
  * A step forward or back. From the overview, or from where a hand left the camera, back goes to the current stop, and
  * so does forward at the last stop. (The bar's buttons and the arrow keys do the same: erga/steps, with away().)
  */
 function step(d) {
-  const away = over || free,
-    to = d < 0 ? (away ? at : at - 1) : Math.min(at + 1, stops().length - 1);
-  if (to >= 0 && (to != at || away)) void show(to);
+  const off = away(),
+    to = d < 0 ? (off ? at : at - 1) : Math.min(at + 1, stops().length - 1);
+  if (to >= 0 && (to != at || off)) void show(to);
 }
 /** Whether a stop's middle is in the window, where the camera is or where its flight takes it. */
 function inSight(el) {
@@ -518,6 +532,7 @@ function inSight(el) {
 /** In the editor: stop i is the selected one. The camera stays, unless the stop is out of sight. */
 function select(i) {
   if (i < 0 || (i == at && cur?.isConnected)) return;
+  onIt = false;
   mark(i);
   caretTo(cur);
   paint();
@@ -538,7 +553,7 @@ function note() {
     cam.place(to);
     view += `@${to.x},${to.y},${to.s}${to.r ? "," + to.r : ""}`;
   }
-  const hash = `#${at + 1}${view}`;
+  const hash = `#${cur ? nameOf(cur) : at + 1}${view}`;
   if (location.hash == hash) return;
   try {
     history.replaceState(history.state, "", hash);
@@ -553,13 +568,17 @@ function noteSoon() {
 }
 /** Opens at the view the address names: its stop, the overview, or where a hand left the camera (in the overview or not). */
 function fromAddress(animate) {
-  const m = /^#(\d+)(@all)?(?:@(-?[\d.]+),(-?[\d.]+),([\d.]+)(?:,(-?[\d.]+))?)?$/.exec(location.hash);
+  const m = /^#([^@]+)(@all)?(?:@(-?[\d.]+),(-?[\d.]+),([\d.]+)(?:,(-?[\d.]+))?)?$/.exec(location.hash),
+    /** The stop that the address names: by its id, else by its number. */
+    named = /^#([^@]+)/.exec(location.hash)?.[1] ?? "1",
+    byId = stops().findIndex((s) => s.id == named),
+    i = byId >= 0 ? byId : /^\d+$/.test(named) ? named - 1 : 0;
   const c = m?.[5] ? { x: +m[3], y: +m[4], s: clamp(+m[5], 0.02, 20), r: +m[6] || 0 } : null,
     hand = !!c && Number.isFinite(c.x + c.y + c.s + c.r),
     all = !!m?.[2] && stops().length > 0;
   // (An address whose view does not read still names its stop.)
-  if (!hand && !all) return void show((/^#(\d+)/.exec(location.hash)?.[1] ?? 1) - 1, animate);
-  mark(m[1] - 1);
+  if (!hand && !all) return void show(i, animate);
+  mark(i);
   over = all;
   free = hand;
   paint();
@@ -606,12 +625,49 @@ function drawPath(boxes = stops().map((el) => tools?.hands.where(el) ?? box(el))
     d = pathD(boxes);
   if (p.getAttribute("d") != d) p.setAttribute("d", d);
 }
+/** What shows with no words in it. */
+const MEDIA = "img, svg, video, canvas, iframe";
+/**
+ * A stop with more text than it holds: its type steps down a size, then one more (data-fit: the page's style has the
+ * sizes), and where the text still runs off the stop, the stop says so (data-over: in the editor a mark on it offers
+ * to split it: edit.js). The text alone counts, not an image that a hand placed.
+ */
+const spills = (el) => {
+  // (The text keeps a little air at the stop's edges.)
+  const h = el.clientHeight,
+    air = h * 0.04;
+  // (An empty line has nothing to show: it spills nothing.)
+  const ink = (c) => c.textContent.trim() || c.matches(MEDIA) || c.querySelector(MEDIA);
+  return [...el.children].some(
+    (c) => ink(c) && getComputedStyle(c).position != "absolute" && (c.offsetTop + c.offsetHeight > h - air || c.offsetTop < air)
+  );
+};
+/** Each stop's width and content when its text was last fitted. */
+let fitted = new WeakMap();
+function fitText() {
+  for (const el of stops()) {
+    const sign = `${el.offsetWidth}\n${el.innerHTML}`;
+    if (fitted.get(el) == sign) continue;
+    fitted.set(el, sign);
+    el.removeAttribute("data-fit");
+    for (let fit = 1; fit <= 2 && spills(el); fit++) el.setAttribute("data-fit", fit);
+    el.toggleAttribute("data-over", spills(el));
+  }
+}
+// (The page's typefaces come after its first picture: the text has other sizes then.)
+document.fonts?.ready.then(() => {
+  fitted = new WeakMap();
+  fitText();
+  paint();
+});
+
 /**
  * Reads the stops again, after any change to the canvas (a hand's edit, another person's, an agent's): the current
  * stop, the path, the tools. The camera follows a change that is not this hand's, unless a hand has the camera.
  */
 function refresh() {
   if (tools?.hands.busy()) return;
+  fitText();
   const all = stops(),
     boxes = all.map(box),
     now = boxes.map((b) => [b.x, b.y, b.w, b.h, b.r].join()).join("|"),
@@ -626,9 +682,12 @@ function refresh() {
   const was = cur,
     i = hint ?? follow(all);
   // A new stop: the camera goes to it. A stop that this hand placed: the camera stays where the hand has it.
-  if (kind == "add") return void show(i);
+  if (kind == "add") {
+    void show(i);
+    return void caretTo(cur, true);
+  }
   if (kind == "place") {
-    free = true;
+    free = onIt = true;
     jump(here());
   }
   mark(i < 0 ? at : i);
@@ -747,7 +806,7 @@ window.ergaSteps = {
     if (on != null && !!on != over) overview(!!on);
     return over;
   },
-  away: () => free || over,
+  away,
   shape: () => 16 / 9,
   // (The strip in the editor: the list opens under it.)
   top: () => (editing() && tools?.height() ? tools.height() + 4 : 0),
@@ -760,7 +819,7 @@ window.ergaSteps = {
 window.ergaDrop = ({ x, y, files }) => {
   const file = files[0];
   if (file?.kind != "image") return null;
-  const stop = document.elementFromPoint(x, y)?.closest(".stop") ?? null,
+  const stop = document.elementFromPoint(x, y)?.closest(".canvas > .stop") ?? null,
     n = stop ? stops().indexOf(stop) + 1 : 0,
     s = here().s,
     at = cam.world(x, y),
@@ -787,7 +846,7 @@ window.ergaDrop = ({ x, y, files }) => {
     into: stop,
     label: `in the stop “${title(stop, n - 1)}”`,
     edit: "add_image",
-    input: { stop: n, x: pct((d.x + b.w / 2 - w / 2) / b.w), y: pct((d.y + b.h / 2 - h / 2) / b.h), width: 25 },
+    input: { stop: nameOf(stop), x: pct((d.x + b.w / 2 - w / 2) / b.w), y: pct((d.y + b.h / 2 - h / 2) / b.h), width: 25 },
   };
 };
 
@@ -819,6 +878,7 @@ const talk = {
   stops,
   box,
   title,
+  name: nameOf,
   show,
   select,
   edit,
@@ -890,16 +950,15 @@ document.addEventListener("selectionchange", () => {
     i = stops().indexOf((n?.nodeType == 1 ? n : n?.parentElement)?.closest?.(".stop"));
   if (i >= 0) select(i);
 });
-// ⌘⇧Enter (Ctrl+Shift+Enter elsewhere), in the editor: a new stop after this one, its title selected to type over.
 const mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+// ⌘⇧Enter (Ctrl+Shift+Enter elsewhere), in the editor: a new stop after this one, with the caret in its empty title.
 addEventListener(
   "keydown",
   (e) => {
     if (e.defaultPrevented || e.key != "Enter" || !e.shiftKey || e.altKey || !(mac ? e.metaKey : e.ctrlKey) || !editing() || !tools) return;
     e.preventDefault();
     e.stopPropagation();
-    const n = stops().length;
-    edit("add", "add_stop", { after: n ? at + 1 : 0 }, n ? at + 1 : 0);
+    edit("add", "add_stop", { after: cur ? nameOf(cur) : 0 }, cur ? at + 1 : 0);
   },
   true
 );

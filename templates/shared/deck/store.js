@@ -12,7 +12,7 @@
 // Trap: a selector in an operation names an element of the deck as it was before the edit. pageStore finds every
 // element first, then changes the page.
 
-import { applyOps, loadApi, makeQueue } from "../local.js";
+import { applyOps, editorHistory, loadApi, makeQueue } from "../local.js";
 
 const slidesOf = () => [...document.querySelectorAll("body > section")];
 
@@ -52,13 +52,6 @@ function ergaStore() {
     if (what == "edit") (changed = true), (takenBack = 0);
     else if (changed) takenBack = Math.max(0, takenBack + (what == "undo" ? 1 : -1));
   };
-  /** The browser's history input on the page's text: Erga's editor undoes or redoes its last step. */
-  const history = (type) => {
-    const sel = document.getSelection();
-    // (The editor takes it when the caret is in the page's text, or nowhere else: an empty caret at the body's start.)
-    if (!sel?.focusNode || !document.body.contains(sel.focusNode)) sel?.collapse(document.body, 0);
-    document.body.dispatchEvent(new InputEvent("beforeinput", { inputType: type, bubbles: true, cancelable: true }));
-  };
   return {
     erga: true,
     /** One of the deck's edits. One at a time: each is made on the source as the one before left it. */
@@ -70,8 +63,8 @@ function ergaStore() {
         return r && typeof r == "object" ? r : { ok: false, error: "The edit didn't answer." };
       });
     },
-    undo: () => (history("historyUndo"), seen("undo")),
-    redo: () => (history("historyRedo"), seen("redo")),
+    undo: () => (editorHistory("historyUndo"), seen("undo")),
+    redo: () => (editorHistory("historyRedo"), seen("redo")),
     // (Erga tells a page nothing of its undo: these follow what happened on this page since it loaded.)
     canUndo: () => changed,
     canRedo: () => takenBack > 0,

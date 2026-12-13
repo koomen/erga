@@ -1,13 +1,15 @@
 // The Canvas Slides template: a talk of four stops on one canvas. The camera flies from stop to stop and shows them
-// all in the overview; in the editor the strip adds a stop and changes the order, a drag moves a stop, and an agent's
-// edit turns one, which the camera turns to meet. Each change is in the page's source, and undo takes it back. The
-// same files run as a talk on a plain server, with no viewer.
+// all in the overview; in the editor the strip adds a stop and changes the order, a drag moves a stop, an agent's
+// edit turns one by its id, which the camera turns to meet, and a stop with more text than it holds is split. Each
+// change is in the page's source, and undo takes it back. The same files run as a talk on a plain server, with no
+// viewer.
 import { expect, journey, servers, test, type Page } from "../helpers/fixtures";
 import { pointerOnPage } from "../helpers/press";
 import { idOf, runTool } from "../helpers/tools";
 import {
   atStep,
   bar,
+  clickAway,
   clickOn,
   editorReady,
   ergaScripts,
@@ -34,7 +36,8 @@ type Talk = {
   strip: number;
   w: number;
   h: number;
-  selected: string;
+  /** Where the caret is: its stop's id and its block's tag ("s2 h2"), "" in no stop. */
+  caret: string;
 };
 
 journey("the Canvas Slides template: a talk of four stops", () => {
@@ -48,7 +51,7 @@ journey("the Canvas Slides template: a talk of four stops", () => {
         return { over: st.classList.contains("overview"), hash: location.hash, current: all.findIndex((e) => e.classList.contains("current")),
           boxes: all.map((e) => { const r = e.getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; }),
           chips: [...(t?.querySelectorAll(".chip") ?? [])].map((c) => c.querySelector("span").textContent + (c.getAttribute("aria-current") ? "*" : "")),
-          strip: t?.querySelector(".strip")?.getBoundingClientRect().bottom ?? 0, w: innerWidth, h: innerHeight, selected: String(getSelection()) }; })()`
+          strip: t?.querySelector(".strip")?.getBoundingClientRect().bottom ?? 0, w: innerWidth, h: innerHeight, caret: ((n) => n ? n.closest(".stop").id + " " + n.localName : "")(document.hasFocus() && ((a) => a && (a.nodeType == 1 ? a : a.parentElement))(getSelection().anchorNode)?.closest(".stop > *")) }; })()`
     );
   /** The camera rests on stop i: the stop is the current one, whole in the window under the strip, in the middle, large and level. */
   async function rests(i: number) {
@@ -69,14 +72,20 @@ journey("the Canvas Slides template: a talk of four stops", () => {
   const stops = async () =>
     [
       ...(await (await fetch(`${s.root}/d/${id}/doc/index.html`)).text()).matchAll(
-        /<section class="stop" style="([^"]*)">\s*<h[12]>([^<]*)</g
+        /<section class="stop"[^>]*? style="([^"]*)">\s*<h[12]>([^<]*)</g
       ),
     ].map((m) => ({ title: m[2], style: m[1] }));
   const titles = async () => (await stops()).map((x) => x.title);
-  /** Presses one of the strip's controls. */
-  const press = (act: string) => inPage(page, `(${TOOLS}.querySelector('[data-act="${act}"]').click(), true)`);
+  /** Presses one of the strip's controls with the mouse: the page has the keys after it. */
+  const press = async (act: string) => {
+    const r = await inPage<{ x: number; y: number }>(
+      page,
+      `(() => { const r = ${TOOLS}.querySelector('[data-act="${act}"]').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`
+    );
+    await clickAway(page, r.x, r.y);
+  };
 
-  test("/new?template=canvas-slides makes a talk; in the editor the strip names its stops; forward flies the camera to stop 2; the overview shows all four, and back leaves it for the same stop", async ({
+  test("/new?template=canvas-slides makes a talk; in the editor the strip names its stops; forward flies the camera to stop 2; End and O pressed in the viewer go to the last stop and show all four, and back leaves that for the same stop", async ({
     tab,
   }) => {
     page = tab.page;
@@ -96,43 +105,59 @@ journey("the Canvas Slides template: a talk of four stops", () => {
     await expect.poll(() => rests(1)).toBe(true);
     // (From here with reduced motion, where a short fade stands for each flight.)
     await page.emulateMedia({ reducedMotion: "reduce" });
-    await clickOn(page, ".over");
+    // The talk's keys pressed in the viewer go to the page: Shift+Space is back (with the focus on nothing of the
+    // viewer's: a button would take the Space); End, with the focus on a button. (The address names a stop by its id.)
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await page.keyboard.press("Shift+Space");
+    await atStep(page, 0, 4);
+    await page.getByRole("button", { name: "Full screen" }).focus();
+    await rawKey(page, "End");
+    await atStep(page, 3, 4);
+    await page.keyboard.press("o");
     await expect
       .poll(async () => {
         const t = await talk();
-        return !!t?.over && t.hash == "#2@all" && t.boxes.every(([x, y, w, h]) => x >= 0 && y >= t.strip && x + w <= t.w && y + h <= t.h);
+        return !!t?.over && t.hash == "#s4@all" && t.boxes.every(([x, y, w, h]) => x >= 0 && y >= t.strip && x + w <= t.w && y + h <= t.h);
       })
       .toBe(true);
-    expect(
-      await inPage<string>(page, `document.querySelector("erga-steps").shadowRoot.querySelector(".over").getAttribute("aria-pressed")`)
-    ).toBe("true");
+    await expect
+      .poll(() =>
+        inPage<string>(page, `document.querySelector("erga-steps").shadowRoot.querySelector(".over").getAttribute("aria-pressed")`)
+      )
+      .toBe("true");
     // Away from its stop, back goes to the stop, not to the one before it.
     await clickOn(page, ".back");
-    await expect.poll(() => rests(1)).toBe(true);
-    await atStep(page, 1, 4);
+    await expect.poll(() => rests(3)).toBe(true);
+    await atStep(page, 3, 4);
   });
 
-  test("the strip adds a stop after this one, its title selected to type over; Move later changes the order in the source, and undo takes that back", async () => {
+  test("the strip adds a stop after this one, on no other stop, its empty title ready to type in; Move earlier changes the order in the source and the address keeps the stop's id; undo takes that back", async () => {
     await press("add");
-    await expect.poll(titles).toEqual(["Your big idea", "First point", "New stop", "A closer look", "Where it leads"]);
-    await atStep(page, 2, 5);
-    await expect.poll(() => rests(2)).toBe(true);
-    await expect.poll(async () => (await talk())?.selected).toBe("New stop");
+    await expect.poll(titles).toEqual(["Your big idea", "First point", "A closer look", "Where it leads", ""]);
+    await atStep(page, 4, 5);
+    await expect.poll(() => rests(4)).toBe(true);
+    const t = (await talk())!,
+      [x, y, w, h] = t.boxes[4];
+    expect(t.boxes.slice(0, 4).every(([a, b, c, d]) => a + c <= x || x + w <= a || b + d <= y || y + h <= b)).toBe(true);
+    await expect.poll(async () => (await talk())?.caret).toBe("s5 h2");
     await page.keyboard.type("Fresh");
-    await expect.poll(titles).toEqual(["Your big idea", "First point", "Fresh", "A closer look", "Where it leads"]);
-    await expect.poll(async () => (await talk())?.chips[2]).toBe("Fresh*");
-    await press("later");
+    await expect.poll(titles).toEqual(["Your big idea", "First point", "A closer look", "Where it leads", "Fresh"]);
+    await expect.poll(async () => (await talk())?.chips[4]).toBe("Fresh*");
+    await press("earlier");
     await expect.poll(titles).toEqual(["Your big idea", "First point", "A closer look", "Fresh", "Where it leads"]);
     await atStep(page, 3, 5);
+    expect((await talk())!.hash).toBe("#s5");
     await page.keyboard.press("ControlOrMeta+z");
-    await expect.poll(titles).toEqual(["Your big idea", "First point", "Fresh", "A closer look", "Where it leads"]);
-    await atStep(page, 2, 5);
+    await expect.poll(titles).toEqual(["Your big idea", "First point", "A closer look", "Where it leads", "Fresh"]);
+    await atStep(page, 4, 5);
   });
 
-  test("a drag on a stop's frame moves the stop in the source; an agent turns it with place_stop, and the camera turns to meet it", async () => {
-    await expect.poll(() => rests(2)).toBe(true);
-    const [x, y, w] = (await talk())!.boxes[2],
-      was = (await stops())[2].style,
+  test("a drag on a stop's frame moves the stop in the source, and undo takes it back with no caret in the page; back then goes to the stop before; an agent turns the stop with place_stop, and the camera turns to meet it; a stop with more text than it holds shows Split, which makes a new stop of the rest, and Too long where no line can go", async () => {
+    await expect.poll(() => rests(4)).toBe(true);
+    // (Out of the title's text: the page has no caret.)
+    await page.keyboard.press("Escape");
+    const [x, y, w] = (await talk())!.boxes[4],
+      was = (await stops())[4].style,
       f = await frameAt(page),
       // (In the stop, off its text and off its corner.)
       from = { x: f.x + x + w - 40, y: f.y + y + 24 },
@@ -142,29 +167,71 @@ journey("the Canvas Slides template: a talk of four stops", () => {
     await page.mouse.move(from.x + 60, from.y + 40, { steps: 4 });
     await page.mouse.up();
     const k = 960 / w;
-    await expect
-      .poll(async () => {
-        const now = at((await stops())[2].style);
-        return Math.abs(now[0] - at(was)[0] - 60 * k) <= 1 && Math.abs(now[1] - at(was)[1] - 40 * k) <= 1;
-      })
-      .toBe(true);
+    const moved = async () => {
+      const now = at((await stops())[4].style);
+      return Math.abs(now[0] - at(was)[0] - 60 * k) <= 1 && Math.abs(now[1] - at(was)[1] - 40 * k) <= 1;
+    };
+    await expect.poll(moved).toBe(true);
     // The stop is where the hand left it on the screen, and the camera with it.
-    await expect.poll(async () => (await talk())!.boxes[2].slice(0, 2).map(Math.round)).toEqual([Math.round(x + 60), Math.round(y + 40)]);
+    await expect.poll(async () => (await talk())!.boxes[4].slice(0, 2).map(Math.round)).toEqual([Math.round(x + 60), Math.round(y + 40)]);
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect.poll(async () => (await stops())[4].style).toBe(was);
+    await page.keyboard.press("ControlOrMeta+Shift+z");
+    await expect.poll(moved).toBe(true);
+    // The camera is still on the stop that the hand moved: back goes to the stop before it.
+    await clickOn(page, ".back");
+    await atStep(page, 3, 5);
     expect(
-      (await runTool(s.root, "call_edit", { document: id, path: "index.html", edit: "place_stop", input: { stop: 3, rotate: 10 } })).ok
+      (await runTool(s.root, "call_edit", { document: id, path: "index.html", edit: "place_stop", input: { stop: "s5", rotate: 10 } })).ok
     ).toBe(true);
-    await expect.poll(async () => (await stops())[2].style).toMatch(/; rotate: 10deg$/);
-    await inPage(page, "(window.ergaSteps.go(2), true)");
-    await expect.poll(() => rests(2)).toBe(true);
-    expect((await bar(page)).at).toBe("3 / 5");
-    // Canvas Slides PDF: locked 16:9 (960 × 540 pt), one page per stop (5 stops).
+    await expect.poll(async () => (await stops())[4].style).toMatch(/; rotate: 10deg$/);
+    await inPage(page, "(window.ergaSteps.go(4), true)");
+    await expect.poll(() => rests(4)).toBe(true);
+    expect((await bar(page)).at).toBe("5 / 5");
+    // An agent writes twelve lines into stop 4: its text is smaller, and still more than it holds. Split makes a stop
+    // after it of the lines with no room, under the same heading.
+    const lines = Array.from({ length: 12 }, (_, i) => `<p>Line ${i + 1}.</p>`).join("");
+    expect(
+      (
+        await runTool(s.root, "edit", {
+          document: id,
+          path: "index.html",
+          edits: [{ oldText: "<p>End on what happens next.</p>", newText: lines }],
+        })
+      ).ok
+    ).toBe(true);
+    /** The marks on the stops that hold too much: each one's word, "off" where it does nothing; and stop 4's text size. */
+    const marks = () =>
+      inPage<string>(
+        page,
+        `[...${TOOLS}.querySelectorAll(".over")].map((b) => b.textContent + (b.disabled ? " off" : "")).join() + " fit " + document.querySelector("#s4").dataset.fit`
+      );
+    await expect.poll(marks).toBe("Split fit 2");
+    await inPage(page, `(${TOOLS}.querySelector(".over").click(), true)`);
+    await expect.poll(titles).toEqual(["Your big idea", "First point", "A closer look", "Where it leads", "Where it leads", "Fresh"]);
+    await atStep(page, 4, 6);
+    await expect.poll(marks).toBe(" fit 2");
+    const src = await (await fetch(`${s.root}/d/${id}/doc/index.html`)).text();
+    expect(Array.from({ length: 12 }, (_, i) => src.split(`<p>Line ${i + 1}.</p>`).length - 1)).toEqual(Array(12).fill(1));
+    // One line too long for its stop has nothing to split: the mark only says so.
+    expect(
+      (
+        await runTool(s.root, "edit", {
+          document: id,
+          path: "index.html",
+          edits: [{ oldText: "One line that says why it matters.", newText: "word ".repeat(400) }],
+        })
+      ).ok
+    ).toBe(true);
+    await expect.poll(marks).toBe("Too long off fit 2");
+    // Canvas Slides PDF: locked 16:9 (960 × 540 pt), one page per stop (6 stops).
     const pdf = await exportPdfCheck(s, id);
-    expect([pdf.status, pdf.contentType, pdf.header, pdf.eof, pdf.pages]).toEqual([200, "application/pdf", "%PDF-", true, 5]);
+    expect([pdf.status, pdf.contentType, pdf.header, pdf.eof, pdf.pages]).toEqual([200, "application/pdf", "%PDF-", true, 6]);
     expect(pdf.box!.map(Math.round)).toEqual([960, 540]);
   });
 });
 
-test("served as it is, with no viewer: the bar shows the stops; → goes to the next one; O shows them all, and the bar's overview button leaves that", async ({
+test("served as it is, with no viewer: the bar shows the stops; → goes to the next one; O shows them all, and the bar's overview button leaves that; an address with a stop's id goes to the stop", async ({
   tab,
 }) => {
   const page = tab.page,
@@ -178,11 +245,14 @@ test("served as it is, with no viewer: the bar shows the stops; → goes to the 
       over: !!document.querySelector(".stage")?.classList.contains("overview"),
       hash: location.hash,
     }));
-  await expect.poll(talk).toEqual({ at: "1 / 4", current: 0, over: false, hash: "#1" });
+  await expect.poll(talk).toEqual({ at: "1 / 4", current: 0, over: false, hash: "#s1" });
   await rawKey(page, "ArrowRight");
-  await expect.poll(talk).toEqual({ at: "2 / 4", current: 1, over: false, hash: "#2" });
+  await expect.poll(talk).toEqual({ at: "2 / 4", current: 1, over: false, hash: "#s2" });
   await page.keyboard.press("o");
-  await expect.poll(talk).toEqual({ at: "2 / 4", current: 1, over: true, hash: "#2@all" });
+  await expect.poll(talk).toEqual({ at: "2 / 4", current: 1, over: true, hash: "#s2@all" });
   await page.evaluate(() => document.querySelector("erga-steps")!.shadowRoot!.querySelector<HTMLElement>(".over")!.click());
-  await expect.poll(talk).toEqual({ at: "2 / 4", current: 1, over: false, hash: "#2" });
+  await expect.poll(talk).toEqual({ at: "2 / 4", current: 1, over: false, hash: "#s2" });
+  // An address that names a stop by its id goes to it.
+  await page.evaluate(() => void (location.hash = "#s4"));
+  await expect.poll(talk).toEqual({ at: "4 / 4", current: 3, over: false, hash: "#s4" });
 });

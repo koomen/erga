@@ -5,6 +5,17 @@
 /** Escapes text for HTML text and double-quoted attribute values. */
 export const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 
+/**
+ * Undo or redo in Erga's editor, from a page's own control or key ("historyUndo", "historyRedo"): the browser's history
+ * input on the page's text, which the editor takes as its own. (Erga gives a page no undo to call.)
+ */
+export function editorHistory(type) {
+  const sel = document.getSelection();
+  // (The editor takes it when the caret is in the page's text, or nowhere else: an empty caret at the body's start.)
+  if (!sel?.focusNode || !document.body.contains(sel.focusNode)) sel?.collapse(document.body, 0);
+  document.body.dispatchEvent(new InputEvent("beforeinput", { inputType: type, bubbles: true, cancelable: true }));
+}
+
 /** A short mark of a text: a draft in localStorage belongs to the page source it was made from. */
 export function hashText(text) {
   let h = 5381;

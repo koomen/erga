@@ -5,9 +5,10 @@
 // the talk's edits (api.js) are made on the page in this browser.
 
 import { button, icons, sep } from "../controls.js";
-import { applyOps, downloadHtml, esc, loadApi } from "../local.js";
+import { applyOps, downloadHtml, editorHistory, esc, loadApi } from "../local.js";
 import { snapMove } from "../place.js";
-import { hands, inside } from "./hands.js";
+import { turn } from "../stage.js";
+import { hands } from "./hands.js";
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
@@ -45,6 +46,11 @@ const STYLE = `
 .layer.dragging { pointer-events: auto; }
 .erga-handle { left: 0; top: 0; padding: 0; }
 .erga-handle:is(:focus-visible, .held) { outline: 2px solid var(--erga-caret); outline-offset: 3px; }
+/* A stop whose text runs off it has a mark on its lower edge: a press splits the stop. */
+.over { position: absolute; left: 0; top: 0; pointer-events: auto; padding: 0 9px 0 7px; gap: 6px; font: 500 12px/1 var(--erga-ui); color: var(--erga-ink); white-space: nowrap; }
+.over i { width: 7px; height: 7px; border-radius: 50%; background: var(--erga-danger); }
+.over span { padding: 0; }
+.over:disabled { opacity: 1; cursor: default; }
 /* A narrow window: the chips have a row of their own, and the controls are under it. */
 @media (max-width: 640px) {
   .strip { flex-wrap: wrap; justify-content: center; row-gap: 2px; }
@@ -65,6 +71,13 @@ const STYLE = `
 /** The editor's tools: the strip, the corners, and (on a plain server) the page's own edits. `talk`: what talk.js gives them. */
 export async function makeTools(talk) {
   const { stageEl, canvas, cam, erga, TEXT, stops, box, title, show, select, edit } = talk;
+  /** The stops in a stop: its zoom-ins (data-in names the stop), and theirs. They go with it. */
+  const within = (el) => {
+    const out = [el];
+    for (let n = 0; n < out.length; n++)
+      if (out[n].id) for (const s of stops()) if (s.dataset.in == out[n].id && !out.includes(s)) out.push(s);
+    return out.slice(1);
+  };
   const api = erga ? null : await loadApi();
   const host = document.createElement("talk-tools"),
     root = host.attachShadow({ mode: "open" });
@@ -92,12 +105,11 @@ export async function makeTools(talk) {
     held: !!erga,
     // (The caret goes with the held stop: an undo then leaves it there, and the talk on that stop.)
     hold: talk.caretTo,
-    moving: talk.drawPath,
-    // A stop carries the smaller stops inside it.
-    carry: (el) => stops().filter((s) => s != el && inside(box(el), box(s))),
+    moving: () => (talk.drawPath(), seatMarks()),
+    carry: within,
     commit(el, to) {
       const i = stops().indexOf(el);
-      if (i >= 0) edit("place", "place_stop", { stop: i + 1, x: to.x, y: to.y, width: to.w, carry: true }, i);
+      if (i >= 0) edit("place", "place_stop", { stop: talk.name(el), x: to.x, y: to.y, width: to.w }, i);
     },
     tap: (el) => select(stops().indexOf(el)),
     start: (el) => select(stops().indexOf(el)),
@@ -105,12 +117,61 @@ export async function makeTools(talk) {
     // stop, or under a turned camera; and not with Alt (or ⌘) down.
     snap(el, from, dx, dy, e) {
       if (from.r || cam.cam.r || e.altKey || e.metaKey) return null;
-      const others = stops()
-        .filter((s) => s != el)
-        .map(box)
-        .filter((b) => !b.r && !inside(from, b));
+      const mine = within(el),
+        others = stops()
+          .filter((s) => s != el && !mine.includes(s))
+          .map(box)
+          .filter((b) => !b.r);
       return snapMove(others, from, dx, dy, 6 / cam.cam.s);
     },
+  });
+
+  // A stop whose text still runs off it at its smallest size (talk.js: data-over) has a mark on its lower edge. A press
+  // splits the stop: the blocks that have no room go to a new stop after it (api.js, split_stop). The stop keeps its
+  // heading and a block under it: where no other block could go, there is nothing to split, and the mark only says so.
+  const marks = layer.appendChild(document.createElement("div"));
+  let marked = "";
+  /** The first block of a stop that goes to a new stop: its number among the stop's children (from 1); 0 for none. */
+  function splitAt(el) {
+    const all = [...el.children].filter((c) => !c.localName.startsWith("erga-")),
+      text = (c) => c.localName != "img",
+      off = all.findIndex(
+        (c) => text(c) && getComputedStyle(c).position != "absolute" && c.offsetTop + c.offsetHeight > el.clientHeight * 0.96
+      ),
+      lead = all.findIndex(text),
+      from = Math.max(off, lead + (/^h[1-6]$/.test(all[lead]?.localName) ? 2 : 1));
+    return off >= 0 && from < all.length && all.slice(from).some(text) ? from + 1 : 0;
+  }
+  function paintMarks() {
+    const html = !talk.editing()
+      ? ""
+      : stops()
+          .map((el, i) => {
+            if (!el.hasAttribute("data-over")) return "";
+            const from = splitAt(el);
+            return from
+              ? `<button type="button" class="erga-btn erga-glass over" data-stop="${i}" data-from="${from}" title="This stop has more text than it holds. Split it: what has no room goes to a new stop after it."><i></i><span>Split</span></button>`
+              : `<button type="button" class="erga-btn erga-glass over" data-stop="${i}" disabled title="This stop has more text than it holds."><i></i><span>Too long</span></button>`;
+          })
+          .join("");
+    if (html != marked) marks.innerHTML = marked = html;
+    seatMarks();
+  }
+  /** Each mark, in the middle of its stop's lower edge, where the stop shows now. */
+  function seatMarks() {
+    for (const b of marks.children) {
+      const el = stops()[+b.dataset.stop];
+      if (!el) continue;
+      const at = grip.where(el) ?? box(el),
+        d = turn(0, at.h / 2, at.r),
+        p = cam.screen(at.x + at.w / 2 + d.x, at.y + at.h / 2 + d.y);
+      b.style.transform = `translate(${p.x}px, ${p.y}px) translate(-50%, -50%)`;
+    }
+  }
+  marks.addEventListener("click", (e) => {
+    const b = e.target.closest(".over[data-from]"),
+      el = b && stops()[+b.dataset.stop];
+    if (el) edit("add", "split_stop", { stop: talk.name(el), from: +b.dataset.from }, +b.dataset.stop + 1);
   });
 
   // The strip: a chip for each stop in the talk's order (a press goes to it, a drag moves it in the order); beside
@@ -123,6 +184,7 @@ export async function makeTools(talk) {
       n = all.length,
       at = talk.at;
     strip.hidden = !on;
+    paintMarks();
     // (The stop's number tells it: the editor may write its element anew after an edit.)
     grip.select(on ? talk.cur : null, on ? at : null);
     if (!on || drag) return;
@@ -138,7 +200,7 @@ export async function makeTools(talk) {
         ? sep +
           mini("earlier", "Move this stop earlier", icons.back, at == 0) +
           mini("later", "Move this stop later", icons.next, at == n - 1) +
-          mini("delete", "Delete this stop", icons.trash, n < 2) +
+          mini("delete", "Delete this stop", icons.trash, !left().length) +
           sep
         : "") +
       button({ icon: icons.plus, label: "Stop", name: "Add a stop after this one", act: "add", cls: "add" }).html +
@@ -167,13 +229,24 @@ export async function makeTools(talk) {
   }
   row.addEventListener("scroll", fade, { passive: true });
   addEventListener("resize", fade);
+  /** The stops that stay when the current one is deleted: all but it and its zoom-ins. */
+  const left = () => {
+    const gone = talk.cur ? [talk.cur, ...within(talk.cur)] : [];
+    return stops().filter((s) => !gone.includes(s));
+  };
   function act(name) {
     const n = talk.at + 1,
-      count = stops().length;
-    if (name == "add") edit("add", "add_stop", { after: count ? n : 0 }, count ? n : 0);
-    else if (name == "delete" && count > 1) edit("delete", "delete_stop", { stop: n }, Math.max(0, n - 2));
-    else if (name == "earlier" && n > 1) edit("order", "move_stop", { stop: n, to: n - 1 }, n - 2);
-    else if (name == "later" && n < count) edit("order", "move_stop", { stop: n, to: n + 1 }, n);
+      all = stops(),
+      count = all.length,
+      me = talk.cur && talk.name(talk.cur);
+    if (name == "add") edit("add", "add_stop", { after: count ? me : 0 }, count ? n : 0);
+    else if (name == "delete" && left().length) {
+      // (The talk is then at the stop before, of those that stay.)
+      const stay = left(),
+        before = all.slice(0, n - 1).findLast((s) => stay.includes(s));
+      edit("delete", "delete_stop", { stop: me }, Math.max(0, stay.indexOf(before)));
+    } else if (name == "earlier" && n > 1) edit("order", "move_stop", { stop: me, to: n - 1 }, n - 2);
+    else if (name == "later" && n < count) edit("order", "move_stop", { stop: me, to: n + 1 }, n);
     else if (name == "undo") undo();
     else if (name == "redo") redo();
     else if (name == "save") save();
@@ -237,7 +310,8 @@ export async function makeTools(talk) {
     setTimeout(() => (dragged = false));
     shown = "";
     paintTools();
-    if (e.type == "pointerup" && d.to != null && d.to != d.from) edit("order", "move_stop", { stop: d.from + 1, to: d.to + 1 }, d.to);
+    if (e.type == "pointerup" && d.to != null && d.to != d.from)
+      edit("order", "move_stop", { stop: talk.name(stops()[d.from]), to: d.to + 1 }, d.to);
   };
   row.addEventListener("pointerup", drop);
   row.addEventListener("pointercancel", drop);
@@ -278,7 +352,7 @@ export async function makeTools(talk) {
     cv.removeAttribute("style");
     cv.querySelector(":scope > svg.path")?.replaceChildren();
     for (const el of cv.querySelectorAll(".current")) el.classList.remove("current");
-    for (const el of cv.querySelectorAll("[data-n]")) el.removeAttribute("data-n");
+    for (const name of ["data-n", "data-fit", "data-over"]) for (const el of cv.querySelectorAll(`[${name}]`)) el.removeAttribute(name);
     for (const el of cv.querySelectorAll("[contenteditable]")) {
       el.removeAttribute("contenteditable");
       // (The browser leaves a line break in a text that was emptied.)
@@ -414,6 +488,16 @@ export async function makeTools(talk) {
       if (k == "y" || e.shiftKey) redo();
       else undo();
     });
+  } else {
+    // ⌘Z and ⌘⇧Z (Ctrl elsewhere) with the keys outside the page's text (after Esc, or on a control of the strip):
+    // Erga's editor undoes or redoes its last step, as it does from the text.
+    addEventListener("keydown", (e) => {
+      const t = e.composedPath()[0];
+      if (!talk.editing() || e.defaultPrevented || e.altKey || !(e.metaKey || e.ctrlKey) || e.key.toLowerCase() != "z") return;
+      if (t instanceof Element && (t.isContentEditable || t.closest("input, textarea, select"))) return;
+      e.preventDefault();
+      editorHistory(e.shiftKey ? "historyRedo" : "historyUndo");
+    });
   }
   /**
    * The control of the tools that has the keys now (a corner, a button of the strip): what gives them back to it,
@@ -438,5 +522,12 @@ export async function makeTools(talk) {
       on = (b) => !b.disabled;
     (all.slice(0, i).reverse().find(on) ?? all.slice(i + 1).find(on))?.focus({ preventScroll: true });
   }
-  return { hands: grip, paint: paintTools, apply, arm, focus, height: () => (strip.hidden ? 0 : strip.offsetHeight) };
+  return {
+    hands: { ...grip, seat: () => (grip.seat(), seatMarks()) },
+    paint: paintTools,
+    apply,
+    arm,
+    focus,
+    height: () => (strip.hidden ? 0 : strip.offsetHeight),
+  };
 }
