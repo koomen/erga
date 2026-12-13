@@ -11,6 +11,7 @@
 //
 // Survivors: all 52 faults that gaps.ts plants in worker/d1.ts are caught.
 
+import * as Effect from "effect/Effect";
 import { withTestTime } from "../../../tests/helpers/test-time";
 import { Arbitrary, Schema, type Clock } from "effect";
 import { SANDBOX_MAIN } from "../../../document/api/page-api.ts";
@@ -590,7 +591,7 @@ async function runD1(c: D1Case): Promise<D1Obs> {
   // (A front's session, 24 hours here, is how long a sign-in lasts: it wins over SERVER_CONFIG's 7 days.)
   const signInDays = await dir.config.get("sign_in_days");
   const pubDefault = await dir.config.get("public_sharing");
-  const credList = await dir.credentials.list(root);
+  const credList = await Effect.runPromise(dir.credentials.list(root));
   const hasFallback = credList.find((x) => x.env === "ANTHROPIC_API_KEY")?.fallback ?? false;
   // A key the deploy does not have stands in for nothing.
   const othersFallback = credList.filter((x) => x.env !== "ANTHROPIC_API_KEY").map((x) => x.fallback);
@@ -608,7 +609,7 @@ async function runD1(c: D1Case): Promise<D1Obs> {
     bootstrapOk;
 
   // A new API key is checked before it is kept: with its provider, or in local development with the dev server's stand-in.
-  await dir.credentials.set(root, "openai", "sk-oracle-key-1");
+  await Effect.runPromise(dir.credentials.set(root, "openai", "sk-oracle-key-1"));
 
   // A username with no account here: refused on a deployed server; local development lets everyone sign in.
   const strangerShare = await dir.share(root, "doc-d1-1", "stranger", "viewer").then(

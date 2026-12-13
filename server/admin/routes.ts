@@ -152,7 +152,7 @@ export const ROUTES: readonly RouteRow<Run>[] = [
     method: "POST",
     path: "/admin/credentials",
     // name (anthropic), and value. The answer says what the page shows: never the key.
-    run: async (a, f) => plainJson({ credential: await a.platform.directory.credentials.set(a.who, f.name, f.value) }),
+    run: async (a, f) => plainJson({ credential: await Effect.runPromise(a.platform.directory.credentials.set(a.who, f.name, f.value)) }),
     action: "Set or replace an API key (Agents and models)",
     domain: "admin",
     exempt: SECRET,

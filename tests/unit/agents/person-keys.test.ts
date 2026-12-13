@@ -3,6 +3,7 @@
 // its last four characters), never in the changelog, never another person's, and set only from their own page; their
 // agent alone runs on it (agents/models.ts).
 
+import * as Effect from "effect/Effect";
 import { afterAll, expect, test } from "bun:test";
 import * as Redacted from "effect/Redacted";
 import { Directory, keyCheck } from "../../../server/directory/index.ts";
@@ -38,7 +39,7 @@ const op = (name: string) => OPERATIONS.find((o) => o.name == name)!;
 
 test("a person's key is stored encrypted, bound to them: never answered, never another's, never in the changelog", async () => {
   const { db, dir } = fresh();
-  const set = await dir.personKeys.set(bob, "openai", `  ${OPENAI}\n`);
+  const set = await Effect.runPromise(dir.personKeys.set(bob, "openai", `  ${OPENAI}\n`));
   expect(set).toMatchObject({ name: "openai", set: true, last4: "Ow42", unreadable: false });
   // Bob's list: the last four characters only. Ada's: nothing of Bob's.
   expect(JSON.stringify(await dir.personKeys.list(bob))).not.toContain("qqqqqqqq");
@@ -59,21 +60,21 @@ test("a person's key is stored encrypted, bound to them: never answered, never a
   // Another server's secret opens none.
   expect(await fresh().dir.personKeys.opened("bob")).toEqual({});
   // Removed: gone.
-  expect(await dir.personKeys.clear(bob, "openai")).toMatchObject({ set: false, last4: null });
+  expect(await Effect.runPromise(dir.personKeys.clear(bob, "openai"))).toMatchObject({ set: false, last4: null });
   expect(await dir.personKeys.opened("bob")).toEqual({});
 });
 
 // (A key that its provider refuses: tests/unit/server/api-keys.test.ts.)
 test("no key, or a provider there isn't, is refused, saying why; a server with no SECRETS_KEY can't store one", async () => {
   const { dir } = fresh();
-  await expect(dir.personKeys.set(bob, "openai", " ")).rejects.toThrow(/Paste the OpenAI API key/);
-  await expect(dir.personKeys.set(bob, "mistral", OPENAI)).rejects.toThrow(/no key "mistral"/);
-  await expect(fresh(null).dir.personKeys.set(bob, "openai", OPENAI)).rejects.toThrow(/no SECRETS_KEY/);
+  await expect(Effect.runPromise(dir.personKeys.set(bob, "openai", " "))).rejects.toThrow(/Paste the OpenAI API key/);
+  await expect(Effect.runPromise(dir.personKeys.set(bob, "mistral", OPENAI))).rejects.toThrow(/no key "mistral"/);
+  await expect(Effect.runPromise(fresh(null).dir.personKeys.set(bob, "openai", OPENAI))).rejects.toThrow(/no SECRETS_KEY/);
 });
 
 test("the agent's settings: only that person's own keys, and the admin's choices", async () => {
   const { dir } = fresh();
-  await dir.personKeys.set(bob, "openrouter", OPENROUTER);
+  await Effect.runPromise(dir.personKeys.set(bob, "openrouter", OPENROUTER));
   const env = { ANTHROPIC_API_KEY: "sk-ant-api03-" + "s".repeat(80) };
   const bobs = (await agentSettingsFrom(env, dir, "bob")) as AgentConfig;
   const adas = (await agentSettingsFrom(env, dir, "ada")) as AgentConfig;
@@ -126,7 +127,7 @@ test("the agent's settings: the database reads start together, so their stalls d
 
 test("the operations: the person's own list and remove; an agent never sees a key", async () => {
   const { dir } = fresh();
-  await dir.personKeys.set(bob, "openai", OPENAI);
+  await Effect.runPromise(dir.personKeys.set(bob, "openai", OPENAI));
   const platform = { grants: { list: async () => ({ grants: [], total: 0 }) } };
   const caller = { dir, who: { login: "bob", via: "agent" }, name: "Bob", origin: "http://x", platform } as never;
   const listed = JSON.stringify(((await runOperation(op("whoami"), {}, caller)) as { apiKeys: unknown }).apiKeys);

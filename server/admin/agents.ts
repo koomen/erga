@@ -8,6 +8,7 @@
 // the document_llm_models setting holds the ones ticked); and its use this month (./page-llm.ts). The setting rows
 // are ./settings.ts's, saved by client/admin/settings.ts. Last, Voice Mode: the pause before a voice turn is sent.
 
+import * as Effect from "effect/Effect";
 import type { CredentialEntry } from "../directory/index.ts";
 import { link } from "../pages/index.ts";
 import { esc } from "../../shared/html.ts";
@@ -95,7 +96,7 @@ function llmModelsRow(credentials: CredentialEntry[], on: readonly string[]): st
 export async function agentsPage(platform: Platform, session: Session) {
   const who = whoOf(session);
   const { config } = platform.directory;
-  const credentials = await platform.directory.credentials.list(who);
+  const credentials = await Effect.runPromise(platform.directory.credentials.list(who));
   const [embeddedMode, embeddedAgent, agentService, limit, llmApi, llmApiOn, use, mode, off, llmOn, voice] = await Promise.all([
     config.get("embedded_agent"),
     settingsSection(platform, session, PAGE_SETTINGS.embeddedAgent, "agents-embedded"),
@@ -170,7 +171,7 @@ export const agentsRows: LiveRows = async (platform, session, keys) => {
   const out: Record<string, LiveRow> = Object.fromEntries(keys.map((k) => [k, null]));
   Object.assign(out, await settingLiveRows(platform, session, keys, PAGE_SETTINGS.agents));
   const off = await platform.directory.config.get("agent_models_off");
-  (await platform.directory.credentials.list(whoOf(session))).forEach((c, place) => {
+  (await Effect.runPromise(platform.directory.credentials.list(whoOf(session)))).forEach((c, place) => {
     if (`apikey:${c.name}` in out) out[`apikey:${c.name}`] = { html: credentialRow(c, session, place, off), sort: place };
   });
   return out;
@@ -196,7 +197,7 @@ export const agentsLlmModelsRows: LiveRows = async (platform, session, keys) => 
   const out: Record<string, LiveRow> = Object.fromEntries(keys.map((k) => [k, null]));
   if (!keys.includes(LLM_MODELS)) return out;
   const [credentials, on] = await Promise.all([
-    platform.directory.credentials.list(whoOf(session)),
+    Effect.runPromise(platform.directory.credentials.list(whoOf(session))),
     platform.directory.config.get("document_llm_models"),
   ]);
   return { ...out, [LLM_MODELS]: { html: llmModelsRow(credentials, on), sort: 0 } };

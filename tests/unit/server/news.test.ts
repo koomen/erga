@@ -99,7 +99,7 @@ test("each change on the admin pages sends its row's key to the admins, with the
   expect(take()).toEqual(["setting:document_llm_models>admins", `change:${await log()}>admins`]);
   // A provider's key: its row, and the Document LLM API's models' row, which has a line of boxes for each provider
   // with a key.
-  await dir.credentials.set(admin, "google", "AIzaSyExampleExampleExampleExampleExamp");
+  await Effect.runPromise(dir.credentials.set(admin, "google", "AIzaSyExampleExampleExampleExampleExamp"));
   expect(take()).toEqual(["apikey:google>admins", "setting:document_llm_models>admins", `change:${await log()}>admins`]);
 });
 

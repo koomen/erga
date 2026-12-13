@@ -3,6 +3,7 @@
 // the settings at each turn: agents/models.ts). No real API call: a
 // fake fetch answers for Anthropic and records the key each request sent.
 
+import * as Effect from "effect/Effect";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import * as Redacted from "effect/Redacted";
 import { startAgent } from "../../../agents/person/agent.ts";
@@ -47,7 +48,7 @@ async function requests(n: number) {
 
 test("a stored key that doesn't open here (another server's SECRETS_KEY): the agent says so, and what to do", async () => {
   const { db, dir } = directory("one server's secrets key");
-  await dir.credentials.set(ada, "anthropic", KEY1);
+  await Effect.runPromise(dir.credentials.set(ada, "anthropic", KEY1));
   // Another server on a copy of the database: its SECRETS_KEY is its own.
   const other = new Directory(
     {
@@ -58,7 +59,10 @@ test("a stored key that doesn't open here (another server's SECRETS_KEY): the ag
     { admins: ["ada"], credentialSecret: "another server's secrets key" }
   );
   expect(await agentSettingsFrom({}, other)).toMatchObject({ missing: UNREADABLE_KEY });
-  expect((await other.credentials.list(ada)).find((c) => c.name == "anthropic")).toMatchObject({ set: true, unreadable: true });
+  expect((await Effect.runPromise(other.credentials.list(ada))).find((c) => c.name == "anthropic")).toMatchObject({
+    set: true,
+    unreadable: true,
+  });
   // A Worker secret still stands in for it.
   expect("missing" in (await agentSettingsFrom({ ANTHROPIC_API_KEY: KEY2 }, other))).toBe(false);
 });
