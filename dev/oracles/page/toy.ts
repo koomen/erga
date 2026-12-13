@@ -181,6 +181,7 @@ export const toyCommentsInitial = (shown = true): CommentState => ({
   draft: null,
   editing: null,
   sending: {},
+  after: null,
   errors: {},
   resolved: null,
   resolveSeq: 0,
@@ -210,8 +211,23 @@ export function toyCommentsAgentOf(s: CommentState, t: CommentThread): { reason?
   return a.reason == null ? {} : { reason: a.reason };
 }
 
-export function toyCommentsStep(s: CommentState, e: CommentEvent): { state: CommentState; effects: CommentEffect[] } {
+function toyPressed(s: CommentState, after: NonNullable<CommentState["after"]>, thread: string, comment: string | undefined) {
+  if (after.act === "open")
+    return toyCommentsStep(
+      s,
+      after.id !== null && after.edit !== null
+        ? { type: "edit", thread: after.id, comment: after.edit }
+        : { type: "activate", id: after.id }
+    );
+  if (after.act === "resolve") return toyCommentsStep(s, { type: "resolve", id: thread });
+  return comment === undefined ? { state: s, effects: [] } : toyCommentsStep(s, { type: "edit", thread, comment });
+}
+
+export function toyCommentsStep(was: CommentState, e: CommentEvent): { state: CommentState; effects: CommentEffect[] } {
   const out = (state: CommentState, effects: CommentEffect[] = []) => ({ state, effects });
+  // The newest press wins over one that waits.
+  const press = e.type === "compose" || e.type === "cancel" || e.type === "edit" || e.type === "activate" || e.type === "resolve";
+  const s = press && was.after !== null ? { ...was, after: null } : was;
   switch (e.type) {
     case "listed": {
       const threads = e.threads.filter((t) => t.id !== s.resolved?.thread.id);
@@ -219,7 +235,7 @@ export function toyCommentsStep(s: CommentState, e: CommentEvent): { state: Comm
       // A sent comment that its thread has now, and had not before, is no longer on its way.
       const arrived = (t: CommentThread, text: string) => {
         const before = new Set((s.threads.find((x) => x.id === t.id)?.comments ?? []).map((c) => c.id));
-        return t.comments.some((c) => !c.via && c.text === text && !before.has(c.id));
+        return t.comments.find((c) => !c.via && c.text === text && !before.has(c.id));
       };
       const known = new Set(s.threads.map((t) => t.id));
       const draftText = s.draft ? s.sending[""] : undefined;
@@ -244,26 +260,30 @@ export function toyCommentsStep(s: CommentState, e: CommentEvent): { state: Comm
         const { ending, ...rest } = entry;
         asked[id] = ending && rest.reason == null ? { ...rest, reason: ending } : rest;
       }
-      return out({ ...next, asked }, added ? [{ do: "focus" }] : []);
+      // What was pressed on a sent comment that is no longer on its way: on it, as its thread has it.
+      const after = s.after && !(s.after.card in sending) ? s.after : null;
+      const its = !after ? undefined : after.card === "" ? added : threads.find((t) => t.id === after.card);
+      if (!after || !its) return out({ ...next, asked });
+      return toyPressed({ ...next, asked, after: null }, after, its.id, arrived(its, s.sending[after.card]!)?.id);
     }
     case "show":
       return out({ ...s, shown: e.on, active: e.on ? s.active : null });
     case "compose":
+      if (s.draft && "" in s.sending) return out(s);
       return out({
         ...s,
         draft: { anchor: e.anchor },
-        sending: omitKey(s.sending, ""),
         errors: omitKey(s.errors, ""),
         active: null,
         editing: null,
       });
     case "cancel": {
-      if (s.editing) {
-        const k = toyEditKey(s.editing.comment);
-        if (k in s.sending) return out(s);
-        return out({ ...s, editing: null, errors: omitKey(s.errors, k) });
-      }
-      if (s.draft) return out({ ...s, draft: null, sending: omitKey(s.sending, ""), errors: omitKey(s.errors, "") }, [{ do: "focus" }]);
+      if (s.editing) return out({ ...s, editing: null, errors: omitKey(s.errors, toyEditKey(s.editing.comment)) });
+      // A new comment on its way keeps its card until it has come.
+      if (s.draft)
+        return "" in s.sending
+          ? out({ ...s, after: { card: "", act: "open", id: null, edit: null } })
+          : out({ ...s, draft: null, errors: omitKey(s.errors, "") }, [{ do: "focus" }]);
       if (s.active) return out({ ...s, active: null }, [{ do: "focus" }]);
       return out(s);
     }
@@ -272,16 +292,33 @@ export function toyCommentsStep(s: CommentState, e: CommentEvent): { state: Comm
       if (!text || e.card in s.sending) return out(s);
       if (e.card.startsWith("e:") && (!s.editing || toyEditKey(s.editing.comment) !== e.card)) return out(s);
       if (!e.card && !s.draft) return out(s);
-      return out({ ...s, sending: { ...s.sending, [e.card]: text }, errors: omitKey(s.errors, e.card) });
+      // An edit sent closes its box; a new comment sent gives the page the focus.
+      return out(
+        {
+          ...s,
+          editing: e.card.startsWith("e:") ? null : s.editing,
+          sending: { ...s.sending, [e.card]: text },
+          errors: omitKey(s.errors, e.card),
+        },
+        e.card === "" ? [{ do: "focus" }] : []
+      );
     }
     case "edit": {
+      // On a comment on its way (a card's, or an edit's): at its answer.
+      const waits = e.comment === "" ? e.thread : toyEditKey(e.comment);
       const exists = s.threads.find((t) => t.id === e.thread)?.comments.some((c) => c.id === e.comment);
-      if (!exists || (s.editing && toyEditKey(s.editing.comment) in s.sending)) return out(s);
+      if (e.comment === "") return out(waits in s.sending ? { ...s, after: { card: waits, act: "edit" } } : s);
+      if (!exists) return out(s);
+      // While a new comment is on its way: when it has come.
+      if (s.draft && "" in s.sending) return out({ ...s, after: { card: "", act: "open", id: e.thread, edit: e.comment } });
+      if (waits in s.sending) return out({ ...s, after: { card: waits, act: "edit" } });
       return out({ ...s, active: e.thread, draft: null, editing: { thread: e.thread, comment: e.comment } });
     }
     case "activate":
+      if (s.draft && "" in s.sending) return out({ ...s, after: { card: "", act: "open", id: e.id, edit: null } });
       return out({ ...s, active: e.id, draft: e.id ? null : s.draft, editing: s.editing?.thread === e.id ? s.editing : null });
     case "resolve": {
+      if (e.id === "") return out("" in s.sending ? { ...s, after: { card: "", act: "resolve" } } : s);
       const t = s.threads.find((x) => x.id === e.id);
       if (!t) return out(s);
       const n = s.resolveSeq + 1;
@@ -330,17 +367,21 @@ export function toyCommentsStep(s: CommentState, e: CommentEvent): { state: Comm
         s.threads.some((t) => t.id === tid && t.comments.some((c) => c.id === written.id));
       if (listed) return out({ ...s, asked });
       const threads = upsertThread(s.threads, e.thread);
-      if (e.action === "add")
-        return out({ ...s, threads, asked, draft: null, sending: omitKey(s.sending, ""), active: e.thread.id }, [{ do: "focus" }]);
-      if (e.action === "reply") return out({ ...s, threads, asked, sending: omitKey(s.sending, e.card ?? e.thread.id) });
-      if (e.action === "edit" && e.card)
-        return out({
-          ...s,
-          threads,
-          editing: s.editing && toyEditKey(s.editing.comment) === e.card ? null : s.editing,
-          sending: omitKey(s.sending, e.card),
-        });
-      return out({ ...s, threads });
+      let card: string | undefined;
+      let next: CommentState = { ...s, threads };
+      if (e.action === "add") {
+        card = "";
+        next = { ...next, asked, draft: null, active: e.thread.id };
+      } else if (e.action === "reply") {
+        card = e.card ?? e.thread.id;
+        next = { ...next, asked };
+      } else if (e.action === "edit") card = e.card;
+      if (card == null) return out(next);
+      const open = next.editing && toyEditKey(next.editing.comment) === card;
+      next = { ...next, editing: open ? null : next.editing, sending: omitKey(next.sending, card) };
+      if (s.after?.card !== card) return out(next);
+      // What was pressed on the comment while it was on its way.
+      return toyPressed({ ...next, after: null }, s.after, tid, e.action === "edit" ? card.slice(2) : written?.id);
     }
     case "ended": {
       const waiting = Object.entries(s.asked).filter(([, a]) => a.reason == null);
@@ -350,8 +391,23 @@ export function toyCommentsStep(s: CommentState, e: CommentEvent): { state: Comm
     }
     case "failed": {
       const explain: CommentEffect = { do: "explain", message: e.message };
-      if ((e.action === "add" || e.action === "reply" || e.action === "edit") && e.card != null)
-        return out({ ...s, sending: omitKey(s.sending, e.card), errors: { ...s.errors, [e.card]: e.message } });
+      if ((e.action === "add" || e.action === "reply" || e.action === "edit") && e.card != null) {
+        // A refused edit's box opens again, when the person writes nowhere else.
+        const comment = e.action === "edit" ? e.card.slice(2) : "";
+        const thread = s.threads.find((t) => comment && t.comments.some((c) => c.id === comment))?.id;
+        const busy = s.draft !== null || s.editing !== null || (s.active !== null && s.active !== thread);
+        const reopen = thread !== undefined && !busy;
+        return out(
+          {
+            ...s,
+            ...(reopen ? { active: thread, editing: { thread, comment } } : {}),
+            sending: omitKey(s.sending, e.card),
+            after: s.after?.card === e.card ? null : s.after,
+            errors: { ...s.errors, [e.card]: e.message },
+          },
+          e.action === "edit" && !reopen ? [explain] : []
+        );
+      }
       if (e.action === "resolve" && e.thread)
         return out(
           { ...s, threads: upsertThread(s.threads, e.thread), resolved: s.resolved?.thread.id === e.thread.id ? null : s.resolved },

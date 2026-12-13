@@ -34,14 +34,15 @@ function run(s: State, ...events: CommentEvent[]) {
   return { state: s, effects };
 }
 
-test("a new comment: the box sent it, and it shows at once, pending; its answer is the thread in use, with the reply's box", () => {
+test("a new comment: the box sent it, it shows at once and the page has the focus; its answer is the thread in use, with the reply's box", () => {
   const composed = run(initial(), { type: "compose", anchor: ANCHOR }).state;
   expect(boxOf(composed)).toEqual({ card: "", act: "add", anchor: ANCHOR });
   const sent = run(composed, { type: "sent", card: "", text: "  June is cheaper?  " }, { type: "sent", card: "", text: "x" });
-  expect(sent.effects).toEqual([]);
+  expect(sent.effects).toEqual([{ do: "focus" }]);
   expect(sent.state.sending).toEqual({ "": "June is cheaper?" });
+  // The answer changes nothing that shows, and takes no focus: the person may be in the reply's box by then.
   const { state, effects } = run(sent.state, { type: "answered", action: "add", thread: thread("t1", "June is cheaper?"), card: "" });
-  expect(effects).toEqual([{ do: "focus" }]);
+  expect(effects).toEqual([]);
   expect(state.sending).toEqual({});
   expect(state).toMatchObject({ draft: null, active: "t1", threads: [thread("t1", "June is cheaper?")] });
   expect(boxOf(state)).toEqual({ card: "t1", act: "reply", thread: "t1" });
@@ -194,16 +195,16 @@ test("hidden: no thread in use; shown again, the threads are there", () => {
   expect(initial(false).shown).toBe(false);
 });
 
-test("edit: ✎ opens its box in place of the reply's; the box sent it, pending; refused, the reason shows over its box", () => {
+test("edit: ✎ opens its box in place of the reply's; the box sent it, and it shows as edited at once; refused, its box opens again with the reason", () => {
   const s = run(initial(), { type: "listed", threads: [thread("t1", "a")] }, { type: "edit", thread: "t1", comment: "t1c0" }).state;
   expect(s).toMatchObject({ active: "t1", editing: { thread: "t1", comment: "t1c0" } });
   expect(boxOf(s)).toEqual({ card: "e:t1c0", act: "edit", comment: "t1c0" });
   expect(run(s, { type: "cancel" }).state.editing).toBeNull();
 
   const sent = run(s, { type: "sent", card: "e:t1c0", text: " b " });
-  expect(sent.state.sending).toEqual({ "e:t1c0": "b" });
-  // (Esc while it's on its way: nothing.)
-  expect(run(sent.state, { type: "cancel" }).state.editing).not.toBeNull();
+  // (Its thread has its box for a reply again.)
+  expect(sent.state).toMatchObject({ sending: { "e:t1c0": "b" }, editing: null });
+  expect(boxOf(sent.state)).toEqual({ card: "t1", act: "reply", thread: "t1" });
   const saved = run(sent.state, { type: "answered", action: "edit", thread: thread("t1", "b"), card: "e:t1c0" }).state;
   expect(saved).toMatchObject({ editing: null, sending: {} });
   expect(saved.threads[0].comments[0].text).toBe("b");

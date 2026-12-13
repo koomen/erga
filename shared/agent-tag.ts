@@ -14,6 +14,9 @@ const TAG = new RegExp(`${BEFORE}@agent${AFTER}`, "gi");
 export const TAG_LENGTH = "@agent".length,
   REQUEST_MAX = 10_000;
 
+/** The line under a new comment's or a reply's box. */
+export const TAG_HINT = "Tag @agent to send this comment to the agent";
+
 /** Where each tag is in `text`: its "@". */
 export const tagsIn = (text: string): number[] => [...text.matchAll(TAG)].map((m) => m.index);
 

@@ -641,7 +641,6 @@ const BOX_ASKS: readonly (Ask | null)[] = [
 
 const BoxEventSchema = Schema.Union([
   Schema.Struct({ type: Schema.Literal("asked"), askIdx: Schema.Literals([0, 1, 2, 3]), focus: Schema.Boolean }),
-  Schema.Struct({ type: Schema.Literal("loaded"), card: Schema.Literals(["e:c1", "e:c2"]), text: Schema.Literals(["old", "v1"]) }),
   Schema.Struct({ type: Schema.Literal("send"), text: Schema.Literals(["", " ", "old", "new note"]) }),
   Schema.Struct({ type: Schema.Literal("cancel") }),
   Schema.Struct({
@@ -667,7 +666,7 @@ type BoxHistory = typeof BoxHistorySchema.Type;
 
 function resolveBoxEvents(h: BoxHistory): readonly BoxEvent[] {
   return h.events.map((e) => {
-    if (e.type === "asked") return { type: "asked", ask: BOX_ASKS[e.askIdx]!, focus: e.focus };
+    if (e.type === "asked") return { type: "asked", ask: BOX_ASKS[e.askIdx]!, focus: e.focus, text: e.askIdx == 3 ? "old" : null };
     if (e.type === "answered") return { type: "answered", card: e.card, action: e.action, thread: { id: "t1" }, busy: e.busy };
     if (e.type === "failed") return { type: "failed", card: e.card, action: e.action, message: "No.", text: e.text };
     return e;
@@ -680,34 +679,53 @@ defineOracle({
   law: {
     id: "comment-box-lifecycle",
     statement:
-      "comment-box-state loads edit text before sending, cancels unchanged edits without network calls, prevents canceling in-flight edits, restores failed edit text via held, and defers agent turn-ended notices until in-flight sends complete.",
+      "comment-box-state opens an edit with its comment's text in the same step, cancels unchanged edits without network calls, prevents canceling in-flight edits, restores failed edit text via held, gives the page the focus as a new comment goes and makes its box the thread's at the answer or at the page's word for the thread's box before it, and defers agent turn-ended notices until in-flight sends complete.",
     authority: "client/common/comment-box-state.ts",
   },
   arbitrary: Arbitrary.schema(BoxHistorySchema),
   resolve: resolveBoxEvents,
-  states: ["add-sent", "edit-loaded", "edit-unchanged-cancel", "edit-held-restore", "ended-deferred"],
+  states: [
+    "add-sent",
+    "edit-opens-filled",
+    "add-box-is-reply",
+    "add-box-is-reply-before-its-answer",
+    "edit-unchanged-cancel",
+    "edit-held-restore",
+    "ended-deferred",
+  ],
   histories: {
     fixedSeeds: [0, 1],
     runs: 35,
     constructed: [
       {
         name: "add-deferred-end-and-edit-restore",
-        enters: ["add-sent", "edit-loaded", "edit-unchanged-cancel", "edit-held-restore", "ended-deferred"],
+        enters: [
+          "add-sent",
+          "edit-opens-filled",
+          "add-box-is-reply",
+          "add-box-is-reply-before-its-answer",
+          "edit-unchanged-cancel",
+          "edit-held-restore",
+          "ended-deferred",
+        ],
         build: (): BoxHistory => ({
           events: [
             { type: "asked", askIdx: 1, focus: true },
             { type: "send", text: "new note" },
             { type: "ended", why: "done" },
             { type: "answered", card: "", action: "add", busy: false },
+            { type: "asked", askIdx: 2, focus: false },
             { type: "asked", askIdx: 3, focus: true },
-            { type: "loaded", card: "e:c1", text: "old" },
             { type: "send", text: "old" },
             { type: "asked", askIdx: 3, focus: true },
-            { type: "loaded", card: "e:c1", text: "old" },
             { type: "send", text: "new note" },
             { type: "asked", askIdx: 0, focus: false },
             { type: "failed", card: "e:c1", action: "edit", text: "retry me" },
             { type: "asked", askIdx: 3, focus: true },
+            // A new comment whose thread the page has before the answer: its box is the thread's, as it is.
+            { type: "asked", askIdx: 1, focus: true },
+            { type: "send", text: "new note" },
+            { type: "asked", askIdx: 2, focus: false },
           ],
         }),
       },
@@ -723,24 +741,24 @@ defineOracle({
         } else if (!e.ask) {
           s = { ...s, ask: null, was: null };
           effects = [{ do: "page" }];
+        } else if (s.ask?.card === "" && s.busy.includes("") && e.ask.act === "reply") {
+          // The sent new comment's box becomes its thread's, as it is.
+          s = { ...s, ask: e.ask };
+          effects = e.focus ? [{ do: "focus" }] : [];
         } else if (s.held?.card === e.ask.card && !s.busy.includes(e.ask.card)) {
           const held = s.held;
           s = { ...s, ask: e.ask, was: held.was, held: null };
           effects = [{ do: "fill", text: held.text }, { do: e.focus ? "focus" : "page" }];
         } else {
-          const read: BoxEffect[] = e.ask.act === "edit" ? [{ do: "read", card: e.ask.card, comment: e.ask.comment }] : [];
-          s = { ...s, ask: e.ask, was: null };
-          effects = [{ do: "fill", text: "" }, ...read, { do: e.focus ? "focus" : "page" }];
-        }
-      } else if (e.type === "loaded") {
-        if (s.ask?.card === e.card && s.ask.act === "edit" && s.was === null) {
-          s = { ...s, was: e.text };
-          effects = [{ do: "fill", text: e.text }];
+          // An edit's box opens with its comment's text; another, empty.
+          const text = e.ask.act === "edit" ? (e.text ?? "") : null;
+          s = { ...s, ask: e.ask, was: text };
+          effects = [{ do: "fill", text: text ?? "" }, { do: e.focus ? "focus" : "page" }];
         }
       } else if (e.type === "send") {
         const text = e.text.trim();
         const ask = s.ask;
-        if (ask && text && !s.busy.includes(ask.card) && (ask.act !== "edit" || s.was !== null)) {
+        if (ask && text && !s.busy.includes(ask.card)) {
           if (ask.act === "edit" && text === s.was) {
             s = { ...s, ask: null, was: null };
             effects = [{ do: "tell", message: { type: "erga-comment-cancel", card: ask.card } }, { do: "page" }];
@@ -750,6 +768,8 @@ defineOracle({
               { do: "tell", message: { type: "erga-comment-sent", card: ask.card, text } },
               ...(ask.act === "edit" ? [] : [{ do: "fill", text: "" } as const]),
               { do: "call", ask, text },
+              // A new comment sent: the keys go back to the page.
+              ...(ask.act === "add" ? [{ do: "page" } as const] : []),
             ];
           }
         }
@@ -764,6 +784,8 @@ defineOracle({
         const turn: BoxEffect[] =
           s.ended !== null && !busy.length && !e.busy ? [{ do: "tell", message: { type: "erga-comment-turn", why: s.ended } }] : [];
         s = { ...s, busy, ended: busy.length ? s.ended : null, held: s.held?.card === e.card ? null : s.held };
+        // The new comment's box is its thread's box for a reply from its answer on.
+        if (e.action === "add" && s.ask?.card === "") s = { ...s, ask: { card: "t1", act: "reply", thread: "t1" } };
         effects = [{ do: "tell", message: { type: "erga-comment-answered", card: e.card, action: e.action, thread: e.thread } }, ...turn];
       } else if (e.type === "ended") {
         if (s.busy.length) s = { ...s, ended: e.why };
@@ -787,7 +809,11 @@ defineOracle({
           const r = boxStep(s, e);
           s = r.state;
           if (e.type === "send" && r.effects.some((x) => x.do === "call" && x.ask.act === "add")) observe("reach", "add-sent");
-          if (e.type === "loaded" && prev.was === null && s.was !== null) observe("reach", "edit-loaded");
+          if (e.type === "asked" && s.was !== null && !prev.held && r.effects.some((x) => x.do === "fill" && x.text === s.was))
+            observe("reach", "edit-opens-filled");
+          if (e.type === "asked" && prev.ask?.act === "reply" && !r.effects.length && !e.focus) observe("reach", "add-box-is-reply");
+          if (e.type === "asked" && prev.ask?.card === "" && s.ask?.act === "reply" && !r.effects.some((x) => x.do === "fill"))
+            observe("reach", "add-box-is-reply-before-its-answer");
           if (
             e.type === "send" &&
             prev.ask?.act === "edit" &&

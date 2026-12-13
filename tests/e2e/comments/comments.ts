@@ -70,6 +70,87 @@ export const theBox = (ed: Editor) =>
       lines: { box: Math.round(b.height - under), line: Math.round(lh), boxMid: Math.round(b.top + (b.height - under) / 2 - line), goMid: Math.round(g.top + g.height / 2 - line) } };
   })()`);
 
+/** One frame's picture of a thread's card, as the page painted it. */
+export interface CardFrame {
+  /** The frame's time (ms, the same clock in the page and in the window around it). */
+  at: number;
+  /** Its text, as `cards` gives it. */
+  text: string;
+  /** Its buttons: "edit resolve". */
+  acts: string;
+  /** What its place for the box shows under the window's box: the box's label, or an edit's text; null with no box. */
+  box: string | null;
+  top: number;
+  height: number;
+}
+
+/**
+ * Every frame that the page paints of the first thread's card, and every frame that
+ * the window around it paints of its box, from now until `stop`: each read after the frame's scripts and its layout,
+ * just before its paint (where a ResizeObserver's call comes: an element that changes its width in each frame calls
+ * it). A frame like the one before it is left out. The first one is the picture as this starts, the last one the
+ * picture as it stops. `up`: when the page first heard, since the start, that the window's box is over an edit's place.
+ */
+export async function frames(ed: Editor) {
+  const watch = (root: string, read: string) => `(() => {
+    const seen = [], tick = document.createElement("i");
+    tick.style.cssText = "position:fixed;left:-9px;top:0;height:1px;width:1px;visibility:hidden";
+    let last = "", at = 0, n = 0, on = true, first;
+    const look = () => {
+      const now = JSON.stringify(${read});
+      if (now != last) seen.push({ at, ...JSON.parse((last = now)) });
+      first();
+    };
+    const ro = new ResizeObserver(look);
+    const frame = (t) => {
+      if (!on) return;
+      at = performance.timeOrigin + t;
+      tick.style.width = (++n % 2) + 1 + "px";
+      requestAnimationFrame(frame);
+    };
+    (${root}).append(tick);
+    ro.observe(tick);
+    requestAnimationFrame(frame);
+    window.__frames = () => { look(); on = false; ro.disconnect(); tick.remove(); return seen; };
+    // (Back once it has its first frame: the picture before what comes next.)
+    return new Promise((r) => (first = r));
+  })()`;
+  await ed.comments(`(() => {
+    window.__up = 0;
+    if (window.__heard) return;
+    window.__heard = true;
+    addEventListener("message", (e) => {
+      if (!window.__up && e.data?.type == "erga-comment-height" && String(e.data.card).startsWith("e:")) window.__up = performance.timeOrigin + performance.now();
+    });
+  })()`);
+  await ed.comments(
+    watch(
+      "C",
+      `(() => {
+        const c = C.querySelector(".card.th"), t = c?.querySelector(".slot .text"), r = c?.getBoundingClientRect();
+        return c ? { text: c.innerText.replace(/\\s+/g, " ").trim(), acts: [...c.querySelectorAll("[data-act]")].map((b) => b.dataset.act).join(" "),
+          box: t ? JSON.parse(getComputedStyle(t, "::before").content) : null, top: Math.round(r.top), height: Math.round(r.height) } : { text: null };
+      })()`
+    )
+  );
+  await ed.eval(
+    watch(
+      "document.body",
+      `(() => {
+        const R = document.querySelector("erga-comment-box")?.shadowRoot, box = R?.getElementById("box"), area = box?.querySelector("textarea");
+        return area && !box.hidden ? { label: area.placeholder, value: area.value } : { label: null };
+      })()`
+    )
+  );
+  return {
+    async stop() {
+      const card = (await ed.comments<(CardFrame & { text: string | null })[]>("window.__frames()"))!;
+      const box = await ed.eval<{ at: number; label: string | null; value: string }[]>("window.__frames()");
+      return { card: card.filter((f): f is CardFrame => f.text != null), box, up: (await ed.comments<number>("window.__up"))! };
+    },
+  };
+}
+
 /** Waits until the box with this label has the focus, as a person sees its caret before they type. */
 export async function boxFocused(ed: Editor, label: string) {
   await expect
@@ -180,3 +261,12 @@ export async function onScreen(ed: Editor, thread: string) {
     place: { left: shell.left, right: shell.right },
   };
 }
+
+/** The pictures of a card in these frames, each one time: what it showed, where, and how high. */
+export const looks = (card: CardFrame[]) =>
+  [...new Set(card.map(({ at: _, ...look }) => JSON.stringify(look)))].map((l) => JSON.parse(l) as Omit<CardFrame, "at">);
+
+/** What the window's box held in each frame that showed it for an edit. */
+export const held = (box: { label: string | null; value: string }[]) => [
+  ...new Set(box.filter((b) => b.label == "Edit your comment").map((b) => b.value)),
+];

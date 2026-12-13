@@ -7,13 +7,18 @@
 // and the answer. So `sent`, `answered` and `failed` of add, reply and edit come from there.
 //
 //   listed: the server's open threads (after each change the document tells of: frame.ts)
-//   compose --sent--> pending --answered--> the new thread, in use
-//   sent: the text shows in its card at once, pending; on an error, the reason shows over its box (a card's key: its
-//   thread's id, "" for the new comment's, editKey for an edit's)
-//   pending --listed, with the comment--> as its thread has it: a comment never shows twice (the document tells of it
-//   before its call's answer comes, which waits for the agent that an @agent in it asks)
-//   edit (✎, one's own comment) --> its box in its place --sent--> pending --answered--> as edited
-//                                                   --cancel--> as it was
+//   compose --sent--> on its way --answered--> the new thread, in use
+//   sent: the text shows in its card at once, as the comment it will be (comments.ts), and the answer changes nothing
+//   that shows; on an error, the reason shows over its box, which has the text again (a card's key: its thread's id,
+//   "" for the new comment's, editKey for an edit's). A new comment on its way keeps its card open: Esc, a click
+//   elsewhere, a click on another thread and ✎ on another comment are done when it has come (`after`); no next new
+//   comment before that.
+//   A press after one that waits takes its place: the person is elsewhere by then.
+//   on its way --listed, with the comment--> as its thread has it: a comment never shows twice (the document tells of
+//   it before its call's answer comes, which waits for the agent that an @agent in it asks)
+//   ✎ or ✓ on a comment on its way: done when its thread has it, at its answer or at the list with it (`after`)
+//   edit (✎, one's own comment) --> its box in its place --sent--> as edited, at once --answered--> the same
+//                                                   --cancel--> as it was         --failed--> its box again
 //   answered with @agent: the thread shows the person's agent at work, or why it didn't start, until its reply comes;
 //   ended (the agent's turn) --> (the threads read again) --listed--> no reply in the thread: why, in its place
 //   tagged: "@agent" typed in the page's text went as the person's comment on it (agent-tag.ts): its thread, not in
@@ -55,8 +60,13 @@ export interface State {
   draft: { anchor: AnchorJSON } | null;
   /** The comment open for editing, in its thread. */
   editing: { thread: string; comment: string } | null;
-  /** The text each card sent, until the server answers: it shows in the card, pending. (An edit's key: "e:" and its comment.) */
+  /** The text each card sent, until the server answers: it shows in the card as its comment. (An edit's key: "e:" and its comment.) */
   sending: Record<string, string>;
+  /**
+   * ✎ or ✓ pressed on the comment that this card sent, before its answer: done when its thread has it. For the new
+   * comment's card also "open": Esc or a click elsewhere (null), or a click on another thread (its id).
+   */
+  after: { card: string; act: "edit" | "resolve" } | { card: ""; act: "open"; id: string | null; edit: string | null } | null;
   /** Each card's text the server refused, with its reason: the text is back in its box. */
   errors: Record<string, string>;
   /** The thread just resolved, while Undo can reopen it; `n` counts resolves, for the timer's end. */
@@ -87,9 +97,10 @@ export type CommentEvent =
   | { type: "cancel" }
   /** The box sent this card's text (the window around the page sends it, with the person's session). */
   | { type: "sent"; card: string; text: string }
-  /** ✎ on one's own comment. */
+  /** ✎ on one's own comment; `comment` "": the one that `thread`'s card ("": the new comment's) sent, on its way. */
   | { type: "edit"; thread: string; comment: string }
   | { type: "activate"; id: string | null }
+  /** ✓ on a thread; `id` "": the new comment's, on its way. */
   | { type: "resolve"; id: string }
   | { type: "undo" }
   | { type: "expired"; n: number }
@@ -119,6 +130,7 @@ export const initial = (shown = true): State => ({
   draft: null,
   editing: null,
   sending: {},
+  after: null,
   errors: {},
   resolved: null,
   resolveSeq: 0,
@@ -172,8 +184,20 @@ function askedIn(s: State, thread: Thread, agent: AgentNote | undefined): State[
   return { ...s.asked, [thread.id]: { after: mine.id, ...("reason" in agent ? { reason: `It didn't start: ${agent.reason}.` } : {}) } };
 }
 
-export function step(s: State, e: CommentEvent): { state: State; effects: Effect[] } {
+/** ✎ or ✓ that was pressed on a comment on its way (`after`): done, now that `thread` has it as `comment`. */
+function pressed(s: State, after: NonNullable<State["after"]>, thread: string, comment: string | undefined) {
+  if (after.act == "open")
+    return step(s, after.id && after.edit ? { type: "edit", thread: after.id, comment: after.edit } : { type: "activate", id: after.id });
+  if (after.act == "resolve") return step(s, { type: "resolve", id: thread });
+  return comment ? step(s, { type: "edit", thread, comment }) : { state: s, effects: [] };
+}
+
+/** The person's presses: one takes the place of a press that waits for a comment on its way (`after`). */
+const PRESSES = ["compose", "cancel", "edit", "activate", "resolve"];
+
+export function step(was: State, e: CommentEvent): { state: State; effects: Effect[] } {
   const done = (state: State, effects: Effect[] = []) => ({ state, effects });
+  const s = was.after && PRESSES.includes(e.type) ? { ...was, after: null } : was;
   switch (e.type) {
     case "listed": {
       // (The thread just resolved stays out, though the server's list came before its resolve.)
@@ -182,7 +206,7 @@ export function step(s: State, e: CommentEvent): { state: State; effects: Effect
       // A comment on its way that a thread has now, and had not: its card shows it as the thread has it, one time.
       const came = (t: Thread, text: string) => {
         const old = s.threads.find((x) => x.id == t.id)?.comments ?? [];
-        return t.comments.some((c) => !c.via && c.text == text && !old.some((o) => o.id == c.id));
+        return t.comments.find((c) => !c.via && c.text == text && !old.some((o) => o.id == c.id));
       };
       const added = s.draft && "" in s.sending ? threads.find((t) => !s.threads.some((x) => x.id == t.id) && came(t, s.sending[""])) : null;
       const sending = Object.fromEntries(
@@ -202,47 +226,58 @@ export function step(s: State, e: CommentEvent): { state: State; effects: Effect
           .filter(([id]) => threads.some((t) => t.id == id && agentOf(next, t)))
           .map(([id, { ending, ...a }]) => [id, ending && a.reason == null ? { ...a, reason: ending } : a])
       );
-      return done({ ...next, asked }, added ? [{ do: "focus" }] : []);
+      // ✎ or ✓ pressed on a comment on its way, which its thread has now: done. (The page has the focus since it went.)
+      const after = s.after && !(s.after.card in sending) ? s.after : null;
+      const its = after && (after.card ? threads.find((t) => t.id == after.card) : added);
+      if (!after || !its) return done({ ...next, asked });
+      return pressed({ ...next, asked, after: null }, after, its.id, came(its, s.sending[after.card])?.id);
     }
     case "show":
       return done({ ...s, shown: e.on, active: e.on ? s.active : null });
     case "compose":
+      // (A new comment on its way keeps its card: no next one before it has come.)
+      if (s.draft && "" in s.sending) return done(s);
       return done({
         ...s,
         draft: { anchor: e.anchor },
-        sending: without(s.sending, ""),
         errors: without(s.errors, ""),
         active: null,
         editing: null,
       });
     case "cancel":
-      if (s.editing) {
-        const key = editKey(s.editing.comment);
-        if (key in s.sending) return done(s);
-        return done({ ...s, editing: null, errors: without(s.errors, key) });
-      }
-      if (s.draft) return done({ ...s, draft: null, sending: without(s.sending, ""), errors: without(s.errors, "") }, [{ do: "focus" }]);
+      if (s.editing) return done({ ...s, editing: null, errors: without(s.errors, editKey(s.editing.comment)) });
+      if (s.draft && "" in s.sending) return done({ ...s, after: { card: "", act: "open", id: null, edit: null } });
+      if (s.draft) return done({ ...s, draft: null, errors: without(s.errors, "") }, [{ do: "focus" }]);
       if (s.active) return done({ ...s, active: null }, [{ do: "focus" }]);
       return done(s);
     case "sent": {
       const text = e.text.trim();
       if (!text || e.card in s.sending) return done(s);
       const errors = without(s.errors, e.card);
+      const sending = { ...s.sending, [e.card]: text };
       if (e.card.startsWith("e:")) {
         if (!s.editing || editKey(s.editing.comment) != e.card) return done(s);
-        return done({ ...s, sending: { ...s.sending, [e.card]: text }, errors });
+        // (Its comment shows as edited, and its thread has its box for a reply again.)
+        return done({ ...s, editing: null, sending, errors });
       }
       if (!e.card && !s.draft) return done(s);
-      return done({ ...s, sending: { ...s.sending, [e.card]: text }, errors });
+      // (A new comment: the focus back to the page's text, as its text goes.)
+      return done({ ...s, sending, errors }, e.card ? [] : [{ do: "focus" }]);
     }
     case "edit": {
+      if (!e.comment) return done(e.thread in s.sending ? { ...s, after: { card: e.thread, act: "edit" } } : s);
       const c = s.threads.find((t) => t.id == e.thread)?.comments.find((x) => x.id == e.comment);
-      if (!c || (s.editing && editKey(s.editing.comment) in s.sending)) return done(s);
+      if (!c) return done(s);
+      // (A new comment on its way keeps its card: this one's box opens when it has come.)
+      if (s.draft && "" in s.sending) return done({ ...s, after: { card: "", act: "open", id: e.thread, edit: c.id } });
+      if (editKey(c.id) in s.sending) return done({ ...s, after: { card: editKey(c.id), act: "edit" } });
       return done({ ...s, active: e.thread, draft: null, editing: { thread: e.thread, comment: c.id } });
     }
     case "activate":
+      if (s.draft && "" in s.sending) return done({ ...s, after: { card: "", act: "open", id: e.id, edit: null } });
       return done({ ...s, active: e.id, draft: e.id ? null : s.draft, editing: s.editing?.thread == e.id ? s.editing : null });
     case "resolve": {
+      if (!e.id) return done("" in s.sending ? { ...s, after: { card: "", act: "resolve" } } : s);
       const thread = s.threads.find((t) => t.id == e.id);
       if (!thread) return done(s);
       const n = s.resolveSeq + 1;
@@ -277,17 +312,19 @@ export function step(s: State, e: CommentEvent): { state: State; effects: Effect
       const here = (e.action == "add" || e.action == "reply") && !!last;
       if (here && s.threads.some((t) => t.id == e.thread!.id && t.comments.some((c) => c.id == last.id))) return done({ ...s, asked });
       const threads = upsert(s.threads, e.thread);
-      if (e.action == "add")
-        return done({ ...s, threads, asked, draft: null, sending: without(s.sending, ""), active: e.thread.id }, [{ do: "focus" }]);
-      if (e.action == "reply") return done({ ...s, threads, asked, sending: without(s.sending, e.card ?? e.thread.id) });
-      if (e.action == "edit" && e.card)
-        return done({
-          ...s,
-          threads,
-          editing: s.editing && editKey(s.editing.comment) == e.card ? null : s.editing,
-          sending: without(s.sending, e.card),
-        });
-      return done({ ...s, threads });
+      const card = e.action == "add" ? "" : e.action == "reply" ? (e.card ?? e.thread.id) : e.card;
+      if (card == null || e.action == "reopen") return done({ ...s, threads });
+      const next = {
+        ...s,
+        threads,
+        editing: s.editing && editKey(s.editing.comment) == card ? null : s.editing,
+        sending: without(s.sending, card),
+        after: s.after?.card == card ? null : s.after,
+      };
+      const state =
+        e.action == "add" ? { ...next, asked, draft: null, active: e.thread.id } : e.action == "reply" ? { ...next, asked } : next;
+      // ✎ or ✓ pressed before the answer: on the comment that the card sent (last in its thread; an edit's: its own).
+      return s.after?.card == card ? pressed(state, s.after, e.thread.id, e.action == "edit" ? card.slice(2) : last?.id) : done(state);
     }
     case "ended": {
       const waiting = Object.entries(s.asked).filter(([, a]) => a.reason == null);
@@ -297,9 +334,23 @@ export function step(s: State, e: CommentEvent): { state: State; effects: Effect
     }
     case "failed": {
       const explain: Effect = { do: "explain", message: e.message };
-      // A comment, a reply or an edit: the reason shows over its box, which has its text again.
-      if ((e.action == "add" || e.action == "reply" || e.action == "edit") && e.card != null)
-        return done({ ...s, sending: without(s.sending, e.card), errors: { ...s.errors, [e.card]: e.message } });
+      // A comment, a reply or an edit: the reason shows over its box, which has its text again. An edit's box opens
+      // again, unless the person writes elsewhere by now: then the page says the reason, and ✎ has the box with it.
+      if ((e.action == "add" || e.action == "reply" || e.action == "edit") && e.card != null) {
+        const comment = e.action == "edit" ? e.card.slice(2) : null;
+        const thread = comment && s.threads.find((t) => t.comments.some((c) => c.id == comment))?.id;
+        const open = !!thread && !s.draft && !s.editing && (s.active == null || s.active == thread);
+        return done(
+          {
+            ...s,
+            ...(open ? { active: thread, editing: { thread, comment: comment! } } : {}),
+            sending: without(s.sending, e.card),
+            after: s.after?.card == e.card ? null : s.after,
+            errors: { ...s.errors, [e.card]: e.message },
+          },
+          e.action == "edit" && !open ? [explain] : []
+        );
+      }
       // A resolve that didn't happen: the thread comes back. A reopen that didn't: it goes again.
       if (e.action == "resolve" && e.thread)
         return done({ ...s, threads: upsert(s.threads, e.thread), resolved: s.resolved?.thread.id == e.thread.id ? null : s.resolved }, [

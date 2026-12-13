@@ -11,7 +11,7 @@
 
 import { decodeFromPage } from "../../contracts/page/messages";
 import { messageHTML } from "../../shared/browser/mentions";
-import { LOOK } from "../../shared/browser/look";
+import { BOX, LOOK } from "../../shared/browser/look";
 import { hintOf, initial, step, type Ask, type BoxEvent, type Effect } from "./comment-box-state";
 import * as mentions from "./mention-state";
 import { runTool } from "./tools";
@@ -26,8 +26,21 @@ interface Place {
 const STYLE = `
 :host { all: initial; position: fixed; inset: 0; pointer-events: none; }
 ${LOOK}
-.reply { position: absolute; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0 6px; box-sizing: border-box; pointer-events: auto; background: var(--bg);
-  border: 1px solid var(--rule); border-radius: 9px; padding: 5px 5px 5px 10px; }
+${BOX}
+/* Over the page's own drawing of the box (look.ts, BOX): only what the person types, and what they can press, shows. */
+.reply { position: absolute; pointer-events: auto; background: transparent; border-color: transparent; }
+.reply[hidden] { display: none; }
+.reply.any .draft { background: var(--bg); }
+.reply:not(.has) .go { background: transparent; color: transparent; }
+.reply.has .go { background: var(--caret); color: #fff; }
+.reply.sent .acts { visibility: hidden; }
+/* (The card draws the hint too, from its first frame: here it only has its place, and its words for a screen reader.) */
+.hint { color: transparent; }
+textarea { position: relative; outline: none; resize: none; background: transparent; height: 24px; }
+textarea::placeholder { color: transparent; }
+.marks { position: absolute; inset: 0; height: 100%; overflow: hidden; pointer-events: none; color: transparent; }
+.marks .mention { background: color-mix(in srgb, var(--caret) 18%, transparent); border-radius: 5px; }
+button:focus-visible { outline: 2px solid var(--caret); outline-offset: 1px; }
 .menu { position: absolute; left: -1px; right: -1px; box-sizing: border-box; padding: 4px; overflow-y: auto; overscroll-behavior: contain;
   background: var(--bg); border: 1px solid var(--panel-border); border-radius: 9px; box-shadow: var(--shadow); }
 .menu [role=option] { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 9px; min-height: 36px;
@@ -36,25 +49,6 @@ ${LOOK}
 .menu [role=option]:hover { color: var(--link); }
 .menu small { color: var(--soft); font-size: 12px; flex: none; }
 @media (pointer: coarse) { .menu [role=option] { min-height: 44px; } }
-.reply[hidden] { display: none; }
-/* How a comment reaches the agent, under what the person types. */
-.hint { flex: 0 0 100%; margin: 2px 0 1px; color: var(--soft); font: 12px/16px var(--font); }
-.reply:focus-within { border-color: var(--caret); }
-.reply.busy { opacity: 0.6; }
-.draft { position: relative; flex: 1; min-width: 0; }
-textarea, .marks { display: block; width: 100%; border: 0; outline: none; resize: none; background: transparent; color: var(--fg); font: 13px/18px var(--font);
-  box-sizing: border-box; padding: 3px 0; margin: 0; height: 24px; max-height: 160px; }
-.marks { position: absolute; inset: 0; height: 100%; overflow: hidden; pointer-events: none; color: transparent;
-  white-space: pre-wrap; overflow-wrap: break-word; }
-.marks .mention { background: color-mix(in srgb, var(--caret) 18%, transparent); border-radius: 5px; }
-textarea { position: relative; }
-textarea::placeholder { color: var(--chrome); }
-button { border: 0; padding: 0; font: inherit; cursor: pointer; display: grid; place-items: center; flex: none; }
-button:focus-visible { outline: 2px solid var(--caret); outline-offset: 1px; }
-.go { width: 24px; height: 24px; border-radius: 6px; background: var(--rule); color: var(--soft); }
-.reply.has .go { background: var(--caret); color: #fff; }
-svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-@media (pointer: coarse) { textarea, .marks { font-size: 16px; line-height: 22px; padding: 1px 0; } }
 `;
 
 const LABEL = { add: "Comment", reply: "Reply", edit: "Edit your comment" } as const;
@@ -95,6 +89,7 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
     </div>
     <button type="button" class="go" aria-label="Send (Enter)" title="Send  Enter"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V6M6.5 11.5 12 6l5.5 5.5"/></svg></button>
     <p class="hint" id="hint"></p>
+    <div class="acts"><button type="button" class="act cancel" title="Cancel  Esc">Cancel</button><button type="button" class="act save" title="Save  Enter">Save</button></div>
     <div class="menu" role="listbox" aria-label="Mentions" id="mentions" hidden></div>
   </div></div>`;
   const look = root.getElementById("c")!,
@@ -111,8 +106,13 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
 
   let state = initial;
   let place: Place | null = null;
-  /** The height last told to the page. */
-  let told = 0;
+  /** The height last told to the page, and whether the box had the focus. */
+  let told = "";
+  /** Each comment's text, as the server last gave it to this window: an edit's box opens with it. */
+  const texts = new Map<string, string>();
+  const keep = (threads: readonly { comments: readonly { id: string; text: string }[] }[]) => {
+    for (const t of threads) for (const c of t.comments) texts.set(c.id, c.text);
+  };
 
   let list = mentions.initial;
 
@@ -162,8 +162,11 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
   }
 
   function send(e: BoxEvent) {
-    const next = step(state, e);
+    const next = step(state, e),
+      was = state.ask?.card;
     state = next.state;
+    // (Another card's box: the page hears its height again.)
+    if (state.ask?.card != was) told = "";
     if (!state.ask || state.busy.includes(state.ask.card)) closeList();
     // (Shown before its effects: a box out of sight takes no focus, and has no height.)
     box.hidden = !state.ask || !place;
@@ -176,6 +179,8 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
   function run(f: Effect) {
     if (f.do == "fill") {
       closeList();
+      // (A box emptied as its text goes: its card moves it, so its caret waits for its new place.)
+      if (area.value && !f.text) area.style.caretColor = "transparent";
       area.value = f.text;
       grow();
     } else if (f.do == "focus") {
@@ -184,16 +189,7 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
     } else if (f.do == "page") {
       if (root.activeElement == area) ergaFrames.frame.focus();
     } else if (f.do == "tell") tell(f.message);
-    else if (f.do == "read") {
-      runTool("comments", { document: doc, page: page() }).then(
-        (r) => {
-          const c = r.threads.flatMap((t) => t.comments).find((x) => x.id == f.comment);
-          if (c) send({ type: "loaded", card: f.card, text: c.text });
-          else tell({ type: "erga-comment-failed", card: f.card, action: "edit", message: "The comment is gone." });
-        },
-        (err: Error) => tell({ type: "erga-comment-failed", card: f.card, action: "edit", message: err.message })
-      );
-    } else {
+    else {
       const { ask, text } = f;
       const args =
         ask.act == "add"
@@ -204,6 +200,7 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
       const posted = ask.act == "edit" ? undefined : window.ergaAgentPanel?.onComment;
       runTool("comment", { document: doc, ...args }).then(
         (r) => {
+          if (r.thread) keep([r.thread]);
           posted?.(text, r);
           send({
             type: "answered",
@@ -225,6 +222,7 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
     marks.innerHTML = area.value.includes("@") ? messageHTML(area.value, true) + "\n" : "";
     marks.scrollTop = area.scrollTop;
     box.classList.toggle("has", !!area.value.trim());
+    box.classList.toggle("any", !!area.value);
   }
 
   /** The part of the window the frame's page shows in: its place, and of that what the frame covers. */
@@ -241,8 +239,11 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
   }
 
   let looping = false;
-  /** The box where its place is on the screen, each frame while it is open: the page and the frame move under it. */
-  function draw() {
+  /**
+   * The box where its place is on the screen, each frame while it is open (`frame`: in one, before its paint): the page
+   * and the frame move under it.
+   */
+  function draw(frame = false) {
     const ask = state.ask;
     box.hidden = !ask || !place;
     if (!ask || !place) return;
@@ -251,9 +252,11 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
     hint.textContent = says;
     hint.hidden = !says;
     area.setAttribute("aria-label", LABEL[ask.act]);
-    const busy = state.busy.includes(ask.card) || (ask.act == "edit" && state.was == null);
-    area.readOnly = busy;
-    box.classList.toggle("busy", busy);
+    // An edit's text can't change while it is on its way (it stays in its box until the page shows it).
+    const sent = ask.act == "edit" && state.busy.includes(ask.card);
+    area.readOnly = sent;
+    box.classList.toggle("edit", ask.act == "edit");
+    box.classList.toggle("sent", sent);
     const v = frameView(),
       z = ergaFrames.scale();
     const left = v.r.left + place.x * z,
@@ -273,15 +276,19 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
       menu.style.bottom = below < above ? "calc(100% + 5px)" : "";
       menu.style.maxHeight = Math.max(0, Math.min(230, Math.max(above, below))) + "px";
     }
-    if (h != told) {
-      told = h;
-      tell({ type: "erga-comment-height", card: ask.card, height: h });
+    // The page draws the box's frame: as high as this, and in the caret's colour while the box has the keys. (Until
+    // it hears this, an edit's card shows the text itself: so the first word goes in the frame that paints the box.)
+    const focus = root.activeElement == area,
+      now = `${h} ${focus}`;
+    if (now != told && (frame || told)) {
+      told = now;
+      tell({ type: "erga-comment-height", card: ask.card, height: h, focus });
     }
     if (!looping) {
       looping = true;
       requestAnimationFrame(() => {
         looping = false;
-        draw();
+        draw(true);
       });
     }
   }
@@ -293,7 +300,7 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
     // A page that came in the frame: the box of the one before closes.
     if (m.type == "erga-hello" || m.type == "erga-nav") {
       place = null;
-      send({ type: "asked", ask: null, focus: false });
+      send({ type: "asked", ask: null, focus: false, text: null });
       return;
     }
     // Narrow comments shell bridge: lets the frame list, resolve, and reopen threads on this document's current page
@@ -308,7 +315,11 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
           ? runTool("comments", { document: doc, page: page() })
           : runTool("comment", { document: doc, action: m.op, thread: m.thread });
       void req.then(
-        (result) => tell({ type: "erga-comment-op-answer", id: m.id, ok: true, result }),
+        (result) => {
+          if ("threads" in result) keep(result.threads);
+          else if (result.thread) keep([result.thread]);
+          tell({ type: "erga-comment-op-answer", id: m.id, ok: true, result });
+        },
         (err: Error) => tell({ type: "erga-comment-op-answer", id: m.id, ok: false, error: err.message })
       );
       return;
@@ -316,14 +327,16 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
     if (m.type != "erga-comment-box") return;
     const a = on() ? askOf(m.raw) : { ask: null, place: null, dark: false, focus: false };
     if (!a) return;
+    const text = a.ask?.act == "edit" ? texts.get(a.ask.comment) : undefined;
+    // (An edit of a comment that this window never gave the page: not the page's to ask for. A page has a comment,
+    // and so its ✎, only from an answer that went through keep: a call's here, or a typed tag's, agent-tag.ts.)
+    if (a.ask?.act == "edit" && text == null) return;
     place = a.place;
+    area.style.caretColor = "";
     look.classList.toggle("dark", a.dark);
-    if (a.ask?.card != state.ask?.card) {
-      told = 0;
-      // (Over the frame: a load of the page again puts a new frame in its place.)
-      if (host.previousElementSibling != ergaFrames.frame) ergaFrames.frame.after(host);
-    }
-    send({ type: "asked", ask: a.ask, focus: a.focus });
+    // (Over the frame: a load of the page again puts a new frame in its place.)
+    if (a.ask?.card != state.ask?.card && host.previousElementSibling != ergaFrames.frame) ergaFrames.frame.after(host);
+    send({ type: "asked", ask: a.ask, focus: a.focus, text: text ?? null });
   });
 
   // The person's agent ended a turn (its panel says so: client/agent/person-agent.ts): a thread that waits for its
@@ -372,10 +385,16 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
   area.addEventListener("selectionchange", () => {
     if (list.kind == "open" && (area.selectionStart != list.end || area.selectionEnd != list.end)) closeList();
   });
-  box.querySelector("button")!.addEventListener("click", () => send({ type: "send", text: area.value }));
+  for (const b of box.querySelectorAll(".go, .save")) b.addEventListener("click", () => send({ type: "send", text: area.value }));
+  box.querySelector(".cancel")!.addEventListener("click", () => send({ type: "cancel" }));
   box.addEventListener("mousedown", (e) => {
     if (e.target != area) e.preventDefault();
   });
+  // (A click on the box's own edge: its text takes the keys, as a click in the text does.)
+  box.addEventListener("click", (e) => {
+    if (!(e.target as Element).closest("button, .menu")) area.focus();
+  });
 
   ergaFrames.frame.after(host);
+  return { keep };
 }

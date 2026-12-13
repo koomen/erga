@@ -10,9 +10,15 @@
 // they send a comment in it, or it closes, or its card goes.
 //
 // The box a person types in is not here: a script of the page could read it, type in it and send it as the person.
-// The window around the page draws it (client/common/comment-box.ts) over the open card's empty place for it (.slot),
-// and sends its comment with the person's session. This asks for it (`o.box`: the card, what it is for, and where,
-// never text), makes its place as high as the box says, and hears what was sent and the answer (`fromShell`).
+// The window around the page has it (client/common/comment-box.ts) over the open card's place for it (.slot), and sends
+// its comment with the person's session. This asks for it (`o.box`: the card, what it is for, and where, never text),
+// and hears what was sent and the answer (`fromShell`).
+//
+// A step shows whole in one frame, in its place. The window's box comes a frame after its card, and goes a frame after
+// it, so the card draws the box itself (look.ts, BOX: its frame, its label, its buttons, and an edit's text), and the
+// window draws only what the person types and presses, over that: the card never has an empty place, and a box
+// never stands alone. A comment shows as sent at once, as it will be when the server answers, with its buttons. An
+// edit's box is around its text, where the text was, and its card is as high as before.
 //
 // "@agent" typed in the page's text (agent-tag.ts, the editor's page alone) goes the same way: the window around the
 // page sends it as the person's comment on its text, and its thread comes back here. The tag then shows what its
@@ -34,16 +40,17 @@ import {
   step,
   tagOf,
   type Action,
+  type Box,
   type Comment,
   type CommentEvent,
   type Effect,
   type Thread,
 } from "./comments-state";
 import { messageHTML } from "../../shared/browser/mentions";
-import { KEPT, LOOK } from "../../shared/browser/look";
+import { BOX, KEPT, LOOK } from "../../shared/browser/look";
 import type { Shows } from "../../shared/browser/zoom";
 import { ms } from "../../shared/browser/timescale";
-import { askingTag, TAG_LENGTH } from "../../shared/agent-tag";
+import { askingTag, TAG_HINT, TAG_LENGTH } from "../../shared/agent-tag";
 import { watchAgentTags, type AgentTagOptions } from "./agent-tag";
 import type { EditorCore } from "./core";
 import { watchMoves } from "./moves";
@@ -119,19 +126,28 @@ ${LOOK}
 .via { color: var(--soft); font-size: 12px; font-weight: 400; }
 .t { color: var(--soft); font-size: 12px; }
 .sp { flex: 1; }
-.msg { margin: 4px 0 10px 30px; font-size: 13.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* (As wide as an edit's box has room for its text, and its lines as high: the text stays where it is as the box opens.) */
+.msg { margin: 4px 6px 10px 30px; font-size: 13.5px; line-height: 18px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .mention { background: color-mix(in srgb, var(--caret) 14%, transparent); color: var(--link); border-radius: 5px; padding: 1px 4px; }
 .dim .msg:last-child { margin-bottom: 0; }
-/* Sent, not answered yet. */
-.msg.pending { color: var(--soft); }
 .err { margin: 0 0 6px; color: #c2410c; font-size: 12.5px; }
 .c.dark .err { color: #f59a6a; }
-/* The box's place: the window around the page draws the box over it (comment-box.ts), and says how high it is. */
-.slot { margin: 2px 0 0; height: 36px; flex: none; }
-.draft .slot { margin-top: 10px; }
-/* A comment open for editing: its box in its place, under its name. */
-.slot.edit { margin: 4px 0 10px 30px; }
-.err.edit { margin: 4px 0 0 30px; }
+/* The box's place, and the box as it looks: the window around the page draws what the person types over it
+   (comment-box.ts), and says how high it is. Its words are no text of the card's. */
+${BOX}
+.slot { margin: 2px 0 0; min-height: 36px; flex: none; display: grid; }
+.msgs:not(:has(.msg)) + .more + .slot { margin-top: 10px; }
+.text { display: flex; flex-direction: column; justify-content: flex-end; overflow: hidden; }
+.text::before { content: attr(data-ph); color: var(--chrome); flex: none; }
+.reply.was .text::before { content: attr(data-text); color: inherit; }
+:is(.act, .hint)::before { content: attr(data-l); }
+/* (The window's box is over it: its buttons are the ones that show.) */
+.reply.edit:not(.was) .acts { visibility: hidden; }
+/* A comment open for editing: its box around its text, which stays where it was; the card as high as with its box for a reply. */
+.slot.edit { margin: -1px 0 11px 22px; min-height: 0; }
+/* (The reply box's hint has its room under it, as wide as in the box.) */
+.hint.gap { flex: none; visibility: hidden; margin: 2px 6px 1px 11px; }
+.err.edit { margin: 4px 0 6px 30px; }
 /* The person's agent, asked by them: "Agent is typing…" until its reply comes, or why there is none. */
 .msg.why, .msg.typing { color: var(--soft); }
 button { border: 0; background: transparent; padding: 0; font: inherit; color: inherit; cursor: pointer; display: grid; place-items: center; flex: none; }
@@ -263,10 +279,23 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
 
   function send(e: CommentEvent) {
     if (gone) return;
-    const next = step(state, e);
+    const next = step(state, e),
+      was = state.editing;
     state = next.state;
+    // (An edit's box opens with the keys: ✎ opened it, or its text came back refused.)
+    if (state.editing && state.editing != was) boxFocus = true;
     for (const f of next.effects) run(f);
     queue();
+  }
+
+  /**
+   * A step the person takes on the page, or the sending of an edit. A box that it closes, or gives to another card, goes
+   * at once: its card goes in the next frame, and the window around the page hears of it before, so no box stays
+   * behind its card.
+   */
+  function press(e: CommentEvent) {
+    send(e);
+    if (boxOpen && (state.shown ? boxOf(state) : null)?.card != said.asked) tellBox(null);
   }
 
   function run(f: Effect) {
@@ -288,20 +317,18 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
 
   // ------------------------------------------------------------ the box, in the window around the page
 
-  /** The box's height, as the window around the page last said, for its card. */
-  let boxHeight = { card: "", height: 36 };
+  /**
+   * The card whose box the window around the page was asked for last (`asked`), and what the window said of it since:
+   * that it is there (`up`), how high, and whether it has the keys.
+   */
+  let said: { asked: string | null; up: boolean; height: number; focus: boolean } = { asked: null, up: false, height: 0, focus: false };
   /** What the window was told last; whether a box is actually open; and whether the box takes focus with the next word. */
   let boxTold = "";
   let boxOpen = false;
   let boxFocus = false;
-  /** The box's place in the open card, where it is now (px of the page's window): the window draws the box there. */
-  function askBox() {
-    const b = state.shown ? boxOf(state) : null;
-    const slot = b && cards.get(b.act == "edit" ? state.editing!.thread : b.card)?.el.querySelector<HTMLElement>(".slot");
-    const r = slot?.getBoundingClientRect();
-    const word = b && r?.width ? { ...b, place: { x: r.left, y: r.top, w: r.width }, dark: box.classList.contains("dark") } : null;
+  function tellBox(word: (Box & { place: unknown; dark: boolean }) | null) {
     boxOpen = !!word;
-    if (!word) boxFocus = false;
+    if (said.asked != (word?.card ?? null)) said = { asked: word?.card ?? null, up: false, height: 0, focus: false };
     const json = JSON.stringify(word);
     if (json == boxTold && !(word && boxFocus)) return;
     boxTold = json;
@@ -312,6 +339,30 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
       // keeps its selection, for the way back.)
       (doc.activeElement as HTMLElement | null)?.blur?.();
     }
+  }
+  /** The open card's place for its box (.slot), if the card shows. */
+  const slotOf = (b: Box | null) =>
+    b && cards.get(b.act == "edit" ? state.editing!.thread : b.card)?.el.querySelector<HTMLElement>(".slot");
+  /** The box's place in the open card, where it is now (px of the page's window): the window draws its box there. */
+  function askBox() {
+    const b = state.shown ? boxOf(state) : null;
+    const r = slotOf(b)?.getBoundingClientRect();
+    if (!r?.width) boxFocus = false;
+    tellBox(b && r?.width ? { ...b, place: { x: r.left, y: r.top, w: r.width }, dark: box.classList.contains("dark") } : null);
+  }
+  /**
+   * The box in its card, as the window's box over it is: as high, and in the caret's colour while that has the keys.
+   * An edit's text shows in it until the window's box has the text.
+   */
+  function drawBox() {
+    const b = state.shown ? boxOf(state) : null;
+    const slot = slotOf(b),
+      up = !!b && said.up && said.asked == b.card;
+    if (!slot) return;
+    slot.style.height = up ? said.height + "px" : "";
+    const look = slot.children[0]!.classList;
+    look.toggle("focus", up && said.focus);
+    look.toggle("was", look.contains("edit") && !up);
   }
 
   /** What the window around the page says of its box (frame.ts hears it from there, and only from there). */
@@ -329,15 +380,15 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
       action = m.action as Action;
     if (card == null) return;
     if (m.type == "erga-comment-height" && typeof m.height == "number" && m.height > 0 && m.height < 400) {
-      boxHeight = { card, height: Math.round(m.height) };
-      const slot = [...cards.values()].map((c) => c.el.querySelector<HTMLElement>(".slot")).find(Boolean);
-      if (slot) slot.style.height = boxHeight.height + "px";
+      // (Of the box asked for last: a word of one before it is late.)
+      if (card == said.asked) said = { asked: card, up: true, height: Math.round(m.height), focus: m.focus === true };
       queue();
     } else if (m.type == "erga-comment-sent" && typeof m.text == "string") {
       // The person's own comment shows at its thread's end.
       const el = cards.get(card)?.el;
       if (el) up.delete(el);
-      send({ type: "sent", card, text: m.text });
+      // (An edit's box goes with it: the window's is still over its place, with the text.)
+      press({ type: "sent", card, text: m.text });
     } else if (m.type == "erga-comment-cancel") send({ type: "cancel" });
     else if (m.type == "erga-comment-answered" && ["add", "reply", "edit"].includes(action)) {
       const agent = m.agent as AgentNote | undefined;
@@ -461,6 +512,8 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
 
   /** The thread whose text the page last scrolled over the sheet (a phone). */
   let lifted: string | null = null;
+  /** The open card stands under its text (no rail, no sheet): where the style bar of a selection there would be. */
+  let under = false;
 
   /**
    * The right edge of the text's column, px of the page: the outermost element around the text that leaves room at
@@ -527,7 +580,7 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
       [...(placed.find((p) => p.t.id == state.active)?.ranges ?? []), ...draftRanges]
     );
     // The rail: beside the widest column of the threads' texts, where the room that shows there takes a card.
-    const column = Math.max(...placed.flatMap((p) => (p.ranges[0] ? [columnRight(p.ranges[0]) * z] : [])));
+    const column = Math.max(...[...placed.map((p) => p.ranges), draftRanges].flatMap((r) => (r[0] ? [columnRight(r[0]) * z] : [])));
     const railLeft = Number.isFinite(column) ? column + RAIL.gap : view.right - RAIL.width - RAIL.after;
     const rail = !narrow && view.right - railLeft >= RAIL.width + RAIL.after;
 
@@ -549,16 +602,13 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
       el.classList.toggle("under", !rail && !narrow);
       shown.push({ el, id: t.id, rects });
     }
+    // The new comment's card stands where its thread's card will: sent, it is in its place already.
     if (state.draft && draftRanges.length && (!narrow || !state.active)) {
       want.add("");
       const el = card("", JSON.stringify([state.sending[""], state.errors[""]]), draftHTML);
       el.classList.toggle("sheet", narrow);
-      const r = draftRects.at(-1);
-      if (!narrow && r) {
-        el.style.width = "";
-        el.style.left = Math.max(view.left + 8, Math.min(view.right - RAIL.width - 8, r.left * z)) + "px";
-        el.style.top = r.bottom * z + 8 + "px";
-      }
+      el.classList.toggle("under", !rail && !narrow);
+      shown.push({ el, id: "", rects: draftRects });
     }
     for (const [id, c] of cards)
       if (!want.has(id)) {
@@ -567,8 +617,11 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
       }
     // A card is at most 60% of the place high; then a sheet (a phone) takes half of it (sheet()).
     for (const c of cards.values()) c.el.style.maxHeight = Math.round(tall * TALL) + "px";
-    if (narrow && want.has("")) sheet(cards.get("")!.el, view, tall);
-    if (!state.active) lifted = null;
+    drawBox();
+    // The card in use: the new comment's, else the open thread's.
+    const open = want.has("") ? "" : state.active;
+    if (open == null) lifted = null;
+    under = !rail && !narrow && open != null && want.has(open);
     // Room to scroll under the page's end, as high as an open thread's sheet: its text can come over the sheet.
     const sheetOn = narrow && shown.length ? shown[0].el : null;
     if (sheetOn) sheet(sheetOn, view, tall);
@@ -580,7 +633,7 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
         // Its text over the sheet: the page scrolls, once each time the thread opens.
         const first = rects[0],
           last = rects.at(-1);
-        if (id != state.active || lifted == id || !first || !last) continue;
+        if (id != open || lifted == id || !first || !last) continue;
         lifted = id;
         // (Down until its last line is over the sheet, but never past its first line's top.)
         const by = first.top < 0 ? first.top * z - 8 : Math.min(last.bottom * z - (tall - el.offsetHeight - 8), first.top * z - 8);
@@ -716,8 +769,8 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
     const had = cards.get(id);
     if (had?.drawn == drawn) return had.el;
     const el = had?.el ?? doc.createElement("div");
-    el.className = `card th${id ? "" : " draft"}`;
-    if (id) el.dataset.thread = id;
+    el.className = `card th${id ? "" : " new"}`;
+    el.dataset.thread = id;
     el.innerHTML = `<div class="grab" aria-hidden="true"></div>${html()}`;
     if (!had) box.append(el);
     cards.set(id, { el, drawn });
@@ -744,35 +797,45 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
         : `<span class="a" style="background:${esc(p.color)}">${initial}</span><span class="nm">${esc(p.name)}`
     }</span>${when ? `<span class="t">${esc(when)}</span>` : ""}${
       more.edited ? `<span class="t" title="Edited ${esc(new Date(more.edited).toLocaleString())}">· edited</span>` : ""
-    }${resolve || more.edit ? '<span class="sp"></span>' : ""}${
-      more.edit
+    }${resolve || more.edit != null ? '<span class="sp"></span>' : ""}${
+      more.edit != null
         ? `<button type="button" class="rs" data-act="edit" data-comment="${esc(more.edit)}" aria-label="Edit your comment" title="Edit">${svg(ICON.pen)}</button>`
         : ""
     }${
       resolve ? `<button type="button" class="rs" data-act="resolve" aria-label="Resolve" title="Resolve">${svg(ICON.check)}</button>` : ""
     }</p>`;
   }
-  /** A card's place for the box (the window around the page draws it), with the reason the server refused its text over it. */
-  const slotHTML = (card: string, edit = false) => {
-    const error = state.errors[card];
-    return `${error ? `<p class="err${edit ? " edit" : ""}" role="alert">${esc(error)}</p>` : ""}<div class="slot${edit ? " edit" : ""}" style="height:${boxHeight.card == card ? boxHeight.height : 36}px"></div>`;
+  /**
+   * A card's place for the box, with the box as it looks (the window around the page draws what the person types, over
+   * it), and the reason the server refused its text over it. `text`: an edit's comment's, which shows in it until the
+   * window's box has it.
+   */
+  const slotHTML = (card: string, label: string, text?: string) => {
+    const error = state.errors[card],
+      edit = text == null ? "" : " edit";
+    return `${error ? `<p class="err${edit}" role="alert">${esc(error)}</p>` : ""}<div class="slot${edit}"><div class="reply${edit && `${edit} was`}" aria-hidden="true"><div class="draft"><div class="text" data-ph="${label}"${text == null ? "" : ` data-text="${esc(text)}"`}></div></div>${
+      edit
+        ? '<div class="acts"><span class="act" data-l="Cancel"></span><span class="act save" data-l="Save"></span></div>'
+        : `<span class="go">${svg(ICON.up)}</span><p class="hint" data-l="${TAG_HINT}"></p>`
+    }</div></div>`;
   };
-  /** The text a card sent, as it shows until the server answers. */
-  const pendingHTML = (card: string, who: boolean) =>
+  /** The comment a card sent, on its way: as it will show, with its ✎ (and its thread's ✓, on a new comment). */
+  const sentHTML = (card: string, resolve: boolean) =>
     card in state.sending
-      ? (who ? whoHTML(o.me, undefined, "sending…", false) : "") + `<p class="msg pending">${messageHTML(state.sending[card])}</p>`
+      ? whoHTML(o.me, undefined, shortTime(new Date().toISOString()), resolve, { edit: "" }) +
+        `<p class="msg">${messageHTML(state.sending[card])}</p>`
       : "";
-  /** One comment: as it is, with ✎ on one's own (not an agent's); its edit's box; or its edit on its way, pending. */
+  /** One comment: as it is (an edit on its way: as edited), with ✎ on one's own (not an agent's); or its edit's box. */
   function commentHTML(c: Comment, first: boolean, on: boolean) {
     const key = editKey(c.id),
+      edited = key in state.sending ? new Date().toISOString() : c.edited_at,
       who = (edit: boolean) =>
         whoHTML(c.by, c.via, shortTime(c.at), on && first, {
-          ...(c.edited_at ? { edited: c.edited_at } : {}),
+          ...(edited ? { edited } : {}),
           ...(edit && c.by == o.me && !c.via ? { edit: c.id } : {}),
         });
-    if (key in state.sending) return who(false) + `<p class="msg pending">${messageHTML(state.sending[key])}</p>`;
-    if (state.editing?.comment == c.id) return who(false) + slotHTML(key, true);
-    return who(true) + `<p class="msg">${messageHTML(c.text)}</p>`;
+    if (state.editing?.comment == c.id) return who(false) + slotHTML(key, "Edit your comment", c.text);
+    return who(true) + `<p class="msg">${messageHTML(state.sending[key] ?? c.text)}</p>`;
   }
   /**
    * The person's agent, asked by them in this thread: "Agent is typing…" while it works (whichever agent of theirs
@@ -785,11 +848,12 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
     return whoHTML(o.me, VIA.agent, null, false) + `<p class="msg why">${esc(a.reason)}</p>`;
   };
   const threadHTML = (t: Thread, on: boolean) =>
-    `<div class="msgs">${t.comments.map((c, i) => commentHTML(c, i == 0, on)).join("") + pendingHTML(t.id, true) + agentHTML(t)}</div><div class="more" hidden></div>` +
-    (on && state.editing?.thread != t.id ? slotHTML(t.id) : "");
+    `<div class="msgs">${t.comments.map((c, i) => commentHTML(c, i == 0, on)).join("") + sentHTML(t.id, false) + agentHTML(t)}</div><div class="more" hidden></div>` +
+    (!on ? "" : state.editing?.thread != t.id ? slotHTML(t.id, "Reply") : `<p class="hint gap" data-l="${TAG_HINT}"></p>`);
+  /** The new comment's card: who writes it, and its box; sent, as the thread that it will be. */
   const draftHTML = () =>
-    `<div class="msgs">${whoHTML(o.me, undefined, "" in state.sending ? "sending…" : null, false) + pendingHTML("", false)}</div><div class="more" hidden></div>` +
-    slotHTML("");
+    `<div class="msgs">${sentHTML("", true) || whoHTML(o.me, undefined, null, false)}</div><div class="more" hidden></div>` +
+    slotHTML("", "" in state.sending ? "Reply" : "Comment");
 
   // ------------------------------------------------------------ their events
 
@@ -801,12 +865,10 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
     if (target.closest("#cbtn")) return compose();
     const id = threadOf(target);
     const act = (target.closest("button") as HTMLButtonElement | null)?.dataset.act;
-    if (act == "resolve" && id) return send({ type: "resolve", id });
-    if (act == "edit" && id) {
-      boxFocus = true;
-      return send({ type: "edit", thread: id, comment: (target.closest("button") as HTMLElement).dataset.comment! });
-    }
-    if (id && id != state.active) send({ type: "activate", id });
+    if (act == "resolve" && id != null) return press({ type: "resolve", id });
+    if (act == "edit" && id != null)
+      return press({ type: "edit", thread: id, comment: (target.closest("button") as HTMLElement).dataset.comment! });
+    if (id && id != state.active) press({ type: "activate", id });
     // A click on a card: the box takes the focus.
     if (target.closest(".card.th")) {
       boxFocus = true;
@@ -837,8 +899,8 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
         a && visibleOf(a).rects.some((b) => e.clientX >= b.left && e.clientX <= b.right && e.clientY >= b.top && e.clientY <= b.bottom)
       );
     });
-    if (hit) send({ type: "activate", id: hit.id });
-    else if (state.active) send({ type: "activate", id: null });
+    if (hit) press({ type: "activate", id: hit.id });
+    else if (state.active || "" in state.sending) press({ type: "activate", id: null });
   };
   doc.addEventListener("click", onClick, true);
 
@@ -848,8 +910,11 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
       { from, to } = page.selectionNow();
     const a = text && anchorOf(text, from, to);
     if (!a || !visibleOf(a).ranges.length) return o.explain("Select the text to comment on, then press Comment.");
+    const was = state.draft;
+    press({ type: "compose", anchor: anchorToJSON(a) });
+    // (The comment just sent keeps its card until it has come: no keys go to its box for a reply meanwhile.)
+    if (state.draft == was) return;
     boxFocus = true;
-    send({ type: "compose", anchor: anchorToJSON(a) });
     // (At once: the next key typed goes into its box, not the page.)
     draw();
   }
@@ -861,21 +926,21 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
     refresh,
     compose,
     fromShell,
-    /** A box is open and has the keys (the page has no focus): the style bar waits. */
-    writing: () => boxOpen && !doc.hasFocus(),
+    /** A box is open and has the keys (the page has no focus), or its card is where the style bar would be: the bar waits. */
+    writing: () => boxOpen && (under || !doc.hasFocus()),
     /** The page's colours: the cards take their dark look on a dark page. */
     dark(on: boolean) {
       box.classList.toggle("dark", on);
     },
     /** The shell's word: comments shown or hidden. */
     show(on: boolean) {
-      send({ type: "show", on });
+      press({ type: "show", on });
     },
     /** Esc on the page: the new comment or the open thread closes. Whether one was open. */
     cancel(): boolean {
       const open = (!!state.draft && cards.has("")) || (!!state.active && cards.has(state.active));
       if (!open) return false;
-      send({ type: "cancel" });
+      press({ type: "cancel" });
       return true;
     },
     remove() {

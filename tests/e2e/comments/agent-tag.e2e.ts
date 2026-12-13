@@ -6,10 +6,11 @@ import { ErgaBridgeClient } from "../../../bridge/core/bridge-client";
 import type { ToBridge } from "../../../contracts/bridge/protocol";
 import { expect, journey, servers, test, until } from "../helpers/fixtures";
 import { F, openEditor, type Editor } from "../helpers/editor";
+import { hold } from "../helpers/hold";
 import { newToken } from "../helpers/new-token";
 import { clickOn } from "../helpers/press";
 import { runTool } from "../helpers/tools";
-import { conversation, threadsOf } from "./comments";
+import { conversation, onScreen, theBox, threadsOf } from "./comments";
 
 const s = await servers.main();
 
@@ -41,6 +42,7 @@ journey("@agent in the page's text", () => {
     const note = `@agent total these @script ${JSON.stringify([{ text: "Looked.", delay: 600 }])}`;
     await ed.clickEnd("p");
     await ed.idle();
+    const lists = await hold(page, { url: /\/api\/tools\/comments(\?|$)/, method: "POST" });
     await ed.type(`Costs (${note}) rise`);
     // The person stops typing: it is their comment on the note's text, and their agent's task, to the letter. No question.
     await until(async () => (await flags())?.[0] == "working", 5_000, "the tag shows the agent at work", flags);
@@ -49,6 +51,21 @@ journey("@agent in the page's text", () => {
     expect(thread).toMatchObject({ quote: note, comments: [{ by: "tester", text: note }] });
     expect(await said()).toEqual([`In a comment on "Column": ${note}`]);
     expect((await told())[0]).toContain(`${ANSWER} (edit op comment, action reply, thread ${thread.id})`);
+    // ✎ on it, in its card (a click on its text opens it), before any list of the threads comes: the box opens with
+    // the comment's text. Esc closes it.
+    const at = (await onScreen(ed, thread.id)).text;
+    await ed.click(at.left + 4, (at.top + at.bottom) / 2);
+    await ed.clickIn("erga-comments", "[data-act=edit]");
+    await until(
+      async () => (await theBox(ed))?.value == note,
+      3_000,
+      "the edit's box has the tag's comment",
+      () => theBox(ed)
+    );
+    await ed.press("Escape");
+    await lists.end();
+    await ed.clickEnd("p");
+    await ed.idle();
     // An agent's reply in the thread: done.
     const { token } = await newToken(s.root, { label: "Sum" });
     expect((await runTool(s.root, "comment", { document: id, action: "reply", thread: thread.id, text: "12 in all." }, { token })).ok).toBe(

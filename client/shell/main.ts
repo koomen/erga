@@ -427,13 +427,13 @@ const TITLE_NOT_SAVED = {
       ),
   }));
   // The comment box, over the page, while it is in the editor: the page's comments ask for it.
-  mountCommentBox(
+  const box = mountCommentBox(
     shell.docId,
     () => shell.pagePath,
     () => editing()
   );
   // "@agent" typed in the page's text: its request goes as the person's comment.
-  mountAgentTag(shell.docId, () => shell.pagePath);
+  mountAgentTag(shell.docId, () => shell.pagePath, box.keep);
   rememberOrigin(pagesOrigin);
   const coarse = () => matchMedia("(pointer: coarse)").matches;
   // The page's editor starts, if it should (client/shell/editor.ts).

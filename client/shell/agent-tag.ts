@@ -8,12 +8,13 @@
 
 import { decodeFromPage } from "../../contracts/page/messages";
 import { ms } from "../../shared/browser/timescale";
+import type { mountCommentBox } from "../common/comment-box";
 import { runTool } from "../common/tools";
 import { initial, READY_MS, step, type Effect, type TagEvent } from "./agent-tag-state";
 import { $ } from "./shell";
 
-/** For document `doc` (its id) and the page the frame shows (`page`: its path). */
-export function mountAgentTag(doc: string, page: () => string) {
+/** For document `doc` (its id) and the page the frame shows (`page`: its path); `keep`: the comment box's, for a tag's thread. */
+export function mountAgentTag(doc: string, page: () => string, keep: ReturnType<typeof mountCommentBox>["keep"]) {
   const card = $("agent-tag-ask");
   card.innerHTML = `<h2>Send this to your agent?</h2><p class="words"></p>
 <p class="note">Not all of these words were typed here just now, so Erga asks first.</p>
@@ -40,7 +41,11 @@ export function mountAgentTag(doc: string, page: () => string) {
       const { id, anchor, text } = f.offer;
       // (The thread's quote is the request's words: the page says only where they are.)
       runTool("comment", { document: doc, action: "add", page: page(), anchor: { ...anchor, quote: text }, text }).then(
-        (r) => tell({ type: "erga-comment-tag", id, thread: r.thread, ...(r.agent ? { agent: r.agent } : {}) }),
+        (r) => {
+          // (Its ✎ opens the comment box with its text: the box has it from here.)
+          if (r.thread) keep([r.thread]);
+          tell({ type: "erga-comment-tag", id, thread: r.thread, ...(r.agent ? { agent: r.agent } : {}) });
+        },
         (err: Error) => tell({ type: "erga-comment-tag", id, message: err.message })
       );
     }

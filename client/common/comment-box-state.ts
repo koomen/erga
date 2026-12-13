@@ -3,13 +3,19 @@
 // edit's, never with text. The person types in it here, where the page's scripts can't reach, and Enter sends it with
 // the person's session. The page hears what was sent and the answer, and shows them in its card.
 //
-//   asked (another card) --> open, empty; an edit's: its text read from the server first (loading --loaded--> filled)
-//   send --> (call) the page told "sent"; a comment's or a reply's box empties, and the card waits for the answer
-//        --answered--> the page told; --failed--> the page told the reason, and the text goes back into its box
+//   asked (another card) --> open, empty; an edit's: with its comment's text, which the window has from the server
+//   (`text`: comment-box.ts keeps what each list and answer brought, and the page has every comment from there), so
+//   no edit's box is ever open without its text
+//   send --> (call) the page told "sent"; a comment's or a reply's box empties, and the card shows the comment at once
+//        (a new comment's: the focus goes back to the page; a reply's box keeps it, for the next one)
+//        --answered--> the page told; a new comment's box is its thread's box for a reply from then on (or from the
+//        page's word for that box, when the page has the thread first), with what the person typed in it since; --failed--> the page told the reason, and the text goes back into its box
+//   an edit sent: its text stays in its box until the page, which shows it as the comment, asks for another box
 //   an edit sent unchanged: it closes, as it was (the page told "cancel"); refused, its box opens again with its text
 //   cancel (Esc) --> closed, the page told, the focus back to the page
 //   ended (the person's agent's turn) --> the page told; while a comment is on its way, after its answer
 
+import { TAG_HINT } from "../../shared/agent-tag";
 import type { AgentNote } from "../../shared/attribution";
 
 /** The page's word for a box (the page's own, checked: comment-box.ts). */
@@ -23,7 +29,7 @@ export type Action = Ask["act"];
 export interface State {
   /** The box open now, for this card. */
   ask: Ask | null;
-  /** An edit's box: its comment's text, while it is read (null) and after (the text it opened with). */
+  /** An edit's box: the text it opened with (null: another box). */
   was: string | null;
   /** The cards whose text is on its way to the server. */
   busy: string[];
@@ -37,8 +43,8 @@ export interface State {
 }
 
 export type BoxEvent =
-  | { type: "asked"; ask: Ask | null; focus: boolean }
-  | { type: "loaded"; card: string; text: string }
+  /** `text`: an edit's comment's text. */
+  | { type: "asked"; ask: Ask | null; focus: boolean; text: string | null }
   | { type: "send"; text: string }
   | { type: "cancel" }
   /** `busy`: the person's agent is at work again, at the answer (a turn's end before it was another turn's). */
@@ -61,15 +67,13 @@ export type Effect =
   | { do: "focus" }
   /** The focus, if the box has it, back to the page. */
   | { do: "page" }
-  /** Reads an edit's comment, for its text. */
-  | { do: "read"; card: string; comment: string }
   | { do: "call"; ask: Ask; text: string }
   | { do: "tell"; message: ToPage };
 
 export const initial: State = { ask: null, was: null, busy: [], held: null, ended: null };
 
 /** The line at the bottom of a new comment's or a reply's box: how its words reach the agent. An edit asks none, and has no line. */
-export const hintOf = (ask: Ask): string | null => (ask.act != "edit" ? "Tag @agent to send this comment to the agent" : null);
+export const hintOf = (ask: Ask): string | null => (ask.act != "edit" ? TAG_HINT : null);
 
 export function step(s: State, e: BoxEvent): { state: State; effects: Effect[] } {
   const done = (state: State, effects: Effect[] = []) => ({ state, effects });
@@ -78,19 +82,19 @@ export function step(s: State, e: BoxEvent): { state: State; effects: Effect[] }
       const same = !!e.ask && JSON.stringify(e.ask) == JSON.stringify(s.ask);
       if (same) return done(s, e.focus ? [{ do: "focus" }] : []);
       if (!e.ask) return done({ ...s, ask: null, was: null }, [{ do: "page" }]);
+      // The new comment's thread, which the page has before the answer (the document told of it): its box, the same one.
+      if (s.ask?.card == "" && s.busy.includes("") && e.ask.act == "reply")
+        return done({ ...s, ask: e.ask }, e.focus ? [{ do: "focus" }] : []);
       const held = s.held?.card == e.ask.card && !s.busy.includes(e.ask.card) ? s.held : null;
       if (held)
         return done({ ...s, ask: e.ask, was: held.was, held: null }, [{ do: "fill", text: held.text }, { do: e.focus ? "focus" : "page" }]);
-      const read: Effect[] = e.ask.act == "edit" ? [{ do: "read", card: e.ask.card, comment: e.ask.comment }] : [];
-      return done({ ...s, ask: e.ask, was: null }, [{ do: "fill", text: "" }, ...read, { do: e.focus ? "focus" : "page" }]);
+      const text = e.ask.act == "edit" ? e.text : null;
+      return done({ ...s, ask: e.ask, was: text }, [{ do: "fill", text: text ?? "" }, { do: e.focus ? "focus" : "page" }]);
     }
-    case "loaded":
-      if (s.ask?.card != e.card || s.ask.act != "edit" || s.was != null) return done(s);
-      return done({ ...s, was: e.text }, [{ do: "fill", text: e.text }]);
     case "send": {
       const text = e.text.trim(),
         ask = s.ask;
-      if (!ask || !text || s.busy.includes(ask.card) || (ask.act == "edit" && s.was == null)) return done(s);
+      if (!ask || !text || s.busy.includes(ask.card)) return done(s);
       if (ask.act == "edit" && text == s.was)
         return done({ ...s, ask: null, was: null }, [
           { do: "tell", message: { type: "erga-comment-cancel", card: ask.card } },
@@ -100,6 +104,7 @@ export function step(s: State, e: BoxEvent): { state: State; effects: Effect[] }
         { do: "tell", message: { type: "erga-comment-sent", card: ask.card, text } },
         ...(ask.act == "edit" ? [] : [{ do: "fill", text: "" } as const]),
         { do: "call", ask, text },
+        ...(ask.act == "add" ? [{ do: "page" } as const] : []),
       ]);
     }
     case "cancel":
@@ -115,7 +120,11 @@ export function step(s: State, e: BoxEvent): { state: State; effects: Effect[] }
       const ended = busy.length ? s.ended : null;
       const turn: Effect[] =
         s.ended != null && !busy.length && !atWork ? [{ do: "tell", message: { type: "erga-comment-turn", why: s.ended } }] : [];
-      return done({ ...s, busy, ended, held: s.held?.card == e.card ? null : s.held }, [
+      // The new comment's box: its thread's, for a reply, as the page asks next (the same box: what is in it stays).
+      const id = (e.thread as { id?: unknown } | null)?.id;
+      const ask: Ask | null =
+        e.action == "add" && s.ask?.card == "" && typeof id == "string" ? { card: id, act: "reply", thread: id } : s.ask;
+      return done({ ...s, ask, busy, ended, held: s.held?.card == e.card ? null : s.held }, [
         { do: "tell", message: { type: "erga-comment-answered", ...rest } },
         ...turn,
       ]);

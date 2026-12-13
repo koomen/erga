@@ -1,10 +1,9 @@
 // Comments on a document: a person comments on a selection in the editor (the box, reply, resolve, undo, edit, a
-// phone's sheet), asks their agent with @agent, which runs at once, and a person who "Can comment" comments from the viewer and can change
-// no text. The page shows a comment's highlight as "{...}" in the visible snapshot: a CSS highlight, never in its HTML.
+// phone's sheet), asks their agent with @agent, which runs at once (the viewer's comments: viewer.e2e.ts). The page shows a comment's highlight as "{...}" in the visible snapshot: a CSS highlight, never in its HTML.
 import { ErgaBridgeClient } from "../../../bridge/core/bridge-client";
 import { localChoice } from "../../../contracts/bridge/protocol";
-import { agentClosed, expect, journey, servers, test, until } from "../helpers/fixtures";
-import { editor, openEditor, type Editor } from "../helpers/editor";
+import { expect, journey, servers, settle, test, until } from "../helpers/fixtures";
+import { openEditor, type Editor } from "../helpers/editor";
 import { hold } from "../helpers/hold";
 import { newToken } from "../helpers/new-token";
 import { clickOn } from "../helpers/press";
@@ -12,12 +11,15 @@ import { runTool } from "../helpers/tools";
 import { secondPage } from "../sync/room";
 import {
   boxFocused,
+  type CardFrame,
   cards,
   clickBox,
   conversation,
+  frames,
+  held,
+  looks,
   onScreen,
   scrollOf,
-  selectText,
   signIn,
   slotOnScreen,
   theBox,
@@ -94,21 +96,53 @@ journey("comments in the editor", () => {
     `);
   });
 
-  test("⌘⌥M on a selection, then Enter: the comment's card and its highlight show; a reply joins it", async () => {
+  test("⌘⌥M on a selection, then Enter: the comment's card and its highlight show, at once as they stay; a reply joins it", async ({
+    tab,
+  }) => {
+    // Each comment waits in the tab for the test: what its card shows before the server's answer is what it shows after.
+    const calls = await hold(tab.page, { url: /\/api\/tools\/comment/, method: "POST", body: '"text"' });
+    /** The comments on their way: each has a pencil that names no comment yet. */
+    const onTheirWay = () => ed.comments<number>(`C.querySelectorAll('[data-act=edit][data-comment=""]').length`);
+    /** From the first frame that shows `text` to the last one: the card's pictures. */
+    const since = (card: CardFrame[], text: string) => looks(card.slice(card.findIndex((f) => f.text.includes(text))));
     await ed.press("ControlOrMeta+Alt+m");
     await expect.poll(() => cards(ed)).toEqual(["T tester"]);
     await boxFocused(ed, "Comment");
     await ed.type("June is cheaper?");
+    let seen = await frames(ed);
     await ed.press("Enter");
     await expect.poll(() => cards(ed)).toEqual(["T tester now June is cheaper?"]);
+    expect(await onTheirWay()).toBe(1);
+    // ⌘⌥M again before the answer: no new comment yet, and the keys stay the page's.
+    await ed.press("ControlOrMeta+Alt+m");
+    await settle(tab.page);
+    expect((await theBox(ed))!.focused).toBe(false);
+    await calls.pass();
+    await expect.poll(onTheirWay).toBe(0);
+    // Pete saw the buttons come late. From the first frame with the comment, through its answer, the card is one
+    // picture: the comment with its ✎, ✓ and Reply box, where the new comment's card was.
+    let { card } = await seen.stop();
+    const added = since(card, "June is cheaper?");
+    expect(added).toEqual([
+      { text: "T tester now June is cheaper?", acts: "edit resolve", box: "Reply", top: card[0].top, height: added[0].height },
+    ]);
     await ed.shows(`
       We go to [{Lisbon in May}], before the crowds.
     `);
-    // A reply, in the thread's own box.
-    await clickBox(ed, "Reply");
+    // A reply, in the thread's own box (a click on the box's edge gives its text the keys): the same.
+    await tab.page.locator("erga-comment-box #box").click({ position: { x: 2, y: 12 } });
+    await boxFocused(ed, "Reply");
     await ed.type("Or July.");
+    seen = await frames(ed);
     await ed.press("Enter");
     await expect.poll(() => cards(ed)).toEqual([ASKED]);
+    expect(await onTheirWay()).toBe(1);
+    await calls.pass();
+    await expect.poll(onTheirWay).toBe(0);
+    ({ card } = await seen.stop());
+    const replied = since(card, "Or July.");
+    expect(replied).toEqual([{ text: ASKED, acts: "edit resolve edit", box: "Reply", top: card[0].top, height: replied[0].height }]);
+    await calls.end();
     // In the document's table, as the person wrote it.
     const [t] = await threadsOf(s.root, id);
     thread = t.id;
@@ -168,42 +202,73 @@ journey("comments in the editor", () => {
       const b = await theBox(ed);
       return b?.label == "Edit your comment" ? b.value : null;
     };
-    const pending = () => ed.comments<string[]>(`[...C.querySelectorAll(".msg.pending")].map((m) => m.textContent)`);
+    /** The page's card knows that the window's box is over its edit's place: it shows the text itself until then. */
+    const boxUp = () => ed.comments<boolean>(`!!C.querySelector(".slot.edit .reply:not(.was)")`);
 
-    // ✎: the text in a box in its place, the caret at its end. Enter: the new text shows at once, pending.
+    // ✎: the text in a box in its place, the caret at its end. Pete saw an empty field that filled in later: in every
+    // frame, the box has the text when it shows, and the card shows the text (the comment, then in its box's place).
+    let seen = await frames(ed);
     await ed.clickIn("erga-comments", "[data-act=edit]");
     await expect.poll(editBox).toEqual("June is cheaper?");
     await boxFocused(ed, "Edit your comment");
+    await expect.poll(boxUp).toBe(true);
+    let { card, box, up } = await seen.stop();
+    expect(held(box)).toEqual(["June is cheaper?"]);
+    expect(looks(card).map((f) => (f.text.includes("June is cheaper?") ? "comment" : f.box))).toEqual([
+      "comment",
+      "June is cheaper?",
+      "Edit your comment",
+    ]);
+    // The card gives its place to the window's box only once that box is painted: the window's word of it comes in
+    // that frame or after it. (2 ms: the two clocks' rounding.)
+    expect(up).toBeGreaterThanOrEqual(box.find((b) => b.label == "Edit your comment")!.at - 2);
+
+    // Enter: the comment as edited, at once, with its pencil and the thread's box for a reply; its answer changes nothing.
     for (let i = 0; i < 16; i++) await ed.press("Backspace");
     await ed.type("June, then.");
+    seen = await frames(ed);
     await ed.press("Enter");
-    await expect.poll(pending).toEqual(["June, then."]);
-    expect(await editBox()).toBeNull();
-    await edits.pass();
     const edited = `T tester now · edited June, then. T tester now Or July. ${others}`;
     await expect.poll(() => cards(ed)).toEqual([edited]);
-    await expect.poll(pending).toEqual([]);
+    expect(await editBox()).toBeNull();
+    await edits.pass();
+    await settle(tab.page);
+    ({ card, box } = await seen.stop());
+    expect(held(box)).toEqual(["June, then."]);
+    expect(looks(card.slice(card.findIndex((f) => f.text.includes("June, then."))))).toEqual([
+      { text: edited, acts: "edit resolve edit", box: "Reply", top: card[0].top, height: card[0].height },
+    ]);
 
-    // Esc: as it was, and nothing is sent.
+    // ✎ on the open card, then Esc: as it was, and nothing is sent. The card keeps its place and height, and the
+    // edit's box is never empty.
+    seen = await frames(ed);
     await ed.clickIn("erga-comments", "[data-act=edit]");
     await expect.poll(editBox).toEqual("June, then.");
     await boxFocused(ed, "Edit your comment");
     await ed.type(" Or August.");
+    await expect.poll(boxUp).toBe(true);
     await ed.press("Escape");
     await expect.poll(() => cards(ed)).toEqual([edited]);
     expect(await editBox()).toBeNull();
+    ({ card, box } = await seen.stop());
+    expect(held(box)[0]).toBe("June, then.");
+    expect(held(box)).not.toContain("");
+    expect(looks(card).map((f) => f.box)).toEqual(["Reply", "June, then.", "Edit your comment"]);
+    // (The last frame is the first one's picture again.)
+    expect(looks([card.at(-1)!])).toEqual(looks([card[0]]));
+    expect(new Set(card.map((f) => `${f.top} ${f.height}`)).size).toBe(1);
 
-    // Refused: the box stays open with the text it sent, and the reason above it.
+    // Refused (Save and Cancel are the box's buttons): the box stays open with the text it sent, and the reason above it.
     await ed.clickIn("erga-comments", "[data-act=edit]");
     await expect.poll(editBox).toEqual("June, then.");
     await boxFocused(ed, "Edit your comment");
     await ed.type("!");
-    await ed.press("Enter");
+    await tab.page.locator("erga-comment-box .save").click();
     // (The API's refusal as its body says it, with the status of an answer.)
     await edits.answer(200, { ok: false, error: "The server is busy." });
     await expect.poll(() => ed.comments<string | null>(`C.querySelector(".err")?.textContent ?? null`)).toEqual("The server is busy.");
     expect(await editBox()).toBe("June, then.!");
-    await ed.press("Escape");
+    await tab.page.locator("erga-comment-box .cancel").click();
     await expect.poll(editBox).toEqual(null);
     await edits.end();
 
@@ -262,6 +327,15 @@ journey("comments in the editor", () => {
       expect(at.card!.right).toBeLessThanOrEqual(at.place.right);
     };
     await under();
+    // A selection by keys over the card: no style bar, which would stand on it. Esc closes the card: the bar comes.
+    const bar = () => ed.controls<boolean>(`!C.getElementById("fmt").hidden`);
+    for (let i = 0; i < 3; i++) await ed.press("Shift+ArrowRight");
+    await settle(page);
+    expect(await bar()).toBe(false);
+    await ed.press("Escape");
+    await expect.poll(bar).toBe(true);
+    await ed.click(w.x, w.y);
+    await expect.poll(async () => (await cards(ed))?.length).toBe(1);
 
     // 100% with the agent's panel open: the page's place is narrower, and the card stays under its text.
     await ed.press("ControlOrMeta+0");
@@ -317,8 +391,10 @@ journey("comments in the editor", () => {
     await clickBox(ed, "Reply");
     await ed.type("May, then.");
     await ed.press("Enter");
-    // (The thread has an agent's "Noted.": the reply asks the person's agent, whose line can follow it.)
-    await until(async () => (await cards(ed))?.some((c) => c.includes("T tester now May, then.")), 5000, "the person's reply shows");
+    // (An agent of theirs commented in this thread, so their reply asks it: its row comes under the reply. The wheel
+    // below waits for it: a turn of the wheel in the frame that draws a card again is lost.)
+    const ended = "T tester now May, then. Erga tester’s agent Its turn ended with no reply here.";
+    await until(async () => (await cards(ed))?.some((c) => c.endsWith(ended)), 5000, "the person's reply shows, and the agent's turn ends");
     expect((await scrollOf(ed))!.newest).toBe(true);
     // Closed and opened again, the thread forgets where the person scrolled: its newest comment shows, from its first paint.
     await up(4000);
@@ -362,6 +438,8 @@ journey("comments in the editor", () => {
     await tab.page.locator("erga-comment-box [role=option]").filter({ hasText: "tester" }).click();
     await boxFocused(ed, "Comment");
     expect((await theBox(ed))!.value).toBe("@[tester] ");
+    // (The comment waits in the tab: the taps below come before its answer.)
+    const calls = await hold(tab.page, { url: /\/api\/tools\/comment/, method: "POST", body: '"text"' });
     await ed.type("Or five?");
     await ed.press("Enter");
     await expect.poll(() => cards(ed)).toEqual(["T tester now @tester Or five?"]);
@@ -381,9 +459,12 @@ journey("comments in the editor", () => {
     await ed.shows(`
       We go to {Lisbon in May}, before the [{crowds}].
     `);
-    // A tap elsewhere closes it; a tap on the highlight opens it again.
+    // A tap elsewhere closes it, also before the comment's answer (then, when it has come); a tap on the highlight
+    // opens it again.
     const elsewhere = await ed.charAt("p", 2);
     await ed.click(elsewhere.x, elsewhere.y);
+    await calls.pass();
+    await calls.end();
     await expect.poll(() => cards(ed)).toEqual([]);
     await ed.shows(`
       We| go to {Lisbon in May}, before the {crowds}.
@@ -436,7 +517,8 @@ journey("comments in the editor", () => {
     await until(
       () =>
         ed.comments<boolean>(
-          `[...C.querySelectorAll('.card.th[data-thread="${thread}"] .msg:not(.pending)')].some((m) => m.textContent == ${JSON.stringify(asked)})`
+          // (As the thread has it: its pencil names it. On its way, its pencil names none.)
+          `(() => { const c = C.querySelector('.card.th[data-thread="${thread}"]'); return !c.querySelector('[data-act=edit][data-comment=""]') && [...c.querySelectorAll(".msg")].some((m) => m.textContent == ${JSON.stringify(asked)}); })()`
         ),
       5_000,
       "the thread has the comment before the call's answer"
@@ -698,149 +780,5 @@ journey("comments in the editor", () => {
 
     await clickOn(page, "#agent-close");
     await until(() => page.evaluate(() => !document.body.classList.contains("agent-open")), 3000, "agent pane closes");
-  });
-});
-
-journey("comments in the viewer", () => {
-  let ed: Editor;
-  let id = "";
-  let address = "";
-  /** The tab's requests for a key to the comments. */
-  const keys: string[] = [];
-  const ada = unique("ada");
-
-  test("a viewer gets no comments: no button and no threads", async ({ tab }) => {
-    const made = await runTool<{ id: string; address: string }>(s.root, "create_document", {
-      title: unique("Trip "),
-      files: { "index.html": `<!doctype html>\n<html>\n<body>\n<h1>Trip</h1>\n<p>${TEXT}</p>\n</body>\n</html>\n` },
-    });
-    expect(made.error).toBeUndefined();
-    id = made.result!.id;
-    address = s.root + made.result!.address;
-    expect((await runTool(s.root, "share_document", { document: id, login: ada, role: "viewer" })).error).toBeUndefined();
-    // The owner's own comment, on the heading.
-    expect(
-      (await runTool(s.root, "comment", { document: id, action: "add", page: "index.html", quote: "Trip", text: "A better title?" })).error
-    ).toBeUndefined();
-    const page = tab.page;
-    tab.strict = true;
-    // A page with comments asks for a key to them as it starts (client/viewer/comment.ts).
-    page.on("request", (r) => void (r.url().includes("/api/key") && keys.push(r.url())));
-    // (Someone signed in has their agent in the viewer: its pane stays closed here, so the comments have their room.)
-    await agentClosed(page);
-    await page.goto(`${address}?user=${ada}`);
-    await page.locator("#frame").waitFor();
-    const frame = (await until(
-      async () => {
-        const f = page.frames().find((x) => x != page.mainFrame());
-        return f &&
-          (await f
-            .evaluate<boolean>("document.readyState == 'complete' && document.querySelector('h1')?.textContent == 'Trip'")
-            .catch(() => false))
-          ? f
-          : null;
-      },
-      10_000,
-      "the page shows Trip"
-    ))!;
-    expect(keys).toEqual([]);
-    expect(await frame.evaluate<boolean>("!!document.querySelector('erga-comments') || !!window.ergaFrame")).toBe(false);
-    expect(await page.locator(".erga-edit-button").count()).toBe(0);
-  });
-
-  test("a commenter sees the owner's comment, selects text, presses Comment, and sends a comment", async ({ tab }) => {
-    const page = tab.page;
-    expect((await runTool(s.root, "share_document", { document: id, login: ada, role: "commenter" })).error).toBeUndefined();
-    const editorLogin = unique("maya");
-    expect((await runTool(s.root, "whoami", {}, { user: editorLogin })).ok).toBe(true);
-    expect((await runTool(s.root, "share_document", { document: id, login: editorLogin, role: "editor" })).ok).toBe(true);
-    await page.reload();
-    ed = editor(page, { address, dir: "", file: "" });
-    await until(() => ed.frame<boolean>("!!window.ergaFrame?.page"), 10_000, "the comments are up");
-    expect(keys).toEqual([]);
-    // (The page shows each change in place from now on: the viewer's own reload stops.)
-    await until(() => page.evaluate(() => document.body.classList.contains("erga-commenting")), 5000, "the viewer hears of the comments");
-    // No pencil, and nothing on the page is editable.
-    expect(await page.locator(".erga-edit-button").count()).toBe(0);
-    expect(await ed.frame<boolean>("document.body.isContentEditable")).toBe(false);
-    // The owner's thread shows its highlight; with no room for the rail beside the page's text, a click on the
-    // highlight opens its card.
-    await until(() => ed.frame<boolean>(`CSS.highlights.has("erga-comment")`), 5000, "the owner's highlight shows");
-    expect(await cards(ed)).toEqual([]);
-    const title = await ed.charAt("h1", 1);
-    await ed.click(title.x, title.y);
-    await expect.poll(() => cards(ed)).toEqual(["T tester now A better title?"]);
-    // The card is over the next line; a click beside the heading closes it.
-    const beside = await ed.rectOf("h1", 0.9);
-    await ed.click(beside.x, beside.y);
-    await expect.poll(() => cards(ed)).toEqual([]);
-    // Hiding the anchored element hides the commenter's highlight live; showing brings it back.
-    await ed.frame(`document.querySelector("h1").hidden = true`);
-    await expect.poll(() => ed.frame<boolean>(`CSS.highlights.has("erga-comment")`)).toBe(false);
-    await ed.frame(`document.querySelector("h1").hidden = false`);
-    await expect.poll(() => ed.frame<boolean>(`CSS.highlights.has("erga-comment")`)).toBe(true);
-
-    // She selects "Lisbon in May" with the mouse.
-    await selectText(ed, "p", TEXT.indexOf("Lisbon"), TEXT.indexOf(", before"));
-    await expect.poll(() => ed.frame<string>("String(getSelection())")).toEqual("Lisbon in May");
-    // The Comment button shows at the selection; a click opens the box, and Enter sends.
-    await ed.clickIn("erga-comments", "#cbtn");
-    await boxFocused(ed, "Comment");
-    await page.keyboard.type("@");
-    const choices = page.locator("erga-comment-box [role=option]");
-    await expect.poll(() => choices.allTextContents()).toEqual(["@agentAgent", "@testerOwner", "@" + editorLogin + "Editor"]);
-    await page.keyboard.type("ma");
-    await expect.poll(() => choices.count()).toBe(1);
-    await page.keyboard.press("Enter");
-    await page.keyboard.type("June is cheaper?");
-    await page.keyboard.press("Enter");
-    await until(async () => (await cards(ed))?.some((c) => c.includes("June is cheaper?")), 5000, "her comment shows");
-    expect(await ed.comments<string>('C.querySelector(".mention").innerText')).toBe("@" + editorLogin);
-    // (The card shows before the server has the comment: the server's list is read until it has it.)
-    await expect
-      .poll(async () => (await threadsOf(s.root, id)).map((t) => [t.quote, t.comments[0].by, t.comments[0].text]).sort())
-      .toEqual(
-        [
-          ["Lisbon in May", ada, `@[${editorLogin}] June is cheaper?`],
-          ["Trip", "tester", "A better title?"],
-        ].sort()
-      );
-  });
-
-  test("no key that a commenter presses changes the text", async () => {
-    const end = await ed.charAt("p", TEXT.indexOf(", before"));
-    await ed.click(end.x + 4, end.y);
-    await ed.page.keyboard.type("xyz");
-    await ed.page.keyboard.press("Backspace");
-    expect(await ed.textOf("p")).toBe(TEXT);
-    expect(await (await fetch(`${s.root}/d/${id}/doc/index.html`)).text()).toContain(`<p>${TEXT}</p>`);
-  });
-
-  test("@agent from a commenter: their agent takes the thread and replies in it, and its edit of the text is refused", async () => {
-    const mine = (await threadsOf(s.root, id)).find((t) => t.quote == "Lisbon in May")!.id;
-    const steps = [
-      { tool: "edit", args: { op: "write", files: { "index.html": "<h1>Gone</h1>" } } },
-      { tool: "edit", args: { op: "comment", action: "reply", thread: mine, text: "I can't edit it, only comment." } },
-      { text: "Done." },
-    ];
-    // In person, with her session (not from a page, with its key): her agent starts at once.
-    const cookie = await signIn(s.root, ada);
-    const text = `@agent fix the title @script ${JSON.stringify(steps)}`;
-    const asked = await runTool<{ agent: unknown }>(s.root, "comment", { document: id, action: "reply", thread: mine, text }, { cookie });
-    expect(asked.result?.agent).toEqual({ working: true });
-    // Its reply comes to her open page by itself: in her thread's card, which a click on its highlight opens.
-    const lisbon = await ed.charAt("p", TEXT.indexOf("Lisbon") + 2);
-    await ed.click(lisbon.x, lisbon.y);
-    await until(
-      async () => (await cards(ed))?.some((c) => c.includes(`Erga ${ada}’s agent now I can't edit it, only comment.`)),
-      10_000,
-      "her agent's reply shows"
-    );
-    const comments = (await threadsOf(s.root, id)).find((t) => t.id == mine)!.comments;
-    expect(comments.at(-1)).toMatchObject({ by: ada, via: "their agent", text: "I can't edit it, only comment." });
-    const log = await conversation(s.root, id, cookie);
-    expect(log.items.filter((i) => i.kind == "tool").map((i) => i.status)).toEqual(["error", "done"]);
-    expect(await (await fetch(`${s.root}/d/${id}/doc/index.html`)).text()).toContain(`<p>${TEXT}</p>`);
-    expect(await ed.textOf("h1")).toBe("Trip");
   });
 });

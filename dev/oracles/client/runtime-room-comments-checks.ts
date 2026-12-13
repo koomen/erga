@@ -184,7 +184,8 @@ export class CommentEl extends MiniEl {
       const more = new CommentEl("div", { class: "more" });
       this.append(msgs, more);
       if (v.includes('class="slot')) {
-        const slot = new CommentEl("div", { class: "slot" });
+        // The card draws its box's look in the slot (comments.ts, slotHTML).
+        const slot = new CommentEl("div", { class: "slot" }, [new CommentEl("div", { class: "reply" })]);
         slot.rect = { left: 720, right: 960, top: 160, bottom: 196, width: 240, height: 36 };
         this.append(slot);
       }

@@ -63,9 +63,13 @@ const CommentOpSchema = Schema.Union([
     card: Schema.Literals(["", "t1", "e:t1c0", "e:t2c0"]),
     text: Schema.Literals([" ", "hi", "v2"]),
   }),
-  Schema.Struct({ type: Schema.Literal("edit"), thread: Schema.Literals(["t1", "t2"]), comment: Schema.Literals(["t1c0", "t2c0"]) }),
+  Schema.Struct({
+    type: Schema.Literal("edit"),
+    thread: Schema.Literals(["t1", "t2", ""]),
+    comment: Schema.Literals(["t1c0", "t2c0", ""]),
+  }),
   Schema.Struct({ type: Schema.Literal("activate"), id: Schema.Literals(["none", "t1", "t2"]) }),
-  Schema.Struct({ type: Schema.Literal("resolve"), id: Schema.Literals(["t1", "t2"]) }),
+  Schema.Struct({ type: Schema.Literal("resolve"), id: Schema.Literals(["t1", "t2", ""]) }),
   Schema.Struct({ type: Schema.Literal("undo") }),
   Schema.Struct({ type: Schema.Literal("expired"), n: Schema.Literals([1, 2, 3]) }),
   Schema.Struct({
@@ -170,9 +174,26 @@ function driveComments(
     if (e.type === "tagged" && prev.active && prev.active !== e.thread.id && agents[e.thread.id])
       observe("reach", "tag-asked-beside-open-thread");
     if (e.type === "undo" && r.effects.some((x) => x.do === "call" && x.action === "reopen")) observe("reach", "resolve-undone");
+    if (e.type === "sent" && prev.editing && !s.editing && boxFn(s)?.act === "reply") observe("reach", "edit-shows-at-once");
+    if (e.type === "failed" && !prev.editing && s.editing) observe("reach", "refused-edit-reopens");
+    if (e.type === "answered" && prev.after?.act === "edit" && !s.after && s.editing) observe("reach", "edit-pressed-on-its-way");
+    if (e.type === "answered" && prev.after?.act === "resolve" && s.resolved?.thread.id === e.thread?.id)
+      observe("reach", "resolve-pressed-on-its-way");
+    if ((e.type === "cancel" || e.type === "activate") && prev.draft && "" in prev.sending && s.draft && s.after?.act === "open")
+      observe("reach", "sent-card-stays");
+    if ((e.type === "answered" || e.type === "listed") && prev.after?.act === "open" && !s.after && !s.draft && s.active === prev.after.id)
+      observe("reach", "closed-when-it-came");
+    if (e.type === "compose" && prev.draft && "" in prev.sending && s.draft === prev.draft && s.sending === prev.sending)
+      observe("reach", "no-next-comment-yet");
+    if (e.type === "failed" && e.action === "edit" && prev.draft && s.draft === prev.draft && r.effects.some((x) => x.do === "explain"))
+      observe("reach", "refused-edit-leaves-the-draft");
+    if (prev.after && !s.after && s.active === "t2" && e.type === "activate") observe("reach", "newer-press-wins");
+    if (prev.after?.act === "open" && prev.after.edit && s.editing?.comment === prev.after.edit && !s.draft && !("" in s.sending))
+      observe("reach", "edit-elsewhere-when-it-came");
     if (e.type === "listed" && Object.keys(prev.sending).some((card) => !(card in s.sending))) observe("reach", "sent-comment-listed");
     if (e.type === "answered" && (e.action === "add" ? !!prev.draft && !!s.draft : e.action === "reply" && (e.card ?? "") in s.sending))
       observe("reach", "late-answer-kept-the-next");
+    if (e.type === "listed" && prev.after && !s.after && (s.editing || s.resolved)) observe("reach", "pressed-done-at-the-list");
     return { state: s, effects: r.effects, box, agents };
   });
   observe("steps", steps);
@@ -184,7 +205,7 @@ defineOracle({
   law: {
     id: "comments-state-machine",
     statement:
-      "comments-state maintains exact thread/draft/editing/sending/asked state, monotonic resolve timers across undo/failed, compose clearing editing so boxOf opens add, edit answers closing editing only for the matching edit card, a sent comment that the server's list brings no longer on its way (it never shows twice), its late answer leaving the next comment of its card alone, and a tag's thread (typed in the page's text) arriving asked without taking the open thread, the draft or the focus.",
+      "comments-state maintains exact thread/draft/editing/sending/asked state, monotonic resolve timers across undo/failed, compose clearing editing so boxOf opens add, edit answers closing editing only for the matching edit card, a sent comment that the server's list brings no longer on its way (it never shows twice), and its late answer leaving the next comment of its card alone. A comment sent shows at once: an edit sent closes its box (refused, it opens again, unless the person writes elsewhere by then: their text stays, and the page says the reason), a new comment on its way keeps its card (Esc, a click elsewhere or on another thread, and ✎ on another comment, are done when it has come; no next new comment before that), and ✎ or ✓ pressed on a comment on its way is done when its thread has it, at its answer or at the list that brings it, unless a newer press took its place. A tag's thread (typed in the page's text) arrives asked without taking the open thread, the draft or the focus.",
     authority: "page-runtime/room/comments-state.ts",
   },
   arbitrary: Arbitrary.schema(CommentsHistorySchema),
@@ -195,8 +216,19 @@ defineOracle({
     "stale-edit-answer-kept",
     "agent-turn-ended",
     "resolve-undone",
+    "edit-shows-at-once",
+    "refused-edit-reopens",
+    "edit-pressed-on-its-way",
+    "resolve-pressed-on-its-way",
+    "sent-card-stays",
+    "no-next-comment-yet",
+    "refused-edit-leaves-the-draft",
+    "newer-press-wins",
+    "closed-when-it-came",
+    "edit-elsewhere-when-it-came",
     "sent-comment-listed",
     "late-answer-kept-the-next",
+    "pressed-done-at-the-list",
     "tag-asked-beside-open-thread",
   ],
   histories: {
@@ -229,6 +261,114 @@ defineOracle({
             { type: "answered", action: "edit", tid: "t1", card: "e:t1c0", agent: "none" },
             { type: "resolve", id: "t2" },
             { type: "expired", n: 3 },
+          ],
+        }),
+      },
+      {
+        name: "sent-shows-at-once-and-waits-for-its-answer",
+        enters: [
+          "edit-shows-at-once",
+          "refused-edit-reopens",
+          "edit-pressed-on-its-way",
+          "resolve-pressed-on-its-way",
+          "sent-card-stays",
+          "no-next-comment-yet",
+        ],
+        build: (): CommentsHistory => ({
+          shown: true,
+          ops: [
+            { type: "listed", ids: "t1t2" },
+            { type: "edit", thread: "t1", comment: "t1c0" },
+            { type: "sent", card: "e:t1c0", text: "v2" },
+            { type: "failed", action: "edit", tid: "t1", card: "e:t1c0" },
+            { type: "sent", card: "e:t1c0", text: "v2" },
+            { type: "edit", thread: "t1", comment: "t1c0" },
+            { type: "answered", action: "edit", tid: "t1", card: "e:t1c0", agent: "none" },
+            { type: "compose" },
+            { type: "sent", card: "", text: "hi" },
+            { type: "cancel" },
+            { type: "activate", id: "t1" },
+            { type: "compose" },
+            { type: "resolve", id: "" },
+            { type: "answered", action: "add", tid: "t2", card: "", agent: "none" },
+          ],
+        }),
+      },
+      {
+        name: "elsewhere-by-then",
+        enters: ["refused-edit-leaves-the-draft", "newer-press-wins"],
+        build: (): CommentsHistory => ({
+          shown: true,
+          ops: [
+            { type: "listed", ids: "t1t2" },
+            // An edit on its way, a new comment begun, the edit refused: the new comment's card stays.
+            { type: "edit", thread: "t1", comment: "t1c0" },
+            { type: "sent", card: "e:t1c0", text: "v2" },
+            { type: "compose" },
+            { type: "failed", action: "edit", tid: "t1", card: "e:t1c0" },
+            { type: "cancel" },
+            // ✎ on a reply on its way, then a click on another thread: the reply's answer leaves the person there.
+            { type: "activate", id: "t1" },
+            { type: "sent", card: "t1", text: "hi" },
+            { type: "edit", thread: "t1", comment: "" },
+            { type: "activate", id: "t2" },
+            { type: "answered", action: "reply", tid: "t1", card: "t1", agent: "none" },
+          ],
+        }),
+      },
+      {
+        name: "closed-on-its-way",
+        enters: ["closed-when-it-came"],
+        build: (): CommentsHistory => ({
+          shown: true,
+          ops: [
+            { type: "listed", ids: "t1" },
+            { type: "compose" },
+            { type: "sent", card: "", text: "hi" },
+            // Esc, or a click elsewhere: its card closes when the comment has come.
+            { type: "cancel" },
+            { type: "answered", action: "add", tid: "t2", card: "", agent: "none" },
+            { type: "compose" },
+            { type: "sent", card: "", text: "hi" },
+            // A click on another thread: that one opens then, here at the list that brings the comment.
+            { type: "activate", id: "t1" },
+            { type: "listed", ids: "t1t3hi" },
+          ],
+        }),
+      },
+      {
+        name: "edit-elsewhere-on-its-way",
+        enters: ["edit-elsewhere-when-it-came"],
+        build: (): CommentsHistory => ({
+          shown: true,
+          ops: [
+            { type: "listed", ids: "t1" },
+            { type: "compose" },
+            { type: "sent", card: "", text: "hi" },
+            // ✎ on a comment of another thread: its box opens when the new comment has come, here at its answer.
+            { type: "edit", thread: "t1", comment: "t1c0" },
+            { type: "answered", action: "add", tid: "t2", card: "", agent: "none" },
+          ],
+        }),
+      },
+      {
+        name: "pressed-on-its-way-and-listed-before-its-answer",
+        enters: ["pressed-done-at-the-list"],
+        build: (): CommentsHistory => ({
+          shown: true,
+          ops: [
+            { type: "listed", ids: "t1" },
+            { type: "activate", id: "t1" },
+            { type: "sent", card: "t1", text: "hi" },
+            // ✎ on the reply on its way: its box opens when the list brings it.
+            { type: "edit", thread: "t1", comment: "" },
+            { type: "listed", ids: "t1hi" },
+            { type: "cancel" },
+            { type: "compose" },
+            { type: "sent", card: "", text: "hi" },
+            // ✓ on the new comment on its way: its thread goes when the list brings it.
+            { type: "resolve", id: "" },
+            { type: "listed", ids: "t1t3hi" },
           ],
         }),
       },
