@@ -5,6 +5,20 @@
 import { describe, expect, test } from "bun:test";
 import * as M from "../../../shared/manuscript";
 import { keys, parse, walk } from "../../helpers/page-keys";
+import { listKey } from "../../../shared/browser/app-keys";
+
+test("list shortcuts use the number row, Shift and only the platform modifier", () => {
+  for (const mac of [true, false]) {
+    const e = { code: "Digit7", key: "/", shiftKey: true, metaKey: mac, ctrlKey: !mac, altKey: false };
+    expect(listKey(e, mac)).toBe("ol");
+    expect(listKey({ ...e, code: "Digit8", key: "(" }, mac)).toBe("ul");
+    expect(listKey({ ...e, code: "Numpad7", key: "7" }, mac)).toBeNull();
+    expect(listKey(e, !mac)).toBeNull();
+    expect(listKey({ ...e, shiftKey: false }, mac)).toBeNull();
+    expect(listKey({ ...e, altKey: true }, mac)).toBeNull();
+    expect(listKey({ ...e, ctrlKey: true, metaKey: true }, mac)).toBeNull();
+  }
+});
 
 /** The item after an item with a list in it, the caret at the end of that list's last item. */
 const NEXT_ITEM =

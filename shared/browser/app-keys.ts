@@ -17,6 +17,22 @@ export interface Keys {
 export const followMod = (e: Pick<Keys, "metaKey" | "ctrlKey" | "altKey">, mac = isMac): boolean =>
   (mac ? e.metaKey : e.ctrlKey) && !e.altKey;
 
+/** The number row for lists. Shift produces different characters on different layouts. */
+export function listKey(e: Keys & { code: string }, mac = isMac): "ol" | "ul" | null {
+  if (!e.shiftKey || !followMod(e, mac) || (mac ? e.ctrlKey : e.metaKey)) return null;
+  return e.code == "Digit7" ? "ol" : e.code == "Digit8" ? "ul" : null;
+}
+
+/** A key held during a render or reload, including the physical key for list shortcuts. */
+export const heldKey = (e: KeyboardEvent) => ({
+  key: e.key,
+  code: e.code,
+  shift: e.shiftKey,
+  alt: e.altKey,
+  ctrl: e.ctrlKey,
+  meta: e.metaKey,
+});
+
 /** Whether a keydown event is an undo or redo shortcut (platform-aware). */
 export function historyKey(e: Keys): "undo" | "redo" | null {
   if (!followMod(e)) return null;

@@ -16,6 +16,7 @@
 import { ChangeSet } from "@codemirror/state";
 import { Arbitrary, Schema } from "effect";
 import * as M from "../../../shared/manuscript.ts";
+import { isMac } from "../../../shared/browser/app-keys.ts";
 import { same } from "../../../contracts/page/source.ts";
 import { elOf, shows, textNodes } from "../../../page-runtime/room/core.ts";
 import { verify } from "../../../page-runtime/room/render.ts";
@@ -919,6 +920,41 @@ function joinListItem() {
   return { sameItem: item === doc.querySelector("li"), text: item.textContent, source: page.state.doc.toString() };
 }
 
+// The physical key survives a render. Act on today's caret, even before selectionchange, and never
+// on the old paragraph when the selection is inside a block locked by the page's script.
+function listKeys() {
+  const html =
+    '<body><p>First</p><p id="line"><br></p><p id="lock">Loading</p>' +
+    '<p id="box">A<span data-erga-noedit>Box</span>B</p><ul><li>Part<ul><li id="child">Item</li></ul></li></ul></body>';
+  const { doc, page, browserInput, notices } = mountSimEditor(html, (d) => {
+    d.querySelector("#lock")!.textContent = "Loaded";
+  });
+  const press = (code: string, key: string) =>
+    doc.dispatch({ type: "keydown", target: doc.body, cancelable: true, shiftKey: true, ctrlKey: !isMac, metaKey: isMac, code, key })
+      .defaultPrevented;
+  doc.getSelection().collapse(doc.querySelector("#lock")!.firstChild!, 1);
+  const locked = press("Digit8", "(");
+  const box = doc.querySelector("#box")!;
+  doc.getSelection().setBaseAndExtent(box.firstChild!, 1, box.lastChild!, 0);
+  const protectedOnly = press("Digit7", "/");
+  doc.getSelection().collapse(doc.querySelector("#line")!, 0);
+  page.core.rendering = true;
+  const held = press("Digit7", "/") && page.editor!.held().length === 1;
+  page.core.rendering = false;
+  page.editor!.release();
+  browserInput({ inputType: "insertText", data: "x" });
+  const line = () => doc.querySelector("#line")!.parentElement!.localName;
+  const numbered = line();
+  press("Digit8", "(");
+  const bullets = line();
+  press("Digit7", "/");
+  const switched = line();
+  press("Digit7", "/");
+  doc.getSelection().collapse(doc.querySelector("#child")!.firstChild!, 1);
+  const hint = press("Digit8", "(") && notices.at(-1)?.includes("Shift+Tab");
+  return { hint, locked, protectedOnly, held, numbered, bullets, switched, plain: page.state.doc.toString() === html.replace("<br>", "x") };
+}
+
 // The keyboard may replace the preceding word without first selecting it in the editor. The confirmed
 // DOM is authoritative here. Inserting the reported word again would give "paragraphpassage".
 function replacement() {
@@ -940,7 +976,7 @@ defineOracle({
   law: {
     id: "writer-keeps-line-and-word",
     statement:
-      "Keep distant blocks without rescanning them on paste and Undo. Type into the new text of a restructured list item even when the live element stays. Hold the typing line across a heading shortcut, undo, redo and nearby edits. Keep the first line while reading, even with a selection. A confirmed word goes in once. Cancelling shows the other writer’s text immediately and the next native input keeps it.",
+      "Keep distant blocks without rescanning them on paste and Undo. Type into the new text of a restructured list item even when the live element stays. The number-row list keys survive a render, switch and remove lists at the caret, and leave locked text alone. Hold the typing line across a heading shortcut, undo, redo and nearby edits. Keep the first line while reading, even with a selection. A confirmed word goes in once. Cancelling shows the other writer’s text immediately and the next native input keeps it.",
     authority: "page-runtime/room/change.ts, page-runtime/room/render.ts, page-runtime/room/page.ts, templates/shared/text/ui/input.ts",
   },
   arbitrary: Arbitrary.schema(writer),
@@ -966,6 +1002,16 @@ defineOracle({
     return {
       paste: { positions: Array(9).fill(true), scans: 0 },
       list: { sameItem: true, text: "Plan trip! now", source: "<body><ul><li>Plan <strong>trip!</strong> now</li></ul></body>" },
+      shortcuts: {
+        hint: true,
+        locked: false,
+        protectedOnly: false,
+        held: true,
+        numbered: "ol",
+        bullets: "ul",
+        switched: "ol",
+        plain: true,
+      },
       headings: ["p>" + tag, tag + ">p", "p>" + tag],
       scroll: [first, h.view === "blur" ? first : 0],
       end,
@@ -1007,6 +1053,7 @@ defineOracle({
         observe("out", {
           paste: pasteWork(),
           list: joinListItem(),
+          shortcuts: listKeys(),
           headings: headingLines(1 + (h.height % 3)),
           scroll: lineHeights(h),
           end,

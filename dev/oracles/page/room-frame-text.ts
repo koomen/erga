@@ -17,7 +17,7 @@ const SCRIPT = "<script>1</script>";
 const LINK_HTML = TEXT_HTML.replace("World", `Wor<a href="https://example.com/">link</a>ld`);
 const BOB: Author = { user: "bob", name: "Bob", kind: "person", color: "#111111" };
 /** A key as the page's first script and the editor hold it. */
-const held = (key: string) => ({ key, shift: false, alt: false, ctrl: false, meta: false });
+const held = (key: string) => ({ key, code: "", shift: false, alt: false, ctrl: false, meta: false });
 /** The platform's own modifier (⌘ on a Mac, Ctrl elsewhere), and the other one. */
 const MOD = isMac ? { meta: true } : { ctrl: true },
   OTHER = isMac ? { ctrl: true } : { meta: true };
@@ -54,23 +54,8 @@ export const TEXT_EXPECTED: Record<TextMode, Record<string, unknown>> = {
   },
   "text-keys-while-the-page-loads-again": {
     asked: [0, true, false],
-    handed: [
-      [{ type: "erga-reload", reason: "render" }],
-      "notes/index.html",
-      [{ key: "a", shift: false, alt: false, ctrl: false, meta: false }],
-      true,
-      true,
-      "ep-t2",
-      true,
-      -10,
-    ],
-    left: [
-      [
-        { key: "a", shift: false, alt: false, ctrl: false, meta: false },
-        { key: "b", shift: false, alt: false, ctrl: false, meta: false },
-      ],
-      true,
-    ],
+    handed: [[{ type: "erga-reload", reason: "render" }], "notes/index.html", [held("a")], true, true, "ep-t2", true, -10],
+    left: [[held("a"), held("b")], true],
     once: true,
     came: [true, true, false, "true"],
     view: [1, 100],

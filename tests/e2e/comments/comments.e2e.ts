@@ -64,6 +64,9 @@ journey("comments in the editor", () => {
     await expect.poll(() => cards(ed)).toEqual(["T tester"]);
     // The box is the window's, not the page's (the page's scripts can't reach it), in the card's place for it.
     await boxFocused(ed, "Comment");
+    const beforeListKey = await ed.source();
+    await ed.press("ControlOrMeta+Shift+Digit7");
+    expect(await ed.source()).toBe(beforeListKey);
     expect(await ed.comments<number>(`C.querySelectorAll("textarea").length`)).toBe(0);
     expect((await theBox(ed))!.hint).toBe("Tag @agent to send this comment to the agent");
     await ed.type("@");
@@ -659,6 +662,9 @@ journey("comments in the editor", () => {
 
     // With focus inside the agent pane, first Cmd/Ctrl+F opens Erga's labelled find bar and searches the document + comment cards.
     await page.locator("#agent-input").focus();
+    const beforeListKey = await ed.source();
+    await ed.press("ControlOrMeta+Shift+Digit8");
+    expect(await ed.source()).toBe(beforeListKey);
     await page.keyboard.press("ControlOrMeta+f");
     const barState = () =>
       page.evaluate(() => {

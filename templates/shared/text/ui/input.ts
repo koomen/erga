@@ -5,14 +5,14 @@ import { EditorSelection } from "@codemirror/state";
 import * as M from "../../../../shared/manuscript";
 import { escapeAttr, escapeHtmlText } from "../../../../shared/html";
 import { TEXT_ATTR } from "../../../../shared/page-html";
-import { followMod, historyKey, isMac } from "../../../../shared/browser/app-keys";
+import { followMod, heldKey, historyKey, isMac, listKey } from "../../../../shared/browser/app-keys";
 import type { EditorHost, HeldInput, ImageSpot, TextHalf } from "../../../../contracts/page/editor";
 import { contentIn, exitAnchorEnd, findDiff, norm, placeholderBr, same, setChecked } from "../../../../contracts/page/source";
 import * as MD from "../api/markdown";
 import { clickBelow, documentEnd, leaveCode } from "../api/blocks";
 import { blockRange, editableAt, placeholderDrops, rules } from "../api/rules";
 import { deleteChar, enter, indentItem, insertText, page, replaceRange, selectAll, take, type TextState } from "./edit";
-import { clearStyles, styleKey } from "./format";
+import { blockType, clearStyles, setBlockType, styleKey } from "./format";
 import { tableRow } from "./markdown";
 import { copy, cut, paste } from "./clipboard";
 import { findPresses, lastWord, movePresses, press, rangeAtPoint } from "./presses";
@@ -68,7 +68,7 @@ export function bind(ts: TextState): void {
       }
       return;
     }
-    if (!holdKey(ts, e, { key: e.key, shift: e.shiftKey, alt: e.altKey, ctrl: e.ctrlKey, meta: e.metaKey })) keydown(ts, e);
+    if (!holdKey(ts, e, heldKey(e))) keydown(ts, e);
   });
   on("compositionstart", (e) => {
     if (!ours(ts, e)) return;
@@ -545,7 +545,8 @@ function keydown(ts: TextState, e: KeyboardEvent): boolean {
   const h = ts.host;
   if (h.composing || e.isComposing) return false;
   // App shortcuts work anywhere in the page; editing keys only in manuscript.
-  if (h.config.onKey?.(e)) {
+  const list = listKey(e);
+  if (!list && h.config.onKey?.(e)) {
     e.preventDefault();
     e.stopPropagation();
     return true;
@@ -555,7 +556,15 @@ function keydown(ts: TextState, e: KeyboardEvent): boolean {
   const key = e.key.toLowerCase();
   const hk = historyKey(e);
   let handled = false;
-  if (key == "enter" && !mod && !e.altKey) handled = enter(ts, e.shiftKey);
+  if (list) {
+    // A selection of protected text alone cannot map to the file. Never use the previous caret.
+    if (!h.readSelection()) return false;
+    const current = blockType(ts);
+    if (!current) return false;
+    const why = setBlockType(ts, current == list ? "p" : list);
+    if (why) h.config.onNotice?.(why);
+    handled = true;
+  } else if (key == "enter" && !mod && !e.altKey) handled = enter(ts, e.shiftKey);
   else if (isMac && (key == "home" || key == "end") && !e.altKey && !e.ctrlKey) handled = lineEnd(ts, key == "end", e.shiftKey, e.metaKey);
   else if (key.startsWith("arrow")) handled = arrow(ts, e);
   else if (isMac && e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && EMACS[key])
@@ -630,6 +639,7 @@ function replay(ts: TextState, held: HeldInput): void {
     keydown(ts, {
       ...base(),
       key: held.key,
+      code: held.code,
       shiftKey: held.shift,
       altKey: held.alt,
       ctrlKey: held.ctrl,

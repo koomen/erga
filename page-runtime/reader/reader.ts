@@ -23,7 +23,7 @@ import type { HeldInput } from "../../contracts/page/editor";
 import { editClick, linkTarget, placeOf } from "../../shared/browser/link-target";
 import { BOTTOM_ROOM, TOP_ROOM, topRoom, type Seat } from "../../shared/browser/top-room";
 import { goToPartOnParse, initView, keptView, showView, viewOf, type View } from "./page-view";
-import { followMod, isAppShortcut, isMac } from "../../shared/browser/app-keys";
+import { followMod, heldKey, isAppShortcut, isMac, listKey } from "../../shared/browser/app-keys";
 import { FIND_HIGHLIGHT_CSS, mountPageFind } from "./page-find";
 import { PAGE_PRINT_CSS, printDocumentPage } from "./page-pdf";
 import { watchHeader } from "./page-header";
@@ -115,18 +115,20 @@ export default function reader(C: ReaderConfig): void {
     "keydown",
     (e) => {
       if (e.isComposing) return;
+      // Shift+8 can print "+". Leave list keys to the editor, even while its script is loading.
+      const list = listKey(e) && (editing() || editsSoon());
       if ((isMac ? e.metaKey : e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() == "p") {
         e.preventDefault();
         printDocumentPage();
         return;
       }
-      if ((isMac ? e.metaKey : e.ctrlKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() == "e") {
+      if ((isMac ? e.metaKey : e.ctrlKey) && e.shiftKey && !e.altKey && !list && e.key.toLowerCase() == "e") {
         e.preventDefault();
         e.stopPropagation();
         tell({ type: "erga-edit-key" });
         return;
       }
-      const zoomed = zoomKey(e, isMac);
+      const zoomed = !list && zoomKey(e, isMac);
       if (zoomed && !e.defaultPrevented && !zoomedSaid()?.off) {
         if (zoomed == "reset" && (zoomedSaid()?.zoom ?? 1) == 1 && !zoomsSaid) return;
         if (!(zoomed == "reset" && pinched())) e.preventDefault();
@@ -136,7 +138,7 @@ export default function reader(C: ReaderConfig): void {
       if (editing()) {
         const keys = { key: e.key, metaKey: e.metaKey, ctrlKey: e.ctrlKey, shiftKey: e.shiftKey, altKey: e.altKey };
         tell({ type: "erga-activity", kind: "key", ...(inField(e) ? {} : { keys }) });
-        if (!isAppShortcut(e, isMac)) return;
+        if (list || !isAppShortcut(e, isMac)) return;
         if (e.key != "Escape") e.preventDefault();
         tell({ type: "erga-key", keys });
         return;
@@ -276,9 +278,9 @@ export default function reader(C: ReaderConfig): void {
   // (Not what the page's own boxes take: its fields, and what the editor leaves alone.)
   const pagesOwn = (e: Event) => e.target instanceof Element && !!e.target.closest(GUARD_NOT_TEXT);
   const holdKey = (e: KeyboardEvent) => {
-    if (e.isComposing || e.metaKey || e.ctrlKey || e.key == "Escape" || pagesOwn(e)) return;
+    if (e.isComposing || ((e.metaKey || e.ctrlKey) && !listKey(e)) || e.key == "Escape" || pagesOwn(e)) return;
     e.preventDefault();
-    keys.push({ key: e.key, shift: e.shiftKey, alt: e.altKey, ctrl: e.ctrlKey, meta: e.metaKey });
+    keys.push(heldKey(e));
   };
   // (A press on a box of the page's own has no place in the text: replayed, it moves no caret. presses.ts.)
   const holdPress = (e: PointerEvent) => void keys.push({ click: { x: e.clientX, y: e.clientY } });

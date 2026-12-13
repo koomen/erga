@@ -713,6 +713,7 @@ export interface SimEvent {
   dataTransfer?: { getData(type: string): string } | null;
   getTargetRanges?: () => { startContainer: SimNode; startOffset: number; endContainer: SimNode; endOffset: number }[];
   key?: string;
+  code?: string;
   shiftKey?: boolean;
   altKey?: boolean;
   ctrlKey?: boolean;

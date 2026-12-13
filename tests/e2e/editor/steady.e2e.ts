@@ -278,8 +278,13 @@ journey("a page with parts of its own: keys go where the caret is", () => {
     await ed.page.keyboard.press("5");
     await ed.page.mouse.click(r.x + 2, r.y);
     for (const key of "67") await ed.page.keyboard.press(key);
+    await ed.rawKey({ key: "+", code: "Digit8", windowsVirtualKeyCode: 56 }, ["ControlOrMeta", "Shift"]);
     script.release();
     await show();
+    // The shortcut held by the reader applies to the clicked paragraph, separately from those letters.
+    expect(await ed.count("ul > li#last")).toBe(1);
+    expect(await ed.page.locator("#btn-zoom").textContent()).toBe("100%");
+    await ed.press("ControlOrMeta+z");
     await expect.poll(() => ed.disk(), { timeout: DISK_MS }).toMatch(/id\.!5<\/p>[^]*<p id="last">[^<]*!ZY67<\/p>/);
     // The editor has the keys and presses from now on: nothing is held for it any more.
     await ed.page.frameLocator("#frame").locator("#last").click();

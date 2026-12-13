@@ -19,7 +19,7 @@ test("a held press stays at its text as the keys before it change the text", () 
 });
 
 test("a page that turned read-only with a press among its held keys says so, with the typed words", () => {
-  const key = (k: string) => ({ key: k, shift: false, alt: false, ctrl: false, meta: false });
+  const key = (k: string) => ({ key: k, code: "", shift: false, alt: false, ctrl: false, meta: false });
   const held: HeldInput[] = [key("a"), { click: { x: 1, y: 2 } }, key("b"), { input: "insertText", data: "c" }];
   const raised: { actions?: { id: string }[] }[] = [];
   reloadProblem({ raise: (a: (typeof raised)[0]) => raised.push(a) } as never, true, held, false);

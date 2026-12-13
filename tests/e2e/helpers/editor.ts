@@ -396,10 +396,10 @@ export function editor(page: Page, doc: { address: string; dir: string; file: st
       await page.keyboard.press(combo);
     },
     /** A key as the browser gets it from DevTools, with no editing command attached. */
-    async rawKey(key: keyof typeof RAW, modifiers: string[] = []) {
+    async rawKey(key: keyof typeof RAW | { key: string; code: string; windowsVirtualKeyCode: number }, modifiers: string[] = []) {
       const cdp = await cdpOf(page);
       const bits = modifiers.reduce((m, k) => m | (MOD[k] ?? 0), 0);
-      const k = { key, code: key, windowsVirtualKeyCode: RAW[key], modifiers: bits };
+      const k = { ...(typeof key == "string" ? { key, code: key, windowsVirtualKeyCode: RAW[key] } : key), modifiers: bits };
       await cdp.send("Input.dispatchKeyEvent", { type: "rawKeyDown", ...k });
       await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", ...k });
     },

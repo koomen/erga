@@ -296,6 +296,31 @@ journey("the format bar, the link bar, Markdown and the slash menu", () => {
     await expect.poll(() => ed.source()).toBe(original);
   });
 
+  test("⌘⇧7 numbers the current paragraph, ⌘⇧8 switches a selection to bullets and back to text, one Undo each", async () => {
+    const original = await ed.source();
+    await ed.clickEnd("p");
+    await ed.press("ControlOrMeta+Shift+Digit7");
+    await expect.poll(() => ed.count("ol > li")).toBe(1);
+    expect(await ed.textOf("ol > li")).toBe("Hello brave world");
+    const numbered = await ed.source();
+    const a = await ed.charAt("li", 1),
+      b = await ed.charAt("p", 1);
+    await ed.drag(a.x, a.y, b.x, b.y);
+    await ed.press("ControlOrMeta+Shift+Digit8");
+    await expect.poll(() => ed.count("ul > li")).toBe(2);
+    expect(await ed.count("ol")).toBe(0);
+    expect(await ed.textOf("ul > li:last-child")).toBe("a b i c snake_case_name");
+    const bullets = await ed.source();
+    // A layout where Shift+8 produces "+". The physical key still toggles the list and must not zoom the page.
+    await ed.rawKey({ key: "+", code: "Digit8", windowsVirtualKeyCode: 56 }, ["ControlOrMeta", "Shift"]);
+    await expect.poll(() => ed.count("p")).toBe(3);
+    for (const before of [bullets, numbered, original]) {
+      await ed.press("ControlOrMeta+z");
+      await expect.poll(() => ed.source()).toBe(before);
+    }
+    expect(await ed.page.locator("#btn-zoom").textContent()).toBe("100%");
+  });
+
   test("#, - and 1. with a space make a heading and lists; undo gives back the typed marks", async () => {
     await ed.clickEnd(SEE);
     await keys(ed, "\n## Plan\n- Milk\nEggs\n\n1. One\nTwo");
@@ -452,6 +477,8 @@ journey("the format bar, the link bar, Markdown and the slash menu", () => {
       "Code: ⌘E",
       "Link: ⌘⇧K",
       "Clear formatting: ⌘\\",
+      "Numbered list: ⌘⇧7",
+      "Bulleted list: ⌘⇧8",
       "Comment: ⌘⌥M",
       "Insert a block: /",
       "Heading: # to ######",
