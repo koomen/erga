@@ -310,7 +310,9 @@ journey("a document that is slow to open", () => {
   });
 });
 
-test("a document deleted while it opens: the editor says there is nothing to edit here", async ({ tab }) => {
+test("a document deleted while it opens: the editor says there is nothing to edit here, and the note that it loads goes", async ({
+  tab,
+}) => {
   tab.strict = true;
   const page = tab.page;
   // The room's socket does not reach the server while the start is held: the document goes before the room's hello.
@@ -320,9 +322,12 @@ test("a document deleted while it opens: the editor says there is nothing to edi
   const id = await idOf(address);
   await page.goto(`${address}?edit`);
   await until(() => held.opened() > 0, 10_000, "the shell asks for the room");
+  await until(async () => (await startNote(page)) != "", 10_000, "the note that the editor loads");
   expect((await runTool(s.root, "delete_document", { document: id })).status).toBe(200);
   held.release();
   await until(async () => /Nothing to edit here/.test(await welcome(page)), 10_000, "the editor says there is nothing to edit");
+  // Nothing loads any more: the note goes (client/shell/opening.ts, ergaShell.ended).
+  await soon(() => startNote(page)).toBe("");
   // The browser logs the refused start (404) and the refused sockets: the server's answer, not the page's error. They
   // come at any time from here on, so the test looks at the errors itself: any other one fails it.
   tab.strict = false;

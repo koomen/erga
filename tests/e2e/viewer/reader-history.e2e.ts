@@ -353,4 +353,24 @@ journey("an editor slow to start", () => {
     await until(() => Date.now() - t > 600, 2000, "0.6 s");
     expect(await noteSeen(page)).toBeUndefined();
   });
+
+  // The editor off (the pencil): its page says so, so the note waits for its editor again on the way back in, if that is
+  // slow (client/common/start-note.ts). The merger's N6: the page didn't say so, and a slow way back showed no note. (A
+  // slow way back is the page's own join, which no hold here makes slow: the step checks the page's word itself.)
+  test("the editor off: its page says that its editor is off, as it said it was on", async ({ tab }) => {
+    const page = tab.page;
+    await asTester(page);
+    await page.addInitScript(() => {
+      if (window.top != window) return;
+      const said: boolean[] = ((window as any).__on = []);
+      addEventListener("message", (e) => e.data?.type == "erga-on" && said.push(e.data.on));
+    });
+    const { address } = await fixtureWith(s, "long", {});
+    await page.goto(`${address}?edit`);
+    await until(() => editorUp(page), 10_000, "the editor runs");
+    const said = () => page.evaluate(() => (window as any).__on as boolean[]);
+    expect(await said()).toEqual([true]);
+    await page.locator("#btn-edit").click();
+    await soon(said).toEqual([true, false]);
+  });
 });

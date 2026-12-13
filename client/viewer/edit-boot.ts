@@ -106,8 +106,7 @@ export function mountEditBoot(scripts: string[], built: Record<string, string>):
     needed();
   }
   // The note by the pencil while the editor loads (client/common/start-note.ts): under the controls, the page free.
-  let note = initial,
-    timers: number[] = [];
+  let note = initial;
   const say = (reload: boolean) => {
     let el = document.querySelector(".erga-start-note");
     if (!el) {
@@ -123,9 +122,10 @@ export function mountEditBoot(scripts: string[], built: Record<string, string>):
   };
   const noted: Record<NoteEffect, () => void> = {
     time: () => {
-      timers = [setTimeout(() => tell({ type: "slow" }), NOTE_MS), setTimeout(() => tell({ type: "stuck" }), ms(STUCK_MS))];
+      const run = note.run;
+      setTimeout(() => tell({ type: "slow", run }), NOTE_MS);
+      setTimeout(() => tell({ type: "stuck", run }), ms(STUCK_MS));
     },
-    untime: () => timers.forEach(clearTimeout),
     show: () => say(false),
     reload: () => say(true),
     hide: () => document.querySelector(".erga-start-note")?.remove(),
