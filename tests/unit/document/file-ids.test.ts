@@ -199,3 +199,14 @@ test("a tab from before files had ids makes a file by its path, and deletes one:
     await close();
   }
 });
+
+test("a file that is deleted takes its threads out of the list: the whole one, and its path's", async () => {
+  const { room, close } = await open(new MemoryStorage());
+  await run(room.create("routes.html", PAGE, ada));
+  const tables = new CommentTables(objectSql());
+  comment(tables, room, "routes.html");
+  expect(listed(tables, room)).toEqual(["routes.html"]);
+  await run(room.remove("routes.html", ada));
+  expect([listed(tables, room), listed(tables, room, "routes.html")]).toEqual([[], []]);
+  await close();
+});

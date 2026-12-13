@@ -7,7 +7,7 @@
 import { afterAll, expect, test } from "bun:test";
 import * as Effect from "effect/Effect";
 import * as Y from "yjs";
-import { filePaths, idAt, introduce, putText, textAt } from "../../../document/model/content";
+import { filePaths, idAt, introduce, pathOf, putText, textAt } from "../../../document/model/content";
 import { type DocumentDeps } from "../../../document/life/document";
 import { DocumentHost } from "../../../document/api/host";
 import type { Tab, TabSocket } from "../../../document/room/participants";
@@ -722,6 +722,29 @@ test("restoring a version from before a rename moves the file back: it is the sa
   await until(() => idAt(ada.ydoc, "routes.html") != null);
   expect(idAt(ada.ydoc, "routes.html")).toBe(id);
   expect(await doc.paths()).toEqual(["index.html", "routes.html"]);
+  ada.leave();
+});
+
+test("restoring a version from before two files traded places takes neither away: each is still a file, and the texts are the version's", async () => {
+  const { doc, ada } = await versioned("swap2345");
+  await doc.write({ "routes.html": "<p>Bring boots.</p>", "packing.html": "<p>Socks.</p>" }, [], { login: "ada" });
+  const before = (await doc.versionsState())!;
+  await until(async () => (await doc.versionsState())!.total == before.total + 1);
+  const apart = (await doc.versionsState())!.current;
+  const ids = [idAt(ada.ydoc, "routes.html")!, idAt(ada.ydoc, "packing.html")!];
+  for (const [from, to] of [
+    ["routes.html", "held.html"],
+    ["packing.html", "routes.html"],
+    ["held.html", "packing.html"],
+  ])
+    expect((await Effect.runPromise(doc.self.call((c) => c.treeOp({ op: "move", from, to }, { login: "ada" }))))!.ok).toBe(true);
+  await until(() => idAt(ada.ydoc, "packing.html") == ids[0] && idAt(ada.ydoc, "routes.html") == ids[1]);
+  expect(await doc.restore(apart.id, { login: "ada" })).toMatchObject({ ok: true });
+  await until(async () => (await tool(doc, "read", { path: "routes.html" })).text.includes("Bring boots"));
+  expect((await tool(doc, "read", { path: "packing.html" })).text).toContain("Socks");
+  expect(await doc.paths()).toEqual(["index.html", "packing.html", "routes.html"]);
+  await until(() => ids.every((id) => pathOf(ada.ydoc, id) != null));
+  expect(ids.map((id) => pathOf(ada.ydoc, id)).sort()).toEqual(["packing.html", "routes.html"]);
   ada.leave();
 });
 
