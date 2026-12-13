@@ -24,6 +24,7 @@ const EDITS = [
   "start_blank",
   "add_image",
   "place_item",
+  "replace_item",
   "delete_item",
 ] as const;
 const LAYOUTS = ["text", "title", "split", "stat", "quote", "blank"],
@@ -43,6 +44,7 @@ const stepSchema = Schema.Struct({
   tone: Schema.NullOr(Schema.Literals(["paper", "soft", "ink", "open", "nope"])),
   item: Schema.Literals([0, 1, 2, 3]),
   skip: Schema.NullOr(Schema.Boolean),
+  shape: Schema.NullOr(Schema.Literals(["whole", "square", "wide", "tall", "round", "nope"])),
 });
 const historySchema = Schema.Struct({
   page: Schema.Literals(PAGES),
@@ -91,11 +93,15 @@ function pageOf(kind: History["page"]): string {
 
 type Box = { x: number; y: number; w: number; r: number };
 type Seen = Box & { id: string; in: string; cls: string; tone: string; blocks: string[]; outer: string };
-/** `canvas`: the images in no stop. An image is "IMG", its address, and its left, top and width ("-": none). */
+/**
+ * `canvas`: the images in no stop. An image is "IMG", its address, its left, top and width, its shape (the style's
+ * aspect-ratio, object-fit and border-radius), its alt, its size in px and the style's position ("-": none).
+ */
 type Talk = { stops: Seen[]; rest: string; canvas: string[]; otherIds: string[] };
 const pic = (tag: string) => {
-  const of = (name: string) => new RegExp(`(?:"|; )${name}: ([^;"]*)`).exec(tag)?.[1] ?? "-";
-  return `IMG ${/ src="([^"]*)"/.exec(tag)?.[1]} ${of("left")} ${of("top")} ${of("width")}`;
+  const of = (name: string) => (new RegExp(`(?:"|; )${name}: ([^;"]*)`).exec(tag)?.[1] ?? "-").replace(/ /g, ""),
+    attr = (name: string) => new RegExp(` ${name}="([^"]*)"`).exec(tag)?.[1] || "-";
+  return `IMG ${attr("src").replace(/&amp;/g, "&")} ${of("left")} ${of("top")} ${of("width")} ${of("aspect-ratio")} ${of("object-fit")} ${of("border-radius")} ${attr("alt")} ${attr("width")}x${attr("height")} ${of("position")}`;
 };
 /** The page's stops, read with no code of the edits': the sections of class stop that are children of the canvas. */
 function see(html: string): Talk {
@@ -177,6 +183,11 @@ type Want = Box & {
   host?: Want;
   beside?: { back: number; dx: number; dy: number };
 };
+/** replace_item's file, from the step's `to`: its address (one is no address, one an image of the "pics" page), with a name and a size or with none. */
+const fileOf = (s: Step) => ({
+  src: ["n&w.png", "a.png", "", "pic.png"][s.to % 4]!,
+  ...(s.to < 4 ? { name: "new", width: 300.4, height: 200 } : {}),
+});
 const input = (s: Step) => {
   const some = (o: Record<string, unknown>) => Object.fromEntries(Object.entries(o).filter(([, v]) => v != null));
   if (s.edit == "add_stop") return some({ after: s.stop, title: s.title || null, x: s.x, y: s.y, width: s.width });
@@ -187,30 +198,52 @@ const input = (s: Step) => {
   if (s.edit == "duplicate_stop") return { stop: s.stop };
   if (s.edit == "style_stop") return some({ stop: s.stop, layout: s.layout, tone: s.tone, skip: s.skip });
   if (s.edit == "start_blank" || s.edit == "tidy_stops") return {};
-  if (s.edit == "place_item") return some({ stop: s.stop, item: s.item, x: s.x, y: s.y, width: s.width });
+  if (s.edit == "place_item") return some({ stop: s.stop, item: s.item, x: s.x, y: s.y, width: s.width, shape: s.shape });
+  if (s.edit == "replace_item") return { stop: s.stop, item: s.item, file: fileOf(s) };
   if (s.edit == "delete_item") return { stop: s.stop, item: s.item };
   return { stop: s.stop, x: s.x ?? 10, y: s.y ?? 20, file: { src: "pic.png" } };
 };
+const RATIOS = { whole: "-", square: "1", wide: "16/9", tall: "3/4", round: "1" };
 /**
- * An image after place_item: what is given changes (to one decimal, in % in a stop and in px on the canvas), and an
- * image with no place takes all three. Null where the edit is refused: nothing given, a width out of range, no change.
+ * An image after an edit of it ("": it goes); null where the edit is refused. place_item: what is given changes (a
+ * place to one decimal, in % in a stop and in px on the canvas), and an image with no place takes all three, or a
+ * shape alone, which leaves it where its layout puts it; a shape is its ratio, which the image covers, and round
+ * corners are the round shape's alone (after them an image with a place has 6px, and one with none its layout's).
+ * Refused: nothing given, a width out of range, a shape that is none, no change. replace_item: the file's address,
+ * name and size; refused with no address, or with the image's own (an address with & in it too).
  */
-function placed(image: string, s: Step, unit: "%" | "px"): string | null {
-  const [, src, ...was] = image.split(" "),
-    given = [s.x, s.y, s.width],
+function itemAfter(image: string, s: Step, unit: "%" | "px"): string | null {
+  if (s.edit == "delete_item") return "";
+  const [, src, x, y, w, ratio, fit, radius, alt, size, pos] = image.split(" ") as [string, ...string[]] & { length: 11 };
+  if (s.edit == "replace_item") {
+    const f = fileOf(s);
+    return !f.src || f.src == src
+      ? null
+      : `IMG ${f.src} ${x} ${y} ${w} ${ratio} ${fit} ${radius} ${f.name ?? "-"} ${f.name ? "300x200" : "-x-"} ${pos}`;
+  }
+  const given = [s.x, s.y, s.width],
+    was = [x, y, w],
     [least, most] = unit == "%" ? [1, 400] : [8, 20000];
-  if (given.every((v) => v == null) || (s.width != null && (s.width < least || s.width > most))) return null;
-  if (was.includes("-") && given.includes(null)) return null;
-  const now = `IMG ${src} ${given.map((v, k) => (v == null ? was[k] : `${Math.round(v * 10) / 10}${unit}`)).join(" ")}`;
+  if (s.shape == "nope" || (s.shape == null && given.every((v) => v == null))) return null;
+  if (s.width != null && (s.width < least || s.width > most)) return null;
+  if (given.some((v) => v != null) && was.includes("-") && given.includes(null)) return null;
+  const place = given.map((v, k) => (v == null ? was[k] : `${Math.round(v * 10) / 10}${unit}`)).join(" "),
+    shape =
+      s.shape == null
+        ? `${ratio} ${fit} ${radius}`
+        : `${RATIOS[s.shape]} ${s.shape == "whole" ? "-" : "cover"} ${s.shape == "round" ? "50%" : radius == "50%" ? (pos != "-" || given.some((v) => v != null) ? "6px" : "-") : radius}`,
+    now = `IMG ${src} ${place} ${shape} ${alt} ${size} ${given.some((v) => v != null) ? "absolute" : pos}`;
   return now == image ? null : now;
 }
 /** The canvas's images after an edit that is not refused. */
 function canvasAfter(talk: Talk, s: Step): string[] {
   const all = [...talk.canvas];
   if (s.stop !== 0) return all;
-  if (s.edit == "add_image") all.push(`IMG pic.png ${s.x ?? 10}px ${s.y ?? 20}px 480px`);
-  if (s.edit == "delete_item") all.splice(s.item - 1, 1);
-  if (s.edit == "place_item") all[s.item - 1] = placed(all[s.item - 1]!, s, "px")!;
+  if (s.edit == "add_image") all.push(`IMG pic.png ${s.x ?? 10}px ${s.y ?? 20}px 480px - - 6px - -x- absolute`);
+  if (s.edit == "place_item" || s.edit == "replace_item" || s.edit == "delete_item") {
+    const now = itemAfter(all[s.item - 1]!, s, "px")!;
+    all.splice(s.item - 1, 1, ...(now ? [now] : []));
+  }
   return all;
 }
 /** The talk after an edit; null where the edit is refused. */
@@ -275,19 +308,19 @@ function expect(talk: Talk, s: Step): Want[] | null {
     const o = s.stop === 0 ? null : find(s.stop);
     if (s.stop !== 0 && !o) return null;
     if (o) {
-      o.blocks.push(`IMG pic.png ${s.x ?? 10}% ${s.y ?? 20}% 25%`);
+      o.blocks.push(`IMG pic.png ${s.x ?? 10}% ${s.y ?? 20}% 25% - - 6px - -x- absolute`);
       o.same = null;
     }
     return all;
   }
-  // place_item, delete_item: the image of that number among its stop's (or the canvas's) images, and no other.
-  if (s.edit == "place_item" || s.edit == "delete_item") {
+  // place_item, replace_item, delete_item: the image of that number among its stop's (or the canvas's) images, and no other.
+  if (s.edit == "place_item" || s.edit == "replace_item" || s.edit == "delete_item") {
     const o = s.stop === 0 ? null : find(s.stop);
     if (s.stop !== 0 && !o) return null;
     const list = o ? o.blocks : talk.canvas,
       at = list.flatMap((b, k) => (b.startsWith("IMG") ? [k] : []))[s.item - 1];
     if (at == null) return null;
-    const now = s.edit == "delete_item" ? "" : placed(list[at]!, s, o ? "%" : "px");
+    const now = itemAfter(list[at]!, s, o ? "%" : "px");
     if (now == null) return null;
     if (o) {
       o.blocks.splice(at, 1, ...(now ? [now] : []));
@@ -533,6 +566,7 @@ const st = (edit: Step["edit"], stop: Step["stop"], more: Partial<Step> = {}): S
   tone: null,
   item: 0,
   skip: null,
+  shape: null,
   ...more,
 });
 const fixed: { name: string; history: History }[] = [
@@ -859,6 +893,62 @@ const fixed: { name: string; history: History }[] = [
         st("add_image", "s2", { x: 40, y: 30 }),
         st("place_item", "s2", { item: 1, x: 2050, width: 20 }),
         st("delete_item", 2, { item: 1 }),
+      ],
+    },
+  },
+  {
+    name: "item: a shape is the image's ratio, round is round, whole takes both away; an image in the flow keeps no place with one; no such shape",
+    history: {
+      page: "pics",
+      steps: [
+        st("place_item", "s1", { item: 2, shape: "round" }),
+        st("place_item", "s1", { item: 2, shape: "wide", x: 40 }),
+        st("place_item", "s1", { item: 2, shape: "nope" }),
+        st("place_item", "s1", { item: 2, shape: "whole" }),
+        st("place_item", "s1", { item: 2, shape: "whole" }),
+        st("place_item", "s1", { item: 1, shape: "square" }),
+        st("place_item", "s1", { item: 1, shape: "round", x: 40 }),
+      ],
+    },
+  },
+  {
+    name: "item: the canvas's image is tall, then square; an image in the flow is round, then wide with its layout's corners, then tall in a place of all three",
+    history: {
+      page: "pics",
+      steps: [
+        st("place_item", 0, { item: 1, shape: "tall" }),
+        st("place_item", 0, { item: 1, shape: "square" }),
+        st("place_item", 0, { item: 1, shape: "square" }),
+        st("place_item", 1, { item: 1, shape: "round" }),
+        st("place_item", 1, { item: 1, shape: "wide" }),
+        st("place_item", 1, { item: 1, shape: "tall", x: 40, y: 20, width: 60 }),
+      ],
+    },
+  },
+  {
+    name: "item: another file in an image's place keeps its place and shape; its own file, and no file, are refused",
+    history: {
+      page: "pics",
+      steps: [
+        st("place_item", "s1", { item: 2, shape: "round" }),
+        st("replace_item", "s1", { item: 2, to: 0 }),
+        st("replace_item", "s1", { item: 2, to: 0 }),
+        st("replace_item", "s1", { item: 2, to: 7 }),
+        st("replace_item", "s1", { item: 2, to: 2 }),
+        st("replace_item", "s1", { item: 2, to: 3 }),
+        st("replace_item", "s1", { item: 3, to: 0 }),
+      ],
+    },
+  },
+  {
+    name: "item: another file in the canvas's image, and in an image of the flow; then the first with no size",
+    history: {
+      page: "pics",
+      steps: [
+        st("replace_item", 0, { item: 1, to: 3 }),
+        st("replace_item", 1, { item: 1, to: 1 }),
+        st("replace_item", 0, { item: 1, to: 4 }),
+        st("replace_item", 9, { item: 1, to: 0 }),
       ],
     },
   },

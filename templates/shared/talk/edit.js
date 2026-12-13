@@ -9,7 +9,7 @@ import { button, icons, menuKey, openMenu, sep } from "../controls.js";
 import { applyOps, downloadHtml, editorHistory, esc, loadApi } from "../local.js";
 import { snapMove } from "../place.js";
 import { turn } from "../stage.js";
-import { hands, MOST } from "./hands.js";
+import { hands, LEAST, MOST } from "./hands.js";
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
@@ -291,10 +291,19 @@ export async function makeTools(talk) {
     if (now && row.scrollWidth > row.clientWidth) row.scrollLeft = clamp(now.offsetLeft - 40, 0, row.scrollWidth);
     fade();
   }
-  // The selected stop's bar: its layout and its paper's tone (a menu each), a copy of it, and delete. It sits over the
-  // stop's upper edge, in the window, under the strip. A selected item has the bar: its delete, over its own upper edge.
+  // The selected stop's bar: its layout and its paper's tone (a menu each), a copy of it, a zoom-in on it, skip and
+  // delete. It sits over the stop's upper edge, in the window, under the strip. A selected item has the bar: its shape
+  // (a menu) and its delete, over its own upper edge.
   const LAYOUT = { text: "Text", title: "Title", split: "Split", stat: "Number", quote: "Quote", blank: "Blank" },
-    TONE = { paper: "Paper", soft: "Soft", accent: "Accent", ink: "Ink", open: "No paper" };
+    TONE = { paper: "Paper", soft: "Soft", accent: "Accent", ink: "Ink", open: "No paper" },
+    SHAPE = { whole: "Whole", square: "Square", wide: "Wide", tall: "Tall", round: "Round" },
+    MENUS = { layout: LAYOUT, tone: TONE, shape: SHAPE };
+  /** An image's shape, as the edit place_item names it (api.js); "": a ratio that is none of them. */
+  const shapeOf = (img) => {
+    if (!img.style.aspectRatio) return "whole";
+    const [a, b = 1] = img.style.aspectRatio.split("/").map(Number);
+    return { 100: img.style.borderRadius == "50%" ? "round" : "square", 178: "wide", 75: "tall" }[Math.round((a / b) * 100)] ?? "";
+  };
   /** A stop's look, as the edit style_stop names it (api.js). */
   const lookOf = (el) => ({
     layout: Object.keys(LAYOUT).find((c) => el.classList.contains(c)) ?? "text",
@@ -310,11 +319,15 @@ export async function makeTools(talk) {
       !talk.editing() || !talk.cur
         ? ""
         : item
-          ? button({ icon: icons.trash, name: "Delete this image", act: "item-delete" }).html
+          ? button({ label: "Shape", name: "This image's shape", act: "shape", menu: true }).html +
+            sep +
+            button({ icon: icons.trash, name: "Delete this image", act: "item-delete" }).html
           : button({ label: "Layout", name: "This stop's layout", act: "layout", menu: true }).html +
             button({ label: "Tone", name: "The tone of this stop's paper", act: "tone", menu: true }).html +
             sep +
             button({ icon: icons.dup, name: "Duplicate this stop", act: "dup" }).html +
+            // (A zoom-in is not turned: a turned stop has none from here.)
+            button({ icon: icons.zoom, name: "Zoom in on a part of this stop", act: "zoom", disabled: !roomIn(talk.cur) }).html +
             // (Not the last stop that the talk gives; and a zoom-in goes with the stop it is in.)
             button({
               icon: icons.skip,
@@ -358,12 +371,12 @@ export async function makeTools(talk) {
   bar.addEventListener("click", (e) => {
     const b = e.target.closest("[data-act]"),
       name = b?.dataset.act;
-    if (name != "layout" && name != "tone") return void (name && act(name));
+    if (!MENUS[name]) return void (name && act(name));
     const open = b.getAttribute("aria-expanded") == "true";
     closeMenu();
     if (open) return;
-    const now = lookOf(talk.cur)[name],
-      items = Object.entries(name == "layout" ? LAYOUT : TONE).map(([id, label]) => ({
+    const now = name == "shape" ? shapeOf(item) : lookOf(talk.cur)[name],
+      items = Object.entries(MENUS[name]).map(([id, label]) => ({
         act: "look",
         label,
         on: id == now,
@@ -379,8 +392,10 @@ export async function makeTools(talk) {
     const from = bar.querySelector('[aria-expanded="true"]');
     closeMenu();
     from?.focus({ preventScroll: true });
-    if (lookOf(el)[m.dataset.kind] != m.dataset.id)
-      edit("look", "style_stop", { stop: talk.name(el), [m.dataset.kind]: m.dataset.id }, talk.at);
+    const { kind, id } = m.dataset;
+    if (kind == "shape") {
+      if (item && shapeOf(item) != id) edit("item", "place_item", { ...itemName(item), shape: id }, talk.at);
+    } else if (lookOf(el)[kind] != id) edit("look", "style_stop", { stop: talk.name(el), [kind]: id }, talk.at);
   });
   menu.addEventListener("keydown", (e) => {
     if (menuKey(menu, e)) return void e.preventDefault();
@@ -418,6 +433,29 @@ export async function makeTools(talk) {
     const gone = talk.cur ? [talk.cur, ...within(talk.cur)] : [];
     return stops().filter((s) => !gone.includes(s));
   };
+  /** Whether a stop takes a zoom-in from its bar: it is not turned, and a quarter of its width is a stop's width. */
+  const roomIn = (el) => !box(el).r && box(el).w >= 4 * LEAST;
+  /**
+   * A place for a zoom-in on a stop: a quarter of its width, in the first of its corners (the lower right first, where
+   * the text seldom is) that no stop in it lies on.
+   */
+  function partOf(el) {
+    const b = box(el),
+      w = b.w / 4,
+      h = b.h / 4,
+      taken = within(el).map(box),
+      spots = [
+        [0.7, 0.7],
+        [0.05, 0.7],
+        [0.7, 0.05],
+        [0.05, 0.05],
+        [0.375, 0.7],
+        [0.375, 0.05],
+      ].map(([fx, fy]) => ({ x: b.x + b.w * fx, y: b.y + b.h * fy })),
+      free = (p) => taken.every((t) => p.x + w <= t.x || t.x + t.w <= p.x || p.y + h <= t.y || t.y + t.h <= p.y),
+      at = spots.find(free) ?? spots[0];
+    return { x: Math.round(at.x), y: Math.round(at.y), width: Math.round(w) };
+  }
   /** Whether a stop has the class skip of its own; and whether the talk still gives a stop with the current one gone. */
   const skips = (el) => el.classList.contains("skip"),
     stays = () => left().some((s) => !talk.skipped(s));
@@ -430,7 +468,11 @@ export async function makeTools(talk) {
     // (The copy comes after the stop and the stops in it.)
     else if (name == "dup" && me)
       edit("copy", "duplicate_stop", { stop: me }, Math.max(...[talk.cur, ...within(talk.cur)].map((s) => all.indexOf(s))) + 1);
-    else if (name == "blank") edit("add", "start_blank", {}, 0);
+    // (The zoom-in comes after the stop and the stops in it, and the talk goes there.)
+    else if (name == "zoom" && me && roomIn(talk.cur)) {
+      const last = Math.max(...[talk.cur, ...within(talk.cur)].map((s) => all.indexOf(s)));
+      edit("add", "add_stop", { after: talk.name(all[last]), ...partOf(talk.cur) }, last + 1);
+    } else if (name == "blank") edit("add", "start_blank", {}, 0);
     else if (name == "tidy") edit("tidy", "tidy_stops", {}, talk.at);
     else if (name == "skip" && me) edit("look", "style_stop", { stop: me, skip: !skips(talk.cur) }, talk.at);
     else if (name == "item-delete" && item) {
@@ -449,13 +491,20 @@ export async function makeTools(talk) {
     else if (name == "save") save();
     else if (name == "done") leave();
   }
-  // A press anywhere but on the selected item, its corners or its bar lets the item go. With an item selected, Delete
+  // A press anywhere but on the selected item, its corners, its bar or the bar's menu lets the item go. With an item selected, Delete
   // (or Backspace) takes it out, Esc lets it go, and a key that types is the text's again.
   addEventListener(
     "pointerdown",
     (e) => {
       const path = e.composedPath();
-      if (item && !path.includes(item) && !path.includes(bar) && !path.some((n) => n.classList?.contains("erga-handle"))) pick(null);
+      if (
+        item &&
+        !path.includes(item) &&
+        !path.includes(bar) &&
+        !path.includes(menu) &&
+        !path.some((n) => n.classList?.contains("erga-handle"))
+      )
+        pick(null);
     },
     true
   );
@@ -762,5 +811,6 @@ export async function makeTools(talk) {
     height: () => (strip.hidden ? 0 : strip.offsetHeight),
     dup: () => act("dup"),
     isItem,
+    itemName,
   };
 }

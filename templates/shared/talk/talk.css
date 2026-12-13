@@ -83,7 +83,7 @@ html:is(.stage-pan, .dragging), html:is(.stage-pan, .dragging) * { cursor: grabb
 .stop.split > * { max-width: 42cqw; }
 .stop.split :is(h1, h2) { font-size: calc(6.2cqw * var(--fit, 1)); }
 /* (A picture that a hand placed has a style of its own, and stays where it is.) */
-.stop.split > :is(img, figure, svg, video):not([style]) { position: absolute; left: 54cqw; top: 0; bottom: 0; width: 38cqw; max-width: none; height: auto; margin: auto 0; border-radius: 1.2cqw; }
+.stop.split > :is(img, figure, svg, video):not([style*="position"]) { position: absolute; left: 54cqw; top: 0; bottom: 0; width: 38cqw; max-width: none; height: auto; margin: auto 0; border-radius: 1.2cqw; }
 .stop.stat :is(h1, h2) { font-size: calc(19cqw * var(--fit, 1)); line-height: .95; letter-spacing: -.03em; font-variant-numeric: tabular-nums; color: var(--mark); }
 .stop.quote :is(h1, h2) { max-width: 76cqw; padding-left: 3.4cqw; border-left: .55cqw solid var(--mark); font: italic 400 calc(5.3cqw * var(--fit, 1))/1.28 var(--body); letter-spacing: 0; }
 .stop.quote p { padding-left: 3.95cqw; font: 500 calc(2.2cqw * var(--fit, 1))/1.3 var(--erga-ui); }

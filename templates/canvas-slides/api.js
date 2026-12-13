@@ -1,6 +1,6 @@
 // The talk's own edits (<meta name="erga-api" content="api.js">): add, delete, place, split, copy, restyle and skip a
-// stop, change the order of the stops, lay them in rows, and put an image on the canvas or in a stop, place it and take it out. The editor's
-// controls on the page call them (talk.js), Erga
+// stop, change the order of the stops, lay them in rows, and put an image on the canvas or in a stop, place it, shape
+// it, show another file in it and take it out. The editor's controls on the page call them (talk.js), Erga
 // calls add_image when a person drops an image on the canvas (talk.js says where: window.ergaDrop), and agents do
 // (call_edit). A stop is a <section class="stop"> that is a child of the canvas, placed by the left, top and width of
 // its style (px), and turned by its rotate. The talk's order is the page's order.
@@ -22,6 +22,8 @@ const WIDTH = 960,
 const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const num = (v) => typeof v == "number" && Number.isFinite(v);
 const round = (v) => Math.round(v);
+/** A file's size in whole px, where the page gave one. */
+const sizeOf = (f) => (num(f.width) && num(f.height) && f.width > 0 && f.height > 0 ? [round(f.width), round(f.height)] : null);
 /** A stop's layouts (a class each; "text" is none) and its paper's tones (data-tone; "paper" is none, "open" the class: no paper). */
 const LAYOUTS = ["text", "title", "split", "stat", "quote", "blank"],
   TONES = ["paper", "soft", "accent", "ink", "open"];
@@ -128,7 +130,7 @@ function read(html) {
       });
     } else if (open.length == 2) {
       const all = kids.at(-1).kids;
-      all.push({ ...el, k: all.length + 1, style: attr("style") });
+      all.push({ ...el, k: all.length + 1, style: attr("style"), src: attr("src") });
     }
     if (m[1] || VOID.test(tag) || /\/\s*$/.test(m[4])) {
       if (found && open.length == 2) kids.at(-1).kids.at(-1).to = el.inner;
@@ -208,11 +210,13 @@ const PX = (what) => ({ type: "number", description: what });
 const ITEM = { type: "integer", minimum: 1, description: "The image: its number among the images of the stop (or of the canvas), from 1." };
 /** An image's least and most width: in a stop in % of the stop's width, on the canvas in px (hands: edit.js has the same). */
 const ITEM_WIDTH = { "%": [1, 400], px: [8, MOST] };
+/** An image's shapes: its own, or one that its middle fills (the style's aspect-ratio; round is a square with round corners). */
+const SHAPES = { whole: null, square: "1", wide: "16 / 9", tall: "3 / 4", round: "1" };
 
 export default {
   name: "talk",
   description:
-    "The talk's stops: add, copy, delete, order, place, tidy, restyle, skip, split, start blank; an image on the canvas or in a stop: add, place, delete.",
+    "The talk's stops: add, copy, delete, order, place, tidy, restyle, skip, split, start blank; an image on the canvas or in a stop: add, place, shape, replace, delete.",
   edits: [
     {
       name: "add_stop",
@@ -344,7 +348,7 @@ export default {
     },
     {
       name: "place_item",
-      description: "Places an image of a stop, or of the canvas: its left, top and width. Give only what changes.",
+      description: "Places an image of a stop, or of the canvas (its left, top and width), and gives it a shape. Give only what changes.",
       input: {
         type: "object",
         properties: {
@@ -355,8 +359,30 @@ export default {
           width: PX(
             "Its width: on the canvas in px (8 to 20000); in a stop, in % of the stop's width (1 to 400). An image in the stop's flow (a layout's, with no place of its own) takes x, y and width together."
           ),
+          shape: {
+            enum: Object.keys(SHAPES),
+            description: "whole: the image's own shape. square, wide (16:9), tall (3:4), round: the middle of the image fills that shape.",
+          },
         },
         required: ["stop", "item"],
+      },
+    },
+    {
+      name: "replace_item",
+      description: "Shows another file in an image's place: its place, width and shape stay.",
+      input: {
+        type: "object",
+        properties: {
+          stop: { ...STOP, description: "The stop that the image is in (its id, or its number); 0: the canvas itself." },
+          item: ITEM,
+          file: {
+            type: "object",
+            description: "The new image, written to the document first: its address from the page (src), its name, and its size in px.",
+            properties: { src: { type: "string" }, name: { type: "string" }, width: { type: "number" }, height: { type: "number" } },
+            required: ["src"],
+          },
+        },
+        required: ["stop", "item", "file"],
       },
     },
     {
@@ -560,7 +586,7 @@ export default {
       });
       return ops.length ? ops : { refused: "The stops are in rows already." };
     }
-    if (edit == "place_item" || edit == "delete_item") {
+    if (edit == "place_item" || edit == "delete_item" || edit == "replace_item") {
       const s = onCanvas(i.stop) ? null : find(i.stop);
       if (s?.refused) return { refused: `stop is a stop (its id, or its number), or 0 for the canvas. ${s.refused}` };
       const images = (s ? s.kids : kids).filter((b) => b.tag == "img"),
@@ -576,7 +602,21 @@ export default {
         // (The caret stays in the stop.)
         caret = s ? [{ op: "caret", el: sel(s) }] : [];
       if (edit == "delete_item") return [{ op: "remove", el }, ...caret];
-      const { x, y, width } = i,
+      if (edit == "replace_item") {
+        const f = i.file;
+        if (!f || typeof f.src != "string" || !f.src) return { refused: "file.src is the image's address from the page." };
+        if (f.src == it.src) return { refused: "The image shows that file already." };
+        const size = sizeOf(f),
+          attr = (name, value) => ({ op: "attr", el, name, value });
+        return [
+          attr("src", f.src),
+          attr("alt", typeof f.name == "string" ? f.name : ""),
+          attr("width", size ? String(size[0]) : null),
+          attr("height", size ? String(size[1]) : null),
+          ...caret,
+        ];
+      }
+      const { x, y, width, shape } = i,
         unit = s ? "%" : "px",
         [least, most] = ITEM_WIDTH[unit];
       if ([x, y, width].some((v) => v != null && !num(v)))
@@ -584,19 +624,38 @@ export default {
           refused: s ? "x, y and width are numbers: % of the stop's width (y: of its height)." : "x, y and width are numbers of px.",
         };
       if (width != null && !(width >= least && width <= most)) return { refused: `width is ${least} to ${most} ${unit}.` };
-      if ([x, y, width].every((v) => v == null)) return { refused: "Give what changes: x, y or width." };
-      const of = Object.fromEntries(declarations(it.style).map(([k, v]) => [k.toLowerCase(), v]));
-      // (An image with no place of its own is in the stop's flow, where a layout puts it: its place is all three.)
-      if (!(of.position == "absolute" && of.left && of.top && of.width) && [x, y, width].some((v) => v == null))
+      if (shape != null && !Object.hasOwn(SHAPES, shape)) return { refused: `shape is one of: ${Object.keys(SHAPES).join(", ")}.` };
+      if ([x, y, width, shape].every((v) => v == null)) return { refused: "Give what changes: x, y, width or shape." };
+      const of = Object.fromEntries(declarations(it.style).map(([k, v]) => [k.toLowerCase(), v])),
+        placing = [x, y, width].some((v) => v != null);
+      // (An image with no place of its own is in the stop's flow, where a layout puts it: its place is all three. A
+      // shape alone leaves it there.)
+      if (placing && !(of.position == "absolute" && of.left && of.top && of.width) && [x, y, width].some((v) => v == null))
         return { refused: "The image has no place of its own yet: give x, y and width." };
       const at = (v) => `${Math.round(v * 10) / 10}${unit}`,
         to = restyle(it.style, {
-          position: "absolute",
+          ...(placing ? { position: "absolute" } : {}),
           ...(x == null ? {} : { left: at(x) }),
           ...(y == null ? {} : { top: at(y) }),
           ...(width == null ? {} : { width: at(width), height: "auto" }),
+          // (A shape cuts the image to its middle. Round corners are the round shape's alone: another shape has the
+          // template's, and an image where its layout puts it, the layout's.)
+          ...(shape == null
+            ? {}
+            : {
+                "aspect-ratio": SHAPES[shape],
+                "object-fit": SHAPES[shape] && "cover",
+                "border-radius":
+                  shape == "round"
+                    ? "50%"
+                    : of["border-radius"] == "50%"
+                      ? placing || of.position
+                        ? "6px"
+                        : null
+                      : (of["border-radius"] ?? null),
+              }),
         });
-      if (to == it.style) return { refused: "The image is there already." };
+      if (to == it.style) return { refused: "The image is there, in that shape, already." };
       return [{ op: "attr", el, name: "style", value: to }, ...caret];
     }
     if (edit == "move_stop") {
@@ -686,10 +745,8 @@ export default {
         unit = s ? "%" : "px",
         step = (s ? 2.5 : 24) * (Number.isInteger(index) && index > 0 ? index : 0),
         at = (v) => `${Math.round((v + step) * 10) / 10}${unit}`;
-      const size =
-        num(file.width) && num(file.height) && file.width > 0 && file.height > 0
-          ? ` width="${Math.round(file.width)}" height="${Math.round(file.height)}"`
-          : "";
+      const px = sizeOf(file),
+        size = px ? ` width="${px[0]}" height="${px[1]}"` : "";
       const img = `<img src="${esc(file.src)}"${size} alt="${esc(file.name ?? "")}" style="position: absolute; left: ${at(x)}; top: ${at(y)}; width: ${Math.round(width * 10) / 10}${unit}; height: auto; border-radius: 6px">`;
       return [{ op: "insert", html: img, into: s ? sel(s) : ".canvas" }];
     }

@@ -899,11 +899,24 @@ window.ergaSteps = {
 // Where a dropped image lands. Erga asks while files are dragged over the canvas, and one more time at the drop: the
 // answer is the box the image will have in the window, what takes it, a few words, and the talk's own edit that puts
 // it there (api.js, add_image). An image goes where the pointer is: on the canvas at the canvas's zoom, or in the stop
-// under the pointer, a quarter of its width, which it then moves and scales with. Any other file: Erga's own rule.
+// under the pointer, a quarter of its width, which it then moves and scales with. One image dropped on an image that
+// is an item takes its place (replace_item). Any other file: Erga's own rule.
 window.ergaDrop = ({ x, y, files }) => {
   const file = files[0];
   if (file?.kind != "image") return null;
-  const stop = document.elementFromPoint(x, y)?.closest(".canvas > .stop") ?? null,
+  const under = document.elementFromPoint(x, y),
+    on = files.length == 1 && under?.closest("img");
+  if (on && tools?.isItem(on)) {
+    const r = on.getBoundingClientRect();
+    return {
+      box: { x: r.x, y: r.y, width: r.width, height: r.height },
+      into: on,
+      label: "in place of this image",
+      edit: "replace_item",
+      input: tools.itemName(on),
+    };
+  }
+  const stop = under?.closest(".canvas > .stop") ?? null,
     n = stop ? stops().indexOf(stop) + 1 : 0,
     s = here().s,
     at = cam.world(x, y),

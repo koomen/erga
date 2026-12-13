@@ -57,7 +57,7 @@ export function folderOnDisk(name: string, files: string[]): string {
 
 /**
  * Drags `files` (paths on this machine) over the document's page to a point of it (the page's frame's coordinates).
- * Answers `drop`, which lets them go there.
+ * Answers `drop`, which lets them go there, and `cancel`.
  */
 export async function dragTo(page: Page, at: { x: number; y: number }, files: string[]) {
   const frame = await page.evaluate(() => {
@@ -70,7 +70,7 @@ export async function dragTo(page: Page, at: { x: number; y: number }, files: st
 /** The same, to a point of the tab (the editor's own parts: the file tree, the agent's panel). */
 export async function dragAt(page: Page, at: { x: number; y: number }, files: string[]) {
   const cdp = await page.context().newCDPSession(page);
-  const send = (type: "dragEnter" | "dragOver" | "drop") =>
+  const send = (type: "dragEnter" | "dragOver" | "drop" | "dragCancel") =>
     cdp.send("Input.dispatchDragEvent", { type, x: at.x, y: at.y, data: { items: [], files, dragOperationsMask: 1 } });
   await send("dragEnter");
   await send("dragOver");
@@ -78,6 +78,11 @@ export async function dragAt(page: Page, at: { x: number; y: number }, files: st
   return {
     async drop() {
       await send("drop");
+      await cdp.detach();
+    },
+    /** Takes them away again, with no drop. */
+    async cancel() {
+      await send("dragCancel");
       await cdp.detach();
     },
   };
