@@ -25,7 +25,7 @@ async function world() {
     { login: "bo", role: "viewer" },
   ]);
   await Effect.runPromise(s.dir.users.add({ login: "ada", admin: true }, "bo"));
-  await s.dir.share({ login: "ada" }, "doc12345", "bo", "viewer");
+  await Effect.runPromise(s.dir.share({ login: "ada" }, "doc12345", "bo", "viewer"));
   const call = <A>(f: Parameters<typeof s.doc.self.call<A>>[0]) => Effect.runPromise(s.doc.self.call(f));
   const platform = {
     agentSettings: async () => ({ missing: "no API key" }),
@@ -80,8 +80,8 @@ test("ls asks the database in three trips for the owner and two for an editor: w
   const dir = new Directory(counted, { admins: ["root"], defaults: { public_sharing: true } });
   for (const login of ["ada", "bo", "cy"]) await Effect.runPromise(dir.users.add({ login: "root", admin: true }, login));
   const { doc } = await dir.add({ id: "lsdoc123", owner: "ada", title: "Plan", created: 1, expires: null });
-  await dir.share({ login: "ada" }, doc.id, "bo", "editor");
-  await dir.share({ login: "ada" }, doc.id, "cy", "viewer");
+  await Effect.runPromise(dir.share({ login: "ada" }, doc.id, "bo", "editor"));
+  await Effect.runPromise(dir.share({ login: "ada" }, doc.id, "cy", "viewer"));
   const platform = {
     agentSettings: async () => ({ missing: "no API key" }),
     directory: dir,
@@ -112,7 +112,7 @@ test("ls asks the database in three trips for the owner and two for an editor: w
   expect([sharer.trips, sharer.access?.permissions?.length]).toEqual([3, 3]);
   // An editor who does not share it (the owner turned that off): the row with their role; then the settings. They see
   // no list of people.
-  await dir.setEditorsShare({ login: "ada" }, doc, false);
+  await Effect.runPromise(dir.setEditorsShare({ login: "ada" }, doc, false));
   const editor = await ls("bo");
   expect([editor.trips, editor.canEdit, editor.publishing]).toEqual([2, true, true]);
   expect([editor.access?.permissions, !!editor.access?.llmApi]).toEqual([undefined, true]);

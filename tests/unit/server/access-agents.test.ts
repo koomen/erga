@@ -44,7 +44,7 @@ async function accessServer() {
   };
   (s.platform.deploy as { app: string | null }).app = SHELL;
   const admin = { login: "tester", admin: true };
-  await s.dir.setSignIn(admin, "anyone");
+  await Effect.runPromise(s.dir.setSignIn(admin, "anyone"));
   await Effect.runPromise(s.dir.config.set(admin, "usernames", "email"));
 
   const proof = async (claims: object) => {

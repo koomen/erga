@@ -226,7 +226,7 @@ export const ADMIN_OPERATIONS = byContract([
       };
       if (args.reset === true) {
         if (key == "sign_in") {
-          dir.ownsSignIn();
+          Effect.runSync(dir.ownsSignIn());
           const def = (await Effect.runPromise(dir.config.entry(key))).default as SignInRule;
           return entryOf(
             await keepsUsernames(
@@ -465,7 +465,7 @@ export const ADMIN_OPERATIONS = byContract([
       const { dir, who } = caller;
       const action = args.action;
       if (action == "group") {
-        dir.ownsSignIn();
+        Effect.runSync(dir.ownsSignIn());
         // No value: no group.
         if (args.value == null || String(args.value).trim() == "")
           return keepsUsernames(
@@ -497,7 +497,7 @@ export const ADMIN_OPERATIONS = byContract([
       if (action == "public") {
         if (typeof args.on != "boolean") throw new OperationError({ message: "public needs on: true or false.", status: 400 });
         const before = await dir.sharing();
-        await dir.setPublicSharing(who, args.on);
+        await Effect.runPromise(dir.setPublicSharing(who, args.on));
         return { ...(await everyoneOf(dir)), before };
       }
       if (action == "signed_out") {
@@ -555,7 +555,7 @@ const setSignIn = (caller: Caller, proceed: unknown, rule: SignInRule) =>
     caller,
     proceed,
     (f, rules) => groupNow(rule, rules, f),
-    () => caller.dir.setSignIn(caller.who, rule)
+    () => Effect.runPromise(caller.dir.setSignIn(caller.who, rule))
   );
 
 function entryOf(e: ConfigEntry) {

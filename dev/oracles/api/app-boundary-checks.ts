@@ -108,8 +108,8 @@ export async function runAppBoundaryCase(kind: AppBoundaryCase): Promise<boolean
       await s.platform.docs.create(doc, { "index.html": "<h1>Custom</h1>", "about.html": "<h1>About</h1>" }, "index.html", {
         expires: null,
       });
-      await s.dir.setPublicSharing({ login: "ada", admin: true }, true);
-      await s.dir.share({ login: "ada" }, doc.id, "*", "viewer");
+      await Effect.runPromise(s.dir.setPublicSharing({ login: "ada", admin: true }, true));
+      await Effect.runPromise(s.dir.share({ login: "ada" }, doc.id, "*", "viewer"));
 
       // 1. refusedAgent: revoked agent token returns 401 with WWW-Authenticate (oauth true vs off vs privateHost)
       const minted = await mint(s, ada.cookie, { label: "rev", scope: "documents" });
@@ -270,8 +270,8 @@ export async function runAppBoundaryCase(kind: AppBoundaryCase): Promise<boolean
     await s.platform.docs.create(doc, { "index.html": "<h1>Published</h1>", "about.html": "<h1>AboutPage</h1>" }, "index.html", {
       expires: null,
     });
-    await s.dir.setPublicSharing({ login: "ada", admin: true }, true);
-    await s.dir.share({ login: "ada" }, doc.id, "*", "viewer");
+    await Effect.runPromise(s.dir.setPublicSharing({ login: "ada", admin: true }, true));
+    await Effect.runPromise(s.dir.share({ login: "ada" }, doc.id, "*", "viewer"));
     const pageOrig = pagesOrigin(doc.owner, doc.id, new URL(ROOT), s.platform);
 
     // 1. loadAssets skip conditions (L177)

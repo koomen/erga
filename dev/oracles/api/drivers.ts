@@ -458,8 +458,8 @@ export const realDocOpsTarget: OracleTarget<DocOpsHistory> = {
     for (const tbl of ["permissions", "slug_history", "access_requests", "documents"]) await s.sql.run(`DELETE FROM ${tbl}`);
     const docA = (await s.dir.add({ id: "docaaaa1", owner: "ada", title: "Alpha", slug: "alpha", created: 1000 })).doc;
     const docB = (await s.dir.add({ id: "docbbbb2", owner: "bob", title: "Beta", slug: "beta", created: 1000 })).doc;
-    await s.dir.share({ login: "bob" }, docB.id, "ada", "viewer");
-    if (plan.bobRoleOnA !== "none") await s.dir.share({ login: "ada", admin: true }, docA.id, "bob", plan.bobRoleOnA);
+    await Effect.runPromise(s.dir.share({ login: "bob" }, docB.id, "ada", "viewer"));
+    if (plan.bobRoleOnA !== "none") await Effect.runPromise(s.dir.share({ login: "ada", admin: true }, docA.id, "bob", plan.bobRoleOnA));
 
     if (
       ["json_update", "multipart_update_keep", "multipart_update_replace"].includes(plan.uploadCase) ||
@@ -472,7 +472,7 @@ export const realDocOpsTarget: OracleTarget<DocOpsHistory> = {
     try {
       const effectiveActor = plan.op === "comments_viewer" ? "bob" : plan.actor;
       if (plan.op === "comments_viewer" && (plan.bobRoleOnA === "editor" || plan.bobRoleOnA === "commenter"))
-        await s.dir.share({ login: "ada", admin: true }, docA.id, "bob", "viewer");
+        await Effect.runPromise(s.dir.share({ login: "ada", admin: true }, docA.id, "bob", "viewer"));
       const tok =
         effectiveActor === "ada" ? adaDocs : effectiveActor === "bob" ? bobDocs : effectiveActor === "adaDocTokA" ? adaDocA : adaDocB;
       const spec = opCallSpec(plan.op, formatDocRef(plan.refForm, docA.id, "ada", "alpha"));

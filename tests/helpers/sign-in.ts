@@ -31,6 +31,6 @@ export const fresh = () => new Directory(memory(), { admins: ["koomen"], provide
 /** The one group whose members sign in, and the rule that makes it decide. */
 export const group = async (dir: Directory, kind: RuleKind, value: string) => {
   const rule = await Effect.runPromise(dir.rules.set(ADMIN, { kind, value }));
-  await dir.setSignIn(ADMIN, "group");
+  await Effect.runPromise(dir.setSignIn(ADMIN, "group"));
   return rule;
 };

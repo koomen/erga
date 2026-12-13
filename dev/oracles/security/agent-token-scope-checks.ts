@@ -87,8 +87,8 @@ async function checkOperationBoundaries(failures: string[]): Promise<void> {
   const { doc: docA } = await dir.add({ id: "aaaa2222", owner: "ada", title: "Alpha Notes", created: now });
   const { doc: docB } = await dir.add({ id: "bbbb3333", owner: "ada", title: "Beta Notes", created: now });
   const { doc: homeDoc } = await dir.add({ id: "hhhh4444", owner: HOME_OWNER, slug: HOME_SLUG, title: "Home", created: now });
-  await dir.share({ login: "ada", admin: true }, docA.id, "bob", "editor");
-  await dir.share({ login: "ada", admin: true }, docA.id, "cara", "viewer");
+  await Effect.runPromise(dir.share({ login: "ada", admin: true }, docA.id, "bob", "editor"));
+  await Effect.runPromise(dir.share({ login: "ada", admin: true }, docA.id, "cara", "viewer"));
   const grants = new Grants(sql, dir);
   const docGrant = await grants.make({ login: "ada", provider: "google", subject: "sub-ada" }, "DocBot", {
     scope: "document",
@@ -464,7 +464,7 @@ async function checkAgentsToolsBoundaries(failures: string[]): Promise<void> {
   const { doc: docA } = await dir.add({ id: "aaaa2222", owner: "ada", title: "Alpha", created: now });
   const { doc: docB } = await dir.add({ id: "bbbb3333", owner: "ada", title: "Beta", created: now });
   const { doc: homeDoc } = await dir.add({ id: "hhhh4444", owner: HOME_OWNER, slug: HOME_SLUG, title: "Home", created: now });
-  await dir.share({ login: "ada", admin: true }, docA.id, "cara", "viewer");
+  await Effect.runPromise(dir.share({ login: "ada", admin: true }, docA.id, "cara", "viewer"));
 
   const rpcCalls: { docId: string; url: string; body: Record<string, unknown> }[] = [];
   const fakePlat = {

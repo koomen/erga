@@ -609,10 +609,10 @@ defineOracle<string>({
 
         // Directory: another sign-in rule leaves public_sharing untouched and notifies setting:sign_in, the Access page's
         // key for who can sign in, and setting:usernames!
-        await dir.setSignIn(admin, "anyone");
-        await dir.setPublicSharing(admin, true);
+        await Effect.runPromise(dir.setSignIn(admin, "anyone"));
+        await Effect.runPromise(dir.setPublicSharing(admin, true));
         published.length = 0;
-        await dir.setSignIn(admin, "group");
+        await Effect.runPromise(dir.setSignIn(admin, "group"));
         const pubAfterSignIn = await dir.config.get("public_sharing");
         const pagesAfterSignIn = published.map((n) => n.key).filter((k) => k.startsWith("setting:") || k.startsWith("signin:"));
         published.length = 0;

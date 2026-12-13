@@ -527,7 +527,7 @@ export const DOCUMENT_OPERATIONS = byContract([
       if (args.llm_api === true && !server!.enabled) throw new OperationError({ message: ADMIN_OFF, status: 409 });
       if (asked != null && !server!.models.includes(asked))
         throw new OperationError({ message: unavailable(asked, server!.keyed), status: 409 });
-      if (editors != null) await dir.setEditorsShare(caller.who, doc, editors);
+      if (editors != null) await Effect.runPromise(dir.setEditorsShare(caller.who, doc, editors));
       if (login) {
         // (Who holds the share link now: a change of it is a change for each of them.)
         const holders = login == LINK ? await dir.links.holders(doc.id) : [];
@@ -549,10 +549,12 @@ export const DOCUMENT_OPERATIONS = byContract([
             message: 'This document has no share link to reset: share_document with "/s" and a role makes one.',
             status: 409,
           });
-        await dir.share(caller.who, doc.id, login, had ?? (args.role == "none" ? null : (args.role as Grant)), {
-          add: args.add_user === true,
-          reset: args.reset_link === true,
-        });
+        await Effect.runPromise(
+          dir.share(caller.who, doc.id, login, had ?? (args.role == "none" ? null : (args.role as Grant)), {
+            add: args.add_user === true,
+            reset: args.reset_link === true,
+          })
+        );
         // (An email's share is its account's, if it has one.)
         await forgetDecisions(doc.id, caller.platform, {
           origin: caller.origin,

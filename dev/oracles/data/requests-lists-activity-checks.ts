@@ -182,16 +182,16 @@ async function checkListsBoundaries(): Promise<void> {
     const s = (await lists.list("root", { ids: [id] }))[0]!.shares;
     return `${s.link}|${s.signedOut}`;
   };
-  await dir.setPublicSharing(root, true);
+  await Effect.runPromise(dir.setPublicSharing(root, true));
   check((await link()) === "null|false", "no link: the row says none");
-  await dir.share(root, "ldoc0001", "/s", "commenter");
+  await Effect.runPromise(dir.share(root, "ldoc0001", "/s", "commenter"));
   check((await link()) === "commenter|false", "a link: its role");
   await Effect.runPromise(dir.config.set(root, "signed_out_links", true));
   check((await link()) === "commenter|true", "signed-out reading on: the row says so");
   check((await link("ldoc0002")) === "null|false", "a document with no link is not open to the signed-out");
-  await dir.share(root, "ldoc0001", "/s", null);
+  await Effect.runPromise(dir.share(root, "ldoc0001", "/s", null));
   await Effect.runPromise(dir.config.set(root, "signed_out_links", false));
-  await dir.setPublicSharing(root, false);
+  await Effect.runPromise(dir.setPublicSharing(root, false));
 
   // HOME_OWNER splicing for admin: newest (at === 0), middle (at === 2), oldest (at < 0), plus ids filter
   await dir.add({ id: "home0001", owner: HOME_OWNER, title: "Home", slug: HOME_SLUG, created: 250, expires: null });

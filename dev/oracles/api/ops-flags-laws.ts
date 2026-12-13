@@ -126,10 +126,10 @@ const realFlagsTarget: OracleTarget<FlagsPlan> = {
       };
       await look();
       for (const step of plan.steps) {
-        if (step.op == "share") await s.dir.share({ login: "ada" }, doc.id, step.to, step.role).catch(() => {});
-        else if (step.op == "unshare") await s.dir.share({ login: "ada" }, doc.id, step.to, null);
-        else if (step.op == "org") await s.dir.setSignIn(admin, step.on ? "people" : "anyone");
-        else if (step.op == "editors") await s.dir.setEditorsShare({ login: "ada" }, doc, step.on);
+        if (step.op == "share") await Effect.runPromise(s.dir.share({ login: "ada" }, doc.id, step.to, step.role)).catch(() => {});
+        else if (step.op == "unshare") await Effect.runPromise(s.dir.share({ login: "ada" }, doc.id, step.to, null));
+        else if (step.op == "org") await Effect.runPromise(s.dir.setSignIn(admin, step.on ? "people" : "anyone"));
+        else if (step.op == "editors") await Effect.runPromise(s.dir.setEditorsShare({ login: "ada" }, doc, step.on));
         else if (step.to == "none") await Effect.runPromise(s.dir.users.add(admin, step.who, { access: false }));
         else await Effect.runPromise(s.dir.users.setRole(admin, step.who, step.to));
         await look();

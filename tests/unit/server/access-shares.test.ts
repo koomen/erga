@@ -16,20 +16,22 @@ test("link sharing is off by default; a share with everyone on the server needs 
   await Effect.runPromise(dir.users.add(ADMIN, "cy"));
   await dir.add({ id: "aaaaaaaa", owner: "ada", title: "Plan", created: 1, expires: null });
   const doc = (await dir.get("aaaaaaaa"))!;
-  const everyone = () => dir.share({ login: "ada" }, "aaaaaaaa", "*", "viewer");
+  const everyone = () => Effect.runPromise(dir.share({ login: "ada" }, "aaaaaaaa", "*", "viewer"));
   const has = async (login: string) => (await dir.permissions("aaaaaaaa")).some((p) => p.login == login);
   expect(await dir.sharing()).toBe(false);
   // Link sharing off: the share link is refused, for the owner and so for their agent (one operation).
-  await expect(dir.share({ login: "ada" }, "aaaaaaaa", "/s", "viewer")).rejects.toThrow("Link sharing is off on this server");
+  await expect(Effect.runPromise(dir.share({ login: "ada" }, "aaaaaaaa", "/s", "viewer"))).rejects.toThrow(
+    "Link sharing is off on this server"
+  );
   expect(await has("/s")).toBe(false);
   // The share with everyone is made all the same, and link sharing on or off changes nothing for it.
   await everyone();
   for (const on of [false, true, false]) {
-    await dir.setPublicSharing(ADMIN, on);
+    await Effect.runPromise(dir.setPublicSharing(ADMIN, on));
     expect([await dir.org(), await dir.access({ login: "cy" }, doc), await dir.access(null, doc)]).toEqual([true, "viewer", null]);
   }
   // Anyone signs in: the server has no organization. The share stays, and opens the document for nobody; no new one is made.
-  await dir.setSignIn(ADMIN, "anyone");
+  await Effect.runPromise(dir.setSignIn(ADMIN, "anyone"));
   expect([await dir.org(), await has("*")]).toEqual([false, true]);
   expect(await dir.access({ login: "cy" }, doc)).toBe(null);
   expect(await dir.decide({ login: "cy" }, doc, [{ login: "*", role: "viewer" }])).toBe(null);
@@ -37,22 +39,22 @@ test("link sharing is off by default; a share with everyone on the server needs 
   await expect(everyone()).rejects.toThrow("This server lets anyone sign in");
   // A rule that names who signs in: it counts again, as before.
   for (const rule of ["group", "people"] as const) {
-    await dir.setSignIn(ADMIN, rule);
+    await Effect.runPromise(dir.setSignIn(ADMIN, rule));
     expect([await dir.org(), await dir.access({ login: "cy" }, doc), await dir.access(null, doc)]).toEqual([true, "viewer", null]);
   }
   // Stopping the share is always allowed.
-  await dir.setSignIn(ADMIN, "anyone");
-  await dir.share({ login: "ada" }, "aaaaaaaa", "*", null);
+  await Effect.runPromise(dir.setSignIn(ADMIN, "anyone"));
+  await Effect.runPromise(dir.share({ login: "ada" }, "aaaaaaaa", "*", null));
   expect(await has("*")).toBe(false);
   // Only admins turn link sharing on or off.
-  await expect(dir.setPublicSharing({ login: "ada" }, true)).rejects.toThrow("Only an admin");
+  await expect(Effect.runPromise(dir.setPublicSharing({ login: "ada" }, true))).rejects.toThrow("Only an admin");
 });
 
 test("a share with everyone on the server as an editor gives every signed-in user editor access", async () => {
   const dir = fresh();
   await Effect.runPromise(dir.users.add(ADMIN, "ada"));
   await dir.add({ id: "bbbbbbbb", owner: "ada", title: "Notes", created: 1, expires: null });
-  await dir.share({ login: "ada" }, "bbbbbbbb", "*", "editor");
+  await Effect.runPromise(dir.share({ login: "ada" }, "bbbbbbbb", "*", "editor"));
   await Effect.runPromise(dir.identities.createAccount("dee", google("g-dee", "dee@example.com")));
   expect(await dir.access({ login: "dee" }, (await dir.get("bbbbbbbb"))!)).toBe("editor");
 });
@@ -61,11 +63,11 @@ test("a share goes only to someone who may sign in by the rule that is set, and 
   const dir = fresh();
   await Effect.runPromise(dir.users.add(ADMIN, "ada"));
   await dir.add({ id: "cccccccc", owner: "ada", title: "Brief", created: 1, expires: null });
-  const shareTo = (login: string) => dir.share({ login: "ada" }, "cccccccc", login, "viewer");
+  const shareTo = (login: string) => Effect.runPromise(dir.share({ login: "ada" }, "cccccccc", login, "viewer"));
   const shared = async () => (await dir.permissions("cccccccc")).map((p) => p.login);
   // An admin's own document: what a refusal offers the admin who shares.
   await dir.add({ id: "eeeeeeee", owner: "koomen", title: "Notes", created: 1, expires: null });
-  const adminShares = (login: string, o?: { add: boolean }) => dir.share(ADMIN, "eeeeeeee", login, "viewer", o);
+  const adminShares = (login: string, o?: { add: boolean }) => Effect.runPromise(dir.share(ADMIN, "eeeeeeee", login, "viewer", o));
   /** What a refusal says, and what it offers an admin to do instead (none: null). */
   const refusal = (sharing: Promise<unknown>) =>
     sharing.then(
@@ -131,7 +133,7 @@ test("a share goes only to someone who may sign in by the rule that is set, and 
   // An address an admin added as an admin joins whatever the rule (Directory.joining): it gets a share.
   await Effect.runPromise(dir.people.addUser(ADMIN, { provider: "google", handle: "zoe@example.net" }, "admin"));
   await shareTo("zoe@example.net");
-  await dir.share({ login: "ada" }, "cccccccc", "zoe@example.net", null);
+  await Effect.runPromise(dir.share({ login: "ada" }, "cccccccc", "zoe@example.net", null));
   // The shares made before stay (sign-in still checks them).
   expect(await shared()).toEqual(["ada", "bea", "cal", "dan", "hal@example.net"]);
   // An address joins only when the group is a Workspace with its domain.
@@ -146,18 +148,18 @@ test("a share goes only to someone who may sign in by the rule that is set, and 
   expect(await shared()).toEqual(["ada", "bea", "cal", "dan", "gil", "hal@example.net"]);
   expect(await dir.access({ login: "gil" }, (await dir.get("cccccccc"))!)).toBe("viewer");
   // Anyone may sign in: anyone may get a share.
-  await dir.setSignIn(ADMIN, "anyone");
+  await Effect.runPromise(dir.setSignIn(ADMIN, "anyone"));
   await shareTo("fox");
   await shareTo("eli");
   // Shares made before stay when the rule changes (sign-in still checks them).
-  await dir.setSignIn(ADMIN, "people");
+  await Effect.runPromise(dir.setSignIn(ADMIN, "people"));
   expect(await shared()).toContain("fox");
   // Stopping a share is always allowed; so is an admin, whatever the rule.
-  await dir.share({ login: "ada" }, "cccccccc", "fox", null);
+  await Effect.runPromise(dir.share({ login: "ada" }, "cccccccc", "fox", null));
   await shareTo("koomen");
-  await dir.setSignIn(ADMIN, "group");
-  await dir.share({ login: "ada" }, "cccccccc", "eli", null);
-  await dir.share({ login: "ada" }, "cccccccc", "koomen", null);
+  await Effect.runPromise(dir.setSignIn(ADMIN, "group"));
+  await Effect.runPromise(dir.share({ login: "ada" }, "cccccccc", "eli", null));
+  await Effect.runPromise(dir.share({ login: "ada" }, "cccccccc", "koomen", null));
   await shareTo("koomen");
 });
 
@@ -165,8 +167,9 @@ test("a share that waits under an address goes only to a sign-in that verified i
   const dir = fresh();
   await Effect.runPromise(dir.users.add(ADMIN, "ada"));
   await dir.add({ id: "dddddddd", owner: "ada", title: "Brief", created: 1, expires: null });
-  await dir.setSignIn(ADMIN, "anyone");
-  for (const to of ["ivy@example.com", "ivy@users.noreply.github.com"]) await dir.share({ login: "ada" }, "dddddddd", to, "viewer");
+  await Effect.runPromise(dir.setSignIn(ADMIN, "anyone"));
+  for (const to of ["ivy@example.com", "ivy@users.noreply.github.com"])
+    await Effect.runPromise(dir.share({ login: "ada" }, "dddddddd", to, "viewer"));
   const waiting = ["ada", "ivy@example.com", "ivy@users.noreply.github.com"];
   const ivy = (emails: { email: string; verified: boolean }[]): Vouched => ({ ...google("g-ivy", "ivy@example.com"), emails });
   // Her address unverified, and a noreply one (verified, as GitHub gives it): nothing moves.

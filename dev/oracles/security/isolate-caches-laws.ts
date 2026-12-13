@@ -114,7 +114,7 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
     await Effect.runPromise(setupDir.users.add(ROOT, "ada", { role: "admin" }));
     if (plan.initRole == "group" || plan.initRole == "listed-outside-group") {
       await Effect.runPromise(setupDir.rules.set(ROOT, { kind: "workspace", value: "example.com" }));
-      await setupDir.setSignIn(ROOT, "group");
+      await Effect.runPromise(setupDir.setSignIn(ROOT, "group"));
       await Effect.runPromise(setupDir.users.add(ROOT, "alice", { role: "user", access: plan.initRole != "group" }));
     } else {
       await Effect.runPromise(setupDir.users.add(ROOT, "alice", { role: plan.initRole, access: plan.initRole == "user" }));
@@ -129,7 +129,7 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
     // A share with a person whom the one rule does not admit is refused (whyNoShare): she starts with no role then.
     let initDocRole = plan.initDocRole;
     if (plan.initDocRole) {
-      const refused = await setupDir.share(ADA, doc.id, "alice", plan.initDocRole).then(
+      const refused = await Effect.runPromise(setupDir.share(ADA, doc.id, "alice", plan.initDocRole)).then(
         () => false,
         () => true
       );
@@ -137,15 +137,15 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
         throw new Error(`a share with alice (${plan.initRole}) was ${refused ? "refused" : "made"}`);
       if (refused) initDocRole = null;
     }
-    if (plan.initEveryone) await setupDir.share(ADA, doc.id, "*", "viewer");
+    if (plan.initEveryone) await Effect.runPromise(setupDir.share(ADA, doc.id, "*", "viewer"));
     // The browser where nobody is signed in opened the document's share link: its cookie, as POST /s/ gives it
     // (server/documents/link-reader.ts). Since then the link was reset, or the switch turned off, or neither.
     await Effect.runPromise(setupDir.config.set(ROOT, "signed_out_links", true));
-    await setupDir.share(ADA, doc.id, "/s", "viewer");
+    await Effect.runPromise(setupDir.share(ADA, doc.id, "/s", "viewer"));
     const opened = await setupDir.links.find((await setupDir.links.token(doc.id))!);
     const held = signed("link-reader", Schema.Struct({ doc: Schema.String, hash: Schema.String }), LINK_DAYS * 86_400);
     const readerCookie = `__Host-erga_link_${DOC_ID}=${await held.seal(SECRET, opened!)}`;
-    if (plan.initReader == "link-reset") await setupDir.share(ADA, doc.id, "/s", "viewer", { reset: true });
+    if (plan.initReader == "link-reset") await Effect.runPromise(setupDir.share(ADA, doc.id, "/s", "viewer", { reset: true }));
     if (plan.initReader == "switch-off") await Effect.runPromise(setupDir.config.set(ROOT, "signed_out_links", false));
 
     // Two independent Directory instances sharing one SQLite DB (simulates two Worker isolates on one D1).
@@ -336,7 +336,7 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
       } else if (op.t == "share") {
         let shared = false;
         try {
-          await dirs[op.iso].share(ADA, doc.id, op.who, op.role);
+          await Effect.runPromise(dirs[op.iso].share(ADA, doc.id, op.who, op.role));
           shared = true;
         } catch {
           // Sharing with a user who may not sign in is refused by whyNoShare; leave truth unchanged.

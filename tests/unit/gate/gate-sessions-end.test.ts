@@ -91,7 +91,7 @@ test("the gate inside Erga, members only: Ada signs out in another browser, and 
   const sso = ssoOf(JSON.stringify({ oidc: IDP }), "idp-secret", issuer);
   (s.platform as { signIn: unknown }).signIn = { mode: "gate", at: "inside", sso, devLogin: null, encryptionKey: "local:secret" };
   (s.platform.deploy as { app: string | null }).app = SHELL;
-  await s.dir.setSignIn(ADMIN, "anyone");
+  await Effect.runPromise(s.dir.setSignIn(ADMIN, "anyone"));
   await Effect.runPromise(s.dir.config.set(ADMIN, "usernames", "email"));
   const outside: URL[] = [];
   const b = browser(async (request) => {
@@ -124,20 +124,20 @@ test("the gate inside Erga, members only: Ada signs out in another browser, and 
 
   // Her access taken away (only the listed people sign in now, and her account is not on the list): Erga refuses
   // the document's next request, and her next page is Erga's own, which says so: no trip to the issuer, and no loop.
-  await s.dir.setSignIn(ADMIN, "people");
+  await Effect.runPromise(s.dir.setSignIn(ADMIN, "people"));
   expect((await b.go(fileUrl, { dest: "empty", headers: PF_HEADERS })).status).toBe(401);
   const trips = outside.length;
   const refused = await b.go(`${ORIGIN}/documents`);
   expect([refused.status, /You need permission to join/.test(await refused.text()), outside.length - trips]).toEqual([403, true, 0]);
   // Added back: her sign-in opens the app, and the document's parent-fetch, again.
-  await s.dir.setSignIn(ADMIN, "anyone");
+  await Effect.runPromise(s.dir.setSignIn(ADMIN, "anyone"));
   expect((await b.go(`${ORIGIN}/documents`)).status).toBe(200);
   expect((await b.go(fileUrl, { dest: "empty", headers: PF_HEADERS })).status).toBe(200);
 });
 
 test("behind ALB SSO: Erga refuses a person whose access ended on app-origin parent-fetch at the next request", async () => {
   const s = app();
-  await s.dir.setSignIn(ADMIN, "anyone");
+  await Effect.runPromise(s.dir.setSignIn(ADMIN, "anyone"));
   await Effect.runPromise(s.dir.config.set(ADMIN, "usernames", "email"));
   (s.platform as { signIn: unknown }).signIn = {
     mode: "gate",
@@ -170,9 +170,9 @@ test("behind ALB SSO: Erga refuses a person whose access ended on app-origin par
   expect((await file()).status).toBe(200);
   // Each rule that does not name her refuses her at the next request: the listed people, and the group (there is none).
   for (const rule of ["people", "group"] as const) {
-    await s.dir.setSignIn(ADMIN, rule);
+    await Effect.runPromise(s.dir.setSignIn(ADMIN, rule));
     expect((await file()).status).toBe(401);
-    await s.dir.setSignIn(ADMIN, "anyone");
+    await Effect.runPromise(s.dir.setSignIn(ADMIN, "anyone"));
     expect((await file()).status).toBe(200);
   }
 });

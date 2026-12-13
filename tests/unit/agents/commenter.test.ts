@@ -44,7 +44,7 @@ test('commenter for "*": everyone signed in comments; a better role of their own
 
 test("a user's server role does not cap their commenter role", async () => {
   const { dir, doc } = await plan();
-  await dir.share({ login: "ada" }, doc.id, "bo", "commenter");
+  await Effect.runPromise(dir.share({ login: "ada" }, doc.id, "bo", "commenter"));
   await Effect.runPromise(dir.users.setRole({ login: "root", admin: true }, "bo", "user"));
   const again = new Directory((dir as unknown as { sql: ConstructorParameters<typeof Directory>[0] }).sql, { admins: ["root"] });
   expect(await again.access({ login: "bo" }, doc)).toBe("commenter");

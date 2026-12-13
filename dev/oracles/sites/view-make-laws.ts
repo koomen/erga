@@ -147,7 +147,7 @@ defineOracle<ViewPlan, ViewPlan, null>({
           slug: "spec",
           slugSet: true,
         });
-        await dir.share({ login: "ada" }, docId, "bo", "viewer");
+        await Effect.runPromise(dir.share({ login: "ada" }, docId, "bo", "viewer"));
 
         let viewCalls = 0;
         let roleForBo: "viewer" | "editor" | "commenter" | "owner" | null = "viewer";
@@ -311,7 +311,7 @@ defineOracle<ViewPlan, ViewPlan, null>({
           // Signed out, a share with everyone opens nothing, and the document is not asked: only the default homepage's
           // decision is kept under nobody's key.
           const rById = await runOn(viewPublic("d", docId, "", null), req(`/d/${docId}`), plat);
-          await dir.share({ login: "ada" }, docId, "*", "viewer");
+          await Effect.runPromise(dir.share({ login: "ada" }, docId, "*", "viewer"));
           answersSignedOut = true;
           const r0 = await runOn(viewPublic("ada", doc.slug, "", null), req(`/ada/${doc.slug}`), plat);
           const r0Again = await runOn(viewPublic("ada", doc.slug, "", null), req(`/ada/${doc.slug}`), plat);
@@ -350,7 +350,7 @@ defineOracle<ViewPlan, ViewPlan, null>({
           // A share link's reader (the cookie POST /s/ gives, link-reader.ts) is asked each time, and its decision is
           // kept under no key: whoever comes next with no cookie gets nothing, and so does the reader once the switch is off.
           await Effect.runPromise(dir.config.set(adaAdmin, "signed_out_links", true));
-          await dir.share({ login: "ada" }, docId, "/s", "viewer");
+          await Effect.runPromise(dir.share({ login: "ada" }, docId, "/s", "viewer"));
           const link = await dir.links.find((await dir.links.token(docId))!);
           const sealed = await signed("link-reader", Schema.Struct({ doc: Schema.String, hash: Schema.String }), 60).seal(
             plat.secret,
@@ -433,7 +433,7 @@ defineOracle<ViewPlan, ViewPlan, null>({
           out = { ok, detail: ok ? "ok" : "raw file headers mismatch" };
         } else if (p.scenario === "rawSignedOutFile") {
           // A file of the default homepage, signed out; the same file of a document shared with everyone is nobody's.
-          await dir.share({ login: "ada" }, docId, "*", "viewer");
+          await Effect.runPromise(dir.share({ login: "ada" }, docId, "*", "viewer"));
           await dir.add({ id: "vhome001", owner: HOME_OWNER, slug: HOME_SLUG, slugSet: true, title: "Home", created: 1, expires: null });
           answersSignedOut = true;
           const everyone = await runOn(viewPublic("ada", doc.slug, "cover.png", null), req(`/ada/${doc.slug}/cover.png`), plat);
@@ -774,7 +774,7 @@ defineOracle<MakePlan, MakePlan, null>({
           };
         } else if (p.scenario === "newDocFromAuthorizedAndTemplate") {
           await dir.add({ id: "pub01234", owner: "ada", title: "Orig", created: 1, expires: null });
-          await dir.share({ login: "ada" }, "pub01234", "bo", "viewer");
+          await Effect.runPromise(dir.share({ login: "ada" }, "pub01234", "bo", "viewer"));
           session = { login: "bo", name: "Bo" };
           const startCopy = await startingFiles(plat, "pub01234", { login: "bo" });
           const startTpl = await startingFiles(plat, null, { login: "bo" }, secondTpl);

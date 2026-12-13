@@ -231,7 +231,7 @@ export async function checkAccountsSecurityBoundaries(): Promise<void> {
     );
 
     // 2e. Auto-assign guard `name && name == outcome.suggestion` + `taken` hint vs non-taken reserved name
-    await dir.setSignIn(ADMIN, "anyone");
+    await Effect.runPromise(dir.setSignIn(ADMIN, "anyone"));
     await Effect.runPromise(dir.config.set(ADMIN, "usernames", "github"));
 
     // Case i: name is truthy & free ("freebird"), but suggest() returns a different name ("freebird-alt"):
@@ -449,7 +449,7 @@ export async function checkAccountsSecurityBoundaries(): Promise<void> {
     );
 
     // 3e. Revoking mayJoin while user is at /auth/username MUST block both GET (403 refusedPage) and POST (303, no account created)!
-    await dir.setSignIn(ADMIN, "people");
+    await Effect.runPromise(dir.setSignIn(ADMIN, "people"));
     const rRevokedGet = await runRoute(
       usernameStep,
       withCaller(new Request(`${ORIGIN}/auth/username`, { headers: { cookie: takenJoin } }), takenCaller),
@@ -480,7 +480,7 @@ export async function checkAccountsSecurityBoundaries(): Promise<void> {
     );
 
     // Anyone signs in again, and the happy POST completes: verify Cache-Control: no-store & erga_join cleared
-    await dir.setSignIn(ADMIN, "anyone");
+    await Effect.runPromise(dir.setSignIn(ADMIN, "anyone"));
     const chooseName = () =>
       runRoute(
         usernameStep,
@@ -565,7 +565,7 @@ export async function checkAccountsSecurityBoundaries(): Promise<void> {
     await Effect.runPromise(dir.config.set(ADMIN, "usernames", "github"));
     // Only the group github_org:acme signs in, so ONLY a devSignIn that parses ?group=acme into github_org:acme is allowed to join!
     await Effect.runPromise(dir.rules.set(ADMIN, { kind: "github_org", value: "acme" }));
-    await dir.setSignIn(ADMIN, "group");
+    await Effect.runPromise(dir.setSignIn(ADMIN, "group"));
     const platform = makePlatform(dir);
 
     // Missing provider / subject / handle -> 400 "Not enough" with exact guidance text
@@ -629,7 +629,7 @@ export async function checkAccountsSecurityBoundaries(): Promise<void> {
     );
 
     // OIDC provider (no info.groups.kind!) with group=ignored and no name= -> groups must be [] and name null!
-    await dir.setSignIn(ADMIN, "anyone");
+    await Effect.runPromise(dir.setSignIn(ADMIN, "anyone"));
     await Effect.runPromise(dir.config.set(ADMIN, "usernames", "choose"));
     const rOidc = await runRoute(
       devSignIn,
@@ -671,7 +671,7 @@ export async function checkAccountsSecurityBoundaries(): Promise<void> {
     const ivy = await Effect.runPromise(dir.people.add(ADMIN, { provider: "github", handle: "ivy", subject: "s-ivy" }, "user"));
     await Effect.runPromise(dir.people.add(ADMIN, { provider: "github", handle: "amy", subject: "s-amy" }, "admin"));
     await Effect.runPromise(dir.rules.set(ADMIN, { kind: "github_org", value: "acme" }));
-    await dir.setSignIn(ADMIN, "group");
+    await Effect.runPromise(dir.setSignIn(ADMIN, "group"));
     check(
       (await signIn(gh("ivy"))) === 403 &&
         (await signIn(gh("ivy", ["other"]))) === 403 &&
@@ -701,7 +701,7 @@ export async function checkAccountsSecurityBoundaries(): Promise<void> {
     );
 
     await Effect.runPromise(dir.rules.set(ADMIN, { kind: "github_org", value: "acme" }));
-    await dir.setSignIn(ADMIN, "people");
+    await Effect.runPromise(dir.setSignIn(ADMIN, "people"));
     check(
       (await signIn(gh("ivy", ["other"]))) === "in" &&
         (await signIn(gh("mel", ["acme"]))) === 403 &&
@@ -717,7 +717,7 @@ export async function checkAccountsSecurityBoundaries(): Promise<void> {
     await Effect.runPromise(dir.users.add(ADMIN, "ivy"));
     check((await signIn(gh("ivy", ["other"]))) === "in", "a user listed again signs in again");
 
-    await dir.setSignIn(ADMIN, "anyone");
+    await Effect.runPromise(dir.setSignIn(ADMIN, "anyone"));
     check(
       (await signIn(gh("mel", ["acme"]))) === "in" && (await signIn(gh("sam"))) === "in" && (await account("sam")) === "user, not listed",
       "under `anyone` everybody signs in, and a new account is not listed"

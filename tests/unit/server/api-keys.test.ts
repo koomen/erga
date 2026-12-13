@@ -265,7 +265,7 @@ test("the changelog shows who can sign in by the setting's name, the group that 
   ];
   await dir.config.record("ada", old as never, Date.UTC(2026, 9, 2));
   const ada = { login: "ada", admin: true };
-  await dir.setSignIn(ada, "anyone");
+  await Effect.runPromise(dir.setSignIn(ada, "anyone"));
   await Effect.runPromise(dir.rules.set(ada, { kind: "github_org", value: "acme" }));
   await Effect.runPromise(dir.rules.set(ada, { kind: "workspace", value: "example.com" }));
   await Effect.runPromise(dir.rules.clear(ada));
@@ -283,5 +283,5 @@ test("the changelog shows who can sign in by the setting's name, the group that 
   const org = `<li><span class="key">Access</span> Google Workspace organization <span class="title">example.com</span>`;
   for (const line of [`${acme} added`, `${acme} removed`, `${org} added`, `${org} removed`])
     expect(log.split(`<ul class="what">${line}</li></ul>`).length).toBe(2);
-  await dir.setSignIn(ada, "people");
+  await Effect.runPromise(dir.setSignIn(ada, "people"));
 });

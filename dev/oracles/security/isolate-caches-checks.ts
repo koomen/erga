@@ -566,7 +566,7 @@ async function checkUsersAndDirTtlEdges(failures: string[]): Promise<void> {
 
     // Directory.maySignIn exact 10s TTL, factsOf, factsOfVouched, forgetAccess
     await Effect.runPromise(dirA.rules.set(ROOT, { kind: "workspace", value: "example.com" }));
-    await dirA.setSignIn(ROOT, "group");
+    await Effect.runPromise(dirA.setSignIn(ROOT, "group"));
     await Effect.runPromise(dirA.users.add(ROOT, "grp", { role: "user", access: false }));
     await sql.run(
       "INSERT INTO identities (provider, subject, login, handle, groups, created) VALUES ('google', 'g-grp', 'grp', 'g@example.com', '[\"workspace:example.com\"]', 1)"
@@ -677,7 +677,7 @@ async function checkRuleAcrossIsolates(failures: string[]): Promise<void> {
       check(failures, there === want, `${what}: on the other isolate, 10 s later, she is ${there} (expected ${want})`);
     };
     check(failures, (await seen("A")) === "in" && (await seen("B")) === "in", "listed, under `people`: in on both isolates");
-    await step("the rule is `group`, with no group", (d) => d.setSignIn(ROOT, "group"), "out", true);
+    await step("the rule is `group`, with no group", (d) => Effect.runPromise(d.setSignIn(ROOT, "group")), "out", true);
     await step("her group is the group", (d) => Effect.runPromise(d.rules.set(ROOT, { kind: "workspace", value: "example.com" })), "in");
     await step(
       "another group takes its place",
@@ -686,9 +686,9 @@ async function checkRuleAcrossIsolates(failures: string[]): Promise<void> {
     );
     await step("her group again", (d) => Effect.runPromise(d.rules.set(ROOT, { kind: "workspace", value: "example.com" })), "in");
     await step("the group is taken away", (d) => Effect.runPromise(d.rules.clear(ROOT)), "out");
-    await step("the rule is `people`, and she is listed", (d) => d.setSignIn(ROOT, "people"), "in", true);
-    await step("the rule is `anyone`", (d) => d.setSignIn(ROOT, "anyone"), "in", true);
-    await step("the rule is `people` again", (d) => d.setSignIn(ROOT, "people"), "in", true);
+    await step("the rule is `people`, and she is listed", (d) => Effect.runPromise(d.setSignIn(ROOT, "people")), "in", true);
+    await step("the rule is `anyone`", (d) => Effect.runPromise(d.setSignIn(ROOT, "anyone")), "in", true);
+    await step("the rule is `people` again", (d) => Effect.runPromise(d.setSignIn(ROOT, "people")), "in", true);
     // Off the list: her browser's next request is refused on the other isolate too, with no wait.
     await seen("B");
     fakeNow += 1;
@@ -698,8 +698,8 @@ async function checkRuleAcrossIsolates(failures: string[]): Promise<void> {
     check(failures, browserThere === false, "off the list: her browser session is refused at once on the other isolate");
     fakeNow += 10_000;
     check(failures, (await seen("B")) === "out", "off the list: out on the other isolate 10 s later, her agent's grant too");
-    await step("the rule is `anyone`, and she is not listed", (d) => d.setSignIn(ROOT, "anyone"), "in", true);
-    await step("the rule is `people`, and she is not listed", (d) => d.setSignIn(ROOT, "people"), "out", true);
+    await step("the rule is `anyone`, and she is not listed", (d) => Effect.runPromise(d.setSignIn(ROOT, "anyone")), "in", true);
+    await step("the rule is `people`, and she is not listed", (d) => Effect.runPromise(d.setSignIn(ROOT, "people")), "out", true);
   } finally {
     Date.now = REAL_DATE_NOW;
   }

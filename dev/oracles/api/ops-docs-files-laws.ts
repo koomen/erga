@@ -20,7 +20,8 @@ import { sitePages } from "../../../server/operations/pages.ts";
 import { MANIFEST, ROOT, server } from "../../../tests/helpers/app.ts";
 import { defineOracle, differs, type OracleTarget, pass, violation } from "../index.ts";
 import { disposeServer } from "./fixtures.ts";
-import { runDocumentsCreateSaveShareWriteChecks, runDocumentsGuideWhoamiListChecks } from "./ops-documents-checks.ts";
+import { runDocumentsCreateSaveShareWriteChecks } from "./ops-documents-checks.ts";
+import { runDocumentsGuideWhoamiListChecks } from "./ops-documents-guide-checks.ts";
 import { runDocumentsEdgeChecks } from "./ops-documents-edge-checks.ts";
 import { runEditorDeepChecks, runSharedDeepChecks } from "./ops-editor-shared-checks.ts";
 import { runOperationCoreChecks } from "./ops-operation-checks.ts";
@@ -454,7 +455,7 @@ const realEditorSharedTarget: OracleTarget<EditorSharedCase> = {
         { expires: null }
       );
       await s.platform.docs.create(doc2, { "index.html": "<h1>Two</h1>" }, "index.html", { expires: null });
-      await s.dir.share({ login: "ada", admin: true }, doc1.id, "bob", "viewer");
+      await Effect.runPromise(s.dir.share({ login: "ada", admin: true }, doc1.id, "bob", "viewer"));
       const ada = callerFor(s, "ada", true);
       const bob = callerFor(s, "bob", false);
 

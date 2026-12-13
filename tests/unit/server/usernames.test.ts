@@ -160,11 +160,11 @@ test("usernames: email. The server refuses the rule until one Google Workspace i
   // Google alone, and a Workspace is the group: but it decides nothing while the listed people, or anyone, sign in.
   await Effect.runPromise(dir.rules.set(ADMIN, { kind: "workspace", value: "example.org" }));
   for (const rule of ["people", "anyone"] as const) {
-    await dir.setSignIn(ADMIN, rule);
+    await Effect.runPromise(dir.setSignIn(ADMIN, rule));
     expect(await set("email")).toMatchObject(cant("sign-in isn't limited to one group"));
   }
   // The group's members sign in: the group must be a Workspace, and there must be one.
-  await dir.setSignIn(ADMIN, "group");
+  await Effect.runPromise(dir.setSignIn(ADMIN, "group"));
   await Effect.runPromise(dir.rules.set(ADMIN, { kind: "github_org", value: "acme" }));
   expect(await set("email")).toMatchObject(cant("the group is a GitHub organization"));
   await Effect.runPromise(dir.rules.clear(ADMIN));
@@ -227,7 +227,7 @@ test("usernames: email. The server refuses the rule until one Google Workspace i
   // To proceed makes the change, and each new person chooses from then on.
   for (const [tool, args, groups, rule] of STOPS) {
     await Effect.runPromise(dir.rules.set(ADMIN, { kind: "workspace", value: "example.org" }));
-    await dir.setSignIn(ADMIN, "group");
+    await Effect.runPromise(dir.setSignIn(ADMIN, "group"));
     expect((await set("email")).status).toBe(200);
     const done = await runTool(s, tool, { ...args, proceed: true });
     expect(done.status).toBe(200);

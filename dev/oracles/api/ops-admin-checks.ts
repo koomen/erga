@@ -357,7 +357,7 @@ export async function runAdminSetSettingAndUsernamesChecks(): Promise<void> {
       !notGroup.ok && notGroup.status === 400 && notGroup.message.includes("sign-in isn't limited to one group"),
       "usernames email refused while sign_in is people"
     );
-    await s.dir.setSignIn({ login: "ada", admin: true }, "group");
+    await Effect.runPromise(s.dir.setSignIn({ login: "ada", admin: true }, "group"));
 
     // ruleApplies: condition unmet ("github" when only google is on) -> 400
     const unmet = await safe(() => runOperation(setOp, { key: "usernames", value: "  GitHub  " }, ada));
@@ -401,7 +401,7 @@ export async function runAdminSetSettingAndUsernamesChecks(): Promise<void> {
     assert((await s.dir.config.get("usernames")) === "choose", "usernames flipped to choose on proceed");
 
     // Re-enable usernames="email" with sign_in=group, test reset sign_in when its default is another rule vs group
-    await s.dir.setSignIn(ada.who, "group");
+    await Effect.runPromise(s.dir.setSignIn(ada.who, "group"));
     await Effect.runPromise(s.dir.config.set(ada.who, "usernames", "email"));
 
     const resetCalls: { n: number } = { n: 0 };
@@ -431,7 +431,7 @@ export async function runAdminSetSettingAndUsernamesChecks(): Promise<void> {
     assert(resetSame.source === "default" && resetCalls.n === 1, "reset sign_in to a default of group asks nothing");
     assert((await s.dir.config.get("usernames")) === "email", "reset sign_in to a default of group keeps usernames");
     // The default is people (the server's own): the reset would stop the rule.
-    await s.dir.setSignIn(ada.who, "group");
+    await Effect.runPromise(s.dir.setSignIn(ada.who, "group"));
     resetCalls.n = 0;
     const resetBlocked = await safe(() => runOperation(setOp, { key: "sign_in", reset: true }, { ...ada, dir: countingDir(null) }));
     assert(
@@ -450,7 +450,7 @@ export async function runAdminSetSettingAndUsernamesChecks(): Promise<void> {
     assert((await s.dir.config.get("usernames")) === "choose", "reset sign_in proceed flips usernames to choose");
 
     // Locked usernames entry: keepsUsernames does NOT block or overwrite
-    await s.dir.setSignIn(ada.who, "group");
+    await Effect.runPromise(s.dir.setSignIn(ada.who, "group"));
     await Effect.runPromise(s.dir.config.set(ada.who, "usernames", "email"));
     let setUsernamesCalled = false;
     const lockedDir = Object.assign(Object.create(Object.getPrototypeOf(s.dir)), s.dir, {

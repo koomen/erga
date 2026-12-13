@@ -182,7 +182,7 @@ export async function checkUsersDirectoryAdmitCore(failures: string[]): Promise<
 
     // 2. Directory: maySignIn (the one rule: group, people, anyone; cache/version/forgetAccess/fresh), People.addUser (login lookup, email, keeps, bootstrap, errors), setSignIn (OAuth vs SSO), whyNoShare, joining, access/decide/homeRole/share.
     await Effect.runPromise(dir.users.unlist(root, "bob"));
-    await dir.setSignIn(root, "group");
+    await Effect.runPromise(dir.setSignIn(root, "group"));
     const bobUser = (await dir.users.get("bob", { fresh: true }))!;
     const mayBeforeGroup = await dir.maySignIn(bobUser);
     await h.sql.run("INSERT INTO access_rules (kind, value, created) VALUES ('workspace', 'example.com', 1)");
@@ -201,18 +201,18 @@ export async function checkUsersDirectoryAdmitCore(failures: string[]): Promise<
     const mayListedOutsideGroup = await dir.maySignIn({ ...bobUser, access: true }, { fresh: true });
     await Effect.runPromise(dir.rules.set(root, { kind: "workspace", value: "example.com" }));
     const mayInGroup = await dir.maySignIn(bobUser);
-    await dir.setSignIn(root, "people");
+    await Effect.runPromise(dir.setSignIn(root, "people"));
     const mayGroupMemberUnderPeople = await dir.maySignIn(bobUser);
     const mayListedUnderPeople = await dir.maySignIn({ ...bobUser, access: true }, { fresh: true });
-    await dir.setSignIn(root, "group");
+    await Effect.runPromise(dir.setSignIn(root, "group"));
     const mayInGroupAgain = await dir.maySignIn(bobUser);
     await Effect.runPromise(dir.rules.clear(root));
     const mayGroupCleared = await dir.maySignIn(bobUser);
     const mayListedGroupCleared = await dir.maySignIn({ ...bobUser, access: true }, { fresh: true });
     const mayAdminGroupCleared = await dir.maySignIn({ ...bobUser, role: "admin" }, { fresh: true });
-    await dir.setSignIn(root, "anyone");
+    await Effect.runPromise(dir.setSignIn(root, "anyone"));
     const mayAfterOpen = await dir.maySignIn(bobUser);
-    await dir.setSignIn(root, "people");
+    await Effect.runPromise(dir.setSignIn(root, "people"));
     const mayAfterClose = await dir.maySignIn(bobUser);
     const unlistAdmin = await throwsOf(() => Effect.runPromise(dir.users.unlist(root, "ada")), NotAllowed);
     const unlistUnknown = await throwsOf(() => Effect.runPromise(dir.users.unlist(root, "ghost-user")), NotFound);
@@ -252,9 +252,11 @@ export async function checkUsersDirectoryAdmitCore(failures: string[]): Promise<
       NotAllowed
     );
     const ssoDir = new Directory(h.sql, { admins: ["root"], providers: ["sso"] });
-    const ssoNoRule = await throwsOf(() => ssoDir.setSignIn(root, "anyone"), NotAllowed);
+    const ssoNoRule = await throwsOf(() => Effect.runPromise(ssoDir.setSignIn(root, "anyone")), NotAllowed);
+    // (Who is no admin hears only that, there too.)
+    const ssoNonAdmin = await Effect.runPromise(Effect.flip(ssoDir.setSignIn({ login: "bob", admin: true }, "anyone")));
     const ssoAlwaysMay = await ssoDir.maySignIn({ ...bobUser, access: false });
-    const nonAdminRule = await throwsOf(() => dir.setSignIn({ login: "bob", admin: true }, "anyone"), NotAllowed);
+    const nonAdminRule = await throwsOf(() => Effect.runPromise(dir.setSignIn({ login: "bob", admin: true }, "anyone")), NotAllowed);
 
     const joinNewbie = await dir.joining({
       provider: "google",
@@ -285,7 +287,7 @@ export async function checkUsersDirectoryAdmitCore(failures: string[]): Promise<
     const joinMemberUnderPeople = await dir.mayJoin(vouched("member@example.com", ["workspace:example.com"]));
     await Effect.runPromise(dir.people.addUser(root, { provider: "google", handle: "boss@other.com" }, "admin"));
     await Effect.runPromise(dir.rules.set(root, { kind: "workspace", value: "example.com" }));
-    await dir.setSignIn(root, "group");
+    await Effect.runPromise(dir.setSignIn(root, "group"));
     const joinInvitedOutsideGroup = await dir.joining(vouched("newbie@example.com", [], "sub-new"));
     const joinInvitedOtherGroup = await dir.mayJoin(vouched("newbie@example.com", ["workspace:other.com"], "sub-new"));
     const joinInvitedInGroup = await dir.mayJoin(vouched("newbie@example.com", ["workspace:example.com"], "sub-new"));
@@ -295,9 +297,9 @@ export async function checkUsersDirectoryAdmitCore(failures: string[]): Promise<
     const joinMemberNoGroup = await dir.mayJoin(vouched("member@example.com", ["workspace:example.com"]));
     const joinInvitedNoGroup = await dir.mayJoin(vouched("newbie@example.com", [], "sub-new"));
     const joinAdminNoGroup = await dir.mayJoin(vouched("boss@other.com", []));
-    await dir.setSignIn(root, "anyone");
+    await Effect.runPromise(dir.setSignIn(root, "anyone"));
     const joinStrangerAnyone = await dir.mayJoin(vouched("str@other.com", []));
-    await dir.setSignIn(root, "people");
+    await Effect.runPromise(dir.setSignIn(root, "people"));
     const whyNoBob = await dir.whyNoShare("bob");
     const whyNoUnknown = await dir.whyNoShare("never-signed");
     const whyNoAda = await dir.whyNoShare("ada");
@@ -309,23 +311,23 @@ export async function checkUsersDirectoryAdmitCore(failures: string[]): Promise<
     // A share with everyone on the server ("*"): it counts for someone signed in, only while not anyone signs in (the
     // one rule), whatever the link-sharing switch says; signed out nobody reads by it. Where anyone signs in it is
     // refused, and one made before counts nothing and is not deleted: it counts again under `people`.
-    await dir.share({ login: "bob" }, "docsi001", "*", "viewer");
+    await Effect.runPromise(dir.share({ login: "bob" }, "docsi001", "*", "viewer"));
     const adaByEveryone = await dir.access({ login: "ada" }, docBob);
     const nobodyByEveryone = await dir.access(null, docBob);
-    await dir.setPublicSharing(root, true);
+    await Effect.runPromise(dir.setPublicSharing(root, true));
     const adaLinkSharingOn = await dir.access({ login: "ada" }, docBob);
-    await dir.setPublicSharing(root, false);
+    await Effect.runPromise(dir.setPublicSharing(root, false));
     const adaLinkSharingOff = await dir.access({ login: "ada" }, docBob);
-    await dir.setSignIn(root, "anyone");
+    await Effect.runPromise(dir.setSignIn(root, "anyone"));
     const adaWhereAnyoneSignsIn = await dir.access({ login: "ada" }, docBob);
-    const everyoneRefused = await dir.share({ login: "bob" }, "docsi001", "*", "editor").then(
+    const everyoneRefused = await Effect.runPromise(dir.share({ login: "bob" }, "docsi001", "*", "editor")).then(
       () => false,
       (e) => e instanceof NotAllowed && e.message == NO_ORGANIZATION
     );
     const everyoneKept = (await dir.permissions("docsi001")).some((p) => p.login == "*" && p.role == "viewer");
-    await dir.setSignIn(root, "people");
+    await Effect.runPromise(dir.setSignIn(root, "people"));
     const adaEveryoneAgain = await dir.access({ login: "ada" }, docBob);
-    await dir.share({ login: "bob" }, "docsi001", "*", null);
+    await Effect.runPromise(dir.share({ login: "bob" }, "docsi001", "*", null));
     const adaEveryoneGone = await dir.access({ login: "ada" }, docBob);
     check(
       failures,
@@ -357,6 +359,7 @@ export async function checkUsersDirectoryAdmitCore(failures: string[]): Promise<
         addWaitEmail.person?.handle === "newbie@example.com" &&
         addNoLookup &&
         ssoNoRule &&
+        ssoNonAdmin.message == "Only an admin can do that." &&
         ssoAlwaysMay === true &&
         nonAdminRule &&
         joinNewbie.may === true &&

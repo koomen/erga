@@ -64,7 +64,7 @@ export async function runViewRenderChecks(): Promise<boolean> {
       })
     ).doc;
     // Shared with everyone, which opens nothing signed out; the default homepage does.
-    await hOauth.dir.share({ login: "ada" }, plainDoc.id, "*", "viewer");
+    await Effect.runPromise(hOauth.dir.share({ login: "ada" }, plainDoc.id, "*", "viewer"));
     await hOauth.dir.add({ id: "vrndhome", owner: HOME_OWNER, title: "Home", slug: "home", slugSet: true, created: 1, expires: null });
 
     const adaSess: Session = { login: "Ada", name: "Ada", admin: true };

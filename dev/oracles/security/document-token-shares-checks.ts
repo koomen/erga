@@ -18,10 +18,10 @@ export async function checkDocumentTokenShares(failures: string[]): Promise<void
   try {
     const admin = { login: "tester", admin: true };
     for (const login of ["ada", "bob", "cy"]) await s.dir.users.signedIn(login, login, { create: true });
-    await s.dir.setSignIn(admin, "people");
+    await Effect.runPromise(s.dir.setSignIn(admin, "people"));
     const doc = (await s.dir.add({ id: "doctok11", owner: "ada", title: "Plan", slug: "plan", created: 1000 })).doc;
     await s.platform.docs.create(doc, { "index.html": "<h1>Plan</h1>" }, "index.html", { expires: null });
-    await s.dir.share({ login: "ada" }, doc.id, "bob", "editor");
+    await Effect.runPromise(s.dir.share({ login: "ada" }, doc.id, "bob", "editor"));
     const as = (login: string, token: boolean): Caller => ({
       dir: s.dir,
       who: { login, ...(token ? { onlyDoc: doc.id, via: "docbot" } : {}) },

@@ -6,6 +6,7 @@
 // one line such an editor has once it is off. (What an agent's question says of the link and of everyone is held with the operations:
 // dev/oracles/api/ops-share-link-checks.ts, ops-admin-people-checks.ts.) Imported by auth-tools-laws.ts.
 
+import * as Effect from "effect/Effect";
 import { shareList } from "../../../client/common/share-list.ts";
 import { KeyBox } from "../../../server/directory/api-keys.ts";
 import { noShare } from "../../../server/directory/model.ts";
@@ -85,9 +86,9 @@ async function page(me: "ada" | "bob" = "ada") {
   const session = { ada: await signIn(s, "ada"), bob: await signIn(s, "bob") }[me];
   const doc = (await s.dir.add({ id: "docrow01", owner: "ada", title: "Plan", slug: "plan", created: 1000 })).doc;
   await s.platform.docs.create(doc, { "index.html": "<h1>Plan</h1>" }, "index.html", { expires: null });
-  await s.dir.share({ login: "ada" }, doc.id, "/s", "editor");
-  await s.dir.share({ login: "ada" }, doc.id, "*", "editor");
-  await s.dir.share({ login: "ada" }, doc.id, "bob", "editor");
+  await Effect.runPromise(s.dir.share({ login: "ada" }, doc.id, "/s", "editor"));
+  await Effect.runPromise(s.dir.share({ login: "ada" }, doc.id, "*", "editor"));
+  await Effect.runPromise(s.dir.share({ login: "ada" }, doc.id, "bob", "editor"));
   Object.assign(g, {
     document: { createElement: (tag: string) => new El(tag) },
     Option: class extends El {
@@ -173,8 +174,8 @@ type Page = Awaited<ReturnType<typeof page>>;
 
 /** A list that is behind: the link and the share with everyone were both turned off elsewhere; she lowers these here, all sent before an answer comes. */
 const behind = (which: ("link" | "everyone")[]) => async (p: Page) => {
-  await p.s.dir.share({ login: "ada" }, p.doc.id, "/s", null);
-  await p.s.dir.share({ login: "ada" }, p.doc.id, "*", null);
+  await Effect.runPromise(p.s.dir.share({ login: "ada" }, p.doc.id, "/s", null));
+  await Effect.runPromise(p.s.dir.share({ login: "ada" }, p.doc.id, "*", null));
   await Promise.all(which.map((w) => p.choose(w == "link" ? p.role : p.org, "viewer")));
   await settle();
   return p.now();
@@ -261,7 +262,7 @@ const CASES = {
   "an-editor-reads-only-the-line-once-it-is-off": {
     as: "bob",
     run: async (p: Page) => {
-      await p.s.dir.setEditorsShare({ login: "ada" }, p.doc, false);
+      await Effect.runPromise(p.s.dir.setEditorsShare({ login: "ada" }, p.doc, false));
       await p.list.read();
       return { ...p.sees(), line: p.line() };
     },
@@ -271,7 +272,7 @@ const CASES = {
   "an-editor-by-everyones-share-reads-who-shares": {
     as: "bob",
     run: async (p: Page) => {
-      await p.s.dir.share({ login: "ada" }, p.doc.id, "bob", "commenter");
+      await Effect.runPromise(p.s.dir.share({ login: "ada" }, p.doc.id, "bob", "commenter"));
       await p.list.read();
       return { ...p.sees(), line: p.line() };
     },
@@ -290,7 +291,7 @@ const CASES = {
   "an-editors-change-after-it-went-off-is-refused": {
     as: "bob",
     run: async (p: Page) => {
-      await p.s.dir.setEditorsShare({ login: "ada" }, p.doc, false);
+      await Effect.runPromise(p.s.dir.setEditorsShare({ login: "ada" }, p.doc, false));
       await p.choose(p.org, "viewer");
       await settle();
       return { sees: p.sees(), everyone: await p.s.dir.role(p.doc.id, "*") };

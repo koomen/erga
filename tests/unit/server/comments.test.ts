@@ -20,8 +20,8 @@ async function world() {
   const dir = new Directory(memory(), { admins: ["ada"] });
   await dir.add({ id: "doc12345", owner: "ada", title: "Trip", created: Date.now(), expires: null });
   for (const login of ["bo", "cy"]) await Effect.runPromise(dir.users.add({ login: "ada", admin: true }, login));
-  await dir.share({ login: "ada" }, "doc12345", "bo", "editor");
-  await dir.share({ login: "ada" }, "doc12345", "cy", "viewer");
+  await Effect.runPromise(dir.share({ login: "ada" }, "doc12345", "bo", "editor"));
+  await Effect.runPromise(dir.share({ login: "ada" }, "doc12345", "cy", "viewer"));
   const tables = new CommentTables(objectSql());
   // The room's pages, as the document's object has them: an add with a quote finds its place there.
   const room = new Y.Doc();

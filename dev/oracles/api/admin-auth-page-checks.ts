@@ -375,7 +375,7 @@ export async function checkAuthPage(p: AuthPageProbe): Promise<CheckResult> {
       "INSERT INTO identities (login, provider, subject, handle, groups, created, last_used) VALUES ('ada', 'google', 'g-ada', 'ada@example.com', '[]', 1700000000000, 1700000000000)"
     );
     await Effect.runPromise(s.dir.rules.list({ login: "ada", admin: true }));
-    await s.dir.setSignIn({ login: "ada", admin: true }, "group");
+    await Effect.runPromise(s.dir.setSignIn({ login: "ada", admin: true }, "group"));
     await authOps(s.platform, ROOT).setProvider({ login: "ada", admin: true }, "google", true);
     await authOps(s.platform, ROOT).setProvider({ login: "ada", admin: true }, "github", false);
     // (With no group yet, email can't apply.)
@@ -394,7 +394,7 @@ export async function checkAuthPage(p: AuthPageProbe): Promise<CheckResult> {
     if (!withUsernames["setting:sign_in_days"] || withUsernames["setting:sign_in_days"].sort != 0)
       return fail("authSettingsRows missing setting:sign_in_days");
     // The group stays, but no longer decides who signs in: email can't apply any more.
-    await s.dir.setSignIn({ login: "ada", admin: true }, "people");
+    await Effect.runPromise(s.dir.setSignIn({ login: "ada", admin: true }, "people"));
     const listed = (await authSettingsRows(s.platform, adminSession, ["setting:usernames"], ROOT))["setting:usernames"];
     if (!listed?.html.includes(`<label class="choice off"><input type="radio" name="value" value="email" disabled>`))
       return fail("authSettingsRows offered email while the listed people, not the group, sign in");

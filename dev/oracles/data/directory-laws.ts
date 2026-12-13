@@ -148,11 +148,11 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
             const found = await dir.locate(op.owner, op.seg);
             observe(`step:${i}`, { found: found ? { id: found.doc.id, via: found.via } : null });
           } else if (op.t === "signIn") {
-            const rule = await dir.setSignIn(admin, op.rule);
+            const rule = await Effect.runPromise(dir.setSignIn(admin, op.rule));
             if (rule !== (await dir.signIn({ fresh: true }))) throw new Error("setSignIn answered another rule than signIn reads");
             observe(`step:${i}`, { signIn: rule, sharing: await dir.sharing(), ...(await mayNow()) });
           } else if (op.t === "setPublicSharing") {
-            await dir.setPublicSharing(admin, op.on);
+            await Effect.runPromise(dir.setPublicSharing(admin, op.on));
             observe(`step:${i}`, { ok: true, sharing: await dir.sharing() });
           } else if (op.t === "group") {
             const val = normalizeRuleVal(op.kind, op.value);
@@ -178,7 +178,7 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
           } else if (op.t === "share") {
             let why: string | null = null;
             try {
-              await dir.share({ login: op.caller, admin: true }, op.id, op.target, op.role, { add: op.add === true });
+              await Effect.runPromise(dir.share({ login: op.caller, admin: true }, op.id, op.target, op.role, { add: op.add === true }));
             } catch (e) {
               why = whyOf(e instanceof Error ? e.message : String(e)) + (e instanceof NotAllowed && e.offer ? "-offer" : "");
             }
@@ -247,7 +247,7 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
         await byLogin.add({ id: "docgh001", owner: "admin", title: "Mine", created: 1 });
         for (const add of [false, true]) {
           let refused: unknown = null;
-          await byLogin.share(admin, "docgh001", "eve@example.net", "viewer", { add }).catch((e) => (refused = e));
+          await Effect.runPromise(byLogin.share(admin, "docgh001", "eve@example.net", "viewer", { add })).catch((e) => (refused = e));
           if (!(refused instanceof NotAllowed) || refused.offer || !refused.message.includes("adds people by login, not email"))
             throw new Error(`a GitHub-only server's admin must be told to add a login, got: ${String(refused)}`);
         }
@@ -294,7 +294,7 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
           for (const rule of ["anyone", "group", "people"] as const) {
             let ssoRefused = "";
             try {
-              await ssoDir.setSignIn(admin, rule);
+              await Effect.runPromise(ssoDir.setSignIn(admin, rule));
             } catch (e) {
               ssoRefused = e instanceof Error ? e.message : String(e);
             }
@@ -303,13 +303,13 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
           // The refusal is ownsSignIn's (the tools ask it too), nothing was stored, and an OAuth server owns its rule
           let owns = "";
           try {
-            ssoDir.ownsSignIn();
+            Effect.runSync(ssoDir.ownsSignIn());
           } catch (e) {
             owns = e instanceof NotAllowed ? e.message : String(e);
           }
           if (!owns.startsWith("With single sign-on,")) throw new Error(`ownsSignIn must refuse with SSO, got: ${owns}`);
           if ((await ssoDir.config.stored("sign_in")) !== null) throw new Error("a refused setSignIn stored a rule");
-          dir.ownsSignIn();
+          Effect.runSync(dir.ownsSignIn());
 
           // Verify Directory.add prevents id/slug collision, openAs is case-insensitive, and takeHome guards invalid/non-HOME_OWNER ids
           const colDir = new Directory(memory(), {
@@ -412,18 +412,18 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
           if ((await colDir.whyNoShare("nobody")) === null) throw new Error("whyNoShare must refuse stranger when closed");
           if ((await colDir.whyNoShare("implicituser")) === null) throw new Error("whyNoShare must refuse implicit user with no rule");
           if ((await colDir.whyNoShare("existinguser")) !== null) throw new Error("whyNoShare must allow admin/allowed user");
-          await colDir.setSignIn(admin, "anyone");
+          await Effect.runPromise(colDir.setSignIn(admin, "anyone"));
           if ((await colDir.whyNoShare("nobody")) !== null) throw new Error("whyNoShare must allow anyone when anyone signs in");
-          await colDir.setSignIn(admin, "people");
+          await Effect.runPromise(colDir.setSignIn(admin, "people"));
           // defaultRules: true iff no group is set and the listed people sign in
           const defDir = new Directory(memory(), { admins: ["admin"] });
           if ((await defDir.signIn()) !== "people" || (await defDir.defaultRules()) !== true)
             throw new Error("a fresh dir must have the listed people sign in, and defaultRules true");
           for (const rule of ["anyone", "group"] as const) {
-            await defDir.setSignIn(admin, rule);
+            await Effect.runPromise(defDir.setSignIn(admin, rule));
             if ((await defDir.defaultRules()) !== false) throw new Error(`defaultRules must be false when ${rule} is the rule`);
           }
-          await defDir.setSignIn(admin, "people");
+          await Effect.runPromise(defDir.setSignIn(admin, "people"));
           if ((await defDir.defaultRules()) !== true) throw new Error("defaultRules must be true again with the listed people");
           await Effect.runPromise(defDir.rules.set(admin, { kind: "github_org", value: "acme" }));
           if ((await defDir.defaultRules()) !== false) throw new Error("defaultRules must be false when a group is set");
@@ -722,7 +722,7 @@ defineOracle<TenantScenario, TenantScenario, Record<string, boolean>>({
           nobody: await dir.access(null, a1),
           kept: (await dir.permissions(a1.id)).find((p) => p.login === "*")?.role ?? null,
         });
-        await dir.share({ login: "alice" }, a1.id, "*", plan.publicRole);
+        await Effect.runPromise(dir.share({ login: "alice" }, a1.id, "*", plan.publicRole));
         const role = plan.publicRole;
         const counts = JSON.stringify({ bob: role, nobody: null, kept: role });
         const inert = JSON.stringify({ bob: null, nobody: null, kept: role });
@@ -739,7 +739,9 @@ defineOracle<TenantScenario, TenantScenario, Record<string, boolean>>({
         }
         await Effect.runPromise(dir.config.set(root, "sign_in", "anyone"));
         let refused = "";
-        await dir.share({ login: "alice" }, a2.id, "*", role).catch((e) => (refused = e instanceof Error ? e.message : String(e)));
+        await Effect.runPromise(dir.share({ login: "alice" }, a2.id, "*", role)).catch(
+          (e) => (refused = e instanceof Error ? e.message : String(e))
+        );
         const noneMade = !(await dir.permissions(a2.id)).some((p) => p.login === "*") && (await dir.access({ login: "bob" }, a2)) === null;
         await Effect.runPromise(dir.config.set(root, "sign_in", "people"));
         const everyoneGatedBySignIn =
