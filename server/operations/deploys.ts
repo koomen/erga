@@ -12,7 +12,7 @@ import { blocked, deployerOf, status } from "../../shared/deployer.ts";
 import { checksUrl, githubRepo, RELEASE_FAILED, releaseFailed } from "../../shared/release-run.ts";
 import { deployerNow, machineAuto } from "../admin/index.ts";
 import type { DeployJob, DeployState } from "../directory/index.ts";
-import { byContract, type Caller, iso, OperationError, said } from "./operation.ts";
+import { byContract, legacy, type Caller, iso, OperationError, said } from "./operation.ts";
 
 /** The server's host, as its messages name it. */
 const hostOf = (caller: Caller) => (caller.origin ? new URL(caller.origin).host : "this server");
@@ -35,7 +35,7 @@ const running = (s: DeployState) => s.jobs.find((j) => j.phase == "running");
 export const DEPLOY_OPERATIONS = byContract([
   {
     ...DEPLOY_TOOL_SPECS.deploys,
-    run: async (args, caller) => {
+    run: legacy(async (args, caller) => {
       const { dir, who } = caller;
       const state = await dir.deploys.state(who);
       if (args.job != null) {
@@ -91,7 +91,7 @@ export const DEPLOY_OPERATIONS = byContract([
         jobs: state.jobs.map(jobOf),
         note: "commits: the last ones of the branch, newest first, as the deployer saw them at its last look. release: released (deploy takes it), none (GitHub has no release of it yet), failed (none an hour after the commit: its build failed on GitHub, and auto-deploy waits for a commit with a release) or refused. run: where GitHub shows the run of a commit with no release. autoDeploy: off, releases (tagged vX.Y.Z releases only) or commits (every commit): the saved mode. deployer.blocked: why the deployer deploys nothing now, and takes no ask. deployerStatus: its state, its last look, the release that its own code is of (code), and how its last update of that code went (update). An ask starts within a minute, as a job.",
       };
-    },
+    }),
   },
   {
     ...DEPLOY_TOOL_SPECS.deploy,
@@ -121,7 +121,7 @@ export const DEPLOY_OPERATIONS = byContract([
         : args.action == "rollback"
           ? "Roll this server back to the version from before its last deploy"
           : `Deploy ${args.commit ? `the commit ${said(args.commit)}` : "the head of its branch"} to this server`,
-    run: async (args, caller) => {
+    run: legacy(async (args, caller) => {
       const { dir, who } = caller;
       if (args.action !== "deploy" && args.action !== "rollback" && args.action !== "auto")
         throw new OperationError({ message: "action: deploy, rollback or auto.", status: 400 });
@@ -171,6 +171,6 @@ export const DEPLOY_OPERATIONS = byContract([
       if (commit.release == "refused") throw no(`GitHub's release of ${short} is not one release of Erga's: the deployer refuses it.`);
       await dir.deploys.ask(who, { kind: "deploy", sha: commit.sha });
       return { asked: `deploy ${short}`, commit: commit.sha, title: commit.title, message: soon };
-    },
+    }),
   },
 ]);

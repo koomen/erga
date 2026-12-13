@@ -5,6 +5,7 @@
 // server's standard templates (server/migrations/0016_standard_templates.sql) are everyone's: whoever can sign in
 // copies one, with no access to its document.
 
+import * as Effect from "effect/Effect";
 import { addressOf, HOME_OWNER } from "../../document/model/names.ts";
 import type { Role } from "../../document/model/access.ts";
 import {
@@ -120,7 +121,7 @@ export class Lists {
    * Admins only (list_documents with all), since it names everyone's documents.
    */
   async search(by: Actor, query: string, limit = 20): Promise<{ documents: DocFound[]; total: number }> {
-    await this.users.mustAdmin(by);
+    await Effect.runPromise(this.users.mustAdmin(by));
     let q = query.trim();
     try {
       if (/^https?:\/\//i.test(q)) q = new URL(q).pathname;

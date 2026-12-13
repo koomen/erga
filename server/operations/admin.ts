@@ -39,7 +39,7 @@ import {
 import { SSO } from "../../shared/sign-in.ts";
 import { ADMIN_TOOL_SPECS } from "../../contracts/tools/index.ts";
 import { aboutOf, aboutRead, analytics, analyticsList, isSpan, pageLlmUsage } from "../admin/index.ts";
-import { byContract, type Caller, iso, OperationError, pageLimit, said } from "./operation.ts";
+import { byContract, legacy, type Caller, iso, OperationError, pageLimit, said } from "./operation.ts";
 
 const OAUTH = Object.keys(PROVIDERS) as Provider[];
 /** What an agent's question says of it. */
@@ -65,7 +65,7 @@ export const ADMIN_OPERATIONS = byContract([
   // ------------------------------------------------------------ the server's settings and API keys (admins)
   {
     ...ADMIN_TOOL_SPECS.settings,
-    run: async (args, { dir, who, platform }) => {
+    run: legacy(async (args, { dir, who, platform }) => {
       if (args.changes === true) {
         const { versions, total } = await dir.config.history(who, {
           limit: pageLimit(args.limit, 20, 100),
@@ -131,11 +131,11 @@ export const ADMIN_OPERATIONS = byContract([
         // The version this server runs, as /admin/about shows it.
         ...(platform ? { about: aboutRead(await aboutOf(platform, who)) } : {}),
       };
-    },
+    }),
   },
   {
     ...ADMIN_TOOL_SPECS.test_connection,
-    run: async (_args, { dir, origin, platform }) => {
+    run: legacy(async (_args, { dir, origin, platform }) => {
       const entry = await dir.config.entry("agent_service_url", { fresh: true });
       const url = String(entry.value);
       if (!url) return { reachable: null, message: "No agent service address is set on /admin/agents." };
@@ -171,7 +171,7 @@ export const ADMIN_OPERATIONS = byContract([
         allowsErga,
         message: result + " This test sends no credentials. Check your sign-in on /admin/agents.",
       };
-    },
+    }),
   },
   {
     ...ADMIN_TOOL_SPECS.set_setting,
@@ -205,7 +205,7 @@ export const ADMIN_OPERATIONS = byContract([
       (typeof args.used === "number"
         ? `. You've already used ${args.used.toLocaleString("en-US")} tokens on server keys today. Your agent will stop on those keys until midnight UTC.`
         : ""),
-    run: async (args, caller) => {
+    run: legacy(async (args, caller) => {
       const { dir, who, platform } = caller;
       const key = String(args.key ?? "");
       const set = async (value: unknown) => {
@@ -248,21 +248,21 @@ export const ADMIN_OPERATIONS = byContract([
         if (typeof parsed == "string") throw e;
         return entryOf(await set(parsed));
       }
-    },
+    }),
   },
   {
     ...ADMIN_TOOL_SPECS.clear_api_key,
     asks: (args) => `Clear the server's API key ${said(args.name)}`,
-    run: async (args, { dir, who }) => {
+    run: legacy(async (args, { dir, who }) => {
       const c = await dir.credentials.clear(who, String(args.name ?? ""));
       return { cleared: c.name, label: c.label, stored: c.set, workerSecret: c.fallback };
-    },
+    }),
   },
 
   // ------------------------------------------------------------ sign-in (admins)
   {
     ...ADMIN_TOOL_SPECS.sign_in,
-    run: async (_args, caller) => {
+    run: legacy(async (_args, caller) => {
       const status = await authOf(caller).status(caller.who);
       if (status.mode == "gate")
         return {
@@ -276,7 +276,7 @@ export const ADMIN_OPERATIONS = byContract([
         google: signInOf(status.apps.google),
         note: "An app's values are pasted only on /admin/auth, never in a conversation.",
       };
-    },
+    }),
   },
   {
     ...ADMIN_TOOL_SPECS.set_sign_in,
@@ -298,7 +298,7 @@ export const ADMIN_OPERATIONS = byContract([
       if (args.action == "discard") return `Discard the ${provider} sign-in app's new values`;
       return `Turn sign-in with ${provider} ${said(args.action)}${proceeds(args)}`;
     },
-    run: async (args, caller) => {
+    run: legacy(async (args, caller) => {
       const provider = providerOf(args.provider);
       if (!provider) throw new OperationError({ message: `provider: ${OAUTH.map((id) => `"${id}"`).join(" or ")}.`, status: 400 });
       const auth = authOf(caller);
@@ -316,13 +316,13 @@ export const ADMIN_OPERATIONS = byContract([
       if (args.action == "discard") return { provider, ...(await auth.discard(caller.who, provider)) };
       if (args.action == "clear") return { provider, ...(await auth.clear(caller.who, args.force === true, provider)) };
       throw new OperationError({ message: "action: on, off, clear, discard or skip_test.", status: 400 });
-    },
+    }),
   },
 
   // ------------------------------------------------------------ the server's people (admins)
   {
     ...ADMIN_TOOL_SPECS.people,
-    run: async (_args, { dir, who }) => {
+    run: legacy(async (_args, { dir, who }) => {
       const [users, people, ids, rules, suggestions, everyone, shareLinks] = await Promise.all([
         dir.users.list(who),
         dir.people.list(who),
@@ -349,18 +349,18 @@ export const ADMIN_OPERATIONS = byContract([
         shareLinks,
         note: "On the server every person is an admin or a user; each document's own shares decide what they can do on it. signIn is the one rule that lets users in: anyone, group (only the members of group) or people (only the users listed here). Admins can always sign in. users: the admins and the people an admin listed; an account that came in through the group, while anyone signs in, or by single sign-on isn't listed. waiting: added, not signed in yet (use its id as person). bootstrap: the dev server's own admin (DEV_LOGIN), fixed. Tell the user the role labels (Admin, User).",
       };
-    },
+    }),
   },
   {
     ...ADMIN_TOOL_SPECS.analytics,
-    run: async (args, { dir, who }) => {
+    run: legacy(async (args, { dir, who }) => {
       if (args.list === "active" || args.list === "newest")
         return analyticsList(dir, who, args.list, Math.max(0, Number(args.offset) || 0), pageLimit(args.limit, 10, 50));
       return {
         ...(await analytics(dir, who, isSpan(args.days) ? args.days : 30)),
         note: "Days are UTC. Active: opened a document, edited one (a version: a burst of edits), or used a model (their agent, the Document LLM API). Tokens: input and output of every model, by the server's keys or the user's own. Each list's more: true means list with an offset gives the next. mergeFallbacks: each day's documents (by id) where a page's tab put what it typed off the network in by a plain merge because the merge failed; n: how many tabs.",
       };
-    },
+    }),
   },
   {
     ...ADMIN_TOOL_SPECS.set_user,
@@ -391,7 +391,7 @@ export const ADMIN_OPERATIONS = byContract([
         return args.person != null ? `Remove the waiting invite ${whom}` : `Take the user ${whom} off the list of people who can sign in`;
       return `Change the role of the user ${whom} to ${said(args.role)}`;
     },
-    run: async (args, { dir, who, platform }) => {
+    run: legacy(async (args, { dir, who, platform }) => {
       const action = args.action;
       if (action == "add") {
         const provider = need(args, "provider", action);
@@ -429,7 +429,7 @@ export const ADMIN_OPERATIONS = byContract([
         return { removed: { person } };
       }
       throw new OperationError({ message: "action: add, role or remove.", status: 400 });
-    },
+    }),
   },
   {
     ...ADMIN_TOOL_SPECS.set_access,
@@ -451,7 +451,7 @@ export const ADMIN_OPERATIONS = byContract([
       if (!args.value) return `Take away the group whose members can sign in${proceeds(args)}`;
       return `Make ${said(args.kind)} ${said(args.value)} the group whose members can sign in${proceeds(args)}`;
     },
-    run: async (args, caller) => {
+    run: legacy(async (args, caller) => {
       const { dir, who } = caller;
       const action = args.action;
       if (action == "group") {
@@ -498,7 +498,7 @@ export const ADMIN_OPERATIONS = byContract([
         return { ...(await everyoneOf(dir)), before };
       }
       throw new OperationError({ message: "action: sign_in, group, public or signed_out.", status: 400 });
-    },
+    }),
   },
 ]);
 

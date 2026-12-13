@@ -16,12 +16,15 @@
 // (Users.mustAdmin), so a tool list that's gone stale still can't do anything.
 
 import { argumentsSchema, type AgentTool, type ToolOutput } from "./run.ts";
+import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import {
+  type Answer,
   type Caller,
   approvalDocument,
   findDocument,
   isSharedDocument,
+  legacy,
   offered,
   type Operation,
   OperationError,
@@ -29,9 +32,10 @@ import {
   runInDocument,
   runOperation,
   sharedTool,
+  worded,
 } from "../server/operations/index.ts";
 import { OPERATIONS as DOCUMENT_OPERATIONS, type DocumentOperation } from "../document/api/operations.ts";
-import { KINDS, type ToolContent, type ToolKind } from "../contracts/tools/index.ts";
+import { KINDS, type ToolKind } from "../contracts/tools/index.ts";
 
 /** A tool, for any agent: an operation, or a document tool for any document. */
 export type Tool = Omit<Operation, "ui" | "result"> & { readonly ui?: string; readonly result?: Schema.Top };
@@ -81,10 +85,11 @@ function docTool(spec: DocumentOperation, document: Schema.Top): Tool {
     result: spec.result,
     // (No `document`: the one open on the person's page, if their agent has one: findDocument.)
     // (Erga's shared parts, named as a document: read and grep read them there, and nothing changes them.)
-    run: async ({ document: ref, ...rest }, caller) =>
+    run: legacy(async ({ document: ref, ...rest }, caller) =>
       isSharedDocument(ref)
         ? sharedTool(spec.name, rest, caller)
-        : runInDocument(caller, await findDocument(caller, ref, spec.changes ? "edit" : "open"), spec.name, rest),
+        : runInDocument(caller, await findDocument(caller, ref, spec.changes ? "edit" : "open"), spec.name, rest)
+    ),
   };
 }
 
@@ -299,12 +304,7 @@ const NOBODY = new Proxy({} as Caller, {
  * Runs one, as `caller` (null: a tool that needs no one). A kind runs the one its `op` names, its arguments checked
  * (`checks`: any tool's, as an outside agent sends them, unchecked).
  */
-export async function runTool(
-  tool: Tool,
-  args: Record<string, unknown>,
-  caller: Caller | null,
-  checks = false
-): Promise<string | object | ToolContent[]> {
+export async function runTool(tool: Tool, args: Record<string, unknown>, caller: Caller | null, checks = false): Promise<Answer> {
   if (isKind(tool)) {
     const kind = tool.name;
     ({ tool, args } = tool.pick(args));
@@ -314,10 +314,10 @@ export async function runTool(
   return runChecked(tool, await checked(tool, args, caller), caller);
 }
 
-async function runChecked(tool: Tool, args: Record<string, unknown>, caller: Caller | null): Promise<string | object | ToolContent[]> {
+async function runChecked(tool: Tool, args: Record<string, unknown>, caller: Caller | null): Promise<Answer> {
   if (!caller) {
     if (tool.admin) throw new OperationError({ message: "Only an admin can do that.", status: 403 });
-    return tool.run(args, NOBODY);
+    return Effect.runPromise(Effect.mapError(tool.run(args, NOBODY), worded));
   }
   return runOperation(tool as Operation, args, caller);
 }

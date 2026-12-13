@@ -262,6 +262,8 @@ export interface Platform {
  * when it restarts, some minutes later). The request can go again then.
  */
 export class DocumentBehind extends Error {
+  /** Its kind, among an operation's refusals (server/operations/operation.ts). */
+  readonly _tag = "DocumentBehind";
   readonly status = 503;
   constructor(readonly request: string) {
     super("This document still runs the code from before the last update. Try again in a minute.");

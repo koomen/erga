@@ -13,6 +13,7 @@ import type { Operation } from "./operation.ts";
 import { PUBLISHING_OPERATIONS } from "./publishing.ts";
 
 export {
+  type Answer,
   approvalDocument,
   byContract,
   callDocument,
@@ -21,6 +22,7 @@ export {
   DOCUMENT,
   findDocument,
   isSharedDocument,
+  legacy,
   offered,
   type Operation,
   OperationError,
@@ -28,7 +30,9 @@ export {
   runInDocument,
   turnDone,
   actOf,
+  type Refusal,
   runOperation,
+  worded,
 } from "./operation.ts";
 export { addFile, cleanFilePath, guideFor, guideForToolCall, resolveDocumentGuide } from "./documents.ts";
 export { sharedTool } from "./shared.ts";

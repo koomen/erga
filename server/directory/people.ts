@@ -23,6 +23,7 @@
 // that address, verified, takes the account (`keeps`; server/identity/accounts.ts, resolve). Such a row gives no
 // role and lets nobody join: every other function here leaves it out.
 
+import * as Effect from "effect/Effect";
 import { changeLogEntry } from "../../shared/attribution.ts";
 import type { Sql, Statement } from "./model.ts";
 import { providerName, SIGN_IN_PROVIDERS } from "../../shared/sign-in.ts";
@@ -110,7 +111,7 @@ export class People {
 
   /** Everyone waiting, by provider and handle. Admins only. */
   async list(by: Actor): Promise<Person[]> {
-    await this.users.mustAdmin(by);
+    await Effect.runPromise(this.users.mustAdmin(by));
     return (await this.sql.all<Row>("SELECT * FROM people WHERE login IS NULL ORDER BY provider, handle")).map(fromRow);
   }
 
@@ -193,7 +194,7 @@ export class People {
 
   /** Adds a person, or changes the role of the one waiting for that account. Admins only; the directory decides first whether they're a user already. */
   async add(by: Actor, p: { provider: SignInProvider; handle: string; subject: string | null }, role: UserRole): Promise<Person> {
-    await this.users.mustAdmin(by);
+    await Effect.runPromise(this.users.mustAdmin(by));
     const at = Date.now();
     await this.sql.batch([
       [
@@ -215,7 +216,7 @@ export class People {
   }
 
   async setRole(by: Actor, id: number, role: UserRole): Promise<Person> {
-    await this.users.mustAdmin(by);
+    await Effect.runPromise(this.users.mustAdmin(by));
     const p = await this.get(id);
     if (!p) throw new NotAllowed({ message: `Nobody waits as ${id}: people lists them.` });
     await this.sql.batch([
@@ -227,7 +228,7 @@ export class People {
   }
 
   async remove(by: Actor, id: number): Promise<void> {
-    await this.users.mustAdmin(by);
+    await Effect.runPromise(this.users.mustAdmin(by));
     const p = await this.get(id);
     if (!p) throw new NotAllowed({ message: `Nobody waits as ${id}: people lists them.` });
     await this.sql.batch([

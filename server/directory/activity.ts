@@ -13,6 +13,7 @@
 //
 // A person is active on a day when they have any row that day: they opened a document, edited one, or used a model.
 
+import * as Effect from "effect/Effect";
 import { safeAvatar } from "../../shared/avatars.ts";
 import type { Sql, Statement } from "./model.ts";
 import type { Actor, Users } from "./users.ts";
@@ -96,7 +97,7 @@ export class Activity {
 
   /** Each day's documents with a plain merge in the `days` days up to and with `now`'s, newest first. Admins only. */
   async mergeFallbacks(by: Actor, days: number, now = Date.now()): Promise<{ day: number; document: string; n: number }[]> {
-    await this.users.mustAdmin(by);
+    await Effect.runPromise(this.users.mustAdmin(by));
     const last = dayOf(now);
     const rows = await this.sql.all<{ day: number; doc_id: string; n: number }>(
       "SELECT day, doc_id, n FROM merge_fallbacks WHERE day BETWEEN ?1 AND ?2 ORDER BY day DESC, doc_id",
@@ -118,7 +119,7 @@ export class Activity {
 
   /** Each of the `days` days up to and with `now`'s, oldest first; a day with no row has zeros. Admins only. */
   async days(by: Actor, days: number, now = Date.now()): Promise<DayActivity[]> {
-    await this.users.mustAdmin(by);
+    await Effect.runPromise(this.users.mustAdmin(by));
     const last = dayOf(now),
       first = last - days + 1;
     const rows = await this.sql.all<Record<string, number>>(
@@ -148,7 +149,7 @@ export class Activity {
    * the most tokens. Admins only.
    */
   async active(by: Actor, o: { days: number; offset: number; limit: number; now?: number }): Promise<PeoplePage> {
-    await this.users.mustAdmin(by);
+    await Effect.runPromise(this.users.mustAdmin(by));
     const last = dayOf(o.now ?? Date.now()),
       first = last - o.days + 1;
     const rows = await this.sql.all<Record<string, unknown>>(
@@ -167,7 +168,7 @@ export class Activity {
 
   /** The people who joined last, newest first, with what they did in the `days` days up to `now`'s. Admins only. */
   async newest(by: Actor, o: { days: number; offset: number; limit: number; now?: number }): Promise<PeoplePage> {
-    await this.users.mustAdmin(by);
+    await Effect.runPromise(this.users.mustAdmin(by));
     const last = dayOf(o.now ?? Date.now()),
       first = last - o.days + 1;
     const rows = await this.sql.all<Record<string, unknown>>(

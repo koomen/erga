@@ -257,7 +257,7 @@ export class Credentials {
 
   /** Every key, as an admin sees it. Admins only. */
   async list(by: Actor): Promise<CredentialEntry[]> {
-    await this.users.mustAdmin(by);
+    await Effect.runPromise(this.users.mustAdmin(by));
     const rows = new Map(
       (await this.sql.all<Row>("SELECT name, iv, data, last4, updated, updated_by, updated_via FROM credentials")).map((r) => [r.name, r])
     );
@@ -287,7 +287,7 @@ export class Credentials {
 
   /** The secrets only the deploy sets, and whether this server has each (never a value). Admins only. */
   async deployed(by: Actor): Promise<DeploySecretEntry[]> {
-    await this.users.mustAdmin(by);
+    await Effect.runPromise(this.users.mustAdmin(by));
     return DEPLOY_SECRETS.map((s) => {
       const set = this.fallback(s.env);
       return { ...s, set, standIn: !set && s.env == "SECRETS_KEY" && !!this.box };
@@ -304,7 +304,7 @@ export class Credentials {
 
   /** Stores a key, in place of the one there was. Admins only. Answers it as `list` shows it. */
   async set(by: Actor, name: string, value: string): Promise<CredentialEntry> {
-    await this.users.mustAdmin(by);
+    await Effect.runPromise(this.users.mustAdmin(by));
     const n = nameOf(name);
     const key = checkKey(n, value);
     if (!this.box) throw new CredentialError({ message: NO_SECRETS_KEY });
@@ -333,7 +333,7 @@ export class Credentials {
 
   /** Removes a key: the server goes back to the Worker secret, if there is one. Admins only. */
   async clear(by: Actor, name: string): Promise<CredentialEntry> {
-    await this.users.mustAdmin(by);
+    await Effect.runPromise(this.users.mustAdmin(by));
     const n = nameOf(name);
     if (await this.has(n)) {
       const at = Date.now(),
