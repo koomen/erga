@@ -188,13 +188,27 @@ function driveComments(
       observe("reach", "no-next-comment-yet");
     if (e.type === "failed" && e.action === "edit" && prev.draft && s.draft === prev.draft && r.effects.some((x) => x.do === "explain"))
       observe("reach", "refused-edit-leaves-the-draft");
-    if (prev.after && !s.after && s.active === "t2" && e.type === "activate") observe("reach", "newer-press-wins");
     if (prev.after?.act === "open" && prev.after.edit && s.editing?.comment === prev.after.edit && !s.draft && !("" in s.sending))
       observe("reach", "edit-elsewhere-when-it-came");
     if (e.type === "listed" && Object.keys(prev.sending).some((card) => !(card in s.sending))) observe("reach", "sent-comment-listed");
     if (e.type === "answered" && (e.action === "add" ? !!prev.draft && !!s.draft : e.action === "reply" && (e.card ?? "") in s.sending))
       observe("reach", "late-answer-kept-the-next");
     if (e.type === "listed" && prev.after && !s.after && (s.editing || s.resolved)) observe("reach", "pressed-done-at-the-list");
+    if (prev.after && !s.after && ["compose", "cancel", "edit", "activate", "resolve"].includes(e.type))
+      observe("reach", `wait-ended-by-${e.type}`);
+    const onItsWay = Object.keys(prev.sending);
+    if (e.type === "listed" && onItsWay.length > 0 && onItsWay.every((card) => card in s.sending) && (!prev.draft || s.draft)) {
+      observe("reach", "list-without-the-comment-keeps-it-on-its-way");
+      if (prev.after && s.after) observe("reach", "list-without-the-comment-keeps-the-wait");
+    }
+    if (e.type === "listed" && prev.editing && !prev.after)
+      observe("reach", s.editing ? "edit-open-through-a-list" : "edit-closed-with-its-thread");
+    if (e.type === "activate" && prev.draft && prev.draft.tag === undefined && !("" in prev.sending))
+      observe("reach", s.draft ? "click-away-keeps-the-draft" : "thread-opened-closes-the-draft");
+    if (e.type === "activate" && prev.editing)
+      observe("reach", s.editing ? "its-own-thread-keeps-the-edit" : "another-thread-closes-the-edit");
+    if (e.type === "resolve" && prev.editing && s.editing && s.active === prev.active) observe("reach", "resolve-elsewhere-keeps-the-edit");
+    if (e.type === "answered" && prev.after && s.after === prev.after) observe("reach", "wait-through-another-answer");
     return { state: s, effects: r.effects, box, agents };
   });
   observe("steps", steps);
@@ -206,7 +220,7 @@ defineOracle({
   law: {
     id: "comments-state-machine",
     statement:
-      "comments-state maintains exact thread/draft/editing/sending/asked state, monotonic resolve timers across undo/failed, compose clearing editing so boxOf opens add, edit answers closing editing only for the matching edit card, a sent comment that the server's list brings no longer on its way (it never shows twice), and its late answer leaving the next comment of its card alone. A comment sent shows at once: an edit sent closes its box (refused, it opens again, unless the person writes elsewhere by then: their text stays, and the page says the reason), a new comment on its way keeps its card (Esc, a click elsewhere or on another thread, and ✎ on another comment, are done when it has come; no next new comment before that), and ✎ or ✓ pressed on a comment on its way is done when its thread has it, at its answer or at the list that brings it, unless a newer press took its place. A new comment that \"@agent\" typed in the page's text started asks for a box that starts with the tag; sent, the typed tag goes out of the text one time (a tag alone in its paragraph stays), and not sent (Esc, or a click elsewhere, which closes this draft alone), the text is left as typed.",
+      "comments-state maintains exact thread/draft/editing/sending/asked state, monotonic resolve timers across undo/failed, compose clearing editing so boxOf opens add, edit answers closing editing only for the matching edit card, a sent comment that the server's list brings no longer on its way (it never shows twice), and its late answer leaving the next comment of its card alone. A comment sent shows at once: an edit sent closes its box (refused, it opens again, unless the person writes elsewhere by then: their text stays, and the page says the reason), a new comment on its way keeps its card (Esc, a click elsewhere or on another thread, and ✎ on another comment, are done when it has come; no next new comment before that), and ✎ or ✓ pressed on a comment on its way is done when its thread has it, at its answer or at the list that brings it, unless a newer press took its place: each of the person's presses does, and a list or another card's answer that does not bring the comment leaves it on its way with its waiting press. A click elsewhere keeps the box of a new comment that the person opened, and a click on a thread closes it. An open edit stays through a click on its own thread, ✓ on another thread and a list that has its thread; a click on another thread, or a list without its thread, closes it. A new comment that \"@agent\" typed in the page's text started asks for a box that starts with the tag; sent, the typed tag goes out of the text one time (a tag alone in its paragraph stays), and not sent (Esc, or a click elsewhere, which closes this draft alone), the text is left as typed.",
     authority: "page-runtime/room/comments-state.ts",
   },
   arbitrary: Arbitrary.schema(CommentsHistorySchema),
@@ -224,12 +238,26 @@ defineOracle({
     "sent-card-stays",
     "no-next-comment-yet",
     "refused-edit-leaves-the-draft",
-    "newer-press-wins",
     "closed-when-it-came",
     "edit-elsewhere-when-it-came",
     "sent-comment-listed",
     "late-answer-kept-the-next",
     "pressed-done-at-the-list",
+    "wait-ended-by-compose",
+    "wait-ended-by-cancel",
+    "wait-ended-by-edit",
+    "wait-ended-by-activate",
+    "wait-ended-by-resolve",
+    "list-without-the-comment-keeps-it-on-its-way",
+    "list-without-the-comment-keeps-the-wait",
+    "edit-open-through-a-list",
+    "edit-closed-with-its-thread",
+    "click-away-keeps-the-draft",
+    "thread-opened-closes-the-draft",
+    "its-own-thread-keeps-the-edit",
+    "another-thread-closes-the-edit",
+    "resolve-elsewhere-keeps-the-edit",
+    "wait-through-another-answer",
     "typed-tag-out-when-sent",
     "typed-tag-stays-when-not-sent",
   ],
@@ -298,7 +326,7 @@ defineOracle({
       },
       {
         name: "elsewhere-by-then",
-        enters: ["refused-edit-leaves-the-draft", "newer-press-wins"],
+        enters: ["refused-edit-leaves-the-draft", "wait-ended-by-activate"],
         build: (): CommentsHistory => ({
           shown: true,
           ops: [
@@ -350,6 +378,119 @@ defineOracle({
             // ✎ on a comment of another thread: its box opens when the new comment has come, here at its answer.
             { type: "edit", thread: "t1", comment: "t1c0" },
             { type: "answered", action: "add", tid: "t2", card: "", agent: "none" },
+          ],
+        }),
+      },
+      {
+        name: "each-newer-press-ends-a-wait",
+        enters: ["wait-ended-by-cancel", "wait-ended-by-edit", "wait-ended-by-resolve", "wait-ended-by-compose"],
+        build: (): CommentsHistory => ({
+          shown: true,
+          ops: [
+            { type: "listed", ids: "t1t2" },
+            { type: "activate", id: "t1" },
+            { type: "sent", card: "t1", text: "hi" },
+            // ✎ on the reply on its way waits. Esc, ✎ on another comment, ✓ on another thread, a new comment: each ends
+            // the wait, and the reply's answer opens no box.
+            { type: "edit", thread: "t1", comment: "" },
+            { type: "cancel" },
+            { type: "edit", thread: "t1", comment: "" },
+            { type: "edit", thread: "t2", comment: "t2c0" },
+            { type: "edit", thread: "t1", comment: "" },
+            { type: "resolve", id: "t2" },
+            { type: "edit", thread: "t1", comment: "" },
+            { type: "compose" },
+            { type: "answered", action: "reply", tid: "t1", card: "t1", agent: "none" },
+          ],
+        }),
+      },
+      {
+        name: "lists-without-the-reply",
+        enters: ["list-without-the-comment-keeps-it-on-its-way", "list-without-the-comment-keeps-the-wait"],
+        build: (): CommentsHistory => ({
+          shown: true,
+          ops: [
+            { type: "listed", ids: "t1hi" },
+            { type: "activate", id: "t1" },
+            // A reply with the words of a comment that its thread has already, and ✎ on it.
+            { type: "sent", card: "t1", text: "hi" },
+            { type: "edit", thread: "t1", comment: "" },
+            // The same list again: the older comment is not the reply. A list with those words in another thread: not
+            // it either. The reply stays on its way, and its ✎ waits, until its answer.
+            { type: "listed", ids: "t1hi" },
+            { type: "listed", ids: "t1t3hi" },
+            { type: "answered", action: "reply", tid: "t1", card: "t1", agent: "none" },
+          ],
+        }),
+      },
+      {
+        name: "lists-without-the-new-comment",
+        enters: ["list-without-the-comment-keeps-it-on-its-way"],
+        build: (): CommentsHistory => ({
+          shown: true,
+          ops: [
+            { type: "listed", ids: "t1" },
+            { type: "compose" },
+            { type: "sent", card: "", text: "hi" },
+            // Its words as a reply in a thread that was here, then a new thread with other words: neither is the new
+            // comment's thread, and its card stays.
+            { type: "listed", ids: "t1hi" },
+            { type: "listed", ids: "t1t2" },
+          ],
+        }),
+      },
+      {
+        name: "an-edit-open-at-a-list",
+        enters: ["edit-open-through-a-list", "edit-closed-with-its-thread"],
+        build: (): CommentsHistory => ({
+          shown: true,
+          ops: [
+            { type: "listed", ids: "t1t2" },
+            { type: "edit", thread: "t2", comment: "t2c0" },
+            // The list with its thread: the box stays open. The list without it: closed.
+            { type: "listed", ids: "t1t2" },
+            { type: "listed", ids: "t1" },
+          ],
+        }),
+      },
+      {
+        name: "clicks-with-a-draft-or-an-edit-open",
+        enters: [
+          "click-away-keeps-the-draft",
+          "thread-opened-closes-the-draft",
+          "its-own-thread-keeps-the-edit",
+          "another-thread-closes-the-edit",
+          "resolve-elsewhere-keeps-the-edit",
+        ],
+        build: (): CommentsHistory => ({
+          shown: true,
+          ops: [
+            { type: "listed", ids: "t1t2" },
+            // A new comment being written: a click elsewhere keeps it, a click on a thread closes it.
+            { type: "compose" },
+            { type: "activate", id: "none" },
+            { type: "activate", id: "t1" },
+            // An edit open: a click on its own thread, and ✓ on another, keep it; a click on another thread closes it.
+            { type: "edit", thread: "t1", comment: "t1c0" },
+            { type: "activate", id: "t1" },
+            { type: "resolve", id: "t2" },
+            { type: "undo" },
+            { type: "activate", id: "t2" },
+          ],
+        }),
+      },
+      {
+        name: "a-wait-through-another-cards-answer",
+        enters: ["wait-through-another-answer"],
+        build: (): CommentsHistory => ({
+          shown: true,
+          ops: [
+            { type: "listed", ids: "t1" },
+            { type: "activate", id: "t1" },
+            { type: "sent", card: "t1", text: "hi" },
+            { type: "edit", thread: "t1", comment: "" },
+            // Another card's answer (an edit's, late): the ✎ on the reply still waits for the reply's own.
+            { type: "answered", action: "edit", tid: "t1", card: "e:t1c0", agent: "none" },
           ],
         }),
       },
