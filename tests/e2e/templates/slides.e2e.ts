@@ -182,6 +182,25 @@ journey("the Slides template: a new deck", () => {
     await atStep(page, 1, 2);
     await page.keyboard.insertText("Second");
     await expect.poll(() => textOf("section:nth-of-type(2) h2")).toBe("Second");
+    // A box is a text of its own. Backspace at the heading's start, twice, joins it to nothing (it went to the slide
+    // before, which does not show); Tab goes to the next box; ⌘A twice and Backspace empty that box alone; and after
+    // "/" and Escape, Backspace takes the "/" and not the box.
+    const boxes = () =>
+      inPage<string[][]>(
+        page,
+        `[...document.querySelectorAll("body > .slide")].map((s) => [...s.children].map((b) => [b.classList[1], ...[...b.children].map((e) => e.localName + " " + e.textContent)].join("|")))`
+      );
+    const start = [["title|h1 Launch", "body|p "], ["heading|h2 Second"]];
+    for (const key of ["Home", "Backspace", "Backspace", "Tab"]) await (key == "Home" ? rawKey(page, key) : page.keyboard.press(key));
+    await page.keyboard.insertText("One");
+    await page.keyboard.press("Enter");
+    await page.keyboard.insertText("Two");
+    await expect.poll(boxes).toEqual([start[0], [...start[1], "body|p One|p Two"]]);
+    for (const key of ["ControlOrMeta+a", "ControlOrMeta+a", "Backspace"]) await page.keyboard.press(key);
+    await page.keyboard.insertText("/");
+    for (const key of ["Escape", "Backspace", "Backspace"]) await page.keyboard.press(key);
+    await page.keyboard.insertText("Body");
+    await expect.poll(boxes).toEqual([start[0], [...start[1], "body|p Body"]]);
     // Present: the slide alone, with its own bar; the arrows step it, and Escape comes back to the editor.
     const presenting = () =>
       inPage<string | null>(

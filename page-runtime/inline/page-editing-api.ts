@@ -11,7 +11,10 @@
 // editor off the page (it is never loaded), and the page has room sync alone: this API. A page that wants both (a deck:
 // its own boxes, and Erga's text editor in them) says `register({ text: true })`. A page that registers nothing has
 // the text editor: a document, a project's page, plain HTML. window.__ergaText answers which, for the scripts that
-// load the editor (page-runtime/reader/reader.ts, page-runtime/room/frame.ts).
+// load the editor (page-runtime/reader/reader.ts, page-runtime/room/frame.ts). With the text editor it may name its
+// scopes, a CSS selector (`register({ text: true, scope: "body > section > *" })`): each element that matches is a
+// text of its own, which no key leaves or joins to another (templates/shared/text/api/scope.ts). window.__ergaScope
+// answers the selector.
 
 type CallWindow = Window & {
   __ergaCallQueue?: [unknown, unknown, (r: unknown) => void][];
@@ -21,10 +24,11 @@ type CallWindow = Window & {
     call(edit: string, input?: unknown): Promise<unknown>;
     cleanClone<T extends Element>(el: T): T;
     file(path: string): Promise<unknown>;
-    register(options?: { text?: boolean }): void;
+    register(options?: { text?: boolean; scope?: string }): void;
   };
   __ergaFile?: (path: string) => unknown;
   __ergaText?: () => boolean;
+  __ergaScope?: () => string | null;
 };
 
 export default function pageEditingApi(): void {
@@ -33,8 +37,10 @@ export default function pageEditingApi(): void {
   w.__ergaCallQueue = q;
   /** An editor of the page's own registered; and one of them asked for the text editor too. */
   let own = false,
-    text = false;
+    text = false,
+    scope: string | null = null;
   w.__ergaText = () => !own || text;
+  w.__ergaScope = () => scope;
   w.ergaEditor = Object.freeze({
     get editing() {
       return document.documentElement.hasAttribute("data-erga-editing");
@@ -45,9 +51,10 @@ export default function pageEditingApi(): void {
         else q.push([edit, input ?? {}, done]);
       }),
     file: (path: string) => Promise.resolve(w.__ergaFile?.(path) ?? null),
-    register: (options?: { text?: boolean }) => {
+    register: (options?: { text?: boolean; scope?: string }) => {
       own = true;
       if (options?.text === true) text = true;
+      if (typeof options?.scope == "string") scope = options.scope;
     },
     cleanClone: <T extends Element>(el: T): T => {
       const copy = el.cloneNode(true) as T;

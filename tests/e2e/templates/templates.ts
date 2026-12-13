@@ -157,7 +157,7 @@ export const atStep = (page: Page, n: number, of: number, what = `step ${n + 1} 
     what
   );
 
-const RAW = { End: 35, ArrowLeft: 37, ArrowRight: 39 } as const;
+const RAW = { End: 35, Home: 36, ArrowLeft: 37, ArrowRight: 39 } as const;
 /**
  * A key as DevTools sends it, with no editing command attached: Playwright on a Mac turns End and the arrows into
  * the Mac's own commands (End scrolls and does not move the caret), as tests/e2e/helpers/editor.ts says.

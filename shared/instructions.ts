@@ -47,7 +47,7 @@ Inserted HTML must close all tags and contain no \`<script>\`, \`on*\` handlers,
 ## Controls and \`ergaEditor\`
 - Call \`ergaEditor.call(edit, input)\` synchronously inside the click/drop handler (no \`await\` or timer first). Clear only temporary gesture styling (e.g. drag \`transform\`); never mutate the page DOM yourself—Erga applies the edit as one undo step.
 - Render edit controls only while \`document.documentElement.hasAttribute("data-erga-editing")\` (re-run on \`erga-editing\` and a \`MutationObserver\`). Make every control a \`<button>\` outside prose; delegate listeners to \`document\`.
-- Custom editor takeover: call \`window.ergaEditor?.register()\` on load to suppress Erga's text editor, or \`register({ text: true })\` to keep both.
+- Custom editor takeover: call \`window.ergaEditor?.register()\` on load to suppress Erga's text editor, or \`register({ text: true })\` to keep both (add \`scope: "<selector>"\` when each matching element is a text of its own: no key joins two or moves the caret between them).
 - Sidecar text files: \`await ergaEditor.file(path)\` returns \`{ text, replace(from, to, insert), subscribe(fn) }\` in edit mode (or \`null\` outside; re-ask on \`erga-editing\`). Readers fetch the file normally.
 - Custom drops: define \`window.ergaDrop = ({ x, y, files, final }) => ({ box, into, label, edit, input } | null)\`.
 - Full-bleed viewport: define \`window.ergaInset = ({ top, right, bottom, left }) => ...\` (also \`--erga-inset-*\` CSS vars) only for pages that pan/position their own viewport.`,

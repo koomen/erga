@@ -28,6 +28,7 @@ import {
 } from "./format";
 import { slashBlock, slashText } from "./markdown";
 import { bind, handOver, insertFiles, release, textDrop } from "./input";
+import { bindScope } from "./scope";
 
 /** Creates the text editor half for a page, bound to room sync through `host` (EditorHost). */
 export function createTextEditor(host: EditorHost): TextEditor & { readonly ts: TextState } {
@@ -44,7 +45,7 @@ export function createTextEditor(host: EditorHost): TextEditor & { readonly ts: 
   return {
     ts,
     holdLine: () => holdLine(host.doc),
-    bind: () => bind(ts),
+    bind: () => (bind(ts), bindScope(ts)),
     release: () => release(ts),
     dropAt: (e, images) => textDrop(ts, e, images),
     get state() {
