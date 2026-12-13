@@ -31,6 +31,7 @@ import adminDeploy from "./deploy";
 import adminFeedback from "./feedback";
 import adminSettings from "./settings";
 import adminSidebar from "./sidebar";
+import adminTemplates from "./templates";
 import adminUsers from "./users";
 
 interface View {
@@ -83,8 +84,10 @@ function mountSection(el: HTMLElement): void {
     adminAccess();
     adminSettings();
     adminUsers({ me: el.dataset.me ?? "" });
-  } else if (section == "documents") adminSettings();
-  else if (section == "agents") {
+  } else if (section == "documents") {
+    adminSettings();
+    adminTemplates();
+  } else if (section == "agents") {
     adminAgents();
     adminSettings();
   } else if (section == "feedback") {

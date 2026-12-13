@@ -505,6 +505,8 @@ export async function popoverScene(h: { startTotal: number; refreshesAfter: numb
 export async function templateScene(h: { startTotal: number }, check: Check): Promise<void> {
   const doc = new FakeDoc(h.startTotal);
   let template = false,
+    standard = false,
+    may = false,
     refuse = false,
     held: ReturnType<typeof gate> | null = null;
   const p = await mountPanel(async (name, body) => {
@@ -513,7 +515,8 @@ export async function templateScene(h: { startTotal: number }, check: Check): Pr
     await held.wait;
     if (refuse) return { error: "You can't open that document.", status: 403 };
     if (typeof body.make_template == "boolean") template = body.make_template;
-    return { result: { is_template: template, document: {} } };
+    if (typeof body.standard == "boolean") standard = body.standard;
+    return { result: { is_template: template, standard, may_standard: may, document: {} } };
   });
   try {
     const box = p.q("ds-template-on");
@@ -564,6 +567,44 @@ export async function templateScene(h: { startTotal: number }, check: Check): Pr
     const again = await asked(() => p.inst.toggle(true));
     check(again == JSON.stringify([{ document: "this" }]), `the popover opened again: asked ${again}`);
     same("what the server has now, and the refusal's line is gone", [false, false, ""]);
+    // The standard templates' box: only for who may change the list (the server's answer says). A tick asks first, and
+    // sends nothing; Cancel takes the tick back; "Add for everyone" sends it. Taking it off asks nothing.
+    const std = p.q("ds-standard-on");
+    const part = () => [p.q("ds-standard").hidden, std.checked, p.q("ds-standard-tag").hidden, p.q("ds-standard-ask").hidden];
+    const parts = (label: string, want: unknown[]) =>
+      check(JSON.stringify(part()) == JSON.stringify(want), `${label}: ${JSON.stringify(part())}, not ${JSON.stringify(want)}`);
+    parts("someone who may not change the standard list has no box for it", [true, false, false, true]);
+    may = true;
+    p.inst.toggle(false);
+    await asked(() => p.inst.toggle(true));
+    parts("an admin who may share the document has the box", [false, false, false, true]);
+    const tick = (on: boolean) => {
+      std.checked = on;
+      std.dispatch("change");
+    };
+    const quiet = async (label: string, act: () => void, want: unknown[]) => {
+      const from = p.sent.length;
+      act();
+      await flush();
+      check(p.sent.length == from, `${label}: it asked the server`);
+      parts(label, want);
+    };
+    await quiet("a tick asks first", () => tick(true), [false, true, false, false]);
+    await quiet("Cancel takes the tick back", () => p.q("ds-standard-cancel").dispatch("click"), [false, false, false, true]);
+    await quiet("a tick asks again", () => tick(true), [false, true, false, false]);
+    await quiet("the tick taken back closes the question", () => tick(false), [false, false, false, true]);
+    tick(true);
+    const added = await asked(() => p.q("ds-standard-add").dispatch("click"));
+    check(added == JSON.stringify([{ document: "this", standard: true }]), `Add for everyone sent ${added}`);
+    parts("added: ticked, the question gone", [false, true, true, true]);
+    refuse = true;
+    await asked(() => tick(false));
+    parts("a refusal leaves the box ticked", [false, true, true, true]);
+    check(p.q("ds-template-error").textContent == "Couldn't change it: You can't open that document.", "the refusal is not said");
+    refuse = false;
+    const off = await asked(() => tick(false));
+    check(off == JSON.stringify([{ document: "this", standard: false }]), `the tick taken off sent ${off}`);
+    parts("off the list", [false, false, false, true]);
     // The row closed asks nothing.
     const before = p.sent.length;
     more.removeAttribute("open");

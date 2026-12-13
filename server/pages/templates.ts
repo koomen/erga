@@ -35,15 +35,23 @@ export const newDocButton = (cls: string, label = "") =>
   `<button type="button" class="${cls} erga-new-btn" aria-label="New document"${label ? "" : ` data-tip="New document"`} aria-haspopup="dialog" aria-controls="erga-new-dialog">${PLUS}${esc(label)}</button>`;
 
 /**
- * New's dialog, on Documents: the standard templates, two in a row, each a link to /new?template=<id> (`href` adds
- * what the page's links keep, ?user=). Under them the page puts the person's own templates (client/inline/new-doc.ts),
- * each a link to /new?from=<its id>, after a line; with none, the part stays hidden. /new asks someone signed out to
- * sign in first, and comes back to make it.
+ * New's dialog, on Documents: the standard templates, two in a row. The built-in ones first, each a link to
+ * /new?template=<id> (`href` adds what the page's links keep, ?user=), but those an admin took off the list (`off`:
+ * the setting templates_off). The page puts the templates that are documents in it as it opens (client/inline/new-doc.ts),
+ * each a link to /new?from=<its id>: the server's standard ones after the built-in ones, and the person's own (`me`)
+ * after a line; with none of their own, that part stays hidden. /new asks someone signed out to sign in first, and
+ * comes back to make it.
  */
-export function newDocDialog(href: (path: string) => string): string {
+export function newDocDialog(href: (path: string) => string, off: readonly string[] = [], me = ""): string {
   const item = (t: Template) =>
     `<a href="${esc(href(`/new?template=${encodeURIComponent(t.id)}`))}" data-template="${esc(t.id)}"><b>${esc(t.name)}</b><span>${esc(t.description)}</span></a>`;
-  return `<dialog id="erga-new-dialog" aria-labelledby="erga-new-title"><h2 id="erga-new-title">New document</h2><div class="erga-new-grid">${TEMPLATES.map(item).join("")}</div><div class="erga-new-own" hidden><hr><div class="erga-new-grid"></div><p class="hint error" role="alert"></p></div></dialog>`;
+  return `<dialog id="erga-new-dialog" aria-labelledby="erga-new-title" data-me="${esc(me)}"><h2 id="erga-new-title">New document</h2><div class="erga-new-grid">${TEMPLATES.filter(
+    (t) => !off.includes(t.id)
+  )
+    .map(item)
+    .join(
+      ""
+    )}</div><div class="erga-new-own" hidden><hr><div class="erga-new-grid"></div><p class="hint error" role="alert"></p></div></dialog>`;
 }
 
 /** New's button, and the card of a menu, which the viewer's zoom menu is (client/inline/new-doc.css). */
