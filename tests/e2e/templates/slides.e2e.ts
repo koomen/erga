@@ -201,6 +201,14 @@ journey("the Slides template: a new deck", () => {
     for (const key of ["Escape", "Backspace", "Backspace"]) await page.keyboard.press(key);
     await page.keyboard.insertText("Body");
     await expect.poll(boxes).toEqual([start[0], [...start[1], "body|p Body"]]);
+    // The deck's Undo button has Erga's word on its history: there is a step to take back now.
+    await expect
+      .poll(() =>
+        inPage<boolean>(page, `document.querySelector("deck-editor").shadowRoot.querySelector('.deckbar [data-act="undo"]').disabled`)
+      )
+      .toBe(false);
+    // Present with words selected: nothing of the selection shows on stage.
+    await page.keyboard.press("ControlOrMeta+a");
     // Present: the slide alone, with its own bar; the arrows step it, and Escape comes back to the editor.
     const presenting = () =>
       inPage<string | null>(
@@ -209,6 +217,7 @@ journey("the Slides template: a new deck", () => {
       );
     await pressDeck(page, '.deckbar [data-act="present"]');
     await expect.poll(presenting).toBe("2 / 2");
+    expect(await inPage<string>(page, "String(getSelection())")).toBe("");
     // (The page asks the viewer for its full screen: the frame is over Erga's bars and the agent.)
     await expect.poll(() => full(page)).toBe("page");
     expect(await fills(page)).toBe(true);

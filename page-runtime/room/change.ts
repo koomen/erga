@@ -5,7 +5,7 @@
 
 import * as M from "../../shared/manuscript";
 import { Transaction, type TransactionSpec } from "@codemirror/state";
-import { historyReplaced, undo as historyUndo, redo as historyRedo, isolateHistory } from "./history";
+import { hasHistory, historyReplaced, undo as historyUndo, redo as historyRedo, isolateHistory } from "./history";
 import { HEADING, caretNear, stepTypedSpan, undoOf } from "../../contracts/page/source";
 import {
   analyze,
@@ -190,18 +190,21 @@ export function redo(ed: EditorCore): boolean {
 
 /**
  * Takes the page's own edits (`ergaEditor.call`, page-runtime/inline/page-editing-api.ts): those it asked for before the
- * editor was there, then each as it comes.
+ * editor was there, then each as it comes. And answers whether there is a step to undo, and one to redo
+ * (`ergaEditor.history`): a page's own Undo button shows it.
  */
 export function takePageEdits(ed: EditorCore): void {
   type EditWindow = Window & {
     __ergaCall?: (edit: unknown, input: unknown) => Promise<{ ok: boolean; error?: string }>;
     __ergaCallQueue?: [unknown, unknown, (r: unknown) => void][];
+    __ergaHistory?: () => { undo: boolean; redo: boolean };
   };
   const win = ed.win as EditWindow | null;
   if (!win) return;
   const call = (win.__ergaCall = (edit, input) => pageEdit(ed, win, edit, input));
+  win.__ergaHistory = () => ({ undo: hasHistory(ed.state), redo: hasHistory(ed.state, true) });
   // (Once the editor stops (the viewer said standby or view), a call waits for the next editor: this one's text is old.)
-  ed.cleanup.push(() => (win.__ergaCall = undefined));
+  ed.cleanup.push(() => (win.__ergaCall = win.__ergaHistory = undefined));
   for (const [edit, input, done] of win.__ergaCallQueue?.splice(0) ?? []) void call(edit, input).then(done);
 }
 

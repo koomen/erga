@@ -56,7 +56,7 @@ export function onKey(e, c) {
   if (ergaMenu()) return;
   if (mod && !e.altKey && k.toLowerCase() == "z") {
     // (In Erga the text's own undo is the deck's undo: its editor takes the key there.)
-    if (store.erga && inText()) return void store.seen(e.shiftKey ? "redo" : "undo");
+    if (store.erga && inText()) return;
     return (take(), e.shiftKey ? act.redo() : act.undo());
   }
   if (mod && !e.altKey && !e.shiftKey && k.toLowerCase() == "y" && !mac && !(store.erga && inText())) return (take(), act.redo());

@@ -47,6 +47,10 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round
 .mini { display: block; position: relative; aspect-ratio: 16 / 9; border-radius: 5px; overflow: hidden; background: #fff; box-shadow: 0 0 0 1px var(--erga-line); pointer-events: none; }
 .thumb.cur .mini { box-shadow: 0 0 0 2px var(--erga-caret); }
 .pick:focus-visible .mini { box-shadow: 0 0 0 2px var(--erga-caret), 0 0 0 5px color-mix(in srgb, var(--erga-caret) 30%, transparent); }
+/* A slide with a box over its edge: what is over it will not show on stage. */
+.thumb.over::after { content: "!"; position: absolute; right: 18px; bottom: 4px; display: grid; place-items: center; width: 16px; height: 16px; border-radius: 50%;
+  background: var(--deck-warn-strong); color: #fff; font: 700 11px/1 var(--erga-ui); pointer-events: none; }
+.phone .thumb.over::after { right: 4px; bottom: auto; top: 4px; }
 .thumb.lift { z-index: 3; opacity: .9; pointer-events: none; }
 .thumb.lift .mini { box-shadow: 0 0 0 2px var(--erga-caret), 0 8px 20px rgba(0, 0, 0, .28); }
 .thumb.lift .more { display: none; }
@@ -81,10 +85,19 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round
 .ed:not(.touch) .fr.hover, .ed:not(.touch) .fr:has(.edge:hover) { outline-color: color-mix(in srgb, var(--erga-caret) 45%, transparent); }
 .fr.sel, .ed:not(.touch) .fr.sel.hover { outline-color: var(--erga-caret); }
 .fr.sel:not(.text) { outline-width: 2px; }
-.fr.sel.over, .ed:not(.touch) .fr.sel.over.hover { outline-color: var(--deck-warn); }
+.fr.over, .ed:not(.touch) .fr.over.hover, .fr.sel.over, .ed:not(.touch) .fr.sel.over.hover { outline-color: var(--deck-warn); }
+.fr.over:not(.sel) { outline-style: dashed; }
 /* (In the box's upper right corner, or as near to it as is in sight: the script sets left and top.) */
-.flag { position: absolute; z-index: 3; left: 0; top: 4px; display: none; padding: 2px 6px; border-radius: 4px; background: var(--deck-warn-strong); color: #fff; font: 600 10.5px/1.3 var(--erga-ui); white-space: nowrap; }
-.fr.sel.over .flag { display: block; }
+.flag { position: absolute; z-index: 3; left: 0; top: 4px; display: none; align-items: center; gap: 5px; padding: 2px 3px 2px 6px; border-radius: 4px; background: var(--deck-warn-strong); color: #fff; font: 600 10.5px/1.3 var(--erga-ui); white-space: nowrap; }
+.fr.over .flag { display: flex; }
+/* Fit and Split: for text that is too long for its place (not for a box moved over an edge). */
+.flag button { all: unset; display: none; padding: 1px 6px; border-radius: 3px; background: #fff; color: var(--deck-warn-strong); cursor: pointer; pointer-events: auto; }
+.fr.long .flag button { display: block; }
+.fr.nofit .flag [data-act="fit"] { display: none; }
+.flag button:hover { background: #fff7ed; }
+.flag button:focus-visible { outline: 2px solid #fff; outline-offset: 1px; }
+.touch .flag { font-size: 12px; padding: 3px 4px 3px 7px; }
+.touch .flag button { padding: 5px 10px; }
 .hint { position: absolute; inset: 0; overflow: hidden; white-space: nowrap; opacity: .3; pointer-events: none; }
 .edge { position: absolute; display: none; cursor: move; pointer-events: auto; touch-action: none; }
 .ed:not(.touch) .edge { display: block; }

@@ -11,7 +11,8 @@
 // types in it.
 //
 // It draws only in a shadow root of its own on <html> (editor.css), over the slide: the outlines, handles and hints
-// are not in the deck. Every change is one of the deck's own edits (its api.js), made through a store (store.js):
+// are not in the deck. A box over the slide's edge keeps its mark, selected or not, and so does its slide in the
+// list: what is over the edge does not show on stage. Every change is one of the deck's own edits (its api.js), made through a store (store.js):
 // Erga's editor, or the page itself on a plain server. Text is typed in the page: Erga's text editor has it there, the
 // browser on a plain server.
 //
@@ -24,7 +25,7 @@
 // after an edit the focus goes back where this editor's state says it is (settle).
 
 import { openMenu } from "../controls.js";
-import { FILM, freeSpot, isOver, moveBox, panTo, resizeBox, slidePlace, snapLines } from "./hands.js";
+import { FILM, fitSize, flowTop, freeSpot, isLong, isOver, moveBox, panTo, resizeBox, slidePlace, snapLines, under } from "./hands.js";
 import { bars, hintLook, isText, ROLE, roleOf, slideItems } from "./bars.js";
 import { makeFilm } from "./film.js";
 import { onKey } from "./keys.js";
@@ -38,7 +39,9 @@ const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const r1 = (v) => Math.round(v * 10) / 10;
 const FRAME =
   '<div class="fr"><div class="hint" aria-hidden="true"></div><i class="grab"></i><i class="edge n"></i><i class="edge s"></i><i class="edge w"></i><i class="edge e"></i>' +
-  '<i class="h" data-side="w"></i><i class="h" data-side="e"></i><span class="flag">Off the slide</span></div>';
+  '<i class="h" data-side="w"></i><i class="h" data-side="e"></i><span class="flag">Off the slide' +
+  '<button type="button" data-act="fit" title="Make its text smaller, until it fits">Fit</button>' +
+  '<button type="button" data-act="split" title="Move what is over the edge to a new slide">Split</button></span></div>';
 
 const emptyText = (el) => !el.textContent.trim() && !el.querySelector("img, svg, video, canvas, table");
 const alignOf = (el) => {
@@ -177,7 +180,7 @@ export async function mount(deck) {
       `erga-steps { display: none !important; }
 body > section > .box:focus { outline: none; }
 @media screen { html body > section { position: fixed !important; left: ${geo.x}px !important; top: ${geo.y}px !important; width: ${geo.w}px !important; margin: 0 !important;
-  overflow: ${phone ? "hidden" : "visible"} !important;${phone ? "" : ` clip-path: inset(-200vh -200vw -200vh ${FILM - geo.x}px);`} transform-origin: 0 0; transform: ${z ? `translate(${z.x.toFixed(1)}px, ${z.y.toFixed(1)}px) scale(${z.s.toFixed(3)})` : "none"};${phone ? " transition: transform 260ms cubic-bezier(.3, 0, .15, 1);" : ""} } }
+  overflow: ${phone && !z ? "clip" : "visible"} !important;${phone ? "" : ` clip-path: inset(-200vh -200vw -200vh ${FILM - geo.x}px);`} transform-origin: 0 0; transform: ${z ? `translate(${z.x.toFixed(1)}px, ${z.y.toFixed(1)}px) scale(${z.s.toFixed(3)})` : "none"};${phone ? " transition: transform 260ms cubic-bezier(.3, 0, .15, 1);" : ""} } }
 @media (prefers-reduced-motion: reduce) { html body > section { transition: none !important; } }`
     );
     drawFrames();
@@ -241,21 +244,32 @@ body > section > .box:focus { outline: none; }
       fr.style.transform = `translate(${(r.left - o.left).toFixed(1)}px, ${(r.top - o.top).toFixed(1)}px)`;
       fr.style.width = r.width + "px";
       fr.style.height = r.height + "px";
-      const p = here ? placeOf(el) : null;
+      const p = placeOf(el),
+        over = isOver(p);
       fr.className =
-        "fr" + (here ? " sel" : "") + (here && sel.text ? " text" : "") + (hoverEl == el ? " hover" : "") + (p && isOver(p) ? " over" : "");
+        "fr" +
+        (here ? " sel" : "") +
+        (here && sel.text ? " text" : "") +
+        (hoverEl == el ? " hover" : "") +
+        (over ? " over" : "") +
+        (over && isText(el) && isLong(p) ? " long" : "") +
+        (nofit?.el == el && nofit.html == el.outerHTML ? " nofit" : "");
+      // (A handle, or the mark, at the window's edge moves in: it stays in sight and in reach.)
+      const b = phone ? o : { left: FILM, right: innerWidth, top: topRoom, bottom: innerHeight };
       if (here) {
-        // (A handle, or the mark, at the window's edge moves in: it stays in sight and in reach.)
         // An edge that is far out of sight has no handle: a handle is on its edge, or nowhere.
-        const b = phone ? o : { left: FILM, right: innerWidth, top: topRoom, bottom: innerHeight },
-          out = touch ? 5.5 : 5,
+        const out = touch ? 5.5 : 5,
           [west, east] = fr.querySelectorAll(".h");
         west.style.left = Math.max(-out, b.left - r.left) + "px";
         east.style.right = Math.max(-out, r.right - b.right) + "px";
         west.hidden = b.left - r.left > 14;
         east.hidden = r.right - b.right > 14;
+      }
+      if (over) {
         // The mark: in the box's upper right corner, or as near to it as is in sight.
         const flag = fr.lastChild;
+        const c = fr.classList;
+        flag.firstChild.data = !c.contains("long") ? "Off the slide" : c.contains("nofit") ? "Too long to fit" : "Too long";
         flag.style.left = Math.max(b.left - r.left + 4, Math.min(r.width - 4, b.right - r.left - 4) - flag.offsetWidth) + "px";
         flag.style.top = Math.max(b.top - r.top + 4, Math.min(4, b.bottom - r.top - flag.offsetHeight - 4)) + "px";
       }
@@ -335,7 +349,34 @@ body > section > .box:focus { outline: none; }
     film.update(dirty);
     dirty = new Set();
     if (sel && (!sel.el.isConnected || sel.el.parentElement != slide())) sel = null;
+    flowLook();
     draw();
+  }
+
+  // The boxes under a box whose text grows keep their distance from it (hands.js, under and flowTop): on the page at
+  // once, and in the deck when the typing in that box is over.
+  let flow = null,
+    /** The box that Fit could not make fit, as it was then: its mark says so, and offers Split alone. */
+    nofit = null;
+  function flowLook() {
+    const el = sel?.text && sel.el.isConnected ? sel.el : null;
+    if (flow && flow.el != el) {
+      const caret = caretNow(),
+        moved = flow.below.filter((b) => b.el.isConnected && Math.abs(placeOf(b.el).y - b.home) >= 0.3);
+      flow = null;
+      if (moved.length)
+        void Promise.all(moved.map((b) => act.place(b.el, { y: r1(placeOf(b.el).y) }, b.was))).then(() => !stopped && settle(caret));
+    }
+    if (!el) return;
+    const p = placeOf(el);
+    if (!flow) {
+      const others = boxes().filter((b) => b != el);
+      flow = { el, below: under(p, others.map(placeOf)).map((u) => ({ ...u, el: others[u.i], was: others[u.i].getAttribute("style") })) };
+    } else
+      for (const b of flow.below) {
+        const top = flowTop(p.y + p.h, b);
+        if (b.el.isConnected && Math.abs(top - placeOf(b.el).y) >= 0.3) b.el.style.top = top + "%";
+      }
   }
   const watch = new MutationObserver((records) => {
     for (const m of records) {
@@ -378,6 +419,8 @@ body > section > .box:focus { outline: none; }
       const caret = caretNow();
       if (n > 0) void store.edit("delete_box", { slide: n, box: k }, { quiet: true }).then(() => !stopped && store.erga && settle(caret));
     }
+    if (run && run.el != next?.el) endRun();
+    flowLook();
     draw();
   }
   function objectMode(el) {
@@ -441,6 +484,7 @@ body > section > .box:focus { outline: none; }
   };
   /** One of the deck's edits. Answers whether it was made. */
   async function edit(name, input) {
+    if (run) endRun();
     const r = await store.edit(name, input);
     if (!r.ok && r.error) say(r.error);
     // (The small slides follow at once: what comes next may put the focus on one.)
@@ -449,6 +493,14 @@ body > section > .box:focus { outline: none; }
   }
 
   // ------------------------------------------------------------------ what a person does
+  /** A run of arrow keys on a box: the page shows each step at once, and the deck gets one edit (one step to undo) where the run ends. */
+  let run = null;
+  function endRun() {
+    const { el, to, was, wait } = run;
+    clearTimeout(wait);
+    run = null;
+    return act.place(el, to, was).then(() => !stopped && settle());
+  }
   const act = {
     async addSlide() {
       setSel(null);
@@ -536,7 +588,7 @@ body > section > .box:focus { outline: none; }
       if (!store.erga) was == null ? el.removeAttribute("style") : el.setAttribute("style", was);
       return edit("set_box", { slide: nOf(el), box: kOf(el), ...to });
     },
-    async nudge(dx, dy, dw = 0) {
+    nudge(dx, dy, dw = 0) {
       const el = sel?.el;
       if (!el?.isConnected) return;
       const p = placeOf(el),
@@ -544,19 +596,52 @@ body > section > .box:focus { outline: none; }
         // (A strip of the box stays on the slide, as when a pointer moves it.)
         to = dw ? { w: r1(clamp(p.w + dw, 8, 100)) } : { x: r1(clamp(p.x + dx, 4 - p.w, 96)), y: r1(clamp(p.y + dy, 4 - p.h, 96)) };
       if (dw ? to.w == r1(p.w) : to.x == r1(p.x) && to.y == r1(p.y)) return;
-      // (At once on the page, then in the deck.)
+      // (At once on the page; in the deck when the keys stop.)
       if (dw) el.style.width = to.w + "%";
       else (el.style.left = to.x + "%"), (el.style.top = to.y + "%");
       drawFrames();
-      await act.place(el, to, was);
+      clearTimeout(run?.wait);
+      run = { el, was: run ? run.was : was, to: { ...run?.to, ...to }, wait: setTimeout(endRun, 400) };
+    },
+    /** Text too long for its place: smaller, until it ends on the slide. */
+    async fit(el) {
+      const s = el.parentElement.getBoundingClientRect(),
+        was = el.style.fontSize,
+        now = (parseFloat(getComputedStyle(el).fontSize) / s.width) * 100;
+      const size = fitSize(now, (v) => ((el.style.fontSize = v + "cqw"), el.getBoundingClientRect().bottom <= s.bottom + 1));
+      el.style.fontSize = was;
+      if (size == null) {
+        nofit = { el, html: el.outerHTML };
+        drawFrames();
+        return say("It is too long to fit: Split moves the rest to a new slide.");
+      }
+      const caret = caretNow();
+      await edit("set_box", { slide: nOf(el), box: kOf(el), size });
+      settle(caret);
+    },
+    /** Text too long for its place: the lines over the slide's edge go to a copy of the slide, after it. */
+    async split(el) {
+      const s = el.parentElement.getBoundingClientRect(),
+        lines = [...el.children].flatMap((c) => (/^(UL|OL)$/.test(c.tagName) ? [...c.children].filter((li) => li.tagName == "LI") : [c])),
+        keep = lines.findIndex((l) => l.getBoundingClientRect().bottom > s.bottom + 1);
+      if (keep < 1) return say("No line of it ends on the slide: move the box up, or make its text smaller with Fit.");
+      const n = nOf(el),
+        k = kOf(el);
+      setSel(null);
+      if (await edit("split_box", { slide: n, box: k, keep })) say(`The rest is on slide ${n + 1}`);
       settle();
     },
     undo: () => act.history("undo"),
     redo: () => act.history("redo"),
-    /** Undo or redo. In Erga, outside the text: the box that the step brought back or changed is selected, with no caret. */
-    history(way) {
+    /**
+     * Undo or redo. In Erga, outside the text: the slide that the step changed shows (else the one that showed,
+     * where it is now: Erga's caret goes to a text of its choice), and the box that the step brought back or changed
+     * is selected, with no caret. (A phone keeps its row of tools the deck's: Undo stays under the finger.)
+     */
+    async history(way) {
+      if (run) await endRun();
       const sign = (b) => deck.clean(b).outerHTML,
-        was = store.erga && !inText() ? boxes().map(sign) : null,
+        was = store.erga && !inText() ? { boxes: boxes().map(sign), slides: deck.slides().map(sign), at: deck.at } : null,
         mine = ++acted;
       store[way]();
       say(way == "undo" ? "Undo" : "Redo");
@@ -566,8 +651,13 @@ body > section > .box:focus { outline: none; }
         if (stopped) return;
         flush();
         if (!was || acted != mine) return;
-        const el = boxes().find((b) => !was.includes(sign(b)));
-        el ? objectMode(el) : sel?.el.isConnected ? objectMode(sel.el) : clearSel();
+        const now = deck.slides().map(sign),
+          changed = now.findIndex((h) => !was.slides.includes(h)),
+          same = now.indexOf(was.slides[was.at]);
+        if ((changed >= 0 ? changed : same) >= 0) deck.show(changed >= 0 ? changed : same);
+        const el = boxes().find((b) => !was.boxes.includes(sign(b)));
+        if (phone) clearSel();
+        else el ? objectMode(el) : sel?.el.isConnected ? objectMode(sel.el) : clearSel();
       });
     },
   };
@@ -875,6 +965,7 @@ body > section > .box:focus { outline: none; }
     else if (a == "present") setSel(null), deck.present();
     else if (a == "edit-text") textMode(sel.el, "end");
     else if (a == "done") sel?.text ? objectMode(sel.el) : clearSel();
+    else if (a == "fit" || a == "split") act[a](b.closest(".fr")._el);
     else if (a == "dup-box") act.dupBox();
     else if (a == "del-box") act.delBox();
     else if (a == "align") act.style({ align: ALIGNS[(ALIGNS.indexOf(alignOf(sel.el)) + 1) % 3] });
@@ -975,6 +1066,10 @@ body > section > .box:focus { outline: none; }
 
   return {
     unmount() {
+      // (What a run of keys and the typing moved goes into the deck first.)
+      if (run) endRun();
+      sel = null;
+      flowLook();
       stopped = true;
       clearTimeout(hold);
       cancelAnimationFrame(waiting);
