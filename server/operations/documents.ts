@@ -33,6 +33,7 @@ import {
   iso,
   pageLimit,
   said,
+  legacy,
   type Operation,
   OperationError,
   platformOf,
@@ -105,11 +106,11 @@ const DOCUMENTS_SHOWN = 20;
 export const DOCUMENT_OPERATIONS: Operation[] = [
   {
     ...DOCUMENT_TOOL_SPECS.skill,
-    run: (_, caller) => guideFor(caller),
+    run: legacy((_, caller) => guideFor(caller)),
   },
   {
     ...DOCUMENT_TOOL_SPECS.whoami,
-    run: async (args, caller) => {
+    run: legacy(async (args, caller) => {
       const { who, token, dir } = caller;
       // A document token reaches one document: not its person's tokens, keys or pages.
       const wide = who.onlyDoc == null;
@@ -161,11 +162,11 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
             }
           : {}),
       };
-    },
+    }),
   },
   {
     ...DOCUMENT_TOOL_SPECS.list_documents,
-    run: async (args, caller) => {
+    run: legacy(async (args, caller) => {
       const { dir, who } = caller;
       const query = typeof args.query == "string" ? args.query : "";
       const limit = pageLimit(args.limit, DOCUMENTS_SHOWN);
@@ -212,7 +213,7 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
       ).filter((d) => !q || `${d.title} ${d.address} ${d.id}`.toLowerCase().includes(q));
       // Newest first (templates: the first made first), `limit` of them; `moreDocuments`: how many come after these.
       return { documents: listed.slice(0, limit), moreDocuments: Math.max(listed.length - limit, 0) };
-    },
+    }),
   },
   {
     ...DOCUMENT_TOOL_SPECS.create_document,
@@ -225,7 +226,7 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
         })
       ),
     }),
-    run: async (args, caller) => {
+    run: legacy(async (args, caller) => {
       const { who } = caller,
         platform = platformOf(caller);
       const scratch = args.scratch === true;
@@ -267,11 +268,11 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
           ? {}
           : { expires: `${iso(doc.expires)}, ${scratch ? "unless someone saves it (save_document)" : "unless someone edits it"}` }),
       };
-    },
+    }),
   },
   {
     ...DOCUMENT_TOOL_SPECS.save_document,
-    run: async (args, caller) => {
+    run: legacy(async (args, caller) => {
       const doc = await findDocument(caller, args.document, "edit");
       if (!(await caller.dir.may(caller.who, "delete", doc)))
         throw new OperationError({ message: "Only its owner can save a scratch document.", status: 403 });
@@ -292,12 +293,12 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
       const saved = (await platform.directory.get(doc.id)) ?? doc;
       await forgetAddress(r.name?.address ?? addressOf(saved), platform, { origin: caller.origin, who: caller.who });
       return { saved: described(saved, caller) };
-    },
+    }),
   },
   {
     ...DOCUMENT_TOOL_SPECS.delete_document,
     asks: (args) => `Delete ${named(args.document)} for good`,
-    run: async (args, caller) => {
+    run: legacy(async (args, caller) => {
       const doc = await findDocument({ ...caller, here: undefined }, args.document, "delete");
       if (doc.id == caller.here)
         throw new OperationError({
@@ -309,37 +310,37 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
       if (!(await platform.docs.delete(doc))) await platform.directory.remove(doc.id);
       await forgetDecisions(doc.id, platform, { origin: caller.origin, address: addressOf(doc), who: caller.who });
       return { deleted: described(doc, caller) };
-    },
+    }),
   },
   ...([true, false] as const).map(
     (archived): Operation => ({
       ...(archived ? DOCUMENT_TOOL_SPECS.archive_document : DOCUMENT_TOOL_SPECS.unarchive_document),
-      run: async (args, caller) => {
+      run: legacy(async (args, caller) => {
         const doc = await findDocument(caller, args.document, "open");
         await caller.dir.lists.archive(doc.id, caller.who.login, archived);
         return { [archived ? "archived" : "unarchived"]: described(doc, caller) };
-      },
+      }),
     })
   ),
   {
     ...DOCUMENT_TOOL_SPECS.template_document,
-    run: async (args, caller) => {
+    run: legacy(async (args, caller) => {
       // Anyone who may open it, as Clone: a template gives its maker nothing they had not.
       const doc = await findDocument(caller, args.document, "open");
       const { login } = caller.who;
       if (typeof args.make_template == "boolean") await caller.dir.lists.template(doc.id, login, args.make_template);
       return { is_template: await caller.dir.lists.isTemplate(doc.id, login), document: described(doc, caller) };
-    },
+    }),
   },
   {
     ...DOCUMENT_TOOL_SPECS.request_access,
-    run: async (args, caller) => {
+    run: legacy(async (args, caller) => {
       const doc = await namedDocument(caller, args.document);
       if (await caller.dir.may(caller.who, "open", doc))
         throw new OperationError({ message: "You already have access to that document.", status: 409 });
       await caller.dir.requests.ask(doc.id, caller.who.login);
       return { asked: doc.owner, note: `${doc.owner} sees the request on their documents list.` };
-    },
+    }),
   },
   {
     ...DOCUMENT_TOOL_SPECS.share_document,
@@ -361,7 +362,7 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
           : args.add_user === true
             ? `Let ${args.login} sign in to this server, and share ${named(args.document)} with them`
             : null,
-    run: async (args, caller) => {
+    run: legacy(async (args, caller) => {
       const { dir } = caller;
       const login = shareLogin(args.login);
       // Roles are theirs who may share it (mayShare); whether its editors may, the owner's (the directory refuses
@@ -440,11 +441,11 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
         await dir.pageLlm.set(doc.id, { on, model: String(model), who: (args.llm_api_who as PageLlmWho | undefined) ?? had.who });
       }
       return { document: described(doc, caller), ...(shares ? await accessOf(caller, doc) : await viewersOf(caller, doc)) };
-    },
+    }),
   },
   {
     ...DOCUMENT_TOOL_SPECS.write,
-    run: async (args, caller) => {
+    run: legacy(async (args, caller) => {
       const doc = await findDocument(caller, args.document, "edit");
       const one = args.path != null;
       if (one == (args.files != null))
@@ -473,7 +474,7 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
             }
           : {}),
       };
-    },
+    }),
   },
   {
     ...DOCUMENT_TOOL_SPECS.revoke,
@@ -483,7 +484,7 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
       return args;
     },
     asks: (args) => (args.api_key != null ? `Remove your ${said(args.api_key)} API key` : `Revoke the token ${said(args.token)}`),
-    run: async (args, caller) => {
+    run: legacy(async (args, caller) => {
       const { dir, who } = caller;
       if ((args.token == null) == (args.api_key == null))
         throw new OperationError({ message: "Give a token's id (token) or a provider (api_key): one of them.", status: 400 });
@@ -494,7 +495,7 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
       if (!(await platformOf(caller).grants.revoke(who.login, String(args.token), who.via, undefined, who.grant)))
         throw new OperationError({ message: `You have no token "${args.token}".`, status: 404 });
       return { revoked: args.token };
-    },
+    }),
   },
 ];
 

@@ -1,7 +1,7 @@
 // Admin Access, Users, and Sign-in page laws for dev/oracles/api/admin-pages-laws.ts.
 // Pure helpers — never calls defineOracle().
 
-import { Schema } from "effect";
+import { Effect, Schema } from "effect";
 import { accessPage, accessRows } from "../../../server/admin/access.ts";
 import { authPage, authRows, authSettingsRows, usernamesRow } from "../../../server/admin/auth.ts";
 import { adminsRows, adminsSection, peopleList, peopleRows } from "../../../server/admin/users.ts";
@@ -305,7 +305,7 @@ export async function checkAccessAndUsers(p: AccessUsersProbe): Promise<CheckRes
       // Another viewer session (not ada) viewing ada as the sole admin -> "The last admin"
       const otherSession: Session = { login: "tester", name: "Tester", admin: true };
       const origMust = soloDir.users.mustAdmin.bind(soloDir.users);
-      (soloDir.users as { mustAdmin: typeof origMust }).mustAdmin = async () => {};
+      (soloDir.users as { mustAdmin: typeof origMust }).mustAdmin = () => Effect.void;
       const htmlOther = await adminsSection(soloPlatform, otherSession);
       if (!htmlOther.includes(`data-sort="ada" title="The last admin: make someone else an admin first"`))
         return fail("expected 'The last admin' message when another viewer sees sole admin");

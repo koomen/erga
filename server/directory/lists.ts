@@ -3,6 +3,7 @@
 // changes only their own lists, never the document or anyone else's. So are their own templates, the documents they
 // marked with "Make this a template" (server/migrations/0015_person_templates.sql): a mark gives nobody access.
 
+import * as Effect from "effect/Effect";
 import { addressOf, HOME_OWNER } from "../../document/model/names.ts";
 import type { Role } from "../../document/model/access.ts";
 import {
@@ -118,7 +119,7 @@ export class Lists {
    * Admins only (list_documents with all), since it names everyone's documents.
    */
   async search(by: Actor, query: string, limit = 20): Promise<{ documents: DocFound[]; total: number }> {
-    await this.users.mustAdmin(by);
+    await Effect.runPromise(this.users.mustAdmin(by));
     let q = query.trim();
     try {
       if (/^https?:\/\//i.test(q)) q = new URL(q).pathname;

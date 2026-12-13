@@ -1,6 +1,7 @@
 // The calls of a person's own agent that wait for the person's Approve (an operation's `asks`): a delete, a share with
 // anyone, a revoke, and each change an admin makes. The run's side is in tests/unit/agents/agent-turn.test.ts.
 
+import * as Effect from "effect/Effect";
 import { expect, test } from "bun:test";
 import { Directory } from "../../../server/directory/index.ts";
 import { agentTools, toolsFor } from "../../../agents/tools";
@@ -177,7 +178,7 @@ test("test_connection checks only the deployed service without credentials or re
     const dir = new Directory(memory(), { admins: ["root"], defaults: { agent_service_url: url } });
     const who = { login: "root", admin: true };
     const caller = { dir, who, origin };
-    const testService = () => OPERATIONS.find((op) => op.name === "test_connection")!.run({}, caller);
+    const testService = () => Effect.runPromise(OPERATIONS.find((op) => op.name === "test_connection")!.run({}, caller));
     expect(await testService()).toMatchObject({ reachable: true, allowsErga: true, status: 401 });
     expect(requests[0].url).toBe(url + "/me");
     expect(requests[0].headers.get("Origin")).toBe(origin);

@@ -1,5 +1,5 @@
 // Dual-target behavioral oracles for System 6 (The Agents): tool permission gating, dispatch & envelopes.
-import { Arbitrary, Schema } from "effect";
+import { Arbitrary, Effect, Schema } from "effect";
 import { argumentsSchema } from "../../../agents/run.ts";
 import {
   agentTools,
@@ -592,7 +592,7 @@ async function runRealDispatch(scenario: DispatchScenario, observe: (checkpoint:
         name: "ping",
         description: "Ping",
         parameters: Schema.Struct({}),
-        run: async () => "pong",
+        run: () => Effect.succeed("pong"),
       };
       const tool = scenario.needsCaller ? directTool("whoami") : noCallerTool;
       let status = 200;

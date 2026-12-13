@@ -1,6 +1,7 @@
 // Deep boundary checks for people-config-laws.ts:
 //   - checkUsersAndPeopleBoundaries: server/directory/{users,people}.ts
 
+import * as Effect from "effect/Effect";
 import type { Param, Sql } from "../../../server/directory/model.ts";
 import { People, personHandle } from "../../../server/directory/people.ts";
 import { LOCKED, NotAllowed, NotFound, roleValue, Users } from "../../../server/directory/users.ts";
@@ -494,14 +495,14 @@ async function checkUsersBoundaries(failures: string[]): Promise<void> {
     assert(failures, (await u2.actsAsAdmin({ login: "solo", admin: true })) === true, "actsAsAdmin admin:true true");
     await expectError(
       failures,
-      () => u2.mustAdmin({ login: "solo" }),
+      () => Effect.runPromise(u2.mustAdmin({ login: "solo" })),
       NotAllowed,
       "mustAdmin LOCKED",
       (m) => m === LOCKED
     );
     await expectError(
       failures,
-      () => u2.mustAdmin({ login: "reg", admin: true }),
+      () => Effect.runPromise(u2.mustAdmin({ login: "reg", admin: true })),
       NotAllowed,
       "mustAdmin non-admin",
       (m) => m === "Only an admin can do that."
