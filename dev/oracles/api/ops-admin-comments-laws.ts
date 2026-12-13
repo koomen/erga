@@ -2,6 +2,7 @@
 // Owned targets: server/operations/admin.ts, server/operations/comments.ts, server/operations/feedback.ts,
 //                server/operations/deploys.ts, server/operations/publishing.ts.
 
+import * as Effect from "effect/Effect";
 import { Arbitrary, Schema } from "effect";
 import { Directory } from "../../../server/directory/index.ts";
 import { asksAgent } from "../../../shared/agent-tag.ts";
@@ -756,7 +757,7 @@ const realDeployPubTarget: OracleTarget<DeployPubCase> = {
 
       if (c.kind === "deploy_unknown_action_400_no_ask") {
         const r = await safe(() => runOperation(op("deploy"), { action: "bogus" }, ada));
-        const st = await s.dir.deploys.state(ada.who);
+        const st = await Effect.runPromise(s.dir.deploys.state(ada.who));
         observe("res", { status: r.ok ? 200 : r.status, askedDeploy: st.ask?.kind === "deploy" });
         return;
       }

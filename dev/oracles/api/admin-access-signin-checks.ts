@@ -1,6 +1,7 @@
 // The Access page's Sign-in choice as it is rendered, for dev/oracles/api/admin-pages-laws.ts.
 // Pure helpers — never calls defineOracle().
 
+import * as Effect from "effect/Effect";
 import { accessOrgRows, accessPage, accessRows } from "../../../server/admin/access.ts";
 import { adminsRows, adminsSection, peopleList, peopleRows } from "../../../server/admin/users.ts";
 import { Directory, LOCAL_DEFAULTS, SIGN_IN_KEY } from "../../../server/directory/index.ts";
@@ -181,8 +182,8 @@ export async function checkSignInChoice(): Promise<CheckResult> {
     // carol's row says when she joined and when she was last seen; an open page's rows are the rows a reload shows,
     // for an account and for someone who waits, in each list.
     await s.sql.run("UPDATE users SET created = 1700000000000, last_seen = 1700003600000 WHERE login = 'carol'");
-    const waitsUser = await s.dir.people.add(admin, { provider: "github", handle: "dan-dev", subject: "71" }, "user");
-    const waitsAdmin = await s.dir.people.add(admin, { provider: "github", handle: "eve-dev", subject: "72" }, "admin");
+    const waitsUser = await Effect.runPromise(s.dir.people.add(admin, { provider: "github", handle: "dan-dev", subject: "71" }, "user"));
+    const waitsAdmin = await Effect.runPromise(s.dir.people.add(admin, { provider: "github", handle: "eve-dev", subject: "72" }, "admin"));
     const dated = await peopleList(s.platform, session);
     if (
       !dated.includes(`· Joined <time class="joined" datetime="2023-11-14T22:13:20.000Z">`) ||
@@ -263,7 +264,7 @@ export async function checkSignInChoice(): Promise<CheckResult> {
   // Google alone: a Workspace domain, and the group that is set fills the field.
   return (
     (await withProviders(["google"], async (s) => {
-      await s.dir.rules.set(admin, { kind: "workspace", value: "example.com" });
+      await Effect.runPromise(s.dir.rules.set(admin, { kind: "workspace", value: "example.com" }));
       const group = choice(await toWeb(await accessPage(s.platform, session)).text(), "group");
       if (!group.includes(`<option value="workspace"`) || group.includes(`<option value="github_org"`))
         return fail("with Google alone the group is a Workspace domain, and no other kind");

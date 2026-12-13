@@ -1,6 +1,7 @@
 // Deep boundary checks for server/directory/{people,settings,activity,lists,identities,users,directory}.ts
 // and server/sites/addresses.ts, imported by dev/oracles/data/hardening-laws.ts.
 
+import * as Effect from "effect/Effect";
 import { HOME_OWNER } from "../../../document/model/names.ts";
 import { Activity, DAY_MS, dayOf } from "../../../server/directory/activity.ts";
 import { Directory } from "../../../server/directory/directory.ts";
@@ -44,17 +45,17 @@ const asyncErr = async (fn: () => Promise<unknown>): Promise<{ cls: string; msg:
 /** Deep checks for People, Identities, and Users boundaries (Oracle 1). */
 export async function checkPeopleIdentitiesUsersHardening(): Promise<string | null> {
   // 1. personHandle exact error messages & provider list enforcement
-  const eUnk = errMsg(() => personHandle("github", "ada", ["google"]));
+  const eUnk = errMsg(() => Effect.runSync(personHandle("github", "ada", ["google"])));
   if (!eUnk || eUnk.cls !== "NotAllowed" || !eUnk.msg.includes("google")) return fail("personHandle rejects disabled provider");
-  const eTwo = errMsg(() => personHandle("nope", "ada", ["github", "google"]));
+  const eTwo = errMsg(() => Effect.runSync(personHandle("nope", "ada", ["github", "google"])));
   if (!eTwo || !eTwo.msg.includes("github or google")) return fail("personHandle ' or ' join");
-  const eEmptyLogin = errMsg(() => personHandle("github", "", ["github"]));
+  const eEmptyLogin = errMsg(() => Effect.runSync(personHandle("github", "", ["github"])));
   if (!eEmptyLogin || eEmptyLogin.msg !== "Give the GitHub login.") return fail(`empty login msg: ${eEmptyLogin?.msg}`);
-  const eEmptyEmail = errMsg(() => personHandle("google", " ", ["google"]));
+  const eEmptyEmail = errMsg(() => Effect.runSync(personHandle("google", " ", ["google"])));
   if (!eEmptyEmail || eEmptyEmail.msg !== "Give the account's email address.") return fail(`empty email msg: ${eEmptyEmail?.msg}`);
-  const eBadEmail = errMsg(() => personHandle("google", "not-an-email", ["google"]));
+  const eBadEmail = errMsg(() => Effect.runSync(personHandle("google", "not-an-email", ["google"])));
   if (!eBadEmail || eBadEmail.cls !== "NotAllowed") return fail("bad email rejected");
-  const pNoProfile = personHandle("google", "Ada@Example.com", ["google"]);
+  const pNoProfile = Effect.runSync(personHandle("google", "Ada@Example.com", ["google"]));
   if (pNoProfile.provider !== "google" || pNoProfile.handle !== "ada@example.com") return fail("google email normalized");
 
   // 2. vouchedEmails filtering (verified, lowercase, dedup, excludes noreply & invalid)
@@ -80,22 +81,29 @@ export async function checkPeopleIdentitiesUsersHardening(): Promise<string | nu
   await dir.users.signedIn("root", "Root");
   await dir.users.signedIn("ada", "Ada", { create: true });
 
-  if ((await asyncErr(() => dir.people.list(nonAdmin)))?.cls !== "NotAllowed") return fail("people.list admin-only");
+  if ((await asyncErr(() => Effect.runPromise(dir.people.list(nonAdmin))))?.cls !== "NotAllowed") return fail("people.list admin-only");
   if (
-    (await asyncErr(() => dir.people.add(nonAdmin, { provider: "google", handle: "x@example.com", subject: null }, "user")))?.cls !==
-    "NotAllowed"
+    (
+      await asyncErr(() =>
+        Effect.runPromise(dir.people.add(nonAdmin, { provider: "google", handle: "x@example.com", subject: null }, "user"))
+      )
+    )?.cls !== "NotAllowed"
   )
     return fail("people.add admin-only");
-  if ((await asyncErr(() => dir.people.setRole(nonAdmin, 1, "admin")))?.cls !== "NotAllowed") return fail("people.setRole admin-only");
-  if ((await asyncErr(() => dir.people.remove(nonAdmin, 1)))?.cls !== "NotAllowed") return fail("people.remove admin-only");
+  if ((await asyncErr(() => Effect.runPromise(dir.people.setRole(nonAdmin, 1, "admin"))))?.cls !== "NotAllowed")
+    return fail("people.setRole admin-only");
+  if ((await asyncErr(() => Effect.runPromise(dir.people.remove(nonAdmin, 1))))?.cls !== "NotAllowed")
+    return fail("people.remove admin-only");
   if ((await dir.people.get(9999)) !== null) return fail("people.get missing -> null");
-  if ((await asyncErr(() => dir.people.setRole(admin, 9999, "admin")))?.cls !== "NotAllowed") return fail("setRole missing -> NotAllowed");
-  if ((await asyncErr(() => dir.people.remove(admin, 9999)))?.cls !== "NotAllowed") return fail("remove missing -> NotAllowed");
+  if ((await asyncErr(() => Effect.runPromise(dir.people.setRole(admin, 9999, "admin"))))?.cls !== "NotAllowed")
+    return fail("setRole missing -> NotAllowed");
+  if ((await asyncErr(() => Effect.runPromise(dir.people.remove(admin, 9999))))?.cls !== "NotAllowed")
+    return fail("remove missing -> NotAllowed");
 
-  const pB = await dir.people.add(adminPlain, { provider: "google", handle: "b@example.com", subject: null }, "user");
-  const pA = await dir.people.add(admin, { provider: "github", handle: "a-dev", subject: "gh-1" }, "admin");
+  const pB = await Effect.runPromise(dir.people.add(adminPlain, { provider: "google", handle: "b@example.com", subject: null }, "user"));
+  const pA = await Effect.runPromise(dir.people.add(admin, { provider: "github", handle: "a-dev", subject: "gh-1" }, "admin"));
   if ("addedVia" in pB || pA.addedVia !== "admin-cli") return fail("people addedVia presence vs omission");
-  const listed = await dir.people.list(admin);
+  const listed = await Effect.runPromise(dir.people.list(admin));
   if (listed.length !== 2 || listed[0]!.handle !== "a-dev" || listed[1]!.handle !== "b@example.com") return fail("people.list sort");
 
   // Multi-email match & keeps exercise `IN (?2, ?3)` join (", ")!
@@ -149,8 +157,8 @@ export async function checkPeopleIdentitiesUsersHardening(): Promise<string | nu
     return fail("people.keeps multi-email & hidden from get");
 
   // Verify changelog recorded added, role, removed events
-  await dir.people.setRole(admin, pA.id, "user");
-  await dir.people.remove(admin, pA.id);
+  await Effect.runPromise(dir.people.setRole(admin, pA.id, "user"));
+  await Effect.runPromise(dir.people.remove(admin, pA.id));
   const hist = await dir.config.history(admin, { limit: 10 });
   const events = hist.versions.flatMap((v) => v.changes.map((c) => c.user?.event)).filter(Boolean);
   if (!events.includes("added") || !events.includes("role") || !events.includes("removed"))
@@ -546,13 +554,20 @@ export async function checkSettingsActivityListsDirectoryHardening(): Promise<st
   await sql.run("UPDATE users SET avatar = 'https://avatars.githubusercontent.com/u/1', last_seen = 777 WHERE login = 'ada'");
   await sql.run("UPDATE users SET avatar = 'https://evil.example/x.png' WHERE login = 'bob'");
   await sql.run("INSERT INTO users (login, name, role, created, last_seen) VALUES ('zero', 'Zero', 'user', 0, NULL)");
-  if ((await asyncErr(() => dir.activity.days(nonAdmin, 3, baseAt)))?.cls !== "NotAllowed") return fail("activity.days admin-only");
-  if ((await asyncErr(() => dir.activity.active(nonAdmin, { days: 3, offset: 0, limit: 5, now: baseAt })))?.cls !== "NotAllowed")
+  if ((await asyncErr(() => Effect.runPromise(dir.activity.days(nonAdmin, 3, baseAt))))?.cls !== "NotAllowed")
+    return fail("activity.days admin-only");
+  if (
+    (await asyncErr(() => Effect.runPromise(dir.activity.active(nonAdmin, { days: 3, offset: 0, limit: 5, now: baseAt }))))?.cls !==
+    "NotAllowed"
+  )
     return fail("activity.active admin-only");
-  if ((await asyncErr(() => dir.activity.newest(nonAdmin, { days: 3, offset: 0, limit: 5, now: baseAt })))?.cls !== "NotAllowed")
+  if (
+    (await asyncErr(() => Effect.runPromise(dir.activity.newest(nonAdmin, { days: 3, offset: 0, limit: 5, now: baseAt }))))?.cls !==
+    "NotAllowed"
+  )
     return fail("activity.newest admin-only");
 
-  const d3 = await dir.activity.days(admin, 3, baseAt);
+  const d3 = await Effect.runPromise(dir.activity.days(admin, 3, baseAt));
   if (
     d3.length !== 3 ||
     d3[0]!.day !== dayOf(baseAt) - 2 ||
@@ -566,7 +581,7 @@ export async function checkSettingsActivityListsDirectoryHardening(): Promise<st
     d3[2]!.tokens.server.output !== 60
   )
     return fail("activity.days 3-day window & anon people exclusion");
-  const actPage = await dir.activity.active(admin, { days: 3, offset: 0, limit: 1, now: baseAt });
+  const actPage = await Effect.runPromise(dir.activity.active(admin, { days: 3, offset: 0, limit: 1, now: baseAt }));
   const adaAct = actPage.people[0];
   if (
     actPage.more !== false ||
@@ -581,7 +596,7 @@ export async function checkSettingsActivityListsDirectoryHardening(): Promise<st
     adaAct.lastSeen !== 777
   )
     return fail("activity.active window/counts/safeAvatar/lastSeen");
-  const newPage = await dir.activity.newest(admin, { days: 3, offset: 0, limit: 3, now: baseAt });
+  const newPage = await Effect.runPromise(dir.activity.newest(admin, { days: 3, offset: 0, limit: 3, now: baseAt }));
   const adaNew = newPage.people.find((p) => p.login === "ada");
   if (
     newPage.more !== false ||
@@ -665,12 +680,13 @@ export async function checkSettingsActivityListsDirectoryHardening(): Promise<st
   const dedupHome = await dir.lists.list("root");
   if (dedupHome.filter((d) => d.id === "home9999").length !== 1) return fail("lists homepage dedup when permitted");
 
-  if ((await asyncErr(() => dir.lists.search(nonAdmin, "")))?.cls !== "NotAllowed") return fail("lists.search admin-only");
-  const badUrlSearch = await dir.lists.search(admin, "http://[invalid", Number.NaN);
-  const idSearch = await dir.lists.search(admin, docA.id, 0);
+  if ((await asyncErr(() => Effect.runPromise(dir.lists.search(nonAdmin, ""))))?.cls !== "NotAllowed")
+    return fail("lists.search admin-only");
+  const badUrlSearch = await Effect.runPromise(dir.lists.search(admin, "http://[invalid", Number.NaN));
+  const idSearch = await Effect.runPromise(dir.lists.search(admin, docA.id, 0));
   if (badUrlSearch.total !== 0 || idSearch.documents.length !== 1 || idSearch.documents[0]!.id !== docA.id)
     return fail("lists.search bad URL, id match & limit clamp");
-  await dir.lists.archive(docA.id, "ROOT", true);
+  await Effect.runPromise(dir.lists.archive(docA.id, "ROOT", true));
   if ((await dir.lists.list("root", { view: "archived" })).length !== 1) return fail("lists.archive uppercase login");
 
   // 4. Sites addresses: exact rule does NOT match subpath (kills endsWith("*")), backslash & control char & lone . / .. in fileOf

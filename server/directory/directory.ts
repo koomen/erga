@@ -155,7 +155,7 @@ export class Directory {
     this.lists = new Lists(sql, this.users, (news) => this.publish(news), this);
     this.requests = new Requests(sql);
     this.providers = opts.providers ?? [];
-    this.people = new People(sql, this.users, this.identities, this.providers, opts.lookup);
+    this.people = new People(sql, this.users, this.identities, this.providers, opts.lookup ?? null);
     this.sso = this.providers.includes(SSO);
     // The one rule that is set (anyone, the group, the listed people) or SSO decides who may sign in (Users.allowed, Users.signedIn).
     this.users.gate = (user, opts) => this.maySignIn(user, opts);
@@ -828,7 +828,7 @@ export class Directory {
     if (login == LINK && role != null && !(await this.sharing({ fresh: true }))) throw new NotAllowed({ message: NO_LINK_SHARING });
     if (login == ANYONE && role != null && !(await this.org({ fresh: true }))) throw new NotAllowed({ message: NO_ORGANIZATION });
     // The link itself: there with its role, new with `reset`, gone with it.
-    if (login == LINK && role != null) await this.links.make(id, !!o.reset);
+    if (login == LINK && role != null) await Effect.runPromise(this.links.make(id, !!o.reset));
     if (role == null)
       await this.sql.batch([["DELETE FROM permissions WHERE doc_id = ?1 AND login = ?2", id, login], ...this.links.gone(id, login)]);
     else

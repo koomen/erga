@@ -12,6 +12,7 @@
 //      person who is not listed, with no group, still comes in, with read only; one whom an admin gives a role (by
 //      role or Add user) has it at once; and a group in the table decides nothing there.
 
+import * as Effect from "effect/Effect";
 import { Arbitrary, Schema } from "effect";
 import { PersonAgents } from "../../../agents/person/sessions.ts";
 import { Participants, type Tab, type TabSocket } from "../../../document/room/participants.ts";
@@ -226,8 +227,8 @@ defineOracle<OneRuleScenario, OneRuleScenario, OneRuleObs>({
 
         /** The server's rule and group, set as the plan's (or as a step's). */
         const setGroup = async (group: OneRuleScenario["group"]) => {
-          if (group == "none") await h.dir.rules.clear(root);
-          else await h.dir.rules.set(root, { kind: "workspace", value: group == "theirs" ? THEIRS : OTHER });
+          if (group == "none") await Effect.runPromise(h.dir.rules.clear(root));
+          else await Effect.runPromise(h.dir.rules.set(root, { kind: "workspace", value: group == "theirs" ? THEIRS : OTHER }));
         };
         await setGroup(plan.group);
         await h.dir.setSignIn(root, plan.rule);
@@ -659,7 +660,7 @@ async function applyReAdd(
       break;
     case "group":
       // A group in the table. Single sign-on reads none, and set_access sets none there (Directory.ownsSignIn).
-      await dir.rules.set(root, { kind: "workspace", value: "example.com" });
+      await Effect.runPromise(dir.rules.set(root, { kind: "workspace", value: "example.com" }));
       break;
   }
 }

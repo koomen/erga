@@ -3,6 +3,7 @@
 // person has at most MAX_OPEN that wait: a stranger can't fill an owner's list. The owner shares (the request goes) or
 // declines (it stays, declined: the same person can't ask again).
 
+import * as Effect from "effect/Effect";
 import type { Sql } from "./model.ts";
 import { NotAllowed } from "./users.ts";
 
@@ -21,16 +22,19 @@ export class Requests {
   constructor(private sql: Sql) {}
 
   /** `login` asks for access to document `id`. Again, or after the owner declined: nothing changes. */
-  async ask(id: string, login: string): Promise<void> {
-    const who = login.toLowerCase();
-    if ((await this.state(id, who)) != null) return;
-    const [{ n }] = await this.sql.all<{ n: number }>(
-      "SELECT COUNT(*) AS n FROM access_requests WHERE login = ?1 AND declined IS NULL",
-      who
-    );
-    if (Number(n) >= MAX_OPEN)
-      throw new NotAllowed({ message: `You have ${MAX_OPEN} requests for access that wait for an answer: that is the most.` });
-    await this.sql.run("INSERT OR IGNORE INTO access_requests (doc_id, login, asked) VALUES (?1, ?2, ?3)", id, who, Date.now());
+  ask(id: string, login: string): Effect.Effect<void, NotAllowed> {
+    return Effect.gen({ self: this }, function* () {
+      const who = login.toLowerCase();
+      if ((yield* Effect.promise(() => this.state(id, who))) != null) return;
+      const [{ n }] = yield* Effect.promise(() =>
+        this.sql.all<{ n: number }>("SELECT COUNT(*) AS n FROM access_requests WHERE login = ?1 AND declined IS NULL", who)
+      );
+      if (Number(n) >= MAX_OPEN)
+        return yield* new NotAllowed({ message: `You have ${MAX_OPEN} requests for access that wait for an answer: that is the most.` });
+      yield* Effect.promise(() =>
+        this.sql.run("INSERT OR IGNORE INTO access_requests (doc_id, login, asked) VALUES (?1, ?2, ?3)", id, who, Date.now())
+      );
+    });
   }
 
   /** Whether `login` asked for document `id`: "asked" (declined or not: the person isn't told), or null. */

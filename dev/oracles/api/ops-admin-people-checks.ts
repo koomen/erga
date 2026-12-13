@@ -5,6 +5,7 @@
 // a negative OFFSET as 0); in people, the group as the last rule (the directory holds one rule at most: setting the
 // group deletes every rule first, server/directory/access.ts).
 
+import * as Effect from "effect/Effect";
 import { Directory, KIND_LABEL, ROLE_LABEL } from "../../../server/directory/index.ts";
 import { RULE_ENDS, type AuthOps } from "../../../server/identity/index.ts";
 import { runOperation, type Caller } from "../../../server/operations/operation.ts";
@@ -479,12 +480,13 @@ export async function runAdminSignInPeopleAccessChecks(): Promise<void> {
         ],
       },
       people: {
-        list: async () => [{ id: 42, provider: "github", handle: "w", role: "user", created: 1000, addedBy: "ada", addedVia: null }],
+        list: () =>
+          Effect.succeed([{ id: 42, provider: "github", handle: "w", role: "user", created: 1000, addedBy: "ada", addedVia: null }]),
       },
       identities: { byLogin: async () => new Map() },
       rules: {
-        list: async () => [{ id: 1, kind: "workspace", value: "example.com", created: null, addedBy: "ada", addedVia: null }],
-        suggestions: async () => [],
+        list: () => Effect.succeed([{ id: 1, kind: "workspace", value: "example.com", created: null, addedBy: "ada", addedVia: null }]),
+        suggestions: () => Effect.succeed([]),
       },
     }) as Directory;
     const pplNull = (await runOperation(peopleOp, {}, { ...baseCaller, dir: nullMetaDir })) as {
@@ -541,7 +543,7 @@ export async function runAdminSignInPeopleAccessChecks(): Promise<void> {
       `analytics counts plain merges by day and document in its span (${JSON.stringify(f7.mergeFallbacks)})`
     );
     // (Which documents fell back is the admin's to read: the store refuses anyone else, whatever the page asks.)
-    const notAdmin = await safe(() => s.dir.activity.mergeFallbacks({ login: "bob" }, 30));
+    const notAdmin = await safe(() => Effect.runPromise(s.dir.activity.mergeFallbacks({ login: "bob" }, 30)));
     assert(!notAdmin.ok && notAdmin.message.includes("Only an admin"), "merge fallbacks refuse a person who is not an admin");
 
     // set_access: keepsUsernames on group (the same, another Workspace, a GitHub organization, none), sign_in, public, validation

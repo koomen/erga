@@ -2,6 +2,7 @@
 // the option "Only these people" of Sign-in, and the admins, a section of their own. Each is a list of accounts and of
 // people who wait for their first sign-in; a row has Remove.
 
+import * as Effect from "effect/Effect";
 import type { Identity, Person, User } from "../directory/index.ts";
 import { ICON } from "../pages/index.ts";
 import { dateTag, esc } from "../../shared/html.ts";
@@ -74,7 +75,7 @@ function personRow(p: Person): string {
 async function read(platform: Platform, session: Session) {
   const who = whoOf(session),
     dir = platform.directory;
-  const [users, people, ids] = await Promise.all([dir.users.list(who), dir.people.list(who), dir.identities.byLogin()]);
+  const [users, people, ids] = await Promise.all([dir.users.list(who), Effect.runPromise(dir.people.list(who)), dir.identities.byLogin()]);
   const lastAdmin = users.filter((u) => u.role == "admin").length == 1;
   const row = (u: User) => userRow(u, ids.get(u.login) ?? [], session, lastAdmin, dir.providers);
   return { users, people, row, providers: dir.providers };

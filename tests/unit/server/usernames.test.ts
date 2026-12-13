@@ -3,6 +3,7 @@
 // name is not free. The conditions with no server; the sign-ins on the whole app in memory (tests/helpers/app.ts),
 // through local development's pretend provider (/auth/dev).
 
+import * as Effect from "effect/Effect";
 import { expect, test } from "bun:test";
 import type { SignInRule } from "../../../server/directory/index.ts";
 import { assigned, offered, ruleNow, type UsernameFacts, whyNot } from "../../../server/identity/usernames.ts";
@@ -157,19 +158,19 @@ test("usernames: email. The server refuses the rule until one Google Workspace i
   expect(await dir.config.get("usernames")).toBe("choose");
   await s.platform.own.put("auth:providers", { github: false, google: true });
   // Google alone, and a Workspace is the group: but it decides nothing while the listed people, or anyone, sign in.
-  await dir.rules.set(ADMIN, { kind: "workspace", value: "example.org" });
+  await Effect.runPromise(dir.rules.set(ADMIN, { kind: "workspace", value: "example.org" }));
   for (const rule of ["people", "anyone"] as const) {
     await dir.setSignIn(ADMIN, rule);
     expect(await set("email")).toMatchObject(cant("sign-in isn't limited to one group"));
   }
   // The group's members sign in: the group must be a Workspace, and there must be one.
   await dir.setSignIn(ADMIN, "group");
-  await dir.rules.set(ADMIN, { kind: "github_org", value: "acme" });
+  await Effect.runPromise(dir.rules.set(ADMIN, { kind: "github_org", value: "acme" }));
   expect(await set("email")).toMatchObject(cant("the group is a GitHub organization"));
-  await dir.rules.clear(ADMIN);
+  await Effect.runPromise(dir.rules.clear(ADMIN));
   expect(await set("email")).toMatchObject(cant("sign-in isn't limited to one group"));
   expect(await dir.config.get("usernames")).toBe("choose");
-  await dir.rules.set(ADMIN, { kind: "workspace", value: "example.org" });
+  await Effect.runPromise(dir.rules.set(ADMIN, { kind: "workspace", value: "example.org" }));
   expect((await set("email")).status).toBe(200);
   // A member of the Workspace: her address's prefix, at once.
   expect((await signIn(of("g1", "Erin.Smith@example.org"))).headers.get("location")).toBe("/documents");
@@ -225,7 +226,7 @@ test("usernames: email. The server refuses the rule until one Google Workspace i
   expect((await dir.identities.find("google", "g5"))?.login).toBe("gil");
   // To proceed makes the change, and each new person chooses from then on.
   for (const [tool, args, groups, rule] of STOPS) {
-    await dir.rules.set(ADMIN, { kind: "workspace", value: "example.org" });
+    await Effect.runPromise(dir.rules.set(ADMIN, { kind: "workspace", value: "example.org" }));
     await dir.setSignIn(ADMIN, "group");
     expect((await set("email")).status).toBe(200);
     const done = await runTool(s, tool, { ...args, proceed: true });

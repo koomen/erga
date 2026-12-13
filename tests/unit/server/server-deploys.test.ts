@@ -230,9 +230,9 @@ test("what an ask refuses, a rollback, an ask in the place of one that waits, an
   expect((await deploy(sha(3))).status).toBe(200);
   expect((await run(readControl(sql)))?.ask).toMatchObject({ kind: "deploy", sha: sha(3) });
   // Who asked is one line, as the deployer needs it: an agent's ask says so.
-  await s.dir.deploys.ask({ login: "Tester", admin: true, via: "agent\nfailed: no" }, { kind: "rollback" });
+  await Effect.runPromise(s.dir.deploys.ask({ login: "Tester", admin: true, via: "agent\nfailed: no" }, { kind: "rollback" }));
   expect((await run(readControl(sql)))?.ask).toMatchObject({ kind: "rollback", by: "tester, via agent failed: no" });
-  expect(s.dir.deploys.ask({ login: "tester", admin: true }, { kind: "deploy", sha: "main" })).rejects.toThrow(
+  expect(Effect.runPromise(s.dir.deploys.ask({ login: "tester", admin: true }, { kind: "deploy", sha: "main" }))).rejects.toThrow(
     "is not a commit's full name"
   );
   // The 3-way auto-deploy selector.
@@ -492,7 +492,7 @@ test("a job's state is the one that the ops page of a machine reads from the sam
   s.sql.db.run("UPDATE deploy_jobs SET alive = alive - ? WHERE id = 3", [LEASE_MS + 1000]);
   await run(openJob(sql, start));
   const now = Date.now();
-  const mine = (await s.dir.deploys.state({ login: "tester", admin: true }, now)).jobs;
+  const mine = (await Effect.runPromise(s.dir.deploys.state({ login: "tester", admin: true }, now))).jobs;
   const theirs = await run(readJobs(sql));
   expect(mine.map((j) => [j.id, j.phase, j.error, j.from])).toEqual(
     theirs.map((j) => [
