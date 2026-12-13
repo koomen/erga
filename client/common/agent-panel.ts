@@ -243,7 +243,7 @@ export function pickerStep(s: PickerState, ev: PickerEvent): { readonly state: P
 
 /**
  * New conversation (the + in the panel's head, the row of a service's menu): a conversation with messages asks first,
- * in the panel (#agent-ask), because the + is one click from the box and ends what the panel shows.
+ * in a dialog over the panel (#agent-ask), because the + is one click from the box and ends what the panel shows.
  */
 export type NewAsk = "idle" | "asking";
 export type NewAskEvent = { readonly t: "new"; readonly empty: boolean } | { readonly t: "confirm" } | { readonly t: "cancel" };

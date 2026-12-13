@@ -193,34 +193,56 @@ export async function newConversation(page: Page) {
 }
 
 /**
- * Was: "clicking the new thread button should trigger a confirmation dialog" (one click on the + cleared a conversation).
+ * Was: "clicking the new thread button should trigger a confirmation dialog" (one click on the + cleared a conversation);
+ * then "The confirm new conversation dialog should show up over the agent pane, not at the bottom of it."
  *
- * The + on a conversation with messages asks first, in the pane, with the focus on New conversation. Cancel, Esc and a
- * click elsewhere keep the conversation, what is typed for it, and the pane open; Enter starts the new one. The + on
- * that empty one asks nothing.
+ * The + on a conversation with messages asks first, in a dialog in the middle of the pane, which is dimmed behind it
+ * and takes no click; the focus is on New conversation, and Tab keeps it in the dialog. Cancel, Esc, a click on the
+ * dimmed pane and the focus going elsewhere keep the conversation, what is typed for it, and the pane open; Enter
+ * starts the new one. The + on that empty one asks nothing.
  */
 export async function asksFirst(page: Page) {
   const rows = () => page.locator("#agent-log .msg-user, #agent-log .msg-assistant").count();
+  /** The dialog's sentence and its buttons, then what has the focus; null with no dialog. */
   const asks = () =>
     page.evaluate(() => {
       const ask = document.getElementById("agent-ask")!;
-      return ask.hidden ? null : [...ask.children].map((e) => e.textContent).concat(document.activeElement?.textContent ?? "");
+      return ask.hidden
+        ? null
+        : [...ask.querySelectorAll("p, button")].map((e) => e.textContent).concat(document.activeElement?.textContent ?? "");
     });
+  const SAID = ["Start a new conversation? This one can't be opened again.", "Cancel", "New conversation"];
   const [had, box] = [await rows(), await typed(page)];
   expect(had).toBeGreaterThan(0);
-  for (const cancel of [() => page.click("#agent-ask .cancel"), () => page.keyboard.press("Escape"), () => page.click("#agent-input")]) {
+  const dimmed = () => page.click("#agent-ask", { position: { x: 12, y: 12 } });
+  const elsewhere = () => page.focus("#agent-input");
+  for (const cancel of [() => page.click("#agent-ask .cancel"), () => page.keyboard.press("Escape"), dimmed, elsewhere]) {
     await page.click("#agent-reset");
-    expect(await asks()).toEqual([
-      "Start a new conversation? This one can't be opened again.",
-      "Cancel",
-      "New conversation",
-      "New conversation",
-    ]);
-    expect(await page.locator("#agent-ask").isVisible()).toBe(true);
+    expect(await asks()).toEqual([...SAID, "New conversation"]);
     await cancel();
     expect([await asks(), await rows(), await typed(page), await paneOpen(page)]).toEqual([null, had, box, true]);
   }
   await page.click("#agent-reset");
+  expect(
+    await page.evaluate(() => {
+      const rect = (sel: string) => document.querySelector(sel)!.getBoundingClientRect();
+      const [pane, dim, dialog, input] = [rect("#agent .agent-card"), rect("#agent-ask"), rect("#agent-ask .box"), rect("#agent-input")];
+      const mid = (r: DOMRect) => [r.left + r.width / 2, r.top + r.height / 2];
+      const edges = (r: DOMRect) => [r.left, r.top, r.right, r.bottom].join();
+      return {
+        dim: edges(dim) == edges(pane) && getComputedStyle(document.getElementById("agent-ask")!).backgroundColor,
+        middle: mid(dialog).every((v, i) => Math.abs(v - mid(pane)[i]) < 1) && dialog.left > pane.left && dialog.right < pane.right,
+        overBox: document.elementFromPoint(mid(input)[0], mid(input)[1])?.id,
+      };
+    })
+  ).toEqual({ dim: "rgba(0, 0, 0, 0.25)", middle: true, overBox: "agent-ask" });
+  const focus = async (key: string) => (await page.keyboard.press(key), (await asks())?.at(-1));
+  expect([await focus("Tab"), await focus("Tab"), await focus("Shift+Tab"), await focus("Shift+Tab")]).toEqual([
+    "Cancel",
+    "New conversation",
+    "Cancel",
+    "New conversation",
+  ]);
   await page.keyboard.press("Enter");
   await expect.poll(rows).toBe(0);
   await page.click("#agent-reset");
