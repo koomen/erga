@@ -2,6 +2,7 @@
 // of people (the account stays). A person's own sign-out ends their sign-ins at once, on every isolate, and bans
 // nobody. A place on the list taken away, and given back, counts at once on every isolate too.
 
+import * as Effect from "effect/Effect";
 import { expect, setSystemTime, test } from "bun:test";
 import { DOC_HEADERS } from "../../../contracts/http/document.ts";
 import { endsFrom } from "../../../document/model/access.ts";
@@ -24,7 +25,7 @@ test("no admin removes an account or ends its sessions: no endpoint; set_user's 
   const root = { login: "tester", admin: true };
   await s.dir.users.add(root, "ada", { role: "admin" });
   await s.dir.users.add(root, "bob", { role: "user" });
-  const waiter = await s.dir.people.add(root, { provider: "sso", handle: "waiter@example.com", subject: null }, "user");
+  const waiter = await Effect.runPromise(s.dir.people.add(root, { provider: "sso", handle: "waiter@example.com", subject: null }, "user"));
   const { cookie } = await signIn(s, "ada");
   const post = (path: string, body: Record<string, unknown>) =>
     s.fetch(path, {
@@ -59,7 +60,7 @@ test("no admin removes an account or ends its sessions: no endpoint; set_user's 
   // A waiting invite, by its id: deleted, and the changelog says so.
   const gone = await post("/api/tools/set_user", { action: "remove", person: waiter.id });
   expect([gone.status, await gone.json()]).toEqual([200, expect.objectContaining({ result: { removed: { person: waiter.id } } })]);
-  expect(await s.dir.people.list(root)).toEqual([]);
+  expect(await Effect.runPromise(s.dir.people.list(root))).toEqual([]);
   const hist = await s.dir.config.history(root, { limit: 3 });
   expect(hist.versions[0]!.changes.map((c) => c.user)).toEqual([{ login: "Single sign-on waiter@example.com", event: "removed" }]);
 });

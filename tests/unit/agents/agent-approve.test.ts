@@ -1,6 +1,7 @@
 // The calls of a person's own agent that wait for the person's Approve (an operation's `asks`): a delete, a share with
 // anyone, a revoke, and each change an admin makes. The run's side is in tests/unit/agents/agent-turn.test.ts.
 
+import * as Effect from "effect/Effect";
 import { expect, test } from "bun:test";
 import { Directory } from "../../../server/directory/index.ts";
 import { agentTools, toolsFor } from "../../../agents/tools";
@@ -97,7 +98,7 @@ async function panel() {
 
 test("admin card names the waiting address for role and removal", async () => {
   const { dir, who, ask } = await panel();
-  const { person } = await dir.addUser(who, { provider: "google", handle: "ada@example.com" }, "user");
+  const { person } = await dir.people.addUser(who, { provider: "google", handle: "ada@example.com" }, "user");
   for (const action of ["role", "remove"])
     expect(await ask("people", { op: "set_user", action, person: person!.id, ...(action === "role" ? { role: "admin" } : {}) })).toContain(
       "ada@example.com"
@@ -134,9 +135,9 @@ test("admin card and execution infer only an unambiguous operation", async () =>
   const { ask, get, dir, who } = await panel();
   const args = { action: "add", provider: "google", handle: "ada@example.com", role: "user" };
   expect(await ask("people", args)).toBe("Add the user ada@example.com with the role user");
-  expect(await dir.people.list(who)).toHaveLength(0);
+  expect(await Effect.runPromise(dir.people.list(who))).toHaveLength(0);
   await get("people").execute("add", args);
-  expect((await dir.people.list(who)).map((p) => p.handle)).toEqual(["ada@example.com"]);
+  expect((await Effect.runPromise(dir.people.list(who))).map((p) => p.handle)).toEqual(["ada@example.com"]);
   await expect(get("people").execute("wrong", { ...args, op: "people" })).rejects.toThrow();
 });
 test("admin card warns when the daily limit would stop this user", async () => {
@@ -177,7 +178,7 @@ test("test_connection checks only the deployed service without credentials or re
     const dir = new Directory(memory(), { admins: ["root"], defaults: { agent_service_url: url } });
     const who = { login: "root", admin: true };
     const caller = { dir, who, origin };
-    const testService = () => OPERATIONS.find((op) => op.name === "test_connection")!.run({}, caller);
+    const testService = () => Effect.runPromise(OPERATIONS.find((op) => op.name === "test_connection")!.run({}, caller));
     expect(await testService()).toMatchObject({ reachable: true, allowsErga: true, status: 401 });
     expect(requests[0].url).toBe(url + "/me");
     expect(requests[0].headers.get("Origin")).toBe(origin);

@@ -1,4 +1,5 @@
 // Deep behavioral & security checks for server/documents/view.ts (cache, epochs, edge eviction, raw files, roles, ETag/HEAD/activity).
+import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type { HttpServerResponse } from "effect/http";
 import { DOC_HEADERS } from "../../../contracts/http/index.ts";
@@ -790,7 +791,7 @@ export async function runViewCheckCase(kind: ViewCheckCase): Promise<boolean> {
           txtNotAsked.includes('href="/documents"'),
         "refused (asked=false) shows enabled Ask button, empty ask-note body, and /documents link"
       );
-      await h.dir.requests.ask(doc.id, "bo");
+      await Effect.runPromise(h.dir.requests.ask(doc.id, "bo"));
       const rRefAsked = await runRoute(
         viewAddress(boSess, "ada", "raw-doc", "", preLoc),
         new Request("https://app.example/ada/raw-doc"),

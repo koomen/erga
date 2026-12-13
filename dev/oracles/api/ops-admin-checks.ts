@@ -1,6 +1,7 @@
 // Deep behavioral checks for server/operations/admin.ts wired into ops-admin-comments-laws.ts: settings and
 // set_setting. Those of sign_in, people, set_user and set_access are in ops-admin-people-checks.ts.
 
+import * as Effect from "effect/Effect";
 import { Directory } from "../../../server/directory/index.ts";
 import { RULE_ENDS, type AuthStatus } from "../../../server/identity/index.ts";
 import { ADMIN_OPERATIONS } from "../../../server/operations/admin.ts";
@@ -139,32 +140,33 @@ export async function runAdminSettingsDeepChecks(): Promise<void> {
         get: async (k: string) => (k === "document_llm_daily_usd" ? 0.5 : s.dir.config.get(k as never)),
       }),
       credentials: Object.assign(Object.create(Object.getPrototypeOf(s.dir.credentials)), s.dir.credentials, {
-        list: async () => [
-          {
-            name: "anthropic",
-            label: "Anthropic",
-            description: "Claude key",
-            set: true,
-            last4: "1234",
-            updated: 1_700_000_000_000,
-            updatedBy: "ada",
-            updatedVia: "web",
-            fallback: false,
-            unreadable: true,
-          },
-          {
-            name: "openai",
-            label: "OpenAI",
-            description: "GPT key",
-            set: false,
-            last4: null,
-            updated: null,
-            updatedBy: null,
-            updatedVia: null,
-            fallback: true,
-            unreadable: false,
-          },
-        ],
+        list: () =>
+          Effect.sync(() => [
+            {
+              name: "anthropic",
+              label: "Anthropic",
+              description: "Claude key",
+              set: true,
+              last4: "1234",
+              updated: 1_700_000_000_000,
+              updatedBy: "ada",
+              updatedVia: "web",
+              fallback: false,
+              unreadable: true,
+            },
+            {
+              name: "openai",
+              label: "OpenAI",
+              description: "GPT key",
+              set: false,
+              last4: null,
+              updated: null,
+              updatedBy: null,
+              updatedVia: null,
+              fallback: true,
+              unreadable: false,
+            },
+          ]),
       }),
       pageLlm: {
         usedSince: async (since: number) => ({
@@ -326,7 +328,7 @@ export async function runAdminSetSettingAndUsernamesChecks(): Promise<void> {
 
     // Configure Google-only OAuth (via platform.own "auth:providers") + the one group, a Workspace, + sign_in=group so usernames="email" applies
     await s.platform.own.put("auth:providers", { github: false, google: true });
-    await s.dir.rules.set({ login: "ada", admin: true }, { kind: "workspace", value: "example.com" });
+    await Effect.runPromise(s.dir.rules.set({ login: "ada", admin: true }, { kind: "workspace", value: "example.com" }));
     const googleOnlyPlatform = {
       ...s.platform,
       directory: s.dir,
@@ -523,10 +525,11 @@ export async function runAdminSetSettingAndUsernamesChecks(): Promise<void> {
     let clearedName = "";
     const credDir = Object.assign(Object.create(Object.getPrototypeOf(s.dir)), s.dir, {
       credentials: {
-        clear: async (_w: unknown, name: string) => {
-          clearedName = name;
-          return { name, label: "Anthropic", set: false, fallback: true };
-        },
+        clear: (_w: unknown, name: string) =>
+          Effect.sync(() => {
+            clearedName = name;
+            return { name, label: "Anthropic", set: false, fallback: true };
+          }),
       },
     }) as Directory;
     const cl = (await runOperation(clearOp, { name: "anthropic" }, { ...ada, dir: credDir })) as {

@@ -29,7 +29,7 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { changeLogEntry } from "../../shared/attribution.ts";
 import type { Sql, Statement } from "./model.ts";
-import type { Actor, Users } from "./index.ts";
+import type { Actor, NotAllowed, Users } from "./index.ts";
 import { randomBytes, sha256 } from "../../shared/bytes.ts";
 
 /** A request to a provider: its address, and its headers (the key is in one). */
@@ -163,16 +163,16 @@ const enc = new TextEncoder();
 const NO_SECRETS_KEY = "This server has no SECRETS_KEY to encrypt the key with: bun deploy/setup.ts makes it.";
 
 /** Tidies a key as pasted, and refuses what no request can carry. Whether it is a key, its provider says (keyCheck). */
-export function checkKey(name: CredentialName, value: string): string {
+export const checkKey = Effect.fnUntraced(function* (name: CredentialName, value: string): Effect.fn.Return<string, CredentialError> {
   const key = value.trim();
-  if (!key) throw new CredentialError({ message: `Paste the ${CREDENTIALS[name].label}, or use Clear to remove it.` });
+  if (!key) return yield* new CredentialError({ message: `Paste the ${CREDENTIALS[name].label}, or use Clear to remove it.` });
   if (!/^[\x21-\x7e]{1,400}$/.test(key))
-    throw new CredentialError({ message: "A key is one line of 400 characters at most, with no spaces." });
+    return yield* new CredentialError({ message: "A key is one line of 400 characters at most, with no spaces." });
   return key;
-}
+});
 
-/** A key's check with its provider, before the key is kept: it throws what the provider says (a CredentialError). */
-export type KeyCheck = (name: CredentialName, key: string) => Promise<void>;
+/** A key's check with its provider, before the key is kept: it fails with what the provider says. */
+export type KeyCheck = (name: CredentialName, key: string) => Effect.Effect<void, CredentialError>;
 
 /** A provider's refusal: all four say why in error.message. */
 const Refusal = Schema.fromJsonString(Schema.Struct({ error: Schema.Struct({ message: Schema.String }) }));
@@ -182,26 +182,27 @@ const Refusal = Schema.fromJsonString(Schema.Struct({ error: Schema.Struct({ mes
  * answer: the key is not kept, and the page says the provider's own reason. `standIn`: an origin that answers in each
  * provider's place, at /<name> (local development and the tests: dev/vite-plugin.ts).
  */
-export const keyCheck =
-  (standIn: string | null, f: typeof fetch = fetch): KeyCheck =>
-  async (name, key) => {
+export const keyCheck = (standIn: string | null, f: typeof fetch = fetch): KeyCheck =>
+  Effect.fnUntraced(function* (name: CredentialName, key: string): Effect.fn.Return<void, CredentialError> {
     const { service, ask } = CREDENTIALS[name];
     const { url, headers } = ask(key);
-    const answer = await Effect.runPromise(
-      Effect.tryPromise({ try: (signal) => f(standIn ? `${standIn}/${name}` : url, { headers, signal }), catch: () => null }).pipe(
-        Effect.timeoutOption(Duration.seconds(8)),
-        Effect.map(Option.getOrNull),
-        Effect.catch(() => Effect.succeed(null))
-      )
+    const answer = yield* Effect.tryPromise({
+      try: (signal) => f(standIn ? `${standIn}/${name}` : url, { headers, signal }),
+      catch: () => null,
+    }).pipe(
+      Effect.timeoutOption(Duration.seconds(8)),
+      Effect.map(Option.getOrNull),
+      Effect.catch(() => Effect.succeed(null))
     );
     if (answer?.ok) return;
-    if (!answer) throw new CredentialError({ message: `${service} gave no answer, so the key isn't checked or saved. Try again.` });
-    const said = Option.match(Schema.decodeOption(Refusal)(await answer.text().catch(() => "")), {
+    if (!answer) return yield* new CredentialError({ message: `${service} gave no answer, so the key isn't checked or saved. Try again.` });
+    const text = yield* Effect.promise(() => answer.text().catch(() => ""));
+    const said = Option.match(Schema.decodeOption(Refusal)(text), {
       onNone: () => `HTTP ${answer.status}`,
       onSome: (a) => a.error.message.replaceAll(key, "…"),
     });
-    throw new CredentialError({ message: `${service} refuses this key, so it isn't saved. ${service} says: ${said}` });
-  };
+    return yield* new CredentialError({ message: `${service} refuses this key, so it isn't saved. ${service} says: ${said}` });
+  });
 
 /**
  * AES-GCM under a key derived from the deploy-time secret: a value sealed with a fresh IV, bound to its `label` (the
@@ -250,47 +251,56 @@ export class Credentials {
     private users: Users,
     secret: string | null,
     private fallback: (env: string) => boolean = () => false,
-    private check: KeyCheck = async () => {}
+    private check: KeyCheck = () => Effect.void
   ) {
     this.box = secret ? new KeyBox(secret, "erga-credentials") : null;
   }
 
   /** Every key, as an admin sees it. Admins only. */
-  async list(by: Actor): Promise<CredentialEntry[]> {
-    await this.users.mustAdmin(by);
-    const rows = new Map(
-      (await this.sql.all<Row>("SELECT name, iv, data, last4, updated, updated_by, updated_via FROM credentials")).map((r) => [r.name, r])
-    );
-    return Promise.all(
-      (Object.keys(CREDENTIALS) as CredentialName[]).map(async (name) => {
-        const c = CREDENTIALS[name],
-          r = rows.get(name);
-        const unreadable = !!r && (await this.decrypt(name, r)) == null;
-        return {
-          name,
-          env: c.env,
-          label: c.label,
-          service: c.service,
-          description: c.description,
-          set: !!r,
-          last4: r?.last4 ?? null,
-          updated: r ? Number(r.updated) : null,
-          updatedBy: r?.updated_by ?? null,
-          updatedVia: r?.updated_via ?? null,
-          fallback: this.fallback(c.env),
-          canStore: !!this.box,
-          unreadable,
-        };
-      })
-    );
+  list(by: Actor): Effect.Effect<CredentialEntry[], NotAllowed> {
+    return Effect.gen({ self: this }, function* () {
+      yield* this.users.mustAdmin(by);
+      return yield* Effect.promise(async () => {
+        const rows = new Map(
+          (await this.sql.all<Row>("SELECT name, iv, data, last4, updated, updated_by, updated_via FROM credentials")).map((r) => [
+            r.name,
+            r,
+          ])
+        );
+        return Promise.all(
+          (Object.keys(CREDENTIALS) as CredentialName[]).map(async (name) => {
+            const c = CREDENTIALS[name],
+              r = rows.get(name);
+            const unreadable = !!r && (await this.decrypt(name, r)) == null;
+            return {
+              name,
+              env: c.env,
+              label: c.label,
+              service: c.service,
+              description: c.description,
+              set: !!r,
+              last4: r?.last4 ?? null,
+              updated: r ? Number(r.updated) : null,
+              updatedBy: r?.updated_by ?? null,
+              updatedVia: r?.updated_via ?? null,
+              fallback: this.fallback(c.env),
+              canStore: !!this.box,
+              unreadable,
+            };
+          })
+        );
+      });
+    });
   }
 
   /** The secrets only the deploy sets, and whether this server has each (never a value). Admins only. */
-  async deployed(by: Actor): Promise<DeploySecretEntry[]> {
-    await this.users.mustAdmin(by);
-    return DEPLOY_SECRETS.map((s) => {
-      const set = this.fallback(s.env);
-      return { ...s, set, standIn: !set && s.env == "SECRETS_KEY" && !!this.box };
+  deployed(by: Actor): Effect.Effect<DeploySecretEntry[], NotAllowed> {
+    return Effect.gen({ self: this }, function* () {
+      yield* this.users.mustAdmin(by);
+      return DEPLOY_SECRETS.map((s) => {
+        const set = this.fallback(s.env);
+        return { ...s, set, standIn: !set && s.env == "SECRETS_KEY" && !!this.box };
+      });
     });
   }
 
@@ -303,45 +313,54 @@ export class Credentials {
   }
 
   /** Stores a key, in place of the one there was. Admins only. Answers it as `list` shows it. */
-  async set(by: Actor, name: string, value: string): Promise<CredentialEntry> {
-    await this.users.mustAdmin(by);
-    const n = nameOf(name);
-    const key = checkKey(n, value);
-    if (!this.box) throw new CredentialError({ message: NO_SECRETS_KEY });
-    await this.check(n, key);
-    const { iv, data } = await this.box.seal(n, key);
-    const had = await this.has(n),
-      at = Date.now(),
-      login = by.login.toLowerCase();
-    await this.sql.batch([
-      [
-        `INSERT INTO credentials (name, iv, data, last4, updated, updated_by, updated_via) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+  set(by: Actor, name: string, value: string): Effect.Effect<CredentialEntry, NotAllowed | CredentialError> {
+    return Effect.gen({ self: this }, function* () {
+      yield* this.users.mustAdmin(by);
+      const n = yield* nameOf(name);
+      const key = yield* checkKey(n, value);
+      const box = this.box;
+      if (!box) return yield* new CredentialError({ message: NO_SECRETS_KEY });
+      yield* this.check(n, key);
+      const { iv, data } = yield* Effect.promise(() => box.seal(n, key));
+      const had = yield* Effect.promise(() => this.has(n)),
+        at = Date.now(),
+        login = by.login.toLowerCase();
+      yield* Effect.promise(() =>
+        this.sql.batch([
+          [
+            `INSERT INTO credentials (name, iv, data, last4, updated, updated_by, updated_via) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
         ON CONFLICT (name) DO UPDATE SET iv = excluded.iv, data = excluded.data, last4 = excluded.last4, updated = excluded.updated, updated_by = excluded.updated_by, updated_via = excluded.updated_via`,
-        n,
-        iv,
-        data,
-        key.slice(-4),
-        at,
-        login,
-        by.via ?? null,
-      ],
-      this.logged(n, had ? "replaced" : "set", at, login, by.via, by.grant),
-    ]);
-    await this.users.pagesChanged([`apikey:${n}`]);
-    return (await this.list(by)).find((e) => e.name == n)!;
+            n,
+            iv,
+            data,
+            key.slice(-4),
+            at,
+            login,
+            by.via ?? null,
+          ],
+          this.logged(n, had ? "replaced" : "set", at, login, by.via, by.grant),
+        ])
+      );
+      yield* Effect.promise(() => this.users.pagesChanged([`apikey:${n}`]));
+      return (yield* this.list(by)).find((e) => e.name == n)!;
+    });
   }
 
   /** Removes a key: the server goes back to the Worker secret, if there is one. Admins only. */
-  async clear(by: Actor, name: string): Promise<CredentialEntry> {
-    await this.users.mustAdmin(by);
-    const n = nameOf(name);
-    if (await this.has(n)) {
-      const at = Date.now(),
-        login = by.login.toLowerCase();
-      await this.sql.batch([["DELETE FROM credentials WHERE name = ?1", n], this.logged(n, "cleared", at, login, by.via, by.grant)]);
-      await this.users.pagesChanged([`apikey:${n}`]);
-    }
-    return (await this.list(by)).find((e) => e.name == n)!;
+  clear(by: Actor, name: string): Effect.Effect<CredentialEntry, NotAllowed | CredentialError> {
+    return Effect.gen({ self: this }, function* () {
+      yield* this.users.mustAdmin(by);
+      const n = yield* nameOf(name);
+      if (yield* Effect.promise(() => this.has(n))) {
+        const at = Date.now(),
+          login = by.login.toLowerCase();
+        yield* Effect.promise(() =>
+          this.sql.batch([["DELETE FROM credentials WHERE name = ?1", n], this.logged(n, "cleared", at, login, by.via, by.grant)])
+        );
+        yield* Effect.promise(() => this.users.pagesChanged([`apikey:${n}`]));
+      }
+      return (yield* this.list(by)).find((e) => e.name == n)!;
+    });
   }
 
   /**
@@ -410,7 +429,7 @@ export class PersonKeys {
   constructor(
     private sql: Sql,
     secret: string | null,
-    private check: KeyCheck = async () => {}
+    private check: KeyCheck = () => Effect.void
   ) {
     this.box = secret ? new KeyBox(secret, "erga-credentials") : null;
   }
@@ -447,30 +466,37 @@ export class PersonKeys {
   }
 
   /** Stores the person's key for a provider, in place of the one there was. */
-  async set(by: Actor, name: string, value: string): Promise<PersonKeyEntry> {
-    const n = nameOf(name),
-      key = checkKey(n, value);
-    if (!this.box) throw new CredentialError({ message: NO_SECRETS_KEY });
-    await this.check(n, key);
-    const { iv, data } = await this.box.seal(this.label(by.login, n), key);
-    await this.sql.run(
-      `INSERT INTO person_keys (login, name, iv, data, last4, updated) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+  set(by: Actor, name: string, value: string): Effect.Effect<PersonKeyEntry, CredentialError> {
+    return Effect.gen({ self: this }, function* () {
+      const n = yield* nameOf(name),
+        key = yield* checkKey(n, value);
+      const box = this.box;
+      if (!box) return yield* new CredentialError({ message: NO_SECRETS_KEY });
+      yield* this.check(n, key);
+      const { iv, data } = yield* Effect.promise(() => box.seal(this.label(by.login, n), key));
+      yield* Effect.promise(() =>
+        this.sql.run(
+          `INSERT INTO person_keys (login, name, iv, data, last4, updated) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
         ON CONFLICT (login, name) DO UPDATE SET iv = excluded.iv, data = excluded.data, last4 = excluded.last4, updated = excluded.updated`,
-      by.login.toLowerCase(),
-      n,
-      iv,
-      data,
-      key.slice(-4),
-      Date.now()
-    );
-    return (await this.list(by)).find((e) => e.name == n)!;
+          by.login.toLowerCase(),
+          n,
+          iv,
+          data,
+          key.slice(-4),
+          Date.now()
+        )
+      );
+      return (yield* Effect.promise(() => this.list(by))).find((e) => e.name == n)!;
+    });
   }
 
   /** Removes the person's key for a provider. */
-  async clear(by: Actor, name: string): Promise<PersonKeyEntry> {
-    const n = nameOf(name);
-    await this.sql.run("DELETE FROM person_keys WHERE login = ?1 AND name = ?2", by.login.toLowerCase(), n);
-    return (await this.list(by)).find((e) => e.name == n)!;
+  clear(by: Actor, name: string): Effect.Effect<PersonKeyEntry, CredentialError> {
+    return Effect.gen({ self: this }, function* () {
+      const n = yield* nameOf(name);
+      yield* Effect.promise(() => this.sql.run("DELETE FROM person_keys WHERE login = ?1 AND name = ?2", by.login.toLowerCase(), n));
+      return (yield* Effect.promise(() => this.list(by))).find((e) => e.name == n)!;
+    });
   }
 
   /** The person's keys that open here, decrypted, by provider: for their own agent's calls, never for a page. */
@@ -487,8 +513,8 @@ export class PersonKeys {
   }
 }
 
-function nameOf(name: string): CredentialName {
+const nameOf = Effect.fnUntraced(function* (name: string): Effect.fn.Return<CredentialName, CredentialError> {
   if (!isCredentialName(name))
-    throw new CredentialError({ message: `There's no key "${name}": the keys are ${Object.keys(CREDENTIALS).join(", ")}.` });
+    return yield* new CredentialError({ message: `There's no key "${name}": the keys are ${Object.keys(CREDENTIALS).join(", ")}.` });
   return name;
-}
+});

@@ -1,6 +1,7 @@
 // Live pages: the keys each change of the directory sends, to whom, and the hub's versions and catch-up
 // (server/news/hub.ts). The browser's side is tests/e2e/documents/list.e2e.ts.
 
+import * as Effect from "effect/Effect";
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { Directory, type News, SIGN_IN_KEY } from "../../../server/directory/index.ts";
@@ -61,18 +62,18 @@ test("each change on the admin pages sends its row's key to the admins, with the
   // Who can sign in, on the open Access page, is one key: the rule that is set, and the group. Each change of either
   // sends it. (How a new account gets its username depends on who can sign in: its row on the Sign-in page too.)
   const signIn = [`${SIGN_IN_KEY}>admins`, "setting:usernames>admins"];
-  await dir.rules.set(admin, { kind: "github_org", value: "acme" });
+  await Effect.runPromise(dir.rules.set(admin, { kind: "github_org", value: "acme" }));
   expect(take()).toEqual([...signIn, `change:${await log()}>admins`]);
   // The same group again is no change: nothing is sent.
-  await dir.rules.set(admin, { kind: "github_org", value: "acme" });
+  await Effect.runPromise(dir.rules.set(admin, { kind: "github_org", value: "acme" }));
   expect(take()).toEqual([]);
-  await dir.rules.set(admin, { kind: "workspace", value: "example.com" });
+  await Effect.runPromise(dir.rules.set(admin, { kind: "workspace", value: "example.com" }));
   expect(take()).toEqual([...signIn, `change:${await log()}>admins`]);
   await dir.setSignIn(admin, "group");
   expect(take()).toEqual(["setting:sign_in>admins", ...signIn, `change:${await log()}>admins`]);
-  await dir.rules.clear(admin);
+  await Effect.runPromise(dir.rules.clear(admin));
   expect(take()).toEqual([...signIn, `change:${await log()}>admins`]);
-  await dir.rules.clear(admin);
+  await Effect.runPromise(dir.rules.clear(admin));
   expect(take()).toEqual([]);
   // A user taken off the list: their row.
   await dir.users.unlist(admin, "dee");
@@ -98,7 +99,7 @@ test("each change on the admin pages sends its row's key to the admins, with the
   expect(take()).toEqual(["setting:document_llm_models>admins", `change:${await log()}>admins`]);
   // A provider's key: its row, and the Document LLM API's models' row, which has a line of boxes for each provider
   // with a key.
-  await dir.credentials.set(admin, "google", "AIzaSyExampleExampleExampleExampleExamp");
+  await Effect.runPromise(dir.credentials.set(admin, "google", "AIzaSyExampleExampleExampleExampleExamp"));
   expect(take()).toEqual(["apikey:google>admins", "setting:document_llm_models>admins", `change:${await log()}>admins`]);
 });
 

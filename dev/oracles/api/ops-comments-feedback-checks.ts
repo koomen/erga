@@ -1,5 +1,6 @@
 // Deep behavioral checks for server/operations/{comments,feedback}.ts wired into ops-admin-comments-laws.ts.
 
+import * as Effect from "effect/Effect";
 import { COMMENT_ACTIONS } from "../../../contracts/tools/index.ts";
 import type { Comment, CommentAnswer, CommentCall, Thread } from "../../../document/api/comments.ts";
 import { ANYONE, FEEDBACK_MAX, LINK, type FeedbackRow } from "../../../server/directory/index.ts";
@@ -523,44 +524,46 @@ export async function runFeedbackDeepChecks(): Promise<void> {
     // answerOf with anonymous row (login="") and missing name (name=null -> login fallback) and missing via
     const mockFbDir = Object.assign(Object.create(Object.getPrototypeOf(s.dir)), s.dir, {
       feedback: {
-        list: async (): Promise<FeedbackRow[]> => [
-          {
-            id: "fb-anon",
-            text: "old",
-            login: "",
-            name: null,
+        list: () =>
+          Effect.succeed<FeedbackRow[]>([
+            {
+              id: "fb-anon",
+              text: "old",
+              login: "",
+              name: null,
+              avatar: null,
+              via: null,
+              page: null,
+              at: 1000,
+              status: "unresolved",
+              context: null,
+            },
+            {
+              id: "fb-noname",
+              text: "hi",
+              login: "ghost",
+              name: null,
+              avatar: null,
+              via: null,
+              page: "/p",
+              at: 2000,
+              status: "unresolved",
+              context: null,
+            },
+          ]),
+        setStatus: (_w: unknown, id: string, status: "unresolved" | "resolved") =>
+          Effect.succeed<FeedbackRow>({
+            id,
+            text: "t",
+            login: "ada",
+            name: "Ada",
             avatar: null,
             via: null,
             page: null,
-            at: 1000,
-            status: "unresolved",
+            at: 3000,
+            status,
             context: null,
-          },
-          {
-            id: "fb-noname",
-            text: "hi",
-            login: "ghost",
-            name: null,
-            avatar: null,
-            via: null,
-            page: "/p",
-            at: 2000,
-            status: "unresolved",
-            context: null,
-          },
-        ],
-        setStatus: async (_w: unknown, id: string, status: "unresolved" | "resolved"): Promise<FeedbackRow> => ({
-          id,
-          text: "t",
-          login: "ada",
-          name: "Ada",
-          avatar: null,
-          via: null,
-          page: null,
-          at: 3000,
-          status,
-          context: null,
-        }),
+          }),
       },
     });
     const mockList = (await runOperation(listOp, { status: "unresolved" }, { ...ada, dir: mockFbDir })) as {

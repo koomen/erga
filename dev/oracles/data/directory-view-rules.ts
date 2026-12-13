@@ -7,6 +7,7 @@
 //      Here: it is refused while anyone may sign in.
 //   2. Only the rule that is set admits: every (rule × group × single sign-on) world, for accounts and first sign-ins.
 
+import * as Effect from "effect/Effect";
 import { Arbitrary, Schema } from "effect";
 import { groupOf } from "../../../server/directory/access.ts";
 import { Directory } from "../../../server/directory/directory.ts";
@@ -336,13 +337,13 @@ defineOracle<AccessHistory, AccessHistory, AccessMatrix[]>({
               await h.dir.setSignIn(root, "people");
               break;
             case "set-domain-group":
-              await h.dir.rules.set(root, { kind: "workspace", value: "example.com" });
+              await Effect.runPromise(h.dir.rules.set(root, { kind: "workspace", value: "example.com" }));
               break;
             case "set-other-group":
-              await h.dir.rules.set(root, { kind: "github_org", value: "acme" });
+              await Effect.runPromise(h.dir.rules.set(root, { kind: "github_org", value: "acme" }));
               break;
             case "clear-group":
-              await h.dir.rules.clear(root);
+              await Effect.runPromise(h.dir.rules.clear(root));
               break;
             case "unlist-bob":
               await h.dir.users.unlist(root, "bob");
@@ -558,8 +559,8 @@ defineOracle<SignInWorld, SignInWorld, Admitted>({
         // With single sign-on the rule can't be set on the page (setSignIn refuses): a rule stored before decides nothing.
         if (w.sso) await dir.config.set(root, "sign_in", w.rule);
         else await dir.setSignIn(root, w.rule);
-        if (w.group === "theirs") await dir.rules.set(root, { kind: "workspace", value: "example.com" });
-        if (w.group === "other") await dir.rules.set(root, { kind: "github_org", value: "acme" });
+        if (w.group === "theirs") await Effect.runPromise(dir.rules.set(root, { kind: "workspace", value: "example.com" }));
+        if (w.group === "other") await Effect.runPromise(dir.rules.set(root, { kind: "github_org", value: "acme" }));
         const admitted: Record<string, boolean> = {};
         for (const p of PEOPLE) {
           const handle = `${p.name.toLowerCase()}@example.com`;
@@ -582,12 +583,12 @@ defineOracle<SignInWorld, SignInWorld, Admitted>({
               throw new Error(`${p.name}: maySignIn afresh, remembered and Users.allowed disagree`);
             admitted[p.name] = may;
           } else {
-            if (p.isAdmin || p.listed) await dir.people.add(root, { provider, handle, subject: null }, role);
+            if (p.isAdmin || p.listed) await Effect.runPromise(dir.people.add(root, { provider, handle, subject: null }, role));
             const { may, person } = await dir.joining(v);
             // The person an admin added is theirs only where it lets them in: refused, the invite waits on, for any account.
             const added = p.isAdmin || p.listed;
             if ((person?.role ?? null) !== (added && may ? role : null)) throw new Error(`${p.name}: joining found the wrong person`);
-            const waits = (await dir.people.list(root)).find((w) => w.handle == handle);
+            const waits = (await Effect.runPromise(dir.people.list(root))).find((w) => w.handle == handle);
             if (added && (waits?.subject ?? null) !== (may ? v.subject : null))
               throw new Error(`${p.name}: the invite is the account's only once it lets them in`);
             if ((await dir.mayJoin(v)) !== may) throw new Error(`${p.name}: mayJoin differs from joining`);

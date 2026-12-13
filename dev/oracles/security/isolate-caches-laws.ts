@@ -13,6 +13,7 @@
 // SQL permits (0 calls and 401 immediately across isolates when the link goes or its switch is turned off, and
 // always for a share with everyone), and strips client-supplied internal x-erga-* headers.
 
+import * as Effect from "effect/Effect";
 import { Arbitrary, Schema } from "effect";
 import { Permissions } from "../../../document/api/permissions.ts";
 import { HOME_OWNER } from "../../../document/model/names.ts";
@@ -112,7 +113,7 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
     const setupDir = new Directory(rawSql, { admins: ["root"], credentialSecret: "local:secret", defaults: { public_sharing: true } });
     await setupDir.users.add(ROOT, "ada", { role: "admin" });
     if (plan.initRole == "group" || plan.initRole == "listed-outside-group") {
-      await setupDir.rules.set(ROOT, { kind: "workspace", value: "example.com" });
+      await Effect.runPromise(setupDir.rules.set(ROOT, { kind: "workspace", value: "example.com" }));
       await setupDir.setSignIn(ROOT, "group");
       await setupDir.users.add(ROOT, "alice", { role: "user", access: plan.initRole != "group" });
     } else {

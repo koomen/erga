@@ -6,6 +6,7 @@
 //   - server/documents/routes.ts (deleted /api/key, cross-origin WS refusal, internal endpoint block, /doc/* sandbox, blobs, lists)
 //   - server/documents/pages-origin.ts (origin classification & /d/<id>/files/* parent-fetch security, CSP, redirects, ETag 304)
 
+import * as Effect from "effect/Effect";
 import { Arbitrary, Schema } from "effect";
 import { NO_WAIT } from "../../../document/api/waits.ts";
 import { HOME_OWNER, HOME_SLUG } from "../../../document/model/names.ts";
@@ -365,7 +366,7 @@ defineOracle<ZeroCredConfig, ZeroCredConfig, ZeroCredExpected>({
         // Unauthorized signed-in user (Bob): 403 refused + access request state, zero frame metadata.
         const bobRefused1 = await appReq(`/ada/${slug}`, { caller: bobAuth });
         const bobRefusedHtml1 = await bobRefused1.text();
-        await h.dir.requests.ask(docId, "bob");
+        await Effect.runPromise(h.dir.requests.ask(docId, "bob"));
         const bobRefused2 = await appReq(`/ada/${slug}`, { caller: bobAuth });
         const bobRefusedHtml2 = await bobRefused2.text();
         check(

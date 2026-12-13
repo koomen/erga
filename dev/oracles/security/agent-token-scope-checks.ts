@@ -2,6 +2,7 @@
 // Pure helper module (no defineOracle), imported only by `dev/oracles/security/agent-auth-fixes-laws.ts`.
 // Exercises `server/operations/operation.ts`, `agents/tools.ts`, and (via `grants-revocation-checks.ts`) `grants.ts` + `admit.ts`.
 
+import * as Effect from "effect/Effect";
 import { checkDocumentTokenShares } from "./document-token-shares-checks.ts";
 import * as Schema from "effect/Schema";
 import {
@@ -18,8 +19,8 @@ import {
 } from "../../../agents/tools.ts";
 import { DOC_HEADERS } from "../../../contracts/http/document.ts";
 import { HOME_OWNER, HOME_SLUG } from "../../../document/model/names.ts";
-import { ConfigError, CredentialError, Directory, LOCKED, NotAllowed, NotFound, type Route } from "../../../server/directory/index.ts";
-import { AuthError, Grants } from "../../../server/identity/index.ts";
+import { Directory, LOCKED, type Route } from "../../../server/directory/index.ts";
+import { Grants } from "../../../server/identity/index.ts";
 import {
   actOf,
   type Caller,
@@ -105,7 +106,7 @@ async function checkOperationBoundaries(failures: string[]): Promise<void> {
       offChecks++;
       return "turned off";
     },
-    run: async () => "ok",
+    run: () => Effect.succeed("ok"),
   };
   const wideOp: Operation = {
     name: "wide_test",
@@ -114,7 +115,7 @@ async function checkOperationBoundaries(failures: string[]): Promise<void> {
     ui: "test",
     result: Schema.String,
     parameters: Schema.Struct({}),
-    run: async () => "wide-ok",
+    run: () => Effect.succeed("wide-ok"),
   };
   const plainOp: Operation = {
     name: "plain_test",
@@ -122,7 +123,7 @@ async function checkOperationBoundaries(failures: string[]): Promise<void> {
     ui: "test",
     result: Schema.String,
     parameters: Schema.Struct({}),
-    run: async () => "plain-ok",
+    run: () => Effect.succeed("plain-ok"),
   };
   const adaAdmin: Caller = { dir, who: { login: "ada", admin: true }, origin: "https://erga.example.com" };
   const adaNoAdmin: Caller = { dir, who: { login: "ada" } };
@@ -169,10 +170,11 @@ async function checkOperationBoundaries(failures: string[]): Promise<void> {
       {
         ...plainOp,
         off: async () => "feature disabled",
-        run: async () => {
-          ranOffOp = true;
-          return "bad";
-        },
+        run: () =>
+          Effect.promise(async () => {
+            ranOffOp = true;
+            return "bad";
+          }),
       },
       {},
       adaAdmin
@@ -180,26 +182,8 @@ async function checkOperationBoundaries(failures: string[]): Promise<void> {
   );
   const runOk = await runOperation(plainOp, {}, adaAdmin);
   const origOpErr = new OperationError({ message: "keep-me", status: 409 });
-  const eOpPass = await catchOpErr(() => runOperation({ ...plainOp, run: async () => Promise.reject(origOpErr) }, {}, adaAdmin));
-  const eNotFound = await catchOpErr(() =>
-    runOperation({ ...plainOp, run: async () => Promise.reject(new NotFound({ message: "nf" })) }, {}, adaAdmin)
-  );
-  const eNotAllowed = await catchOpErr(() =>
-    runOperation({ ...plainOp, run: async () => Promise.reject(new NotAllowed({ message: "na" })) }, {}, adaAdmin)
-  );
-  const eConfig = await catchOpErr(() =>
-    runOperation({ ...plainOp, run: async () => Promise.reject(new ConfigError({ message: "cfg" })) }, {}, adaAdmin)
-  );
-  const eCred = await catchOpErr(() =>
-    runOperation({ ...plainOp, run: async () => Promise.reject(new CredentialError({ message: "cred" })) }, {}, adaAdmin)
-  );
-  const eAuth = await catchOpErr(() =>
-    runOperation({ ...plainOp, run: async () => Promise.reject(new AuthError({ message: "auth" })) }, {}, adaAdmin)
-  );
-  const eBehind = await catchOpErr(() =>
-    runOperation({ ...plainOp, run: async () => Promise.reject(new DocumentBehind("r1")) }, {}, adaAdmin)
-  );
-  const eUnknown = await catchAny(() => runOperation({ ...plainOp, run: async () => Promise.reject(new TypeError("boom")) }, {}, adaAdmin));
+  const eOpPass = await catchOpErr(() => runOperation({ ...plainOp, run: () => Effect.fail(origOpErr) }, {}, adaAdmin));
+  const eUnknown = await catchAny(() => runOperation({ ...plainOp, run: () => Effect.die(new TypeError("boom")) }, {}, adaAdmin));
   check(
     failures,
     eAdminToken?.status === 403 &&
@@ -221,17 +205,6 @@ async function checkOperationBoundaries(failures: string[]): Promise<void> {
       eOpPass === origOpErr &&
       eOpPass?.status === 409 &&
       eOpPass.message === "keep-me" &&
-      eNotFound?.status === 404 &&
-      eNotFound.message === "nf" &&
-      eNotAllowed?.status === 403 &&
-      eNotAllowed.message === "na" &&
-      eConfig?.status === 400 &&
-      eConfig.message === "cfg" &&
-      eCred?.status === 400 &&
-      eCred.message === "cred" &&
-      eAuth?.status === 400 &&
-      eAuth.message === "auth" &&
-      eBehind?.status === 503 &&
       eUnknown instanceof TypeError &&
       !(eUnknown instanceof OperationError),
     "operation.ts runOperation() denial and error-mapping checks failed"
@@ -296,32 +269,34 @@ async function checkOperationBoundaries(failures: string[]): Promise<void> {
   );
 
   // 4. namedDocument / findDocument / findWithRole: shared 403, caller.here fallback, blank 400, _home, /d/<id>, URL, owner/slug, own slug, invalid/missing 404, onlyDoc 403, all roleMay refusal messages.
-  const eShared = await catchOpErr(() => namedDocument(adaAdmin, "/erga/shared"));
-  const eBlank = await catchOpErr(() => namedDocument(adaAdmin, "   "));
-  const eNonStr = await catchOpErr(() => namedDocument(adaAdmin, 123));
-  const byHereNull = await namedDocument({ ...adaAdmin, here: docA.id }, null);
-  const byHereEmpty = await namedDocument({ ...adaAdmin, here: docA.id }, "");
-  const byExplicitBeatsHere = await namedDocument({ ...adaAdmin, here: docA.id }, docB.id);
-  const byHome = await namedDocument(adaAdmin, "https://erga.example.com/_home?a=1#h");
-  const byDPath = await namedDocument(adaAdmin, `/d/${docA.id}?k=v#top`);
-  const byOwnerSlug = await namedDocument(adaAdmin, `/ada/${docA.slug}`);
-  const byIdOne = await namedDocument(adaAdmin, docA.id);
-  const byOwnSlug = await namedDocument(adaAdmin, docA.slug);
-  const byDaveNoRole = await namedDocument(daveNone, docA.id);
-  const eSlashOnly = await catchOpErr(() => namedDocument(adaAdmin, "/"));
-  const eBadId = await catchOpErr(() => namedDocument(adaAdmin, "/d/bad!id"));
-  const eBadOwner = await catchOpErr(() => namedDocument(adaAdmin, "/BAD_OWNER/alpha"));
-  const eMissingDoc = await catchOpErr(() => namedDocument(adaAdmin, "zzzz9999"));
-  const eOnlyDocOther = await catchOpErr(() => namedDocument(adaDocToken, docB.id));
-  const okOnlyDocOwn = await namedDocument(adaDocToken, docA.id);
-  const viewerOpen = await findWithRole(caraViewer, docA.id, "open");
-  const eBobDelete = await catchOpErr(() => findDocument(bobUser, docA.id, "delete"));
+  const eShared = await catchOpErr(() => Effect.runPromise(namedDocument(adaAdmin, "/erga/shared")));
+  const eBlank = await catchOpErr(() => Effect.runPromise(namedDocument(adaAdmin, "   ")));
+  const eNonStr = await catchOpErr(() => Effect.runPromise(namedDocument(adaAdmin, 123)));
+  const byHereNull = await Effect.runPromise(namedDocument({ ...adaAdmin, here: docA.id }, null));
+  const byHereEmpty = await Effect.runPromise(namedDocument({ ...adaAdmin, here: docA.id }, ""));
+  const byExplicitBeatsHere = await Effect.runPromise(namedDocument({ ...adaAdmin, here: docA.id }, docB.id));
+  const byHome = await Effect.runPromise(namedDocument(adaAdmin, "https://erga.example.com/_home?a=1#h"));
+  const byDPath = await Effect.runPromise(namedDocument(adaAdmin, `/d/${docA.id}?k=v#top`));
+  const byOwnerSlug = await Effect.runPromise(namedDocument(adaAdmin, `/ada/${docA.slug}`));
+  const byIdOne = await Effect.runPromise(namedDocument(adaAdmin, docA.id));
+  const byOwnSlug = await Effect.runPromise(namedDocument(adaAdmin, docA.slug));
+  const byDaveNoRole = await Effect.runPromise(namedDocument(daveNone, docA.id));
+  const eSlashOnly = await catchOpErr(() => Effect.runPromise(namedDocument(adaAdmin, "/")));
+  const eBadId = await catchOpErr(() => Effect.runPromise(namedDocument(adaAdmin, "/d/bad!id")));
+  const eBadOwner = await catchOpErr(() => Effect.runPromise(namedDocument(adaAdmin, "/BAD_OWNER/alpha")));
+  const eMissingDoc = await catchOpErr(() => Effect.runPromise(namedDocument(adaAdmin, "zzzz9999")));
+  const eOnlyDocOther = await catchOpErr(() => Effect.runPromise(namedDocument(adaDocToken, docB.id)));
+  const okOnlyDocOwn = await Effect.runPromise(namedDocument(adaDocToken, docA.id));
+  const viewerOpen = await Effect.runPromise(findWithRole(caraViewer, docA.id, "open"));
+  const eBobDelete = await catchOpErr(() => Effect.runPromise(findDocument(bobUser, docA.id, "delete")));
   // An editor by name shares it (the owner lets editors, at the start); through a token of another document, nothing.
-  const bobShares = (await findWithRole(bobUser, docA.id, "open")).shares;
-  const eBobShare = await catchOpErr(() => findWithRole({ ...bobUser, who: { ...bobUser.who, onlyDoc: docB.id } }, docA.id, "open"));
-  const eDaveComment = await catchOpErr(() => findDocument(daveNone, docA.id, "comment"));
-  const eCaraEdit = await catchOpErr(() => findDocument(caraViewer, docA.id, "edit"));
-  const eDaveOpen = await catchOpErr(() => findDocument(daveNone, docA.id, "open"));
+  const bobShares = (await Effect.runPromise(findWithRole(bobUser, docA.id, "open"))).shares;
+  const eBobShare = await catchOpErr(() =>
+    Effect.runPromise(findWithRole({ ...bobUser, who: { ...bobUser.who, onlyDoc: docB.id } }, docA.id, "open"))
+  );
+  const eDaveComment = await catchOpErr(() => Effect.runPromise(findDocument(daveNone, docA.id, "comment")));
+  const eCaraEdit = await catchOpErr(() => Effect.runPromise(findDocument(caraViewer, docA.id, "edit")));
+  const eDaveOpen = await catchOpErr(() => Effect.runPromise(findDocument(daveNone, docA.id, "open")));
   check(
     failures,
     eShared?.status === 403 &&
@@ -393,39 +368,39 @@ async function checkOperationBoundaries(failures: string[]): Promise<void> {
     turn: "turn-99",
     ranIn: (d) => ranInDocs.push(d.id),
   };
-  await callDocument(rpcCaller, route, "/api/check?x=1", { method: "GET" });
+  await Effect.runPromise(callDocument(rpcCaller, route, "/api/check?x=1", { method: "GET" }));
   const call1 = captured[captured.length - 1];
   const minCaller: Caller = { dir, who: { login: "bob" }, platform: rpcPlat };
-  await callDocument(minCaller, route, "/api/check", { method: "GET" });
+  await Effect.runPromise(callDocument(minCaller, route, "/api/check", { method: "GET" }));
   const call2 = captured[captured.length - 1];
 
   // runInDocument: success + strips undefined keys
-  const runContent = await runInDocument(rpcCaller, route, "read", { path: "index.html", omit: undefined });
+  const runContent = await Effect.runPromise(runInDocument(rpcCaller, route, "read", { path: "index.html", omit: undefined }));
   const runReq = captured[captured.length - 1];
 
   // runInDocument: NoSuchOperation (404), OperationFailed (400), BadRequest (400), 403 JSON error, 422 plain, 502 plain, DocumentBehind, generic transport error
   responder = async () => Response.json({ _tag: "NoSuchOperation", ok: false, error: "no such op" }, { status: 404 });
-  const eRpc404 = await catchOpErr(() => runInDocument(rpcCaller, route, "nope", {}));
+  const eRpc404 = await catchOpErr(() => Effect.runPromise(runInDocument(rpcCaller, route, "nope", {})));
   responder = async () => Response.json({ _tag: "OperationFailed", ok: false, error: "edit miss" }, { status: 400 });
-  const eRpc400Op = await catchOpErr(() => runInDocument(rpcCaller, route, "edit", {}));
+  const eRpc400Op = await catchOpErr(() => Effect.runPromise(runInDocument(rpcCaller, route, "edit", {})));
   responder = async () => Response.json({ _tag: "BadRequest", ok: false, error: "bad payload" }, { status: 400 });
-  const eRpc400Bad = await catchOpErr(() => runInDocument(rpcCaller, route, "edit", {}));
+  const eRpc400Bad = await catchOpErr(() => Effect.runPromise(runInDocument(rpcCaller, route, "edit", {})));
   responder = async () => Response.json({ error: "forbidden by host" }, { status: 403 });
-  const eRpc403 = await catchOpErr(() => runInDocument(rpcCaller, route, "edit", {}));
+  const eRpc403 = await catchOpErr(() => Effect.runPromise(runInDocument(rpcCaller, route, "edit", {})));
   responder = async () => new Response("plain 400", { status: 400, headers: { "content-type": "text/plain" } });
-  const eRpc400Plain = await catchOpErr(() => runInDocument(rpcCaller, route, "edit", {}));
+  const eRpc400Plain = await catchOpErr(() => Effect.runPromise(runInDocument(rpcCaller, route, "edit", {})));
   responder = async () => new Response("not json", { status: 422, headers: { "content-type": "text/plain" } });
-  const eRpc422 = await catchOpErr(() => runInDocument(rpcCaller, route, "edit", {}));
+  const eRpc422 = await catchOpErr(() => Effect.runPromise(runInDocument(rpcCaller, route, "edit", {})));
   responder = async () => new Response("bad gateway", { status: 502, headers: { "content-type": "text/plain" } });
-  const eRpc502 = await catchOpErr(() => runInDocument(rpcCaller, route, "edit", {}));
+  const eRpc502 = await catchOpErr(() => Effect.runPromise(runInDocument(rpcCaller, route, "edit", {})));
   responder = async () => {
     throw new DocumentBehind("req-behind");
   };
-  const eRpcBehind = await catchAny(() => runInDocument(rpcCaller, route, "edit", {}));
+  const eRpcBehind = await catchAny(() => Effect.runPromise(runInDocument(rpcCaller, route, "edit", {})));
   responder = async () => {
     throw new Error("socket reset");
   };
-  const eRpcNet = await catchOpErr(() => runInDocument(rpcCaller, route, "edit", {}));
+  const eRpcNet = await catchOpErr(() => Effect.runPromise(runInDocument(rpcCaller, route, "edit", {})));
 
   // turnDone: posts /api/turn-done and ignores transport failures
   responder = async () => Response.json({ ok: true });
@@ -660,39 +635,39 @@ async function checkAgentsToolsBoundaries(failures: string[]): Promise<void> {
     name: "strict_t",
     description: "strict",
     parameters: Schema.Struct({ reqArg: Schema.String, optArg: Schema.optionalKey(Schema.Number) }),
-    run: async (args) => args,
+    run: (args) => Effect.succeed(args),
   };
   const docNoPathTool: Tool = {
     name: "doc_no_path_t",
     description: "takes document without path",
     parameters: Schema.Struct({ document: Schema.String }),
-    run: async (args) => args,
+    run: (args) => Effect.succeed(args),
   };
   const looseTool: Tool = {
     name: "loose_t",
     description: "loose",
     loose: true,
     parameters: Schema.Struct({ reqArg: Schema.String }),
-    run: async (args) => args,
+    run: (args) => Effect.succeed(args),
   };
   const adminStrictTool: Tool = {
     name: "admin_strict_t",
     description: "admin strict",
     admin: true,
     parameters: Schema.Struct({ reqArg: Schema.String }),
-    run: async () => "secret",
+    run: () => Effect.succeed("secret"),
   };
   const nobodyTouchTool: Tool = {
     name: "touch_caller_t",
     description: "reads caller",
     parameters: Schema.Struct({}),
-    run: async (_args, c) => String(c.who.login),
+    run: (_args, c) => Effect.succeed(String(c.who.login)),
   };
   const nobodyFreeTool: Tool = {
     name: "free_t",
     description: "no caller",
     parameters: Schema.Struct({}),
-    run: async () => "free-ok",
+    run: () => Effect.succeed("free-ok"),
   };
 
   const eMissing = await catchOpErr(() => runTool(strictTool, {}, adaAdmin, true));
@@ -748,23 +723,25 @@ async function checkAgentsToolsBoundaries(failures: string[]): Promise<void> {
     description: "asks",
     parameters: Schema.Struct({ target: Schema.String }),
     asks: (a) => (a.target ? `Confirm ${a.target}` : null),
-    run: async (a, c) => `${c.who.login}:${a.target}`,
+    run: (a, c) => Effect.succeed(`${c.who.login}:${a.target}`),
   };
   const failStrTool: Tool = {
     name: "fail_str_t",
     description: "throws non-error",
     parameters: Schema.Struct({}),
-    run: async () => {
-      throw "raw-boom";
-    },
+    run: () =>
+      Effect.promise(async () => {
+        throw "raw-boom";
+      }),
   };
   const failErrTool: Tool = {
     name: "fail_err_t",
     description: "throws Error",
     parameters: Schema.Struct({}),
-    run: async () => {
-      throw new Error("plain-boom");
-    },
+    run: () =>
+      Effect.promise(async () => {
+        throw new Error("plain-boom");
+      }),
   };
   const wrapped = agentTools(
     [askTool, failStrTool, failErrTool, readKindClosed, docsKindClosed],

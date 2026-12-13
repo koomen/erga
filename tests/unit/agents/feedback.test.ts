@@ -2,6 +2,7 @@
 // database with who sent it, unresolved, for the admins and their agents only; an admin says that one is resolved, or
 // not after all. Nothing leaves the server.
 
+import * as Effect from "effect/Effect";
 import { expect, test } from "bun:test";
 import { Directory, NotAllowed } from "../../../server/directory/index.ts";
 import { opsOf, toolsFor } from "../../../agents/tools.ts";
@@ -43,7 +44,7 @@ test("send_feedback keeps the text, the page, who sent it and how, unresolved, a
     id: expect.stringMatching(/^fb-[a-z0-9]{8}$/),
     message: "Thanks, sent. This server's admins read it, and see that it is from you.",
   });
-  expect(await dir.feedback.list(ada)).toMatchObject([
+  expect(await Effect.runPromise(dir.feedback.list(ada))).toMatchObject([
     { id: answer.id, text: "Love it", login: "bob", name: "Bob Builder", page: "/bob/plan", via: "their agent", status: "unresolved" },
   ]);
   // An admin's agent reads who sent it: the name, the login and how.
@@ -59,7 +60,7 @@ test("send_feedback keeps the text, the page, who sent it and how, unresolved, a
     },
   ]);
   await expect(runOperation(list, {}, { dir, who: bob })).rejects.toThrow(/admins only/);
-  await expect(dir.feedback.list(bob)).rejects.toThrow(NotAllowed);
+  await expect(Effect.runPromise(dir.feedback.list(bob))).rejects.toThrow(NotAllowed);
 });
 
 test("only someone signed in sends feedback: the API and the operation refuse anyone else; the admins' page names the sender", async () => {
@@ -72,7 +73,7 @@ test("only someone signed in sends feedback: the API and the operation refuse an
     });
   const out = await call(signedOut());
   expect([out.status, await out.json()]).toEqual([401, { ok: false, error: "Sign in first." }]);
-  expect(await s.platform.directory.feedback.list({ login: "tester", admin: true })).toEqual([]);
+  expect(await Effect.runPromise(s.platform.directory.feedback.list({ login: "tester", admin: true }))).toEqual([]);
   // The operation, for a caller that is nobody or anyone.
   for (const login of ["", "*"])
     await expect(runOperation(send, { text: "Hello" }, { dir: s.platform.directory, who: { login } })).rejects.toMatchObject({
@@ -118,7 +119,7 @@ test("a feedback is unresolved until an admin resolves it, and unresolved again 
   expect(await texts("resolved")).toEqual(["A"]);
   // Only an admin, only a status there is, only a feedback there is.
   await expect(runOperation(set, { id: c, status: "resolved" }, { dir, who: bob })).rejects.toThrow(/admins only/);
-  await expect(dir.feedback.setStatus(bob, c, "resolved")).rejects.toThrow(NotAllowed);
+  await expect(Effect.runPromise(dir.feedback.setStatus(bob, c, "resolved"))).rejects.toThrow(NotAllowed);
   await expect(runOperation(set, { id: c, status: "done" }, { dir, who: ada })).rejects.toThrow("status: unresolved or resolved.");
   await expect(runOperation(list, { status: "all" }, { dir, who: ada })).rejects.toThrow("status: unresolved or resolved.");
   await expect(runOperation(set, { id: "fb-nothere0", status: "resolved" }, { dir, who: ada })).rejects.toMatchObject({
@@ -149,7 +150,7 @@ test("the setting feedback_context, on: a person's own agent's feedback keeps wh
   expect(await dir.config.entry("feedback_context")).toMatchObject({ value: false, source: "default" });
   const plain = sent(await runOperation(send, { text: "No indent" }, agent));
   expect(plain.message).toBe("Thanks, sent. This server's admins read it, and see that it is from you.");
-  expect(await dir.feedback.list(admin)).toMatchObject([{ id: plain.id, page: null, context: null }]);
+  expect(await Effect.runPromise(dir.feedback.list(admin))).toMatchObject([{ id: plain.id, page: null, context: null }]);
   // On: the context is kept, and the feedback's page is the context's.
   await dir.config.set(admin, "feedback_context", true);
   const full = sent(await runOperation(send, { text: "Tab does not indent" }, agent));
@@ -168,13 +169,13 @@ test("the setting feedback_context, on: a person's own agent's feedback keeps wh
   // A page sends what it likes: each part is cut, and what is no context is none. From the dialog (no page): none.
   const long = { ...context, html: "h".repeat(9000), keys: `${"k".repeat(3000)} Tab`, problems: Array(20).fill("p".repeat(900)) };
   await runOperation(send, { text: "Long" }, { ...agent, page: long });
-  const [kept] = await dir.feedback.list(admin);
+  const [kept] = await Effect.runPromise(dir.feedback.list(admin));
   expect([kept.context!.html.length, kept.context!.keys.length, kept.context!.keys.endsWith(" Tab")]).toEqual([4010, 1500, true]);
   expect(kept.context!.problems.map((p) => p.length)).toEqual(Array(8).fill(500));
   for (const page of [undefined, "text", { ...context, line: "12" }, { page: "/x" }]) {
     const none = sent(await runOperation(send, { text: "None" }, { ...agent, page }));
     expect(none.message).not.toContain(WITH_CONTEXT);
-    expect((await dir.feedback.list(admin))[0]).toMatchObject({ id: none.id, context: null });
+    expect((await Effect.runPromise(dir.feedback.list(admin)))[0]).toMatchObject({ id: none.id, context: null });
   }
 });
 
@@ -182,7 +183,7 @@ test("a feedback kept before the admins saw names is unresolved, and stays witho
   const { sql, dir } = setup();
   // Legacy feedback rows written without a name keep empty login and null via.
   sql.db.query("INSERT INTO feedback (id, text, login, via, at) VALUES ('fb-old00000', 'Old', '', NULL, 500)").run();
-  expect(await dir.feedback.list(ada)).toMatchObject([
+  expect(await Effect.runPromise(dir.feedback.list(ada))).toMatchObject([
     { id: "fb-old00000", text: "Old", login: "", name: null, via: null, status: "unresolved" },
   ]);
   const read = (await runOperation(list, {}, { dir, who: ada })) as { feedback: { from: unknown }[] };
@@ -221,5 +222,5 @@ test("the setting feedback, off: no menu link, no tool and no word of it in the 
   await dir.config.set(ada, "feedback", true);
   expect(await ops()).toContain("send_feedback");
   await runOperation(send, { text: "Again" }, caller);
-  expect((await dir.feedback.list(ada)).map((f) => f.text)).toEqual(["Again"]);
+  expect((await Effect.runPromise(dir.feedback.list(ada))).map((f) => f.text)).toEqual(["Again"]);
 });

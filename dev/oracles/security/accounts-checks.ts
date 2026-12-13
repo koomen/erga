@@ -1,6 +1,7 @@
 // Deep security & boundary checks for server/identity/accounts.ts,
 // imported by dev/oracles/security/accounts-laws.ts.
 
+import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { type Proven, withCaller } from "../../../gate/caller.ts";
 import { Directory, groupOf, type Vouched } from "../../../server/directory/index.ts";
@@ -557,7 +558,7 @@ export async function checkAccountsSecurityBoundaries(): Promise<void> {
     const dir = new Directory(sql, { admins: ["koomen"], providers: ["github", "oidc"] });
     await dir.config.set(ADMIN, "usernames", "github");
     // Only the group github_org:acme signs in, so ONLY a devSignIn that parses ?group=acme into github_org:acme is allowed to join!
-    await dir.rules.set(ADMIN, { kind: "github_org", value: "acme" });
+    await Effect.runPromise(dir.rules.set(ADMIN, { kind: "github_org", value: "acme" }));
     await dir.setSignIn(ADMIN, "group");
     const platform = makePlatform(dir);
 
@@ -661,9 +662,9 @@ export async function checkAccountsSecurityBoundaries(): Promise<void> {
       const u = await dir.users.get(login, { fresh: true });
       return u ? `${u.role}, ${u.access ? "listed" : "not listed"}` : null;
     };
-    const ivy = await dir.people.add(ADMIN, { provider: "github", handle: "ivy", subject: "s-ivy" }, "user");
-    await dir.people.add(ADMIN, { provider: "github", handle: "amy", subject: "s-amy" }, "admin");
-    await dir.rules.set(ADMIN, { kind: "github_org", value: "acme" });
+    const ivy = await Effect.runPromise(dir.people.add(ADMIN, { provider: "github", handle: "ivy", subject: "s-ivy" }, "user"));
+    await Effect.runPromise(dir.people.add(ADMIN, { provider: "github", handle: "amy", subject: "s-amy" }, "admin"));
+    await Effect.runPromise(dir.rules.set(ADMIN, { kind: "github_org", value: "acme" }));
     await dir.setSignIn(ADMIN, "group");
     check(
       (await signIn(gh("ivy"))) === 403 &&
@@ -678,7 +679,7 @@ export async function checkAccountsSecurityBoundaries(): Promise<void> {
     );
     check((await signIn(gh("amy"))) === "in" && (await account("amy"))?.startsWith("admin"), "an invited admin joins outside the group");
 
-    await dir.rules.set(ADMIN, { kind: "github_org", value: "other" });
+    await Effect.runPromise(dir.rules.set(ADMIN, { kind: "github_org", value: "other" }));
     check(
       (await signIn(gh("mel", ["acme"]))) === 403,
       "another group in its place refuses the next sign-in of the group's member of before"
@@ -687,13 +688,13 @@ export async function checkAccountsSecurityBoundaries(): Promise<void> {
       (await signIn(gh("ivy", ["other"]))) === "in" && (await account("ivy")) === "user, listed",
       "an invited user in the group joins, as a listed user"
     );
-    await dir.rules.clear(ADMIN);
+    await Effect.runPromise(dir.rules.clear(ADMIN));
     check(
       (await signIn(gh("mel", ["acme"]))) === 403 && (await signIn(gh("ivy", ["other"]))) === 403 && (await signIn(gh("amy"))) === "in",
       "under `group` with no group only admins sign in: neither the member of before nor a listed user"
     );
 
-    await dir.rules.set(ADMIN, { kind: "github_org", value: "acme" });
+    await Effect.runPromise(dir.rules.set(ADMIN, { kind: "github_org", value: "acme" }));
     await dir.setSignIn(ADMIN, "people");
     check(
       (await signIn(gh("ivy", ["other"]))) === "in" &&

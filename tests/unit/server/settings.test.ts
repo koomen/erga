@@ -1,6 +1,7 @@
 // The admin page's controls for settings, against a stand-in directory: boolean switches, number inputs,
 // deploy-secret rows, and verifying every setting has one place.
 
+import * as Effect from "effect/Effect";
 import { afterAll, expect, test } from "bun:test";
 import { adminRoutes } from "../../../server/admin/index.ts";
 import { deploySection, OWN, PAGE_SETTINGS, settingsSection } from "../../../server/admin/settings.ts";
@@ -42,11 +43,12 @@ const platform = {
       get: async () => true,
     },
     credentials: {
-      list: async () => [],
-      deployed: async () => [
-        { env: "SESSION_SECRET", service: "Erga", description: "Signs sessions.", why: "", set: true, standIn: false },
-        { env: "GITHUB_CLIENT_SECRET", service: "GitHub", description: "Signs people in.", why: "", set: false, standIn: false },
-      ],
+      list: () => Effect.sync(() => []),
+      deployed: () =>
+        Effect.sync(() => [
+          { env: "SESSION_SECRET", service: "Erga", description: "Signs sessions.", why: "", set: true, standIn: false },
+          { env: "GITHUB_CLIENT_SECRET", service: "GitHub", description: "Signs people in.", why: "", set: false, standIn: false },
+        ]),
     },
     get: async () => null,
     pageLlm: { usedSince: async () => ({ calls: 0, input: 0, output: 0, cost: 0, since: 0, docs: [] }) },
@@ -83,7 +85,9 @@ test("each setting has one place: a page's list, or a control of its own; each p
   const placed: string[] = [...Object.values(PAGE_SETTINGS).flat(), ...OWN];
   expect([...placed].sort()).toEqual(Object.keys(SETTINGS).sort());
   expect(new Set(placed).size).toBe(placed.length);
-  const signIn = deploySection(await platform.directory.credentials.deployed({ login: "bob" }), ["GITHUB_CLIENT_SECRET"]);
+  const signIn = deploySection(await Effect.runPromise(platform.directory.credentials.deployed({ login: "bob" })), [
+    "GITHUB_CLIENT_SECRET",
+  ]);
   expect(signIn).toContain(`<li class="deploy-secret" data-env="GITHUB_CLIENT_SECRET">`);
   expect(signIn).not.toContain(`data-env="SESSION_SECRET"`);
   // The pages that are gone: their settings are on the page of what they govern.

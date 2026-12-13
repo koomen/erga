@@ -1,5 +1,6 @@
 // Erga Oracle suite for Server Identity (`mode.ts`, `usernames.ts`, `grants.ts`).
 
+import * as Effect from "effect/Effect";
 import { Database } from "bun:sqlite";
 import { Arbitrary, Schema } from "effect";
 import type { Directory, Sql } from "../../../server/directory/index.ts";
@@ -435,8 +436,9 @@ defineOracle<
         const sso = plan.waysKind === "ssoOnly";
         const server = makeHttpsApp({ signInMode: sso ? "gate" : "oauth" });
         const root = { login: "root", admin: true };
-        if (plan.groupKind === "workspace") await server.dir.rules.set(root, { kind: "workspace", value: "example.org" });
-        if (plan.groupKind === "githubOrg") await server.dir.rules.set(root, { kind: "github_org", value: "acme" });
+        if (plan.groupKind === "workspace")
+          await Effect.runPromise(server.dir.rules.set(root, { kind: "workspace", value: "example.org" }));
+        if (plan.groupKind === "githubOrg") await Effect.runPromise(server.dir.rules.set(root, { kind: "github_org", value: "acme" }));
         if (sso) await server.dir.config.set(root, "sign_in", plan.signIn);
         else await server.dir.setSignIn(root, plan.signIn);
         const { group } = await usernameFacts(server.platform);

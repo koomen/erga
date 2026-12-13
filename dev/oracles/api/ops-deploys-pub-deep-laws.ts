@@ -1,4 +1,5 @@
 // Deep behavioral & fault-injection oracle for server/operations/publishing.ts.
+import * as Effect from "effect/Effect";
 import { OperationError, type Caller, type Operation } from "../../../server/operations/operation.ts";
 import { PUBLISHING_OPERATIONS, publishingOf } from "../../../server/operations/publishing.ts";
 import { ERGA } from "../../../server/sites/index.ts";
@@ -153,24 +154,28 @@ defineOracle<PubDeepCase>({
           const askBarsOn = setOp.asks?.({ document: "/ada/notes", bars: true }) ?? "";
           const askBarsOff = setOp.asks?.({ document: "/ada/notes", bars: false }) ?? "";
           const askGeneric = setOp.asks?.({}) ?? "";
-          const badDom = await expectErr(() => setOp.run({ document: "/ada/notes", domain: "nope.example" }, makePubCaller()), 400);
+          const badDom = await expectErr(
+            () => Effect.runPromise(setOp.run({ document: "/ada/notes", domain: "nope.example" }, makePubCaller())),
+            400
+          );
           const barsCustomErr = await expectErr(
-            () => setOp.run({ document: "/ada/notes", domain: "docs.example", bars: true, replace: true }, makePubCaller()),
+            () =>
+              Effect.runPromise(setOp.run({ document: "/ada/notes", domain: "docs.example", bars: true, replace: true }, makePubCaller())),
             400
           );
           const claimed409 = await expectErr(
-            () => setOp.run({ document: "/ada/notes", domain: "docs.example" }, makePubCaller()),
+            () => Effect.runPromise(setOp.run({ document: "/ada/notes", domain: "docs.example" }, makePubCaller())),
             409,
             "replace: true"
           );
           // Toggle bars on existing ERGA domain without specifying domain
-          const barsOffRes = (await setOp.run({ document: "/ada/notes", bars: false }, makePubCaller())) as {
+          const barsOffRes = (await Effect.runPromise(setOp.run({ document: "/ada/notes", bars: false }, makePubCaller()))) as {
             publishing: { bars: boolean; domain: string | null };
           };
           // Switch doc1 from ERGA -> docs.example with replace:true -> unlinks ERGA!
-          await setOp.run({ document: "/ada/notes", domain: "docs.example", replace: true }, makePubCaller());
+          await Effect.runPromise(setOp.run({ document: "/ada/notes", domain: "docs.example", replace: true }, makePubCaller()));
           // Unpublish doc1 with domain:""
-          const unpubRes = (await setOp.run({ document: "/ada/notes", domain: "" }, makePubCaller())) as {
+          const unpubRes = (await Effect.runPromise(setOp.run({ document: "/ada/notes", domain: "" }, makePubCaller()))) as {
             publishing: { domain: string | null; state: string };
           };
           const ok =
@@ -214,18 +219,18 @@ defineOracle<PubDeepCase>({
         // publish-polling-and-custom-domain
         const pubOp = findOp(PUBLISHING_OPERATIONS, "publish_document");
         const askPub = pubOp.asks?.({ document: "/ada/notes" }) ?? "";
-        const ergaLive = (await pubOp.run({ document: "/ada/notes" }, makePubCaller())) as {
+        const ergaLive = (await Effect.runPromise(pubOp.run({ document: "/ada/notes" }, makePubCaller()))) as {
           live: { url: string; files: Record<string, string> };
         };
         // Move doc1 to docs.example and publish there -> hostname swaps & no LIVE_FILES prefix
         siteStates[ERGA]!.doc = null;
         siteStates["docs.example"]!.doc = "doc1";
-        const customLive = (await pubOp.run({ document: "/ada/notes" }, makePubCaller())) as {
+        const customLive = (await Effect.runPromise(pubOp.run({ document: "/ada/notes" }, makePubCaller()))) as {
           live: { url: string; files: Record<string, string> };
         };
         // Unlink both -> publish fails 409
         siteStates["docs.example"]!.doc = null;
-        const noDom409 = await expectErr(() => pubOp.run({ document: "/ada/notes" }, makePubCaller()), 409, "no domain");
+        const noDom409 = await expectErr(() => Effect.runPromise(pubOp.run({ document: "/ada/notes" }, makePubCaller())), 409, "no domain");
         const ok =
           askPub.includes("Publish") &&
           ergaLive.live.url === "https://erga.example/" &&

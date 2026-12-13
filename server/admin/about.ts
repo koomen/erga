@@ -6,6 +6,7 @@
 // and in local development, the pretend GitHub's: tests/mocks/github-mock.ts). What the server does not know, it says is not
 // known. The read of the settings (server/operations/admin.ts) gives the same facts.
 
+import * as Effect from "effect/Effect";
 import { esc } from "../../shared/html.ts";
 import type { Who } from "../directory/index.ts";
 import { type Platform, type Session, whoOf } from "../platform.ts";
@@ -48,7 +49,7 @@ export function releaseAt(refs: string, sha: string): string | null {
 
 /** What this server runs (admins only). */
 export async function aboutOf(platform: Platform, who: Who): Promise<About> {
-  const state = await platform.directory.deploys.state(who);
+  const state = await Effect.runPromise(platform.directory.deploys.state(who));
   const runs = platform.deploy.version;
   const seen = runs ? state.commits.find((c) => c.sha.startsWith(runs)) : undefined;
   const sha = runs && (seen?.sha ?? state.jobs.find((j) => j.commit?.startsWith(runs))?.commit ?? runs);

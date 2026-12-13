@@ -3,6 +3,7 @@
 // encrypted, never answered back (only set, the last four characters, and who
 // set it when), in the changelog without the value, and admins only.
 
+import * as Effect from "effect/Effect";
 import { afterAll, expect, test } from "bun:test";
 import { adminRoutes } from "../../../server/admin/index.ts";
 import { checkKey, CredentialError, Credentials, Directory, keyCheck, NotAllowed } from "../../../server/directory/index.ts";
@@ -38,17 +39,17 @@ const ada = { login: "ada", admin: true };
 
 test("a key is stored encrypted: the table and the changelog never hold it; the list shows only its last four characters", async () => {
   const { db, dir } = fresh();
-  const set = await dir.credentials.set(ada, "anthropic", `  ${ANTHROPIC}\n`);
+  const set = await Effect.runPromise(dir.credentials.set(ada, "anthropic", `  ${ANTHROPIC}\n`));
   expect(set).toMatchObject({ name: "anthropic", env: "ANTHROPIC_API_KEY", set: true, last4: "Ab12", updatedBy: "ada", canStore: true });
-  expect(JSON.stringify(await dir.credentials.list(ada))).not.toContain("xxxxxxxx");
+  expect(JSON.stringify(await Effect.runPromise(dir.credentials.list(ada)))).not.toContain("xxxxxxxx");
   const everything = JSON.stringify([db.query("SELECT * FROM credentials").all(), db.query("SELECT * FROM server_config_versions").all()]);
   expect(everything).not.toContain(ANTHROPIC.slice(0, 20));
   expect(everything).not.toContain(btoa(ANTHROPIC).slice(0, 20));
   expect(await dir.credentials.value("anthropic")).toBe(ANTHROPIC);
 
-  await dir.credentials.set(ada, "anthropic", ANTHROPIC.replace("Ab12", "Cd34"));
+  await Effect.runPromise(dir.credentials.set(ada, "anthropic", ANTHROPIC.replace("Ab12", "Cd34")));
   expect(await dir.credentials.value("anthropic")).toBe(ANTHROPIC.replace("Ab12", "Cd34"));
-  const cleared = await dir.credentials.clear(ada, "anthropic");
+  const cleared = await Effect.runPromise(dir.credentials.clear(ada, "anthropic"));
   expect(cleared).toMatchObject({ set: false, last4: null, updated: null });
   expect(await dir.credentials.value("anthropic")).toBeNull();
   // The changelog: what happened to the key, by whom, never the key.
@@ -62,9 +63,9 @@ test("a key is stored encrypted: the table and the changelog never hold it; the 
 
 test("a fresh IV each time; another secret (staging, with a copy of production's database) can't open it", async () => {
   const { db, sql, dir } = fresh();
-  await dir.credentials.set(ada, "anthropic", ANTHROPIC);
+  await Effect.runPromise(dir.credentials.set(ada, "anthropic", ANTHROPIC));
   const first = db.query("SELECT iv, data FROM credentials").get() as { iv: string; data: string };
-  await dir.credentials.set(ada, "anthropic", ANTHROPIC);
+  await Effect.runPromise(dir.credentials.set(ada, "anthropic", ANTHROPIC));
   const second = db.query("SELECT iv, data FROM credentials").get() as { iv: string; data: string };
   expect(second.iv).not.toBe(first.iv);
   expect(second.data).not.toBe(first.data);
@@ -74,17 +75,21 @@ test("a fresh IV each time; another secret (staging, with a copy of production's
 
 test("admins only, with admin power; a key that isn't one, or a server with no secret, is refused saying why", async () => {
   const { dir } = fresh();
-  await expect(dir.credentials.set({ login: "mallory" }, "anthropic", ANTHROPIC)).rejects.toThrow(NotAllowed);
-  await expect(dir.credentials.list({ login: "ada" })).rejects.toThrow(/no admin power/);
-  await expect(dir.credentials.set(ada, "gemini", ANTHROPIC)).rejects.toThrow(/no key "gemini"/);
+  await expect(Effect.runPromise(dir.credentials.set({ login: "mallory" }, "anthropic", ANTHROPIC))).rejects.toThrow(NotAllowed);
+  await expect(Effect.runPromise(dir.credentials.list({ login: "ada" }))).rejects.toThrow(/no admin power/);
+  await expect(Effect.runPromise(dir.credentials.set(ada, "gemini", ANTHROPIC))).rejects.toThrow(/no key "gemini"/);
   // The server looks at no key's shape (its provider says whether it is one): only at what no request can carry.
-  expect(checkKey("openai", `  ${OPENAI}\n`)).toBe(OPENAI);
-  expect(checkKey("anthropic", "any-start.2026")).toBe("any-start.2026");
-  expect(() => checkKey("anthropic", "sk-ant-has a space in it xxxxxxxxxxxx")).toThrow(CredentialError);
-  expect(() => checkKey("anthropic", "")).toThrow(/Paste/);
+  expect(Effect.runSync(checkKey("openai", `  ${OPENAI}\n`))).toBe(OPENAI);
+  expect(Effect.runSync(checkKey("anthropic", "any-start.2026"))).toBe("any-start.2026");
+  expect(() => Effect.runSync(checkKey("anthropic", "sk-ant-has a space in it xxxxxxxxxxxx"))).toThrow(CredentialError);
+  expect(() => Effect.runSync(checkKey("anthropic", ""))).toThrow(/Paste/);
   const none = fresh(null, ["ANTHROPIC_API_KEY"]).dir;
-  await expect(none.credentials.set(ada, "anthropic", ANTHROPIC)).rejects.toThrow(/no SECRETS_KEY/);
-  expect((await none.credentials.list(ada)).map((c) => [c.name, c.canStore, c.fallback])[0]).toEqual(["anthropic", false, true]);
+  await expect(Effect.runPromise(none.credentials.set(ada, "anthropic", ANTHROPIC))).rejects.toThrow(/no SECRETS_KEY/);
+  expect((await Effect.runPromise(none.credentials.list(ada))).map((c) => [c.name, c.canStore, c.fallback])[0]).toEqual([
+    "anthropic",
+    false,
+    true,
+  ]);
 });
 
 test("a key's provider says whether it is one, before it is kept: one request each, and the provider's own reason on the page", async () => {
@@ -99,12 +104,12 @@ test("a key's provider says whether it is one, before it is kept: one request ea
     return answer();
   }) as typeof fetch;
   const dir = new Directory(memory(), { admins: ["ada"], credentialSecret: "the secrets key", keyCheck: keyCheck(null, provider) });
-  const last4 = async (name: string) => (await dir.credentials.list(ada)).find((c) => c.name == name)!.last4;
+  const last4 = async (name: string) => (await Effect.runPromise(dir.credentials.list(ada))).find((c) => c.name == name)!.last4;
   // A key of no known start (Google AI Studio's keys of 2026 don't start with AIza): the server's, and a person's own.
   const KEY = "Ab." + "k".repeat(50) + "Qq77";
   for (const name of ["anthropic", "openai", "google", "openrouter"])
-    expect((await dir.credentials.set(ada, name, KEY)).last4).toBe("Qq77");
-  expect(await dir.personKeys.set({ login: "bob" }, "google", KEY)).toMatchObject({ set: true, last4: "Qq77" });
+    expect((await Effect.runPromise(dir.credentials.set(ada, name, KEY))).last4).toBe("Qq77");
+  expect(await Effect.runPromise(dir.personKeys.set({ login: "bob" }, "google", KEY))).toMatchObject({ set: true, last4: "Qq77" });
   expect(asked).toEqual([
     { url: "https://api.anthropic.com/v1/models?limit=1", headers: { "x-api-key": KEY, "anthropic-version": "2023-06-01" } },
     { url: "https://api.openai.com/v1/models", headers: { authorization: `Bearer ${KEY}` } },
@@ -140,15 +145,15 @@ test("a key's provider says whether it is one, before it is kept: one request ea
   ];
   for (const [name, status, body, said] of refusals) {
     answer = () => (typeof body == "string" ? new Response(body, { status }) : Response.json(body, { status }));
-    await expect(dir.credentials.set(ada, name, OTHER)).rejects.toThrow(said);
+    await expect(Effect.runPromise(dir.credentials.set(ada, name, OTHER))).rejects.toThrow(said);
     expect(await last4(name)).toBe("Qq77");
   }
-  await expect(dir.personKeys.set({ login: "bob" }, "openrouter", OTHER)).rejects.toThrow("OpenRouter says: HTTP 502");
+  await expect(Effect.runPromise(dir.personKeys.set({ login: "bob" }, "openrouter", OTHER))).rejects.toThrow("OpenRouter says: HTTP 502");
   // No answer from the provider: not saved, and the page says to try again.
   answer = () => {
     throw new Error("offline");
   };
-  await expect(dir.credentials.set(ada, "google", OTHER)).rejects.toThrow(
+  await expect(Effect.runPromise(dir.credentials.set(ada, "google", OTHER))).rejects.toThrow(
     "Google gave no answer, so the key isn't checked or saved. Try again."
   );
   expect(await last4("google")).toBe("Qq77");
@@ -156,14 +161,14 @@ test("a key's provider says whether it is one, before it is kept: one request ea
 
 test("the deploy's own secrets only as set or not", async () => {
   const { dir } = fresh("the secrets key", ["SESSION_SECRET", "GITHUB_CLIENT_SECRET"]);
-  const deployed = await dir.credentials.deployed(ada);
+  const deployed = await Effect.runPromise(dir.credentials.deployed(ada));
   expect(deployed.map((d) => [d.env, d.set])).toEqual([
     ["SESSION_SECRET", true],
     ["SECRETS_KEY", false],
     ["GITHUB_CLIENT_SECRET", true],
   ]);
   expect(deployed.find((d) => d.env == "SECRETS_KEY")!.standIn).toBe(true);
-  await expect(dir.credentials.deployed({ login: "mallory" })).rejects.toThrow(NotAllowed);
+  await expect(Effect.runPromise(dir.credentials.deployed({ login: "mallory" }))).rejects.toThrow(NotAllowed);
 });
 
 // The real page, on the real directory: what POST /admin/credentials answers, and what the pages show.
@@ -261,9 +266,9 @@ test("the changelog shows who can sign in by the setting's name, the group that 
   await dir.config.record("ada", old as never, Date.UTC(2026, 9, 2));
   const ada = { login: "ada", admin: true };
   await dir.setSignIn(ada, "anyone");
-  await dir.rules.set(ada, { kind: "github_org", value: "acme" });
-  await dir.rules.set(ada, { kind: "workspace", value: "example.com" });
-  await dir.rules.clear(ada);
+  await Effect.runPromise(dir.rules.set(ada, { kind: "github_org", value: "acme" }));
+  await Effect.runPromise(dir.rules.set(ada, { kind: "workspace", value: "example.com" }));
+  await Effect.runPromise(dir.rules.clear(ada));
   const log = await (await fetch(`${origin}/admin/changes`)).text();
   const to = `<span class="to" aria-label="to">→</span>`;
   expect(log).toContain(

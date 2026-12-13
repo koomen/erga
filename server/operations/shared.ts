@@ -157,7 +157,9 @@ export async function copyShared(args: Record<string, unknown>, caller: Caller) 
   const other = args.to_document != null && String(args.to_document).trim() != "";
   if (!other && !caller.here)
     throw new OperationError({ message: "Name the document to copy into: to_document. The shared parts can't be changed.", status: 400 });
-  const dst = await findDocument(other ? { ...caller, here: undefined } : caller, other ? args.to_document : undefined, "edit");
+  const dst = await Effect.runPromise(
+    findDocument(other ? { ...caller, here: undefined } : caller, other ? args.to_document : undefined, "edit")
+  );
   const raw = String(args.from ?? "").trim();
   const from = raw == "." || raw == "./" ? "" : cleanFilePath(raw);
   const parts = sharedParts();

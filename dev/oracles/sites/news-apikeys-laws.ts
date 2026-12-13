@@ -1,6 +1,7 @@
 // Erga Sites Oracle 5: News Hub Event Isolation & Directory API Keys.
 // Owns: server/news/hub.ts, server/directory/api-keys.ts.
 
+import * as Effect from "effect/Effect";
 import { Database } from "bun:sqlite";
 import { Arbitrary, Schema } from "effect";
 import {
@@ -427,7 +428,7 @@ defineOracle<ApiKeyPlan, ApiKeyPlan, ApiKeyObs>({
           checkResult = "err:unknown";
         } else {
           try {
-            checkResult = `ok:${checkKey(p.providerName, p.rawKey)}`;
+            checkResult = `ok:${Effect.runSync(checkKey(p.providerName, p.rawKey))}`;
           } catch (e) {
             checkResult =
               e instanceof CredentialError && e.message.length > 5 ? (p.rawKey.trim() ? "err:shape" : "err:empty") : "err:other";
@@ -465,10 +466,10 @@ defineOracle<ApiKeyPlan, ApiKeyPlan, ApiKeyObs>({
         let setServer: string;
         let providerContractOk = true;
         try {
-          const entry = await dir.credentials.set(actor, p.providerName, p.rawKey);
+          const entry = await Effect.runPromise(dir.credentials.set(actor, p.providerName, p.rawKey));
           setServer = `ok:${entry.last4}`;
           // Exercise replace path
-          await dir.credentials.set(actor, p.providerName, p.rawKey);
+          await Effect.runPromise(dir.credentials.set(actor, p.providerName, p.rawKey));
         } catch (e) {
           if (e instanceof NotAllowed) setServer = "not-admin";
           else if (e instanceof CredentialError) {
@@ -499,7 +500,7 @@ defineOracle<ApiKeyPlan, ApiKeyPlan, ApiKeyObs>({
         let listEntry: ApiKeyObs["listEntry"] = null;
         let deployedStandIn: boolean | null = null;
         if (p.actorAdmin) {
-          const entries = await dir.credentials.list(actor);
+          const entries = await Effect.runPromise(dir.credentials.list(actor));
           if (isCredentialName(p.providerName)) {
             const e = entries.find((x) => x.name === p.providerName)!;
             listEntry = {
@@ -513,7 +514,7 @@ defineOracle<ApiKeyPlan, ApiKeyPlan, ApiKeyObs>({
               hasUpdated: e.updated !== null,
             };
           }
-          const dep = await dir.credentials.deployed(actor);
+          const dep = await Effect.runPromise(dir.credentials.deployed(actor));
           const sk = dep.find((d) => d.env === "SECRETS_KEY")!;
           deployedStandIn = sk.standIn;
           if (dep.length !== 3 || dep.find((d) => d.env === "SESSION_SECRET")!.standIn) providerContractOk = false;
@@ -524,7 +525,7 @@ defineOracle<ApiKeyPlan, ApiKeyPlan, ApiKeyObs>({
           setServer.startsWith("ok:") && isCredentialName(p.providerName)
             ? (await otherCreds.opened(p.providerName)).unreadable &&
               (await otherCreds.value(p.providerName)) === null &&
-              (await otherCreds.list({ login: "ada", admin: true })).find((x) => x.name === p.providerName)!.unreadable
+              (await Effect.runPromise(otherCreds.list({ login: "ada", admin: true }))).find((x) => x.name === p.providerName)!.unreadable
             : true;
 
         const rawDump = JSON.stringify([
@@ -537,7 +538,7 @@ defineOracle<ApiKeyPlan, ApiKeyPlan, ApiKeyObs>({
         const pks = new PersonKeys(sql, secret);
         let setPerson: string;
         try {
-          const pe = await pks.set({ login: "Bo" }, p.providerName, p.rawKey);
+          const pe = await Effect.runPromise(pks.set({ login: "Bo" }, p.providerName, p.rawKey));
           setPerson = `ok:${pe.last4}`;
         } catch (e) {
           if (e instanceof CredentialError) {
@@ -564,13 +565,13 @@ defineOracle<ApiKeyPlan, ApiKeyPlan, ApiKeyObs>({
 
         let personClearedOk = true;
         if (isCredentialName(p.providerName)) {
-          const clearedP = await pks.clear({ login: "Bo" }, p.providerName);
+          const clearedP = await Effect.runPromise(pks.clear({ login: "Bo" }, p.providerName));
           personClearedOk = !clearedP.set && clearedP.last4 === null && clearedP.updated === null;
         }
 
         let clearServer: string;
         try {
-          await dir.credentials.clear(actor, p.providerName);
+          await Effect.runPromise(dir.credentials.clear(actor, p.providerName));
           clearServer = "ok";
         } catch (e) {
           clearServer = e instanceof NotAllowed ? "not-admin" : e instanceof CredentialError ? "err:unknown" : "err:other";
@@ -718,7 +719,7 @@ defineOracle<DeepCase, DeepCase, { ok: true }>({
         ] as const) {
           seen.length = 0;
           const rawKey = hdrVal.replace(/^Bearer /, "");
-          await liveCheck(name, rawKey);
+          await Effect.runPromise(liveCheck(name, rawKey));
           check(
             seen.length === 1 &&
               seen[0]!.url === expectedUrl &&
@@ -731,7 +732,7 @@ defineOracle<DeepCase, DeepCase, { ok: true }>({
         fetchMode = "echoTwice";
         let errEcho = "";
         try {
-          await liveCheck("openai", "sk-k1");
+          await Effect.runPromise(liveCheck("openai", "sk-k1"));
         } catch (e) {
           errEcho = e instanceof CredentialError ? e.message : "";
         }
@@ -743,7 +744,7 @@ defineOracle<DeepCase, DeepCase, { ok: true }>({
         fetchMode = "badBody";
         let errBadBody = "";
         try {
-          await liveCheck("google", "sk-g1");
+          await Effect.runPromise(liveCheck("google", "sk-g1"));
         } catch (e) {
           errBadBody = e instanceof CredentialError ? e.message : "";
         }
@@ -755,13 +756,13 @@ defineOracle<DeepCase, DeepCase, { ok: true }>({
         // 2. checkKey exact error distinction (empty vs invalid shape) & nameOf error lists all providers
         let emptyErr = "";
         try {
-          checkKey("anthropic", "   \t\n ");
+          Effect.runSync(checkKey("anthropic", "   \t\n "));
         } catch (e) {
           emptyErr = e instanceof CredentialError ? e.message : "";
         }
         let shapeErr = "";
         try {
-          checkKey("anthropic", "has space");
+          Effect.runSync(checkKey("anthropic", "has space"));
         } catch (e) {
           shapeErr = e instanceof CredentialError ? e.message : "";
         }
@@ -781,7 +782,7 @@ defineOracle<DeepCase, DeepCase, { ok: true }>({
 
         let unknownNameErr = "";
         try {
-          await dir.credentials.set(admin, "bogus", "sk-1234");
+          await Effect.runPromise(dir.credentials.set(admin, "bogus", "sk-1234"));
         } catch (e) {
           unknownNameErr = e instanceof CredentialError ? e.message : "";
         }
@@ -796,14 +797,14 @@ defineOracle<DeepCase, DeepCase, { ok: true }>({
         check((await noSecCreds.locked()) === false, "locked() is false with null secret when both tables are empty");
 
         const defaultCreds = new Credentials(sql, dir.users, "sec-main");
-        const initList = await defaultCreds.list(admin);
+        const initList = await Effect.runPromise(defaultCreds.list(admin));
         check(
           initList.every((e) => e.fallback === false && e.updatedVia === null && e.set === false),
           "Credentials default fallback returns false and unset entries have updatedVia===null"
         );
 
         newsKeys.length = 0;
-        const setRes = await defaultCreds.set(admin, "openai", "sk-oai-9876");
+        const setRes = await Effect.runPromise(defaultCreds.set(admin, "openai", "sk-oai-9876"));
         check(
           setRes.name === "openai" &&
             setRes.set === true &&
@@ -824,7 +825,7 @@ defineOracle<DeepCase, DeepCase, { ok: true }>({
         check((await noSecCreds.locked()) === true, "locked() is true with null secret when credentials has a row");
         check((await defaultCreds.locked()) === false, "locked() is false when secret is present");
         const noSecOpened = await noSecCreds.opened("openai");
-        const noSecEntry = (await noSecCreds.list(admin)).find((e) => e.name === "openai")!;
+        const noSecEntry = (await Effect.runPromise(noSecCreds.list(admin))).find((e) => e.name === "openai")!;
         check(
           noSecOpened.key === null && noSecOpened.unreadable === true && noSecEntry.unreadable === true && noSecEntry.set === true,
           "Credentials with null secret marks stored row unreadable without throwing"
@@ -832,7 +833,7 @@ defineOracle<DeepCase, DeepCase, { ok: true }>({
 
         // clear() notifies pagesChanged(['apikey:openai']) and returns the exact cleared openai entry; clearing unset key emits no news
         newsKeys.length = 0;
-        const cleared = await defaultCreds.clear(admin, "openai");
+        const cleared = await Effect.runPromise(defaultCreds.clear(admin, "openai"));
         check(
           cleared !== undefined &&
             cleared.name === "openai" &&
@@ -844,13 +845,13 @@ defineOracle<DeepCase, DeepCase, { ok: true }>({
           "Credentials.clear returns cleared openai entry and fires pagesChanged(['apikey:openai'])"
         );
         newsKeys.length = 0;
-        const clearedAgain = await defaultCreds.clear(admin, "openai");
+        const clearedAgain = await Effect.runPromise(defaultCreds.clear(admin, "openai"));
         check(clearedAgain.name === "openai" && newsKeys.length === 0, "clearing already-empty key returns entry and fires no news");
 
         // 4. PersonKeys: KeyBox purpose='erga-credentials', locked() via person_keys alone, clear() exact provider entry,
         //    null-secret & wrong-secret unreadable in list(), opened() skips null secret, unknown provider name, and undecryptable rows!
         const pks = new PersonKeys(sql, "sec-main");
-        const pkSet = await pks.set({ login: "Bo" }, "openai", "sk-bo-5555");
+        const pkSet = await Effect.runPromise(pks.set({ login: "Bo" }, "openai", "sk-bo-5555"));
         check(pkSet.name === "openai" && pkSet.set === true && pkSet.last4 === "5555", "PersonKeys.set stores openai key");
 
         const [pkRow] = await sql.all<{ iv: string; data: string }>(
@@ -907,7 +908,7 @@ defineOracle<DeepCase, DeepCase, { ok: true }>({
         );
 
         // PersonKeys.clear("openai") returns the exact openai entry (kills e.name != n)!
-        const pkCleared = await pks.clear({ login: "Bo" }, "openai");
+        const pkCleared = await Effect.runPromise(pks.clear({ login: "Bo" }, "openai"));
         check(
           pkCleared.name === "openai" && pkCleared.set === false && pkCleared.last4 === null,
           "PersonKeys.clear returns exact cleared entry"

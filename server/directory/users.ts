@@ -22,6 +22,7 @@
 // requests don't each ask the database; a change made through this object
 // is seen at once.
 
+import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { ROLE_LABEL, USER_ROLES, type UserRole } from "../../contracts/tools/index.ts";
 import { changeLogEntry } from "../../shared/attribution.ts";
@@ -367,7 +368,7 @@ export class Users {
 
   /** Every user, bootstrap admins who haven't signed in yet included, by login. Admins only. */
   async list(by: Actor): Promise<User[]> {
-    await this.mustAdmin(by);
+    await Effect.runPromise(this.mustAdmin(by));
     const rows = (await this.sql.all<UserRow>("SELECT * FROM users ORDER BY login")).map((r) => this.fromRow(r));
     const listed = new Set(rows.map((u) => u.login));
     const pending = [...this.admins].filter((a) => !listed.has(a)).map((a) => this.bootstrapUser(a));
@@ -376,10 +377,10 @@ export class Users {
 
   /**
    * An account by its username, with explicit access unless `access: false` (or changes the role of one that's there).
-   * Admins only. A person who hasn't signed in yet is added by their provider account instead (Directory.addUser, people.ts).
+   * Admins only. A person who hasn't signed in yet is added by their provider account instead (People.addUser).
    */
   async add(by: Actor, login: string, opts: { role?: UserRole; name?: string; access?: boolean } = {}): Promise<User> {
-    await this.mustAdmin(by);
+    await Effect.runPromise(this.mustAdmin(by));
     login = login.trim().toLowerCase();
     if (!LOGIN.test(login)) throw new NotAllowed({ message: `"${login}" isn't a GitHub login.` });
     const role = opts.role ?? "user";
@@ -416,7 +417,7 @@ export class Users {
    * stay allowed and listed on the Access page.
    */
   async setRole(by: Actor, login: string, role: UserRole): Promise<User> {
-    await this.mustAdmin(by);
+    await Effect.runPromise(this.mustAdmin(by));
     login = login.toLowerCase();
     const user = await this.get(login, { fresh: true });
     if (!user) throw new NotFound({ message: `${login} isn't a user: add them first.` });
@@ -439,7 +440,7 @@ export class Users {
 
   /** Takes a user off the people's list: while only the listed people sign in, they can't any more. Their account and documents stay. Admins only. */
   async unlist(by: Actor, login: string): Promise<User> {
-    await this.mustAdmin(by);
+    await Effect.runPromise(this.mustAdmin(by));
     login = login.toLowerCase();
     const user = await this.get(login, { fresh: true });
     if (!user) throw new NotFound({ message: `${login} isn't a user.` });
@@ -471,11 +472,13 @@ export class Users {
     return changeLogEntry(at, by.login, by.via, [{ key: "user", from: null, to: null, user }], by.grant);
   }
 
-  /** Throws NotAllowed unless `by` is an admin with admin power (actsAsAdmin). */
-  async mustAdmin(by: Actor): Promise<void> {
-    if (await this.actsAsAdmin(by)) return;
-    if (await this.isAdmin(by)) throw new NotAllowed({ message: LOCKED });
-    throw new NotAllowed({ message: "Only an admin can do that." });
+  /** Fails with NotAllowed unless `by` is an admin with admin power (actsAsAdmin). */
+  mustAdmin(by: Actor): Effect.Effect<void, NotAllowed> {
+    return Effect.gen({ self: this }, function* () {
+      if (yield* Effect.promise(() => this.actsAsAdmin(by))) return;
+      if (yield* Effect.promise(() => this.isAdmin(by))) return yield* new NotAllowed({ message: LOCKED });
+      return yield* new NotAllowed({ message: "Only an admin can do that." });
+    });
   }
 
   private fromRow(r: UserRow): User {

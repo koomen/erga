@@ -4,6 +4,7 @@
 // document (its name, pages, files and versions) is editor.ts's; its text is edited over the room's socket, and by the
 // document tools (document/api/operations.ts), which agents/tools.ts offers for any document.
 
+import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { Base64 } from "effect/encoding";
@@ -30,6 +31,7 @@ import type { Platform } from "../platform.ts";
 import {
   actOf,
   byContract,
+  legacy,
   type Caller,
   described,
   findDocument,
@@ -135,7 +137,7 @@ export async function guideForToolCall(opts: {
         : (caller.here ?? caller.who.onlyDoc ?? null);
   if (!rawRef || isSharedDocument(rawRef)) return null;
   const { docRef, pagePath } = splitDocAndPage(rawRef, args.path);
-  const doc = await findDocument(caller, docRef, "open").catch(() => null);
+  const doc = await Effect.runPromise(findDocument(caller, docRef, "open")).catch(() => null);
   if (!doc) return null;
   const seen = seenFor(doc.id);
   const kind = await resolveDocumentGuide(caller.platform, doc, pagePath);
@@ -204,16 +206,16 @@ const DOCUMENTS_SHOWN = 20;
 export const DOCUMENT_OPERATIONS = byContract([
   {
     ...DOCUMENT_TOOL_SPECS.skill,
-    run: (args, caller) => {
+    run: legacy((args, caller) => {
       if (typeof args.topic == "string" && (SKILL_TOPICS as readonly string[]).includes(args.topic)) {
         return Promise.resolve(topicGuide(args.topic as SkillTopic));
       }
       return guideFor(caller);
-    },
+    }),
   },
   {
     ...DOCUMENT_TOOL_SPECS.whoami,
-    run: async (args, caller) => {
+    run: legacy(async (args, caller) => {
       const { who, token, dir } = caller;
       // A document token reaches one document: not its person's tokens, keys or pages.
       const wide = who.onlyDoc == null;
@@ -265,18 +267,18 @@ export const DOCUMENT_OPERATIONS = byContract([
             }
           : {}),
       };
-    },
+    }),
   },
   {
     ...DOCUMENT_TOOL_SPECS.list_documents,
-    run: async (args, caller) => {
+    run: legacy(async (args, caller) => {
       const { dir, who } = caller;
       const query = typeof args.query == "string" ? args.query : "";
       const limit = pageLimit(args.limit, DOCUMENTS_SHOWN);
       if (args.all === true) {
         if (!(await dir.users.actsAsAdmin(who)))
           throw new OperationError({ message: "Only an admin with admin power can list everyone's documents (all).", status: 403 });
-        const { documents, total } = await dir.lists.search(who, query, limit);
+        const { documents, total } = await Effect.runPromise(dir.lists.search(who, query, limit));
         return { documents, moreDocuments: total - documents.length };
       }
       const q = query.trim().toLowerCase();
@@ -305,7 +307,7 @@ export const DOCUMENT_OPERATIONS = byContract([
       ).filter((d) => !q || `${d.title} ${d.address} ${d.id}`.toLowerCase().includes(q));
       // Newest first (templates: the first made first), `limit` of them; `moreDocuments`: how many come after these.
       return { documents: listed.slice(0, limit), moreDocuments: Math.max(listed.length - limit, 0) };
-    },
+    }),
   },
   {
     ...DOCUMENT_TOOL_SPECS.create_document,
@@ -318,7 +320,7 @@ export const DOCUMENT_OPERATIONS = byContract([
         })
       ),
     }),
-    run: async (args, caller) => {
+    run: legacy(async (args, caller) => {
       const { who } = caller,
         platform = platformOf(caller);
       const scratch = args.scratch === true;
@@ -343,7 +345,7 @@ export const DOCUMENT_OPERATIONS = byContract([
           ? null
           : standard
             ? String(args.from)
-            : (await findDocument({ ...caller, here: undefined }, args.from, "open")).id;
+            : (await Effect.runPromise(findDocument({ ...caller, here: undefined }, args.from, "open"))).id;
         const start = await startingFiles(platform, from, who, template);
         if (!start) throw new OperationError({ message: "There's nothing there you can copy.", status: 404 });
         ({ files, index, starterTemplate } = start);
@@ -368,12 +370,12 @@ export const DOCUMENT_OPERATIONS = byContract([
           ? {}
           : { expires: `${iso(doc.expires)}, ${scratch ? "unless someone saves it (save_document)" : "unless someone edits it"}` }),
       };
-    },
+    }),
   },
   {
     ...DOCUMENT_TOOL_SPECS.save_document,
-    run: async (args, caller) => {
-      const doc = await findDocument(caller, args.document, "edit");
+    run: legacy(async (args, caller) => {
+      const doc = await Effect.runPromise(findDocument(caller, args.document, "edit"));
       if (!(await caller.dir.may(caller.who, "delete", doc)))
         throw new OperationError({ message: "Only its owner can save a scratch document.", status: 403 });
       if (!doc.scratch) throw new OperationError({ message: "That document is saved already: it isn't a scratch document.", status: 409 });
@@ -393,13 +395,13 @@ export const DOCUMENT_OPERATIONS = byContract([
       const saved = (await platform.directory.get(doc.id)) ?? doc;
       await forgetAddress(r.name?.address ?? addressOf(saved), platform, { origin: caller.origin, who: caller.who });
       return { saved: described(saved, caller) };
-    },
+    }),
   },
   {
     ...DOCUMENT_TOOL_SPECS.delete_document,
     asks: (args) => `Delete ${named(args.document)} for good`,
-    run: async (args, caller) => {
-      const doc = await findDocument({ ...caller, here: undefined }, args.document, "delete");
+    run: legacy(async (args, caller) => {
+      const doc = await Effect.runPromise(findDocument({ ...caller, here: undefined }, args.document, "delete"));
       if (doc.id == caller.here)
         throw new OperationError({
           message: "That's the document open on the user's page: they delete it on the documents list (/documents).",
@@ -410,15 +412,15 @@ export const DOCUMENT_OPERATIONS = byContract([
       if (!(await platform.docs.delete(doc))) await platform.directory.remove(doc.id);
       await forgetDecisions(doc.id, platform, { origin: caller.origin, address: addressOf(doc), who: caller.who });
       return { deleted: described(doc, caller) };
-    },
+    }),
   },
   {
     ...DOCUMENT_TOOL_SPECS.archive_document,
-    run: async (args, caller) => ({ archived: await archive(args, caller, true) }),
+    run: legacy(async (args, caller) => ({ archived: await archive(args, caller, true) })),
   },
   {
     ...DOCUMENT_TOOL_SPECS.unarchive_document,
-    run: async (args, caller) => ({ unarchived: await archive(args, caller, false) }),
+    run: legacy(async (args, caller) => ({ unarchived: await archive(args, caller, false) })),
   },
   {
     ...DOCUMENT_TOOL_SPECS.template_document,
@@ -428,14 +430,15 @@ export const DOCUMENT_OPERATIONS = byContract([
         : args.standard === false
           ? `Take ${named(args.document)} off the standard templates`
           : null,
-    run: async (args, caller) => {
+    run: legacy(async (args, caller) => {
       const { dir, who } = caller;
       const admin = await dir.users.actsAsAdmin(who);
       // An admin takes any standard template off by its id, also one they may not open (and marks nothing of their own
       // in that call). Else: anyone who may open it, as Clone: a template of their own gives its maker nothing they had not.
       const byId = args.standard === false && args.make_template == null && admin && ID.test(String(args.document));
       const theirs = byId ? await dir.get(String(args.document)) : null;
-      const doc = theirs && (await dir.lists.isStandard(theirs.id)) ? theirs : await findDocument(caller, args.document, "open");
+      const doc =
+        theirs && (await dir.lists.isStandard(theirs.id)) ? theirs : await Effect.runPromise(findDocument(caller, args.document, "open"));
       const standard = await dir.lists.isStandard(doc.id);
       // A standard template gives everyone on the server the document's content: only an admin who may share the
       // document adds it. It stays until an admin or its owner takes it off.
@@ -457,17 +460,17 @@ export const DOCUMENT_OPERATIONS = byContract([
         may_standard: now ? takesOff : adds,
         document: described(doc, caller),
       };
-    },
+    }),
   },
   {
     ...DOCUMENT_TOOL_SPECS.request_access,
-    run: async (args, caller) => {
-      const doc = await namedDocument(caller, args.document);
+    run: legacy(async (args, caller) => {
+      const doc = await Effect.runPromise(namedDocument(caller, args.document));
       if (await caller.dir.may(caller.who, "open", doc))
         throw new OperationError({ message: "You already have access to that document.", status: 409 });
-      await caller.dir.requests.ask(doc.id, caller.who.login);
+      await Effect.runPromise(caller.dir.requests.ask(doc.id, caller.who.login));
       return { asked: doc.owner, note: `${doc.owner} sees the request on their documents list.` };
-    },
+    }),
   },
   {
     ...DOCUMENT_TOOL_SPECS.share_document,
@@ -489,13 +492,13 @@ export const DOCUMENT_OPERATIONS = byContract([
           : args.add_user === true
             ? `Let ${args.login} sign in to this server, and share ${named(args.document)} with them`
             : null,
-    run: async (args, caller) => {
+    run: legacy(async (args, caller) => {
       const { dir } = caller;
       const login = shareLogin(args.login);
       // Roles are theirs who may share it (mayShare); whether its editors may, the owner's (the directory refuses
       // anyone else: setEditorsShare); the Document LLM API, anyone's who may edit it.
       const editors = args.editors_share as boolean | undefined;
-      const found = await findWithRole(caller, args.document, login ? null : "edit");
+      const found = await Effect.runPromise(findWithRole(caller, args.document, login ? null : "edit"));
       const { shares } = found;
       // (Someone with no role in it is not told whether its editors may.)
       if (login && !shares) throw new OperationError({ message: noShare(found.role ? found.doc : null), status: 403 });
@@ -568,19 +571,19 @@ export const DOCUMENT_OPERATIONS = byContract([
         await dir.pageLlm.set(doc.id, { on, model: String(model), who: (args.llm_api_who as PageLlmWho | undefined) ?? had.who });
       }
       return { document: described(doc, caller), ...(shares ? await accessOf(caller, doc) : await viewersOf(caller, doc)) };
-    },
+    }),
   },
   {
     ...DOCUMENT_TOOL_SPECS.write,
-    run: async (args, caller) => {
-      const doc = await findDocument(caller, args.document, "edit");
+    run: legacy(async (args, caller) => {
+      const doc = await Effect.runPromise(findDocument(caller, args.document, "edit"));
       const one = args.path != null;
       if (one == (args.files != null))
         throw new OperationError({ message: "Give one file (path, with content or content_base64), or files.", status: 400 });
       // One file: in the document's host, as the person's agent (only the differences of a text file, one undo step).
       if (one) {
         const { path, content, content_base64 } = args;
-        return runInDocument(caller, doc, "write", { path, content, content_base64 });
+        return Effect.runPromise(runInDocument(caller, doc, "write", { path, content, content_base64 }));
       }
       // Many: as an upload, each file an edit (open editors show it at once, and anyone's undo history stays).
       const platform = platformOf(caller);
@@ -601,7 +604,7 @@ export const DOCUMENT_OPERATIONS = byContract([
             }
           : {}),
       };
-    },
+    }),
   },
   {
     ...DOCUMENT_TOOL_SPECS.revoke,
@@ -611,26 +614,26 @@ export const DOCUMENT_OPERATIONS = byContract([
       return args;
     },
     asks: (args) => (args.api_key != null ? `Remove your ${said(args.api_key)} API key` : `Revoke the token ${said(args.token)}`),
-    run: async (args, caller) => {
+    run: legacy(async (args, caller) => {
       const { dir, who } = caller;
       if ((args.token == null) == (args.api_key == null))
         throw new OperationError({ message: "Give a token's id (token) or a provider (api_key): one of them.", status: 400 });
       if (args.api_key != null) {
-        const k = await dir.personKeys.clear(who, String(args.api_key));
+        const k = await Effect.runPromise(dir.personKeys.clear(who, String(args.api_key)));
         return { removed: k.name, label: k.label };
       }
       const token = String(args.token);
       if (!(await platformOf(caller).grants.revoke(who.login, token, who.via, undefined, who.grant)))
         throw new OperationError({ message: `You have no token "${token}".`, status: 404 });
       return { revoked: token };
-    },
+    }),
   },
 ]);
 
 /** Puts the document on the caller's archive list, or takes it off; the result: the document, as an answer names one. */
 async function archive(args: Record<string, unknown>, caller: Caller, archived: boolean) {
-  const doc = await findDocument(caller, args.document, "open");
-  await caller.dir.lists.archive(doc.id, caller.who.login, archived);
+  const doc = await Effect.runPromise(findDocument(caller, args.document, "open"));
+  await Effect.runPromise(caller.dir.lists.archive(doc.id, caller.who.login, archived));
   return described(doc, caller);
 }
 

@@ -3,6 +3,7 @@
 // Pure helper module (no defineOracle), imported only by `dev/oracles/security/sign-in-decides.ts`,
 // `sign-in-mount-checks.ts` and `isolate-caches-checks.ts`.
 
+import * as Effect from "effect/Effect";
 import { type Proven } from "../../../gate/caller.ts";
 import { ACCESS_SIGN_OUT, ASK, RESOURCE } from "../../../gate/core.ts";
 import { HOME_OWNER } from "../../../document/model/names.ts";
@@ -170,7 +171,7 @@ export async function checkUsersDirectoryAdmitCore(failures: string[]): Promise<
       "core users boundaries failed"
     );
 
-    // 2. Directory: maySignIn (the one rule: group, people, anyone; cache/version/forgetAccess/fresh), addUser (login lookup, email, keeps, bootstrap, errors), setSignIn (OAuth vs SSO), whyNoShare, joining, access/decide/homeRole/share.
+    // 2. Directory: maySignIn (the one rule: group, people, anyone; cache/version/forgetAccess/fresh), People.addUser (login lookup, email, keeps, bootstrap, errors), setSignIn (OAuth vs SSO), whyNoShare, joining, access/decide/homeRole/share.
     await dir.users.unlist(root, "bob");
     await dir.setSignIn(root, "group");
     const bobUser = (await dir.users.get("bob", { fresh: true }))!;
@@ -187,16 +188,16 @@ export async function checkUsersDirectoryAdmitCore(failures: string[]): Promise<
     const mayAfterGroupGone = await dir.maySignIn(bobUser);
     // Only the one rule that is set: on the list and outside the group under `group`, in the group and off the list
     // under `people`, and with the group taken away.
-    await dir.rules.set(root, { kind: "workspace", value: "other.example.com" });
+    await Effect.runPromise(dir.rules.set(root, { kind: "workspace", value: "other.example.com" }));
     const mayListedOutsideGroup = await dir.maySignIn({ ...bobUser, access: true }, { fresh: true });
-    await dir.rules.set(root, { kind: "workspace", value: "example.com" });
+    await Effect.runPromise(dir.rules.set(root, { kind: "workspace", value: "example.com" }));
     const mayInGroup = await dir.maySignIn(bobUser);
     await dir.setSignIn(root, "people");
     const mayGroupMemberUnderPeople = await dir.maySignIn(bobUser);
     const mayListedUnderPeople = await dir.maySignIn({ ...bobUser, access: true }, { fresh: true });
     await dir.setSignIn(root, "group");
     const mayInGroupAgain = await dir.maySignIn(bobUser);
-    await dir.rules.clear(root);
+    await Effect.runPromise(dir.rules.clear(root));
     const mayGroupCleared = await dir.maySignIn(bobUser);
     const mayListedGroupCleared = await dir.maySignIn({ ...bobUser, access: true }, { fresh: true });
     const mayAdminGroupCleared = await dir.maySignIn({ ...bobUser, role: "admin" }, { fresh: true });
@@ -208,10 +209,15 @@ export async function checkUsersDirectoryAdmitCore(failures: string[]): Promise<
     const unlistUnknown = await throwsOf(() => dir.users.unlist(root, "ghost-user"), NotFound);
     const unlistNonAdmin = await throwsOf(() => dir.users.unlist({ login: "bob", admin: true }, "carol"), NotAllowed);
 
-    const addBoot = await dir.addUser(root, { provider: "github", handle: "root" }, "admin");
-    const addMissGh = await throwsOf(() => dir.addUser(root, { provider: "github", handle: "nobody-gh" }, "user"), NotAllowed);
-    const addWaitGh = await dir.addUser(root, { provider: "github", handle: "octocat" }, "user");
-    const addExistingEmail = await dir.addUser(root, { provider: "google", handle: "ada@example.com" }, "admin");
+    const addBoot = await dir.people.addUser(root, { provider: "github", handle: "root" }, "admin");
+    // Only an admin: nobody else hears even that root is one already.
+    const addByNonAdmin = await throwsOf(
+      () => dir.people.addUser({ login: "bob", admin: true }, { provider: "github", handle: "root" }, "admin"),
+      NotAllowed
+    );
+    const addMissGh = await throwsOf(() => dir.people.addUser(root, { provider: "github", handle: "nobody-gh" }, "user"), NotAllowed);
+    const addWaitGh = await dir.people.addUser(root, { provider: "github", handle: "octocat" }, "user");
+    const addExistingEmail = await dir.people.addUser(root, { provider: "google", handle: "ada@example.com" }, "admin");
     await dir.identities.link("ada", {
       provider: "google",
       subject: "g-ada",
@@ -220,14 +226,17 @@ export async function checkUsersDirectoryAdmitCore(failures: string[]): Promise<
       emails: [{ email: "ada@example.com", verified: true }],
       groups: [],
     });
-    const addKnownEmail = await dir.addUser(root, { provider: "google", handle: "ada@example.com" }, "admin");
+    const addKnownEmail = await dir.people.addUser(root, { provider: "google", handle: "ada@example.com" }, "admin");
     await h.sql.run(
       "INSERT INTO people (provider, handle, role, created, login) VALUES ('google', 'bob-keep@example.com', 'user', 1, 'bob')"
     );
-    const addKeeps = await dir.addUser(root, { provider: "google", handle: "bob-keep@example.com" }, "user");
-    const addWaitEmail = await dir.addUser(root, { provider: "google", handle: "newbie@example.com" }, "user");
+    const addKeeps = await dir.people.addUser(root, { provider: "google", handle: "bob-keep@example.com" }, "user");
+    const addWaitEmail = await dir.people.addUser(root, { provider: "google", handle: "newbie@example.com" }, "user");
     const noLookupDir = new Directory(h.sql, { admins: ["root"], providers: ["github"] });
-    const addNoLookup = await throwsOf(() => noLookupDir.addUser(root, { provider: "github", handle: "octocat" }, "user"), NotAllowed);
+    const addNoLookup = await throwsOf(
+      () => noLookupDir.people.addUser(root, { provider: "github", handle: "octocat" }, "user"),
+      NotAllowed
+    );
     const ssoDir = new Directory(h.sql, { admins: ["root"], providers: ["sso"] });
     const ssoNoRule = await throwsOf(() => ssoDir.setSignIn(root, "anyone"), NotAllowed);
     const ssoAlwaysMay = await ssoDir.maySignIn({ ...bobUser, access: false });
@@ -260,15 +269,15 @@ export async function checkUsersDirectoryAdmitCore(failures: string[]): Promise<
       groups,
     });
     const joinMemberUnderPeople = await dir.mayJoin(vouched("member@example.com", ["workspace:example.com"]));
-    await dir.addUser(root, { provider: "google", handle: "boss@other.com" }, "admin");
-    await dir.rules.set(root, { kind: "workspace", value: "example.com" });
+    await dir.people.addUser(root, { provider: "google", handle: "boss@other.com" }, "admin");
+    await Effect.runPromise(dir.rules.set(root, { kind: "workspace", value: "example.com" }));
     await dir.setSignIn(root, "group");
     const joinInvitedOutsideGroup = await dir.joining(vouched("newbie@example.com", [], "sub-new"));
     const joinInvitedOtherGroup = await dir.mayJoin(vouched("newbie@example.com", ["workspace:other.com"], "sub-new"));
     const joinInvitedInGroup = await dir.mayJoin(vouched("newbie@example.com", ["workspace:example.com"], "sub-new"));
     const joinMember = await dir.mayJoin(vouched("member@example.com", ["workspace:example.com"]));
     const joinInvitedAdmin = await dir.mayJoin(vouched("boss@other.com", []));
-    await dir.rules.clear(root);
+    await Effect.runPromise(dir.rules.clear(root));
     const joinMemberNoGroup = await dir.mayJoin(vouched("member@example.com", ["workspace:example.com"]));
     const joinInvitedNoGroup = await dir.mayJoin(vouched("newbie@example.com", [], "sub-new"));
     const joinAdminNoGroup = await dir.mayJoin(vouched("boss@other.com", []));
@@ -325,6 +334,7 @@ export async function checkUsersDirectoryAdmitCore(failures: string[]): Promise<
         unlistUnknown &&
         unlistNonAdmin &&
         Boolean(addBoot.note?.includes("already an admin")) &&
+        addByNonAdmin &&
         addMissGh &&
         addWaitGh.person?.handle === "octocat" &&
         addExistingEmail.person?.handle === "ada@example.com" &&

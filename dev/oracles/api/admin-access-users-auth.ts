@@ -1,7 +1,7 @@
 // Admin Access, Users, and Sign-in page laws for dev/oracles/api/admin-pages-laws.ts.
 // Pure helpers — never calls defineOracle().
 
-import { Schema } from "effect";
+import { Effect, Schema } from "effect";
 import { accessPage, accessRows } from "../../../server/admin/access.ts";
 import { authPage, authRows, authSettingsRows, usernamesRow } from "../../../server/admin/auth.ts";
 import { adminsRows, adminsSection, peopleList, peopleRows } from "../../../server/admin/users.ts";
@@ -95,9 +95,11 @@ export async function checkAccessAndUsers(p: AccessUsersProbe): Promise<CheckRes
 
       const admin = { login: "ada", admin: true };
       // The one group: a second group takes the first one's place.
-      await s.dir.rules.set(admin, { kind: "github_org", value: "acme-org" });
-      await s.dir.rules.set(admin, { kind: "workspace", value: "acme.example.com" });
-      const invited = await s.dir.people.add(admin, { provider: "google", handle: "dan@example.com", subject: null }, "user");
+      await Effect.runPromise(s.dir.rules.set(admin, { kind: "github_org", value: "acme-org" }));
+      await Effect.runPromise(s.dir.rules.set(admin, { kind: "workspace", value: "acme.example.com" }));
+      const invited = await Effect.runPromise(
+        s.dir.people.add(admin, { provider: "google", handle: "dan@example.com", subject: null }, "user")
+      );
       // Second invited person with null added_by to exercise fallback "an admin": an admin, so in the admins' list.
       await s.sql.run(
         "INSERT INTO people (provider, handle, subject, role, created, added_by, added_via) VALUES ('github', 'eve-dev', '999', 'admin', 1700000000000, NULL, NULL)"
@@ -305,7 +307,7 @@ export async function checkAccessAndUsers(p: AccessUsersProbe): Promise<CheckRes
       // Another viewer session (not ada) viewing ada as the sole admin -> "The last admin"
       const otherSession: Session = { login: "tester", name: "Tester", admin: true };
       const origMust = soloDir.users.mustAdmin.bind(soloDir.users);
-      (soloDir.users as { mustAdmin: typeof origMust }).mustAdmin = async () => {};
+      (soloDir.users as { mustAdmin: typeof origMust }).mustAdmin = () => Effect.void;
       const htmlOther = await adminsSection(soloPlatform, otherSession);
       if (!htmlOther.includes(`data-sort="ada" title="The last admin: make someone else an admin first"`))
         return fail("expected 'The last admin' message when another viewer sees sole admin");
@@ -396,8 +398,10 @@ export async function checkAccessAndUsers(p: AccessUsersProbe): Promise<CheckRes
     await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
     await s.sql.run("UPDATE users SET access = NULL, role = 'user' WHERE login = 'bob'");
     await s.sql.run("UPDATE users SET access = 'user', role = 'user' WHERE login = 'carol'");
-    const invited = await s.dir.people.add(admin, { provider: "github", handle: "frank-dev", subject: "4242" }, "user");
-    const invitedAdmin = await s.dir.people.add(admin, { provider: "github", handle: "grace-dev", subject: "4343" }, "admin");
+    const invited = await Effect.runPromise(s.dir.people.add(admin, { provider: "github", handle: "frank-dev", subject: "4242" }, "user"));
+    const invitedAdmin = await Effect.runPromise(
+      s.dir.people.add(admin, { provider: "github", handle: "grace-dev", subject: "4343" }, "admin")
+    );
 
     const session: Session = { login: "ada", name: "Ada", admin: true };
     // As a server starts: only the listed people, no group, so the group's field is empty and the state row names none.
@@ -421,7 +425,7 @@ export async function checkAccessAndUsers(p: AccessUsersProbe): Promise<CheckRes
     if (errStart) return errStart;
 
     // Prime rules cache via rules.list, then set the group directly in SQL so rules.forget() is strictly required!
-    await s.dir.rules.list(admin);
+    await Effect.runPromise(s.dir.rules.list(admin));
     await s.sql.run("INSERT INTO access_rules (kind, value, created, added_by) VALUES ('github_org', 'fresh-org', 1700000000000, 'ada')");
     // Prime config cache, then flip sign_in & public_sharing directly in SQL so { fresh: true } is strictly required!
     await s.dir.config.entry("sign_in");
@@ -471,7 +475,7 @@ export async function checkAccessAndUsers(p: AccessUsersProbe): Promise<CheckRes
     if (errOrg) return errOrg;
 
     // The group taken away while it decides: the state names the rule, and no group.
-    await s.dir.rules.clear(admin);
+    await Effect.runPromise(s.dir.rules.clear(admin));
     const cleared = (await accessRows(s.platform, session, [SIGN_IN_KEY], ROOT))[SIGN_IN_KEY];
     if (cleared?.html != `<li hidden data-live="signin:rule" data-sort="0" data-rule="group" data-kind="" data-value=""></li>`)
       return fail(`accessRows did not show the group taken away: ${JSON.stringify(cleared)}`);
@@ -871,16 +875,16 @@ export async function checkAuthPage(p: AuthPageProbe): Promise<CheckResult> {
     await s.sql.run(
       "INSERT INTO identities (login, provider, subject, handle, groups, created, last_used) VALUES ('ada', 'google', 'g-ada', 'ada@example.com', '[]', 1700000000000, 1700000000000)"
     );
-    await s.dir.rules.list({ login: "ada", admin: true });
+    await Effect.runPromise(s.dir.rules.list({ login: "ada", admin: true }));
     await s.dir.setSignIn({ login: "ada", admin: true }, "group");
     await authOps(s.platform, ROOT).setProvider({ login: "ada", admin: true }, "google", true);
     await authOps(s.platform, ROOT).setProvider({ login: "ada", admin: true }, "github", false);
     // (With no group yet, email can't apply.)
-    await s.dir.rules.list({ login: "ada", admin: true });
+    await Effect.runPromise(s.dir.rules.list({ login: "ada", admin: true }));
     const noGroup = (await authSettingsRows(s.platform, adminSession, ["setting:usernames"], ROOT))["setting:usernames"];
     if (!noGroup?.html.includes(`<label class="choice off"><input type="radio" name="value" value="email" disabled>`))
       return fail("authSettingsRows offered email with no group set");
-    await s.dir.rules.list({ login: "ada", admin: true });
+    await Effect.runPromise(s.dir.rules.list({ login: "ada", admin: true }));
     await s.sql.run(
       "INSERT INTO access_rules (kind, value, created, added_by) VALUES ('workspace', 'acme.example.com', 1700000000000, 'ada')"
     );

@@ -150,7 +150,7 @@ const agentGroup = HttpApiBuilder.group(AgentApi, "panel", (h) =>
         const a = yield* AgentCall;
         // A key that its provider refuses isn't kept: the answer has the provider's own reason.
         const key = yield* Effect.tryPromise({
-          try: () => a.platform.directory.personKeys.set({ login: a.me.login }, payload.name ?? "", payload.value ?? ""),
+          try: () => Effect.runPromise(a.platform.directory.personKeys.set({ login: a.me.login }, payload.name ?? "", payload.value ?? "")),
           catch: (e) => ({ ok: false as const, error: e instanceof Error ? e.message : String(e) }),
         });
         return { ok: true as const, key };

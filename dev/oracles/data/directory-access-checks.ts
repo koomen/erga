@@ -1,7 +1,9 @@
 // Deep boundary checks for directory-laws.ts:
 //   - server/directory/access.ts (ruleValue, AccessRules TTL, the one group set, replaced and taken away, addedVia, pagesChanged, changelog, suggestions)
-//   - server/directory/directory.ts (constructor wiring, health, removedDomains, find, load, route, openAs, add, edited, rename, write, free, setPages, role, may, decide, maySignIn TTL, addUser, whyNoShare, mayJoin, share, requests, permissionsChanged retry, news/docChanged/adminChanged/publish)
+//   - server/directory/people.ts (addUser)
+//   - server/directory/directory.ts (constructor wiring, health, removedDomains, find, load, route, openAs, add, edited, rename, write, free, setPages, role, may, decide, maySignIn TTL, whyNoShare, mayJoin, share, requests, permissionsChanged retry, news/docChanged/adminChanged/publish)
 
+import * as Effect from "effect/Effect";
 import { HOME_OWNER, HOME_SLUG, NameError, UNTITLED } from "../../../document/model/names.ts";
 import { SLUG_MAX } from "../../../document/model/pages.ts";
 import { AccessRules, groupOf, ruleValue, SIGN_IN_KEY } from "../../../server/directory/access.ts";
@@ -46,8 +48,8 @@ async function expectError<E extends Error>(
 }
 
 async function checkAccessRulesBoundaries(failures: string[]): Promise<void> {
-  await expectError(failures, () => ruleValue("workspace", null), NotAllowed, "ruleValue null");
-  await expectError(failures, () => ruleValue("github_org", undefined), NotAllowed, "ruleValue undefined");
+  await expectError(failures, () => Effect.runSync(ruleValue("workspace", null)), NotAllowed, "ruleValue null");
+  await expectError(failures, () => Effect.runSync(ruleValue("github_org", undefined)), NotAllowed, "ruleValue undefined");
 
   let fakeNow = 1_800_000_000_000;
   Date.now = () => fakeNow;
@@ -62,7 +64,7 @@ async function checkAccessRulesBoundaries(failures: string[]): Promise<void> {
 
     await expectError(
       failures,
-      () => rules.set(ADMIN, { kind: null, value: "example.com" }),
+      () => Effect.runPromise(rules.set(ADMIN, { kind: null, value: "example.com" })),
       NotAllowed,
       "rules.set null kind",
       (m) => m.includes("isn't a kind of group") && m.includes("workspace, github_org")
@@ -77,9 +79,8 @@ async function checkAccessRulesBoundaries(failures: string[]): Promise<void> {
 
     // The first group, with via/grant -> addedVia, the page's one key for who can sign in, one changelog entry
     pages.length = 0;
-    const rWithVia = await rules.set(
-      { login: "admin", admin: true, via: "their agent", grant: "g-r1" },
-      { kind: "workspace", value: "a.example.com" }
+    const rWithVia = await Effect.runPromise(
+      rules.set({ login: "admin", admin: true, via: "their agent", grant: "g-r1" }, { kind: "workspace", value: "a.example.com" })
     );
     assert(
       failures,
@@ -99,7 +100,7 @@ async function checkAccessRulesBoundaries(failures: string[]): Promise<void> {
 
     // The same group again (as its value is normalized) changes nothing: the rule that is there, no page hears, no entry
     pages.length = 0;
-    const same = await rules.set(ADMIN, { kind: "workspace", value: " @A.Example.COM " });
+    const same = await Effect.runPromise(rules.set(ADMIN, { kind: "workspace", value: " @A.Example.COM " }));
     assert(
       failures,
       same.id === rWithVia.id && same.addedVia === "their agent" && pages.length === 0 && (await logged()).length === 1,
@@ -109,7 +110,7 @@ async function checkAccessRulesBoundaries(failures: string[]): Promise<void> {
     // Another group takes its place: one group stays, the changelog says the old one removed and then the new one
     // added, and the page hears the one key
     pages.length = 0;
-    const rNoVia = await rules.set(ADMIN, { kind: "github_org", value: "acme" });
+    const rNoVia = await Effect.runPromise(rules.set(ADMIN, { kind: "github_org", value: "acme" }));
     assert(failures, !("addedVia" in rNoVia), "rules.set without via omits addedVia");
     const stored = await sql.all<{ kind: string; value: string }>("SELECT kind, value FROM access_rules");
     const replacedLog = (await logged()).slice(1);
@@ -152,7 +153,7 @@ async function checkAccessRulesBoundaries(failures: string[]): Promise<void> {
     await rules.all(); // warm cache
     await sql.run("UPDATE access_rules SET value = 'peer-org'");
     const beforePeer = (await logged()).length;
-    const peerSame = await rules.set(ADMIN, { kind: "github_org", value: "peer-org" });
+    const peerSame = await Effect.runPromise(rules.set(ADMIN, { kind: "github_org", value: "peer-org" }));
     assert(
       failures,
       peerSame.value === "peer-org" && (await logged()).length === beforePeer,
@@ -160,7 +161,7 @@ async function checkAccessRulesBoundaries(failures: string[]): Promise<void> {
     );
     await rules.all(); // warm cache
     await sql.run("UPDATE access_rules SET value = 'peer-org-2'");
-    await rules.set(ADMIN, { kind: "github_org", value: "late-org" });
+    await Effect.runPromise(rules.set(ADMIN, { kind: "github_org", value: "late-org" }));
     const freshLog = (await logged()).slice(beforePeer);
     assert(
       failures,
@@ -168,11 +169,11 @@ async function checkAccessRulesBoundaries(failures: string[]): Promise<void> {
       "rules.set reads the group afresh before it replaces it"
     );
     // clear() reads afresh too: with no group remembered, the group another isolate set meanwhile is taken away (and logged)
-    await rules.clear(ADMIN);
+    await Effect.runPromise(rules.clear(ADMIN));
     await rules.all(); // warm cache: no group
     await sql.run("INSERT INTO access_rules (kind, value, created, added_by) VALUES ('github_org', 'peer-org-3', 1, 'admin')");
     const peerClearBefore = (await logged()).length;
-    await rules.clear(ADMIN);
+    await Effect.runPromise(rules.clear(ADMIN));
     const [{ n: left }] = await sql.all<{ n: number }>("SELECT COUNT(*) AS n FROM access_rules");
     const peerClearLog = (await logged()).slice(peerClearBefore);
     assert(
@@ -183,13 +184,13 @@ async function checkAccessRulesBoundaries(failures: string[]): Promise<void> {
         peerClearLog[0]!.access.value === "peer-org-3",
       "rules.clear reads the group afresh before it takes it away"
     );
-    await rules.set(ADMIN, { kind: "github_org", value: "late-org" });
+    await Effect.runPromise(rules.set(ADMIN, { kind: "github_org", value: "late-org" }));
 
     // clear() takes the group away: nobody matches, the changelog says it removed, the page hears the one key; with
     // no group, it changes nothing
     pages.length = 0;
     const beforeClear = (await logged()).length;
-    await rules.clear(ADMIN);
+    await Effect.runPromise(rules.clear(ADMIN));
     const clearLog = (await logged()).slice(beforeClear);
     assert(
       failures,
@@ -206,12 +207,17 @@ async function checkAccessRulesBoundaries(failures: string[]): Promise<void> {
       "rules.clear removes the group, logs it & pagesChanged"
     );
     pages.length = 0;
-    await rules.clear(ADMIN);
+    await Effect.runPromise(rules.clear(ADMIN));
     assert(failures, pages.length === 0 && (await logged()).length === beforeClear + 1, "rules.clear with no group changes nothing");
-    await expectError(failures, () => rules.clear({ login: "nobody", admin: true }), NotAllowed, "rules.clear by a non-admin");
     await expectError(
       failures,
-      () => rules.set({ login: "nobody", admin: true }, { kind: "github_org", value: "acme" }),
+      () => Effect.runPromise(rules.clear({ login: "nobody", admin: true })),
+      NotAllowed,
+      "rules.clear by a non-admin"
+    );
+    await expectError(
+      failures,
+      () => Effect.runPromise(rules.set({ login: "nobody", admin: true }, { kind: "github_org", value: "acme" })),
       NotAllowed,
       "rules.set by a non-admin"
     );
@@ -224,7 +230,7 @@ async function checkAccessRulesBoundaries(failures: string[]): Promise<void> {
     await sql.run(
       "INSERT INTO identities (provider, subject, login, handle, groups, created) VALUES ('google', 'g2', 'u2', 'u2', '[\"workspace:a.com\",\"github_org:a\"]', 1)"
     );
-    const sug = await rules.suggestions(ADMIN);
+    const sug = await Effect.runPromise(rules.suggestions(ADMIN));
     assert(failures, sug.workspaces.join(",") === "a.com,z.com" && sug.orgs.join(",") === "a,b", "rules.suggestions deduplicates & sorts");
   } finally {
     Date.now = REAL_DATE_NOW;
@@ -255,7 +261,7 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
       admins: ["admin"],
       providers: ["github", "google"],
       credentialSecret: "s".repeat(32),
-      keyCheck: async () => {},
+      keyCheck: () => Effect.void,
       lookup: async (_p, h) => (h === "ghost" ? null : { subject: `gh-${h}`, handle: h.toUpperCase() }),
       changed: async (k) => {
         changedKeys.push(k);
@@ -274,8 +280,8 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
     });
 
     // credentialSecret wired into both credentials and personKeys
-    await dir.credentials.set(ADMIN, "anthropic", "sk-ant-123456");
-    await dir.personKeys.set(ADMIN, "anthropic", "sk-ant-654321");
+    await Effect.runPromise(dir.credentials.set(ADMIN, "anthropic", "sk-ant-123456"));
+    await Effect.runPromise(dir.personKeys.set(ADMIN, "anthropic", "sk-ant-654321"));
     assert(failures, (await dir.credentials.value("anthropic")) === "sk-ant-123456", "Directory wires credentialSecret to credentials");
     assert(
       failures,
@@ -643,7 +649,7 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
     );
 
     // 7. maySignIn exact 10s TTL (< vs <=) & fresh:true & factsOfVouched
-    await dir.rules.set(ADMIN, { kind: "workspace", value: "example.com" });
+    await Effect.runPromise(dir.rules.set(ADMIN, { kind: "workspace", value: "example.com" }));
     await dir.setSignIn(ADMIN, "group");
     await dir.identities.createAccount("grpuser", {
       provider: "google",
@@ -761,21 +767,21 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
     const noLookupDir = new Directory(memory(), { admins: ["admin"], providers: ["github"] });
     await expectError(
       failures,
-      () => noLookupDir.addUser(ADMIN, { provider: "github", handle: "someone" }, "user"),
+      () => noLookupDir.people.addUser(ADMIN, { provider: "github", handle: "someone" }, "user"),
       NotAllowed,
       "addUser without lookup",
       (m) => m.includes("can't ask")
     );
     await expectError(
       failures,
-      () => dir.addUser(ADMIN, { provider: "github", handle: "ghost" }, "user"),
+      () => dir.people.addUser(ADMIN, { provider: "github", handle: "ghost" }, "user"),
       NotAllowed,
       "addUser lookup null",
       (m) => m.includes("has no account")
     );
     // Promote grpuser via Google email match (emails table!), then add again as admin -> "already an admin" note!
-    const byEmail = await dir.addUser(ADMIN, { provider: "google", handle: "grp@example.com" }, "admin");
-    const alreadyAdm = await dir.addUser(ADMIN, { provider: "google", handle: "grp@example.com" }, "admin");
+    const byEmail = await dir.people.addUser(ADMIN, { provider: "google", handle: "grp@example.com" }, "admin");
+    const alreadyAdm = await dir.people.addUser(ADMIN, { provider: "google", handle: "grp@example.com" }, "admin");
     assert(
       failures,
       byEmail.user?.role === "admin" && !byEmail.note && alreadyAdm.note === "grpuser is already an admin.",
@@ -784,7 +790,7 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
     // An admin is not made a user by Add user: refused, with where they leave (Admins), and they stay an admin.
     await expectError(
       failures,
-      () => dir.addUser(ADMIN, { provider: "google", handle: "grp@example.com" }, "user"),
+      () => dir.people.addUser(ADMIN, { provider: "google", handle: "grp@example.com" }, "user"),
       NotAllowed,
       "addUser as a user refuses an admin",
       (m) => m == "grpuser is an admin, who can always sign in. To make them a user, remove them from Admins."
@@ -794,16 +800,16 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
     await sql.run(
       "INSERT INTO people (provider, handle, subject, role, created, login) VALUES ('google', 'keep@example.com', NULL, 'user', 1, 'eve')"
     );
-    const byKeeps = await dir.addUser(ADMIN, { provider: "google", handle: "keep@example.com" }, "admin");
+    const byKeeps = await dir.people.addUser(ADMIN, { provider: "google", handle: "keep@example.com" }, "admin");
     assert(failures, byKeeps.user?.login === "eve" && byKeeps.user.role === "admin", "addUser via keeps row promotes account");
     // Unknown google email -> waiting person with subject:null
-    const waitEmail = await dir.addUser(ADMIN, { provider: "google", handle: "newbie@example.com" }, "user");
+    const waitEmail = await dir.people.addUser(ADMIN, { provider: "google", handle: "newbie@example.com" }, "user");
     assert(failures, waitEmail.person?.handle === "newbie@example.com" && waitEmail.person.subject === null, "addUser unknown email waits");
 
     // 9. whyNoShare & mayJoin: local+defaultRules, unknown user with rules/people vs existing disallowed user
     const localDir = new Directory(memory(), { admins: ["admin"], local: true });
     assert(failures, (await localDir.whyNoShare("anyone-new")) === null, "whyNoShare local+defaultRules allows anyone");
-    await localDir.rules.set(ADMIN, { kind: "github_org", value: "acme" });
+    await Effect.runPromise(localDir.rules.set(ADMIN, { kind: "github_org", value: "acme" }));
     const whyStranger = await localDir.whyNoShare("stranger");
     assert(
       failures,
@@ -888,7 +894,7 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
       (m) => m === NO_LINK_SHARING
     );
     // Access request for bob: sharing with * does NOT answer bob's request; sharing with bob DOES answer (granted=true); unsharing bob answers (granted=false)
-    await dir.requests.ask("mini0001", "bob");
+    await Effect.runPromise(dir.requests.ask("mini0001", "bob"));
     await dir.share({ login: "alice" }, "mini0001", "*", "viewer");
     assert(failures, (await dir.requests.state("mini0001", "bob")) === "asked", "share * does not answer bob's access request");
 
@@ -905,7 +911,7 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
       "share returns Permission[], sets grantedVia, retries permissionsChanged, answers request"
     );
     // Unshare bob notifies bob via also=[login] in docChanged AND marks pending request declined (state stays "asked", waiting is empty)!
-    await dir.requests.ask("mini0001", "bob");
+    await Effect.runPromise(dir.requests.ask("mini0001", "bob"));
     newsEvents.length = 0;
     await dir.share({ login: "alice" }, "mini0001", "bob", null);
     assert(

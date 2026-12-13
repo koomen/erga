@@ -1,9 +1,9 @@
 // Erga Sites Oracle 5: Directory Deploys & Feedback.
 // Owns: server/directory/deploys.ts, server/directory/feedback.ts.
 
-import { Arbitrary, Schema } from "effect";
+import { Arbitrary, Effect, Schema } from "effect";
 import { DEPLOYER_MS, Deploys } from "../../../server/directory/deploys.ts";
-import { contextOf, Feedback } from "../../../server/directory/feedback.ts";
+import { contextOf, Feedback, type FeedbackRow } from "../../../server/directory/feedback.ts";
 import { ConfigError, Directory, NotAllowed, NotFound } from "../../../server/directory/index.ts";
 import { memory } from "../../../tests/helpers/memory-sql.ts";
 import { defineOracle, differs, type FixedHistory, pass, violation } from "../index.ts";
@@ -182,19 +182,21 @@ defineOracle<DeploysPlan, DeploysPlan, DeploysObs>({
         const hasDeployer = await deploys.hasDeployer(NOW_T);
         let setAuto: string;
         try {
-          await deploys.setAuto(actor, p.autoMode);
+          await Effect.runPromise(deploys.setAuto(actor, p.autoMode));
           setAuto = "ok";
         } catch (e) {
           setAuto = e instanceof NotAllowed ? "not-admin" : "err";
         }
         let setAsk: string;
         try {
-          await deploys.ask(
-            actor,
-            p.askKind === "rollback"
-              ? { kind: "rollback" }
-              : { kind: "deploy", sha: p.askKind === "deployValid" ? VALID_SHA : "not-a-sha" },
-            NOW_T
+          await Effect.runPromise(
+            deploys.ask(
+              actor,
+              p.askKind === "rollback"
+                ? { kind: "rollback" }
+                : { kind: "deploy", sha: p.askKind === "deployValid" ? VALID_SHA : "not-a-sha" },
+              NOW_T
+            )
           );
           setAsk = "ok";
         } catch (e) {
@@ -203,13 +205,13 @@ defineOracle<DeploysPlan, DeploysPlan, DeploysObs>({
 
         let logTail: string | null | "not-admin";
         try {
-          logTail = await deploys.log(actor, 1);
+          logTail = await Effect.runPromise(deploys.log(actor, 1));
         } catch (e) {
           logTail = e instanceof NotAllowed ? "not-admin" : null;
         }
-        const missingLogNull = (await deploys.log(admin, 999)) === null;
+        const missingLogNull = (await Effect.runPromise(deploys.log(admin, 999))) === null;
 
-        const full = await deploys.state(admin, NOW_T);
+        const full = await Effect.runPromise(deploys.state(admin, NOW_T));
         const state = {
           tracks: full.tracks,
           auto: full.auto,
@@ -404,7 +406,7 @@ defineOracle<FeedbackPlan, FeedbackPlan, FeedbackObs>({
         let setStatusResult = "skipped";
         if (p.resolveFirst) {
           try {
-            const row = await fb.setStatus(actor, id1, "resolved");
+            const row = await Effect.runPromise(fb.setStatus(actor, id1, "resolved"));
             setStatusResult = row.status;
           } catch (e) {
             setStatusResult = e instanceof NotAllowed ? "not-admin" : e instanceof NotFound ? "not-found" : "err";
@@ -414,14 +416,14 @@ defineOracle<FeedbackPlan, FeedbackPlan, FeedbackObs>({
         let badIdNotFound = true;
         if (p.badIdCheck && p.admin) {
           try {
-            await fb.setStatus(actor, "fb-missing1", "resolved");
+            await Effect.runPromise(fb.setStatus(actor, "fb-missing1", "resolved"));
             badIdNotFound = false;
           } catch (e) {
             badIdNotFound = e instanceof NotFound;
           }
         }
 
-        const norm = (rows: Awaited<ReturnType<Feedback["list"]>>) =>
+        const norm = (rows: FeedbackRow[]) =>
           rows.map((r) => ({
             id: r.id === id1 ? "id1" : r.id === id2 ? "id2" : r.id,
             text: r.text,
@@ -435,13 +437,13 @@ defineOracle<FeedbackPlan, FeedbackPlan, FeedbackObs>({
         let firstRowMeta: FeedbackObs["firstRowMeta"] = null;
         const lim = numLimit(p.listLimit);
         try {
-          const unres = await fb.list(actor, "unresolved", lim);
-          const res = await fb.list(actor, "resolved", lim);
+          const unres = await Effect.runPromise(fb.list(actor, "unresolved", lim));
+          const res = await Effect.runPromise(fb.list(actor, "resolved", lim));
           unresolvedList = norm(unres);
           resolvedList = norm(res);
           // Read full metadata of id1 regardless of listLimit
-          const allUnres = await fb.list(actor, "unresolved", 10);
-          const allRes = await fb.list(actor, "resolved", 10);
+          const allUnres = await Effect.runPromise(fb.list(actor, "unresolved", 10));
+          const allRes = await Effect.runPromise(fb.list(actor, "resolved", 10));
           const row1 = [...allUnres, ...allRes].find((r) => r.id === id1)!;
           const row2 = [...allUnres, ...allRes].find((r) => r.id === id2)!;
           if (row2.via !== null || row2.page !== null || row2.context !== null) throw new Error("row2 null fields mismatch");
@@ -529,7 +531,7 @@ defineOracle<DeepCase, DeepCase, { ok: true }>({
           // Non-admin rejected from state()
           let stateDenied = false;
           try {
-            await deploys.state({ login: "bo" });
+            await Effect.runPromise(deploys.state({ login: "bo" }));
           } catch (e) {
             stateDenied = e instanceof NotAllowed;
           }
@@ -550,7 +552,7 @@ defineOracle<DeepCase, DeepCase, { ok: true }>({
           check((await deploys.repo()) === "github.com/example/erga", "repo() default clock reads spec");
 
           // Null ask_by -> "" (strict string), null ask_at -> 0, auto=1 & auto_mode=null -> "commits"
-          const stNullAsk = await deploys.state(admin);
+          const stNullAsk = await Effect.runPromise(deploys.state(admin));
           check(
             stNullAsk.auto === "commits" &&
               stNullAsk.ask?.kind === "rollback" &&
@@ -562,13 +564,13 @@ defineOracle<DeepCase, DeepCase, { ok: true }>({
 
           // Unrecognized ask string produces null ask
           await sql.run("UPDATE deploy_control SET ask = 'bogus' WHERE id = 1");
-          const stBogus = await deploys.state(admin);
+          const stBogus = await Effect.runPromise(deploys.state(admin));
           check(stBogus.ask === null, "state() treats unrecognized ask as null");
 
           // ask() with default now=Date.now() writes current timestamp
           const beforeAsk = Date.now();
-          await deploys.ask(admin, { kind: "rollback" });
-          const stAfterAsk = await deploys.state(admin);
+          await Effect.runPromise(deploys.ask(admin, { kind: "rollback" }));
+          const stAfterAsk = await Effect.runPromise(deploys.state(admin));
           check(
             stAfterAsk.ask?.kind === "rollback" &&
               stAfterAsk.ask.by === "ada" &&
@@ -624,7 +626,7 @@ defineOracle<DeepCase, DeepCase, { ok: true }>({
 
         // Corrupt stored context JSON decodes to null without throwing; default list() args return unresolved (up to 100)
         await sql.run("UPDATE feedback SET context = '{not-json' WHERE id = ?1", id);
-        const defList = await fb.list(admin);
+        const defList = await Effect.runPromise(fb.list(admin));
         check(
           defList.length === 1 && defList[0]!.id === id && defList[0]!.status === "unresolved" && defList[0]!.context === null,
           "Feedback.list default args return unresolved rows and handle corrupt context JSON safely"

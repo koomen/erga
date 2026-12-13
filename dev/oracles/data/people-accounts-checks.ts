@@ -1,7 +1,9 @@
 // Deep boundary checks for people-config-laws.ts:
 //   - checkUsersAndPeopleBoundaries: server/directory/{users,people}.ts
 
+import * as Effect from "effect/Effect";
 import type { Param, Sql } from "../../../server/directory/model.ts";
+import { Identities } from "../../../server/directory/identities.ts";
 import { People, personHandle } from "../../../server/directory/people.ts";
 import { LOCKED, NotAllowed, NotFound, roleValue, Users } from "../../../server/directory/users.ts";
 import { memory } from "../../../tests/helpers/memory-sql.ts";
@@ -494,14 +496,14 @@ async function checkUsersBoundaries(failures: string[]): Promise<void> {
     assert(failures, (await u2.actsAsAdmin({ login: "solo", admin: true })) === true, "actsAsAdmin admin:true true");
     await expectError(
       failures,
-      () => u2.mustAdmin({ login: "solo" }),
+      () => Effect.runPromise(u2.mustAdmin({ login: "solo" })),
       NotAllowed,
       "mustAdmin LOCKED",
       (m) => m === LOCKED
     );
     await expectError(
       failures,
-      () => u2.mustAdmin({ login: "reg", admin: true }),
+      () => Effect.runPromise(u2.mustAdmin({ login: "reg", admin: true })),
       NotAllowed,
       "mustAdmin non-admin",
       (m) => m === "Only an admin can do that."
@@ -540,36 +542,56 @@ async function checkUsersBoundaries(failures: string[]): Promise<void> {
 
 async function checkPeopleBoundaries(failures: string[]): Promise<void> {
   // 1. personHandle validation across login & email providers
-  await expectError(failures, () => personHandle("gitlab", "ada", ["github", "google"]), NotAllowed, "personHandle unknown provider");
-  await expectError(failures, () => personHandle(null, "ada", ["github"]), NotAllowed, "personHandle null provider");
-  await expectError(failures, () => personHandle("github", "ada", ["google"]), NotAllowed, "personHandle disallowed provider");
   await expectError(
     failures,
-    () => personHandle("github", "   ", ["github"]),
+    () => Effect.runSync(personHandle("gitlab", "ada", ["github", "google"])),
+    NotAllowed,
+    "personHandle unknown provider"
+  );
+  await expectError(failures, () => Effect.runSync(personHandle(null, "ada", ["github"])), NotAllowed, "personHandle null provider");
+  await expectError(
+    failures,
+    () => Effect.runSync(personHandle("github", "ada", ["google"])),
+    NotAllowed,
+    "personHandle disallowed provider"
+  );
+  await expectError(
+    failures,
+    () => Effect.runSync(personHandle("github", "   ", ["github"])),
     NotAllowed,
     "personHandle empty login",
     (m) => m.includes("login")
   );
   await expectError(
     failures,
-    () => personHandle("github", null, ["github"]),
+    () => Effect.runSync(personHandle("github", null, ["github"])),
     NotAllowed,
     "personHandle null login",
     (m) => m.includes("login")
   );
   await expectError(
     failures,
-    () => personHandle("google", "   ", ["google"]),
+    () => Effect.runSync(personHandle("google", "   ", ["google"])),
     NotAllowed,
     "personHandle empty email",
     (m) => m.includes("email")
   );
-  await expectError(failures, () => personHandle("github", "bad_login!", ["github"]), NotAllowed, "personHandle invalid login");
-  await expectError(failures, () => personHandle("google", "not-an-email", ["google"]), NotAllowed, "personHandle invalid email");
+  await expectError(
+    failures,
+    () => Effect.runSync(personHandle("github", "bad_login!", ["github"])),
+    NotAllowed,
+    "personHandle invalid login"
+  );
+  await expectError(
+    failures,
+    () => Effect.runSync(personHandle("google", "not-an-email", ["google"])),
+    NotAllowed,
+    "personHandle invalid email"
+  );
   assert(
     failures,
-    personHandle("github", "@Octo-Cat", ["github"]).handle === "octo-cat" &&
-      personHandle("google", "Ada@Example.com", ["google"]).handle === "ada@example.com",
+    Effect.runSync(personHandle("github", "@Octo-Cat", ["github"])).handle === "octo-cat" &&
+      Effect.runSync(personHandle("google", "Ada@Example.com", ["google"])).handle === "ada@example.com",
     "personHandle valid login & email"
   );
 
@@ -580,16 +602,18 @@ async function checkPeopleBoundaries(failures: string[]): Promise<void> {
   users.pagesChanged = async (k) => {
     pages.push(k);
   };
-  const people = new People(sql, users);
+  const people = new People(sql, users, new Identities(sql, users), [], null);
 
   assert(failures, (await people.any()) === false, "people.any strictly false when empty");
 
   // Add with subject & via, and without subject/via
   pages.length = 0;
-  const p1 = await people.add(
-    { login: "root", admin: true, via: "their agent", grant: "g-p1" },
-    { provider: "github", handle: "octo", subject: "gh-1" },
-    "user"
+  const p1 = await Effect.runPromise(
+    people.add(
+      { login: "root", admin: true, via: "their agent", grant: "g-p1" },
+      { provider: "github", handle: "octo", subject: "gh-1" },
+      "user"
+    )
   );
   assert(
     failures,
@@ -610,13 +634,13 @@ async function checkPeopleBoundaries(failures: string[]): Promise<void> {
     "people.add changelog"
   );
 
-  const p2 = await people.add(ROOT, { provider: "google", handle: "two@example.com", subject: null }, "user");
+  const p2 = await Effect.runPromise(people.add(ROOT, { provider: "google", handle: "two@example.com", subject: null }, "user"));
   assert(failures, p2.subject === null && !("addedVia" in p2), "people.add null subject & omits addedVia");
   assert(failures, (await people.any()) === true, "people.any true when waiting");
 
   // setRole persists to SQL, logs role, calls pagesChanged
   pages.length = 0;
-  const p2Upd = await people.setRole(ROOT, p2.id, "admin");
+  const p2Upd = await Effect.runPromise(people.setRole(ROOT, p2.id, "admin"));
   const p2FromDb = await people.get(p2.id);
   const [roleLog] = await sql.all<{ changes: string }>("SELECT changes FROM server_config_versions ORDER BY n DESC LIMIT 1");
   const roleCh = JSON.parse(roleLog!.changes) as { user: { event: string; role: string } }[];
@@ -660,7 +684,7 @@ async function checkPeopleBoundaries(failures: string[]): Promise<void> {
   assert(failures, matchedTwo?.id === p2.id && matchedTwo.subject === "g-two", "people.match multi-email binds subject");
 
   // Simulate lost subject race in match: UPDATE no-op because another subject already won
-  await people.add(ROOT, { provider: "google", handle: "race@example.com", subject: null }, "user");
+  await Effect.runPromise(people.add(ROOT, { provider: "google", handle: "race@example.com", subject: null }, "user"));
   const raceSql: Sql = {
     ...sql,
     run: async (q: string, ...p: Param[]) => {
@@ -672,7 +696,7 @@ async function checkPeopleBoundaries(failures: string[]): Promise<void> {
       return sql.run(q, ...p);
     },
   };
-  const racePeople = new People(raceSql, users);
+  const racePeople = new People(raceSql, users, new Identities(raceSql, users), [], null);
   const raceLoser = await racePeople.match({
     provider: "google",
     subject: "g-loser",
@@ -716,7 +740,7 @@ async function checkPeopleBoundaries(failures: string[]): Promise<void> {
 
   // remove: logs removed WITHOUT role property, notifies pagesChanged
   pages.length = 0;
-  await people.remove(ROOT, p2.id);
+  await Effect.runPromise(people.remove(ROOT, p2.id));
   const [remLog] = await sql.all<{ changes: string }>("SELECT changes FROM server_config_versions ORDER BY n DESC LIMIT 1");
   const remCh = JSON.parse(remLog!.changes) as { key: string; user: { event: string; role?: string } }[];
   assert(
