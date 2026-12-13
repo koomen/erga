@@ -37,6 +37,7 @@ export interface NamedRow {
   slug: string;
   titleSet: boolean;
   slugSet: boolean;
+  starterTemplate?: string | null;
 }
 
 export const nameOf = (d: NamedRow): DocName => ({
@@ -47,6 +48,7 @@ export const nameOf = (d: NamedRow): DocName => ({
   address: addressOf(d),
   titleSet: d.titleSet,
   slugSet: d.slugSet,
+  ...(d.starterTemplate !== undefined ? { starterTemplate: d.starterTemplate } : {}),
 });
 
 /** What a document's host needs to show and change its name, as one person. */

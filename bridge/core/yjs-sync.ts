@@ -26,7 +26,8 @@ import { rebaseOnce, rebaseWithDrops, withShared } from "../../document/model/me
 import { cleanPath } from "../../document/model/pages.ts";
 import { decodeStart, PING, PONG } from "../../contracts/room/socket.ts";
 import { COALESCE_DEBOUNCE_MS, COALESCE_MAX_WAIT_MS, createCoalescer, type Coalescer } from "../../shared/coalesce.ts";
-import { assetDigest, decodeUtf8, isHashOf, KEPT, localIgnored, walk, writeAtomic } from "./folder-files.ts";
+import { isBridgeGeneratedText } from "../../shared/instructions.ts";
+import { assetDigest, decodeUtf8, isBridgeGeneratedFile, isHashOf, KEPT, localIgnored, walk, writeAtomic } from "./folder-files.ts";
 import { Refused } from "./mount-retry.ts";
 import { canSwap, LEFT, recover, writeOver } from "./write-over.ts";
 import { DocProblemTracker, type BridgeProblemEntry, type RuntimeProblemInput } from "./problems.ts";
@@ -89,6 +90,8 @@ export interface YjsSyncOptions {
   pollEveryMs?: number;
   /** Called once a syntax or runtime problem persists past the flicker hold. */
   onCodeProblem?: (notice: string, entry: BridgeProblemEntry) => void;
+  /** Called when index.html changes (remotely or locally) so per-mount disk guides can refresh. */
+  onIndexChanged?: (html: string) => void;
 }
 
 /**
@@ -589,7 +592,7 @@ export class YjsDiskSync {
       );
       // (Bytes that are no text are a change too.)
       const disk = there && decodeUtf8(there);
-      if (there && disk !== base && disk !== content) {
+      if (there && disk !== base && disk !== content && !(rel == "AGENTS.md" && disk != null && isBridgeGeneratedText(disk))) {
         this.dirty.add(rel);
         this.scheduleDiskPass();
         continue;
@@ -607,6 +610,7 @@ export class YjsDiskSync {
       }
       await this.setBase(rel, content);
       await this.stampFile(rel);
+      if (rel == "index.html") this.opts.onIndexChanged?.(content);
     }
   }
 
@@ -658,7 +662,7 @@ export class YjsDiskSync {
           this.rescan = true;
         } else {
           const rel = cleanPath(name.split(sep).join("/"));
-          if (rel && !localIgnored(rel)) this.dirty.add(rel);
+          if (rel && !localIgnored(rel) && !isBridgeGeneratedFile(this.opts.dir, rel)) this.dirty.add(rel);
         }
         this.scheduleDiskPass();
       });
@@ -732,7 +736,7 @@ export class YjsDiskSync {
     }
     const gone: string[] = [];
     for (const rel of targets) {
-      if (localIgnored(rel)) continue;
+      if (localIgnored(rel) || isBridgeGeneratedFile(this.opts.dir, rel)) continue;
       const abs = join(this.opts.dir, rel);
       // (Only "no such file" is a removed file. A file that cannot be read stays as it is.)
       const s = await stat(abs).catch((e: NodeJS.ErrnoException) => (e.code == "ENOENT" || e.code == "ENOTDIR" ? null : e));
@@ -783,6 +787,7 @@ export class YjsDiskSync {
           await this.stampFile(rel);
         }
         await this.problems.onSaved(rel, merged);
+        if (rel == "index.html") this.opts.onIndexChanged?.(merged);
       } else {
         const hash = assetDigest(bytes);
         // (The page made a file of this name too, and the bridge has synced neither: both stay.)

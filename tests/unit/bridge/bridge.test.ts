@@ -26,7 +26,8 @@ import {
 import { PersonAgents } from "../../../agents/person/sessions.ts";
 import { cachedToken, saveToken } from "../../../bridge/core/auth.ts";
 import { ErgaDaemon } from "../../../bridge/core/daemon.ts";
-import { appendEvent, copyIntoManaged, eventLogPath, LOCAL_COPY_RULES } from "../../../bridge/core/daemon-io.ts";
+import { appendEvent, copyIntoManaged, eventLogPath } from "../../../bridge/core/daemon-io.ts";
+import { LOCAL_BRIDGE_RULES } from "../../../shared/instructions.ts";
 import { sha256Hex, writePinnedOrigin } from "../../../bridge/core/updater.ts";
 import { YjsDiskSync } from "../../../bridge/core/yjs-sync.ts";
 import { DriverEvents, type AgentDriver, type AgentHandle, type OpenSessionOptions } from "../../../bridge/drivers/stdio.ts";
@@ -967,22 +968,22 @@ test("ErgaDaemon connects ACP agents, defers updates during active turns, and re
     const connected = await daemon.connectAgent({ origin, document: "/d/doc1", agent: "antigravity" });
     expect(connected.ok).toBe(true);
     expect(openedHandles[0].opts.mcpServers?.[0]?.name).toBe("erga");
-    // The document's copy on disk: what `connect` prints and the agent's system prompt name its folder, with the one text.
+    // The document's copy on disk: what `connect` prints and the agent's system prompt name its folder and document notes.
     const copy = connected.ok ? connected.dir! : "";
     expect(connected.ok && [connected.merged, connected.kept]).toEqual([[], []]);
     expect(copy).toContain(join(home, "docs"));
     for (const said of [connected.ok ? connected.note : "", openedHandles[0].opts.systemPrompt]) {
-      expect(said).toContain(`has a live copy on this disk: ${copy}\n${LOCAL_COPY_RULES}`);
+      expect(said).toContain(`Mounted "Demo" (${origin}/ada/demo) at ${copy}.`);
+      expect(said).toContain("# Erga text editor");
     }
+    expect(openedHandles[0].opts.systemPrompt).toContain(LOCAL_BRIDGE_RULES);
     await until(() => bridgeWs != null && fromBridge.some((m) => m.type == "bind" && m.doc == "doc1"));
 
     // Start a held turn, then send a server update offer mid-turn: must defer until turn_done!
     bridgeWs!.send(JSON.stringify({ type: "prompt", doc: "doc1", text: "HOLD please", context: null }));
     await until(() => daemon.status().activeTurns == 1);
-    // Each prompt names the folder, also when the agent works in it: most agents take no system prompt.
-    expect(openedHandles[0].prompts[0]).toStartWith(`Erga document "`);
-    expect(openedHandles[0].prompts[0]).toContain(`has a live copy on this disk: ${copy}. Edit its files there.`);
-    expect(openedHandles[0].prompts[0]).toEndWith("\n\nHOLD please");
+    // Antigravity gets the full system prompt at session start, so turn prompts stay clean without repeating the mount note.
+    expect(openedHandles[0].prompts[0]).toBe("HOLD please");
 
     bridgeWs!.send(JSON.stringify({ type: "update", version: "v2", sha256: v2Sha }));
     await until(() => daemon.status().updateState.at == "pending_restart");

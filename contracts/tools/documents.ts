@@ -1,6 +1,7 @@
 // Specs and answer Schemas for operations on documents as wholes (server/operations/documents.ts).
 
 import * as Schema from "effect/Schema";
+import { SKILL_TOPICS } from "../../shared/instructions.ts";
 import { MODELS, type ModelChoice } from "../../shared/models.ts";
 import {
   AccessSchema,
@@ -71,8 +72,15 @@ export const DOCUMENT_TOOL_SPECS = {
   skill: {
     name: "skill",
     label: "Erga's manual",
-    description: "Erga's manual: how to name documents and files, edit pages and write HTML here. Read it first.",
-    parameters: Schema.Struct({}),
+    description: "Erga's manual, or an optional extension guide (topic: page-api, steps, llm-api).",
+    parameters: Schema.Struct({
+      topic: Schema.optionalKey(
+        Schema.Literals(SKILL_TOPICS).annotate({
+          description:
+            "Optional extension guide: page-api (custom erga-api/ergaEditor hooks), steps (custom presentations), or llm-api (window.ergaLLM).",
+        })
+      ),
+    }),
     result: Schema.String,
     ui: "None: a person learns Erga from its pages; this is the agents' manual",
   },
@@ -145,6 +153,7 @@ export const DOCUMENT_TOOL_SPECS = {
       files: Schema.Array(Schema.String),
       from: Schema.optionalKey(Schema.String),
       expires: Schema.optionalKey(Schema.String),
+      agentNotes: Schema.optionalKey(Schema.String),
     }),
   },
   save_document: {
@@ -279,6 +288,7 @@ export const DOCUMENT_TOOL_SPECS = {
         partial: Schema.optionalKey(Schema.Literal(true)),
         unapplied: Schema.optionalKey(Schema.Array(UnappliedChangeSchema)),
         note: Schema.optionalKey(Schema.String),
+        agentNotes: Schema.optionalKey(Schema.String),
       }),
     ]),
   },

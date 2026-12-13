@@ -1,7 +1,7 @@
 // Deep behavioral checks for server/operations/documents.ts wired into ops-docs-files-laws.ts.
 
 import { ADMIN_OFF, ANYONE, modelOff } from "../../../server/directory/index.ts";
-import { accessOf, addFile, DOCUMENT_OPERATIONS, guideFor, viewersOf } from "../../../server/operations/documents.ts";
+import { accessOf, addFile, DOCUMENT_OPERATIONS, guideFor, guideForToolCall, viewersOf } from "../../../server/operations/documents.ts";
 import { OperationError, runOperation, type Caller, type Operation } from "../../../server/operations/operation.ts";
 import { DEFAULT_PAGE_LLM_MODEL, MODELS } from "../../../shared/models.ts";
 import guide from "../../../templates/AGENTS.md" with { type: "text" };
@@ -44,19 +44,66 @@ export async function runDocumentsGuideWhoamiListChecks(): Promise<void> {
     const ada: Caller = { dir: s.dir, who: { login: "ada", admin: true }, name: "Ada", origin: ROOT, platform: s.platform };
     const bob: Caller = { dir: s.dir, who: { login: "bob" }, name: "Bob", origin: ROOT, platform: s.platform };
 
-    // 1. guideFor / skill: unlocked admin, locked admin (accessMode vs non-access), onlyDoc, origin/no-origin, gated repo
+    // 1. guideFor / skill: unlocked admin, locked admin (accessMode vs non-access), onlyDoc, origin/no-origin, gated repo, topic guides
     const gAdmin = (await runOperation(docOp("skill"), {}, ada)) as string;
     assert(
-      gAdmin.includes(`Erga (${ROOT}) as Ada (ada)`) &&
-        gAdmin.includes("as they're an admin") &&
-        gAdmin.includes("domains.") &&
-        gAdmin.includes('Name a document with "document"') &&
-        gAdmin.includes('Each tool takes "op"') &&
-        gAdmin.includes("curl -fsSL"),
+      gAdmin.includes(`## Remote MCP (${ROOT})`) &&
+        gAdmin.includes("Acting as Ada (ada) — admin power.") &&
+        gAdmin.includes("Pass `op` explicitly") &&
+        gAdmin.includes("target documents with `document`") &&
+        gAdmin.includes("curl -fsSL") &&
+        gAdmin.includes("# Erga documents"),
       "guideFor admin unlocked"
     );
-    assert(gAdmin.split(guide.trim()).length === 2, "the manual includes the template guide once");
-    assert(!gAdmin.includes("no admin power") && !gAdmin.includes("one document only"), "guideFor admin omits locked/onlyDoc");
+    assert(!gAdmin.includes(guide.trim()), "wide remote MCP manual omits unconditional text-editor rules");
+    assert(!gAdmin.includes("without admin power") && !gAdmin.includes("document token"), "guideFor admin omits locked/onlyDoc");
+
+    const topicPageApi = (await runOperation(docOp("skill"), { topic: "page-api" }, ada)) as string;
+    const topicSteps = (await runOperation(docOp("skill"), { topic: "steps" }, ada)) as string;
+    const topicLlm = (await runOperation(docOp("skill"), { topic: "llm-api" }, ada)) as string;
+    assert(
+      topicPageApi.includes("ergaEditor.call") &&
+        topicPageApi.includes("# Custom page APIs") &&
+        topicSteps.includes("/erga/steps.js") &&
+        topicLlm.includes("window.ergaLLM"),
+      "skill(topic=page-api|steps|llm-api) returns extension guides"
+    );
+
+    // Embedded sub-page in `document` (/ada/canvas/notes.html) and `onlyDoc` sub-page fallback both resolve sub-page text-editor mode!
+    const canvasMade = (await runOperation(docOp("create_document"), { template: "canvas", title: "Board" }, ada)) as {
+      id: string;
+      address: string;
+    };
+    await runOperation(
+      docOp("write"),
+      { document: canvasMade.id, path: "notes.html", content: "<!doctype html><h1>Notes</h1><p>Hi</p>" },
+      ada
+    );
+    const subSeen = new Set<string>();
+    const subInjected = await guideForToolCall({
+      op: "read",
+      args: { document: `${canvasMade.address}/notes.html?edit` },
+      result: [{ type: "text", text: "ok" }],
+      caller: ada,
+      seenFor: () => subSeen,
+    });
+    assert(
+      !!subInjected?.text.includes("# Erga text editor") && !!subInjected?.text.includes("# Template: Canvas"),
+      "guideForToolCall splits embedded sub-page path from document ref"
+    );
+    const onlyDocSeen = new Set<string>(["template:canvas"]);
+    const onlyDocSub = await guideForToolCall({
+      op: "read",
+      args: { path: "notes.html" },
+      result: [{ type: "text", text: "ok" }],
+      caller: { ...ada, who: { login: "ada", onlyDoc: canvasMade.id } },
+      seenFor: () => onlyDocSeen,
+    });
+    assert(
+      !!onlyDocSub?.text.includes("# Erga text editor") && !onlyDocSub?.text.includes("# Template: Canvas"),
+      "guideForToolCall injects text-editor guide for onlyDoc token touching a text-editor sub-page"
+    );
+    await s.dir.remove(canvasMade.id);
 
     const gNoOrigin = await guideFor({
       ...bob,
@@ -66,18 +113,18 @@ export async function runDocumentsGuideWhoamiListChecks(): Promise<void> {
       who: { login: "bob", onlyDoc: doc1.id },
     });
     assert(
-      gNoOrigin.includes("Erga as bob (bob): their documents, and any document they may edit.") &&
-        !gNoOrigin.includes("as they're an admin") &&
-        !gNoOrigin.includes("no admin power") &&
+      gNoOrigin.includes(`Acting as bob (bob) — document token for id ${doc1.id}, shares only by name.`) &&
+        !gNoOrigin.includes("— admin power") &&
+        !gNoOrigin.includes("without admin power") &&
         !gNoOrigin.includes("Documents only access") &&
         !gNoOrigin.includes("curl -fsSL") &&
-        gNoOrigin.includes(`one document only (id ${doc1.id})`),
-      "guideFor non-admin no origin + no platform + onlyDoc + fallback name"
+        gNoOrigin.split(guide.trim()).length === 2,
+      "guideFor non-admin no origin + no platform + onlyDoc includes document text-editor guide once"
     );
 
     const gLockedOauth = await guideFor({ ...ada, who: { login: "ada", admin: false } });
     assert(
-      gLockedOauth.includes("Connect an agent on an admin page") && !gLockedOauth.includes("as they're an admin"),
+      gLockedOauth.includes("Connect an agent on an admin page") && !gLockedOauth.includes("— admin power"),
       "guideFor admin locked oauth"
     );
 

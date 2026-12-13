@@ -257,6 +257,33 @@ const realOpsTarget: OracleTarget<OpsScenario> = {
         const textOk = txt(
           await runOperation(rText, "call_edit", { edit: "replace_text", input: { selector: "#p1", find: "Alpha", text: "Omega" } })
         );
+        const { doc: optOutDoc, reach: rOptOut } = makeReach({ apiMode: "none" });
+        optOutDoc.transact(() => {
+          yFiles(optOutDoc).set(
+            "index.html",
+            new Y.Text('<!doctype html><script type="module" src="/erga/canvas/canvas.js"></script><p id="p1">Alpha</p>')
+          );
+        });
+        const optOutApis = JSON.parse(txt(await runOperation(rOptOut, "document_api", {}))) as { apis: { api: string }[] };
+        const optOutTextErr = await runOperation(rOptOut, "call_edit", {
+          edit: "replace_text",
+          input: { selector: "#p1", find: "Alpha", text: "Omega" },
+        }).catch((e) => String(e));
+        const { doc: optOutOwnDoc, reach: rOptOutOwn } = makeReach({ apiMode: "ok" });
+        optOutOwnDoc.transact(() => {
+          yFiles(optOutOwnDoc).set(
+            "index.html",
+            new Y.Text(
+              '<!doctype html><meta name="erga-api" content="api.js"><script type="module" src="/erga/canvas/canvas.js"></script><p id="p1">Alpha</p>'
+            )
+          );
+        });
+        const optOutOwnApis = JSON.parse(txt(await runOperation(rOptOutOwn, "document_api", {}))) as { apis: { api: string }[] };
+        const optOutOwnOk = txt(await runOperation(rOptOutOwn, "call_edit", { edit: "set_p", input: { text: "Kept" } }));
+        const optOutOwnTextErr = await runOperation(rOptOutOwn, "call_edit", {
+          edit: "replace_text",
+          input: { selector: "#p1", find: "Kept", text: "No" },
+        }).catch((e) => String(e));
         observe("out", {
           ok:
             apis.apis.length === 2 &&
@@ -268,7 +295,14 @@ const realOpsTarget: OracleTarget<OpsScenario> = {
             String(nonHtml).includes("isn't a page") &&
             String(missMod).includes("no such file") &&
             textApis.apis.length === 1 &&
-            textOk.includes("Edited index.html"),
+            textOk.includes("Edited index.html") &&
+            optOutApis.apis.length === 0 &&
+            String(optOutTextErr).includes("doesn't load Erga's text editor") &&
+            optOutOwnApis.apis.length === 1 &&
+            optOutOwnApis.apis[0]!.api === "custom" &&
+            optOutOwnOk.includes("Made custom's set_p") &&
+            String(optOutOwnTextErr).includes("doesn't load Erga's text editor") &&
+            String(optOutOwnTextErr).includes("custom's edits: set_p"),
         });
         return;
       }

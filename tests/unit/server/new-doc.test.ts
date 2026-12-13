@@ -15,10 +15,13 @@ async function newDoc(s: Server, id: string) {
   return { status: r.status, location, address: location.replace(/[?&]edit=?$/, "") };
 }
 
-/** A document's page as it is stored, from its address. */
-async function fileOf(s: Server, address: string) {
-  const id = ((await (await s.fetch(`${address}/api/doc`)).json()) as { docName: { id: string } }).docName.id;
-  return (await s.fetch(`/d/${id}/doc/index.html`)).text();
+/** A document's page and template metadata as stored, from its address. */
+async function docOf(s: Server, address: string) {
+  const { docName } = (await (await s.fetch(`${address}/api/doc`)).json()) as {
+    docName: { id: string; starterTemplate?: string | null };
+  };
+  const html = await (await s.fetch(`/d/${docName.id}/doc/index.html`)).text();
+  return { id: docName.id, starterTemplate: docName.starterTemplate ?? null, html };
 }
 
 test("/new?template=<id> makes each template's document, Document (id page) first; an unknown one (or the demo page) is a 404", async () => {
@@ -27,9 +30,19 @@ test("/new?template=<id> makes each template's document, Document (id page) firs
   expect(page.status).toBe(302);
   expect(page.location).toMatch(/[?&]edit=?$/);
   expect(TEMPLATES[0].id).toBe("page");
-  expect(await fileOf(s, page.address)).toBe(template("templates/doc"));
-  for (const t of TEMPLATES.slice(1))
-    expect(await fileOf(s, (await newDoc(s, t.id)).address), t.name).toBe(template(`templates/${t.files}`));
+  const pageDoc = await docOf(s, page.address);
+  expect([pageDoc.html, pageDoc.starterTemplate]).toEqual([template("templates/doc"), "page"]);
+  for (const t of TEMPLATES.slice(1)) {
+    const made = await docOf(s, (await newDoc(s, t.id)).address);
+    expect([made.html, made.starterTemplate], t.name).toEqual([template(`templates/${t.files}`), t.id]);
+  }
+  // Cloning via /new?from=<id> inherits the source document's starter template id.
+  const slidesAddr = (await newDoc(s, "slides")).address;
+  const slidesId = (await docOf(s, slidesAddr)).id;
+  const clonedRes = await s.fetch(`/new?from=${slidesId}`);
+  expect(clonedRes.status).toBe(302);
+  const clonedAddr = (clonedRes.headers.get("location") ?? "").replace(/[?&]edit=?$/, "");
+  expect((await docOf(s, clonedAddr)).starterTemplate).toBe("slides");
   expect((await newDoc(s, "nope")).status).toBe(404);
   expect((await newDoc(s, "demo")).status).toBe(404);
 });
@@ -60,4 +73,10 @@ test("signed out, /scratch signs in first; another site's link asks first and ma
   expect(await linked.text()).toContain(`<form method="post" action="/scratch">`);
   // Nothing was made: no scratch document of theirs is in the directory.
   expect(await s.sql.all("SELECT id FROM documents WHERE owner = ?", p.login)).toEqual([]);
+  // Same-origin /scratch creates a scratch doc with template "page".
+  const madeScratch = await p.get("/scratch");
+  expect(madeScratch.status).toBe(302);
+  const scratchAddr = (madeScratch.headers.get("location") ?? "").replace(/[?&]edit=?$/, "");
+  const scratchMeta = (await (await p.get(`${scratchAddr}/api/doc`)).json()) as { docName: { starterTemplate?: string | null } };
+  expect(scratchMeta.docName.starterTemplate).toBe("page");
 });

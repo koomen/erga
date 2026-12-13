@@ -6,8 +6,10 @@
 // sign-in it can't read the server's list: then it shows one tool, erga_api, which signs in and passes any call on.
 
 import { homedir } from "node:os";
+import { formatBridgeInstructions, type BridgeMountInfo } from "../../shared/instructions.ts";
 import { cachedToken, defaultOrigin, ergaFetch, getAccessToken, normalizeOrigin } from "./auth.ts";
-import { daemonRpc, daemonSocketPath, LOCAL_COPY_RULES, withoutHcTerminalIdentity } from "./daemon-io.ts";
+import { daemonRpc, daemonSocketPath, withoutHcTerminalIdentity } from "./daemon-io.ts";
+import { BRIDGE_GUIDES } from "./guides.ts";
 
 interface JsonRpcReq {
   jsonrpc?: string;
@@ -37,26 +39,18 @@ const FALLBACK_API_TOOL: McpToolDef = {
   },
 };
 
-/** A mounted document, as the daemon's status lists it. */
-interface Mounted {
-  url: string;
-  dir: string;
-}
+/** Extracts the single-line identity/role header from remote MCP instructions (omitting remote-only file rules). */
+const identityFrom = (remote: string): string | undefined => /^Acting as [^\n]+/m.exec(remote)?.[0];
 
 /**
- * The bridge's own lines of the manual, before the server's: the documents with a copy on this disk now, how to mount
- * one, and the rules (daemon-io.ts). `initialize` gives them, and the skill tool, for an MCP app that drops the instructions.
+ * The bridge's manual: Bridge channel + Document core + resolved template/editor guides for active mounts
+ * (zero remote-only duplication). Given in `initialize` and by `skill` (without `topic`).
  */
-const localInstructions = (mounts: readonly Mounted[]) =>
-  `The Erga bridge runs on this machine. It keeps a live copy of each mounted document's files on this disk, in ~/.erga/docs/<host>/<owner>/<slug>/.
-${mounts.length ? `Mounted now:\n${mounts.map((m) => `- ${m.url}: ${m.dir}`).join("\n")}` : "No document is mounted now."}
-A document has a copy only while it is mounted. \`erga-bridge open <document URL>\` mounts it and prints its folder ("dir"); for a mounted one it only prints the folder. A new document: \`erga-bridge open --create --title "<title>"\`. \`erga-bridge status\` lists the mounted documents, each with its folder. \`erga-bridge connect <document URL>\` mounts it too, and attaches the running agent session to the document's chat pane (pass \`--new\` to start a separate agent).
-If a command answers needsAuth: true, show your user its verificationUriComplete link (or follow its message); they approve in their browser; then run it again. With no shell or no file tools, use the tools below.
-${LOCAL_COPY_RULES}
-For a mounted document, this comes before edit and read below.`;
+const localInstructions = (mounts: readonly BridgeMountInfo[], remoteIdentity?: string) =>
+  formatBridgeInstructions(mounts, BRIDGE_GUIDES, remoteIdentity);
 
 /** The documents the daemon has mounted now (none, when it doesn't run). */
-const mounted = async () => (await daemonRpc<{ mounts?: Mounted[] }>("/status", undefined, 1_000))?.mounts ?? [];
+const mounted = async () => (await daemonRpc<{ mounts?: BridgeMountInfo[] }>("/status", undefined, 1_000))?.mounts ?? [];
 
 function safeCwd(): string {
   try {
@@ -174,8 +168,7 @@ export async function runMcpServer(opts: McpServerOptions): Promise<void> {
     switch (req.method) {
       case "initialize": {
         await loadRemoteCatalog(currentOrigin(), false);
-        const local = localInstructions(await mounted());
-        const instructions = remoteInstructions ? `${local}\n\n${remoteInstructions}` : local;
+        const instructions = localInstructions(await mounted(), identityFrom(remoteInstructions));
         return ok({
           protocolVersion: String(req.params?.protocolVersion ?? "2025-06-18"),
           capabilities: { tools: { listChanged: true } },
@@ -221,10 +214,10 @@ export async function runMcpServer(opts: McpServerOptions): Promise<void> {
             const msg = (answer.error as { message?: string }).message ?? "Erga MCP error";
             return ok({ content: [{ type: "text", text: msg }], isError: true });
           }
-          const result = (answer?.result ?? { content: [{ type: "text", text: "ok" }] }) as { content?: object[] };
-          // The manual asked as a tool (an app that drops the instructions): the bridge's lines first, as in `initialize`.
-          if (remoteName == "skill") {
-            return ok({ ...result, content: [{ type: "text", text: localInstructions(await mounted()) }, ...(result.content ?? [])] });
+          const result = (answer?.result ?? { content: [{ type: "text", text: "ok" }] }) as { content?: object[]; isError?: boolean };
+          // The manual asked as a tool: topic guides and remote errors pass straight through; full manual returns the clean bridge guide.
+          if (remoteName == "skill" && !result.isError && !(typeof remoteArgs.topic == "string" && remoteArgs.topic.trim())) {
+            return ok({ content: [{ type: "text", text: localInstructions(await mounted(), identityFrom(remoteInstructions)) }] });
           }
           return ok(result);
         } catch (e) {

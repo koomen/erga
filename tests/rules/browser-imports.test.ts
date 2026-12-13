@@ -1,7 +1,7 @@
 // The browser's bundles (client/build.ts's entries, and the chunks they import later) import a few modules
 // outside client/, page-runtime/ and libs/: shared/, contracts/page/, contracts/room/, and the document's content,
 // pages, merge and API types. Those must stay free of server and Cloudflare code: this test follows every value
-// import from the entries and fails on one that reaches server/, worker/, agents/, agents/document/, deploy/ or
+// import from the entries and fails on one that reaches server/, worker/, agents/, deploy/ or
 // dev/, or a file of document/ the browser isn't meant to have. Type-only imports are erased by the bundler, so they
 // may come from anywhere. A second test fails on a value import of effect from any file the browser has: the server's
 // code uses Effect, the browser never does (its bundles stay small).

@@ -41,10 +41,7 @@ export async function checkDocumentTokenShares(failures: string[]): Promise<void
     const refused =
       "403 A document token opens a document only to people by name: ask the person to do this in the document's Share dialog or its settings.";
     // The manual says so to the token's agent, and nothing of a token to another.
-    check(
-      (await guideFor(as("ada", true))).includes(`one document only (id ${doc.id}), and shares it only with people by name.`),
-      "the manual says it"
-    );
+    check((await guideFor(as("ada", true))).includes(`document token for id ${doc.id}, shares only by name`), "the manual says it");
     check(!(await guideFor(as("ada", false))).includes("token"), "the manual says nothing of a token to the person's other agents");
     // The owner's token, and the token of an editor by name: neither opens it wider.
     for (const who of ["ada", "bob"]) {

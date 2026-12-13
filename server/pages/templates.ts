@@ -6,7 +6,14 @@
 
 import { esc } from "../../shared/html.ts";
 import { inlineStyle } from "./inline.ts";
-import { TEMPLATES as BUILT } from "../../.build/inline-code.ts";
+import { TEMPLATES as BUILT, TEMPLATE_GUIDES, TEXT_EDITOR_GUIDE } from "../../.build/inline-code.ts";
+import type { GuideBundle } from "../../shared/instructions.ts";
+
+/** Built instruction bundle: the text-editor rules (templates/AGENTS.md) and each template's guide (templates/<folder>/AGENTS.md). */
+export const GUIDE_BUNDLE: GuideBundle = {
+  textEditorGuide: TEXT_EDITOR_GUIDE,
+  templateGuides: TEMPLATE_GUIDES,
+};
 
 /** A template: what the picker shows, and the files a new document starts with. */
 export interface Template {

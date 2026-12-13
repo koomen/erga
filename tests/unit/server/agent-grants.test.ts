@@ -204,18 +204,19 @@ test("one API for every grant: GET /api/tools and MCP's tools/list give the same
   for (const g of [one, docs, admin]) expect(await instructions(g)).not.toContain("llms.txt");
   // An MCP app that drops the instructions gets the same manual from the skill tool, a document grant's too.
   for (const g of [one, docs, admin]) expect((await call(g, "skill")).content[0].text).toBe(await instructions(g));
-  expect(await instructions(one)).toContain("one document only");
-  expect(await instructions(docs)).toContain("no admin power");
-  expect(await instructions(admin)).toContain("the server too");
+  expect(await instructions(one)).toContain("document token for id");
+  expect(await instructions(docs)).toContain("without admin power");
+  expect(await instructions(admin)).toContain("— admin power");
   // The files are on the server: no agent is sent to files on disk, and the bridge that gives a copy is named, with its installer.
-  expect(await instructions(docs)).toContain("you have no copy on your disk, unless the Erga bridge on your machine named you its folder");
+  expect(await instructions(docs)).toContain("Files live on Erga's server (no local disk copy).");
   expect(await instructions(docs)).toContain(
-    `when your user asks: curl -fsSL ${ORIGIN}/bridge/install.sh | sh, then erga-bridge open <document URL>`
+    `when asked for a local folder: \`curl -fsSL ${ORIGIN}/bridge/install.sh | sh\`, then \`erga-bridge open <document URL>\`.`
   );
-  // The page is live for the person: an agent undoes an edit that breaks it before any other step.
-  expect(await instructions(docs)).toContain("If an edit breaks the page, undo or fix it at once, before any other step.");
-  // How to write a page people keep editing by hand: once, here, not in each tool that writes one.
-  expect(await instructions(docs)).toContain("data-erga-noedit");
+  // The page is live for the person: an agent fixes or undoes broken edits immediately.
+  expect(await instructions(docs)).toContain("fix or undo broken edits immediately");
+  // Document-scoped tokens include the text-editor rules for text-editor documents; wide tokens defer per-document rules until touch.
+  expect(await instructions(one)).toContain("data-erga-noedit");
+  expect(await instructions(docs)).not.toContain("data-erga-noedit");
   // /llms.txt is a few lines, the same for anyone: it points to /mcp and /api/tools, and lists no tool.
   const llms = async (headers: HeadersInit) => respond(serverApi, new Request(`${ORIGIN}/llms.txt`, { headers }), platform);
   const pointer = await (await llms({})).text();

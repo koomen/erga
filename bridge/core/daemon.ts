@@ -18,8 +18,7 @@
 
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
-import { realpath, rm } from "node:fs/promises";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import type { ToBridge } from "../../contracts/bridge/protocol.ts";
 import { formatProblemNotice } from "../../shared/problem-hold.ts";
 import { attachConnectionId, canRestoreAttachedTarget, sanitizeAttachForDisk } from "../attach/detect.ts";
@@ -46,12 +45,10 @@ import {
   buildPromptText,
   buildSystemPrompt,
   copyIntoManaged,
-  cwdUsers,
   daemonSocketPath,
   localCopyNote,
-  moveToTrash,
+  removeMountedFolder,
   resolveDocument,
-  safeCwd,
   saveAttachmentsToDisk,
   unlinkSocketIfOwned,
   type DaemonLockHandle,
@@ -67,7 +64,7 @@ import {
   type UpdateManifest,
   type UpdateState,
 } from "./updater.ts";
-import { PROBLEMS_FILE } from "./problems.ts";
+import { writeMountDiskGuides, writeParentDiskGuides } from "./guides.ts";
 import type {
   AgentConnection,
   ConnectAgentRequest,
@@ -96,9 +93,10 @@ const hostSlug = () =>
     .slice(0, 16) || "local";
 
 const urlOf = (m: MountedDoc) => `${m.origin}/${m.owner}/${m.slug}`;
-const mountRef = (m?: MountedDoc) => (m ? { title: m.title, url: urlOf(m), dir: m.dir } : undefined);
-/** What a mounted document's copy is and how to use it (daemon-io.ts, LOCAL_COPY_RULES), with its folder. */
-const copyNote = (m: MountedDoc) => localCopyNote({ title: m.title, url: urlOf(m), dir: m.dir });
+const mountRef = (m?: MountedDoc) =>
+  m ? { title: m.title, url: urlOf(m), dir: m.dir, template: m.template, textEditor: m.textEditor } : undefined;
+const copyNote = (m: MountedDoc) => localCopyNote(mountRef(m)!);
+const usesSystemPrompt = (driverId?: string) => driverId == "antigravity";
 
 export class ErgaDaemon {
   private readonly version: string;
@@ -283,6 +281,8 @@ export class ErgaDaemon {
         url: urlOf(m),
         dir: m.dir,
         title: m.title,
+        template: m.template,
+        textEditor: m.textEditor,
         merged: m.sync.merged,
         kept: m.sync.kept,
       })),
@@ -338,6 +338,9 @@ export class ErgaDaemon {
       pending = (async () => {
         const dir = managedDocDir(this.home, origin, meta.owner, meta.slug);
         const base = managedBaseDir(this.home, origin, meta.owner, meta.slug);
+        writeParentDiskGuides(this.home);
+        const url = `${origin}/${meta.owner}/${meta.slug}`;
+        const storedTemplate = meta.starterTemplate ?? null;
         const sync = new YjsDiskSync({
           origin,
           docId: meta.id,
@@ -354,6 +357,14 @@ export class ErgaDaemon {
           pollEveryMs: this.opts.pollEveryMs,
           onProblem: (problem) => void this.syncProblem(origin, meta.id, problem),
           onCodeProblem: (notice) => void this.deliverProblemNotice(origin, meta.id, notice),
+          onIndexChanged: (html) => {
+            const cur = this.mounts.get(key);
+            const next = writeMountDiskGuides({ title: cur?.title ?? meta.title, url, dir, template: storedTemplate }, html);
+            if (cur) {
+              cur.template = next.template;
+              cur.textEditor = next.textEditor;
+            }
+          },
         });
         await sync.start().catch((e) => {
           this.event("mount_failed", undefined, {
@@ -363,7 +374,6 @@ export class ErgaDaemon {
           });
           throw e;
         });
-        // (How long each mount took, and where: the log is the only place it shows, the daemon's output goes nowhere.)
         this.event("mount", undefined, { doc: meta.id, ms: Math.round(performance.now() - t0), ...sync.took });
         if (this.stopped) {
           await sync.stop({ exiting: this.stopExiting }).catch(() => {});
@@ -372,7 +382,19 @@ export class ErgaDaemon {
         if (sync.merged.length || sync.kept.length) {
           this.event("mount_offline", undefined, { doc: meta.id, merged: sync.merged.length, kept: sync.kept.length });
         }
-        const m: MountedDoc = { origin, docId: meta.id, owner: meta.owner, slug: meta.slug, title: meta.title, dir, base, sync };
+        const kind = writeMountDiskGuides({ title: meta.title, url, dir, template: storedTemplate });
+        const m: MountedDoc = {
+          origin,
+          docId: meta.id,
+          owner: meta.owner,
+          slug: meta.slug,
+          title: meta.title,
+          dir,
+          template: kind.template,
+          textEditor: kind.textEditor,
+          base,
+          sync,
+        };
         this.mounts.set(key, m);
         return m;
       })().finally(() => this.openingMounts.delete(key));
@@ -586,6 +608,7 @@ export class ErgaDaemon {
       unsubClose: () => {},
       client,
       busy: false,
+      sentInitialNotes: Boolean(attach || (mount && usesSystemPrompt(driver?.id))),
     };
 
     this.wireHandle(conn);
@@ -713,7 +736,9 @@ export class ErgaDaemon {
       if (!conn.docId) conn.activeDocId = msg.doc;
       const mount = msg.doc ? this.mounts.get(mountKey(conn.origin, msg.doc)) : undefined;
       const attachments = saveAttachmentsToDisk(conn.cwd, msg.files);
-      const text = conn.attached ? msg.text : buildPromptText(msg, mount);
+      const sendNotes = !conn.attached && !conn.sentInitialNotes;
+      const text = conn.attached ? msg.text : buildPromptText(msg, mountRef(mount), sendNotes);
+      if (sendNotes && mount) conn.sentInitialNotes = true;
       // (steer: the agent works, so the message joins its turn.)
       this.event("prompt", conn, { chars: msg.text.length, files: attachments.length, steer: conn.busy });
       // Attached terminals already have their own page context. Watch Mode carries a specific edit or comment.
@@ -768,6 +793,7 @@ export class ErgaDaemon {
         mcpServers,
       });
       conn.handle = fresh;
+      conn.sentInitialNotes = Boolean(mount && usesSystemPrompt(conn.driver?.id));
       conn.threadId = msg.threadId || fresh.sessionId || crypto.randomUUID();
       conn.client.updateSession({ sessionId: fresh.sessionId, threadId: conn.threadId, model: fresh.model }, conn.docId);
       this.wireHandle(conn);
@@ -863,7 +889,7 @@ export class ErgaDaemon {
     const left = await mount.sync.unsynced().catch(() => null);
     await mount.sync.stop().catch(() => {});
     this.persistBindings();
-    const result = await this.removeFolder(mount, left, agents.length > 0);
+    const result = await removeMountedFolder(this.home, mount, left, agents.length > 0, stamp());
     this.event("unmount", undefined, { doc: docId, trashed: result.trash != null, kept: result.kept.length });
     return result;
   }
@@ -879,41 +905,6 @@ export class ErgaDaemon {
     this.persistBindings();
     this.event("unmount", undefined, { doc: docId, trashed: false, kept: 0 });
     return { ok: true, kept: [], why: "It was not syncing (it failed since the bridge started): its folder stays where it was." };
-  }
-
-  /**
-   * Moves an unmounted folder to ~/.erga/trash/<date>-<time>/<host>/<owner>/<slug>, never deletes it. `left`: its files
-   * that Erga does not hold as they are (they stay in the folder), or null when Erga could not be asked (all stays).
-   * A folder that is a process's working directory stays too: a move would take that process's files along. `ended`:
-   * the unmount just ended agents that worked there, which may take a moment to go.
-   */
-  private async removeFolder(mount: MountedDoc, left: string[] | null, ended: boolean): Promise<Extract<UnmountResult, { ok: true }>> {
-    const stays = (why: string) => ({ ok: true as const, dir: mount.dir, kept: left ?? [], why });
-    if (!left) return stays("Erga did not confirm that it holds the folder's files: the folder stays.");
-    // (The daemon itself may have been started in the folder.)
-    const cwd = safeCwd();
-    if (cwd && !relative(await realpath(mount.dir), cwd).startsWith("..")) process.chdir(this.home);
-    let users = await cwdUsers(mount.dir);
-    for (const wait of ended ? [200, 800] : []) {
-      if (!users?.length) break;
-      await new Promise((r) => setTimeout(r, wait));
-      users = await cwdUsers(mount.dir);
-    }
-    if (!users) return stays("This machine can't say whether a process works in the folder: the folder stays.");
-    if (users.length) return stays(`A process works in the folder (pid ${users.join(", ")}): the folder stays.`);
-    await rm(join(mount.dir, PROBLEMS_FILE), { force: true }).catch(() => {});
-    const trash = await moveToTrash(mount.dir, join(this.home, "trash", stamp(), relative(join(this.home, "docs"), mount.dir)), left);
-    if (left.length) {
-      return {
-        ok: true,
-        dir: mount.dir,
-        trash,
-        kept: left,
-        why: "Erga does not hold these files as they are here: they stay in the folder.",
-      };
-    }
-    await rm(mount.base, { recursive: true, force: true });
-    return { ok: true, dir: mount.dir, trash, kept: [] };
   }
 
   /** Synchronously unlinks bridge.sock and daemon.lock only if this daemon instance still owns them. */

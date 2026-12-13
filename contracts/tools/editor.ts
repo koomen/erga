@@ -76,6 +76,7 @@ export const EDITOR_TOOL_SPECS = {
       entries: Schema.Array(TreeEntry),
       moved: Schema.optionalKey(Schema.Array(Schema.Struct({ from: Schema.String, to: Schema.String }))),
       note: Schema.optionalKey(Schema.String),
+      agentNotes: Schema.optionalKey(Schema.String),
     }),
   },
   rename_document: {

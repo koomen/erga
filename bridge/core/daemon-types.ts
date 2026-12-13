@@ -6,6 +6,7 @@ import type { AttachDelivery, AttachTarget } from "../attach/detect.ts";
 import type { AttachedHandle, AttachIO } from "../attach/driver.ts";
 import type { AgentDriver, AgentHandle } from "../drivers/stdio.ts";
 import type { ErgaBridgeClient } from "./bridge-client.ts";
+import type { TemplateId } from "../../shared/page-editor.ts";
 import type { YjsDiskSync } from "./yjs-sync.ts";
 
 export interface PersistedMount {
@@ -172,6 +173,10 @@ export interface MountedDoc {
   slug: string;
   title: string;
   dir: string;
+  /** Resolved effective template id (after verifying/fingerprinting index.html). */
+  template: TemplateId | null;
+  /** Whether index.html loads Erga's text editor. */
+  textEditor: boolean;
   /** What the bridge last synced of the folder (yjs-sync.ts, YjsSyncOptions.base). */
   base: string;
   sync: YjsDiskSync;
@@ -200,4 +205,6 @@ export interface AgentConnection {
   unsubClose: () => void;
   client: ErgaBridgeClient;
   busy: boolean;
+  /** Whether the agent has already received its initial mount + template/editor notes (true for drivers supporting systemPrompt). */
+  sentInitialNotes?: boolean;
 }

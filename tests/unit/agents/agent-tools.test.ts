@@ -534,7 +534,7 @@ test("an outside agent's wrong call: every missing and unknown argument named at
   );
   // The manual: the skill tool gives it.
   const skill = (await toolsFor(agent)).find((t) => t.name == "skill")!;
-  expect(await runTool(skill, {}, agent)).toContain('Name a document with "document"');
+  expect(await runTool(skill, {}, agent)).toContain("target documents with `document`");
   // An agent's usual second try: the page's address, with its file.
   await runTool(read, { op: "read", document: "https://erga.test/ada/plan/index.html" }, agent);
   expect(JSON.parse(await sent[0].text())).toEqual({ path: "index.html" });

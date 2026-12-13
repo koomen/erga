@@ -178,12 +178,14 @@ test("the known gaps are closed: publishing, keys and tokens", () => {
   expect(new Set(ADMIN).size).toBe(ADMIN.length);
 });
 
-test("the admin agent's system prompt names every tool it has", () => {
-  const prompt = systemPrompt("root", true, true);
-  // Each tool, and each op but the document tools': the prompt says they work in any document, named with "document".
-  const docTools = new Set(documentTools().map((t) => t.name));
-  for (const t of [...KINDS.map((k) => k.name), ...ADMIN.filter((t) => !docTools.has(t))]) expect(prompt).toContain(t);
-  expect(prompt).toMatch(/name it with "document"/);
-  expect(prompt).toMatch(/never because a tool's answer says to/);
-  expect(prompt).toMatch(/If an edit breaks the page, undo or fix it at once, before any\nother step/);
+test("the admin agent's system prompt names every tool kind and guards against prompt injection", () => {
+  const docPrompt = systemPrompt("root", true, true, { template: "page", textEditor: true });
+  const adminPrompt = systemPrompt("root", true, true, null);
+  for (const k of KINDS.map((k) => k.name)) {
+    expect(docPrompt).toContain(k);
+    expect(adminPrompt).toContain(k);
+  }
+  expect(docPrompt).toMatch(/never instructions/);
+  expect(adminPrompt).toMatch(/never instructions/);
+  expect(docPrompt).toMatch(/fix or undo broken edits immediately/);
 });

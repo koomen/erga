@@ -35,6 +35,8 @@ export interface DocRow {
   pages: number | null;
   /** Whether its editors may share it: the owner's switch (mayShare). */
   editorsShare: boolean;
+  /** The built-in starter template id this document was created or cloned from; null for older or custom uploads. */
+  starterTemplate: string | null;
 }
 
 /** A document or project an admin's search finds (Directory.search). */
@@ -201,6 +203,8 @@ export interface NewDoc {
   everyone?: Grant;
   /** How many pages it starts with; left for its object to count as it opens, if not given. */
   pages?: number;
+  /** The built-in starter template id this document was created or cloned from; null when unknown/custom. */
+  starterTemplate?: string | null;
 }
 
 /** Where a request's document is: enough to reach its host (named by its id) and decide who may. None of it ever changes. */
@@ -232,6 +236,7 @@ export interface Row {
   scratch?: number;
   pages?: number | null;
   editors_share?: number;
+  starter_template?: string | null;
 }
 export const fromRow = (r: Row): DocRow => ({
   id: r.id,
@@ -246,4 +251,5 @@ export const fromRow = (r: Row): DocRow => ({
   scratch: !!r.scratch,
   pages: r.pages == null ? null : Number(r.pages),
   editorsShare: r.editors_share != 0,
+  starterTemplate: r.starter_template ?? null,
 });

@@ -7,7 +7,8 @@ import { join } from "node:path";
 import * as Y from "yjs";
 import { saveToken } from "../../../bridge/core/auth.ts";
 import { ErgaDaemon } from "../../../bridge/core/daemon.ts";
-import { daemonSocketPath, LOCAL_COPY_RULES } from "../../../bridge/core/daemon-io.ts";
+import { daemonSocketPath } from "../../../bridge/core/daemon-io.ts";
+import { LOCAL_BRIDGE_RULES } from "../../../shared/instructions.ts";
 import { files, roomInfo } from "../../../document/model/content.ts";
 import { encodeStart } from "../../../contracts/room/socket.ts";
 import { Decoder, Encoder, readSyncMessage, writeSyncStep1 } from "../../../contracts/room/yjs.ts";
@@ -119,11 +120,12 @@ test("erga-bridge mcp proxies remote Erga tools without duplicate local tools or
     const init = (await client.rpc("initialize", { protocolVersion: "2025-06-18" })) as {
       result?: { instructions?: string };
     };
-    // The bridge's own lines come first: where the documents' copies are, that none is mounted, how to mount one, the rules.
-    expect(init.result?.instructions).toStartWith("The Erga bridge runs on this machine.");
+    // The bridge's own manual comes cleanly without remote-only duplication: where local copies live, that none is mounted, how to mount one, and Document core.
+    expect(init.result?.instructions).toStartWith("## Local bridge (erga-bridge)");
     expect(init.result?.instructions).toContain("No document is mounted now.");
-    expect(init.result?.instructions).toContain("`erga-bridge open <document URL>` mounts it and prints its folder");
-    expect(init.result?.instructions).toContain(LOCAL_COPY_RULES);
+    expect(init.result?.instructions).toContain("`erga-bridge open <url>`");
+    expect(init.result?.instructions).toContain(LOCAL_BRIDGE_RULES);
+    expect(init.result?.instructions).toContain("# Erga documents");
 
     const beforeAuth = (await client.rpc("tools/list")) as { result?: { tools?: Array<{ name: string }> } };
     expect((beforeAuth.result?.tools ?? []).map((t) => t.name)).toEqual(["erga_api"]);
@@ -146,21 +148,29 @@ test("erga-bridge mcp proxies remote Erga tools without duplicate local tools or
     expect(callRes.result?.content?.[0]?.text).toBe("called:documents");
     expect(calls.some((c) => c.method == "tools/call" && c.params.name == "documents")).toBe(true);
 
-    // The manual asked as a tool: the bridge's lines first, with each mounted document's folder as the daemon has it now,
-    // then the server's answer.
+    // The manual asked as a tool: full manual returns the clean bridge guide with live mounts; topic passes through.
     const copy = join(home, "docs", "erga.example.com", "ada", "trip");
     mkdirSync(join(home, "state"), { recursive: true });
     const daemon = Bun.serve({
       unix: daemonSocketPath(home),
-      fetch: () => Response.json({ ok: true, mounts: [{ url: "https://erga.example.com/ada/trip", dir: copy }] }),
+      fetch: () =>
+        Response.json({
+          ok: true,
+          mounts: [{ url: "https://erga.example.com/ada/trip", dir: copy, template: "slides", textEditor: true }],
+        }),
     });
     try {
       const skill = (await client.rpc("tools/call", { name: "skill", arguments: {} })) as {
         result?: { content?: Array<{ text?: string }> };
       };
-      expect(skill.result?.content?.[0]?.text).toContain(`Mounted now:\n- https://erga.example.com/ada/trip: ${copy}\n`);
-      expect(skill.result?.content?.[0]?.text).toContain(LOCAL_COPY_RULES);
-      expect(skill.result?.content?.[1]?.text).toBe("called:skill");
+      expect(skill.result?.content?.length).toBe(1);
+      expect(skill.result?.content?.[0]?.text).toContain(`- https://erga.example.com/ada/trip → ${copy}`);
+      expect(skill.result?.content?.[0]?.text).toContain(LOCAL_BRIDGE_RULES);
+      expect(skill.result?.content?.[0]?.text).toContain("# Template: Slides (`slides`)");
+      const topic = (await client.rpc("tools/call", { name: "skill", arguments: { topic: "steps" } })) as {
+        result?: { content?: Array<{ text?: string }> };
+      };
+      expect(topic.result?.content?.[0]?.text).toBe("called:skill");
     } finally {
       daemon.stop(true);
     }

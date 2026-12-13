@@ -26,6 +26,7 @@ import { describeUnapplied, type DroppedChange } from "../model/merge";
 import { WorkspaceError, modelPath, type Workspace } from "../room/workspace";
 import { PAGE_OPERATIONS } from "./page-operations";
 import { linesRead, readLines, type TextEdit } from "../../shared/text-edits";
+import { pageUsesTextEditor } from "../../shared/page-editor";
 import { findInSource } from "../../shared/source-select";
 import { textApi } from "../../templates/shared/text/api/edits";
 import { inputProblem } from "./edit-input";
@@ -278,10 +279,11 @@ const FILE_OPERATIONS: DocumentOperation[] = [
   {
     ...DOCUMENT_HOST_TOOL_SPECS.document_api,
     run: async (c, p: { path?: string }) => {
-      const { own } = await apisOf(c, run(modelPath(p.path ?? "index.html")));
+      const { html, own } = await apisOf(c, run(modelPath(p.path ?? "index.html")));
+      const hasText = pageUsesTextEditor(html);
       const apis = [
         own && { api: own.name, description: own.description, edits: own.edits },
-        { api: textApi.name, description: textApi.description, edits: textApi.edits },
+        hasText && { api: textApi.name, description: textApi.description, edits: textApi.edits },
       ];
       return text(JSON.stringify({ apis: apis.filter(Boolean) }));
     },
@@ -291,7 +293,9 @@ const FILE_OPERATIONS: DocumentOperation[] = [
     run: async (c, p: { path?: string; edit: string; input: Record<string, unknown> }) => {
       const path = run(modelPath(p.path ?? "index.html"));
       const { html, own, code } = await apisOf(c, path);
-      const schema = (own?.edits.find((e) => e.name == p.edit) ?? textApi.edits.find((e) => e.name == p.edit))?.input;
+      const hasText = pageUsesTextEditor(html);
+      const schema = (own?.edits.find((e) => e.name == p.edit) ?? (hasText ? textApi.edits.find((e) => e.name == p.edit) : undefined))
+        ?.input;
       const problem = schema && inputProblem(p.edit, schema, p.input);
       if (problem) throw new Error(problem);
       if (own?.edits.some((e) => e.name == p.edit)) {
@@ -300,6 +304,13 @@ const FILE_OPERATIONS: DocumentOperation[] = [
         const done = run(c.ws.change(path, html, r.changes));
         c.edited(done.path, done.at);
         return text(`Made ${own.name}'s ${p.edit}. ${done.summary}`);
+      }
+      if (!hasText) {
+        if (own)
+          throw new Error(
+            `${path} has no edit named "${p.edit}" (this page doesn't load Erga's text editor). ${own.name}'s edits: ${own.edits.map((e) => e.name).join(", ")}.`
+          );
+        throw new Error(`${path} doesn't load Erga's text editor and has no page API: edit its files with edit or write.`);
       }
       // (A page with edits of its own: a wrong name gets those, not only erga/text's.)
       if (own && !textApi.edits.some((e) => e.name == p.edit))
