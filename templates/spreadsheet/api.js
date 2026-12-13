@@ -4,8 +4,8 @@
 //
 // A sheet is one <table class="sheet" data-name="…"> of the page: one <tr> for each row, and each <td> holds what was
 // typed, a value or a formula ("=SUM(B2:B9)"). Results are never saved. A cell's style attribute is its look
-// (font-weight: bold), and its data-format is how its number shows ("$#,##0.00": FORMATS). data-widths on the table
-// keeps the column widths that are not the default ("A:132 D:160"), data-formats the columns' formats ("B:$0.00; D:0%").
+// (font-weight: bold), its data-format how its number shows ("$#,##0.00"). On the table, data-widths keeps the column
+// widths that are not the default ("A:132 D:160"), and data-formats the columns' formats ("B:$0.00; D:0%").
 //
 // A sheet keeps empty cells around its content (pad). An edit to a cell that is there changes that cell's text only,
 // and new rows and cells are empty ones. So two people who type at one time, each in a cell of their own, do not move
@@ -92,10 +92,10 @@ const STYLE = /\sstyle\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
 const withStyle = (attrs, style) => attrs.replace(STYLE, "") + (style ? ` style="${escAttr(style)}"` : "");
 const FORMAT = /\sdata-format\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
 const withFormat = (attrs, format) => attrs.replace(FORMAT, "") + (format ? ` data-format="${escAttr(format)}"` : "");
-/** The formats that a cell or a column may name: digits ("0.00", "#,##0"), money, percent, a date, a time, or none. */
+/** The formats that a cell or a column may name. */
 const FORMATS = /^(general|[$€£¥]?(#,##0|0)(\.0{1,10})?|(#,##0|0)(\.0{1,10})?%|yyyy-mm-dd|m\/d\/yyyy|mmm d(, yyyy)?|h:mm)$/;
 const FORMAT_NOTE =
-  'A format: "0.00" (decimals), "#,##0" (thousands), "$#,##0.00" (money: $ € £ ¥), "0.0%", "yyyy-mm-dd", "m/d/yyyy", "mmm d", "mmm d, yyyy", "h:mm", or "general" (no format, also where the column has one). null takes the format off.';
+  'A format: "0.00", "#,##0", "$#,##0.00" ($ € £ ¥), "0.0%", "yyyy-mm-dd", "m/d/yyyy", "mmm d", "mmm d, yyyy", "h:mm", or "general" (none, also where the column has one). null takes it off.';
 /** A format as an edit gives it: the pattern, or null (none). */
 function formatOf(v) {
   if (v == null || v === "") return null;
@@ -621,18 +621,18 @@ const EDITS = {
   set_format(book, input) {
     const s = pick(book, input.sheet);
     if (input.formats != null && (typeof input.formats != "object" || Array.isArray(input.formats)))
-      refuse('formats is an object of ranges: { "B:B": "$#,##0.00", "D2:D9": "0%", "A1": null }.');
+      refuse('formats is an object: { "B:B": "$#,##0.00", "A1": null }.');
     const list = input.formats != null ? Object.entries(input.formats) : [[input.range, input.format]];
     let cells = 0;
     for (const [where, v] of list) {
       const format = formatOf(v);
       const m = typeof where == "string" && new RegExp(`^(?:${AREA})$`).exec(where.trim());
-      if (!m) refuse(`"${where}" is not a range, as "B2:D9", "B2", "B:C" (whole columns) or "2:4" (whole rows). Give range, or formats.`);
+      if (!m) refuse(`"${where}" is no range, as "B2:D9", "B:C" (columns) or "2:4" (rows).`);
       const [a, b = a] = where.trim().split(":").map(partOf);
       const c1 = Math.min(a.c ?? 0, b.c ?? 0),
         c2 = Math.max(a.c ?? -1, b.c ?? -1);
       if (a.r == null) {
-        // Whole columns: the format is the column's, and each cell of it loses its own.
+        // Whole columns: the format is the column's, and each cell there loses its own.
         for (let c = c1; c <= c2; c++) format ? s.formats.set(c, format) : s.formats.delete(c);
         for (const row of s.rows)
           for (let c = c1; c <= Math.min(c2, row.cells.length - 1); c++) row.cells[c].attrs = withFormat(row.cells[c].attrs, null);
@@ -643,7 +643,7 @@ const EDITS = {
       // (Whole rows: as far as the sheet's widest row.)
       const last = a.c == null ? Math.max(0, ...s.rows.map((row) => row.cells.length)) - 1 : c2;
       cells += (r2 - r1 + 1) * (last - c1 + 1);
-      if (cells > 20000) refuse('That is more than 20000 cells: give whole columns their format, as "B:C".');
+      if (cells > 20000) refuse('More than 20000 cells: give whole columns their format, as "B:C".');
       for (let r = r1; r <= r2; r++)
         for (let c = c1; c <= last; c++) {
           if (!format && !s.rows[r]?.cells[c]) continue;
@@ -725,7 +725,7 @@ function fill(s, values) {
 const ROWS = { type: "array", items: { type: "array", items: {} } };
 const SHEET_ARG = { type: "string", description: "The sheet's name (its table's data-name). Default: the first sheet." };
 const CELL_NOTE =
-  'Each cell is what a person types: a text, a number ("$4.50", "15%", "2026-11-28" keep that look), or a formula ("=SUM(B2:B9)"). "" empties the cell, null leaves it as it is. { "value": …, "style": "font-weight: bold" } also sets the cell\'s look (CSS; "" takes it off; a fill or an ink is a token: "background: var(--sg-fill-yellow)", "color: var(--sg-ink-red)", of red, orange, yellow, green, blue, purple), and "format" how its number shows ("$#,##0.00": see set_format).';
+  'Each cell is what a person types: a text, a number ("$4.50", "15%", "2026-11-28" keep that look), or a formula ("=SUM(B2:B9)"). "" empties the cell, null leaves it as it is. { "value": …, "style": "font-weight: bold" } also sets the cell\'s look (CSS; "" takes it off; a colour is a token, var(--sg-fill-yellow) or var(--sg-ink-red): red, orange, yellow, green, blue, purple), and "format" its number format (see set_format).';
 
 export default {
   name: "spreadsheet",
@@ -817,8 +817,7 @@ export default {
     },
     {
       name: "set_format",
-      description:
-        "Sets how numbers show in cells or whole columns: decimals, thousands, money, percent, a date. The values stay as they are.",
+      description: "Sets how numbers show in cells or whole columns. The values stay as they are.",
       input: {
         type: "object",
         properties: {
@@ -826,7 +825,7 @@ export default {
           range: {
             type: "string",
             description:
-              'The cells: "B2:D9", "B2", whole rows "2:4", or whole columns "B:C" (the format is then the columns\' own: new cells in them have it, and each cell there loses a format of its own).',
+              'The cells: "B2:D9", "B2", rows "2:4", or whole columns "B:C" (then the format is the columns\' own, and each cell there loses its own).',
           },
           format: { type: ["string", "null"], description: FORMAT_NOTE },
           formats: { type: "object", description: 'Or a format for each range: { "B:B": "$#,##0.00", "D2:D9": "0%", "A1": null }.' },

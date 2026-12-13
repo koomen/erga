@@ -693,9 +693,9 @@ test("the page API refuses what it cannot do, and says why", () => {
   expect(refused("add_sheet", { name: "Sheet1" })).toBe('There is a sheet "Sheet1" already.');
   expect(refused("rename_sheet", { sheet: "Sheet1", name: "a!b" })).toBe("A sheet's name is 1 to 31 letters, digits, spaces, and _ . -");
   expect(refused("fly", {})).toBe('The spreadsheet has no edit "fly".');
-  expect(refused("set_format", { range: "B2", format: "0.0.0" })).toStartWith('"0.0.0" is no format. A format: "0.00" (decimals)');
-  expect(refused("set_format", { range: "B", format: "0%" })).toStartWith('"B" is not a range, as "B2:D9", "B2", "B:C" (whole columns)');
+  expect(refused("set_format", { range: "B2", format: "0.0.0" })).toStartWith('"0.0.0" is no format. A format: "0.00", "#,##0"');
+  expect(refused("set_format", { range: "B", format: "0%" })).toBe('"B" is no range, as "B2:D9", "B:C" (columns) or "2:4" (rows).');
   expect(refused("set_format", { range: "A1:Z9999", format: "0%" })).toBe(
-    'That is more than 20000 cells: give whole columns their format, as "B:C".'
+    'More than 20000 cells: give whole columns their format, as "B:C".'
   );
 });
