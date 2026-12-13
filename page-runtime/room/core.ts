@@ -284,14 +284,10 @@ export function prepareUnit(ed: EditorCore, el: Element): void {
   if (el.getAttribute("contenteditable") == "false" && !el.classList.contains("erga-locked")) el.removeAttribute("contenteditable");
   for (let p = el.parentElement; p && p != ed.host; p = p.parentElement) unmarkIsland(ed, p);
   for (const atom of el.querySelectorAll("*"))
-    if (M.ATOMIC.has(atom.localName)) {
+    if (M.ATOMIC.has(atom.localName) || atom.hasAttribute(M.NO_EDIT_ATTR) || atom.hasAttribute("data-copy-key")) {
       keepOwn(ed, atom);
       atom.setAttribute("contenteditable", "false");
     }
-  for (const fixed of el.querySelectorAll(`[${M.NO_EDIT_ATTR}]`)) {
-    keepOwn(ed, fixed);
-    fixed.setAttribute("contenteditable", "false");
-  }
 }
 
 /** Notes how the page had an element's editability, the first time the editor changes it (stop gives it back). */
@@ -524,7 +520,7 @@ export function readSelection(ed: EditorCore): EditorSelection | null {
   // While a render is in flight the page on screen is the old one, its units no longer ed.units: its selection says nothing.
   if (ed.rendering) return null;
   const sel = ed.doc?.getSelection?.();
-  if (!sel || !sel.anchorNode || !sel.focusNode) return null;
+  if (!sel || !sel.anchorNode || !sel.focusNode || ed.doc?.activeElement?.hasAttribute("data-erga-phrase")) return null;
   const noA = noEditRoot(sel.anchorNode);
   if (noA && noA == noEditRoot(sel.focusNode)) return null;
   let anchor = posFromDOM(ed, sel.anchorNode, sel.anchorOffset);

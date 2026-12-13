@@ -267,8 +267,8 @@ export const TEXT_TAGS = new Set([
 ]);
 /** Marks an element, and everything in it, as not editable by hand. */
 export const NO_EDIT_ATTR = "data-erga-noedit";
-const NO_EDIT = new RegExp(`\\s${NO_EDIT_ATTR}(?=[\\s=/>])`, "i");
-/** Whether an element's open tag carries the no-edit attribute. */
+const NO_EDIT = new RegExp(`\\s(?:${NO_EDIT_ATTR}|data-copy-key)(?=[\\s=/>])`, "i");
+/** Outside the prose editor: a no-edit region, or a phrase whose source is in JSON. */
 export function noEdit(src: string, el: ElementNode): boolean {
   return NO_EDIT.test(src.slice(el.from, el.openTo));
 }

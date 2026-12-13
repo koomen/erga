@@ -98,7 +98,8 @@ test("the agent gets the template guide once and its examples expose the promise
         .join("")
     )
   );
-  expect(examples).toEqual([["Birds", "At dawn"], ["At dawn 12"]]);
+  // The third example has no prose. Its script supplies the button label from JSON.
+  expect(examples).toEqual([["Birds", "At dawn"], ["At dawn 12"], []]);
 });
 
 test("the New menu's templates are the folders of templates/ that say what they are, in their order; shared is none", () => {

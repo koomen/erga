@@ -8,3 +8,4 @@ import "./bridge-person-doc-laws.ts";
 import "./page-doc-journal-laws.ts";
 import "./editor-file-sync-laws.ts";
 import "./comment-anchors-laws.ts";
+import "./editor-phrases.ts";

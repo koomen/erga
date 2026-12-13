@@ -34,3 +34,14 @@ Here the loose title is uneditable. Updating the count can lock the line.
   Keep images separate. Erga imports files over 2,000,000 bytes as assets.
 - Set a background colour on `html` or `body` in both themes. Erga uses it
   to colour the controls.
+
+- Keep a script's visible words editable. Put them in one JSON block
+  marked `data-copy`, each under a unique name, and give each element
+  that shows one `data-copy-key="name"`. The script fills those elements
+  from the block, never from strings in its own code. Edits on the page
+  change only the block. A name used twice can't be saved.
+
+```html
+<script type="application/json" data-copy>{"join":"Join the hike"}</script>
+<button data-copy-key="join"></button>
+```

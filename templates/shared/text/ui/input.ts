@@ -5,7 +5,7 @@ import { EditorSelection } from "@codemirror/state";
 import * as M from "../../../../shared/manuscript";
 import { escapeAttr, escapeHtmlText } from "../../../../shared/html";
 import { TEXT_ATTR } from "../../../../shared/page-html";
-import { followMod, isMac } from "../../../../shared/browser/app-keys";
+import { followMod, historyKey, isMac } from "../../../../shared/browser/app-keys";
 import type { EditorHost, HeldInput, ImageSpot, TextHalf } from "../../../../contracts/page/editor";
 import { contentIn, exitAnchorEnd, findDiff, norm, placeholderBr, same, setChecked } from "../../../../contracts/page/source";
 import * as MD from "../api/markdown";
@@ -32,16 +32,6 @@ const CHECKBOX = /<input\b[^>]*\btype\s*=\s*["']?checkbox\b[^>]*>/gi;
 
 /** The Mac's Control keys that move the caret as the arrows do (Control-N a line down, ...): at a unit's edge, into the next. */
 const EMACS: Record<string, string> = { n: "ArrowDown", p: "ArrowUp", f: "ArrowRight", b: "ArrowLeft" };
-
-/** Whether a keydown event is an undo or redo shortcut (platform-aware). */
-function historyKey(e: KeyboardEvent): "undo" | "redo" | null {
-  const mod = isMac ? e.metaKey : e.ctrlKey;
-  if (!mod || e.altKey) return null;
-  const k = e.key.toLowerCase();
-  if (k == "z") return e.shiftKey ? "redo" : "undo";
-  if (k == "y" && !e.shiftKey && !isMac) return "redo";
-  return null;
-}
 
 export function bind(ts: TextState): void {
   const h = ts.host;

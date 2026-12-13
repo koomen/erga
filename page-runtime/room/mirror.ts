@@ -28,7 +28,7 @@ const TOP = /^(html|head|body|frameset|frame)$/;
 type Range = { fa: number; ta: number };
 type ReconcilePlan =
   | { kind: "attrs"; target: M.ElementNode; live: Element; was: Map<string, string>; now: Map<string, string> }
-  | { kind: "text"; target: M.ElementNode; live: Element }
+  | { kind: "text"; target: M.ElementNode; live: Element; paint?: () => void }
   | {
       kind: "region";
       target: M.ElementNode;
@@ -66,6 +66,16 @@ export class Mirror {
     if (head && doc.head) {
       m.set(head, doc.head);
       m.bindChildren(head, doc.head, src);
+    } else {
+      // A leading data-copy script goes into the browser's implicit head. Bind it here so it
+      // cannot take the place of the first executable script in the body.
+      const copy = doc.head?.querySelector("script[data-copy]");
+      if (copy) {
+        const node = (html ?? root).children.find(
+          (n) => n.kind == "element" && n.tag == "script" && m.attrsOf(src.slice(n.from, n.openTo), n.tag)?.has("data-copy")
+        );
+        if (node) m.set(node, copy);
+      }
     }
     m.set(body, doc.body);
     m.bindChildren(body, doc.body, src);
@@ -79,6 +89,9 @@ export class Mirror {
   sourceOf(n: Node): M.SourceNode | undefined {
     return this.live.get(n);
   }
+
+  /** Only pages with a phrase editor can patch a script in place. Null asks for a reload. */
+  planCopy?: (node: M.ElementNode, src: string, text: string) => (() => void) | null;
 
   /**
    * Draws a bound element's content again from the HTML, keeping none of it: what others put in it goes too (their
@@ -122,7 +135,7 @@ export class Mirror {
         }
         continue;
       }
-      if (c.tag == "#comment" || c.tag.startsWith("!")) continue;
+      if (c.tag == "#comment" || c.tag.startsWith("!") || (c.tag == "script" && this.dom.has(c))) continue;
       // Past the nodes of others (an extension's element, or Erga's own injected head/control nodes) to the element of this name.
       // A row of a table whose HTML has no <tbody> is in the one the browser adds.
       let at = cur;
@@ -194,6 +207,7 @@ export class Mirror {
         c.to = target.closeFrom;
       }
       const text = newSrc.slice(target.openTo, target.closeFrom);
+      planned.paint?.();
       live.textContent = target.tag == "title" ? M.decodeText(newSrc, target.openTo, target.closeFrom, false, decode).text : text;
       return target;
     }
@@ -244,17 +258,13 @@ export class Mirror {
       if (was && now && open.length == 1 && open[0].kind == "element" && open[0].openTo == openTo - from)
         return { kind: "attrs", target: t, live, was, now };
     }
-    // The text of a style or the title: set in place (a script's: the page loads again). Text that ends the element
-    // is more than its text.
-    if (
-      t &&
-      live?.isConnected &&
-      (t.tag == "style" || t.tag == "title") &&
-      t.openTo <= lo &&
-      hi <= t.closeFrom &&
-      !newSrc.slice(changes.mapPos(t.openTo, -1), changes.mapPos(t.closeFrom, 1)).toLowerCase().includes(`</${t.tag}`)
-    ) {
-      return { kind: "text", target: t, live };
+    // Only the marked JSON is inert. Executable script changes still need a reload.
+    if (t && live?.isConnected && (t.tag == "style" || t.tag == "title" || t.tag == "script") && t.openTo <= lo && hi <= t.closeFrom) {
+      const text = newSrc.slice(changes.mapPos(t.openTo, -1), changes.mapPos(t.closeFrom, 1));
+      if (text.toLowerCase().includes(`</${t.tag}`)) return null;
+      if (t.tag != "script") return { kind: "text", target: t, live };
+      const paint = this.planCopy?.(t, oldSrc, text);
+      return paint ? { kind: "text", target: t, live, paint } : null;
     }
     // The region: the deepest bound element in <body> or <head> whose content holds every change.
     const inBody = this.body.openTo <= lo && hi <= this.body.closeFrom;
@@ -340,7 +350,7 @@ export class Mirror {
   }
 
   /** An open tag's attributes, as the browser reads them; null if it is not an open tag of `tag`. */
-  private attrsOf(open: string, tag: string): Map<string, string> | null {
+  attrsOf(open: string, tag: string): Map<string, string> | null {
     const m = new RegExp(`^<${tag}(?=[\\s/>])`, "i").exec(open);
     if (!m) return null;
     const tpl = this.doc.createElement("template");

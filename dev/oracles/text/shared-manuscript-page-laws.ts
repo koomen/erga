@@ -280,6 +280,7 @@ defineOracle<ManuscriptHistory, ManuscriptHistory, { ok: true }>({
           decodeText("\r\nhi", 0, 4, false, basicDecoder, true).text === "hi" &&
           decodeText("\nhi", 0, 3, false, basicDecoder, true).text === "hi" &&
           noEdit("<p data-erga-noedit>x</p>", parseHtml("<p data-erga-noedit>x</p>").children[0] as ReturnType<typeof parseHtml>) &&
+          analyzeHtml('<p data-copy-key="title">Script label</p>').units.length === 0 &&
           unitsIn(BASE_DOC, base.tree).length === base.units.length &&
           dups.length === 3 &&
           duplicateIds("<p>plain</p>", [[0, 12]]).length === 0;

@@ -34,13 +34,37 @@ journey("a page with parts of its own: keys go where the caret is", () => {
   let ed: Editor;
 
   // The page's own contenteditable box is text like any other. The editor did not save what a person typed in it.
-  test("text typed in the page's own contenteditable box is still there after a reload", async ({ tab }) => {
+  test("the page’s editable box and a script’s button label keep their edits through a reload", async ({ tab }) => {
     ed = await openEditor(tab, s, "steady"); // page load 1
     await ed.clickEnd("#own");
     await ed.type(" XY");
-    await ed.source();
+    const before = await ed.source();
+    const button = "[data-copy-key]";
+    const point = await ed.rectOf(button);
+    await ed.click(point.x, point.y);
+    await ed.press("End");
+    await ed.type(' "now"');
+    const after = before.replace('"Join the hike"', JSON.stringify('Join the hike "now"'));
+    expect(await ed.textOf(button)).toBe('Join the hike "now"');
+    expect(await ed.source()).toBe(after);
+    await ed.press("ControlOrMeta+z");
+    expect(await ed.textOf(button)).toBe("Join the hike");
+    expect(await ed.source()).toBe(before);
+    await ed.press("ControlOrMeta+Shift+z");
+    await ed.press("Enter");
+    const redraw = await ed.rectOf("#redraw");
+    await ed.click(redraw.x, redraw.y);
+    expect(await ed.textOf(button)).toBe('Join the hike "now"');
+    await ed.click(point.x, point.y);
+    await ed.press("ControlOrMeta+a");
+    await ed.type("Go");
+    expect(await ed.textOf(button)).toBe("Go");
+    await ed.press("ControlOrMeta+z");
+    await ed.press("Escape");
+    expect(await ed.source()).toBe(after);
     await tab.page.reload(); // page load 2: the journey goes on in it
     await ed.loaded();
+    expect(await ed.textOf(button)).toBe('Join the hike "now"');
     expect(await ed.textOf("#own")).toBe("Own editable XY");
     await ed.settle();
   });

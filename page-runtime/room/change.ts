@@ -104,10 +104,11 @@ export function dispatch(ed: EditorCore, spec: TransactionSpec | Transaction, un
     else queuePaint(ed);
     caretInText(ed);
   }
-  syncDOMSelection(ed, true);
+  const phrase = ed.doc?.activeElement?.hasAttribute("data-erga-phrase");
+  if (!phrase) syncDOMSelection(ed, true);
   if (tr.docChanged) changed(ed);
   // (Dropped files go in where the pointer was, away from the caret: the page stays where the person looks.)
-  if ((tr.docChanged && !tr.isUserEvent("input.drop")) || tr.scrollIntoView) scrollCaretIntoView(ed);
+  if (!phrase && ((tr.docChanged && !tr.isUserEvent("input.drop")) || tr.scrollIntoView)) scrollCaretIntoView(ed);
   if (keep) {
     const was = M.unitAt(oldUnits, tr.startState.selection.main.head);
     const now = M.unitAt(ed.units, ed.state.selection.main.head);

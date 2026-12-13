@@ -17,6 +17,15 @@ export interface Keys {
 export const followMod = (e: Pick<Keys, "metaKey" | "ctrlKey" | "altKey">, mac = isMac): boolean =>
   (mac ? e.metaKey : e.ctrlKey) && !e.altKey;
 
+/** Whether a keydown event is an undo or redo shortcut (platform-aware). */
+export function historyKey(e: Keys): "undo" | "redo" | null {
+  if (!followMod(e)) return null;
+  const k = e.key.toLowerCase();
+  if (k == "z") return e.shiftKey ? "redo" : "undo";
+  if (k == "y" && !e.shiftKey && !isMac) return "redo";
+  return null;
+}
+
 /** Whether a key is one of the viewer's shortcuts (client/shell/main.ts, appShortcut). */
 export function isAppShortcut(e: Keys, isMac: boolean): boolean {
   const mod = isMac ? e.metaKey : e.ctrlKey,

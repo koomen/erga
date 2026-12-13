@@ -90,6 +90,7 @@ const editing = (): Editing | null => ("mode" in state ? state.mode : null);
 let collab: Collab | null = null;
 /** The text editor's half (templates/shared/text/ui/text.ts), once a page that takes typing has started its editor. */
 let textHalf: TextRuntime | null = null;
+let bindPhrases: ((page: Page) => void) | undefined;
 /** The page with its source, while it is edited; `editor`: its text editor, where the page takes typing. */
 let page: Page | null = null;
 let editor: TextEditor | null = null;
@@ -315,6 +316,7 @@ async function start(run: number) {
   // has said so (ergaEditor.register). Any other page takes the text editor.
   const half = scriptsRan().then(async () => {
     if (!textHalf && window.__ergaText?.() !== false) textHalf = (await import("../../templates/shared/text/ui/text")) as TextRuntime;
+    if (textHalf && document.querySelector("script[data-copy]")) bindPhrases = (await import("./phrases")).bindPhrases;
   });
   if (document.readyState != "complete") await new Promise((r) => addEventListener("load", r, { once: true }));
   own = await offline;
@@ -677,7 +679,10 @@ function edit(c: Collab, m: Editing, back: Carry | null, served: string | null) 
   };
   page = new Page(config, T?.createTextEditor);
   editor = page.editor;
-  if (editor && !m.comment) bindUndoFeedback(page.core);
+  if (editor && !m.comment) {
+    bindUndoFeedback(page.core);
+    bindPhrases?.(page);
+  }
   if (served != null && served != text) page.applyExternal(changesBetween(served, text));
   // The page's own API, imported before the person's first edit asks for it.
   warm(apiCode(m.path, text, (p) => files(c.doc).get(p)?.toString()));

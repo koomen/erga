@@ -33,32 +33,28 @@ import { differ, Ownership } from "./check";
 import { Mirror } from "./mirror";
 
 /** The editor's own styles in the page: its carets and layers, never the page's own look. */
+// During IME composition hide only the empty block's hint. Its height keeps the browser composing in that block.
+// Tint modified links because the cursor can lag until the mouse moves and the link may already be underlined.
+// erga-unshown hides agent text until playTyping reaches it. erga-linked keeps the selection visible in the link bar.
+// Comments highlight the active thread more strongly. Peer carets sit below the cards and editor controls.
 const PAGE_STYLE = `
 html { overscroll-behavior: none; }
 body[contenteditable] { outline: none; }
 [data-erga-text] { cursor: text; }
 [data-erga-text].erga-empty { min-height: 1lh; }
-/* While letters are composed in an empty block (an IME: they are on the page before they are in the source), what
-   the page says of an empty block (a grey hint in its ::before) goes. The block keeps its class, and so its height:
-   without it the browser composes in the next block. */
 [data-erga-text].erga-empty.erga-composing::before { content: none !important; }
 [data-erga-text].erga-locked { cursor: default; }
 [data-erga-text] [contenteditable="false"] { cursor: default; }
 [data-erga-text] a[href] { cursor: text; }
 html[data-erga-mod] [data-erga-text] a[href] { cursor: pointer; }
-/* (The tint too: a browser may keep the old cursor until the mouse moves, and a link may have its underline already.) */
 html[data-erga-mod] [data-erga-text] a[href]:hover { text-decoration: underline; background: color-mix(in srgb, currentColor 14%, transparent); border-radius: 2px; }
-/* An agent's new text that hasn't played yet (marks.ts, playTyping): there, unseen, until its typing gets to it. */
 ::highlight(erga-unshown) { color: transparent; text-decoration-color: transparent; }
 ::highlight(erga-undo) { background-color: rgba(49, 152, 237, 0.32); }
 erga-undo-status { all: initial; position: fixed; width: 1px; height: 1px; top: 0; left: 0; clip-path: inset(50%); overflow: hidden; pointer-events: none; }
 erga-undo-point { all: initial; position: absolute; width: 4px; margin-left: -2px; background: #3198ed; border-radius: 2px; z-index: 2147483644; pointer-events: none; }
-/* The text the link bar is for, while the keys are in the bar (controls.ts). */
 ::highlight(erga-linked) { background-color: rgba(59, 124, 240, 0.26); }
-/* Comments (comments.ts): drawn over the text, never written into it; the thread in use, stronger. */
 ::highlight(erga-comment) { background-color: rgba(250, 204, 21, 0.3); text-decoration: underline 2px #e0b100; }
 ::highlight(erga-comment-on) { background-color: rgba(250, 204, 21, 0.55); text-decoration: underline 2px #e0b100; }
-/* Under the comments' cards and the editor's controls, as the person's own caret is (caret.ts). */
 erga-peers { all: initial; position: absolute; top: 0; left: 0; width: 0; height: 0; z-index: 2147483644; pointer-events: none; }
 erga-peer-sel { all: initial; position: absolute; border-radius: 2px; }
 erga-peer { all: initial; position: absolute; width: 2px; margin-left: -1px; background: var(--erga-peer); border-radius: 1px; }
@@ -196,7 +192,10 @@ function checkView(ed: EditorCore, start = false): void {
     // Only this block has the keyboard's draft. The commit checks it against the file again.
     n == ed.composing?.el ||
     (n.nodeType == 1 &&
-      ((n as Element).classList.contains("erga-locked") || (n as Element).hasAttribute(M.NO_EDIT_ATTR) || pageOwnBox(n as Element)));
+      ((n as Element).classList.contains("erga-locked") ||
+        (n as Element).hasAttribute("data-copy-key") ||
+        (n as Element).hasAttribute(M.NO_EDIT_ATTR) ||
+        pageOwnBox(n as Element)));
   for (let i = 0; i < 100; i++) {
     const d = differ(doc.body, want, skip, own.foreign, own.theirs, (n) => !!ed.mirror?.sourceOf(n));
     if (!d) return;
@@ -784,7 +783,10 @@ function setTexts(ed: EditorCore, u: M.Unit, html: string): void {
   const bound = new Set(live);
   if (
     live.some((n) => !n || !el.contains(n)) ||
-    (u.contentTo == u.node.closeFrom && ed.doc?.createTreeWalker && textNodes(ed, el).some((n) => !bound.has(n) && n.nodeValue))
+    // A mock draws its own words inside an inline label. Editing adjacent prose must leave them there.
+    (u.contentTo == u.node.closeFrom &&
+      ed.doc?.createTreeWalker &&
+      textNodes(ed, el).some((n) => !bound.has(n) && n.nodeValue && !n.parentElement?.closest("[data-copy-key]")))
   ) {
     redraw(ed, u, el);
     return;
