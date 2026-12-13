@@ -13,7 +13,8 @@ import * as Effect from "effect/Effect";
 import { writeLook } from "../../deploy/deployer/control";
 import { writeSpec } from "../../deploy/deployer/instance";
 import { deployerSql } from "./helpers/deployer";
-import { copyFixture, descendants, startServer, type Server } from "./helpers/server";
+import { killTree } from "../../dev/workflow/pid";
+import { copyFixture, startServer, type Server } from "./helpers/server";
 
 const HELP = `bun run look [--doc <fixture | file.html | folder>] [--out <file.png>] [--source] [--latency <ms>] [--keep | --stop] [step ...]
 bun run look --view [--doc ...] [--out <file.png>] [tap:<selector> | type:<text> | <key> | shows:<selector>]...
@@ -103,12 +104,7 @@ const kept = async (): Promise<Kept | null> => {
   return null;
 };
 const stopKept = (k: Kept) => {
-  for (const p of [k.pid, ...descendants(k.pid)])
-    try {
-      process.kill(p, "SIGKILL");
-    } catch {
-      /* gone */
-    }
+  killTree(k.pid);
   rmSync(k.scratch, { recursive: true, force: true });
   rmSync(KEPT, { force: true });
 };

@@ -14,11 +14,12 @@
 // every law that does by a fixed case (`killers`), which shows the laws with no catch of their own, and apart the laws
 // that caught it only by a random history (`byChance`: another run may not).
 
-import { awakeTimeout, stoppedSince } from "./gaps-pause";
+import { stoppedSince } from "./gaps-pause";
 import { lineIndexOf, posToLineCol, sourceMapLookup } from "./gaps-sourcemap";
 import { refusal } from "./deploy-sandbox";
-import { progressLine, whyGone } from "./gaps-progress";
-import { readFileSync, realpathSync, writeFileSync, writeSync } from "node:fs";
+import { progressLine } from "./gaps-progress";
+import { MARKER, PersistentWorker, readLines, spawnWorker } from "./gaps-worker";
+import { appendFileSync, readFileSync, realpathSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { createRequire } from "node:module";
 import { availableParallelism, loadavg, tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
@@ -371,29 +372,6 @@ interface SiteResult {
   readonly byChance?: string[];
 }
 
-const MARKER = "__ERGA_GAPS_JSON__";
-
-async function* readLines(stream: ReadableStream<Uint8Array>): AsyncGenerator<string> {
-  const reader = stream.getReader();
-  const dec = new TextDecoder();
-  let buf = "";
-  try {
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buf += dec.decode(value, { stream: true });
-      for (let nl = buf.indexOf("\n"); nl >= 0; nl = buf.indexOf("\n")) {
-        yield buf.slice(0, nl);
-        buf = buf.slice(nl + 1);
-      }
-    }
-    buf += dec.decode();
-    if (buf.length > 0) yield buf;
-  } finally {
-    reader.releaseLock();
-  }
-}
-
 const sendMsg = (payload: unknown) => {
   process.stdout.write(`${MARKER}${JSON.stringify(payload)}\n`);
 };
@@ -622,176 +600,6 @@ async function runWorker(): Promise<void> {
 
 // ---------------------------------------------------------------- coordinator CLI
 
-class PersistentWorker {
-  private proc: ReturnType<typeof Bun.spawn>;
-  private pending: ((msg: { timedOut: boolean; crashed?: boolean; json?: any }) => void) | null = null;
-  private queued: any[] = [];
-  private stderrBuf = "";
-  private stderrRead: Promise<void>;
-  dead = false;
-  /** The case the worker runs now, of the request it has, and what the cases before it caught (null: none said). */
-  at: { ci: number; killedBy?: string; killers: string[] } | null = null;
-
-  constructor(planPath: string, oraclePath: string, targetFilter: string, envMore: Record<string, string>) {
-    const preload = resolve(import.meta.dir, "gaps-preload.ts");
-    const self = resolve(import.meta.dir, "gaps.ts");
-    this.proc = Bun.spawn(["bun", "--preload", preload, self], {
-      cwd: process.cwd(),
-      env: {
-        ...process.env,
-        ERGA_GAPS_PLAN: planPath,
-        ERGA_GAPS_ORACLE: oraclePath,
-        ERGA_GAPS_TARGET: targetFilter,
-        ERGA_GAPS_MODE: "worker",
-        ...envMore,
-      },
-      stdin: "pipe",
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    void this.pumpStdout();
-    this.stderrRead = this.pumpStderr();
-    void this.proc.exited.then(() => {
-      this.dead = true;
-      const p = this.pending;
-      if (p) {
-        this.pending = null;
-        p({ timedOut: false, crashed: true });
-      }
-    });
-  }
-
-  private async pumpStdout() {
-    for await (const line of readLines(this.proc.stdout as ReadableStream<Uint8Array>)) {
-      const idx = line.indexOf(MARKER);
-      if (idx < 0) continue;
-      let parsed: any;
-      try {
-        parsed = JSON.parse(line.slice(idx + MARKER.length));
-      } catch {
-        continue;
-      }
-      if (parsed?.op == "at") {
-        this.at = parsed;
-        continue;
-      }
-      const p = this.pending;
-      if (p) {
-        this.pending = null;
-        p({ timedOut: false, json: parsed });
-      } else {
-        this.queued.push(parsed);
-      }
-    }
-  }
-
-  private async pumpStderr() {
-    try {
-      this.stderrBuf = await new Response(this.proc.stderr as ReadableStream<Uint8Array>).text();
-    } catch {}
-  }
-
-  /** Why no good answer came (gaps-progress.ts). A worker that has ended has all its stderr read first. */
-  async why(timedOut: boolean, timeoutMs: number): Promise<string> {
-    const { exitCode, signalCode } = this.proc;
-    const ended = exitCode != null || signalCode != null ? { exitCode, signal: signalCode } : null;
-    if (timedOut || ended) await this.stderrRead;
-    return whyGone({ timedOut, timeoutMs, ended, stderr: this.stderrBuf });
-  }
-
-  nextMessage(timeoutMs: number): Promise<{ timedOut: boolean; crashed?: boolean; json?: any }> {
-    if (this.queued.length > 0) return Promise.resolve({ timedOut: false, json: this.queued.shift() });
-    if (this.dead) return Promise.resolve({ timedOut: false, crashed: true });
-    return new Promise((done) => {
-      const timer = awakeTimeout(timeoutMs, () => {
-        if (this.pending) {
-          this.pending = null;
-          this.kill();
-          done({ timedOut: true });
-        }
-      });
-      this.pending = (res) => {
-        timer.stop();
-        done(res);
-      };
-    });
-  }
-
-  async request(payload: unknown, timeoutMs: number): Promise<{ timedOut: boolean; crashed?: boolean; json?: any }> {
-    if (this.dead) return { timedOut: false, crashed: true };
-    const sink = this.proc.stdin as { write(s: string): void; flush(): void };
-    this.at = null;
-    try {
-      sink.write(`${JSON.stringify(payload)}\n`);
-      sink.flush();
-    } catch {
-      this.kill();
-      return { timedOut: false, crashed: true };
-    }
-    return this.nextMessage(timeoutMs);
-  }
-
-  kill() {
-    this.dead = true;
-    try {
-      this.proc.kill("SIGKILL");
-    } catch {}
-  }
-
-  close() {
-    if (this.dead) return;
-    try {
-      const sink = this.proc.stdin as { write(s: string): void; flush(): void; end(): void };
-      sink.write('{"op":"quit"}\n');
-      sink.flush();
-      sink.end();
-    } catch {
-      this.kill();
-    }
-    setTimeout(() => {
-      if (!this.dead) this.kill();
-    }, 300).unref?.();
-  }
-}
-
-async function spawnWorker(
-  planPath: string,
-  oraclePath: string,
-  targetFilter: string,
-  envMore: Record<string, string>,
-  timeoutMs: number
-): Promise<{ timedOut: boolean; json?: any; raw: string }> {
-  const preload = resolve(import.meta.dir, "gaps-preload.ts");
-  const self = resolve(import.meta.dir, "gaps.ts");
-  const proc = Bun.spawn(["bun", "--preload", preload, self], {
-    cwd: process.cwd(),
-    env: {
-      ...process.env,
-      ERGA_GAPS_PLAN: planPath,
-      ERGA_GAPS_ORACLE: oraclePath,
-      ERGA_GAPS_TARGET: targetFilter,
-      ...envMore,
-    },
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  let timedOut = false;
-  const timer = setTimeout(() => {
-    timedOut = true;
-    proc.kill("SIGKILL");
-  }, timeoutMs);
-  const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
-  clearTimeout(timer);
-  const marker = "__ERGA_GAPS_JSON__";
-  const idx = out.lastIndexOf(marker);
-  if (idx >= 0) {
-    const line = out.slice(idx + marker.length).split("\n")[0]!;
-    return { timedOut, json: JSON.parse(line), raw: out + err };
-  }
-  return { timedOut, raw: (out + "\n" + err).trim() };
-}
-
 async function runCoordinator(): Promise<void> {
   const args = process.argv.slice(2);
   const targetFiles: string[] = [];
@@ -946,6 +754,15 @@ async function runCoordinator(): Promise<void> {
     await yieldIfBusy();
     const tBase = performance.now();
     const results = new Map<number, SiteResult>();
+    // Each fault's answer as it ends, in the file the note names: a run stopped before its end keeps what it found.
+    const answers = join(scratchRoot(), `erga-gaps-${process.pid}.jsonl`);
+    writeFileSync(answers, "");
+    console.error(`NOTE  each fault's answer as it ends: ${answers}`);
+    const site = new Map(allSites.map((s) => [s.id, s]));
+    const record = (id: number, r: SiteResult) => {
+      appendFileSync(answers, `${JSON.stringify({ ...site.get(id), ...r })}\n`);
+      results.set(id, r);
+    };
     let loadTested = 0;
     const baseWorker = new PersistentWorker(planPath, oraclePath, targetFilter, { ...idEnv, ERGA_GAPS_BASELINE: "1" });
     const pool: PersistentWorker[] = [baseWorker];
@@ -976,11 +793,13 @@ async function runCoordinator(): Promise<void> {
         );
       const known = new Set(allSites.map((s) => s.id));
       const loadIds = ((baseline.json.loadSites ?? []) as number[]).filter((id) => known.has(id) && !hitSet.has(id));
-      // A long run says how far it is, each minute (stderr, and the file `progress` in its folder).
+      // A long run says how far it is, each minute (stderr, the file `progress` in its folder, and its slot file).
       const tRun = performance.now();
       const said = () => {
         const done = [...results.values()].filter((r) => r.status != "uncovered").length;
-        const line = progressLine(done, hitIds.length + loadIds.length, performance.now() - tRun);
+        const n = [done, hitIds.length + loadIds.length, performance.now() - tRun] as const;
+        const line = progressLine(...n);
+        slot.progress?.(...n);
         writeFileSync(join(tmpDir, "progress"), `${line}\n`);
         console.error(`NOTE  ${line} (${tmpDir}/progress)`);
       };
@@ -1015,7 +834,8 @@ async function runCoordinator(): Promise<void> {
           const id = hitIds[idx]!;
           let req = { op: "test", id, caseIds: siteToCases[id] ?? [], full: fullSet.has(id) };
           // A case that waits for ever under the fault: the cases after it run in a new worker, so a law that catches
-          // the fault is still named. With none, the fault stays a timeout.
+          // the fault is still named. With none, the fault stays a timeout. Once only: under a fault that every case
+          // waits on, a timeout for each case went on for 9 hours (2026-12-13, merge.ts with the edits oracle).
           let hung = false;
           let caught: { killedBy: string; killers: Set<string> } | null = null;
           const withCaught = (r: SiteResult): SiteResult =>
@@ -1050,7 +870,7 @@ async function runCoordinator(): Promise<void> {
               const retryFresh = !wasFresh && attempt == 0 && (res.json.dirty || (hasLazyCache && result.status === "survived"));
               if (res.json.dirty || req.full || retryFresh) w.kill();
               if (retryFresh) continue;
-              results.set(id, withCaught(result));
+              record(id, withCaught(result));
               break;
             }
             w.kill();
@@ -1060,13 +880,13 @@ async function runCoordinator(): Promise<void> {
               for (const k of at.killers) caught.killers.add(k);
             }
             const stuck = at ? req.caseIds.indexOf(at.ci) : -1;
-            if (stuck >= 0 && stuck + 1 < req.caseIds.length) {
+            if (stuck >= 0 && stuck + 1 < req.caseIds.length && !hung) {
               req = { ...req, caseIds: req.caseIds.slice(stuck + 1) };
               hung = true;
               attempt = -1;
               continue;
             }
-            results.set(
+            record(
               id,
               withCaught({ id, status: res.timedOut ? "timeout" : "killed", killedBy: res.timedOut ? undefined : "process-crash" })
             );
@@ -1090,7 +910,7 @@ async function runCoordinator(): Promise<void> {
           const ready = await w.nextMessage(Math.max(timeoutMs, 30_000));
           if (ready.timedOut || !ready.json?.ok) {
             w.kill();
-            results.set(id, ready.timedOut ? { id, status: "timeout" } : { id, status: "killed", killedBy: "load-crash" });
+            record(id, ready.timedOut ? { id, status: "timeout" } : { id, status: "killed", killedBy: "load-crash" });
             continue;
           }
           const t0 = Date.now();
@@ -1100,7 +920,7 @@ async function runCoordinator(): Promise<void> {
             loadIds.push(id);
             continue;
           }
-          results.set(
+          record(
             id,
             res.json?.result
               ? (res.json.result as SiteResult)
@@ -1171,6 +991,7 @@ async function runCoordinator(): Promise<void> {
       });
     }
 
+    rmSync(answers, { force: true });
     if (asJson) {
       console.log(
         JSON.stringify(

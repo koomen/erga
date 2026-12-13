@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Arbitrary, Effect, Schema } from "effect";
@@ -668,6 +668,93 @@ describe("dev/oracles/gaps AST instrumentation and CLI", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 20_000);
+
+  test.concurrent("gaps.ts tries a fault that every case waits on twice, not once a case; kills what its worker started; writes each answer as it ends", async () => {
+    // 2026-12-13: a merge.ts fault that each case of the edits oracle waits on ran for 9 hours at 249 of 250 faults,
+    // a timeout for each case; and what the run had found was only in its end.
+    const dir = mkdtempSync(join(tmpdir(), "erga-gaps-hang-"));
+    try {
+      const targetFile = join(dir, "hang.ts");
+      const oracleFile = join(dir, "hang.oracle.test.ts");
+      const pids = join(dir, "pids");
+      writeFileSync(
+        targetFile,
+        [
+          'import { appendFileSync } from "node:fs";',
+          "export function next(x: number): number {",
+          "  if (x > 100) {",
+          `    appendFileSync(${JSON.stringify(pids)}, Bun.spawn(["sleep", "600"]).pid + "\\n");`,
+          "    for (;;) {}",
+          "  }",
+          "  return x + 1;",
+          "}",
+        ].join("\n"),
+        "utf8"
+      );
+      const indexUrl = resolve(import.meta.dir, "../../../dev/oracles/index.ts");
+      const law = (n: number) => [
+        "defineOracle({",
+        `  id: "selftest:w${n}",`,
+        `  law: { id: "w${n}", statement: "returns x + 1", authority: "self-test" },`,
+        `  histories: { fixed: [{ name: "one", history: ${n} }] },`,
+        "  model: (n: number) => n + 1,",
+        '  targets: [{ name: "real", kind: "real", drive(n, observe) { observe("out", next(n)); } }],',
+        `  check: (_n, t, exp) => differs("w${n}", "out", t[0]?.value, exp) ?? pass,`,
+        "});",
+      ];
+      writeFileSync(
+        oracleFile,
+        [
+          `import { defineOracle, differs, pass } from ${JSON.stringify(indexUrl)};`,
+          `import { next } from ${JSON.stringify(targetFile)};`,
+          ...[1, 2, 3, 4, 5, 6, 7, 8].flatMap(law),
+        ].join("\n"),
+        "utf8"
+      );
+      const gapsScript = resolve(import.meta.dir, "../../../dev/oracles/gaps.ts");
+      const proc = Bun.spawn(["bun", gapsScript, targetFile, "--oracle", oracleFile, "--jobs", "1", "--timeout", "250", "--json"], {
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const outText = new Response(proc.stdout).text();
+      let err = "";
+      let seen = 0;
+      const errRead = (async () => {
+        for await (const chunk of proc.stderr as ReadableStream<Uint8Array>) err += new TextDecoder().decode(chunk);
+      })();
+      // (While it runs: the answers so far are in the file its note names.)
+      let answers = "";
+      const look = () => {
+        answers ||= /each fault's answer as it ends: (\S+)/.exec(err)?.[1] ?? "";
+        if (answers && existsSync(answers)) seen = Math.max(seen, readFileSync(answers, "utf8").split("\n").filter(Boolean).length);
+        return proc.exitCode != null;
+      };
+      while (!look()) await Bun.sleep(20);
+      const [out, code] = await Promise.all([outText, proc.exited, errRead]);
+      expect(code, `gaps.ts stderr: ${err}`).toBe(0);
+      const parsed = JSON.parse(out) as { counts: { timeout: number; killed: number } };
+      expect(seen).toBeGreaterThan(0);
+      expect(existsSync(answers)).toBe(false);
+      // Each fault that the cases wait on: two tries at most, and nothing they started lives on.
+      const started = readFileSync(pids, "utf8").split("\n").filter(Boolean).map(Number);
+      const hanging = parsed.counts.timeout + parsed.counts.killed;
+      expect(started.length).toBeGreaterThan(0);
+      expect(started.length, out).toBeLessThanOrEqual(2 * hanging);
+      expect(started.length).toBeLessThan(8);
+      const living = started.filter((pid) => {
+        try {
+          process.kill(pid, 0);
+          return true;
+        } catch {
+          return false;
+        }
+      });
+      for (const pid of living) process.kill(pid, "SIGKILL");
+      expect(living).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
 
   // Was a wrong count (10 December 2026): `a && b` had one fault, `a || b`, which a law catches wherever it lets `a`
   // alone pass. So a line showed as caught while one of its conditions could go and no law failed.

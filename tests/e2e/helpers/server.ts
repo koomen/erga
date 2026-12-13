@@ -19,6 +19,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isRealKey } from "../../../dev/agent-key";
 import { freePort } from "../../../dev/browser";
+import { descendants, killTree } from "../../../dev/workflow/pid";
 import { cleanEnv, ROOT } from "./env";
 
 /** Settings the Worker reads from .dev.vars; anything else in `env` goes to the server's environment. */
@@ -118,30 +119,6 @@ export interface Server {
 export async function deployHome(server: Pick<Server, "root" | "secret">): Promise<void> {
   const r = await fetch(`${server.root}/__erga/tick?link=${server.secret}`, { method: "POST" });
   if (!r.ok) throw new Error(`POST /__erga/tick: ${r.status}`);
-}
-
-/** Every process under `pid` (one `ps` snapshot instead of recursive `pgrep` spawns). */
-export function descendants(pid: number): number[] {
-  const children = new Map<number, number[]>();
-  const raw = spawnSync("ps", ["-eo", "pid=,ppid="], { encoding: "utf8", timeout: 30_000 }).stdout ?? "";
-  for (const line of raw.split("\n")) {
-    const m = /^\s*(\d+)\s+(\d+)/.exec(line);
-    if (!m) continue;
-    const p = Number(m[1]),
-      pp = Number(m[2]);
-    let list = children.get(pp);
-    if (!list) children.set(pp, (list = []));
-    list.push(p);
-  }
-  const out: number[] = [];
-  const stack = [...(children.get(pid) ?? [])];
-  while (stack.length) {
-    const cur = stack.pop()!;
-    out.push(cur);
-    const next = children.get(cur);
-    if (next) stack.push(...next);
-  }
-  return out;
 }
 
 const kill = (pids: number[]) => {
@@ -254,7 +231,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<Server> {
     stop() {
       const p = proc;
       proc = null;
-      if (p?.pid) kill([p.pid, ...descendants(p.pid)]);
+      if (p?.pid) killTree(p.pid);
     },
     async halt(signal = "SIGTERM") {
       const p = proc;
