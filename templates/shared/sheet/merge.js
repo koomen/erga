@@ -144,7 +144,7 @@ export function installMerge(app, run) {
    */
   /** How many edits of rows or columns the tables keep now (their comments: sheet.js, shapes). */
   const kept = () => app.book.sheets.reduce((n, s) => n + s.shapes, 0);
-  /** How many such edits the tables kept at the last look, and right after this person's last one (-1: none since they went). */
+  /** How many such edits the tables kept at the last look, and how many they keep with this person's last one (-1: none since they went). */
   let last = 0,
     own = -1;
   let shaped = null,
@@ -175,6 +175,7 @@ export function installMerge(app, run) {
       };
       const place = (r, c) => (rows ? [moved(r), c] : [r, moved(c)]);
       shaped = { rows, gone: gone ? n : 0, sheet, before, cells: null, done: new Set(), place, size, was: size(), kept: kept() };
+      own = kept() + 1;
     },
     /** That edit is on the page: each formula that it changed, by its new text. */
     landed() {
@@ -189,7 +190,6 @@ export function installMerge(app, run) {
           shaped.cells.set(now, [...(shaped.cells.get(now) ?? []), { sheet: name, r: r2, c: c2, was }]);
       }
       shaped.sized = shaped.size();
-      own = kept();
     },
     /** After each change of the page: a torn cell keeps one text, and the marks go when no edit came for a while. */
     check() {

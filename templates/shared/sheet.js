@@ -328,7 +328,6 @@ export function sheets(options = {}) {
       if (!r?.ok) failed("The change was not saved.");
       if (!pending) reload();
       if (!pending) landed();
-      while (!pending && waiting.length) waiting.shift()();
     });
   }
   /** On a plain server: the page's API runs here, and its operations change the tables in the page. */
@@ -414,6 +413,7 @@ export function sheets(options = {}) {
     if (s && due.ver != null && s.ver != due.ver) drop(due.name);
     s ? mine.set(due.name.toLowerCase(), s.ver) : mine.delete(due.name.toLowerCase());
     due = null;
+    while (!pending && !due && waiting.length) waiting.shift()();
   }
   /**
    * The cells of a step that still hold what the step's other way wrote. A cell that another person (or an agent)

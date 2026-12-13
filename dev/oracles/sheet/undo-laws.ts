@@ -17,6 +17,7 @@ import {
   type Model,
   PAGE,
   PICKS,
+  TEXTS,
   type Shown,
   a1,
   bookOf,
@@ -96,7 +97,6 @@ function stepOf({ step: s }: History): Edit {
     ? [s.out ? "delete_rows" : "insert_rows", { sheet: "Sheet1", [s.out ? "row" : "before"]: at + 1, count: s.n }]
     : [s.out ? "delete_columns" : "insert_columns", { sheet: "Sheet1", [s.out ? "column" : "before"]: colName(at), count: s.n }];
 }
-const TEXTS = ["a", "7", "$4.50", "two words", "<b> & co", "15%"];
 /** The other people's cells that can be typed after the step: not into a sheet that is not there. */
 const laterOf = (h: History) => h.later.filter((x) => (x.sheet == 3 ? h.step.kind == "add" : !(x.sheet == 1 && h.step.kind == "del")));
 

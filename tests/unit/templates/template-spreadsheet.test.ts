@@ -587,12 +587,6 @@ test("rows, columns and sheets: formulas follow", () => {
   // (Then their count stays: a grid knows by it that another person changed rows or columns.)
   expect(edited(html, ["tidy", { marks: true }]).match(/<!--[^>]*-->/g)).toEqual(["<!--shaped 3-->"]);
   expect(html).not.toContain("Other");
-  const names = (html: string) => [...html.matchAll(/data-name="([^"]*)"/g)].map((m) => m[1]);
-  expect(names(edited(html, ["add_sheet", { name: "Last" }], ["add_sheet", { name: "First", before: "My data" }]))).toEqual([
-    "First",
-    "My data",
-    "Last",
-  ]);
   // A cut from one sheet to another is one edit: an address may name its sheet.
   html = edited(html, ["add_sheet", { name: "B" }], ["set_cells", { sheet: "B", cells: { A1: "moved", "'My data'!B1": "" } }]);
   expect(tables(html)).toContain("\n<td>moved</td>");

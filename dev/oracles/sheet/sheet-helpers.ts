@@ -8,7 +8,7 @@ import { applyChanges, changesOf } from "../../../contracts/page/ops.ts";
 
 export type Edit = readonly [string, Record<string, unknown>];
 type Api = { apply(html: string, edit: string, input: unknown): unknown };
-export const api = (await import("../../../templates/spreadsheet/api.js" as string)).default as Api;
+const api = (await import("../../../templates/spreadsheet/api.js" as string)).default as Api;
 const core = (await import("../../../templates/shared/sheet/core.js" as string)) as {
   K(r: number, c: number): number;
   a1(r: number, c: number): string;
@@ -40,7 +40,7 @@ export function merged(html: string, a: Edit, b: Edit, first: "a" | "b") {
 }
 
 export type Cell = { t: string; s: string; h: boolean };
-export type Sheet = { name: string; cells: Map<number, Cell>; widths: Map<number, number>; ver: number };
+export type Sheet = { name: string; cells: Map<number, Cell>; widths: Map<number, number> };
 export type Book = { sheets: Sheet[] };
 const unesc = (s: string) =>
   s
@@ -56,8 +56,11 @@ export function bookOf(html: string): Book {
     const cells = new Map<number, Cell>();
     [...inner.matchAll(/<tr[^>]*>([^]*?)<\/tr>/g)].forEach((row, r) =>
       [...row[1].matchAll(/<(td|th)\b([^>]*)>([^]*?)<\/\1>/g)].forEach((cell, c) => {
-        // (A cell's text is what follows its last mark.)
-        const t = unesc((cell[3].split(/<!--[\d.]+-->/).at(-1) ?? "").replace(/<[^>]*>/g, "")).trim();
+        // (A cell's text is what follows its mark; of more marks, the last of those that know the fewest edits of rows.)
+        const marks = [...cell[3].matchAll(/<!--\d+(?:\.(\d+))?-->/g)];
+        const at = marks.reduce((best, m, k) => (+(m[1] ?? 0) <= +(marks[best][1] ?? 0) ? k : best), 0);
+        const text = marks.length ? cell[3].slice(marks[at].index + marks[at][0].length, marks[at + 1]?.index) : cell[3];
+        const t = unesc(text.replace(/<[^>]*>/g, "")).trim();
         const s = unesc(/\sstyle="([^"]*)"/.exec(cell[2])?.[1] ?? "");
         if (t || s || cell[1] == "th") cells.set(core.K(r, c), { t, s, h: cell[1] == "th" });
       })
@@ -65,8 +68,7 @@ export function bookOf(html: string): Book {
     const widths = new Map<number, number>();
     for (const m of (/\sdata-widths="([^"]*)"/.exec(open)?.[1] ?? "").matchAll(/([A-Z]{1,2}):(\d+)/g))
       widths.set(core.colIndex(m[1]), +m[2]);
-    const ver = (inner.match(/<!--shape /g)?.length ?? 0) + Math.max(0, ...[...inner.matchAll(/<!--shaped (\d+)-->/g)].map((m) => +m[1]));
-    sheets.push({ name: unesc(/\sdata-name="([^"]*)"/.exec(open)?.[1] ?? ""), cells, widths, ver });
+    sheets.push({ name: unesc(/\sdata-name="([^"]*)"/.exec(open)?.[1] ?? ""), cells, widths });
   }
   return { sheets };
 }
@@ -105,12 +107,6 @@ const refText = (x: Ref) => {
 const textOf = (cell: MCell) => (cell.f ? cell.f.pre + (cell.f.ref ? refText(cell.f.ref) : "#REF!") + cell.f.post : cell.text);
 
 export const modelOf = (): Model => [{ name: "Sheet1", cells: new Map(), widths: new Map() }];
-export const copyOf = (m: Model): Model =>
-  m.map((s) => ({
-    name: s.name,
-    widths: new Map(s.widths),
-    cells: new Map([...s.cells].map(([k, c]) => [k, { ...c, f: c.f && { ...c.f, ref: c.f.ref && { ...c.f.ref } } }])),
-  }));
 export function shownModel(m: Model): Shown {
   return m.map((s) => {
     const cells = [...s.cells]
@@ -185,7 +181,7 @@ export function renameSheet(m: Model, sheet: MSheet, name: string) {
 
 // ------------------------------------------------------------------ what histories write
 
-const TEXTS = ["a", "7", "$4.50", "two words", "<b> & co", "15%", ""] as const;
+export const TEXTS = ["a", "7", "$4.50", "two words", "<b> & co", "15%", ""] as const;
 /** A cell's value from a history's numbers: a text (pick under 7), or a formula with a reference to (r, c), a block from there, or the same in another sheet. */
 export function valueOf(m: Model, pick: number, r: number, c: number, other: number): { text: string; f?: MCell["f"] } {
   if (pick < TEXTS.length) return { text: TEXTS[pick] };
