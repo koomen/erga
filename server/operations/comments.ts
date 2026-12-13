@@ -41,7 +41,7 @@ const pageOf = (page: string) => {
 
 /** The tables' answer; or its error, as the operation's. */
 async function ask(caller: Caller, doc: DocRow, call: CommentCall) {
-  const r: CommentAnswer = await platformOf(caller).docs.comments(doc, call);
+  const r: CommentAnswer = await Effect.runSync(platformOf(caller)).docs.comments(doc, call);
   if (!r.ok) throw new OperationError({ message: r.error, status: r.status });
   return r;
 }
@@ -81,7 +81,9 @@ async function askAgent(caller: Caller, doc: DocRow, thread: Thread, asked: Comm
   const login = caller.who.login.toLowerCase();
   if (!caller.origin) return { ok: false, reason: "your agent can't be asked from here" };
   const task = agentTask(doc, thread, asked);
-  return platformOf(caller).personAgent(login).agentPrompt(login, caller.origin, task.text, task.context, undefined, doc.id, caller.name);
+  return Effect.runSync(platformOf(caller))
+    .personAgent(login)
+    .agentPrompt(login, caller.origin, task.text, task.context, undefined, doc.id, caller.name);
 }
 
 /** What a comment's answer says of the agent: it took the thread, or why not. */
@@ -158,7 +160,7 @@ export const COMMENT_OPERATIONS = byContract([
       let call: CommentCall;
       if (action == "add") {
         const page = pageOf(need(args, "page", action));
-        if (!(await platformOf(caller).docs.paths(doc)).includes(page))
+        if (!(await Effect.runSync(platformOf(caller)).docs.paths(doc)).includes(page))
           throw new OperationError({ message: `There's no page "${page}" in this document.`, status: 404 });
         const anchor = anchorOf(args.anchor),
           quote = typeof args.quote == "string" && args.quote.trim() && !anchor ? args.quote : null;

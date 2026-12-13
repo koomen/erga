@@ -194,7 +194,8 @@ async function templatesOf<T>(caller: Caller, named: (d: DocRow) => T) {
   return Promise.all(
     [...standard, ...mine.flat()].map(async (d) => {
       // (anyone: a standard template's description is for those who may not open the document too.)
-      const description = (await platformOf(caller).docs.view(d.id, who, { page: "", anyone: ids.has(d.id) }))?.head?.description;
+      const description = (await Effect.runSync(platformOf(caller)).docs.view(d.id, who, { page: "", anyone: ids.has(d.id) }))?.head
+        ?.description;
       return { ...named(d), ...(description ? { description } : {}), ...(ids.has(d.id) ? { standard: true as const } : {}) };
     })
   );
@@ -221,14 +222,14 @@ export const DOCUMENT_OPERATIONS = byContract([
       const wide = who.onlyDoc == null;
       const limit = pageLimit(args.limit, TOKENS_SHOWN, 100),
         offset = Math.max(Number(args.offset) || 0, 0);
-      const mine = wide ? await platformOf(caller).grants.list(who.login, limit, offset) : null;
+      const mine = wide ? await Effect.runSync(platformOf(caller)).grants.list(who.login, limit, offset) : null;
       return {
         login: who.login,
         ...(caller.name ? { name: caller.name } : {}),
         ...(caller.origin ? { server: caller.origin } : {}),
         ...(who.via ? { via: who.via } : {}),
         adminPower: await dir.users.actsAsAdmin(who),
-        pastedTokens: pastedTokensOn(platformOf(caller)),
+        pastedTokens: pastedTokensOn(Effect.runSync(platformOf(caller))),
         ...(token
           ? {
               token: {
@@ -293,7 +294,7 @@ export const DOCUMENT_OPERATIONS = byContract([
         args.templates === true
           ? await templatesOf(caller, named)
           : (
-              await platformOf(caller).docs.list(who.login.toLowerCase(), {
+              await Effect.runSync(platformOf(caller)).docs.list(who.login.toLowerCase(), {
                 view: args.scratch === true ? "scratch" : args.archived === true ? "archived" : "documents",
               })
             ).map((d) => ({
@@ -322,7 +323,7 @@ export const DOCUMENT_OPERATIONS = byContract([
     }),
     run: legacy(async (args, caller) => {
       const { who } = caller,
-        platform = platformOf(caller);
+        platform = Effect.runSync(platformOf(caller));
       const scratch = args.scratch === true;
       if (scratch && args.slug)
         throw new OperationError({ message: "A scratch document's address is random until it's saved: no slug.", status: 400 });
@@ -379,7 +380,7 @@ export const DOCUMENT_OPERATIONS = byContract([
       if (!(await caller.dir.may(caller.who, "delete", doc)))
         throw new OperationError({ message: "Only its owner can save a scratch document.", status: 403 });
       if (!doc.scratch) throw new OperationError({ message: "That document is saved already: it isn't a scratch document.", status: 409 });
-      const platform = platformOf(caller);
+      const platform = Effect.runSync(platformOf(caller));
       // The document writes its own row as it keeps itself.
       await platform.docs.keep(doc);
       await forgetDecisions(doc.id, platform, { origin: caller.origin, address: addressOf(doc), who: caller.who });
@@ -407,7 +408,7 @@ export const DOCUMENT_OPERATIONS = byContract([
           message: "That's the document open on the user's page: they delete it on the documents list (/documents).",
           status: 409,
         });
-      const platform = platformOf(caller);
+      const platform = Effect.runSync(platformOf(caller));
       // A folder on disk (local development) only comes off the list.
       if (!(await platform.docs.delete(doc))) await platform.directory.remove(doc.id);
       await forgetDecisions(doc.id, platform, { origin: caller.origin, address: addressOf(doc), who: caller.who });
@@ -588,7 +589,7 @@ export const DOCUMENT_OPERATIONS = byContract([
         return Effect.runPromise(runInDocument(caller, doc, "write", { path, content, content_base64 }));
       }
       // Many: as an upload, each file an edit (open editors show it at once, and anyone's undo history stays).
-      const platform = platformOf(caller);
+      const platform = Effect.runSync(platformOf(caller));
       const files = decodeFiles(args.files, true);
       const remove = new Set<string>();
       if (args.replace === true) for (const p of await platform.docs.paths(doc)) if (!Object.hasOwn(files, p)) remove.add(p);
@@ -625,7 +626,7 @@ export const DOCUMENT_OPERATIONS = byContract([
         return { removed: k.name, label: k.label };
       }
       const token = String(args.token);
-      if (!(await platformOf(caller).grants.revoke(who.login, token, who.via, undefined, who.grant)))
+      if (!(await Effect.runSync(platformOf(caller)).grants.revoke(who.login, token, who.via, undefined, who.grant)))
         throw new OperationError({ message: `You have no token "${token}".`, status: 404 });
       return { revoked: token };
     }),

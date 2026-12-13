@@ -6,10 +6,10 @@
 import * as Effect from "effect/Effect";
 import type { DocRow } from "../directory/index.ts";
 import { domainName, domainNamed, ERGA, ergaName, forgetSite, isServed, LIVE_FILES, sitesOf, type SiteStatus } from "../sites/index.ts";
-import { PUBLISHING_TOOL_SPECS } from "../../contracts/tools/index.ts";
+import { PUBLISHING_TOOL_SPECS, type ToolResult } from "../../contracts/tools/index.ts";
 import { byLine } from "../../shared/attribution.ts";
 import { addressOf } from "../../document/model/names.ts";
-import { byContract, legacy, type Caller, described, findDocument, iso, OperationError, platformOf, said } from "./operation.ts";
+import { type Args, byContract, type Caller, described, findDocument, iso, OperationError, platformOf, said } from "./operation.ts";
 
 /** A domain as "Publish to" lists it: its name, and the document that has it now (null: free). */
 interface Choice {
@@ -24,20 +24,24 @@ interface Choice {
  * how its publish goes, what the domain serves now, and whether the caller may change it (canPublish: admin power;
  * locked: an admin acting without it, through a token without the admin scope).
  */
-export async function publishingOf(caller: Caller, doc: DocRow) {
+export const publishingOf = Effect.fnUntraced(function* (caller: Caller, doc: DocRow) {
   const { dir, who } = caller;
-  const platform = platformOf(caller);
+  const platform = yield* platformOf(caller);
   const erga = ergaName(platform, caller.origin);
-  const [sites, admin, unlocked] = await Promise.all([sitesOf(platform), dir.users.isAdmin(who), dir.users.actsAsAdmin(who)]);
-  const domains: Choice[] = await Promise.all(
-    sites.map(async ({ domain, status }) => {
-      const has = status.doc ? await dir.get(status.doc) : null;
-      return {
-        domain: domainName(domain, erga),
-        erga: domain == ERGA,
-        document: has && { id: has.id, title: has.title, address: addressOf(has) },
-      };
-    })
+  const [sites, admin, unlocked] = yield* Effect.promise(() =>
+    Promise.all([sitesOf(platform), dir.users.isAdmin(who), dir.users.actsAsAdmin(who)])
+  );
+  const domains: Choice[] = yield* Effect.promise(() =>
+    Promise.all(
+      sites.map(async ({ domain, status }) => {
+        const has = status.doc ? await dir.get(status.doc) : null;
+        return {
+          domain: domainName(domain, erga),
+          erga: domain == ERGA,
+          document: has && { id: has.id, title: has.title, address: addressOf(has) },
+        };
+      })
+    )
   );
   const mine = sites.find((s) => s.status.doc == doc.id);
   const s = mine?.status;
@@ -57,7 +61,7 @@ export async function publishingOf(caller: Caller, doc: DocRow) {
     canPublish: unlocked,
     locked: admin && !unlocked,
   };
-}
+});
 
 /** How long publish_document waits for the publish to end (it usually takes well under a second). */
 const PUBLISH_WAIT_MS = 30_000;
@@ -82,62 +86,64 @@ export const PUBLISHING_OPERATIONS = byContract([
           : typeof args.bars == "boolean"
             ? `Turn ${args.bars ? "on" : "off"} the Erga header bar on the published site of ${named(args.document)}`
             : `Change the publishing of ${named(args.document)}`,
-    run: legacy(async (args, caller) => {
-      const platform = platformOf(caller);
-      const doc = await Effect.runPromise(findDocument(caller, args.document, "edit"));
+    run: Effect.fnUntraced(function* (args: Args, caller: Caller): Effect.fn.Return<ToolResult<"set_publishing">, OperationError> {
+      const platform = yield* platformOf(caller);
+      const doc = yield* findDocument(caller, args.document, "edit");
       const erga = ergaName(platform, caller.origin);
-      const sites = await sitesOf(platform);
+      const sites = yield* Effect.promise(() => sitesOf(platform));
       const now = sites.find((s) => s.status.doc == doc.id) ?? null;
       let to = now?.domain ?? null;
       if (typeof args.domain == "string") {
         to = args.domain.trim() ? domainNamed(platform, erga, args.domain) : null;
         if (args.domain.trim() && to == null)
-          throw new OperationError({
+          return yield* new OperationError({
             message: `This server has no domain ${said(args.domain)}. Its domains: ${sites.map((s) => domainName(s.domain, erga)).join(", ")}.`,
             status: 400,
           });
       }
       // The bar: as given; else as it is on the same domain; on the Erga domain, on at first.
       const bars = typeof args.bars == "boolean" ? args.bars : to != null && to == now?.domain ? now.status.bars : to == ERGA;
-      if (bars && to != ERGA) throw new OperationError({ message: `The Erga header bar can only be shown on ${erga}.`, status: 400 });
+      if (bars && to != ERGA)
+        return yield* new OperationError({ message: `The Erga header bar can only be shown on ${erga}.`, status: 400 });
       const by = byLine(caller.who.login, caller.who.via);
       if (to != null) {
-        const { refused } = await platform.site(to).link({ doc: doc.id, bars, replace: args.replace === true, by });
+        const { refused } = yield* Effect.promise(() => platform.site(to).link({ doc: doc.id, bars, replace: args.replace === true, by }));
         if (refused && "claimed" in refused) {
-          const has = await caller.dir.get(refused.claimed);
-          throw new OperationError({
+          const has = yield* Effect.promise(() => caller.dir.get(refused.claimed));
+          return yield* new OperationError({
             message: `${has ? `${has.title} (${addressOf(has)})` : "Another document"} is published to ${domainName(to, erga)}. Ask your user, then call this again with replace: true. Visitors see that document until this one is published.`,
             status: 409,
           });
         }
       }
       // The domain it leaves answers with nothing from now on.
-      if (now && now.domain != to) await platform.site(now.domain).unlink(doc.id);
-      await changed(caller, [now?.domain, to]);
-      return { document: described(doc, caller), publishing: await publishingOf(caller, doc) };
+      if (now && now.domain != to) yield* Effect.promise(() => platform.site(now.domain).unlink(doc.id));
+      yield* changed(caller, [now?.domain, to]);
+      return { document: described(doc, caller), publishing: yield* publishingOf(caller, doc) };
     }),
   },
   {
     ...PUBLISHING_TOOL_SPECS.publish_document,
     asks: (args) => `Publish ${named(args.document)} to its domain as it is now`,
-    run: legacy(async (args, caller) => {
-      const platform = platformOf(caller);
-      const doc = await Effect.runPromise(findDocument(caller, args.document, "edit"));
-      const at = (await sitesOf(platform)).find((s) => s.status.doc == doc.id);
-      if (!at) throw new OperationError({ message: "This document has no domain: choose one first (set_publishing).", status: 409 });
+    run: Effect.fnUntraced(function* (args: Args, caller: Caller): Effect.fn.Return<ToolResult<"publish_document">, OperationError> {
+      const platform = yield* platformOf(caller);
+      const doc = yield* findDocument(caller, args.document, "edit");
+      const at = (yield* Effect.promise(() => sitesOf(platform))).find((s) => s.status.doc == doc.id);
+      if (!at)
+        return yield* new OperationError({ message: "This document has no domain: choose one first (set_publishing).", status: 409 });
       const site = platform.site(at.domain);
-      let status: SiteStatus = (await site.publish(doc.id, byLine(caller.who.login, caller.who.via))).status;
+      let status: SiteStatus = (yield* Effect.promise(() => site.publish(doc.id, byLine(caller.who.login, caller.who.via)))).status;
       // (It asks soon at first, then every 100 ms: a small site is live in some ten ms.)
       for (
         let end = Date.now() + PUBLISH_WAIT_MS, pause = 10;
         status.state == "publishing" && Date.now() < end;
         pause = Math.min(100, pause * 2)
       ) {
-        await new Promise((done) => setTimeout(done, pause));
-        status = await site.status();
+        yield* Effect.sleep(pause);
+        status = yield* Effect.promise(() => site.status());
       }
-      await changed(caller, [at.domain]);
-      const served = await site.served(null);
+      yield* changed(caller, [at.domain]);
+      const served = yield* Effect.promise(() => site.served(null));
       // Where it is live: on the Erga domain, the app's origin; on a custom one, the same protocol and port there.
       const origin = caller.origin ? new URL(caller.origin) : null;
       if (origin && at.domain != ERGA) origin.hostname = at.domain;
@@ -152,14 +158,16 @@ export const PUBLISHING_OPERATIONS = byContract([
           ])
         ),
       };
-      return { document: described(doc, caller), publishing: await publishingOf(caller, doc), live };
+      return { document: described(doc, caller), publishing: yield* publishingOf(caller, doc), live };
     }),
   },
 ]);
 
 /** After a change: this isolate forgets what it serves of each domain (the others ask its site object again), and the open admin pages hear of it. */
-async function changed(caller: Caller, domains: (string | null | undefined)[]): Promise<void> {
-  const platform = platformOf(caller);
-  if (caller.origin) for (const d of new Set(domains)) if (d != null) await forgetSite(platform, new URL(caller.origin), d).catch(() => {});
-  await caller.dir.publish([{ key: "setting:sites", to: "admins" }]);
-}
+const changed = Effect.fnUntraced(function* (caller: Caller, domains: (string | null | undefined)[]) {
+  const platform = yield* platformOf(caller);
+  const origin = caller.origin;
+  if (origin)
+    for (const d of new Set(domains)) if (d != null) yield* Effect.promise(() => forgetSite(platform, new URL(origin), d).catch(() => {}));
+  yield* Effect.promise(() => caller.dir.publish([{ key: "setting:sites", to: "admins" }]));
+});

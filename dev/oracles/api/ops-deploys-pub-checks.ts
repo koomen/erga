@@ -530,9 +530,9 @@ export async function runPublishingDeepChecks(): Promise<void> {
     const bob: Caller = { dir: trackedDir, who: { login: "bob" }, name: "Bob", origin: ROOT, platform: trackedPlatform };
 
     // 2. publishingOf unlinked: admin unlocked vs admin locked (token without admin) vs non-admin
-    const pAdmin = await publishingOf(ada, doc1);
-    const pLocked = await publishingOf(adaLocked, doc1);
-    const pBob = await publishingOf(bob, doc1);
+    const pAdmin = await Effect.runPromise(publishingOf(ada, doc1));
+    const pLocked = await Effect.runPromise(publishingOf(adaLocked, doc1));
+    const pBob = await Effect.runPromise(publishingOf(bob, doc1));
     assert(
       pAdmin.domain === null &&
         pAdmin.bars === false &&

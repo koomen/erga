@@ -88,6 +88,9 @@ export function worded(e: Refusal): OperationError {
   }
 }
 
+/** An operation's arguments, as they came. */
+export type Args = Record<string, unknown>;
+
 /** An operation's answer: text, JSON, or content items. */
 export type Answer = string | object | ToolContent[];
 
@@ -229,10 +232,8 @@ function refPath(raw: string): string {
 const noPlatform = () => new OperationError({ message: "That isn't reachable from here.", status: 501 });
 
 /** The platform, for the operations that need it. */
-export function platformOf(caller: Caller): Platform {
-  if (!caller.platform) throw noPlatform();
-  return caller.platform;
-}
+export const platformOf = (caller: Caller): Effect.Effect<Platform, OperationError> =>
+  caller.platform ? Effect.succeed(caller.platform) : Effect.fail(noPlatform());
 
 /** How an agent uses a shared part (shared.ts): the parts' list says it, and so does each refusal. */
 export const SHARED_HOW =

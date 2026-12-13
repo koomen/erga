@@ -86,9 +86,9 @@ export async function runOperationCoreChecks(): Promise<void> {
     const cy: Caller = { dir: s.dir, who: { login: "cy" }, name: "Cy", origin: ROOT, platform: s.platform };
 
     // platformOf missing -> 501
-    const noPlat = await safe(async () => platformOf({ ...ada, platform: undefined }));
+    const noPlat = await safe(async () => Effect.runSync(platformOf({ ...ada, platform: undefined })));
     assert(!noPlat.ok && noPlat.status === 501 && noPlat.message.includes("reachable"), "platformOf missing 501");
-    assert(platformOf(ada) === s.platform, "platformOf returns platform");
+    assert(Effect.runSync(platformOf(ada)) === s.platform, "platformOf returns platform");
 
     // described with and without origin
     const dWithOrig = described(doc, ada);
