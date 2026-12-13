@@ -236,6 +236,98 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     expect(srvPdf.size).toBeGreaterThan(1000);
   });
 
+  test("what Typst says is wrong shows where it is: a mark on its block and its words under the block's source, Erga's card of problems with a way to each, a stand-in for a picture that is not there, and the document hears it", async ({
+    tab,
+  }) => {
+    const id = await idOf(address);
+    const short = await file();
+    await click('.erga-choice[data-id="line"]');
+    await expect.poll(() => paper<string>(`r.querySelector(".panes").dataset.mode`)).toBe("line");
+    /** Erga's card of problems: each alert's title and the line under it, from the top. */
+    const card = () =>
+      page.evaluate(() =>
+        [...document.querySelectorAll("#alerts .alert")].map((a) =>
+          [".alert-title", ".alert-detail"].map((q) => a.querySelector(q)!.textContent)
+        )
+      );
+    /** The blocks with a mark, and each mark's kind. */
+    const marks = () =>
+      paper<string[]>(`[...r.querySelectorAll(".blk")].flatMap((b, i) => (b.dataset.is ? [i + " " + b.dataset.is] : []))`);
+    const message = () =>
+      paper<string | null>(`(() => { const e = r.querySelector(".strip .err"); return e && !e.hidden ? e.textContent : null; })()`);
+    // (What the viewer says to the document from here on.)
+    await page.evaluate(() => {
+      const w = window as unknown as { __said: string[]; __send: WebSocket["send"] };
+      w.__said = [];
+      w.__send = WebSocket.prototype.send;
+      WebSocket.prototype.send = function (data) {
+        w.__said.push(String(data));
+        return w.__send.call(this, data);
+      };
+    });
+    // An agent's paper, longer than the window: a paper size that Typst does not know (a rule that only the PDF
+    // follows), a picture whose file is not there, and a typeface that is not there.
+    const text = Array.from({ length: 16 }, (_, i) => `Paragraph ${i} of the paper, about as long as a line of it.`).join("\n\n");
+    const broken = `#set page(paper: "a44")\n= Thesis\n\n${text}\n\n#figure(image("gone.png"), caption: [Lost])\n\n#text(font: "Nope")[Odd] words.\n`;
+    expect((await runTool(s.root, "write", { document: id, path: "main.typ", content: broken })).ok).toBe(true);
+    // The rest of the paper is typeset, with a box that names the file. Erga's card has each problem with its line
+    // and Typst's hint, the one that came last first (what the PDF alone would say); each block has its mark (the
+    // warning's line is the file's own).
+    await expect.poll(card).toEqual([
+      [expect.stringMatching(/^Expected "a0", "a1", "a2", "a3" or one of \d+ more$/), "Editor · main.typ, line 1."],
+      ["File not found", `Editor · main.typ, line 36. "gone.png" is not in the paper's folder.`],
+      ["Warning: unknown font family: nope", "Editor · main.typ, line 38."],
+    ]);
+    expect(await paper<string>(`r.querySelector(".master svg").textContent`)).toMatch(/Missing: gone\.png[^]*Odd words/);
+    expect(await marks()).toEqual(["0 bad", "18 bad", "19 warn"]);
+    // The viewer told the document of each error, for the agent that saved the file.
+    const heard = await page.evaluate(() =>
+      (window as unknown as { __said: string[] }).__said.filter((m) => m.includes('"problem"')).map((m) => JSON.parse(m))
+    );
+    expect(heard.map((m) => [m.kind, m.path, m.line, m.page])).toEqual([
+      ["script", "main.typ", 36, "index.html"],
+      ["script", "main.typ", 1, "index.html"],
+    ]);
+    // Show, on the card: the block opens with its problem's words under its source, in sight over the paper's bar,
+    // which stays over the card.
+    await page.click('#alerts .alert:nth-child(2) [data-action="show"]');
+    await expect.poll(message).toBe(`File not found. "gone.png" is not in the paper's folder.`);
+    expect(await paper<string>(`r.querySelector(".blk.at").dataset.i`)).toBe("18");
+    const under = async () => {
+      const [words, dock] = [await onScreen(".strip .err"), await onScreen(".dock")];
+      const top = await page.evaluate(() => document.querySelector("#alerts .alerts-card")!.getBoundingClientRect().top);
+      return [words.y + words.height <= dock.y, dock.y + dock.height <= top];
+    };
+    await expect.poll(under).toEqual([true, true]);
+    // The card closed, the person types another error in the block: the block says it after a pause, and no card
+    // comes up over the typing. Out of the block, the card has it, and says that the page is the older one.
+    await page.click("#alerts .alerts-close");
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.type("#foo");
+    await expect.poll(message).toBe("Unknown variable: foo.");
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(true)))));
+    expect(await card()).toEqual([]);
+    await page.keyboard.press("Escape");
+    await expect
+      .poll(card)
+      .toEqual([["Unknown variable: foo", "Editor · main.typ, line 36. The page shows the last version that worked."]]);
+    // The agent's fix: the card goes, and the marks. (It reads first: its file changes the text that it saw, and a
+    // person's keys since then stay.)
+    expect((await runTool(s.root, "read", { document: id, path: "main.typ" })).ok).toBe(true);
+    expect((await runTool(s.root, "write", { document: id, path: "main.typ", content: short })).ok).toBe(true);
+    await expect.poll(async () => [await card(), await marks()]).toEqual([[], []]);
+    // (Source again, as the next step found it.)
+    await click('.erga-choice[data-id="source"]');
+    await expect.poll(() => paper<string>(`r.querySelector(".panes").dataset.mode`)).toBe("source");
+    // (The errors that the page said on purpose, and the file that is not there, are not the test's.)
+    const meant = tab.errors.filter((e) => /main\.typ:\d+: |Failed to load resource/.test(e));
+    tab.errors.splice(0, tab.errors.length, ...tab.errors.filter((e) => !meant.includes(e)));
+    await page.evaluate(() => {
+      const w = window as unknown as { __send: WebSocket["send"] };
+      WebSocket.prototype.send = w.__send;
+    });
+  });
+
   test("zoomed, the paper is only magnified, as a document is: the keys and the level's menu, its bar at its own size, a key at 150% in the block that was clicked, and the agent's panel beside it", async () => {
     // (Line by line again: one column in the window.)
     await click('.erga-choice[data-id="line"]');
@@ -422,6 +514,8 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     expect(await laidOut()).toEqual(narrow);
     await zoomKey("Digit0");
     await expect.poll(level).toBe(null);
+    // (At a frame's load the browser sometimes says again, with no new request, the 404 of the picture that was not there.)
+    tab.errors.splice(0, tab.errors.length, ...tab.errors.filter((e) => !/status of 404/.test(e)));
   });
 });
 

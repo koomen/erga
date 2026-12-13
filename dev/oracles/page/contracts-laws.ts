@@ -403,6 +403,11 @@ defineOracle({
           base: "/d/",
           problem: { kind: "script", message: "boom", file: "a.js", line: 3, stack: "err" },
         });
+        const probSrc = decodeFromPage({
+          type: "erga-problem",
+          base: "/d/",
+          problem: { kind: "source", message: "unknown variable", file: "main.typ", line: 3, stack: "dropped" },
+        });
         const ctxOk = decodeFromPage({
           type: "erga-context",
           path: "index.html",
@@ -451,6 +456,8 @@ defineOracle({
           up.point?.x === 11 &&
           probRes?.type === "erga-problem" &&
           probScr?.type === "erga-problem" &&
+          probSrc?.type === "erga-problem" &&
+          JSON.stringify(probSrc.problem) === '{"kind":"source","message":"unknown variable","file":"main.typ","line":3}' &&
           ctxOk?.type === "erga-context" &&
           ctxOk.context.line === 1 &&
           keys?.metaKey === true &&
@@ -468,6 +475,8 @@ defineOracle({
           decodeFromPage({ type: "erga-zoom-key", dir: 2 }) === null &&
           decodeFromPage({ type: "erga-typed", text: "" }) === null &&
           decodeFromPage({ type: "erga-problem", base: "b", problem: { kind: "bad" } }) === null &&
+          decodeFromPage({ type: "erga-problem", base: "/d/", problem: { kind: "source", message: "m", file: "" } }) === null &&
+          decodeFromPage({ type: "erga-problem", base: "/d/", problem: { kind: "source", message: "", file: "main.typ" } }) === null &&
           // A page's folder is a path on the pages origin, never an address of its own: after the origin, these name
           // another server, which the tab would ask for Erga's file (oracle-layout, 2026-12-11).
           [

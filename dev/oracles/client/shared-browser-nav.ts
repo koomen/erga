@@ -255,6 +255,9 @@ defineOracle({
           'Failed to load image "LOGO.PNG"',
           'Failed to load stylesheet "http://[::1"',
         ],
+        // (What a page says of a file that it typesets: that file's problem at its line; a file outside the document: none.)
+        sourceOwn: { kind: "script", path: "paper/main.typ", line: 3, message: "unknown variable: foo", page: "paper/index.html" },
+        sourceForeign: null,
         scriptOpaqueDropped: null,
         scriptOpaqueWithFileKept: true,
         scriptResizeDropped: null,
@@ -431,6 +434,20 @@ defineOracle({
               "index.html",
               own
             )?.message ?? "",
+          sourceOwn: normalizePageProblem(
+            { kind: "source", message: "unknown variable: foo", file: "https://pages.example.com/_d/tok/paper/main.typ", line: 3 },
+            `${base}paper/`,
+            pagesUrl,
+            "paper/index.html",
+            own
+          ),
+          sourceForeign: normalizePageProblem(
+            { kind: "source", message: "unknown variable: foo", file: "https://other.example/main.typ", line: 3 },
+            base,
+            pagesUrl,
+            "index.html",
+            own
+          ),
           scriptOpaqueDropped: normalizePageProblem(
             { kind: "script", message: "Script error.", file: "", line: 0, stack: "" },
             base,

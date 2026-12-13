@@ -2,7 +2,7 @@
 // source's blocks, typing in pairs, undo's steps, each block's part of the page, and where an edit goes. The page
 // itself, with real keys and the engine: tests/e2e/templates/templates.e2e.ts.
 
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, jest, test } from "bun:test";
 
 type Block = { from: number; to: number; item: number; one: boolean; rule: boolean };
 type Handle = { text: string; replace(from: number, to: number, insert: string): void; subscribe(l: (t: string) => void): () => void };
@@ -19,6 +19,8 @@ g.window = own;
 const text = await import("../../../templates/shared/typeset/text.js" as string);
 const { partsOf } = await import("../../../templates/shared/typeset/layout.js" as string);
 const { openFile } = await import("../../../templates/shared/typeset/store.js" as string);
+const { problemsFor, words } = await import("../../../templates/shared/typeset/problems.js" as string);
+const { sightOf } = await import("../../../templates/shared/typeset/sight.js" as string);
 
 const blocksOf = (src: string) => (engine.split(src) as Block[]).map((b) => src.slice(b.from, b.to));
 /** A text after one replacement (a step of undo or redo): null with none. */
@@ -54,24 +56,25 @@ test("Backspace joins two paragraphs of several lines, and leaves a call, an equ
   expect(engine.joins("```py\nx\n```", "Text.")).toBe(false);
 });
 
+// Typst's own reading of a source, as the engine says it (the journey has the engine itself): each part of the text
+// with its kind, by the kind's first letter (D: a number, N: a name).
+const KINDS: Record<string, string> = {
+  K: "keyword",
+  F: "function",
+  P: "punctuation",
+  T: "text",
+  N: "pol",
+  S: "string",
+  C: "comment",
+  O: "operator",
+  D: "number",
+};
+const read = (...parts: string[]) => {
+  let at = 0;
+  return { src: parts.map((p) => p.slice(1)).join(""), tokens: parts.map((p) => [at, (at += p.length - 1), KINDS[p[0]], 0]) };
+};
+
 test("the screen takes off a paper's page rules as Typst reads them: prose, a string and a comment that only look like one stay", () => {
-  // Typst's own reading of a source, as the engine says it (the journey has the engine itself): each part of the
-  // text with its kind, by the kind's first letter (D: a number, N: a name).
-  const KINDS: Record<string, string> = {
-    K: "keyword",
-    F: "function",
-    P: "punctuation",
-    T: "text",
-    N: "pol",
-    S: "string",
-    C: "comment",
-    O: "operator",
-    D: "number",
-  };
-  const read = (...parts: string[]) => {
-    let at = 0;
-    return { src: parts.map((p) => p.slice(1)).join(""), tokens: parts.map((p) => [at, (at += p.length - 1), KINDS[p[0]], 0]) };
-  };
   const args = `paper: "a4", // margin: 1in )\n  margin: (x: 1in), header: [Hi (x)]`;
   const rule = ["K#", "Kset", "T ", "Fpage", "P(", "Npaper", "P:", "T ", 'S"a4"', "P,", "T ", "C// margin: 1in )", "T\n  "];
   const margin = ["Nmargin", "P:", "T ", "P(", "Nx", "P:", "T ", "D1in", "P)", "P,", "T "];
@@ -85,6 +88,304 @@ test("the screen takes off a paper's page rules as Typst reads them: prose, a st
   // A rule that the file has not closed yet stays as it is: Typst says what is wrong with it.
   const open = read(...rule);
   expect(worker.withoutPageRules(open.src, open.tokens)).toBe(open.src);
+});
+
+test("a picture whose file is not in the folder has a stand-in, in the same place; one that is there, a name in prose and a computed name stay", () => {
+  const { src, tokens } = read(
+    ...["K#", "Ffigure", "P(", "Fimage", "P(", 'S"gone.png"', "P,", "T ", "Nwidth", "P:", "T ", "D50%", "P)", "P)", "T\n"],
+    ...["K#", "Fimage", "P(", "T ", 'S"here.png"', "P)", "T\n"],
+    ...["TAn image", "T(", 'T"gone.png"', "T) in prose.\n"],
+    ...["K#", "Fimage", "P(", "Ndir", "T ", "O+", "T ", 'S"gone.png"', "P)", "T\n"],
+    ...["K#", "Fimage", "P(", 'S"my fig.jpg"', "P)"]
+  );
+  const out = worker.withoutMissing(src, tokens, (path: string) => path == "/gone.png" || path == "/my%20fig.jpg");
+  expect(out.src).toBe(src.replace('image("gone.png", width', 'ergai("gone.png", width').replace('image("my fig', 'ergai("my fig'));
+  expect(out.missing).toEqual([
+    { path: "/gone.png", at: src.indexOf('"gone.png"') },
+    { path: "/my%20fig.jpg", at: src.indexOf('"my fig.jpg"') },
+  ]);
+});
+
+test("Typst's messages are the paper's problems: errors first, each with its hint, its file and the file's own line", () => {
+  const d = (severity: string, range: string, message: string, path = "/main.typ") => ({ package: "", path, range, severity, message });
+  const text = 'shape\n= T\n#mark\n#include "chapter.typ"\n$ foo $';
+  // (Typst's line 2 only holds a mark: the lines after it are one less in the file.)
+  const lineOf = (l: number) => (l >= 2 ? l - 1 : l);
+  const list = worker.problemsOf(
+    [
+      d("warning", "1:2-1:3", "unknown font family: nope"),
+      d("error", "4:2-4:5", 'unknown variable: foo, hints: try adding spaces: `f o o`, or try quotes:\n`"foo"`'),
+      d("error", "4:2-4:5", 'unknown variable: foo, hints: try adding spaces: `f o o`, or try quotes:\n`"foo"`'),
+      d("error", "3:9-3:22", "failed to load file (access denied), hints: cannot read file outside of project root"),
+      d("error", "0:4-0:9", "unclosed delimiter.", "/chapter.typ"),
+      d("error", "1:0-1:1", `expected ${Array.from({ length: 12 }, (_, i) => `"a${i}"`).join(", ")}, or "b"`),
+    ],
+    text,
+    lineOf
+  );
+  expect(list).toEqual([
+    { bad: true, message: "unknown variable: foo", hint: 'try adding spaces: `f o o`, or try quotes: `"foo"`', file: "main.typ", line: 3 },
+    { bad: true, message: "file not found", hint: `"chapter.typ" is not in the paper's folder`, file: "main.typ", line: 2 },
+    { bad: true, message: "unclosed delimiter", hint: "", file: "chapter.typ", line: 1 },
+    { bad: true, message: 'expected "a0", "a1", "a2", "a3" or one of 9 more', hint: "", file: "main.typ", line: 1 },
+    { bad: false, message: "unknown font family: nope", hint: "", file: "main.typ", line: 1 },
+  ]);
+  // A PDF that was not made says the first: with its line in the paper's own file, and another file's place in words.
+  const says = (e: Error & { line?: number }) => [e.message, e.line];
+  expect(says(worker.failure(list))).toEqual(["unknown variable: foo", 3]);
+  expect(says(worker.failure(list.slice(2)))).toEqual(["chapter.typ, line 1: unclosed delimiter", 0]);
+  expect(says(worker.failure([]))).toEqual(["the Typst doesn't compile", 0]);
+});
+
+type Problem = { bad: boolean; message: string; hint: string; file: string; line: number };
+const problem = (line: number, message: string, bad = true, hint = "", file = "main.typ"): Problem => ({ bad, message, hint, file, line });
+
+/** A paper's problems as the page keeps them, on a window that hears what the page says to Erga's viewer. */
+function paperProblems(erga: boolean) {
+  const w = win as Record<string, unknown>,
+    top = globalThis as Record<string, unknown>;
+  const state = {
+    editing: true,
+    shown: [] as Problem[],
+    changed: 0,
+    sent: [] as Record<string, any>[],
+    to: new Set<string>(),
+    act: (_: object, _from?: string) => {},
+  };
+  const before = {
+    addEventListener: w.addEventListener,
+    parent: top.parent,
+    location: top.location,
+    error: console.error,
+    warn: console.warn,
+  };
+  w.addEventListener = (_: string, on: (e: object) => void) =>
+    (state.act = (data, origin = "https://app.example") => on({ source: top.parent, origin, data }));
+  w.ergaEditor = erga ? { file: async () => null } : undefined;
+  w.__ergaReader = erga ? { config: { shell: "https://app.example" } } : undefined;
+  top.parent = { postMessage: (m: Record<string, any>, to: string) => (state.to.add(to), state.sent.push(m)) };
+  top.location = { pathname: "/t/x/paper/index.html" };
+  const said: string[] = [];
+  console.error = console.warn = (line: string) => void said.push(line);
+  const problems = problemsFor({
+    name: "main.typ",
+    path: "paper/main.typ",
+    url: new URL("https://pages.example/t/x/paper/main.typ"),
+    editing: () => state.editing,
+    show: (p: Problem) => state.shown.push(p),
+    changed: () => state.changed++,
+  });
+  const undo = () => {
+    Object.assign(w, { addEventListener: before.addEventListener, ergaEditor: undefined, __ergaReader: undefined });
+    Object.assign(top, { parent: before.parent, location: before.location });
+    Object.assign(console, { error: before.error, warn: before.warn });
+  };
+  return { problems, state, said, undo };
+}
+
+test("a problem in words, and when it shows: a new kind after a pause in the typing, and one that is gone at once", () => {
+  expect(words(problem(3, "unknown variable: foo", true, "try `f o o`"), "main.typ")).toBe("Line 3: Unknown variable: foo. Try `f o o`.");
+  expect(words(problem(1, "unknown font family: nope", false), "main.typ", false)).toBe("Warning: Unknown font family: nope.");
+  expect(words(problem(2, "unclosed delimiter", true, "", "chapter.typ"), "main.typ")).toBe("chapter.typ, line 2: Unclosed delimiter.");
+  jest.useFakeTimers();
+  const { problems, state, said, undo } = paperProblems(false);
+  try {
+    const blocks = [
+      { from: 0, to: 3 },
+      { from: 5, to: 9 },
+    ];
+    const src = "= T\n\n#foo\n";
+    const news = () => problems.say([], true)?.text ?? null;
+    const foo = problem(3, "unknown variable: foo"),
+      font = problem(1, "unknown font family: nope", false);
+    // An error while someone types: nothing yet, then its block has it and the news says it, with what the page shows.
+    problems.heard({ problems: [foo] }, null);
+    expect([news(), problems.by(src, blocks).size, state.changed]).toEqual([null, 0, 0]);
+    jest.advanceTimersByTime(520);
+    expect(state.changed).toBe(1);
+    expect(news()).toBe("Line 3: Unknown variable: foo. The page shows the last version that worked.");
+    expect([...problems.by(src, blocks)]).toEqual([[1, [foo]]]);
+    // The console has it one time, with its file's address and line.
+    expect(said).toEqual(["https://pages.example/t/x/paper/main.typ:3: unknown variable: foo"]);
+    // Another error takes its place at once (the block's message keeps its room); a warning with it waits.
+    const bar = problem(3, "unknown variable: bar");
+    problems.heard({ problems: [bar, font] }, null);
+    expect(news()).toBe("Line 3: Unknown variable: bar. The page shows the last version that worked.");
+    jest.advanceTimersByTime(520);
+    expect(news()).toBe("Line 3: Unknown variable: bar. And 1 more. The page shows the last version that worked.");
+    // The open block says its own: the news has the rest. With a picture, nothing is old. Gone is gone at once.
+    problems.heard({ problems: [font], svg: "<svg/>" }, null);
+    expect(news()).toBe("Line 1: Warning: Unknown font family: nope.");
+    expect(problems.say([font], true)).toBeNull();
+    problems.heard({ problems: [], svg: "<svg/>" }, null);
+    expect(news()).toBeNull();
+    // Someone who only reads hears of an error at once, and of no warning.
+    state.editing = false;
+    problems.heard({ problems: [foo, font] }, null);
+    expect(problems.say([], false)).toEqual({ text: "Line 3: Unknown variable: foo.", bad: true, acts: [] });
+    problems.heard({ problems: [font], svg: "<svg/>" }, null);
+    expect(news()).toBeNull();
+  } finally {
+    undo();
+    jest.useRealTimers();
+  }
+});
+
+test("a paper with page rules of its own: what its PDF would say comes after the pause, and stays while the person types on", async () => {
+  jest.useFakeTimers();
+  const { problems, state, undo } = paperProblems(false);
+  try {
+    const size = problem(1, 'expected "a4"'),
+      font = problem(2, "unknown font family: nope", false);
+    let asked = 0;
+    const check = async () => (asked++, [size, font]);
+    problems.heard({ problems: [font], svg: "<svg/>" }, check);
+    jest.advanceTimersByTime(520);
+    expect(asked).toBe(1);
+    await Promise.resolve();
+    await Promise.resolve();
+    jest.advanceTimersByTime(520);
+    // (The warning that both say is there one time.)
+    expect(problems.say([], true)?.text).toBe('Line 1: Expected "a4". And 1 more.');
+    // The next key: the page's answer has not the PDF's problem, which stays until the PDF is asked again.
+    problems.heard({ problems: [font], svg: "<svg/>" }, check);
+    expect(problems.say([], true)?.text).toBe('Line 1: Expected "a4". And 1 more.');
+    // A paper without such rules is not asked, and has none of them.
+    problems.heard({ problems: [font], svg: "<svg/>" }, null);
+    expect(problems.say([], true)?.text).toBe("Line 2: Warning: Unknown font family: nope.");
+    jest.advanceTimersByTime(520);
+    expect(asked).toBe(1);
+    expect(state.changed).toBeGreaterThan(0);
+  } finally {
+    undo();
+    jest.useRealTimers();
+  }
+});
+
+test("in Erga the errors are in Erga's card, each with its place, its hint and a request for the agent; the viewer hears each for the document", () => {
+  jest.useFakeTimers();
+  const { problems, state, undo } = paperProblems(true);
+  try {
+    const foo = problem(3, "unknown variable: foo", true, "try `f o o`"),
+      font = problem(1, "unknown font family: nope", false),
+      lost = problem(2, "file not found", true, "", "chapter.typ");
+    const alerts = () => state.sent.splice(0).filter((m) => m.type == "erga-alert");
+    // While the person is in the block that the error is in, that block says it: no card.
+    problems.heard({ problems: [foo, font] }, null);
+    jest.advanceTimersByTime(520);
+    expect(problems.say([foo], true)?.text).toBe(
+      "Line 1: Warning: Unknown font family: nope. The page shows the last version that worked."
+    );
+    expect(state.sent.filter((m) => m.type == "erga-alert")).toEqual([]);
+    // The viewer heard the error for the document (the agent that saved the file reads it), and no warning.
+    expect(state.sent.splice(0)).toEqual([
+      {
+        type: "erga-problem",
+        problem: {
+          kind: "source",
+          message: "unknown variable: foo (hint: try `f o o`)",
+          file: "https://pages.example/t/x/paper/main.typ",
+          line: 3,
+        },
+        base: "/t/x/paper/",
+      },
+    ]);
+    // Out of the block: the card has each problem, the last raised first (the card shows the newest first), and the news none.
+    expect(problems.say([], true)).toBeNull();
+    expect(alerts()).toEqual([
+      {
+        type: "erga-alert",
+        op: "raise",
+        alert: {
+          key: "problem1",
+          kind: "error",
+          source: "editor",
+          title: "Warning: unknown font family: nope",
+          detail: "paper/main.typ, line 1.",
+          actions: [{ id: "show", label: "Show" }],
+          fix: "The engine reports a warning in this paper's source, paper/main.typ, line 1: unknown font family: nope. Fix it there.",
+        },
+      },
+      {
+        type: "erga-alert",
+        op: "raise",
+        alert: {
+          key: "problem0",
+          kind: "error",
+          source: "editor",
+          title: "Unknown variable: foo",
+          detail: "paper/main.typ, line 3. Try `f o o`. The page shows the last version that worked.",
+          actions: [{ id: "show", label: "Show" }],
+          fix: "The engine reports an error in this paper's source, paper/main.typ, line 3: unknown variable: foo (hint: try `f o o`). Fix it there.",
+        },
+      },
+    ]);
+    // Nothing changed: nothing more is said. The card's Show goes to the problem's line, when Erga's viewer says it.
+    expect(problems.say([], true)).toBeNull();
+    expect(alerts()).toEqual([]);
+    state.act({ type: "erga-alert-act", key: "problem0", action: "show" }, "https://other.example");
+    expect(state.shown).toEqual([]);
+    state.act({ type: "erga-alert-act", key: "problem0", action: "show" });
+    expect(state.shown).toEqual([foo]);
+    const told = () => alerts().map((m) => [m.op, m.key ?? m.alert.key, ...(m.alert ? [m.alert.detail, m.alert.actions] : [])]);
+    // A change: an alert that is not as it was ends, and its problem is raised anew (the same one raised again would
+    // count twice). A problem in another file has that file's place, and no Show.
+    problems.heard({ problems: [lost] }, null);
+    expect(problems.say([lost], true)).toBeNull();
+    expect(told()).toEqual([
+      ["end", "problem1"],
+      ["end", "problem0"],
+      ["raise", "problem2", "paper/chapter.typ, line 2. The page shows the last version that worked.", undefined],
+    ]);
+    // One more: the alert that stays as it is is not said again.
+    problems.heard({ problems: [lost, foo] }, null);
+    expect(problems.say([], true)).toBeNull();
+    expect(told()).toEqual([["raise", "problem3", "paper/main.typ, line 3. Try `f o o`.", [{ id: "show", label: "Show" }]]]);
+    // A phone's keys are up: the card goes, and the news says the problems.
+    expect(problems.say([], true, true)?.text).toBe(
+      "chapter.typ, line 2: File not found. And 1 more. The page shows the last version that worked."
+    );
+    expect(told()).toEqual([
+      ["end", "problem2"],
+      ["end", "problem3"],
+    ]);
+    expect(problems.say([], true)).toBeNull();
+    expect(alerts().map((m) => [m.op, m.alert.key])).toEqual([
+      ["raise", "problem5"],
+      ["raise", "problem4"],
+    ]);
+    // The person closed the card: its errors raise none again, also when one of them is fixed; a new one does.
+    state.act({ type: "erga-alert-act", key: "problem4", action: "dismiss" });
+    state.act({ type: "erga-alert-act", key: "problem5", action: "dismiss" });
+    expect(problems.say([], true)).toBeNull();
+    problems.heard({ problems: [foo] }, null);
+    expect(problems.say([], true)).toBeNull();
+    expect(alerts()).toEqual([]);
+    problems.heard({ problems: [foo, lost, problem(5, "unknown variable: bar")] }, null);
+    problems.say([], true);
+    expect(alerts().map((m) => m.op)).toEqual(["raise", "raise", "raise"]);
+    // With the last error the card ends. A warning alone is the news's, after the pause.
+    problems.heard({ problems: [font], svg: "<svg/>" }, null);
+    expect(problems.say([], true)).toBeNull();
+    expect(alerts().map((m) => m.op)).toEqual(["end", "end", "end"]);
+    jest.advanceTimersByTime(520);
+    expect(problems.say([], true)?.text).toBe("Line 1: Warning: Unknown font family: nope.");
+    expect(alerts()).toEqual([]);
+    // Out of the editor (the pencil is off) Erga's viewer takes no alert: the news says the error, and the viewer
+    // still hears it for the document. Back in the editor, the card has it.
+    state.editing = false;
+    problems.heard({ problems: [lost] }, null);
+    expect(problems.say([], true)?.text).toBe("chapter.typ, line 2: File not found. The page shows the last version that worked.");
+    expect(state.sent.splice(0).map((m) => m.type)).toEqual(["erga-problem"]);
+    state.editing = true;
+    expect(problems.say([], true)).toBeNull();
+    expect(alerts().map((m) => m.op)).toEqual(["raise"]);
+    // (Each word to Erga's viewer went to its origin alone.)
+    expect([...state.to]).toEqual(["https://app.example"]);
+  } finally {
+    undo();
+    jest.useRealTimers();
+  }
 });
 
 test("Enter at the end of a list's item starts the next one, and ends the list at an item with no text", () => {
@@ -291,4 +592,36 @@ test("in Erga's editor an edit is one replacement in the file's live copy, and a
   delete win.ergaEditor;
   expect(await store.editor()).toBe(live);
   expect([store.home, store.changed(), listener]).toEqual(["browser", false, null]);
+});
+
+test("the room over Erga's card of problems is what Erga's viewer says, as the card changes and with the editor's mode: no other window's word", () => {
+  const w = win as Record<string, unknown>,
+    top = globalThis as Record<string, unknown>;
+  const before = { addEventListener: w.addEventListener, parent: top.parent };
+  let hear = (_: object) => {};
+  w.addEventListener = (_: string, on: (e: object) => void) => (hear = on);
+  w.__ergaReader = { config: { shell: "https://app.example" } };
+  top.parent = {};
+  try {
+    const set: Record<string, string> = {};
+    let changed = 0;
+    sightOf(
+      { style: { setProperty: (k: string, v: string) => (set[k] = v) } },
+      null,
+      () => false,
+      () => changed++
+    );
+    const say = (data: object, origin = "https://app.example", source = top.parent) => (
+      hear({ source, origin, data }), [set["--notes"], changed]
+    );
+    // (The card is 12 px over what Erga says it takes; then 8 px of air.)
+    expect(say({ type: "erga-notes", notes: 120 })).toEqual(["140px", 1]);
+    expect(say({ type: "erga-notes", notes: 300 }, "https://other.example")).toEqual(["140px", 1]);
+    expect(say({ type: "erga-notes", notes: 300 }, "https://app.example", {})).toEqual(["140px", 1]);
+    expect(say({ type: "erga-mode", mode: "edit" })).toEqual(["140px", 1]);
+    expect(say({ type: "erga-mode", mode: "edit", notes: 0 })).toEqual(["0px", 2]);
+  } finally {
+    Object.assign(w, { addEventListener: before.addEventListener, __ergaReader: undefined });
+    top.parent = before.parent;
+  }
 });

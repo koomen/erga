@@ -86,6 +86,12 @@ test("decodeFromPage: validates editor messages (problem, save, key, pointer, ac
     problem: { kind: "script", message: "Boom", file: "app.js", line: 12, stack: "trace" },
   });
   expect(decodeFromPage({ type: "erga-problem", base: "/", problem: { kind: "resource", tag: "", url: "x" } })).toBeNull();
+  // What a page's own script says of a file that it typesets (dev/oracles/page/contracts-laws.ts has its shape): its
+  // words are cut to size, a line that is no number is none, and a file that is no text is no problem.
+  const source = { kind: "source" as const, message: "m".repeat(900), file: "https://pages.example/d/main.typ", line: "3" };
+  const cut = decodeFromPage({ type: "erga-problem", base: "/d/", problem: source });
+  expect(cut?.type == "erga-problem" && cut.problem.kind == "source" && [cut.problem.message.length, cut.problem.line]).toEqual([500, 0]);
+  expect(decodeFromPage({ type: "erga-problem", base: "/d/", problem: { ...source, file: 5 } })).toBeNull();
   // The page's folder is a path, with no control character the address parser would drop ("/<tab>/evil.example/" is
   // "//evil.example/").
   for (const base of ["/\t/evil.example/", "/\n/evil.example/", "/d\x00/", "/d/\x7f", "0/", "//evil.example/"])

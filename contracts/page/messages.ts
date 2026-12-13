@@ -19,10 +19,14 @@ export interface PageKeys {
   altKey: boolean;
 }
 
-/** A problem reported by the document frame (resource failed to load or uncaught script error). */
+/**
+ * A problem reported by the document frame: a resource failed to load, an uncaught script error, or (`source`) what
+ * the page's own script says is wrong in a file that it typesets (a paper's main.typ), at a line of that file.
+ */
 export type PageProblem =
   | { kind: "resource"; tag: string; url: string }
-  | { kind: "script"; message: string; file: string; line: number; stack?: string };
+  | { kind: "script"; message: string; file: string; line: number; stack?: string }
+  | { kind: "source"; message: string; file: string; line: number };
 
 /** Caret and selection context reported by the page editor for agent prompts and feedback. */
 export interface PageContext {
@@ -224,6 +228,12 @@ export function decodePageProblem(m: Record<string, unknown>): { problem: PagePr
       url = str(p.url, 2000);
     if (!tag || !url) return null;
     return { problem: { kind: "resource", tag, url }, base };
+  }
+  if (p.kind == "source") {
+    const message = str(p.message, 500),
+      file = str(p.file, 2000);
+    if (!message || !file) return null;
+    return { problem: { kind: "source", message, file, line: num(p.line) ? p.line : 0 }, base };
   }
   if (p.kind == "script") {
     const message = str(p.message, 500);

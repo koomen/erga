@@ -26,7 +26,8 @@
 //   files, name, hint, keys, pairs      which files it typesets, and what the editor shows for it
 //   load(root, progress)                loads it one time
 //   split(src), next(text)              the source's blocks, and what Enter does at a block's end
-//   typeset(src, blocks, { w, ink })    the page for a screen: { svg, map, marked }, or { error: { message, line } }
+//   typeset(src, blocks, { w, ink })    the page for a screen: { svg, map, marked, problems, paged }, or { problems }
+//   check(src)                          alone when the file does not compile; and the problems of the file's PDF
 //   place(…), end(src), leave(…),       only if it needs them: its own kind of picture (typeset/layout.js), where
 //   joins(up, text)                     the text ends (before the file's end), how Enter ends a list, and whether
 //                                       Backspace joins two blocks when one has several lines
@@ -41,6 +42,8 @@
 import { button, chooser, icons, keyRow, quiet } from "./controls.js";
 import { boxKeys } from "./typeset/keys.js";
 import { partsOf, place } from "./typeset/layout.js";
+import { problemsFor, sentence, words } from "./typeset/problems.js";
+import { sightOf } from "./typeset/sight.js";
 import { download, openFile, pdfExporter, pdfName } from "./typeset/store.js";
 import { underZoom } from "./typeset/zoom.js";
 import { PAIRS, blockAt, classesOf, diff, esc, indentAt, lineStart, paint, paragraphs, versions } from "./typeset/text.js";
@@ -191,9 +194,6 @@ async function mount(host) {
   let busy = false,
     done = "",
     layout = null,
-    error = null,
-    shownError = null,
-    errorTimer = 0,
     lastW = 0,
     lastMs = 0,
     lastKeyAt = 0,
@@ -230,7 +230,7 @@ async function mount(host) {
     const res = await engine.typeset(j.src, j.blocks, j.o);
     let picture = res;
     // The source doesn't compile: the page keeps the last version that worked, typeset for the window as it is now.
-    if (res.error && layout && layout.src != j.src && (layout.w != j.o.w || layout.ink != j.o.ink)) {
+    if (!res.svg && layout && layout.src != j.src && (layout.w != j.o.w || layout.ink != j.o.ink)) {
       job = { src: layout.src, blocks: engine.split(layout.src), o: j.o };
       picture = await engine.typeset(job.src, job.blocks, job.o);
     }
@@ -240,35 +240,31 @@ async function mount(host) {
       done = "";
       return pump();
     }
-    if (!picture.error) layout = (engine.place ?? place)(measure, master, picture, job, titleOf(), layout) || layout;
+    if (picture.svg) layout = (engine.place ?? place)(measure, master, picture, job, titleOf(), layout) || layout;
     lastMs = performance.now() - t0;
-    setError(res.error || null);
+    problems.heard(res, res.paged && engine.check ? () => engine.check(j.src) : null);
     draw();
-    if (!res.error) keepInView();
+    if (res.svg) keepInView();
     void pump();
   }
 
-  /** An error shows after a pause in the typing, never in the middle of a word; the last good page stays. */
-  function setError(e) {
-    error = e;
-    clearTimeout(errorTimer);
-    if (!e) {
-      shownError = null;
-      return;
-    }
-    if (shownError || !st.editing) return void (shownError = e);
-    errorTimer = setTimeout(() => {
-      shownError = error;
-      draw();
-      keepInView();
-    }, 520);
-  }
-  const sentence = (s) => (s ? s[0].toUpperCase() + s.slice(1) : "");
   /** The paper's name: its own title, else the page's, else its file's. */
   const pageTitle = document.title;
   const titleOf = () => engine?.title?.(st.src) || pageTitle || fileName.replace(/\.[^.]+$/, "");
-  const errorText = (e, line = true) =>
-    `${line && e.line ? `Line ${e.line}: ` : ""}${sentence(e.message)}.${layout ? " The page shows the last version that worked." : ""}`;
+  // (The file in its document, for Erga: its address starts with what Erga's pages have before a document's files.)
+  const prefix = window.__ergaReader?.config.prefix || "/",
+    docPath = decodeURIComponent(url.pathname.slice(prefix.length)),
+    docDir = docPath.replace(/[^/]*$/, "");
+  /** What the engine says is wrong (typeset/problems.js), and the problems of each block on the screen. */
+  const problems = problemsFor({
+    name: fileName,
+    path: docPath,
+    url,
+    editing: () => st.editing,
+    show: (p) => go(lineStart(st.src, p.line)),
+    changed: () => (draw(), keepInView()),
+  });
+  let wrong = new Map();
 
   // ---- drawing
 
@@ -382,6 +378,7 @@ async function mount(host) {
       src
     );
     let k = 0;
+    wrong = problems.by(src, v.list);
     [...blocksEl.querySelectorAll(".blk")].forEach((el, i) => {
       const b = v.list[i];
       if (!b) return;
@@ -390,6 +387,9 @@ async function mount(host) {
       if (p.textContent != text) p.textContent = text;
       el.classList.toggle("at", i == v.at && st.sel >= 0 && st.editing);
       el.classList.toggle("rule", !!b.rule);
+      const mine = wrong.get(i),
+        is = !mine ? "" : mine.some((p) => p.bad) ? "bad" : "warn";
+      if ((el.dataset.is || "") != is) el.dataset.is = is;
       if (st.editing && i != v.open) el.setAttribute("aria-label", `Edit: ${text.slice(0, 80) || "an empty block"}`);
       const pic = el.querySelector(".piece");
       const [y0, y1] = b.empty ? [0, 0] : part[k++] || [0, 0];
@@ -404,9 +404,8 @@ async function mount(host) {
       const ta = el.querySelector(".ta");
       if (ta && ta.value != text && !composing) ta.value = text;
       const err = el.querySelector(".err");
-      const inside = shownError?.line && lineStart(src, shownError.line) >= b.from && lineStart(src, shownError.line) <= b.to;
-      const say = shownError ? errorText(shownError, !inside) : "";
-      err.hidden = !shownError;
+      const say = (mine || []).map((p) => words(p, fileName, text.includes("\n"))).join("\n");
+      err.hidden = !mine;
       if (err.textContent != say) err.textContent = say;
     });
 
@@ -460,15 +459,8 @@ async function mount(host) {
     keepInView();
     zoom.column();
   }
-  /**
-   * The window's part that a pane's text can use: under Erga's bars, and over the dock (the bar with the news over
-   * it; on a phone with its keyboard up, the place over the keys' row).
-   */
-  function sight(scroller) {
-    const s = split() ? scroller.getBoundingClientRect() : { top: 0, bottom: window.visualViewport?.height ?? window.innerHeight };
-    const inset = parseFloat(getComputedStyle(root).getPropertyValue("--top")) || 0;
-    return { top: s.top + (s.top < inset + 30 ? inset + 14 : 12), bottom: Math.min(s.bottom, dock.getBoundingClientRect().top) - 10 };
-  }
+  /** The window's part that a pane's text can use (typeset/sight.js). */
+  const sight = sightOf(root, dock, split, () => keepInView());
   dock.addEventListener("transitionend", () => keepInView());
   /** The first block in sight in a pane (its index), or -1. */
   function topBlock(m) {
@@ -515,17 +507,21 @@ async function mount(host) {
     const m = mode(),
       // (At a key the page moves at once: a smooth move that each key starts again never arrives.)
       typing = performance.now() - lastKeyAt < 400;
-    const show = (scroller, el) => {
+    const show = (scroller, el, also) => {
       if (!el) return;
       const r = el.getBoundingClientRect(),
-        { top, bottom } = sight(scroller);
-      const by = r.bottom > bottom ? Math.min(r.bottom - bottom, r.top - top) : r.top < top ? r.top - top : 0;
+        { top, bottom } = sight(scroller),
+        // (An open block's message stays in sight with the caret's line, when both fit.)
+        under = also && !also.hidden ? also.getBoundingClientRect().bottom : 0,
+        low = under - r.top <= bottom - top ? Math.max(under, r.bottom) : r.bottom;
+      const by = low > bottom ? Math.min(low - bottom, r.top - top) : r.top < top ? r.top - top : 0;
       if (Math.abs(by) > 1)
         (split() ? scroller : window).scrollBy({ top: by, behavior: reduced.matches || moving || typing ? "auto" : "smooth" });
       if (el.matches(".mk")) zoom.across(el);
     };
     // (An open block: the caret's line in its source, which can be far under a tall block's picture.)
-    if (m != "source") show(pageScroll, blocksEl.querySelector(".strip .mk") || blocksEl.querySelector(".blk.at"));
+    if (m != "source")
+      show(pageScroll, blocksEl.querySelector(".strip .mk") || blocksEl.querySelector(".blk.at"), blocksEl.querySelector(".strip .err"));
     if (m != "line") show(srcScroll, fullHl.querySelector(".mk") || fullHl.querySelector(".sb.at"));
   }
 
@@ -718,7 +714,7 @@ async function mount(host) {
     toast = null;
   };
   function news() {
-    const open = mode() == "line" && shown.open >= 0;
+    const said = problems.say((mode() == "line" && wrong.get(shown.open)) || [], !!layout, root.classList.contains("kbon"));
     const item = toast
       ? toast
       : status == "failed"
@@ -739,15 +735,10 @@ async function mount(host) {
                   ["Drop them", () => store.forget()],
                 ],
               }
-            : shownError && !open
-              ? {
-                  text: errorText(shownError),
-                  bad: true,
-                  acts: shownError.line && st.editing ? [["Show", () => go(lineStart(st.src, shownError.line))]] : [],
-                }
-              : status == "loading" && !paper.classList.contains("wait")
+            : said ||
+              (status == "loading" && !paper.classList.contains("wait")
                 ? { text: `Loading ${engine?.name || "the engine"}… ${Math.round(progress * 100)}%` }
-                : null;
+                : null);
     const key = item ? `${item.text}|${(item.acts || []).map((a) => a[0])}` : "";
     if (key != newsKey) {
       newsKey = key;
@@ -983,6 +974,7 @@ async function mount(host) {
     const on = coarse.matches && !!activeTa();
     if (on == root.classList.contains("kbon")) return;
     root.classList.toggle("kbon", on);
+    news();
     if (on) keepInView();
   };
   root.addEventListener("focusin", kbon);
@@ -1006,9 +998,6 @@ async function mount(host) {
   };
   // Erga says when files of the document changed (an agent, another person). The paper's file: the page shows it, or
   // asks first when this browser has edits of its own. A file that the paper names (a figure): it is read again.
-  const prefix = window.__ergaReader?.config.prefix || "/",
-    docPath = decodeURIComponent(url.pathname.slice(prefix.length)),
-    docDir = docPath.replace(/[^/]*$/, "");
   window.addEventListener("erga-files-changed", async (e) => {
     const paths = (e.detail?.paths || []).map((p) => String(p).replace(/^\/+/, ""));
     const named = paths.filter((p) => p != docPath && p.startsWith(docDir)).map((p) => `/${p.slice(docDir.length)}`);
@@ -1044,22 +1033,6 @@ async function mount(host) {
     cancelAnimationFrame(sized);
     sized = requestAnimationFrame(size);
   });
-  const vv = window.visualViewport;
-  const sightChanged = () => {
-    // (Zoomed in with two fingers, the part in sight is smaller for another reason than a keyboard.)
-    const plain = !vv || vv.scale > 1.01;
-    const kb = plain ? 0 : Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
-    root.style.setProperty("--kb", `${kb > 60 ? Math.round(kb) : 0}px`);
-    root.style.setProperty("--vvh", plain || kb <= 60 ? "100%" : `${vv.height}px`);
-    root.style.setProperty("--vvtop", plain || kb <= 60 ? "0px" : `${vv.offsetTop}px`);
-  };
-  vv?.addEventListener("resize", () => {
-    sightChanged();
-    keepInView();
-  });
-  vv?.addEventListener("scroll", sightChanged);
-  sightChanged();
-
   // ---- start
 
   // (Nothing is measured before the page has its styles.)

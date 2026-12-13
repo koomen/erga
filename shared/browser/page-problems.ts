@@ -106,6 +106,12 @@ export function normalizePageProblem(
       page: pagePath,
     };
   }
+  // What the page says of a file that it typesets: that file's problem, when it is one of the document's. (The
+  // document knows a file that didn't load, and every other problem as one at a file's line: "script".)
+  if (raw.kind == "source") {
+    const path = docRelativePath(raw.file, base, pagesUrl);
+    return path ? { kind: "script", path, line: raw.line, message: raw.message, page: pagePath } : null;
+  }
   if (/^Script error\.?$/.test(raw.message) && !raw.file) return null;
   if (/^ResizeObserver loop/.test(raw.message)) return null;
   const firstFile = raw.file || raw.stack?.match(/(?:https?|file):\/\/[^\s)]+/)?.[0] || "";

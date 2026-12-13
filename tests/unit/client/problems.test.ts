@@ -80,6 +80,11 @@ test("a file that didn't load: a link names a script by its file, and a file of 
   expect(link("https://cdn.example.com/_erga/x.js")).toBe("The script “https://cdn.example.com/_erga/x.js” didn't load");
 });
 
+test("a problem that the page says of a file it typesets has no words of the viewer's: the page says it itself", () => {
+  const raw = { kind: "source" as const, message: "unknown variable: foo", file: `${ORIGIN}${BASE}paper/main.typ`, line: 3 };
+  expect(describeProblem(raw, BASE, ORIGIN)).toBeNull();
+});
+
 test("normalizePageProblem resolves document-relative paths even from nested subpages", () => {
   const root = `${ORIGIN}${BASE}`;
   const raw = {

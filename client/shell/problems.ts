@@ -1,6 +1,7 @@
 // Problems with the page that the page itself reports (a script error, a file that didn't load: the page's problem
 // watch, page-runtime/inline/page-problems.ts, tells the viewer each), in words: each is an alert (shared/browser/alerts.ts).
 
+import type { PageProblem as RawProblem } from "../../contracts/page/messages";
 import { fileKind, releaseFile } from "../../shared/browser/page-problems";
 import { live } from "../live/client";
 
@@ -27,9 +28,8 @@ export interface PageProblem {
   fix: string;
 }
 
-export type RawProblem =
-  | { kind: "resource"; tag: string; url: string }
-  | { kind: "script"; message: string; file: string; line: number; stack?: string };
+/** What the page's frame says (contracts/page/messages.ts). */
+export type { RawProblem };
 
 /** Where the editor's own scripts are (this module and its chunks, in the app's /_erga/). */
 const OWN = new URL(".", import.meta.url).href;
@@ -68,6 +68,9 @@ export function describeProblem(raw: RawProblem, base: string, origin: string): 
       fix: `The page refers to the ${what} “${name}”, but it fails to load in the browser. Find out why (a wrong path, a missing file) and fix it.`,
     };
   }
+  // What the page's own script says of a file that it typesets: the page says it to the person itself, in an alert
+  // of its own (templates/shared/typeset/problems.js). The document alone hears it here (main.ts).
+  if (raw.kind == "source") return null;
   if (/^Script error\.?$/.test(raw.message) && !raw.file) return null; // cross-origin, nothing to go on
   // The browser's notice that a ResizeObserver's answer changed sizes again in the same frame (a page that lays itself
   // out to its width, as its window gets another size: the zoom, the agent's panel). It hears them on the next frame: no

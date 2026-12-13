@@ -353,10 +353,11 @@ const TITLE_NOT_SAVED = {
     onProblem: (raw, base) => {
       const show = () => {
         const p = describeProblem(raw, base, pagesOrigin);
-        if (!p) return;
         const ownPrefix = new URL(".", import.meta.url).href;
-        const norm = normalizePageProblem(raw, base, pagesUrl, shell.pagePath, ownPrefix);
+        // (A problem that the page says itself, in a file that it typesets, has no words here: the document hears it.)
+        const norm = p || raw.kind == "source" ? normalizePageProblem(raw, base, pagesUrl, shell.pagePath, ownPrefix) : null;
         if (norm) socket.sendProblem(norm);
+        if (!p) return;
         const paths = [norm?.path, shell.pagePath].filter((x): x is string => !!x);
         const say = () => shell.problemHold.enqueue(p.key, paths, { ...p, kind: "error", source: "page", once: true, life: "page" });
         // A file of the document that the page couldn't load may be on its way (an upload): then it is no problem. One

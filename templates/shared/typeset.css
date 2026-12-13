@@ -8,14 +8,15 @@
 .ts {
   /* What Erga's bars and its agent's panel cover of the window (nothing, outside Erga). */
   --top: var(--erga-inset-top, 0px); --left: var(--erga-inset-left, 0px); --right: var(--erga-inset-right, 0px);
-  /* The keyboard's height on a phone, and the part of the window that is in sight (typeset.js sets them). */
-  --kb: 0px; --vvh: 100%; --vvtop: 0px;
+  /* The keyboard's height on a phone, the part of the window that is in sight, and what Erga's card of problems
+     takes of the window's bottom (typeset/sight.js sets them). */
+  --kb: 0px; --vvh: 100%; --vvtop: 0px; --notes: 0px;
   /* Erga's zoom of the document (typeset/zoom.js sets them): the level the window is drawn at; the part of the window
      in sight across, while it is zoomed in; and how far the window's bottom is out of sight. */
   --z: 1; --sl: var(--left); --sr: calc(100% - var(--right)); --so: 0px;
   --ts-ink: #1c1c1f; --ts-soft: #6b6b73; --ts-line: rgba(15, 23, 42, 0.1);
   --ts-hover: rgba(59, 124, 240, 0.055); --ts-open: rgba(59, 124, 240, 0.065); --ts-ring: rgba(59, 124, 240, 0.22);
-  --ts-strip: #f3f5f9; --ts-strip-line: rgba(15, 23, 42, 0.08);
+  --ts-strip: #f3f5f9; --ts-strip-line: rgba(15, 23, 42, 0.08); --ts-warn: #e5a50a; --ts-warn-ink: #8a5a00;
   --t-key: #7c3aed; --t-fn: #2563c9; --t-math: #0f766e; --t-str: #15803d; --t-num: #b45309; --t-label: #a16207; --t-soft: #66666e;
   position: relative; min-height: 100vh; min-height: 100dvh; margin: 0 var(--right) 0 var(--left);
   color: var(--ts-ink); font-family: var(--erga-ui); -webkit-font-smoothing: antialiased;
@@ -23,7 +24,7 @@
 .ts.dark {
   --ts-ink: #dcdce2; --ts-soft: #8f8f99; --ts-line: rgba(255, 255, 255, 0.1);
   --ts-hover: rgba(106, 161, 255, 0.07); --ts-open: rgba(106, 161, 255, 0.09); --ts-ring: rgba(106, 161, 255, 0.28);
-  --ts-strip: #212126; --ts-strip-line: rgba(255, 255, 255, 0.08);
+  --ts-strip: #212126; --ts-strip-line: rgba(255, 255, 255, 0.08); --ts-warn-ink: #e8b84a;
   --t-key: #b79cf5; --t-fn: #7aa9ff; --t-math: #5fc7ba; --t-str: #7ecb8f; --t-num: #e6a15c; --t-label: #d7b55b; --t-soft: #9c9ca6;
 }
 
@@ -34,7 +35,7 @@
 .panes { display: flex; }
 .pane { position: relative; flex: 1 1 0; min-width: 0; min-height: 0; }
 .ts:not(.split) .pane.off { display: none; }
-.scroll { padding: calc(var(--top) + 40px) 28px 190px; }
+.scroll { padding: calc(var(--top) + 40px) 28px calc(190px + var(--notes)); }
 .col, .paper { position: relative; max-width: 630px; margin: 0 auto; }
 .split .panes { position: fixed; z-index: 1; left: var(--left); right: var(--right); top: var(--vvtop); height: var(--vvh); }
 .split .pane { overflow: hidden; transition: flex-grow 520ms var(--erga-move), opacity 320ms ease; }
@@ -44,7 +45,7 @@
 .pagep::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; z-index: 2; width: 1px; background: var(--ts-line); opacity: 0; transition: opacity 320ms ease; }
 .split .panes[data-mode="side"] .pagep::before { opacity: 1; }
 /* A narrow window: the page over the source. */
-.tall .scroll { padding: calc(var(--top) + 26px) 18px 170px; }
+.tall .scroll { padding: calc(var(--top) + 26px) 18px calc(170px + var(--notes)); }
 .tall.split .panes { flex-direction: column-reverse; }
 .tall .pagep::before { left: 0; right: 0; top: auto; bottom: 0; width: auto; height: 1px; }
 .tall.split .panes[data-mode="side"] .srcp .scroll { padding-top: 14px; }
@@ -87,6 +88,9 @@
 .editing .blk:focus-visible::before { box-shadow: inset 0 0 0 2px var(--erga-caret); }
 .editing .blk.at::before { background: var(--ts-open); box-shadow: inset 0 0 0 1px var(--ts-ring); }
 .blk.none::before { display: none; }
+/* A block with a problem (typeset/problems.js) has a mark at its side: an error's, or a warning's. */
+.editing .blk[data-is="bad"]::after, .editing .blk[data-is="warn"]::after { content: ""; position: absolute; left: -10px; top: 3px; bottom: 3px; width: 2.5px; border-radius: 2px; background: var(--erga-danger); pointer-events: none; }
+.editing .blk[data-is="warn"]::after { background: var(--ts-warn); }
 .tail { height: 70px; }
 .editing .tail { cursor: text; }
 
@@ -108,12 +112,13 @@
 .t-k { color: var(--t-key); } .t-f { color: var(--t-fn); } .t-m { color: var(--t-math); } .t-s { color: var(--t-str); } .t-n { color: var(--t-num); }
 .t-l { color: var(--t-label); } .t-c { color: var(--t-soft); font-style: italic; } .t-p { color: var(--t-soft); } .t-h { font-weight: 700; } .t-b { font-weight: 700; } .t-i { font-style: italic; }
 .fname { margin: 0 0 12px; font: 500 11.5px/1 var(--erga-mono); letter-spacing: 0.01em; color: var(--ts-soft); }
-.err { margin-top: 7px; padding-top: 7px; border-top: 0.5px solid var(--ts-strip-line); font: 500 12px/1.4 var(--erga-ui); color: var(--erga-danger); }
+.err { margin-top: 7px; padding-top: 7px; border-top: 0.5px solid var(--ts-strip-line); font: 500 12px/1.4 var(--erga-ui); color: var(--erga-danger); white-space: pre-line; overflow-wrap: anywhere; }
+.blk[data-is="warn"] .err { color: var(--ts-warn-ink); }
 
 /* The bar at the bottom centre: the modes, the PDF, and (outside Erga) the pencil. Over it, one line of news at a
    time: the engine's message, how the engine loads, what a button did. Under a phone's keyboard's row it is out of
    the way. Under Erga's zoom it and the keys' row stay their own size (1 / --z), at the bottom of the part in sight. */
-.dock { --up: calc(14px + env(safe-area-inset-bottom, 0px)); position: fixed; z-index: 30; left: calc((var(--sl) + var(--sr)) / 2); bottom: calc(var(--up) + var(--kb));
+.dock { --up: calc(max(14px, var(--notes)) + env(safe-area-inset-bottom, 0px)); position: fixed; z-index: 30; left: calc((var(--sl) + var(--sr)) / 2); bottom: calc(var(--up) + var(--kb));
   display: flex; flex-direction: column; align-items: center; gap: 8px; width: max-content; max-width: calc((var(--sr) - var(--sl)) * max(1, var(--z)) - 16px);
   /* (The level's part is in the transform, which has no transition: the bar keeps its place at each move of a pinch.) */
   transform: translate(-50%, calc((var(--up) + var(--kb)) * (1 - 1 / var(--z)) - var(--so))) scale(calc(1 / var(--z))); transform-origin: 50% 100%;
@@ -128,7 +133,7 @@
 .news .act { margin: 0; padding: 0; border: 0; background: transparent; font: inherit; color: var(--erga-link); cursor: pointer; white-space: nowrap; -webkit-user-select: none; user-select: none; }
 .news .act:hover { text-decoration: underline; }
 .news .act:focus-visible { outline: 2px solid var(--erga-caret); outline-offset: 2px; border-radius: 3px; }
-.news .dot { display: inline-block; width: 6px; height: 6px; margin-right: 6px; border-radius: 50%; background: #e5a50a; vertical-align: 1px; }
+.news .dot { display: inline-block; width: 6px; height: 6px; margin-right: 6px; border-radius: 50%; background: var(--ts-warn); vertical-align: 1px; }
 .keys { --gap: 0px; --up: 0px; position: fixed; z-index: 40; left: calc(var(--sl) + var(--gap) / var(--z)); width: calc((var(--sr) - var(--sl)) * max(1, var(--z)) - 2 * var(--gap));
   bottom: calc(var(--so) + (var(--kb) + var(--up)) / var(--z)); transform: scale(calc(1 / var(--z))); transform-origin: 0 100%; display: none; }
 .kbon .keys { display: block; }

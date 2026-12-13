@@ -150,6 +150,8 @@ function folder(root, over) {
         if (![...missing].some((p) => files.get(p) instanceof Uint8Array)) return result;
       }
     },
+    /** Whether the folder has no file at `path`, as far as it was asked. */
+    gone: (path) => typeof files.get(path) == "number",
     /** Files of the folder changed (their paths from the folder, "/figure.png"): they are read again. */
     forget(paths) {
       for (const p of paths) if (files.delete(p)) over(p, null);
@@ -191,6 +193,12 @@ async function load(root) {
 
 const MAIN = "/main.typ";
 
+/** The next token from `i` that is no space and no comment (its place in `tokens`). */
+function after(src, tokens, i) {
+  while (tokens[i] && (tokens[i][2] == "comment" || !src.slice(tokens[i][0], tokens[i][1]).trim())) i++;
+  return i;
+}
+
 /**
  * The source without its own rules for the paper's pages: each `set page(…)` is empty, with every other character
  * in its place (the screen has one page of its own width; the PDF keeps the rules). `tokens` is Typst's own reading
@@ -200,11 +208,7 @@ const MAIN = "/main.typ";
  */
 export function withoutPageRules(src, tokens) {
   const word = (t) => (t ? src.slice(t[0], t[1]) : "");
-  /** The next token from `i` that is no space and no comment. */
-  const next = (i) => {
-    while (tokens[i] && (tokens[i][2] == "comment" || !word(tokens[i]).trim())) i++;
-    return i;
-  };
+  const next = (i) => after(src, tokens, i);
   let out = "",
     at = 0;
   for (let i = 0; i < tokens.length; i++) {
@@ -229,15 +233,39 @@ export function withoutPageRules(src, tokens) {
 }
 
 /**
+ * The source with a stand-in for each picture whose file the folder does not have: `image("fig.png")` is
+ * `ergai("fig.png")` there, a box with the file's name (SHAPE), and the rest of the paper is typeset. (A name as long
+ * as `image`: every other character stays in its place.) `gone(path)`: whether the folder has no file at that path
+ * ("/fig.png"). Answers { src, missing: [{ path, at }] }: each such file, and where the source names it. Only a call
+ * that names its file plainly, as Typst reads it (`tokens`): a name that the source computes fails as before.
+ */
+export function withoutMissing(src, tokens, gone) {
+  const missing = [];
+  let out = src;
+  tokens.forEach(([from, to, kind], i) => {
+    if (kind != "function" || src.slice(from, to) != "image") return;
+    const open = tokens[after(src, tokens, i + 1)],
+      name = tokens[after(src, tokens, after(src, tokens, i + 1) + 1)];
+    if (!open || src.slice(open[0], open[1]) != "(" || name?.[2] != "string") return;
+    const path = new URL(src.slice(name[0] + 1, name[1] - 1), "http://x/").pathname;
+    if (!gone(path)) return;
+    out = `${out.slice(0, from)}ergai${out.slice(to)}`;
+    missing.push({ path, at: name[0] });
+  });
+  return { src: out, missing };
+}
+
+/**
  * The screen's shape, as one line before the file: its width, no page breaks, the ink of its theme. The screen has
  * one column: a body that the file sets in columns (it holds the blocks' marks) is that body alone, and a figure
  * that floats to a page's top or bottom stays where the file has it. So each block's part of the picture is under
  * the block before it. (Columns inside one block stay columns. `columns` stays Typst's own element, for the file's
- * own set and show rules.)
+ * own set and show rules.) `ergai` is the box for a picture whose file is not there (withoutMissing).
  */
 const SHAPE = (o) =>
   `#set page(width: ${o.w}pt, height: auto, margin: (x: 3pt, y: 6pt), fill: none);#set text(fill: rgb("${o.ink}"));#set table(stroke: rgb("${o.ink}"));#set line(stroke: rgb("${o.ink}"));` +
   `#let pagebreak(..args) = none;#let erga-mark(n) = [#metadata(n)<erga-b>];` +
+  `#let ergai(path, ..a) = box(width: a.named().at("width", default: auto), height: a.named().at("height", default: auto), stroke: (paint: luma(50%), thickness: 0.6pt, dash: "dashed"), radius: 3pt, inset: 8pt, align(center + horizon, text(size: 0.8em, fill: luma(50%), [Missing: #text(font: "DejaVu Sans Mono", size: 0.9em, path)])));` +
   `#let erga-marked(c) = if c.func() == metadata { c.at("label", default: none) == <erga-b> } else if c.has("children") { c.children.any(erga-marked) } else if c.has("child") { erga-marked(c.child) } else { false };` +
   `#show columns: it => if erga-marked(it.body) { it.body } else { it };` +
   `#show figure: it => if it.placement == none { it } else { block(width: 100%, align(center, context if it.caption != none and it.caption.at("position", default: figure.caption.position) == top { it.caption; v(it.gap, weak: true); it.body } else { it.body; if it.caption != none { v(it.gap, weak: true); it.caption } })) }\n`;
@@ -245,49 +273,106 @@ const SHAPE = (o) =>
 /**
  * What the engine typesets for a screen: the line for the screen's shape, then the file as it is, without its own
  * page rules (`tokens`: Typst's reading of the file). With `marks`, each block also carries a mark that says where
- * it lands on the page. None of it is saved.
+ * it lands on the page. None of it is saved. Answers { text, lineOf, paged }: `lineOf(n)` is the file's own line (1 is
+ * the first) for Typst's line `n` of that text (0 is the first: the line for the screen's shape); `paged`: the file
+ * has page rules of its own.
  */
 function forScreen(text, blocks, o, tokens) {
   const src = withoutPageRules(text, tokens);
-  let out = SHAPE(o);
-  let pos = 0;
+  const lines = (s) => s.split("\n").length - 1;
+  /** Typst's lines that only hold a mark. */
+  const extra = [];
+  let out = SHAPE(o),
+    pos = 0,
+    n = 1;
   if (o.marks)
     blocks.forEach((b, i) => {
       if (b.rule || b.to == b.from) return;
-      out += src.slice(pos, b.from) + (b.item ? `${src.slice(b.from, b.from + b.item)}#erga-mark(${i});` : `#erga-mark(${i});\n`);
+      const before = src.slice(pos, b.from);
+      n += lines(before);
+      out += before + (b.item ? `${src.slice(b.from, b.from + b.item)}#erga-mark(${i});` : `#erga-mark(${i});\n`);
+      if (!b.item) extra.push(n++);
       pos = b.from + b.item;
     });
-  return `${out}${src.slice(pos)}\n\n#context [#metadata(query(<erga-b>).map(m => (m.value, m.location().position().y.pt(), m.location().page())))<erga-map>]\n`;
+  return {
+    text: `${out}${src.slice(pos)}\n\n#context [#metadata(query(<erga-b>).map(m => (m.value, m.location().position().y.pt(), m.location().page())))<erga-map>]\n`,
+    lineOf: (l) => l - extra.filter((x) => x <= l).length,
+    paged: src != text,
+  };
 }
 
-/** Typst's first error as { message, line }: `line` is the file's own line (1 is the first), when Typst names one. */
-function errorOf(diagnostics, first = 0) {
-  const d = diagnostics?.find((x) => x.severity == "error") || diagnostics?.[0];
-  if (!d) return { message: "The Typst doesn't compile" };
-  const [message, hint = ""] = String(d.message || "")
-    .split("\n")[0]
-    .split(/, hints?: /);
-  // Typst counts lines from 0. For the screen, line 0 is the line for the screen's shape (forScreen), so the file's
-  // first line is 1 already; for the file as it is (`first` 1), one is added.
-  const at = /^(\d+):(\d+)/.exec(d.range || "");
-  const line = at ? Number(at[1]) + first : 0;
-  // (The folder gives every file that it has: a file that Typst could not have is not there.)
-  const said = message.replace(/\.$/, "").replace("failed to load file (access denied)", "file not found");
-  return { message: said, hint, ...(line >= 1 && /main\.typ$/.test(d.path || MAIN) ? { line } : {}) };
+/**
+ * Typst's messages as the paper's problems, the errors first: [{ bad, message, hint, file, line }]. `bad`: an error
+ * (a warning is not). `file`: the file's name in the folder ("main.typ"). `line`: its line there (1 is the first; 0:
+ * Typst names none). `text` is the paper's file as Typst had it, and `lineOf` gives the file's own line for one of
+ * that text's (0 is the first).
+ */
+export function problemsOf(diagnostics, text, lineOf) {
+  const list = [],
+    seen = new Set();
+  for (const d of diagnostics || []) {
+    const main = (d.path || MAIN) == MAIN && !d.package;
+    const at = /^(\d+):(\d+)-(\d+):(\d+)/.exec(d.range || "");
+    const line = at ? (main ? lineOf(Number(at[1])) : Number(at[1]) + 1) : 0;
+    let [message, hint = ""] = String(d.message || "")
+      .replace(/\s*\n\s*/g, " ")
+      .split(/, hints?: /);
+    message = message.replace(/\.$/, "");
+    // The folder gives every file that it has: a file that Typst could not have is not there. (Typst's own hint is
+    // of its command line.) The file's name is what the message is at.
+    if (message == "failed to load file (access denied)") {
+      const named = main && at && at[1] == at[3] ? text.split("\n")[Number(at[1])]?.slice(Number(at[2]), Number(at[4])) : "";
+      message = "file not found";
+      hint = /^"[^"]+"$/.test(named || "") ? gone(named.slice(1, -1)) : "";
+    }
+    // (A long list of the names that Typst expected, a paper's sizes: its first ones.)
+    const names = message.match(/"[^"]*"/g) || [];
+    if (/^expected "/.test(message) && names.length > 8)
+      message = `expected ${names.slice(0, 4).join(", ")} or one of ${names.length - 4} more`;
+    const p = {
+      bad: d.severity == "error",
+      message,
+      hint,
+      file: `${d.package || ""}${d.path || MAIN}`.replace(/^\//, ""),
+      line: Math.max(0, line),
+    };
+    const key = `${p.file}|${p.line}|${p.message}`;
+    if (!seen.has(key)) list.push(p);
+    seen.add(key);
+  }
+  return [...list.filter((p) => p.bad), ...list.filter((p) => !p.bad)];
 }
+/**
+ * What a PDF that was not made says: the first of `problems`, with its line when it is in the paper's own file
+ * (another file's place is in the words).
+ */
+export function failure(problems) {
+  const p = problems[0] || NONE,
+    own = p.file == "main.typ";
+  return Object.assign(new Error(own ? p.message : `${p.file}${p.line ? `, line ${p.line}` : ""}: ${p.message}`), {
+    line: own ? p.line : 0,
+    hint: p.hint,
+  });
+}
+/** What the page says of a file that is not in the folder. */
+const gone = (name) => `"${name}" is not in the paper's folder`;
 
-async function compile(text) {
+/** Typst's answer for the paper's file as `text`: { problems }, with { vector, map } when it compiles. */
+async function compile({ text, lineOf }) {
   compiler.addSource(MAIN, text);
   return files.compile(() =>
     compiler.runWithWorld({ mainFilePath: MAIN }, async (world) => {
       const c = await world.compile({ diagnostics: "full" });
-      if (c.hasError) return { error: errorOf(c.diagnostics) };
+      const problems = problemsOf(c.diagnostics, text, lineOf);
+      if (c.hasError) return { problems: problems.some((p) => p.bad) ? problems : [{ ...NONE }, ...problems] };
       const v = await world.vector({ diagnostics: "none" });
       const map = await world.query({ selector: "<erga-map>", field: "value" });
-      return { vector: v.result, map: map?.[0] || [] };
+      return { problems, vector: v.result, map: map?.[0] || [] };
     })
   );
 }
+/** The problem of a paper that fails with no message. */
+const NONE = { bad: true, message: "the Typst doesn't compile", hint: "", file: "main.typ", line: 0 };
 
 /**
  * The picture without typst.ts's own script and styles (typeset.css has the rules that the page needs). A link to a
@@ -302,28 +387,59 @@ const clean = (svg) =>
     .replace(/ on[a-z]+="[^"]*"/g, "");
 
 /**
- * The page for `src` on a screen: { svg, map, marked } or { error: { message, line } }. `o`: the width in points
- * (`w`) and the ink's colour (`ink`). `map` is [[block, y in points, page], …]: where each block starts (a source
- * that still makes more pages than one has them one under the other in the picture: g.typst-page). If the marks
- * themselves are what fails, the page comes without them (`marked` false), as one block.
+ * The page for `src` on a screen: { svg, map, marked, problems, paged }, or { problems } alone when the file does not
+ * compile. `o`: the width in points (`w`) and the ink's colour (`ink`). `map` is [[block, y in points, page], …]:
+ * where each block starts (a source that still makes more pages than one has them one under the other in the
+ * picture: g.typst-page). If the marks themselves are what fails, the page comes without them (`marked` false), as
+ * one block. `problems`: Typst's errors and warnings (problemsOf), with each picture whose file is not there.
+ * `paged`: the file has page rules of its own, which only its PDF follows (check).
  */
 async function typeset(src, blocks, o) {
   try {
     await files.prefetch(src);
     const tokens = await tokensOf(src);
-    let res = await compile(forScreen(src, blocks, { ...o, marks: true }, tokens)),
+    const shown = withoutMissing(src, tokens, files.gone);
+    const lost = shown.missing.map(({ path, at }) => ({
+      bad: true,
+      message: "file not found",
+      hint: gone(decodeURIComponent(path.slice(1))),
+      file: "main.typ",
+      line: src.slice(0, at).split("\n").length,
+    }));
+    const screen = forScreen(shown.src, blocks, { ...o, marks: true }, tokens);
+    let res = await compile(screen),
       marked = true;
-    if (res.error) {
-      const bare = await compile(forScreen(src, blocks, { ...o, marks: false }, tokens));
-      // The message of the file as it is, without the marks: its line is the file's own.
-      if (bare.error) return bare;
+    if (!res.vector) {
+      // The messages of the file as it is, without the marks.
+      const bare = await compile(forScreen(shown.src, blocks, { ...o, marks: false }, tokens));
+      if (!bare.vector) return { problems: [...lost, ...bare.problems] };
       res = bare;
       marked = false;
     }
-    return { svg: clean(await T.svg({ vectorData: res.vector })), map: res.map, marked };
+    return {
+      svg: clean(await T.svg({ vectorData: res.vector })),
+      map: res.map,
+      marked,
+      problems: [...lost, ...res.problems],
+      paged: screen.paged,
+    };
   } catch (e) {
-    return { error: { message: String(e?.message || e).split("\n")[0] } };
+    return { problems: [{ ...NONE, message: String(e?.message || e).split("\n")[0] }] };
   }
+}
+
+/** The file's own lines, for Typst's lines of the file as it is. */
+const own = (l) => l + 1;
+
+/**
+ * The problems of the file as it is, with its own page rules: what its PDF would say. (The screen's page has not the
+ * file's page rules: a paper size that Typst does not know shows only here.)
+ */
+async function check(src) {
+  await files.prefetch(src);
+  compiler.addSource(MAIN, src);
+  const c = await files.compile(() => compiler.runWithWorld({ mainFilePath: MAIN }, (world) => world.compile({ diagnostics: "full" })));
+  return problemsOf(c.diagnostics, src, own);
 }
 
 /** The file as a true PDF with pages (bytes), as `typst compile` makes it: nothing of the screen's shape is in it. */
@@ -331,7 +447,7 @@ async function pdf(src) {
   await files.prefetch(src);
   compiler.addSource(MAIN, src);
   const out = await files.compile(() => compiler.compile({ mainFilePath: MAIN, format: 1, diagnostics: "full" }));
-  if (!out.result) throw Object.assign(new Error("The Typst doesn't compile"), errorOf(out.diagnostics, 1));
+  if (!out.result) throw failure(problemsOf(out.diagnostics, src, own));
   return out.result;
 }
 
@@ -402,7 +518,7 @@ async function colours(src) {
   return list;
 }
 
-const jobs = { load, colours, typeset, pdf };
+const jobs = { load, colours, typeset, check, pdf };
 let queue = Promise.resolve();
 self.onmessage = ({ data: { job, args } }) => {
   queue = queue.then(async () => {
