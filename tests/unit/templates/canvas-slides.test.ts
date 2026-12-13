@@ -44,10 +44,10 @@ test("add_stop: after a stop, with the next free id, empty for the editor's prom
   );
   // (Beside stop 1, stop 2 leaves no room on the right and stop 4 none below: above it, which is nearer stop 2 than its left.)
   expect(stops(made(page, "add_stop", { after: 1 }))[1]).toBe(" #s5 {left: 0px; top: -780px; width: 960px}");
-  // A stop that a hand made small is in the way like any other: with one above stop 1, the new stop goes elsewhere
-  // (it lay on the small stop, and the two then moved as one).
-  const small = made(page, "place_stop", { stop: "s4", x: 0, y: -620, width: 320 });
-  expect(stops(made(small, "add_stop", { after: "s1" }))[1]).toBe(" #s5 {left: 1260px; top: 780px; width: 960px}");
+  // A small stop is in the way like any other: with one above stop 1, the new stop goes elsewhere. (It lay on the
+  // small stop, and the two then moved as one.)
+  const small = made(page, "add_stop", { after: "s4", x: 300, y: -600, width: 200 });
+  expect(stops(made(small, "add_stop", { after: "s1" }))[1]).toBe(" #s6 {left: -1260px; top: 0px; width: 960px}");
   const first = made(page, "add_stop", { after: 0, title: 'A <b> & "you"', text: "Line", x: 10.4, y: 20, width: 500 });
   expect(stops(first)[0]).toBe("A &lt;b&gt; &amp; &quot;you&quot; #s5 in s1 {left: 10px; top: 20px; width: 500px}");
   expect(made(page, "add_stop", { after: 9 })).toBe(

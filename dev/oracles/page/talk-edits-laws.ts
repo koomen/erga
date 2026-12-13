@@ -348,6 +348,10 @@ const fixed: { name: string; history: History }[] = [
     },
   },
   {
+    name: "add: a small stop is in the way like any other",
+    history: { page: "ids", steps: [st("add_stop", 5, { x: 40, y: -900, width: 230 }), st("add_stop", "s1")] },
+  },
+  {
     name: "add: refused",
     history: {
       page: "ids",
