@@ -36,7 +36,7 @@ const none = (path: string) => new OperationError({ message: `There's no shared 
 
 /** A part's text, as it is served. */
 async function textOf(caller: Caller, path: string): Promise<string> {
-  const r = await sharedText(platformOf(caller), originOf(caller), path);
+  const r = await sharedText(Effect.runSync(platformOf(caller)), originOf(caller), path);
   if (!r) throw none(path);
   return r.text();
 }
@@ -135,7 +135,7 @@ export async function grepShared(args: Record<string, unknown>, caller: Caller):
 /** A part as a document's file: its text, or its bytes as a blob (the blob store may have it already: a large engine). */
 async function fileOf(caller: Caller, path: string, part: SharedPart): Promise<FileData> {
   if (!part.at) return textOf(caller, path);
-  const platform = platformOf(caller);
+  const platform = Effect.runSync(platformOf(caller));
   const blobs = platform.blobs?.() ?? null;
   if (blobs && part.sha256 && (await blobs.head(part.sha256))) return { hash: part.sha256, size: part.size, at: Date.now() };
   const r = await platform.assets(new Request(new URL(part.at, originOf(caller))));
@@ -153,7 +153,7 @@ async function fileOf(caller: Caller, path: string, part: SharedPart): Promise<F
  * between two documents does. A built library is left out: a page imports it.
  */
 export async function copyShared(args: Record<string, unknown>, caller: Caller) {
-  const platform = platformOf(caller);
+  const platform = Effect.runSync(platformOf(caller));
   const other = args.to_document != null && String(args.to_document).trim() != "";
   if (!other && !caller.here)
     throw new OperationError({ message: "Name the document to copy into: to_document. The shared parts can't be changed.", status: 400 });

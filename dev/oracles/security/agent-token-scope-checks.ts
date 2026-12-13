@@ -218,7 +218,7 @@ async function checkOperationBoundaries(failures: string[]): Promise<void> {
   const longStr = "x".repeat(250);
   const platErr = (() => {
     try {
-      platformOf(adaAdmin);
+      Effect.runSync(platformOf(adaAdmin));
       return null;
     } catch (e) {
       return e instanceof OperationError ? e : null;
@@ -252,7 +252,7 @@ async function checkOperationBoundaries(failures: string[]): Promise<void> {
       pageLimit(150, 25, 100) === 100 &&
       pageLimit(150, 25) === 150 &&
       platErr?.status === 501 &&
-      platformOf({ ...adaAdmin, platform: fakePlat }) === fakePlat &&
+      Effect.runSync(platformOf({ ...adaAdmin, platform: fakePlat })) === fakePlat &&
       isSharedDocument(null) === false &&
       isSharedDocument(42) === false &&
       isSharedDocument("/erga/shared") === true &&
