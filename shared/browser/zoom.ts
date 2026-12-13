@@ -10,6 +10,10 @@
 // the screen (zoomAim; page-runtime/reader/reader.ts scrolls it there). A page that zooms itself (window.ergaZoom: a
 // canvas's camera) gets the gestures instead.
 //
+// Fit (the zoom's menu) is a level that follows the page's place: its text, or its slide, as large as the place lets it
+// be (fitLevel), again each time the place gets another size (the window, the agent's panel) or the page says other
+// edges. A level, a key, a pinch or ⌘0 leaves it; the wheel does not.
+//
 // A column page (most documents: its text is one column, whose edges the page says: Band) is only magnified, viewing
 // and editing alike, and never laid out again: what shows when a pinch rests is what showed as it ended. Larger than
 // 100%, its text stays where it is across while it fits in the place (a pinch keeps the point under the fingers only up
@@ -55,7 +59,7 @@ export const detentRaw = (level: number) => {
   return u == 0 ? 0 : u + Math.sign(u) * DETENT;
 };
 /** A pinch's measure after `by` more, from `s`: it stops at the levels' ends, so a pinch back turns at once. */
-const pinchRaw = (s: Zoom, by: number) =>
+const pinchRaw = (s: Shown, by: number) =>
   Math.min(detentRaw(MAX_ZOOM), Math.max(detentRaw(MIN_ZOOM), (s.phase == "pinching" ? s.raw : detentRaw(s.level)) + Math.log(by)));
 
 /** The next step in (1) or out (-1) from `z`, which may be between steps (after a pinch). */
@@ -153,15 +157,37 @@ export type Lay = { w: number; h: number };
  * level it is laid out for), and its picture is scaled to `level` and moved `x`, `y` px from the place's top left, so
  * that the page's point under the pinch's point `at` stays there.
  */
-export type Zoom =
+type Shown =
   | { phase: "still"; keep: Keep; band: Band | null; level: number; x: number; y: number }
   | { phase: "pinching"; keep: Keep; band: Band | null; level: number; lay: number; raw: number; x: number; y: number; at: Point };
+/** `fit`: the level follows the place (Fit, above). */
+export type Zoom = Shown & { fit: boolean };
+
+/**
+ * Fit's level in a place `w` by `h` px: a column page's text as wide as the place less GUTTER at each side; a deck's
+ * slide as large as the place; any other page fills its place at 100% already.
+ */
+export function fitLevel(keep: Keep, band: Band | null, w: number, h: number): number {
+  if (!band || !(band.r > band.l) || !(w > 0)) return 1;
+  if (keep == "column") return clampZoom((w - 2 * GUTTER) / (band.r - band.l));
+  if (keep == "all" && band.b > band.t && h > 0) return clampZoom(Math.min(w / (band.r - band.l), h / (band.b - band.t)));
+  return 1;
+}
+
+/** What this browser keeps of a document's zoom: its level, and Fit ("fit:" and the level it had). */
+export const keptZoom = (v: string | null) => ({ fit: !!v?.startsWith("fit:"), level: clampZoom(Number(v?.replace(/^fit:/, "") || 1)) });
+export const keepZoom = (s: { fit: boolean; level: number }) =>
+  s.fit || s.level != 1 ? `${s.fit ? "fit:" : ""}${Math.round(s.level * 1000) / 1000}` : null;
 
 export type ZoomEvent =
   /** A zoom, around the point `at` of the page's place (null: its middle), which is `w` by `h` px. */
   | { type: "zoom"; by: ZoomBy; at: Point | null; w: number; h: number }
   /** A level picked (the zoom's menu), around the middle of the page's place, which is `w` by `h` px. */
   | { type: "to"; level: number; w: number; h: number }
+  /** Fit picked (the zoom's menu). */
+  | { type: "fit"; w: number; h: number }
+  /** The page's place is `w` by `h` px now (the window, the agent's panel). */
+  | { type: "size"; w: number; h: number }
   /** The wheel, on a page that keeps its width or fits itself: its picture moves `dx`, `dy` px the other way. */
   | { type: "pan"; dx: number; dy: number; w: number; h: number }
   /** What of its layout the page keeps now (a page came, or said it fits itself or where its column is; the editor opened or closed). */
@@ -181,7 +207,7 @@ export type ZoomEffect = "draw" | "wait" | "save" | "say";
 export const REST_MS = 160;
 
 /** The levels the page is laid out for, across and down. */
-export function layOf(s: Zoom): Lay {
+export function layOf(s: Shown): Lay {
   const lay = s.phase == "pinching" ? s.lay : s.level;
   if (s.keep == "column") return { w: 1, h: Math.min(1, s.level) };
   return s.keep == "all" ? { w: 1, h: 1 } : s.keep == "width" ? { w: 1, h: lay } : { w: lay, h: lay };
@@ -206,7 +232,7 @@ const deckAt = (band: Band | null, level: number, x: number, y: number, w: numbe
     : { x: deckAxis(x, level, band?.l ?? null, band?.r ?? null, w), y: deckAxis(y, level, band?.t ?? null, band?.b ?? null, h) };
 
 /** A still state: its picture moved `x` (a page that keeps its width, within its place `w` by `h`; a deck: deckAt); else at 0. */
-function still(keep: Keep, band: Band | null, level: number, x: number, y: number, w: number, h: number): Zoom {
+function still(keep: Keep, band: Band | null, level: number, x: number, y: number, w: number, h: number): Shown {
   if (keep == "all") return { phase: "still", keep, band, level, ...deckAt(band, level, x, y, w, h) };
   const sz = Number.isFinite(w) && w > 0 ? w : 0,
     v = Number.isFinite(x) ? x : 0,
@@ -232,7 +258,7 @@ function upDown(y: number, level: number, h: number): number {
 }
 
 /** A column page's zoom (zoomStep, for keep "column"). */
-function columnStep(s: Zoom, e: Exclude<ZoomEvent, { type: "keep" }>): { state: Zoom; effects: ZoomEffect[] } {
+function columnStep(s: Shown, e: Exclude<ZoomEvent, { type: "keep" | "fit" | "size" }>): { state: Shown; effects: ZoomEffect[] } {
   const none = { state: s, effects: [] },
     band = s.band!;
   const at = (level: number, x: number, y: number, w: number, h: number) => ({
@@ -288,6 +314,30 @@ function columnStep(s: Zoom, e: Exclude<ZoomEvent, { type: "keep" }>): { state: 
 }
 
 export function zoomStep(s: Zoom, e: ZoomEvent): { state: Zoom; effects: ZoomEffect[] } {
+  if (e.type == "fit" || e.type == "size") {
+    if (e.type == "size" && !s.fit) return { state: s, effects: [] };
+    const to = shownStep(s, { type: "to", level: fitLevel(s.keep, s.band, e.w, e.h), w: e.w, h: e.h });
+    // (Fit picked shows "Fit" and is kept, at the level it has already too.)
+    return { state: { ...to.state, fit: true }, effects: e.type == "fit" && !s.fit ? ["draw", "save"] : to.effects };
+  }
+  const next = shownStep(s, e);
+  // The wheel and the page's own news keep Fit (a new column: its level again); the rest leave it.
+  if (s.fit && (e.type == "pan" || e.type == "rest")) return { state: { ...next.state, fit: true }, effects: next.effects };
+  if (s.fit && e.type == "keep") {
+    if (!next.effects.length) return { state: s, effects: [] };
+    const fit = zoomStep({ ...next.state, fit: true }, { type: "size", w: e.w, h: e.h });
+    return { state: fit.state, effects: ["draw", ...fit.effects.filter((f) => f != "draw")] };
+  }
+  // (Leaving Fit at the level it has: the bar says the level, and it is kept as a level.)
+  if (s.fit && !next.effects.length)
+    return {
+      state: { ...s, fit: false },
+      effects: e.type == "reset" || (e.type == "zoom" && "step" in e.by) ? ["draw", "save", "say"] : ["draw", "save"],
+    };
+  return { state: { ...next.state, fit: false }, effects: next.effects };
+}
+
+function shownStep(s: Shown, e: Exclude<ZoomEvent, { type: "fit" | "size" }>): { state: Shown; effects: ZoomEffect[] } {
   const none = { state: s, effects: [] };
   if (s.keep == "column" && s.band && e.type != "keep") return columnStep(s, e);
   switch (e.type) {
@@ -389,7 +439,7 @@ export function pictureOf(o: { keep: Keep; level: number; lay: Lay; x: number; y
  * the new window's width. The pinch's point, or the middle for a key (`top`: a page at its top stays there). Null: the
  * layout stays.
  */
-export function zoomAim(s: Zoom, next: Zoom, w: number, h: number): Omit<ZoomAim, "type"> | null {
+export function zoomAim(s: Shown, next: Shown, w: number, h: number): Omit<ZoomAim, "type"> | null {
   const was = layOf(s),
     now = layOf(next);
   if ((was.w == now.w && was.h == now.h) || s.keep == "all" || next.keep == "all" || s.keep == "column" || next.keep == "column")

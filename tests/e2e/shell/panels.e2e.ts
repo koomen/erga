@@ -193,7 +193,7 @@ journey("the panels and the bars over a page", () => {
     expect(before.scale).toBe(1);
     // A mark in the page's window: a reload of the frame loses it.
     await ed.frame("(window.__kept = true)");
-    await soon(zoomAction).toBe(null);
+    await soon(zoomAction).toBe("100%");
     // Two steps out, with the caret in the page: the bar shows 80%.
     await ed.clickEnd("h1");
     await ed.press("ControlOrMeta+Minus");
@@ -203,14 +203,14 @@ journey("the panels and the bars over a page", () => {
     // ⌘0 (Ctrl+0 on Windows and Linux), in the page: back to 100%, and the action goes away.
     await ed.press("ControlOrMeta+Digit0");
     await soon(scale).toBe(1);
-    await soon(zoomAction).toBe(null);
+    await soon(zoomAction).toBe("100%");
     // A step in, and 100% in the action's menu.
     await ed.press("ControlOrMeta+Equal");
     await soon(zoomAction).toBe("110%");
     await page.click("#btn-zoom");
     await page.click('#zoom-menu [data-level="1"]');
     await soon(scale).toBe(1);
-    await soon(zoomAction).toBe(null);
+    await soon(zoomAction).toBe("100%");
     expect(await ed.frame("window.__kept === true"), "the page did not load again").toBe(true);
   });
 
@@ -360,7 +360,7 @@ journey("the panels and the bars over a page", () => {
     expect(await bars()).toEqual({ ...shell, top: true });
     await ed.press("ControlOrMeta+Digit0");
     await soon(scale).toBe(1);
-    await soon(zoomAction).toBe(null);
+    await soon(zoomAction).toBe("100%");
     expect(await edges()).toEqual({ left: 0, right: 0 });
   });
 

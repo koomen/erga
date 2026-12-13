@@ -261,7 +261,7 @@ journey("comments in the editor", () => {
 
     // 100% with the agent's panel open: the page's place is narrower, and the card stays under its text.
     await ed.press("ControlOrMeta+0");
-    await expect.poll(zoomLabel).toBe(null);
+    await expect.poll(zoomLabel).toBe("100%");
     await clickOn(page, "#agent-fab");
     await until(() => page.evaluate(() => document.body.classList.contains("agent-open")), 3000, "the agent's panel opens");
     await ed.frameAt();

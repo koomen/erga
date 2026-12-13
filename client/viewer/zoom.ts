@@ -4,8 +4,9 @@
 // gestures here and from the page (page-runtime/reader/reader.ts sends them), draws the page's frame at the level
 // (viewer-band.css, html.erga-zoomed: viewing, laid out for its place at the level; editing, at the width it has at
 // 100%, magnified; during a pinch, the picture scaled),
-// shows the level in the bar (#btn-zoom, or on a phone #zoom-pill in the corner, while it isn't 100%), which opens the
-// zoom's menu (server/pages/viewer.ts, ZOOM_PARTS: − and +, the levels), says each level to a screen reader
+// shows the level in the bar (#btn-zoom, right of Full screen, from 100%; on a phone #zoom-pill in the corner, while it
+// isn't 100%), which opens the zoom's menu (server/pages/viewer.ts, ZOOM_PARTS: 100%, Fit, the levels; Fit follows the
+// page's place as it gets another size: zoom.ts), says each level to a screen reader
 // (#zoom-said), and tells the page
 // ("erga-zoom-aim": the point that stays where it is as the page is laid out again, before its frame gets the new size;
 // "erga-zoomed": the levels, and the part of it in sight). Each
@@ -36,8 +37,9 @@ import { decodeFromPage } from "../../contracts/page/messages";
 import { isMac } from "../../shared/browser/app-keys";
 import {
   catchZoomGestures,
-  clampZoom,
   keepFor,
+  keepZoom,
+  keptZoom,
   layOf,
   padOf,
   pictureOf,
@@ -60,13 +62,13 @@ import {
 export function mountZoom(): void {
   const root = document.documentElement;
   const KEY = `erga:zoom:v1:${document.querySelector<HTMLMetaElement>('meta[name="erga-doc"]')!.content}`;
-  let saved = 1;
+  let saved = { fit: false, level: 1 };
   try {
-    saved = clampZoom(Number(localStorage.getItem(KEY) || 1));
+    saved = keptZoom(localStorage.getItem(KEY));
   } catch {}
   const editing = () => document.body.classList.contains("erga-editing") && !document.body.classList.contains("erga-closing");
   // (What it keeps, and its place across: keep(), as it starts.)
-  let zoom: Zoom = { phase: "still", keep: "none", band: null, level: saved, x: 0, y: 0 },
+  let zoom: Zoom = { phase: "still", keep: "none", band: null, ...saved, x: 0, y: 0 },
     // The page fits itself (a deck: erga/steps says so).
     fits = false,
     // Its text is a column, from here to there across, and its slide, where it shows (the page says so: erga-edges).
@@ -109,12 +111,9 @@ export function mountZoom(): void {
       pad = keep == "column" ? pads() : { l: 0, r: 0 };
     return { left: b.left + pad.l, top: b.top, width: b.width - pad.l - pad.r, height: b.height };
   };
-  const mod = isMac ? "⌘" : "Ctrl+",
-    menu = document.getElementById("zoom-menu"),
+  const menu = document.getElementById("zoom-menu"),
     pill = () => document.getElementById("zoom-pill"),
     said = document.getElementById("zoom-said");
-  const keys = menu?.querySelector(".zm-keys");
-  if (keys) keys.textContent = `${mod}+ ${mod}− zoom · ${mod}0 100%`;
 
   function draw() {
     cancelAnimationFrame(due);
@@ -142,7 +141,8 @@ export function mountZoom(): void {
         pad: pads(),
       }),
       y = shown ? zoom.y : 0,
-      pct = `${Math.round(level * 100)}%`,
+      fit = shown && zoom.fit,
+      pct = fit ? "Fit" : `${Math.round(level * 100)}%`,
       round = (n: number) => Math.round(n * 100) / 100,
       f = frame(),
       css = (name: string, v: string | null) => (v == null ? root.style.removeProperty(name) : root.style.setProperty(name, v));
@@ -170,20 +170,21 @@ export function mountZoom(): void {
     root.classList.toggle("erga-vv-pinched", windowZoomed());
     // (The page zooms itself: a test sees it here.)
     root.classList.toggle("erga-page-zooms", zoomsItself);
+    // (The bar's from 100%, but on a page that zooms itself; the corner's while it isn't 100%.)
     for (const b of [button(), pill()])
       if (b) {
-        b.hidden = level == 1;
+        b.hidden = b == button() ? zoomsItself : level == 1 && !fit;
         b.textContent = pct;
         b.setAttribute("aria-label", `Zoom ${pct}`);
       }
-    button()?.setAttribute("data-tip", "Zoom");
-    if (menu) {
-      menu.querySelector(".zm-level")!.textContent = pct;
+    if (menu)
       for (const it of menu.querySelectorAll<HTMLElement>("[data-level]"))
-        it.setAttribute("aria-checked", String(Math.abs(Number(it.dataset.level) - level) < 0.001));
-    }
-    // (At 100% there is no level to open it from.)
-    if (level == 1 && opener) openMenu(null);
+        it.setAttribute(
+          "aria-checked",
+          String(it.dataset.level == "fit" ? fit : !fit && Math.abs(Number(it.dataset.level) - level) < 0.001)
+        );
+    // (Its opener gone: nothing to open it from.)
+    if (opener?.hidden) openMenu(null);
     const m: Zoomed = {
       type: "erga-zoomed",
       zoom: level,
@@ -219,10 +220,11 @@ export function mountZoom(): void {
           send({ type: "rest", w: p.width, h: p.height });
         }, REST_MS);
       } else if (effect == "save") {
-        if (said) said.textContent = `Zoom ${Math.round(zoom.level * 100)}%`;
+        if (said) said.textContent = `Zoom ${zoom.fit ? "Fit" : `${Math.round(zoom.level * 100)}%`}`;
         try {
-          if (zoom.level == 1) localStorage.removeItem(KEY);
-          else localStorage.setItem(KEY, String(Math.round(zoom.level * 1000) / 1000));
+          const v = keepZoom(zoom);
+          if (v == null) localStorage.removeItem(KEY);
+          else localStorage.setItem(KEY, v);
         } catch {}
       } else window.dispatchEvent(new CustomEvent("erga-zoom-level", { detail: { level: zoom.level } }));
   }
@@ -258,7 +260,7 @@ export function mountZoom(): void {
     if (full()) return false;
     if (dir != "reset") return (zoomBy({ step: dir }, null), true);
     if (zoomsItself) return (ergaFrames.send({ type: "erga-page-zoom", by: 0 }), true);
-    if (zoom.level == 1) return false;
+    if (zoom.level == 1 && !zoom.fit) return false;
     send({ type: "reset" });
     // (A window the browser has zoomed itself: the key is the browser's too, for its own way back.)
     return !windowZoomed();
@@ -347,8 +349,8 @@ export function mountZoom(): void {
       zoomBy(m.zoom, at);
     }
   });
-  // The zoom's menu, under the level in the bar or over the one in the corner. − and + step and leave it open; a level
-  // is set and closes it, and the keys are the page's again; Escape, a press elsewhere or the arrows, as a menu.
+  // The zoom's menu, under the level in the bar or over the one in the corner. A level or Fit is set and closes it, and
+  // the keys are the page's again; Escape, a press elsewhere or the arrows, as a menu.
   let opener: HTMLElement | null = null;
   const items = () => [...(menu?.querySelectorAll<HTMLElement>("button") ?? [])];
   function openMenu(by: HTMLElement | null) {
@@ -374,12 +376,14 @@ export function mountZoom(): void {
     const t = (e.target as Element).closest<HTMLElement>("button");
     if (!t) return;
     const p = place();
-    if (t.classList.contains("zm-out") || t.classList.contains("zm-in")) zoomBy({ step: t.classList.contains("zm-in") ? 1 : -1 }, null);
-    else if (t.dataset.level) {
-      openMenu(null);
-      send({ type: "to", level: Number(t.dataset.level), w: p.width, h: p.height });
-      frame().focus();
-    }
+    if (!t.dataset.level) return;
+    openMenu(null);
+    send(
+      t.dataset.level == "fit"
+        ? { type: "fit", w: p.width, h: p.height }
+        : { type: "to", level: Number(t.dataset.level), w: p.width, h: p.height }
+    );
+    frame().focus();
   });
   document.addEventListener(
     "pointerdown",
@@ -408,14 +412,17 @@ export function mountZoom(): void {
     },
     true
   );
-  // The page's place got another size (the window, the agent's panel): the page hears what of it shows. (Not while a
-  // new layout waits for its frame: it draws then.)
+  // The page's place got another size (the window, the agent's panel): Fit fits it again, also while a new layout waits
+  // for its frame, and the page hears what of it shows (then, as that layout draws).
   // (A load of the page again makes a new frame: viewer-frames.ts. It is watched as its page says hello.)
   let sizeRaf = 0;
   const resized = () => {
-      if (due || sizeRaf) return;
+      if (sizeRaf) return;
       sizeRaf = requestAnimationFrame(() => {
         sizeRaf = 0;
+        const p = place();
+        if (zoom.fit) send({ type: "size", w: p.width, h: p.height });
+        // (Fit at the level it has, or no Fit: the same picture, for the new size.)
         if (!due) draw();
       });
     },

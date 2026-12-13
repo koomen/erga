@@ -84,6 +84,7 @@ const PARTS = {
     right: ".erga-view-buttons",
     brand: ".erga-brand",
     full: ".erga-full-button",
+    zoom: "#btn-zoom",
     clone: ".erga-clone-button",
     edit: ".erga-edit-button",
     agent: ".erga-agent-share",
@@ -95,6 +96,7 @@ const PARTS = {
     right: ".chrome-top",
     brand: "#nav-brand",
     full: "#btn-full",
+    zoom: "#btn-zoom",
     edit: "#btn-edit",
     settings: "#btn-settings",
     share: "#btn-share",
@@ -166,7 +168,12 @@ export async function slowSlide(page: Page) {
 
 /** Tab skips the hidden edit actions after returning to View. */
 export async function tabOrder(page: Page, mode: "edit" | "view") {
-  const expected = mode == "edit" ? ["btn-edit", "btn-settings", "btn-share", "btn-agent-share"] : ["btn-edit", "btn-agent-share"];
+  // (The zoom's level: in the bar but on a phone, where the corner has it.)
+  const zoom = (await page.locator("#btn-zoom").isVisible()) ? ["btn-zoom"] : [];
+  const expected = [
+    ...zoom,
+    ...(mode == "edit" ? ["btn-edit", "btn-settings", "btn-share", "btn-agent-share"] : ["btn-edit", "btn-agent-share"]),
+  ];
   await page.locator("#btn-full").focus();
   for (const id of expected) {
     await page.keyboard.press("Tab");
@@ -253,7 +260,8 @@ export async function site(server: Server) {
   const w = await runTool(server.root, "write", {
     document: id,
     files: {
-      "blog/blog.css": "h1 { color: rgb(180, 40, 30); }\n",
+      // (Its column at the left, where it stays as the window changes: the zoom's Fit follows the place's size alone.)
+      "blog/blog.css": "h1 { color: rgb(180, 40, 30); }\nbody { margin-left: 1rem; }\n",
       "blog/spring-migration.html": PAGE(
         "Spring migration",
         `${nav('<a href="./">Blog</a>')}\n    <h1>Spring migration</h1>\n    <p>The first birds are back.</p>`,

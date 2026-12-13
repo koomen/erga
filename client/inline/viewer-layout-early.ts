@@ -6,7 +6,7 @@
 
 import { layoutVars, load, NARROW, sideOf, windowView } from "../agent/layout";
 import { pageDoc, panelOpen } from "../common/agent-panel";
-import { clampZoom } from "../../shared/browser/zoom";
+import { keptZoom } from "../../shared/browser/zoom";
 import { TOP_ROOM } from "../../shared/browser/top-room";
 
 export default function viewerLayoutEarly(): void {
@@ -28,9 +28,10 @@ export default function viewerLayoutEarly(): void {
   if (typeof window == "undefined" || !window.ergaAgent)
     try {
       // (Within the zoom's limits, whatever the browser kept — first paint only, never clobber live zoom on resize.)
-      const z = clampZoom(
-        Number(localStorage.getItem("erga:zoom:v1:" + document.querySelector<HTMLMetaElement>('meta[name="erga-doc"]')!.content) || 1)
-      );
+      // (Fit: the level it had last.)
+      const z = keptZoom(
+        localStorage.getItem("erga:zoom:v1:" + document.querySelector<HTMLMetaElement>('meta[name="erga-doc"]')!.content)
+      ).level;
       if (z != 1) {
         // (As a column page, as most are: its 100% width, magnified around its middle, its top under the bars below
         // 100%: shared/browser/zoom.ts.)

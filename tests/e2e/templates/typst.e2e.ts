@@ -234,7 +234,7 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     await zoomKey("Minus");
     await magnified("67%", 0.67);
     await zoomKey("Digit0");
-    await magnified(null, 1);
+    await magnified("100%", 1);
     await zoomKey("Equal");
     await zoomKey("Equal");
     await magnified("125%", 1.25);
@@ -261,7 +261,26 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     const { middle } = await clear();
     const beside = { paper: { ...before.paper, middle }, bar: { ...before.bar, middle } };
     await zoomKey("Digit0");
-    await magnified(null, 1, beside);
+    await magnified("100%", 1, beside);
+    // Fit: the paper as wide as the part that the panel leaves clear, less 24 px at each side; again as the panel closes
+    // and opens; never typeset again. Then 100%.
+    await page.click("#btn-zoom");
+    await page.click('#zoom-menu [data-level="fit"]');
+    await expect.poll(level).toBe("Fit");
+    const fitEdges = async () => {
+      const b = await onScreen(".paper");
+      return [Math.round(b.x), Math.round(b.x + b.width)];
+    };
+    const part = Math.round((await clear()).left);
+    await expect.poll(fitEdges, { message: "Fit beside the panel: the paper's edges" }).toEqual([part + 24, 1100 - 24]);
+    await page.click("#agent-close");
+    await expect.poll(fitEdges, { message: "Fit, the panel closed" }).toEqual([24, 1100 - 24]);
+    await page.click("#agent-fab");
+    await expect.poll(fitEdges, { message: "Fit, the panel open again" }).toEqual([part + 24, 1100 - 24]);
+    expect(await laidOut(), "Fit: the paper is not laid out or typeset again").toEqual(wideLayout);
+    await page.click("#btn-zoom");
+    await page.click('#zoom-menu [data-level="1"]');
+    await magnified("100%", 1, beside);
     await zoomKey("Equal");
     await zoomKey("Equal");
     await magnified("125%", 1.25, beside);
@@ -300,7 +319,7 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     await expect.poll(async () => (await laidOut()).window).toBe(wideLayout.window);
     expect((await laidOut()).wide).toBe(true);
     await zoomKey("Digit0");
-    await expect.poll(level).toBe(null);
+    await expect.poll(level).toBe("100%");
     // A narrow window: the paper is typeset for it one time. A level in keeps those lines. (Each step typeset it again.)
     await page.setViewportSize({ width: 390, height: 800 });
     await expect.poll(async () => (await laidOut()).wide).toBe(false);

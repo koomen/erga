@@ -126,21 +126,17 @@ body.shell-selecting #frame { pointer-events: none; }
 @media (max-width: 720px) { #erga-writer { top: 58px; } }
 @media print { #erga-writer { display: none !important; } }
 
-/* The page's zoom, while it isn't 100% (client/viewer/zoom.ts): its level, in the bar's own type; a click opens the zoom's menu. */
-.icon-btn.zoom-btn { width: auto; min-width: 34px; padding: 0 7px; font-size: 12.5px; font-weight: 550; font-variant-numeric: tabular-nums; color: var(--fg); }
-/* The zoom's menu (server/pages/viewer.ts, ZOOM_PARTS), in the New menu's look: − level +, the levels, the keys. */
-.erga-new-menu.zoom-menu { width: 196px; }
-.zoom-menu .zm-row { display: grid; grid-template-columns: 34px 1fr 34px; align-items: center; gap: 4px; }
+/* The page's zoom (client/viewer/zoom.ts): its level, or Fit, in the bar's own type; a click opens the zoom's menu. */
+.icon-btn.zoom-btn { width: auto; min-width: 46px; padding: 0 7px; font-size: 12.5px; font-weight: 550; font-variant-numeric: tabular-nums; color: var(--fg); }
+/* The zoom's menu (server/pages/viewer.ts, ZOOM_PARTS), in the New menu's look: 100% and Fit, then the levels. */
+.erga-new-menu.zoom-menu { width: 160px; }
 .zoom-menu button { border: 0; background: transparent; color: var(--nm-fg); border-radius: 7px; cursor: pointer; }
-.zoom-menu .zm-step { height: 32px; font-size: 18px; line-height: 1; }
-.zoom-menu output { text-align: center; font-weight: 600; font-variant-numeric: tabular-nums; }
 .zoom-menu .zm-list { display: grid; gap: 1px; }
 .zoom-menu .zm-list button { display: flex; justify-content: space-between; padding: 6px 10px; text-align: left; font-variant-numeric: tabular-nums; }
 .zoom-menu .zm-list button[aria-checked="true"]::after { content: "✓"; color: var(--nm-soft); }
 .zoom-menu button:hover, .zoom-menu button:focus-visible { background: var(--nm-hover); outline: none; }
-.zoom-menu .zm-keys { padding: 4px 10px; color: var(--nm-soft); font-size: 12px; }
-/* (A finger: no keys, and larger rows.) */
-@media (pointer: coarse) { .zoom-menu .zm-keys, .zoom-menu .zm-list + hr { display: none; } .zoom-menu .zm-list button { padding: 10px 12px; } }
+/* (A finger: larger rows.) */
+@media (pointer: coarse) { .zoom-menu .zm-list button { padding: 10px 12px; } }
 .zm-said { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); margin: 0; }
 /* A phone: no room in the bar. Zoomed, the level shows in the corner across from the agent's circle, and opens the menu. */
 .zoom-pill { position: fixed; z-index: 30; right: max(16px, env(safe-area-inset-right)); bottom: max(16px, env(safe-area-inset-bottom)); height: 42px; padding: 0 12px;

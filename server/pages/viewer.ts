@@ -72,14 +72,17 @@ const OWN_FILES = inlineCall("own-files");
 /** Sets the band's colour (ergaBand(id, colour)), or the one remembered for document `id` (ergaBand(id)): client/inline/viewer-band-head.ts. */
 export const BAND_HEAD = inlineCall("viewer-band-head");
 
+const zoomItem = (l: number | "fit") =>
+  `<button type="button" role="menuitemradio" aria-checked="false" data-level="${l}">${l == "fit" ? "Fit" : `${Math.round(l * 100)}%`}</button>`;
 /** The levels the zoom menu offers. */
 const ZOOM_LEVELS = [0.5, 0.75, 0.9, 1, 1.25, 1.5, 2];
 
 /**
  * The zoom's menu (client/viewer/zoom.ts), which the level opens: in the bar (#btn-zoom), or on a phone in the
- * corner (#zoom-pill), while the document is zoomed. And what a screen reader hears of each level.
+ * corner (#zoom-pill), while the document is zoomed: 100%, Fit, then the levels. And what a screen reader hears of
+ * each level.
  */
-const ZOOM_PARTS = `<div class="erga-new-menu zoom-menu" id="zoom-menu" role="menu" aria-label="Zoom" hidden><div class="zm-row"><button type="button" class="zm-step zm-out" role="menuitem" aria-label="Zoom out">−</button><output class="zm-level"></output><button type="button" class="zm-step zm-in" role="menuitem" aria-label="Zoom in">+</button></div><hr class="erga-new-sep"><div class="zm-list">${ZOOM_LEVELS.map((l) => `<button type="button" role="menuitemradio" aria-checked="false" data-level="${l}">${Math.round(l * 100)}%</button>`).join("")}</div><hr class="erga-new-sep"><p class="zm-keys"></p></div><button type="button" class="zoom-pill" id="zoom-pill" aria-haspopup="menu" aria-controls="zoom-menu" aria-expanded="false" hidden></button><p class="zm-said" id="zoom-said" aria-live="polite"></p>`;
+const ZOOM_PARTS = `<div class="erga-new-menu zoom-menu" id="zoom-menu" role="menu" aria-label="Zoom" hidden><div class="zm-list">${zoomItem(1)}${zoomItem("fit")}</div><hr class="erga-new-sep"><div class="zm-list">${ZOOM_LEVELS.map(zoomItem).join("")}</div></div><button type="button" class="zoom-pill" id="zoom-pill" aria-haspopup="menu" aria-controls="zoom-menu" aria-expanded="false" hidden></button><p class="zm-said" id="zoom-said" aria-live="polite"></p>`;
 
 /** Reloaded in the editor: the bars' parts as they were (client/inline/viewer-editing-body.ts), before their scripts run. */
 const RESTORE_BARS = `<script>window.ergaRestoreParts?.()</script>`;

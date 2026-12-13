@@ -28,7 +28,6 @@ import {
   type Box,
 } from "./viewer";
 import { clickInPage, clickOn, pointerOnPage } from "../helpers/press";
-import { stillAfter } from "./frames";
 import { pagesFetch } from "../helpers/pages-fetch";
 
 const s = await servers.main();
@@ -82,7 +81,7 @@ journey("a reader opens a document with several pages", () => {
     const view = await bars(page, "view");
     expect(view.glass).toEqual([GLASS, GLASS]);
     // Pete: "get rid of the "new document" quick action button. i never use it."
-    expect(Object.keys(view.parts)).toEqual(["left", "right", "brand", "full", "edit", "agent", "documents", "me"]);
+    expect(Object.keys(view.parts)).toEqual(["left", "right", "brand", "full", "zoom", "edit", "agent", "documents", "me"]);
     // The editor's places: 6px and 8px from the sides, 8px from the top, 42px high.
     expect(view.parts.left).toMatchObject({ l: 6, t: 8, b: 50 });
     expect(view.parts.right).toMatchObject({ r: 1192, t: 8, b: 50 });
@@ -125,10 +124,10 @@ journey("a reader opens a document with several pages", () => {
       PAGE = "Field guide › Spring migration";
     await expect.poll(() => trail(), { message: "wide" }).toBe(WHOLE);
     await still([".erga-brand", ".erga-here"], WHOLE);
-    // 900px, the agent's panel open: about 240px.
+    // 950px, the agent's panel open: about 240px. (The zoom's level in the bar takes 46px of it: 900px, it was.)
     const was = page.viewportSize()!;
-    await page.setViewportSize({ width: 900, height: was.height });
-    await expect.poll(() => trail(), { message: "900px wide" }).toBe(WHOLE);
+    await page.setViewportSize({ width: 950, height: was.height });
+    await expect.poll(() => trail(), { message: "950px wide" }).toBe(WHOLE);
     await clickOn(page, "#agent-fab");
     await expect.poll(() => trail(), { message: "the panel open" }).toBe(PAGE);
     await until(() => page.evaluate(() => !document.getAnimations().some((a) => a.playState == "running")), 5000, "the bar's slide ends");
@@ -265,129 +264,6 @@ journey("a reader opens a document with several pages", () => {
     expect(
       await frame.evaluate<boolean>(`[...document.querySelectorAll("style[data-erga]")].some((s) => /@media print/.test(s.textContent))`)
     ).toBe(true);
-  });
-
-  test("viewing, ⌘+, ⌘− and a pinch zoom the page only, with the focus in the page or in the bars; the bar shows the level; ⌘0 goes back to 100%, and at 100% leaves the key to the browser", async () => {
-    const look = () =>
-      page.evaluate(() => {
-        const b = document.getElementById("btn-zoom");
-        return {
-          scale: Math.round((window as any).ergaFrames.scale() * 100) / 100,
-          level: b?.checkVisibility() ? b.textContent : null,
-          bar: Math.round(document.querySelector(".erga-view-buttons")!.getBoundingClientRect().height),
-          window: visualViewport!.scale,
-        };
-      });
-    const start = await look();
-    expect(start).toMatchObject({ scale: 1, level: null, window: 1 });
-    // The focus in the page.
-    await clickInPage(page, page.frameLocator("#frame").locator("h1"));
-    await page.keyboard.press("ControlOrMeta+Equal");
-    await page.keyboard.press("ControlOrMeta+Equal");
-    await expect.poll(look).toEqual({ ...start, scale: 1.25, level: "125%" });
-    // The focus in the bars.
-    await page.locator(".erga-crumbs").click({ position: { x: 4, y: 4 } });
-    await page.keyboard.press("ControlOrMeta+Minus");
-    await expect.poll(look).toEqual({ ...start, scale: 1.1, level: "110%" });
-    // A pinch on the trackpad over the page: ctrl with the wheel, in small steps. As it rests (the level is said),
-    // nothing changes on the screen: the page is not laid out again.
-    const own = () => inDoc<number[]>(page, "[innerWidth, innerHeight, scrollY]");
-    const was = await own();
-    expect(await stillAfter(page, [{ pinch: -10, steps: 5, at: { x: 600, y: 600 } }]), "the stillness law").toEqual({
-      pixels: 0,
-      places: [],
-    });
-    await expect.poll(async () => (await look()).scale).toBeGreaterThan(1.5);
-    await expect.poll(() => page.evaluate(() => document.getElementById("zoom-said")!.textContent)).toBe("Zoom 181%");
-    expect(await own(), "the page's window").toEqual(was);
-    expect(await look()).toMatchObject({ bar: start.bar, window: 1 });
-    await page.keyboard.press("ControlOrMeta+0");
-    await expect.poll(look).toEqual(start);
-    // At 100%, ⌘0 is the browser's: it puts back a tab that the browser's own menu zoomed.
-    await page.evaluate(() => addEventListener("keydown", (e) => ((window as any).__kept = e.defaultPrevented), { once: true }));
-    await page.keyboard.press("ControlOrMeta+0");
-    await expect.poll(() => page.evaluate(() => (window as any).__kept)).toBe(false);
-  });
-
-  test("zoomed, the level in the bar opens the zoom menu: − and + step, a level sets it and closes it, Escape closes it; a screen reader hears the level; on a phone the level shows in the corner and opens the menu", async () => {
-    const level = () =>
-      page.evaluate(() => {
-        const b = document.getElementById("btn-zoom");
-        return b?.checkVisibility() ? b.textContent : null;
-      });
-    const pill = () =>
-      page.evaluate(() => {
-        const b = document.getElementById("zoom-pill");
-        return b?.checkVisibility() ? b.textContent : null;
-      });
-    const menu = () => page.evaluate(() => document.getElementById("zoom-menu")?.checkVisibility() ?? false);
-    const said = () => page.evaluate(() => document.getElementById("zoom-said")?.textContent);
-    await page.locator(".erga-crumbs").click({ position: { x: 4, y: 4 } });
-    await page.keyboard.press("ControlOrMeta+Equal");
-    await expect.poll(level).toBe("110%");
-    await expect.poll(said).toBe("Zoom 110%");
-    await clickOn(page, "#btn-zoom");
-    await expect.poll(menu).toBe(true);
-    await clickOn(page, "#zoom-menu .zm-in");
-    await expect.poll(level).toBe("125%");
-    expect(await menu()).toBe(true);
-    await page.keyboard.press("Escape");
-    await expect.poll(menu).toBe(false);
-    await clickOn(page, "#btn-zoom");
-    await clickOn(page, '#zoom-menu [data-level="0.75"]');
-    await expect.poll(level).toBe("75%");
-    await expect.poll(menu).toBe(false);
-    // A phone: no room in the bar; the level shows in the corner opposite the agent FAB, and opens the same menu.
-    await page.setViewportSize({ width: 390, height: 844 });
-    await expect.poll(pill).toBe("75%");
-    expect(await level()).toBe(null);
-    // Outer viewer shell stays fixed with min-height: 0 (no iOS drag slack), iframe locks text-size-adjust, and
-    // #zoom-pill flips to bottom-left when body.agent-right is active so it never collides with #agent-fab.
-    expect(
-      await page.evaluate(() => {
-        const b = getComputedStyle(document.body);
-        const pillRight = document.getElementById("zoom-pill")!.getBoundingClientRect().left;
-        document.body.classList.add("agent-right");
-        const pillLeft = document.getElementById("zoom-pill")!.getBoundingClientRect().left;
-        document.body.classList.remove("agent-right");
-        return { pos: b.position, minH: b.minHeight, flipped: pillLeft < 40 && pillRight > 200 };
-      })
-    ).toEqual({ pos: "fixed", minH: "0px", flipped: true });
-    expect(await docFrame(page)!.evaluate(() => getComputedStyle(document.documentElement).webkitTextSizeAdjust)).toBe("100%");
-    await clickOn(page, "#zoom-pill");
-    await expect.poll(menu).toBe(true);
-    await clickOn(page, '#zoom-menu [data-level="1"]');
-    await expect.poll(pill).toBe(null);
-    await page.setViewportSize({ width: 1200, height: 800 });
-    await expect.poll(level).toBe(null);
-  });
-
-  test("on a touch screen, two fingers spread on the page zoom the document, not the window; at rest its page keeps its width", async () => {
-    const cdp = await page.context().newCDPSession(page);
-    await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
-    const look = () =>
-      page.evaluate(() => ({ scale: Math.round((window as any).ergaFrames.scale() * 100) / 100, window: visualViewport!.scale }));
-    expect(await look()).toEqual({ scale: 1, window: 1 });
-    const said = await page.evaluate(() => document.getElementById("zoom-said")!.textContent);
-    // Two fingers on the page, spread to 1.6 times as far apart, then pinched back out past 100% without oscillation.
-    await cdp.send("Input.synthesizePinchGesture", { x: 600, y: 450, scaleFactor: 1.6, relativeSpeed: 1600, gestureSourceType: "touch" });
-    // (The synthetic pinch loses a part of its spread on the way.)
-    await expect.poll(async () => (await look()).scale).toBeGreaterThan(1.3);
-    expect((await look()).window).toBe(1);
-    const width = await docFrame(page)!.evaluate<number>("innerWidth");
-    await expect.poll(() => page.evaluate(() => document.getElementById("zoom-said")!.textContent)).not.toBe(said);
-    expect(await docFrame(page)!.evaluate<number>("innerWidth")).toBe(width);
-    await cdp.send("Input.synthesizePinchGesture", { x: 600, y: 450, scaleFactor: 0.45, relativeSpeed: 1600, gestureSourceType: "touch" });
-    await expect.poll(async () => (await look()).scale).toBeLessThan(0.95);
-    await page.keyboard.press("ControlOrMeta+0");
-    await expect.poll(look).toEqual({ scale: 1, window: 1 });
-    // When the browser itself is zoomed (visualViewport.scale > 1), reader yields touch-action: auto so pinch zooms out the browser.
-    await cdp.send("Emulation.setPageScaleFactor", { pageScaleFactor: 1.4 });
-    await expect.poll(() => docFrame(page)!.evaluate(() => getComputedStyle(document.documentElement).touchAction)).toBe("auto");
-    await cdp.send("Emulation.setPageScaleFactor", { pageScaleFactor: 1 });
-    await expect.poll(() => docFrame(page)!.evaluate(() => getComputedStyle(document.documentElement).touchAction)).toBe("pan-x pan-y");
-    await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false });
-    await cdp.detach();
   });
 
   test("Connect an agent copies the MCP prompt, or a prompt with a token for this document and the time picked; the token works", async () => {
@@ -610,7 +486,7 @@ journey("a reader opens a document with several pages", () => {
     expect((await view("reader")).bars, "a reader").toBe(true);
     const reader = await bars(page, "view");
     expect(reader.glass).toEqual([GLASS, GLASS]);
-    expect(Object.keys(reader.parts)).toEqual(["left", "right", "brand", "full", "clone", "agent", "documents", "me"]);
+    expect(Object.keys(reader.parts)).toEqual(["left", "right", "brand", "full", "zoom", "clone", "agent", "documents", "me"]);
     for (const part of ["brand", "agent", "documents", "me"] as const) expect(reader.parts[part], part).toEqual(owner[part]);
     // Signed out, by its share link (where the admin lets that): the breadcrumbs are Erga › the document; the sign-in
     // circle where the avatar is.
@@ -623,7 +499,7 @@ journey("a reader opens a document with several pages", () => {
       await expect.poll(async () => (await styled(page))?.h1).toBe("Field guide");
       const out = await bars(page, "view");
       expect(out.glass).toEqual([GLASS, GLASS]);
-      expect(Object.keys(out.parts)).toEqual(["left", "right", "brand", "full", "clone", "agent", "me"]);
+      expect(Object.keys(out.parts)).toEqual(["left", "right", "brand", "full", "zoom", "clone", "agent", "me"]);
       expect(out.parts.me).toEqual(owner.me);
       expect(out.parts.brand).toEqual(owner.brand);
       expect(

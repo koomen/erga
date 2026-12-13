@@ -230,7 +230,7 @@ function run(p: History, frame: { left: number; w: number; pad: number }, said: 
   let editing = false,
     kept = 1,
     zoom: Zoom;
-  const start = () => (zoom = { phase: "still", keep: "none", band: null, level: kept, x: 0, y: 0 });
+  const start = () => (zoom = { phase: "still", keep: "none", band: null, level: kept, x: 0, y: 0, fit: false });
   const kind = () => keepFor({ fits: false, column: !!said, editing, narrow: p.phone }),
     // (A column page's place: the part of its frame beside the panel; its column's edges are from that place's corner.)
     pad = () => (kind() == "column" ? frame.pad : 0),
