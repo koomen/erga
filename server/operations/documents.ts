@@ -490,7 +490,7 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
       if ((args.token == null) == (args.api_key == null))
         throw new OperationError({ message: "Give a token's id (token) or a provider (api_key): one of them.", status: 400 });
       if (args.api_key != null) {
-        const k = await dir.personKeys.clear(who, String(args.api_key));
+        const k = await Effect.runPromise(dir.personKeys.clear(who, String(args.api_key)));
         return { removed: k.name, label: k.label };
       }
       if (!(await platformOf(caller).grants.revoke(who.login, String(args.token), who.via, undefined, who.grant)))
