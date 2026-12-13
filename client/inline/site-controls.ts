@@ -6,6 +6,7 @@
 import { mountBars } from "../common/bars";
 import { imgFallback } from "../common/img-fallback";
 import { installQuickSearch, quickLink } from "../common/quick-search";
+import { keepTipsInWindow } from "../common/tip-edge";
 
 export default function siteControls(): void {
   const host = document.currentScript!.previousElementSibling as HTMLElement;
@@ -83,17 +84,6 @@ export default function siteControls(): void {
   }
   // The bars' buttons: the quick actions on a phone, and Connect an agent.
   mountBars(root, host);
-  // Tooltips follow the pointer while it's on a control.
-  root.addEventListener(
-    "pointermove",
-    (ev) => {
-      const e = ev as PointerEvent;
-      const el = e.pointerType == "mouse" && (e.target as Element).closest?.<HTMLElement>("[data-tip]");
-      if (!el) return;
-      const r = el.getBoundingClientRect();
-      el.style.setProperty("--tip-x", e.clientX - r.left - 6 + "px");
-      el.style.setProperty("--tip-y", e.clientY - r.top + 30 + "px");
-    },
-    { passive: true }
-  );
+  // The controls' labels stay inside the window.
+  keepTipsInWindow(root);
 }

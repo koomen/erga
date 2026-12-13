@@ -1,9 +1,10 @@
 // The account corner's menu (server/pages/account-menu.ts, accountHtml): the script after the corner and its style.
-// It opens and closes the menu, and makes each control's tooltip on the page follow the pointer.
+// It opens and closes the menu, and keeps each control's label on the page inside the window.
 
 import { fastClick } from "../common/fast-click";
 import { imgFallback } from "../common/img-fallback";
 import { installQuickSearch, quickLink } from "../common/quick-search";
+import { keepTipsInWindow } from "../common/tip-edge";
 
 export default function accountMenu(): void {
   const root = document.currentScript!.previousElementSibling!.previousElementSibling!,
@@ -37,17 +38,6 @@ export default function accountMenu(): void {
     }
   });
   window.addEventListener("blur", () => show(false));
-  // Every control's tooltip on the page (the editor's too) follows the pointer while it's on the control: where, for its CSS.
-  document.addEventListener(
-    "pointermove",
-    (e) => {
-      const el = e.pointerType == "mouse" && (e.target as Element).closest?.<HTMLElement>("[data-tip]");
-      if (!el) return;
-      const r = el.getBoundingClientRect();
-      // Clear of the pointer's arrow, which reaches down and right of its tip.
-      el.style.setProperty("--tip-x", e.clientX - r.left - 6 + "px");
-      el.style.setProperty("--tip-y", e.clientY - r.top + 30 + "px");
-    },
-    { passive: true }
-  );
+  // Every control's label on the page (the editor's too) stays inside the window.
+  keepTipsInWindow(document);
 }
