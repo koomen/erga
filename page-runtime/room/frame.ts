@@ -28,7 +28,7 @@ import { clampZoom, type Shows, type Zoomed } from "../../shared/browser/zoom";
 import { elementOf } from "../../shared/browser/uploads";
 import { Collab } from "./collab";
 import { noteOnPage } from "../../shared/browser/look";
-import { mountComments, type Comments } from "./comments";
+import type { Comments, CommentsOptions } from "./comments";
 import { watchUnsaved } from "../../shared/browser/unsaved";
 import { imageSize, pathFor } from "./uploads";
 import { mountPending } from "./pending";
@@ -572,23 +572,28 @@ function edit(c: Collab, m: Editing, back: Carry | null, served: string | null) 
               if (slash == menu) slash = null;
             });
           }
-          const drawn = mountComments(window, m.comment || !editor ? commenterPage(page) : editor, {
-            text: () => collab?.pageText ?? null,
-            person,
-            me: m.me.user,
-            call: commentOp,
-            explain: (message) => (controls ? controls.explain(message) : sayOnPage(message)),
-            zoom: () => zoom,
-            shows: () => shows,
-            shown: commentsShown,
-            button: !!m.comment,
-            box: (box) => tell({ type: "erga-comment-box", box }),
-            ...(!m.comment && editor ? { tags: { core: page.core, send: (tag) => tell({ type: "erga-agent-tag", tag }) } } : {}),
-          });
-          comments = drawn;
-          unwatch.push(() => {
-            drawn.remove();
-            if (comments == drawn) comments = null;
+          const on = page;
+          void import("./comments").then(({ mountComments }) => {
+            if (page !== on) return;
+            const drawn = mountComments(window, m.comment || !editor ? commenterPage(on) : editor, {
+              text: () => collab?.pageText ?? null,
+              person,
+              me: m.me.user,
+              call: commentOp,
+              explain: (message) => (controls ? controls.explain(message) : sayOnPage(message)),
+              zoom: () => zoom,
+              shows: () => shows,
+              shown: commentsShown,
+              button: !!m.comment,
+              box: (box) => tell({ type: "erga-comment-box", box }),
+              ...(!m.comment && editor ? { tags: { core: on.core, send: (tag) => tell({ type: "erga-agent-tag", tag }) } } : {}),
+            });
+            comments = drawn;
+            tone.queue();
+            unwatch.push(() => {
+              drawn.remove();
+              if (comments == drawn) comments = null;
+            });
           });
           watchPage();
           tone.watch();
@@ -792,8 +797,7 @@ function person(login: string) {
  * needs no edit key for comments. Comment writes (add, reply, edit) stay in the shell's comment box.
  */
 const commentBridge = makeCommentBridge(SHELL);
-const commentOp = (op: "comment" | "comments", args: Record<string, unknown>) =>
-  commentBridge.call(op, args) as Promise<Awaited<ReturnType<Parameters<typeof mountComments>[2]["call"]>>>;
+const commentOp = ((op, args) => commentBridge.call(op, args)) as CommentsOptions["call"];
 
 /**
  * The page made again from its files, for a change it can't show in place (another file of the folder, a script).
