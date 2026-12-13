@@ -68,7 +68,7 @@ journey("a reader opens a document with several pages", () => {
     const view = await bars(page, "view");
     expect(view.glass).toEqual([GLASS, GLASS]);
     // Pete: "get rid of the "new document" quick action button. i never use it."
-    expect(Object.keys(view.parts)).toEqual(["left", "right", "brand", "full", "zoom", "edit", "agent", "documents", "me"]);
+    expect(Object.keys(view.parts)).toEqual(["left", "right", "brand", "full", "zoom", "export", "edit", "agent", "documents", "me"]);
     // The editor's places: 6px and 8px from the sides, 8px from the top, 42px high.
     expect(view.parts.left).toMatchObject({ l: 6, t: 8, b: 50 });
     expect(view.parts.right).toMatchObject({ r: 1192, t: 8, b: 50 });
@@ -111,10 +111,10 @@ journey("a reader opens a document with several pages", () => {
       PAGE = "Field guide › Spring migration";
     await expect.poll(() => trail(), { message: "wide" }).toBe(WHOLE);
     await still([".erga-brand", ".erga-here"], WHOLE);
-    // 950px, the agent's panel open: about 240px. (The zoom's level in the bar takes 46px of it: 900px, it was.)
+    // 990px, the agent's panel open: about 240px. (Zoom takes 46px and Export takes 36px of the bar: 900px, then 950px.)
     const was = page.viewportSize()!;
-    await page.setViewportSize({ width: 950, height: was.height });
-    await expect.poll(() => trail(), { message: "950px wide" }).toBe(WHOLE);
+    await page.setViewportSize({ width: 990, height: was.height });
+    await expect.poll(() => trail(), { message: "990px wide" }).toBe(WHOLE);
     await clickOn(page, "#agent-fab");
     await expect.poll(() => trail(), { message: "the panel open" }).toBe(PAGE);
     await until(() => page.evaluate(() => !document.getAnimations().some((a) => a.playState == "running")), 5000, "the bar's slide ends");

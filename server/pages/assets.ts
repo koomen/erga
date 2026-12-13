@@ -79,7 +79,7 @@ export const libraryOf = (path: string) => {
 };
 
 /** /erga/text.js: the page asks for the text editor. It loads nothing: room sync imports the build as the page is edited. */
-const ASKS_FOR_TEXT = "window.ergaEditor?.register({ text: true });\n";
+export const ASKS_FOR_TEXT = "window.ergaEditor?.register({ text: true });\n";
 
 /**
  * A library's address: one line that imports its newest build (its chunks are named by their content's hash, kept for

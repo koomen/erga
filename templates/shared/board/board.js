@@ -92,7 +92,7 @@ window.ergaInset = (to) => (inset(to), again());
 // ---------------------------------------------------------------- the tools
 
 const root = tools.attachShadow({ mode: "open" });
-root.innerHTML = `<link rel="stylesheet" href="/erga/erga.css"><style>
+root.innerHTML = `<link rel="stylesheet" href="${new URL("../erga.css", import.meta.url).href}"><style>
   :host { position: absolute; left: 0; top: 0; width: 1px; height: 1px; overflow: visible; transform-origin: 0 0; pointer-events: none;
     font: 500 13px/1 var(--erga-ui); color: var(--erga-ink); z-index: 1; }
   :host(:not(.on)) { display: none; }

@@ -85,6 +85,7 @@ const PARTS = {
     brand: ".erga-brand",
     full: ".erga-full-button",
     zoom: "#btn-zoom",
+    export: "#btn-export",
     clone: ".erga-clone-button",
     edit: ".erga-edit-button",
     agent: ".erga-agent-share",
@@ -97,6 +98,7 @@ const PARTS = {
     brand: "#nav-brand",
     full: "#btn-full",
     zoom: "#btn-zoom",
+    export: "#btn-export",
     edit: "#btn-edit",
     settings: "#btn-settings",
     share: "#btn-share",
@@ -189,6 +191,7 @@ export async function tabOrder(page: Page, mode: "edit" | "view") {
   const zoom = (await page.locator("#btn-zoom").isVisible()) ? ["btn-zoom"] : [];
   const expected = [
     ...zoom,
+    "btn-export",
     ...(mode == "edit" ? ["btn-edit", "btn-settings", "btn-share", "btn-agent-share"] : ["btn-edit", "btn-agent-share"]),
   ];
   await page.locator("#btn-full").focus();

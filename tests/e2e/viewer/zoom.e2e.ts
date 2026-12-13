@@ -1,7 +1,14 @@
-// The document's zoom in the viewer, beside the reader's history (reader-history.e2e.ts, which ended the gate's browser
-// step alone: the suite's time): the keys, a pinch, the level's menu with Fit, and two fingers on a touch screen.
+// The document's zoom and Export menu in the viewer, beside the reader's history (reader-history.e2e.ts, which ended the
+// gate's browser step alone: the suite's time): the keys, a pinch, the level's menu with Fit, two fingers on a touch
+// screen, and Export (Print / Save as PDF + offline ZIP download).
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { unzipEntries } from "../../helpers/zip";
 import { expect, journey, servers, test, type Page } from "../helpers/fixtures";
 import { clickInPage, clickOn } from "../helpers/press";
+import { runTool } from "../helpers/tools";
 import { stillAfter } from "./frames";
 import { docFrame, inDoc, openViewer, site, styled } from "./viewer";
 
@@ -50,14 +57,15 @@ const zoomParts = (page: Page) => ({
 });
 
 journey("the document's zoom in the viewer", () => {
-  let page: Page;
+  let page: Page, zoomDoc: Awaited<ReturnType<typeof site>>;
 
   test("viewing, ⌘+, ⌘− and a pinch zoom the page only, with the focus in the page or in the bars; the bar shows the level, right of Full screen, from 100%; ⌘0 goes back to 100%, and at 100% leaves the key to the browser", async ({
     tab,
   }) => {
     page = tab.page;
     tab.strict = true;
-    await openViewer(page, `${(await site(s)).address}/blog`);
+    zoomDoc = await site(s);
+    await openViewer(page, `${zoomDoc.address}/blog`);
     await expect.poll(async () => (await styled(page))?.h1).toBe("The blog");
     const look = () =>
       page.evaluate(() => {
@@ -192,5 +200,115 @@ journey("the document's zoom in the viewer", () => {
     await expect.poll(() => docFrame(page)!.evaluate(() => getComputedStyle(document.documentElement).touchAction)).toBe("pan-x pan-y");
     await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false });
     await cdp.detach();
+  });
+
+  test("Export in the top bar opens with keys, triggers Print, and downloads a ZIP whose pages, vendored /erga/ styles, assets, and links open offline via file://", async () => {
+    const menuOpen = () => page.evaluate(() => document.getElementById("export-menu")?.checkVisibility() ?? false);
+    // Open via keyboard focus/Enter, navigate with ArrowDown/ArrowUp, close with Escape (returning focus) and outside click.
+    await page.locator("#btn-export").focus();
+    await page.keyboard.press("Enter");
+    await expect.poll(menuOpen).toBe(true);
+    expect(await page.evaluate(() => (document.activeElement as HTMLElement | null)?.dataset.export)).toBe("pdf");
+    await page.keyboard.press("ArrowDown");
+    expect(await page.evaluate(() => (document.activeElement as HTMLElement | null)?.dataset.export)).toBe("zip");
+    await page.keyboard.press("ArrowUp");
+    expect(await page.evaluate(() => (document.activeElement as HTMLElement | null)?.dataset.export)).toBe("pdf");
+    await page.keyboard.press("Escape");
+    await expect.poll(menuOpen).toBe(false);
+    expect(await page.evaluate(() => document.activeElement?.id)).toBe("btn-export");
+
+    // Outside click in the shell and clicking into the cross-origin document frame (blur) both dismiss the menu;
+    // ArrowUp after mouse-open focuses the last item.
+    await clickOn(page, "#btn-export");
+    await expect.poll(menuOpen).toBe(true);
+    await page.keyboard.press("ArrowUp");
+    expect(await page.evaluate(() => (document.activeElement as HTMLElement | null)?.dataset.export)).toBe("zip");
+    await page.locator(".erga-crumbs").click({ position: { x: 4, y: 4 } });
+    await expect.poll(menuOpen).toBe(false);
+    await clickOn(page, "#btn-export");
+    await expect.poll(menuOpen).toBe(true);
+    await clickInPage(page, page.frameLocator("#frame").locator("h1"));
+    await expect.poll(menuOpen).toBe(false);
+
+    // Clicking Print / Save as PDF sends `erga-print` into the document frame and closes the menu.
+    await inDoc(page, `(() => { window.__printed = 0; window.print = () => { window.__printed++; }; return 1; })()`);
+    await clickOn(page, "#btn-export");
+    await clickOn(page, '#export-menu [data-export="pdf"]');
+    await expect.poll(menuOpen).toBe(false);
+    await expect.poll(() => inDoc<number>(page, "window.__printed")).toBe(1);
+
+    // Add a page using shared `/erga/erga.css` so the downloaded ZIP proves real `/erga/` vendoring offline.
+    const added = await runTool(s.root, "write", {
+      document: zoomDoc.id,
+      files: {
+        "styled.html": `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Styled</title><link rel="stylesheet" href="/erga/erga.css"></head><body><main class="erga-prose"><h1>Styled notes</h1><p>Uses shared Erga typography.</p></main></body></html>`,
+      },
+    });
+    expect(added.ok).toBe(true);
+
+    await clickOn(page, "#btn-export");
+    const [dl] = await Promise.all([page.waitForEvent("download"), clickOn(page, '#export-menu [data-export="zip"]')]);
+    expect(dl.suggestedFilename()).toMatch(/\.zip$/);
+    const zipPath = await dl.path();
+    expect(zipPath).toBeTruthy();
+    const entries = unzipEntries(new Uint8Array(readFileSync(zipPath!)));
+    const root = [...entries.keys()][0]!.split("/")[0]!;
+    expect(entries.has(`${root}/erga/erga.css`)).toBe(true);
+    const outDir = mkdtempSync(join(tmpdir(), "erga-offline-zip-"));
+    const offline = await page.context().newPage();
+    const errors: string[] = [];
+    offline.on("pageerror", (e) => errors.push(e.message));
+    offline.on("console", (m) => {
+      if (m.type() == "error") errors.push(m.text());
+    });
+    try {
+      for (const [name, bytes] of entries) {
+        const dest = join(outDir, name);
+        mkdirSync(dirname(dest), { recursive: true });
+        writeFileSync(dest, bytes);
+      }
+      await offline.goto(pathToFileURL(join(outDir, root, "blog/index.html")).href);
+      await expect
+        .poll(() =>
+          offline.evaluate(() => {
+            const h = document.querySelector("h1");
+            return h ? { h1: h.textContent, color: getComputedStyle(h).color } : null;
+          })
+        )
+        .toEqual({ h1: "The blog", color: "rgb(180, 40, 30)" });
+      // Same-doc canonical link rewritten to relative .html works over file://.
+      await offline.getByRole("link", { name: "About", exact: true }).click();
+      await expect.poll(() => offline.locator("h1").textContent()).toBe("About us");
+      // Relative subpage link + "./" rewritten to index.html work over file://.
+      await offline.getByRole("link", { name: "A post", exact: true }).click();
+      await expect.poll(() => offline.locator("h1").textContent()).toBe("Spring migration");
+      await offline.getByRole("link", { name: "Blog", exact: true }).click();
+      await expect.poll(() => offline.locator("h1").textContent()).toBe("The blog");
+      // Nested page with a real bundled image loads it cleanly offline.
+      await offline.goto(pathToFileURL(join(outDir, root, "blog/drafts/owls.html")).href);
+      await expect
+        .poll(() =>
+          offline.evaluate(() => {
+            const img = document.getElementById("owl") as HTMLImageElement | null;
+            return { h1: document.querySelector("h1")?.textContent, ok: !!img && img.complete && img.naturalWidth > 0 };
+          })
+        )
+        .toEqual({ h1: "Owls at night", ok: true });
+      // Page referencing `/erga/erga.css` loads its vendored stylesheet and typography offline.
+      await offline.goto(pathToFileURL(join(outDir, root, "styled.html")).href);
+      await expect
+        .poll(() =>
+          offline.evaluate(() => ({
+            h1: document.querySelector("h1")?.textContent,
+            sheets: document.styleSheets.length,
+            literata: getComputedStyle(document.querySelector("main")!).fontFamily.includes("Literata"),
+          }))
+        )
+        .toEqual({ h1: "Styled notes", sheets: 1, literata: true });
+      expect(errors).toEqual([]);
+    } finally {
+      await offline.close();
+      rmSync(outDir, { recursive: true, force: true });
+    }
   });
 });

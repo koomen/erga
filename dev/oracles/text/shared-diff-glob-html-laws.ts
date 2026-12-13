@@ -2,7 +2,17 @@
 import { Arbitrary, Schema } from "effect";
 import { diffLists, diffWords, hunks, unifiedPatch } from "../../../shared/diff.ts";
 import { globToRegExp } from "../../../shared/glob.ts";
-import { dateTag, decodeEntities, esc, escapeAttr, escapeHtmlText, escapeRe, jsonInScript } from "../../../shared/html.ts";
+import {
+  dateTag,
+  decodeEntities,
+  esc,
+  escapeAttr,
+  escapeHtmlText,
+  escapeRe,
+  jsonInScript,
+  rewriteCss,
+  rewriteSrcset,
+} from "../../../shared/html.ts";
 import { cssRulesInSource, findInSource, parseSelector, selectInSource } from "../../../shared/source-select.ts";
 import { aimEdits, applySpans, readLines, type TextEdit } from "../../../shared/text-edits.ts";
 import { defineOracle, differs, pass } from "../index.ts";
@@ -413,7 +423,7 @@ defineOracle<HtmlSample, HtmlSample, { ok: true }>({
   law: {
     id: "SHARED.HTML_SAFE_ROUNDTRIP",
     statement:
-      "esc/escapeHtmlText/escapeAttr escape their exact character sets and round-trip through decodeEntities, decodeEntities decodes decimal/hex up to 0x10ffff and leaves unknown/out-of-range references intact, escapeRe matches only the exact literal, jsonInScript contains no '<' and round-trips through JSON.parse, and dateTag escapes its class attribute.",
+      "esc/escapeHtmlText/escapeAttr escape their exact character sets and round-trip through decodeEntities, decodeEntities decodes decimal/hex up to 0x10ffff and leaves unknown/out-of-range references intact, escapeRe matches only the exact literal, jsonInScript contains no '<' and round-trips through JSON.parse, dateTag escapes its class attribute, and rewriteCss/rewriteSrcset rewrite matched URLs while preserving quotes, descriptors, and unmatched entries.",
     authority: "shared/html.ts",
   },
   arbitrary: Arbitrary.schema(HtmlSampleSchema),
@@ -474,7 +484,16 @@ defineOracle<HtmlSample, HtmlSample, { ok: true }>({
         const expectedCls = plan.cls ? ` class="${escapeAttr(plan.cls)}"` : "";
         const dateOk = tag === `<time${expectedCls} datetime="${iso}">${iso.slice(0, 10)}</time>`;
 
-        observe("checks", { escSafe, txtSafe, attrSafe, allRt, entOk, reOk, jsOk, jsUndefOk, dateOk });
+        const mapUrl = (u: string) => (u.startsWith("/erga/") ? `./${u.slice(1)}` : null);
+        const cssIn = `@import "/erga/a.css"; @import 'https://x.test/b.css'; body{background:url(/erga/f.woff2),url('/erga/g.png'),url("keep.png")}`;
+        const cssOk =
+          rewriteCss(cssIn, mapUrl) ===
+          `@import "./erga/a.css"; @import 'https://x.test/b.css'; body{background:url(./erga/f.woff2),url('./erga/g.png'),url("keep.png")}`;
+        const srcsetOk =
+          rewriteSrcset("/erga/a.png 1x, /keep/b.png 2x, /erga/c.png", mapUrl) === "./erga/a.png 1x, /keep/b.png 2x, ./erga/c.png" &&
+          rewriteSrcset("keep.png 1x", mapUrl) === "keep.png 1x";
+
+        observe("checks", { escSafe, txtSafe, attrSafe, allRt, entOk, reOk, jsOk, jsUndefOk, dateOk, cssOk, srcsetOk });
       },
     },
   ],
@@ -491,6 +510,8 @@ defineOracle<HtmlSample, HtmlSample, { ok: true }>({
         jsOk: true,
         jsUndefOk: true,
         dateOk: true,
+        cssOk: true,
+        srcsetOk: true,
       }) ?? pass
     );
   },

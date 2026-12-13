@@ -13,7 +13,7 @@ import { headUrl, type PageHead } from "../../shared/page-head.ts";
 import type { Session } from "../platform.ts";
 import { asset, assetScripts, editorShell, styleTag } from "./assets.ts";
 import { inlineCall, inlineFunction, inlineScript, inlineStyle } from "./inline.ts";
-import { crumbsFont } from "./chrome.ts";
+import { crumbsFont, link } from "./chrome.ts";
 import { barsHtml, BARS_STYLE } from "./bars.ts";
 import { agentPanel } from "./agent.ts";
 import { esc } from "../../shared/html.ts";
@@ -83,6 +83,20 @@ const ZOOM_LEVELS = [0.5, 0.75, 0.9, 1, 1.25, 1.5, 2];
  * each level.
  */
 const ZOOM_PARTS = `<div class="erga-new-menu zoom-menu" id="zoom-menu" role="menu" aria-label="Zoom" hidden><div class="zm-list">${zoomItem(1)}${zoomItem("fit")}</div><hr class="erga-new-sep"><div class="zm-list">${ZOOM_LEVELS.map(zoomItem).join("")}</div></div><button type="button" class="zoom-pill" id="zoom-pill" aria-haspopup="menu" aria-controls="zoom-menu" aria-expanded="false" hidden></button><p class="zm-said" id="zoom-said" aria-live="polite"></p>`;
+
+/** Export menu (client/viewer/export.ts), opened from #btn-export in the top bar: Print / Save as PDF and Download as ZIP. */
+const exportParts = (docId: string, session: Session | null) =>
+  `<div class="erga-new-menu export-menu" id="export-menu" role="menu" aria-label="Export" hidden>` +
+  `<button type="button" class="ex-item" role="menuitem" data-export="pdf">` +
+  `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 9V4.5h11V9"/><rect x="4.5" y="9" width="15" height="7.5" rx="1.5"/><path d="M7.5 14h9v5.5h-9z"/></svg>` +
+  `<b>Print / Save as PDF</b><kbd class="ex-key">⌘P</kbd>` +
+  `<span>Current page, without bars</span>` +
+  `</button>` +
+  `<a class="ex-item" role="menuitem" data-export="zip" href="${esc(link(`/d/${docId}/export.zip`, session))}" download>` +
+  `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 7.5A1.5 1.5 0 0 1 6 6h4l2 2h6a1.5 1.5 0 0 1 1.5 1.5v8A1.5 1.5 0 0 1 18 19H6a1.5 1.5 0 0 1-1.5-1.5z"/><path d="M12 10.5v5M9.8 13.5 12 15.7l2.2-2.2"/></svg>` +
+  `<b>Download as ZIP</b>` +
+  `<span>Offline folder with pages and assets</span>` +
+  `</a></div>`;
 
 /** Reloaded in the editor: the bars' parts as they were (client/inline/viewer-editing-body.ts), before their scripts run. */
 const RESTORE_BARS = `<script>window.ergaRestoreParts?.()</script>`;
@@ -200,7 +214,7 @@ ${o.meta}<script>${framesScript(o.pages)}${OWN_FILES}</script>${backdrop}${crumb
   // The bars' sheets come before the bars. After them, a slow page painted the bars without them first, and their own
   // transitions then moved the bars into place (the buttons' bar from 14px to 8px from the edge, your avatar by 2px).
   const after = `
-${editing ? "" : opening + editingBody}${VIEW_STYLE}${NEW_DOC_STYLE}${BARS_STYLE}${bars}${o.editable ? RESTORE_BARS : ""}${o.agent ? agentPanel(session) : ""}${o.scratch ? scratchSave(o.docId, o.scratch.hours) : ""}${ZOOM_PARTS}${o.live ? `<meta name="erga-ver" content="${esc(o.live)}">` : ""}${viewerScript}
+${editing ? "" : opening + editingBody}${VIEW_STYLE}${NEW_DOC_STYLE}${BARS_STYLE}${bars}${o.editable ? RESTORE_BARS : ""}${o.agent ? agentPanel(session) : ""}${o.scratch ? scratchSave(o.docId, o.scratch.hours) : ""}${ZOOM_PARTS}${exportParts(o.docId, session)}${o.live ? `<meta name="erga-ver" content="${esc(o.live)}">` : ""}${viewerScript}
 `;
   return { before, after };
 }

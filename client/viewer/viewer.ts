@@ -12,6 +12,7 @@ import { keepOffline, rememberOrigin } from "../../shared/browser/offline";
 import { mountBand } from "./band";
 import { mountComment, type Commenter } from "./comment";
 import { mountEditBoot } from "./edit-boot";
+import { mountExport } from "./export";
 import { mountFind } from "./find";
 import { mountFull } from "./full";
 import { mountHeader } from "./header";
@@ -92,6 +93,7 @@ export function mountViewer(): void {
   mountBand();
   mountFull();
   mountZoom();
+  mountExport();
   mountFind();
   if (config.edit) mountEditBoot(config.edit.scripts, config.edit.built);
   if (config.commenter) mountComment(`/d/${docId}`, config.commenter);

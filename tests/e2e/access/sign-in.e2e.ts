@@ -680,7 +680,7 @@ journey("a new person signs in, uses the account corner, signs out and signs in"
     // (document settings, share), share with an agent, Documents. No new document (+): Pete never used it.
     expect(
       await page.evaluate(() => [...document.querySelectorAll(".chrome-top .icon-btn:not([hidden])")].map((e) => e.id).join(" "))
-    ).toBe("btn-full btn-zoom btn-edit btn-settings btn-share btn-agent-share btn-documents");
+    ).toBe("btn-full btn-zoom btn-export btn-edit btn-settings btn-share btn-agent-share btn-documents");
     await page.keyboard.press("Escape");
   });
 

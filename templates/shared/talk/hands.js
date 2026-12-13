@@ -28,7 +28,7 @@
 //                      focus where it is. The arrows then act on the held corner, from wherever the keys are. For a
 //                      page whose editor has the keys in its text (Erga's): its undo keys go on there.
 
-import { turn } from "/erga/stage.js";
+import { turn } from "../stage.js";
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 /** Whether box b lies inside box a: b is smaller, and its middle is in a (in a's own axes). */

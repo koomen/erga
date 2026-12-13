@@ -6,6 +6,7 @@
 import "./server-laws.ts";
 import "./routes-app-laws.ts";
 import "./routes-app-deep-laws.ts";
+import "./export-zip-laws.ts";
 import "./ops-docs-files-laws.ts";
 import "./opened-laws.ts";
 import "./templates-laws.ts";

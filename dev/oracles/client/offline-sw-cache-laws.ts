@@ -19,6 +19,7 @@ const BypassPathSchema = Schema.Literals([
   "/d/abcd1234/api/start",
   "/d/abcd1234/api/undo",
   "/d/abcd1234/api/doc",
+  "/d/abcd1234/export.zip",
   "/api/tools/ls",
   "/auth/logout",
   "/_edge/callback",
@@ -354,7 +355,7 @@ defineOracle<SwHistory, SwHistory, null>({
   law: {
     id: "client.offline-sw-cache.law",
     statement:
-      "offline-sw never intercepts /new, /scratch, /d/<id>/api/*, or bare doc files; /erga/room.js and /erga/steps.js stay network-first online; static /erga/* assets serve SWR and refresh in background (never writing while signed out); offline x-erga-reload fails closed; serveLibrary answers 304 iff If-None-Match matches.",
+      "offline-sw never intercepts /new, /scratch, /d/<id>/api/*, /d/<id>/export.zip, or bare doc files; /erga/room.js and /erga/steps.js stay network-first online; static /erga/* assets serve SWR and refresh in background (never writing while signed out); offline x-erga-reload fails closed; serveLibrary answers 304 iff If-None-Match matches.",
     authority: "client/inline/offline-sw.ts, server/pages/assets.ts",
   },
   arbitrary: Arbitrary.schema(SwHistorySchema),
@@ -385,6 +386,7 @@ defineOracle<SwHistory, SwHistory, null>({
             { t: "bypass", path: "/scratch", method: "GET" },
             { t: "bypass", path: "/d/abcd1234/api/start", method: "GET" },
             { t: "bypass", path: "/d/abcd1234/api/undo", method: "GET" },
+            { t: "bypass", path: "/d/abcd1234/export.zip", method: "GET" },
             { t: "bypass", path: "/d/abcd1234/files/style.css", method: "GET" },
             { t: "shared", path: "/erga/erga.css", redirected: true, version: "v1", online: true },
             { t: "shared", path: "/erga/erga.css", redirected: true, version: "v2", online: true },

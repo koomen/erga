@@ -4,9 +4,9 @@
 // On a plain server ("?edit") the strip also has this page's own undo and redo, a copy to keep, and the way out: there
 // the talk's edits (api.js) are made on the page in this browser.
 
-import { button, icons, sep } from "/erga/controls.js";
+import { button, icons, sep } from "../controls.js";
 import { applyOps, downloadHtml, esc, loadApi } from "../local.js";
-import { snapMove } from "/erga/place.js";
+import { snapMove } from "../place.js";
 import { hands, inside } from "./hands.js";
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -71,7 +71,7 @@ export async function makeTools(talk) {
   // (Erga's look for the controls: a shadow root needs a link of its own for the classes. The strip shows once it has come.)
   const look = document.createElement("link");
   look.rel = "stylesheet";
-  look.href = "/erga/erga.css";
+  look.href = new URL("../erga.css", import.meta.url).href;
   const ready = new Promise((done) => {
     look.onload = look.onerror = done;
   });

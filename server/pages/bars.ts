@@ -87,6 +87,9 @@ const SAVE_MARK = `<div class="save-state gone" id="save-state" data-at="saved">
 /** The document's zoom, right of Full screen: its level (100%, or Fit), which opens the zoom's menu (client/viewer/zoom.ts). */
 const ZOOM_BUTTON = `<button type="button" class="erga-view-button icon-btn zoom-btn" id="btn-zoom" aria-haspopup="menu" aria-controls="zoom-menu" aria-expanded="false" aria-label="Zoom 100%" data-tip="Zoom">100%</button>`;
 
+/** Export (Print / Save as PDF and Download as ZIP), right of Zoom: visible to all readers (client/viewer/export.ts). */
+const EXPORT_BUTTON = `<button type="button" class="erga-view-button icon-btn erga-export-button" id="btn-export" aria-haspopup="menu" aria-controls="export-menu" aria-expanded="false" aria-label="Export" data-tip="Export"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4.5v10.5M8 11.5l4 4 4-4"/><path d="M5 17.5v1a1.5 1.5 0 0 0 1.5 1.5h11a1.5 1.5 0 0 0 1.5-1.5v-1"/></svg></button>`;
+
 /** The editor's own page actions (Document settings, then Share): they fade in to the right of the pencil. */
 const EDIT_GROUP = `<div class="edit-group" id="edit-group"><div class="edit-group-inner"><button type="button" class="icon-btn" id="btn-settings" aria-label="Document settings" data-tip="Document settings" aria-haspopup="dialog" aria-expanded="false" aria-controls="doc-settings"><svg viewBox="0 0 24 24" aria-hidden="true"><g transform="translate(12 12) scale(0.96) translate(-12 -11.55)" stroke-width="1.6667"><path d="M12.22 2.75h-.44a1.75 1.75 0 0 0-1.75 1.75v.16a1.75 1.75 0 0 1-.88 1.51l-.38.22a1.75 1.75 0 0 1-1.75 0l-.13-.07a1.75 1.75 0 0 0-2.39.64l-.22.38a1.75 1.75 0 0 0 .64 2.39l.13.09a1.75 1.75 0 0 1 .88 1.5v.45a1.75 1.75 0 0 1-.88 1.52l-.13.08a1.75 1.75 0 0 0-.64 2.39l.22.38a1.75 1.75 0 0 0 2.39.64l.13-.07a1.75 1.75 0 0 1 1.75 0l.38.22a1.75 1.75 0 0 1 .88 1.51v.16a1.75 1.75 0 0 0 1.75 1.75h.44a1.75 1.75 0 0 0 1.75-1.75v-.16a1.75 1.75 0 0 1 .88-1.51l.38-.22a1.75 1.75 0 0 1 1.75 0l.13.07a1.75 1.75 0 0 0 2.39-.64l.22-.39a1.75 1.75 0 0 0-.64-2.39l-.13-.07a1.75 1.75 0 0 1-.88-1.52v-.44a1.75 1.75 0 0 1 .88-1.52l.13-.08a1.75 1.75 0 0 0 .64-2.39l-.22-.38a1.75 1.75 0 0 0-2.39-.64l-.13.07a1.75 1.75 0 0 1-1.75 0l-.38-.22a1.75 1.75 0 0 1-.88-1.51V4.5a1.75 1.75 0 0 0-1.75-1.75Z"/><circle cx="12" cy="12" r="2.75"/></g></svg></button><button type="button" class="icon-btn" id="btn-share" aria-label="Share this page" data-tip="Share" aria-haspopup="dialog" aria-expanded="false" aria-controls="sharing"><svg viewBox="0 0 24 24" aria-hidden="true"><g transform="translate(12 12) scale(1.0714) translate(-12.5 -13.5)" stroke-width="1.4933"><g transform="translate(0 1.5)"><circle class="head" cx="9.5" cy="8.5" r="3.5"/><path class="body" d="M3.5 19c.6-3.2 3-5 6-5s5.4 1.8 6 5"/><path class="plus" d="M18.5 8v6M15.5 11h6"/></g></g></svg></button></div></div>`;
 
@@ -133,7 +136,7 @@ export function barsHtml(o: {
     : o.clone
       ? cloneButton(o.clone)
       : "";
-  const actions = `${o.full ? id(FULL_BUTTON, "btn-full") : ""}${ZOOM_BUTTON}${pencil}${editor ? EDIT_GROUP : ""}${id(AGENT_SHARE_BUTTON, "btn-agent-share")}${mine ? id(documentsButton(link("/documents", s)), "btn-documents") : ""}`;
+  const actions = `${o.full ? id(FULL_BUTTON, "btn-full") : ""}${ZOOM_BUTTON}${o.full ? EXPORT_BUTTON : ""}${pencil}${editor ? EDIT_GROUP : ""}${id(AGENT_SHARE_BUTTON, "btn-agent-share")}${mine ? id(documentsButton(link("/documents", s)), "btn-documents") : ""}`;
   return `${s?.agent ? "" : crumbsBar(s, "", steps, editor, o.title == null, sub, o.full ? grip("Collapse") : "")}${card}${buttonsBar(actions, o.corner, editor, editor, o.full)}${s?.agent ? "" : CRUMBS_FIT}`;
 }
 

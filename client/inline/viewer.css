@@ -148,6 +148,23 @@ body.agent-right .zoom-pill { right: auto; left: max(16px, env(safe-area-inset-l
 @media (min-width: 641px) and (min-height: 481px) { .zoom-pill { display: none; } }
 @media (max-width: 640px), (max-height: 480px) { #btn-zoom { display: none !important; } }
 
+/* Export menu (server/pages/viewer.ts, client/viewer/export.ts), styled like the zoom and new menus. */
+.erga-export-button[aria-expanded="true"] { color: var(--caret, #3b7cf0); background: color-mix(in srgb, var(--caret, #3b7cf0) 12%, transparent); }
+.erga-export-button[aria-expanded="true"]::after { display: none; }
+.erga-new-menu.export-menu { width: min(272px, calc(100vw - 24px)); }
+.erga-new-menu.export-menu:not([hidden]) { display: grid; gap: 2px; }
+.export-menu .ex-item {
+  box-sizing: border-box; display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; align-items: start; gap: 2px 10px;
+  width: 100%; margin: 0; padding: 8px 10px; border: 0; border-radius: 8px; background: transparent;
+  color: var(--nm-fg); text-align: left; text-decoration: none; cursor: pointer;
+}
+.export-menu .ex-item:hover, .export-menu .ex-item:focus-visible { background: var(--nm-hover); outline: none; }
+.export-menu .ex-item svg { grid-row: span 2; width: 17px; height: 17px; margin-top: 2px; fill: none; stroke: var(--nm-soft); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.export-menu .ex-item b { font-weight: 600; font-size: 13.5px; color: var(--nm-fg); }
+.export-menu .ex-item span { grid-column: 2 / -1; font-size: 12px; line-height: 1.35; color: var(--nm-soft); }
+.export-menu .ex-key { font-size: 11px; font-weight: 500; line-height: 1.4; color: var(--nm-soft); padding-top: 1px; }
+@media (pointer: coarse) { .export-menu .ex-item { padding: 10px 12px; } }
+
 /* Document-only find bar (client/viewer/find.ts): floating glass pill below the top buttons bar, over the document. */
 .erga-find {
   position: fixed; z-index: 1002; top: calc(var(--bars-bottom, 50px) + 8px); right: max(12px, env(safe-area-inset-right), calc(var(--frame-r, 0px) + 12px));

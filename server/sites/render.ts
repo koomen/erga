@@ -19,7 +19,7 @@ import {
   VIEW_STYLE,
   type Account,
 } from "../pages/index.ts";
-import { esc } from "../../shared/html.ts";
+import { esc, rewriteCss, rewriteSrcset } from "../../shared/html.ts";
 import { REDIRECTS } from "./addresses.ts";
 import { TOKEN_SLOT } from "./llm-token.ts";
 import { headOf, tabTitle } from "../../shared/page-head.ts";
@@ -76,32 +76,6 @@ function fileUrl(value: string, base: URL, files: Set<string>, prefix: string): 
   }
   if (!files.has(path)) return null;
   return prefix + path.split("/").map(encodeURIComponent).join("/") + u.search + u.hash;
-}
-
-/** url(...) and @import "..." in CSS, pointed at the snapshot's files. */
-function rewriteCss(css: string, to: (v: string) => string | null): string {
-  return css
-    .replace(/url\(\s*(['"]?)([^'")]+?)\1\s*\)/gi, (m, q: string, v: string) => {
-      const t = to(v);
-      return t ? `url(${q}${t}${q})` : m;
-    })
-    .replace(/@import\s+(['"])([^'"]+)\1/gi, (m, q: string, v: string) => {
-      const t = to(v);
-      return t ? `@import ${q}${t}${q}` : m;
-    });
-}
-
-/** A srcset, each candidate's URL pointed at the snapshot's files. */
-function rewriteSrcset(srcset: string, to: (v: string) => string | null): string {
-  return srcset
-    .split(",")
-    .map((part) => {
-      const m = /^(\s*)(\S+)(.*)$/s.exec(part);
-      if (!m) return part;
-      const t = to(m[2]);
-      return t ? `${m[1]}${t}${m[3]}` : part;
-    })
-    .join(",");
 }
 
 /**

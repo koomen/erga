@@ -39,3 +39,29 @@ export const jsonInScript = (v: unknown) => (JSON.stringify(v) ?? "null").replac
 /** A time as a <time> element that shows its UTC date ("2026-10-26"); TIMES_SCRIPT redoes it in the reader's zone. */
 export const dateTag = (t: number, cls = "") =>
   `<time${cls ? ` class="${escapeAttr(cls)}"` : ""} datetime="${new Date(t).toISOString()}">${new Date(t).toISOString().slice(0, 10)}</time>`;
+
+/** Rewrites `url(...)` and `@import "..."` in CSS through `to` (null leaves the original URL unchanged). */
+export function rewriteCss(css: string, to: (v: string) => string | null): string {
+  return css
+    .replace(/url\(\s*(['"]?)([^'")]+?)\1\s*\)/gi, (m, q: string, v: string) => {
+      const t = to(v);
+      return t ? `url(${q}${t}${q})` : m;
+    })
+    .replace(/@import\s+(['"])([^'"]+)\1/gi, (m, q: string, v: string) => {
+      const t = to(v);
+      return t ? `@import ${q}${t}${q}` : m;
+    });
+}
+
+/** Rewrites each candidate URL in an HTML `srcset` attribute through `to` (null leaves the candidate unchanged). */
+export function rewriteSrcset(srcset: string, to: (v: string) => string | null): string {
+  return srcset
+    .split(",")
+    .map((part) => {
+      const m = /^(\s*)(\S+)(.*)$/s.exec(part);
+      if (!m) return part;
+      const t = to(m[2]);
+      return t ? `${m[1]}${t}${m[3]}` : part;
+    })
+    .join(",");
+}

@@ -196,6 +196,8 @@ defineOracle<{ scenario: SwProtoScenario }, { scenario: SwProtoScenario }, null>
               makeFakeReq(`${APP}/new`),
               makeFakeReq(`${APP}/scratch`),
               makeFakeReq(`${APP}/d/doc1/api/start`),
+              makeFakeReq(`${APP}/d/doc1/export.zip`),
+              makeFakeReq(`${APP}/d/doc1/export.zip`, { mode: "navigate", destination: "document" }),
               makeFakeReq(`${APP}/erga-sw.js`),
               makeFakeReq(`${APP}/erga-clear`),
               makeFakeReq(`${APP}/d/doc1/files/app.js`),

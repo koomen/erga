@@ -11,7 +11,7 @@
 // Erga's editor would never save it, and a copy of the deck would carry it. What shows is set in a style sheet of the
 // script's own (document.adoptedStyleSheets).
 
-import { button as make, icons as icon } from "/erga/controls.js";
+import { button as make, icons as icon } from "../controls.js";
 import { downloadHtml, storeGet, storeRemove, storeSet } from "../local.js";
 
 /** A button, as HTML (the bars here are written as one string, and hear their clicks by data-act). */
@@ -214,7 +214,7 @@ window.ergaDrop = ({ x, y, files }) => {
 const host = document.createElement("deck-view");
 const root = host.attachShadow({ mode: "open" });
 host.style.visibility = "hidden";
-root.innerHTML = `<link rel="stylesheet" href="/erga/erga.css">
+root.innerHTML = `<link rel="stylesheet" href="${new URL("../erga.css", import.meta.url).href}">
 <style>
 :host { all: initial; }
 [hidden] { display: none !important; }
@@ -465,7 +465,7 @@ async function sync() {
   if (want() && !editor && !mounting) {
     mounting = true;
     try {
-      loading ??= import("/erga/deck/editor.js");
+      loading ??= import("./editor.js");
       editor = await (await loading).mount(deck);
     } catch (e) {
       // (The next press of the pencil tries again.)

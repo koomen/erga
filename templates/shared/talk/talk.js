@@ -14,7 +14,7 @@
 // On a plain server the page is the same talk. Add "?edit" to its address for the same tools there: they change the
 // page in this browser only, and "Save a copy" downloads it.
 
-import { createStage, turn } from "/erga/stage.js";
+import { createStage, turn } from "../stage.js";
 
 const stageEl = document.querySelector(".stage"),
   canvas = stageEl.querySelector(".canvas");

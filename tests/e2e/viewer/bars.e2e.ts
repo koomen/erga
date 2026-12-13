@@ -38,7 +38,7 @@ journey("Erga's bars over a document, for its owner, a reader and someone signed
     const shown = async (mode: "view" | "edit") => Object.keys((await bars(page, mode)).parts);
     await headerJourney(page, `${doc.address}/blog`, s);
     await expect.poll(async () => (await styled(page))?.h1).toBe("The blog");
-    await expect.poll(() => shown("view")).toEqual(["left", "right", "full", "edit", "agent", "documents", "me"]);
+    await expect.poll(() => shown("view")).toEqual(["left", "right", "full", "export", "edit", "agent", "documents", "me"]);
     await expect
       .poll(
         async () => {
@@ -56,11 +56,13 @@ journey("Erga's bars over a document, for its owner, a reader and someone signed
     expect((await bars(page, "view")).parts.me, "the avatar stays where it is").toEqual(me);
     await page.mouse.click((me.l + me.r) / 2, (me.t + me.b) / 2);
     expect(await page.evaluate(() => document.querySelector<HTMLElement>(".erga-account-menu")!.hidden)).toBe(true);
-    expect(await shown("view")).toEqual(["left", "right", "full", "edit", "agent", "documents", "me"]);
+    expect(await shown("view")).toEqual(["left", "right", "full", "export", "edit", "agent", "documents", "me"]);
     // ?edit opens the editor as the page loads, with quick actions open and logo hidden.
     await page.goto(`${doc.address}/blog?edit`);
     await expect.poll(async () => `${await where(page)} ${await editorUp(page)}`).toBe(`${doc.path}/blog?edit true`);
-    await expect.poll(() => shown("edit")).toEqual(["left", "right", "full", "edit", "settings", "share", "agent", "documents", "me"]);
+    await expect
+      .poll(() => shown("edit"))
+      .toEqual(["left", "right", "full", "export", "edit", "settings", "share", "agent", "documents", "me"]);
     const edit = (await bars(page, "edit")).parts;
     expect(edit.brand).toBeUndefined();
     expect(edit.me, "me").toEqual(atRest.me);
@@ -86,7 +88,7 @@ journey("Erga's bars over a document, for its owner, a reader and someone signed
     expect(await view("reader"), "a reader").toBe(true);
     const reader = await bars(page, "view");
     expect(reader.glass).toEqual([GLASS, GLASS]);
-    expect(Object.keys(reader.parts)).toEqual(["left", "right", "brand", "full", "zoom", "clone", "agent", "documents", "me"]);
+    expect(Object.keys(reader.parts)).toEqual(["left", "right", "brand", "full", "zoom", "export", "clone", "agent", "documents", "me"]);
     for (const part of ["brand", "agent", "documents", "me"] as const) expect(reader.parts[part], part).toEqual(owner[part]);
     // Signed out, by its share link (where the admin lets that): the breadcrumbs are Erga › the document; the sign-in
     // circle where the avatar is.
@@ -99,7 +101,7 @@ journey("Erga's bars over a document, for its owner, a reader and someone signed
       await expect.poll(async () => (await styled(page))?.h1).toBe("Field guide");
       const out = await bars(page, "view");
       expect(out.glass).toEqual([GLASS, GLASS]);
-      expect(Object.keys(out.parts)).toEqual(["left", "right", "brand", "full", "zoom", "clone", "agent", "me"]);
+      expect(Object.keys(out.parts)).toEqual(["left", "right", "brand", "full", "zoom", "export", "clone", "agent", "me"]);
       expect(out.parts.me).toEqual(owner.me);
       expect(out.parts.brand).toEqual(owner.brand);
       expect(

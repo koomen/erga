@@ -38,6 +38,7 @@ export { CLEAR_PATH, serveClear, serveParentFetchLoader, serveParentFetchWorker,
 export { SHARED_DOCUMENT, serveShared, sharedParts, sharedPathOf, sharedText } from "./shared.ts";
 export { serveBridgeBundle, serveBridgeInstaller, serveBridgeLatest } from "./bridge.ts";
 export {
+  ASKS_FOR_TEXT,
   asset,
   assetManifest,
   assetScripts,

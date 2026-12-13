@@ -38,7 +38,11 @@ export default function offlineWorker(): void {
     if (r.cache == "only-if-cached" && r.mode != "same-origin") return null;
     const u = new URL(r.url);
     if (u.origin != location.origin) return null;
-    if (/^\/(api|auth|mcp|oauth|tokens|__erga|_edge|new|scratch)(\/|$)|^\/d\/[^/]+\/api(\/|$)|^\/erga-(sw\.js|clear)$/.test(u.pathname))
+    if (
+      /^\/(api|auth|mcp|oauth|tokens|__erga|_edge|new|scratch)(\/|$)|^\/d\/[^/]+\/(api|export\.zip)(\/|$)|^\/erga-(sw\.js|clear)$/.test(
+        u.pathname
+      )
+    )
       return null;
     if (u.pathname.startsWith("/_erga/")) return "built";
     if (u.pathname.startsWith("/erga/")) return u.pathname == "/erga/room.js" || u.pathname == "/erga/steps.js" ? "file" : "shared";
