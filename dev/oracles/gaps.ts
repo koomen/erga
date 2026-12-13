@@ -25,9 +25,12 @@ import { join, relative, resolve } from "node:path";
 import { ergaDir } from "../../deploy/cli/config.ts";
 import { ROOT, scratchRoot } from "../../deploy/root.ts";
 import { ownTemp } from "../own-temp.ts";
-import { activeLock, activeSlots, gapsDefaultJobs, machineActive, takeSlot, waitUntilClear } from "../turn.ts";
+import { activeLock, activeSlots, gapsDefaultJobs, machineActive, type Turn, takeSlot, waitUntilClear } from "../turn.ts";
 import { recordLoadSpike, recordTelemetry } from "../workflow/telemetry.ts";
 import { getRegisteredOracles, type ReproCase } from "./core.ts";
+
+/** A run of at most this many faults goes before the long runs that wait for the slot. */
+const SMALL_GAPS = 30;
 
 export interface MutantSite {
   readonly id: number;
@@ -865,17 +868,8 @@ async function runCoordinator(): Promise<void> {
       log: (l) => console.error(`NOTE  ${l}`),
     });
   }
-  const slot = trackMachine
-    ? await takeSlot({
-        dir: erga,
-        kind: "gaps",
-        limit: 1,
-        yields: true,
-        what: `gaps.ts ${relative(ROOT, oraclePath)}`,
-        log: (l) => console.error(`NOTE  ${l}`),
-      })
-    : { waitedMs: 0, free() {}, setActive() {} };
-  waitedMs += slot.waitedMs;
+  // (Taken once the faults are counted: SMALL_GAPS.)
+  let slot: Turn = { waitedMs: 0, free() {}, setActive() {} };
 
   let yieldPromise: Promise<void> | null = null;
   const yieldIfBusy = async () => {
@@ -903,14 +897,7 @@ async function runCoordinator(): Promise<void> {
   };
 
   try {
-    if (trackMachine) {
-      await yieldIfBusy();
-      recordLoadSpike(erga, { trigger: "gaps:start", active: machineActive(erga) });
-    }
-    const t0 = performance.now();
-    const load1mStart = Math.round(loadavg()[0] * 100) / 100;
     if (targetFiles.length === 0) {
-      await yieldIfBusy();
       writeFileSync(planPath, JSON.stringify({ targets: {} }), "utf8");
       const disc = await spawnWorker(planPath, oraclePath, targetFilter, { ...idEnv, ERGA_GAPS_MODE: "discover" }, 15_000);
       const owned = (disc.json?.owns ?? []) as string[];
@@ -938,6 +925,22 @@ async function runCoordinator(): Promise<void> {
     if (lineRanges.length > 0) {
       allSites = allSites.filter((s) => lineRanges.some(([lo, hi]) => s.line >= lo && s.line <= hi));
     }
+    if (trackMachine) {
+      slot = await takeSlot({
+        dir: erga,
+        kind: "gaps",
+        limit: 1,
+        yields: true,
+        small: allSites.length <= SMALL_GAPS,
+        what: `gaps.ts ${relative(ROOT, oraclePath)}`,
+        log: (l) => console.error(`NOTE  ${l}`),
+      });
+      waitedMs += slot.waitedMs;
+      await yieldIfBusy();
+      recordLoadSpike(erga, { trigger: "gaps:start", active: machineActive(erga) });
+    }
+    const t0 = performance.now();
+    const load1mStart = Math.round(loadavg()[0] * 100) / 100;
 
     writeFileSync(planPath, JSON.stringify({ targets: targetsMap }), "utf8");
     await yieldIfBusy();

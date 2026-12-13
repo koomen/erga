@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { markErgaNoIndex, markNoIndex, scratchRoot } from "../../../deploy/root";
 import { markPaused, takePauseNote } from "../../../dev/paused";
 import { lockPath, takeLock } from "../../../dev/workflow/jobs";
-import { ownStart } from "../../../dev/workflow/pid";
+import { alive, ownStart, processStart } from "../../../dev/workflow/pid";
 import { recordLoadSpike, telemetryPath } from "../../../dev/workflow/telemetry";
 import {
   activeSlots,
@@ -138,7 +138,7 @@ test("takeSlot never hands a live holder's slot to a waiter: it takes over only 
   const running = new Set([holder]);
   writeFileSync(
     join(folder, "000000000000001-holder.json"),
-    JSON.stringify({ pid: holder, pidStart: "x", command: "gaps 1", started: "2026-01-01T00:00:00Z", active: true })
+    JSON.stringify({ pid: holder, pidStart: "x", command: "gaps 1", started: "2026-01-01T00:00:00Z", active: true, held: true })
   );
   const isAlive = (pid: number) => pid == process.pid || running.has(pid);
   let got = false;
@@ -156,6 +156,101 @@ test("takeSlot never hands a live holder's slot to a waiter: it takes over only 
   const t = await waiting;
   expect(activeSlots(d, "gaps").map((h) => h.command)).toEqual(["gaps 2"]);
   t.free();
+});
+
+test("a short gaps run waits only for the holder and the short runs before it, never for a long run's place", async () => {
+  // 2026-12-13: a run of a few faults waited 2 hours at place 4 behind whole-file runs of 5 hours each.
+  const d = dir();
+  const folder = join(d, "jobs", "gaps.slots");
+  mkdirSync(folder, { recursive: true });
+  const [holder, long] = [4_000_011, 4_000_012];
+  const running = new Set([holder, long]);
+  const entry = (name: string, pid: number, more: object) =>
+    writeFileSync(join(folder, name), JSON.stringify({ pid, pidStart: "x", command: name, started: "2026-01-01T00:00:00Z", ...more }));
+  entry("000000000000001-holder.json", holder, { active: false, held: true });
+  entry("000000000000002-long.json", long, { active: false });
+  const isAlive = (pid: number) => pid == process.pid || running.has(pid);
+  const said: string[] = [];
+  let got = false;
+  const short = takeSlot({
+    dir: d,
+    kind: "gaps",
+    limit: 1,
+    small: true,
+    what: "short",
+    log: (l) => said.push(l),
+    pollMs: 5,
+    parents: [],
+    isAlive,
+  }).then((t) => {
+    got = true;
+    return t;
+  });
+  while (!said.length) await Bun.sleep(1);
+  // (The holder keeps its slot while it yields to a gate.)
+  expect(said[0]).toContain("place 1 in queue");
+  expect(got).toBe(false);
+  running.delete(holder);
+  const t = await short;
+  expect(activeSlots(d, "gaps", isAlive).map((h) => h.command)).toEqual(["short"]);
+  t.free();
+});
+
+test("of two gaps runs that find the slot free at once, one gives it back; a half-written file is no holder", async () => {
+  const d = dir();
+  const folder = join(d, "jobs", "gaps.slots");
+  mkdirSync(folder, { recursive: true });
+  const long = 4_000_021;
+  let running = true;
+  const file = join(folder, "000000000000001-long.json");
+  const entry = (more: object) =>
+    writeFileSync(file, JSON.stringify({ pid: long, pidStart: "x", command: "long", started: "2026-01-01T00:00:00Z", ...more }));
+  entry({ active: false });
+  // (A write that a killed process left: not counted, and not a broken holder to remove.)
+  writeFileSync(join(folder, "000000000000002-gone.json.tmp"), '{"pid": 4');
+  // The long run takes its slot just after the short one looked at it, as a waiter.
+  let claimed = false;
+  const isAlive = (pid: number) => {
+    // (Once the short one waits: its own file is there.)
+    if (pid == long && !claimed && readdirSync(folder).filter((n) => n.endsWith(".json")).length == 2) {
+      claimed = true;
+      entry({ active: true, held: true });
+    }
+    return pid == process.pid || (pid == long && running);
+  };
+  let got = false;
+  const short = takeSlot({
+    dir: d,
+    kind: "gaps",
+    limit: 1,
+    small: true,
+    what: "short",
+    log: () => {},
+    pollMs: 5,
+    parents: [],
+    isAlive,
+  }).then((t) => {
+    got = true;
+    return t;
+  });
+  const end = Date.now() + 200;
+  while (Date.now() < end && !got) await Bun.sleep(10);
+  expect(claimed).toBe(true);
+  expect(got).toBe(false);
+  expect(activeSlots(d, "gaps", isAlive).map((h) => h.command)).toEqual(["long"]);
+  running = false;
+  const t = await short;
+  expect(activeSlots(d, "gaps", isAlive).map((h) => h.command)).toEqual(["short"]);
+  expect(readdirSync(folder)).toContain("000000000000002-gone.json.tmp");
+  t.free();
+});
+
+test("alive: a process that is there and a ps that could not run keeps its turn; another start or no process does not", () => {
+  expect(alive(process.pid, "x", () => null)).toBe(true);
+  expect(alive(process.pid, "x", () => "y")).toBe(false);
+  expect(alive(process.pid, ownStart(), processStart)).toBe(true);
+  expect(alive(999_999_999, "x", () => null)).toBe(false);
+  expect(alive(process.pid, null, () => null)).toBe(false);
 });
 
 test("waitUntilClear and takeTurn yield to active live slots and skip ancestor locks", async () => {

@@ -1,7 +1,8 @@
 // Machine-wide coordination of heavy jobs across all worktrees, via `.erga/jobs/` in the main clone:
 //   - `takeTurn`: one `bun run test` at a time (`tests.lock`, FIFO `tests.queue/`), yielding first to active `live` slots.
 //   - `takeSlot`: bounded FIFO concurrency slots (`<kind>.slots/`): `live` (max 3), `gaps` (max 1), `check` (max 2). A
-//     real queue: a waiter never takes a live holder's slot, however long it waits; a dead holder's slot is freed.
+//     real queue: a waiter never takes a live holder's slot, however long it waits; a dead holder's slot is freed. A
+//     short run (`small`) goes before the long runs that wait.
 //   - `waitUntilClear`: yields before starting when higher-priority locks/slots are held by a non-ancestor process.
 //   - `pauseHeavyJobs`: branch-independent SIGSTOP/SIGCONT gate guard for unslotted/non-yielding heavy test or gaps.ts
 //     processes (with a crash-safe watchdog so even SIGKILL resumes every paused PID within 1 s).
@@ -10,7 +11,7 @@
 // A child of a lock/slot holder inherits its parent's turn (checked via `ancestors(process.pid)`) so nested runs
 // (such as `bun erga test` spawning `bun run test`, or `oracles.test.ts` spawning `gaps.ts`) never deadlock.
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { scratchRoot } from "../deploy/root";
 import { markPaused } from "./paused";
@@ -41,6 +42,10 @@ export interface SlotHolder {
   active?: boolean;
   /** True when the holder cooperatively yields between work units on tests.lock/live.slots without needing SIGSTOP. */
   yields?: boolean;
+  /** True once it has its slot, yielded or not; a waiter has none. */
+  held?: boolean;
+  /** A short run: it waits only for the holders and the short runs before it. */
+  small?: boolean;
 }
 
 /** The time of the last run, in seconds (60 before the first), for the wait to expect: tests/e2e/run.ts notes it. */
@@ -87,6 +92,7 @@ export function activeSlots(dir: string, kind: string, isAlive: (pid: number, st
   if (!existsSync(folder)) return [];
   const out: SlotHolder[] = [];
   for (const name of readdirSync(folder).sort()) {
+    if (!name.endsWith(".json")) continue;
     const p = join(folder, name);
     try {
       const h = JSON.parse(readFileSync(p, "utf8")) as SlotHolder;
@@ -106,6 +112,7 @@ function liveSlotHolders(dir: string, kind: string, isAlive: (pid: number, start
   if (!existsSync(folder)) return [];
   const out: SlotHolder[] = [];
   for (const name of readdirSync(folder).sort()) {
+    if (!name.endsWith(".json")) continue;
     const p = join(folder, name);
     try {
       const h = JSON.parse(readFileSync(p, "utf8")) as SlotHolder;
@@ -205,6 +212,8 @@ export async function takeSlot(o: {
   pollMs?: number;
   parents?: number[];
   yields?: boolean;
+  /** A short run (gaps.ts: SMALL_GAPS faults at most): it goes before the long runs that wait. */
+  small?: boolean;
   isAlive?: (pid: number, start: unknown) => boolean;
 }): Promise<Turn> {
   if (process.env.ERGA_NO_LOAD_WAIT == "1") return { waitedMs: 0, free() {}, setActive() {} };
@@ -224,10 +233,17 @@ export async function takeSlot(o: {
     command: o.what,
     started: new Date(t0).toISOString(),
     ...(o.yields ? { yields: true } : {}),
+    ...(o.small ? { small: true } : {}),
   };
+  let held = false;
+  // (Whole, by a rename: a reader that found it half written took it for a broken file and removed it.)
   const writeState = (active: boolean) => {
     try {
-      writeFileSync(path, JSON.stringify({ ...holderBase, active } satisfies SlotHolder));
+      writeFileSync(
+        `${path}.tmp`,
+        JSON.stringify({ ...holderBase, pidStart: ownStart(), active, ...(held ? { held } : {}) } satisfies SlotHolder)
+      );
+      renameSync(`${path}.tmp`, path);
     } catch {}
   };
   writeState(false);
@@ -240,29 +256,39 @@ export async function takeSlot(o: {
     if (!freed) writeState(active);
   };
   const limit = Math.max(1, o.limit);
+  /** The live ones ahead of this one: the holders, and unless `holders`, the waiters before it, short runs first. */
+  const ahead = (holders: boolean) => {
+    let n = 0;
+    for (const name of readdirSync(folder).sort()) {
+      const p = join(folder, name);
+      // (A write that its process did not finish, by its rename.)
+      if (name.endsWith(".tmp") && Date.now() - statSync(p, { throwIfNoEntry: false })!.mtimeMs > 60_000) rmSync(p, { force: true });
+      if (name == mine || !name.endsWith(".json")) continue;
+      try {
+        const h = JSON.parse(readFileSync(p, "utf8")) as SlotHolder;
+        if (h && isAlive(h.pid, h.pidStart)) {
+          if (h.held || (!holders && ((h.small && !o.small) || (!h.small == !o.small && name < mine)))) n++;
+          continue;
+        }
+      } catch {}
+      rmSync(p, { force: true });
+    }
+    return n;
+  };
   let said = -1;
   try {
     for (;;) {
-      const live: string[] = [];
-      for (const name of readdirSync(folder).sort()) {
-        const p = join(folder, name);
-        if (name == mine) {
-          live.push(name);
-          continue;
-        }
-        try {
-          const h = JSON.parse(readFileSync(p, "utf8")) as SlotHolder;
-          if (h && isAlive(h.pid, h.pidStart)) {
-            live.push(name);
-            continue;
-          }
-        } catch {}
-        rmSync(p, { force: true });
-      }
-      const rank = live.indexOf(mine);
-      if (rank < 0 || rank < limit) {
+      const rank = ahead(false);
+      if (rank < limit) {
+        held = true;
         writeState(true);
-        return { waitedMs: Date.now() - t0, free, setActive };
+        // (Two that looked at once can both have found the slot free: each looks again once its claim is written, and
+        // gives it back if the holders are already enough. The later of two claims sees the earlier.)
+        if (ahead(true) < limit) return { waitedMs: Date.now() - t0, free, setActive };
+        held = false;
+        writeState(false);
+        await Bun.sleep(Math.random() * (o.pollMs ?? 500));
+        continue;
       }
       if (o.giveUpMs != null && Date.now() - t0 >= o.giveUpMs) throw new SlotWaitTooLong(o.kind, o.giveUpMs);
       const place = rank - limit + 1;
