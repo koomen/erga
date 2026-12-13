@@ -68,6 +68,14 @@ export async function oldPageShows(ed: Editor) {
   await ed.frame(`ergaFrame.page.render()`);
   await until(() => ed.eval<boolean>(`window.__placed.held.length > 0`), 5000, "the new page is up, with its view");
   expect(await ed.eval<number>(`document.querySelectorAll("iframe").length`), "the old page still shows").toBe(2);
+  // (Before its editor's script: also down in the room at the bottom that the editor keeps.)
+  const ys = await Promise.all(
+    ed.page
+      .frames()
+      .filter((f) => f.parentFrame())
+      .map((f) => f.evaluate(() => scrollY))
+  );
+  expect(new Set(ys).size, `the new page shows the old one's view: ${ys}`).toBe(1);
   return async () => {
     await ed.eval(`{
       const { data, held } = window.__placed;

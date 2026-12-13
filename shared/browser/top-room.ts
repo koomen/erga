@@ -59,9 +59,13 @@ export function fillsWindow(d: Document): boolean {
 /**
  * The room on `d`'s page: `update` measures the page again, sets the rule and answers the page's seat (`insets`: the
  * page takes the inset itself). `room` is the room at the top of a page under the bars; `bottom`, the empty space kept
- * below a scrolling page while editing; `inset`, what the viewer's bars and panel cover of a frame over the whole window.
+ * below a scrolling page while `editing` says so; `inset`, what the viewer's bars and panel cover of a frame over the whole
+ * window.
  */
-export function topRoom(d: Document): { update(insets: boolean): Seat; room: number; bottom: number; inset: Inset } {
+export function topRoom(
+  d: Document,
+  editing: () => boolean
+): { update(insets: boolean): Seat; room: number; bottom: number; inset: Inset } {
   const style = d.createElement("style");
   style.setAttribute("data-erga", "room");
   (d.head || d.documentElement).append(style);
@@ -90,9 +94,9 @@ export function topRoom(d: Document): { update(insets: boolean): Seat; room: num
         const cs = w.getComputedStyle(d.documentElement),
           pad = parseFloat(cs.paddingTop) || 0,
           scroll = parseFloat(cs.scrollPaddingTop) || 0,
-          editing = d.documentElement.hasAttribute("data-erga-editing") && out.bottom > 0,
-          padBottom = editing ? (parseFloat(cs.paddingBottom) || 0) + out.bottom : 0;
-        text = `html { padding-top: ${pad + out.room}px !important; scroll-padding-top: ${scroll + out.room}px !important;${editing ? ` padding-bottom: ${padBottom}px !important;` : ""} }`;
+          bottom = editing() && out.bottom > 0,
+          padBottom = bottom ? (parseFloat(cs.paddingBottom) || 0) + out.bottom : 0;
+        text = `html { padding-top: ${pad + out.room}px !important; scroll-padding-top: ${scroll + out.room}px !important;${bottom ? ` padding-bottom: ${padBottom}px !important;` : ""} }`;
       }
       if (had) {
         style.disabled = false;

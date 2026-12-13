@@ -77,6 +77,11 @@ export default function reader(C: ReaderConfig): void {
   watchParentFetchPort(tell);
   mountPageFind(window, tell, C.shell);
   const editing = () => root.hasAttribute("data-erga-editing");
+  /** The viewer said edit: the editor is starting here (before data-erga-editing). */
+  const editsSoon = () => {
+    const mode = window.__ergaReader?.mode as { mode?: string; comment?: boolean } | undefined;
+    return mode?.mode == "edit" && !mode.comment;
+  };
   const watch = C.editor ? watchTyping(C.shell, editing) : undefined;
   if (C.editor) typedWords(C.shell, editing);
   // Document LLM API (client/common/page-llm.ts): proxied via viewer (client/viewer/viewer.ts).
@@ -280,10 +285,13 @@ export default function reader(C: ReaderConfig): void {
   };
   // (A press on a box of the page's own has no place in the text: replayed, it moves no caret. presses.ts.)
   const holdPress = (e: PointerEvent) => void keys.push({ click: { x: e.clientX, y: e.clientY } });
+  // (The editor replays it: the browser's caret there would take the keys held before it.)
+  const holdDown = (e: MouseEvent) => pagesOwn(e) || e.preventDefault();
   try {
     if (EDITS.test(location.search) && JSON.parse(sessionStorage.getItem("erga:carry:" + location.pathname) || "null")?.focus) {
       addEventListener("keydown", holdKey, true);
       addEventListener("pointerdown", holdPress, true);
+      addEventListener("mousedown", holdDown, true);
     }
   } catch {
     /* no storage */
@@ -291,7 +299,14 @@ export default function reader(C: ReaderConfig): void {
   window.__ergaReader = {
     watch,
     config: C,
-    keys: { held: keys, letGo: () => (removeEventListener("keydown", holdKey, true), removeEventListener("pointerdown", holdPress, true)) },
+    keys: {
+      held: keys,
+      letGo: () => {
+        removeEventListener("keydown", holdKey, true);
+        removeEventListener("pointerdown", holdPress, true);
+        removeEventListener("mousedown", holdDown, true);
+      },
+    },
     applyFiles: (paths: string[], files?: string) => pageFiles.applyFiles(paths, files),
     patchPage,
     // (The editor puts the page back where it was: with its room for the bars.)
@@ -344,7 +359,10 @@ export default function reader(C: ReaderConfig): void {
   // band's height at its zoom); and the page's seat, for the viewer, which places its frame by it: below the bars for a
   // page that fills the window, over the whole window for one that keeps clear of the bars itself (window.ergaInset,
   // which gets what they cover, and again as it changes).
-  const room = topRoom(document);
+  // (The load's key, which goes back to the viewer with erga-placed: it shows the page of its last load only.)
+  const keep = (/[?&]erga-keep=([^&]*)/.exec(location.search) || [])[1];
+  // A page loading again in the editor has its bottom room at once: a view kept down in it shows before the editor.
+  const room = topRoom(document, () => editing() || (keep !== undefined && editsSoon()));
   let roomDirty = true,
     roomShift = 0,
     seatSaid: Seat | null = null,
@@ -445,8 +463,6 @@ export default function reader(C: ReaderConfig): void {
     back = keptView(window, moved),
     /** How long a page with no text or picture to paint waits before it says that it shows its view. */
     PAINT_MS = 1000;
-  // (The load's key, which goes back to the viewer with erga-placed: it shows the page of its last load only.)
-  const keep = (/[?&]erga-keep=([^&]*)/.exec(location.search) || [])[1];
   let keeping = keep !== undefined,
     want: View | null = initView(window, VIEW, keeping),
     placing: HTMLStyleElement | null = null;
@@ -624,11 +640,10 @@ export default function reader(C: ReaderConfig): void {
     const mod = followMod(e);
     const t = (a.getAttribute("target") || "").toLowerCase(),
       here = !t || t == "_self" || t == "_top" || t == "_parent";
-    const mode = window.__ergaReader?.mode as { mode?: string; comment?: boolean } | undefined;
     // Editing: shared/browser/link-target.ts (editClick) says what each click does. Also while the editor is still
     // starting on this page (erga-mode arrived, before data-erga-editing attaches): route through erga-open so the
     // switch happens in place instead of creating a native frame navigation.
-    if (editing() || (mode?.mode == "edit" && !mode.comment)) {
+    if (editing() || editsSoon()) {
       const does = editClick(to, {
         mod,
         shift: e.shiftKey,
@@ -910,6 +925,7 @@ export default function reader(C: ReaderConfig): void {
       if (e.ports?.[0]) window.__ergaReader!.roomPort = e.ports[0];
       if (e.data.mode != "view") load();
       if (e.data.mode == "edit") zooms(true);
+      dirty();
     }
     // The viewer's word on the zoom (client/viewer/zoom.ts): kept for the editor, which hears it after too.
     else if (type == "erga-zoomed") {
