@@ -45,13 +45,8 @@ export const newDocButton = (cls: string, label = "") =>
 export function newDocDialog(href: (path: string) => string, off: readonly string[] = [], me = ""): string {
   const item = (t: Template) =>
     `<a href="${esc(href(`/new?template=${encodeURIComponent(t.id)}`))}" data-template="${esc(t.id)}"><b>${esc(t.name)}</b><span>${esc(t.description)}</span></a>`;
-  return `<dialog id="erga-new-dialog" aria-labelledby="erga-new-title" data-me="${esc(me)}"><h2 id="erga-new-title">New document</h2><div class="erga-new-grid">${TEMPLATES.filter(
-    (t) => !off.includes(t.id)
-  )
-    .map(item)
-    .join(
-      ""
-    )}</div><div class="erga-new-own" hidden><hr><div class="erga-new-grid"></div><p class="hint error" role="alert"></p></div></dialog>`;
+  const on = TEMPLATES.filter((t) => !off.includes(t.id));
+  return `<dialog id="erga-new-dialog" aria-labelledby="erga-new-title" data-me="${esc(me)}"><h2 id="erga-new-title">New document</h2><div class="erga-new-grid">${on.map(item).join("")}</div><div class="erga-new-own" hidden><hr><div class="erga-new-grid"></div><p class="hint error" role="alert"></p></div></dialog>`;
 }
 
 /** New's button, and the card of a menu, which the viewer's zoom menu is (client/inline/new-doc.css). */

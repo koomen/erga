@@ -218,7 +218,12 @@ journey("a new document from the picker", () => {
       // It shows once: no longer under a line.
       await openTab(tab, `${s.root}/documents`);
       await clickIn("header .erga-new-btn");
-      await expect.poll(picker).toEqual({ ...standard, standard: [...ROWS.slice(0, -1), "Weekly update"], own: [], line: false });
+      const listed = { ...standard, standard: [...ROWS.slice(0, -1), "Weekly update"], own: [], line: false };
+      await expect.poll(picker).toEqual(listed);
+      // (Opened again, it shows each once.)
+      await page.keyboard.press("Escape");
+      await clickIn("header .erga-new-btn");
+      await expect.poll(picker).toEqual(listed);
       expect(await page.locator(`#erga-new-dialog a[data-from="${mine.id}"] span`).textContent()).toBe("Wins, numbers and asks. By you.");
     } finally {
       await builtIn();

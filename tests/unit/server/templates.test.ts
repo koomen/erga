@@ -183,7 +183,8 @@ test("Admin › Documents, Standard templates: the list as New shows it, Documen
   await ada.share(shared, "tester", "editor");
   await ada.share(viewed, "tester", "viewer");
   await ada.share(added, "tester", "editor");
-  await admin.tool("template_document", { document: added, standard: true });
+  const kept = await admin.make();
+  for (const document of [added, kept]) await admin.tool("template_document", { document, standard: true });
   // (The admin sees the list whole: also a document on it that they can no longer open.)
   await ada.share(added, "tester", "none");
   await admin.tool("set_setting", { key: "templates_off", value: ["typst"] });
@@ -193,7 +194,10 @@ test("Admin › Documents, Standard templates: the list as New shows it, Documen
   expect(rows[0]).toEqual(["page", "|Document|A blank page.|Stays|"]);
   expect(rows[1]).toEqual(["slides", expect.stringMatching(/^\|Slides\|[^|]+\|Remove\|$/)]);
   expect(rows.map((r) => r[0])).not.toContain("typst");
-  expect(rows.at(-1)).toEqual([added, "|Weekly update|Wins and asks. By ada.|Remove|"]);
+  expect(rows.slice(-2)).toEqual([
+    [added, "|Weekly update|Wins and asks. By ada.|Remove|"],
+    [kept, "|Untitled|By you.|Remove|"],
+  ]);
   expect(row).toContain(`data-off="${esc(JSON.stringify(["typst"]))}"`);
   // What Add offers: the built-in one that is off; then the admin's own document, and one they may share, by its title
   // as text. Not one they may only view, and not one that is on the list.
