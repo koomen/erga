@@ -1,6 +1,8 @@
 // A person's own templates (server/directory/lists.ts), the operation that marks one (template_document): "Make
 // this a template" in Document settings, and every agent's tool; and their list (list_documents with templates), which
-// New's dialog shows. Who sees which template is the oracle's (dev/oracles/api/templates-laws.ts).
+// New's dialog shows. The server's standard templates: the documents an admin adds (template_document with standard),
+// and the built-in ones an admin takes off (the setting templates_off). Who sees and copies which template is the
+// oracle's (dev/oracles/api/templates-laws.ts).
 
 import { expect, test } from "bun:test";
 import { Directory } from "../../../server/directory/index.ts";
@@ -74,4 +76,73 @@ test("list_documents with templates: a person's own, in the order they made them
       [plan, false],
     ].sort()
   );
+});
+
+test("template_document with standard: an admin who may share the document adds it; an admin or its owner takes it off; the agent asks first", async () => {
+  const dir = await world();
+  const as = (login: string, args: Record<string, unknown>) =>
+    runOperation(op, { document: "aaaaaaaa", ...args }, { dir, who: { login, ...(login == "root" ? { admin: true } : {}) } });
+  const state = async (login: string) => {
+    const r = (await as(login, {})) as { standard: boolean; may_standard: boolean };
+    return [r.standard, r.may_standard];
+  };
+  // An admin who may only view it may not share it: no. Nor the owner, who is no admin.
+  await dir.share({ login: "ada" }, "aaaaaaaa", "root", "viewer");
+  expect(await state("root")).toEqual([false, false]);
+  await expect(as("root", { standard: true })).rejects.toThrow("Only an admin who may share this document");
+  await expect(as("ada", { standard: true })).rejects.toThrow("Only an admin who may share this document");
+  // An editor by name may share it, while the owner lets editors: the admin adds it.
+  await dir.share({ login: "ada" }, "aaaaaaaa", "root", "editor");
+  expect(await state("root")).toEqual([false, true]);
+  expect(await as("root", { standard: true })).toMatchObject({ standard: true, is_template: false });
+  expect((await dir.lists.standard()).map((d) => [d.id, d.owner])).toEqual([["aaaaaaaa", "ada"]]);
+  // It stays when the admin can no longer open it. Someone else may not take it off; its owner may, and so may the admin, by its id.
+  await dir.share({ login: "ada" }, "aaaaaaaa", "root", null);
+  expect([await state("bo"), await state("ada")]).toEqual([
+    [true, false],
+    [true, true],
+  ]);
+  await expect(as("bo", { standard: false })).rejects.toThrow("Only an admin or its owner");
+  expect(await as("root", { standard: false })).toMatchObject({ standard: false });
+  await dir.share({ login: "ada" }, "aaaaaaaa", "root", "editor");
+  await as("root", { standard: true });
+  expect(await as("ada", { standard: false })).toMatchObject({ standard: false, may_standard: false });
+  // The person's own agent asks before either, in words that say who gets the document.
+  expect(op.asks!({ document: "/ada/scorecard", standard: true })).toBe(
+    "Add /ada/scorecard to the standard templates: everyone on this server will be able to copy it, now and after later edits"
+  );
+  expect(op.asks!({ document: "/ada/scorecard", standard: false })).toBe("Take /ada/scorecard off the standard templates");
+  expect(op.asks!({ document: "/ada/scorecard", make_template: true })).toBeNull();
+});
+
+test("the standard templates in list_documents with templates: first, each with its description and owner, also for someone who may not open it; one that is their own too shows once", async () => {
+  const s = server();
+  const ada = await person(s, "ada"),
+    bo = await person(s, "bo");
+  const [plan, notes] = [await ada.make(), await ada.make()];
+  await ada.tool("set_head", { document: plan, description: "Proposal, mocks, risks." });
+  for (const document of [notes, plan]) await ada.tool("template_document", { document, make_template: true });
+  await s.dir.lists.setStandard(plan, true, "root");
+  const listed = async (p: typeof ada) =>
+    ((await p.tool("list_documents", { templates: true })).result.documents as Record<string, unknown>[]).map((d) => [
+      d.id,
+      d.standard ?? false,
+      d.owner,
+      d.description ?? null,
+    ]);
+  expect(await listed(ada)).toEqual([
+    [plan, true, "ada", "Proposal, mocks, risks."],
+    [notes, false, "ada", null],
+  ]);
+  expect(await listed(bo)).toEqual([[plan, true, "ada", "Proposal, mocks, risks."]]);
+});
+
+test("the setting templates_off: the built-in templates an admin took off the standard list; never Document", async () => {
+  const dir = await world();
+  const root = { login: "root", admin: true };
+  expect(await dir.config.get("templates_off")).toEqual([]);
+  await dir.config.set(root, "templates_off", ["slides", "typst", "slides"]);
+  expect(await dir.config.get("templates_off")).toEqual(["slides", "typst"]);
+  await expect(dir.config.set(root, "templates_off", ["page"])).rejects.toThrow("Document always stays");
+  await expect(dir.config.set(root, "templates_off", "slides")).rejects.toThrow("must be a list of template ids");
 });

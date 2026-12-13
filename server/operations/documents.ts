@@ -11,6 +11,7 @@ import {
   ADMIN_OFF,
   type DocRow,
   type Grant,
+  ID,
   isPerson,
   LINK,
   modelOff,
@@ -99,6 +100,24 @@ export async function guideFor(caller: Caller): Promise<string> {
 
 /** How many tokens whoami lists, if not told. */
 const TOKENS_SHOWN = 20;
+/**
+ * The templates that are documents: the server's standard ones, which everyone has, then the caller's own that they may
+ * open now and that are no standard one. Each with its page's description as it is: a template is live.
+ */
+async function templatesOf<T>(caller: Caller, named: (d: DocRow) => T) {
+  const { dir, who } = caller;
+  const [standard, own] = await Promise.all([dir.lists.standard(), dir.lists.templates(who.login)]);
+  const ids = new Set(standard.map((d) => d.id));
+  const mine = await Promise.all(own.map(async (d) => (!ids.has(d.id) && (await dir.may(who, "open", d)) ? [d] : [])));
+  return Promise.all(
+    [...standard, ...mine.flat()].map(async (d) => {
+      // (anyone: a standard template's description is for those who may not open the document too.)
+      const description = (await platformOf(caller).docs.view(d.id, who, { page: "", anyone: ids.has(d.id) }))?.head?.description;
+      return { ...named(d), ...(description ? { description } : {}), ...(ids.has(d.id) ? { standard: true as const } : {}) };
+    })
+  );
+}
+
 /** How many documents list_documents gives, if not told (all: at most 100). */
 const DOCUMENTS_SHOWN = 20;
 
@@ -185,18 +204,7 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
       });
       const listed = (
         args.templates === true
-          ? // Their own templates that they may open now, each with its page's description as it is: a template is live.
-            (
-              await Promise.all(
-                (
-                  await dir.lists.templates(who.login)
-                ).map(async (d) => {
-                  if (!(await dir.may(who, "open", d))) return [];
-                  const description = (await platformOf(caller).docs.view(d.id, who, { page: "" }))?.head?.description;
-                  return [{ ...named(d), ...(description ? { description } : {}) }];
-                })
-              )
-            ).flat()
+          ? await templatesOf(caller, named)
           : (
               await platformOf(caller).docs.list(who.login.toLowerCase(), {
                 view: args.scratch === true ? "scratch" : args.archived === true ? "archived" : "documents",
@@ -243,7 +251,13 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
         const template = named ? templateById(named) : undefined;
         if (named && !template)
           throw new OperationError({ message: `There's no template "${named}": ${TEMPLATES.map((t) => t.id).join(", ")}.`, status: 400 });
-        from = args.from ? (await findDocument({ ...caller, here: undefined }, args.from, "open")).id : null;
+        // A standard template, by its id, is anyone's to copy; any other document, theirs to open.
+        const standard = ID.test(String(args.from)) && (await caller.dir.lists.isStandard(String(args.from)));
+        from = !args.from
+          ? null
+          : standard
+            ? String(args.from)
+            : (await findDocument({ ...caller, here: undefined }, args.from, "open")).id;
         const start = await startingFiles(platform, from, who, template);
         if (!start) throw new OperationError({ message: "There's nothing there you can copy.", status: 404 });
         ({ files, index } = start);
@@ -323,12 +337,40 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
   ),
   {
     ...DOCUMENT_TOOL_SPECS.template_document,
+    asks: (args) =>
+      args.standard === true
+        ? `Add ${named(args.document)} to the standard templates: everyone on this server will be able to copy it, now and after later edits`
+        : args.standard === false
+          ? `Take ${named(args.document)} off the standard templates`
+          : null,
     run: async (args, caller) => {
-      // Anyone who may open it, as Clone: a template gives its maker nothing they had not.
-      const doc = await findDocument(caller, args.document, "open");
-      const { login } = caller.who;
-      if (typeof args.make_template == "boolean") await caller.dir.lists.template(doc.id, login, args.make_template);
-      return { is_template: await caller.dir.lists.isTemplate(doc.id, login), document: described(doc, caller) };
+      const { dir, who } = caller;
+      const admin = await dir.users.actsAsAdmin(who);
+      // An admin takes any standard template off by its id, also one they may not open. Else: anyone who may open it,
+      // as Clone: a template of their own gives its maker nothing they had not.
+      const theirs = args.standard === false && admin && ID.test(String(args.document)) ? await dir.get(String(args.document)) : null;
+      const doc = theirs && (await dir.lists.isStandard(theirs.id)) ? theirs : await findDocument(caller, args.document, "open");
+      const standard = await dir.lists.isStandard(doc.id);
+      // A standard template gives everyone on the server the document's content: only an admin who may share the
+      // document adds it. It stays until an admin or its owner takes it off.
+      const adds = admin && (await dir.may(who, "share", doc));
+      const takesOff = admin || (await dir.may(who, "delete", doc));
+      if (args.standard === true && !adds)
+        throw new OperationError({
+          message: "Only an admin who may share this document can add it to the standard templates.",
+          status: 403,
+        });
+      if (args.standard === false && !takesOff)
+        throw new OperationError({ message: "Only an admin or its owner can take a document off the standard templates.", status: 403 });
+      if (typeof args.standard == "boolean") await dir.lists.setStandard(doc.id, args.standard, who.login);
+      if (typeof args.make_template == "boolean") await dir.lists.template(doc.id, who.login, args.make_template);
+      const now = typeof args.standard == "boolean" ? args.standard : standard;
+      return {
+        is_template: await dir.lists.isTemplate(doc.id, who.login),
+        standard: now,
+        may_standard: now ? takesOff : adds,
+        document: described(doc, caller),
+      };
     },
   },
   {

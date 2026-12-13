@@ -106,6 +106,19 @@ export const SETTINGS = {
       return v;
     },
   }),
+  templates_off: setting<string[]>({
+    label: "Built-in templates off the standard list",
+    description: "The built-in templates that New's dialog doesn't offer. Document (page) always stays.",
+    values: 'A list of template ids (create_document names them), e.g. ["typst"]; []: all of them are offered.',
+    default: [],
+    parse: (v) => {
+      if (!Array.isArray(v) || v.some((id) => typeof id != "string" || !/^[a-z0-9-]+$/.test(id)))
+        throw new ConfigError({ message: "must be a list of template ids" });
+      if (v.includes("page"))
+        throw new ConfigError({ message: "can't have page: Document always stays, so New always gives a blank page" });
+      return [...new Set(v as string[])];
+    },
+  }),
   max_file_mb: setting<number>({
     label: "Largest file",
     description: "The largest file anyone can add to a document.",

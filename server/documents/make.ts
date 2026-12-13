@@ -23,7 +23,7 @@ export function templateFiles(
 }
 
 /**
- * What a new document starts from: a copy of another document by id (one `who` may open), or a template's files
+ * What a new document starts from: a copy of another document by id (one `who` may open, or a standard template), or a template's files
  * (server/pages/templates.ts; the first, a blank page, by default). Null if there's nothing there to copy.
  */
 export async function startingFiles(
@@ -34,7 +34,9 @@ export async function startingFiles(
 ): Promise<{ files: Record<string, FileData>; index: string } | null> {
   if (!from) return templateFiles(platform, template ?? TEMPLATES[0]);
   const doc = ID.test(from) && who ? await platform.directory.get(from) : null;
-  if (!doc || !who || !(await platform.directory.may(who, "open", doc))) return null;
+  // A standard template is anyone's to copy (server/directory/lists.ts); any other document, theirs to open.
+  if (!doc || !who || !((await platform.directory.lists.isStandard(doc.id)) || (await platform.directory.may(who, "open", doc))))
+    return null;
   return platform.docs.snapshot(doc);
 }
 
