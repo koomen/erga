@@ -22,7 +22,9 @@ export interface PageUpdate {
 /** A key or input that came while the editor couldn't take it (see hold, render), to apply once it can. */
 export type HeldInput =
   | { key: string; shift: boolean; alt: boolean; ctrl: boolean; meta: boolean }
-  | { input: string; data: string | null };
+  | { input: string; data: string | null }
+  /** A press in the page, where it was in the window: the caret goes there, for the keys after it. */
+  | { click: { x: number; y: number } };
 
 /** An agent whose edit the page plays as typing, behind its caret (page-runtime/room/marks.ts, playTyping): its name and colour. */
 export interface TypingAgent {

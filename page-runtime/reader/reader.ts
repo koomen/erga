@@ -17,8 +17,9 @@
 // a size, a load, a transition's start), never on each frame. A new thing the viewer must hear of needs its event
 // there. A change made only through the CSSOM (`insertRule`) reaches the viewer at the next such event.
 
-import { sourceDigest, type ReaderConfig } from "../../shared/page-html";
+import { GUARD_NOT_TEXT, sourceDigest, type ReaderConfig } from "../../shared/page-html";
 import type { ToolAsk } from "../../contracts/page/reader";
+import type { HeldInput } from "../../contracts/page/editor";
 import { editClick, linkTarget, placeOf } from "../../shared/browser/link-target";
 import { BOTTOM_ROOM, TOP_ROOM, topRoom, type Seat } from "../../shared/browser/top-room";
 import { goToPartOnParse, initView, keptView, showView, viewOf, type View } from "./page-view";
@@ -262,25 +263,33 @@ export default function reader(C: ReaderConfig): void {
   addEventListener("load", () => zooms());
   // The page loaded again in the editor, with the focus in its text (the editor kept that with its state:
   // page-runtime/room/frame.ts, Carry.focus). The viewer gives this page the keys when this script says that it is up, and
-  // the editor's script runs later: a key pressed between the two was lost. They are held here, for the editor.
+  // the editor's script runs later: a key pressed between the two was lost. They are held here, for the editor. A press
+  // meanwhile is held too, in its place among them: the editor puts its carried caret back as it starts, and the
+  // keys after the press went there instead.
   /** The viewer opened this page in the editor. */
   const EDITS = /[?&]erga-edit(=|&|$)/;
-  const keys: { key: string; shift: boolean; alt: boolean; ctrl: boolean; meta: boolean }[] = [];
+  const keys: HeldInput[] = [];
+  // (Not what the page's own boxes take: its fields, and what the editor leaves alone.)
+  const pagesOwn = (e: Event) => e.target instanceof Element && !!e.target.closest(GUARD_NOT_TEXT);
   const holdKey = (e: KeyboardEvent) => {
-    if (e.isComposing || e.metaKey || e.ctrlKey || e.key == "Escape") return;
+    if (e.isComposing || e.metaKey || e.ctrlKey || e.key == "Escape" || pagesOwn(e)) return;
     e.preventDefault();
     keys.push({ key: e.key, shift: e.shiftKey, alt: e.altKey, ctrl: e.ctrlKey, meta: e.metaKey });
   };
+  // (A press on a box of the page's own has no place in the text: replayed, it moves no caret. presses.ts.)
+  const holdPress = (e: PointerEvent) => void keys.push({ click: { x: e.clientX, y: e.clientY } });
   try {
-    if (EDITS.test(location.search) && JSON.parse(sessionStorage.getItem("erga:carry:" + location.pathname) || "null")?.focus)
+    if (EDITS.test(location.search) && JSON.parse(sessionStorage.getItem("erga:carry:" + location.pathname) || "null")?.focus) {
       addEventListener("keydown", holdKey, true);
+      addEventListener("pointerdown", holdPress, true);
+    }
   } catch {
     /* no storage */
   }
   window.__ergaReader = {
     watch,
     config: C,
-    keys: { held: keys, letGo: () => removeEventListener("keydown", holdKey, true) },
+    keys: { held: keys, letGo: () => (removeEventListener("keydown", holdKey, true), removeEventListener("pointerdown", holdPress, true)) },
     applyFiles: (paths: string[], files?: string) => pageFiles.applyFiles(paths, files),
     patchPage,
     // (The editor puts the page back where it was: with its room for the bars.)

@@ -42,7 +42,7 @@ import { colorFor, type Author } from "../../shared/author";
 import type { UploadsMessage } from "../../contracts/room/socket";
 import { makeCommentBridge, makePortSocket } from "./port-socket";
 import { sourceNear } from "../../shared/feedback-context";
-import { sourceDigest } from "../../shared/page-html";
+import { GUARD_NOT_TEXT, sourceDigest } from "../../shared/page-html";
 import { sleep } from "../../shared/time";
 import { isAppShortcut, isMac } from "../../shared/browser/app-keys";
 import { isPageDoc } from "../../shared/browser/live-scope";
@@ -603,7 +603,13 @@ function edit(c: Collab, m: Editing, back: Carry | null, served: string | null) 
           // a tap on the text instead of popping the software keyboard and jumping scroll.)
           const coarse = matchMedia("(pointer: coarse)").matches;
           if (wasFull) editor?.leaveText();
-          else if (editor && !m.comment && (focus || (!coarse && document.hasFocus()))) {
+          // (Not from a box of the page's own that the person went into meanwhile: its keys are its own.)
+          else if (
+            editor &&
+            !m.comment &&
+            (focus || (!coarse && document.hasFocus())) &&
+            !document.activeElement?.closest(GUARD_NOT_TEXT)
+          ) {
             editor.focus();
             // A page that loads again is out of sight until it has its view (page-runtime/reader/reader.ts), and the browser
             // gives no focus to what is out of sight: the text takes it as the page shows. Without it, text that comes

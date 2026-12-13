@@ -3,6 +3,7 @@
 
 import type { ReaderConfig } from "../../shared/page-html";
 import type { StepShown } from "../../shared/view-page";
+import type { HeldInput } from "./editor";
 
 /**
  * Where a page is: its origin, the path its document's files are under there (/<owner>/<slug>/ or /_home/), its own
@@ -33,7 +34,7 @@ declare global {
        * The keys pressed before the editor's script ran, on a page that loaded again with the focus in its text; and
        * the end of that hold: the editor takes the keys, or it stops.
        */
-      keys: { held: { key: string; shift: boolean; alt: boolean; ctrl: boolean; meta: boolean }[]; letGo(): void };
+      keys: { held: HeldInput[]; letGo(): void };
       /** The editor put the page back where it was. */
       placed?(): void;
       /** Non-HTML files of the document changed (their paths in it): "skip" if unused, "restyled" if hot-swapped, else "reload". */

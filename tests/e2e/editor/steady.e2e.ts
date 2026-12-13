@@ -242,13 +242,47 @@ journey("a page with parts of its own: keys go where the caret is", () => {
   });
 
   // A click in the old page took the focus, and the keys after it were lost (the live check's lost word: oldPageShows).
-  test("a click and keys while the old page still shows over the one that loads again: every key is in the text", async () => {
+  // And a click in the new page before its editor's script ran was undone as the editor started: it put back the caret
+  // that it carried, and the keys after the click went there (the gate's "The block with an id.!67"). A key before the
+  // click goes where the caret was, and can move the page: the click is where it was on the page as it was clicked.
+  test("a key, a click and keys while the old page still shows over the one that loads again: every key is in the text, each where it was typed", async ({
+    tab,
+  }) => {
     const r = await ed.rectOf("#last", 0.98);
+    const script = await holdLoads(tab.page, /\/erga\/room\.js/);
     const show = await oldPageShows(ed);
+    await ed.page.keyboard.press("5");
     await ed.page.mouse.click(r.x + 2, r.y);
     for (const key of "67") await ed.page.keyboard.press(key);
+    script.release();
     await show();
-    await expect.poll(() => ed.disk(), { timeout: DISK_MS }).toMatch(/<p id="last">[^<]*ZY67<\/p>/);
+    await expect.poll(() => ed.disk(), { timeout: DISK_MS }).toMatch(/id\.!5<\/p>[^]*<p id="last">[^<]*!ZY67<\/p>/);
+    // The editor has the keys and presses from now on: nothing is held for it any more.
+    await ed.page.frameLocator("#frame").locator("#last").click();
+    expect(await ed.frame<number>(`window.__ergaReader.keys.held.length`)).toBe(0);
+  });
+
+  // The page's own box (data-erga-noedit) takes its own keys, also while the page that loads again waits for its editor.
+  test("keys in the page's own box while the page that loads again waits for its editor's script go in the box", async ({ tab }) => {
+    const before = await ed.source();
+    const script = await holdLoads(tab.page, /\/erga\/room\.js/);
+    const show = await oldPageShows(ed);
+    const page = ed.page.frameLocator("#frame");
+    await page.locator("#scratch p").click();
+    await ed.page.keyboard.press("Q");
+    // A field of the page's own (one that its script made) takes its presses and keys too.
+    await page.locator("body").evaluate((b) => b.append(Object.assign(document.createElement("input"), { id: "field" })));
+    await page.locator("#field").click();
+    await ed.page.keyboard.press("W");
+    script.release();
+    await show();
+    await expect.poll(() => ed.textOf("#scratch")).toContain("Q");
+    expect(await page.locator("#field").inputValue()).toBe("W");
+    // The presses were the page's: the field keeps the focus as the editor comes.
+    expect(await page.locator("body").evaluate(() => document.activeElement?.id)).toBe("field");
+    await page.locator("#field").evaluate((f) => f.remove());
+    await ed.settle();
+    expect(await ed.source()).toBe(before);
   });
 
   test("when the tab cannot keep the editor for a reload, the page stays, the next keys go in once and Undo works", async () => {

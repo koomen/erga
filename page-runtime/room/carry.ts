@@ -63,7 +63,15 @@ export function reloadProblem(alerts: ReturnType<typeof pageAlerts>, readOnly: b
   const text = readOnly
     ? held
         .map((k) =>
-          "input" in k ? (k.data ?? "") : k.ctrl || k.meta ? "" : k.key === "Enter" ? "\n" : [...k.key].length === 1 ? k.key : ""
+          "input" in k
+            ? (k.data ?? "")
+            : "click" in k || k.ctrl || k.meta
+              ? ""
+              : k.key === "Enter"
+                ? "\n"
+                : [...k.key].length === 1
+                  ? k.key
+                  : ""
         )
         .join("")
     : "";

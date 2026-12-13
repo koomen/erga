@@ -15,6 +15,7 @@ import { deleteChar, enter, indentItem, insertText, page, replaceRange, selectAl
 import { clearStyles, styleKey } from "./format";
 import { tableRow } from "./markdown";
 import { copy, cut, paste } from "./clipboard";
+import { findPresses, movePresses, press } from "./presses";
 
 /** The selection moves a held arrow, Home or End key makes, if the editor doesn't take the key itself. */
 const MOVES: Record<string, [string, string]> = {
@@ -613,11 +614,16 @@ export function release(ts: TextState): void {
   const h = ts.host;
   if (!h.doc) return;
   // A held key can render the page afresh itself (an indent): the keys after it wait for that render too.
-  while (ts.held.length && !ts.holding && !h.rendering) replay(ts, ts.held.shift()!);
+  while (ts.held.length && !ts.holding && !h.rendering) {
+    const was = h.state.doc;
+    replay(ts, ts.held.shift()!);
+    if (h.state.doc != was) movePresses(ts, was.toString(), h.state.doc.toString());
+  }
 }
 
 /** The keys held across the page's reload (the config's `held`) go in now: the caller says when the page is ready for them. */
 export function handOver(ts: TextState): void {
+  findPresses(ts);
   ts.holding = false;
   release(ts);
 }
@@ -632,6 +638,7 @@ function replay(ts: TextState, held: HeldInput): void {
     input(held.input, held.data);
     return;
   }
+  if ("click" in held) return press(ts, held);
   if (
     keydown(ts, {
       ...base(),
