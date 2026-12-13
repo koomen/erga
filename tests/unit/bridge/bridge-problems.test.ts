@@ -565,7 +565,7 @@ test("POST /mcp and POST /api/tools drain pendingProblems into the next tool res
     const body = (await res.json()) as {
       result: { content: Array<{ type: string; text: string }>; pendingProblems?: Array<{ path: string; line: number; message: string }> };
     };
-    expect(body.result.content[0].text).toContain("read the save check");
+    expect(body.result.content[0].text).toContain("check the save check");
     expect(body.result.content[0].text).toContain("view_page");
     expect(body.result.pendingProblems?.length).toBe(1);
     expect(body.result.pendingProblems?.[0]).toMatchObject({

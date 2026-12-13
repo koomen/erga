@@ -54,7 +54,7 @@ const templatesOf = () =>
     readdirSync(TEMPLATES_DIR, { withFileTypes: true })
       .filter((t) => t.isDirectory() && t.name != "shared")
       .map(({ name: t }) => {
-        const { "template.json": _, ...files } = textFiles(join(TEMPLATES_DIR, t));
+        const { "template.json": _, "AGENTS.md": __, ...files } = textFiles(join(TEMPLATES_DIR, t));
         return [t, files];
       })
   ));

@@ -30,18 +30,20 @@ import {
   eventLogPath,
   HC_TERMINAL_IDENTITY_VARS,
   isPidAlive,
-  LOCAL_COPY_RULES,
   localCopyNote,
   moveToTrash,
   parseDocumentRef,
   readDaemonLock,
+  removeMountedFolder,
   resolveDocument,
   safeCwd,
   saveAttachmentsToDisk,
   unlinkSocketIfOwned,
   withoutHcTerminalIdentity,
 } from "../../../bridge/core/daemon-io.ts";
+import { removeMountDiskGuides, writeMountDiskGuides, writeParentDiskGuides } from "../../../bridge/core/guides.ts";
 import { saveToken } from "../../../bridge/core/auth.ts";
+import { BRIDGE_GENERATED_MARKER, LOCAL_BRIDGE_RULES } from "../../../shared/instructions.ts";
 import { withEnv, withFetchStub, withTempDir } from "./helpers.ts";
 
 function assert(cond: unknown, msg: string): asserts cond {
@@ -61,29 +63,40 @@ export async function withSpawnStub<T>(stub: typeof Bun.spawn, fn: () => Promise
 
 export async function runDaemonIoChecks(): Promise<void> {
   // 1. localCopyNote, buildSystemPrompt, buildPromptText, withoutHcTerminalIdentity, safeCwd
-  const note = localCopyNote({ title: "Roadmap", url: "https://erga.example.com/ada/roadmap", dir: "/tmp/docs/roadmap" });
+  const mount = { title: "Roadmap", url: "https://erga.example.com/ada/roadmap", dir: "/tmp/docs/roadmap" };
+  const note = localCopyNote(mount);
   assert(
-    note.includes('Erga document "Roadmap" (https://erga.example.com/ada/roadmap) has a live copy on this disk: /tmp/docs/roadmap') &&
-      note.includes(LOCAL_COPY_RULES),
-    "localCopyNote formats title, url, dir, and LOCAL_COPY_RULES"
+    note.includes('Mounted "Roadmap" (https://erga.example.com/ada/roadmap) at /tmp/docs/roadmap.') &&
+      note.split(guide.trim()).length === 2,
+    "localCopyNote formats title, url, dir, and resolved text-editor guide once"
+  );
+  const sheetNote = localCopyNote({ ...mount, template: "spreadsheet", textEditor: false });
+  assert(
+    !sheetNote.includes(guide.trim()) && sheetNote.includes("Spreadsheet"),
+    "localCopyNote omits text-editor guide and includes spreadsheet guide on non-editor template"
   );
 
-  assert(note.split(guide.trim()).length === 2, "open, connect and the mounted agent get the template guide once");
   const sysNoMount = buildSystemPrompt("https://erga.example.com");
-  assert(sysNoMount.includes("https://erga.example.com") && sysNoMount.includes("No document is mounted"), "unmounted system prompt");
-  const sysMount = buildSystemPrompt("https://erga.example.com", {
-    title: "Roadmap",
-    url: "https://erga.example.com/ada/roadmap",
-    dir: "/tmp/docs/roadmap",
-  });
-  assert(sysMount.includes("chat pane of an Erga document") && sysMount.includes(note), "mounted system prompt");
+  assert(
+    sysNoMount.includes("https://erga.example.com") &&
+      sysNoMount.includes("No document is mounted") &&
+      sysNoMount.includes(LOCAL_BRIDGE_RULES),
+    "unmounted system prompt"
+  );
+  const sysMount = buildSystemPrompt("https://erga.example.com", mount);
+  assert(
+    sysMount.includes("chat pane of an Erga document") && sysMount.includes(note) && sysMount.includes(LOCAL_BRIDGE_RULES),
+    "mounted system prompt"
+  );
 
   assert(buildPromptText({ text: "hi", context: null }) === "hi", "plain prompt text unchanged");
   assert(buildPromptText({ text: "hi", context: "ctx" }) === "ctx\n\nhi", "context-only prompt text");
-  const pMountOnly = buildPromptText({ text: "hi", context: null }, { title: "Doc", dir: "/d/x" });
-  assert(pMountOnly.includes('"Doc"') && pMountOnly.includes("/d/x") && pMountOnly.endsWith("\n\nhi"), "mount-only prompt text");
-  const pBoth = buildPromptText({ text: "hi", context: "pane-ctx" }, { title: "Doc", dir: "/d/x" });
-  assert(pBoth.includes("/d/x") && pBoth.includes("\npane-ctx\n\nhi"), "mount + context joined by newline");
+  const docMount = { title: "Doc", url: "https://erga.example.com/ada/doc", dir: "/d/x" };
+  assert(buildPromptText({ text: "hi", context: null }, docMount) === "hi", "later turns omit mount notes");
+  const pMountFirst = buildPromptText({ text: "hi", context: null }, docMount, true);
+  assert(pMountFirst.includes('"Doc"') && pMountFirst.includes("/d/x") && pMountFirst.endsWith("\n\nhi"), "first-turn mount prompt text");
+  const pBoth = buildPromptText({ text: "hi", context: "pane-ctx" }, docMount, true);
+  assert(pBoth.includes("/d/x") && pBoth.includes("\n\npane-ctx\n\nhi"), "first-turn mount + context joined by blank line");
 
   const envCleaned = withoutHcTerminalIdentity(
     {
@@ -282,7 +295,7 @@ export async function runDaemonIoChecks(): Promise<void> {
           const url = String(input);
           fetchedUrls.push(url);
           if (url.endsWith("/d/id1/api/doc")) {
-            return Response.json({ docName: { id: "id1", owner: "ada", slug: "notes", title: "My Notes" } });
+            return Response.json({ docName: { id: "id1", owner: "ada", slug: "notes", title: "My Notes", starterTemplate: "slides" } });
           }
           if (url.endsWith("/d/no-meta-id/api/doc")) {
             return Response.json({ docName: {} });
@@ -308,7 +321,10 @@ export async function runDaemonIoChecks(): Promise<void> {
         },
         async () => {
           const r1 = await resolveDocument(origin, "Erga Bridge", "/d/id1", { interactive: false });
-          assert(r1.id === "id1" && r1.owner === "ada" && r1.slug === "notes" && r1.title === "My Notes", "resolve /d/<id>");
+          assert(
+            r1.id === "id1" && r1.owner === "ada" && r1.slug === "notes" && r1.title === "My Notes" && r1.starterTemplate === "slides",
+            "resolve /d/<id> including starterTemplate"
+          );
           const rNoMeta = await resolveDocument(origin, "Erga Bridge", "/d/no-meta-id", { interactive: false });
           assert(rNoMeta.id === "no-meta-id", "resolve /d/<id> falls back to parts[1] when docName.id absent");
           const r2 = await resolveDocument(origin, "Erga Bridge", "///bob/spec///", { interactive: false });
@@ -459,6 +475,65 @@ export async function runDaemonIoChecks(): Promise<void> {
           readFileSync(join(d3, "keepdir", "moved.md"), "utf8") === "m" &&
           readFileSync(join(d3, "emptydir", "moved2.md"), "utf8") === "m2",
         "partial moveToTrash moves non-stay files, keeps nested stay dirs, and removes emptied subdirs"
+      );
+
+      // 7b. Disk guides (parent + per-mount + user AGENTS.md protection) & clean removeMountedFolder stripping bridge guides before trash
+      writeParentDiskGuides(home);
+      const pAgents = readFileSync(join(home, "docs", "AGENTS.md"), "utf8");
+      const pClaude = readFileSync(join(home, "docs", "CLAUDE.md"), "utf8");
+      assert(
+        pAgents === pClaude &&
+          pAgents.includes(BRIDGE_GENERATED_MARKER) &&
+          pAgents.includes("# Erga documents") &&
+          pAgents.includes("# Erga synced documents (erga-bridge)"),
+        "writeParentDiskGuides writes matching parent AGENTS.md and CLAUDE.md"
+      );
+      const userDocDir = join(home, "docs", "erga.example.com", "ada", "custom");
+      mkdirSync(userDocDir, { recursive: true });
+      writeFileSync(join(userDocDir, "AGENTS.md"), "# User's own rules\n");
+      writeMountDiskGuides(
+        { title: "Deck", url: "https://erga.example.com/ada/custom", dir: userDocDir, template: "slides" },
+        '<script type="module" src="/erga/deck/slides.js"></script>'
+      );
+      assert(
+        readFileSync(join(userDocDir, "AGENTS.md"), "utf8") === "# User's own rules\n" &&
+          readFileSync(join(userDocDir, ".erga", "AGENTS.md"), "utf8").includes("# Template: Slides") &&
+          readFileSync(join(userDocDir, ".claude", "CLAUDE.md"), "utf8").includes("# Erga text editor"),
+        "writeMountDiskGuides protects user AGENTS.md and falls back to .erga/AGENTS.md"
+      );
+      removeMountDiskGuides(userDocDir);
+      assert(
+        readFileSync(join(userDocDir, "AGENTS.md"), "utf8") === "# User's own rules\n" &&
+          !existsSync(join(userDocDir, ".erga")) &&
+          !existsSync(join(userDocDir, ".claude")),
+        "removeMountDiskGuides cleans bridge guides and empty dirs while preserving user AGENTS.md"
+      );
+
+      const cleanDocDir = join(home, "docs", "erga.example.com", "ada", "clean");
+      const cleanBase = join(home, "state", "bases", "clean");
+      mkdirSync(cleanDocDir, { recursive: true });
+      mkdirSync(cleanBase, { recursive: true });
+      writeFileSync(join(cleanDocDir, "index.html"), "<h1>Clean</h1>");
+      writeMountDiskGuides(
+        { title: "Clean", url: "https://erga.example.com/ada/clean", dir: cleanDocDir, template: "page" },
+        "<h1>Clean</h1>"
+      );
+      await withSpawnStub(
+        (() => ({
+          stdout: new ReadableStream({ start: (c) => c.close() }),
+          exited: Promise.resolve(0),
+        })) as unknown as typeof Bun.spawn,
+        async () => {
+          const removed = await removeMountedFolder(home, { dir: cleanDocDir, base: cleanBase }, [], false, "20260101-000000");
+          assert(
+            removed.ok &&
+              !!removed.trash &&
+              readdirSync(removed.trash).sort().join(",") === "index.html" &&
+              !existsSync(cleanDocDir) &&
+              !existsSync(cleanBase),
+            "clean removeMountedFolder strips bridge guides before moving folder to trash"
+          );
+        }
       );
 
       // 8. attachmentFileName & saveAttachmentsToDisk

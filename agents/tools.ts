@@ -104,7 +104,7 @@ type Kind = Tool & {
   readonly ops: readonly string[];
   readonly pick: (args: Record<string, unknown>) => { tool: Tool; args: Record<string, unknown> };
 };
-const isKind = (t: Tool): t is Kind => "pick" in t;
+export const isKind = (t: Tool): t is Kind => "pick" in t;
 /** What a tool does: a kind's ops, or the one tool itself. */
 export const opsOf = (t: Tool): readonly string[] => (isKind(t) ? t.ops : [t.name]);
 
@@ -327,7 +327,12 @@ async function runChecked(tool: Tool, args: Record<string, unknown>, caller: Cal
  * function: the admin agent's admin, as they are now; null: tools that need no one). `guard` checks first (the person
  * still an admin, say).
  */
-export function agentTools(tools: Tool[], caller: Caller | (() => Caller) | null, guard?: () => Promise<void>): AgentTool[] {
+export function agentTools(
+  tools: Tool[],
+  caller: Caller | (() => Caller) | null,
+  guard?: () => Promise<void>,
+  afterTool?: (op: string, args: Record<string, unknown>, result: unknown, caller: Caller) => Promise<string | null>
+): AgentTool[] {
   return tools.map((t) => ({
     name: t.name,
     label: t.label ?? t.name,
@@ -352,14 +357,28 @@ export function agentTools(tools: Tool[], caller: Caller | (() => Caller) | null
     },
     execute: async (_id, params) => {
       await guard?.();
-      const out = await runTool(t, params as Record<string, unknown>, typeof caller == "function" ? caller() : caller).catch(
-        (e: unknown) => {
-          throw new Error(e instanceof Error ? e.message : String(e));
-        }
-      );
+      const as = typeof caller == "function" ? caller() : caller;
+      const raw = params as Record<string, unknown>;
+      const picked = isKind(t) ? t.pick(raw) : { tool: t, args: raw };
+      const out = await runTool(t, raw, as).catch((e: unknown) => {
+        throw new Error(e instanceof Error ? e.message : String(e));
+      });
+      if (afterTool && as) {
+        const extra = await afterTool(picked.tool.name, picked.args, out, as).catch(() => null);
+        if (extra) return toolResult(attachGuide(out, extra));
+      }
       return toolResult(out);
     },
   }));
+}
+
+/** Attaches agent instructions onto a tool result without breaking JSON parsing of plain-object results (`create_document`, `ls`, multi-file `write`). */
+export function attachGuide(out: unknown, guideNote: string): unknown {
+  if (out && typeof out == "object" && !Array.isArray(out)) return { ...out, agentNotes: guideNote };
+  if (Array.isArray(out) && out.every((c) => c && typeof c == "object" && "type" in c)) {
+    return [...out, { type: "text", text: guideNote }];
+  }
+  return typeof out == "string" ? `${out}\n\n${guideNote}` : out;
 }
 
 /** A tool's answer as the agent loop takes it: the text for the model; content items as they are. */

@@ -2,9 +2,11 @@
 // atomic write, a text's bytes, and the hash a file that isn't text has in the document.
 
 import { createHash } from "node:crypto";
+import { closeSync, openSync, readSync } from "node:fs";
 import { mkdir, readdir, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { ignored } from "../../document/model/pages.ts";
+import { BRIDGE_GENERATED_MARKER, isBridgeGeneratedText } from "../../shared/instructions.ts";
 
 /** A file that a mount could not merge, kept beside its file (`keepAside`). */
 export const KEPT = /\.offline-\d{8}-\d{6}$/;
@@ -33,13 +35,30 @@ export const assetDigest = (bytes: Uint8Array) => createHash("sha1").update(byte
 export const isHashOf = (hash: string | undefined, bytes: Uint8Array) =>
   hash != null && hash == (hash.length == 64 ? createHash("sha256").update(bytes).digest("hex") : assetDigest(bytes));
 
+/** True when `rel` is a bridge-generated root `AGENTS.md` (marked on line 1) that must never sync into the document. */
+export function isBridgeGeneratedFile(root: string, rel: string): boolean {
+  if (rel != "AGENTS.md") return false;
+  try {
+    const fd = openSync(join(root, rel), "r");
+    try {
+      const buf = Buffer.alloc(BRIDGE_GENERATED_MARKER.length);
+      const n = readSync(fd, buf, 0, buf.length, 0);
+      return isBridgeGeneratedText(buf.subarray(0, n).toString("utf8"));
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return false;
+  }
+}
+
 /** The files under `root`, as paths from it: with `all`, the ones that never sync too. */
 export async function walk(root: string, all = false, sub = ""): Promise<string[]> {
   const out: string[] = [];
   const entries = await readdir(join(root, sub), { withFileTypes: true }).catch(() => []);
   for (const ent of entries) {
     const rel = sub ? `${sub}/${ent.name}` : ent.name;
-    if (!all && localIgnored(rel)) continue;
+    if (!all && (localIgnored(rel) || isBridgeGeneratedFile(root, rel))) continue;
     if (ent.isDirectory()) out.push(...(await walk(root, all, rel)));
     else if (ent.isFile()) out.push(rel);
   }

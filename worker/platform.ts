@@ -35,10 +35,10 @@ import { kvCache, type EdgeCache } from "./kv-cache";
 import { BLOB_HEADER, serveBlob } from "../document/store/blobs";
 import { isLocal } from "../shared/http";
 
-/** The templates' files, by template then path ("doc" → { "index.html": "..." }). Text files only; not what the picker shows of it (template.json), nor the shared parts. */
+/** The templates' files, by template then path ("doc" → { "index.html": "..." }). Text files only; not template.json, AGENTS.md, or the shared parts. */
 const TEMPLATES: Record<string, Record<string, string>> = {};
 for (const [path, text] of Object.entries(
-  import.meta.glob(["../templates/*/**", "!../templates/shared/**", "!../templates/*/template.json"], {
+  import.meta.glob(["../templates/*/**", "!../templates/shared/**", "!../templates/*/template.json", "!../templates/*/AGENTS.md"], {
     query: "?raw",
     import: "default",
     eager: true,

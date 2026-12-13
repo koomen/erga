@@ -203,9 +203,8 @@ export async function runBridgeMcpDeepChecks(): Promise<void> {
             "initialize default protocolVersion, capabilities, serverInfo"
           );
           assert(
-            init.instructions.includes("Mounted now:\n- https://a.example.com/ada/one: /tmp/one") &&
-              !init.instructions.includes("\n\nSERVER"),
-            "initialize lists mounted docs and omits empty remote instructions"
+            init.instructions.includes("- https://a.example.com/ada/one → /tmp/one") && !init.instructions.includes("Acting as "),
+            "initialize lists mounted docs and omits empty remote identity"
           );
 
           const list = frames.find((f) => f.id === 2)!.result as { tools: { name: string }[] };
@@ -315,7 +314,11 @@ export async function runBridgeMcpDeepChecks(): Promise<void> {
           });
           if (body.method === "initialize") {
             if (failCatalogForA && url.startsWith(originA)) return new Response("down", { status: 503 });
-            return Response.json({ jsonrpc: "2.0", id: 1, result: { instructions: url.startsWith(originA) ? "INSTR-A" : 123 } });
+            return Response.json({
+              jsonrpc: "2.0",
+              id: 1,
+              result: { instructions: url.startsWith(originA) ? "Acting as ada on https://a.example.com.\n\nREMOTE-ONLY" : 123 },
+            });
           }
           if (body.method === "tools/list") {
             if (url.startsWith(originC)) return Response.json({ jsonrpc: "2.0", id: 1, result: {} });
@@ -390,17 +393,18 @@ export async function runBridgeMcpDeepChecks(): Promise<void> {
             "remoteMcp sends POST /mcp with JSON-RPC 2.0, clientInfo, Content-Type & Accept"
           );
 
-          // initialize echoed protocolVersion & combined local (mounted!) + remote instructions
+          // initialize echoed protocolVersion & combined local (mounted!) + remote identity without remote-only duplication
           const init10 = frames1.find((f) => f.id === 10)!.result as { protocolVersion: string; instructions: string };
           assert(
             init10.protocolVersion === "2025-11-05" &&
-              init10.instructions.includes("Mounted now:\n- https://a.example.com/ada/m: /tmp/m") &&
-              init10.instructions.endsWith("\n\nINSTR-A"),
-            "initialize echoes protocolVersion & joins mounted local + remote instructions"
+              init10.instructions.includes("- https://a.example.com/ada/m → /tmp/m") &&
+              init10.instructions.includes("Acting as ada on https://a.example.com.") &&
+              !init10.instructions.includes("REMOTE-ONLY"),
+            "initialize echoes protocolVersion & joins mounted local guide + remote identity"
           );
           const init120 = frames1.find((f) => f.id === 120)!.result as { instructions: string };
           assert(
-            !init120.instructions.includes("INSTR-A") && !init120.instructions.endsWith("\n\n"),
+            !init120.instructions.includes("Acting as ada on https://a.example.com.") && !init120.instructions.endsWith("\n\n"),
             "switching origin clears prior remoteInstructions & ignores non-string instructions"
           );
 
@@ -470,8 +474,8 @@ export async function runBridgeMcpDeepChecks(): Promise<void> {
           );
           const r23 = fSkill.find((f) => f.id === 23)!.result as { content: { text: string }[] };
           assert(
-            r23.content.length === 1 && r23.content[0]!.text.includes("Mounted now:\n- https://a.example.com/ada/m: /tmp/m"),
-            "skill handles missing result.content & includes mounted docs"
+            r23.content.length === 1 && r23.content[0]!.text.includes("- https://a.example.com/ada/m → /tmp/m"),
+            "skill returns bridge guide with mounted docs"
           );
 
           nextCallMode = "throw-str";

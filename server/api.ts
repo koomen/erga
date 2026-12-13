@@ -20,8 +20,16 @@ import { HttpServerResponse } from "effect/http";
 import { type Platform, type Session, whoOf } from "./platform";
 import { call, json, platform as currentPlatform, text, webRequest, type Route } from "./http.ts";
 import { routeFor, type RouteRow } from "../contracts/http/routes.ts";
-import { allTools, jsonSchemaOf, runTool, toolsFor, type Tool } from "../agents/tools";
-import { addFile, type Caller, cleanFilePath, guideFor, OperationError } from "./operations/index.ts";
+import { allTools, attachGuide, isKind, jsonSchemaOf, runTool, toolsFor, type Tool } from "../agents/tools";
+import {
+  addFile,
+  type Caller,
+  cleanFilePath,
+  guideFor,
+  guideForToolCall,
+  OperationError,
+  resolveDocumentGuide,
+} from "./operations/index.ts";
 import { isPagesSite } from "./documents/index.ts";
 import { KINDS, type ToolContent } from "../contracts/tools/index.ts";
 import { agentModeOf, authOps, type Grant, pastedTokensOn } from "./identity/index.ts";
@@ -70,7 +78,7 @@ const drainPendingProblems = (platform: Platform, login: string, grantId?: strin
  * Runs a tool by name, as the caller: one of the agents' tools, or an operation or document tool by its own name (the
  * pages call the operations so); its answer as it is. A failure the caller can act on is an OperationError; any other a 500's.
  */
-const runNamed = Effect.fnUntraced(function* (name: string, args: unknown, ctx: Caller) {
+const runNamedWithOp = Effect.fnUntraced(function* (name: string, args: unknown, ctx: Caller) {
   const all = allTools().find((t) => t.name == name);
   if (!all)
     return yield* refuse(`There's no tool named "${name}". The tools are: ${(yield* listed(ctx)).map((t) => t.name).join(", ")}.`, 404);
@@ -85,7 +93,11 @@ const runNamed = Effect.fnUntraced(function* (name: string, args: unknown, ctx: 
     else if (typeof callArgs.op != "string" || !kind.ops.includes(callArgs.op)) tool = offeredKind;
   }
   return yield* Effect.tryPromise({
-    try: () => runTool(tool, callArgs, ctx, true),
+    try: async () => {
+      const picked = isKind(tool) ? tool.pick(callArgs) : { tool, args: callArgs };
+      const result = await runTool(tool, callArgs, ctx, true);
+      return { op: picked.tool.name, args: picked.args, result };
+    },
     catch: (e) => {
       if (e instanceof OperationError) return e;
       // (In the server's log: the answer alone, a 500, does not say what failed.)
@@ -94,6 +106,8 @@ const runNamed = Effect.fnUntraced(function* (name: string, args: unknown, ctx: 
     },
   });
 });
+
+const runNamed = (name: string, args: unknown, ctx: Caller) => Effect.map(runNamedWithOp(name, args, ctx), (r) => r.result);
 
 // ---------------------------------------------------------------- HTTP
 
@@ -271,6 +285,61 @@ const upload = Effect.fnUntraced(function* (ctx: ToolContext) {
 // ---------------------------------------------------------------- MCP
 
 const MCP_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
+export const MCP_GUIDE_TTL_MS = 30 * 60_000;
+const MCP_GUIDE_MAX_GRANTS = 500;
+/** Per-grant seen document guides for stateless Remote MCP: reset on each `initialize` or after idle TTL. */
+const seenMcpGuides = new Map<string, { at: number; docs: Map<string, Set<string>> }>();
+
+function mcpGrantKey(ctx: ToolContext): string {
+  return ctx.token?.id ?? `login:${ctx.who.login.toLowerCase()}`;
+}
+
+function mcpSeenBucket(grantKey: string, now = Date.now()): Map<string, Set<string>> {
+  const cur = seenMcpGuides.get(grantKey);
+  if (cur && now - cur.at < MCP_GUIDE_TTL_MS) {
+    cur.at = now;
+    return cur.docs;
+  }
+  if (seenMcpGuides.size >= MCP_GUIDE_MAX_GRANTS) {
+    for (const [k, v] of seenMcpGuides) if (now - v.at >= MCP_GUIDE_TTL_MS) seenMcpGuides.delete(k);
+    while (seenMcpGuides.size >= MCP_GUIDE_MAX_GRANTS) {
+      const oldest = seenMcpGuides.keys().next().value;
+      if (oldest == null) break;
+      seenMcpGuides.delete(oldest);
+    }
+  }
+  const docs = new Map<string, Set<string>>();
+  seenMcpGuides.set(grantKey, { at: now, docs });
+  return docs;
+}
+
+async function seedOnlyDocGuides(ctx: ToolContext): Promise<void> {
+  const grantKey = mcpGrantKey(ctx);
+  seenMcpGuides.delete(grantKey);
+  if (ctx.who.onlyDoc == null) return;
+  const doc = await ctx.dir.get(ctx.who.onlyDoc).catch(() => null);
+  if (!doc) return;
+  const kind = await resolveDocumentGuide(ctx.platform, doc);
+  const keys = new Set<string>([...(kind.textEditor ? ["text-editor"] : []), ...(kind.template ? [`template:${kind.template}`] : [])]);
+  mcpSeenBucket(grantKey).set(doc.id, keys);
+}
+
+async function mcpGuideNote(op: string, args: Record<string, unknown>, result: unknown, ctx: ToolContext): Promise<string | null> {
+  const bucket = mcpSeenBucket(mcpGrantKey(ctx));
+  const injected = await guideForToolCall({
+    op,
+    args,
+    result,
+    caller: ctx,
+    seenFor: (docId) => {
+      let seen = bucket.get(docId);
+      if (!seen) bucket.set(docId, (seen = new Set()));
+      return seen;
+    },
+    includeCore: false,
+  });
+  return injected?.text ?? null;
+}
 
 /**
  * A JSON-RPC message, as far as the server reads it. (Effect's McpServer builds its tool list and its instructions
@@ -330,6 +399,7 @@ const rpc = Effect.fnUntraced(function* (raw: unknown, ctx: ToolContext) {
   switch (m.method) {
     case "initialize": {
       const asked = String(m.params?.protocolVersion ?? "");
+      yield* call(() => seedOnlyDocGuides(ctx));
       const instructions = yield* call(() => guideFor(ctx));
       return ok({
         protocolVersion: MCP_VERSIONS.includes(asked) ? asked : MCP_VERSIONS[0],
@@ -360,11 +430,14 @@ const rpc = Effect.fnUntraced(function* (raw: unknown, ctx: ToolContext) {
         Effect.map(Clock.monotonicTimeNanos, (end) =>
           console.log(`mcp ${name.replace(/[^\w-]/g, "?").slice(0, 64)} ${(end - started) / 1_000_000n} ms ${outcome}`)
         );
-      return yield* runNamed(name, m.params?.arguments ?? {}, ctx).pipe(
-        Effect.flatMap((result) =>
-          drainPendingProblems(ctx.platform, ctx.who.login, ctx.token?.id).pipe(
-            Effect.map((pending) => {
-              const content = contentOf(result);
+      return yield* runNamedWithOp(name, m.params?.arguments ?? {}, ctx).pipe(
+        Effect.flatMap(({ op, args: pickedArgs, result }) =>
+          Effect.all([
+            drainPendingProblems(ctx.platform, ctx.who.login, ctx.token?.id),
+            call(() => mcpGuideNote(op, pickedArgs, result, ctx).catch(() => null)),
+          ]).pipe(
+            Effect.map(([pending, guideNote]) => {
+              const content = contentOf(guideNote ? attachGuide(result, guideNote) : result);
               if (!pending.length) return ok({ content });
               const note = pending.map((p) => formatProblemNotice(p)).join("\n");
               return ok({ content: [...content, { type: "text", text: note }], pendingProblems: pending });

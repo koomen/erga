@@ -160,14 +160,17 @@ journey("the agents' tools on a page that a person has open", () => {
     expect(listed.find((x) => x.name == "edit")?.parameters.properties.op.description, "the tools are listed, and edit has write").toMatch(
       /^write\(/m
     );
-    // The page rules are in MCP's instructions, one time; the skill tool gives the same manual.
+    // The Document core is in MCP's instructions, one time; the skill tool gives the same manual, and first touch on an editor page attaches text-editor rules.
     const mcp = async (method: string, params: object) =>
       (await (await ext("/mcp", { method: "POST", body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) })).json()) as {
         result: { instructions: string; content: { text: string }[] };
       };
     const manual = (await mcp("initialize", { protocolVersion: "2025-06-18" })).result.instructions;
-    expect(manual).toMatch(/data-erga-noedit/);
+    expect(manual).toMatch(/# Erga documents/);
     expect((await mcp("tools/call", { name: "skill", arguments: {} })).result.content[0].text, "the skill tool's manual").toBe(manual);
+    const firstRead = (await mcp("tools/call", { name: "read", arguments: { op: "read", document: ed.address, path: "index.html" } }))
+      .result.content;
+    expect(firstRead.map((c) => c.text).join("\n")).toMatch(/data-erga-noedit/);
     // As the Share card's prompt says: the tools, with the document's address as "document".
     const out = toolsOf(s.root, token).on(ed.address);
     expect((await out.ok("read", { path: "index.html" })).text, "read returns the file").toContain("<h1>Dee's notes");

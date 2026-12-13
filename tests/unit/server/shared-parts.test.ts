@@ -6,13 +6,12 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "bun:test";
-import { systemPrompt } from "../../../agents/person/prompt";
 import { templates } from "../../../client/build";
 import { aboutOf, indexJson, sharedParts } from "../../../client/build-shared";
-import { TEXT_MAX } from "../../../document/model/content";
 import { sharedBuildOf, type AssetManifest } from "../../../shared/assets";
 import { sha256Hex } from "../../../shared/bytes";
 import { analyzeHtml } from "../../../shared/manuscript";
+import { TEMPLATE_IDS } from "../../../shared/page-editor";
 import guide from "../../../templates/AGENTS.md" with { type: "text" };
 import { buildsAt } from "../../../server/pages/shared.ts";
 import { TEMPLATES } from "../../../server/pages/templates.ts";
@@ -87,10 +86,16 @@ test("the build lists each shared file: text as written with what its first comm
   }
 });
 
-test("the agent gets the template guide once and its examples expose the promised text", () => {
-  expect(systemPrompt("ada", false, false).split(guide.trim())).toHaveLength(2);
-  expect(guide).toContain(TEXT_MAX.toLocaleString("en-US"));
-  const examples = [...guide.matchAll(/```html\n([\s\S]*?)```/g)].map(([, html]) =>
+test("the text-editor guide examples expose the promised editable text", () => {
+  const htmlExamples = [
+    ...[...guide.matchAll(/(?:Good|Bad):\s*`(<section>[\s\S]*?<\/section>)`/g)].map(([, html]) => html),
+    ...[
+      ...guide.matchAll(
+        /`(<script type="application\/json" data-copy>[\s\S]*?<\/script>)`\n\s*`(<button data-copy-key=[\s\S]*?<\/button>)`/g
+      ),
+    ].map(([, script, button]) => `${script}\n${button}`),
+  ];
+  const examples = htmlExamples.map((html) =>
     analyzeHtml(html).units.map((u) =>
       u.runs
         .filter((r) => r.editable)
@@ -114,6 +119,7 @@ test("the New menu's templates are the folders of templates/ that say what they 
     ["typst", "typst"],
   ]);
   expect(TEMPLATES).toEqual(templates());
+  expect(TEMPLATES.map((t) => t.id).sort()).toEqual([...TEMPLATE_IDS].sort());
 });
 
 test("/erga/<path>: text as written and checked on each visit; any other file sent to its exact build; a path that names none is never kept", async () => {

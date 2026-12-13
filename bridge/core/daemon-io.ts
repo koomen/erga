@@ -19,27 +19,32 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { copyFile, mkdir, readdir, readlink, realpath, rename, rmdir } from "node:fs/promises";
-import { dirname, join, resolve, sep } from "node:path";
+import { copyFile, mkdir, readdir, readlink, realpath, rename, rm, rmdir } from "node:fs/promises";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { ignored } from "../../document/model/pages.ts";
 import { IMAGE_TYPES, type Attachment } from "../../shared/attach.ts";
-import guide from "../../templates/AGENTS.md" with { type: "text" };
+import { DOCUMENT_CORE, formatDocumentGuides, LOCAL_BRIDGE_RULES } from "../../shared/instructions.ts";
+import type { TemplateId } from "../../shared/page-editor.ts";
 import type { LocalAttachment } from "../drivers/stdio.ts";
 import { defaultOrigin, ergaFetch, ergaHome, normalizeOrigin, stateDir } from "./auth.ts";
+import { BRIDGE_GUIDES, removeMountDiskGuides } from "./guides.ts";
 import { Refused } from "./mount-retry.ts";
+import { PROBLEMS_FILE } from "./problems.ts";
 
-/**
- * What an agent learns of a mounted document's copy on disk. One text: the MCP instructions and the skill tool's
- * answer (mcp-server.ts), a connected agent's prompt and what `open` and `connect` print (daemon.ts) all give it.
- */
-export const LOCAL_COPY_RULES = `Read and edit the files there with your own file tools: that is how you change the document. Each save syncs at once and merges with what others type.
-After editing a page's code (.js, .mjs, .html, .css), read the save check in .erga-problems.json (not synced), and run view_page when the change is visible.
-Use the erga MCP tools for what files can't do: the page as it renders (page: view_page, page_log), a page's own edits (edit op call_edit), comments, versions, sharing, publishing, and documents with no copy here.
-A file you delete there is deleted for everyone: delete only what your user asks. \`erga-bridge unmount\` moves the folder to ~/.erga/trash/ after a last sync. What you change while the bridge is down merges at the next mount; a file that can't merge stays beside its own as <name>.offline-<date>, and never syncs. A file that isn't text (an image, a PDF) uploads whole at each save. Dotfiles and node_modules never sync.`;
+export interface MountNoteInput {
+  readonly title: string;
+  readonly url: string;
+  readonly dir: string;
+  readonly template?: TemplateId | null;
+  readonly textEditor?: boolean;
+}
 
-/** One mounted document's copy: where it is, then the rules. */
-export const localCopyNote = (m: { title: string; url: string; dir: string }) =>
-  `Erga document "${m.title}" (${m.url}) has a live copy on this disk: ${m.dir}\n${LOCAL_COPY_RULES}\n\n${guide.trim()}`;
+/** One mounted document's short mount line paired with its resolved template and text-editor notes. */
+export const localCopyNote = (m: MountNoteInput): string => {
+  const line = `Mounted "${m.title}" (${m.url}) at ${m.dir}.`;
+  const { text } = formatDocumentGuides({ template: m.template ?? null, textEditor: m.textEditor ?? true }, BRIDGE_GUIDES);
+  return text ? `${line}\n\n${text}` : line;
+};
 
 /**
  * Environment variables that identify a specific `hc` (herdr-core) terminal.
@@ -309,7 +314,7 @@ export async function resolveDocument(
   clientName: string,
   ref: string,
   opts: { interactive?: boolean } = {}
-): Promise<{ id: string; owner: string; slug: string; title: string }> {
+): Promise<{ id: string; owner: string; slug: string; title: string; starterTemplate?: string | null }> {
   const interactive = opts.interactive ?? true;
   const clean = ref.replace(/^\/+|\/+$/g, "");
   const parts = clean.split("/");
@@ -322,7 +327,7 @@ export async function resolveDocument(
   const res = await ergaFetch(origin, clientName, docPath, {}, { interactive });
   if (res.ok) {
     const info = (await res.json()) as {
-      docName?: { id?: string; owner?: string; slug?: string; title?: string; address?: string };
+      docName?: { id?: string; owner?: string; slug?: string; title?: string; address?: string; starterTemplate?: string | null };
       name?: string;
       dir?: string;
     };
@@ -331,7 +336,13 @@ export async function resolveDocument(
       const owner = info.docName?.owner || info.dir || parts[0] || "doc";
       const slug = info.docName?.slug || parts[1] || id;
       const title = info.docName?.title || slug;
-      return { id, owner, slug, title };
+      return {
+        id,
+        owner,
+        slug,
+        title,
+        ...(info.docName?.starterTemplate !== undefined ? { starterTemplate: info.docName.starterTemplate } : {}),
+      };
     }
   }
   const listRes = await ergaFetch(
@@ -438,6 +449,45 @@ export async function moveToTrash(dir: string, trash: string, stay: readonly str
   return dest;
 }
 
+/**
+ * Moves an unmounted folder to ~/.erga/trash/<stamp>/<host>/<owner>/<slug>, never deletes it.
+ * Leaves any unsynced files (`left`) in place, or the whole folder if a process still uses it as cwd.
+ */
+export async function removeMountedFolder(
+  home: string,
+  mount: { readonly dir: string; readonly base: string },
+  left: string[] | null,
+  ended: boolean,
+  trashStamp: string
+): Promise<{ ok: true; dir: string; trash?: string; kept: string[]; why?: string }> {
+  const stays = (why: string) => ({ ok: true as const, dir: mount.dir, kept: left ?? [], why });
+  if (!left) return stays("Erga did not confirm that it holds the folder's files: the folder stays.");
+  const cwd = safeCwd();
+  if (cwd && !relative(await realpath(mount.dir), cwd).startsWith("..")) process.chdir(home);
+  let users = await cwdUsers(mount.dir);
+  for (const wait of ended ? [200, 800] : []) {
+    if (!users?.length) break;
+    await new Promise((r) => setTimeout(r, wait));
+    users = await cwdUsers(mount.dir);
+  }
+  if (!users) return stays("This machine can't say whether a process works in the folder: the folder stays.");
+  if (users.length) return stays(`A process works in the folder (pid ${users.join(", ")}): the folder stays.`);
+  removeMountDiskGuides(mount.dir);
+  await rm(join(mount.dir, PROBLEMS_FILE), { force: true }).catch(() => {});
+  const trash = await moveToTrash(mount.dir, join(home, "trash", trashStamp, relative(join(home, "docs"), mount.dir)), left);
+  if (left.length) {
+    return {
+      ok: true,
+      dir: mount.dir,
+      trash,
+      kept: left,
+      why: "Erga does not hold these files as they are here: they stay in the folder.",
+    };
+  }
+  await rm(mount.base, { recursive: true, force: true });
+  return { ok: true, dir: mount.dir, trash, kept: [] };
+}
+
 /** This process's working directory ("" when it is gone). */
 export function safeCwd(): string {
   try {
@@ -447,24 +497,24 @@ export function safeCwd(): string {
   }
 }
 
-/** System prompt for a standalone ACP agent connected through the bridge. */
-export function buildSystemPrompt(origin: string, mount?: { title: string; url: string; dir: string }): string {
+/** System prompt for a standalone ACP agent connected through the bridge (used by drivers that support sessionMeta.systemPrompt). */
+export function buildSystemPrompt(origin: string, mount?: MountNoteInput): string {
   if (!mount) {
-    return `You are connected to Erga (${origin}). No document is mounted for you: the erga MCP tools read and edit documents, and their instructions say how to get a live copy of one on this disk.`;
+    return `You are connected to Erga (${origin}). No document is mounted now.\n\n${LOCAL_BRIDGE_RULES}\n\n${DOCUMENT_CORE}`;
   }
-  return `You are in the chat pane of an Erga document.\n${localCopyNote(mount)}`;
+  return `You are in the chat pane of an Erga document.\n${localCopyNote(mount)}\n\n${LOCAL_BRIDGE_RULES}\n\n${DOCUMENT_CORE}`;
 }
 
-/** Prompt body sent to a standalone ACP agent with its local mount note and pane context. */
-export function buildPromptText(msg: { text: string; context: string | null }, mount?: { title: string; dir: string }): string {
+/**
+ * Prompt body sent to a standalone ACP agent.
+ * On the first turn for drivers without `systemPrompt` support (`includeNotes: true`), prepends the mount line and
+ * resolved template/editor notes once; subsequent turns send only pane context (if any) and the user's message.
+ */
+export function buildPromptText(msg: { text: string; context: string | null }, mount?: MountNoteInput, includeNotes = false): string {
   const notes: string[] = [];
-  if (mount) {
-    notes.push(
-      `Erga document "${mount.title}" has a live copy on this disk: ${mount.dir}. Edit its files there. The erga MCP tool skill includes the page editing guide.`
-    );
-  }
+  if (mount && includeNotes) notes.push(localCopyNote(mount));
   if (msg.context) notes.push(msg.context);
-  return notes.length ? `${notes.join("\n")}\n\n${msg.text}` : msg.text;
+  return notes.length ? `${notes.join("\n\n")}\n\n${msg.text}` : msg.text;
 }
 
 const IMAGE_EXT: Readonly<Record<string, string>> = {

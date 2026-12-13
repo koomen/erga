@@ -1,34 +1,9 @@
-// The directory: every document's address, title, owner and who may do what with it, in SQL, on D1 (worker/d1.ts;
-// locally, the dev server's D1). It sits behind the three-method `Sql` below, so the tests run it on bun:sqlite. A
-// document's content and live room stay with its own host (a DocumentObject Durable Object, named by the document's
-// id). The server's users and admins and its settings are on the same database, and reached through the directory:
-// `dir.users`, `dir.config`, and the API keys admins enter, `dir.credentials`, and each person's own, `dir.personKeys`.
-//
-// Addresses: /d/<id> always works. /<owner>/<slug> is the pretty, canonical one; /<owner>/<id> and /<owner>/<an old
-// slug> lead to it. A slug is unique among one owner's documents, lowercase letters, digits and dashes. It follows the
-// title (slugified) until someone sets it, and the title follows the page's first heading until someone sets it. Every
-// slug a document leaves is kept in slug_history, so old links keep working, until another of the owner's documents
-// takes that slug (as GitHub does with renamed repositories).
-//
-// Permissions: a document has one owner (who made it, whose address it's under), and may have editors, commenters and
-// viewers; a permission for "*" is everyone's who can sign in (`org`), one for "/s" the share link's (`sharing`).
-// Whether someone may do something with a document is decided in one place, `may`:
-//
-//   open           owner, editor, commenter, viewer
-//   edit, rename   owner, editor
-//   delete         owner
-//   share          owner; its editors by name, while the owner lets them (mayShare)
-//
-// Server admins get nothing on documents by being admins. No list shows a test document (`test`: one the test people
-// made, whom Erga no longer has).
-//
-// The default homepage (owner HOME_OWNER, at /_home: nobody's) is the exception: every admin edits it (homeRole), and
-// it is on their list (`list`).
-//
-// A document's host (its Durable Object) keeps a copy of the document's permissions, so a request to the document needs
-// no query here: it decides with `decide`, the same rule `access` uses. D1 stays the truth: every change here (`share`)
-// is pushed to the host at once (`permissionsChanged`), and the host reads them afresh when it has none, or an old
-// copy.
+// The directory: every document's address, title, owner and permissions in SQL (D1 / bun:sqlite).
+// Content and live rooms stay with each document's host (DocumentObject). Users, settings, and keys live on the same DB.
+// Addresses: /d/<id> always works; /<owner>/<slug> is canonical; old slugs stay in slug_history until reused.
+// Permissions (`may`): open (viewer+), edit/rename (editor+), delete (owner), share (owner, or named editor when mayShare).
+// Server admins get nothing on documents by being admins; /_home (HOME_OWNER) is editable by any admin.
+// Hosts cache permissions (`decide`); D1 stays the truth and pushes every change (`permissionsChanged`).
 
 import * as Effect from "effect/Effect";
 import { ServerConfig, type SignInRule } from "./settings.ts";
@@ -344,8 +319,8 @@ export class Directory {
       await this.sql.batch([
         ["DELETE FROM slug_history WHERE owner = ?1 AND slug = ?2", owner, slug],
         [
-          `INSERT INTO documents (id, owner, slug, title, title_set, slug_set, created, modified, expires, pages, scratch)
-          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)`,
+          `INSERT INTO documents (id, owner, slug, title, title_set, slug_set, created, modified, expires, pages, scratch, starter_template)
+          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)`,
           doc.id,
           owner,
           slug,
@@ -357,6 +332,7 @@ export class Directory {
           doc.expires ?? null,
           doc.pages ?? null,
           doc.scratch ? 1 : 0,
+          doc.starterTemplate ?? null,
         ],
         [
           "INSERT OR REPLACE INTO permissions (doc_id, login, role, granted, granted_by) VALUES (?1, ?2, 'owner', ?3, NULL)",
