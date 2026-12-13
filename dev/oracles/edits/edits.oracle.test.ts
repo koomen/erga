@@ -8,6 +8,7 @@ import "../page/merge-tree-laws.ts";
 import "../page/contracts-laws.ts";
 import "../page/ops-laws.ts";
 import "../page/returning-laws.ts";
+import "../page/talk-edits-laws.ts";
 import "../text/shared-diff-glob-html-laws.ts";
 import "../text/shared-manuscript-page-laws.ts";
 import "../text/shared-state-format-laws.ts";

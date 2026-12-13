@@ -16,14 +16,14 @@
 //
 // The page's words:
 //   box(element)       the box as it is: { x, y, w, h, r } (left, top, size, turn in degrees)
-//   carry(element)     other elements that go with it (the smaller boxes inside it), if any
+//   carry(element)     other elements that go with it (a stop's zoom-ins), if any
 //   commit(element, { x, y, w }, kind)    the hand let go after a "move" or a "size"
 //   tap(element, event)                   a press on the box that did not move
 //   moving()                              a box in a hand shows at another place (h.where(element) says where)
 //   hold(element)                         a corner of the box is held
 //   snap(element, box, dx, dy, event)     a move of the box by (dx, dy) on the canvas, pulled into line with the
 //                                         other boxes: { dx, dy, guides } (Erga's place.js, snapMove)
-//   least, most        the smallest and the largest width (default 120 and 4000)
+//   least, most        the smallest and the largest width (default 40 and 20000: as the talk's edits, api.js)
 //   held               true: a press on a corner that did not move holds the corner (the class "held") and leaves the
 //                      focus where it is. The arrows then act on the held corner, from wherever the keys are. For a
 //                      page whose editor has the keys in its text (Erga's): its undo keys go on there.
@@ -31,15 +31,10 @@
 import { turn } from "../stage.js";
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-/** Whether box b lies inside box a: b is smaller, and its middle is in a (in a's own axes). */
-export function inside(a, b) {
-  const d = turn(b.x + b.w / 2 - (a.x + a.w / 2), b.y + b.h / 2 - (a.y + a.h / 2), -a.r);
-  return b.w < a.w && Math.abs(d.x) < a.w / 2 && Math.abs(d.y) < a.h / 2;
-}
 
 export function hands(cam, layer, on) {
-  const least = on.least ?? 120,
-    most = on.most ?? 4000;
+  const least = on.least ?? 40,
+    most = on.most ?? 20000;
   let sel = null,
     drag = null;
   const corners = ["nw", "ne", "se", "sw"].map((c) => {
