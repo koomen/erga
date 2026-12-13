@@ -363,7 +363,7 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
           if (!roleMay("editor", "edit") || roleMay("viewer", "comment") || !roleMay("commenter", "comment")) {
             throw new Error("roleMay matrix failed");
           }
-          const bootAdd = await colDir.addUser(admin, { provider: "github", handle: "admin" }, "admin");
+          const bootAdd = await colDir.people.addUser(admin, { provider: "github", handle: "admin" }, "admin");
           if (!bootAdd.note?.includes("already an admin")) throw new Error("addUser bootstrap note missing");
           // Existing linked user promoted via addUser -> roleOfUser -> users.setRole
           await colDir.identities.createAccount("existinguser", {
@@ -373,7 +373,7 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
             name: "Existing",
             emails: [],
           });
-          const promotedUser = await colDir.addUser(admin, { provider: "github", handle: "existinguser" }, "admin");
+          const promotedUser = await colDir.people.addUser(admin, { provider: "github", handle: "existinguser" }, "admin");
           if (promotedUser.user?.role !== "admin") throw new Error("addUser did not promote existing linked user");
           // whyNoShare: the listed people by default, allows users who maySignIn, refuses a user who is not listed, open when anyone signs in
           await colDir.identities.createAccount("implicituser", {
@@ -401,7 +401,7 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
           if ((await defDir.defaultRules()) !== true) throw new Error("defaultRules must be true again with the listed people");
           await defDir.rules.set(admin, { kind: "github_org", value: "acme" });
           if ((await defDir.defaultRules()) !== false) throw new Error("defaultRules must be false when a group is set");
-          const waitGh = await colDir.addUser(admin, { provider: "github", handle: "newdev" }, "user");
+          const waitGh = await colDir.people.addUser(admin, { provider: "github", handle: "newdev" }, "user");
           if (!waitGh.person || waitGh.person.subject !== "gh-newdev") throw new Error("addUser github waiting person failed");
           const joined = await colDir.joining({ provider: "github", subject: "gh-newdev", handle: "newdev", name: "New", emails: [] });
           if (!joined.may || joined.person?.id !== waitGh.person.id) throw new Error("joining() did not match waiting person");

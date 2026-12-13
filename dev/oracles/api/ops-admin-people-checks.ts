@@ -371,26 +371,28 @@ export async function runAdminSignInPeopleAccessChecks(): Promise<void> {
     // Exercise set_user add with and without r.note
     const noteDir = (note?: string) =>
       Object.assign(Object.create(Object.getPrototypeOf(s.dir)), s.dir, {
-        addUser: async () => ({
-          user: {
-            login: "bob",
-            name: "Bob",
-            role: "user",
-            access: "user",
-            bootstrap: false,
-            created: 1000,
-            addedBy: "ada",
-            addedVia: "mcp",
-            lastSeen: 2000,
-          },
-          ...(note ? { note } : {}),
+        people: Object.assign(Object.create(Object.getPrototypeOf(s.dir.people)), s.dir.people, {
+          addUser: async () => ({
+            user: {
+              login: "bob",
+              name: "Bob",
+              role: "user",
+              access: "user",
+              bootstrap: false,
+              created: 1000,
+              addedBy: "ada",
+              addedVia: "mcp",
+              lastSeen: 2000,
+            },
+            ...(note ? { note } : {}),
+          }),
         }),
       }) as Directory;
     // A directory failure is not an individual refusal. Never attempt the next account.
     const broken = noteDir();
     const failure = new Error("directory unavailable");
     const attempted: unknown[] = [];
-    broken.addUser = async (_by, { handle }) => {
+    broken.people.addUser = async (_by, { handle }) => {
       attempted.push(handle);
       if (attempted.length === 2) throw failure;
       return { note: "already listed" };
