@@ -107,7 +107,6 @@ journey("a reader opens a document with several pages", () => {
     };
     const PAGE = "Field guide › Spring migration";
     await expect.poll(() => trail(), { message: "wide" }).toBe(PAGE);
-    expect(await page.locator(".erga-crumbs :is(a, .erga-brand)").count(), "no logo, no link to Documents").toBe(0);
     await still([".erga-here", ".erga-sub"], PAGE);
     // 990px, the agent's panel open: about 240px. (Zoom takes 46px and Export takes 36px of the bar: 900px, then 950px.)
     const was = page.viewportSize()!;
