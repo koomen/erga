@@ -46,8 +46,11 @@ import {
   pageDoc,
   panelStep,
   savePanel,
+  newAskStep,
   threadEventStep,
   type BlockedState,
+  type NewAsk,
+  type NewAskEvent,
   type DraftEvent,
   type DraftState,
   type ConnectionEvent,
@@ -560,26 +563,67 @@ send.addEventListener("click", (e) => {
   if (e.detail > 1) e.preventDefault();
 });
 stopBtn.addEventListener("click", () => service?.cancel());
-$("agent-reset").addEventListener("click", () => {
-  if (service) {
-    voice?.resetConversation();
-    service.reset();
-    if (!matchMedia("(pointer: coarse)").matches) input.focus();
-    return;
+// New conversation (the +, and the row of a service's menu): a conversation with messages asks first, here in the panel
+// (#agent-ask), and says whether this one can be opened again. Enter on its button starts it; Cancel, Esc, or a click
+// or the focus anywhere else keeps the conversation.
+const askEl = $("agent-ask"),
+  resetBtn = $("agent-reset");
+let newAsk: NewAsk = "idle";
+function newConversation(ev: NewAskEvent) {
+  const res = newAskStep(newAsk, ev);
+  newAsk = res.state;
+  askEl.hidden = newAsk == "idle";
+  if (newAsk == "asking") {
+    // (Only a service keeps a list, and only of the conversations that it has.)
+    const kept = serviceRuns.some((r) => r.threadRef == serviceThread);
+    $("agent-ask-q").textContent =
+      `Start a new conversation? This one ${kept ? "stays under Recent conversations" : "can't be opened again"}.`;
+    askEl.querySelector<HTMLElement>(".go")!.focus();
   }
-  if (disconnectedReason()) {
-    syncConnection({ t: "remind" });
-    return;
-  }
+  if (!res.start) return;
   voice?.resetConversation();
-  call("/api/agent/conversation", { method: "DELETE" }).then(
-    (r) => {
-      if (!r.ok) showHint("Couldn't start a new conversation.");
-    },
-    () => showHint("Couldn't start a new conversation.")
-  );
-  if (!matchMedia("(pointer: coarse)").matches) input.focus();
+  if (service) service.reset();
+  else {
+    const failed = () => showHint("Couldn't start a new conversation.");
+    call("/api/agent/conversation", { method: "DELETE" }).then((r) => {
+      if (!r.ok) failed();
+    }, failed);
+  }
+  // (A finger's tap opens no keyboard: the focus stays on the +, not in the question that went.)
+  (matchMedia("(pointer: coarse)").matches ? resetBtn : input).focus();
+}
+function askNewConversation() {
+  if (disconnectedReason()) return syncConnection({ t: "remind" });
+  newConversation({ t: "new", empty: !log.items.length && !$("agent-log").querySelector(".msg-user") });
+}
+resetBtn.addEventListener("click", askNewConversation);
+askEl.addEventListener("click", (e) => {
+  const button = (e.target as Element).closest("button");
+  if (!button) return;
+  const go = button.classList.contains("go");
+  newConversation({ t: go ? "confirm" : "cancel" });
+  if (!go) resetBtn.focus();
 });
+for (const type of ["pointerdown", "focusin"])
+  document.addEventListener(
+    type,
+    (e) => {
+      if (newAsk == "asking" && !askEl.contains(e.target as Node)) newConversation({ t: "cancel" });
+    },
+    true
+  );
+document.addEventListener(
+  "keydown",
+  (e) => {
+    if (e.key != "Escape" || newAsk == "idle") return;
+    // The question closes, not the panel (client/inline/agent-toggle.ts; the editor leaves it the key: client/shell/main.ts).
+    e.preventDefault();
+    e.stopPropagation();
+    newConversation({ t: "cancel" });
+    resetBtn.focus();
+  },
+  true
+);
 window.addEventListener("erga:agent-shown", (e) => {
   talk.follow(true);
   if ((e as CustomEvent<{ focus?: boolean }>).detail?.focus !== false) input.focus();
@@ -674,10 +718,7 @@ const picker = mountPicker({
   },
   connect: () => window.dispatchEvent(new Event(CONNECT_AGENT)),
   pickRun: (ref) => void service?.selectThread(ref),
-  newRun: () => {
-    voice?.resetConversation();
-    service?.reset();
-  },
+  newRun: askNewConversation,
 });
 function renderServicePicker() {
   if (!service) return;

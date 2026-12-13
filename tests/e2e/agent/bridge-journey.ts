@@ -10,7 +10,7 @@ import type { ToBridge } from "../../../contracts/bridge/protocol";
 import { openEditor } from "../helpers/editor";
 import { expect, settle, until, type Server, type Tab } from "../helpers/fixtures";
 import { newToken } from "../helpers/new-token";
-import { answered, answers, atPlace, logPlace, paneOpen, say } from "./panel";
+import { answered, answers, atPlace, logPlace, newConversation, paneOpen, say } from "./panel";
 import { clickOn } from "../helpers/press";
 
 /**
@@ -235,7 +235,7 @@ export async function runLocalBridgeChecks(tab: Tab, off: Server): Promise<void>
     // happens and the bridge reconnects with a diverged sessionId, the reset thread and its in-flight reply survive.
     plain = true;
     received.length = 0;
-    await page.click("#agent-reset");
+    await newConversation(page);
     await until(() => received.some((m) => m.type == "reset"), 5_000, "reset frame reaches bridge");
     const resetFrame = received.find((m): m is Extract<ToBridge, { type: "reset" }> => m.type == "reset")!;
     expect(typeof resetFrame.threadId == "string" && resetFrame.threadId.length > 0).toBe(true);

@@ -488,8 +488,8 @@ const TITLE_NOT_SAVED = {
     if (e.key == "Escape" && (shell.save.close() || shell.alerts.close())) return true;
     if (e.key == "Escape") {
       // Naming something in the pages tree, a question in it or one of its menus, the comment box, or the menu of the agent's
-      // panel: Escape is theirs to cancel.
-      if (document.activeElement?.closest(".et-input, .et-row.confirm, .et-menu, erga-comment-box, .agent-menu")) return false;
+      // panel or its question before a new conversation: Escape is theirs to cancel.
+      if (document.activeElement?.closest(".et-input, .et-row.confirm, .et-menu, erga-comment-box, .agent-menu, .agent-ask")) return false;
       if (shell.docSettings?.escape()) {
         /* its menu, or itself, closed */
       } else if (!$("account").hidden) {

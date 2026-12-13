@@ -173,7 +173,8 @@ export async function halfInSecondTab(page: Page) {
   expect([await typed(phone), await typed(page)]).toEqual(["", ""]);
   await page.keyboard.type("for a thread that ends");
   await expect.poll(() => typed(phone)).toBe("for a thread that ends");
-  await phone.click("#agent-reset");
+  // (The question before it, at a phone's width; in the editor at a wide window's: steady.e2e.ts.)
+  await asksFirst(phone);
   // Each tab empties its box when the reset comes back on its own room socket (client/agent/person-agent.ts), in either
   // order: the tab that clicked is not the first by rule.
   await expect.poll(async () => [await typed(phone), await typed(page)]).toEqual(["", ""]);
@@ -184,6 +185,47 @@ export async function halfInSecondTab(page: Page) {
 /** Whether the agent's pane is open, and a person can use it. */
 export const paneOpen = (page: Page) =>
   page.evaluate(() => document.body.classList.contains("agent-open") && !document.getElementById("agent")!.inert);
+
+/** A new conversation in place of one with messages: the +, then the question's New conversation. */
+export async function newConversation(page: Page) {
+  await page.click("#agent-reset");
+  await page.click("#agent-ask .go");
+}
+
+/**
+ * Was: "clicking the new thread button should trigger a confirmation dialog" (one click on the + cleared a conversation).
+ *
+ * The + on a conversation with messages asks first, in the pane, with the focus on New conversation. Cancel, Esc and a
+ * click elsewhere keep the conversation, what is typed for it, and the pane open; Enter starts the new one. The + on
+ * that empty one asks nothing.
+ */
+export async function asksFirst(page: Page) {
+  const rows = () => page.locator("#agent-log .msg-user, #agent-log .msg-assistant").count();
+  const asks = () =>
+    page.evaluate(() => {
+      const ask = document.getElementById("agent-ask")!;
+      return ask.hidden ? null : [...ask.children].map((e) => e.textContent).concat(document.activeElement?.textContent ?? "");
+    });
+  const [had, box] = [await rows(), await typed(page)];
+  expect(had).toBeGreaterThan(0);
+  for (const cancel of [() => page.click("#agent-ask .cancel"), () => page.keyboard.press("Escape"), () => page.click("#agent-input")]) {
+    await page.click("#agent-reset");
+    expect(await asks()).toEqual([
+      "Start a new conversation? This one can't be opened again.",
+      "Cancel",
+      "New conversation",
+      "New conversation",
+    ]);
+    expect(await page.locator("#agent-ask").isVisible()).toBe(true);
+    await cancel();
+    expect([await asks(), await rows(), await typed(page), await paneOpen(page)]).toEqual([null, had, box, true]);
+  }
+  await page.click("#agent-reset");
+  await page.keyboard.press("Enter");
+  await expect.poll(rows).toBe(0);
+  await page.click("#agent-reset");
+  expect(await asks()).toBeNull();
+}
 
 /**
  * The log's place as a person sees it: the row at its top (its first words) and how far that row stands above the

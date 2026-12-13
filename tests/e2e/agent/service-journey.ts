@@ -13,6 +13,9 @@ export async function runServicePaneChecks(tab: Tab, s: Server): Promise<void> {
   // The service's thread: empty until the person asks; and its run after they connected their account: none yet.
   let asked = false;
   let goesOn = false;
+  // The thread as the pane names it, in the service's list once its run is over.
+  let ref: string | null = null;
+  let listed = false;
   const CONNECT = `${SERVICE}/connect/redeem/4f1c9a7e2b?p=google`;
   // The admin's connect address: the service's page that signs the person in and gives the service its access here.
   const FIRST = `${SERVICE}/connect/erga`;
@@ -30,6 +33,7 @@ export async function runServicePaneChecks(tab: Tab, s: Server): Promise<void> {
     if (path == "/api/runs/run-2/events") {
       // The run is over once its events are out: until then the thread has it (the pane asks once more as it goes on).
       goesOn = false;
+      listed = true;
       return route.fulfill({
         status: 200,
         contentType: "text/event-stream",
@@ -38,13 +42,14 @@ export async function runServicePaneChecks(tab: Tab, s: Server): Promise<void> {
       });
     }
     if (path == "/api/turn") asked = true;
+    if (path == "/api/sessions/row") ref = new URL(route.request().url()).searchParams.get("threadRef");
     const body =
       path == "/me"
         ? at == "signed-in"
           ? { user: "ada" }
           : { loginUrl: "/auth/login" }
         : path == "/api/sessions"
-          ? { sessions: [] }
+          ? { sessions: listed ? [{ id: "s1", threadRef: ref, title: "Add my meetings" }] : [] }
           : path == "/api/runs/active"
             ? { runId: goesOn ? "run-2" : null }
             : path == "/api/turn"
@@ -193,6 +198,17 @@ export async function runServicePaneChecks(tab: Tab, s: Server): Promise<void> {
     // (The line is folded behind its turn's "worked" line: its words, as the page holds them.)
     expect(await card(), "the card is a line now").toEqual(["ConnectedGoogle"]);
     expect(tab.errors.filter((e) => !/Failed to load resource/.test(e))).toEqual([]);
+
+    // The menu's New conversation asks first too. The service lists this conversation: the question says that it stays.
+    await tab.page.click("#agent-model button");
+    await expect.poll(() => tab.page.locator("#agent-menu .row[data-run]").allInnerTexts()).toEqual(["Add my meetings"]);
+    await tab.page.click("#agent-menu .row.add .pick");
+    expect(await tab.page.locator("#agent-ask-q").innerText()).toBe("Start a new conversation? This one stays under Recent conversations.");
+    await tab.page.click("#agent-ask .cancel");
+    expect([await tab.page.locator("#agent-ask").isVisible(), await tab.page.locator("#agent-log .msg-assistant").count()]).toEqual([
+      false,
+      2,
+    ]);
 
     // An admin's change to the service's settings shows on this open page when the person comes back to it.
     await owner(s, "set_setting", { key: "agent_service_name", value: "Helper" });

@@ -17,6 +17,7 @@ import {
   oldPageShows,
   pageStill,
 } from "./steady-helpers";
+import { asksFirst, newConversation } from "../agent/panel";
 
 const s = await servers.main();
 
@@ -256,7 +257,7 @@ journey("a page with parts of its own: keys go where the caret is", () => {
     await expect.poll(() => ed.textOf("#target"), { timeout: 10_000 }).toBe(NOW);
     expect(await ed.frame<number>(`window.note`), "the page loaded again: the agent's script ran").toBe(1);
     // The turn ends (the person starts a new conversation), and the page edits.
-    await ed.page.click("#agent-reset");
+    await newConversation(ed.page);
     await ed.loaded();
     await ed.clickEnd("#target");
     await tab.page.keyboard.press("!");
@@ -476,7 +477,7 @@ journey("a deck that changes on disk and by an agent while the person types", ()
     await expect.poll(() => ed.disk(), { timeout: DISK_MS }).toContain("<h1>Third slide one two three now!?</h1>");
     expect(ed.disk()).toContain("<h2>From the agent.</h2>");
     expect(await ed.frame<number>(`performance.timeOrigin`), "no reload during agent source edit").toBe(loaded);
-    await ed.page.click("#agent-reset");
+    await newConversation(ed.page);
     await until(async () => !(await working(ed)), 10_000, "the agent's turn ends");
   });
 
@@ -503,7 +504,8 @@ journey("a deck that changes on disk and by an agent while the person types", ()
       .poll(() => ed.disk(), { timeout: DISK_MS })
       .toMatch(/<h1>Middle slide<\/h1>[\s\S]*<h1>Third slide one two three now!\?!<\/h1>/);
     expect(await working(ed)).toBe(true);
-    await ed.page.click("#agent-reset");
+    // The new conversation that ends it asks first: in the editor too, Esc is the question's (panel.ts; a phone's: G1).
+    await asksFirst(ed.page);
     await until(async () => !(await working(ed)), 10_000, "the agent's turn ends");
   });
 

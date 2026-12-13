@@ -242,6 +242,19 @@ export function pickerStep(s: PickerState, ev: PickerEvent): { readonly state: P
 }
 
 /**
+ * New conversation (the + in the panel's head, the row of a service's menu): a conversation with messages asks first,
+ * in the panel (#agent-ask), because the + is one click from the box and ends what the panel shows.
+ */
+export type NewAsk = "idle" | "asking";
+export type NewAskEvent = { readonly t: "new"; readonly empty: boolean } | { readonly t: "confirm" } | { readonly t: "cancel" };
+
+/** The question after one press: `start` starts the new conversation now. Only New conversation, while it asks, starts one. */
+export function newAskStep(s: NewAsk, ev: NewAskEvent): { readonly state: NewAsk; readonly start: boolean } {
+  if (ev.t == "new") return ev.empty ? { state: "idle", start: true } : { state: "asking", start: false };
+  return { state: "idle", start: ev.t == "confirm" && s == "asking" };
+}
+
+/**
  * Connection notice state for a local agent in the panel (client/agent/person-agent.ts). A disconnect shows its notice
  * only after a while (`shown`, CONNECTION_NOTICE_MS): a bridge's socket drops for a second or two at each release, and
  * the pane said "Disconnected" each time. `updating`: the bridge restarts for an update (it said so as it closed).

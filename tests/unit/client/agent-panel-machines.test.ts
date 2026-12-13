@@ -13,6 +13,7 @@ import {
   connectionSync,
   draftScope,
   draftStep,
+  newAskStep,
   endedThreads,
   forgetDrafts,
   IDLE_BLOCKED,
@@ -59,6 +60,12 @@ test("a new conversation drops a failed message; one on its way stays", () => {
   expect(run([{ t: "fail", reason: "x" }, { t: "reset" }])).toEqual({ state: "dropped", effects: ["show-failed", "remove"] });
   expect(run([{ t: "reset" }])).toEqual({ state: "pending", effects: [] });
   expect(run([{ t: "echo" }, { t: "echo" }, { t: "fail", reason: "x" }])).toEqual({ state: "echoed", effects: ["remove"] });
+});
+
+// (The rest of the question is the page's: tests/e2e/agent/panel.ts, asksFirst.)
+test("a new conversation: only New conversation while it asks starts one; asked again, it still asks", () => {
+  expect(newAskStep("idle", { t: "confirm" })).toEqual({ state: "idle", start: false });
+  expect(newAskStep("asking", { t: "new", empty: false })).toEqual({ state: "asking", start: false });
 });
 
 const facts = (f: Partial<SendFacts>): SendFacts => ({ off: null, reading: 0, text: "hi", files: 0, ...f });

@@ -353,12 +353,13 @@ body:not(.agent-open) .agent-fab-voice[data-on="true"] { opacity: 1; transform: 
 }
 .agent-banner .b-close:hover { background: color-mix(in srgb, var(--fg) 8%, transparent); color: var(--fg-strong); }
 /* The end of the agent's turn (client/agent/turn-summary.ts): what it changed, See changes, Undo the turn. */
-.agent-turn { margin: 0 10px 8px; padding: 7px 8px 7px 10px; border-radius: 10px; background: var(--code-bg); color: var(--fg); font-size: 12.5px; line-height: 1.45;
+/* The same bar asks before a new conversation (#agent-ask, person-agent.ts): Cancel, New conversation. */
+.agent-turn, .agent-ask { margin: 0 10px 8px; padding: 7px 8px 7px 10px; border-radius: 10px; background: var(--code-bg); color: var(--fg); font-size: 12.5px; line-height: 1.45;
   display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.agent-turn[hidden], .agent-turn [hidden] { display: none; }
-.agent-turn span { flex: 1 1 auto; overflow-wrap: anywhere; }
-.agent-turn button { border: 1px solid var(--panel-border); border-radius: 8px; padding: 3px 9px; background: transparent; color: var(--fg); font: 600 12px var(--font-text); cursor: pointer; }
-.agent-turn button.undo { background: var(--fg-strong); border-color: var(--fg-strong); color: var(--bg); }
+.agent-turn[hidden], .agent-turn [hidden], .agent-ask[hidden] { display: none; }
+.agent-turn span, .agent-ask span { flex: 1 1 auto; overflow-wrap: anywhere; }
+.agent-turn button, .agent-ask button { border: 1px solid var(--panel-border); border-radius: 8px; padding: 3px 9px; background: transparent; color: var(--fg); font: 600 12px var(--font-text); cursor: pointer; }
+.agent-turn button.undo, .agent-ask button.go { background: var(--fg-strong); border-color: var(--fg-strong); color: var(--bg); }
 .agent-turn button:disabled { opacity: 0.5; cursor: default; }
 dialog.agent-changes { width: min(760px, calc(100vw - 32px)); max-height: min(80vh, 720px); padding: 0; border: 1px solid var(--panel-border); border-radius: 14px;
   background: var(--bg); color: var(--fg); box-shadow: 0 18px 60px rgba(0, 0, 0, 0.25); font-family: var(--font-text); }

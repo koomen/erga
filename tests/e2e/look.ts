@@ -391,6 +391,7 @@ try {
   // A turn that still runs (ask:) ends here, with a new conversation: the next look on a kept server finds the agent at rest.
   if (await page.locator("#agent-fab.busy").count()) {
     await page.click("#agent-reset");
+    await page.click("#agent-ask .go");
     await page.waitForFunction(() => !document.getElementById("agent-fab")!.classList.contains("busy"));
   }
   console.log(await ed.visible());
