@@ -2,6 +2,7 @@
 // same migrations D1 gets: slugs, history, following, permissions and who
 // may; the server's users and admins and settings.
 
+import * as Effect from "effect/Effect";
 import { expect, test } from "bun:test";
 import { ConfigError, Directory, NotAllowed, parseDeployed, SETTINGS } from "../../../server/directory/index.ts";
 import { NameError } from "../../../document/model/names.ts";
@@ -111,17 +112,17 @@ test("the archive is each person's own: off their list, on their archived list, 
   await dir.share({ login: "ada" }, "aaaaaaaa", "bo", "viewer");
   const ids = async (login: string, archived = false) =>
     (await dir.lists.list(login, { view: archived ? "archived" : "documents" })).map((d) => d.id).sort();
-  await dir.lists.archive("aaaaaaaa", "Ada", true);
+  await Effect.runPromise(dir.lists.archive("aaaaaaaa", "Ada", true));
   expect([await ids("ada"), await ids("ada", true)]).toEqual([["bbbbbbbb"], ["aaaaaaaa"]]);
   // Bo's list keeps it: Ada's archive is hers.
   expect([await ids("bo"), await ids("bo", true)]).toEqual([["aaaaaaaa"], []]);
   // A live list asks for rows by id: an archived one is off /documents and on /documents/archived.
   expect((await dir.lists.list("ada", { ids: ["aaaaaaaa"] })).length).toBe(0);
   expect((await dir.lists.list("ada", { ids: ["aaaaaaaa"], view: "archived" })).length).toBe(1);
-  await dir.lists.archive("aaaaaaaa", "ada", false);
+  await Effect.runPromise(dir.lists.archive("aaaaaaaa", "ada", false));
   expect([await ids("ada"), await ids("ada", true)]).toEqual([["aaaaaaaa", "bbbbbbbb"], []]);
   // Only a document on your list, by your own permission.
-  await expect(dir.lists.archive("aaaaaaaa", "cy", true)).rejects.toBeInstanceOf(NotAllowed);
+  await expect(Effect.runPromise(dir.lists.archive("aaaaaaaa", "cy", true))).rejects.toBeInstanceOf(NotAllowed);
   // A scratch document is on its own list only (/documents/scratch), until it's saved.
   await dir.add({ ...doc("cccccccc", "Loose"), scratch: true, expires: 5 });
   const scratch = async () => (await dir.lists.list("ada", { view: "scratch" })).map((d) => [d.id, d.expires]);
@@ -418,7 +419,7 @@ test("search: an admin finds any of the server's documents by title, owner, addr
   await dir.add(doc("aaaaaaaa", "Front page", { modified: 10 }));
   await dir.add(doc("bbbbbbbb", "Garden notes", { owner: "bo", modified: 30 }));
   await dir.add(doc("cccccccc", "100% done_now", { owner: "bo", modified: 20 }));
-  const ids = async (q: string) => (await dir.lists.search(ada, q)).documents.map((d) => d.id);
+  const ids = async (q: string) => (await Effect.runPromise(dir.lists.search(ada, q))).documents.map((d) => d.id);
   // Nothing typed: the most recently edited first.
   expect(await ids("")).toEqual(["bbbbbbbb", "cccccccc", "aaaaaaaa"]);
   // By title (any case), owner, address (or a URL with it) and id.
@@ -430,16 +431,16 @@ test("search: an admin finds any of the server's documents by title, owner, addr
   // % and _ are only themselves.
   expect(await ids("0% d")).toEqual(["cccccccc"]);
   expect(await ids("e_n")).toEqual(["cccccccc"]);
-  expect(await dir.lists.search(ada, "garden")).toEqual({
+  expect(await Effect.runPromise(dir.lists.search(ada, "garden"))).toEqual({
     documents: [{ id: "bbbbbbbb", title: "Garden notes", owner: "bo", address: "/bo/garden-notes" }],
     total: 1,
   });
   // At most `limit` of them; `total`: all that match.
-  expect(await dir.lists.search(ada, "", 1)).toMatchObject({ documents: [{ id: "bbbbbbbb" }], total: 3 });
-  expect((await dir.lists.search(ada, "bo", 1)).total).toBe(2);
+  expect(await Effect.runPromise(dir.lists.search(ada, "", 1))).toMatchObject({ documents: [{ id: "bbbbbbbb" }], total: 3 });
+  expect((await Effect.runPromise(dir.lists.search(ada, "bo", 1))).total).toBe(2);
   // Admins only: a user, or an admin without admin power (a documents token), may not.
-  await expect(dir.lists.search({ login: "bo" }, "")).rejects.toThrow(NotAllowed);
-  await expect(dir.lists.search({ login: "ada" }, "")).rejects.toThrow(NotAllowed);
+  await expect(Effect.runPromise(dir.lists.search({ login: "bo" }, ""))).rejects.toThrow(NotAllowed);
+  await expect(Effect.runPromise(dir.lists.search({ login: "ada" }, ""))).rejects.toThrow(NotAllowed);
 });
 
 // The bug (production): on a server older than /_home, the default homepage was an admin's document first. Its host

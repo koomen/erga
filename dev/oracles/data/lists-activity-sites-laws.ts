@@ -1,4 +1,5 @@
 // Erga Oracles for System 7 (Requests, Lists, Activity, PageLlm & Sites).
+import * as Effect from "effect/Effect";
 import { Arbitrary, Schema } from "effect";
 import { HOME_OWNER, HOME_SLUG } from "../../../document/model/names.ts";
 import { Activity, DAY_MS, dayOf } from "../../../server/directory/activity.ts";
@@ -135,7 +136,7 @@ defineOracle<ReqHistory, ReqHistory, { steps: unknown[]; extra: Record<string, u
           if (op.t === "ask") {
             let ok = true;
             try {
-              await dir.requests.ask(op.doc, op.login);
+              await Effect.runPromise(dir.requests.ask(op.doc, op.login));
             } catch {
               ok = false;
             }
@@ -155,10 +156,10 @@ defineOracle<ReqHistory, ReqHistory, { steps: unknown[]; extra: Record<string, u
         for (let k = 0; k < MAX_OPEN; k++) {
           const id = `req0000${k}`.slice(0, 8);
           await dir.add({ id, owner: "owner1", title: `R${k}`, created: k, expires: null });
-          await dir.requests.ask(id, "flood");
+          await Effect.runPromise(dir.requests.ask(id, "flood"));
         }
         try {
-          await dir.requests.ask("doc00001", "flood");
+          await Effect.runPromise(dir.requests.ask("doc00001", "flood"));
         } catch {
           maxOpenEnforced = true;
         }
@@ -172,28 +173,28 @@ defineOracle<ReqHistory, ReqHistory, { steps: unknown[]; extra: Record<string, u
 
         let nanSearchSafe = true;
         try {
-          const sRes = await dir.lists.search(root, "", Number.NaN);
+          const sRes = await Effect.runPromise(dir.lists.search(root, "", Number.NaN));
           if (sRes.documents.length < 1) nanSearchSafe = false;
         } catch {
           nanSearchSafe = false;
         }
-        const byUrl = await dir.lists.search(root, "https://erga.example/owner1/one", 5);
-        const clampLow = await dir.lists.search(root, "", 0);
-        const clampHigh = await dir.lists.search(root, "", 500);
+        const byUrl = await Effect.runPromise(dir.lists.search(root, "https://erga.example/owner1/one", 5));
+        const clampLow = await Effect.runPromise(dir.lists.search(root, "", 0));
+        const clampHigh = await Effect.runPromise(dir.lists.search(root, "", 500));
         if (clampLow.documents.length !== 1 || clampHigh.documents.length < 2) throw new Error("Lists.search limit clamping failed");
         if ((await dir.lists.list("ada", { ids: [] })).length !== 0) throw new Error("Lists.list(ids:[]) must be empty");
         if ((await dir.lists.list("ada", { ids: ["not-an-id"] })).length !== 0) throw new Error("Lists.list invalid ids must be empty");
         await dir.add({ id: "scr11111", owner: "ada", title: "Scratch", scratch: true, created: 5, expires: 999 });
         await dir.add({ id: "ada11111", owner: "ada", title: "Ada Main", created: 6, expires: null });
-        await dir.lists.archive("ada11111", "ADA", true);
-        await dir.lists.archive("ada11111", "ada", true); // idempotent no-op
+        await Effect.runPromise(dir.lists.archive("ada11111", "ADA", true));
+        await Effect.runPromise(dir.lists.archive("ada11111", "ada", true)); // idempotent no-op
         const archived = await dir.lists.list("ada", { view: "archived" });
         const scratch = await dir.lists.list("ada", { view: "scratch" });
         const activeDocs = await dir.lists.list("ada", { view: "documents" });
-        await dir.lists.archive("ada11111", "ada", false);
+        await Effect.runPromise(dir.lists.archive("ada11111", "ada", false));
         let archiveDenied = false;
         try {
-          await dir.lists.archive("doc00001", "ada", true);
+          await Effect.runPromise(dir.lists.archive("doc00001", "ada", true));
         } catch {
           archiveDenied = true;
         }
@@ -211,10 +212,10 @@ defineOracle<ReqHistory, ReqHistory, { steps: unknown[]; extra: Record<string, u
         const yesterday = today - DAY_MS;
         const tomorrow = today + DAY_MS;
         await act.add("ada", { view: 5, "in:server": 100 }, tomorrow);
-        const activeToday = await act.active(root, { days: 7, offset: 0, limit: 10, now: today });
-        const newestToday = await act.newest(root, { days: 7, offset: 0, limit: 10, now: today });
+        const activeToday = await Effect.runPromise(act.active(root, { days: 7, offset: 0, limit: 10, now: today }));
+        const newestToday = await Effect.runPromise(act.newest(root, { days: 7, offset: 0, limit: 10, now: today }));
         await act.add("ada", { view: plan.fractionalView }, today);
-        const daysToday = await act.days(root, 1, today);
+        const daysToday = await Effect.runPromise(act.days(root, 1, today));
         const tokensTomorrow = await act.serverTokens("ada", tomorrow);
         if (tokensTomorrow !== 100) throw new Error("Activity.serverTokens mismatch");
         // Populate real activity across two users & anonymous (null) + verify days/active/newest ordering & pagination
@@ -225,7 +226,7 @@ defineOracle<ReqHistory, ReqHistory, { steps: unknown[]; extra: Record<string, u
         if (Activity.statements("ada", { view: -1, edit: Number.NaN, "in:server": Number.POSITIVE_INFINITY }, today).length !== 0) {
           throw new Error("Activity.statements must ignore non-positive/non-finite counts");
         }
-        const span2 = await act.days(root, 2, today);
+        const span2 = await Effect.runPromise(act.days(root, 2, today));
         if (
           span2.length !== 2 ||
           span2[0]!.people !== 1 ||
@@ -239,12 +240,12 @@ defineOracle<ReqHistory, ReqHistory, { steps: unknown[]; extra: Record<string, u
         ) {
           throw new Error("Activity.days aggregation mismatch");
         }
-        const actPage1 = await act.active(root, { days: 7, offset: 0, limit: 1, now: today });
-        const actPage2 = await act.active(root, { days: 7, offset: 1, limit: 1, now: today });
+        const actPage1 = await Effect.runPromise(act.active(root, { days: 7, offset: 0, limit: 1, now: today }));
+        const actPage2 = await Effect.runPromise(act.active(root, { days: 7, offset: 1, limit: 1, now: today }));
         if (actPage1.people[0]?.login !== "bob" || !actPage1.more || actPage2.people[0]?.login !== "ada" || actPage2.more) {
           throw new Error("Activity.active ordering/pagination mismatch");
         }
-        const newPage = await act.newest(root, { days: 7, offset: 0, limit: 1, now: today });
+        const newPage = await Effect.runPromise(act.newest(root, { days: 7, offset: 0, limit: 1, now: today }));
         if (newPage.people.length !== 1 || !newPage.more) throw new Error("Activity.newest pagination mismatch");
 
         if (

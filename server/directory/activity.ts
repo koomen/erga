@@ -16,7 +16,7 @@
 import * as Effect from "effect/Effect";
 import { safeAvatar } from "../../shared/avatars.ts";
 import type { Sql, Statement } from "./model.ts";
-import type { Actor, Users } from "./users.ts";
+import type { Actor, NotAllowed, Users } from "./users.ts";
 
 export const METRICS = ["view", "edit", "in:server", "out:server", "in:own", "out:own"] as const;
 export type Metric = (typeof METRICS)[number];
@@ -96,15 +96,19 @@ export class Activity {
   }
 
   /** Each day's documents with a plain merge in the `days` days up to and with `now`'s, newest first. Admins only. */
-  async mergeFallbacks(by: Actor, days: number, now = Date.now()): Promise<{ day: number; document: string; n: number }[]> {
-    await Effect.runPromise(this.users.mustAdmin(by));
-    const last = dayOf(now);
-    const rows = await this.sql.all<{ day: number; doc_id: string; n: number }>(
-      "SELECT day, doc_id, n FROM merge_fallbacks WHERE day BETWEEN ?1 AND ?2 ORDER BY day DESC, doc_id",
-      last - days + 1,
-      last
-    );
-    return rows.map((r) => ({ day: Number(r.day), document: String(r.doc_id), n: Number(r.n) }));
+  mergeFallbacks(by: Actor, days: number, now = Date.now()): Effect.Effect<{ day: number; document: string; n: number }[], NotAllowed> {
+    return Effect.gen({ self: this }, function* () {
+      yield* this.users.mustAdmin(by);
+      const last = dayOf(now);
+      const rows = yield* Effect.promise(() =>
+        this.sql.all<{ day: number; doc_id: string; n: number }>(
+          "SELECT day, doc_id, n FROM merge_fallbacks WHERE day BETWEEN ?1 AND ?2 ORDER BY day DESC, doc_id",
+          last - days + 1,
+          last
+        )
+      );
+      return rows.map((r) => ({ day: Number(r.day), document: String(r.doc_id), n: Number(r.n) }));
+    });
   }
 
   /** The tokens (input and output) that `login`'s models used on the server's keys in the day of `at`. */
@@ -118,29 +122,33 @@ export class Activity {
   }
 
   /** Each of the `days` days up to and with `now`'s, oldest first; a day with no row has zeros. Admins only. */
-  async days(by: Actor, days: number, now = Date.now()): Promise<DayActivity[]> {
-    await Effect.runPromise(this.users.mustAdmin(by));
-    const last = dayOf(now),
-      first = last - days + 1;
-    const rows = await this.sql.all<Record<string, number>>(
-      `SELECT day, COUNT(DISTINCT CASE WHEN login != '' THEN login END) AS people, ${SUMS},
+  days(by: Actor, days: number, now = Date.now()): Effect.Effect<DayActivity[], NotAllowed> {
+    return Effect.gen({ self: this }, function* () {
+      yield* this.users.mustAdmin(by);
+      const last = dayOf(now),
+        first = last - days + 1;
+      const rows = yield* Effect.promise(() =>
+        this.sql.all<Record<string, number>>(
+          `SELECT day, COUNT(DISTINCT CASE WHEN login != '' THEN login END) AS people, ${SUMS},
          SUM(CASE metric WHEN 'in:server' THEN n ELSE 0 END) AS si, SUM(CASE metric WHEN 'out:server' THEN n ELSE 0 END) AS so,
          SUM(CASE metric WHEN 'in:own' THEN n ELSE 0 END) AS oi, SUM(CASE metric WHEN 'out:own' THEN n ELSE 0 END) AS oo
        FROM activity_days WHERE day BETWEEN ?1 AND ?2 GROUP BY day`,
-      first,
-      last
-    );
-    const byDay = new Map(rows.map((r) => [Number(r.day), r]));
-    return Array.from({ length: days }, (_, i) => {
-      const r = byDay.get(first + i);
-      const n = (k: string) => Number(r?.[k] ?? 0);
-      return {
-        day: first + i,
-        people: n("people"),
-        views: n("views"),
-        edits: n("edits"),
-        tokens: { server: { input: n("si"), output: n("so") }, own: { input: n("oi"), output: n("oo") } },
-      };
+          first,
+          last
+        )
+      );
+      const byDay = new Map(rows.map((r) => [Number(r.day), r]));
+      return Array.from({ length: days }, (_, i) => {
+        const r = byDay.get(first + i);
+        const n = (k: string) => Number(r?.[k] ?? 0);
+        return {
+          day: first + i,
+          people: n("people"),
+          views: n("views"),
+          edits: n("edits"),
+          tokens: { server: { input: n("si"), output: n("so") }, own: { input: n("oi"), output: n("oo") } },
+        };
+      });
     });
   }
 
@@ -148,41 +156,49 @@ export class Activity {
    * The most active people in the `days` days up to and with `now`'s: the most edits and views together first, then
    * the most tokens. Admins only.
    */
-  async active(by: Actor, o: { days: number; offset: number; limit: number; now?: number }): Promise<PeoplePage> {
-    await Effect.runPromise(this.users.mustAdmin(by));
-    const last = dayOf(o.now ?? Date.now()),
-      first = last - o.days + 1;
-    const rows = await this.sql.all<Record<string, unknown>>(
-      `SELECT u.login, u.name, u.avatar, u.created, u.last_seen, COUNT(DISTINCT a.day) AS days, ${SUMS},
+  active(by: Actor, o: { days: number; offset: number; limit: number; now?: number }): Effect.Effect<PeoplePage, NotAllowed> {
+    return Effect.gen({ self: this }, function* () {
+      yield* this.users.mustAdmin(by);
+      const last = dayOf(o.now ?? Date.now()),
+        first = last - o.days + 1;
+      const rows = yield* Effect.promise(() =>
+        this.sql.all<Record<string, unknown>>(
+          `SELECT u.login, u.name, u.avatar, u.created, u.last_seen, COUNT(DISTINCT a.day) AS days, ${SUMS},
          SUM(CASE WHEN metric LIKE 'in:%' OR metric LIKE 'out:%' THEN n ELSE 0 END) AS tokens
        FROM activity_days a JOIN users u ON u.login = a.login
        WHERE a.day BETWEEN ?1 AND ?2 GROUP BY u.login
        ORDER BY edits + views DESC, tokens DESC, u.login LIMIT ?3 OFFSET ?4`,
-      first,
-      last,
-      o.limit + 1,
-      o.offset
-    );
-    return { people: rows.slice(0, o.limit).map(personOf), more: rows.length > o.limit };
+          first,
+          last,
+          o.limit + 1,
+          o.offset
+        )
+      );
+      return { people: rows.slice(0, o.limit).map(personOf), more: rows.length > o.limit };
+    });
   }
 
   /** The people who joined last, newest first, with what they did in the `days` days up to `now`'s. Admins only. */
-  async newest(by: Actor, o: { days: number; offset: number; limit: number; now?: number }): Promise<PeoplePage> {
-    await Effect.runPromise(this.users.mustAdmin(by));
-    const last = dayOf(o.now ?? Date.now()),
-      first = last - o.days + 1;
-    const rows = await this.sql.all<Record<string, unknown>>(
-      `SELECT u.login, u.name, u.avatar, u.created, u.last_seen, COUNT(DISTINCT a.day) AS days, ${SUMS},
+  newest(by: Actor, o: { days: number; offset: number; limit: number; now?: number }): Effect.Effect<PeoplePage, NotAllowed> {
+    return Effect.gen({ self: this }, function* () {
+      yield* this.users.mustAdmin(by);
+      const last = dayOf(o.now ?? Date.now()),
+        first = last - o.days + 1;
+      const rows = yield* Effect.promise(() =>
+        this.sql.all<Record<string, unknown>>(
+          `SELECT u.login, u.name, u.avatar, u.created, u.last_seen, COUNT(DISTINCT a.day) AS days, ${SUMS},
          SUM(CASE WHEN metric LIKE 'in:%' OR metric LIKE 'out:%' THEN n ELSE 0 END) AS tokens
        FROM (SELECT * FROM users WHERE created > 0 ORDER BY created DESC, login LIMIT ?3 OFFSET ?4) u
        LEFT JOIN activity_days a ON a.login = u.login AND a.day BETWEEN ?1 AND ?2
        GROUP BY u.login ORDER BY u.created DESC, u.login`,
-      first,
-      last,
-      o.limit + 1,
-      o.offset
-    );
-    return { people: rows.slice(0, o.limit).map(personOf), more: rows.length > o.limit };
+          first,
+          last,
+          o.limit + 1,
+          o.offset
+        )
+      );
+      return { people: rows.slice(0, o.limit).map(personOf), more: rows.length > o.limit };
+    });
   }
 }
 

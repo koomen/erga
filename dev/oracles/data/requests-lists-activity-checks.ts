@@ -1,5 +1,6 @@
 // Boundary & invariant checks for Requests, Lists & Activity in lists-activity-sites-laws.ts.
 
+import * as Effect from "effect/Effect";
 import { addressOf, HOME_OWNER, HOME_SLUG } from "../../../document/model/names.ts";
 import { Activity, DAY_MS, dayOf } from "../../../server/directory/activity.ts";
 import { Directory } from "../../../server/directory/directory.ts";
@@ -48,14 +49,14 @@ async function checkRequestsBoundaries(): Promise<void> {
 
     // Case-insensitive ask + oldest-first ordering + Untitled fallback + owner filter + doc filter
     fakeNow = 10_000;
-    await dir.requests.ask("reqdoc02", "Alice");
+    await Effect.runPromise(dir.requests.ask("reqdoc02", "Alice"));
     fakeNow = 10_005;
-    await dir.requests.ask("reqdoc01", "BOB");
+    await Effect.runPromise(dir.requests.ask("reqdoc01", "BOB"));
     fakeNow = 10_010;
-    await dir.requests.ask("reqdoc03", "alice");
+    await Effect.runPromise(dir.requests.ask("reqdoc03", "alice"));
     // Re-asking same doc with different case is a no-op and does not change asked timestamp
     fakeNow = 10_999;
-    await dir.requests.ask("reqdoc02", "ALICE");
+    await Effect.runPromise(dir.requests.ask("reqdoc02", "ALICE"));
 
     check((await dir.requests.state("reqdoc02", "alice")) === "asked", "state must match case-insensitively");
     check((await dir.requests.state("reqdoc02", "nobody")) === null, "unknown requester state must be null");
@@ -90,39 +91,39 @@ async function checkRequestsBoundaries(): Promise<void> {
     check((await dir.requests.waiting("owner1", "reqdoc02")).length === 0, "declined request excluded from waiting");
 
     // Re-asking after decline does nothing (stays declined, not re-opened)
-    await dir.requests.ask("reqdoc02", "Alice");
+    await Effect.runPromise(dir.requests.ask("reqdoc02", "Alice"));
     check((await dir.requests.waiting("owner1", "reqdoc02")).length === 0, "re-asking after decline must stay declined");
 
     // MAX_OPEN boundary: fill to exact MAX_OPEN open requests for "flood" (plus 1 declined that does NOT count!)
     await dir.add({ id: "floddec0", owner: "owner1", title: "Dec", created: 4, expires: null });
-    await dir.requests.ask("floddec0", "flood");
+    await Effect.runPromise(dir.requests.ask("floddec0", "flood"));
     await dir.requests.answered("floddec0", "FLOOD", false);
 
     for (let k = 0; k < MAX_OPEN; k++) {
       const id = `flod${String(k).padStart(4, "0")}`;
       await dir.add({ id, owner: "owner1", title: `F${k}`, created: 10 + k, expires: null });
-      await dir.requests.ask(id, "FLOOD");
+      await Effect.runPromise(dir.requests.ask(id, "FLOOD"));
     }
     // Re-asking an already-open request when at MAX_OPEN is still a no-op (state check runs before count check!)
-    await dir.requests.ask("flod0000", "flood");
+    await Effect.runPromise(dir.requests.ask("flod0000", "flood"));
     // Re-asking a declined request when at MAX_OPEN is also a no-op
-    await dir.requests.ask("floddec0", "flood");
+    await Effect.runPromise(dir.requests.ask("floddec0", "flood"));
 
     // (MAX_OPEN + 1)th new open request throws NotAllowed naming MAX_OPEN
     await dir.add({ id: "flodover", owner: "owner1", title: "Over", created: 50, expires: null });
-    const err = await expectNotAllowed(() => dir.requests.ask("flodover", "flood"), "MAX_OPEN overflow");
+    const err = await expectNotAllowed(() => Effect.runPromise(dir.requests.ask("flodover", "flood")), "MAX_OPEN overflow");
     check(err.message.includes(String(MAX_OPEN)), "MAX_OPEN error message must mention MAX_OPEN");
     check((await dir.requests.state("flodover", "flood")) === null, "rejected ask must not insert row");
 
     // Declining one open request frees a MAX_OPEN slot (declined IS NULL filter)
     await dir.requests.answered("flod0000", "flood", false);
-    await dir.requests.ask("flodover", "flood");
+    await Effect.runPromise(dir.requests.ask("flodover", "flood"));
     check((await dir.requests.state("flodover", "flood")) === "asked", "declined slot must free MAX_OPEN capacity");
 
     // Sharing deletes the request (state becomes null, freeing slot, allowing a future ask again)
     await dir.requests.answered("flodover", "FLOOD", true);
     check((await dir.requests.state("flodover", "flood")) === null, "answered(shared=true) deletes request");
-    await dir.requests.ask("flodover", "flood");
+    await Effect.runPromise(dir.requests.ask("flodover", "flood"));
     check((await dir.requests.state("flodover", "flood")) === "asked", "can ask again after shared answer deleted row");
   } finally {
     Date.now = realNow;
@@ -260,7 +261,7 @@ async function checkListsBoundaries(): Promise<void> {
 
   // Scratch view includes scratch docs even if archived, documents/archived views exclude scratch
   await dir.add({ id: "lscr0001", owner: "ada", title: "Ada Scratch", scratch: true, created: 10, expires: 999 });
-  await lists.archive("lscr0001", "ada", true);
+  await Effect.runPromise(lists.archive("lscr0001", "ada", true));
   check(
     (await lists.list("ada", { view: "scratch" })).some((d) => d.id === "lscr0001"),
     "scratch view includes archived scratch doc"
@@ -270,15 +271,15 @@ async function checkListsBoundaries(): Promise<void> {
 
   // Archive notifications, idempotence, per-user isolation, and NotAllowed
   published.length = 0;
-  await expectNotAllowed(() => lists.archive("ldoc0002", "ada", true), "archive without permission");
+  await expectNotAllowed(() => Effect.runPromise(lists.archive("ldoc0002", "ada", true)), "archive without permission");
   check(published.length === 0, "failed archive must not publish");
 
   // Unarchiving a non-archived doc is a no-op (no publish!)
-  await lists.archive("ldoc0001", "ADA", false);
+  await Effect.runPromise(lists.archive("ldoc0001", "ADA", false));
   check(published.length === 0, "no-op unarchive must not publish");
 
   // Archive publishes exact News payload with lowercased login; repeat is a no-op
-  await lists.archive("ldoc0001", "ADA", true);
+  await Effect.runPromise(lists.archive("ldoc0001", "ADA", true));
   const pubTo = (n: News) => (Array.isArray(n.to) ? n.to.join(",") : String(n.to));
   check(
     published.length === 1 && published[0]!.length === 1 && published[0]![0]!.key === "doc:ldoc0001" && pubTo(published[0]![0]!) === "ada",
@@ -295,10 +296,10 @@ async function checkListsBoundaries(): Promise<void> {
     "ada archived view shows archived doc"
   );
 
-  await lists.archive("ldoc0001", "ada", true);
+  await Effect.runPromise(lists.archive("ldoc0001", "ada", true));
   check(published.length === 1, "idempotent repeat archive must not publish again");
 
-  await lists.archive("ldoc0001", "ADA", false);
+  await Effect.runPromise(lists.archive("ldoc0001", "ADA", false));
   check(published.length === 2 && pubTo(published[1]![0]!) === "ada", "unarchive publishes once");
   check(
     (await lists.list("ada", { view: "documents" })).some((d) => d.id === "ldoc0001") &&
@@ -307,17 +308,17 @@ async function checkListsBoundaries(): Promise<void> {
   );
 
   // Lists.search: admin check, URL parsing (http/https/bad URL), wildcard escaping, exact id, owner, owner/slug, scratch exclusion, limits
-  await expectNotAllowed(() => lists.search(ada, ""), "non-admin search");
+  await expectNotAllowed(() => Effect.runPromise(lists.search(ada, "")), "non-admin search");
 
   await dir.add({ id: "wild0001", owner: "ada", title: "100% real_doc\\path", slug: "wild-slug", created: 700, expires: null });
   await dir.add({ id: "wild0002", owner: "ada", title: "1000 realXdocpath", slug: "plain-slug", created: 701, expires: null });
 
   // LIKE wildcard escaping: %, _, \ must match literally, not as SQL wildcards
-  const sPct = await lists.search(root, "100%");
+  const sPct = await Effect.runPromise(lists.search(root, "100%"));
   check(sPct.total === 1 && sPct.documents.length === 1 && sPct.documents[0]!.id === "wild0001", "search must escape %");
-  const sUnd = await lists.search(root, "real_doc");
+  const sUnd = await Effect.runPromise(lists.search(root, "real_doc"));
   check(sUnd.total === 1 && sUnd.documents[0]!.id === "wild0001", "search must escape _");
-  const sBsl = await lists.search(root, "\\path");
+  const sBsl = await Effect.runPromise(lists.search(root, "\\path"));
   check(sBsl.total === 1 && sBsl.documents[0]!.id === "wild0001", "search must escape \\");
 
   // A query longer than the 50 bytes D1 takes in a LIKE pattern (a 500 on Cloudflare): searched, not refused.
@@ -328,30 +329,30 @@ async function checkListsBoundaries(): Promise<void> {
     created: 702,
     expires: null,
   });
-  const sLong = await lists.search(root, "notes from the long planning meeting about next year");
+  const sLong = await Effect.runPromise(lists.search(root, "notes from the long planning meeting about next year"));
   check(sLong.total === 1 && sLong.documents[0]!.id === "long0001", "a query over 50 bytes finds its document");
   // Case as LIKE had it (ASCII, both ways): the query and the title, owner and address are compared in lower case.
-  const sCase = await lists.search(root, "NOTES from the LONG planning meeting about next YEAR");
+  const sCase = await Effect.runPromise(lists.search(root, "NOTES from the LONG planning meeting about next YEAR"));
   check(sCase.total === 1 && sCase.documents[0]!.id === "long0001", "a query in other case finds its title");
-  check((await lists.search(root, "ADA/WILD-SLUG")).total === 1, "an address in other case finds its document");
+  check((await Effect.runPromise(lists.search(root, "ADA/WILD-SLUG"))).total === 1, "an address in other case finds its document");
   await dir.remove("long0001");
 
   // Exact ID, owner/slug, HTTP/HTTPS URL with trailing slashes, uppercase scheme, and invalid URL fallback
-  const sId = await lists.search(root, "  WILD0002  ");
+  const sId = await Effect.runPromise(lists.search(root, "  WILD0002  "));
   check(
     sId.total === 1 && sId.documents[0]!.id === "wild0002" && sId.documents[0]!.address === addressOf({ owner: "ada", slug: "plain-slug" }),
     "search by exact id + addressOf"
   );
-  const sHttps = await lists.search(root, "HTTPS://erga.example/ada/wild-slug///");
+  const sHttps = await Effect.runPromise(lists.search(root, "HTTPS://erga.example/ada/wild-slug///"));
   check(sHttps.total === 1 && sHttps.documents[0]!.id === "wild0001", "search strips https:// host and slashes");
-  const sHttp = await lists.search(root, "http://erga.example/ada/plain-slug");
+  const sHttp = await Effect.runPromise(lists.search(root, "http://erga.example/ada/plain-slug"));
   check(sHttp.total === 1 && sHttp.documents[0]!.id === "wild0002", "search strips http:// host");
-  const sBadUrl = await lists.search(root, "http://[invalid-url");
+  const sBadUrl = await Effect.runPromise(lists.search(root, "http://[invalid-url"));
   check(sBadUrl.total === 0 && sBadUrl.documents.length === 0, "invalid URL falls back to literal search without throwing");
-  const sFtpUrl = await lists.search(root, "ftp://erga.example/ada/wild-slug");
+  const sFtpUrl = await Effect.runPromise(lists.search(root, "ftp://erga.example/ada/wild-slug"));
   check(sFtpUrl.total === 0 && sFtpUrl.documents.length === 0, "non-http(s) URL must not strip scheme/host");
   // An owner in other case: its documents, not its scratch ones.
-  const sOwner = await lists.search(root, " AdA ");
+  const sOwner = await Effect.runPromise(lists.search(root, " AdA "));
   check(sOwner.total === 2 && !sOwner.documents.some((d) => d.id === "lscr0001"), "search by owner, in any case, excludes scratch docs");
 
   // Limit clamping: default 20, NaN -> 20, fractional floor, 0/-5 -> 1, 150 -> 100
@@ -359,15 +360,15 @@ async function checkListsBoundaries(): Promise<void> {
     const id = `bulk${String(i).padStart(4, "0")}`;
     await dir.add({ id, owner: "bob", title: `Bulk ${i}`, created: 1000 + i, expires: null });
   }
-  const sDef = await lists.search(root, "bulk");
+  const sDef = await Effect.runPromise(lists.search(root, "bulk"));
   check(sDef.documents.length === 20 && sDef.total === 24, "default limit is 20 while total counts all matches");
-  const sNan = await lists.search(root, "bulk", Number.NaN);
+  const sNan = await Effect.runPromise(lists.search(root, "bulk", Number.NaN));
   check(sNan.documents.length === 20 && sNan.total === 24, "NaN limit defaults to 20");
-  const sFloor = await lists.search(root, "bulk", 2.9);
+  const sFloor = await Effect.runPromise(lists.search(root, "bulk", 2.9));
   check(sFloor.documents.length === 2 && sFloor.total === 24, "fractional limit floors cleanly");
-  const sNeg = await lists.search(root, "bulk", -5);
+  const sNeg = await Effect.runPromise(lists.search(root, "bulk", -5));
   check(sNeg.documents.length === 1 && sNeg.total === 24, "negative limit clamps to 1");
-  const sMax = await lists.search(root, "bulk", 150);
+  const sMax = await Effect.runPromise(lists.search(root, "bulk", 150));
   check(sMax.documents.length === 24 && sMax.total === 24, "limit above 100 clamps safely");
 }
 
@@ -428,9 +429,15 @@ async function checkActivityBoundaries(): Promise<void> {
   await sql.run("UPDATE users SET created = 0 WHERE login = 'zero'");
 
   // Admin checks on days, active, newest
-  await expectNotAllowed(() => act.days(nonAdmin, 7, t), "non-admin Activity.days");
-  await expectNotAllowed(() => act.active(nonAdmin, { days: 7, offset: 0, limit: 10, now: t }), "non-admin Activity.active");
-  await expectNotAllowed(() => act.newest(nonAdmin, { days: 7, offset: 0, limit: 10, now: t }), "non-admin Activity.newest");
+  await expectNotAllowed(() => Effect.runPromise(act.days(nonAdmin, 7, t)), "non-admin Activity.days");
+  await expectNotAllowed(
+    () => Effect.runPromise(act.active(nonAdmin, { days: 7, offset: 0, limit: 10, now: t })),
+    "non-admin Activity.active"
+  );
+  await expectNotAllowed(
+    () => Effect.runPromise(act.newest(nonAdmin, { days: 7, offset: 0, limit: 10, now: t })),
+    "non-admin Activity.newest"
+  );
 
   // Empty add must skip sql.batch
   batchCalls = 0;
@@ -454,7 +461,7 @@ async function checkActivityBoundaries(): Promise<void> {
   check((await act.serverTokens("dave", d0)) === 0, "serverTokens ignores future day");
 
   // days(3): oldest first, gap day zero-filled, people excludes anonymous & deduplicates multi-metric person
-  const ds = await act.days(root, 3, d0);
+  const ds = await Effect.runPromise(act.days(root, 3, d0));
   check(ds.length === 3, "days(3) length");
   check(
     ds[0]!.day === dayOf(d0) - 2 &&
@@ -482,7 +489,7 @@ async function checkActivityBoundaries(): Promise<void> {
   );
 
   // active(): ordering (edits+views DESC, tokens DESC, login ASC), distinct active days, personOf fields, pagination & exact more boundary
-  const actAll = await act.active(root, { days: 3, offset: 0, limit: 3, now: d0 });
+  const actAll = await Effect.runPromise(act.active(root, { days: 3, offset: 0, limit: 3, now: d0 }));
   check(!actAll.more && actAll.people.length === 3, "active exact limit boundary sets more=false and excludes dave (future only)");
   check(actAll.people.map((p) => p.login).join(",") === "ada,carol,bob", "active orders by edits+views DESC then tokens DESC");
   check(
@@ -525,7 +532,7 @@ async function checkActivityBoundaries(): Promise<void> {
     dir.users
   );
   check((await nullRowAct.serverTokens("ada", d0)) === 0, "serverTokens empty result falls back to 0 (not NaN)");
-  const nullRes = await nullRowAct.active(root, { days: 1, offset: 0, limit: 5, now: d0 });
+  const nullRes = await Effect.runPromise(nullRowAct.active(root, { days: 1, offset: 0, limit: 5, now: d0 }));
   const np = nullRes.people[0]!;
   check(
     np.login === "nullname" &&
@@ -537,13 +544,13 @@ async function checkActivityBoundaries(): Promise<void> {
       np.lastSeen === null,
     "personOf undefined fallbacks (name -> login, numeric fields -> 0)"
   );
-  const actPage = await act.active(root, { days: 3, offset: 1, limit: 1, now: d0 });
+  const actPage = await Effect.runPromise(act.active(root, { days: 3, offset: 1, limit: 1, now: d0 }));
   check(actPage.more && actPage.people.length === 1 && actPage.people[0]!.login === "carol", "active offset + more=true");
 
   // newest(): excludes created=0, orders created DESC then login ASC, exact day window & exact limit boundary
-  const newAll = await act.newest(root, { days: 3, offset: 0, limit: 10, now: d0 });
+  const newAll = await Effect.runPromise(act.newest(root, { days: 3, offset: 0, limit: 10, now: d0 }));
   check(!newAll.more, "newest more=false when all fit");
-  const newExact = await act.newest(root, { days: 3, offset: 0, limit: newAll.people.length, now: d0 });
+  const newExact = await Effect.runPromise(act.newest(root, { days: 3, offset: 0, limit: newAll.people.length, now: d0 }));
   check(!newExact.more && newExact.people.length === newAll.people.length, "newest exact limit boundary sets more=false");
   const adaNew = newAll.people.find((p) => p.login === "ada")!;
   check(
@@ -564,17 +571,17 @@ async function checkActivityBoundaries(): Promise<void> {
     daveRow.days === 0 && daveRow.views === 0 && daveRow.edits === 0 && daveRow.tokens === 0,
     "newest LEFT JOIN gives zeros for user with only future activity"
   );
-  const newOff = await act.newest(root, { days: 3, offset: 1, limit: 1, now: d0 });
+  const newOff = await Effect.runPromise(act.newest(root, { days: 3, offset: 1, limit: 1, now: d0 }));
   check(newOff.more && newOff.people.length === 1, "newest offset + more=true");
 
   // Default `now` / `at` paths (no explicit timestamp)
   await act.add("ada", { view: 1, "in:server": 11 });
   check((await act.serverTokens("ada")) >= 11, "serverTokens default at=Date.now()");
-  check((await act.days(root, 1))[0]!.views >= 1, "days default now=Date.now()");
+  check((await Effect.runPromise(act.days(root, 1)))[0]!.views >= 1, "days default now=Date.now()");
   check(
-    (await act.active(root, { days: 1, offset: 0, limit: 5 })).people.some((p) => p.login === "ada"),
+    (await Effect.runPromise(act.active(root, { days: 1, offset: 0, limit: 5 }))).people.some((p) => p.login === "ada"),
     "active default now=Date.now()"
   );
-  const newDefault = await act.newest(root, { days: 1, offset: 0, limit: 10 });
+  const newDefault = await Effect.runPromise(act.newest(root, { days: 1, offset: 0, limit: 10 }));
   check((newDefault.people.find((p) => p.login === "ada")?.views ?? 0) >= 1, "newest default now=Date.now() sees today's views");
 }

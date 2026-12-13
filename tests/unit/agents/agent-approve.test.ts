@@ -135,9 +135,9 @@ test("admin card and execution infer only an unambiguous operation", async () =>
   const { ask, get, dir, who } = await panel();
   const args = { action: "add", provider: "google", handle: "ada@example.com", role: "user" };
   expect(await ask("people", args)).toBe("Add the user ada@example.com with the role user");
-  expect(await dir.people.list(who)).toHaveLength(0);
+  expect(await Effect.runPromise(dir.people.list(who))).toHaveLength(0);
   await get("people").execute("add", args);
-  expect((await dir.people.list(who)).map((p) => p.handle)).toEqual(["ada@example.com"]);
+  expect((await Effect.runPromise(dir.people.list(who))).map((p) => p.handle)).toEqual(["ada@example.com"]);
   await expect(get("people").execute("wrong", { ...args, op: "people" })).rejects.toThrow();
 });
 test("admin card warns when the daily limit would stop this user", async () => {

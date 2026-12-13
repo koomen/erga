@@ -224,7 +224,7 @@ test("a sign-in from start to session, by the sub; someone unknown is refused; G
   await authOps(platform, ORIGIN).setProvider({ login: "koomen", admin: true }, "google", true);
   // Nobody has this Google account yet, and the one group that signs in is not hers: the page says how she signed in
   // and what to do, and nothing of who may join (the group's domain stays private).
-  await directory.rules.set({ login: "koomen", admin: true }, { kind: "workspace", value: "secret-corp.example" });
+  await Effect.runPromise(directory.rules.set({ login: "koomen", admin: true }, { kind: "workspace", value: "secret-corp.example" }));
   await directory.setSignIn({ login: "koomen", admin: true }, "group");
   const refused = await signInWithGoogle(platform);
   expect(refused.status).toBe(403);
@@ -319,7 +319,7 @@ test("usernames: email. Erga names the account from the address when only her Wo
   // Only Google, and only the members of one group sign in: her Workspace. ada@example.com is ada, at once, and she
   // goes on to where she was going.
   const workspace = async (d: Directory) => {
-    await d.rules.set(koomen, { kind: "workspace", value: "example.com" });
+    await Effect.runPromise(d.rules.set(koomen, { kind: "workspace", value: "example.com" }));
     await d.setSignIn(koomen, "group");
   };
   google = mockGoogle({

@@ -1,4 +1,5 @@
 // Erga Oracles for System 7 (Users, People, Identities & ServerConfig).
+import * as Effect from "effect/Effect";
 import { Arbitrary, Schema } from "effect";
 import { Directory } from "../../../server/directory/directory.ts";
 import { groupsOf, usernameFrom, vouchedEmails } from "../../../server/directory/identities.ts";
@@ -161,8 +162,8 @@ defineOracle<AccountHistory, AccountHistory, { steps: unknown[]; probeInUse: boo
               observe(`step:${i}`, { ok: false, code: e instanceof NotFound ? 404 : 403 });
             }
           } else if (op.t === "addPerson") {
-            const p = await dir.people.add(root, { provider: "google", handle: op.email, subject: null }, op.role);
-            const all = await dir.people.list(root);
+            const p = await Effect.runPromise(dir.people.add(root, { provider: "google", handle: op.email, subject: null }, op.role));
+            const all = await Effect.runPromise(dir.people.list(root));
             observe(`step:${i}`, { waitingCount: all.length, role: p.role });
           } else if (op.t === "link") {
             // Warm Users.known cache first to prove link() invalidates avatar cache!
@@ -225,12 +226,12 @@ defineOracle<AccountHistory, AccountHistory, { steps: unknown[]; probeInUse: boo
         let setRoleBlocked = false;
         let removeBlocked = false;
         try {
-          await dKeeps.people.setRole(boss, keepsId, "user");
+          await Effect.runPromise(dKeeps.people.setRole(boss, keepsId, "user"));
         } catch (e) {
           setRoleBlocked = e instanceof NotAllowed;
         }
         try {
-          await dKeeps.people.remove(boss, keepsId);
+          await Effect.runPromise(dKeeps.people.remove(boss, keepsId));
         } catch (e) {
           removeBlocked = e instanceof NotAllowed;
         }
@@ -278,8 +279,8 @@ defineOracle<AccountHistory, AccountHistory, { steps: unknown[]; probeInUse: boo
         // Pure helpers: roleValue, personHandle, vouchedEmails, usernameFrom, groupsOf, createAccount, suggest
         let pureHelpersOk =
           roleValue(" ADMIN ") === "admin" &&
-          personHandle("github", "https://github.com/Octo-Cat", ["github"]).handle === "octo-cat" &&
-          personHandle("google", " Ada@Example.COM ", ["google"]).handle === "ada@example.com" &&
+          Effect.runSync(personHandle("github", "https://github.com/Octo-Cat", ["github"])).handle === "octo-cat" &&
+          Effect.runSync(personHandle("google", " Ada@Example.COM ", ["google"])).handle === "ada@example.com" &&
           usernameFrom("Ada.Lovelace@example.com") === "ada-lovelace" &&
           groupsOf('["workspace:example.com"]').join(",") === "workspace:example.com" &&
           groupsOf("bad-json").length === 0 &&
@@ -297,7 +298,7 @@ defineOracle<AccountHistory, AccountHistory, { steps: unknown[]; probeInUse: boo
           pureHelpersOk = pureHelpersOk && e instanceof NotAllowed;
         }
         try {
-          personHandle("google", "123@users.noreply.github.com", ["google"]);
+          Effect.runSync(personHandle("google", "123@users.noreply.github.com", ["google"]));
           pureHelpersOk = false;
         } catch (e) {
           pureHelpersOk = pureHelpersOk && e instanceof NotAllowed;
@@ -321,8 +322,10 @@ defineOracle<AccountHistory, AccountHistory, { steps: unknown[]; probeInUse: boo
           pureHelpersOk = false;
         }
         // Waiting person match -> signedIn removes wait row, plus setRole & remove happy paths
-        const waiting = await dKeeps.people.add(boss, { provider: "google", handle: "wait@example.com", subject: null }, "user");
-        const updatedWait = await dKeeps.people.setRole(boss, waiting.id, "admin");
+        const waiting = await Effect.runPromise(
+          dKeeps.people.add(boss, { provider: "google", handle: "wait@example.com", subject: null }, "user")
+        );
+        const updatedWait = await Effect.runPromise(dKeeps.people.setRole(boss, waiting.id, "admin"));
         if (updatedWait.role !== "admin") pureHelpersOk = false;
         const matched = await dKeeps.people.match({
           provider: "google",
@@ -338,8 +341,10 @@ defineOracle<AccountHistory, AccountHistory, { steps: unknown[]; probeInUse: boo
           name: "Wait",
           emails: [],
         });
-        const wait2 = await dKeeps.people.add(boss, { provider: "google", handle: "drop@example.com", subject: null }, "user");
-        await dKeeps.people.remove(boss, wait2.id);
+        const wait2 = await Effect.runPromise(
+          dKeeps.people.add(boss, { provider: "google", handle: "drop@example.com", subject: null }, "user")
+        );
+        await Effect.runPromise(dKeeps.people.remove(boss, wait2.id));
         if (
           matched?.id !== waiting.id ||
           removedId !== waiting.id ||

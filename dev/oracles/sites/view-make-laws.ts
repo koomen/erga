@@ -1,6 +1,7 @@
 // Erga Sites Oracle 2: Viewer Decision Caching / Revocation & Document Creation.
 // Owns: server/documents/view.ts, server/documents/make.ts.
 
+import * as Effect from "effect/Effect";
 import { Arbitrary, Schema } from "effect";
 import { HOME_OWNER, HOME_SLUG } from "../../../document/model/names.ts";
 import { Directory } from "../../../server/directory/index.ts";
@@ -459,7 +460,7 @@ defineOracle<ViewPlan, ViewPlan, null>({
           roleForBo = null;
           const r1 = await respond(viewAddress(bo, "ada", doc.slug, "", null), req(`/ada/${doc.slug}`), plat);
           const html1 = await r1.text();
-          await dir.requests.ask(docId, "bo");
+          await Effect.runPromise(dir.requests.ask(docId, "bo"));
           const r2 = await respond(viewAddress(bo, "ada", doc.slug, "", null), req(`/ada/${doc.slug}`), plat);
           const html2 = await r2.text();
           const ok =
