@@ -76,6 +76,8 @@ export type FromPage =
   | { type: "erga-reload"; reason: string }
   | { type: "erga-key"; keys: PageKeys }
   | { type: "erga-press" }
+  /** The editor came on the page, or went off it (page-runtime/room/frame.ts). */
+  | { type: "erga-on"; on: boolean }
   | { type: "erga-alert"; raw: Record<string, unknown> }
   | { type: "erga-upload"; files: PageUploadFile[]; point?: { x: number; y: number } }
   | { type: "erga-uploads-ask" }
@@ -366,6 +368,8 @@ export function decodeFromPage(raw: unknown): FromPage | null {
     }
     case "erga-press":
       return { type: "erga-press" };
+    case "erga-on":
+      return { type: "erga-on", on: raw.on === true };
     case "erga-alert":
       return { type: "erga-alert", raw };
     case "erga-upload":

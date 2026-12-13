@@ -23,6 +23,7 @@ import {
   hold,
   openPage,
   soon,
+  startNote,
   viewing,
   welcome,
   where,
@@ -84,8 +85,9 @@ journey("a document that is slow to open", () => {
     );
   };
 
-  // Before, the editor gave the room's hello 8 s, then said "Nothing to edit here" for good.
-  test("a room that stays silent: the editor says the document is still opening, offers a reload, and starts when the hello comes", async ({
+  // Before, the editor gave the room's hello 8 s, then said "Nothing to edit here" for good. And until 2026-12-12 it
+  // covered the page, readable already, with "The document is still opening" after 3 s: now a note by the pencil says so.
+  test("a room that stays silent: the page stays the reader's, a note says the editor is loading, offers a reload, and goes as the hello comes", async ({
     tab,
   }) => {
     tab.strict = true;
@@ -104,13 +106,15 @@ journey("a document that is slow to open", () => {
     await asTester(page, 0.01);
     const { dir, address } = await s.fixture("tall-block");
     await page.goto(`${address}?edit`);
-    await until(async () => /still opening/i.test(await welcome(page)), 10_000, "the editor says the document is still opening");
-    // Long after the editor used to give up (8 s, 80 ms here): a reload is offered, and it still waits.
-    await until(() => page.evaluate(() => !!document.querySelector("#welcome button")), 10_000, "the editor offers a reload");
-    expect(await welcome(page)).not.toMatch(/Nothing to edit/);
+    await until(async () => (await startNote(page)).startsWith("Loading the editor..."), 10_000, "the note says the editor is loading");
+    // Long after: a reload is offered in it, and it still waits.
+    await until(() => page.evaluate(() => !!document.querySelector(".erga-start-note button")), 10_000, "the note offers a reload");
+    expect(await welcome(page), "nothing covers the page").toBe("");
+    await pointerOnPage(page, 550, 400);
     held.release();
     ed = editor(page, { address, dir, file: join(dir, "index.html") });
     await ed.loaded();
+    await soon(() => startNote(page)).toBe("");
     expect(await welcome(page)).toBe("");
     await page.evaluate(`window.__ergaTimescale = 0.1`);
   });

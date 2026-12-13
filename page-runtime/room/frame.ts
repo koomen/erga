@@ -682,6 +682,8 @@ function edit(c: Collab, m: Editing, back: Carry | null, served: string | null) 
   // The page's own API, imported before the person's first edit asks for it.
   warm(apiCode(m.path, text, (p) => files(c.doc).get(p)?.toString()));
   window.ergaFrame = frameHandle;
+  // (The viewer's note that the editor is loading goes: client/viewer/edit-boot.ts.)
+  tell({ type: "erga-on", on: true });
 }
 
 /** Files dropped or pasted can't go in: an alert says why. */
@@ -923,6 +925,7 @@ function keep(storage: boolean) {
  * in the room, where nobody sees it. Keys held for an editor that never came up go back to the page.
  */
 function rest() {
+  if (page) tell({ type: "erga-on", on: false });
   stopEditor();
   letGo();
   early.length = 0;

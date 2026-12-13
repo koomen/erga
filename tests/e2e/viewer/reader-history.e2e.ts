@@ -298,3 +298,59 @@ journey("a page that comes made from the text before the room's", () => {
     expect(await page.evaluate(() => document.querySelectorAll("iframe#frame").length)).toBe(1);
   });
 });
+
+// The editor slow to start: no cover over the page the reader reads, but a note by the pencil, 0.5 s after the editor
+// was asked for, until it runs (Pete's choice, 2026-12-12). Before, the editor's welcome covered the page after 3 s.
+journey("an editor slow to start", () => {
+  /** When (ms after the tab's start) the note first showed, and its words then. */
+  const noteSeen = (page: Page) => page.evaluate(() => (window as any).__noteAt as [number, string] | undefined);
+  const watchNote = (page: Page) =>
+    page.addInitScript(() => {
+      if (window.top != window) return;
+      new MutationObserver(() => {
+        const n = document.querySelector<HTMLElement>(".erga-start-note");
+        if (n?.checkVisibility() && !(window as any).__noteAt) (window as any).__noteAt = [performance.now(), n.textContent];
+      }).observe(document, { subtree: true, childList: true, attributes: true });
+    });
+
+  test("its page's script held: the page reads, a note says the editor is loading from 0.5 s, and it goes as the editor runs", async ({
+    tab,
+  }) => {
+    const page = tab.page;
+    await asTester(page);
+    await watchNote(page);
+    const { address } = await fixtureWith(s, "long", {});
+    const script = await holdLoads(page, /\/erga\/room\.js/);
+    await page.goto(`${address}?edit`, { waitUntil: "commit" });
+    await until(() => noteSeen(page), 10_000, "the note");
+    const [at, words] = (await noteSeen(page))!;
+    expect(words).toBe("Loading the editor...");
+    expect(at, "not before 0.5 s").toBeGreaterThanOrEqual(500);
+    // Nothing covers the page: the wheel scrolls it.
+    const frame = (await until(() => docFrame(page), 5000, "the page"))!;
+    const box = await page.evaluate(() => document.getElementById("frame")!.getBoundingClientRect().toJSON());
+    await pointerOnPage(page, box.left + box.width / 2, box.top + 400);
+    await page.mouse.wheel(0, 300);
+    await soon(() => frame.evaluate(() => scrollY)).toBeGreaterThan(100);
+    expect(await page.locator(".erga-start-note").isVisible()).toBe(true);
+    script.release();
+    await until(() => editorUp(page), 10_000, "the editor runs");
+    await soon(() => page.locator(".erga-start-note").isVisible()).toBe(false);
+  });
+
+  test("a start that is quick (the editor ahead, from the pointer on the pencil): no note shows, not for a moment", async ({ tab }) => {
+    const page = tab.page;
+    await asTester(page);
+    await watchNote(page);
+    const { address } = await fixtureWith(s, "long", {});
+    await openViewer(page, address);
+    await page.locator(".erga-edit-button").hover();
+    await until(() => page.evaluate(() => document.body.classList.contains("erga-editor-ready")), 10_000, "the editor ahead");
+    await clickOn(page, ".erga-edit-button");
+    await until(() => editorUp(page), 10_000, "the editor runs");
+    // (Past the note's 0.5 s from the press.)
+    const t = Date.now();
+    await until(() => Date.now() - t > 600, 2000, "0.6 s");
+    expect(await noteSeen(page)).toBeUndefined();
+  });
+});

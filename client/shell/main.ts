@@ -43,7 +43,7 @@ import { keepOffline, keepParentFetchPage, rememberOrigin } from "../../shared/b
 declare global {
   interface Window {
     ergaPage?: unknown;
-    ergaShell?: { ready(): void };
+    ergaShell?: { ready(): void; ended(): void };
     /** The shell's socket, opened as the page parsed (client/inline/viewer-editing-head.ts, ergaConnect). */
     ergaSocket?: EarlySocket;
     /** The editor's start, asked for as the page parsed (the same script): the hello and the room's whole state. */

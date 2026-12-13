@@ -119,6 +119,13 @@ export const welcome = (page: Page) =>
     return w.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)) ? (w.parentElement!.textContent ?? "") : "";
   });
 
+/** The words of the note by the pencil while the editor loads (client/viewer/edit-boot.ts), if a person sees it. */
+export const startNote = (page: Page) =>
+  page.evaluate(() => {
+    const n = document.querySelector<HTMLElement>(".erga-start-note");
+    return n?.checkVisibility({ opacityProperty: true, visibilityProperty: true }) ? (n.textContent ?? "") : "";
+  });
+
 /**
  * A server that stalls: holds the editor's start (GET /api/start) and the shell's socket to the room until `release()`.
  * `drop()` closes the shell's sockets, as a network that goes away does. The socket, while held:

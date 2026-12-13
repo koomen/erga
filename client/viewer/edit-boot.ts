@@ -14,7 +14,9 @@
 
 import { decodeFromPage } from "../../contracts/page/messages";
 import { isMac } from "../../shared/browser/app-keys";
+import { ms } from "../../shared/browser/timescale";
 import { type EditEvent, type Effect, looks, next, start } from "../common/edit-phase";
+import { initial, NOTE_MS, type NoteEffect, type NoteEvent, step as noteStep, STUCK_MS } from "../common/start-note";
 import { asUser } from "../common/tools";
 
 /** The editor, once it runs (client/shell/main.ts, window.ergaPage): what this script asks of it. */
@@ -101,9 +103,53 @@ export function mountEditBoot(scripts: string[], built: Record<string, string>):
     state = next(state.state, e);
     render();
     for (const effect of state.effects) run[effect]();
+    needed();
+  }
+  // The note by the pencil while the editor loads (client/common/start-note.ts): under the controls, the page free.
+  let note = initial,
+    timers: number[] = [];
+  const say = (reload: boolean) => {
+    let el = document.querySelector(".erga-start-note");
+    if (!el) {
+      el = Object.assign(document.createElement("p"), { className: "erga-start-note" });
+      el.setAttribute("role", "status");
+      body.append(el);
+    }
+    el.textContent = "Loading the editor...";
+    if (!reload) return;
+    const again = Object.assign(document.createElement("button"), { type: "button", textContent: "Reload" });
+    again.addEventListener("click", () => location.reload());
+    el.append(" It hasn't loaded in a minute. ", again);
+  };
+  const noted: Record<NoteEffect, () => void> = {
+    time: () => {
+      timers = [setTimeout(() => tell({ type: "slow" }), NOTE_MS), setTimeout(() => tell({ type: "stuck" }), ms(STUCK_MS))];
+    },
+    untime: () => timers.forEach(clearTimeout),
+    show: () => say(false),
+    reload: () => say(true),
+    hide: () => document.querySelector(".erga-start-note")?.remove(),
+  };
+  function tell(e: NoteEvent) {
+    const n = noteStep(note, e);
+    note = n.state;
+    for (const effect of n.effects) noted[effect]();
+  }
+  /** Editing on or off, as the state says now: the note's word. */
+  let need = false;
+  function needed() {
+    const now = state.state.phase == "booting" || state.state.phase == "editing";
+    if (now != need) tell({ type: "need", on: (need = now) });
   }
   const edit = (on: boolean) => dispatch({ type: "edit", on, motion: !matchMedia("(prefers-reduced-motion: reduce)").matches });
-  window.ergaShell = { ready: () => dispatch({ type: "ready" }) };
+  window.ergaShell = {
+    ready: () => {
+      tell({ type: "shell" });
+      dispatch({ type: "ready" });
+    },
+    // (The editor's own welcome says the document is missing or refused: nothing loads any more.)
+    ended: () => tell({ type: "need", on: false }),
+  };
   // The pencil moves left to make room for the editor's actions (client/inline/viewer.css, .edit-group):
   // a press on it holds the pointer, so it is the pencil's click even when the pencil has moved from under it by the
   // time the button comes up.
@@ -142,7 +188,9 @@ export function mountEditBoot(scripts: string[], built: Record<string, string>):
     pencil();
   });
   addEventListener("message", (e) => {
-    if (ergaFrames.from(e) && decodeFromPage(e.data)?.type == "erga-edit-key") pencil();
+    const m = ergaFrames.from(e) ? decodeFromPage(e.data) : null;
+    if (m?.type == "erga-edit-key") pencil();
+    else if (m?.type == "erga-on") tell({ type: "page", on: m.on });
   });
   // Back and forward: editing follows the address. The entry's page is the editor's to open, in place (client/shell/main.ts,
   // popstate: it reads the entry's ergaPage), never the page shown, which the frame's own history may not have brought back yet.
@@ -166,6 +214,7 @@ export function mountEditBoot(scripts: string[], built: Record<string, string>):
     });
   render();
   for (const effect of state.effects) run[effect]();
+  needed();
   // Reloaded in the editor, its controls are up already (viewer-editing-body.ts), shown as if it were ready (but inert)
   // until it is; its code not there in a while, the viewer's controls, with the pencil waiting, as on any way in.
   if (window.ergaRestored) setTimeout(() => dispatch({ type: "restore-timeout" }), 8000);

@@ -58,6 +58,6 @@ declare var ergaRestoreParts: (() => void) | undefined;
 interface Window {
   ergaPage?: unknown;
   ergaBuilt?: Record<string, string>;
-  ergaShell?: { ready(): void };
+  ergaShell?: { ready(): void; ended(): void };
   ergaLayoutEarly?: () => void;
 }
