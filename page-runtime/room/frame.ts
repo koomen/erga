@@ -20,7 +20,7 @@ import type {
   TextRuntime,
   TypingAgent,
 } from "../../contracts/page/editor";
-import { LOADING_AGAIN, signsDark } from "./drop";
+import { signsDark } from "./drop";
 import { pageAlerts } from "./alerts";
 import { watchMoves } from "./moves";
 import { listenAsEditor } from "./text-guard";
@@ -30,18 +30,18 @@ import { Collab } from "./collab";
 import { noteOnPage } from "../../shared/browser/look";
 import type { Comments, CommentsOptions } from "./comments";
 import { watchUnsaved } from "../../shared/browser/unsaved";
-import { imageSize, pathFor } from "./uploads";
+import { dropFilesOf } from "./drop-files";
 import { mountPending } from "./pending";
 import { apiCode, runPageEdit, warm } from "./page-edits";
 import type { EditMode } from "../../contracts/page/mode";
 import { step, type Editing, type FrameEvent, type State } from "./frame-state";
 import { changesBetween } from "../../document/model/merge";
-import { baseName, encodePath } from "../../document/model/pages";
-import { authors, filePaths, stamp, textAt, texts } from "../../document/model/content";
+import { encodePath } from "../../document/model/pages";
+import { authors, stamp, textAt, texts } from "../../document/model/content";
 import { colorFor, type Author } from "../../shared/author";
 import type { UploadsMessage } from "../../contracts/room/socket";
 import { makeCommentBridge, makePortSocket } from "./port-socket";
-import { sourceNear } from "../../shared/feedback-context";
+import { caretContext } from "./context";
 import { GUARD_NOT_TEXT, sourceDigest } from "../../shared/page-html";
 import { sleep } from "../../shared/time";
 import { isAppShortcut, isMac } from "../../shared/browser/app-keys";
@@ -109,19 +109,30 @@ let kept: EditorState | null = null;
 let wasFull = false;
 /** The editor's alerts, in the viewer's card. */
 const alerts = pageAlerts(window, SHELL);
-/** Files dropped or pasted on the page on their way into the document's files: where they go in (mapped through the edits meanwhile). */
-const drops = new Set<{ at: number }>();
 /** The files on their way, on their elements here (the viewer and the room say which). */
 const pending = mountPending(window, {
   base: location.origin + BASE,
   act: (path, action) => window.parent?.postMessage({ type: "erga-upload-act", path, action }, SHELL),
 });
+/** Files dropped, pasted or picked for the page (drop-files.ts). */
+const {
+  drops,
+  awaited,
+  placed,
+  refused: notDropped,
+  drop: dropFiles,
+} = dropFilesOf({
+  alerts,
+  pending,
+  shell: SHELL,
+  // (From this page's folder: a page in blog/ reaches images/ as ../images/.)
+  up: "../".repeat(HERE.startsWith(BASE) ? HERE.slice(BASE.length).split("/").filter(Boolean).length : 0),
+  ready: () => (state.phase == "editing" && editing() ? collab : null),
+  page: () => page,
+  editor: () => editor,
+});
 // (The viewer says which files are on their way, as they change; this editor, new on the page, asks one time.)
 window.parent?.postMessage({ type: "erga-uploads-ask" }, SHELL);
-/** The paths of the files that were on their way while this page was open: when one comes, its elements load it in place. */
-const awaited = new Set<string>();
-/** The files this editor put on the page that are still on their way, each with its address there: Undo cancels one. */
-const placed = new Map<string, string>();
 /** What stops what the editor added to the page besides its own (its caret, its watches). */
 let unwatch: (() => void)[] = [];
 /** The level the shell draws the page at (zoom.ts): the frame scaled; the controls keep their own size. */
@@ -522,7 +533,7 @@ function edit(c: Collab, m: Editing, back: Carry | null, served: string | null) 
       if (u.docChanged && !u.remote) tell({ type: "erga-activity", kind: "edit" });
       if (u.docChanged || u.selectionSet) {
         queueCursor();
-        queueContext(u.state);
+        context.queue(u.state);
       }
       // A presentation's pictures of its steps are out of date once its text changes (templates/shared/steps).
       if (u.docChanged) {
@@ -534,7 +545,7 @@ function edit(c: Collab, m: Editing, back: Carry | null, served: string | null) 
       }
       // (The editor takes the page as it's made: once it's this frame's.)
       if (u.rendered) {
-        sendContext(u.state);
+        context.send(u.state);
         queueMicrotask(() => {
           if (!page) return;
           // The typeface of Erga's controls (Erga Inter), while the editor runs: no reader's page has it.
@@ -694,81 +705,6 @@ function edit(c: Collab, m: Editing, back: Carry | null, served: string | null) 
   tell({ type: "erga-on", on: true });
 }
 
-/** Files dropped or pasted can't go in: an alert says why. */
-function notDropped(why: string) {
-  alerts.raise({ key: `drop:${why}`, kind: "error", source: "upload", title: "The file wasn't added", detail: why });
-}
-
-/**
- * Files dropped, pasted or picked for the page: each gets its path in the document's files and its element on the page
- * at once (an image with its size), and the viewer sends its bytes (client/shell/uploads.ts). Its element goes into
- * the text at `at`; or, dropped at a `point` that isn't the text's, where the page itself places it (its
- * window.ergaDrop names one of its own edits: drop.ts). A file with no place on the page goes to the document's files
- * all the same, and the viewer says so.
- */
-async function dropFiles(list: File[], to: { at: number } | { point: { x: number; y: number } | null }) {
-  // (Its state is on its way to the page that comes: what's dropped now would have nowhere to go in.)
-  if (state.phase != "editing" || !editing() || !collab) return notDropped(LOADING_AGAIN);
-  const place = "at" in to ? { at: to.at } : null;
-  if (place) drops.add(place);
-  const taken = new Set([...filePaths(collab.doc), ...awaited].map((p) => p.toLowerCase()));
-  const named: { file: File; path: string; noPlace?: string }[] = list.slice(0, 50).map((file) => ({ file, path: pathFor(file, taken) }));
-  for (const f of named) awaited.add(f.path);
-  const was = page;
-  const sizes = await Promise.all(named.map((f) => imageSize(f.file)));
-  if (place) drops.delete(place);
-  // The editor stopped (or another took its place) while they were measured: no place on the page is theirs now. They
-  // go to the document's files all the same, and the viewer says so (client/shell/uploads.ts, noPlace).
-  if (!page || page != was) {
-    for (const f of named) f.noPlace = "the editor closed before the file went in";
-    window.parent?.postMessage({ type: "erga-upload", files: named }, SHELL);
-    return;
-  }
-  // From this page's folder (a page in blog/ reaches images/ as ../images/).
-  const up = "../".repeat(HERE.startsWith(BASE) ? HERE.slice(BASE.length).split("/").filter(Boolean).length : 0);
-  const items = named.map((f, i) => ({
-    href: up + encodePath(f.path),
-    name: baseName(f.path),
-    image: f.path.startsWith("images/"),
-    ...sizes[i],
-  }));
-  if (place) {
-    if (!editor?.insertFiles(place.at, items)) return notDropped("The text where the file was dropped changed meanwhile. Drop it again.");
-  } else {
-    // The page's own place for them, now that their names and sizes are known; each goes in by the page's own edit.
-    const point = "point" in to ? to.point : null;
-    const where =
-      point &&
-      page.placeAt(
-        point.x,
-        point.y,
-        items.map((i, n) => ({
-          kind: i.image ? "image" : "file",
-          type: named[n].file.type,
-          name: i.name,
-          width: i.width,
-          height: i.height,
-        })),
-        true
-      );
-    let why = where ? null : "";
-    for (const [n, i] of items.entries()) {
-      why ??= await page.dropEdit(where!.edit, {
-        ...where!.input,
-        file: { src: i.href, name: i.name, width: i.width, height: i.height },
-        index: n,
-      });
-      if (why != null) named[n].noPlace = why;
-    }
-  }
-  named.forEach((f, i) => {
-    if (f.noPlace != null) return;
-    placed.set(f.path, items[i].href);
-    pending.add(f.path, f.file);
-  });
-  window.parent?.postMessage({ type: "erga-upload", files: named, ...("point" in to && to.point ? { point: to.point } : {}) }, SHELL);
-}
-
 /** The "/" menu's choice: the editor makes the block; for an image, the person picks files, which go in as dropped ones do. */
 function slashChosen(kind: SlashKind) {
   const at = editor?.slashBlock(kind);
@@ -794,6 +730,12 @@ function person(login: string) {
  * needs no edit key for comments. Comment writes (add, reply, edit) stay in the shell's comment box.
  */
 const commentBridge = makeCommentBridge(SHELL);
+/** The caret's context, for the shell (context.ts). */
+const context = caretContext(
+  tell,
+  () => page?.state,
+  () => editing()?.path
+);
 const commentOp = ((op, args) => commentBridge.call(op, args)) as CommentsOptions["call"];
 
 /**
@@ -951,11 +893,7 @@ function stop() {
 /** The editor stops, its state kept for the way back in; the page stays as it is. */
 function stopEditor() {
   refreshing = false;
-  if (contextTimer) {
-    clearTimeout(contextTimer);
-    contextTimer = 0;
-  }
-  contextAt = 0;
+  context.reset();
   if (page) {
     kept = page.state;
     // What the page shows now: this text, if the editor has shown all of it.
@@ -968,40 +906,6 @@ function stopEditor() {
   unsaved = null;
   tone.stop();
   page = editor = null;
-}
-
-const CONTEXT_MS = 150;
-let contextTimer = 0,
-  contextAt = 0;
-/** Posts the current caret/selection and nearby HTML context to the shell (for agent context and feedback). */
-function sendContext(s = page?.state) {
-  if (contextTimer) {
-    clearTimeout(contextTimer);
-    contextTimer = 0;
-  }
-  const m = editing();
-  if (!s || !m) return;
-  contextAt = Date.now();
-  const sel = s.selection.main,
-    startLine = s.doc.lineAt(sel.from),
-    endLine = s.doc.lineAt(sel.to);
-  tell({
-    type: "erga-context",
-    path: m.path,
-    context: {
-      line: startLine.number,
-      endLine: endLine.number,
-      ...(sel.empty ? {} : { selected: s.sliceDoc(sel.from, sel.to).slice(0, 4001) }),
-      lineText: startLine.text.slice(0, 401),
-      near: sourceNear(s.doc.toString(), sel.head),
-    },
-  });
-}
-function queueContext(s?: EditorState) {
-  if (contextTimer) return;
-  const wait = CONTEXT_MS - (Date.now() - contextAt);
-  if (wait <= 0) sendContext(s);
-  else contextTimer = window.setTimeout(() => sendContext(), wait);
 }
 
 // This tab's caret, for everyone else, at most once a frame. It stays where you left it when you switch away, as a
@@ -1057,7 +961,7 @@ function watchPage() {
   on(d, "keydown", () => collab?.activate(), true);
   on(win, "focus", () => (collab?.activate(), controls?.queue()), true);
   // (The focus went to the window around the page: its comment box, say. The style bar waits: controls.ts.)
-  on(win, "blur", () => (controls?.queue(), sendContext()));
+  on(win, "blur", () => (controls?.queue(), context.send()));
   on(d, "scroll", () => (controls?.queue(), comments?.queue()), { passive: true });
   // The style bar follows selected text that moves another way: a scroll in an element, a pan of the page's own (moves.ts).
   unwatch.push(
@@ -1065,7 +969,7 @@ function watchPage() {
       if (page && d.getSelection()?.isCollapsed === false) controls?.queue();
     })
   );
-  on(d, "selectionchange", () => (controls?.queue(), comments?.queue(), keyed && caretAcross(), queueContext()));
+  on(d, "selectionchange", () => (controls?.queue(), comments?.queue(), keyed && caretAcross(), context.queue()));
   // (A key moved it: the caret the editor puts as it starts, or a click's, moves nothing.)
   on(d, "keydown", () => ((keyed = true), win.setTimeout(() => (keyed = false), 300)), { capture: true });
   on(win, "resize", () => (controls?.queue(), comments?.queue()));

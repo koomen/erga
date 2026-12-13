@@ -1,0 +1,107 @@
+// Files dropped, pasted or picked for the page in the editor (frame.ts hands them here): each gets its path in the
+// document's files and its element on the page at once, and the viewer sends its bytes (client/shell/uploads.ts). This
+// keeps what is on its way: where a drop goes in the text (`drops`, mapped through the edits meanwhile), the paths that
+// were on their way while the page was open (`awaited`: when one comes, its elements load it in place), and the files
+// this editor put on the page that are still on their way, each with its address there (`placed`: Undo cancels one).
+
+import type { Collab } from "./collab";
+import type { Page } from "./page";
+import type { pageAlerts } from "./alerts";
+import type { mountPending } from "./pending";
+import type { TextEditor } from "../../contracts/page/editor";
+import { LOADING_AGAIN } from "./drop";
+import { imageSize, pathFor } from "./uploads";
+import { baseName, encodePath } from "../../document/model/pages";
+import { filePaths } from "../../document/model/content";
+
+export function dropFilesOf(o: {
+  alerts: ReturnType<typeof pageAlerts>;
+  pending: Pick<ReturnType<typeof mountPending>, "add">;
+  shell: string;
+  /** From the page's folder to the document's (a page in blog/: "../"). */
+  up: string;
+  /** The room, while the editor is on the page and takes files; else null. */
+  ready: () => Collab | null;
+  page: () => Page | null;
+  editor: () => TextEditor | null;
+}) {
+  const drops = new Set<{ at: number }>(),
+    awaited = new Set<string>(),
+    placed = new Map<string, string>();
+  /** Files dropped or pasted can't go in: an alert says why. */
+  function refused(why: string) {
+    o.alerts.raise({ key: `drop:${why}`, kind: "error", source: "upload", title: "The file wasn't added", detail: why });
+  }
+
+  /**
+   * Files dropped, pasted or picked for the page: each gets its path in the document's files and its element on the page
+   * at once (an image with its size), and the viewer sends its bytes (client/shell/uploads.ts). Its element goes into
+   * the text at `at`; or, dropped at a `point` that isn't the text's, where the page itself places it (its
+   * window.ergaDrop names one of its own edits: drop.ts). A file with no place on the page goes to the document's files
+   * all the same, and the viewer says so.
+   */
+  async function drop(list: File[], to: { at: number } | { point: { x: number; y: number } | null }) {
+    // (Its state is on its way to the page that comes: what's dropped now would have nowhere to go in.)
+    const collab = o.ready();
+    if (!collab) return refused(LOADING_AGAIN);
+    const place = "at" in to ? { at: to.at } : null;
+    if (place) drops.add(place);
+    const taken = new Set([...filePaths(collab.doc), ...awaited].map((p) => p.toLowerCase()));
+    const named: { file: File; path: string; noPlace?: string }[] = list.slice(0, 50).map((file) => ({ file, path: pathFor(file, taken) }));
+    for (const f of named) awaited.add(f.path);
+    const was = o.page();
+    const sizes = await Promise.all(named.map((f) => imageSize(f.file)));
+    if (place) drops.delete(place);
+    // The editor stopped (or another took its place) while they were measured: no place on the page is theirs now. They
+    // go to the document's files all the same, and the viewer says so (client/shell/uploads.ts, noPlace).
+    const page = o.page();
+    if (!page || page != was) {
+      for (const f of named) f.noPlace = "the editor closed before the file went in";
+      window.parent?.postMessage({ type: "erga-upload", files: named }, o.shell);
+      return;
+    }
+    const items = named.map((f, i) => ({
+      href: o.up + encodePath(f.path),
+      name: baseName(f.path),
+      image: f.path.startsWith("images/"),
+      ...sizes[i],
+    }));
+    if (place) {
+      if (!o.editor()?.insertFiles(place.at, items))
+        return refused("The text where the file was dropped changed meanwhile. Drop it again.");
+    } else {
+      // The page's own place for them, now that their names and sizes are known; each goes in by the page's own edit.
+      const point = "point" in to ? to.point : null;
+      const where =
+        point &&
+        page.placeAt(
+          point.x,
+          point.y,
+          items.map((i, n) => ({
+            kind: i.image ? "image" : "file",
+            type: named[n].file.type,
+            name: i.name,
+            width: i.width,
+            height: i.height,
+          })),
+          true
+        );
+      let why = where ? null : "";
+      for (const [n, i] of items.entries()) {
+        why ??= await page.dropEdit(where!.edit, {
+          ...where!.input,
+          file: { src: i.href, name: i.name, width: i.width, height: i.height },
+          index: n,
+        });
+        if (why != null) named[n].noPlace = why;
+      }
+    }
+    named.forEach((f, i) => {
+      if (f.noPlace != null) return;
+      placed.set(f.path, items[i].href);
+      o.pending.add(f.path, f.file);
+    });
+    window.parent?.postMessage({ type: "erga-upload", files: named, ...("point" in to && to.point ? { point: to.point } : {}) }, o.shell);
+  }
+  return { drops, awaited, placed, refused, drop };
+}

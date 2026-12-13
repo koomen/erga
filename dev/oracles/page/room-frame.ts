@@ -1,12 +1,21 @@
 // Erga Oracle for Page Runtime room frame coordinator (`page-runtime/room/frame.ts`).
 //
-// Survivors: 182 of the 973 faults planted in page-runtime/room/frame.ts are not caught (791 are: 81%; 2026-12-11).
+// Survivors: 205 of the 969 faults planted in page-runtime/room/frame.ts that a history reaches are not caught (763
+//   are: 78.7%; 65 sites none reaches; 2026-12-13, after drop-files.ts and context.ts left it: 77 faults of theirs, 81.8%
+//   caught, are counted below with them). On 2026-12-11: 182 of 973 (81%). Line numbers below are from before the split.
 //   The lists below sorted 142 of them when the tool planted 818. It plants more kinds now; the others are not sorted
 //   here yet (gaps.ts with --json lists each).
 //   2  The page made from the text before the room's (enter, edit): `return go(null)` gives nothing that a caller
 //      reads (438); a served text that is the room's own (669) never comes, as the editor asks only on a mismatch.
 // Survivors in page-runtime/room/served.ts: 1 of 24 (23 are: 96%). Its listener of "" stays (18): no message has
 //   that type, and its answer has come.
+// Survivors in page-runtime/room/drop-files.ts (moved from frame.ts, 2026-12-13): 10 of 59 (49 are: 83%; 1 site no
+//   history reaches). No history drops while the editor is away (46: refused, LOADING_AGAIN) or where the text changed
+//   while the files were measured (71); a drop's place left in `drops` (54) moves with the text unseen; `!page` (58) is
+//   `page != was` here, as a page that takes a drop was there at its start; a drop at a point is always a point
+//   (74, 76, 104: `"point" in to`, `to.point` and `point &&` read alike).
+// Survivors in page-runtime/room/context.ts (moved from frame.ts, 2026-12-13): 4 of 18 (14 are: 78%), all of line 21,
+//   `!s || p === undefined`: the editor's state is there exactly while the frame edits a path, so either half says it.
 //   4  The tool plants none and counts them: a `+` between two strings stays as it is (gaps.ts, __gmAdd).
 //      Lines 127, 190, 538, 707.
 //   8  A page on an origin of its own (reader.worker: 292, 309, 350, 388). Its copy of the page and its kept
@@ -146,8 +155,9 @@ const EXPECTED: Record<OwnMode, Record<string, unknown>> = {
     ],
     named: ["images/drop-2.png", "files/spec-2.pdf", "", "not today", true, 0],
     gone: [{ type: "erga-upload-act", path: "images/drop.png", action: "gone" }],
-    taken: [4, true, [["images/swap.png", "the editor closed before the file went in"]], true],
-    closed: [5, [["images/late.png", "the editor closed before the file went in"]], true],
+    twins: ["files/twin.pdf", "files/twin-2.pdf"],
+    taken: [6, true, [["images/swap.png", "the editor closed before the file went in"]], true],
+    closed: [7, [["images/late.png", "the editor closed before the file went in"]], true],
   },
   "reload-flush-keep-pagehide-stale": {
     waitsForAgent: [0, false],
@@ -457,6 +467,12 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
       fh()!.page!.undo();
       fh()!.page!.undo();
       const gone = told("erga-upload-act");
+      // Two files of one name, the second before the viewer says the first is on its way: each has a path of its own.
+      harness.win.ergaDrop = undefined;
+      const twins = [
+        (await drop("twin.pdf", "application/pdf", 5)).files[0].path,
+        (await drop("twin.pdf", "application/pdf", 6)).files[0].path,
+      ];
 
       // Another editor takes the page's place while a dropped picture is measured (standing by, then editing again):
       // no place on the new editor's page is the file's, so it goes to the document's files all the same, and the
@@ -474,7 +490,7 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
       await word({});
       const taken: unknown[] = [told("erga-upload").length, !!fh()!.page && fh()!.page !== was];
       measured();
-      const swapped = await sent(5);
+      const swapped = await sent(7);
       taken.push(
         swapped.files.map((f) => [f.path, f.noPlace]),
         textOf(room) === text
@@ -486,12 +502,12 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
       await word("view");
       const closed: unknown[] = [told("erga-upload").length];
       measured();
-      const late = await sent(6);
+      const late = await sent(8);
       closed.push(
         late.files.map((f) => [f.path, f.noPlace]),
         textOf(room) === text
       );
-      out = { placed, asked: JSON.parse(JSON.stringify([asks[1], asks.at(-1)])), named, gone, taken, closed };
+      out = { placed, asked: JSON.parse(JSON.stringify([asks[1], asks.at(-1)])), named, gone, twins, taken, closed };
     } else if (mode === "reload-flush-keep-pagehide-stale") {
       const serverDoc = makeServerDoc("ep-f4", { [PAGE]: DOC_HTML, "notes/app.js": "console.log(1)" });
       const port = await boot(serverDoc, "ep-f4");
@@ -747,12 +763,12 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
 
 defineOracle<FrameMode>({
   id: "page.room-frame",
-  owns: ["page-runtime/room/frame.ts", "page-runtime/room/served.ts"],
+  owns: ["page-runtime/room/frame.ts", "page-runtime/room/served.ts", "page-runtime/room/drop-files.ts", "page-runtime/room/context.ts"],
   law: {
     id: "room-frame-coordinator-lifecycle-uploads-drops-and-reload",
     statement:
       "frame.ts coordinates room sync over the shell MessagePort, exposes ergaFrame and __ergaFile, applies remote/agent edits and file restyles, enforces commenter read-only and upload removal, routes dropped files through placeAt/dropEdit/erga-upload, handles reload/flush/keep/pagehide carry state, and reacts to stale epochs per mode; with the text editor on the page, the keys held while it loads, typing, carets, comments, bars and files at the caret go through it the same way; a page served older than the room shows the room's text with no reload (it asks the shell's origin only, never another window, for the text the shell served it from, then takes the room's in place), and loads again only where the shell has no such text.",
-    authority: "page-runtime/room/frame.ts",
+    authority: "page-runtime/room/frame.ts, page-runtime/room/drop-files.ts, page-runtime/room/context.ts",
   },
   arbitrary: Arbitrary.schema(FrameModeSchema),
   states: MODES,
