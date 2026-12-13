@@ -123,7 +123,7 @@ export const EDITOR_OPERATIONS: Operation[] = [
   {
     ...EDITOR_TOOL_SPECS.ls,
     run: legacy(async (args, caller) => {
-      if (isSharedDocument(args.document)) return lsShared(args, caller);
+      if (isSharedDocument(args.document)) return Effect.runPromise(lsShared(args, caller));
       // What the caller may do comes with the document's row. The rest is asked at the same time, never one after another:
       // a page asks this as it opens (tests/unit/agents/editor-operations.test.ts counts the trips to the database).
       const { doc, role, shares: owner } = await Effect.runPromise(findWithRole(caller, args.document, "open"));
@@ -208,7 +208,9 @@ export const EDITOR_OPERATIONS: Operation[] = [
   },
   {
     ...EDITOR_TOOL_SPECS.cp,
-    run: legacy(async (args, caller) => (isSharedDocument(args.document) ? copyShared(args, caller) : copyFiles(caller, args, false))),
+    run: legacy(async (args, caller) =>
+      isSharedDocument(args.document) ? Effect.runPromise(copyShared(args, caller)) : copyFiles(caller, args, false)
+    ),
   },
   {
     ...EDITOR_TOOL_SPECS.rm,

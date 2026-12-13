@@ -24,7 +24,6 @@ import {
   approvalDocument,
   findDocument,
   isSharedDocument,
-  legacy,
   offered,
   type Operation,
   OperationError,
@@ -87,7 +86,7 @@ function docTool(spec: DocumentOperation, document: Schema.Top): Tool {
     // (Erga's shared parts, named as a document: read and grep read them there, and nothing changes them.)
     run: ({ document: ref, ...rest }, caller) =>
       isSharedDocument(ref)
-        ? legacy(sharedTool)(spec.name, rest, caller)
+        ? sharedTool(spec.name, rest, caller)
         : Effect.flatMap(findDocument(caller, ref, spec.changes ? "edit" : "open"), (doc) => runInDocument(caller, doc, spec.name, rest)),
   };
 }

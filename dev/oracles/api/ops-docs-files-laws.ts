@@ -562,11 +562,11 @@ const realEditorSharedTarget: OracleTarget<EditorSharedCase> = {
           return;
         }
         case "shared_tool_read_glob_lib_missing": {
-          const rd = await safe(() => sharedTool("read", { path: "erga.css", offset: 1, limit: 2 }, ada));
-          const gl = await safe(() => sharedTool("read", { path: "*.css" }, ada));
-          const lib = await safe(() => sharedTool("read", { path: "room.js" }, ada));
-          const miss = await safe(() => sharedTool("read", { path: "nope.css" }, ada));
-          const ed = await safe(() => sharedTool("edit", { path: "erga.css" }, ada));
+          const rd = await safe(() => Effect.runPromise(sharedTool("read", { path: "erga.css", offset: 1, limit: 2 }, ada)));
+          const gl = await safe(() => Effect.runPromise(sharedTool("read", { path: "*.css" }, ada)));
+          const lib = await safe(() => Effect.runPromise(sharedTool("read", { path: "room.js" }, ada)));
+          const miss = await safe(() => Effect.runPromise(sharedTool("read", { path: "nope.css" }, ada)));
+          const ed = await safe(() => Effect.runPromise(sharedTool("edit", { path: "erga.css" }, ada)));
           observe("res", {
             readOk: rd.ok && rd.value[0]?.type === "text" && rd.value[0].text.includes("--ink"),
             globOk: gl.ok && gl.value[0]?.type === "text" && gl.value[0].text.includes("[erga.css]"),
@@ -577,10 +577,10 @@ const realEditorSharedTarget: OracleTarget<EditorSharedCase> = {
           return;
         }
         case "shared_tool_grep_modes": {
-          const gr = await safe(() => sharedTool("grep", { pattern: "--INK", ignoreCase: true, glob: "*.css" }, ada));
-          const lit = await safe(() => sharedTool("grep", { pattern: "{ --ink", literal: true }, ada));
-          const none = await safe(() => sharedTool("grep", { pattern: "zzz_never_matches" }, ada));
-          const bad = await safe(() => sharedTool("grep", { pattern: "[unclosed" }, ada));
+          const gr = await safe(() => Effect.runPromise(sharedTool("grep", { pattern: "--INK", ignoreCase: true, glob: "*.css" }, ada)));
+          const lit = await safe(() => Effect.runPromise(sharedTool("grep", { pattern: "{ --ink", literal: true }, ada)));
+          const none = await safe(() => Effect.runPromise(sharedTool("grep", { pattern: "zzz_never_matches" }, ada)));
+          const bad = await safe(() => Effect.runPromise(sharedTool("grep", { pattern: "[unclosed" }, ada)));
           observe("res", {
             matched: gr.ok && gr.value[0]?.type === "text" && gr.value[0].text.includes("erga.css:2:"),
             literalMatched: lit.ok && lit.value[0]?.type === "text" && lit.value[0].text.includes("erga.css:2:"),
