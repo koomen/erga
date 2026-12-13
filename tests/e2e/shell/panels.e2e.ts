@@ -444,7 +444,7 @@ journey("the panels and the bars over a page", () => {
     await cdp.detach();
   });
 
-  test("the agent pane is glass of the page's colour, with dark text on a white page and light text on a dark one", async () => {
+  test("the agent pane is glass of the page's colour, with dark text on a white page and light text on a dark one, and Erga's style bar is dark on it", async () => {
     /** The agent pane's look: its glass's colour, and its text's. */
     const card = () =>
       ed.eval<{ glass: string; text: string }>(
@@ -462,8 +462,9 @@ journey("the panels and the bars over a page", () => {
       const now = await card();
       return { glass: now.glass != white.glass, text: now.text != white.text };
     }).toEqual({ glass: true, text: true });
-    // (A new stylesheet loads the page again, in a new window: the next step's keys wait for its editor.)
-    await ed.loaded();
+    // Erga's style bar on the page takes its dark look too: the stylesheet came in place (page-files.ts, restyle), with
+    // no load and no change to the page's own attributes, which were all that made tone.ts look again.
+    await soon(() => ed.controls<boolean>(`!!C.querySelector(".dark")`)).toBe(true);
   });
 
   test("a reload at a phone's width keeps the zoom; the agent starts closed; a page that names erga/text itself gets it once", async () => {

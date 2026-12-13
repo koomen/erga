@@ -382,10 +382,7 @@ function join(run: number) {
       if (!changed.length) return;
       void (window.__ergaReader?.applyFiles?.(changed) ?? Promise.resolve("reload" as const)).then((result) => {
         if (result == "reload") refreshSoon();
-        else if (result == "restyled") {
-          controls?.queue();
-          comments?.queue();
-        }
+        else if (result == "restyled") controls?.queue(), comments?.queue(), tone.queue();
       });
     },
     onPresence: () => queuePeers(),
