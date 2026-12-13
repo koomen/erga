@@ -63,11 +63,12 @@ const TAG = /<!--[\s\S]*?(?:-->|$)|<(script|style)\b[\s\S]*?(?:<\/\1\s*>|$)|<(\/
 /**
  * The canvas, as the page's HTML has it: its child elements in order, each with its place among them (k, from 1: the
  * operations name it by that), and its stops, each with its id, the stop it is in, its box in px and degrees, and its
- * own child elements. Every id of the page, too. Null where the HTML has no canvas, or one with a tag left open.
+ * own child elements. Every id of the page, too, and those that no stop holds. Null where the HTML has no canvas, or one with a tag left open.
  */
 function read(html) {
   const kids = [],
     ids = new Set(),
+    outside = new Set(),
     open = [];
   let found = false,
     closed = false;
@@ -89,15 +90,17 @@ function read(html) {
       closed = !at;
       continue;
     }
-    if (attr("id")) ids.add(attr("id"));
+    const id = attr("id"),
+      stop = tag == "section" && /(?:^|\s)stop(?:\s|$)/.test(attr("class"));
+    if (id) ids.add(id);
+    if (id && !(found && !closed && (open.length > 1 ? kids.at(-1).stop : stop))) outside.add(id);
     if (closed) continue;
     const el = { tag, k: 0, from: m.index, inner: m.index + m[0].length, to: 0 };
     if (!found) {
       if (!/(?:^|\s)canvas(?:\s|$)/.test(attr("class"))) continue;
       found = true;
     } else if (open.length == 1) {
-      const stop = tag == "section" && /(?:^|\s)stop(?:\s|$)/.test(attr("class")),
-        style = attr("style"),
+      const style = attr("style"),
         of = Object.fromEntries(declarations(style).map(([k, v]) => [k.toLowerCase(), v])),
         px = (v, d) => (Number.isFinite(Number.parseFloat(v)) ? Number.parseFloat(v) : d),
         w = px(of.width, WIDTH);
@@ -105,7 +108,7 @@ function read(html) {
         ...el,
         k: kids.length + 1,
         stop,
-        id: attr("id"),
+        id,
         in: attr("data-in"),
         style,
         kids: [],
@@ -123,7 +126,7 @@ function read(html) {
       if (found && open.length == 2) kids.at(-1).kids.at(-1).to = el.inner;
     } else open.push(tag);
   }
-  return closed ? { ids, stops: kids.filter((k) => k.stop) } : null;
+  return closed ? { ids, outside, stops: kids.filter((k) => k.stop) } : null;
 }
 
 /** (x, y) turned by `deg`, as CSS rotate() turns it. */
@@ -182,7 +185,7 @@ const PX = (what) => ({ type: "number", description: what });
 
 export default {
   name: "talk",
-  description: "The talk's stops: add, delete, order, place, split; an image on the canvas or in a stop.",
+  description: "The talk's stops: add, delete, order, place, split, start blank; an image on the canvas or in a stop.",
   edits: [
     {
       name: "add_stop",
@@ -249,6 +252,11 @@ export default {
       },
     },
     {
+      name: "start_blank",
+      description: "Takes all the stops away and leaves one empty stop: a talk from nothing, in place of the example.",
+      input: { type: "object", properties: {} },
+    },
+    {
       name: "add_image",
       description: "Puts an image on the canvas, or in a stop, which it then moves and scales with.",
       input: {
@@ -278,7 +286,7 @@ export default {
     const page = read(html);
     if (!page)
       return { refused: 'The page has no canvas that this can read: one <div class="canvas"> with the stops in it, each tag closed.' };
-    const { stops, ids } = page,
+    const { stops, ids, outside } = page,
       count = stops.length,
       i = input ?? {};
     /** An element of the canvas, for an operation: by its place among the canvas's children, as the source has them. */
@@ -348,6 +356,10 @@ export default {
       // The caret goes to the stop before (the first: the one after).
       const to = stops.slice(0, stops.indexOf(s)).findLast((o) => stay.includes(o)) ?? stay[0];
       return [...gone.map((o) => ({ op: "remove", el: sel(o) })), { op: "caret", el: sel(to) }];
+    }
+    if (edit == "start_blank") {
+      const html = `<section class="stop title" id="${outside.has("s1") ? fresh() : "s1"}" style="left: 0px; top: 0px; width: ${WIDTH}px">\n  <h1></h1>\n  <p></p>\n</section>`;
+      return [...stops.map((o) => ({ op: "remove", el: sel(o) })), { op: "insert", html, into: ".canvas" }];
     }
     if (edit == "move_stop") {
       const s = find(i.stop),

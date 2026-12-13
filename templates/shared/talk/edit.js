@@ -53,8 +53,9 @@ const STYLE = `
 .over:disabled { opacity: 1; cursor: default; }
 /* A narrow window: the chips have a row of their own, and the controls are under it. */
 @media (max-width: 640px) {
-  .strip { flex-wrap: wrap; justify-content: center; row-gap: 2px; }
+  .strip { flex-wrap: wrap; justify-content: center; row-gap: 2px; width: max-content; }
   .row { flex: 0 1 100%; }
+  .acts { flex-wrap: wrap; justify-content: center; max-width: 100%; }
   .acts > .erga-sep:first-child { display: none; }
   .chip:not([aria-current="true"]) span, .add span { display: none; }
 }
@@ -135,11 +136,14 @@ export async function makeTools(talk) {
   function splitAt(el) {
     const all = [...el.children].filter((c) => !c.localName.startsWith("erga-")),
       text = (c) => c.localName != "img",
-      off = all.findIndex(
-        (c) => text(c) && getComputedStyle(c).position != "absolute" && c.offsetTop + c.offsetHeight > el.clientHeight * 0.96
-      ),
-      lead = all.findIndex(text),
-      from = Math.max(off, lead + (/^h[1-6]$/.test(all[lead]?.localName) ? 2 : 1));
+      flow = (c) => text(c) && getComputedStyle(c).position != "absolute",
+      // (Text that starts at the stop's edge is in its middle once it fits.)
+      air = talk.air(el),
+      top = all.find(flow)?.offsetTop ?? 0,
+      limit = el.clientHeight - air - (top < air ? air - top : 0),
+      off = all.findIndex((c) => flow(c) && c.offsetTop + c.offsetHeight > limit),
+      head = all.findIndex((c) => /^h[1-6]$/.test(c.localName)),
+      from = Math.max(off, head >= 0 ? head + 2 : all.findIndex(text) + 1);
     return off >= 0 && from < all.length && all.slice(from).some(text) ? from + 1 : 0;
   }
   function paintMarks() {
@@ -204,6 +208,7 @@ export async function makeTools(talk) {
           sep
         : "") +
       button({ icon: icons.plus, label: "Stop", name: "Add a stop after this one", act: "add", cls: "add" }).html +
+      (example() ? button({ label: "Start blank", name: "Take the example away: one empty stop", act: "blank" }).html : "") +
       (erga
         ? ""
         : sep +
@@ -229,6 +234,12 @@ export async function makeTools(talk) {
   }
   row.addEventListener("scroll", fade, { passive: true });
   addEventListener("resize", fade);
+  /**
+   * The talk is still the template's example: as many stops, and as many letters in them, as the canvas says
+   * (data-example="5 300"). The strip then offers to start blank.
+   */
+  const example = () =>
+    canvas.dataset.example == `${stops().length} ${stops().reduce((n, s) => n + s.textContent.replace(/\s/g, "").length, 0)}`;
   /** The stops that stay when the current one is deleted: all but it and its zoom-ins. */
   const left = () => {
     const gone = talk.cur ? [talk.cur, ...within(talk.cur)] : [];
@@ -240,6 +251,7 @@ export async function makeTools(talk) {
       count = all.length,
       me = talk.cur && talk.name(talk.cur);
     if (name == "add") edit("add", "add_stop", { after: count ? me : 0 }, count ? n : 0);
+    else if (name == "blank") edit("add", "start_blank", {}, 0);
     else if (name == "delete" && left().length) {
       // (The talk is then at the stop before, of those that stay.)
       const stay = left(),

@@ -3,8 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>A canvas talk</title>
+<title>Where the fare goes</title>
 <link rel="stylesheet" href="/erga/erga.css">
+<link rel="stylesheet" href="/erga/talk/talk.css">
 <script type="module" src="/erga/steps.js"></script>
 <script type="module" src="/erga/talk/talk.js"></script>
 <meta name="erga-api" content="api.js">
@@ -12,94 +13,47 @@
   /* A talk on one large canvas. Each section with the class "stop" is a step, in the page's order: the camera glides to the
      next stop in one smooth move, and turns to meet a stop that has a rotate. A dotted path joins the stops.
      To place a stop, change the left, top and width of its style (px): its height is 9/16 of its width, and its text
-     scales with it. A small stop inside a large one is a zoom-in: it names that stop (data-in="s2"), and goes with it.
-     To add a stop, copy a section and give it an id of its own (s5): links and edits name a stop by its id. The first
-     stop has the talk's title (h1); the others have a heading (h2).
-     The colours and the typefaces are erga.css's tokens (--bg, --ink, --muted, --line, --accent, --display, --body):
-     set one in a rule here to change the look. A dark talk says data-theme="dark" on <html>.
-     The scripts add these: the class "current" on the stop the talk is at, each stop's number (data-n), and on a stop
-     with more text than it holds data-fit (1, then 2: its type a size smaller, below) and, if it still runs off,
-     data-over; on the stage, the classes "overview" while all the stops show and "editing" in the editor. A child of the stage with data-depth="0.3" is a backdrop that moves slower
-     than the stops. Sizes inside a stop are in cqw: 1cqw is a hundredth of the stop's width. */
-  html, body { height: 100%; overflow: clip; }
-  .stage { position: fixed; inset: 0; overflow: clip; cursor: grab; touch-action: none; -webkit-user-select: none; user-select: none; }
-  html:is(.stage-pan, .dragging), html:is(.stage-pan, .dragging) * { cursor: grabbing !important; }
-  .stage.editing .stop :is(h1, h2, h3, h4, h5, h6, p, li, blockquote, pre, td, th, figcaption) { -webkit-user-select: text; user-select: text; cursor: text; }
-  .canvas { position: absolute; left: 0; top: 0; width: 0; height: 0; transform-origin: 0 0; }
-  .stage > [data-depth] { position: absolute; left: 0; top: 0; transform-origin: 0 0; pointer-events: none; }
+     scales with it. A small stop inside a large one is a zoom-in: it names that stop (data-in="s3"), and goes with it.
+     To add a stop, copy a section and give it an id of its own (s6): links and edits name a stop by its id.
+     The canvas's data-example says what the example was that the talk came with: its stops, and the letters in them.
+     While the talk is still that, the editor offers to start blank.
 
-  .stop { position: absolute; box-sizing: border-box; width: 960px; aspect-ratio: 16 / 9; container-type: inline-size; min-height: 0;
-    display: flex; flex-direction: column; justify-content: center; justify-content: safe center; cursor: pointer; transition: opacity .5s ease; }
-  .stop.current { cursor: inherit; }
-  .stop[data-in] { z-index: 1; }
-  .stop[data-fit="1"] { --fit: .86; }
-  .stop[data-fit="2"] { --fit: .74; }
-  .stop > * { margin: 0 9cqw; overflow-wrap: anywhere; }
-  .stop > * + * { margin-top: calc(2.4cqw * var(--fit, 1)); }
-  .stop :is(h1, h2, h3) { max-width: 78cqw; font: 700 calc(8.4cqw * var(--fit, 1))/1.06 var(--display); letter-spacing: -.022em; color: var(--ink); }
-  .stop h3 { font-size: calc(5.6cqw * var(--fit, 1)); }
-  .stop :is(p, ul, ol) { max-width: 57cqw; font: 400 calc(4.3cqw * var(--fit, 1))/1.4 var(--body); color: var(--muted); }
-  .stop :is(ul, ol) { padding-left: 1.2em; }
-  .stop li + li { margin-top: .3em; }
-  .stop a { color: var(--accent); }
-  .stop > img { margin: 0; max-width: none; }
-  .stage.editing .stop :is(h1, h2, h3, p, li):empty::before { content: "\200b"; }
-  /* In the editor an empty heading, or a stop's one empty line, says what goes there. The page's source has no such words. */
-  .stage.editing .stop > :is(h1, h2, h3):empty::before { content: "Title"; opacity: .3; }
-  .stage.editing .stop > p:only-of-type:empty::before { content: "Text"; opacity: .45; }
-  .stop [contenteditable]:focus { outline: none; }
-
-  /* Focus: the stop the talk is at is at full strength, and the rest of the canvas is dim. */
-  .stage:not(.editing, .overview) .stop:not(.current) { opacity: .26; }
-
-  /* The path, and each stop's number and frame in the overview and in the editor. --inv is 1 / the camera's zoom. */
-  .path { position: absolute; left: 0; top: 0; width: 1px; height: 1px; overflow: visible; pointer-events: none; opacity: .55; transition: opacity .3s ease; }
-  .path path { fill: none; stroke: var(--line); stroke-width: calc(2.6px * var(--inv, 1)); stroke-dasharray: calc(.1px * var(--inv, 1)) calc(9px * var(--inv, 1)); stroke-linecap: round; }
-  .stage:is(.editing, .overview) .path { opacity: 1; }
-  .stage:is(.editing, .overview) .path path { stroke: var(--accent); }
-  .stage:is(.editing, .overview) .stop { outline: calc(1px * var(--inv, 1)) solid color-mix(in srgb, var(--ink) 18%, transparent); border-radius: calc(5px * var(--inv, 1)); }
-  .stage.editing .stop { cursor: grab; outline-style: dashed; outline-color: color-mix(in srgb, var(--accent) 60%, transparent); }
-  .stage:is(.editing, .overview) .stop.current { outline: calc(1.75px * var(--inv, 1)) solid var(--accent); }
-  .stage:is(.editing, .overview) .stop::before { content: attr(data-n); position: absolute; left: 0; bottom: 100%; margin: 0 0 calc(11px * var(--inv, 1));
-    display: grid; place-items: center; box-sizing: border-box; min-width: 22px; height: 22px; padding: 0 6px; border-radius: 11px;
-    transform-origin: 0 100%; scale: var(--inv, 1); background: var(--bg); color: var(--ink); box-shadow: 0 0 0 1px color-mix(in srgb, var(--ink) 22%, transparent);
-    font: 600 12px/1 var(--erga-ui); font-variant-numeric: tabular-nums; }
-  .stage:is(.editing, .overview) .stop.current::before { background: var(--erga-link); color: var(--bg); box-shadow: none; }
-  @media (hover: hover) {
-    .stage:not(.editing, .dragging) .stop:not(.current):hover, .stage.overview:not(.editing, .dragging) .stop:hover { outline: calc(2px * var(--inv, 1)) solid var(--accent); outline-offset: calc(6px * var(--inv, 1)); border-radius: calc(4px * var(--inv, 1)); }
-    .stage:not(.editing, .overview, .dragging) .stop:not(.current):hover { opacity: .5; }
-  }
-  @media (prefers-reduced-motion: reduce) { .stop, .path { transition: none; } }
-  /* On paper (or a PDF): one 16:9 stop on each page, in the talk's order. */
-  @page { size: 13.333in 7.5in; margin: 0; }
-  @media print {
-    html, body { height: auto; overflow: visible; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
-    .stage, .canvas { position: static; width: auto; height: auto; overflow: visible; transform: none !important; }
-    .path, .stage > [data-depth], .stop::before, erga-steps, talk-tools { display: none !important; }
-    .stop { position: relative; left: 0 !important; top: 0 !important; width: 100vw !important; height: 100vh; background: var(--bg); rotate: none !important; opacity: 1 !important; outline: none !important; break-inside: avoid; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
-    .stop ~ .stop { break-before: page; }
-  }
+     The look is /erga/talk/talk.css: a stop is a sheet of paper on a dotted ground. On <html>, data-palette="sand", "sea"
+     or "signal" picks the colours, and data-theme="light" or "dark" holds one. On a stop, data-tone="soft", "accent" or
+     "ink" colours its paper, and a class picks its layout: "title", "split", "stat", "quote", "blank", "open" (no paper).
+     <p class="kicker"> is a small label over a heading. A rule here wins over that file: a colour is a token (--paper,
+     --ground, --dot, --ink, --muted, --line, --accent), and a size inside a stop is in cqw, a hundredth of its width. */
 </style>
 </head>
 <body>
 <main class="stage">
-  <div class="canvas">
-    <svg class="path" aria-hidden="true"></svg>
-    <section class="stop" id="s1" style="left: 0px; top: 0px; width: 960px">
-      <h1>Your big idea</h1>
-      <p>One line that says why it matters.</p>
+  <div class="canvas" data-example="5 344">
+    <svg class="path" aria-hidden="true"><defs><marker id="path-end" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="4.6" markerHeight="4.6" orient="auto"><path d="M2 1.5 8 5 2 8.5"/></marker></defs></svg>
+    <section class="stop title" id="s1" style="left: 0px; top: 0px; width: 960px">
+      <p class="kicker">An example talk</p>
+      <h1>Where the fare goes</h1>
+      <p>What one bus ride pays for, and what to fix first.</p>
     </section>
-    <section class="stop" id="s2" style="left: 1500px; top: -260px; width: 960px">
-      <h2>First point</h2>
-      <p>Say it plainly. One idea for each stop.</p>
+    <section class="stop stat" id="s2" style="left: 1420px; top: -300px; width: 960px">
+      <p class="kicker">One ride</p>
+      <h2>$3.00</h2>
+      <p>Half of it pays the people who drive. The rest keeps the buses on the road.</p>
     </section>
-    <section class="stop" id="s3" data-in="s2" style="left: 2182px; top: 101px; width: 230px">
-      <h2>A closer look</h2>
-      <p>A small stop is a zoom-in.</p>
+    <section class="stop" id="s3" style="left: 1560px; top: 640px; width: 960px">
+      <h2>Three parts of a fare</h2>
+      <ul>
+        <li>$1.50 for drivers and staff</li>
+        <li>$0.90 for maintenance</li>
+        <li>$0.60 for fuel and the rest</li>
+      </ul>
     </section>
-    <section class="stop" id="s4" style="left: 900px; top: 900px; width: 960px">
-      <h2>Where it leads</h2>
-      <p>End on what happens next.</p>
+    <section class="stop" id="s4" data-in="s3" data-tone="soft" style="left: 2240px; top: 930px; width: 240px">
+      <h2>Maintenance</h2>
+      <p>Two depots do the work of three. A bus waits a week for a bay.</p>
+    </section>
+    <section class="stop" id="s5" data-tone="accent" style="left: 180px; top: 880px; width: 960px">
+      <h2>Open a third depot</h2>
+      <p>It adds 20¢ to a ride for two years. Then it pays for itself.</p>
     </section>
   </div>
 </main>

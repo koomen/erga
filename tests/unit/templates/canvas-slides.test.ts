@@ -8,7 +8,30 @@ import { applyChanges, planPageOps } from "../../../contracts/page/ops";
 
 type Api = { edits: { name: string }[]; apply(html: string, edit: string, input: unknown): unknown };
 const api: Api = (await import("../../../templates/canvas-slides/api.js" as string)).default;
-const page = readFileSync(new URL("../../../templates/canvas-slides/index.html", import.meta.url), "utf8");
+const starter = readFileSync(new URL("../../../templates/canvas-slides/index.html", import.meta.url), "utf8");
+/** A talk of four stops, one a zoom-in of stop 2. */
+const page = `<main class="stage">
+  <div class="canvas">
+    <svg class="path" aria-hidden="true"></svg>
+    <section class="stop" id="s1" style="left: 0px; top: 0px; width: 960px">
+      <h1>Your big idea</h1>
+      <p>One line that says why it matters.</p>
+    </section>
+    <section class="stop" id="s2" style="left: 1500px; top: -260px; width: 960px">
+      <h2>First point</h2>
+      <p>Say it plainly. One idea for each stop.</p>
+    </section>
+    <section class="stop" id="s3" data-in="s2" style="left: 2182px; top: 101px; width: 230px">
+      <h2>A closer look</h2>
+      <p>A small stop is a zoom-in.</p>
+    </section>
+    <section class="stop" id="s4" style="left: 900px; top: 900px; width: 960px">
+      <h2>Where it leads</h2>
+      <p>End on what happens next.</p>
+    </section>
+  </div>
+</main>
+`;
 
 /** The page after an edit; or the edit's refusal. */
 function made(html: string, edit: string, input: unknown): string {
@@ -31,9 +54,21 @@ const START = [
   "Where it leads #s4 {left: 900px; top: 900px; width: 960px}",
 ];
 
-test("the starter has four stops, each with its id, one a zoom-in of stop 2, and the talk's six edits", () => {
-  expect(stops(page)).toEqual(START);
-  expect(api.edits.map((e) => e.name)).toEqual(["add_stop", "delete_stop", "move_stop", "place_stop", "split_stop", "add_image"]);
+test("the starter is an example of five stops, each with its id, one a zoom-in of stop 3; its canvas says how many stops and letters it has", () => {
+  const sections = [...starter.matchAll(/<section class="stop[^"]*" id="(s\d)"( data-in="s3")?[^>]*>([\s\S]*?)<\/section>/g)];
+  expect(sections.map((m) => m[1] + (m[2] ?? ""))).toEqual(["s1", "s2", "s3", 's4 data-in="s3"', "s5"]);
+  // (As the editor counts them, to offer Start blank only while the talk is the example: edit.js.)
+  const letters = sections.reduce((n, m) => n + m[3].replace(/<[^>]+>|\s/g, "").length, 0);
+  expect(starter).toContain(`<div class="canvas" data-example="5 ${letters}">`);
+  expect(api.edits.map((e) => e.name)).toEqual([
+    "add_stop",
+    "delete_stop",
+    "move_stop",
+    "place_stop",
+    "split_stop",
+    "start_blank",
+    "add_image",
+  ]);
 });
 
 test("add_stop: after a stop, with the next free id, empty for the editor's prompts; in a free place, on no other stop, nearest the stop after", () => {

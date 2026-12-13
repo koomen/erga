@@ -1,0 +1,136 @@
+/* The look of a talk on a canvas (the Canvas Slides template; talk.js moves its camera). A page links this file after
+   erga.css; a rule in the page's own <style> wins over the same rule here.
+
+   A stop is a sheet of paper on a dotted ground. A palette is a set of tokens: --paper, --ground and --dot here, and
+   erga.css's --ink, --muted, --line and --accent. <html data-palette="sand"> (or "sea", "signal") picks one; with none,
+   the talk has Erga's own colours. Each palette is light or dark as the reader's system is, and data-theme="light" or
+   "dark" on <html> holds one.
+   On a stop: data-tone="soft", "accent" or "ink" colours its paper. A class picks its layout, with the same HTML in each:
+   "title" (centred), "split" (text left, its picture right), "stat" (its heading is a large number), "quote" (its
+   heading is a quote, its line says who), "blank" (from the top, no prompts), "open" (no paper).
+   In a stop: <p class="kicker"> is a small label over the heading; a quote, code and a table have sizes of their own.
+
+   The scripts add these: the class "current" on the stop the talk is at, and "host" on the stop that holds it, when it
+   is a zoom-in; each stop's number (data-n); on a stop with more text than it holds data-fit (1, then 2: its type a
+   size smaller, below) and, if it still runs off, data-over; on the stage, the classes "overview" while all the stops
+   show and "editing" in the editor, and where the camera sees the ground's dots (--ground-x, -y, -step, -turn, -dots).
+   A child of the stage with data-depth="0.3" is a backdrop that moves slower than the stops. Sizes inside a stop are
+   in cqw: 1cqw is a hundredth of the stop's width. */
+:root { --paper: #ffffff; --ground: #f0f2f5; --dot: #c5ccd8; }
+:root[data-palette="sand"] { --paper: #fcf8ef; --ground: #efe7d6; --dot: #d3c7ad; --ink: #2a2520; --muted: #6f655a; --line: #e0d5bf; --accent: #b4532a; --display: var(--body); }
+:root[data-palette="sea"] { --paper: #f8fbfd; --ground: #e2ecf2; --dot: #b7c9d6; --ink: #14283a; --muted: #4f6577; --line: #cddbe5; --accent: #0f7386; }
+:root[data-palette="signal"] { --paper: #ffffff; --ground: #ececec; --dot: #c4c4c4; --ink: #111111; --muted: #555555; --line: #dcdcdc; --accent: #e5484d; }
+/* Dark: the reader's system asks for it, or data-theme="dark" holds it. (The two blocks have the same values.) */
+@media screen and (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) { --paper: #1f2127; --ground: #111215; --dot: #343842; }
+  :root:not([data-theme="light"])[data-palette="sand"] { --paper: #2a2620; --ground: #16130f; --dot: #423b30; --ink: #f0e8da; --muted: #b3a895; --line: #3b352b; --accent: #e8946a; }
+  :root:not([data-theme="light"])[data-palette="sea"] { --paper: #13232f; --ground: #0a141b; --dot: #27414f; --ink: #e3eef5; --muted: #94acbc; --line: #223847; --accent: #4fc3d4; }
+  :root:not([data-theme="light"])[data-palette="signal"] { --paper: #1c1c1c; --ground: #0d0d0d; --dot: #3a3a3a; --ink: #f5f5f5; --muted: #a8a8a8; --line: #333333; --accent: #ff6166; }
+}
+:root[data-theme="dark"] { --paper: #1f2127; --ground: #111215; --dot: #343842; }
+:root[data-theme="dark"][data-palette="sand"] { --paper: #2a2620; --ground: #16130f; --dot: #423b30; --ink: #f0e8da; --muted: #b3a895; --line: #3b352b; --accent: #e8946a; }
+:root[data-theme="dark"][data-palette="sea"] { --paper: #13232f; --ground: #0a141b; --dot: #27414f; --ink: #e3eef5; --muted: #94acbc; --line: #223847; --accent: #4fc3d4; }
+:root[data-theme="dark"][data-palette="signal"] { --paper: #1c1c1c; --ground: #0d0d0d; --dot: #3a3a3a; --ink: #f5f5f5; --muted: #a8a8a8; --line: #333333; --accent: #ff6166; }
+
+html, body { height: 100%; overflow: clip; background: var(--ground); }
+.stage { position: fixed; inset: 0; overflow: clip; background: var(--ground); cursor: grab; touch-action: none; -webkit-user-select: none; user-select: none; }
+/* The ground's dots are a grid on the canvas: they move, turn and grow with the camera, and fade when it is far out. */
+.stage::before { content: ""; position: absolute; inset: -50%; pointer-events: none; rotate: var(--ground-turn, 0deg); opacity: var(--ground-dots, 0);
+  background: radial-gradient(circle, var(--dot) 1.1px, transparent 1.7px) var(--ground-x, 0) var(--ground-y, 0) / var(--ground-step) var(--ground-step); }
+html:is(.stage-pan, .dragging), html:is(.stage-pan, .dragging) * { cursor: grabbing !important; }
+.stage.editing .stop :is(h1, h2, h3, h4, h5, h6, p, li, blockquote, pre, td, th, figcaption) { -webkit-user-select: text; user-select: text; cursor: text; }
+.canvas { position: absolute; left: 0; top: 0; width: 0; height: 0; transform-origin: 0 0; }
+.stage > [data-depth] { position: absolute; left: 0; top: 0; transform-origin: 0 0; pointer-events: none; }
+
+/* A stop, and its paper (::after: behind its content). --card, --text, --quiet and --mark are the stop's own colours: a tone changes them. */
+.stop { position: absolute; box-sizing: border-box; width: 960px; aspect-ratio: 16 / 9; container-type: inline-size; min-height: 0; isolation: isolate;
+  display: flex; flex-direction: column; justify-content: center; justify-content: safe center; border-radius: 1.2% / 2.133%; cursor: pointer; transition: opacity .5s ease;
+  --card: var(--paper); --text: var(--ink); --quiet: var(--muted); --mark: var(--accent); color: var(--text); }
+.stop::after { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit; background: var(--card);
+  box-shadow: 0 0 0 .1cqw color-mix(in srgb, var(--ink) 9%, transparent), 0 .9cqw 3.2cqw rgb(0 0 0 / .07); }
+.stop.open::after { content: none; }
+.stop.current { cursor: inherit; }
+.stop[data-in] { z-index: 1; }
+.stop[data-tone="soft"] { --card: color-mix(in srgb, var(--accent) 11%, var(--paper)); }
+.stop[data-tone="accent"] { --card: var(--accent); --text: var(--paper); --quiet: color-mix(in srgb, var(--paper) 82%, transparent); --mark: var(--paper); }
+.stop[data-tone="ink"] { --card: var(--ink); --text: var(--paper); --quiet: color-mix(in srgb, var(--paper) 72%, transparent); --mark: color-mix(in srgb, var(--accent) 40%, var(--paper)); }
+
+/* Type. */
+.stop[data-fit="1"] { --fit: .86; }
+.stop[data-fit="2"] { --fit: .74; }
+.stop > * { margin: 0 8cqw; overflow-wrap: anywhere; transition: opacity .5s ease; }
+.stop > * + * { margin-top: calc(2.2cqw * var(--fit, 1)); }
+.stop :is(h1, h2, h3) { max-width: 80cqw; font: 700 calc(8.4cqw * var(--fit, 1))/1.06 var(--display); letter-spacing: -.022em; text-wrap: balance; color: var(--text); }
+.stop h3 { font-size: calc(5.2cqw * var(--fit, 1)); }
+.stop :is(p, ul, ol, table) { max-width: 68cqw; font: 400 calc(3.4cqw * var(--fit, 1))/1.42 var(--body); color: var(--quiet); }
+.stop :is(ul, ol) { padding-left: 1.2em; }
+.stop li + li { margin-top: .3em; }
+.stop a { color: var(--mark); }
+.stop .kicker { font: 600 calc(1.7cqw * var(--fit, 1))/1.2 var(--erga-ui); letter-spacing: .08em; text-transform: uppercase; color: var(--mark); }
+.stop .kicker + * { margin-top: calc(1.5cqw * var(--fit, 1)); }
+.stop blockquote { max-width: 72cqw; padding-left: 3.4cqw; border-left: .55cqw solid var(--mark); font: italic 400 calc(4.6cqw * var(--fit, 1))/1.3 var(--body); color: var(--text); }
+.stop pre { max-width: 80cqw; padding: 2cqw 2.4cqw; border-radius: 1cqw; background: color-mix(in srgb, var(--text) 7%, transparent); font: 400 calc(2.1cqw * var(--fit, 1))/1.5 var(--erga-mono); color: var(--text); white-space: pre-wrap; }
+.stop :not(pre) > code { padding: .1em .3em; border-radius: .25em; background: color-mix(in srgb, var(--text) 7%, transparent); font: .86em var(--erga-mono); }
+.stop table { border-collapse: collapse; font-family: var(--erga-ui); font-size: calc(2.5cqw * var(--fit, 1)); font-variant-numeric: tabular-nums; }
+.stop :is(th, td) { padding: .9cqw 2.2cqw .9cqw 0; text-align: left; border-bottom: .12cqw solid color-mix(in srgb, var(--text) 14%, transparent); }
+.stop th { font-weight: 600; color: var(--text); }
+.stop > img { margin: 0; max-width: none; }
+
+/* Layouts. */
+.stop.title { align-items: center; text-align: center; }
+.stop.title :is(h1, h2) { font-size: calc(9.6cqw * var(--fit, 1)); }
+.stop.split > * { max-width: 42cqw; }
+.stop.split :is(h1, h2) { font-size: calc(6.2cqw * var(--fit, 1)); }
+/* (A picture that a hand placed has a style of its own, and stays where it is.) */
+.stop.split > :is(img, figure, svg, video):not([style]) { position: absolute; left: 54cqw; top: 0; bottom: 0; width: 38cqw; max-width: none; height: auto; margin: auto 0; border-radius: 1.2cqw; }
+.stop.stat :is(h1, h2) { font-size: calc(19cqw * var(--fit, 1)); line-height: .95; letter-spacing: -.03em; font-variant-numeric: tabular-nums; color: var(--mark); }
+.stop.quote :is(h1, h2) { max-width: 76cqw; padding-left: 3.4cqw; border-left: .55cqw solid var(--mark); font: italic 400 calc(5.3cqw * var(--fit, 1))/1.28 var(--body); letter-spacing: 0; }
+.stop.quote p { padding-left: 3.95cqw; font: 500 calc(2.2cqw * var(--fit, 1))/1.3 var(--erga-ui); }
+.stop.blank { justify-content: flex-start; padding: 7cqw 0; }
+
+/* In the editor an empty heading, or a stop's one empty line, says what goes there. The page's source has no such words. */
+.stage.editing .stop :is(h1, h2, h3, p, li):empty::before { content: "\200b"; }
+.stage.editing .stop:not(.blank) > :is(h1, h2, h3):empty::before { content: "Title"; opacity: .3; }
+.stage.editing .stop.stat > :is(h1, h2, h3):empty::before { content: "42"; }
+.stage.editing .stop.quote > :is(h1, h2, h3):empty::before { content: "Quote"; }
+.stage.editing .stop:not(.blank) > p:only-of-type:empty::before { content: "Text"; opacity: .45; }
+.stop [contenteditable]:focus { outline: none; }
+
+/* Focus: the stop the talk is at is at full strength, and the rest of the canvas is dim. On a zoom-in, the stop that
+   holds it keeps its paper and loses its words, and the others go. */
+.stage:not(.editing, .overview) .stop:not(.current, .host) { opacity: .3; }
+.stage:not(.editing, .overview) .stop.host > * { opacity: 0; }
+.stage:not(.editing, .overview):has(.stop.host) .stop:not(.current, .host) { opacity: 0; }
+
+/* The path (under the paper, an arrowhead where it comes to a stop), and each stop's number in the overview and in
+   the editor. What is selected has Erga's blue. --inv is 1 / the camera's zoom. */
+.path { position: absolute; left: 0; top: 0; width: 1px; height: 1px; overflow: visible; pointer-events: none; color: color-mix(in srgb, var(--muted) 45%, transparent); transition: color .3s ease; }
+.path > path { fill: none; stroke: currentColor; stroke-width: calc(2.6px * var(--inv, 1)); stroke-dasharray: calc(.1px * var(--inv, 1)) calc(9px * var(--inv, 1)); stroke-linecap: round; marker-end: url(#path-end); }
+.path marker path { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.stage:is(.editing, .overview) .path { color: var(--accent); }
+.stage.editing .stop { cursor: grab; }
+.stage.editing .stop.open { outline: calc(1px * var(--inv, 1)) dashed color-mix(in srgb, var(--ink) 30%, transparent); }
+/* (A shadow, not an outline: a browser draws no outline thinner than 1px of the canvas, which is thick on a zoom-in.) */
+.stage:is(.editing, .overview) .stop.current { box-shadow: 0 0 0 calc(2px * var(--inv, 1)) var(--erga-caret); }
+.stage:is(.editing, .overview) .stop::before { content: attr(data-n); position: absolute; left: 0; bottom: 100%; margin: 0 0 calc(9px * var(--inv, 1));
+  display: grid; place-items: center; box-sizing: border-box; min-width: 22px; height: 22px; padding: 0 6px; border-radius: 11px;
+  transform-origin: 0 100%; scale: var(--inv, 1); background: var(--paper); color: var(--ink); box-shadow: 0 0 0 1px color-mix(in srgb, var(--ink) 16%, transparent);
+  font: 600 12px/1 var(--erga-ui); font-variant-numeric: tabular-nums; }
+.stage:is(.editing, .overview) .stop.current::before { background: var(--erga-caret); color: #fff; box-shadow: none; }
+@media (hover: hover) {
+  .stage:not(.editing, .dragging) .stop:not(.current):hover, .stage.overview:not(.editing, .dragging) .stop:hover { box-shadow: 0 0 0 calc(2px * var(--inv, 1)) color-mix(in srgb, var(--erga-caret) 55%, transparent); }
+  .stage:not(.editing, .overview, .dragging) .stop:not(.current, .host):hover { opacity: .6; }
+}
+@media (prefers-reduced-motion: reduce) { .stop, .stop > *, .path { transition: none; } }
+/* On paper (or a PDF): one 16:9 stop on each page, in the talk's order. */
+@page { size: 1280px 720px; margin: 0; }
+@media print {
+  html, body { height: auto; overflow: visible; background: var(--paper); print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  .stage, .canvas { position: static; width: auto; height: auto; overflow: visible; transform: none !important; }
+  .path, .stage::before, .stage > [data-depth], .stop::before, erga-steps, talk-tools { display: none !important; }
+  .stop { position: relative; left: 0 !important; top: 0 !important; width: 100vw !important; height: 100vh; border-radius: 0; rotate: none !important; opacity: 1 !important; outline: none !important; box-shadow: none !important; break-inside: avoid; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  .stop > * { opacity: 1 !important; }
+  .stop::after { box-shadow: none; }
+  .stop.open::after { content: ""; background: var(--paper); }
+  .stop ~ .stop { break-before: page; }
+}

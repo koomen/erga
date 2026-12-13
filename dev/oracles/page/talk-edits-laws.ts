@@ -1,8 +1,8 @@
-// The Canvas Slides talk's own edits (templates/canvas-slides/api.js): add, delete, move, place and split a stop, and
-// an image. An oracle, because a fault here loses a person's work: a delete that takes another stop, a split that
-// drops a line, an edit that names one stop and changes another. The model is the talk as a list of stops (id, the
-// stop it is in, its box, its blocks); each edit of a random history runs on the real page (the edit's answer, made
-// one change by contracts/page/ops.ts) and on the model, from the same page.
+// The Canvas Slides talk's own edits (templates/canvas-slides/api.js): add, delete, move, place and split a stop, an
+// image, and a start from one empty stop. An oracle, because a fault here loses a person's work: a delete that takes
+// another stop, a split that drops a line, an edit that names one stop and changes another. The model is the talk as
+// a list of stops (id, the stop it is in, its box, its blocks); each edit of a random history runs on the real page
+// (the edit's answer, made one change by contracts/page/ops.ts) and on the model, from the same page.
 //
 // Survivors: none known.
 import { Arbitrary, Schema } from "effect";
@@ -12,7 +12,7 @@ import { defineOracle, type Observation, pass, type Verdict, violation } from ".
 type Api = { apply(html: string, edit: string, input: unknown): unknown };
 const api: Api = (await import("../../../templates/canvas-slides/api.js" as string)).default;
 
-const EDITS = ["add_stop", "delete_stop", "move_stop", "place_stop", "split_stop", "add_image"] as const;
+const EDITS = ["add_stop", "delete_stop", "move_stop", "place_stop", "split_stop", "start_blank", "add_image"] as const;
 const PAGES = ["ids", "bare", "foreign", "twins", "open", "none"] as const;
 const TITLES = { "": "<h2></h2>", 'A <b> & "you"': "<h2>A &lt;b&gt; &amp; &quot;you&quot;</h2>" } as const;
 const stepSchema = Schema.Struct({
@@ -43,9 +43,9 @@ const SEEDS = [
   { id: "s5", in: "", x: 900, y: 900, w: 960 },
 ];
 /**
- * "bare": no stop has an id. "foreign": the canvas has a path, a comment and a section that is no stop (its id counts
- * for a new one), and stop 1 has a section in it. "twins": stop 5 has stop 2's id. "open": a line of stop 1 has no
- * end tag. "none": no canvas.
+ * "bare": no stop has an id. "foreign": the canvas has a path with stop 1's id, a comment and a section that is no
+ * stop (its id counts for a new one), and stop 1 has a section in it. "twins": stop 5 has stop 2's id. "open": a line
+ * of stop 1 has no end tag. "none": no canvas.
  */
 function pageOf(kind: History["page"]): string {
   const f = kind == "foreign";
@@ -59,7 +59,7 @@ function pageOf(kind: History["page"]): string {
   const stops = SEEDS.map((s, i) => stop(s, i + 1) + (f && i == 0 ? `    <section class="note" id="s9"><p>N1</p></section>\n` : "")).join(
     ""
   );
-  return `<!doctype html>\n<html><head><meta name="erga-api" content="api.js"><style>.stop { position: absolute }</style></head>\n<body>\n<div class="stage">\n  <div class="${kind == "none" ? "board" : "canvas"}">\n${f ? `    <svg class="path"></svg>\n    <!-- <section class="stop"> is no stop here -->\n` : ""}${stops}  </div>\n</div>\n</body></html>\n`;
+  return `<!doctype html>\n<html><head><meta name="erga-api" content="api.js"><style>.stop { position: absolute }</style></head>\n<body>\n<div class="stage">\n  <div class="${kind == "none" ? "board" : "canvas"}">\n${f ? `    <svg class="path" id="s1"></svg>\n    <!-- <section class="stop"> is no stop here -->\n` : ""}${stops}  </div>\n</div>\n</body></html>\n`;
 }
 
 // ---------------------------------------------------------------- what a page shows of its talk
@@ -79,7 +79,7 @@ function see(html: string): Talk {
   for (let m = re.exec(html); from >= 0 && m; m = re.exec(html)) {
     if (!m[2]) continue;
     if (!m[1]) {
-      if (depth == 1 && m[2] == "section" && /\sclass="stop"/.test(m[3]!)) start = m.index;
+      if (depth == 1 && m[2] == "section" && /\sclass="stop(?: [^"]*)?"/.test(m[3]!)) start = m.index;
       depth++;
       continue;
     }
@@ -140,6 +140,7 @@ const input = (s: Step) => {
   if (s.edit == "move_stop") return { stop: s.stop, to: s.to };
   if (s.edit == "place_stop") return some({ stop: s.stop, x: s.x, y: s.y, width: s.width, rotate: s.rotate });
   if (s.edit == "split_stop") return { stop: s.stop, from: s.to };
+  if (s.edit == "start_blank") return {};
   return { stop: s.stop, x: s.x ?? 10, y: s.y ?? 20, file: { src: "pic.png" } };
 };
 /** The talk after an edit; null where the edit is refused. */
@@ -205,6 +206,21 @@ function expect(talk: Talk, s: Step): Want[] | null {
     }
     return all;
   }
+  // start_blank: every stop goes, and one empty stop is the talk. Its id is s1, if nothing else on the page has that.
+  if (s.edit == "start_blank")
+    return [
+      {
+        id: talk.otherIds.includes("s1") ? fresh() : "s1",
+        in: "",
+        x: 0,
+        y: 0,
+        w: 960,
+        r: 0,
+        blocks: ["<h1></h1>", "<p></p>"],
+        same: null,
+        free: false,
+      },
+    ];
   const o = find(s.stop);
   if (!o) return null;
   if (s.edit == "delete_stop") {
@@ -351,6 +367,15 @@ const fixed: { name: string; history: History }[] = [
     name: "add: a small stop is in the way like any other",
     history: { page: "ids", steps: [st("add_stop", 5, { x: 40, y: -900, width: 230 }), st("add_stop", "s1")] },
   },
+  {
+    name: "start blank: one empty stop, and what else the canvas has stays; a stop is added after it",
+    history: { page: "foreign", steps: [st("add_image", 0), st("start_blank", 0), st("add_stop", "s1"), st("start_blank", 0)] },
+  },
+  {
+    name: "start blank: stops with no ids; the one stop then stays",
+    history: { page: "bare", steps: [st("start_blank", 0), st("delete_stop", 1)] },
+  },
+  { name: "start blank: refused where a tag is left open", history: { page: "open", steps: [st("start_blank", 0)] } },
   {
     name: "add: refused",
     history: {

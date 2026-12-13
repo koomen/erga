@@ -155,6 +155,8 @@ function fit(b, room = 1) {
   const v = st.view();
   return { x: b.x + b.w / 2, y: b.y + b.h / 2, s: clamp(Math.min(v.w / b.w, v.h / b.h) * room, LEAST, MOST), r: b.r ?? 0 };
 }
+/** How far apart the ground's dots are, on the canvas. */
+const GRID = 40;
 // Each move of the camera: lines keep their width on the screen (--inv: 1 / zoom), a backdrop (a child of the stage
 // with data-depth="0.3") moves slower than the canvas, and the corners of the selected stop follow it. A move that
 // is not the talk's own is a hand's: a drag, a pinch, the wheel.
@@ -162,6 +164,21 @@ st.onMove(() => {
   const c = here(),
     v = st.view();
   canvas.style.setProperty("--inv", String(1 / c.s));
+  // (The ground's dots, which the page's style draws: a grid on the canvas, GRID apart, where the camera sees it. Its
+  // box is twice the stage and turns about the stage's middle.)
+  const step = GRID * c.s,
+    w = stageEl.clientWidth,
+    h = stageEl.clientHeight,
+    d = turn(v.cx - w / 2, v.cy - h / 2, c.r),
+    wrap = (n) => `${(((n % step) + step) % step).toFixed(2)}px`;
+  for (const [k, val] of [
+    ["step", `${step.toFixed(3)}px`],
+    ["x", wrap(w + d.x - c.x * c.s)],
+    ["y", wrap(h + d.y - c.y * c.s)],
+    ["turn", `${-c.r}deg`],
+    ["dots", clamp((step - 7) / 9, 0, 1).toFixed(2)],
+  ])
+    stageEl.style.setProperty(`--ground-${k}`, val);
   for (const back of stageEl.querySelectorAll(":scope > [data-depth]")) {
     const k = clamp(Number(back.dataset.depth) || 0, 0, 1);
     back.style.transform = `translate(${v.cx}px, ${v.cy}px) rotate(${-c.r}deg) scale(${c.s ** k}) translate(${-c.x * k}px, ${-c.y * k}px)`;
@@ -444,8 +461,11 @@ function mark(i) {
   at = clamp(i | 0, 0, Math.max(0, all.length - 1));
   cur = all[at] ?? null;
   known = { sign: cur ? signOf(cur) : "", id: cur?.id ?? "", count: all.length };
+  // (The stop that holds the current one, when that is a zoom-in: the page's style clears its words.)
+  const host = cur?.dataset.in ? all.find((s) => s.id == cur.dataset.in) : null;
   all.forEach((s, k) => {
     s.classList.toggle("current", k == at);
+    s.classList.toggle("host", s == host);
     // (Each stop's number, for the page's style: content: attr(data-n).)
     if (s.dataset.n != String(k + 1)) s.dataset.n = String(k + 1);
   });
@@ -591,7 +611,7 @@ addEventListener("hashchange", () => fromAddress(true));
 
 // ---------------------------------------------------------------- the path, and the page as it changes
 
-/** The dotted path from each stop's edge to the next one's, in their order (none into a zoom-in: it is inside its stop). */
+/** The dotted path from each stop's edge to the next one's, in their order: one line for each (none into a zoom-in: it is inside its stop). */
 function pathD(boxes) {
   /** Where the line from a's middle towards (x, y) leaves a, and a little further; null if (x, y) is inside a. */
   const edge = (a, x, y) => {
@@ -603,7 +623,7 @@ function pathD(boxes) {
     return [m.x + (x - m.x) * k, m.y + (y - m.y) * k];
   };
   const f = (n) => n.toFixed(1);
-  let d = "";
+  const d = [];
   for (let i = 0; i < boxes.length - 1; i++) {
     const a = boxes[i],
       b = boxes[i + 1],
@@ -613,7 +633,9 @@ function pathD(boxes) {
     const dx = to[0] - from[0],
       dy = to[1] - from[1],
       bend = 0.14;
-    d += `M${f(from[0])} ${f(from[1])}C${f(from[0] + dx / 3 - dy * bend)} ${f(from[1] + dy / 3 + dx * bend)} ${f(to[0] - dx / 3 - dy * bend)} ${f(to[1] - dy / 3 + dx * bend)} ${f(to[0])} ${f(to[1])}`;
+    d.push(
+      `M${f(from[0])} ${f(from[1])}C${f(from[0] + dx / 3 - dy * bend)} ${f(from[1] + dy / 3 + dx * bend)} ${f(to[0] - dx / 3 - dy * bend)} ${f(to[1] - dy / 3 + dx * bend)} ${f(to[0])} ${f(to[1])}`
+    );
   }
   return d;
 }
@@ -621,21 +643,27 @@ function pathD(boxes) {
 function drawPath(boxes = stops().map((el) => tools?.hands.where(el) ?? box(el))) {
   const svg = canvas.querySelector(":scope > svg.path");
   if (!svg) return;
-  const p = svg.querySelector("path") ?? svg.appendChild(document.createElementNS("http://www.w3.org/2000/svg", "path")),
-    d = pathD(boxes);
-  if (p.getAttribute("d") != d) p.setAttribute("d", d);
+  // (A line of its own for each move, so that the page's style can end each in an arrowhead.)
+  const lines = [...svg.querySelectorAll(":scope > path")];
+  pathD(boxes).forEach((d, i) => {
+    const p = lines[i] ?? svg.appendChild(document.createElementNS("http://www.w3.org/2000/svg", "path"));
+    if (p.getAttribute("d") != d) p.setAttribute("d", d);
+    lines[i] = null;
+  });
+  for (const p of lines) p?.remove();
 }
 /** What shows with no words in it. */
 const MEDIA = "img, svg, video, canvas, iframe";
+/** The air that a stop's text keeps at the stop's upper and lower edges, in px. */
+const airOf = (el) => el.clientHeight * 0.04;
 /**
  * A stop with more text than it holds: its type steps down a size, then one more (data-fit: the page's style has the
  * sizes), and where the text still runs off the stop, the stop says so (data-over: in the editor a mark on it offers
  * to split it: edit.js). The text alone counts, not an image that a hand placed.
  */
 const spills = (el) => {
-  // (The text keeps a little air at the stop's edges.)
   const h = el.clientHeight,
-    air = h * 0.04;
+    air = airOf(el);
   // (An empty line has nothing to show: it spills nothing.)
   const ink = (c) => c.textContent.trim() || c.matches(MEDIA) || c.querySelector(MEDIA);
   return [...el.children].some(
@@ -879,6 +907,7 @@ const talk = {
   box,
   title,
   name: nameOf,
+  air: airOf,
   show,
   select,
   edit,
