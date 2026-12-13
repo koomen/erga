@@ -20,6 +20,7 @@ const ALLOWED = new Set([
   "document/model/merge.ts",
   "document/model/agreed.ts",
   "document/model/tags.ts",
+  "document/model/words.ts",
   "contracts/http/agent-log.ts",
 ]);
 

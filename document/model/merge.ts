@@ -7,6 +7,7 @@ import { ChangeSet, MapMode, Text } from "@codemirror/state";
 import { diffLists, diffWords } from "../../shared/diff.ts";
 import { vote } from "./agreed.ts";
 import { enclosingTagTouched, innermost, looseTags, VOID } from "./tags.ts";
+import { apart, WORD } from "./words.ts";
 
 /** The changes that turn `a` into `b`, line by line and then word by word (`byLine` false: word by word only). */
 export function changesBetween(a: string, b: string, byLine = true): ChangeSet {
@@ -250,7 +251,6 @@ function joinHunks(a: string, hunks: Hunk[]): void {
   }
 }
 
-const WORD = /[\p{L}\p{N}_]/u;
 /** Two characters of one word. */
 const INSIDE = /^[\p{L}\p{N}_]{2}$/u;
 /**
@@ -501,7 +501,7 @@ export function describeUnapplied(items: readonly { path: string; line: number; 
  * start with the first one's text ("\n<p>two</p>" out, "two" in further on), and a word put in after "two" by the
  * other side then lands after the paragraph before (step 67). Cut, it is "</p>\n<p>" out, and the word stays.
  */
-function tight(base: string, ours: ChangeSet, theirs: ChangeSet): ChangeSet {
+function tight(base: string, ours: ChangeSet, theirs: ChangeSet, only = (_from: number, _to: number, _put: string) => true): ChangeSet {
   /** Where `theirs` puts tags in (a paragraph of its own), and what it takes out: a cut around the one would put it
    * inside the join, and a cut across the other would leave half a paragraph. */
   const blocks: number[] = [];
@@ -540,7 +540,9 @@ function tight(base: string, ours: ChangeSet, theirs: ChangeSet): ChangeSet {
     const bare = (t: string) => !t.replace(/<[^<>]*>/g, "").trim();
     const across = (at: number) => outs.some(([f, t]) => f < at && t > at);
     const around = blocks.some((at) => at > cut.from && at < cut.to) || across(cut.from) || across(cut.to);
-    return (a || z) && !around && bare(base.slice(cut.from, cut.to)) && bare(cut.insert) ? [cut] : group;
+    return (a || z) && !around && bare(base.slice(cut.from, cut.to)) && bare(cut.insert) && only(from, to, cut.insert.trim())
+      ? [cut]
+      : group;
   });
   return ChangeSet.of(hunks, base.length);
 }
@@ -556,11 +558,11 @@ function tight(base: string, ours: ChangeSet, theirs: ChangeSet): ChangeSet {
 export function rebaseWithDrops(base: string, current: string, incoming: string): { changes: ChangeSet; dropped: DroppedChange[] } {
   if (current == base) return { changes: changesBetween(base, incoming), dropped: [] };
   // Both sides word by word, so that they part the text alike: a paragraph that both took out is one removal.
-  const theirs = changesBetween(base, incoming, false);
+  const theirWords = changesBetween(base, incoming, false);
   const tags: { from: number; to: number }[] = [];
   for (const m of base.matchAll(/<\/?[a-z][^<>]*>/gi)) tags.push({ from: m.index, to: m.index + m[0].length });
   const words = changesBetween(base, current, false);
-  const ours = tight(base, words, theirs);
+  const ours = tight(base, words, theirWords);
   const ourRanges: [number, number][] = [];
   ours.iterChangedRanges((from, to) => ourRanges.push([from, to]));
   // (Whether the other side's unsound change keeps its element whole goes by the word diff: a join cut to its tags
@@ -571,6 +573,9 @@ export function rebaseWithDrops(base: string, current: string, incoming: string)
   const ourWords: number[] = [];
   ours.iterChanges((from, _to, _fb, _tb, text) => void (WORD.test(text.toString()) && ourWords.push(from)));
   const els = ourWords.map((at) => innermost(base, tags, at, at));
+  // (A join of theirs where `ours` put words, in it or at its end, is cut to its tags too: the words stay with their
+  // block's text, in the join, and not in a block of their own or before the text of the block before.)
+  const theirs = tight(base, theirWords, words, (from, to, put) => !put && ourWords.some((at) => at >= from && at <= to));
   /** The merge without some of their changes (`out`, by number). */
   const merge = (out: ReadonlySet<number>): { changes: ChangeSet; dropped: DroppedChange[] } => {
     if (!tags.length && !out.size) return { changes: apart(current, incoming, theirs, words), dropped: [] };
@@ -675,77 +680,6 @@ export function rebaseWithDrops(base: string, current: string, incoming: string)
     }
     out.push(--hi);
   }
-}
-
-/**
- * `side` (changes of a base, that make `own`), with letters put in at a word's end, where `other` put a text in too and
- * left that word as it was, as the word's last letter and them: the letters stay with their word, before the other's
- * text ("onex": "onexx", and "onex HERS" give "onexx HERS", not "onex HERSx").
- */
-function atWordEnd(side: ChangeSet, own: string, other: ChangeSet): ChangeSet {
-  // (A change that takes text out there, of either side, puts its text in at the same place, glued or not.)
-  const at: number[] = [];
-  other.iterChanges((from) => at.push(from));
-  const hunks: Hunk[] = [];
-  side.iterChanges((from, to, fromB, _tb, text) => {
-    const insert = text.toString();
-    const glue =
-      at.includes(to) && WORD.test(own.charAt(fromB - 1)) && WORD.test(insert.charAt(0)) && !WORD.test(own.charAt(fromB + insert.length));
-    hunks.push(glue ? { from: from - 1, to, insert: own[fromB - 1] + insert } : { from, to, insert });
-  });
-  return ChangeSet.of(hunks, side.length);
-}
-
-/** Marks a seam of a merge, while `apart` looks at what stands on its two sides. (A private-use character.) */
-const END = "\uE000";
-
-/**
- * `theirs` over `ours` (both of `base`), as changes of `current`, with a space where the merge left two words as one
- * that neither side has: one side took a word out with the space beside it, and the other changed that word, or put
- * a word in beside it ("one two": "two" and "NEW two" gave "NEWtwo"). A seam is an end of a text that a side put in,
- * or the place of a text that it took out, where that side's own text has no word on one side at least (a letter
- * put in a word, and two words made one, are meant so). The space goes only between two words that the sides have.
- */
-function apart(current: string, incoming: string, theirs: ChangeSet, ours: ChangeSet): ChangeSet {
-  theirs = atWordEnd(theirs, incoming, ours);
-  const plain = theirs.map(ours);
-  if (current.includes(END) || incoming.includes(END)) return plain;
-  const isWord = (c: string | undefined) => c != null && WORD.test(c);
-  /** A side's changes with its seams marked, and the marks alone as changes of that side's own text. */
-  const marked = (side: ChangeSet, own: string) => {
-    const hunks: Hunk[] = [],
-      marks: Hunk[] = [];
-    side.iterChanges((from, to, fromB, toB, text) => {
-      const seam = (at: number) => !(isWord(own[at - 1]) && isWord(own[at]));
-      const [left, right] = [seam(fromB), seam(toB)];
-      hunks.push({ from, to, insert: (left ? END : "") + text.toString() + (right ? END : "") });
-      if (left) marks.push({ from: fromB, to: fromB, insert: END });
-      if (right) marks.push({ from: toB, to: toB, insert: END });
-    });
-    return { changes: ChangeSet.of(hunks, side.length), marks: ChangeSet.of(marks, own.length) };
-  };
-  const mine = marked(ours, current);
-  const mapped = marked(theirs, incoming).changes.map(mine.changes);
-  const merged = mapped.apply(mine.marks.apply(Text.of(current.split("\n")))).toString();
-  const WORDS = /[\p{L}\p{N}_]+/gu;
-  let words: Set<string> | null = null;
-  const known = (w: string) => (words ??= new Set([...current.matchAll(WORDS), ...incoming.matchAll(WORDS)].map((m) => m[0]))).has(w);
-  const fix: Hunk[] = [];
-  let spaced = false;
-  for (let at = merged.indexOf(END); at >= 0; ) {
-    let end = at;
-    while (merged[end] == END) end++;
-    let lo = at,
-      hi = end;
-    while (isWord(merged[lo - 1])) lo--;
-    while (isWord(merged[hi])) hi++;
-    const [left, right] = [merged.slice(lo, at), merged.slice(end, hi)];
-    const space = known(left) && known(right) && !known(left + right);
-    spaced ||= space;
-    fix.push({ from: at, to: end, insert: space ? " " : "" });
-    at = merged.indexOf(END, end);
-  }
-  return spaced ? mine.marks.compose(mapped).compose(ChangeSet.of(fix, merged.length)) : plain;
 }
 
 /** How much a change from `a` to `b` takes out and puts in, word by word. */
@@ -872,11 +806,18 @@ const glues = (s: string, other: string) => [0, -1].some((i) => other.at(i) && !
 /** The agreed cluster by its edits: each place where the two differ is the base's, theirs, or nothing. */
 function editsAgreed(base: string, current: string, incoming: string): string {
   const back = changesBetween(current, base, false);
+  /** The tags of a text that is tags and spaces alone, as a join takes out. */
+  const tagsOf = (t: string) => (t.replace(/<[^<>]*>/g, "").trim() ? "" : (t.match(/<[^<>]*>/g) ?? []).join(""));
   let differ: { from: number; to: number; insert: string; both?: boolean }[] = [];
   changesBetween(current, incoming, false).iterChanges((from, to, _fb, _tb, text) => differ.push({ from, to, insert: text.toString() }));
-  back.iterChangedRanges((from, to) => {
+  back.iterChanges((from, to, _fb, _tb, text) => {
     const here = differ.filter((d) => d.from <= to && d.to >= from);
-    if (!here.some((d) => d.both || d.insert) || !here.some((d) => d.to > d.from)) return;
+    // (Tags that `current` took out here and `incoming` has still, in a text beside them, were not taken out by both:
+    // a join's space, read as the space after a word that the other put in after the join, would make the join both
+    // sides', and the merge would take it out of `current`.)
+    const had = tagsOf(text.toString()),
+      has = !!had && here.some((d) => (d.insert.match(/<[^<>]*>/g) ?? []).join("").includes(had));
+    if (!has && (!here.some((d) => d.both || d.insert) || !here.some((d) => d.to > d.from))) return;
     const all = { from: Math.min(from, here[0].from), to: Math.max(to, here[here.length - 1].to), insert: "", both: true };
     differ = [...differ.filter((d) => d.to < all.from), all, ...differ.filter((d) => d.from > all.to)];
   });
@@ -889,7 +830,10 @@ function editsAgreed(base: string, current: string, incoming: string): string {
     const curKept = (!was || keptAround(theirs, was)) && !inside(d.from) && !inside(d.to);
     const incKept = was == d.insert || (d.from == d.to && !!was && !!d.insert && (!theirs || keptAround(d.insert, was)));
     // (What `current` has left of the base's text here is the base's, not new: `incoming` took it out, or changed it.)
-    agreed += current.slice(at, d.from) + (d.both || curKept || incKept ? was : keptAround(was, theirs) ? theirs : "");
+    // (And tags of the base's that `current` has still, where `incoming` took them out: the same join, the other way.)
+    const tags = tagsOf(was),
+      still = !!tags && (theirs.match(/<[^<>]*>/g) ?? []).join("").includes(tags);
+    agreed += current.slice(at, d.from) + (d.both || curKept || incKept || still ? was : keptAround(was, theirs) ? theirs : "");
     at = d.to;
   }
   return agreed + current.slice(at);

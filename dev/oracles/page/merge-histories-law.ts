@@ -937,7 +937,7 @@ function merged(name: string) {
 
 defineOracle<Name, Name, unknown>({
   id: "page.merge-histories",
-  owns: ["document/model/merge.ts", "document/model/tags.ts"],
+  owns: ["document/model/merge.ts", "document/model/tags.ts", "document/model/words.ts"],
   law: {
     id: "merge-with-paragraphs-joined-and-cut",
     statement:
