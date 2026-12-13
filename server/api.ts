@@ -20,7 +20,7 @@ import { HttpServerResponse } from "effect/http";
 import { type Platform, type Session, whoOf } from "./platform";
 import { call, json, platform as currentPlatform, text, webRequest, type Route } from "./http.ts";
 import { routeFor, type RouteRow } from "../contracts/http/routes.ts";
-import { allTools, attachGuide, isKind, jsonSchemaOf, runTool, toolsFor, type Tool } from "../agents/tools";
+import { allTools, attachGuide, isKind, jsonSchemaOf, toolAnswer, toolsFor, type Tool } from "../agents/tools";
 import {
   addFile,
   type Caller,
@@ -92,19 +92,18 @@ const runNamedWithOp = Effect.fnUntraced(function* (name: string, args: unknown,
     if (!offeredKind) callArgs = {};
     else if (typeof callArgs.op != "string" || !kind.ops.includes(callArgs.op)) tool = offeredKind;
   }
-  return yield* Effect.tryPromise({
-    try: async () => {
-      const picked = isKind(tool) ? tool.pick(callArgs) : { tool, args: callArgs };
-      const result = await runTool(tool, callArgs, ctx, true);
-      return { op: picked.tool.name, args: picked.args, result };
-    },
-    catch: (e) => {
-      if (e instanceof OperationError) return e;
+  return yield* Effect.gen(function* () {
+    const picked = isKind(tool) ? yield* tool.pick(callArgs) : { tool, args: callArgs };
+    const result = yield* toolAnswer(tool, callArgs, ctx, true);
+    return { op: picked.tool.name, args: picked.args, result };
+  }).pipe(
+    // A refusal is in the type. What is left is the server's fault.
+    Effect.catchDefect((e) => {
       // (In the server's log: the answer alone, a 500, does not say what failed.)
       console.error(`erga: the tool ${name} failed: ${(e as Error)?.message ?? e}`);
-      return new OperationError({ message: `The tool failed: ${(e as Error)?.message ?? e}`, status: 500 });
-    },
-  });
+      return refuse(`The tool failed: ${(e as Error)?.message ?? e}`, 500);
+    })
+  );
 });
 
 const runNamed = (name: string, args: unknown, ctx: Caller) => Effect.map(runNamedWithOp(name, args, ctx), (r) => r.result);

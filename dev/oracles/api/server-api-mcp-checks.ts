@@ -230,15 +230,16 @@ export async function runServerApiCase(kind: ServerApiCase): Promise<boolean> {
         "kind dispatch uses offeredKind for invalid/non-string op and preserves kind.ops check"
       );
 
-      // Non-OperationError (Error AND non-Error string) -> 500; OperationError with `offer` -> propagates offer!
-      let boomMode: "error" | "string" | "offer" = "error";
+      // A throw (an Error, a string, or a refusal: one that is thrown is in no type) -> 500. (A refusal that an
+      // operation fails with, and its offer: tests/unit/server/error-status.test.ts.)
+      let boomMode: "error" | "string" | "refusal" = "error";
       const pBoom = {
         ...s.platform,
         docs: {
           ...s.platform.docs,
           list: async () => {
             if (boomMode === "string") throw "raw-string-boom";
-            if (boomMode === "offer") throw new OperationError({ message: "need-offer", status: 403, offer: "Add user" });
+            if (boomMode === "refusal") throw new OperationError({ message: "thrown-refusal", status: 403 });
             throw new Error("list-kaboom");
           },
         },
@@ -259,16 +260,13 @@ export async function runServerApiCase(kind: ServerApiCase): Promise<boolean> {
       );
       const b500Str = (await r500Str.json()) as { error?: string };
       check(r500Str.status === 500 && b500Str.error === "The tool failed: raw-string-boom", "non-Error throw formatted via ?? e");
-      boomMode = "offer";
-      const rOfferOp = await runApi(
+      boomMode = "refusal";
+      const r500Thrown = await runApi(
         new Request(`${ROOT}/api/tools/list_documents`, { method: "POST", body: "{}" }),
         asSession(pBoom, ADA_AGENT_SESSION)
       );
-      const bOfferOp = (await rOfferOp.json()) as { ok?: boolean; error?: string; offer?: string };
-      check(
-        rOfferOp.status === 403 && bOfferOp.offer === "Add user" && !("offer" in jBadJson),
-        "OperationError offer propagated only when set"
-      );
+      const b500Thrown = (await r500Thrown.json()) as { error?: string };
+      check(r500Thrown.status === 500 && b500Thrown.error === "The tool failed: thrown-refusal", "a thrown refusal is the server's fault");
 
       // 4. drainPendingProblems on REST runOne (with pending problems, empty, throwing, no grantId, no personAgent) + privateHost toolOrigin rewrite!
       let problemMode: "one" | "empty" | "throw" = "one";
@@ -502,14 +500,12 @@ export async function runServerApiCase(kind: ServerApiCase): Promise<boolean> {
       const snapAfterDef = (await s.platform.docs.snapshot({ id: jJsonOk.id!, owner: "ada" }))!;
       check(rJsonUpdDef.status === 200 && snapAfterDef.files["old.txt"] === undefined, "upload update defaults to replace:true");
 
-      // 500 error in uploadRoute rewrites "The tool failed" -> "The upload failed" (while 400 is NOT rewritten)
-      let upErrMode: "500" | "400" = "500";
+      // 500 error in uploadRoute rewrites "The tool failed" -> "The upload failed"
       const pUpBoom = {
         ...s.platform,
         docs: {
           ...s.platform.docs,
           create: async () => {
-            if (upErrMode === "400") throw new OperationError({ message: "The tool failed bad-arg", status: 400 });
             throw new Error("disk-full");
           },
         },
@@ -527,17 +523,6 @@ export async function runServerApiCase(kind: ServerApiCase): Promise<boolean> {
         rUp500.status === 500 && (bUp500.error ?? "").startsWith("The upload failed"),
         "upload 500 rewrites prefix to The upload failed"
       );
-      upErrMode = "400";
-      const rUp400 = await runApi(
-        new Request(`${ROOT}/api/upload`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ files: { "index.html": "<p>x</p>" } }),
-        }),
-        asSession(pUpBoom, ADA_AGENT_SESSION)
-      );
-      const bUp400 = (await rUp400.json()) as { error?: string };
-      check(rUp400.status === 400 && bUp400.error === "The tool failed bad-arg", "upload 400 does NOT rewrite prefix");
 
       // 5. GET /llms.txt: exact content-type, pastedTokens on vs off, gate mode with deploys.repo()
       const rLlmsLocal = await runApi(new Request(`${ROOT}/llms.txt`, { headers: signedOut() }), s.platform);

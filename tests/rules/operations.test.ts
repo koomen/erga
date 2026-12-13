@@ -15,8 +15,8 @@ const DIR = `${ROOT}server/operations/`;
 
 /** Where a refusal is still thrown, and why. */
 const THROWN: Record<string, string> = {
+  "agents/tools.ts": "NOBODY, the caller of a tool that needs no one: a tool that reads it is wrong, and a getter can only throw.",
   "server/directory/settings.ts": "a setting's parse throws; Config.parse fails with it. A deploy's bad config stops the start.",
-  "agents/tools.ts": "the tools' dispatch (runTool), which rejects with an OperationError: still to convert.",
 };
 
 test("no code throws a refusal", () => {

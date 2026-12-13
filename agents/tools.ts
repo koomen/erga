@@ -28,8 +28,8 @@ import {
   type Operation,
   OperationError,
   OPERATIONS,
+  operationAnswer,
   runInDocument,
-  runOperation,
   sharedTool,
   worded,
 } from "../server/operations/index.ts";
@@ -105,7 +105,7 @@ export const jsonSchemaOf = (t: Tool): JsonSchema => {
 /** A tool of several: `pick` finds the one its arguments name, with the rest of them. */
 type Kind = Tool & {
   readonly ops: readonly string[];
-  readonly pick: (args: Record<string, unknown>) => { tool: Tool; args: Record<string, unknown> };
+  readonly pick: (args: Record<string, unknown>) => Effect.Effect<{ tool: Tool; args: Record<string, unknown> }, OperationError>;
 };
 export const isKind = (t: Tool): t is Kind => "pick" in t;
 /** What a tool does: a kind's ops, or the one tool itself. */
@@ -192,11 +192,12 @@ function kindOf(k: ToolKind, members: Tool[], open: boolean): Kind {
         const fits = members.filter(
           (t) => Object.keys(args).every((key) => Object.hasOwn(fieldsOf(t), key)) && Schema.is(t.parameters)(args)
         );
-        if (fits.length === 1) return { tool: fits[0], args };
+        if (fits.length === 1) return Effect.succeed({ tool: fits[0], args });
       }
       const tool = members.find((t) => t.name === (op === undefined ? ops[0] : op));
-      if (!tool) throw new OperationError({ message: `${k.name} has no op "${op}": its ops are ${ops.join(", ")}.`, status: 400 });
-      return { tool, args };
+      return tool
+        ? Effect.succeed({ tool, args })
+        : Effect.fail(new OperationError({ message: `${k.name} has no op "${op}": its ops are ${ops.join(", ")}.`, status: 400 }));
     },
     run: () => {
       throw new Error("runTool runs the one it picks");
@@ -223,20 +224,29 @@ export async function toolsFor(caller: Caller, open = false): Promise<Tool[]> {
  * A tool's arguments, checked as the tool takes them: the required ones there, and decoded by its schema (one that
  * checks its own: as they are). Not for one the caller may not use at all: its refusal comes first.
  */
-async function checked(tool: Tool, args: Record<string, unknown>, caller: Caller | null, kind?: string): Promise<Record<string, unknown>> {
-  if (caller ? !(await offered(tool, caller)) : tool.admin) return args;
-  return validate(tool, args, kind);
-}
+const checked = Effect.fnUntraced(function* (
+  tool: Tool,
+  args: Record<string, unknown>,
+  caller: Caller | null,
+  kind?: string
+): Effect.fn.Return<Record<string, unknown>, OperationError> {
+  if (caller ? !(yield* Effect.promise(() => offered(tool, caller))) : tool.admin) return args;
+  return yield* validate(tool, args, kind);
+});
 
-function validate(tool: Tool, args: Record<string, unknown>, kind?: string) {
+const validate = Effect.fnUntraced(function* (
+  tool: Tool,
+  given: Record<string, unknown>,
+  kind?: string
+): Effect.fn.Return<Record<string, unknown>, OperationError> {
   const schema = jsonSchemaOf(tool);
   const known = Object.keys(schema.properties ?? {});
-  args = withPagePath(args, known);
+  const args = yield* withPagePath(given, known);
   const missing = (schema.required ?? []).filter((key) => args[key] === undefined);
   const unknown = Object.keys(args).filter((key) => !known.includes(key));
   if (missing.length || unknown.length) {
     const quoted = (keys: string[]) => keys.map((k) => `"${k}"`).join(", ");
-    throw new OperationError({
+    return yield* new OperationError({
       message: [
         missing.length ? `${tool.name} needs ${quoted(missing)}.` : "",
         unknown.length ? `${tool.name} takes no ${quoted(unknown)}.` : "",
@@ -249,12 +259,11 @@ function validate(tool: Tool, args: Record<string, unknown>, kind?: string) {
     });
   }
   if (tool.loose) return args;
-  try {
-    return Schema.decodeUnknownSync(tool.parameters as Schema.Codec<Record<string, unknown>>)(args, { errors: "all" });
-  } catch (e) {
-    throw new OperationError({ message: `Validation failed for tool "${tool.name}":\n${(e as Error).message}`, status: 400 });
-  }
-}
+  return yield* Effect.try({
+    try: () => Schema.decodeUnknownSync(tool.parameters as Schema.Codec<Record<string, unknown>>)(args, { errors: "all" }),
+    catch: (e) => new OperationError({ message: `Validation failed for tool "${tool.name}":\n${(e as Error).message}`, status: 400 }),
+  });
+});
 
 /** How to call a tool: `read(op="read", document, path, [limit])`, the required arguments first. */
 const usage = (tool: Tool, required: string[], known: string[], kind?: string) =>
@@ -268,9 +277,9 @@ const usage = (tool: Tool, required: string[], known: string[], kind?: string) =
  * A document named with a file in it (/ada/notes/index.html, or its URL), for a tool that takes `path` and got none:
  * the document, and the file as `path`.
  */
-function withPagePath(args: Record<string, unknown>, known: string[]): Record<string, unknown> {
+function withPagePath(args: Record<string, unknown>, known: string[]): Effect.Effect<Record<string, unknown>, OperationError> {
   const ref = args.document;
-  if (typeof ref != "string" || args.path !== undefined || !known.includes("path")) return args;
+  if (typeof ref != "string" || args.path !== undefined || !known.includes("path")) return Effect.succeed(args);
   let at = ref.trim();
   try {
     at = new URL(at).pathname;
@@ -279,19 +288,19 @@ function withPagePath(args: Record<string, unknown>, known: string[]): Record<st
   }
   const parts = at.split("/").filter(Boolean);
   const cut = parts[0] == "_home" ? 1 : 2;
-  if (parts.length <= cut) return args;
+  if (parts.length <= cut) return Effect.succeed(args);
   const decoded: string[] = [];
   for (const seg of parts.slice(cut)) {
     try {
       decoded.push(decodeURIComponent(seg));
     } catch {
-      throw new OperationError({ message: `Invalid percent-encoding in document path "${ref}".`, status: 400 });
+      return Effect.fail(new OperationError({ message: `Invalid percent-encoding in document path "${ref}".`, status: 400 }));
     }
   }
-  return { ...args, document: `/${parts.slice(0, cut).join("/")}`, path: decoded.join("/") };
+  return Effect.succeed({ ...args, document: `/${parts.slice(0, cut).join("/")}`, path: decoded.join("/") });
 }
 
-/** What a tool that needs no one runs with: nothing of the directory. */
+/** What a tool that needs no one runs with: nothing of the directory. (One that reads it: a getter can only throw.) */
 const NOBODY = new Proxy({} as Caller, {
   get: () => {
     throw new OperationError({ message: "This tool needs to know who's asking.", status: 500 });
@@ -299,26 +308,26 @@ const NOBODY = new Proxy({} as Caller, {
 });
 
 /**
- * Runs one, as `caller` (null: a tool that needs no one). A kind runs the one its `op` names, its arguments checked
- * (`checks`: any tool's, as an outside agent sends them, unchecked).
+ * One's answer, as `caller` (null: a tool that needs no one), or its refusal. A kind runs the one its `op` names, its
+ * arguments checked (`checks`: any tool's, as an outside agent sends them, unchecked).
  */
-export async function runTool(tool: Tool, args: Record<string, unknown>, caller: Caller | null, checks = false): Promise<Answer> {
-  if (isKind(tool)) {
-    const kind = tool.name;
-    ({ tool, args } = tool.pick(args));
-    return runChecked(tool, await checked(tool, args, caller, kind), caller);
-  }
-  if (!checks) return runChecked(tool, args, caller);
-  return runChecked(tool, await checked(tool, args, caller), caller);
-}
+export const toolAnswer = Effect.fnUntraced(function* (
+  tool: Tool,
+  args: Record<string, unknown>,
+  caller: Caller | null,
+  checks = false
+): Effect.fn.Return<Answer, OperationError> {
+  const kind = isKind(tool) ? tool.name : undefined;
+  if (isKind(tool)) ({ tool, args } = yield* tool.pick(args));
+  if (kind || checks) args = yield* checked(tool, args, caller, kind);
+  if (caller) return yield* operationAnswer(tool as Operation, args, caller);
+  if (tool.admin) return yield* new OperationError({ message: "Only an admin can do that.", status: 403 });
+  return yield* Effect.mapError(tool.run(args, NOBODY), worded);
+});
 
-async function runChecked(tool: Tool, args: Record<string, unknown>, caller: Caller | null): Promise<Answer> {
-  if (!caller) {
-    if (tool.admin) throw new OperationError({ message: "Only an admin can do that.", status: 403 });
-    return Effect.runPromise(Effect.mapError(tool.run(args, NOBODY), worded));
-  }
-  return runOperation(tool as Operation, args, caller);
-}
+/** The same, as a promise that rejects with the refusal: for the agent loop, which is none of Effect's. */
+export const runTool = (tool: Tool, args: Record<string, unknown>, caller: Caller | null, checks = false): Promise<Answer> =>
+  Effect.runPromise(toolAnswer(tool, args, caller, checks));
 
 /**
  * Tools as an embedded agent takes them (agents/run.ts's AgentTool), run as `caller` (a
@@ -337,15 +346,15 @@ export function agentTools(
     activity: t.activity,
     description: t.description,
     parameters: t.parameters,
-    inferOp: isKind(t) ? (params) => t.pick(params).tool.name : undefined,
+    inferOp: isKind(t) ? (params) => Effect.runSync(t.pick(params)).tool.name : undefined,
     asks: async (params) => {
-      const { tool, args } = isKind(t) ? t.pick(params) : { tool: t, args: params };
+      const { tool, args } = isKind(t) ? await Effect.runPromise(t.pick(params)) : { tool: t, args: params };
       if (!tool.asks) return null;
       const as = typeof caller === "function" ? caller() : caller;
       if (!as) return tool.asks(args);
       if (tool.admin && !(await as.dir.users.actsAsAdmin(as.who))) throw new Error("Only an admin can do that.");
       // Check the selected operation, not the union of its siblings' optional fields.
-      const input = validate(tool, args, isKind(t) ? t.name : undefined);
+      const input = await Effect.runPromise(validate(tool, args, isKind(t) ? t.name : undefined));
       const off = await tool.off?.(as);
       if (off) throw new Error(off);
       const display = tool.beforeAsk ? await Effect.runPromise(tool.beforeAsk(input, as)) : input;
@@ -357,7 +366,7 @@ export function agentTools(
       await guard?.();
       const as = typeof caller == "function" ? caller() : caller;
       const raw = params as Record<string, unknown>;
-      const picked = isKind(t) ? t.pick(raw) : { tool: t, args: raw };
+      const picked = isKind(t) ? await Effect.runPromise(t.pick(raw)) : { tool: t, args: raw };
       const out = await runTool(t, raw, as).catch((e: unknown) => {
         throw new Error(e instanceof Error ? e.message : String(e));
       });

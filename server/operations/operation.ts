@@ -162,9 +162,9 @@ export async function offered(op: Pick<Operation, "admin" | "wide" | "off">, cal
   return !(await op.off?.(caller));
 }
 
-/** Runs one, as `caller`: its answer, or its refusal as an OperationError (`worded`). Any other failure is a defect. */
-export function runOperation(op: Operation, args: Record<string, unknown>, caller: Caller): Promise<Answer> {
-  const answer: Effect.Effect<Answer, OperationError> = Effect.gen(function* () {
+/** One's answer, as `caller`, or its refusal as an OperationError (`worded`). Any other failure is a defect. */
+export const operationAnswer = (op: Operation, args: Record<string, unknown>, caller: Caller): Effect.Effect<Answer, OperationError> =>
+  Effect.gen(function* () {
     if (op.admin && !(yield* Effect.promise(() => caller.dir.users.actsAsAdmin(caller.who))))
       return yield* new OperationError({
         message: (yield* Effect.promise(() => caller.dir.users.isAdmin(caller.who)))
@@ -185,8 +185,10 @@ export function runOperation(op: Operation, args: Record<string, unknown>, calle
     if (off) return yield* new OperationError({ message: off, status: 403 });
     return yield* op.run(args, caller);
   }).pipe(Effect.mapError(worded));
-  return Effect.runPromise(answer);
-}
+
+/** The same, as a promise that rejects with the refusal. */
+export const runOperation = (op: Operation, args: Record<string, unknown>, caller: Caller): Promise<Answer> =>
+  Effect.runPromise(operationAnswer(op, args, caller));
 
 // ---------------------------------------------------------------- what the operations share
 

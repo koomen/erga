@@ -31,6 +31,7 @@ export {
   turnDone,
   actOf,
   type Refusal,
+  operationAnswer,
   runOperation,
   worded,
 } from "./operation.ts";
