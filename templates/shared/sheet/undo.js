@@ -1,5 +1,5 @@
 // sheet/undo.js: how the grid takes back an edit of rows, columns or sheets, and makes it again (sheet.js). No page, no
-// DOM: a book is the grid's own ({ sheets: [{ name, cells: Map(K(r, c) -> { t, s, h, f }), widths: Map, formats: Map }] }), and the
+// DOM: a book is the grid's own ({ sheets: [{ name, cells: Map(K(r, c) -> { t, s, h, f }), widths: Map, formats: Map, freeze: [rows, columns] }] }), and the
 // answer is a list of the page's edits (its api.js).
 //
 // A step that put lines in (rows, columns or a sheet) is taken back by taking them away; a step that took lines away,
@@ -10,7 +10,7 @@
 // Trap: `follow` moves a formula's references as the page's api.js does (moved, shiftRefs). The two must agree: the
 // grid knows what the page will write only from here.
 
-import { K, MAX_COLS, MAX_ROWS, a1, areaText, colIndex, colName, colOf, isFormula, mapRefs, rowOf, sheetRef } from "./core.js";
+import { K, MAX_COLS, MAX_ROWS, a1, areaText, colIndex, colName, colOf, isFormula, mapRefs, rowOf, sheetRef, shifted } from "./core.js";
 
 const same = (a, b) => a.toLowerCase() == b.toLowerCase();
 const find = (book, name) => book.sheets.find((s) => same(s.name, name));
@@ -113,7 +113,10 @@ export function record(book, edit, input) {
   for (const [c, px] of s.widths) if (st.k == "s" || (st.k == "c" && inLines(st, 0, c))) widths[colName(c)] = px;
   for (const [c, f] of s.formats) if (st.k == "s" || (st.k == "c" && inLines(st, 0, c))) formats[`${colName(c)}:${colName(c)}`] = f;
   const next = st.k == "s" ? (book.sheets[book.sheets.indexOf(s) + 1]?.name ?? null) : null;
-  return { ...rec, cells: held(book, st), widths, formats, changed: changedBy(book, st), next };
+  // (The lines that stay in place, where the step takes some of them away.)
+  const [fr, fc] = s.freeze,
+    freeze = (st.k == "s" ? fr + fc > 0 : st.at < (st.k == "r" ? fr : fc)) ? { rows: fr, columns: fc } : null;
+  return { ...rec, cells: held(book, st), widths, formats, freeze, changed: changedBy(book, st), next };
 }
 
 const count = (n, one) => (n == 1 ? `1 ${one}` : `${n} ${one}s`);
@@ -206,6 +209,7 @@ export function back(book, rec) {
   if (Object.keys(rec.formats).length) edits.push(["set_format", { sheet: rec.sheet, formats: rec.formats }]);
   if (Object.keys(cells).length) edits.push(["set_cells", { sheet: rec.sheet, cells }]);
   if (Object.keys(rec.widths).length) edits.push(["set_column_width", { sheet: rec.sheet, widths: rec.widths }]);
+  if (rec.freeze) edits.push(["set_freeze", { sheet: rec.sheet, ...rec.freeze }]);
   return { edits, stay };
 }
 
@@ -224,4 +228,41 @@ export function again(book, rec) {
   if (!s) return { stop: gone(rec), dead: true };
   const why = inTheWay(book, rec, rec.cells, "made again", rec.changed);
   return why ? { stop: why } : { edits: [[rec.edit, rec.input]], rec: record(book, rec.edit, rec.input) };
+}
+
+/**
+ * A sort of a sheet's rows as a step for undo. `order` has the numbers (from 1) of the rows from row `at` on, as they
+ * come then. Answers { forward, inverse: the page's edits that make it and take it back (the rows in their old order);
+ * holds(book, way): whether the rows are still as the step left them ("inverse") or found them ("forward") }: a step
+ * that does not hold would move other rows than its own. Rows are told by their cells' texts; a formula counts as one,
+ * whatever it reads. Or { stop }: a formula would read over the sheet's top in its new row, and be lost.
+ */
+export function sortStep(book, sheet, at, order) {
+  const n = order.length;
+  /** The rows from `at` on, each as one text. */
+  const rows = (b) => {
+    const s = find(b, sheet),
+      out = Array.from({ length: n }, () => []);
+    if (!s) return null;
+    for (const [k, cell] of s.cells) {
+      const r = rowOf(k) - at;
+      if (r >= 0 && r < n && cell.t) out[r].push([colOf(k), isFormula(cell.t) ? "=" : cell.t]);
+    }
+    return out.map((row) => JSON.stringify(row.sort((x, y) => x[0] - y[0])));
+  };
+  const lost = (t) => t.split("#REF!").length;
+  for (const [k, cell] of find(book, sheet).cells) {
+    const to = order.indexOf(rowOf(k) + 1);
+    if (to >= 0 && lost(shifted(cell.t, at + to - rowOf(k), 0)) > lost(cell.t))
+      return { stop: `${a1(rowOf(k), colOf(k))} would read over the sheet's top in row ${at + to + 1}: the rows stay as they are.` };
+  }
+  const was = rows(book),
+    now = order.map((from) => was[from - 1 - at]),
+    back = [];
+  order.forEach((from, i) => (back[from - 1 - at] = at + i + 1));
+  return {
+    forward: ["sort_rows", { sheet, row: at + 1, order }],
+    inverse: ["sort_rows", { sheet, row: at + 1, order: back }],
+    holds: (b, way) => JSON.stringify(rows(b)) == JSON.stringify(way == "inverse" ? now : was),
+  };
 }

@@ -64,8 +64,10 @@ const NAMES = ["Sheet1", "Other", "Last", "New"];
 /** The book before the step, in the model, and the edits that make it on the page. */
 function start(h: History): { m: Model; edits: Edit[] } {
   const m: Model = ["Sheet1", "Other", "Last"].map(sheetOf);
-  // (The column with a width has a format too; a bold cell has a format of its own.)
+  // (The column with a width has a format too; a bold cell has a format of its own. Each sheet has frozen lines.)
   setFormat(m[0], null, h.width.c, h.width.c, "0.0%");
+  m[0].freeze = [2, 1];
+  m[1].freeze = [1, 0];
   const cells = (si: number, list: History["cells"]) => {
     const out: Record<string, unknown> = {};
     for (const x of list.filter((x, i) => !list.slice(i + 1).some((y) => y.r == x.r && y.c == x.c))) {
@@ -85,6 +87,8 @@ function start(h: History): { m: Model; edits: Edit[] } {
       ["set_cells", { sheet: "Sheet1", cells: { A1: "", ...cells(0, h.cells) } }],
       ["set_cells", { sheet: "Other", cells: { A1: "", ...cells(1, h.other) } }],
       ["set_column_width", { sheet: "Sheet1", widths: { [colName(h.width.c)]: h.width.px } }],
+      ["set_freeze", { sheet: "Sheet1", rows: 2, columns: 1 }],
+      ["set_freeze", { sheet: "Other", rows: 1 }],
     ],
   };
 }
@@ -108,7 +112,7 @@ defineOracle<History, History, Seen>({
   law: {
     id: "undo-keeps-other-peoples-cells",
     statement:
-      "After a step of rows, columns or sheets and then other people's cells, the grid's undo leaves the book as it was before the step (cells, looks, formats, formulas, widths, the sheets' order) with those people's cells in their places; if they typed into the step's new rows, columns or sheet, the undo stops and changes nothing. Redo then leaves the book as it was before the undo, and a second undo is the same as the first.",
+      "After a step of rows, columns or sheets and then other people's cells, the grid's undo leaves the book as it was before the step (cells, looks, formats, formulas, widths, frozen lines, the sheets' order) with those people's cells in their places; if they typed into the step's new rows, columns or sheet, the undo stops and changes nothing. Redo then leaves the book as it was before the undo, and a second undo is the same as the first.",
     authority: "templates/shared/sheet/undo.js",
   },
   arbitrary: Arbitrary.schema(HistorySchema),

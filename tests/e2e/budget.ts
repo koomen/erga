@@ -2,7 +2,11 @@
 // each file's time from e2e's report and names the files that are over; tests/unit/dev/suite.test.ts holds the map to the files.
 
 /** The suite's whole budget of test time, in seconds: the sum of the journeys' budgets may not pass it. */
+<<<<<<< HEAD
 export const TOTAL_S = 400.5;
+=======
+export const TOTAL_S = 399.5;
+>>>>>>> 095fea9ce (Spreadsheet: frozen rows and columns, sort of whole rows, a filter in the address, find and replace)
 
 /** Each journey file's budget, from the map's table rows: "| `tests/e2e/<area>/<file>.e2e.ts` | ... | <seconds> |". */
 export function budgets(map: string): Map<string, number> {
