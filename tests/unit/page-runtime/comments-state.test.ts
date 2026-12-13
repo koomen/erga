@@ -7,7 +7,6 @@ import {
   boxOf,
   initial,
   step,
-  tagOf,
   type CommentEvent,
   type Effect,
   type State,
@@ -110,24 +109,6 @@ test("@agent: the thread shows the person's agent at work until its reply comes,
     agent: { reason: "no API key" },
   }).state;
   expect(agentOf(off, off.threads[0])).toEqual({ reason: "It didn't start: no API key." });
-});
-
-test("a tag typed in the page's text shows what its thread says of the agent: sent, working, then done", () => {
-  const typing = run(initial(), { type: "listed", threads: [thread("t1", "a")] }, { type: "activate", id: "t1" }).state;
-  const tagged = (texts: string[], quote = "@agent tighten this"): Thread => ({ ...thread("t2", ...texts), quote });
-  const went = run(typing, { type: "tagged", thread: tagged(["@agent tighten this"]), agent: { working: true } });
-  const [t1, t2] = went.state.threads;
-  expect([tagOf(went.state, t1), tagOf(went.state, t2)]).toEqual([null, "working"]);
-  // It didn't start, or this tab never heard (a load of the page again): sent. Its reply: done.
-  const off = run(typing, { type: "tagged", thread: tagged(["@agent tighten this"]), agent: { reason: "no API key" } }).state;
-  expect(tagOf(off, off.threads[1])).toBe("sent");
-  expect(tagOf(initial(), tagged(["@agent tighten this"]))).toBe("sent");
-  const replied = tagged(["@agent tighten this", "Done."]);
-  replied.comments[1].via = "their agent";
-  expect(tagOf(went.state, replied)).toBe("done");
-  // A comment that asks the agent on text with no tag, and a tag's text under a comment that asks none: no tag's thread.
-  expect(tagOf(went.state, tagged(["@agent tighten this"], "Lisbon in May"))).toBeNull();
-  expect(tagOf(went.state, tagged(["Is this right?"]))).toBeNull();
 });
 
 test("the agent's turn ends: the threads are read again; one with no reply from it says why, one with a reply forgets it", () => {

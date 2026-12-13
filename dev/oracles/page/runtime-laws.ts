@@ -39,6 +39,7 @@ const obsOf = (trace: readonly Observation[], checkpoint: string) => trace.find(
 // ===========================================================================
 
 const ANCHOR = { start: "AQ==", end: "Ag==", quote: "hi" };
+const TAG = { start: "Aw==", end: "BA==", quote: "@agent" };
 const makeThread = (id: string, ...texts: string[]): Thread => ({
   id,
   quote: "hi",
@@ -79,11 +80,8 @@ const CommentOpSchema = Schema.Union([
     card: Schema.Literals(["", "t1", "e:t1c0", "e:t2c0"]),
     agent: Schema.Literals(["none", "working", "refused"]),
   }),
-  Schema.Struct({
-    type: Schema.Literal("tagged"),
-    tid: Schema.Literals(["t1", "t2"]),
-    agent: Schema.Literals(["none", "working", "refused"]),
-  }),
+  /** "@agent" typed in the text: a compose with its tag, to take out of the text or to leave there. */
+  Schema.Struct({ type: Schema.Literal("typed"), tag: Schema.Literals(["out", "stays"]) }),
   Schema.Struct({ type: Schema.Literal("ended"), why: Schema.Literals(["no reply"]) }),
   Schema.Struct({
     type: Schema.Literal("failed"),
@@ -131,12 +129,8 @@ function resolveCommentsHistory(h: CommentsHistory): { shown: boolean; events: r
           card: op.card,
           ...(op.agent === "working" ? { agent: { working: true } } : op.agent === "refused" ? { agent: { reason: "no key" } } : {}),
         };
-      case "tagged":
-        return {
-          type: "tagged",
-          thread: makeThread(op.tid, "@agent do"),
-          ...(op.agent === "working" ? { agent: { working: true } } : op.agent === "refused" ? { agent: { reason: "no key" } } : {}),
-        };
+      case "typed":
+        return { type: "compose", anchor: ANCHOR, tag: op.tag === "out" ? TAG : null };
       case "failed":
         return {
           type: "failed",
@@ -171,8 +165,15 @@ function driveComments(
     if (e.type === "expired" && prev.resolved && s.resolved) observe("reach", "stale-timer-ignored");
     if (e.type === "answered" && e.action === "edit" && prev.editing && s.editing) observe("reach", "stale-edit-answer-kept");
     if (e.type === "ended" && r.effects.some((x) => x.do === "refresh")) observe("reach", "agent-turn-ended");
-    if (e.type === "tagged" && prev.active && prev.active !== e.thread.id && agents[e.thread.id])
-      observe("reach", "tag-asked-beside-open-thread");
+    if (e.type === "sent" && box?.act === "add" && box.tag && r.effects.some((x) => x.do === "untag"))
+      observe("reach", "typed-tag-out-when-sent");
+    if (
+      (e.type === "cancel" || e.type === "activate") &&
+      prev.draft?.tag !== undefined &&
+      !s.draft &&
+      !r.effects.some((x) => x.do === "untag")
+    )
+      observe("reach", "typed-tag-stays-when-not-sent");
     if (e.type === "undo" && r.effects.some((x) => x.do === "call" && x.action === "reopen")) observe("reach", "resolve-undone");
     if (e.type === "sent" && prev.editing && !s.editing && boxFn(s)?.act === "reply") observe("reach", "edit-shows-at-once");
     if (e.type === "failed" && !prev.editing && s.editing) observe("reach", "refused-edit-reopens");
@@ -205,7 +206,7 @@ defineOracle({
   law: {
     id: "comments-state-machine",
     statement:
-      "comments-state maintains exact thread/draft/editing/sending/asked state, monotonic resolve timers across undo/failed, compose clearing editing so boxOf opens add, edit answers closing editing only for the matching edit card, a sent comment that the server's list brings no longer on its way (it never shows twice), and its late answer leaving the next comment of its card alone. A comment sent shows at once: an edit sent closes its box (refused, it opens again, unless the person writes elsewhere by then: their text stays, and the page says the reason), a new comment on its way keeps its card (Esc, a click elsewhere or on another thread, and ✎ on another comment, are done when it has come; no next new comment before that), and ✎ or ✓ pressed on a comment on its way is done when its thread has it, at its answer or at the list that brings it, unless a newer press took its place. A tag's thread (typed in the page's text) arrives asked without taking the open thread, the draft or the focus.",
+      "comments-state maintains exact thread/draft/editing/sending/asked state, monotonic resolve timers across undo/failed, compose clearing editing so boxOf opens add, edit answers closing editing only for the matching edit card, a sent comment that the server's list brings no longer on its way (it never shows twice), and its late answer leaving the next comment of its card alone. A comment sent shows at once: an edit sent closes its box (refused, it opens again, unless the person writes elsewhere by then: their text stays, and the page says the reason), a new comment on its way keeps its card (Esc, a click elsewhere or on another thread, and ✎ on another comment, are done when it has come; no next new comment before that), and ✎ or ✓ pressed on a comment on its way is done when its thread has it, at its answer or at the list that brings it, unless a newer press took its place. A new comment that \"@agent\" typed in the page's text started asks for a box that starts with the tag; sent, the typed tag goes out of the text one time (a tag alone in its paragraph stays), and not sent (Esc, or a click elsewhere, which closes this draft alone), the text is left as typed.",
     authority: "page-runtime/room/comments-state.ts",
   },
   arbitrary: Arbitrary.schema(CommentsHistorySchema),
@@ -229,7 +230,8 @@ defineOracle({
     "sent-comment-listed",
     "late-answer-kept-the-next",
     "pressed-done-at-the-list",
-    "tag-asked-beside-open-thread",
+    "typed-tag-out-when-sent",
+    "typed-tag-stays-when-not-sent",
   ],
   histories: {
     fixedSeeds: [0, 1],
@@ -410,16 +412,25 @@ defineOracle({
         }),
       },
       {
-        name: "tag-typed-while-a-thread-is-open",
-        enters: ["tag-asked-beside-open-thread"],
+        name: "tag-typed-in-the-text",
+        enters: ["typed-tag-out-when-sent", "typed-tag-stays-when-not-sent"],
         build: (): CommentsHistory => ({
           shown: true,
           ops: [
             { type: "listed", ids: "t1" },
             { type: "activate", id: "t1" },
-            { type: "tagged", tid: "t2", agent: "working" },
-            { type: "ended", why: "no reply" },
-            { type: "tagged", tid: "t2", agent: "refused" },
+            { type: "typed", tag: "out" },
+            { type: "cancel" },
+            { type: "typed", tag: "out" },
+            { type: "activate", id: "none" },
+            { type: "compose" },
+            { type: "activate", id: "none" },
+            { type: "typed", tag: "stays" },
+            { type: "sent", card: "", text: "hi" },
+            { type: "answered", action: "add", tid: "t2", card: "", agent: "working" },
+            { type: "typed", tag: "out" },
+            { type: "sent", card: "", text: "v2" },
+            { type: "sent", card: "", text: "v2" },
           ],
         }),
       },

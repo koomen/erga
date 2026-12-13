@@ -137,7 +137,7 @@ export function step(s: WatchState, e: WatchEvent): { state: WatchState; effects
         jobs.set(key, { ticket: change, at: "unfinished", change });
         effects.push({ type: "keep", change });
       }
-      // (Words with a tag go to the agent as a comment of their own: client/shell/agent-tag.ts.)
+      // (Words with a tag never go from here: the tag starts a comment of its own, page-runtime/room/agent-tag.ts.)
       else if (added.trim() && !typo && !asksAgent(added)) effects.push({ type: "send", change });
     }
   }

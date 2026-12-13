@@ -41,7 +41,7 @@ defineOracle<(typeof cases)[number]>({
     id: law,
     authority: "client/agent/watch-state.ts",
     statement:
-      "One inline request survives pauses and edits outside its block. A trailing phrase cannot start a turn. Ordinary prose goes to the main agent. Words with an @agent tag go as the tag's own request, never from here.",
+      "One inline request survives pauses and edits outside its block. A trailing phrase cannot start a turn. Ordinary prose goes to the main agent. Words with an @agent tag never go from here: the tag starts a comment of its own.",
   },
   histories: { fixed: cases.map((history) => ({ name: history, history })) },
   model: (h) => {

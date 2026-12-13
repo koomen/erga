@@ -583,7 +583,7 @@ function edit(c: Collab, m: Editing, back: Carry | null, served: string | null) 
               shown: commentsShown,
               button: !!m.comment,
               box: (box) => tell({ type: "erga-comment-box", box }),
-              ...(!m.comment && editor ? { tags: { core: on.core, send: (tag) => tell({ type: "erga-agent-tag", tag }) } } : {}),
+              ...(!m.comment && editor ? { tags: on.core } : {}),
             });
             comments = drawn;
             tone.queue();

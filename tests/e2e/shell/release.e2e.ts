@@ -13,11 +13,11 @@ import { asTester, docFrame, editorUp, fixtureWith, h1Of, soon, where } from "./
 
 const s = await servers.main();
 
-// The editor's scripts before it takes typing (shared/assets.ts), in KB: 16 KB above their size on main (645,444 bytes,
-// 2026-12-13, once the comments' script loaded after them), so that a change of a few hundred bytes passes and a jump (a library, a chunk that now loads first)
+// The editor's scripts before it takes typing (shared/assets.ts), in KB: 16 KB above their size on main (641,707 bytes,
+// 2026-12-13, once the typed tag's card and its check of the typed words went), so that a change of a few hundred bytes passes and a jump (a library, a chunk that now loads first)
 // fails. Every gate says what a branch adds or removes (dev/workflow/telemetry.ts, beforeTypingNote). Over: raise it, with
 // the reason, in the diff. Smaller by 1 KB or more: lower it to 16 KB above the new size.
-const BEFORE_TYPING_KB = 647;
+const BEFORE_TYPING_KB = 643;
 const ROOM_KB = 16;
 
 test(`the editor's scripts before it takes typing are at most ${BEFORE_TYPING_KB} KB, and that is ${ROOM_KB} KB above them`, () => {

@@ -21,12 +21,11 @@
 //                                                   --cancel--> as it was         --failed--> its box again
 //   answered with @agent: the thread shows the person's agent at work, or why it didn't start, until its reply comes;
 //   ended (the agent's turn) --> (the threads read again) --listed--> no reply in the thread: why, in its place
-//   tagged: "@agent" typed in the page's text went as the person's comment on it (agent-tag.ts): its thread, not in
-//   use; the tag shows what its agent does (tagOf)
+//   compose with a tag ("@agent" typed in the page's text: agent-tag.ts): the box starts with the tag (boxOf);
+//   --sent--> the typed tag goes out of the text (untag); --cancel, or a click elsewhere--> the text stays as typed
 //   resolve --> gone, with "Resolved · Undo" --undo--> (reopen) --answered--> back
 //                                            --expired--> the pill goes
 
-import { asksAgent } from "../../shared/agent-tag";
 import type { AgentNote } from "../../shared/attribution";
 import type { AnchorJSON } from "../../contracts/page/anchors";
 
@@ -56,8 +55,11 @@ export interface State {
   shown: boolean;
   /** The thread in use: its highlight stronger, its card with Reply. */
   active: string | null;
-  /** The new comment being written, on this text. */
-  draft: { anchor: AnchorJSON } | null;
+  /**
+   * The new comment being written, on this text. `tag`: "@agent" typed in the text started it; where that is, to take
+   * out when the comment goes (null: it stays, as the text its comment is on).
+   */
+  draft: { anchor: AnchorJSON; tag?: AnchorJSON | null } | null;
   /** The comment open for editing, in its thread. */
   editing: { thread: string; comment: string } | null;
   /** The text each card sent, until the server answers: it shows in the card as its comment. (An edit's key: "e:" and its comment.) */
@@ -80,9 +82,9 @@ export interface State {
   asked: Record<string, { after: string; reason?: string; ending?: string }>;
 }
 
-/** The box the open card asks the window around the page for: a new comment's, an edit's, or a reply's. */
+/** The box the open card asks the window around the page for: a new comment's (`tag`: it starts with "@agent"), an edit's, or a reply's. */
 export type Box =
-  | { card: ""; act: "add"; anchor: AnchorJSON }
+  | { card: ""; act: "add"; anchor: AnchorJSON; tag?: true }
   | { card: string; act: "edit"; comment: string }
   | { card: string; act: "reply"; thread: string };
 
@@ -91,8 +93,8 @@ export type Action = "add" | "reply" | "edit" | "resolve" | "reopen";
 export type CommentEvent =
   | { type: "listed"; threads: Thread[] }
   | { type: "show"; on: boolean }
-  /** The Comment button, or ⌘⌥M, on a selection. */
-  | { type: "compose"; anchor: AnchorJSON }
+  /** The Comment button, or ⌘⌥M, on a selection; or "@agent" typed in the text (`tag`: as the draft's). */
+  | { type: "compose"; anchor: AnchorJSON; tag?: AnchorJSON | null }
   /** Esc: the new comment closes, or the thread in use. */
   | { type: "cancel" }
   /** The box sent this card's text (the window around the page sends it, with the person's session). */
@@ -106,8 +108,6 @@ export type CommentEvent =
   | { type: "expired"; n: number }
   /** A call's answer; `card`: the card whose text it sent; `agent`: what an @agent in it did. */
   | { type: "answered"; action: Action; thread: Thread | null; card?: string; agent?: AgentNote }
-  /** A tag typed in the page's text went as a comment on it: its thread, and what its agent did. */
-  | { type: "tagged"; thread: Thread; agent?: AgentNote }
   /** The person's agent ended its turn (`why`: a sentence for a thread that has no reply from it). */
   | { type: "ended"; why: string }
   /** A call that failed: `card`, the card whose text it sent (add, reply); `thread`, the thread it changed (resolve, reopen). */
@@ -120,6 +120,8 @@ export type Effect =
   | { do: "explain"; message: string }
   /** The focus back to the page's text. */
   | { do: "focus" }
+  /** The typed "@agent" that started the comment just sent goes out of the text. */
+  | { do: "untag"; tag: AnchorJSON }
   /** The server's threads again (a reply may have come just before the turn's end). */
   | { do: "refresh" };
 
@@ -143,7 +145,7 @@ export const editKey = (comment: string) => `e:${comment}`;
 /** The box the open card has: the comment being edited, else the new comment, else a reply to the thread in use. */
 export function boxOf(s: State): Box | null {
   if (s.editing) return { card: editKey(s.editing.comment), act: "edit", comment: s.editing.comment };
-  if (s.draft) return { card: "", act: "add", anchor: s.draft.anchor };
+  if (s.draft) return { card: "", act: "add", anchor: s.draft.anchor, ...(s.draft.tag !== undefined ? { tag: true as const } : {}) };
   if (s.active) return { card: s.active, act: "reply", thread: s.active };
   return null;
 }
@@ -154,17 +156,6 @@ export function agentOf(s: State, t: Thread): { reason?: string } | null {
   const at = a ? t.comments.findIndex((c) => c.id == a.after) : -1;
   if (!a || (at >= 0 && t.comments.slice(at + 1).some((c) => c.via))) return null;
   return a.reason == null ? {} : { reason: a.reason };
-}
-
-/**
- * What a tag in the page's text shows of the thread that asked the agent with it: sent, the agent at work, or done (it
- * replied). null: the thread is no tag's (its text has none, or its first comment asked no agent).
- */
-export function tagOf(s: State, t: Thread): "sent" | "working" | "done" | null {
-  const first = t.comments[0];
-  if (!first || first.via || !asksAgent(t.quote) || !asksAgent(first.text)) return null;
-  if (t.comments.some((c) => c.via)) return "done";
-  return s.asked[t.id] && s.asked[t.id].reason == null ? "working" : "sent";
 }
 
 /** `r` without `key`. */
@@ -239,7 +230,7 @@ export function step(was: State, e: CommentEvent): { state: State; effects: Effe
       if (s.draft && "" in s.sending) return done(s);
       return done({
         ...s,
-        draft: { anchor: e.anchor },
+        draft: { anchor: e.anchor, ...(e.tag !== undefined ? { tag: e.tag } : {}) },
         errors: without(s.errors, ""),
         active: null,
         editing: null,
@@ -261,8 +252,9 @@ export function step(was: State, e: CommentEvent): { state: State; effects: Effe
         return done({ ...s, editing: null, sending, errors });
       }
       if (!e.card && !s.draft) return done(s);
-      // (A new comment: the focus back to the page's text, as its text goes.)
-      return done({ ...s, sending, errors }, e.card ? [] : [{ do: "focus" }]);
+      // (A new comment: the focus back to the page's text, as its text goes; and the tag that started it, out of the text.)
+      const untag: Effect[] = s.draft?.tag ? [{ do: "untag", tag: s.draft.tag }] : [];
+      return done({ ...s, sending, errors }, e.card ? [] : [...untag, { do: "focus" }]);
     }
     case "edit": {
       if (!e.comment) return done(e.thread in s.sending ? { ...s, after: { card: e.thread, act: "edit" } } : s);
@@ -275,7 +267,13 @@ export function step(was: State, e: CommentEvent): { state: State; effects: Effe
     }
     case "activate":
       if (s.draft && "" in s.sending) return done({ ...s, after: { card: "", act: "open", id: e.id, edit: null } });
-      return done({ ...s, active: e.id, draft: e.id ? null : s.draft, editing: s.editing?.thread == e.id ? s.editing : null });
+      // (A click elsewhere leaves a new comment's box open, but closes the one that a typed tag started.)
+      return done({
+        ...s,
+        active: e.id,
+        draft: e.id || s.draft?.tag !== undefined ? null : s.draft,
+        editing: s.editing?.thread == e.id ? s.editing : null,
+      });
     case "resolve": {
       if (!e.id) return done("" in s.sending ? { ...s, after: { card: "", act: "resolve" } } : s);
       const thread = s.threads.find((t) => t.id == e.id);
@@ -300,8 +298,6 @@ export function step(was: State, e: CommentEvent): { state: State; effects: Effe
     }
     case "expired":
       return done(s.resolved?.n == e.n ? { ...s, resolved: null } : s);
-    case "tagged":
-      return done({ ...s, threads: upsert(s.threads, e.thread), asked: askedIn(s, e.thread, e.agent) });
     case "answered": {
       if (e.action == "resolve" || !e.thread) return done(s);
       // The comment just written: the last in the thread, as the answer has it.

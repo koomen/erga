@@ -198,7 +198,10 @@ const upsertThread = (list: CommentThread[], t: CommentThread) =>
 
 export function toyCommentsBoxOf(s: CommentState): CommentBox | null {
   if (s.editing) return { card: toyEditKey(s.editing.comment), act: "edit", comment: s.editing.comment };
-  if (s.draft) return { card: "", act: "add", anchor: s.draft.anchor };
+  if (s.draft)
+    return s.draft.tag === undefined
+      ? { card: "", act: "add", anchor: s.draft.anchor }
+      : { card: "", act: "add", anchor: s.draft.anchor, tag: true };
   if (s.active) return { card: s.active, act: "reply", thread: s.active };
   return null;
 }
@@ -272,7 +275,7 @@ export function toyCommentsStep(was: CommentState, e: CommentEvent): { state: Co
       if (s.draft && "" in s.sending) return out(s);
       return out({
         ...s,
-        draft: { anchor: e.anchor },
+        draft: e.tag === undefined ? { anchor: e.anchor } : { anchor: e.anchor, tag: e.tag },
         errors: omitKey(s.errors, ""),
         active: null,
         editing: null,
@@ -292,7 +295,9 @@ export function toyCommentsStep(was: CommentState, e: CommentEvent): { state: Co
       if (!text || e.card in s.sending) return out(s);
       if (e.card.startsWith("e:") && (!s.editing || toyEditKey(s.editing.comment) !== e.card)) return out(s);
       if (!e.card && !s.draft) return out(s);
-      // An edit sent closes its box; a new comment sent gives the page the focus.
+      // An edit sent closes its box; a new comment sent gives the page the focus, after the typed tag that started it
+      // went out of the text.
+      const untag: CommentEffect[] = e.card === "" && s.draft?.tag ? [{ do: "untag", tag: s.draft.tag }] : [];
       return out(
         {
           ...s,
@@ -300,7 +305,7 @@ export function toyCommentsStep(was: CommentState, e: CommentEvent): { state: Co
           sending: { ...s.sending, [e.card]: text },
           errors: omitKey(s.errors, e.card),
         },
-        e.card === "" ? [{ do: "focus" }] : []
+        e.card === "" ? [...untag, { do: "focus" }] : []
       );
     }
     case "edit": {
@@ -316,7 +321,13 @@ export function toyCommentsStep(was: CommentState, e: CommentEvent): { state: Co
     }
     case "activate":
       if (s.draft && "" in s.sending) return out({ ...s, after: { card: "", act: "open", id: e.id, edit: null } });
-      return out({ ...s, active: e.id, draft: e.id ? null : s.draft, editing: s.editing?.thread === e.id ? s.editing : null });
+      // A click elsewhere closes the new comment that a typed tag started; any other stays open.
+      return out({
+        ...s,
+        active: e.id,
+        draft: e.id || (s.draft !== null && s.draft.tag !== undefined) ? null : s.draft,
+        editing: s.editing?.thread === e.id ? s.editing : null,
+      });
     case "resolve": {
       if (e.id === "") return out("" in s.sending ? { ...s, after: { card: "", act: "resolve" } } : s);
       const t = s.threads.find((x) => x.id === e.id);
@@ -341,15 +352,6 @@ export function toyCommentsStep(was: CommentState, e: CommentEvent): { state: Co
       ]);
     case "expired":
       return out(s.resolved?.n === e.n ? { ...s, resolved: null } : s);
-    case "tagged": {
-      const last = e.agent ? e.thread.comments.at(-1) : undefined;
-      const reason = e.agent && "reason" in e.agent ? { reason: `It didn't start: ${e.agent.reason}.` } : {};
-      return out({
-        ...s,
-        threads: upsertThread(s.threads, e.thread),
-        asked: last ? { ...s.asked, [e.thread.id]: { after: last.id, ...reason } } : s.asked,
-      });
-    }
     case "answered": {
       if (e.action === "resolve" || !e.thread) return out(s);
       const written = e.thread.comments.at(-1);

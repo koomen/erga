@@ -637,10 +637,12 @@ const BOX_ASKS: readonly (Ask | null)[] = [
   { card: "", act: "add", anchor: { start: "AQ==", end: "Ag==", quote: "hi" } },
   { card: "t1", act: "reply", thread: "t1" },
   { card: "e:c1", act: "edit", comment: "c1" },
+  // (The new comment that "@agent" typed in the page's text started.)
+  { card: "", act: "add", anchor: { start: "AQ==", end: "Ag==", quote: "hi" }, tag: true },
 ];
 
 const BoxEventSchema = Schema.Union([
-  Schema.Struct({ type: Schema.Literal("asked"), askIdx: Schema.Literals([0, 1, 2, 3]), focus: Schema.Boolean }),
+  Schema.Struct({ type: Schema.Literal("asked"), askIdx: Schema.Literals([0, 1, 2, 3, 4]), focus: Schema.Boolean }),
   Schema.Struct({ type: Schema.Literal("send"), text: Schema.Literals(["", " ", "old", "new note"]) }),
   Schema.Struct({ type: Schema.Literal("cancel") }),
   Schema.Struct({
@@ -679,7 +681,7 @@ defineOracle({
   law: {
     id: "comment-box-lifecycle",
     statement:
-      "comment-box-state opens an edit with its comment's text in the same step, cancels unchanged edits without network calls, prevents canceling in-flight edits, restores failed edit text via held, gives the page the focus as a new comment goes and makes its box the thread's at the answer or at the page's word for the thread's box before it, and defers agent turn-ended notices until in-flight sends complete.",
+      "comment-box-state opens an edit with its comment's text in the same step, cancels unchanged edits without network calls, prevents canceling in-flight edits, restores failed edit text via held, gives the page the focus as a new comment goes and makes its box the thread's at the answer or at the page's word for the thread's box before it, and defers agent turn-ended notices until in-flight sends complete. The box of a new comment that a tag typed in the page's text started opens with \"@agent \" and no other word; every other new comment's and reply's box opens empty.",
     authority: "client/common/comment-box-state.ts",
   },
   arbitrary: Arbitrary.schema(BoxHistorySchema),
@@ -692,6 +694,7 @@ defineOracle({
     "edit-unchanged-cancel",
     "edit-held-restore",
     "ended-deferred",
+    "typed-tag-opens-with-the-tag",
   ],
   histories: {
     fixedSeeds: [0, 1],
@@ -729,6 +732,20 @@ defineOracle({
           ],
         }),
       },
+      {
+        name: "typed-tag-opens-with-the-tag",
+        enters: ["typed-tag-opens-with-the-tag"],
+        build: (): BoxHistory => ({
+          events: [
+            { type: "asked", askIdx: 4, focus: true },
+            { type: "asked", askIdx: 4, focus: true },
+            { type: "cancel" },
+            { type: "asked", askIdx: 1, focus: true },
+            { type: "asked", askIdx: 4, focus: false },
+            { type: "send", text: "new note" },
+          ],
+        }),
+      },
     ],
   },
   model: (events) => {
@@ -750,10 +767,13 @@ defineOracle({
           s = { ...s, ask: e.ask, was: held.was, held: null };
           effects = [{ do: "fill", text: held.text }, { do: e.focus ? "focus" : "page" }];
         } else {
-          // An edit's box opens with its comment's text; another, empty.
+          // An edit's box opens with its comment's text; a typed tag's new comment, with the tag; another, empty.
           const text = e.ask.act === "edit" ? (e.text ?? "") : null;
           s = { ...s, ask: e.ask, was: text };
-          effects = [{ do: "fill", text: text ?? "" }, { do: e.focus ? "focus" : "page" }];
+          effects = [
+            { do: "fill", text: text ?? (e.ask.act === "add" && e.ask.tag === true ? "@agent " : "") },
+            { do: e.focus ? "focus" : "page" },
+          ];
         }
       } else if (e.type === "send") {
         const text = e.text.trim();
@@ -822,6 +842,8 @@ defineOracle({
             observe("reach", "edit-unchanged-cancel");
           if (e.type === "asked" && prev.held && !s.held && s.ask?.act === "edit") observe("reach", "edit-held-restore");
           if (e.type === "ended" && prev.busy.length > 0) observe("reach", "ended-deferred");
+          if (e.type === "asked" && s.ask?.act === "add" && s.ask.tag && r.effects.some((x) => x.do === "fill" && x.text === "@agent "))
+            observe("reach", "typed-tag-opens-with-the-tag");
           return r;
         });
         observe("trace", trace);

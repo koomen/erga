@@ -97,6 +97,21 @@ export const TEXT_EXPECTED: Record<TextMode, Record<string, unknown>> = {
     keys: [true, "Select the text to comment on, then press Comment.", null, false, null, false, null, true, ["add", "Hello", true]],
     waits: [false, true],
     escape: [true, null, ["true", 1], 1, [["add", "Hello", true], null], [null, 0]],
+    tags: [
+      ["add", "Hello", true, true],
+      null,
+      true,
+      null,
+      null,
+      null,
+      ["add", "World", true, true],
+      true,
+      true,
+      ["add", "A Title", true, true],
+      true,
+      ["add", "@agent", true, true],
+      true,
+    ],
     off: [0, 0, 0],
     loadedHidden: [0, 1],
   },
@@ -417,6 +432,68 @@ async function play(mode: TextMode, timers: Timers): Promise<Record<string, unkn
       h().key("Escape");
       escape.push(inText());
 
+      // "@agent" typed in the text starts a comment on its paragraph: the viewer's box has the keys and starts with the
+      // tag (the page says `tag`, never text), and its quote is the paragraph without the tag. The viewer's cancel
+      // leaves the text as typed. A tag whose last letter alone is typed, onto letters that stood there, starts none.
+      // Sent, the typed tag goes out of the text; a tag alone in its paragraph is its comment's text, and stays.
+      const tagBox = () => {
+        const b = told("erga-comment-box").at(-1)!.box;
+        return b && [b.act, b.anchor.quote, !!b.focus, b.tag];
+      };
+      const typed = async (text: string) => {
+        h().type(text);
+        await flushMicrotasks(20);
+        h().flushRafs();
+        return tagBox();
+      };
+      h().click(at("Hello") + 5);
+      const tags: unknown[] = [await typed(" @agent")];
+      s.say({ type: "erga-comment-cancel", card: "" });
+      h().flushRafs();
+      tags.push(tagBox(), h().shown()!.includes(">Hello @agent</p>"));
+      // The tag is whole at the caret still: someone else's edit, and a letter deleted after it, start nothing.
+      await s.sync(port, room);
+      remote(port, room, () => textAt(room, PAGE)!.insert(at("Title", textOf(room)), "A "));
+      await flushMicrotasks(20);
+      h().flushRafs();
+      tags.push(tagBox());
+      h().type("s");
+      h().key("Backspace");
+      tags.push(await typed(""));
+      h().caret(at("World"));
+      h().caret(at("Hello @agent") + 12);
+      h().key("Backspace");
+      tags.push(await typed("t"));
+      h().caret(at("World") + 5);
+      tags.push(await typed(" @agent"));
+      s.say({ type: "erga-comment-sent", card: "", text: "@agent shorter" });
+      h().flushRafs();
+      tags.push(h().shown()!.includes(">World</p>"), h().shown()!.includes(">Hello @agent</p>"));
+      s.say({ type: "erga-comment-answered", card: "", action: "add", thread: thread(room, "t4", "ada", "World") });
+      h().key("Escape");
+      h().flushRafs();
+      // A tag that someone changed before its comment went is no tag: its letters stay.
+      h().click(at("Title") + 5);
+      tags.push(await typed(" @agent"));
+      await s.sync(port, room);
+      remote(port, room, () => textAt(room, PAGE)!.insert(at("@agent</h1>", textOf(room)) + 3, "X"));
+      await flushMicrotasks(20);
+      s.say({ type: "erga-comment-sent", card: "", text: "@agent a subtitle" });
+      h().flushRafs();
+      tags.push(h().shown()!.includes(">A Title @agXent</h1>"));
+      s.say({ type: "erga-comment-answered", card: "", action: "add", thread: thread(room, "t5", "ada", "Title") });
+      h().key("Escape");
+      h().flushRafs();
+      h().click(at("World") + 5);
+      h().key("Enter");
+      tags.push(await typed("@agent"));
+      s.say({ type: "erga-comment-sent", card: "", text: "@agent an intro" });
+      h().flushRafs();
+      tags.push(h().shown()!.includes("<p>@agent</p>"));
+      s.say({ type: "erga-comment-cancel", card: "" });
+      h().key("Escape");
+      h().flushRafs();
+
       // Out of the editor, the comments are off the page, and the room's word asks for nothing.
       await s.word({ mode: "standby" });
       const n = ops().length;
@@ -441,7 +518,7 @@ async function play(mode: TextMode, timers: Timers): Promise<Record<string, unkn
       h().flushRafs();
       loadedHidden.push(cards().length);
       await s.word("view");
-      return { asked, shown, again, keys, waits, escape, off, loadedHidden };
+      return { asked, shown, again, keys, waits, escape, tags, off, loadedHidden };
     }
 
     if (mode === "text-commenter-after-an-editor") {

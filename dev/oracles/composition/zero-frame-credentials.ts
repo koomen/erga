@@ -451,8 +451,8 @@ defineOracle<ZeroCredConfig, ZeroCredConfig, ZeroCredExpected>({
             !agentViewHtml.includes("erga-pass") &&
             agentPf.status === 200 &&
             !agentPfBody.includes('<script type="importmap" data-erga>') &&
-            Boolean(agentPf.headers.get("etag")?.endsWith('pfo"')) &&
-            !agentPf.headers.get("etag")?.endsWith('wpfo"'),
+            // (The commenter's, less its "w".)
+            agentPf.headers.get("etag") === bobCommentPf.headers.get("etag")?.replace(/wpfo"$/, 'pfo"'),
           "editor/commenter/viewer/agent viewer & parent-fetch checks failed"
         );
 

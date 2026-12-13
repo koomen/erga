@@ -1,7 +1,8 @@
 // The comment box's one state, in the window around the document's page (comment-box.ts draws it and does its IO).
 // The page's open card asks for the box (page-runtime/room/comments-state.ts, boxOf): a new comment's, a reply's or an
 // edit's, never with text. The person types in it here, where the page's scripts can't reach, and Enter sends it with
-// the person's session. The page hears what was sent and the answer, and shows them in its card.
+// the person's session. A new comment that "@agent" typed in the page's text started (`tag`) opens with the tag, and
+// no other word: the person writes the rest, and sends it or doesn't. The page hears what was sent and the answer, and shows them in its card.
 //
 //   asked (another card) --> open, empty; an edit's: with its comment's text, which the window has from the server
 //   (`text`: comment-box.ts keeps what each list and answer brought, and the page has every comment from there), so
@@ -18,9 +19,12 @@
 import { TAG_HINT } from "../../shared/agent-tag";
 import type { AgentNote } from "../../shared/attribution";
 
+/** What the box of a comment that a typed tag started opens with. */
+export const TAG_START = "@agent ";
+
 /** The page's word for a box (the page's own, checked: comment-box.ts). */
 export type Ask =
-  | { card: ""; act: "add"; anchor: { start: string; end: string; quote: string } }
+  | { card: ""; act: "add"; anchor: { start: string; end: string; quote: string }; tag?: true }
   | { card: string; act: "edit"; comment: string }
   | { card: string; act: "reply"; thread: string };
 
@@ -88,8 +92,9 @@ export function step(s: State, e: BoxEvent): { state: State; effects: Effect[] }
       const held = s.held?.card == e.ask.card && !s.busy.includes(e.ask.card) ? s.held : null;
       if (held)
         return done({ ...s, ask: e.ask, was: held.was, held: null }, [{ do: "fill", text: held.text }, { do: e.focus ? "focus" : "page" }]);
-      const text = e.ask.act == "edit" ? e.text : null;
-      return done({ ...s, ask: e.ask, was: text }, [{ do: "fill", text: text ?? "" }, { do: e.focus ? "focus" : "page" }]);
+      const text = e.ask.act == "edit" ? e.text : null,
+        start = e.ask.act == "add" && e.ask.tag ? TAG_START : "";
+      return done({ ...s, ask: e.ask, was: text }, [{ do: "fill", text: text ?? start }, { do: e.focus ? "focus" : "page" }]);
     }
     case "send": {
       const text = e.text.trim(),

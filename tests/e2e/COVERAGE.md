@@ -117,7 +117,7 @@ T4's budget is 7 (2026-12-13) since a zoom step's cost is held exactly (tests/e2
 waits for a quiet page and reads Chromium's trace, about 0.4 s (T4 took 6.4 s in the gate). The 1 s is new: the
 budgets' sum is 370.
 C3 is new (2026-12-13): "@agent" typed in a page's text, with a page load of its own (C1's page has threads that
-its steps count, and no agent of the person's own connected). It took 2 s alone, and 2.9 s in the whole suite on a busy machine: its budget is 3, and the budgets' sum is 377.
+its steps count, and no agent of the person's own connected). Its budget is 3.
 T1's budget is 11 (2026-12-13) since its first step also goes through the admins' standard templates (Admin ›
 Documents): a built-in one off and on again, a document added after the question and one refusal, then New's dialog
 with that list (the step 1.8 s; T1 took 9.9 s in the gate, 8.7 s before). The 1 s is new: the budgets' sum is 378.
@@ -172,7 +172,7 @@ The rules:
 | A5 | `tests/e2e/access/access-page.e2e.ts` | Someone who is not signed in reads by a share link while the admins have that off, or after its reset. A share with everyone on the server opens for someone who is not signed in, or stays offered where anyone may sign in. | 10.5 |
 | C1 | `tests/e2e/comments/comments.e2e.ts` | A comment is lost or lands on the wrong text. A sent or edited comment shows late, in parts, or moves its card; an edit's box opens empty. A card covers its text, or leaves the screen at a zoom or on a phone. | 7.5 |
 | C2 | `tests/e2e/comments/hidden.e2e.ts` | A comment on an element that the page hides stays on the screen, or one on an element that it shows again does not come back; hiding changes the comments' data. | 1.8 |
-| C3 | `tests/e2e/comments/agent-tag.e2e.ts` | "@agent" typed in a page's text sends other words than its note or its line, or shows a wrong state on the tag. A pasted tag sends. Words that the person didn't type, or keys that a script in the page makes up, send with no question. With the person's own agent connected to the document, a tag in the text or in a comment goes elsewhere than to that agent. | 3 |
+| C3 | `tests/e2e/comments/agent-tag.e2e.ts` | "@agent" typed in a page's text opens no comment box, or one with other words than the tag. Its comment goes with other words, or leaves the typed tag in the text; a comment not sent changes the text. An address opens a box. With the person's own agent connected to the document, the tag's comment goes elsewhere than to that agent. | 3 |
 | C4 | `tests/e2e/comments/viewer.e2e.ts` | A viewer gets the comments; a commenter does not see them, cannot comment, or changes the text. | 1.7 |
 | R1 | `tests/e2e/versions/versions.e2e.ts` | A version is not cut; Restore gives the wrong text; a document publishes by itself. | 8 |
 | H1 | `tests/e2e/publishing/publishing.e2e.ts` | A domain shows the wrong document, or a site that was unpublished; a publish breaks the site; a new server has no homepage; someone who is not an admin publishes. | 7.5 |

@@ -39,7 +39,7 @@ html.page-dark body :is(.agent, .ds-menu, .help) {
 .notes { transition: left var(--agent-ms) var(--agent-ease); }
 /* They are the editor's: out of the editor they don't show (the alerts keep, for the way back in). */
 body:not(.erga-editing) .notes { display: none; }
-html.page-dark body :is(.alerts, .agent-tag-ask) {
+html.page-dark body .alerts {
   --bg: #18181b; --fg: #cacad2; --fg-strong: #ececf1; --soft: #8f8f99; --chrome: #6c6c75; --rule: #2c2c31; --caret: #6aa1ff;
   --panel-bg: rgba(32, 32, 36, 0.94); --panel-border: #2f2f35; --shadow: 0 10px 34px rgba(0, 0, 0, 0.45);
   --bad: #ff8a65; --ok: #4cc38a; color-scheme: dark;

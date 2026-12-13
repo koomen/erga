@@ -15,7 +15,7 @@
 //
 // A person types a comment in the box that the window around the page draws (client/common/comment-box.ts), and it
 // comes with their session: their @agent runs at once, and the answer says so (`agent`: working, or why not).
-// "@agent" typed in a page's text comes the same way, as a comment on its line or note (client/shell/agent-tag.ts).
+// "@agent" typed in a page's text starts such a comment, on its paragraph (page-runtime/room/agent-tag.ts).
 // A document's page never writes comments directly: it uses the shell's narrow bridge (list, resolve, reopen only).
 
 import * as Effect from "effect/Effect";

@@ -20,9 +20,8 @@
 // never stands alone. A comment shows as sent at once, as it will be when the server answers, with its buttons. An
 // edit's box is around its text, where the text was, and its card is as high as before.
 //
-// "@agent" typed in the page's text (agent-tag.ts, the editor's page alone) goes the same way: the window around the
-// page sends it as the person's comment on its text, and its thread comes back here. The tag then shows what its
-// agent does, in a small flag over it (tagOf).
+// "@agent" typed in the page's text (agent-tag.ts, the editor's page alone) starts a new comment on its paragraph,
+// whose box starts with the tag. Sent, the typed tag goes out of the text; not sent, the text stays as typed.
 //
 // The state and what moves it are comments-state.ts. This draws it, and does what its steps say: the edit op comment
 // (through `o.call`: resolve and reopen), the undo's timer, the focus.
@@ -31,14 +30,13 @@ import type * as Y from "yjs";
 import { MARK } from "../../shared/logo/logo";
 import { agentByline, VIA, type AgentNote } from "../../shared/attribution";
 import { esc } from "../../shared/html";
-import { anchorFromJSON, anchorOf, anchorToJSON, resolveAnchor, type Anchor } from "../../contracts/page/anchors";
+import { anchorFromJSON, anchorOf, anchorToJSON, resolveAnchor, type Anchor, type AnchorJSON } from "../../contracts/page/anchors";
 import {
   agentOf,
   boxOf,
   editKey,
   initial,
   step,
-  tagOf,
   type Action,
   type Box,
   type Comment,
@@ -50,9 +48,11 @@ import { messageHTML } from "../../shared/browser/mentions";
 import { BOX, KEPT, LOOK } from "../../shared/browser/look";
 import type { Shows } from "../../shared/browser/zoom";
 import { ms } from "../../shared/browser/timescale";
-import { askingTag, TAG_HINT, TAG_LENGTH } from "../../shared/agent-tag";
-import { watchAgentTags, type AgentTagOptions } from "./agent-tag";
-import type { EditorCore } from "./core";
+import type { PageUpdate } from "../../contracts/page/editor";
+import { TAG_HINT } from "../../shared/agent-tag";
+import { typedTag, type Tag } from "./agent-tag";
+import { dispatch } from "./change";
+import { src, type EditorCore } from "./core";
 import { watchMoves } from "./moves";
 
 /** What the comments ask of the editor on the page. */
@@ -87,8 +87,8 @@ export interface CommentsOptions {
   button?: boolean;
   /** Asks the window around the page for the box (comment-box.ts), or none (null). */
   box: (box: unknown) => void;
-  /** The editor's page: "@agent" typed in its text asks the person's agent, through the window around the page. */
-  tags?: { core: EditorCore; send: AgentTagOptions["send"] };
+  /** The editor's page: "@agent" typed in its text starts a comment that tags the person's agent. */
+  tags?: EditorCore;
 }
 
 /** How long "Resolved · Undo" stays. */
@@ -156,11 +156,6 @@ svg { fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: 
 .rs { width: 26px; height: 26px; border-radius: 7px; color: var(--chrome); }
 .rs:hover { color: var(--chrome-hover); background: color-mix(in srgb, var(--chrome) 14%, transparent); }
 .rs svg { width: 17px; height: 17px; stroke-width: 1.8; }
-/* A tag in the page's text that asked the agent: what the agent does, over the tag. */
-.flag { position: fixed; z-index: 2147483644; transform: translateY(-100%); pointer-events: none; white-space: nowrap; padding: 0 5px;
-  border-radius: 5px 5px 5px 0; background: var(--chrome); color: #fff; font: 600 10px/15px var(--font); }
-.flag[data-state=working] { background: var(--caret); }
-.flag[data-state=done] { background: #16a34a; }
 .pill { left: 50%; bottom: 20px; transform: translateX(-50%); display: flex; align-items: center; gap: 10px; border-radius: 10px;
   padding: 7px 8px 7px 12px; white-space: nowrap; }
 /* The button at the selection, on a commenter's page. */
@@ -302,6 +297,7 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
     if (f.do == "focus") page.focus();
     else if (f.do == "refresh") void refresh();
     else if (f.do == "explain") o.explain(f.message);
+    else if (f.do == "untag") untag(f.tag);
     else if (f.do == "timer") {
       const t = win.setTimeout(() => {
         timers.delete(t);
@@ -368,14 +364,6 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
   /** What the window around the page says of its box (frame.ts hears it from there, and only from there). */
   function fromShell(m: Record<string, unknown>) {
     if (m.type == "erga-comment-turn" && typeof m.why == "string") return send({ type: "ended", why: m.why.slice(0, 300) });
-    // A tag's request: its thread, with what its agent did; or why it didn't go (none: the person said no).
-    if (m.type == "erga-comment-tag" && typeof m.id == "number") {
-      tags?.answered(m.id);
-      const agent = m.agent as AgentNote | undefined;
-      if (m.thread) send({ type: "tagged", thread: m.thread as Thread, ...(agent ? { agent } : {}) });
-      else if (typeof m.message == "string") o.explain(`Your agent wasn't asked: ${m.message.slice(0, 300)}`);
-      return;
-    }
     const card = typeof m.card == "string" ? m.card : null,
       action = m.action as Action;
     if (card == null) return;
@@ -459,8 +447,7 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
     return doc.body;
   }
 
-  const tags = o.tags && watchAgentTags(o.tags.core, { text: o.text, send: o.tags.send, changed: () => queue() });
-  const hasWork = () => state.shown && (state.threads.length > 0 || !!state.draft || !!o.button || !!tags?.sending().length);
+  const hasWork = () => state.shown && (state.threads.length > 0 || !!state.draft || !!o.button);
   const onLayout = () => {
     if (hasWork()) queue();
   };
@@ -660,7 +647,6 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
         el.style.top = (under + h > tall - 8 && over >= 8 ? over : under) + "px";
       }
     settle();
-    flag(z, placed);
     askBox();
     pill.hidden = !state.resolved;
     if (o.button) placeButton(z, view);
@@ -700,39 +686,6 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
 
   /** Whether a thread shows its end. */
   const atEnd = (msgs: HTMLElement) => msgs.scrollTop + msgs.clientHeight >= msgs.scrollHeight - 2;
-
-  /** The flags as drawn, and their place: made with the first one (a page with no tag has nothing more to lay out). */
-  let flagged = "",
-    flags: HTMLElement | undefined;
-  /** A flag over each tag in the text that asked the agent: its request on its way, then what its thread says of it. */
-  function flag(z: number, placed: { t: Thread }[]) {
-    const text = o.text(),
-      src = text?.toString() ?? "";
-    const at = (t: Thread) => {
-      const a = text && anchorOfThread(t),
-        found = a ? resolveAnchor(text, a) : null;
-      const tag = found?.kind == "found" ? askingTag(src.slice(found.from, found.to)) : undefined;
-      return tag == null || found?.kind != "found" ? [] : [found.from + tag];
-    };
-    const shown = [
-      ...((state.shown && tags?.sending()) || []).map((pos) => ({ pos, state: "sending" })),
-      ...placed.flatMap(({ t }) => {
-        const is = tagOf(state, t);
-        return is ? at(t).map((pos) => ({ pos, state: is })) : [];
-      }),
-    ].flatMap(({ pos, state }) => {
-      const r = page.textRanges(pos, pos + TAG_LENGTH).flatMap((range) => visibleRects(range, win))[0];
-      return r ? [`<span class="flag" data-state="${state}" style="left:${r.left * z}px;top:${r.top * z}px">${state}</span>`] : [];
-    });
-    const html = shown.join("");
-    if (html == flagged) return;
-    if (!flags) {
-      flags = doc.createElement("div");
-      flags.id = "flags";
-      box.append(flags);
-    }
-    flags.innerHTML = flagged = html;
-  }
 
   /** The fade over a thread's last line, while more of it is below. */
   function fade(el: Element) {
@@ -900,24 +853,56 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
       );
     });
     if (hit) press({ type: "activate", id: hit.id });
-    else if (state.active || "" in state.sending) press({ type: "activate", id: null });
+    else if (state.active || "" in state.sending || state.draft?.tag !== undefined) press({ type: "activate", id: null });
   };
   doc.addEventListener("click", onClick, true);
 
-  /** The Comment button, or ⌘⌥M: a new comment on the selection. */
-  function compose() {
+  /** The Comment button, or ⌘⌥M: a new comment on the selection. Or a typed tag's (`of`), on its text. */
+  function compose(of?: { anchor: Anchor | null; tag: AnchorJSON | null }) {
     const text = o.text(),
       { from, to } = page.selectionNow();
-    const a = text && anchorOf(text, from, to);
-    if (!a || !visibleOf(a).ranges.length) return o.explain("Select the text to comment on, then press Comment.");
+    const a = of ? of.anchor : text && anchorOf(text, from, to);
+    if (!a || !visibleOf(a).ranges.length) return of ? undefined : o.explain("Select the text to comment on, then press Comment.");
     const was = state.draft;
-    press({ type: "compose", anchor: anchorToJSON(a) });
+    press({ type: "compose", anchor: anchorToJSON(a), ...(of ? { tag: of.tag } : {}) });
     // (The comment just sent keeps its card until it has come: no keys go to its box for a reply meanwhile.)
     if (state.draft == was) return;
     boxFocus = true;
     // (At once: the next key typed goes into its box, not the page.)
     draw();
   }
+
+  /**
+   * "@agent" typed in the text: a new comment on its paragraph, whose box starts with the tag. Its quote is the
+   * paragraph as it will be without the tag. A tag alone in its paragraph: on the tag, which stays.
+   */
+  function tagged(tag: Tag) {
+    const text = o.text(),
+      { on } = tag;
+    if (!text) return;
+    if (!on) return compose({ anchor: anchorOf(text, tag.at, tag.end), tag: null });
+    const a = anchorOf(text, on.from, on.to),
+      out = anchorOf(text, tag.out, tag.end);
+    if (!a || !out) return;
+    const quote = (a.quote.slice(0, tag.out - on.from) + a.quote.slice(tag.end - on.from)).trim();
+    compose({ anchor: { ...a, quote }, tag: anchorToJSON(out) });
+  }
+  /** The typed tag of the comment just sent goes out of the text, with the space before it, if it is still there. */
+  function untag(tag: AnchorJSON) {
+    const text = o.text(),
+      at = text && resolveAnchor(text, anchorFromJSON(tag));
+    if (at?.kind == "found" && /^( |\u00a0|&nbsp;)?@agent$/i.test(text!.toString().slice(at.from, at.to)))
+      dispatch(o.tags!, { changes: { from: at.from, to: at.to }, userEvent: "delete" });
+  }
+  const onTyped = (u: PageUpdate) => {
+    const ed = o.tags!;
+    // (Its own letters, as they come: no deletion makes one, and nobody else's change.)
+    if (!u.changes || u.remote || u.changes.newLength <= u.changes.length || !state.shown) return;
+    const tag = typedTag(ed.units, src(ed), ed.typedSpan, ed.state.selection.main.head);
+    // (After the change is whole: the card draws, and the keys go to its box.)
+    if (tag) void Promise.resolve().then(() => tagged(tag));
+  };
+  o.tags?.listeners.push(onTyped);
 
   void refresh();
 
@@ -950,7 +935,7 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
       for (const type of ["toggle", "change", "input"]) doc.removeEventListener(type, onLayout, true);
       for (const type of ["ergastep", "ergaplaced"]) win.removeEventListener(type, onLayout);
       unwatchMoves();
-      tags?.stop();
+      o.tags?.listeners.splice(o.tags.listeners.indexOf(onTyped), 1);
       mo?.disconnect();
       ro?.disconnect();
       observed.clear();

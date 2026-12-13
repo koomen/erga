@@ -12,7 +12,7 @@
 import { decodeFromPage } from "../../contracts/page/messages";
 import { messageHTML } from "../../shared/browser/mentions";
 import { BOX, LOOK } from "../../shared/browser/look";
-import { hintOf, initial, step, type Ask, type BoxEvent, type Effect } from "./comment-box-state";
+import { hintOf, initial, step, TAG_START, type Ask, type BoxEvent, type Effect } from "./comment-box-state";
 import * as mentions from "./mention-state";
 import { runTool } from "./tools";
 
@@ -68,7 +68,12 @@ function askOf(m: Record<string, unknown>): { ask: Ask | null; place: Place | nu
   const id = (k: string) => str(b[k], 100);
   let ask: Ask | null = null;
   if (b.act == "add" && b.card === "" && a && str(a.start, 1000) && str(a.end, 1000) && str(a.quote, 10_000) != null)
-    ask = { card: "", act: "add", anchor: { start: a.start as string, end: a.end as string, quote: a.quote as string } };
+    ask = {
+      card: "",
+      act: "add",
+      anchor: { start: a.start as string, end: a.end as string, quote: a.quote as string },
+      ...(b.tag === true ? { tag: true as const } : {}),
+    };
   else if (b.act == "reply" && id("thread") && b.card === b.thread) ask = { card: id("thread")!, act: "reply", thread: id("thread")! };
   else if (b.act == "edit" && id("comment") && b.card === `e:${b.comment}`)
     ask = { card: b.card as string, act: "edit", comment: id("comment")! };
@@ -329,7 +334,7 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
     if (!a) return;
     const text = a.ask?.act == "edit" ? texts.get(a.ask.comment) : undefined;
     // (An edit of a comment that this window never gave the page: not the page's to ask for. A page has a comment,
-    // and so its ✎, only from an answer that went through keep: a call's here, or a typed tag's, agent-tag.ts.)
+    // and so its ✎, only from an answer that went through keep.)
     if (a.ask?.act == "edit" && text == null) return;
     place = a.place;
     area.style.caretColor = "";
@@ -381,6 +386,12 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
     if ((e as InputEvent).isComposing || area.selectionStart != area.selectionEnd) closeList();
     else suggest({ type: "input", text: area.value, end: area.selectionStart });
   });
+  // (The space a person types after "@agent" in the page's text: the box that the tag started has it already.)
+  area.addEventListener("beforeinput", (e) => {
+    const ask = state.ask;
+    if (ask?.act == "add" && ask.tag && e.data == " " && area.value == TAG_START && area.selectionStart == TAG_START.length)
+      e.preventDefault();
+  });
   area.addEventListener("blur", closeList);
   area.addEventListener("selectionchange", () => {
     if (list.kind == "open" && (area.selectionStart != list.end || area.selectionEnd != list.end)) closeList();
@@ -396,5 +407,4 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
   });
 
   ergaFrames.frame.after(host);
-  return { keep };
 }
