@@ -167,23 +167,21 @@ ${llmModelsRow(credentials, llmOn)}
 }
 
 /** The rows of /admin/agents that `keys` name ("apikey:<name>", "setting:<key>"), as they are now, for an open page (server/news/). */
-export const agentsRows: LiveRows = async (platform, session, keys) => {
+export const agentsRows: LiveRows = Effect.fnUntraced(function* (platform: Platform, session: Session, keys: string[]) {
   const out: Record<string, LiveRow> = Object.fromEntries(keys.map((k) => [k, null]));
-  Object.assign(out, await settingLiveRows(platform, session, keys, PAGE_SETTINGS.agents));
-  const off = await platform.directory.config.get("agent_models_off");
-  (await Effect.runPromise(platform.directory.credentials.list(whoOf(session)))).forEach((c, place) => {
+  Object.assign(out, yield* settingLiveRows(platform, session, keys, PAGE_SETTINGS.agents));
+  const off = yield* Effect.promise(() => platform.directory.config.get("agent_models_off"));
+  (yield* platform.directory.credentials.list(whoOf(session))).forEach((c, place) => {
     if (`apikey:${c.name}` in out) out[`apikey:${c.name}`] = { html: credentialRow(c, session, place, off), sort: place };
   });
   return out;
-};
+});
 
 /** The rows of one of the page's other lists of settings (the Document LLM API's), each in a view of its own: every list shows setting rows. */
 const llmRows =
-  (of: readonly string[]) =>
-  async (platform: Platform, session: Session, keys: string[]): Promise<Record<string, LiveRow>> => ({
-    ...Object.fromEntries(keys.map((k) => [k, null])),
-    ...(await settingLiveRows(platform, session, keys, of)),
-  });
+  (of: readonly string[]): LiveRows =>
+  (platform, session, keys) =>
+    Effect.map(settingLiveRows(platform, session, keys, of), (rows) => ({ ...Object.fromEntries(keys.map((k) => [k, null])), ...rows }));
 export const agentsEmbeddedRows: LiveRows = llmRows(PAGE_SETTINGS.embeddedAgent);
 export const agentsServiceRows: LiveRows = llmRows(PAGE_SETTINGS.agentService);
 export const agentsLlmRows: LiveRows = llmRows(PAGE_SETTINGS.llmApi);
@@ -193,12 +191,12 @@ export const agentsVoiceRows: LiveRows = llmRows(PAGE_SETTINGS.voice);
  * The models' row, in a list and a view of its own, as the server's keys and the setting are now: the page's own
  * script saves it and keeps it live (client/admin/agents.ts), since a key's change changes it too.
  */
-export const agentsLlmModelsRows: LiveRows = async (platform, session, keys) => {
+export const agentsLlmModelsRows: LiveRows = Effect.fnUntraced(function* (platform: Platform, session: Session, keys: string[]) {
   const out: Record<string, LiveRow> = Object.fromEntries(keys.map((k) => [k, null]));
   if (!keys.includes(LLM_MODELS)) return out;
-  const [credentials, on] = await Promise.all([
-    Effect.runPromise(platform.directory.credentials.list(whoOf(session))),
-    platform.directory.config.get("document_llm_models"),
-  ]);
+  const [credentials, on] = yield* Effect.all(
+    [platform.directory.credentials.list(whoOf(session)), Effect.promise(() => platform.directory.config.get("document_llm_models"))],
+    { concurrency: "unbounded" }
+  );
   return { ...out, [LLM_MODELS]: { html: llmModelsRow(credentials, on), sort: 0 } };
-};
+});

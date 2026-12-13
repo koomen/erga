@@ -354,11 +354,13 @@ export async function checkAccessAndUsers(p: AccessUsersProbe): Promise<CheckRes
       if (err) return err;
 
       // accessRows in gate mode MUST keep the sign-in's state as null and render gated public_sharing
-      const rows = await accessRows(
-        s.platform,
-        session,
-        [SIGN_IN_KEY, "setting:sign_in", "setting:public_sharing", "rule:workspace:missing.example.com"],
-        ROOT
+      const rows = await Effect.runPromise(
+        accessRows(
+          s.platform,
+          session,
+          [SIGN_IN_KEY, "setting:sign_in", "setting:public_sharing", "rule:workspace:missing.example.com"],
+          ROOT
+        )
       );
       if (rows[SIGN_IN_KEY] !== null) return fail("gate mode accessRows returned a non-null sign-in state");
       if (rows["setting:sign_in"] !== null) return fail("gate mode accessRows returned non-null setting:sign_in");
@@ -424,11 +426,8 @@ export async function checkAccessAndUsers(p: AccessUsersProbe): Promise<CheckRes
       `INSERT OR REPLACE INTO server_config (key, value, updated, updated_by) VALUES ('public_sharing', '${!sharedBefore}', 1700000000000, 'ada')`
     );
 
-    const aRows = await accessRows(
-      s.platform,
-      session,
-      [SIGN_IN_KEY, "rule:github_org:fresh-org", "setting:sign_in", "setting:public_sharing"],
-      ROOT
+    const aRows = await Effect.runPromise(
+      accessRows(s.platform, session, [SIGN_IN_KEY, "rule:github_org:fresh-org", "setting:sign_in", "setting:public_sharing"], ROOT)
     );
     const state = aRows[SIGN_IN_KEY];
     if (
@@ -463,15 +462,15 @@ export async function checkAccessAndUsers(p: AccessUsersProbe): Promise<CheckRes
 
     // The group taken away while it decides: the state names the rule, and no group.
     await Effect.runPromise(s.dir.rules.clear(admin));
-    const cleared = (await accessRows(s.platform, session, [SIGN_IN_KEY], ROOT))[SIGN_IN_KEY];
+    const cleared = (await Effect.runPromise(accessRows(s.platform, session, [SIGN_IN_KEY], ROOT)))[SIGN_IN_KEY];
     if (cleared?.html != `<li hidden data-live="signin:rule" data-sort="0" data-rule="group" data-kind="" data-value=""></li>`)
       return fail(`accessRows did not show the group taken away: ${JSON.stringify(cleared)}`);
 
     // peopleRows and adminsRows: each list answers its own rows, and null for a row of the other list, an account
     // that isn't listed (it came in through the group or while anyone signs in), and unknown keys.
     const keys = ["user:ada", "user:bob", "user:carol", "user:nobody", `person:${invited.id}`, `person:${invitedAdmin.id}`, "person:99999"];
-    const pRows = await peopleRows(s.platform, session, keys, ROOT);
-    const dRows = await adminsRows(s.platform, session, keys, ROOT);
+    const pRows = await Effect.runPromise(peopleRows(s.platform, session, keys, ROOT));
+    const dRows = await Effect.runPromise(adminsRows(s.platform, session, keys, ROOT));
     if (Object.keys(pRows).sort().join() != [...keys].sort().join() || Object.keys(dRows).sort().join() != [...keys].sort().join())
       return fail("peopleRows/adminsRows must answer every key that was asked for, and no other");
     if (!dRows["user:ada"] || dRows["user:ada"].sort != "ada" || !dRows["user:ada"].html.includes(`data-login="ada"`))
@@ -494,14 +493,18 @@ export async function checkAccessAndUsers(p: AccessUsersProbe): Promise<CheckRes
 
     // Taken off the list, a user's row goes from the people's list (and comes to no other).
     await Effect.runPromise(s.dir.users.unlist(admin, "carol"));
-    const after = await peopleRows(s.platform, session, ["user:carol"], ROOT);
-    if (after["user:carol"] !== null || (await adminsRows(s.platform, session, ["user:carol"], ROOT))["user:carol"] !== null)
+    const after = await Effect.runPromise(peopleRows(s.platform, session, ["user:carol"], ROOT));
+    if (
+      after["user:carol"] !== null ||
+      (await Effect.runPromise(adminsRows(s.platform, session, ["user:carol"], ROOT)))["user:carol"] !== null
+    )
       return fail("an unlisted user keeps a row");
     // An admin who stops being one comes to the listed people.
     await Effect.runPromise(s.dir.users.setRole(admin, "carol", "admin"));
     await Effect.runPromise(s.dir.users.setRole(admin, "carol", "user"));
-    if (!(await peopleRows(s.platform, session, ["user:carol"], ROOT))["user:carol"]) return fail("a former admin must be a listed person");
-    if ((await adminsRows(s.platform, session, ["user:carol"], ROOT))["user:carol"] !== null)
+    if (!(await Effect.runPromise(peopleRows(s.platform, session, ["user:carol"], ROOT)))["user:carol"])
+      return fail("a former admin must be a listed person");
+    if ((await Effect.runPromise(adminsRows(s.platform, session, ["user:carol"], ROOT)))["user:carol"] !== null)
       return fail("a former admin keeps an admins' row");
 
     return ok();

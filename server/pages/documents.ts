@@ -1,5 +1,6 @@
 // The documents list page (/documents): a person's documents, latest edit first.
 
+import * as Effect from "effect/Effect";
 import type { Listed, LiveRow, LiveRows, Session } from "../platform.ts";
 import { type AccessRequest, type Directory, type ListView, organizationOf } from "../directory/index.ts";
 import type { Role } from "../../document/model/access.ts";
@@ -304,15 +305,16 @@ ${inlineScript("documents", { close: ICON.close, tree: asset("pages-tree.js"), q
  */
 export const documentsRows =
   (view: ListView): LiveRows =>
-  async (platform, session, keys) => {
-    const ids = keys.map((k) => k.slice("doc:".length));
-    const [docs, hours] = await Promise.all([
-      platform.docs.list(session.login, { ids, view }),
-      platform.directory.config.get("delete_docs_after_hours"),
-    ]);
-    const faces = await facesOf(platform.directory, docs);
-    const now = Date.now();
-    const out: Record<string, LiveRow> = Object.fromEntries(keys.map((k) => [k, null]));
-    for (const d of docs) out[`doc:${d.id}`] = { html: docRow(session, d, now, hours, view, faces), sort: d.modified };
-    return out;
-  };
+  (platform, session, keys) =>
+    Effect.promise(async () => {
+      const ids = keys.map((k) => k.slice("doc:".length));
+      const [docs, hours] = await Promise.all([
+        platform.docs.list(session.login, { ids, view }),
+        platform.directory.config.get("delete_docs_after_hours"),
+      ]);
+      const faces = await facesOf(platform.directory, docs);
+      const now = Date.now();
+      const out: Record<string, LiveRow> = Object.fromEntries(keys.map((k) => [k, null]));
+      for (const d of docs) out[`doc:${d.id}`] = { html: docRow(session, d, now, hours, view, faces), sort: d.modified };
+      return out;
+    });

@@ -151,13 +151,13 @@ function takesNever(platform: Platform, key: string): boolean {
 }
 
 /** The rows of the settings `keys` name, in that order, each in the control its kind needs. */
-export async function settingRows(platform: Platform, session: Session, keys: readonly string[]) {
-  const all = await Effect.runPromise(platform.directory.config.list(whoOf(session)));
-  return keys.flatMap((key, i) => {
-    const e = all.find((x) => x.key == key);
-    return e ? [{ key: `setting:${e.key}`, html: settingRow(e, takesNever(platform, e.key), i), place: i }] : [];
-  });
-}
+export const settingRows = (platform: Platform, session: Session, keys: readonly string[]) =>
+  Effect.map(platform.directory.config.list(whoOf(session)), (all) =>
+    keys.flatMap((key, i) => {
+      const e = all.find((x) => x.key == key);
+      return e ? [{ key: `setting:${e.key}`, html: settingRow(e, takesNever(platform, e.key), i), place: i }] : [];
+    })
+  );
 
 /**
  * A list of setting rows on a page, which follows the server: `view` names the page's rows (server/news/routes.ts), and
@@ -176,14 +176,13 @@ export async function settingsSection(
   view: string,
   o: { more?: string; hidden?: boolean; first?: string } = {}
 ): Promise<string> {
-  const rows = await settingRows(platform, session, keys);
-  return settingsList(rows, view, o);
+  return settingsList(await Effect.runPromise(settingRows(platform, session, keys)), view, o);
 }
 
 /** The rows of `keys` ("setting:<key>") among the settings `of` a page, as they are now, for an open page (server/news/). */
-export async function settingLiveRows(platform: Platform, session: Session, keys: string[], of: readonly string[]) {
+export const settingLiveRows = Effect.fnUntraced(function* (platform: Platform, session: Session, keys: string[], of: readonly string[]) {
   const out: Record<string, LiveRow> = {};
   if (!keys.some((k) => of.includes(k.slice("setting:".length)))) return out;
-  for (const r of await settingRows(platform, session, of)) if (keys.includes(r.key)) out[r.key] = { html: r.html, sort: r.place };
+  for (const r of yield* settingRows(platform, session, of)) if (keys.includes(r.key)) out[r.key] = { html: r.html, sort: r.place };
   return out;
-}
+});

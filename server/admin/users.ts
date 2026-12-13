@@ -72,21 +72,20 @@ function personRow(p: Person): string {
 }
 
 /** What both lists read. */
-async function read(platform: Platform, session: Session) {
+const read = Effect.fnUntraced(function* (platform: Platform, session: Session) {
   const who = whoOf(session),
     dir = platform.directory;
-  const [users, people, ids] = await Promise.all([
-    Effect.runPromise(dir.users.list(who)),
-    Effect.runPromise(dir.people.list(who)),
-    dir.identities.byLogin(),
-  ]);
+  const [users, people, ids] = yield* Effect.all(
+    [dir.users.list(who), dir.people.list(who), Effect.promise(() => dir.identities.byLogin())],
+    { concurrency: "unbounded" }
+  );
   const lastAdmin = users.filter((u) => u.role == "admin").length == 1;
   const row = (u: User) => userRow(u, ids.get(u.login) ?? [], session, lastAdmin, dir.providers);
   return { users, people, row, providers: dir.providers };
-}
+});
 
 /** A list with the form that adds to it: the listed people (`role` user), or the admins. */
-function list(of: "people" | "admins", r: Awaited<ReturnType<typeof read>>): string {
+function list(of: "people" | "admins", r: Effect.Success<ReturnType<typeof read>>): string {
   const role = of == "admins" ? "admin" : "user";
   return `<form class="add-user" data-role="${role}">
       <select name="provider" aria-label="Provider">${r.providers.map((p) => `<option value="${esc(p)}" data-placeholder="${esc(handlePlaceholder(p))}">${esc(providerName(p))}</option>`).join("")}</select>
@@ -107,29 +106,29 @@ ${r.people.flatMap((p) => (p.role == role ? [personRow(p)] : [])).join("\n")}
  * nor is an account that came in another way.
  */
 export const peopleList = async (platform: Platform, session: Session): Promise<string> =>
-  `<div class="users-section">${list("people", await read(platform, session))}</div>`;
+  `<div class="users-section">${list("people", await Effect.runPromise(read(platform, session)))}</div>`;
 
 /** The admins, a section of the Access page: they can always sign in, whatever the choice above. */
 export async function adminsSection(platform: Platform, session: Session): Promise<string> {
   return `<section class="users-section admins" aria-labelledby="admins-head">
     <h3 class="sub-head" id="admins-head">Admins</h3>
     <p class="lede">Admins can always sign in</p>
-    ${list("admins", await read(platform, session))}
+    ${list("admins", await Effect.runPromise(read(platform, session)))}
   </section>`;
 }
 
 /** A list's rows on /admin/access that `keys` name ("user:<login>", "person:<id>"), as they are now, for an open page (server/news/). */
 const rowsOf =
   (of: "people" | "admins"): LiveRows =>
-  async (platform, session, keys) => {
-    const r = await read(platform, session);
-    const out: Record<string, LiveRow> = Object.fromEntries(keys.map((k) => [k, null]));
-    // (One that is in the other list, or in none, keeps null: its row goes.)
-    for (const u of r.users) if (listOf(u) == of && `user:${u.login}` in out) out[`user:${u.login}`] = { html: r.row(u), sort: u.login };
-    for (const p of r.people)
-      if (p.role == (of == "admins" ? "admin" : "user") && `person:${p.id}` in out)
-        out[`person:${p.id}`] = { html: personRow(p), sort: personSort(p) };
-    return out;
-  };
+  (platform, session, keys) =>
+    Effect.map(read(platform, session), (r) => {
+      const out: Record<string, LiveRow> = Object.fromEntries(keys.map((k) => [k, null]));
+      // (One that is in the other list, or in none, keeps null: its row goes.)
+      for (const u of r.users) if (listOf(u) == of && `user:${u.login}` in out) out[`user:${u.login}`] = { html: r.row(u), sort: u.login };
+      for (const p of r.people)
+        if (p.role == (of == "admins" ? "admin" : "user") && `person:${p.id}` in out)
+          out[`person:${p.id}`] = { html: personRow(p), sort: personSort(p) };
+      return out;
+    });
 export const peopleRows = rowsOf("people");
 export const adminsRows = rowsOf("admins");

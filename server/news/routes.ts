@@ -8,7 +8,6 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { HttpApiBuilder } from "effect/http-api";
 import { NewsRowsApi, routeFor, STREAM, type RouteRow } from "../../contracts/http/index.ts";
-import { NotAllowed } from "../directory/index.ts";
 import {
   accessOrgRows,
   accessRows,
@@ -79,10 +78,8 @@ const newsGroup = HttpApiBuilder.group(NewsRowsApi, "live", (h) =>
       // The settings as the database has them now, for every view: a row is asked for because it just changed, likely
       // in another isolate, and this one's memory of the settings (some seconds old) would draw it as it was before.
       platform.directory.config.forget();
-      const rows = yield* Effect.tryPromise(() => view(platform, session, keys, url.origin)).pipe(
-        Effect.catch(({ cause }) =>
-          cause instanceof NotAllowed ? Effect.fail({ status: 403 as const, error: cause.message }) : Effect.die(cause)
-        )
+      const rows = yield* view(platform, session, keys, url.origin).pipe(
+        Effect.mapError((e) => ({ status: 403 as const, error: e.message }))
       );
       return { rows };
     })

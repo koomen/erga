@@ -198,40 +198,35 @@ export async function accessPage(platform: Platform, session: Session) {
 }
 
 /** The rows of /admin/access that `keys` name (the sign-in's state, the two switches of Sharing), as they are now (server/news/). */
-export const accessRows: LiveRows = async (platform, session, keys) => {
+export const accessRows: LiveRows = Effect.fnUntraced(function* (platform: Platform, session: Session, keys: string[]) {
   const out: Record<string, LiveRow> = Object.fromEntries(keys.map((k) => [k, null]));
   const { rules, config } = platform.directory;
   const gated = platform.signIn.mode == "gate";
+  // (Each key is one of the settings, so none refuses.)
+  const entry = (key: string) => Effect.orDie(config.entry(key, { fresh: true }));
   // As the database has them now: the change was likely made in another isolate, whose memory this one doesn't share
   // (the settings: server/news/routes.ts).
   if (SIGN_IN_KEY in out && !gated) {
     rules.forget();
-    const [list, rule] = await Promise.all([
-      Effect.runPromise(rules.list(whoOf(session))),
-      Effect.runPromise(config.entry("sign_in", { fresh: true })),
-    ]);
+    const [list, rule] = yield* Effect.all([rules.list(whoOf(session)), entry("sign_in")], { concurrency: "unbounded" });
     out[SIGN_IN_KEY] = { html: signInRow(rule.value as SignInRule, list[0]), sort: 0 };
   }
-  if ("setting:public_sharing" in out)
-    out["setting:public_sharing"] = { html: publicRow(await Effect.runPromise(config.entry("public_sharing", { fresh: true }))), sort: 1 };
+  if ("setting:public_sharing" in out) out["setting:public_sharing"] = { html: publicRow(yield* entry("public_sharing")), sort: 1 };
   if ("setting:signed_out_links" in out) {
-    const sharing = await config.get("public_sharing", { fresh: true });
-    out["setting:signed_out_links"] = {
-      html: signedOutRow(await Effect.runPromise(config.entry("signed_out_links", { fresh: true })), sharing, gated),
-      sort: 2,
-    };
+    const sharing = (yield* entry("public_sharing")).value as boolean;
+    out["setting:signed_out_links"] = { html: signedOutRow(yield* entry("signed_out_links"), sharing, gated), sort: 2 };
   }
   return out;
-};
+});
 
 /**
  * The Organization name's row, as it is now, for an open /admin/access (server/news/, which asks the database afresh).
  * For an admin only, as its page is: the settings' list refuses anyone else.
  */
-export const accessOrgRows: LiveRows = async (platform, session, keys) => {
+export const accessOrgRows: LiveRows = Effect.fnUntraced(function* (platform: Platform, session: Session, keys: string[]) {
   const out: Record<string, LiveRow> = {};
   if (!keys.includes("setting:organization_name")) return out;
-  const e = (await Effect.runPromise(platform.directory.config.list(whoOf(session)))).find((x) => x.key == "organization_name")!;
+  const e = (yield* platform.directory.config.list(whoOf(session))).find((x) => x.key == "organization_name")!;
   out["setting:organization_name"] = { html: orgRow(e, platform.signIn.mode == "gate"), sort: 0 };
   return out;
-};
+});

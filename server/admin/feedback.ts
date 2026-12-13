@@ -84,7 +84,8 @@ ${resolved.map(feedbackRow).join("\n")}
 }
 
 /** The page's setting rows ("setting:<key>"), as they are now, for an open page (server/news/). */
-export const feedbackRows: LiveRows = async (platform, session, keys) => ({
-  ...Object.fromEntries(keys.map((k) => [k, null])),
-  ...(await settingLiveRows(platform, session, keys, PAGE_SETTINGS.feedback)),
-});
+export const feedbackRows: LiveRows = (platform, session, keys) =>
+  Effect.map(settingLiveRows(platform, session, keys, PAGE_SETTINGS.feedback), (rows) => ({
+    ...Object.fromEntries(keys.map((k) => [k, null])),
+    ...rows,
+  }));

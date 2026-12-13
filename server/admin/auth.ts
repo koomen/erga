@@ -224,28 +224,29 @@ export async function authPage(platform: Platform, session: Session, status: Sig
 }
 
 /** The page's setting rows ("setting:<key>"), as they are now, for an open page (server/news/). */
-export const authSettingsRows: LiveRows = async (platform, session, keys) => {
+export const authSettingsRows: LiveRows = Effect.fnUntraced(function* (platform: Platform, session: Session, keys: string[]) {
   const rows: Record<string, LiveRow> = {
     ...Object.fromEntries(keys.map((k) => [k, null])),
-    ...(await settingLiveRows(platform, session, keys, PAGE_SETTINGS.auth)),
+    ...(yield* settingLiveRows(platform, session, keys, PAGE_SETTINGS.auth)),
   };
   if (!keys.includes(USERNAMES)) return rows;
   const { users, rules } = platform.directory;
-  await Effect.runPromise(users.mustAdmin(whoOf(session)));
+  yield* users.mustAdmin(whoOf(session));
   // As the database has them now: the change was likely made in another isolate, whose memory this one doesn't share
   // (the settings: server/news/routes.ts).
   rules.forget();
-  return { ...rows, [USERNAMES]: { html: await usernamesNow(platform), sort: -1 } };
-};
+  return { ...rows, [USERNAMES]: { html: yield* Effect.promise(() => usernamesNow(platform)), sort: -1 } };
+});
 
 /** The sections of /admin/auth that `keys` name ("auth:<provider>"), as they are now, for an open page (server/news/). */
-export const authRows: LiveRows = async (platform, session, keys, origin) => {
-  const now = sections(session, await Effect.runPromise(authOps(platform, origin).status(whoOf(session))));
-  return Object.fromEntries(
-    keys.map((k) => {
-      const p = k.slice("auth:".length) as Provider;
-      const html = now[p];
-      return [k, html ? { html, sort: IDS.indexOf(p) } : null];
-    })
-  );
-};
+export const authRows: LiveRows = (platform, session, keys, origin) =>
+  Effect.map(authOps(platform, origin).status(whoOf(session)), (status) => {
+    const now = sections(session, status);
+    return Object.fromEntries(
+      keys.map((k) => {
+        const p = k.slice("auth:".length) as Provider;
+        const html = now[p];
+        return [k, html ? { html, sort: IDS.indexOf(p) } : null];
+      })
+    );
+  });

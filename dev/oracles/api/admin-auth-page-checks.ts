@@ -354,7 +354,9 @@ export async function checkAuthPage(p: AuthPageProbe): Promise<CheckResult> {
     const nonAdminSession: Session = { login: "bob", name: "Bob" };
 
     // authSettingsRows without setting:usernames
-    const noUsernames = await authSettingsRows(s.platform, adminSession, ["setting:sign_in_days", "setting:unknown_key"], ROOT);
+    const noUsernames = await Effect.runPromise(
+      authSettingsRows(s.platform, adminSession, ["setting:sign_in_days", "setting:unknown_key"], ROOT)
+    );
     if (!noUsernames["setting:sign_in_days"] || noUsernames["setting:sign_in_days"].sort != 0)
       return fail("authSettingsRows missing setting:sign_in_days");
     if (noUsernames["setting:unknown_key"] !== null) return fail("authSettingsRows unknown key should be null");
@@ -363,7 +365,7 @@ export async function checkAuthPage(p: AuthPageProbe): Promise<CheckResult> {
     // authSettingsRows WITH setting:usernames: rejects non-admin, and calls rules.forget() for admin!
     let denied = false;
     try {
-      await authSettingsRows(s.platform, nonAdminSession, ["setting:usernames"], ROOT);
+      await Effect.runPromise(authSettingsRows(s.platform, nonAdminSession, ["setting:usernames"], ROOT));
     } catch {
       denied = true;
     }
@@ -380,14 +382,16 @@ export async function checkAuthPage(p: AuthPageProbe): Promise<CheckResult> {
     await Effect.runPromise(authOps(s.platform, ROOT).setProvider({ login: "ada", admin: true }, "github", false));
     // (With no group yet, email can't apply.)
     await Effect.runPromise(s.dir.rules.list({ login: "ada", admin: true }));
-    const noGroup = (await authSettingsRows(s.platform, adminSession, ["setting:usernames"], ROOT))["setting:usernames"];
+    const noGroup = (await Effect.runPromise(authSettingsRows(s.platform, adminSession, ["setting:usernames"], ROOT)))["setting:usernames"];
     if (!noGroup?.html.includes(`<label class="choice off"><input type="radio" name="value" value="email" disabled>`))
       return fail("authSettingsRows offered email with no group set");
     await Effect.runPromise(s.dir.rules.list({ login: "ada", admin: true }));
     await s.sql.run(
       "INSERT INTO access_rules (kind, value, created, added_by) VALUES ('workspace', 'acme.example.com', 1700000000000, 'ada')"
     );
-    const withUsernames = await authSettingsRows(s.platform, adminSession, ["setting:usernames", "setting:sign_in_days"], ROOT);
+    const withUsernames = await Effect.runPromise(
+      authSettingsRows(s.platform, adminSession, ["setting:usernames", "setting:sign_in_days"], ROOT)
+    );
     const uRow = withUsernames["setting:usernames"];
     if (!uRow || uRow.sort != -1 || !uRow.html.includes(`<label class="choice"><input type="radio" name="value" value="email">`))
       return fail("authSettingsRows did not forget rules cache for setting:usernames");
@@ -395,12 +399,12 @@ export async function checkAuthPage(p: AuthPageProbe): Promise<CheckResult> {
       return fail("authSettingsRows missing setting:sign_in_days");
     // The group stays, but no longer decides who signs in: email can't apply any more.
     await Effect.runPromise(s.dir.setSignIn({ login: "ada", admin: true }, "people"));
-    const listed = (await authSettingsRows(s.platform, adminSession, ["setting:usernames"], ROOT))["setting:usernames"];
+    const listed = (await Effect.runPromise(authSettingsRows(s.platform, adminSession, ["setting:usernames"], ROOT)))["setting:usernames"];
     if (!listed?.html.includes(`<label class="choice off"><input type="radio" name="value" value="email" disabled>`))
       return fail("authSettingsRows offered email while the listed people, not the group, sign in");
 
     // authRows in OAuth mode
-    const oauthRows = await authRows(s.platform, adminSession, ["auth:github", "auth:google", "auth:bogus"], ROOT);
+    const oauthRows = await Effect.runPromise(authRows(s.platform, adminSession, ["auth:github", "auth:google", "auth:bogus"], ROOT));
     if (
       !oauthRows["auth:github"] ||
       oauthRows["auth:github"].sort != 0 ||
@@ -417,7 +421,7 @@ export async function checkAuthPage(p: AuthPageProbe): Promise<CheckResult> {
 
     // authRows in gate mode -> all provider rows null
     (s.platform as { signIn: Platform["signIn"] }).signIn = GATE_SIGN_IN;
-    const gateRows = await authRows(s.platform, adminSession, ["auth:github", "auth:google"], ROOT);
+    const gateRows = await Effect.runPromise(authRows(s.platform, adminSession, ["auth:github", "auth:google"], ROOT));
     if (gateRows["auth:github"] !== null || gateRows["auth:google"] !== null)
       return fail("authRows in gate mode must return null for all providers");
 

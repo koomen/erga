@@ -37,7 +37,7 @@ async function liveRowsAreThePages(
   label: string
 ): Promise<CheckResult | null> {
   const page = await (of == "people" ? peopleList : adminsSection)(platform, session);
-  const live = await (of == "people" ? peopleRows : adminsRows)(platform, session, keys, ROOT);
+  const live = await Effect.runPromise((of == "people" ? peopleRows : adminsRows)(platform, session, keys, ROOT));
   for (const k of keys) {
     const row = live[k];
     if (!row) return fail(`${label}: no live row for ${k}`);
@@ -61,7 +61,7 @@ export async function gateOrgName(platform: Platform, body: string): Promise<Che
     if (!body.includes(want)) return fail(`gate accessPage: missing ${want}`);
   if (body.includes("defaults to your group name")) return fail("gate accessPage: the Organization name in a group's words");
   if (body.includes(`id="signed-out-links"`)) return fail("gate accessPage: a switch for reading signed out");
-  const row = (await accessOrgRows(platform, session, ["setting:organization_name"], ROOT))["setting:organization_name"];
+  const row = (await Effect.runPromise(accessOrgRows(platform, session, ["setting:organization_name"], ROOT)))["setting:organization_name"];
   if (!row || !body.includes(row.html.trim())) return fail("gate mode: the Organization name's live row is not the page's row");
   return null;
 }
@@ -118,19 +118,18 @@ export async function checkSignInChoice(): Promise<CheckResult> {
       if (!group.includes(want)) return fail(`the group's option has the Organization name: ${want}`);
     if (page.split(named).length != 2) return fail("the Organization name is on the page once, under the group");
     await Effect.runPromise(s.dir.config.set(admin, "organization_name", "Example <Org>"));
-    const orgRows = await accessOrgRows(s.platform, session, ["setting:organization_name", "setting:public_sharing"], ROOT);
+    const orgRows = await Effect.runPromise(
+      accessOrgRows(s.platform, session, ["setting:organization_name", "setting:public_sharing"], ROOT)
+    );
     const orgRow = orgRows["setting:organization_name"];
     if (Object.keys(orgRows).length != 1 || !orgRow || orgRow.sort != 0 || !orgRow.html.includes(`value="Example &lt;Org&gt;"`))
       return fail(`the Organization name's live row has what was set, and no other row: ${JSON.stringify(orgRows)}`);
     if (!choice(await toWeb(await accessPage(s.platform, session)).text(), "group").includes(orgRow.html.trim()))
       return fail("the Organization name's live row is the page's row");
-    if (Object.keys(await accessOrgRows(s.platform, session, ["setting:public_sharing"], ROOT)).length)
+    if (Object.keys(await Effect.runPromise(accessOrgRows(s.platform, session, ["setting:public_sharing"], ROOT))).length)
       return fail("the Organization name's view answers no other setting");
-    const carols = await accessOrgRows(
-      s.platform,
-      { login: "carol", name: "Carol", admin: false },
-      ["setting:organization_name"],
-      ROOT
+    const carols = await Effect.runPromise(
+      accessOrgRows(s.platform, { login: "carol", name: "Carol", admin: false }, ["setting:organization_name"], ROOT)
     ).then(
       () => "answered",
       (e: Error) => e.constructor.name
@@ -149,7 +148,9 @@ export async function checkSignInChoice(): Promise<CheckResult> {
     ] as const) {
       await stored("public_sharing", sharing);
       await stored("signed_out_links", set);
-      const row = (await accessRows(s.platform, session, ["setting:signed_out_links"], ROOT))["setting:signed_out_links"]?.html ?? "";
+      const row =
+        (await Effect.runPromise(accessRows(s.platform, session, ["setting:signed_out_links"], ROOT)))["setting:signed_out_links"]?.html ??
+        "";
       for (const want of [
         `title="signed_out_links">People who aren&#39;t signed in can open share links</label><p class="desc">${desc}</p>`,
         `id="signed-out-links"${attrs}><span class="track" aria-hidden="true"></span><span class="state" aria-hidden="true">${state}</span>`,
@@ -196,16 +197,16 @@ export async function checkSignInChoice(): Promise<CheckResult> {
     if (same) return same;
 
     // Only what was asked for is answered, each as the database has it now.
-    const state = await accessRows(s.platform, session, [SIGN_IN_KEY], ROOT);
+    const state = await Effect.runPromise(accessRows(s.platform, session, [SIGN_IN_KEY], ROOT));
     if (Object.keys(state).join() != SIGN_IN_KEY) return fail("accessRows answered the sharing row, which was not asked for");
-    const onlyPublic = await accessRows(s.platform, session, ["setting:public_sharing"], ROOT);
+    const onlyPublic = await Effect.runPromise(accessRows(s.platform, session, ["setting:public_sharing"], ROOT));
     if (Object.keys(onlyPublic).join() != "setting:public_sharing")
       return fail("accessRows answered the sign-in's state, which was not asked for");
     const before = (await Effect.runPromise(s.dir.config.entry("public_sharing"))).value === true;
     await s.sql.run(
       `INSERT OR REPLACE INTO server_config (key, value, updated, updated_by) VALUES ('public_sharing', '${!before}', 1700000000000, 'ada')`
     );
-    const sharing = (await accessRows(s.platform, session, ["setting:public_sharing"], ROOT))["setting:public_sharing"];
+    const sharing = (await Effect.runPromise(accessRows(s.platform, session, ["setting:public_sharing"], ROOT)))["setting:public_sharing"];
     if (!sharing || sharing.html.includes(`id="public-sharing" checked`) != !before)
       return fail("accessRows read the sharing setting from memory, not afresh");
     return null;

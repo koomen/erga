@@ -561,6 +561,10 @@ export async function runAppBoundaryCase(kind: AppBoundaryCase): Promise<boolean
     const denied = await s.fetch(rows, { headers: { Cookie: bob.cookie } });
     check(denied.status === 403, "non-admin live admin rows must return 403");
     check((await s.fetch(rows, { headers: { Cookie: ada.cookie } })).status === 200, "admin can read live admin rows");
+    // The Sites row names each domain's document and who linked it: an admin's only, as its page is.
+    const sites = "/api/news/rows?view=admin-sites&keys=setting:sites";
+    check((await s.fetch(sites, { headers: { Cookie: bob.cookie } })).status === 403, "non-admin live Sites row must return 403");
+    check((await s.fetch(sites, { headers: { Cookie: ada.cookie } })).status === 200, "admin can read the live Sites row");
     const rNewsSub = await s.fetch("/api/news/rows", { headers: signedOut() });
     const rLlms = await s.fetch("/llms.txt", { headers: signedOut() });
     const rApiBare = await runApp(new Request(`${ROOT}/api`), asSession(s.platform, null));

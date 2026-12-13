@@ -4,10 +4,11 @@
 // memory. The app's code takes a Platform and web Requests, and never a
 // Cloudflare binding.
 
+import type * as Effect from "effect/Effect";
 import type { AgentMode } from "../gate/core.ts";
 import type { AuthStorage, Grant, Grants, SignIn } from "./identity/index.ts";
 import type { SiteObject } from "./sites/index.ts";
-import { type Directory, type ListView, type Route, type Shares, type Who } from "./directory/index.ts";
+import { type Directory, type ListView, type NotAllowed, type Route, type Shares, type Who } from "./directory/index.ts";
 import type { Role } from "../document/model/access.ts";
 import type { RestoreResult, VersionsState } from "../document/history/versions.ts";
 import type { FileList, NameAnswer, TreeAnswer, TreeState } from "../document/api/http.ts";
@@ -83,8 +84,16 @@ export interface Listed {
  */
 export type LiveRow = { html: string; sort: number | string } | null;
 
-/** The rows `keys` name, as `session` sees them now (`origin`: the site's): what a page gives live pages for each list it keeps live. */
-export type LiveRows = (platform: Platform, session: Session, keys: string[], origin: string) => Promise<Record<string, LiveRow>>;
+/**
+ * The rows `keys` name, as `session` sees them now (`origin`: the site's): what a page gives live pages for each list it
+ * keeps live. It refuses who may not see them, as its page does.
+ */
+export type LiveRows = (
+  platform: Platform,
+  session: Session,
+  keys: string[],
+  origin: string
+) => Effect.Effect<Record<string, LiveRow>, NotAllowed>;
 
 /**
  * What the app needs from the platform it runs on. The layers above server/ add the parts that are theirs, each

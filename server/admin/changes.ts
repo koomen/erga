@@ -138,13 +138,10 @@ ${rows.map((r) => r.html).join("\n")}
 }
 
 /** The rows of /admin/changes that `keys` name ("change:<n>"), among the newest, for an open page (server/news/). */
-export const changesRows: LiveRows = async (platform, session, keys) => {
+export const changesRows: LiveRows = Effect.fnUntraced(function* (platform: Platform, session: Session, keys: string[]) {
   const out: Record<string, LiveRow> = Object.fromEntries(keys.map((k) => [k, null]));
-  const { versions } = await Effect.runPromise(platform.directory.config.history(whoOf(session), { limit: CHANGES }));
-  for (const r of await changeRows(
-    platform,
-    versions.filter((v) => `change:${v.n}` in out)
-  ))
-    out[`change:${r.n}`] = { html: r.html, sort: r.n };
+  const { versions } = yield* platform.directory.config.history(whoOf(session), { limit: CHANGES });
+  const shown = versions.filter((v) => `change:${v.n}` in out);
+  for (const r of yield* Effect.promise(() => changeRows(platform, shown))) out[`change:${r.n}`] = { html: r.html, sort: r.n };
   return out;
-};
+});

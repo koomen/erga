@@ -4,6 +4,7 @@
 
 import { link, TEMPLATES } from "../pages/index.ts";
 import { esc } from "../../shared/html.ts";
+import * as Effect from "effect/Effect";
 import { type LiveRow, type LiveRows, type Platform, type Session, whoOf } from "../platform.ts";
 import { templateLine } from "../../shared/templates.ts";
 import { adminPage } from "./layout.ts";
@@ -139,12 +140,14 @@ ${sites}
  * rows of one kind ("setting:<key>"), so each has a view of its own, which knows only its own rows: the settings here,
  * the published sites ("setting:sites") in adminSitesRows.
  */
-export const adminDocumentsRows: LiveRows = async (platform, session, keys) => ({
-  ...Object.fromEntries(keys.map((k) => [k, null])),
-  ...(await settingLiveRows(platform, session, keys, PAGE_SETTINGS.documents)),
-});
-export const adminSitesRows: LiveRows = async (platform, session, keys, origin) => {
+export const adminDocumentsRows: LiveRows = (platform, session, keys) =>
+  Effect.map(settingLiveRows(platform, session, keys, PAGE_SETTINGS.documents), (rows) => ({
+    ...Object.fromEntries(keys.map((k) => [k, null])),
+    ...rows,
+  }));
+export const adminSitesRows: LiveRows = Effect.fnUntraced(function* (platform: Platform, session: Session, keys: string[], origin: string) {
+  yield* platform.directory.users.mustAdmin(whoOf(session));
   const out: Record<string, LiveRow> = Object.fromEntries(keys.map((k) => [k, null]));
-  if (SITES in out) out[SITES] = { html: await sitesRow(platform, session, origin), sort: 0 };
+  if (SITES in out) out[SITES] = { html: yield* Effect.promise(() => sitesRow(platform, session, origin)), sort: 0 };
   return out;
-};
+});
