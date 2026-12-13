@@ -761,21 +761,21 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
     const noLookupDir = new Directory(memory(), { admins: ["admin"], providers: ["github"] });
     await expectError(
       failures,
-      () => noLookupDir.addUser(ADMIN, { provider: "github", handle: "someone" }, "user"),
+      () => noLookupDir.people.addUser(ADMIN, { provider: "github", handle: "someone" }, "user"),
       NotAllowed,
       "addUser without lookup",
       (m) => m.includes("can't ask")
     );
     await expectError(
       failures,
-      () => dir.addUser(ADMIN, { provider: "github", handle: "ghost" }, "user"),
+      () => dir.people.addUser(ADMIN, { provider: "github", handle: "ghost" }, "user"),
       NotAllowed,
       "addUser lookup null",
       (m) => m.includes("has no account")
     );
     // Promote grpuser via Google email match (emails table!), then add again as admin -> "already an admin" note!
-    const byEmail = await dir.addUser(ADMIN, { provider: "google", handle: "grp@example.com" }, "admin");
-    const alreadyAdm = await dir.addUser(ADMIN, { provider: "google", handle: "grp@example.com" }, "admin");
+    const byEmail = await dir.people.addUser(ADMIN, { provider: "google", handle: "grp@example.com" }, "admin");
+    const alreadyAdm = await dir.people.addUser(ADMIN, { provider: "google", handle: "grp@example.com" }, "admin");
     assert(
       failures,
       byEmail.user?.role === "admin" && !byEmail.note && alreadyAdm.note === "grpuser is already an admin.",
@@ -784,7 +784,7 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
     // An admin is not made a user by Add user: refused, with where they leave (Admins), and they stay an admin.
     await expectError(
       failures,
-      () => dir.addUser(ADMIN, { provider: "google", handle: "grp@example.com" }, "user"),
+      () => dir.people.addUser(ADMIN, { provider: "google", handle: "grp@example.com" }, "user"),
       NotAllowed,
       "addUser as a user refuses an admin",
       (m) => m == "grpuser is an admin, who can always sign in. To make them a user, remove them from Admins."
@@ -794,10 +794,10 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
     await sql.run(
       "INSERT INTO people (provider, handle, subject, role, created, login) VALUES ('google', 'keep@example.com', NULL, 'user', 1, 'eve')"
     );
-    const byKeeps = await dir.addUser(ADMIN, { provider: "google", handle: "keep@example.com" }, "admin");
+    const byKeeps = await dir.people.addUser(ADMIN, { provider: "google", handle: "keep@example.com" }, "admin");
     assert(failures, byKeeps.user?.login === "eve" && byKeeps.user.role === "admin", "addUser via keeps row promotes account");
     // Unknown google email -> waiting person with subject:null
-    const waitEmail = await dir.addUser(ADMIN, { provider: "google", handle: "newbie@example.com" }, "user");
+    const waitEmail = await dir.people.addUser(ADMIN, { provider: "google", handle: "newbie@example.com" }, "user");
     assert(failures, waitEmail.person?.handle === "newbie@example.com" && waitEmail.person.subject === null, "addUser unknown email waits");
 
     // 9. whyNoShare & mayJoin: local+defaultRules, unknown user with rules/people vs existing disallowed user

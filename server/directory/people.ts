@@ -27,9 +27,9 @@ import * as Effect from "effect/Effect";
 import { changeLogEntry } from "../../shared/attribution.ts";
 import type { Sql, Statement } from "./model.ts";
 import { providerName, SIGN_IN_PROVIDERS } from "../../shared/sign-in.ts";
-import type { SignInProvider, Vouched } from "./identities.ts";
+import type { Identities, SignInProvider, Vouched } from "./identities.ts";
 import { vouchedEmails } from "./identities.ts";
-import { type Actor, NotAllowed, type UserRole, type Users } from "./users.ts";
+import { type Actor, NotAllowed, type User, type UserRole, type Users } from "./users.ts";
 
 /** A person added, waiting for their first sign-in. */
 export interface Person {
@@ -104,9 +104,13 @@ export function personHandle(
 }
 
 export class People {
+  /** `providers`: those an admin adds a person by on this server; `lookup`: how a login's account is found. */
   constructor(
     private sql: Sql,
-    private users: Users
+    private users: Users,
+    private identities: Identities,
+    private providers: readonly SignInProvider[] = [],
+    private lookup: AccountLookup | null = null
   ) {}
 
   /** Everyone waiting, by provider and handle. Admins only. */
@@ -236,6 +240,49 @@ export class People {
       logged(by, Date.now(), `${providerName(p.provider)} ${p.handle}`, "removed"),
     ]);
     await this.users.pagesChanged([`person:${id}`]);
+  }
+
+  /**
+   * Adds a user by their provider account, with a role (the Access page's Add user): a login (the provider's id for it
+   * found now; refused when the provider has no such account) or an email. An account that signs in with it already
+   * gets the role (an admin is not made a user so: refused); anyone else waits for their first sign-in. A bootstrap admin is an admin already:
+   * `note` says so, and nothing changes.
+   */
+  async addUser(
+    by: Actor,
+    input: { provider: unknown; handle: unknown },
+    role: UserRole
+  ): Promise<{ user?: User; person?: Person; note?: string }> {
+    await Effect.runPromise(this.users.mustAdmin(by));
+    const { provider, handle } = personHandle(input.provider, input.handle, this.providers);
+    if (SIGN_IN_PROVIDERS[provider].handle == "login") {
+      if (this.users.isBootstrapAdmin(handle)) return { user: (await this.users.get(handle))!, note: `${handle} is already an admin.` };
+      if (!this.lookup) throw new NotAllowed({ message: `This server can't ask ${providerName(provider)} for an account's id.` });
+      const found = await this.lookup(provider, handle);
+      if (!found) throw new NotAllowed({ message: `${providerName(provider)} has no account "${handle}": check the login.` });
+      const known = await this.identities.find(provider, found.subject);
+      if (known) return this.roleOfUser(by, known.login, role);
+      return { person: await this.add(by, { provider, handle: found.handle.toLowerCase(), subject: found.subject }, role) };
+    }
+    const [had] = await this.sql.all<{ login: string }>("SELECT login FROM emails WHERE provider = ?1 AND email = ?2", provider, handle);
+    if (had) return this.roleOfUser(by, had.login, role);
+    // An account that keeps its person by that address (people.ts, `keeps`): the role is the account's.
+    const [keeps] = await this.sql.all<{ login: string }>(
+      "SELECT login FROM people WHERE provider = ?1 AND handle = ?2 AND login IS NOT NULL",
+      provider,
+      handle
+    );
+    if (keeps && (await this.users.get(keeps.login))) return this.roleOfUser(by, keeps.login, role);
+    return { person: await this.add(by, { provider, handle, subject: null }, role) };
+  }
+
+  /** Gives a user that role. An admin stays one: asked as an admin, they are one already; as a user, it is refused. */
+  private async roleOfUser(by: Actor, login: string, role: UserRole): Promise<{ user: User; note?: string }> {
+    const user = await this.users.get(login);
+    if (user?.role == "admin" && role == "admin") return { user, note: `${login} is already an admin.` };
+    if (user?.role == "admin")
+      throw new NotAllowed({ message: `${login} is an admin, who can always sign in. To make them a user, remove them from Admins.` });
+    return { user: await this.users.setRole(by, login, role) };
   }
 }
 
