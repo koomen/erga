@@ -8,11 +8,12 @@
 //
 // Trap: the two new files must cross in the bridge, not in the room. The agent's file is made only when the bridge
 // has ada's file in its copy of the document and has not written it to the folder (the "wx" write refuses a file
-// that is there). Without the first, Yjs keeps one of the two for everybody, which no bridge can mend.
+// that is there). Without the first, Yjs keeps one of the two for everybody, which no bridge can mend. The bridge
+// writes a new file in the turns right after the change that brought it, so the agent's is made inside that change
+// (an observer of the bridge's copy): a look from outside, however often, comes too late most times.
 
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type * as Y from "yjs";
 import { YjsDiskSync } from "../../bridge/core/yjs-sync.ts";
 import { textAt } from "../../document/model/content.ts";
 import { scratchRoot } from "../root.ts";
@@ -95,29 +96,25 @@ export async function checkBridgeSync(c: FrameCheckDeps & { tokens: string[] }):
 
     // 2. Ada makes a file, and the agent makes one of the same name before the bridge has brought hers to the folder.
     const [herText, agentText] = [`Ada's notes ${uniq}.\n`, `The agent's notes ${uniq}.\n`];
-    const bridgeHas = (path: string) => !!textAt((sync as unknown as { doc: Y.Doc }).doc, path);
-    let name: string | null = null;
-    for (let n = 1; n <= 3 && !name; n++) {
-      const path = `notes-${n}.md`;
-      await c.tool("write", { document: d.id, path, content: herText });
-      const made = await c.until(() => {
-        if (!bridgeHas(path)) return null;
-        try {
-          writeFileSync(join(dir, path), agentText, { flag: "wx" });
-          return "made";
-        } catch {
-          return "late";
-        }
-      }, c.waitMs);
-      if (!made) return fail(`ada's new file ${path} did not reach the bridge (${logs.slice(-3).join("; ")})`);
-      if (made == "made") name = path;
-    }
-    if (!name)
-      return {
-        ok: null,
-        note: "the two changes of one file are both there, but the bridge had ada's new file in the folder before the agent could make its own, 3 times: no two files of one name to check",
-      };
-    const copy = name.replace(/\.md$/, " (agent copy).md");
+    const name = "notes.md";
+    const doc = sync.doc;
+    /** The agent's file is made; or why it could not be. */
+    const agent = { made: false, why: "" };
+    const cross = () => {
+      if (agent.made || agent.why || !textAt(doc, name)) return;
+      try {
+        writeFileSync(join(dir, name), agentText, { flag: "wx" });
+        agent.made = true;
+      } catch (e) {
+        agent.why = String(e);
+      }
+    };
+    doc.on("afterTransaction", cross);
+    await c.tool("write", { document: d.id, path: name, content: herText });
+    await c.until(() => agent.made || agent.why, c.waitMs);
+    if (agent.why) return fail(`the agent could not make ${name} in the folder as ada's came to the bridge: ${agent.why}`);
+    if (!agent.made) return fail(`ada's new file ${name} did not reach the bridge (${logs.slice(-3).join("; ")})`);
+    const copy = "notes (agent copy).md";
     const kept = async () =>
       (await stored(name)) == herText && (await stored(copy)) == agentText && inFolder(name) == herText && inFolder(copy) == agentText;
     if (!(await c.until(async () => ((await kept()) && told.includes("kept_both")) || null, c.waitMs)))
