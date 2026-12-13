@@ -184,6 +184,8 @@ test("Admin › Documents, Standard templates: the list as New shows it, Documen
   await ada.share(viewed, "tester", "viewer");
   await ada.share(added, "tester", "editor");
   await admin.tool("template_document", { document: added, standard: true });
+  // (The admin sees the list whole: also a document on it that they can no longer open.)
+  await ada.share(added, "tester", "none");
   await admin.tool("set_setting", { key: "templates_off", value: ["typst"] });
   const row = /<li class="templates"[^]*?<\/li>/.exec(await (await admin.get("/admin/documents")).text())![0];
   const text = (html: string) => html.replace(/<[^>]+>/g, "|").replace(/\|+/g, "|");

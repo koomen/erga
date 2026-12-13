@@ -205,7 +205,15 @@ journey("a new document from the picker", () => {
         .toBe("Couldn't change the list: The server is busy.");
       await adds.end();
       await press("dialog .primary");
-      await expect.poll(rows).toEqual([...all.slice(0, -1), "Weekly update|Wins, numbers and asks. By you.|Remove"]);
+      const withDoc = [...all.slice(0, -1), "Weekly update|Wins, numbers and asks. By you.|Remove"];
+      await expect.poll(rows).toEqual(withDoc);
+      // Remove takes a document off as well; added again, it is back.
+      await press(`tr[data-doc="${mine.id}"] .remove`);
+      await expect.poll(rows).toEqual(all.slice(0, -1));
+      await press(".add");
+      await press(`.choices [data-doc="${mine.id}"]`);
+      await press("dialog .primary");
+      await expect.poll(rows).toEqual(withDoc);
       // New's dialog shows the list to everyone: without Typst, the document after the built-in ones, with whose it is.
       // It shows once: no longer under a line.
       await openTab(tab, `${s.root}/documents`);
