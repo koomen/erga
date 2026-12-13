@@ -637,9 +637,16 @@ export function analyzeHtml(src: string, decode: EntityDecoder = basicDecoder): 
 
 /**
  * The units of one element of a parse of `src`: the element itself if it is one, else those in it. Their ids are
- * their places in the list, from `first`.
+ * their places in the list, from `first`. A caller that kept a child's entire subtree can reuse its decoded runs.
+ * Recheck the ancestors and classification first. The caller updates reused units' positions and ids.
  */
-export function unitsIn(src: string, el: ElementNode, decode: EntityDecoder = basicDecoder, first = 0): Unit[] {
+export function unitsIn(
+  src: string,
+  el: ElementNode,
+  decode: EntityDecoder = basicDecoder,
+  first = 0,
+  reuse?: (child: ElementNode) => Unit | undefined
+): Unit[] {
   const units: Unit[] = [];
   let excluded = false;
   for (let a: ElementNode | null = el; a; a = a.parent) if (ATOMIC.has(a.tag) || (a.tag != "#root" && noEdit(src, a))) excluded = true;
@@ -649,7 +656,7 @@ export function unitsIn(src: string, el: ElementNode, decode: EntityDecoder = ba
       if (child.kind != "element" || child.from < from) continue;
       const childExcluded = out || ATOMIC.has(child.tag) || noEdit(src, child);
       if (isUnit(child, childExcluded)) {
-        units.push(makeUnit(src, child, first + units.length, decode));
+        units.push(reuse?.(child) ?? makeUnit(src, child, first + units.length, decode));
         continue;
       }
       const head = childExcluded ? null : headOf(src, child);

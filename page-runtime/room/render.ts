@@ -554,8 +554,6 @@ function reconcile(ed: EditorCore, changes: ChangeSet, oldUnits: M.Unit[], oldSr
     for (let a: M.ElementNode | null = n; a; a = a.parent) if (a == region) return true;
     return false;
   };
-  // (A page with an editor of its own has no text blocks: core.ts, analyze.)
-  const fresh = ed.text ? M.unitsIn(html, region, ed.decoder) : [];
   const before: M.Unit[] = [],
     after: M.Unit[] = [];
   for (const u of oldUnits) {
@@ -576,7 +574,18 @@ function reconcile(ed: EditorCore, changes: ChangeSet, oldUnits: M.Unit[], oldSr
     }
   };
   after.forEach(map);
-  const units = [...before, ...fresh, ...after];
+  // A paste between paragraphs can reparse the entire body. Mirror.build keeps the source node
+  // itself only for an intact subtree. Reuse those siblings without decoding or redrawing them.
+  const reuse = (node: M.ElementNode) => {
+    const el = mirror.nodeOf(node) as Element | undefined;
+    const u = el && ed.unitByEl.get(el);
+    if (!u || u.node != node || (u.to >= lo && u.from <= hi)) return;
+    if (u.from > hi) map(u);
+    return u;
+  };
+  const inside = ed.text ? M.unitsIn(html, region, ed.decoder, 0, reuse) : [];
+  const fresh = inside.filter((u) => oldUnits[u.id] !== u);
+  const units = [...before, ...inside, ...after];
   units.forEach((u, i) => (u.id = i));
   // The new units' elements, through the binding, marked; the others keep theirs: a block added near the top changes
   // nothing below it.

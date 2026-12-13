@@ -21,7 +21,7 @@ import {
   syncDOMSelection,
   type EditorCore,
 } from "./core";
-import { mapMarks, paintMarks } from "./marks";
+import { mapMarks, paintMarks, queuePaint } from "./marks";
 import { applyChanges, changed, isStale, requestReload } from "./render";
 
 /**
@@ -93,11 +93,15 @@ export function dispatch(ed: EditorCore, spec: TransactionSpec | Transaction, un
   }
   const showUndo = tr.docChanged && tr.isUserEvent("undo") ? ed.undoFeedback?.prepare(tr.changes) : undefined;
   if (tr.docChanged) {
+    const playing = ed.typing.length > 0;
     mapMarks(ed, tr.changes);
     applyChanges(ed, tr, oldUnits, oldSrc);
     // A change the page can't show in place (a script or a style changed): the page is made afresh.
     if (ed.unshown) requestReload(ed, "unshown");
-    paintMarks(ed);
+    // Keep an agent's still-hidden words hidden. Otherwise measure peer selections once
+    // per frame, after the local text, caret and save have all advanced.
+    if (playing) paintMarks(ed);
+    else queuePaint(ed);
     caretInText(ed);
   }
   syncDOMSelection(ed, true);

@@ -209,7 +209,10 @@ function paintPeers(ed: EditorCore): void {
     doc.documentElement.append(ed.peerLayer);
   }
   const layer = ed.peerLayer;
-  layer.textContent = "";
+  // Read the layout before attaching any boxes. Alternating reads with live writes forces
+  // the browser to lay out the page again for every line of a long selection.
+  const marks: HTMLElement[] = [];
+  const height = win.innerHeight;
   const len = ed.state.doc.length;
   for (const p of peers) {
     const anchor = Math.min(p.anchor, len);
@@ -218,9 +221,12 @@ function paintPeers(ed: EditorCore): void {
         to = Math.min(len, Math.max(anchor, p.head));
       for (const r of rangesIn(ed, from, to))
         for (const rect of r.getClientRects()) {
+          // Scroll and resize queue another paint. Check each line: the source order need
+          // not be the order a page draws its text in.
+          if (rect.top >= height || rect.top + rect.height <= 0) continue;
           const box = doc.createElement("erga-peer-sel");
           box.style.cssText = `left:${rect.left + win.scrollX}px;top:${rect.top + win.scrollY}px;width:${rect.width}px;height:${rect.height}px;background:${rgba(p.color, 0.18)}`;
-          layer.append(box);
+          marks.push(box);
         }
     }
     const caretAt = visibleNear(ed, Math.min(p.head ?? anchor, len));
@@ -235,8 +241,10 @@ function paintPeers(ed: EditorCore): void {
     label.textContent = p.label?.label ?? p.name;
     if (p.label) label.title = p.label.title;
     caret.append(label);
-    layer.append(caret);
+    marks.push(caret);
   }
+  layer.textContent = "";
+  for (const mark of marks) layer.append(mark);
 }
 
 /**

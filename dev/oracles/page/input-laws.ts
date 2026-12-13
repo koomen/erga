@@ -866,6 +866,59 @@ function headingLines(level: number) {
   return lines;
 }
 
+// A paste can change the shape of the whole list of blocks. Keep the decoded runs of distant
+// siblings, but get every position right for the next keystroke and for Undo.
+function pasteWork() {
+  const html = "<body><main><p>First</p><p>Here</p><p>Third</p><p>Last &amp; <b>bold</b></p></main></body>";
+  const { page, doc } = mountSimEditor(html);
+  const [first, , , last] = page.core.units;
+  // Identity alone misses doing the work again. Preparing a block walks its descendants
+  // for widgets and non-editable islands. Count those scans on the distant paragraph.
+  const tail = doc.querySelector("b")!.parentElement!;
+  const scan = tail.querySelectorAll.bind(tail);
+  let scans = 0;
+  tail.querySelectorAll = (selector) => {
+    scans++;
+    return scan(selector);
+  };
+  const at = html.indexOf("Here") + 4;
+  const insert = "</p><p>Added</p><p>More";
+  const check = (expected: string) => {
+    const units = page.core.units;
+    const positions = (us: M.Unit[]) => us.map(({ node, runs, ...u }) => [u, runs.map(({ node, ...r }) => r)]);
+    return [
+      units[0] === first && units.at(-1) === last,
+      page.state.doc.toString() === expected &&
+        JSON.stringify(positions(units)) === JSON.stringify(positions(M.analyzeHtml(expected).units)),
+      !page.core.rendering && !page.core.unshown && units.every((u) => page.core.unitByEl.get(elOf(page.core, u)!) === u),
+    ];
+  };
+  page.host.dispatch({ changes: { from: at, insert }, userEvent: "input.paste" }, "own");
+  const pasted = check(html.replace("Here", "Here" + insert));
+  page.undo();
+  const restored = check(html);
+  const between = html.indexOf("<p>Third");
+  page.host.dispatch({ changes: { from: between, insert: "<p>New</p>" }, userEvent: "input.paste" }, "own");
+  return { positions: [...pasted, ...restored, ...check(html.replace("<p>Third", "<p>New</p><p>Third"))], scans };
+}
+
+// An agent folds a paragraph and the next item into the first line. Its old text
+// block stopped *before* the p tag. The diff starts inside the tag, so that block
+// looks untouched even though the same live li now holds an entirely new run.
+function joinListItem() {
+  const html = "<body><ul><li>Plan <p>trip</p></li><li>Later</li></ul></body>";
+  const { page, doc, browserInput } = mountSimEditor(html);
+  const item = doc.querySelector("li")!;
+  const from = html.indexOf("<p>") + 1,
+    to = html.lastIndexOf("</li>");
+  page.applyExternal(ChangeSet.of({ from, to, insert: "strong>trip</strong> now" }, html.length));
+  const word = doc.querySelector("strong")!.firstChild!;
+  doc.getSelection().collapse(word, 4);
+  doc.dispatch({ type: "selectionchange", target: doc.body, cancelable: false });
+  browserInput({ inputType: "insertText", data: "!" });
+  return { sameItem: item === doc.querySelector("li"), text: item.textContent, source: page.state.doc.toString() };
+}
+
 // The keyboard may replace the preceding word without first selecting it in the editor. The confirmed
 // DOM is authoritative here. Inserting the reported word again would give "paragraphpassage".
 function replacement() {
@@ -887,7 +940,7 @@ defineOracle({
   law: {
     id: "writer-keeps-line-and-word",
     statement:
-      "Hold the typing line across a heading shortcut, undo, redo and nearby edits. Keep the first line while reading, even with a selection. A confirmed word goes in once. Cancelling shows the other writer’s text immediately and the next native input keeps it.",
+      "Keep distant blocks without rescanning them on paste and Undo. Type into the new text of a restructured list item even when the live element stays. Hold the typing line across a heading shortcut, undo, redo and nearby edits. Keep the first line while reading, even with a selection. A confirmed word goes in once. Cancelling shows the other writer’s text immediately and the next native input keeps it.",
     authority: "page-runtime/room/change.ts, page-runtime/room/render.ts, page-runtime/room/page.ts, templates/shared/text/ui/input.ts",
   },
   arbitrary: Arbitrary.schema(writer),
@@ -911,6 +964,8 @@ defineOracle({
     const tag = "h" + (1 + (h.height % 3));
     const first = h.view === "writing" || h.view === "blur" ? h.height : 0;
     return {
+      paste: { positions: Array(9).fill(true), scans: 0 },
+      list: { sameItem: true, text: "Plan trip! now", source: "<body><ul><li>Plan <strong>trip!</strong> now</li></ul></body>" },
       headings: ["p>" + tag, tag + ">p", "p>" + tag],
       scroll: [first, h.view === "blur" ? first : 0],
       end,
@@ -950,6 +1005,8 @@ defineOracle({
         if (h.late) observe("reach", "late");
         observe("reach", h.view);
         observe("out", {
+          paste: pasteWork(),
+          list: joinListItem(),
           headings: headingLines(1 + (h.height % 3)),
           scroll: lineHeights(h),
           end,

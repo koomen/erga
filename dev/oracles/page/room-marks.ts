@@ -38,6 +38,7 @@ import {
 } from "../../../page-runtime/room/marks.ts";
 import type { Mirror } from "../../../page-runtime/room/mirror.ts";
 import * as M from "../../../shared/manuscript.ts";
+import { mountSimEditor } from "./input-sim.ts";
 import { defineOracle, differs, type Observation, pass } from "../index.ts";
 import { saveGlobals } from "./room-timers.ts";
 
@@ -219,6 +220,7 @@ function makeFakeMarkEnv(opts: {
     document: doc,
     scrollX: 5,
     scrollY: 10,
+    innerHeight: 300,
     CSS: { highlights },
     Highlight: opts.noHighlightConstructor ? undefined : FakeHighlight,
     setInterval(fn: () => void, ms: number) {
@@ -349,8 +351,8 @@ defineOracle<MarksScenario>({
   law: {
     id: "room-marks-typing-highlights-and-peer-carets",
     statement:
-      "rgba converts hex colors; mapMarks maps and prunes typing spans across edits; playTyping animates visible agent text additions via interval ticks (skipping headless/hidden/whitespace-only), 600 characters a second and at most 2 seconds an edit wherever it is in the page, and hides unshown ranges via CSS.highlights while replacing that agent's own peer caret; queuePaint coalesces rAF repaints and asks for one only when there is something to paint; rangesIn maps connected runs safely; setPeers renders selection rects over the selected text, agent/person carets at the selection's head on the right text, labels/tooltips, in one layer that comes back when the page drops it, and snaps positions outside text via visibleNear. Undo marks only the changed text or its deletion point and announces it once. An edit, expiry or leaving the page clears the marks.",
-    authority: "page-runtime/room/marks.ts",
+      "rgba converts hex colors; mapMarks maps and prunes typing spans across edits; playTyping animates visible agent text additions via interval ticks (skipping headless/hidden/whitespace-only), 600 characters a second and at most 2 seconds an edit wherever it is in the page, and hides unshown ranges via CSS.highlights while replacing that agent's own peer caret; local input immediately updates the hidden words of a playing edit before the next frame. queuePaint coalesces rAF repaints and asks for one only when there is something to paint; rangesIn maps connected runs safely; setPeers draws selection boxes only on lines in view and redraws on scroll, agent/person carets at the selection's head on the right text, labels/tooltips, in one layer that comes back when the page drops it, and snaps positions outside text via visibleNear. Undo marks only the changed text or its deletion point and announces it once. An edit, expiry or leaving the page clears the marks.",
+    authority: "page-runtime/room/marks.ts, page-runtime/room/change.ts",
   },
   arbitrary: Arbitrary.schema(MarksScenarioSchema),
   states: [
@@ -502,6 +504,10 @@ defineOracle<MarksScenario>({
                       boxes: [box("[NO]"), box("[ e]nd"), box("S[eco]nd")],
                       layers: 1,
                     },
+                    inView: [1, 2, 3],
+                    layoutReadsAfterWrite: false,
+                    waitForFrame: [true, true],
+                    hiddenBeforeFrame: [" trails", " trails", null],
                     noUnitsCaretCount: 0,
                     clearedLayerNull: true,
                   }
@@ -799,8 +805,35 @@ defineOracle<MarksScenario>({
               // Past the end of the source.
               person("End", 999),
             ];
+            let layoutReadsAfterWrite = false;
+            const [a, b, c, d] = env.texts;
+            const top = d.top;
+            Object.defineProperty(d, "top", {
+              configurable: true,
+              get() {
+                layoutReadsAfterWrite ||= !!env.ed.peerLayer?.children.length;
+                return top;
+              },
+            });
             setPeers(env.ed, peers);
+            Object.defineProperty(d, "top", { value: top, writable: true });
             const marks = marksOf(env);
+
+            // A selection can cover thousands of lines. Only draw the part in the window.
+            // Text can appear in any order. Include lines that straddle either edge.
+            a.top = -1200;
+            b.top = -16;
+            c.top = -15;
+            d.top = env.win.innerHeight;
+            paintMarks(env.ed);
+            const inView = [marksOf(env)!.boxes.length];
+            d.top = env.win.innerHeight - 1;
+            queuePaint(env.ed);
+            rafQueue.shift()!();
+            inView.push(marksOf(env)!.boxes.length);
+            b.top = 10;
+            paintMarks(env.ed);
+            inView.push(marksOf(env)!.boxes.length);
 
             // Also test visibleNear when no unit has an element -> returns null (0 carets)
             env.domMap.clear();
@@ -810,7 +843,39 @@ defineOracle<MarksScenario>({
             setPeers(env.ed, []);
             observe("reach", "visible-near-snapped");
             observe("reach", "peers-drawn-and-cleared");
-            modeResult = { marks, noUnitsCaretCount, clearedLayerNull: env.ed.peerLayer === null };
+            // A burst of input should change the text before measuring another reader's selection.
+            const { page, win } = mountSimEditor("<body><p>One</p><p>Two</p></body>");
+            const other = page.core.units[1];
+            page.core.peers = [person("Eve", other.contentFrom, other.contentTo)];
+            rafQueue.length = 0;
+            for (const insert of ["x", "y"])
+              page.host.dispatch({ changes: { from: page.core.units[0].contentTo, insert }, userEvent: "input.type" }, "own");
+            const waiting = rafQueue.length === 1 && !page.core.peerLayer && page.state.doc.toString().includes("Onexy");
+            rafQueue.shift()?.();
+            const waitForFrame = [waiting, !!page.core.peerLayer];
+
+            // While an agent is typing, a local key shifts the still-hidden words.
+            // Inspect the actual highlight before any animation frame or typing tick.
+            Object.assign(win, { Highlight: FakeHighlight, setInterval: () => 1 });
+            const pending = " trails";
+            const { contentFrom, contentTo } = page.core.units[1];
+            page.applyExternal(ChangeSet.of({ from: contentTo, insert: pending }, page.state.doc.length), agentAuthor);
+            const hidden = () => (win.CSS.highlights.get("erga-unshown") as FakeHighlight | undefined)?.ranges.join("") ?? null;
+            const hiddenBeforeFrame = [hidden()];
+            page.host.dispatch({ changes: { from: contentFrom, insert: "Only " }, userEvent: "input.type" }, "own");
+            hiddenBeforeFrame.push(hidden());
+            const to = page.core.units[1].contentTo;
+            page.host.dispatch({ changes: { from: to - pending.length, to }, userEvent: "delete.selection" }, "own");
+            hiddenBeforeFrame.push(hidden());
+            modeResult = {
+              marks,
+              inView,
+              layoutReadsAfterWrite,
+              waitForFrame,
+              hiddenBeforeFrame,
+              noUnitsCaretCount,
+              clearedLayerNull: env.ed.peerLayer === null,
+            };
           } else if (h.mode === "peers-zero-height-and-zero-rect") {
             // A caret's rect with no height gets one; one that is nothing at all (all zero) is not drawn; one on the
             // window's first line (top 0, no width) is.
