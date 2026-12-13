@@ -7,9 +7,8 @@ import { Schema } from "effect";
 import { NOBODY, type Caller } from "../../../gate/caller.ts";
 import { adminGate } from "../../../server/admin/layout.ts";
 import { adminRoutes, ROUTES } from "../../../server/admin/routes.ts";
-import { ConfigError, NotAllowed } from "../../../server/directory/index.ts";
+import { NotAllowed } from "../../../server/directory/index.ts";
 import { respond, runOn, toWeb } from "../../../server/http.ts";
-import { AuthError, ScopeError } from "../../../server/identity/index.ts";
 import type { DeployerSays, Platform } from "../../../server/platform.ts";
 import { calling, mint, ROOT, server, signIn } from "../../../tests/helpers/app.ts";
 import type { CheckResult } from "./admin-access-users-auth.ts";
@@ -344,25 +343,19 @@ export async function checkRoutesAndGate(p: RoutesGateProbe): Promise<CheckResul
       const badCredJson = (await badCred.json()) as { error?: string };
       if (badCred.status != 400 || !badCredJson.error) return fail(`CredentialError expected 400 JSON, got ${badCred.status}`);
 
-      // 3. Exercise every branch of refusal(): NotAllowed, ScopeError, ConfigError, AuthError, and unexpected defect!
+      // 3. The other kind this POST's type names, NotAllowed (the route lets only an admin in, so the store's own
+      // refusal needs a stand-in): its words, with its status. And a defect, which is no refusal.
       const origSet = s.platform.directory.credentials.set.bind(s.platform.directory.credentials);
-      const refusalCases: [string, Error, number][] = [
-        ["NotAllowed", new NotAllowed({ message: "nope-not-allowed" }), 403],
-        ["ScopeError", new ScopeError({ message: "nope-scope" }), 403],
-        ["ConfigError", new ConfigError({ message: "nope-config" }), 400],
-        ["AuthError", new AuthError({ message: "nope-auth" }), 400],
-      ];
-      for (const [label, errObj, expectedStatus] of refusalCases) {
-        (s.platform.directory.credentials as { set: typeof origSet }).set = (() => Effect.fail(errObj)) as never;
-        const res = await respond(
-          adminRoutes,
-          formReq("/admin/credentials", adaCaller, { name: "anthropic", value: "x" }, { Origin: ROOT }),
-          s.platform
-        );
-        const json = (await res.json()) as { error?: string };
-        if (res.status != expectedStatus || json.error != errObj.message)
-          return fail(`refusal(${label}) expected ${expectedStatus}/${errObj.message}, got ${res.status}/${json.error}`);
-      }
+      const refused = new NotAllowed({ message: "nope-not-allowed" });
+      (s.platform.directory.credentials as { set: typeof origSet }).set = () => Effect.fail(refused);
+      const res = await respond(
+        adminRoutes,
+        formReq("/admin/credentials", adaCaller, { name: "anthropic", value: "x" }, { Origin: ROOT }),
+        s.platform
+      );
+      const json = (await res.json()) as { error?: string };
+      if (res.status != 403 || json.error != refused.message)
+        return fail(`NotAllowed expected 403/${refused.message}, got ${res.status}/${json.error}`);
 
       // Unexpected plain Error must be rethrown as defect (500, NOT leaked as JSON { error })
       const origConsoleError = console.error;

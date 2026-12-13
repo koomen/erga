@@ -732,12 +732,11 @@ export class Directory {
 
   /** Why a share with `typed` (a username or an email) would be refused (sharee.ts), or null: it wouldn't. */
   async whyNoShare(typed: string): Promise<string | null> {
-    return Effect.runPromise(sharee(this, typed, true)).then(
-      () => null,
-      (e) => {
-        if (e instanceof NotAllowed) return e.message;
-        throw e;
-      }
+    return Effect.runPromise(
+      sharee(this, typed, true).pipe(
+        Effect.as(null),
+        Effect.catchTag("NotAllowed", (e) => Effect.succeed(e.message))
+      )
     );
   }
 
