@@ -330,7 +330,7 @@ export async function checkPushFileChangedAndTreeOps(failures: string[]): Promis
       );
 
       // 4. Tree ops on lazy StateStore: mkdir (write(false) keeps lazy.html unwritten), create (write(true)),
-      //    remove top-level vs nested vs folder (keeps sibling), removeOne, putBlob order/dup/error, move, copyFile.
+      //    remove top-level vs nested vs folder (keeps sibling), removeOne, putBlob order/dup/error, move, moveFile.
       room.as(ADA, () => textAt(room.doc, "lazy.html")!.insert(3, "WAIT"));
       await Effect.runPromise(room.save);
       env.ops.length = 0;
@@ -471,7 +471,7 @@ export async function checkPushFileChangedAndTreeOps(failures: string[]): Promis
         "move folder relocates nested empty subfolders, preserves sibling, flushes and rmdirs source"
       );
 
-      // copyFile: blob ref + copy=true (keeps assets hash over ref.hash), copy=false (no dst asset), binary with ref=null uses writeBytes,
+      // moveFile: blob ref + copy=true (keeps assets hash over ref.hash), copy=false (no dst asset), binary with ref=null uses writeBytes,
       // binary with read=null returns quietly!
       await Effect.runPromise(room.putBlob("b1.png", { hash: "2".repeat(64), size: 3, at: 1 }, ADA));
       room.as(ADA, () => putAsset(room.doc, "b1.png", "custom-asset-hash"));
@@ -480,12 +480,12 @@ export async function checkPushFileChangedAndTreeOps(failures: string[]): Promis
       check(
         failures,
         env.ops.includes("copy:b1.png->b2.png") && assetAt(room.doc, "b2.png") === "custom-asset-hash",
-        "copyFile copies blob ref and preserves existing assets hash"
+        "moveFile copies blob ref and preserves existing assets hash"
       );
 
       env.setCopyReturns(false);
       await Effect.runPromise(room.move("b2.png", "b3.png", ADA));
-      check(failures, !(assetAt(room.doc, "b3.png") != null), "copyFile skips asset set when store.copy returns false");
+      check(failures, !(assetAt(room.doc, "b3.png") != null), "moveFile skips asset set when store.copy returns false");
       env.setCopyReturns(true);
 
       // bin.dat has NO ref (only disk bytes) while store.copy & store.writeBytes both exist -> MUST use writeBytes, NOT copy!
@@ -496,7 +496,7 @@ export async function checkPushFileChangedAndTreeOps(failures: string[]): Promis
         !env.ops.some((o) => o.startsWith("copy:bin.dat")) &&
           env.ops.includes("writeBytes:bin2.dat:3") &&
           assetAt(room.doc, "bin2.dat") === digest(new Uint8Array([1, 2, 3])),
-        "copyFile falls back to read+writeBytes when ref is null"
+        "moveFile falls back to read+writeBytes when ref is null"
       );
 
       // Missing bytes on read during move returns quietly without calling writeBytes.
@@ -506,7 +506,7 @@ export async function checkPushFileChangedAndTreeOps(failures: string[]): Promis
       check(
         failures,
         !env.ops.some((o) => o.startsWith("writeBytes:")) && !(assetAt(room.doc, "bin3.dat") != null),
-        "copyFile handles null read"
+        "moveFile handles null read"
       );
     }
   );

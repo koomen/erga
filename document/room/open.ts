@@ -12,7 +12,7 @@ import * as Y from "yjs";
 import { byLine, SYSTEM, type Act } from "../../shared/attribution.ts";
 import type { Open } from "../history/history.ts";
 import type { DocumentDeps, DocumentInfo } from "../life/document.ts";
-import { fileIds, filePaths, folders, pathOf, pathsTouched } from "../model/content.ts";
+import { fileIds, filePaths, folders, idAt, pathOf, pathsTouched } from "../model/content.ts";
 import type { BlobRef } from "../store/blobs.ts";
 import { fileStoreOf, FileStore, RefIndex, StateStore, stateStoreOf, TimeIndex } from "../store/storage.ts";
 import type { Participants } from "./participants.ts";
@@ -118,9 +118,20 @@ export async function openRoom(h: RoomHost): Promise<Opened> {
     ids: () => fileIds(room.doc),
     place: (ids, by) =>
       Effect.gen(function* () {
-        for (const [path, id] of Object.entries(ids)) {
-          const now = pathOf(room.doc, id);
-          if (now != null && now != path && room.exists(path) == null) yield* room.move(now, path, who(by));
+        const theirs = new Set(Object.values(ids));
+        // A pass for each file whose path another of them had to leave first. A file in the way that the version has
+        // not, goes (the restore takes it away anyhow); a folder there, and two files that traded places, stay: the
+        // restore writes those paths by their text.
+        for (let moved = true; moved; ) {
+          moved = false;
+          for (const [path, id] of Object.entries(ids)) {
+            const now = pathOf(room.doc, id),
+              there = idAt(room.doc, path);
+            if (now == null || now == path || (there == null ? room.exists(path) != null : theirs.has(there))) continue;
+            if (there != null) yield* room.remove(path, who(by));
+            yield* room.move(now, path, who(by));
+            moved = true;
+          }
         }
       }),
     folders: () => room.folderPaths(),

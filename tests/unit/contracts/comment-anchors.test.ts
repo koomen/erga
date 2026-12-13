@@ -1,6 +1,6 @@
 // A comment's anchor (contracts/page/anchors.ts) through the edits a document gets: typing, an agent's write (merged
 // word by word, as document/room/workspace.ts does), a delete, an undo (Yjs's own, and the editor's, which puts the
-// text back as new characters), and a rename (new characters at another path).
+// text back as new characters), and a file made again at another path (new characters there).
 import { expect, test } from "bun:test";
 import * as Y from "yjs";
 import { applyChanges, dropFile, putText, textAt } from "../../../document/model/content";
@@ -139,9 +139,9 @@ test("Y.UndoManager's undo: its link to the text it put back stays in its own re
   expect(shown(t, anchor)).toEqual({ text: QUOTE, renewed: true });
 });
 
-test("a rename loses the positions: the quote finds the text at its new path", () => {
+test("a file made again at another path loses the positions: the quote finds the text there", () => {
   const { doc, t, anchor } = setup("<p>Lisbon is far.</p><p>We go to Lisbon in May.</p><p>Lisbon in May is warm.</p>");
-  // As the room moves a file (document/room/room.ts, move): its text at the new path, the old one removed.
+  // As a rename done in a linked folder reaches the room (a delete and a new file): the text at the new path, the old one removed.
   const moved = new Y.Text();
   doc.transact(() => {
     moved.insert(0, t.toString());

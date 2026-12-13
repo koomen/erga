@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { access, mkdir, readdir, rename, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { ignored } from "../../document/model/pages.ts";
+import { extAt, ignored } from "../../document/model/pages.ts";
 
 /** A file that a mount could not merge, kept beside its file (`keepAside`). */
 export const KEPT = /\.offline-\d{8}-\d{6}$/;
@@ -64,8 +64,7 @@ export function decodeUtf8(bytes: Uint8Array): string | null {
 
 /** The first name beside `rel` that isn't `taken`: "notes (agent copy).md", "notes (agent copy 2).md". */
 export function copyName(rel: string, taken: (path: string) => boolean): string {
-  const dot = rel.lastIndexOf(".");
-  const cut = dot > rel.lastIndexOf("/") + 1 ? dot : rel.length;
+  const cut = extAt(rel);
   let copy = `${rel.slice(0, cut)} (agent copy)${rel.slice(cut)}`;
   for (let n = 2; taken(copy); n++) copy = `${rel.slice(0, cut)} (agent copy ${n})${rel.slice(cut)}`;
   return copy;

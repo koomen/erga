@@ -3,7 +3,7 @@
 
 import { expect, test } from "bun:test";
 import * as Y from "yjs";
-import { authors, isTextPath, putText, textAt } from "../../../document/model/content";
+import { authors, isTextPath, movePath, putText, textAt } from "../../../document/model/content";
 import { mimeOf } from "../../../document/api/view";
 import { fileHandle, filePathOf } from "../../../page-runtime/room/file-handle";
 import type { Author } from "../../../shared/author";
@@ -65,7 +65,12 @@ test("the handle edits the file's own text as the person, and hears every change
   expect(file.text).toBe("=ab w");
   // Another file's change is not this one's.
   putText(doc, "other.typ", new Y.Text("x"));
+  // The file moved: the handle is still its own, and no other file's at the path it left.
+  movePath(doc, "main.typ", "paper.typ");
+  putText(doc, "main.typ", new Y.Text("another"));
+  doc.transact(() => textAt(doc, "paper.typ")!.insert(0, "+"), "remote");
+  expect([file.text, heard.pop()]).toEqual(["+=ab w", "+=ab w"]);
   stop();
-  textAt(doc, "main.typ")!.insert(0, "!");
+  textAt(doc, "paper.typ")!.insert(0, "!");
   expect(heard.length).toBe(2);
 });

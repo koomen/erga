@@ -143,6 +143,11 @@ export function checkNewName(path: string, type: "page" | "folder" | "file"): vo
 export const parentOf = (path: string) => (path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
 /** A path's last name ("a/b/c.html" → "c.html"). */
 export const baseName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
+/** Where the extension of a path's last name starts: its last dot, past its first letter; with none, the path's end. */
+export function extAt(path: string): number {
+  const dot = path.lastIndexOf(".");
+  return dot > path.lastIndexOf("/") + 1 ? dot : path.length;
+}
 
 /** A page's name made readable, from its file: "spring-migration.html" is "Spring migration". */
 export function readable(path: string, folderTitle?: string): string {

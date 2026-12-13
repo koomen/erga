@@ -153,8 +153,6 @@ export const COMMENT_OPERATIONS: Operation[] = [
       let call: CommentCall;
       if (action == "add") {
         const page = pageOf(need(args, "page", action));
-        if (!(await platformOf(caller).docs.paths(doc)).includes(page))
-          throw new OperationError({ message: `There's no page "${page}" in this document.`, status: 404 });
         const anchor = anchorOf(args.anchor),
           quote = typeof args.quote == "string" && args.quote.trim() && !anchor ? args.quote : null;
         // A quote (an agent's): the document's object finds it in the page's text, and gives it positions.

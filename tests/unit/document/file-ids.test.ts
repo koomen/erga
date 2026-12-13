@@ -12,6 +12,7 @@ import { Encoder, MSG_SYNC, writeUpdate } from "../../../contracts/room/yjs";
 import { CommentTables, fileNames, type Thread } from "../../../document/api/comments";
 import { idAt, pathsById, putText, textAt, textsById } from "../../../document/model/content";
 import { Room, type Participant } from "../../../document/room/room";
+import { Workspace } from "../../../document/room/workspace";
 import { FileStore, fileStoreOf, KEYS, StateStore, stateStoreOf } from "../../../document/store/storage";
 import { objectSql } from "../../helpers/memory-sql";
 import { MemoryStorage } from "../../helpers/memory-store";
@@ -208,5 +209,20 @@ test("a file that is deleted takes its threads out of the list: the whole one, a
   expect(listed(tables, room)).toEqual(["routes.html"]);
   await run(room.remove("routes.html", ada));
   expect([listed(tables, room), listed(tables, room, "routes.html")]).toEqual([[], []]);
+  await close();
+});
+
+test("an agent's write of the whole file after a rename merges from what it saw of the file before: the other's typing stays", async () => {
+  const { room, close } = await open(new MemoryStorage());
+  await run(room.create("routes.html", PAGE, ada));
+  const agent = new Workspace(room, { ...ada, act: { login: "ada", via: "their agent" }, author: { ...ada.author, kind: "agent" } });
+  const saw = await run(agent.read("routes.html"));
+  await run(room.move("routes.html", "hikes.html", ada));
+  // Ada types in the page; the agent then writes the file it read, with its own line.
+  room.as(ada, () => textAt(room.doc, "hikes.html")!.insert(PAGE.indexOf("<p>West"), "<p>Ada was here.</p>\n"));
+  await run(agent.write("hikes.html", saw.replace("</body>", "<p>Agent's line.</p>\n</body>")));
+  expect(room.text("hikes.html")).toBe(
+    PAGE.replace("<p>West", "<p>Ada was here.</p>\n<p>West").replace("</body>", "<p>Agent's line.</p>\n</body>")
+  );
   await close();
 });

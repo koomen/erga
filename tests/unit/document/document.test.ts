@@ -725,6 +725,30 @@ test("restoring a version from before a rename moves the file back: it is the sa
   ada.leave();
 });
 
+test("restoring the first version, which has no ids, moves each file back too: one whose path another had to leave first, and one with a new file in its way", async () => {
+  const world = setup();
+  world.deps.timing = { idleMs: 5, maxMs: 400, writeDelay: 5 };
+  const first = { "index.html": "<h1>Garden</h1>", "packing.html": "<p>Socks.</p>", "routes.html": "<p>Bring boots.</p>" };
+  const { doc } = await madeOf("first234", first, world);
+  const ada = await tab(doc, "ada");
+  const v1 = (await doc.versionsState())!.current;
+  const ids = [idAt(ada.ydoc, "packing.html")!, idAt(ada.ydoc, "routes.html")!];
+  for (const [from, to] of [
+    ["packing.html", "socks.html"],
+    ["routes.html", "packing.html"],
+  ])
+    expect((await Effect.runPromise(doc.self.call((c) => c.treeOp({ op: "move", from, to }, { login: "ada" }))))!.ok).toBe(true);
+  await doc.write({ "routes.html": "<p>Another page.</p>" }, [], { login: "ada" });
+  await until(
+    () => idAt(ada.ydoc, "socks.html") == ids[0] && idAt(ada.ydoc, "packing.html") == ids[1] && idAt(ada.ydoc, "routes.html") != null
+  );
+  expect(await doc.restore(v1.id, { login: "ada" })).toMatchObject({ ok: true });
+  await until(() => idAt(ada.ydoc, "routes.html") == ids[1] && idAt(ada.ydoc, "packing.html") == ids[0]);
+  expect(await doc.paths()).toEqual(Object.keys(first));
+  for (const [path, text] of Object.entries(first)) expect((await tool(doc, "read", { path })).text).toContain(text);
+  ada.leave();
+});
+
 test("restoring a version from before two files traded places takes neither away: each is still a file, and the texts are the version's", async () => {
   const { doc, ada } = await versioned("swap2345");
   await doc.write({ "routes.html": "<p>Bring boots.</p>", "packing.html": "<p>Socks.</p>" }, [], { login: "ada" });

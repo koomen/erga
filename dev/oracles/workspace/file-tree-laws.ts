@@ -308,9 +308,9 @@ defineOracle<TreeHistory, Plan, Seen[]>({
       "A path names one file: the live one with the smallest id of those that say it. A file that is gone has no path, and a path whose file is gone names nothing. The model's writes keep the three maps together and show at once; the repair gives every file one path of its own, the earlier file keeping the one that two say.",
     authority: "document/model/content.ts",
     limits: [
-      "The maps only: the room's storage and its tabs are in room-core and composition.file-ids.",
+      "The maps only: the room's storage and its tabs are in room.lifecycle-tree-and-journal and composition.file-ids.",
       "A tab's update makes one file; a tab that moved several is not here.",
-      "pathsTouched is held by page.room-collab and the room's tree laws.",
+      "pathsTouched is held by page.room-collab (the tab) and the oracles of dev/oracles/room (the tree's news).",
     ],
   },
   arbitrary: Arbitrary.schema(TreeHistorySchema),

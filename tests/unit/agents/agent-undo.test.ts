@@ -5,7 +5,7 @@
 
 import { expect, test } from "bun:test";
 import * as Y from "yjs";
-import { authorOf, introduce, textAt } from "../../../document/model/content";
+import { authorOf, introduce, nameFiles, textAt } from "../../../document/model/content";
 import type { Author } from "../../../shared/author";
 import type { Room } from "../../../document/room/room";
 import { joinLocal } from "../../helpers/join-local";
@@ -105,4 +105,12 @@ test("undo takes back exactly the agent's last change, then the one before", asy
   expect((await undo()).ok).toBe(true);
   await until(() => !str().includes("ONE"));
   expect(str()).toBe("<h1>BO Launch notes</h1>\n<p>Where the leads go.</p>\n");
+
+  // A file that the agent made: Undo takes it away whole, its path with its text (nothing is left for the room to put right).
+  const made = { method: "POST", agent: true, body: { path: "notes.md", content: "# Notes\n" } };
+  expect((await asAda<{ ok: boolean }>("/api/operations/write", made)).ok).toBe(true);
+  await until(() => textAt(bo, "notes.md") != null);
+  expect((await undo()).ok).toBe(true);
+  await until(() => textAt(bo, "notes.md") == null);
+  expect([room.paths(), nameFiles(room.doc, null)]).toEqual([["index.html"], null]);
 });

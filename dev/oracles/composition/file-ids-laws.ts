@@ -236,7 +236,7 @@ defineOracle<FileHistory, Plan, unknown[]>({
     limits: [
       "One file with one thread, and one tab: two files that trade places, and two tabs off the network, are not here.",
       "A room that lost its journal starts a new history from its files: tests/unit/document/file-ids.test.ts holds what stays then.",
-      "The folder on a person's disk (the bridge) follows a move by its own laws (bridge.sync-disk).",
+      "The folder on a person's disk (the bridge) follows a move by its own laws (bridge.sync.follows-moves).",
     ],
   },
   arbitrary: Arbitrary.schema(FileHistorySchema),

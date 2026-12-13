@@ -326,7 +326,8 @@ export class History {
       }
       const { opened } = r;
       // A file that was renamed or moved since goes back first: it stays the file it is, so its comments stay on it.
-      if (v.ids) yield* opened.place(v.ids, by);
+      // (A version with no ids is the first one, or from before files had ids: each file's id was its path.)
+      yield* opened.place(v.ids ?? Object.fromEntries([...files.keys()].map((p) => [p, p])), by);
       // Folders it didn't have go (a file at the same path doesn't keep a folder); then colliding files go before new files land; then its folders.
       const keepFolder = (d: string) =>
         [...files.keys()].some((p) => p.startsWith(`${d}/`)) || (v.folders ?? []).some((f) => f == d || f.startsWith(`${d}/`));

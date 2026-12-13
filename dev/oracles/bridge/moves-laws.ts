@@ -24,6 +24,10 @@ const LAW = "bridge.sync.follows-moves";
 const NOTES = "notes.md";
 const PIC = "pic.png";
 const START = "one\ntwo\n";
+/** The file that takes the text file's path (made before it: the folder's record has it first). */
+const DRAFT = "draft.md";
+/** And the one that takes that file's path in turn (made after the text file). */
+const LATER = "later.md";
 
 const MoveSchema = Schema.Struct({
   /** Where the document moves the text file. */
@@ -36,6 +40,10 @@ const MoveSchema = Schema.Struct({
   image: Schema.Boolean,
   /** The bridge is stopped while the document moves the files: the next mount follows. */
   stopped: Schema.Boolean,
+  /** Another file takes the path that the text file left, and a third one that file's, in the same change. */
+  chain: Schema.Boolean,
+  /** The text file is one that the folder got while the bridge was stopped: a mount takes it into the document. */
+  adopted: Schema.Boolean,
 });
 type Move = typeof MoveSchema.Type;
 
@@ -50,9 +58,10 @@ async function drive(h: Move, observe: (checkpoint: string, value: unknown) => v
     const base = join(home, "base");
     const room = new VirtualYjsRoom("doc-1");
     room.setText("index.html", "<p>Home</p>");
-    room.setText(NOTES, START);
+    room.setText(DRAFT, "draft\n");
+    if (!h.adopted) room.setText(NOTES, START);
+    room.setText(LATER, "later\n");
     room.setAsset(PIC, new Uint8Array([137, 80, 78, 71, 1, 2, 3]));
-    const ids = [idAt(room.doc, NOTES), idAt(room.doc, PIC)];
     const picTo = h.image ? "img/pic.png" : PIC;
     const mount = () =>
       new YjsDiskSync({
@@ -67,6 +76,10 @@ async function drive(h: Move, observe: (checkpoint: string, value: unknown) => v
     const change = () => {
       room.doc.transact(() => {
         movePath(room.doc, NOTES, h.to);
+        if (h.chain) {
+          movePath(room.doc, DRAFT, NOTES);
+          movePath(room.doc, LATER, DRAFT);
+        }
         if (h.image) movePath(room.doc, PIC, picTo);
         if (h.remote) applyChanges(textAt(room.doc, h.to)!, ChangeSet.of({ from: 0, insert: "page\n" }, START.length));
       }, "server");
@@ -83,10 +96,24 @@ async function drive(h: Move, observe: (checkpoint: string, value: unknown) => v
           try {
             await settled(sync.start(), "start");
             await settled(sync.flush(), "first flush");
+            if (h.adopted) {
+              // An agent made the file while the bridge was stopped: the next mount takes it into the document.
+              await sync.stop();
+              writeFileSync(join(dir, NOTES), START);
+              sync = mount();
+              await settled(sync.start(), "mount with the new file");
+            }
+            for (let i = 0; i < 3 && idAt(room.doc, NOTES) == null; i++) {
+              await flushTurns(6);
+              await settled(sync.flush(), "sent");
+            }
+            const ids = [NOTES, PIC, DRAFT, LATER].map((p) => idAt(room.doc, p));
             const fetched = room.httpLog.filter((r) => r.method == "GET" && r.path.startsWith("/doc/")).length;
             if (h.stopped) await sync.stop();
             // (Unsent: the watcher is the oracle's own, and says nothing of this write.)
             if (h.local) writeFileSync(join(dir, NOTES), `${START}agent\n`);
+            // (And one to the file that takes its path: it goes with that file, when its turn to move comes.)
+            if (h.local && h.chain) writeFileSync(join(dir, DRAFT), "draft\nagent too\n");
             change();
             if (h.stopped) {
               sync = mount();
@@ -101,7 +128,17 @@ async function drive(h: Move, observe: (checkpoint: string, value: unknown) => v
               folder: (await walk(dir, true)).sort(),
               document: sync.paths(),
               text: [read(h.to), room.snapshotTexts()[h.to] ?? null],
-              sameFiles: [idAt(room.doc, h.to) == ids[0], idAt(room.doc, picTo) == ids[1]],
+              sameFiles: [
+                ids[0] != null && idAt(room.doc, h.to) == ids[0],
+                idAt(room.doc, picTo) == ids[1],
+                idAt(room.doc, h.chain ? NOTES : DRAFT) == ids[2],
+                idAt(room.doc, h.chain ? DRAFT : LATER) == ids[3],
+              ],
+              chained: [
+                read(h.chain ? NOTES : DRAFT),
+                room.snapshotTexts()[h.chain ? NOTES : DRAFT] ?? null,
+                read(h.chain ? DRAFT : LATER),
+              ],
               image: existsSync(join(dir, picTo)) ? [...readFileSync(join(dir, picTo))] : null,
               fetchedAgain: room.httpLog.filter((r) => r.method == "GET" && r.path.startsWith("/doc/")).length - fetched,
               kept: sync.kept,
@@ -123,12 +160,13 @@ defineOracle<Move, Move, unknown>({
       "When the document renames or moves a file, the folder's file goes to the new path as it is: an agent's unsent line goes with it and is merged with the page's edit there, nothing is kept aside, a file that isn't text is not fetched again, and the document holds the same files. A move made while the bridge was stopped is followed at the next mount.",
     authority: "bridge/core/yjs-sync.ts",
     limits: [
-      "One text file and one image, each to a free path: a move onto a path that the folder has a file at, and two files that trade places, are merged by the paths' passes (bridge-sync-crossing.ts).",
+      "A text file and an image, each to a free path, and a file that takes the path the text file left: a move onto a path that the folder has a file at, and two files that trade places, are merged by the paths' passes (bridge-sync-crossing.ts).",
+      "A pass over the folder that was waiting when the document's move came runs before the move is followed: a file that the folder changed in that moment is made again at the path it left, beside the moved one.",
       "A file renamed in the folder is a delete and a new file: the laws of the folder's pass hold it.",
     ],
   },
   arbitrary: Arbitrary.schema(MoveSchema),
-  states: ["live", "stopped", "local", "remote", "image"],
+  states: ["live", "stopped", "local", "remote", "image", "chain", "adopted"],
   histories: {
     fixedSeeds: [3],
     runs: 12,
@@ -136,12 +174,32 @@ defineOracle<Move, Move, unknown>({
       {
         name: "an-agents-line-goes-with-a-rename",
         enters: ["live", "local", "remote"],
-        build: (): Move => ({ to: "renamed.md", local: true, remote: true, image: false, stopped: false }),
+        build: (): Move => ({ to: "renamed.md", local: true, remote: true, image: false, stopped: false, chain: false, adopted: false }),
       },
       {
         name: "moved-into-folders-while-stopped",
         enters: ["stopped", "local", "remote", "image"],
-        build: (): Move => ({ to: "deep/er/notes.md", local: true, remote: true, image: true, stopped: true }),
+        build: (): Move => ({
+          to: "deep/er/notes.md",
+          local: true,
+          remote: true,
+          image: true,
+          stopped: true,
+          chain: false,
+          adopted: false,
+        }),
+      },
+      {
+        // The folder's file at a path must leave before the next one can take it: a pass for each.
+        name: "another-file-takes-the-path-it-left",
+        enters: ["live", "local", "chain"],
+        build: (): Move => ({ to: "docs/notes.md", local: true, remote: false, image: false, stopped: false, chain: true, adopted: false }),
+      },
+      {
+        // The record of where each file is has the files that the mount took from the folder.
+        name: "the-folders-own-file-moves-too",
+        enters: ["live", "local", "remote", "adopted"],
+        build: (): Move => ({ to: "renamed.md", local: true, remote: true, image: false, stopped: false, chain: false, adopted: true }),
       },
     ],
   },
@@ -151,19 +209,21 @@ defineOracle<Move, Move, unknown>({
       kind: "real",
       drive: async (h, observe) => {
         observe("reach", h.stopped ? "stopped" : "live");
-        for (const k of ["local", "remote", "image"] as const) if (h[k]) observe("reach", k);
+        for (const k of ["local", "remote", "image", "chain", "adopted"] as const) if (h[k]) observe("reach", k);
         await drive(h, observe);
       },
     },
   ],
   model: (h) => {
     const text = `${h.remote ? "page\n" : ""}${START}${h.local ? "agent\n" : ""}`;
-    const files = ["index.html", h.to, h.image ? "img/pic.png" : PIC].sort();
+    const draft = h.local && h.chain ? "draft\nagent too\n" : "draft\n";
+    const files = ["index.html", h.to, h.image ? "img/pic.png" : PIC, DRAFT, h.chain ? NOTES : LATER].sort();
     return {
       folder: files,
       document: files,
       text: [text, text],
-      sameFiles: [true, true],
+      sameFiles: [true, true, true, true],
+      chained: [draft, draft, "later\n"],
       image: [137, 80, 78, 71, 1, 2, 3],
       fetchedAgain: 0,
       kept: [],

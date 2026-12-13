@@ -706,8 +706,7 @@ export class Room {
         },
       })!;
       const updates = this.unsaved;
-      if (!updates.length && !c.write.length && !c.remove.length && c.later.length == before.paths.size && !this.idsDirty)
-        return Effect.void;
+      if (!updates.length && !c.write.length && !c.remove.length && c.later.length == before.paths.size) return Effect.void;
       this.unsaved = [];
       const update = updates.length == 0 ? null : updates.length == 1 ? updates[0] : Y.mergeUpdates(updates);
       const write = c.write.map((path) => [path, this.text(path)!] as [string, string]);

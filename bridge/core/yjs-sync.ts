@@ -34,6 +34,7 @@ import {
   assetsById,
   dropFile,
   filePaths,
+  hasFile,
   folders,
   isTextPath,
   pathOf,
@@ -627,6 +628,11 @@ export class YjsDiskSync {
       }
       left = wait;
     }
+    await this.placed();
+  }
+
+  /** Where each file of the document is now, recorded: after a mount too, with the files it took from the folder. */
+  private async placed(): Promise<void> {
     this.record.places.clear();
     for (const [id, path] of pathsById(this.doc)) if (pathOf(this.doc, id) != null) this.record.places.set(id, path);
     await this.record.save();
@@ -1005,15 +1011,14 @@ export class YjsDiskSync {
       const clean = cleanPath(dir);
       if (clean && !localIgnored(clean)) await mkdir(join(this.opts.dir, clean), { recursive: true });
     }
-    const here = new Set(filePaths(this.doc));
-    const held = (rel: string) => here.has(rel) || mine.has(rel);
+    const held = (rel: string) => hasFile(this.doc, rel) || mine.has(rel);
     await this.writeRemoteTexts(new Set(texts(this.doc).flatMap(([rel]) => (mine.has(rel) ? [] : rel))));
     await this.syncRemoteAssets(new Set(this.assetPaths().filter((rel) => !mine.has(rel))));
     for (const rel of await this.walkDisk()) if (!held(rel)) await rm(join(this.opts.dir, rel), { force: true });
     for (const rel of [...this.record.text.keys()]) if (!textAt(this.doc, rel)) await this.record.dropText(rel);
     for (const rel of [...this.record.assets.keys()]) if (!held(rel)) this.record.assets.delete(rel);
     for (const rel of [...this.record.docAssets.keys()]) if (!held(rel)) this.record.docAssets.delete(rel);
-    await this.record.save();
+    await this.placed();
     if (this.merged.length) this.log(`merged what changed while unmounted: ${this.merged.join(", ")}`);
   }
 
@@ -1050,8 +1055,7 @@ export class YjsDiskSync {
 
   /** The name beside `rel` for the folder's file: the first that neither the document nor the folder has. */
   private copyName(rel: string): string {
-    const here = new Set(filePaths(this.doc));
-    return copyName(rel, (p) => here.has(p) || existsSync(join(this.opts.dir, p)));
+    return copyName(rel, (p) => hasFile(this.doc, p) || existsSync(join(this.opts.dir, p)));
   }
 
   private keptBoth(rel: string, copy: string): void {

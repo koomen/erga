@@ -33,6 +33,7 @@ import * as Y from "yjs";
 import { ChangeSet, type ChangeSpec } from "@codemirror/state";
 import { sameAuthor, type Author } from "../../shared/author.ts";
 import { base64, fromBase64, randomToken } from "../../shared/bytes.ts";
+import { extAt } from "./pages.ts";
 
 /** Each text file's text, by the file's id. */
 export const textsById = (doc: Y.Doc) => doc.getMap<Y.Text>("files");
@@ -48,7 +49,7 @@ export const roomInfo = (doc: Y.Doc) => doc.getMap<string>("room");
 // ------------------------------------------------------------ the files, by path
 
 /** A new file's id: nothing of its path is in it. */
-export const newFileId = () => `f_${randomToken(9)}`;
+const newFileId = () => `f_${randomToken(9)}`;
 
 /** Each doc's files by path, worked out when asked and kept until the tree changes. */
 const byPath = new WeakMap<Y.Doc, { ids: Map<string, string> | null }>();
@@ -125,14 +126,9 @@ export function assets(doc: Y.Doc): [path: string, hash: string][] {
   return out;
 }
 /** The id of the file that a text is (the key it is under). */
-export function idOfText(t: Y.AbstractType<any>): string | null {
+function idOfText(t: Y.AbstractType<any>): string | null {
   const item = t._item;
   return item && item.parent instanceof Y.Map && item.parentSub != null ? item.parentSub : null;
-}
-/** Where the file of a text is now. */
-export function pathOfText(doc: Y.Doc, t: Y.AbstractType<any>): string | undefined {
-  const id = t._item?.parent === textsById(doc) ? idOfText(t) : null;
-  return id == null ? undefined : pathOf(doc, id);
 }
 
 /**
@@ -174,9 +170,8 @@ export function movePath(doc: Y.Doc, from: string, to: string): boolean {
 }
 
 /** The first path like `path` that isn't `taken`: "notes (2).md". */
-export function freePath(path: string, taken: (path: string) => boolean): string {
-  const dot = path.lastIndexOf(".");
-  const cut = dot > path.lastIndexOf("/") + 1 ? dot : path.length;
+function freePath(path: string, taken: (path: string) => boolean): string {
+  const cut = extAt(path);
   for (let n = 2; ; n++) {
     const p = `${path.slice(0, cut)} (${n})${path.slice(cut)}`;
     if (!taken(p)) return p;
