@@ -36,31 +36,32 @@ html.erga-full #frame { position: fixed !important; inset: 0 !important; z-index
 /* Into the editor and out (editBoot): the editor's own parts (its cards, its status) fade in and out; the bars stay. */
 #erga-editor { opacity: 0; transition: opacity 200ms ease; }
 body.erga-editing.erga-editor-ready #erga-editor { opacity: 1; transition: none; }
-/* Keep Settings and Share against Connect. Align both the grid track and its contents to the right:
-   a fractional track inside a shrinking grid otherwise drifts left and doubles back. Cancel the extra
-   gap on the pencil's side. Make room before fading in, and reverse both curves on the way out. */
+/* The pencil makes room for Settings and Share. Keep the row at its natural width against
+   Connect and scale it from that edge with the same curve. Cancel the extra gap when closed. */
 .edit-group {
   display: grid; justify-content: end; grid-template-columns: 0fr; margin-left: -2px; opacity: 0;
   --resize: 250ms cubic-bezier(.9, 0, .75, .9);
-  --appear: 100ms ease-in;
-  transition: grid-template-columns var(--resize), margin-left var(--resize), opacity var(--appear);
+  transition: grid-template-columns var(--resize), margin-left var(--resize), opacity var(--resize);
 }
 body.erga-editing.erga-editor-ready:not(.erga-closing) .edit-group {
   grid-template-columns: 1fr; margin-left: 0; opacity: 1;
   --resize: 250ms cubic-bezier(.25, .1, .1, 1);
-  --appear: 100ms ease-out 150ms;
 }
-.edit-group-inner { display: flex; justify-content: flex-end; align-items: center; gap: 2px; min-width: 0; }
+.edit-group-inner {
+  display: flex; justify-content: flex-end; align-items: center; gap: 2px; min-width: 0;
+  transform-origin: right center; scale: 0; transition: scale var(--resize);
+}
 .edit-group-inner > * { flex-shrink: 0; }
-/* A second press where the pencil was must not open Share. Let tooltips extend past the group once settled. */
-.edit-group:not(.settled) .edit-group-inner { pointer-events: none; overflow-x: clip; }
+body.erga-editing.erga-editor-ready:not(.erga-closing) .edit-group-inner { scale: 1; }
+/* A second press where the pencil was must not open Share. */
+.edit-group:not(.settled) .edit-group-inner { pointer-events: none; }
 .erga-view-buttons .people { position: absolute; right: calc(100% + 32px); top: 0; bottom: 0; display: flex; align-items: center; transition: opacity 250ms ease; }
 .people:empty { display: none; }
 /* The save mark (client/inline/bars.css) is the editor's: between the others and the bar, only while someone edits. It
    comes with no fade (the trap at the top of client/inline/bars.css). */
 body:not(.erga-editing.erga-editor-ready) .erga-view-buttons .save-state, body.erga-closing .erga-view-buttons .save-state { display: none; }
 body:not(.erga-editing) .erga-view-buttons .people, body.erga-closing .erga-view-buttons .people, body:not(.erga-editor-ready) .erga-view-buttons .people { opacity: 0; pointer-events: none; }
-@media (prefers-reduced-motion: reduce) { #erga-editor, .edit-group, .erga-view-buttons :is(.people, .icon-btn, .erga-view-button) { transition: none; } }
+@media (prefers-reduced-motion: reduce) { #erga-editor, .edit-group, .edit-group-inner, .erga-view-buttons :is(.people, .icon-btn, .erga-view-button) { transition: none; } }
 body:not(.erga-editing.erga-editor-ready) #me, body.erga-editing.erga-editor-ready .erga-view-buttons .me-slot:not(#me) { display: none; }
 /* The title: the page's own, or (editing) the editor's, which opens the pages and the document's name, in the same place. */
 .erga-crumbs > [hidden], body:not(.erga-editing.erga-editor-ready) :is(#doc-title, .erga-crumbs > .edit-only), body.erga-editing.erga-editor-ready .erga-crumbs > .erga-here { display: none; }

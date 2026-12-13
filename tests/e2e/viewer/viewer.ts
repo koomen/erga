@@ -107,34 +107,51 @@ const PARTS = {
 };
 export const GLASS = { radius: "14px", blur: true, shadow: true };
 
-// The pencil moves to make room. Measure the icons themselves: even when the group's edges
-// moved smoothly, Settings and Share slid past their places and then doubled back.
+// Follow the actual icons as the pencil uncovers them. Neither should wait for the gap to open.
 export async function recordSlide(page: Page, direction: "open" | "close") {
   await page.evaluate((opening) => {
     const group = document.getElementById("edit-group")!;
-    const xs: number[][] = ((window as any).__slide = []);
-    const frame = () => {
-      const x = (id: string) => document.getElementById(id)!.getBoundingClientRect().left;
-      xs.push([x("btn-edit"), x("btn-settings"), x("btn-share"), x("btn-agent-share")]);
-      const done = opening ? group.classList.contains("settled") : !group.offsetWidth;
-      if (!done && xs.length < 2000) requestAnimationFrame(frame);
-    };
-    frame();
+    // The editor can finish closing between animation frames. Include the final paint too.
+    (window as any).__slide = new Promise<number[][]>((done) => {
+      const xs: number[][] = [];
+      const box = (id: string) => document.getElementById(id)!.getBoundingClientRect();
+      const center = (id: string) => {
+        const r = box(id);
+        return r.left + r.width / 2;
+      };
+      const frame = () => {
+        xs.push([
+          box("btn-edit").right,
+          center("btn-settings"),
+          center("btn-share"),
+          box("btn-agent-share").left,
+          +getComputedStyle(group).opacity,
+        ]);
+        const finished = opening ? group.classList.contains("settled") : !group.getBoundingClientRect().width;
+        if (finished || xs.length >= 2000) done(xs);
+        else requestAnimationFrame(frame);
+      };
+      frame();
+    });
   }, direction == "open");
   return async () => {
-    const frames = await page.evaluate(() => (window as any).__slide as number[][]);
-    const [start, ...fixed] = frames[0];
-    const end = frames.at(-1)![0];
-    const sign = direction == "open" ? -1 : 1;
-    expect((end - start) * sign).toBeGreaterThan(0);
-    if (sign < 0) expect(frames.filter(([x]) => x < start && x > end).length, "opening frames").toBeGreaterThan(1);
+    const frames = await page.evaluate(() => (window as any).__slide as Promise<number[][]>);
+    if (direction == "close") frames.reverse();
+    const [start, , , fixed] = frames[0];
+    const [end, gear, person] = frames.at(-1)!;
+    expect(frames.filter(([x]) => x < start && x > end).length, `${direction} frames`).toBeGreaterThan(1);
     expect(
-      frames.filter(([x], i) => i && (x - frames[i - 1][0]) * sign < 0),
-      "pencil reversed"
+      frames.filter(([x, , , agent], i) => Math.abs(agent - fixed) > 0.5 || (i && x > frames[i - 1][0])),
+      "Connect moved or pencil reversed"
     ).toEqual([]);
+    // Both icons leave the pencil's old edge and reach their own positions on the same frame as the pencil.
     expect(
-      frames.filter(([, ...xs]) => xs.some((x, i) => Math.abs(x - fixed[i]) > 0.5)),
-      "Settings, Share or Connect moved"
+      frames.filter(([x, settings, share, , opacity]) => {
+        const progress = (start - x) / (start - end);
+        const at = (target: number) => start + (target - start) * progress;
+        return Math.abs(settings - at(gear)) > 0.5 || Math.abs(share - at(person)) > 0.5 || Math.abs(opacity - progress) > 0.01;
+      }),
+      "Settings and Share slide and appear with the pencil"
     ).toEqual([]);
   };
 }
@@ -386,8 +403,12 @@ export async function headerJourney(page: Page, url: string, server: Server) {
   // A mostly vertical swipe crosses the horizontal threshold without folding.
   await touch(left, [32, 80]);
   expect(await state(), "vertical swipe on the grip").toEqual(open);
-  // At the bottom the browser already shortens the scroll range. Don't move the last line twice.
   await page.emulateMedia({ reducedMotion: "reduce" });
+  // The pencil and both edit actions must switch instantly, even on the first press.
+  expect(
+    await page.locator(".edit-group, .edit-group-inner").evaluateAll((els) => els.map((el) => getComputedStyle(el).transitionDuration))
+  ).toEqual(["0s", "0s"]);
+  // At the bottom the browser already shortens the scroll range. Don't move the last line twice.
   await docFrame(page)!.evaluate("scrollTo(0, document.documentElement.scrollHeight)");
   const last = () =>
     docFrame(page)!
