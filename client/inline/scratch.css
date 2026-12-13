@@ -8,12 +8,11 @@
 .erga-scratch-save:disabled { opacity: 0.7; cursor: default; }
 .erga-scratch-save:focus-visible { outline: 2px solid var(--caret, #3b7cf0); outline-offset: 1px; }
 :is(.erga-scratch-tip, .erga-scratch-save)::after { content: attr(data-tip); position: absolute; z-index: 40; left: 0; top: calc(100% + 8px); width: max-content; max-width: 280px;
-  padding: 7px 10px; border-radius: 9px; font: 400 12.5px/1.4 "Erga Inter", system-ui, sans-serif; text-align: left; white-space: normal; color: #3f3f46;
-  background: rgba(255, 255, 255, 0.94); box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.12), 0 6px 20px rgba(0, 0, 0, 0.12);
+  padding: 7px 10px; border-radius: 9px; font: 400 12.5px/1.4 "Erga Inter", system-ui, sans-serif; text-align: left; white-space: normal; color: var(--tip-fg);
+  background: var(--tip-bg); box-shadow: var(--tip-edge);
   opacity: 0; pointer-events: none; transition: opacity 120ms ease; }
 :is(.erga-scratch-tip, .erga-scratch-save):is(:hover, :focus-visible)::after, .erga-scratch-save.failed::after { opacity: 1; }
 .erga-scratch-save.failed::after { color: #b45309; }
 @media (prefers-color-scheme: dark) {
-  :is(.erga-scratch-tip, .erga-scratch-save)::after { color: #d4d4d8; background: rgba(32, 32, 36, 0.94); box-shadow: 0 0 0 0.5px rgba(255, 255, 255, 0.14), 0 6px 20px rgba(0, 0, 0, 0.4); }
   .erga-scratch-save.failed::after { color: #fbbf24; }
 }

@@ -122,8 +122,8 @@ export async function withAccount(response: Response, account: () => Promise<Acc
   return new Response(body, { status: response.status, statusText: response.statusText, headers });
 }
 
-/** The corner's look (client/inline/account.css): its own colours, since pages differ. */
-export const ACCOUNT_STYLE = `<style>${inlineStyle("account")}</style>`;
+/** The corner's look (client/inline/account.css): its own colours, since pages differ. And every control's label (client/inline/tip.css). */
+export const ACCOUNT_STYLE = `<style>${inlineStyle("account")}${inlineStyle("tip")}</style>`;
 
 /** The menu's open and close (client/inline/account-menu.ts), after the corner and its style. */
 const ACCOUNT_SCRIPT = inlineScript("account-menu");

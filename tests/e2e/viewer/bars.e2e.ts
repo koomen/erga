@@ -1,12 +1,16 @@
 // Erga's bars over a document, beside the reader's journey (reader.e2e.ts, which reached the suite's end alone: the
 // gate's run took as long as it did): the grip folds them; a reader and someone signed out have the buttons that apply
 // to them in the owner's places; the breadcrumbs name a deck and a page that isn't the document's own; every app page
-// has Connect an agent in its bar.
+// has Connect an agent in its bar; a control's label reads over the agent's messages and the document's text.
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { expect, journey, servers, test, until, type Page } from "../helpers/fixtures";
 import { agentPrompt } from "../../../client/common/agent-prompt";
 import { runTool } from "../helpers/tools";
 import { bars, editorUp, follow, GLASS, headerJourney, openViewer, site, styled, way, where, type Box } from "./viewer";
 import { clickOn } from "../helpers/press";
+import { labelOver } from "../helpers/label";
+import { agentOn, answered, paneOpen, say, script } from "../agent/panel";
 
 const s = await servers.main();
 
@@ -212,5 +216,56 @@ journey("Erga's bars over a document, for its owner, a reader and someone signed
     expect(await way(page, "token").locator(".head span span").textContent()).toBe(
       "With this temporary admin token, your agent can change server settings and user access without asking you to approve each change."
     );
+  });
+  test("a control's label is a pill that reads over the agent's messages and the document's text, light and dark, and stays inside the pane", async () => {
+    // A document of text that follows the system's light or dark, and the agent's pane at the window's right, where its
+    // last control's label would cross the edge.
+    const dir = join(s.scratch, "docs", "label-notes");
+    mkdirSync(dir, { recursive: true });
+    // (One paragraph of close lines: text under every place of the bar's labels.)
+    const text = `<p>${"The field team walked the north plots at dawn and wrote down what they saw, plot by plot, before the heat came up. ".repeat(30)}</p>`;
+    writeFileSync(
+      join(dir, "index.html"),
+      `<!doctype html><html><head><title>Notes</title><style>body { font: 18px/1.3 Georgia, serif; margin: 0 auto; max-width: 40rem; color: #1c1c1f; background: #fff; }
+@media (prefers-color-scheme: dark) { body { color: #e4e8ee; background: #12161d; } }</style></head><body>${text}</body></html>`
+    );
+    const address = await s.open(dir);
+    await page.evaluate(() => localStorage.setItem("erga:layout:v1", JSON.stringify({ order: ["doc", "agent"], agentWidth: 440 })));
+    await page.goto(`${address}?edit`);
+    await expect.poll(() => editorUp(page)).toBe(true);
+    if (!(await paneOpen(page))) await clickOn(page, "#agent-fab");
+    await agentOn(page);
+    const reply = [
+      "Every row agrees with the harbour master's book but one.",
+      ...Array(30).fill("The Thursday evening low water is off by ten minutes."),
+    ].join(" ");
+    await say(page, script("Check the tide table against the harbour master's book, please", [{ text: reply }]));
+    await answered(page, reply);
+    // The pane's log and the document scrolled, so their text runs under the controls.
+    for (const at of ["#agent-log", "#frame"]) {
+      const b = (await page.locator(at).boundingBox())!;
+      await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+      await page.mouse.wheel(0, 300);
+    }
+    const still = () =>
+      page.evaluate(() => document.getAnimations().every((a) => a.playState != "running" || a.effect?.getTiming().iterations == Infinity));
+    for (const scheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme: scheme });
+      await until(still, 3_000, "the page still");
+      for (const control of ["#agent-reset", "#btn-export"]) {
+        const label = await labelOver(page, control);
+        const what = `${control}, ${scheme}: ${JSON.stringify(label)}`;
+        expect(label.under, `${what}: text under its place`).toBeGreaterThan(3);
+        expect(label.text, `${what}: its words against its ground`).toBeGreaterThan(4.5);
+        expect(label.through, `${what}: what is under it shows through`).toBeLessThan(0.3);
+        expect(scheme == "dark" ? label.tone < 0.1 : label.tone > 0.8, `${what}: a ground of the page's tone`).toBe(true);
+      }
+    }
+    await page.emulateMedia({ colorScheme: null });
+    // At the right side of the pane, which cuts off what overflows it, the last control's label moves in, to 8px from it.
+    const edge = await labelOver(page, "#agent-close");
+    const pane = (await page.locator(".agent-glass").boundingBox())!;
+    expect(edge.shift < 0 && edge.right <= pane.x + pane.width - 7.5, `${JSON.stringify(edge)} in ${JSON.stringify(pane)}`).toBe(true);
+    await page.evaluate(() => localStorage.removeItem("erga:layout:v1"));
   });
 });

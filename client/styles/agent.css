@@ -94,11 +94,11 @@ body.layout-dragging, body.layout-dragging * { cursor: grabbing !important; user
 .agent-menu .row .dc:hover { color: var(--fg-strong); background: color-mix(in srgb, var(--chrome) 24%, transparent); }
 /* At work: the second press stops its turn too, and the button says so. */
 .agent-menu .row .dc.sure, .agent-menu .row .dc.sure:hover { color: #fff; background: #d0453a; padding: 0 10px 0 7px; }
-/* Its tooltip, as Erga's: plain text. Here it is in the row, at the icon's left, on the menu's own ground. */
+/* Its tooltip, in Erga's label look (client/inline/tip.css), in the row at the icon's left. */
 .agent-menu .dc[data-tip]::after {
   content: attr(data-tip); position: absolute; right: calc(100% + 4px); top: 50%; transform: translateY(-50%); padding: 3px 7px; border-radius: 6px;
-  background: var(--bg); box-shadow: 0 0 0 0.5px color-mix(in srgb, var(--fg) 16%, transparent), 0 2px 8px rgba(0, 0, 0, 0.08);
-  font: 400 12px/1.3 var(--font-text); letter-spacing: 0.01em; color: var(--soft); opacity: 0; pointer-events: none;
+  background: var(--tip-bg); box-shadow: var(--tip-edge);
+  font: 400 12px/1.3 var(--font-text); letter-spacing: 0.01em; color: var(--tip-fg); opacity: 0; pointer-events: none;
 }
 .agent-menu .dc[data-tip]:focus-visible::after { opacity: 1; }
 @media (hover: hover) { .agent-menu .dc[data-tip]:hover::after { opacity: 1; } }
