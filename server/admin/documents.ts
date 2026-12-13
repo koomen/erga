@@ -145,9 +145,9 @@ export const adminDocumentsRows: LiveRows = (platform, session, keys) =>
     ...Object.fromEntries(keys.map((k) => [k, null])),
     ...rows,
   }));
-export const adminSitesRows: LiveRows = Effect.fnUntraced(function* (platform: Platform, session: Session, keys: string[], origin: string) {
-  yield* platform.directory.users.mustAdmin(whoOf(session));
-  const out: Record<string, LiveRow> = Object.fromEntries(keys.map((k) => [k, null]));
-  if (SITES in out) out[SITES] = { html: yield* Effect.promise(() => sitesRow(platform, session, origin)), sort: 0 };
-  return out;
-});
+export const adminSitesRows: LiveRows = (platform, session, keys, origin) =>
+  Effect.promise(async () => {
+    const out: Record<string, LiveRow> = Object.fromEntries(keys.map((k) => [k, null]));
+    if (SITES in out) out[SITES] = { html: await sitesRow(platform, session, origin), sort: 0 };
+    return out;
+  });

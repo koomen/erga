@@ -351,7 +351,6 @@ export async function checkAuthPage(p: AuthPageProbe): Promise<CheckResult> {
     await s.dir.users.signedIn("bob", "Bob", { create: true });
     await Effect.runPromise(s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin"));
     const adminSession: Session = { login: "ada", name: "Ada", admin: true };
-    const nonAdminSession: Session = { login: "bob", name: "Bob" };
 
     // authSettingsRows without setting:usernames
     const noUsernames = await Effect.runPromise(
@@ -362,14 +361,7 @@ export async function checkAuthPage(p: AuthPageProbe): Promise<CheckResult> {
     if (noUsernames["setting:unknown_key"] !== null) return fail("authSettingsRows unknown key should be null");
     if ("setting:usernames" in noUsernames) return fail("authSettingsRows should not include unrequested setting:usernames");
 
-    // authSettingsRows WITH setting:usernames: rejects non-admin, and calls rules.forget() for admin!
-    let denied = false;
-    try {
-      await Effect.runPromise(authSettingsRows(s.platform, nonAdminSession, ["setting:usernames"], ROOT));
-    } catch {
-      denied = true;
-    }
-    if (!denied) return fail("authSettingsRows allowed non-admin for setting:usernames");
+    // authSettingsRows WITH setting:usernames calls rules.forget(). (An admin's only: the route asks, app-boundary-checks.ts.)
 
     // Prime rules cache, enable Google-only via authOps, let only the group sign in, insert the Workspace group in SQL
     // -> rules.forget() makes email selectable

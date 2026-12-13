@@ -9,6 +9,7 @@ import { app, type Outside } from "../../../server/app.ts";
 import { pagesOrigin } from "../../../server/documents/index.ts";
 import { runOn, toWeb } from "../../../server/http.ts";
 import { DOMAIN_SIGN_OUT } from "../../../server/identity/index.ts";
+import { ADMIN_VIEWS, OWN_VIEWS } from "../../../server/news/routes.ts";
 import { assetManifest, CLEAR_PATH, OWN_ACCOUNT, useAssets, WORKER_PATH } from "../../../server/pages/index.ts";
 import type { Platform, Session } from "../../../server/platform.ts";
 import { DOMAIN_LLM_PATH } from "../../../agents/page-llm.ts";
@@ -557,14 +558,18 @@ export async function runAppBoundaryCase(kind: AppBoundaryCase): Promise<boolean
     const rAgentPath = await runApp(new Request(`${ROOT}/api/agent/bridge`), asSession(s.platform, ADA_SESSION));
     const rPageLlm = await s.fetch("/api/llm", { method: "POST", headers: signedOut(), body: "{}" });
     const rNewsExact = await s.fetch("/api/news", { headers: signedOut() });
-    const rows = "/api/news/rows?view=admins&keys=user:ada";
-    const denied = await s.fetch(rows, { headers: { Cookie: bob.cookie } });
-    check(denied.status === 403, "non-admin live admin rows must return 403");
-    check((await s.fetch(rows, { headers: { Cookie: ada.cookie } })).status === 200, "admin can read live admin rows");
-    // The Sites row names each domain's document and who linked it: an admin's only, as its page is.
-    const sites = "/api/news/rows?view=admin-sites&keys=setting:sites";
-    check((await s.fetch(sites, { headers: { Cookie: bob.cookie } })).status === 403, "non-admin live Sites row must return 403");
-    check((await s.fetch(sites, { headers: { Cookie: ada.cookie } })).status === 200, "admin can read the live Sites row");
+    // Every live view of an admin page is an admin's only, whatever row is asked (the Sites row names each domain's
+    // document and who linked it; the Sharing switches say who set them). The route asks, so no view can forget.
+    for (const view of Object.keys(ADMIN_VIEWS)) {
+      const rows = `/api/news/rows?view=${view}&keys=user:ada,setting:sites,setting:public_sharing`;
+      check((await s.fetch(rows, { headers: { Cookie: bob.cookie } })).status === 403, `non-admin live rows of ${view} must return 403`);
+      check((await s.fetch(rows, { headers: { Cookie: ada.cookie } })).status === 200, `admin can read the live rows of ${view}`);
+    }
+    // (A new view is an admin's unless it is one of a person's own lists, named here.)
+    check(
+      Object.keys(OWN_VIEWS).join() === "documents,documents-archived,documents-scratch",
+      "the person's own live views are their document lists"
+    );
     const rNewsSub = await s.fetch("/api/news/rows", { headers: signedOut() });
     const rLlms = await s.fetch("/llms.txt", { headers: signedOut() });
     const rApiBare = await runApp(new Request(`${ROOT}/api`), asSession(s.platform, null));

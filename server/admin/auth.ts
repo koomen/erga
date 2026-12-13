@@ -230,11 +230,9 @@ export const authSettingsRows: LiveRows = Effect.fnUntraced(function* (platform:
     ...(yield* settingLiveRows(platform, session, keys, PAGE_SETTINGS.auth)),
   };
   if (!keys.includes(USERNAMES)) return rows;
-  const { users, rules } = platform.directory;
-  yield* users.mustAdmin(whoOf(session));
   // As the database has them now: the change was likely made in another isolate, whose memory this one doesn't share
   // (the settings: server/news/routes.ts).
-  rules.forget();
+  platform.directory.rules.forget();
   return { ...rows, [USERNAMES]: { html: yield* Effect.promise(() => usernamesNow(platform)), sort: -1 } };
 });
 

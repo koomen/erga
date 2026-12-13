@@ -152,15 +152,20 @@ export async function checkRoutesAndGate(p: RoutesGateProbe): Promise<CheckResul
         ["bob", bobCaller],
         ["admin-token", adaAdminAgent],
       ] as [string, Caller][]) {
-        const rGet = await respond(adminRoutes, calling(`${ROOT}/admin`, caller, { method: "GET" }), s.platform);
-        if (rGet.status != 404) return fail(`adminRoutes ${label} GET expected 404`);
-        const rPost = await respond(
-          adminRoutes,
-          formReq("/admin/credentials", caller, { name: "anthropic", value: "sk-1234" }, { Origin: ROOT }),
-          s.platform
-        );
-        if (rPost.status != 403 || ((await rPost.json()) as { error?: string }).error != "Only an admin can do that.")
-          return fail(`adminRoutes ${label} POST expected 403`);
+        // At every row, and at the Deploy page's live view (no row of ROUTES): no page is found, and no POST runs.
+        for (const path of [...ROUTES.filter((r) => r.method == "GET").map((r) => r.path), "/admin/deploy/view"]) {
+          const rGet = await respond(adminRoutes, calling(`${ROOT}${path}`, caller, { method: "GET" }), s.platform);
+          if (rGet.status != 404) return fail(`adminRoutes ${label} GET ${path} expected 404, got ${rGet.status}`);
+        }
+        for (const { path } of ROUTES.filter((r) => r.method == "POST")) {
+          const rPost = await respond(
+            adminRoutes,
+            formReq(path, caller, { name: "anthropic", value: "sk-1234" }, { Origin: ROOT }),
+            s.platform
+          );
+          if (rPost.status != 403 || ((await rPost.json()) as { error?: string }).error != "Only an admin can do that.")
+            return fail(`adminRoutes ${label} POST ${path} expected 403`);
+        }
       }
 
       // Non-GET/HEAD/POST methods -> 404

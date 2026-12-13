@@ -31,11 +31,18 @@ import { documentsRows } from "../pages/index.ts";
 import { type LiveRows, type Platform, type Session, whoOf } from "../platform.ts";
 import { apiHandler, call, ctx, fromWeb, json, text, type Route } from "../http.ts";
 
-/** Each live list's rows, by its data-live-view: the page's own (each checks who may see them, as its page does). */
-const VIEWS: Record<string, LiveRows> = {
+/** A person's own lists, by their data-live-view: each gives only what is theirs. */
+export const OWN_VIEWS: Record<string, LiveRows> = {
   documents: documentsRows("documents"),
   "documents-archived": documentsRows("archived"),
   "documents-scratch": documentsRows("scratch"),
+};
+
+/**
+ * The admin pages' lists, by their data-live-view. For an admin only: the route asks before any of them runs, as
+ * /admin's gate asks before a page, so a view with no check of its own gives nothing to anyone else.
+ */
+export const ADMIN_VIEWS: Record<string, LiveRows> = {
   people: peopleRows,
   admins: adminsRows,
   access: accessRows,
@@ -71,17 +78,21 @@ const newsGroup = HttpApiBuilder.group(NewsRowsApi, "live", (h) =>
   h.handle("rows", ({ query }) =>
     Effect.gen(function* () {
       const { url, platform, session } = yield* NewsCall;
-      const view = VIEWS[query.view ?? ""];
-      if (!view) return yield* Effect.fail({ status: 400 as const, error: `No such view: ${Object.keys(VIEWS).join(", ")}.` });
+      const name = query.view ?? "";
+      const view = OWN_VIEWS[name] ?? ADMIN_VIEWS[name];
+      if (!view)
+        return yield* Effect.fail({
+          status: 400 as const,
+          error: `No such view: ${[...Object.keys(OWN_VIEWS), ...Object.keys(ADMIN_VIEWS)].join(", ")}.`,
+        });
+      const refused = (e: { message: string }) => ({ status: 403 as const, error: e.message });
+      if (name in ADMIN_VIEWS) yield* platform.directory.users.mustAdmin(whoOf(session)).pipe(Effect.mapError(refused));
       const keys = [...new Set((query.keys ?? "").split(",").filter(Boolean))].slice(0, MAX_KEYS);
       if (!keys.length) return { rows: {} };
       // The settings as the database has them now, for every view: a row is asked for because it just changed, likely
       // in another isolate, and this one's memory of the settings (some seconds old) would draw it as it was before.
       platform.directory.config.forget();
-      const rows = yield* view(platform, session, keys, url.origin).pipe(
-        Effect.mapError((e) => ({ status: 403 as const, error: e.message }))
-      );
-      return { rows };
+      return { rows: yield* view(platform, session, keys, url.origin).pipe(Effect.mapError(refused)) };
     })
   )
 );
