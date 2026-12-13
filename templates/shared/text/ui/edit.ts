@@ -9,6 +9,8 @@ import type { StoredStyles } from "../../../../contracts/page/source";
 import { blockRange, rules, type Intent, type Page, type Step } from "../api/rules";
 import * as F from "../api/format";
 import * as MD from "../api/markdown";
+import { scoped } from "../api/scope";
+import { scopeOf } from "./scope";
 
 /** Text-editor-only mutable state paired with the room-sync host seam (`EditorHost`). */
 export interface TextState {
@@ -37,16 +39,22 @@ export function page(ts: TextState): Page {
   };
 }
 
-/** A key, through the editing rules (rules.ts); false if the editor doesn't take it. */
+/** The step for a key by the editing rules (rules.ts), and on a page with scopes by theirs (scope.ts). */
+function stepFor(ts: TextState, sel: { anchor: number; head: number }, intent: Intent): Step | "stay" | null {
+  const of = scopeOf(ts);
+  return of ? scoped(page(ts), of, sel, intent) : rules(page(ts), sel, intent);
+}
+
+/** A key, through the editing rules; false if the editor doesn't take it. */
 export function apply(ts: TextState, intent: Intent, sel: { anchor: number; head: number } = ts.host.state.selection.main): boolean {
-  const step = rules(page(ts), sel, intent);
+  const step = stepFor(ts, sel, intent);
   if (step && step != "stay") take(ts, step);
   return !!step;
 }
 
 /** Whether Tab (`out`: Shift+Tab) would change the text here: for a button's state. */
 export function canIndent(ts: TextState, out: boolean): boolean {
-  const step = rules(page(ts), ts.host.currentSelection(), { kind: "indent", out });
+  const step = stepFor(ts, ts.host.currentSelection(), { kind: "indent", out });
   return !!step && step != "stay" && step.changes.length > 0;
 }
 
@@ -149,7 +157,10 @@ export function selectAll(ts: TextState): boolean {
   const u = M.unitAt(h.units, sel.from);
   if (!u) return false;
   const whole = M.textStart(u) == sel.from && M.textEnd(u) == sel.to;
-  const editableUnits = h.units.filter((x) => x.runs.some((r) => r.editable && r.text));
+  // (All of the text is all of the caret's scope, on a page with scopes.)
+  const of = scopeOf(ts),
+    home = of?.(u);
+  const editableUnits = h.units.filter((x) => x.runs.some((r) => r.editable && r.text) && (!of || of(x) == home));
   if (!editableUnits.length) return true;
   const range = whole
     ? EditorSelection.single(M.textStart(editableUnits[0]), M.textEnd(editableUnits[editableUnits.length - 1]))

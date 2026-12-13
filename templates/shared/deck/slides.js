@@ -19,8 +19,9 @@ const button = (o) => make(o).html;
 const reader = window.__ergaReader;
 const inErga = !!reader;
 const shell = reader?.config?.shell;
-// The deck has an editor of its own (the boxes, the slides), and Erga's text editor types in the boxes.
-window.ergaEditor?.register({ text: true });
+// The deck has an editor of its own (the boxes, the slides), and Erga's text editor types in the boxes. Each box is a
+// text of its own: no key joins it to another box, and the caret leaves it only by a click.
+window.ergaEditor?.register({ text: true, scope: "body > section > *" });
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const slides = () => [...document.querySelectorAll("body > section")];
