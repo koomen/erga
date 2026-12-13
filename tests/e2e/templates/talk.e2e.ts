@@ -43,6 +43,18 @@ type Talk = {
   caret: string;
 };
 
+/**
+ * A drag from one point of the tab to another: on a chip of the strip, on a stop off its text, on an image. `framed`:
+ * the talk is in Erga's frame, which has the pointer first.
+ */
+async function dragTo(page: Page, from: { x: number; y: number }, to: { x: number; y: number }, framed = true) {
+  if (framed) await pointerOnPage(page, from.x, from.y);
+  else await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(to.x, to.y, { steps: 4 });
+  await page.mouse.up();
+}
+
 journey("the Canvas Slides template: a talk of five stops", () => {
   let page: Page, id: string;
   const TOOLS = `document.querySelector("talk-tools")?.shadowRoot`;
@@ -80,13 +92,6 @@ journey("the Canvas Slides template: a talk of five stops", () => {
     ].map((m) => ({ title: m[2], style: m[1] }));
   const titles = async () => (await stops()).map((x) => x.title);
   const EXAMPLE = ["Where the fare goes", "$3.00", "Three parts of a fare", "Maintenance", "Open a third depot"];
-  /** A drag in the page's frame, from one point of the tab to another: on a chip of the strip, on a stop off its text, on an image. */
-  const dragTo = async (from: { x: number; y: number }, to: { x: number; y: number }) => {
-    await pointerOnPage(page, from.x, from.y);
-    await page.mouse.down();
-    await page.mouse.move(to.x, to.y, { steps: 4 });
-    await page.mouse.up();
-  };
   /** Presses one of the strip's controls with the mouse: the page has the keys after it. */
   const press = async (act: string) => {
     const r = await inPage<{ x: number; y: number }>(
@@ -179,7 +184,7 @@ journey("the Canvas Slides template: a talk of five stops", () => {
     const f = await frameAt(page),
       from = await chip(5),
       to = await chip(4);
-    await dragTo({ x: f.x + from.x, y: f.y + from.y }, { x: f.x + to.x - to.w / 4, y: f.y + to.y });
+    await dragTo(page, { x: f.x + from.x, y: f.y + from.y }, { x: f.x + to.x - to.w / 4, y: f.y + to.y });
     await expect.poll(titles).toEqual([...EXAMPLE.slice(0, 4), "Fresh", EXAMPLE[4]]);
     await atStep(page, 4, 6);
     expect((await talk())!.hash).toBe("#s6");
@@ -274,7 +279,7 @@ journey("the Canvas Slides template: a talk of five stops", () => {
       // (In the stop, off its text and off its corner.)
       from = { x: f.x + x + w - 40, y: f.y + y + 24 },
       at = (style: string) => [/left: (-?\d+)px/, /top: (-?\d+)px/].map((re) => Number(re.exec(style)![1]));
-    await dragTo(from, { x: from.x + 60, y: from.y + 40 });
+    await dragTo(page, from, { x: from.x + 60, y: from.y + 40 });
     const k = 960 / w;
     const moved = async () => {
       const now = at((await stops())[5].style);
@@ -299,7 +304,12 @@ journey("the Canvas Slides template: a talk of five stops", () => {
         .exec(await (await fetch(`${s.root}/d/${id}/doc/index.html`)).text())
         ?.slice(1)
         .map(Number) ?? null;
-    const file = { src: "data:image/gif;base64,R0lGODlhAQABAAAAACw=", name: "Dot", width: 400, height: 300 };
+    const file = {
+      src: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+      name: "Dot",
+      width: 400,
+      height: 300,
+    };
     expect(
       (
         await runTool(s.root, "call_edit", {
@@ -321,7 +331,7 @@ journey("the Canvas Slides template: a talk of five stops", () => {
       controls = () => inPage<string>(page, `[...${TOOLS}.querySelectorAll(".bar [data-act]")].map((b) => b.dataset.act).join()`);
     await clickAway(page, p.x, p.y);
     await expect.poll(controls).toBe("item-delete");
-    await dragTo({ x: f.x + p.x, y: f.y + p.y }, { x: f.x + p.x - size / 10, y: f.y + p.y + (size * 9) / 160 });
+    await dragTo(page, { x: f.x + p.x, y: f.y + p.y }, { x: f.x + p.x - size / 10, y: f.y + p.y + (size * 9) / 160 });
     await expect.poll(async () => near((await image()) ?? [], [50, 20, 20])).toBe(true);
     expect(await moved()).toBe(true);
     await page.keyboard.press("Delete");
@@ -389,12 +399,14 @@ journey("the Canvas Slides template: a talk of five stops", () => {
   });
 });
 
-test("served as it is, with no viewer: the bar shows the stops; → goes to the next one, and the ground's dots keep to the canvas; a path's line with an arrowhead joins each stop to the next; O shows them all, and the bar's overview button leaves that; an address with a stop's id goes to the stop, and the stop that holds a zoom-in clears its words", async ({
+test("served as it is, with no viewer: the bar shows the stops; → goes to the next one, and the ground's dots keep to the canvas; a path's line with an arrowhead joins each stop to the next; O shows them all, and the bar's overview button leaves that; an address with a stop's id goes to the stop, and the stop that holds a zoom-in clears its words; in the page's own editor a drag on an image moves the image", async ({
   tab,
 }) => {
   const page = tab.page,
     SITE = "https://site.example/";
-  await servedAsItIs(page, s, SITE);
+  // (The talk as an agent could write it: with an image in its first stop.)
+  const image = `<img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==" width="40" height="30" alt="" style="position: absolute; left: 2%; top: 4%; width: 10%; height: auto">`;
+  await servedAsItIs(page, s, SITE, (html) => html.replace(/(<section class="stop title" id="s1"[^>]*>)/, `$1${image}`));
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto(`${SITE}canvas-slides/index.html`);
   const talk = () =>
@@ -439,4 +451,26 @@ test("served as it is, with no viewer: the bar shows the stops; → goes to the 
       [...document.querySelectorAll(".stop.host")].map((e) => `${e.id} ${getComputedStyle(e.querySelector("h2")!).opacity}`)
     )
   ).toEqual(["s3 0"]);
+  // The page's own editor (?edit), with no Erga: a drag on the image moves it a tenth of its stop to the right, by the
+  // talk's own edit made on the page.
+  await page.goto(`${SITE}canvas-slides/index.html?edit#s1`);
+  const pic = () =>
+    page.evaluate(() => {
+      const img = document.querySelector<HTMLElement>("#s1 > img")!,
+        r = img.getBoundingClientRect(),
+        on = !!document.querySelector("talk-tools")?.shadowRoot?.querySelector(".strip:not([hidden])");
+      return {
+        x: r.left + r.width / 2,
+        y: r.top + r.height / 2,
+        left: Number.parseFloat(img.style.left),
+        on,
+        w: img.parentElement!.offsetWidth,
+      };
+    });
+  await expect.poll(async () => (await pic()).on).toBe(true);
+  await expect.poll(() => page.evaluate(() => document.querySelector("#s1")!.getBoundingClientRect().width > innerWidth / 2)).toBe(true);
+  const from = await pic(),
+    wide = await page.evaluate(() => document.querySelector("#s1")!.getBoundingClientRect().width);
+  await dragTo(page, from, { x: from.x + wide / 10, y: from.y }, false);
+  await expect.poll(async () => Math.abs((await pic()).left - 12) < 0.3).toBe(true);
 });

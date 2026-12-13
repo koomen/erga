@@ -291,7 +291,7 @@ export async function exportPdfCheck(s: Server, id: string, page?: string) {
  * is, and Erga's shared parts at their paths there (/erga/<path>, and the builds they send on to). The page's text
  * names no server. Nothing comes from Google's fonts.
  */
-export async function servedAsItIs(page: Page, s: Server, site: string) {
+export async function servedAsItIs(page: Page, s: Server, site: string, written = (html: string) => html) {
   await page.route(/^https:\/\/fonts\.(googleapis|gstatic)\.com\//, (r) => r.abort());
   await page.route(`${site}**`, async (r) => {
     const path = new URL(r.request().url()).pathname;
@@ -305,9 +305,10 @@ export async function servedAsItIs(page: Page, s: Server, site: string) {
     }
     const [template, file = "index.html"] = new URL(r.request().url()).pathname.slice(1).split("/");
     try {
+      const body = readFileSync(join(ROOT, "templates", template, file || "index.html"));
       return r.fulfill({
         contentType: file.endsWith(".js") ? "text/javascript" : "text/html",
-        body: readFileSync(join(ROOT, "templates", template, file || "index.html")),
+        body: file.endsWith(".html") ? written(String(body)) : body,
       });
     } catch {
       return r.fulfill({ status: 404, body: "" });
