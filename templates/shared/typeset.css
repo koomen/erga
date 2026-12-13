@@ -55,7 +55,7 @@
    the editor it shows block by block (each block a part of the same picture), so that a block's source can open
    under it. Before the engine has come, and when it cannot come, the page shows its source's text plainly. */
 .master svg { display: block; width: 100%; height: auto; fill: none; overflow: visible; }
-.editing .master, .paper.plain .master { position: absolute; width: 0; height: 0; overflow: hidden; }
+.editing .master, .paper.plain .master { position: absolute; width: 0; height: 0; overflow: hidden; visibility: hidden; }
 .ts:not(.editing) .paper:not(.plain) .blocks { display: none; }
 .master .typst-text { pointer-events: bounding-box; }
 /* The picture's text, to select, to copy and to find: it lies over the letters, and only its selection shows. (The
@@ -64,6 +64,9 @@
 .tsel { display: block; width: 100%; height: 100%; margin: 0; overflow: hidden; line-height: 1; text-align: justify; text-align-last: justify; white-space: pre; color: transparent; }
 .tsel span { color: transparent; }
 .tsel::selection, .tsel span::selection { color: transparent; background: var(--erga-selection); }
+/* (A match of Erga's Find: its mark alone, never the text's own letters over the picture's. The colour is Find's
+   own, page-runtime/reader/page-find.ts.) */
+.tsel::highlight(erga-find-current) { color: transparent; background-color: rgba(255, 150, 50, 0.6); }
 .pseudo-link { fill: transparent; cursor: pointer; pointer-events: all; }
 .measure { position: absolute; left: 0; top: 0; width: 0; height: 0; overflow: hidden; visibility: hidden; }
 .blk { position: relative; border-radius: 8px; outline: 0; }
@@ -72,6 +75,9 @@
 .piece { overflow: hidden; pointer-events: none; }
 .piece svg { display: block; width: 100%; height: auto; fill: none; overflow: hidden; }
 .piece foreignObject { display: none; }
+/* A piece's words (typeset/layout.js): the page's text over the piece's copies, for Find while someone edits. */
+.piece .words { position: absolute; inset: 0; }
+.piece .words foreignObject { display: block; }
 .paper.plain .piece { display: none; }
 .plainb { display: none; padding: 5px 0; font: 400 16.5px/1.6 "Libertinus Serif", "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, "Times New Roman", serif; white-space: pre-wrap; overflow-wrap: anywhere; }
 .paper.plain .plainb { display: block; }
@@ -143,7 +149,7 @@
   .panes { position: static !important; display: block !important; height: auto !important; }
   .pagep { display: block !important; opacity: 1 !important; overflow: visible !important; }
   .scroll { position: static !important; width: auto !important; padding: 0 !important; overflow: visible !important; }
-  .paper:not(.plain) .master { position: static !important; width: auto !important; height: auto !important; overflow: visible !important; }
+  .paper:not(.plain) .master { position: static !important; width: auto !important; height: auto !important; overflow: visible !important; visibility: visible !important; }
   .paper.plain .blocks { display: block !important; }
   .ts.dark .master [fill="#dcdce2"] { fill: #1c1c1f; }
   .ts.dark .master [stroke="#dcdce2"] { stroke: #1c1c1f; }

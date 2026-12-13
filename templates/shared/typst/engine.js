@@ -194,6 +194,13 @@ function next(text) {
   return { insert: `\n${/\d/.test(item[0]) ? "+ " : item[0]}` };
 }
 
+/**
+ * Whether Backspace at the start of the block `text` joins it to the block `up` before it, when one of them has
+ * several lines: two paragraphs do. A call, an equation or raw text of several lines stays whole.
+ */
+const WHOLE = /^(?:#|\$|```)/;
+const joins = (up, text) => !WHOLE.test(up) && !WHOLE.test(text);
+
 /** Whether the place `at` of `text` is in raw text (between backticks), where a dollar sign is only itself. */
 function literal(text, at) {
   let open = 0;
@@ -235,6 +242,8 @@ export const engine = {
   split,
   /** next(text): what Enter does at the end of a block of one line. */
   next,
+  /** joins(up, text): whether Backspace joins two blocks when one has several lines. */
+  joins,
   /** typeset(src, blocks, { w, ink }): the page for a screen, { svg, map, marked } or { error: { message, hint, line } }. */
   typeset: (...args) => ask("typeset", ...args).catch((error) => ({ error })),
   /** pdf(src): the paper as a PDF's bytes; it throws an error with `message` and `line`. */

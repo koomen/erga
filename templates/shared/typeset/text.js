@@ -148,12 +148,13 @@ export function versions() {
     last = 0,
     lastSel = -1,
     typing = false;
-  const opOf = (a, b) => {
-    const d = diff(a, b);
+  // (A step is the same replacement that the file got, which ends at the caret: text typed beside text like it, as a
+  // space before another person's space, is a step of its own characters, and their change beside it ends nothing.)
+  const opOf = (a, b, sel) => {
+    const d = diff(a, b, sel);
     return { from: d.from, del: a.slice(d.from, d.to), ins: d.insert };
   };
   const back = (text, op) => text.slice(0, op.from) + op.del + text.slice(op.from + op.ins.length);
-  const forth = (text, op) => text.slice(0, op.from) + op.ins + text.slice(op.from + op.del.length);
   /**
    * Someone else's change goes through a list of steps, from the newest: `here` is the side of a step that is in the
    * text now, `there` its other side. A step after the change moves; a step that the change touches ends, with the
@@ -178,7 +179,7 @@ export function versions() {
       if (was != now) {
         // (Typing goes on from where the caret was: a key in another place is a step of its own.)
         const join = typed && typing && at - last < JOIN_MS && !undone.length && done.length && Math.abs(sel - lastSel) <= 2;
-        done.push(opOf(join ? back(was, done.pop()) : was, now));
+        done.push(opOf(join ? back(was, done.pop()) : was, now, sel));
         undone = [];
         if (done.length > MAX) done.shift();
         typing = !!typed;
@@ -192,21 +193,21 @@ export function versions() {
       through(done, change, "ins", "del");
       through(undone, change, "del", "ins");
     },
-    /** The text `now` without the person's last step, or null with none. */
-    undo(now) {
+    /** The person's last step, taken back: one replacement in the text as it is now ({ from, to, insert }), or null with none. */
+    undo() {
       typing = false;
       const op = done.pop();
       if (!op) return null;
       undone.push(op);
-      return back(now, op);
+      return { from: op.from, to: op.from + op.ins.length, insert: op.del };
     },
-    /** The text `now` with the step that undo took last, or null with none. */
-    redo(now) {
+    /** The step that undo took last, done again: one replacement in the text as it is now, or null with none. */
+    redo() {
       typing = false;
       const op = undone.pop();
       if (!op) return null;
       done.push(op);
-      return forth(now, op);
+      return { from: op.from, to: op.from + op.del.length, insert: op.ins };
     },
   };
 }

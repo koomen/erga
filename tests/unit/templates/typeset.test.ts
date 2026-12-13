@@ -12,11 +12,17 @@ const g = globalThis as unknown as { window?: unknown; localStorage?: unknown; f
 g.window ??= { dispatchEvent: () => true };
 const win = g.window as { ergaEditor?: { file(path: string): Promise<Handle | null> }; ergaEngines?: unknown[] };
 const { engine } = await import("../../../templates/shared/typst/engine.js" as string);
+// (The worker's own script takes `window` for the bundled typst.js: the test keeps its own.)
+const own = g.window;
+const worker = await import("../../../templates/shared/typst/worker.js" as string);
+g.window = own;
 const text = await import("../../../templates/shared/typeset/text.js" as string);
 const { partsOf } = await import("../../../templates/shared/typeset/layout.js" as string);
 const { openFile } = await import("../../../templates/shared/typeset/store.js" as string);
 
 const blocksOf = (src: string) => (engine.split(src) as Block[]).map((b) => src.slice(b.from, b.to));
+/** A text after one replacement (a step of undo or redo): null with none. */
+const put = (t: string, d: { from: number; to: number; insert: string } | null) => d && t.slice(0, d.from) + d.insert + t.slice(d.to);
 
 test("the engine is a plug: it is in the window's list, with each part that the editor calls", () => {
   expect(win.ergaEngines).toContain(engine);
@@ -39,6 +45,46 @@ test("a Typst file's blocks: a heading, a paragraph, an equation, each item of a
   expect(blocksOf("```py\na\n\nb\n```\n\n$ x\n\n+ y $\n")).toEqual(["```py\na\n\nb\n```", "$ x\n\n+ y $"]);
   const rules = engine.split("#set text(size: 12pt)\n#let a = 1\nText.\n") as Block[];
   expect(rules.map((b) => b.rule)).toEqual([true, false]);
+});
+
+test("Backspace joins two paragraphs of several lines, and leaves a call, an equation or raw text whole", () => {
+  expect(engine.joins("A paragraph\nof two lines.", "The next one.")).toBe(true);
+  expect(engine.joins("#table(\n  [a],\n)", "Text.")).toBe(false);
+  expect(engine.joins("Text.", "$ a\n+ b $")).toBe(false);
+  expect(engine.joins("```py\nx\n```", "Text.")).toBe(false);
+});
+
+test("the screen takes off a paper's page rules as Typst reads them: prose, a string and a comment that only look like one stay", () => {
+  // Typst's own reading of a source, as the engine says it (the journey has the engine itself): each part of the
+  // text with its kind, by the kind's first letter (D: a number, N: a name).
+  const KINDS: Record<string, string> = {
+    K: "keyword",
+    F: "function",
+    P: "punctuation",
+    T: "text",
+    N: "pol",
+    S: "string",
+    C: "comment",
+    O: "operator",
+    D: "number",
+  };
+  const read = (...parts: string[]) => {
+    let at = 0;
+    return { src: parts.map((p) => p.slice(1)).join(""), tokens: parts.map((p) => [at, (at += p.length - 1), KINDS[p[0]], 0]) };
+  };
+  const args = `paper: "a4", // margin: 1in )\n  margin: (x: 1in), header: [Hi (x)]`;
+  const rule = ["K#", "Kset", "T ", "Fpage", "P(", "Npaper", "P:", "T ", 'S"a4"', "P,", "T ", "C// margin: 1in )", "T\n  "];
+  const margin = ["Nmargin", "P:", "T ", "P(", "Nx", "P:", "T ", "D1in", "P)", "P,", "T "];
+  const header = ["Nheader", "P:", "T ", "P[", "THi", "T ", "T(x)", "P]", "P)", "T\n"];
+  const string = ["K#", "Klet", "T ", "Ntip", "T ", "O=", "T ", 'S"Use #set page(paper: 1)."', "T\n"];
+  const other = ["K#", "Kset", "T ", "Ftext", "P(", "Nsize", "P:", "T ", "D9pt", "P)", "T\n"];
+  const { src, tokens } = read(...rule, ...margin, ...header, ...string, ...other);
+  expect(src.startsWith(`#set page(${args})\n#let tip`)).toBe(true);
+  // The rule is empty, with each line where it was; nothing else changed.
+  expect(worker.withoutPageRules(src, tokens)).toBe(src.replace(args, args.replace(/[^\n]/g, " ")));
+  // A rule that the file has not closed yet stays as it is: Typst says what is wrong with it.
+  const open = read(...rule);
+  expect(worker.withoutPageRules(open.src, open.tokens)).toBe(open.src);
 });
 
 test("Enter at the end of a list's item starts the next one, and ends the list at an item with no text", () => {
@@ -79,11 +125,25 @@ test("undo: keys that follow each other are one step; a pause, another place or 
   h.push("ab", "abc", 3, true, 1300);
   h.push("abc", "abc\n\n", 5, false, 1400);
   h.push("abc\n\n", "abc\n\nd", 6, true, 3000);
-  expect(h.undo("abc\n\nd")).toBe("abc\n\n");
-  expect(h.undo("abc\n\n")).toBe("abc");
-  expect(h.undo("abc")).toBe("");
-  expect(h.undo("")).toBeNull();
-  expect(h.redo("")).toBe("abc");
+  expect(put("abc\n\nd", h.undo())).toBe("abc\n\n");
+  expect(put("abc\n\n", h.undo())).toBe("abc");
+  expect(put("abc", h.undo())).toBe("");
+  expect(h.undo()).toBeNull();
+  expect(put("", h.redo())).toBe("abc");
+});
+
+test("a step is the person's own characters: a word typed before another person's like word is undone after theirs is gone", () => {
+  // B has "X AAA" with the caret before A's word, and types " BBB" there: the step is " BBB" at 1, not "BBB " at 2.
+  const h = text.versions();
+  let t = "X AAA";
+  [..." BBB"].forEach((ch, i) => {
+    const now = t.slice(0, 1 + i) + ch + t.slice(1 + i);
+    h.push(t, now, 2 + i, true, 1000 + i * 40);
+    t = now;
+  });
+  // A takes its own word back, right after B's: B's step is still B's.
+  h.remote({ from: 5, to: 9, insert: "" });
+  expect(put("X BBB", h.undo())).toBe("X");
 });
 
 test("undo takes only the person's own text: another person's change moves the steps after it, and ends the steps that it touches", () => {
@@ -92,17 +152,17 @@ test("undo takes only the person's own text: another person's change moves the s
   h.push("one two three", "one two three four", 18, false, 3000);
   // An agent writes at the start: the person's two steps are after it, and still theirs.
   h.remote({ from: 0, to: 0, insert: "zero " });
-  expect(h.undo("zero one two three four")).toBe("zero one two three");
-  expect(h.redo("zero one two three")).toBe("zero one two three four");
+  expect(put("zero one two three four", h.undo())).toBe("zero one two three");
+  expect(put("zero one two three", h.redo())).toBe("zero one two three four");
   // It changes the text of the older step: that step ends, and the newer one stays.
   h.remote({ from: 13, to: 18, insert: "3" });
-  expect(h.undo("zero one two 3 four")).toBe("zero one two 3");
-  expect(h.undo("zero one two 3")).toBeNull();
+  expect(put("zero one two 3 four", h.undo())).toBe("zero one two 3");
+  expect(h.undo()).toBeNull();
   // A step that undo took, and a change before it by someone else: redo puts the text at its new place.
-  expect(h.redo("zero one two 3")).toBe("zero one two 3 four");
-  h.undo("zero one two 3 four");
+  expect(put("zero one two 3", h.redo())).toBe("zero one two 3 four");
+  h.undo();
   h.remote({ from: 0, to: 5, insert: "" });
-  expect(h.redo("one two 3")).toBe("one two 3 four");
+  expect(put("one two 3", h.redo())).toBe("one two 3 four");
 });
 
 test("the one replacement between two texts", () => {

@@ -27,8 +27,9 @@
 //   load(root, progress)                loads it one time
 //   split(src), next(text)              the source's blocks, and what Enter does at a block's end
 //   typeset(src, blocks, { w, ink })    the page for a screen: { svg, map, marked }, or { error: { message, line } }
-//   place(…), end(src), leave(…)        only if it needs them: its own kind of picture (typeset/layout.js), where
-//                                       the text ends (before the file's end), and how Enter ends a list
+//   place(…), end(src), leave(…),       only if it needs them: its own kind of picture (typeset/layout.js), where
+//   joins(up, text)                     the text ends (before the file's end), how Enter ends a list, and whether
+//                                       Backspace joins two blocks when one has several lines
 //   colours(src), title(src)            the source's colours, and the paper's title
 //   pdf(src)                            the paper as a PDF's bytes
 //   changed(paths)                      files of the folder changed
@@ -612,19 +613,18 @@ async function mount(host) {
     if (back === true && i >= 0)
       (blocksEl.querySelector(`.blk[data-i="${i}"]`) || blocksEl.querySelector(`.blk[data-i="${i - 1}"]`))?.focus({ preventScroll: true });
   }
-  function stepBack(text) {
-    if (text == null) return;
-    const d = diff(st.src, text);
-    st.src = text;
-    store.write(text, d);
-    // (The caret goes to the place of the change.)
-    st.sel = Math.min(text.length, d.from + d.insert.length);
+  /** A step of undo or redo: the replacement `d` of the person's own characters. The caret goes to its place. */
+  function stepBack(d) {
+    if (!d) return;
+    st.src = st.src.slice(0, d.from) + d.insert + st.src.slice(d.to);
+    store.write(st.src, d);
+    st.sel = d.from + d.insert.length;
     grab = true;
     draw();
     keepInView();
   }
-  const undo = () => stepBack(hist.undo(st.src));
-  const redo = () => stepBack(hist.redo(st.src));
+  const undo = () => stepBack(hist.undo());
+  const redo = () => stepBack(hist.redo());
   /**
    * Someone else changed the file (Erga): the page follows. The caret and the selection stay with their text, and
    * the person's own steps for undo stay theirs.
@@ -951,7 +951,7 @@ async function mount(host) {
     if (e.key == "Backspace" && a == 0 && z == 0 && i > 0) {
       const up = list[i - 1],
         upText = src.slice(up.from, up.to);
-      if (v != "" && (v.includes("\n") || upText.includes("\n"))) return;
+      if (v != "" && (v.includes("\n") || upText.includes("\n")) && !engine?.joins?.(upText, v)) return;
       e.preventDefault();
       // An empty block goes, with one of the two blank lines around it.
       if (b.empty) {

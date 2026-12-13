@@ -121,15 +121,41 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     const titleText = await pageFrame(page)!.locator(".master .typst-text").first().elementHandle();
     await page.keyboard.type(" Now $x^2");
     await expect.poll(file).toContain("a new section. Now $x^2$\n");
+    // Undo takes the person's own characters out of the file again, and redo puts them back.
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect.poll(file).toContain("a new section.\n");
+    await page.keyboard.press("ControlOrMeta+Shift+z");
+    await expect.poll(file).toContain("a new section. Now $x^2$\n");
     // The page is typeset again from the new text: the block's part of the picture is the page's newest.
     await expect.poll(() => paper<boolean>(`r.querySelector(".master svg").textContent.includes("Now")`)).toBe(true);
     expect(await titlePiece.evaluate((el) => el.isConnected), "typing in the paragraph kept the title’s picture").toBe(true);
     expect(await titleText.evaluate((el) => el.isConnected), "the original title text is still in the SVG").toBe(true);
-    // An agent's edit of the file shows in the open paper, with no reload.
-    expect((await runTool(s.root, "edit", { document: id, path: "main.typ", edits: [{ oldText: "Draft", newText: "Thesis" }] })).ok).toBe(
-      true
-    );
+    // Backspace at the start of a paragraph of two lines joins it to the one before.
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("Two");
+    await page.keyboard.press("Shift+Enter");
+    await page.keyboard.type("b");
+    for (let i = 0; i < 5; i++) await page.keyboard.press("ArrowLeft");
+    await page.keyboard.press("Backspace");
+    await expect.poll(file).toContain("$x^2$Two\nb\n");
+    // An agent's edit of the file shows in the open paper, with no reload. (It also takes the joined lines out again.)
+    const edits = [
+      { oldText: "Draft", newText: "Thesis" },
+      { oldText: "$Two\nb", newText: "$" },
+    ];
+    expect((await runTool(s.root, "edit", { document: id, path: "main.typ", edits })).ok).toBe(true);
     await expect.poll(() => paper<string>(`r.querySelector(".blk .plainb").textContent`)).toBe("= Thesis");
+    // While someone edits, a block's part of the picture has its words as text of the page, so Find shows a match
+    // where it is: in the block, never in the whole picture, which is out of sight. Print still has the whole picture.
+    await expect.poll(() => paper<string>(`r.querySelector(".blk .piece .words")?.textContent ?? ""`)).toBe("Thesis");
+    await page.keyboard.press("ControlOrMeta+f");
+    await page.keyboard.type("Thesis");
+    const found = `[...(CSS.highlights.get("erga-find-current") || [])].map((m) => !!m.startContainer.parentElement.closest(".piece"))[0] ?? null`;
+    await expect.poll(() => paper<boolean>(found)).toBe(true);
+    await page.keyboard.press("Escape");
+    await page.emulateMedia({ media: "print" });
+    expect(await paper<string>(`getComputedStyle(r.querySelector(".master")).visibility`)).toBe("visible");
+    await page.emulateMedia({ media: null });
     // Source: the whole file as text, at once where it stays: at each frame from the click on, the panes are never side
     // by side on their way, and the file's first line is where it ends. (The source came in from the side, then moved
     // to the middle: Pete, 2026-12-12.)
@@ -166,9 +192,20 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     const short = await file();
     // A name computed by Typst also goes through the frame for the file, even though prefetch cannot see it.
     expect((await runTool(s.root, "write", { document: id, path: "part.typ", content: "Included section" })).ok).toBe(true);
-    const long = `${short}\n#include ("part" + ".typ")\n\n${Array.from({ length: 60 }, (_, i) => `== Part ${i}\n\n${"A line of words that the engine sets. ".repeat(5)}\n`).join("\n")}`;
+    // The paper also has rules for its pages, a page of its own, a body in two columns and a figure that floats.
+    const long = `#set page(margin: 2cm, // one )\n  header: [Top words], numbering: "1")\n${short}\nWe set page(width: 10pt) here, see #link(<notes>)[the notes].\n\n#page[= Notes <notes>]\n\n#show: rest => columns(2, rest)\n\n#include ("part" + ".typ")\n\n#figure([A chart], caption: [It floats], placement: top)\n\n${Array.from({ length: 60 }, (_, i) => `== Part ${i}\n\n${"A line of words that the engine sets. ".repeat(5)}\n`).join("\n")}`;
     expect((await runTool(s.root, "write", { document: id, path: "main.typ", content: long })).ok).toBe(true);
     await expect.poll(() => paper<boolean>(`r.querySelector(".master svg").textContent.includes("Included section")`)).toBe(true);
+    // The screen takes the page rules off as Typst reads them: prose that only looks like a rule stays, and a bracket
+    // in a comment closes nothing. Its one column gives every block its own part of the picture, the floating figure
+    // too, and a link to a later page goes to that page's place in the picture.
+    const shown = await paper<{ text: string; bare: number; link: number; second: number }>(
+      `(() => { const m = r.querySelector(".master svg"); return { text: m.textContent, bare: r.querySelectorAll(".blk:not(.rule) > .piece[hidden]").length, link: Number(m.querySelector("[data-go-y]").dataset.goY), second: Number(/translate\\(\\s*[-\\d.]+[ ,]+([-\\d.]+)/.exec(m.querySelectorAll("g.typst-page")[1].getAttribute("transform"))[1]) }; })()`
+    );
+    expect(shown.text).toContain("We set page(width: 10pt) here");
+    expect(shown.text).not.toMatch(/Top words|numbering/);
+    expect(shown.bare, "blocks with no part of the picture").toBe(0);
+    expect(shown.link, "the link's place is on the second page").toBeGreaterThan(shown.second);
     expect((await runTool(s.root, "write", { document: id, path: "part.typ", content: "Revised section" })).ok).toBe(true);
     await expect.poll(() => paper<boolean>(`r.querySelector(".master svg").textContent.includes("Revised section")`)).toBe(true);
     expect(

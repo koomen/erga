@@ -6,7 +6,8 @@
 //   n           its number: one more for each new picture
 //   w, ink      the width and ink that it was typeset for
 //   src, texts  the source that it is a layout of, and each block's text
-//   draw(el, y0, y1)   fills the element `el` with the part of the picture from y0 to y1
+//   draw(el, y0, y1)   fills the element `el` with the part of the picture from y0 to y1: copies of the picture's
+//                      parts, and a moment later their words as text of the page (what Find sees)
 // An engine with another kind of picture gives a `place` of its own, with the same arguments and the same answer.
 
 /** Links in a picture from an engine go only to the web, to mail, or to a place in the page. */
@@ -20,10 +21,58 @@ function safeLinks(root) {
   }
 }
 
+// A piece shows copies of the picture's parts (<use>), and a copy has no text that the browser can find. So a piece
+// also gets its parts' words: the engine's text over the letters (foreignObject), each in the place that its part
+// gives it. They are read from a part one time (until the part changes), and come when the browser has a moment.
+const words = new WeakMap();
+function wordsOf(part) {
+  if (words.has(part)) return words.get(part);
+  let out = "";
+  for (const text of part.querySelectorAll("foreignObject")) {
+    let html = text.outerHTML;
+    for (let el = text.parentNode; ; el = el.parentNode) {
+      const t = el.getAttribute("transform");
+      if (t) html = `<g transform="${t}">${html}</g>`;
+      if (el == part) break;
+    }
+    out += html;
+  }
+  words.set(part, out);
+  return out;
+}
+const waiting = new Map();
+let asked = false;
+const soon = () => {
+  if (asked) return;
+  asked = true;
+  if (window.requestIdleCallback) requestIdleCallback(write, { timeout: 600 });
+  else setTimeout(write, 120);
+};
+function write() {
+  asked = false;
+  const stop = performance.now() + 8;
+  // (Which pieces are in sight is read before any is written. One that is not, a reader's, waits for its next draw.)
+  const todo = [...waiting].map(([el, make]) => [el, make, el.getClientRects().length > 0]);
+  for (const [el, make, shown] of todo) {
+    if (performance.now() > stop) return soon();
+    waiting.delete(el);
+    if (!shown) {
+      delete el.dataset.range;
+      continue;
+    }
+    const html = make();
+    if (el.worded == html) continue;
+    el.worded = html;
+    el.querySelector(".words")?.remove();
+    el.insertAdjacentHTML("beforeend", html);
+  }
+}
+
 // A long paper can have tens of thousands of SVG glyph references. Keep the unchanged lines and
 // definitions in place: replacing the whole SVG makes the browser lay out every glyph twice.
 function update(old, next) {
   if (old.isEqualNode(next)) return;
+  words.delete(old);
   if (!next.matches?.("svg, defs, .typst-page, .typst-group") || old.nodeName != next.nodeName) return old.replaceWith(next);
   for (const a of [...old.attributes]) if (!next.hasAttribute(a.name)) old.removeAttribute(a.name);
   for (const a of next.attributes) if (old.getAttribute(a.name) != a.value) old.setAttributeNS(a.namespaceURI, a.name, a.value);
@@ -68,6 +117,14 @@ export function place(measure, master, res, j, name, before) {
   doc.setAttribute("aria-label", name);
   const parts = (sheet) => [...(sheet.querySelector(":scope > g.typst-group") || sheet).children];
   doc.querySelectorAll("g.typst-page").forEach((sheet, s) => parts(sheet).forEach((el, k) => (el.id = `ts-k${s}-${k}`)));
+  const moved = (el) => /translate\(\s*[-\d.]+[ ,]+([-\d.]+)/.exec(el.getAttribute("transform") || "");
+  // (A screen has one page. A source that still makes more has them one under the other: each one's place.)
+  const offsets = [...doc.querySelectorAll("g.typst-page")].map((g) => Number(moved(g)?.[1]) || 0);
+  // A link to a place in the paper names its page and its height there: its height in the whole picture.
+  for (const a of doc.querySelectorAll("[data-go-page]")) {
+    a.dataset.goY = (offsets[Number(a.dataset.goPage) - 1] || 0) + Number(a.dataset.goY);
+    a.removeAttribute("data-go-page");
+  }
   if (box.firstElementChild) update(box.firstElementChild, doc);
   else box.append(doc);
   doc = box.firstElementChild;
@@ -75,9 +132,6 @@ export function place(measure, master, res, j, name, before) {
   const W = Number(doc.getAttribute("data-width")) || doc.viewBox.baseVal.width || j.o.w,
     H = Number(doc.getAttribute("data-height")) || doc.viewBox.baseVal.height || 0,
     n = j.blocks.length;
-  const moved = (el) => /translate\(\s*[-\d.]+[ ,]+([-\d.]+)/.exec(el.getAttribute("transform") || "");
-  // (A screen has one page. A source that still makes more has them one under the other: each one's place.)
-  const offsets = sheets.map((g) => Number(moved(g)?.[1]) || 0);
   // The page's top parts (a line of text, an equation, a table, a list), each with a name and its place: a block
   // shows the parts that are in its own part of the page. (Not the whole page for each block: a long paper has
   // hundreds of blocks.)
@@ -95,7 +149,7 @@ export function place(measure, master, res, j, name, before) {
       // (A flat part, as a rule across the page, counts with a point above and below it.)
       const y = offsets[s] + (at ? Number(at[1]) : 0) + box.y - (box.height > 0 ? 0 : 1),
         h = box.height > 0 ? box.height : 2;
-      kids.push({ id: el.id, dy: offsets[s], top: plain ? y : -Infinity, bottom: plain ? y + h : Infinity });
+      kids.push({ el, dy: offsets[s], top: plain ? y : -Infinity, bottom: plain ? y + h : Infinity });
     })
   );
   const ys = [];
@@ -125,11 +179,16 @@ export function place(measure, master, res, j, name, before) {
     const range = `${number}|${y0}|${y1}`;
     if (el.dataset.range == range) return;
     el.dataset.range = range;
-    const uses = kids.map((c) =>
-      c.bottom > y0 + 0.01 && c.top < y1 - 0.01 ? `<use href="#${c.id}"${c.dy ? ` transform="translate(0 ${c.dy})"` : ""}/>` : ""
-    );
-    const html = `<svg viewBox="0 ${y0} ${W} ${y1 - y0}" aria-hidden="true">${uses.join("")}</svg>`;
-    if (el.picture != html) el.innerHTML = el.picture = html;
+    const inside = kids.filter((c) => c.bottom > y0 + 0.01 && c.top < y1 - 0.01),
+      box = `viewBox="0 ${y0} ${W} ${y1 - y0}" aria-hidden="true"`,
+      at = (c) => (c.dy ? ` transform="translate(0 ${c.dy})"` : "");
+    const html = `<svg ${box}>${inside.map((c) => `<use href="#${c.el.id}"${at(c)}/>`).join("")}</svg>`;
+    if (el.picture != html) {
+      el.innerHTML = el.picture = html;
+      el.worded = "";
+    }
+    waiting.set(el, () => `<svg class="words" ${box}>${inside.map((c) => `<g${at(c)}>${wordsOf(c.el)}</g>`).join("")}</svg>`);
+    soon();
   };
   return { W, H, cuts, draw, n: number, w: j.o.w, ink: j.o.ink, src: j.src, texts: j.blocks.map((b) => j.src.slice(b.from, b.to)) };
 }

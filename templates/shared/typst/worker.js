@@ -192,77 +192,64 @@ async function load(root) {
 const MAIN = "/main.typ";
 
 /**
- * Where the bracket closes that opened just before `from`, in code: a string is skipped, and content in [ ] has only
- * its own brackets. -1 with none.
- */
-function closing(src, from) {
-  const stack = [")"];
-  for (let i = from; i < src.length; i++) {
-    const c = src[i],
-      top = stack[stack.length - 1];
-    if (c == "\\") i++;
-    else if (top == "]") {
-      if (c == "[") stack.push("]");
-      else if (c == "]") stack.pop();
-    } else if (c == '"') {
-      for (i++; i < src.length && src[i] != '"'; i++) if (src[i] == "\\") i++;
-    } else if (c == "(") stack.push(")");
-    else if (c == "[") stack.push("]");
-    else if (c == "{") stack.push("}");
-    else if (c == top) stack.pop();
-    if (!stack.length) return i;
-  }
-  return -1;
-}
-
-/**
  * The source without its own rules for the paper's pages: each `set page(…)` is empty, with every other character
- * in its place (the screen has one page of its own width; the PDF keeps the rules). Comments, raw text and math are
- * left as they are.
+ * in its place (the screen has one page of its own width; the PDF keeps the rules). `tokens` is Typst's own reading
+ * of the source (tokensOf): a rule is the keyword `set`, the function `page` and its brackets, as Typst reads them.
+ * Trap: never find a rule by the text alone. The words "set page(" in prose, in a string or in a comment are no
+ * rule, and a bracket in a comment closes nothing.
  */
-function withoutPageRules(src) {
-  let out = "",
-    at = 0,
-    i = 0;
-  const n = src.length;
-  const after = (text, from) => {
-    const e = src.indexOf(text, from);
-    return e < 0 ? n : e + text.length;
+export function withoutPageRules(src, tokens) {
+  const word = (t) => (t ? src.slice(t[0], t[1]) : "");
+  /** The next token from `i` that is no space and no comment. */
+  const next = (i) => {
+    while (tokens[i] && (tokens[i][2] == "comment" || !word(tokens[i]).trim())) i++;
+    return i;
   };
-  while (i < n) {
-    const c = src[i];
-    if (c == "\\") i += 2;
-    else if (c == "/" && src[i + 1] == "/" && src[i - 1] != ":") i = after("\n", i);
-    else if (c == "/" && src[i + 1] == "*") i = after("*/", i + 2);
-    else if (c == "`") {
-      let k = 1;
-      while (src[i + k] == "`") k++;
-      i = k == 2 ? i + 2 : after("`".repeat(k), i + k);
-    } else if (c == "$") i = after("$", i + 1);
-    else if (c == "s" && !/[\w-]/.test(src[i - 1] || "")) {
-      const m = /^set\s+page\s*\(/.exec(src.slice(i, i + 48));
-      const close = m ? closing(src, i + m[0].length) : -1;
-      if (close < 0) {
-        i++;
-        continue;
-      }
-      const open = i + m[0].length;
-      out += src.slice(at, open) + src.slice(open, close).replace(/[^\n]/g, " ");
-      at = close;
-      i = close + 1;
-    } else i++;
+  let out = "",
+    at = 0;
+  for (let i = 0; i < tokens.length; i++) {
+    if (tokens[i][2] != "keyword" || word(tokens[i]) != "set") continue;
+    const fn = next(i + 1),
+      open = next(fn + 1);
+    if (tokens[fn]?.[2] != "function" || word(tokens[fn]) != "page" || tokens[open]?.[2] != "punctuation" || word(tokens[open]) != "(")
+      continue;
+    let depth = 0,
+      k = open;
+    for (; k < tokens.length; k++) {
+      const c = tokens[k][2] == "punctuation" ? word(tokens[k]) : "";
+      if (c && "([{".includes(c)) depth++;
+      else if (c && ")]}".includes(c) && !--depth) break;
+    }
+    if (k == tokens.length) break;
+    out += src.slice(at, tokens[open][1]) + src.slice(tokens[open][1], tokens[k][0]).replace(/[^\n]/g, " ");
+    at = tokens[k][0];
+    i = k;
   }
   return out + src.slice(at);
 }
 
 /**
- * What the engine typesets for a screen: one line for the screen's shape (its width, no page breaks, the ink of its
- * theme), then the file as it is, without its own page rules. With `marks`, each block also carries a mark that says
- * where it lands on the page. None of it is saved.
+ * The screen's shape, as one line before the file: its width, no page breaks, the ink of its theme. The screen has
+ * one column: a body that the file sets in columns (it holds the blocks' marks) is that body alone, and a figure
+ * that floats to a page's top or bottom stays where the file has it. So each block's part of the picture is under
+ * the block before it. (Columns inside one block stay columns. `columns` stays Typst's own element, for the file's
+ * own set and show rules.)
  */
-function forScreen(text, blocks, o) {
-  const src = withoutPageRules(text);
-  let out = `#set page(width: ${o.w}pt, height: auto, margin: (x: 3pt, y: 6pt), fill: none);#set text(fill: rgb("${o.ink}"));#set table(stroke: rgb("${o.ink}"));#set line(stroke: rgb("${o.ink}"));#let pagebreak(..args) = none;#let erga-mark(n) = [#metadata(n)<erga-b>]\n`;
+const SHAPE = (o) =>
+  `#set page(width: ${o.w}pt, height: auto, margin: (x: 3pt, y: 6pt), fill: none);#set text(fill: rgb("${o.ink}"));#set table(stroke: rgb("${o.ink}"));#set line(stroke: rgb("${o.ink}"));` +
+  `#let pagebreak(..args) = none;#let erga-mark(n) = [#metadata(n)<erga-b>];` +
+  `#let erga-marked(c) = if c.func() == metadata { c.at("label", default: none) == <erga-b> } else if c.has("children") { c.children.any(erga-marked) } else if c.has("child") { erga-marked(c.child) } else { false };` +
+  `#show columns: it => if erga-marked(it.body) { it.body } else { it };` +
+  `#show figure: it => if it.placement == none { it } else { block(width: 100%, align(center, context if it.caption != none and it.caption.at("position", default: figure.caption.position) == top { it.caption; v(it.gap, weak: true); it.body } else { it.body; if it.caption != none { v(it.gap, weak: true); it.caption } })) }\n`;
+
+/**
+ * What the engine typesets for a screen: the line for the screen's shape, then the file as it is, without its own
+ * page rules (`tokens`: Typst's reading of the file). With `marks`, each block also carries a mark that says where
+ * it lands on the page. None of it is saved.
+ */
+function forScreen(text, blocks, o, tokens) {
+  const src = withoutPageRules(text, tokens);
+  let out = SHAPE(o);
   let pos = 0;
   if (o.marks)
     blocks.forEach((b, i) => {
@@ -304,13 +291,14 @@ async function compile(text) {
 
 /**
  * The picture without typst.ts's own script and styles (typeset.css has the rules that the page needs). A link to a
- * place in the paper names that place's height as data-go-y, in the picture's units, in place of a script's call.
+ * place in the paper names that place's page and its height there (data-go-page, data-go-y, in the picture's
+ * units), in place of a script's call.
  */
 const clean = (svg) =>
   svg
     .replace(/<script[\s\S]*?<\/script>/g, "")
     .replace(/<style[\s\S]*?<\/style>/g, "")
-    .replace(/ onclick="handleTypstLocation\(this, \d+, [\d.]+, ([\d.]+)\); return false"/g, ' data-go-y="$1"')
+    .replace(/ onclick="handleTypstLocation\(this, (\d+), [\d.]+, ([\d.]+)\); return false"/g, ' data-go-page="$1" data-go-y="$2"')
     .replace(/ on[a-z]+="[^"]*"/g, "");
 
 /**
@@ -322,10 +310,11 @@ const clean = (svg) =>
 async function typeset(src, blocks, o) {
   try {
     await files.prefetch(src);
-    let res = await compile(forScreen(src, blocks, { ...o, marks: true })),
+    const tokens = await tokensOf(src);
+    let res = await compile(forScreen(src, blocks, { ...o, marks: true }, tokens)),
       marked = true;
     if (res.error) {
-      const bare = await compile(forScreen(src, blocks, { ...o, marks: false }));
+      const bare = await compile(forScreen(src, blocks, { ...o, marks: false }, tokens));
       // The message of the file as it is, without the marks: its line is the file's own.
       if (bare.error) return bare;
       res = bare;
@@ -373,27 +362,42 @@ const KIND = {
   error: "",
 };
 
-/** The colours of `src`, from Typst's own reading of it: [[from, to, classes], …], a heading's whole line first. */
-async function colours(src) {
+/**
+ * Typst's own reading of `src`: its tokens in their order, [[from, to, kind, modifiers], …], each a part of the text
+ * with Typst's kind for it (keyword, function, punctuation, string, comment, text…). The last source's reading is
+ * kept: the page asks for a source's colours, and then for its page.
+ */
+let read = { src: null, tokens: [] };
+async function tokensOf(src) {
+  if (read.src === src) return read.tokens;
   compiler.addSource("/colours.typ", src);
   const data = (await compiler.getSemanticTokens({ mainFilePath: "/colours.typ" }))?.data || [];
   const starts = [0];
   for (let i = 0; i < src.length; i++) if (src[i] == "\n") starts.push(i + 1);
   const types = legend.tokenTypes,
-    list = [];
+    tokens = [];
   let line = 0,
     col = 0;
   for (let i = 0; i + 4 < data.length; i += 5) {
     line += data[i];
     col = data[i] ? data[i + 1] : col + data[i + 1];
-    const kind = KIND[types[data[i + 3]]],
-      mods = data[i + 4];
+    const from = (starts[line] ?? src.length) + col;
+    tokens.push([from, from + data[i + 2], types[data[i + 3]], data[i + 4]]);
+  }
+  read = { src, tokens };
+  return tokens;
+}
+
+/** The colours of `src`, from Typst's own reading of it: [[from, to, classes], …], a heading's whole line first. */
+async function colours(src) {
+  const list = [];
+  for (const [from, to, type, mods] of await tokensOf(src)) {
+    const kind = KIND[type];
     const c = [mods & 4 && kind != "f" ? "m" : kind && kind != "h" ? kind : "", mods & 1 ? "b" : "", mods & 2 ? "i" : ""]
       .filter(Boolean)
       .join(" ");
-    const from = (starts[line] ?? src.length) + col;
-    if (kind == "h") list.unshift([from, from + data[i + 2], "h"]);
-    else if (c) list.push([from, from + data[i + 2], c]);
+    if (kind == "h") list.unshift([from, to, "h"]);
+    else if (c) list.push([from, to, c]);
   }
   return list;
 }
