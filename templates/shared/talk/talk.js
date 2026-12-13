@@ -304,14 +304,19 @@ const rest = () => (free ? null : over ? onAll() : onStop(at));
 
 // A press on the stage. Viewing, a drag moves the canvas and one finger steps (two fingers move and zoom it). In the
 // editor a drag on a stop moves the stop (a mouse: off its text, which is the caret's; a finger: the selected stop,
-// off its text), and any other drag moves the canvas. A press that did not move is a tap.
+// off its text), a drag on an image moves the image, and any other drag moves the canvas. A press that did not move is a tap.
 st.press = (e) => {
   const stop = e.target.closest?.(".stop"),
     touch = e.pointerType == "touch";
   if (!editing()) return drag(e, touch);
+  // (An image is its own: of the canvas, or of a stop. A finger moves one of the selected stop, or of the canvas.)
+  const img = e.target.closest?.("img");
+  if (img && tools?.isItem(img) && (!touch || !stop || stop == cur)) return tools.hands.grab(e, img);
   if (stop && tools && (!touch || (stop == cur && !e.target.closest(TEXT)))) return tools.hands.grab(e, stop);
   return drag(e, false);
 };
+// (A drag that starts on an image is the stage's: the browser takes no picture of it away.)
+stageEl.addEventListener("dragstart", (e) => e.preventDefault());
 function drag(e, swipe) {
   const pan = swipe ? null : st.pan(e),
     x0 = e.clientX,

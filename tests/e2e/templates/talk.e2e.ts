@@ -1,8 +1,8 @@
 // The Canvas Slides template: a talk of five stops on one canvas, each a sheet of paper on a dotted ground. The camera
 // flies from stop to stop and shows them all in the overview; in the editor the strip starts the talk blank, adds a
 // stop and changes the order, the selected stop's bar gives it a layout and a tone, copies it and deletes it, a drag
-// moves a stop, an agent's edit turns one by its id, which the camera turns to meet, and a stop with more text than
-// it holds is split. Each change is in the page's source, and undo takes it
+// moves a stop, or an image of it, an agent's edit turns one by its id, which the camera turns to meet, and a stop
+// with more text than it holds is split. Each change is in the page's source, and undo takes it
 // back. The same files run as a talk on a plain server, with no viewer.
 import { expect, journey, servers, test, type Page } from "../helpers/fixtures";
 import { pointerOnPage } from "../helpers/press";
@@ -17,6 +17,7 @@ import {
   exportPdfCheck,
   frameAt,
   inPage,
+  near,
   newDoc,
   openTab,
   pageFrame,
@@ -79,6 +80,13 @@ journey("the Canvas Slides template: a talk of five stops", () => {
     ].map((m) => ({ title: m[2], style: m[1] }));
   const titles = async () => (await stops()).map((x) => x.title);
   const EXAMPLE = ["Where the fare goes", "$3.00", "Three parts of a fare", "Maintenance", "Open a third depot"];
+  /** A drag in the page's frame, from one point of the tab to another: on a chip of the strip, on a stop off its text, on an image. */
+  const dragTo = async (from: { x: number; y: number }, to: { x: number; y: number }) => {
+    await pointerOnPage(page, from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move(to.x, to.y, { steps: 4 });
+    await page.mouse.up();
+  };
   /** Presses one of the strip's controls with the mouse: the page has the keys after it. */
   const press = async (act: string) => {
     const r = await inPage<{ x: number; y: number }>(
@@ -171,10 +179,7 @@ journey("the Canvas Slides template: a talk of five stops", () => {
     const f = await frameAt(page),
       from = await chip(5),
       to = await chip(4);
-    await pointerOnPage(page, f.x + from.x, f.y + from.y);
-    await page.mouse.down();
-    await page.mouse.move(f.x + to.x - to.w / 4, f.y + to.y, { steps: 4 });
-    await page.mouse.up();
+    await dragTo({ x: f.x + from.x, y: f.y + from.y }, { x: f.x + to.x - to.w / 4, y: f.y + to.y });
     await expect.poll(titles).toEqual([...EXAMPLE.slice(0, 4), "Fresh", EXAMPLE[4]]);
     await atStep(page, 4, 6);
     expect((await talk())!.hash).toBe("#s6");
@@ -259,7 +264,7 @@ journey("the Canvas Slides template: a talk of five stops", () => {
     await atStep(page, 5, 6);
   });
 
-  test("a drag on a stop's frame moves the stop in the source, and undo takes it back with no caret in the page; back then goes to the stop before; an agent turns the stop with place_stop, and the camera turns to meet it; a stop with more text than it holds shows Split, which makes a new stop of the rest, and Too long where no line can go; the same edit picks a palette, which colours the paper", async () => {
+  test("a drag on a stop's frame moves the stop in the source, and undo takes it back with no caret in the page; an agent's image in the stop is its own: a press selects it, a drag moves it and not the stop, Delete takes it out; back then goes to the stop before; an agent turns the stop with place_stop, and the camera turns to meet it; a stop with more text than it holds shows Split, which makes a new stop of the rest, and Too long where no line can go; the same edit picks a palette, which colours the paper", async () => {
     await expect.poll(() => rests(5)).toBe(true);
     // (Out of the title's text: the page has no caret.)
     await page.keyboard.press("Escape");
@@ -269,10 +274,7 @@ journey("the Canvas Slides template: a talk of five stops", () => {
       // (In the stop, off its text and off its corner.)
       from = { x: f.x + x + w - 40, y: f.y + y + 24 },
       at = (style: string) => [/left: (-?\d+)px/, /top: (-?\d+)px/].map((re) => Number(re.exec(style)![1]));
-    await pointerOnPage(page, from.x, from.y);
-    await page.mouse.down();
-    await page.mouse.move(from.x + 60, from.y + 40, { steps: 4 });
-    await page.mouse.up();
+    await dragTo(from, { x: from.x + 60, y: from.y + 40 });
     const k = 960 / w;
     const moved = async () => {
       const now = at((await stops())[5].style);
@@ -290,6 +292,43 @@ journey("the Canvas Slides template: a talk of five stops", () => {
     await expect.poll(async () => (await stops())[5].style).toBe(was);
     await page.keyboard.press("ControlOrMeta+Shift+z");
     await expect.poll(moved).toBe(true);
+    // An agent puts an image in the stop. A press on it selects it, and the bar is the image's; a drag moves the image
+    // a tenth of the stop to the left and down, and the stop stays; Delete takes it out, and undo brings it back.
+    const image = async () =>
+      /<img [^>]*style="[^"]*left: ([\d.]+)%; top: ([\d.]+)%; width: ([\d.]+)%/
+        .exec(await (await fetch(`${s.root}/d/${id}/doc/index.html`)).text())
+        ?.slice(1)
+        .map(Number) ?? null;
+    const file = { src: "data:image/gif;base64,R0lGODlhAQABAAAAACw=", name: "Dot", width: 400, height: 300 };
+    expect(
+      (
+        await runTool(s.root, "call_edit", {
+          document: id,
+          path: "index.html",
+          edit: "add_image",
+          input: { stop: "s6", x: 60, y: 10, width: 20, file },
+        })
+      ).ok
+    ).toBe(true);
+    const mid = () =>
+      inPage<{ x: number; y: number } | null>(
+        page,
+        `((r) => r?.width ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : null)(document.querySelector("#s6 > img")?.getBoundingClientRect())`
+      );
+    await expect.poll(mid).not.toBeNull();
+    const p = (await mid())!,
+      size = (await talk())!.boxes[5][2],
+      controls = () => inPage<string>(page, `[...${TOOLS}.querySelectorAll(".bar [data-act]")].map((b) => b.dataset.act).join()`);
+    await clickAway(page, p.x, p.y);
+    await expect.poll(controls).toBe("item-delete");
+    await dragTo({ x: f.x + p.x, y: f.y + p.y }, { x: f.x + p.x - size / 10, y: f.y + p.y + (size * 9) / 160 });
+    await expect.poll(async () => near((await image()) ?? [], [50, 20, 20])).toBe(true);
+    expect(await moved()).toBe(true);
+    await page.keyboard.press("Delete");
+    await expect.poll(image).toBeNull();
+    await expect.poll(controls).toBe("layout,tone,dup,delete");
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect.poll(async () => near((await image()) ?? [], [50, 20, 20])).toBe(true);
     // The camera is still on the stop that the hand moved: back goes to the stop before it.
     await clickOn(page, ".back");
     await atStep(page, 4, 6);

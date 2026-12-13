@@ -1,6 +1,7 @@
 // The talk's tools in the editor (talk.js loads this file when the editor first comes on): the strip under the top
 // bars, with a chip for each stop in the talk's order and the control that adds a stop; the selected stop's own bar
-// over its upper edge (its layout, its paper's tone, a copy of it, delete); and its corners (hands.js). The controls are Erga's (/erga/controls.js), on Erga's glass (/erga/erga.css).
+// over its upper edge (its layout, its paper's tone, a copy of it, delete); and its corners (hands.js). An image of a
+// stop, or of the canvas, is an item: a press selects it, the corners and the bar are then its own. The controls are Erga's (/erga/controls.js), on Erga's glass (/erga/erga.css).
 // On a plain server ("?edit") the strip also has this page's own undo and redo, a copy to keep, and the way out: there
 // the talk's edits (api.js) are made on the page in this browser.
 
@@ -109,24 +110,74 @@ export async function makeTools(talk) {
     layer = root.querySelector(".layer");
   requestAnimationFrame(() => requestAnimationFrame(() => strip.classList.add("live")));
 
+  // An item: an image that is a child of the canvas, or of a stop that is not turned. `item` is the selected one.
+  const isImage = (el) => el.localName == "img",
+    hostOf = (img) => (img.parentElement == canvas ? null : img.parentElement),
+    imagesOf = (host) => [...(host ?? canvas).children].filter(isImage),
+    isItem = (el) => isImage(el) && (el.parentElement == canvas || (stops().includes(el.parentElement) && !box(el.parentElement).r));
+  let item = null,
+    // (Its stop's place in the talk, -1 for the canvas, and its own among the images there: the editor may write
+    // the element anew after an edit.)
+    itemAt = "";
+  /** An item's box on the canvas, as the hands have a stop's. */
+  function itemBox(img) {
+    const host = hostOf(img),
+      b = host ? box(host) : { x: 0, y: 0 };
+    return {
+      x: b.x + (host?.clientLeft ?? 0) + img.offsetLeft,
+      y: b.y + (host?.clientTop ?? 0) + img.offsetTop,
+      w: img.offsetWidth,
+      // (An image that has not come has no height yet.)
+      h: img.offsetHeight || img.offsetWidth,
+      r: 0,
+    };
+  }
+  /** What the edits call an item (api.js): its stop, 0 for the canvas, and its number among the images there. */
+  const itemName = (img) => ({ stop: hostOf(img) ? talk.name(hostOf(img)) : 0, item: imagesOf(hostOf(img)).indexOf(img) + 1 });
+  /** Selects an item (and its stop, where it is in one), or none. */
+  function pick(img) {
+    const host = img && hostOf(img);
+    item = img;
+    itemAt = img ? `${stops().indexOf(host)} ${imagesOf(host).indexOf(img)}` : "";
+    if (host && host != talk.cur) select(stops().indexOf(host));
+    else paintTools();
+  }
   const grip = hands(cam, layer, {
-    box,
+    box: (el) => (isImage(el) ? itemBox(el) : box(el)),
     // (In Erga the keys stay in the page's text, where Erga's undo hears them: a pressed corner is held, not focused.)
     held: !!erga,
     // (The caret goes with the held stop: an undo then leaves it there, and the talk on that stop.)
-    hold: talk.caretTo,
+    hold: (el) => (isImage(el) ? hostOf(el) && talk.caretTo(hostOf(el)) : talk.caretTo(el)),
     moving: () => (talk.drawPath(), seatMarks(), seatBar()),
-    carry: within,
-    commit(el, to) {
+    carry: (el) => (isImage(el) ? [] : within(el)),
+    // An image's least and most width: as the edit place_item has them (api.js).
+    range: (el) => (!isImage(el) ? null : hostOf(el) ? [hostOf(el).clientWidth / 100, hostOf(el).clientWidth * 4] : [8, 20000]),
+    commit(el, to, kind) {
       const i = stops().indexOf(el);
-      if (i >= 0) edit("place", "place_stop", { stop: talk.name(el), x: to.x, y: to.y, width: to.w }, i);
+      if (i >= 0) return edit("place", "place_stop", { stop: talk.name(el), x: to.x, y: to.y, width: to.w }, i);
+      if (!isImage(el)) return;
+      // In a stop, an image's place is in % of the stop: of its width, and its top of its height. A move keeps its
+      // width as it is; an image with no place of its own (in the stop's flow, or where a layout puts it) gets it whole.
+      const host = hostOf(el),
+        b = host && box(host),
+        pct = (v, of) => Math.round((v / of) * 1000) / 10,
+        at = host
+          ? { x: pct(to.x - b.x - host.clientLeft, host.clientWidth), y: pct(to.y - b.y - host.clientTop, host.clientHeight) }
+          : { x: to.x, y: to.y },
+        whole = kind == "size" || !(el.style.position == "absolute" && el.style.left && el.style.top && el.style.width);
+      edit(
+        "item",
+        "place_item",
+        { ...itemName(el), ...at, ...(whole ? { width: host ? pct(to.w, host.clientWidth) : to.w } : {}) },
+        talk.at
+      );
     },
-    tap: (el) => select(stops().indexOf(el)),
-    start: (el) => select(stops().indexOf(el)),
+    tap: (el) => (isImage(el) ? pick(el) : select(stops().indexOf(el))),
+    start: (el) => (isImage(el) ? pick(el) : select(stops().indexOf(el))),
     // A stop that moves falls into line with the other stops: an edge to an edge, a middle to a middle. Not a turned
     // stop, or under a turned camera; and not with Alt (or ⌘) down.
     snap(el, from, dx, dy, e) {
-      if (from.r || cam.cam.r || e.altKey || e.metaKey) return null;
+      if (isImage(el) || from.r || cam.cam.r || e.altKey || e.metaKey) return null;
       const mine = within(el),
         others = stops()
           .filter((s) => s != el && !mine.includes(s))
@@ -198,9 +249,15 @@ export async function makeTools(talk) {
       at = talk.at;
     strip.hidden = !on;
     paintMarks();
+    // The selected item is of the current stop, or of the canvas. (The editor may write its element anew after an edit.)
+    if (item && !item.isConnected) {
+      const [host, k] = itemAt.split(" ");
+      item = imagesOf(all[host])[k] ?? null;
+    }
+    if (item && (!on || !isItem(item) || (hostOf(item) ?? talk.cur) != talk.cur)) item = null;
     paintBar();
     // (The stop's number tells it: the editor may write its element anew after an edit.)
-    grip.select(on ? talk.cur : null, on ? at : null);
+    grip.select(on ? (item ?? talk.cur) : null, on ? (item ? itemAt : at) : null);
     if (!on || drag) return;
     const chips = all
       .map((el, i) => {
@@ -237,7 +294,7 @@ export async function makeTools(talk) {
     fade();
   }
   // The selected stop's bar: its layout and its paper's tone (a menu each), a copy of it, and delete. It sits over the
-  // stop's upper edge, in the window, under the strip.
+  // stop's upper edge, in the window, under the strip. A selected item has the bar: its delete, over its own upper edge.
   const LAYOUT = { text: "Text", title: "Title", split: "Split", stat: "Number", quote: "Quote", blank: "Blank" },
     TONE = { paper: "Paper", soft: "Soft", accent: "Accent", ink: "Ink", open: "No paper" };
   /** A stop's look, as the edit style_stop names it (api.js). */
@@ -254,25 +311,28 @@ export async function makeTools(talk) {
     const html =
       !talk.editing() || !talk.cur
         ? ""
-        : button({ label: "Layout", name: "This stop's layout", act: "layout", menu: true }).html +
-          button({ label: "Tone", name: "The tone of this stop's paper", act: "tone", menu: true }).html +
-          sep +
-          button({ icon: icons.dup, name: "Duplicate this stop", act: "dup" }).html +
-          button({ icon: icons.trash, name: "Delete this stop", act: "delete", disabled: !left().length }).html;
+        : item
+          ? button({ icon: icons.trash, name: "Delete this image", act: "item-delete" }).html
+          : button({ label: "Layout", name: "This stop's layout", act: "layout", menu: true }).html +
+            button({ label: "Tone", name: "The tone of this stop's paper", act: "tone", menu: true }).html +
+            sep +
+            button({ icon: icons.dup, name: "Duplicate this stop", act: "dup" }).html +
+            button({ icon: icons.trash, name: "Delete this stop", act: "delete", disabled: !left().length }).html;
     if (html != barShown) {
       const a = root.activeElement,
         focus = bar.contains(a) ? `.bar [data-act="${a.dataset.act}"]` : null;
       closeMenu();
       bar.innerHTML = barShown = html;
+      bar.setAttribute("aria-label", item ? "This image" : "This stop");
       if (focus) giveKeys(focus);
     }
     seatBar();
   }
   function seatBar() {
-    const el = talk.cur;
+    const el = item ?? talk.cur;
     bar.hidden = !barShown || !el;
     if (bar.hidden) return;
-    const at = grip.where(el) ?? box(el),
+    const at = grip.where(el) ?? (item ? itemBox(el) : box(el)),
       d = turn(0, -at.h / 2, at.r),
       p = cam.screen(at.x + at.w / 2 + d.x, at.y + at.h / 2 + d.y),
       x = clamp(p.x - bar.offsetWidth / 2, 8, Math.max(8, innerWidth - bar.offsetWidth - 8)),
@@ -356,7 +416,11 @@ export async function makeTools(talk) {
     else if (name == "dup" && me)
       edit("copy", "duplicate_stop", { stop: me }, Math.max(...[talk.cur, ...within(talk.cur)].map((s) => all.indexOf(s))) + 1);
     else if (name == "blank") edit("add", "start_blank", {}, 0);
-    else if (name == "delete" && left().length) {
+    else if (name == "item-delete" && item) {
+      const it = itemName(item);
+      pick(null);
+      edit("item", "delete_item", it, talk.at);
+    } else if (name == "delete" && left().length) {
       // (The talk is then at the stop before, of those that stay.)
       const stay = left(),
         before = all.slice(0, n - 1).findLast((s) => stay.includes(s));
@@ -368,6 +432,29 @@ export async function makeTools(talk) {
     else if (name == "save") save();
     else if (name == "done") leave();
   }
+  // A press anywhere but on the selected item, its corners or its bar lets the item go. With an item selected, Delete
+  // (or Backspace) takes it out, Esc lets it go, and a key that types is the text's again.
+  addEventListener(
+    "pointerdown",
+    (e) => {
+      const path = e.composedPath();
+      if (item && !path.includes(item) && !path.includes(bar) && !path.some((n) => n.classList?.contains("erga-handle"))) pick(null);
+    },
+    true
+  );
+  addEventListener(
+    "keydown",
+    (e) => {
+      if (!item || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || root.activeElement) return;
+      const out = e.key == "Delete" || e.key == "Backspace";
+      if (!out && e.key != "Escape") return void (e.key.length == 1 && pick(null));
+      e.preventDefault();
+      e.stopPropagation();
+      if (out) act("item-delete");
+      else pick(null);
+    },
+    true
+  );
   // A press on the strip keeps the caret where it is, in the stop's text.
   host.addEventListener("mousedown", (e) => e.preventDefault());
   // In the strip and in the stop's bar, ← and → (Home and End) go from one control to the next, as in any toolbar.
@@ -657,5 +744,6 @@ export async function makeTools(talk) {
     focus,
     height: () => (strip.hidden ? 0 : strip.offsetHeight),
     dup: () => act("dup"),
+    isItem,
   };
 }
