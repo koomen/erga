@@ -278,7 +278,9 @@ export function installEdit(app) {
     app.edit = null;
     hint = null;
     drawHint();
-    if (app.si != e.si) app.si = e.si;
+    // (The text's own sheet comes back at its own scroll, a moment later: then the active cell is brought into view.)
+    if (app.si != e.si) queueMicrotask(() => queueMicrotask(() => app.reveal(app.sel.r, app.sel.c)));
+    app.show(e.si);
     const b = app.box();
     const cells = [];
     if (o.all && (b.r2 - b.r1 + 1) * (b.c2 - b.c1 + 1) <= 20000) {
@@ -302,7 +304,7 @@ export function installEdit(app) {
     app.edit = null;
     hint = null;
     drawHint();
-    if (app.si != e.si) app.si = e.si;
+    app.show(e.si);
     app.reveal(app.sel.r, app.sel.c);
     app.draw();
     app.focusGrid();
@@ -314,7 +316,8 @@ export function installEdit(app) {
     if (app.edit && !app.canEdit(true)) return app.commitEdit();
     if (app.edit) {
       if (app.canPoint()) {
-        app.si = si;
+        // (The other sheet shows at its own place: app.show keeps each sheet's scroll and selection.)
+        app.show(si);
         app.edit.point = null;
         app.draw();
         return src().focus({ preventScroll: true });
@@ -373,7 +376,8 @@ export function installEdit(app) {
       return true;
     }
     if (e.key == "F4") {
-      const next = cycleAbs(input.value, input.selectionStart ?? 0);
+      // (A range that was just pointed at turns whole; else the end that the caret is in.)
+      const next = cycleAbs(input.value, input.selectionStart ?? 0, input.selectionEnd ?? 0, !!ed.point);
       if (next) {
         ed.point = null;
         setText(next.text, next.from, next.to);

@@ -144,6 +144,9 @@ export function installMerge(app, run) {
    */
   /** How many edits of rows or columns the tables keep now (their comments: sheet.js, shapes). */
   const kept = () => app.book.sheets.reduce((n, s) => n + s.shapes, 0);
+  /** How many such edits the tables kept at the last look, and right after this person's last one (-1: none since they went). */
+  let last = 0,
+    own = -1;
   let shaped = null,
     marksDue = 0,
     oldDue = 0,
@@ -186,6 +189,7 @@ export function installMerge(app, run) {
           shaped.cells.set(now, [...(shaped.cells.get(now) ?? []), { sheet: name, r: r2, c: c2, was }]);
       }
       shaped.sized = shaped.size();
+      own = kept();
     },
     /** After each change of the page: a torn cell keeps one text, and the marks go when no edit came for a while. */
     check() {
@@ -202,7 +206,14 @@ export function installMerge(app, run) {
       // First every torn cell keeps its last text, as in every other open grid: the same cut from all of them is one
       // cut. Then the formulas go in as plain new texts. (A formula written into a torn cell, while another grid cuts
       // that cell, can leave it empty: the two take away different halves.)
-      if (torn.length || app.book.sheets.some((s) => s.stray)) run(["tidy", {}]);
+      // (And after another person's edit of rows or columns: a cell that this person wrote, look and text, into a line
+      // that the other deleted at that moment is left in the source with no end tag. The page shows it as a cell, and
+      // the page's api.js, which reads the source, takes it away.)
+      const now = kept(),
+        theirs = now > last && now != own;
+      if (now < last) own = -1;
+      last = now;
+      if (torn.length || theirs || app.book.sheets.some((s) => s.stray)) run(["tidy", {}]);
       for (const [sheet, of] of cells) run(["set_cells", { sheet, cells: of }]);
       // A formula that a person typed at the moment of another's edit of rows or columns: `tidy`, as each edit of the
       // page, moves its references. A moment later, when every edit of that moment is here (the formula moves by each
