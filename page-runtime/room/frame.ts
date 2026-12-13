@@ -501,6 +501,9 @@ function edit(c: Collab, m: Editing, back: Carry | null, served: string | null) 
   letGo();
   // A page may have registered its own editor since loading.
   const T = window.__ergaText?.() !== false ? textHalf : null;
+  // The text takes keys before comments finish loading. The page already tracks the typed span
+  // across other writers' changes. We only need to know whether its last local edit added text.
+  let earlyTag = false;
   const config: PageEditorConfig = {
     win: window,
     source: reader.src,
@@ -514,6 +517,9 @@ function edit(c: Collab, m: Editing, back: Carry | null, served: string | null) 
       if (u.changes && !u.remote) {
         collab?.push(u.changes);
         unsaved?.edit();
+        const inserted = commentsShown && u.changes.newLength > u.changes.length;
+        if (!comments) earlyTag = inserted;
+        else if (inserted) comments.typed();
       }
       if (u.docChanged && collab && page && collab.currentLength() != u.state.doc.length) {
         const cur = collab.current(),
@@ -597,6 +603,8 @@ function edit(c: Collab, m: Editing, back: Carry | null, served: string | null) 
               ...(!m.comment && editor ? { tags: on.core } : {}),
             });
             comments = drawn;
+            // The browser may have moved the caret before selectionchange reaches the editor.
+            if (earlyTag && on.host.hasFocus() && on.readSelection()?.main.eq(on.state.selection.main)) drawn.typed();
             tone.queue();
             unwatch.push(() => {
               drawn.remove();

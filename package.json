@@ -17,7 +17,7 @@
     "release": "bun deploy/release.ts",
     "test:e2e": "bun tests/e2e/run.ts --e2e",
     "perf": "bun dev/perf.ts",
-    "test:browsers": "bunx @e2e-dev/web install chromium",
+    "test:browsers": "bunx @e2e-dev/web install chromium && bunx playwright-core install webkit",
     "look": "bun tests/e2e/look.ts",
     "build:demo-ui": "bun dev/demos/build-demo-ui.ts",
     "verify-demo": "bun dev/demos/verify-demo.ts"

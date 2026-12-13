@@ -53,7 +53,6 @@ import { KEPT } from "../../shared/browser/look";
 import type { Shows } from "../../shared/browser/zoom";
 import { ms } from "../../shared/browser/timescale";
 import { TOP_ROOM } from "../../shared/browser/top-room";
-import type { PageUpdate } from "../../contracts/page/editor";
 import { TAG_HINT } from "../../shared/agent-tag";
 import { tagOut, typedTag } from "./agent-tag";
 import { dispatch } from "./change";
@@ -863,15 +862,14 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
     const changes = at && at.kind == "found" && tagOut(ed.units, src(ed), at.from, at.to);
     if (changes) dispatch(ed, { changes, userEvent: "delete" });
   }
-  const onTyped = (u: PageUpdate) => {
-    const ed = o.tags!;
-    // (Its own letters, as they come: no deletion makes one, and nobody else's change.)
-    if (!u.changes || u.remote || u.changes.newLength <= u.changes.length || !state.shown) return;
+  /** The editor just inserted text here, possibly before this module loaded. */
+  function typed() {
+    const ed = o.tags;
+    if (!ed || !state.shown) return;
     const tag = typedTag(ed.units, src(ed), ed.typedSpan, ed.state.selection.main.head);
     // (After the change is whole: the card draws, and the keys go to its box.)
     if (tag) void Promise.resolve().then(() => tagged(tag));
-  };
-  o.tags?.listeners.push(onTyped);
+  }
 
   void refresh();
 
@@ -879,6 +877,7 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
     queue,
     refresh,
     compose,
+    typed,
     fromShell,
     /** A box is open and has the keys (the page has no focus), or its card is where the style bar would be: the bar waits. */
     writing: () => boxOpen && (under || !doc.hasFocus()),
@@ -904,7 +903,6 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
       for (const type of ["toggle", "change", "input"]) doc.removeEventListener(type, onLayout, true);
       for (const type of ["ergastep", "ergaplaced"]) win.removeEventListener(type, onLayout);
       unwatchMoves();
-      o.tags?.listeners.splice(o.tags.listeners.indexOf(onTyped), 1);
       mo?.disconnect();
       ro?.disconnect();
       observed.clear();

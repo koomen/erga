@@ -20,6 +20,7 @@ import {
   FakePort,
   loadFrame,
   type Mode,
+  makeEditMode,
   makeServerDoc,
   makeStage,
   PAGE,
@@ -37,6 +38,7 @@ const BOB: Author = { user: "bob", name: "Bob", kind: "person", color: "#111111"
 const MOD = isMac ? { meta: true } : { ctrl: true };
 
 export const MORE_MODES = [
+  "text-tag-before-comments",
   "text-an-agent-writes-as-typing",
   "text-the-tab-goes-with-the-readers-place",
   "text-a-page-takes-an-editor-of-its-own",
@@ -48,6 +50,7 @@ export type MoreMode = (typeof MORE_MODES)[number];
 
 /** What each history shows, if frame.ts is right. */
 export const MORE_EXPECTED: Record<MoreMode, Record<string, unknown>> = {
+  "text-tag-before-comments": { drafts: [0, 0, 0, 0, 0, 1, 1] },
   "text-an-agent-writes-as-typing": {
     person: [true, []],
     agent: [true, [[true, "Agent · writing", "Ada, via their agent · writing"]], 3, []],
@@ -135,6 +138,45 @@ async function play(mode: MoreMode, timers: Timers): Promise<Record<string, unkn
       h().flushRafs();
     };
     await loadFrame();
+
+    if (mode === "text-tag-before-comments") {
+      const room = makeServerDoc("ep-tag", { [PAGE]: TEXT_HTML });
+      const port = await s.boot(room, "ep-tag", { mode: "standby" });
+      const drafts = [];
+      for (const after of ["blur", "move", "delete", "hidden", "hide", "remote", "stay"]) {
+        h().doc.setFocused(true);
+        s.say({ type: "erga-comments", show: after !== "hidden" });
+        s.say(makeEditMode());
+        // After the text takes keys but before the comments module has mounted.
+        await Promise.resolve();
+        h().layout();
+        h().click(at("Hello") + 5);
+        const start = told("erga-comment-box").length;
+        h().type(" @agent");
+        if (after === "hidden") s.say({ type: "erga-comments", show: true });
+        if (after === "hide") s.say({ type: "erga-comments", show: false });
+        if (after === "blur") h().doc.setFocused(false);
+        if (after === "move") {
+          // The browser moved the caret but hasn't sent selectionchange yet.
+          const point = h().frame()!.page!.domAtPos(at("World"))!;
+          h().doc.getSelection().collapse(point.node, point.offset);
+        }
+        if (after === "remote") remote(port, room, () => textAt(room, PAGE)!.insert(at("Title", textOf(room)), "New "));
+        if (after === "delete") {
+          h().type("s");
+          h().key("Backspace");
+        }
+        await flushMicrotasks(40);
+        h().flushRafs();
+        drafts.push(
+          told("erga-comment-box")
+            .slice(start)
+            .filter((m) => m.box?.tag && m.box.focus).length
+        );
+        await s.word({ mode: "standby" });
+      }
+      return { drafts };
+    }
 
     if (mode === "text-an-agent-writes-as-typing") {
       // (The viewer's word sets how fast the page's waits run: here twice as fast, as the tests of the whole app do.)
