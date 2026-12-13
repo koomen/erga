@@ -55,6 +55,8 @@ export const icons = {
   left: svg('<path d="M5 6.5h14M5 10.5h8M5 14.5h14M5 18.5h8"/>'),
   center: svg('<path d="M5 6.5h14M8 10.5h8M5 14.5h14M8 18.5h8"/>'),
   right: svg('<path d="M5 6.5h14M11 10.5h8M5 14.5h14M11 18.5h8"/>'),
+  // A look: light and dark halves of one circle.
+  theme: svg('<circle cx="12" cy="12" r="7.25"/><path d="M12 4.75a7.25 7.25 0 0 1 0 14.5z" fill="currentColor"/>'),
   // A presentation: start it, and leave it.
   present: svg('<path d="M8.5 6v12l9.5-6z" fill="currentColor"/>'),
   exit: svg(
@@ -303,7 +305,8 @@ export function quiet(els, within = window) {
 /**
  * Fills a menu with items and opens it under `anchor` (the button that opens it), or over it where there is no room.
  * `menu` is an element with the classes erga-menu and erga-pop, in the same positioned box as the anchor. An item is
- * { act, label, on (it has a check), key (its keys, shown), danger, data ({ name: value } for data-name) }: the
+ * { act, label, on (it has a check), key (its keys, shown), danger, data ({ name: value } for data-name), html (a
+ * drawing before its label, as the page's own script wrote it) }: the
  * page's script hears the clicks, by data-act. `bounds` is the box that the menu stays in, as that positioned box's
  * rectangle in the window: { width, height, left, top }. `focus`: the first item takes the focus (for a menu that a
  * key opened; a pointer leaves the focus where it is). To close it, the page hides the menu (hidden) and sets the
@@ -315,7 +318,7 @@ export function openMenu(menu, anchor, items, bounds, focus = true) {
     Object.entries(m.data ?? {})
       .map(([k, v]) => ` data-${k}="${esc(v)}"`)
       .join("") +
-    `>${esc(m.label)}${m.on ? icons.check : m.key ? `<kbd>${esc(m.key)}</kbd>` : ""}</button>`;
+    `>${m.html ?? ""}${esc(m.label)}${m.on ? icons.check : m.key ? `<kbd>${esc(m.key)}</kbd>` : ""}</button>`;
   menu.innerHTML = items.map(item).join("");
   menu.hidden = false;
   const a = anchor.getBoundingClientRect();

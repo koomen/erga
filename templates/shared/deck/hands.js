@@ -6,8 +6,8 @@
 
 import { resize, snapMove } from "../place.js";
 
-const r1 = (v) => Math.round(v * 10) / 10;
-const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+export const r1 = (v) => Math.round(v * 10) / 10;
+export const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
 /** How near (percent of the slide's width) a box's edge must be to a line to go to it. */
 const NEAR = 0.9;

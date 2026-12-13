@@ -1,4 +1,4 @@
-// The Slides template's own edits (templates/slides/api.js): each answers operations that Erga's planner makes into
+// The Slides template's own edits (templates/shared/deck/api.js, which the template's api.js imports): each answers operations that Erga's planner makes into
 // one change to the deck's source (contracts/page/ops.ts), or refuses, saying why. Run on the template's own page. And
 // the deck editor's rules for a box under a hand (templates/shared/deck/hands.js).
 import { readFileSync } from "node:fs";
@@ -21,7 +21,9 @@ import {
   // @ts-expect-error: the deck editor's module is plain JavaScript, as every Erga gives it out.
 } from "../../../templates/shared/deck/hands.js";
 // @ts-expect-error: the template's module is plain JavaScript, as a document has it.
-import api from "../../../templates/slides/api.js";
+import api, { THEMES, themeStyle } from "../../../templates/shared/deck/api.js";
+// @ts-expect-error: the deck editor's module is plain JavaScript, as every Erga gives it out.
+import { drawing } from "../../../templates/shared/deck/looks.js";
 import { testSandbox } from "../../helpers/sandbox";
 
 const DIR = join(import.meta.dir, "../../../templates/slides");
@@ -64,6 +66,8 @@ describe("the Slides template's edits", () => {
       "add_slide",
       "duplicate_slide",
       "delete_slide",
+      "set_layout",
+      "set_theme",
       "move_slide",
       "add_box",
       "set_box",
@@ -98,6 +102,87 @@ describe("the Slides template's edits", () => {
     expect(slides(html)).toEqual(slides(starter));
     expect(edit(html, "delete_slide", { slide: 1 })).toBe("REFUSED: A deck keeps at least one slide.");
     expect(edit(html, "move_slide", { slide: 1, to: 2 })).toMatch(/^REFUSED: There's no slide 2/);
+  });
+
+  test("a layout: a new slide has its boxes, and a slide that gets another keeps its words", () => {
+    let html = edit(starter, "add_slide", { after: 1, layout: "two", title: "Plan", text: "Left" });
+    expect(slides(html)[1]).toStartWith(`<section class="slide" data-layout="two">`);
+    expect(boxes(slides(html)[1])).toEqual([
+      `<div class="box heading" data-hint="Title" style="left: 6%; top: 10%; width: 88%">`,
+      `<div class="box body" data-hint="Text" style="left: 6%; top: 30%; width: 42%">`,
+      `<div class="box body" data-hint="Text" style="left: 52%; top: 30%; width: 42%">`,
+    ]);
+    const ids = idsOf(html)[1];
+    // A quote: the heading and the first text go to its places, the empty column goes. The boxes are the same ones.
+    html = edit(html, "set_layout", { slide: 2, layout: "quote" });
+    expect(slides(html)[1]).toStartWith(`<section class="slide" data-layout="quote">`);
+    expect(boxes(slides(html)[1])).toEqual([
+      `<div class="box heading" data-hint="A quote" style="left: 12%; top: 24%; width: 76%">`,
+      `<div class="box body" data-hint="Who said it" style="left: 12%; top: 66%; width: 76%">`,
+    ]);
+    expect(slides(html)[1]).toContain("<h2>Plan</h2>");
+    expect(idsOf(html)[1]).toEqual(ids.slice(0, 3));
+    // A statement: the heading is its title (its first line an h1), in the middle; the text has words, so it stays where it is.
+    html = edit(html, "set_layout", { slide: 2, layout: "statement" });
+    expect(slides(html)[1]).toContain(
+      `<div class="box title" data-hint="One big idea" style="left: 8%; top: 34%; width: 84%; text-align: center"><h1>Plan</h1></div>`
+    );
+    expect(slides(html)[1]).toContain(`style="left: 12%; top: 66%; width: 76%"><p>Left</p></div>`);
+    // Two columns again: the second column is a new box, the slide's last.
+    html = edit(html, "set_layout", { slide: 2, layout: "two" });
+    expect(boxes(slides(html)[1])).toEqual([
+      `<div class="box heading" data-hint="Title" style="left: 6%; top: 10%; width: 88%">`,
+      `<div class="box body" data-hint="Text" style="left: 6%; top: 30%; width: 42%">`,
+      `<div class="box body" data-hint="Text" style="left: 52%; top: 30%; width: 42%">`,
+    ]);
+    // A heading under the slide's text takes the heading's place, and the text the text's.
+    let low = edit(starter, "add_slide", { after: 1, layout: "blank" });
+    low = edit(low, "add_box", { slide: 2, text: "Under" });
+    low = edit(edit(low, "add_box", { slide: 2, role: "heading", text: "Over" }), "set_layout", { slide: 2, layout: "content" });
+    expect(slides(low)[1]).toMatch(
+      /top: 30%; width: 88%" data-hint="Text"><p>Under<\/p><\/div>\s*<div class="box heading" style="left: 6%; top: 10%; width: 88%" data-hint="Title"><h2>Over<\/h2>/
+    );
+    // The starter's empty subtitle has no place in a statement: it goes. A picture stays in any layout.
+    expect(boxes(slides(edit(starter, "set_layout", { slide: 1, layout: "statement" }))[0])).toEqual([
+      `<div class="box title" data-hint="One big idea" style="left: 8%; top: 34%; width: 84%; text-align: center">`,
+    ]);
+    const pic = edit(starter, "add_image", { slide: 1, file: { src: "images/a.png", width: 400, height: 300 } });
+    expect(boxes(slides(edit(pic, "set_layout", { slide: 1, layout: "blank" }))[0])).toEqual([boxes(slides(pic)[0])[2]]);
+    expect(edit(starter, "set_layout", { slide: 1, layout: "title" })).toBe("REFUSED: Slide 1 has that layout already.");
+    // Words that the layout has no box for: refused, not left out.
+    expect(edit(starter, "add_slide", { after: 1, layout: "blank", title: "Lost" })).toBe(
+      "REFUSED: The layout blank has no box for a title: leave title out, then add_box."
+    );
+    expect(edit(starter, "add_slide", { after: 1, layout: "statement", title: "Kept", text: "Lost" })).toBe(
+      "REFUSED: The layout statement has no box for text: leave text out, then add_box."
+    );
+    for (const [name, input] of [
+      ["set_layout", { slide: 1, layout: "grid" }],
+      ["add_slide", { after: 1, layout: "grid" }],
+    ] as const)
+      expect(edit(starter, name, input)).toBe(
+        "REFUSED: A slide's layout is one of title, section, content, two, picture, quote, statement, blank."
+      );
+  });
+
+  test("the menu's drawing of a layout escapes the page's colours; the deck's edits import nothing (the sandbox gives a page's module only the modules it names)", () => {
+    const html = drawing("content", { getPropertyValue: () => '"><img src=x>' }, false);
+    expect(html).toStartWith('<i class="lay content" style="--p:&quot;&gt;&lt;img src=x&gt;;');
+    expect(html).not.toContain("<img");
+    expect(readFileSync(join(DIR, "../shared/deck/api.js"), "utf8")).not.toMatch(/^\s*import\b/m);
+  });
+
+  test('a theme is the six properties of the page\'s <style id="theme">, which its other styles use', () => {
+    expect(starter).toContain(themeStyle(THEMES.erga));
+    for (const v of ["paper", "ink", "muted", "accent", "display", "text"]) expect(starter).toContain(`var(--${v})`);
+    const html = edit(starter, "set_theme", { theme: "studio" });
+    expect(html).toBe(starter.replace(themeStyle(THEMES.erga), themeStyle(THEMES.studio)));
+    expect(html).toContain(".slide { --paper: #17181c; --ink: #f1f0ec; --muted: #9c9ca6; --accent: #f2b84b; --display:");
+    expect(edit(html, "set_theme", { theme: "studio" })).toBe("REFUSED: The deck has the theme studio already.");
+    expect(edit(html, "set_theme", { theme: "neon" })).toBe("REFUSED: A deck's theme is one of erga, paper, studio, blueprint, signal.");
+    expect(edit(html.replace(' id="theme"', ""), "set_theme", { theme: "erga" })).toStartWith(
+      `REFUSED: This deck's page has no <style id="theme">`
+    );
   });
 
   test("boxes: add, place, style, duplicate, delete", () => {

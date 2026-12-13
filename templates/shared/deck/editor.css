@@ -131,3 +131,26 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round
 .erga-btn.primary:hover:not([disabled]) { background: var(--deck-primary-strong); color: #fff; }
 /* A narrow bar keeps its icons and drops their words. */
 .tight .deckbar .erga-btn:not(.primary) svg + span { display: none; }
+
+/* Slide and, beside it, the arrow that opens the layouts: one control in two parts. */
+.split { display: inline-flex; }
+.split .erga-btn:first-child { border-top-right-radius: 0; border-bottom-right-radius: 0; padding-right: 5px; }
+.split .arrow { border-top-left-radius: 0; border-bottom-left-radius: 0; padding: 0 3px; min-width: 0; }
+.split .arrow span { display: none; }
+.phone .split .arrow { padding: 0 9px; }
+/* The menu of layouts: each drawn small in the deck's colours, four in a row, its name under it. */
+.menu.grid { display: grid; grid-template-columns: repeat(4, 84px); gap: 4px; padding: 8px; }
+.menu.grid .erga-mi { position: relative; flex-direction: column; gap: 5px; height: auto; padding: 6px 4px 5px; font-size: 11px; white-space: normal; text-align: center; line-height: 1.2; }
+.lay { position: relative; display: block; width: 72px; aspect-ratio: 16 / 9; flex: none; border-radius: 3px; background: var(--p); box-shadow: 0 0 0 1px rgba(128, 128, 128, .35); overflow: hidden; }
+.lay b { position: absolute; height: 9%; border-radius: 1px; background: var(--k); }
+.lay b.title { height: 13%; }
+.lay b.body { height: 20%; border-radius: 0; background: repeating-linear-gradient(var(--m) 0 22%, transparent 22% 50%); }
+.lay b.pic { left: 54%; top: 14%; width: 40%; height: 72%; border-radius: 2px; background: color-mix(in srgb, var(--a) 30%, var(--p)); }
+.lay.section { background: var(--a); }
+.lay.section b { background: var(--p); }
+.lay.section b.body { background: repeating-linear-gradient(var(--p) 0 22%, transparent 22% 50%); opacity: .75; }
+.lay.quote b.heading { height: 22%; background: repeating-linear-gradient(var(--k) 0 36%, transparent 36% 62%); }
+.lay.on { box-shadow: 0 0 0 2px var(--erga-caret); }
+/* The menu of themes: each one's paper, a letter in its ink and display face, and its accent. */
+.sw { position: relative; display: grid; place-items: center; flex: none; width: 30px; height: 20px; border-radius: 4px; box-shadow: 0 0 0 1px rgba(128, 128, 128, .35); font-style: normal; font-size: 12px; font-weight: 600; line-height: 1; overflow: hidden; }
+.sw b { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; }

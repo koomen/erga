@@ -8,31 +8,57 @@
 <script type="module" src="/erga/steps.js"></script>
 <script type="module" src="/erga/deck/slides.js"></script>
 <meta name="erga-api" content="api.js">
+<style id="theme">
+  .slide { --paper: #fdfcf9; --ink: #1c1c1f; --muted: #6b6b73; --accent: #2457c5; --display: "Instrument Sans", "Erga Inter", system-ui, sans-serif; --text: "Erga Inter", system-ui, sans-serif; }
+</style>
 <style>
   /* A deck of 16:9 slides, one at a time, as large as the window allows (slides.js shows them; erga/steps draws
      back, forward and the list). Each element directly in a slide is a box, placed in percent of the slide: left and
      width of its width, top of its height; its height fits its content. A text box has one of three text styles as a
      class (title, heading, body); a title's first line is an h1 element and a heading's an h2, so the deck is named
      after its first title. Sizes inside a slide are in cqw (hundredths of the slide's width), so everything scales with it.
-     To change the deck's look, change the rules for .slide and .box here; the deck's edits (api.js) add, move and
-     style slides and boxes. A box that is not text for a person to type (a drawing) has data-erga-noedit. */
+     The deck's theme is the six properties in the style above (its paper, ink, quiet ink and accent, and the faces
+     of its titles and its text): the edit set_theme writes them, and the rules here use them. A slide's layout is its
+     data-layout (set_layout, add_slide), and some layouts have a look of their own below.
+     To change the deck's look, change the theme's properties, or the rules for .slide and .box here; the deck's
+     edits (api.js) add, move and style slides and boxes. A box that is not text for a person to type (a drawing) has
+     data-erga-noedit. */
   :root { --bg: #f1f3f4; }
   @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg: #1b1c20; } }
   :root[data-theme="dark"] { --bg: #1b1c20; }
   html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg, #f1f3f4); }
   body { display: grid; place-items: center; }
   .slide { position: relative; box-sizing: border-box; aspect-ratio: 16 / 9; container-type: inline-size; overflow: hidden;
-    background: #fff; color: #202124; font-family: var(--erga-ui, system-ui, sans-serif); box-shadow: 0 1px 3px rgba(60, 64, 67, .3); }
+    background: var(--paper); color: var(--ink); font-family: var(--text); box-shadow: 0 1px 3px rgba(60, 64, 67, .3); }
   body > .slide { grid-area: 1 / 1; width: min(100vw, 100vh * 16 / 9); width: min(100vw, 100dvh * 16 / 9); }
   body > .slide ~ .slide { display: none; }
-  .box { position: absolute; box-sizing: border-box; margin: 0; padding: .7cqw 1cqw; overflow-wrap: anywhere; }
+  /* (A word is never cut in two: one too long for its box shows past the box's edge.) */
+  .box { position: absolute; box-sizing: border-box; margin: 0; padding: .7cqw 1cqw; }
   .box :is(p, h1, h2, h3, ul, ol) { margin: 0; font: inherit; letter-spacing: inherit; }
   .box :is(p, h1, h2) { min-height: 1lh; }
   .box :is(ul, ol) { padding-left: 1.3em; }
-  .box a { color: #1a73e8; }
-  .box.title { font-size: 6.4cqw; line-height: 1.12; font-weight: 600; letter-spacing: -.02em; }
-  .box.heading { font-size: 4.4cqw; line-height: 1.18; font-weight: 600; letter-spacing: -.012em; }
+  .box li::marker { color: var(--accent); }
+  .box a { color: var(--accent); }
+  .box.title { font-family: var(--display); font-size: 6.4cqw; line-height: 1.12; font-weight: 600; letter-spacing: -.02em; }
+  .box.heading { font-family: var(--display); font-size: 4.4cqw; line-height: 1.18; font-weight: 600; letter-spacing: -.012em; }
   .box.body { font-size: 2.8cqw; line-height: 1.42; }
+  /* In a box: a quote, code and a table. */
+  .box blockquote { margin: 0; padding-left: 1.4cqw; border-left: .35cqw solid var(--accent); font-family: "Literata", Georgia, serif; font-style: italic; }
+  .box :is(code, pre) { font-family: var(--erga-mono, ui-monospace, monospace); font-size: .86em; background: color-mix(in srgb, var(--ink) 8%, transparent); border-radius: .5cqw; }
+  .box code { padding: .1em .3em; }
+  .box pre { margin: 0; padding: 1cqw 1.4cqw; white-space: pre-wrap; }
+  .box pre code { padding: 0; background: none; font-size: 1em; }
+  .box table { width: 100%; border-collapse: collapse; font-size: .9em; }
+  .box :is(th, td) { padding: .5cqw .9cqw; border-bottom: .1cqw solid color-mix(in srgb, var(--ink) 18%, transparent); text-align: left; vertical-align: top; }
+  .box th { color: var(--muted); font-weight: 600; }
+  /* The layouts with a look of their own: a title slide's and a quote's second line is quiet, a section's slide is in
+     the accent, a quote is set in Literata, and a statement is larger. */
+  .slide:is([data-layout="title"], [data-layout="quote"]) .box.body { color: var(--muted); }
+  .slide[data-layout="section"] { background: var(--accent); color: var(--paper); }
+  .slide[data-layout="section"] .box a, .slide[data-layout="section"] .box li::marker { color: inherit; }
+  .slide[data-layout="section"] .box.body { opacity: .8; }
+  .slide[data-layout="quote"] .box.heading { font-family: "Literata", Georgia, serif; font-style: italic; font-weight: 400; letter-spacing: 0; line-height: 1.3; }
+  .slide[data-layout="statement"] .box.title { font-size: 8cqw; }
   img.box, svg.box, video.box { padding: 0; height: auto; }
   /* Printed (or saved as PDF): every slide, one on each page. */
   @page { size: 13.333in 7.5in; margin: 0; }
@@ -46,7 +72,7 @@
 </style>
 </head>
 <body>
-<section class="slide" id="slide-1">
+<section class="slide" data-layout="title" id="slide-1">
   <div class="box title" id="box-1" data-hint="Title" style="left: 6%; top: 32%; width: 88%; text-align: center"><h1></h1></div>
   <div class="box body" id="box-2" data-hint="Subtitle" style="left: 6%; top: 52%; width: 88%; text-align: center"><p></p></div>
 </section>

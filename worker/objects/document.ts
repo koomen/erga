@@ -34,6 +34,7 @@ import type { RestoreResult, VersionsState } from "../../document/history/versio
 import { CommentTables, placeQuote, type CommentAnswer, type CommentCall } from "../../document/api/comments";
 import { directoryOf, grantsOf } from "../d1";
 import { forgetDecisions } from "../../server/documents/index.ts";
+import { sharedText } from "../../server/pages/index.ts";
 import { platform, siteOf } from "../platform";
 import { domainsOf } from "../../server/sites/index.ts";
 import { DiskLink } from "../../document/store/disk";
@@ -125,7 +126,7 @@ export class DocumentObject extends DurableObject<Env> {
         },
       },
       // Where a page's own API runs for an operation, and the key the versions' descriptions are written with.
-      sandbox: sandboxOf(env.LOADER),
+      sandbox: sandboxOf(env.LOADER, (path) => sharedText(platform(env), "https://assets.invalid", path).then((r) => r?.text() ?? null)),
       descriptionKey: () => descriptionKey(() => platform(env).agentSettings()),
       sites: {
         forget: async (docId) => void (await Promise.all(domainsOf(platform(env)).map((domain) => siteOf(env, domain).forget(docId)))),

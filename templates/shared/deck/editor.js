@@ -4,8 +4,8 @@
 //
 //   const editor = await (await import("/erga/deck/editor.js")).mount(deck);   // later: editor.unmount()
 //
-// Every Erga server gives this file out at that address, with the files beside it (bars.js, film.js, hands.js,
-// keys.js, store.js, editor.css). A plain server does too, if it holds this folder as "erga/deck". It shows the slides at the side, the
+// Every Erga server gives this file out at that address, with the files beside it (acts.js, bars.js, film.js,
+// hands.js, keys.js, store.js, editor.css). A plain server does too, if it holds this folder as "erga/deck". It shows the slides at the side, the
 // deck's bar, and hands on the boxes of the slide that shows (select, type, move, set the width, snap, nudge,
 // duplicate, delete). On a phone the same tools sit in one row under the slide, a tap selects a box and a second tap
 // types in it.
@@ -25,32 +25,18 @@
 // after an edit the focus goes back where this editor's state says it is (settle).
 
 import { openMenu } from "../controls.js";
-import {
-  FILM,
-  fitSize,
-  flowTop,
-  freeSpot,
-  isLong,
-  isOver,
-  moveBox,
-  panTo,
-  placeIn,
-  resizeBox,
-  slidePlace,
-  snapLines,
-  under,
-} from "./hands.js";
-import { bars, hintLook, isText, ROLE, roleOf, slideItems } from "./bars.js";
+import { clamp, FILM, flowTop, isLong, isOver, moveBox, panTo, placeIn, r1, resizeBox, slidePlace, snapLines, under } from "./hands.js";
+import { makeActs } from "./acts.js";
+import { alignOf, bars, hintLook, isText, ROLE, roleOf, slideItems } from "./bars.js";
 import { makeFilm } from "./film.js";
 import { onKey } from "./keys.js";
-import { countAt, makeStore, pointAt } from "./store.js";
+import { layoutItems, themeItems } from "./looks.js";
+import { makeStore, pointAt } from "./store.js";
 
 const ALIGNS = ["left", "center", "right"];
 /** The slide's margins, where a box snaps: percent of its width, and of its height. */
 const MARGIN = { x: 6, y: 10 };
 const mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
-const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-const r1 = (v) => Math.round(v * 10) / 10;
 const FRAME =
   '<div class="fr"><div class="hint" aria-hidden="true"></div><i class="grab"></i><i class="edge n"></i><i class="edge s"></i><i class="edge w"></i><i class="edge e"></i>' +
   '<i class="h" data-side="w"></i><i class="h" data-side="e"></i><span class="flag">Off the slide' +
@@ -58,10 +44,6 @@ const FRAME =
   '<button type="button" data-act="split" title="Move what is over the edge to a new slide">Split</button></span></div>';
 
 const emptyText = (el) => !el.textContent.trim() && !el.querySelector("img, svg, video, canvas, table");
-const alignOf = (el) => {
-  const a = getComputedStyle(el).textAlign;
-  return a == "center" ? "center" : a == "right" || a == "end" ? "right" : "left";
-};
 
 export async function mount(deck) {
   const host = document.createElement("deck-editor"),
@@ -301,19 +283,33 @@ body > section > .box:focus { outline: none; }
             ? ""
             : `<i class="erga-guide" style="top:${Math.round(s.top - o.top + (g.h / 100) * s.height)}px;left:${s.left - o.left - 8}px;height:1px;width:${s.width + 16}px"></i>`);
   }
+  /** The Theme button: for a deck that has the edit and the style that it writes. */
+  const canTheme = () => store.has("set_theme") && document.getElementById("theme")?.localName == "style";
   let barKey = "";
   function drawBars() {
     const el = sel?.el,
       text = el && isText(el),
       role = text ? roleOf(el) : "",
       align = text ? alignOf(el) : "";
-    const key = [phone, el ? "box" : "", sel?.text, role, align, store.canUndo(), store.canRedo(), deck.slides().length].join("|");
+    const key = [phone, el ? "box" : "", sel?.text, role, align, store.canUndo(), store.canRedo(), deck.slides().length, canTheme()].join(
+      "|"
+    );
     if (key != barKey) {
       barKey = key;
       // (A button that a key pressed keeps the focus through the bars' new HTML.)
       const had = root.activeElement,
         bar = had?.closest(".boxbar, .deckbar, .dock");
-      const html = bars({ box: !!el, text, typing: !!sel?.text, role, align, undo: store.canUndo(), redo: store.canRedo() });
+      const html = bars({
+        box: !!el,
+        text,
+        typing: !!sel?.text,
+        role,
+        align,
+        undo: store.canUndo(),
+        redo: store.canRedo(),
+        layouts: store.has("set_layout"),
+        theme: canTheme(),
+      });
       deckbar.innerHTML = html.deck;
       boxbar.innerHTML = html.box;
       dock.innerHTML = html.dock;
@@ -435,7 +431,7 @@ body > section > .box:focus { outline: none; }
       const caret = caretNow();
       if (n > 0) void store.edit("delete_box", { slide: n, box: k }, { quiet: true }).then(() => !stopped && store.erga && settle(caret));
     }
-    if (run && run.el != next?.el) endRun();
+    act.endRun(next?.el);
     flowLook();
     draw();
   }
@@ -498,191 +494,59 @@ body > section > .box:focus { outline: none; }
     const s = document.getSelection();
     return inText() && s?.anchorNode ? { anchor: s.anchorNode, ao: s.anchorOffset, focus: s.focusNode, fo: s.focusOffset } : null;
   };
-  /** One of the deck's edits. Answers whether it was made. */
-  async function edit(name, input) {
-    if (run) endRun();
-    const r = await store.edit(name, input);
-    if (!r.ok && r.error) say(r.error);
-    // (The small slides follow at once: what comes next may put the focus on one.)
-    if (r.ok && !stopped) flush();
-    return !!r.ok && !stopped;
-  }
-
-  // ------------------------------------------------------------------ what a person does
-  /** A run of arrow keys on a box: the page shows each step at once, and the deck gets one edit (one step to undo) where the run ends. */
-  let run = null;
-  function endRun() {
-    const { el, to, was, wait } = run;
-    clearTimeout(wait);
-    run = null;
-    return act.place(el, to, was).then(() => !stopped && settle());
-  }
-  const act = {
-    async addSlide() {
-      setSel(null);
-      const i = deck.at + 1;
-      deck.showNext(i);
-      if (!(await edit("add_slide", { after: i }))) return deck.showNext(null);
-      const first = boxes()[0];
-      say(`Slide ${i + 1} of ${deck.slides().length}`);
-      // A desktop: the caret is in the new slide's title, to type at once. A phone keeps its keyboard down.
-      if (first && !touch && isText(first)) textMode(first, "end");
-      else settle();
+  // ------------------------------------------------------------------ what a person does (acts.js)
+  const act = makeActs({
+    deck,
+    store,
+    say,
+    setSel,
+    objectMode,
+    clearSel,
+    textMode,
+    settle,
+    flush,
+    drawFrames,
+    slide,
+    boxes,
+    placeOf,
+    nOf,
+    kOf,
+    inText,
+    caretNow,
+    get sel() {
+      return sel;
     },
-    async dupSlide(i) {
-      setSel(null);
-      deck.showNext(i + 1);
-      if (!(await edit("duplicate_slide", { slide: i + 1 }))) return deck.showNext(null);
-      settle();
-      say(`Slide ${i + 1} duplicated`);
+    set sel(to) {
+      sel = to;
     },
-    async delSlide(i) {
-      const n = deck.slides().length;
-      if (n < 2) return say("A deck keeps at least one slide.");
-      setSel(null);
-      deck.showNext(deck.at > i ? deck.at - 1 : Math.min(deck.at, n - 2));
-      if (!(await edit("delete_slide", { slide: i + 1 }))) return deck.showNext(null);
-      settle();
-      say(`Slide ${i + 1} deleted`);
+    get touch() {
+      return touch;
     },
-    async moveSlide(i, to) {
-      to = clamp(to, 0, deck.slides().length - 1);
-      if (to == i) return;
-      setSel(null);
-      const at = deck.at;
-      deck.showNext(at == i ? to : i < at && to >= at ? at - 1 : i > at && to <= at ? at + 1 : at);
-      if (!(await edit("move_slide", { slide: i + 1, to: to + 1 }))) return deck.showNext(null);
-      settle();
-      say(`Slide moved to place ${to + 1}`);
+    get phone() {
+      return phone;
     },
-    /** A new text box: at a point of the slide (percent), or in its middle, lower if one is there. */
-    async addText(at) {
-      if (!slide()) return;
-      setSel(null);
-      const w = 30,
-        p = at ? { x: r1(clamp(at.x - 1, 0, 100 - w)), y: r1(clamp(at.y - 3.5, 0, 90)) } : freeSpot(w, boxes().map(placeOf));
-      if (!(await edit("add_box", { slide: deck.at + 1, x: p.x, y: p.y, w }))) return;
-      const el = boxes().at(-1);
-      if (el) textMode(el, "end");
+    get stopped() {
+      return stopped;
     },
-    async dupBox() {
-      const el = sel?.el;
-      if (!el?.isConnected) return;
-      if (!(await edit("duplicate_box", { slide: nOf(el), box: kOf(el) }))) return;
-      const copy = boxes().at(-1);
-      if (copy) objectMode(copy);
+    get kept() {
+      return kept;
     },
-    async delBox() {
-      const el = sel?.el;
-      if (!el?.isConnected) return;
-      sel = null;
-      await edit("delete_box", { slide: nOf(el), box: kOf(el) });
-      settle();
-      say("Box deleted");
+    set kept(to) {
+      kept = to;
     },
-    /** A box's text style or how its text lines up: the caret stays where it is. */
-    async style(change) {
-      const el = sel?.el;
-      // (Not an edit that changes nothing: Erga would say it was refused.)
-      if (!el?.isConnected || !isText(el) || change.role == roleOf(el) || change.align == alignOf(el)) return;
-      const caret = caretNow() ?? kept,
-        // (A new text style makes the first line's element anew: the caret comes back by its count of characters.)
-        at = caret && el.contains(caret.anchor) ? [countAt(el, caret.anchor, caret.ao), countAt(el, caret.focus, caret.fo)] : null;
-      kept = null;
-      const n = nOf(el),
-        k = kOf(el),
-        typing = !!sel.text;
-      await edit("set_box", { slide: n, box: k, ...change });
-      // (Erga's editor may make the box's element anew with its first line: the selection goes to the new one.)
-      const now = deck.slides()[n - 1]?.children[k - 1];
-      if (!el.isConnected && now && !stopped) sel = { el: now, text: typing };
-      settle(caret, at);
+    set nofit(to) {
+      nofit = to;
     },
-    /** Puts a box where a drag or a key left it. `was`: its style before, which the page's own store edits from. */
-    place(el, to, was) {
-      if (!el.isConnected) return false;
-      if (!store.erga) was == null ? el.removeAttribute("style") : el.setAttribute("style", was);
-      return edit("set_box", { slide: nOf(el), box: kOf(el), ...to });
+    get acted() {
+      return acted;
     },
-    nudge(dx, dy, dw = 0) {
-      const el = sel?.el;
-      if (!el?.isConnected) return;
-      const p = placeOf(el),
-        was = el.getAttribute("style"),
-        // (A strip of the box stays on the slide, as when a pointer moves it.)
-        to = dw ? { w: r1(clamp(p.w + dw, 8, 100)) } : { x: r1(clamp(p.x + dx, 4 - p.w, 96)), y: r1(clamp(p.y + dy, 4 - p.h, 96)) };
-      if (dw ? to.w == r1(p.w) : to.x == r1(p.x) && to.y == r1(p.y)) return;
-      // (At once on the page; in the deck when the keys stop.)
-      if (dw) el.style.width = to.w + "%";
-      else (el.style.left = to.x + "%"), (el.style.top = to.y + "%");
-      drawFrames();
-      clearTimeout(run?.wait);
-      run = { el, was: run ? run.was : was, to: { ...run?.to, ...to }, wait: setTimeout(endRun, 400) };
+    set acted(to) {
+      acted = to;
     },
-    /** Text too long for its place: smaller, until it ends on the slide. */
-    async fit(el) {
-      const s = el.parentElement.getBoundingClientRect(),
-        was = el.style.fontSize,
-        // (Its size as the page lays it out, over the slide's width so: a zoomed slide's rectangle is larger.)
-        now = (parseFloat(getComputedStyle(el).fontSize) / el.parentElement.offsetWidth) * 100;
-      const size = fitSize(now, (v) => ((el.style.fontSize = v + "cqw"), el.getBoundingClientRect().bottom <= s.bottom + 1));
-      el.style.fontSize = was;
-      if (size == null) {
-        nofit = { el, html: el.outerHTML };
-        drawFrames();
-        return say("It is too long to fit: Split moves the rest to a new slide.");
-      }
-      const caret = caretNow();
-      await edit("set_box", { slide: nOf(el), box: kOf(el), size });
-      settle(caret);
+    get flowing() {
+      return flowing;
     },
-    /** Text too long for its place: the lines over the slide's edge go to a copy of the slide, after it. */
-    async split(el) {
-      const s = el.parentElement.getBoundingClientRect(),
-        // (Its lines, as split_box counts them: api.js.)
-        lines = [...el.children]
-          .filter((c) => !/^(STYLE|SCRIPT)$/.test(c.tagName))
-          .flatMap((c) => (/^(UL|OL)$/.test(c.tagName) ? [...c.children].filter((li) => li.tagName == "LI") : [c])),
-        keep = lines.findIndex((l) => l.getBoundingClientRect().bottom > s.bottom + 1);
-      if (keep < 1)
-        return say(
-          keep
-            ? "Each line of it ends on the slide."
-            : "No line of it ends on the slide: move the box up, or make its text smaller with Fit."
-        );
-      const n = nOf(el),
-        k = kOf(el);
-      setSel(null);
-      if (await edit("split_box", { slide: n, box: k, keep })) say(`The rest is on slide ${n + 1}`);
-      settle();
-    },
-    undo: () => act.history("undo"),
-    redo: () => act.history("redo"),
-    /**
-     * Undo or redo. In Erga, outside the text: the box that the step brought back or changed is selected, with no
-     * caret. (The slide of the step shows by Erga's caret, which goes to the text that changed. A phone keeps its row
-     * of tools the deck's: Undo stays under the finger.)
-     */
-    async history(way) {
-      if (run) await endRun();
-      await flowing;
-      const sign = (b) => deck.clean(b).outerHTML,
-        was = store.erga && !inText() ? boxes().map(sign) : null,
-        mine = ++acted;
-      store[way]();
-      say(way == "undo" ? "Undo" : "Redo");
-      if (!store.erga) return;
-      // (Erga's editor has made the step by now, and may have put its caret in the text that it changed.)
-      setTimeout(() => {
-        if (stopped) return;
-        flush();
-        if (!was || acted != mine) return;
-        const el = boxes().find((b) => !was.includes(sign(b)));
-        if (phone) clearSel();
-        else el ? objectMode(el) : sel?.el.isConnected ? objectMode(sel.el) : clearSel();
-      });
-    },
-  };
+  });
 
   // ------------------------------------------------------------------ moving and sizing a box, with guides
   const lines = (el) =>
@@ -754,8 +618,10 @@ body > section > .box:focus { outline: none; }
     if (back) opener?.focus({ preventScroll: true });
   }
   const bounds = () => ({ left: 0, top: 0, width: innerWidth, height: innerHeight });
-  function slideMenu(i, anchor, keyed) {
-    openMenu(menu, anchor, slideItems(i, deck.slides().length, phone), bounds(), keyed);
+  /** Opens a menu of items under its button: a list, or (`grid`) drawings four in a row. */
+  function pop(anchor, items, keyed, grid = false) {
+    menu.classList.toggle("grid", grid);
+    openMenu(menu, anchor, items, bounds(), keyed);
   }
 
   // ------------------------------------------------------------------ a person's hands
@@ -954,21 +820,7 @@ body > section > .box:focus { outline: none; }
     });
   });
 
-  /** A picture a person dropped or pasted on a plain server (store.js reads the file): a box at that point of the slide (percent), or in its middle. */
-  async function addImage(img, at) {
-    if (!img || !slide()) return say("That file is not an image this browser can read.");
-    const ratio = img.width / img.height,
-      w = r1(Math.max(2, Math.min(34, (60 * ratio * 9) / 16))),
-      h = ((w / ratio) * 16) / 9;
-    setSel(null);
-    const to = at
-      ? { x: clamp(at.x - w / 2, 0, 100 - w), y: clamp(at.y - h / 2, 0, Math.max(0, 100 - h)) }
-      : { x: (100 - w) / 2, y: clamp(50 - h / 2, 4, 80) };
-    if (!(await edit("add_image", { slide: deck.at + 1, file: img, x: r1(to.x), y: r1(to.y), w }))) return;
-    const el = boxes().at(-1);
-    if (el) objectMode(el);
-  }
-  store.listen(on, { undo: () => act.undo(), redo: () => act.redo(), addImage, slide });
+  store.listen(on, { undo: () => act.undo(), redo: () => act.redo(), addImage: act.addImage, slide });
 
   on(ed, "click", (e) => {
     // A slide in the list, pressed without a pointer (a screen reader): it shows. (A pointer's press is taken above.)
@@ -983,6 +835,12 @@ body > section > .box:focus { outline: none; }
       open = b.getAttribute("aria-expanded") == "true";
     closeMenu(keyed && a.startsWith("role-"));
     if (a == "add-slide") act.addSlide();
+    else if (a == "layouts") open || pop(b, layoutItems(null, slide()), keyed, true);
+    else if (a == "slide-layout")
+      pop(root.querySelector(`.thumb[data-i="${i}"] .more`) ?? deckbar, layoutItems(i, deck.slides()[i]), keyed, true);
+    else if (a.startsWith("layout-")) b.dataset.i == null ? act.addSlide(a.slice(7)) : act.setLayout(i, a.slice(7)).then(film.focus);
+    else if (a == "theme") open || pop(b, themeItems(), keyed);
+    else if (a.startsWith("theme-")) act.setTheme(a.slice(6));
     else if (a == "add-text") act.addText();
     else if (a == "undo") act.undo();
     else if (a == "redo") act.redo();
@@ -997,15 +855,13 @@ body > section > .box:focus { outline: none; }
       if (open) return;
       const now = roleOf(sel.el);
       kept = caretNow();
-      openMenu(
-        menu,
+      pop(
         b,
         Object.keys(ROLE).map((k) => ({ label: ROLE[k], act: "role-" + k, on: k == now })),
-        bounds(),
         keyed
       );
     } else if (a.startsWith("role-")) act.style({ role: a.slice(5) });
-    else if (a == "slide-more") open || slideMenu(i, b, keyed);
+    else if (a == "slide-more") open || pop(b, slideItems(i, deck.slides().length, phone, store.has("set_layout")), keyed);
     else if (a == "slide-dup") act.dupSlide(i).then(film.focus);
     else if (a == "slide-del") act.delSlide(i).then(film.focus);
     else if (a == "slide-up") act.moveSlide(i, i - 1).then(film.focus);
@@ -1092,7 +948,7 @@ body > section > .box:focus { outline: none; }
   return {
     unmount() {
       // (What a run of keys and the typing moved goes into the deck first.)
-      if (run) endRun();
+      act.endRun();
       sel = null;
       flowLook();
       stopped = true;

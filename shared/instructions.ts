@@ -33,7 +33,7 @@ const TOPIC_TEXTS: Readonly<Record<SkillTopic, string>> = {
 Give a page persistent edits when buttons, drags, or custom editors change document files.
 
 ## Page API (\`<meta name="erga-api" content="api.js">\`)
-Default-export \`{ name, description, edits, apply(html, edit, input) }\`. Each entry in \`edits\` has \`{ name, description, input }\` (JSON Schema). \`apply\` runs in the browser for clicks and in a sandbox for agents—keep it fast and pure (no DOM, network, timers, or imports). Return \`{ refused: reason }\` or an array of ops against pre-call HTML, each with a CSS selector matching one element:
+Default-export \`{ name, description, edits, apply(html, edit, input) }\`. Each entry in \`edits\` has \`{ name, description, input }\` (JSON Schema). \`apply\` runs in the browser for clicks and in a sandbox for agents—keep it fast and pure (no DOM, network or timers; its one kind of import is an Erga shared module by path, e.g. \`import deck from "/erga/deck/api.js"\`). Return \`{ refused: reason }\` or an array of ops against pre-call HTML, each with a CSS selector matching one element:
 
 - \`{ op: "insert", html, after | before | into | prepend: sel }\`
 - \`{ op: "remove", el: sel }\`

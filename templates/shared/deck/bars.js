@@ -14,15 +14,21 @@ export const ROLE = { title: "Title", heading: "Heading", body: "Body" };
 /** A box that a person types in (not a picture, and not a drawing marked data-erga-noedit), and its text style. */
 export const isText = (el) => el.localName == "div" && !el.hasAttribute("data-erga-noedit");
 export const roleOf = (el) => Object.keys(ROLE).find((r) => el.classList.contains(r)) ?? "body";
+/** How its text lines up, as the page shows it. */
+export const alignOf = (el) => {
+  const a = getComputedStyle(el).textAlign;
+  return a == "center" ? "center" : a == "right" || a == "end" ? "right" : "left";
+};
 const mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 /** The modifier key's name, for a tooltip. */
 export const MOD = mac ? "⌘" : "Ctrl+";
 
 /**
  * The bars' HTML. `box`: one is selected; `text`: it is a text box (then `role` and `align` are its style);
- * `typing`: the caret is in it; `undo` and `redo`: whether there is a step to take back, or to make again.
+ * `typing`: the caret is in it; `undo` and `redo`: whether there is a step to take back, or to make again;
+ * `layouts` and `theme`: the deck has those edits (one made before them has not, and gets no button for them).
  */
-export function bars({ box, text, typing, role, align, undo, redo }) {
+export function bars({ box, text, typing, role, align, undo, redo, layouts, theme }) {
   const history =
     button({ act: "undo", icon: icon.undo, name: `Undo  ${MOD}Z`, disabled: !undo }) +
     button({ act: "redo", icon: icon.redo, name: `Redo  ${mac ? "⇧⌘Z" : "Ctrl+Y"}`, disabled: !redo });
@@ -33,11 +39,17 @@ export function bars({ box, text, typing, role, align, undo, redo }) {
   const tools =
     button({ act: "dup-box", icon: icon.dup, name: `Duplicate  ${MOD}D` }) +
     button({ act: "del-box", icon: icon.trash, name: "Delete  ⌫" });
+  /** Beside Slide: the layouts, for a new slide in one. */
+  const arrow = layouts ? button({ act: "layouts", name: "New slide in a layout", menu: true, cls: "arrow" }) : "";
   const present = button({ act: "present", icon: icon.present, label: "Present", name: "Present", cls: "primary" });
   return {
     deck:
+      `<span class="split">` +
       button({ act: "add-slide", icon: icon.plus, label: "Slide", name: `New slide  ${mac ? "⇧⌘" : "Ctrl+Shift+"}Enter` }) +
+      arrow +
+      `</span>` +
       button({ act: "add-text", icon: icon.text, label: "Text box", name: "New text box" }) +
+      (theme ? button({ act: "theme", icon: icon.theme, label: "Theme", name: "The deck's theme", menu: true }) : "") +
       sep +
       history +
       sep +
@@ -49,8 +61,12 @@ export function bars({ box, text, typing, role, align, undo, redo }) {
         '<span class="grow"></span>' +
         (text && !typing ? button({ act: "edit-text", label: "Edit text", name: "Edit text", cls: "strong" }) : "") +
         button({ act: "done", label: "Done", name: typing ? "Stop typing" : "Let go of the box", cls: typing || !text ? "strong" : "" })
-      : button({ act: "add-slide", icon: icon.plus, label: "Slide", name: "New slide" }) +
-        button({ act: "add-text", icon: icon.text, label: "Text", name: "New text box" }) +
+      : `<span class="split">` +
+        button({ act: "add-slide", icon: icon.plus, label: "Slide", name: "New slide" }) +
+        arrow +
+        `</span>` +
+        button({ act: "add-text", icon: icon.text, name: "New text box" }) +
+        (theme ? button({ act: "theme", icon: icon.theme, name: "Theme", menu: true }) : "") +
         sep +
         history +
         '<span class="grow"></span>' +
@@ -58,8 +74,12 @@ export function bars({ box, text, typing, role, align, undo, redo }) {
   };
 }
 
-/** The items of a slide's menu in the list: slide i (from 0) of n. A phone's list is a row, and shows no keys. */
-export const slideItems = (i, n, phone) => [
+/**
+ * The items of a slide's menu in the list: slide i (from 0) of n. A phone's list is a row, and shows no keys.
+ * `layouts`: the deck has the edit that gives a slide another layout.
+ */
+export const slideItems = (i, n, phone, layouts) => [
+  ...(layouts ? [{ label: "Layout…", act: "slide-layout", data: { i } }] : []),
   { label: "Duplicate", act: "slide-dup", data: { i }, key: phone ? "" : `${MOD}D` },
   ...(i > 0 ? [{ label: phone ? "Move left" : "Move up", act: "slide-up", data: { i }, key: phone ? "" : `${MOD}↑` }] : []),
   ...(i < n - 1 ? [{ label: phone ? "Move right" : "Move down", act: "slide-down", data: { i }, key: phone ? "" : `${MOD}↓` }] : []),

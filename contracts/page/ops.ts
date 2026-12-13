@@ -562,6 +562,21 @@ export function apiPathOf(page: string, html: string): string | null {
   return parts.join("/");
 }
 
+/**
+ * A page's API module may import Erga's shared modules by their path (import deck from "/erga/deck/api.js"), and
+ * nothing else. Whoever runs the code has those modules somewhere else: this gives the code with each such address
+ * written as `to` says, and the shared paths it names ("deck/api.js"). An import is one that starts a line: not one
+ * in a comment, and not one made as the code runs (import("…")).
+ */
+export function sharedImports(code: string, to: (path: string) => string): { code: string; paths: string[] } {
+  const paths = new Set<string>();
+  const out = code.replace(
+    /^([ \t]*(?:import|export)\b[^"';(]*?)(["'])\/erga\/((?:[\w-]+\/)*[\w-]+\.js)\2/gm,
+    (_, head: string, q: string, path: string) => (paths.add(path), head + q + to(path) + q)
+  );
+  return { code: out, paths: [...paths] };
+}
+
 /** A module's answer to one edit (operations, or { refused }) on the page's HTML: the change to the source, or why not. */
 export function changesOf(html: string, edit: string, answer: unknown): Planned | { refused: string } {
   if (answer && typeof answer == "object" && !Array.isArray(answer) && "refused" in answer)

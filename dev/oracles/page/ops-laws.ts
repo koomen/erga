@@ -3,7 +3,7 @@
 
 import { EditorState } from "@codemirror/state";
 import { Arbitrary, Schema } from "effect";
-import { apiModuleOf, apiPathOf, applyChanges, changesOf, checkHtml, planPageOps } from "../../../contracts/page/ops.ts";
+import { apiModuleOf, apiPathOf, applyChanges, changesOf, checkHtml, planPageOps, sharedImports } from "../../../contracts/page/ops.ts";
 import { defineOracle, differs, type Observation, pass } from "../index.ts";
 
 const obsOf = (trace: readonly Observation[], checkpoint: string) => trace.find((o) => o.checkpoint === checkpoint)?.value;
@@ -63,7 +63,7 @@ defineOracle({
   law: {
     id: "page-ops-safety-and-soundness",
     statement:
-      "checkHtml accepts benign quoted attribute text and safe <template>/self-closing/<pre> HTML while rejecting script/erga-*/on*/data-erga-*/unclosed/stray-end payloads; setAttr preserves quoted attributes, slash-separated attributes, and self-closing unquoted tags; apiModuleOf/apiPathOf ignore comments and normalize relative paths; planPageOps/changesOf enforce single-element non-frame non-overlapping edits with minimal whole-element diffs and accurate caret mapping; an edit that says that the caret stays (op caret, stay: true) is still, names no place, and has no second caret.",
+      "checkHtml accepts benign quoted attribute text and safe <template>/self-closing/<pre> HTML while rejecting script/erga-*/on*/data-erga-*/unclosed/stray-end payloads; setAttr preserves quoted attributes, slash-separated attributes, and self-closing unquoted tags; apiModuleOf/apiPathOf ignore comments and normalize relative paths; sharedImports writes a module's imports of Erga's shared modules (/erga/…js, at a line's start) as its runner says and lists their paths, and leaves one in a comment, a dynamic one and a path with .. as they are; planPageOps/changesOf enforce single-element non-frame non-overlapping edits with minimal whole-element diffs and accurate caret mapping; an edit that says that the caret stays (op caret, stay: true) is still, names no place, and has no second caret.",
     authority: "contracts/page/ops.ts",
   },
   arbitrary: Arbitrary.schema(OpsScenarioSchema),
@@ -138,6 +138,7 @@ defineOracle({
     apiMod: h.apiFile,
     commentOnlyApiMod: null,
     apiPathOk: true,
+    sharedImportsOk: true,
     changesOfOk: true,
     cmMatches: true,
     opEffectOk: true,
@@ -221,6 +222,18 @@ defineOracle({
           apiPathOf("blog/post.html", '<meta name="erga-api" content="/root/api.js">') === "root/api.js" &&
           apiPathOf("index.html", "<meta name='erga-api' content='./sub/a.js'>") === "sub/a.js" &&
           apiPathOf("index.html", "<p>none</p>") === null;
+
+        // A module's imports of Erga's shared modules: each import that starts a line is written as its runner says,
+        // and its path is listed. Not one in a comment, one made as the code runs, or one that goes up (..).
+        const ownApi = `import deck from "/erga/deck/api.js";\nimport {\n  a,\n} from '/erga/a-b/c.js';\nexport { y } from "/erga/deck/api.js";\nimport x from './local.js';\n// import n from "/erga/none.js";\nimport("/erga/deck/api.js");\nimport z from "/erga/../secret.js";`;
+        const shared = sharedImports(ownApi, (path) => `./erga/${path}`);
+        const sharedImportsOk =
+          shared.code ===
+            ownApi
+              .replace('import deck from "/erga/deck/api.js"', 'import deck from "./erga/deck/api.js"')
+              .replace("'/erga/a-b/c.js'", "'./erga/a-b/c.js'")
+              .replace('export { y } from "/erga/deck/api.js"', 'export { y } from "./erga/deck/api.js"') &&
+          shared.paths.join() === "deck/api.js,a-b/c.js";
 
         const chRefused = changesOf(OPS_DOC, "myEdit", { refused: "nope" });
         const chErr = changesOf(OPS_DOC, "myEdit", []);
@@ -448,6 +461,7 @@ defineOracle({
           apiMod,
           commentOnlyApiMod,
           apiPathOk,
+          sharedImportsOk,
           changesOfOk,
           cmMatches,
           opEffectOk,

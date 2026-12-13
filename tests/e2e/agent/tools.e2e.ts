@@ -9,7 +9,7 @@ import { idOf, runTool } from "../helpers/tools";
 import { fromBase64 } from "../../../shared/bytes";
 import { pictureSize } from "../../../shared/picture";
 import { apisOf, edit, person, pixel, toolsOf, valueOf, type DocTools, type Person, type Tools } from "./panel";
-import { runDeckKeysChecks } from "./deck-journey";
+import { runDeckKeysChecks, runDeckLooksChecks, runOldDeckChecks } from "./deck-journey";
 import { runAgentPageProblemsChecks } from "./problems-journey";
 import { eventsOf, joinRoom, type Joined } from "./room";
 import { CODE, deckPress, PLAYER, PNG, probe, SITE, tone, viewButton, type LiveFacts } from "./samples";
@@ -388,7 +388,7 @@ journey("a deck: its editor's buttons, the keys and the agent's add_slide", () =
     await expect
       .poll(() => ed.source())
       .toMatch(
-        /<p>For the team<\/p><\/div>\n  <\/section>\n  <section class="slide" id="slide-\w+">\n    <div class="box heading" id="box-\w+" data-hint="Title" style="left: 6%; top: 10%; width: 88%"><h2>Why<\/h2><\/div>/
+        /<p>For the team<\/p><\/div>\n  <\/section>\n  <section class="slide" data-layout="content" id="slide-\w+">\n    <div class="box heading" id="box-\w+" data-hint="Title" style="left: 6%; top: 10%; width: 88%"><h2>Why<\/h2><\/div>/
       );
     await expect.poll(() => ed.disk(), { timeout: DISK_MS }).toContain("<h2>Why</h2>");
     expect(await ed.frame<number>(`${F}.defaultView.ergaSteps.current()`)).toBe(1);
@@ -400,7 +400,10 @@ journey("a deck: its editor's buttons, the keys and the agent's add_slide", () =
   test("a key stays in its box; the box under a title that grows goes down with it; text over the slide's edge is marked, and Split moves its end to a new slide; a run of arrows is one undo; Undo is off when no step is left", () =>
     runDeckKeysChecks(ed));
 
-  test("an agent's add_slide (call_edit) adds a slide to the deck; document_api lists the deck's own edits and erga/text's", async () => {
+  test("a layout from the deck bar is a new slide with its boxes; a slide that gets another keeps its words; a theme is the deck's colours; Undo takes each back", () =>
+    runDeckLooksChecks(ed));
+
+  test("an agent's add_slide (call_edit) adds a slide to the deck; document_api lists the deck's own edits and erga/text's; a deck without set_layout and set_theme has no button for them", async () => {
     const t = (await mine()).on(await idOf(ed.address));
     const apis = await apisOf(t);
     expect(apis.map((a) => a.api)).toEqual(["slides", "erga/text"]);
@@ -408,6 +411,8 @@ journey("a deck: its editor's buttons, the keys and the agent's add_slide", () =
       "add_slide",
       "duplicate_slide",
       "delete_slide",
+      "set_layout",
+      "set_theme",
       "move_slide",
       "add_box",
       "set_box",
@@ -441,6 +446,7 @@ journey("a deck: its editor's buttons, the keys and the agent's add_slide", () =
     expect(await t.fails("call_edit", { path: "index.html", edit: "move_slide", input: { slide: 3, by: -1 } })).toBe(
       "move_slide's input is wrong: to is required. document_api lists its input's schema."
     );
+    await runOldDeckChecks(ed, (a, b) => t.ok("edit", { path: "api.js", edits: [{ oldText: a, newText: b }] }));
   });
 });
 

@@ -43,10 +43,18 @@ export async function makeStore(deck, hooks) {
   return deck.inErga ? ergaStore() : pageStore(deck, hooks);
 }
 
-function ergaStore() {
+async function ergaStore() {
   const enqueue = makeQueue();
+  // The deck's own edits, by name (its api.js, as the page has it). If it does not load, every edit is asked for,
+  // and Erga says what is wrong.
+  const edits = await loadApi().then(
+    (api) => api.edits.map((e) => e.name),
+    () => null
+  );
   return {
     erga: true,
+    /** Whether the deck has an edit: a deck made before an edit was has none, and no button for it. */
+    has: (name) => !edits || edits.includes(name),
     /** One of the deck's edits. One at a time: each is made on the source as the one before left it. */
     edit(name, input) {
       return enqueue(async () => {
@@ -159,6 +167,7 @@ async function pageStore(deck, hooks) {
   }
   return {
     erga: false,
+    has: (name) => api.edits.some((e) => e.name == name),
     /** One of the deck's edits. `quiet`: no step of its own to undo (it takes back what the step before made). */
     async edit(name, input, { quiet = false } = {}) {
       let ops;

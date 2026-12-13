@@ -42,6 +42,7 @@ type SandboxMod = {
           ) => { getEntrypoint: () => { fetch: (url: string, init: RequestInit) => Promise<Response> } };
         }
       | undefined,
+    shared: (path: string) => Promise<string | null>,
     clock?: Clock.Clock
   ) => (code: string, call: unknown) => Promise<unknown>;
 };
@@ -187,13 +188,16 @@ async function runTimingAndSandbox(c: TimingSandboxCase): Promise<TimingSandboxO
 
   // 3. sandboxOf (worker/sandbox.ts)
   const { sandboxOf } = await loadSandbox();
-  const code = "export default () => 1;";
-  const expectedKey = `page-api:${await sha256Hex(code)}`;
+  // (The code imports one of Erga's shared modules: it is a module beside it, and part of the Worker's name.)
+  const code = 'import deck from "/erga/deck/api.js";\nexport default () => deck;';
+  const SHARED = "export default 1;";
+  const shared = async (path: string) => (path == "deck/api.js" ? SHARED : null);
+  const expectedKey = `page-api:${await sha256Hex(`${code}\0${SHARED}`)}`;
   const payload = { op: "run", html: "<p>hi</p>" };
   let sandboxBehaviorExact = false;
 
   if (c.sandboxMode == "missing-loader") {
-    const sb = sandboxOf(undefined);
+    const sb = sandboxOf(undefined, shared);
     try {
       await sb(code, payload);
     } catch (e) {
@@ -239,6 +243,7 @@ async function runTimingAndSandbox(c: TimingSandboxCase): Promise<TimingSandboxO
             };
           },
         },
+        shared,
         clock
       );
 
@@ -248,7 +253,9 @@ async function runTimingAndSandbox(c: TimingSandboxCase): Promise<TimingSandboxO
         seenConfig.compatibilityDate === "2026-09-30" &&
         seenConfig.mainModule === "main.js" &&
         seenConfig.modules["main.js"] === SANDBOX_MAIN &&
-        seenConfig.modules["api.js"] === code &&
+        seenConfig.modules["api.js"] === code.replace("/erga/", "./erga/") &&
+        seenConfig.modules["erga/deck/api.js"] === SHARED &&
+        Object.keys(seenConfig.modules).length == 3 &&
         seenConfig.globalOutbound === null &&
         seenUrl === "http://sandbox/" &&
         seenMethod === "POST" &&
@@ -256,7 +263,14 @@ async function runTimingAndSandbox(c: TimingSandboxCase): Promise<TimingSandboxO
 
       if (c.sandboxMode == "ok") {
         const out = (await sb(code, payload)) as { edited?: boolean };
-        sandboxBehaviorExact = configOk() && out?.edited === true;
+        const first = configOk();
+        // (A shared module that Erga lacks: the call says so, and no Worker starts.)
+        seenKey = "";
+        const lacks = await sb('import "/erga/none.js";', payload).then(
+          () => "",
+          (e) => String((e as Error).message)
+        );
+        sandboxBehaviorExact = first && out?.edited === true && lacks.includes("/erga/none.js") && seenKey == "";
       } else {
         const message = sb(code, payload).then(
           () => "",

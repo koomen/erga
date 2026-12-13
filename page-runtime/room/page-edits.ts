@@ -3,17 +3,21 @@
 // (contracts/page/ops.ts, the same checks the server makes on the sandbox's answer). No round trip: the change shows in the
 // frame the person dropped or clicked in, as a typed letter does, and goes to the room as their own edit.
 
-import { apiPathOf, changesOf, type Planned } from "../../contracts/page/ops";
+import { apiPathOf, changesOf, type Planned, sharedImports } from "../../contracts/page/ops";
 
 type Api = { apply?: (html: string, edit: string, input: unknown) => unknown };
 
 /** The module last imported: its code, and it (imported once, so a call needs no wait). */
 let last: { code: string; module: Promise<{ default?: Api }> } | null = null;
 
-/** The page's module, imported in the page from its code (a blob: URL: the same code is the same module). */
+/**
+ * The page's module, imported in the page from its code (a blob: URL: the same code is the same module). Erga's shared
+ * modules that it imports (/erga/deck/api.js) come from this origin: a blob: address has no place to look from.
+ */
 function load(code: string): Promise<{ default?: Api }> {
   if (last?.code != code) {
-    const url = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
+    const own = sharedImports(code, (path) => `${location.origin}/erga/${path}`).code;
+    const url = URL.createObjectURL(new Blob([own], { type: "text/javascript" }));
     const module = import(url) as Promise<{ default?: Api }>;
     void module.catch(() => {}).finally(() => URL.revokeObjectURL(url));
     last = { code, module };

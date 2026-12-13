@@ -1,5 +1,5 @@
 // A deck under keys: a key stays in its box, the box under a title that grows, text over the slide's edge and Split,
-// and the deck's Undo and Redo. A step of the deck's journey in tests/e2e/agent/tools.e2e.ts.
+// and the deck's Undo and Redo; then its layouts and themes. Steps of the deck's journey in tests/e2e/agent/tools.e2e.ts.
 import { F, type Editor } from "../helpers/editor";
 import { expect } from "../helpers/fixtures";
 import { deckPress } from "./samples";
@@ -99,4 +99,68 @@ export async function runDeckKeysChecks(ed: Editor): Promise<void> {
   await ed.clickEnd("h1");
   await ed.type("!");
   await expect.poll(can).toEqual([true, false]);
+}
+
+/** The deck's looks: a layout for a new slide, another for a slide that has words, a theme; Undo takes each back. */
+export async function runDeckLooksChecks(ed: Editor): Promise<void> {
+  const press = (selector: string) => deckPress(ed, selector);
+  const paper = () => ed.frame<string>(`getComputedStyle(${F}.querySelector("section.slide")).backgroundColor`);
+  /** The open menu's rows of a kind ("layout", "theme") that have a mark: the slide's layout, the deck's theme. */
+  const marks = (kind: string, mark: string) =>
+    ed.frame<string[]>(
+      `[...${F}.querySelector("deck-editor").shadowRoot.querySelectorAll('.menu [data-act^="${kind}-"]')].filter((b) => b.querySelector("${mark}")).map((b) => b.dataset.act.slice(${kind.length + 1}))`
+    );
+  // The arrow beside Slide: the layouts, drawn. Two columns is a new slide after this one, shown, with its three boxes.
+  await press('.deckbar [data-act="layouts"]');
+  await press('.menu [data-act="layout-two"]');
+  await ed.type("Both");
+  await expect
+    .poll(() => ed.source())
+    .toMatch(
+      /<section class="slide" data-layout="two" id="slide-\w+">\s*<div class="box heading"[^>]*><h2>Both<\/h2><\/div>(\s*<div class="box body"[^>]*><p><\/p><\/div>){2}\s*<\/section>/
+    );
+  // The slide's own menu, Layout…, with a mark on the slide's layout: Big statement keeps the words, as its one title, and the empty boxes go.
+  await press('.thumb[data-i="1"] .more');
+  await press('.menu [data-act="slide-layout"]');
+  await expect.poll(() => marks("layout", ".lay.on")).toEqual(["two"]);
+  await press('.menu [data-act="layout-statement"]');
+  await expect
+    .poll(() => ed.source())
+    .toMatch(
+      /<section class="slide" data-layout="statement" id="slide-\w+">\s*<div class="box title"[^>]*text-align: center"><h1>Both<\/h1><\/div>\s*<\/section>/
+    );
+  // A theme (the menu has a check on the deck's): the page's <style id="theme"> has its six properties, and the slides are drawn in them.
+  await press('.deckbar [data-act="theme"]');
+  await expect.poll(() => marks("theme", "svg")).toEqual(["erga"]);
+  await press('.menu [data-act="theme-studio"]');
+  await expect
+    .poll(async () => [/--paper: #17181c; --ink: #f1f0ec;/.test(await ed.source()), await paper()])
+    .toEqual([true, "rgb(23, 24, 28)"]);
+  // Undo: the theme first, then the layout, the word and the slide.
+  await press('.deckbar [data-act="undo"]');
+  await expect.poll(async () => [await paper(), /data-layout="statement"/.test(await ed.source())]).toEqual(["rgb(253, 252, 249)", true]);
+  for (let i = 0; i < 6 && (await ed.count("section.slide")) > 2; i++) {
+    const was = await ed.source();
+    await press('.deckbar [data-act="undo"]');
+    await expect.poll(() => ed.source()).not.toBe(was);
+  }
+  expect(await ed.source()).not.toMatch(/<section[^>]* data-layout/);
+}
+
+/**
+ * A deck whose own edits have no set_layout and no set_theme, as one made before them: its bar has no arrow of
+ * layouts and no Theme, and a slide's menu no Layout…. (`write`: an agent's edit of the deck's api.js.)
+ */
+export async function runOldDeckChecks(ed: Editor, write: (oldText: string, newText: string) => Promise<unknown>): Promise<void> {
+  await write("export default deck;", "export default { ...deck, edits: deck.edits.filter((e) => !/^set_(layout|theme)$/.test(e.name)) };");
+  await ed.page.reload();
+  await ed.loaded();
+  const acts = (where: string) =>
+    ed.frame<string[]>(
+      `[...${F}.querySelector("deck-editor").shadowRoot.querySelectorAll('${where} [data-act]')].filter((b) => b.getClientRects().length).map((b) => b.dataset.act)`
+    );
+  await expect.poll(() => acts(".deckbar")).toEqual(["add-slide", "add-text", "undo", "redo", "present"]);
+  await deckPress(ed, ".thumb.cur .more");
+  await expect.poll(() => acts(".menu")).toContain("slide-dup");
+  expect(await acts(".menu")).not.toContain("slide-layout");
 }
