@@ -7,6 +7,7 @@
 // does not look) takes no ask either: the operation refuses as the page's controls are off, with the same words
 // (shared/deployer.ts).
 
+import * as Effect from "effect/Effect";
 import { DEPLOY_TOOL_SPECS } from "../../contracts/tools/index.ts";
 import { blocked, deployerOf, status } from "../../shared/deployer.ts";
 import { checksUrl, githubRepo, RELEASE_FAILED, releaseFailed } from "../../shared/release-run.ts";
@@ -37,10 +38,10 @@ export const DEPLOY_OPERATIONS = byContract([
     ...DEPLOY_TOOL_SPECS.deploys,
     run: legacy(async (args, caller) => {
       const { dir, who } = caller;
-      const state = await dir.deploys.state(who);
+      const state = await Effect.runPromise(dir.deploys.state(who));
       if (args.job != null) {
         const job = state.jobs.find((j) => j.id == args.job);
-        const log = job ? await dir.deploys.log(who, job.id) : null;
+        const log = job ? await Effect.runPromise(dir.deploys.log(who, job.id)) : null;
         if (!job || log == null)
           throw new OperationError({ message: `There's no job ${said(args.job)}: deploys lists them.`, status: 404 });
         return { job: jobOf(job), log };
@@ -131,16 +132,16 @@ export const DEPLOY_OPERATIONS = byContract([
         const mode = args.mode;
         if (mode !== "off" && mode !== "releases" && mode !== "commits")
           throw new OperationError({ message: "auto needs mode: off, releases or commits.", status: 400 });
-        await dir.deploys.setAuto(who, mode);
+        await Effect.runPromise(dir.deploys.setAuto(who, mode));
         return { autoDeploy: mode };
       }
-      const state = await dir.deploys.state(who);
+      const state = await Effect.runPromise(dir.deploys.state(who));
       const no = (message: string, status = 409) => new OperationError({ message, status });
       const job = running(state);
       if (job) throw no(`Another job runs: ${job.command} (from ${job.from}). Wait for it to end.`);
       const soon = "The deployer starts it at its next look, within a minute, as a job: deploys shows it.";
       if (args.action == "rollback") {
-        await dir.deploys.ask(who, { kind: "rollback" });
+        await Effect.runPromise(dir.deploys.ask(who, { kind: "rollback" }));
         return { asked: "rollback", message: soon };
       }
       const branch = state.tracks?.branch ?? "its branch";
@@ -169,7 +170,7 @@ export const DEPLOY_OPERATIONS = byContract([
       if ("at" in commit && releaseFailed(commit, Date.now())) throw no(RELEASE_FAILED.replace("this commit", short));
       if (commit.release == "none") throw no(`GitHub has no release of ${short} yet: its build runs.`);
       if (commit.release == "refused") throw no(`GitHub's release of ${short} is not one release of Erga's: the deployer refuses it.`);
-      await dir.deploys.ask(who, { kind: "deploy", sha: commit.sha });
+      await Effect.runPromise(dir.deploys.ask(who, { kind: "deploy", sha: commit.sha }));
       return { asked: `deploy ${short}`, commit: commit.sha, title: commit.title, message: soon };
     }),
   },

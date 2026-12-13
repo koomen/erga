@@ -6,6 +6,7 @@
 //     cookie: raw file x-erga-checked=files, canonical 302; null when private/d/invalid/missing)
 //   - render (owner/scratch/gate/commenter/agent/view metas, CHECK_HEADER build 204, If-None-Match exact/weak/list 304, HEAD 200, prefetch activity skip)
 
+import * as Effect from "effect/Effect";
 import { Schema } from "effect";
 import { DOC_HEADERS } from "../../../contracts/http/index.ts";
 import type { ViewAnswer } from "../../../document/api/view.ts";
@@ -343,7 +344,7 @@ export async function checkViewDocumentBoundaries(): Promise<string | null> {
       rRef1.status === 403 && refHtml1.includes("Ask ada for access") && !refHtml1.includes(" disabled>"),
       "refused unasked 403"
     );
-    await dir.requests.ask("vw000001", "bob");
+    await Effect.runPromise(dir.requests.ask("vw000001", "bob"));
     const rRef2 = await callViewAddr(bobSess, "/d/vw000001", "d", "vw000001");
     const refHtml2 = await rRef2.text();
     assert(failures, rRef2.status === 403 && refHtml2.includes(" disabled>Asked<"), "refused asked 403");

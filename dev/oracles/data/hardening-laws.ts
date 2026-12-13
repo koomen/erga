@@ -7,6 +7,7 @@
 //   - server/directory/settings.ts + server/directory/directory.ts: exact validator bounds, parseDeployed, setting change notifications
 //   - server/sites/addresses.ts: addressesOf, redirectOf exact/slash/splat/query, fileOf decode/traversal/index/html/slash
 
+import * as Effect from "effect/Effect";
 import { HOME_OWNER } from "../../../document/model/names.ts";
 import { Directory } from "../../../server/directory/directory.ts";
 import { Activity, DAY_MS, dayOf } from "../../../server/directory/activity.ts";
@@ -98,12 +99,12 @@ defineOracle<string>({
         await dir.users.signedIn("root", "Root");
 
         // Exercise personHandle validation branches
-        const phGhUrl = personHandle("GitHub", "https://github.com/Ada-Dev", ["github", "google"]);
-        const phEmail = personHandle("google", "  @Ada@Example.com ", ["github", "google"]);
+        const phGhUrl = Effect.runSync(personHandle("GitHub", "https://github.com/Ada-Dev", ["github", "google"]));
+        const phEmail = Effect.runSync(personHandle("google", "  @Ada@Example.com ", ["github", "google"]));
         const phErrors = {
           unknownProvider: (() => {
             try {
-              personHandle("unknown", "x", ["github"]);
+              Effect.runSync(personHandle("unknown", "x", ["github"]));
               return false;
             } catch (e) {
               return e instanceof NotAllowed;
@@ -111,7 +112,7 @@ defineOracle<string>({
           })(),
           emptyLogin: (() => {
             try {
-              personHandle("github", "   ", ["github"]);
+              Effect.runSync(personHandle("github", "   ", ["github"]));
               return false;
             } catch (e) {
               return e instanceof NotAllowed;
@@ -119,7 +120,7 @@ defineOracle<string>({
           })(),
           badLogin: (() => {
             try {
-              personHandle("github", "bad_login!", ["github"]);
+              Effect.runSync(personHandle("github", "bad_login!", ["github"]));
               return false;
             } catch (e) {
               return e instanceof NotAllowed;
@@ -127,7 +128,7 @@ defineOracle<string>({
           })(),
           noreplyEmail: (() => {
             try {
-              personHandle("google", "123+ada@users.noreply.github.com", ["google"]);
+              Effect.runSync(personHandle("google", "123+ada@users.noreply.github.com", ["google"]));
               return false;
             } catch (e) {
               return e instanceof NotAllowed;
@@ -135,7 +136,7 @@ defineOracle<string>({
           })(),
           nullProviderAndRaw: (() => {
             try {
-              personHandle(null, null, ["google"]);
+              Effect.runSync(personHandle(null, null, ["google"]));
               return false;
             } catch (e) {
               return e instanceof NotAllowed;
@@ -144,9 +145,11 @@ defineOracle<string>({
         };
 
         const anyBefore = await dir.people.any();
-        const invited = await dir.people.add(admin, { provider: "google", handle: "race@example.com", subject: null }, "user");
+        const invited = await Effect.runPromise(
+          dir.people.add(admin, { provider: "google", handle: "race@example.com", subject: null }, "user")
+        );
         const anyAfter = await dir.people.any();
-        const roleUpdated = await dir.people.setRole(admin, invited.id, "admin");
+        const roleUpdated = await Effect.runPromise(dir.people.setRole(admin, invited.id, "admin"));
 
         const mA_p = dir.people
           .match({
@@ -187,12 +190,10 @@ defineOracle<string>({
         const signedInMiss = await dir.people.signedIn({ provider: "google", subject: "nobody", handle: "", name: null, emails: [] });
 
         // Add & remove another person + verify keeps() / kept()
-        const p2 = await dir.people.add(
-          { login: "root", admin: true },
-          { provider: "google", handle: "drop@example.com", subject: null },
-          "user"
+        const p2 = await Effect.runPromise(
+          dir.people.add({ login: "root", admin: true }, { provider: "google", handle: "drop@example.com", subject: null }, "user")
         );
-        await dir.people.remove(admin, p2.id);
+        await Effect.runPromise(dir.people.remove(admin, p2.id));
         await rawSql.run(
           "INSERT INTO people (provider, handle, subject, role, created, login) VALUES ('google', 'keep@example.com', NULL, 'user', 1, 'ada')"
         );
@@ -522,23 +523,23 @@ defineOracle<string>({
         const listNonAdmin = await dir.lists.list("ada");
 
         // Search with URL + LIKE special chars (% and _) + total count
-        const searchByUrl = await dir.lists.search(admin, `https://erga.example.com/root/${d1.slug}`);
-        const searchByPercent = await dir.lists.search(admin, "100%_doc");
-        const searchAllLimit1 = await dir.lists.search(admin, "", 1);
+        const searchByUrl = await Effect.runPromise(dir.lists.search(admin, `https://erga.example.com/root/${d1.slug}`));
+        const searchByPercent = await Effect.runPromise(dir.lists.search(admin, "100%_doc"));
+        const searchAllLimit1 = await Effect.runPromise(dir.lists.search(admin, "", 1));
 
         // Archive: non-member throws exact message; archive -> publish; idempotent second archive -> no extra publish; unarchive -> publish
         let nonMemberArchiveErr = "";
         try {
-          await dir.lists.archive(d1.id, "ada", true);
+          await Effect.runPromise(dir.lists.archive(d1.id, "ada", true));
         } catch (e) {
           nonMemberArchiveErr = e instanceof NotAllowed ? e.message : "";
         }
         const pubBefore = published.length;
-        await dir.lists.archive(d1.id, "root", true);
+        await Effect.runPromise(dir.lists.archive(d1.id, "root", true));
         const pubAfter1 = published.length;
-        await dir.lists.archive(d1.id, "root", true); // idempotent no-op
+        await Effect.runPromise(dir.lists.archive(d1.id, "root", true)); // idempotent no-op
         const pubAfter2 = published.length;
-        await dir.lists.archive(d1.id, "root", false);
+        await Effect.runPromise(dir.lists.archive(d1.id, "root", false));
         const pubAfter3 = published.length;
 
         // 2. Activity: statements, serverTokens, days window, active/newest pagination boundary & null defaults
@@ -549,13 +550,13 @@ defineOracle<string>({
         await dir.activity.add("ada", { view: 3, edit: 2, "in:server": 100, "out:server": 50 }, baseAt);
         await dir.activity.add("bob", { view: 1, "in:own": 20 }, baseAt - DAY_MS);
         const adaTokens = await dir.activity.serverTokens("ada", baseAt);
-        const days2 = await dir.activity.days(admin, 2, baseAt);
-        const activeLimit1 = await dir.activity.active(admin, { days: 2, offset: 0, limit: 1, now: baseAt });
-        const activeLimit2 = await dir.activity.active(admin, { days: 2, offset: 0, limit: 2, now: baseAt });
+        const days2 = await Effect.runPromise(dir.activity.days(admin, 2, baseAt));
+        const activeLimit1 = await Effect.runPromise(dir.activity.active(admin, { days: 2, offset: 0, limit: 1, now: baseAt }));
+        const activeLimit2 = await Effect.runPromise(dir.activity.active(admin, { days: 2, offset: 0, limit: 2, now: baseAt }));
         // User with null last_seen and null name in newest()
         await sql.run("INSERT INTO users (login, name, role, created, last_seen) VALUES ('zoe', 'Zoe', 'user', ?1, NULL)", baseAt + 500);
-        const newestLimit1 = await dir.activity.newest(admin, { days: 2, offset: 0, limit: 1, now: baseAt });
-        const newestAll = await dir.activity.newest(admin, { days: 2, offset: 0, limit: 10, now: baseAt });
+        const newestLimit1 = await Effect.runPromise(dir.activity.newest(admin, { days: 2, offset: 0, limit: 1, now: baseAt }));
+        const newestAll = await Effect.runPromise(dir.activity.newest(admin, { days: 2, offset: 0, limit: 10, now: baseAt }));
         const zoeRow = newestAll.people.find((p) => p.login === "zoe");
         observe("reach", "lists-and-activity");
 

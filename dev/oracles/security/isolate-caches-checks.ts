@@ -1,11 +1,12 @@
 // Deep boundary checks for isolate-caches-laws.ts:
 //   - server/directory/identities.ts (full coverage of vouchedEmails, usernameFrom, groupsOf, find, of, byLogin, emails, link, used, usernameProblem, inUse, suggest, createAccount)
 //   - server/documents/routes.ts (PAGES 405/Allow, listDocuments, ergaAddress, documentRoute, /_home, /api/operations|tools|turn-done, AWAITED PUT, WS origin & 101 trackRoom, sandbox/nosniff/OWN_ACCOUNT, forwarded/forwardedAs)
-//   - server/directory/{users,directory}.ts exact TTL (< vs <= 10s), rememberRow/evictBefore, avatars, claimFirstAdmin, addUser, factsOf/forgetAccess
+//   - server/directory/{users,directory}.ts exact TTL (< vs <= 10s), rememberRow/evictBefore, avatars, claimFirstAdmin, People.addUser, factsOf/forgetAccess
 //   - the one sign-in rule across two isolates: a change of the rule, of the group, or of the list ends a person's access
 //     at once where it was made, and on the other isolate after 10 s at the latest (her place on the list: at once)
 //   - reuses checkParentFetchBoundaries (pages-origin.ts) and checkGrantsAdmitAndUsers + checkOneRuleBoundaries (admit/users/directory)
 
+import * as Effect from "effect/Effect";
 import { DOC_HEADERS } from "../../../contracts/http/index.ts";
 import { type Proven, withCaller } from "../../../gate/caller.ts";
 import { HOME_OWNER, HOME_SLUG } from "../../../document/model/names.ts";
@@ -541,7 +542,7 @@ async function checkUsersAndDirTtlEdges(failures: string[]): Promise<void> {
     );
 
     // Directory.maySignIn exact 10s TTL, factsOf, factsOfVouched, forgetAccess
-    await dirA.rules.set(ROOT, { kind: "workspace", value: "example.com" });
+    await Effect.runPromise(dirA.rules.set(ROOT, { kind: "workspace", value: "example.com" }));
     await dirA.setSignIn(ROOT, "group");
     await dirA.users.add(ROOT, "grp", { role: "user", access: false });
     await sql.run(
@@ -654,10 +655,14 @@ async function checkRuleAcrossIsolates(failures: string[]): Promise<void> {
     };
     check(failures, (await seen("A")) === "in" && (await seen("B")) === "in", "listed, under `people`: in on both isolates");
     await step("the rule is `group`, with no group", (d) => d.setSignIn(ROOT, "group"), "out", true);
-    await step("her group is the group", (d) => d.rules.set(ROOT, { kind: "workspace", value: "example.com" }), "in");
-    await step("another group takes its place", (d) => d.rules.set(ROOT, { kind: "workspace", value: "other.example.com" }), "out");
-    await step("her group again", (d) => d.rules.set(ROOT, { kind: "workspace", value: "example.com" }), "in");
-    await step("the group is taken away", (d) => d.rules.clear(ROOT), "out");
+    await step("her group is the group", (d) => Effect.runPromise(d.rules.set(ROOT, { kind: "workspace", value: "example.com" })), "in");
+    await step(
+      "another group takes its place",
+      (d) => Effect.runPromise(d.rules.set(ROOT, { kind: "workspace", value: "other.example.com" })),
+      "out"
+    );
+    await step("her group again", (d) => Effect.runPromise(d.rules.set(ROOT, { kind: "workspace", value: "example.com" })), "in");
+    await step("the group is taken away", (d) => Effect.runPromise(d.rules.clear(ROOT)), "out");
     await step("the rule is `people`, and she is listed", (d) => d.setSignIn(ROOT, "people"), "in", true);
     await step("the rule is `anyone`", (d) => d.setSignIn(ROOT, "anyone"), "in", true);
     await step("the rule is `people` again", (d) => d.setSignIn(ROOT, "people"), "in", true);

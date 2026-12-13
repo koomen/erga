@@ -1,6 +1,7 @@
 // The agent's turn (agents/turn.ts, run by agents/run.ts): a message sent during a run steers it, a new conversation
 // waits for the tool call that runs, and a resume never says "not busy" over a run that a new message started.
 
+import * as Effect from "effect/Effect";
 import { expect, test } from "bun:test";
 import * as Schema from "effect/Schema";
 import { startAgent } from "../../../agents/person/agent";
@@ -278,10 +279,10 @@ test("an omitted op cannot turn a rejected read into an unapproved change after 
     null
   );
   await until(() => busy.at(-1) === false);
-  expect(await dir.people.list(caller.who)).toEqual([]);
+  expect(await Effect.runPromise(dir.people.list(caller.who))).toEqual([]);
   expect(results(a)).toMatchObject([{ isFailure: true }]);
   expect(asking(a)).toMatchObject({ name: "set_user", detail: "Add the user lee@example.com with the role user" });
   expect(a.answer(asking(a).id, true)).toBe(true);
   await until(() => results(a).length === 2 && busy.at(-1) === false);
-  expect((await dir.people.list(caller.who)).map((p) => p.handle)).toEqual(["lee@example.com"]);
+  expect((await Effect.runPromise(dir.people.list(caller.who))).map((p) => p.handle)).toEqual(["lee@example.com"]);
 });

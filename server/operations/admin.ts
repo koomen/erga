@@ -3,6 +3,7 @@
 // set only on the page), the users, and who can sign in. Each needs admin power (`admin`), and the directory checks
 // who's asking itself (Users.mustAdmin). Reads stay apart from changes: an app may allow the reads with no prompt.
 
+import * as Effect from "effect/Effect";
 import {
   type AccessRule,
   type ConfigEntry,
@@ -325,10 +326,10 @@ export const ADMIN_OPERATIONS = byContract([
     run: legacy(async (_args, { dir, who }) => {
       const [users, people, ids, rules, suggestions, everyone, shareLinks] = await Promise.all([
         dir.users.list(who),
-        dir.people.list(who),
+        Effect.runPromise(dir.people.list(who)),
         dir.identities.byLogin(),
-        dir.rules.list(who),
-        dir.rules.suggestions(who),
+        Effect.runPromise(dir.rules.list(who)),
+        Effect.runPromise(dir.rules.suggestions(who)),
         everyoneOf(dir),
         dir.links.count(),
       ]);
@@ -419,13 +420,13 @@ export const ADMIN_OPERATIONS = byContract([
       }
       if (action == "role") {
         const role = need(args, "role", action);
-        if (args.person != null) return personOf(await dir.people.setRole(who, Number(args.person), roleValue(role)));
+        if (args.person != null) return personOf(await Effect.runPromise(dir.people.setRole(who, Number(args.person), roleValue(role))));
         return userOf(await dir.users.setRole(who, String(need(args, "login", action)), roleValue(role)));
       }
       if (action == "remove") {
         if (args.login != null) return userOf(await dir.users.unlist(who, String(args.login)));
         const person = Number(need(args, "person", action));
-        await dir.people.remove(who, person);
+        await Effect.runPromise(dir.people.remove(who, person));
         return { removed: { person } };
       }
       throw new OperationError({ message: "action: add, role or remove.", status: 400 });
@@ -437,7 +438,7 @@ export const ADMIN_OPERATIONS = byContract([
       const action = args.action;
       if (action === "public" || action === "signed_out") need(args, "on", action);
       if (action === "sign_in") need(args, "rule", action);
-      if (action === "group" && args.value) ruleValue(need(args, "kind", action), args.value);
+      if (action === "group" && args.value) Effect.runSync(ruleValue(need(args, "kind", action), args.value));
       return args;
     },
     asks: (args) => {
@@ -463,18 +464,18 @@ export const ADMIN_OPERATIONS = byContract([
             args.proceed,
             (f) => ({ ...f, group: null }),
             async () => {
-              await dir.rules.clear(who);
+              await Effect.runPromise(dir.rules.clear(who));
               return { group: null };
             }
           );
         const kind = need<RuleKind>(args, "kind", action);
-        const value = ruleValue(kind, need(args, "value", action));
+        const value = Effect.runSync(ruleValue(kind, need(args, "value", action)));
         const rule = await dir.signIn();
         return keepsUsernames(
           caller,
           args.proceed,
           (f) => groupNow(rule, [{ kind, value }], f),
-          async () => ruleOf(await dir.rules.set(who, { kind, value }))
+          async () => ruleOf(await Effect.runPromise(dir.rules.set(who, { kind, value })))
         );
       }
       if (action == "sign_in") {

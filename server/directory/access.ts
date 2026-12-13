@@ -49,17 +49,19 @@ const DOMAIN = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2
 const NAME = /^[a-z0-9](?:[a-z0-9-]{0,38})$/;
 
 /** A rule's WHO as given, checked and tidied; a NotAllowed says what's wrong. */
-export function ruleValue(kind: RuleKind, raw: unknown): string {
+export const ruleValue = Effect.fnUntraced(function* (kind: RuleKind, raw: unknown): Effect.fn.Return<string, NotAllowed> {
   const v = String(raw ?? "")
     .trim()
     .toLowerCase()
     .replace(/^@/, "");
-  if (!v) throw new NotAllowed({ message: `Give the ${KIND_LABEL[kind]}'s ${kind == "workspace" ? "domain" : "login"}.` });
+  if (!v) return yield* new NotAllowed({ message: `Give the ${KIND_LABEL[kind]}'s ${kind == "workspace" ? "domain" : "login"}.` });
   if (kind == "workspace" && !DOMAIN.test(v))
-    throw new NotAllowed({ message: `"${v}" isn't a domain: a Google Workspace organization is named by its domain, like example.com.` });
-  if (kind == "github_org" && !NAME.test(v)) throw new NotAllowed({ message: `"${v}" isn't a GitHub organization's login.` });
+    return yield* new NotAllowed({
+      message: `"${v}" isn't a domain: a Google Workspace organization is named by its domain, like example.com.`,
+    });
+  if (kind == "github_org" && !NAME.test(v)) return yield* new NotAllowed({ message: `"${v}" isn't a GitHub organization's login.` });
   return v;
-}
+});
 
 /** Whether a rule matches a person. */
 const matches = (r: AccessRule, f: Facts) => f.groups.includes(groupOf(r.kind, r.value));
@@ -117,66 +119,79 @@ export class AccessRules {
 
   // ------------------------------------------------------------ admin only
 
-  async list(by: Actor): Promise<AccessRule[]> {
-    await Effect.runPromise(this.users.mustAdmin(by));
-    return this.all();
+  list(by: Actor): Effect.Effect<AccessRule[], NotAllowed> {
+    return Effect.gen({ self: this }, function* () {
+      yield* this.users.mustAdmin(by);
+      return yield* Effect.promise(() => this.all());
+    });
   }
 
   /** Sets the one group whose members may sign in while sign_in is group: it takes the place of the group before it. */
-  async set(by: Actor, input: { kind: unknown; value?: unknown }): Promise<AccessRule> {
-    await Effect.runPromise(this.users.mustAdmin(by));
-    const kind = String(input.kind) as RuleKind;
-    if (!RULE_KINDS.includes(kind)) throw new NotAllowed({ message: `"${input.kind}" isn't a kind of group: ${RULE_KINDS.join(", ")}.` });
-    const value = ruleValue(kind, input.value);
-    const before = await this.all({ fresh: true });
-    if (before.length == 1 && before[0].kind == kind && before[0].value == value) return before[0];
-    const at = Date.now();
-    await this.sql.batch([
-      ["DELETE FROM access_rules"],
-      [
-        "INSERT INTO access_rules (kind, value, created, added_by, added_via) VALUES (?1, ?2, ?3, ?4, ?5)",
-        kind,
-        value,
-        at,
-        by.login.toLowerCase(),
-        by.via ?? null,
-      ],
-      ...before.map((r) => logged(by, at, { event: "removed", kind: r.kind, value: r.value })),
-      logged(by, at, { event: "added", kind, value }),
-    ]);
-    this.forget();
-    await this.users.pagesChanged([SIGN_IN_KEY]);
-    return (await this.all())[0];
+  set(by: Actor, input: { kind: unknown; value?: unknown }): Effect.Effect<AccessRule, NotAllowed> {
+    return Effect.gen({ self: this }, function* () {
+      yield* this.users.mustAdmin(by);
+      const kind = String(input.kind) as RuleKind;
+      if (!RULE_KINDS.includes(kind))
+        return yield* new NotAllowed({ message: `"${input.kind}" isn't a kind of group: ${RULE_KINDS.join(", ")}.` });
+      const value = yield* ruleValue(kind, input.value);
+      const before = yield* Effect.promise(() => this.all({ fresh: true }));
+      if (before.length == 1 && before[0].kind == kind && before[0].value == value) return before[0];
+      const at = Date.now();
+      yield* Effect.promise(() =>
+        this.sql.batch([
+          ["DELETE FROM access_rules"],
+          [
+            "INSERT INTO access_rules (kind, value, created, added_by, added_via) VALUES (?1, ?2, ?3, ?4, ?5)",
+            kind,
+            value,
+            at,
+            by.login.toLowerCase(),
+            by.via ?? null,
+          ],
+          ...before.map((r) => logged(by, at, { event: "removed", kind: r.kind, value: r.value })),
+          logged(by, at, { event: "added", kind, value }),
+        ])
+      );
+      this.forget();
+      yield* Effect.promise(() => this.users.pagesChanged([SIGN_IN_KEY]));
+      return (yield* Effect.promise(() => this.all()))[0];
+    });
   }
 
   /** Takes the group away: while sign_in is group, only admins sign in until a group is set. */
-  async clear(by: Actor): Promise<void> {
-    await Effect.runPromise(this.users.mustAdmin(by));
-    const before = await this.all({ fresh: true });
-    if (!before.length) return;
-    const at = Date.now();
-    await this.sql.batch([
-      ["DELETE FROM access_rules"],
-      ...before.map((r) => logged(by, at, { event: "removed" as const, kind: r.kind, value: r.value })),
-    ]);
-    this.forget();
-    await this.users.pagesChanged([SIGN_IN_KEY]);
+  clear(by: Actor): Effect.Effect<void, NotAllowed> {
+    return Effect.gen({ self: this }, function* () {
+      yield* this.users.mustAdmin(by);
+      const before = yield* Effect.promise(() => this.all({ fresh: true }));
+      if (!before.length) return;
+      const at = Date.now();
+      yield* Effect.promise(() =>
+        this.sql.batch([
+          ["DELETE FROM access_rules"],
+          ...before.map((r) => logged(by, at, { event: "removed" as const, kind: r.kind, value: r.value })),
+        ])
+      );
+      this.forget();
+      yield* Effect.promise(() => this.users.pagesChanged([SIGN_IN_KEY]));
+    });
   }
 
   /** What the page offers as WHO: the Workspace domains and GitHub organizations of people who signed in here. */
-  async suggestions(by: Actor): Promise<{ workspaces: string[]; orgs: string[] }> {
-    await Effect.runPromise(this.users.mustAdmin(by));
-    const rows = await this.sql.all<{ groups: string }>("SELECT groups FROM identities WHERE groups IS NOT NULL");
-    const of = (kind: RuleKind) =>
-      [
-        ...new Set(
-          rows
-            .flatMap((r) => groupsOf(r.groups))
-            .filter((g) => g.startsWith(`${kind}:`))
-            .map((g) => g.slice(kind.length + 1))
-        ),
-      ].sort();
-    return { workspaces: of("workspace"), orgs: of("github_org") };
+  suggestions(by: Actor): Effect.Effect<{ workspaces: string[]; orgs: string[] }, NotAllowed> {
+    return Effect.gen({ self: this }, function* () {
+      yield* this.users.mustAdmin(by);
+      const rows = yield* Effect.promise(() => this.sql.all<{ groups: string }>("SELECT groups FROM identities WHERE groups IS NOT NULL"));
+      const of = (kind: RuleKind) =>
+        [
+          ...new Set(
+            rows
+              .flatMap((r) => groupsOf(r.groups))
+              .filter((g) => g.startsWith(`${kind}:`))
+              .map((g) => g.slice(kind.length + 1))
+          ),
+        ].sort();
+      return { workspaces: of("workspace"), orgs: of("github_org") };
+    });
   }
 }
 

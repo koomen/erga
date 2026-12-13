@@ -278,7 +278,7 @@ export const DOCUMENT_OPERATIONS = byContract([
       if (args.all === true) {
         if (!(await dir.users.actsAsAdmin(who)))
           throw new OperationError({ message: "Only an admin with admin power can list everyone's documents (all).", status: 403 });
-        const { documents, total } = await dir.lists.search(who, query, limit);
+        const { documents, total } = await Effect.runPromise(dir.lists.search(who, query, limit));
         return { documents, moreDocuments: total - documents.length };
       }
       const q = query.trim().toLowerCase();
@@ -468,7 +468,7 @@ export const DOCUMENT_OPERATIONS = byContract([
       const doc = await Effect.runPromise(namedDocument(caller, args.document));
       if (await caller.dir.may(caller.who, "open", doc))
         throw new OperationError({ message: "You already have access to that document.", status: 409 });
-      await caller.dir.requests.ask(doc.id, caller.who.login);
+      await Effect.runPromise(caller.dir.requests.ask(doc.id, caller.who.login));
       return { asked: doc.owner, note: `${doc.owner} sees the request on their documents list.` };
     }),
   },
@@ -633,7 +633,7 @@ export const DOCUMENT_OPERATIONS = byContract([
 /** Puts the document on the caller's archive list, or takes it off; the result: the document, as an answer names one. */
 async function archive(args: Record<string, unknown>, caller: Caller, archived: boolean) {
   const doc = await Effect.runPromise(findDocument(caller, args.document, "open"));
-  await caller.dir.lists.archive(doc.id, caller.who.login, archived);
+  await Effect.runPromise(caller.dir.lists.archive(doc.id, caller.who.login, archived));
   return described(doc, caller);
 }
 

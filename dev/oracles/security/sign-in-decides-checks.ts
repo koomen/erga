@@ -3,6 +3,7 @@
 // Pure helper module (no defineOracle), imported only by `dev/oracles/security/sign-in-decides.ts`,
 // `sign-in-mount-checks.ts` and `isolate-caches-checks.ts`.
 
+import * as Effect from "effect/Effect";
 import { type Proven } from "../../../gate/caller.ts";
 import { ACCESS_SIGN_OUT, ASK, RESOURCE } from "../../../gate/core.ts";
 import { HOME_OWNER } from "../../../document/model/names.ts";
@@ -170,7 +171,7 @@ export async function checkUsersDirectoryAdmitCore(failures: string[]): Promise<
       "core users boundaries failed"
     );
 
-    // 2. Directory: maySignIn (the one rule: group, people, anyone; cache/version/forgetAccess/fresh), addUser (login lookup, email, keeps, bootstrap, errors), setSignIn (OAuth vs SSO), whyNoShare, joining, access/decide/homeRole/share.
+    // 2. Directory: maySignIn (the one rule: group, people, anyone; cache/version/forgetAccess/fresh), People.addUser (login lookup, email, keeps, bootstrap, errors), setSignIn (OAuth vs SSO), whyNoShare, joining, access/decide/homeRole/share.
     await dir.users.unlist(root, "bob");
     await dir.setSignIn(root, "group");
     const bobUser = (await dir.users.get("bob", { fresh: true }))!;
@@ -187,16 +188,16 @@ export async function checkUsersDirectoryAdmitCore(failures: string[]): Promise<
     const mayAfterGroupGone = await dir.maySignIn(bobUser);
     // Only the one rule that is set: on the list and outside the group under `group`, in the group and off the list
     // under `people`, and with the group taken away.
-    await dir.rules.set(root, { kind: "workspace", value: "other.example.com" });
+    await Effect.runPromise(dir.rules.set(root, { kind: "workspace", value: "other.example.com" }));
     const mayListedOutsideGroup = await dir.maySignIn({ ...bobUser, access: true }, { fresh: true });
-    await dir.rules.set(root, { kind: "workspace", value: "example.com" });
+    await Effect.runPromise(dir.rules.set(root, { kind: "workspace", value: "example.com" }));
     const mayInGroup = await dir.maySignIn(bobUser);
     await dir.setSignIn(root, "people");
     const mayGroupMemberUnderPeople = await dir.maySignIn(bobUser);
     const mayListedUnderPeople = await dir.maySignIn({ ...bobUser, access: true }, { fresh: true });
     await dir.setSignIn(root, "group");
     const mayInGroupAgain = await dir.maySignIn(bobUser);
-    await dir.rules.clear(root);
+    await Effect.runPromise(dir.rules.clear(root));
     const mayGroupCleared = await dir.maySignIn(bobUser);
     const mayListedGroupCleared = await dir.maySignIn({ ...bobUser, access: true }, { fresh: true });
     const mayAdminGroupCleared = await dir.maySignIn({ ...bobUser, role: "admin" }, { fresh: true });
@@ -269,14 +270,14 @@ export async function checkUsersDirectoryAdmitCore(failures: string[]): Promise<
     });
     const joinMemberUnderPeople = await dir.mayJoin(vouched("member@example.com", ["workspace:example.com"]));
     await dir.people.addUser(root, { provider: "google", handle: "boss@other.com" }, "admin");
-    await dir.rules.set(root, { kind: "workspace", value: "example.com" });
+    await Effect.runPromise(dir.rules.set(root, { kind: "workspace", value: "example.com" }));
     await dir.setSignIn(root, "group");
     const joinInvitedOutsideGroup = await dir.joining(vouched("newbie@example.com", [], "sub-new"));
     const joinInvitedOtherGroup = await dir.mayJoin(vouched("newbie@example.com", ["workspace:other.com"], "sub-new"));
     const joinInvitedInGroup = await dir.mayJoin(vouched("newbie@example.com", ["workspace:example.com"], "sub-new"));
     const joinMember = await dir.mayJoin(vouched("member@example.com", ["workspace:example.com"]));
     const joinInvitedAdmin = await dir.mayJoin(vouched("boss@other.com", []));
-    await dir.rules.clear(root);
+    await Effect.runPromise(dir.rules.clear(root));
     const joinMemberNoGroup = await dir.mayJoin(vouched("member@example.com", ["workspace:example.com"]));
     const joinInvitedNoGroup = await dir.mayJoin(vouched("newbie@example.com", [], "sub-new"));
     const joinAdminNoGroup = await dir.mayJoin(vouched("boss@other.com", []));

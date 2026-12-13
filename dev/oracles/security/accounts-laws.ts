@@ -1,6 +1,7 @@
 // Erga Security Oracle 4a: Account Resolution, Username Step & Dev Sign-In.
 // Owns: server/identity/accounts.ts.
 
+import * as Effect from "effect/Effect";
 import { Arbitrary, Schema } from "effect";
 import { type Proven, withCaller } from "../../../gate/caller.ts";
 import { Directory, type Vouched } from "../../../server/directory/index.ts";
@@ -369,7 +370,9 @@ defineOracle<AccountPlan, AccountPlan, AccountObs>({
             }
             await dir.setSignIn(ADMIN, "people");
             // Waiting invited person gets their invited role and their waiting row is removed
-            const waitPerson = await dir.people.add(ADMIN, { provider: "github", handle: "waiter", subject: "wait-1" }, "admin");
+            const waitPerson = await Effect.runPromise(
+              dir.people.add(ADMIN, { provider: "github", handle: "waiter", subject: "wait-1" }, "admin")
+            );
             const waitV: Vouched = { provider: "github", subject: "wait-1", handle: "waiter", name: "Waiter", emails: [] };
             const waitEnd = await runOn(vouchedSignIn(platform, req, waitV, "/docs", {}), req, platform);
             const waiterUser = await dir.users.get("waiter");
