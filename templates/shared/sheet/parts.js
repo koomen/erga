@@ -4,7 +4,8 @@
 // phone's keyboard are Erga's shared controls (controls.js, with their look in erga.css).
 
 import { button, icons, keyRow, menuKey } from "../controls.js";
-import { MAX_COLS, MAX_ROWS, a1, isErr, isHeaderRow } from "./core.js";
+import { MAX_COLS, MAX_ROWS, a1, format, isErr, isHeaderRow } from "./core.js";
+import { FORMAT_BUTTON, LOOKS_HTML } from "./looks.js";
 
 /** The keys that a formula needs, in a row over a phone's keyboard: what each shows, and what it types where that differs. */
 const KEYS = ["=", "(", ")", ":", ",", "+", "−", "×", "÷", "$", '"', "<", ">", "&", "%", "!"];
@@ -16,10 +17,18 @@ export const SKELETON = `<div class="sg">
     <input class="sg-name" aria-label="Selected cells" ${TEXT_INPUT}>
     <span class="sg-fx" aria-hidden="true">fx</span>
     <input class="sg-in" aria-label="Formula bar" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="sg-hint" enterkeyhint="enter" ${TEXT_INPUT}>
+    ${FORMAT_BUTTON}
     ${button({ icon: icons.undo, name: "Undo", cls: "sg-undo" }).html}
     ${button({ icon: icons.redo, name: "Redo", cls: "sg-redo" }).html}
     ${button({ icon: icons.close, name: "Cancel  Esc", cls: "sg-cancel" }).html}
     ${button({ icon: icons.check, name: "Done  Enter", cls: "sg-ok" }).html}
+  </div>
+  ${LOOKS_HTML}
+  <div class="sg-strip" role="toolbar" aria-label="Selected cells" hidden>
+    ${button({ label: "Copy", cls: "sg-s-copy" }).html}
+    ${button({ label: "Paste", cls: "sg-s-paste" }).html}
+    ${button({ label: "Fill", name: "Fill down, or to the right", cls: "sg-s-fill" }).html}
+    ${button({ icon: icons.more, name: "More", cls: "sg-s-more" }).html}
   </div>
   <div class="sg-scroll" tabindex="-1" role="application" aria-roledescription="spreadsheet" aria-label="Sheet">
     <div class="sg-pane">
@@ -34,6 +43,7 @@ export const SKELETON = `<div class="sg">
         <div class="sg-frame" hidden></div>
         <div class="sg-active"></div>
         <div class="sg-handle" hidden></div>
+        <div class="sg-tip" hidden></div>
         <input class="sg-ed" aria-label="Cell" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="sg-hint" enterkeyhint="enter" ${TEXT_INPUT}>
       </div>
     </div>
@@ -73,8 +83,8 @@ export function installParts(app) {
 
   /**
    * Opens a menu at a place of the window, or with its foot at `above` where there is no room under that place.
-   * items: { label, hint, run, off } or "-" (a line between two groups). An item that is off has no row; with no
-   * row, there is no menu.
+   * items: { label, hint, swatch, run, off } or "-" (a line between two groups). An item that is off has no row; with
+   * no row, there is no menu. swatch: a colour, shown before the label.
    */
   app.menu = (items, x, y, above = y - 4) => {
     const m = el.menu;
@@ -87,6 +97,7 @@ export function installParts(app) {
       if (it.off) continue;
       const b = Object.assign(document.createElement("button"), { type: "button", className: "erga-mi", textContent: it.label });
       b.setAttribute("role", "menuitem");
+      if (it.swatch) b.prepend(Object.assign(document.createElement("i"), { className: "sg-swatch", style: `background:${it.swatch}` }));
       if (it.hint && !app.phone) b.append(Object.assign(document.createElement("kbd"), { textContent: it.hint }));
       b._run = it.run;
       m.append(b);
@@ -331,14 +342,14 @@ export function installParts(app) {
 
   // ---------------------------------------------------------------- the line at the foot
 
-  /** What the foot says: a file that did not load, why the cell shows an error, the selection's sum; on a plain server, that changes are not kept. */
+  /**
+   * What the foot says: a file that did not load, the selection's sum; on a plain server, that changes are not kept.
+   * (Why a cell shows an error is in the note at the cell: grid.js.)
+   */
   function statusText() {
     if (app.fnError) return { text: app.fnError, bad: true };
     // (On a phone this line is a label over the grid: the note comes one time, as a notice. See sheet.js, act.)
     const unsaved = app.mode() == "local" && app.changed && !app.phone ? UNSAVED : "";
-    const { r, c } = app.sel,
-      why = app.calc.why(app.si, r, c);
-    if (why) return { text: `${a1(r, c)}: ${why}`, bad: true };
     const b = app.box(),
       ext = app.calc.extent(app.si);
     const r2 = Math.min(b.r2, ext.nr - 1),
@@ -347,6 +358,8 @@ export function installParts(app) {
     let sum = 0,
       n = 0,
       filled = 0;
+    // The numbers' unit: money of one kind, percentages or times keep it in the sum; dates, or two kinds, have no sum.
+    const looks = new Map();
     for (let i = b.r1; i <= r2; i++)
       for (let j = b.c1; j <= c2; j++) {
         const v = app.calc.value(app.si, i, j);
@@ -355,9 +368,17 @@ export function installParts(app) {
         if (typeof v == "number" && !isErr(v)) {
           sum += v;
           n++;
+          if (looks.size < 3 && n <= 2000) {
+            const f = app.calc.look(app.si, i, j),
+              unit = !f || f.k == "plain" || f.k == "num" ? "" : f.k + (f.sym ?? "");
+            if (!looks.has(unit)) looks.set(unit, f);
+          }
         }
       }
-    return { text: n > 1 ? `Sum ${fmt(sum)}   Average ${fmt(sum / n)}   Count ${filled}` : filled > 1 ? `Count ${filled}` : unsaved };
+    const [unit, look] = looks.size == 1 ? [...looks][0] : ["mixed", null];
+    const say = (v) => (unit ? format(v, { ...look, dec: Math.max(look.dec ?? 0, look.k == "cur" ? 2 : 0), fix: true }) : fmt(v));
+    const sums = n > 1 && looks.size == 1 && look?.k != "date";
+    return { text: sums ? `Sum ${say(sum)}   Average ${say(sum / n)}   Count ${filled}` : filled > 1 ? `Count ${filled}` : unsaved };
   }
 
   // ---------------------------------------------------------------- print
@@ -377,7 +398,7 @@ export function installParts(app) {
         ext.nc,
         s.cells,
         (c) => app.calc.show(si, 0, c),
-        (c) => app.calc.kind(si, 0, c)
+        (c, r) => app.calc.kind(si, r, c)
       );
       const thead = headRow ? table.createTHead() : null;
       const tbody = table.createTBody();
@@ -414,6 +435,12 @@ export function installParts(app) {
     el.input.readOnly = ro;
     el.scroll.setAttribute("aria-label", `Sheet ${app.sheet().name}`);
     drawTabs();
+    app.drawLooks();
+    // (A phone's strip for a selection of more cells than one; a reader's has Copy and the menu.)
+    const b = app.box(),
+      strip = app.root.querySelector(".sg-strip");
+    strip.hidden = !app.phone || !!app.edit || (b.r1 == b.r2 && b.c1 == b.c2);
+    for (const e of strip.querySelectorAll(".sg-s-paste, .sg-s-fill")) e.hidden = ro;
     const st = statusText();
     if (el.status.textContent != st.text) el.status.textContent = st.text;
     el.status.classList.toggle("sg-bad", !!st.bad);

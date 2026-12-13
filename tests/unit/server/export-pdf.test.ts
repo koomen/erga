@@ -204,10 +204,19 @@ describe("print CSS and reader/template print hooks", () => {
     expect(button.disabled).toBe(false);
   });
 
-  test("spreadsheet isHeaderRow promotes text-only or explicit header rows, never mixed text+number rows", () => {
+  test("spreadsheet isHeaderRow promotes a row of texts over numbers or an explicit header row, never mixed text+number rows or names over texts alone", () => {
     const none = new Map<number, { h?: boolean }>();
     const explicit = new Map<number, { h?: boolean }>([[1, { h: true }]]);
-    // Pure text header row ["Item", "Qty"] -> true
+    // Pure text header row ["Item", "Qty"] over a column of numbers -> true; over texts alone -> false
+    expect(
+      isHeaderRow(
+        3,
+        2,
+        none,
+        (c: number) => ["Item", "Qty"][c],
+        (c: number, r: number) => (r && c == 1 ? "num" : "")
+      )
+    ).toBe(true);
     expect(
       isHeaderRow(
         3,
@@ -216,7 +225,7 @@ describe("print CSS and reader/template print hooks", () => {
         (c: number) => ["Item", "Qty"][c],
         () => ""
       )
-    ).toBe(true);
+    ).toBe(false);
     // Mixed data row ["Alice", 42] -> false (don't repeat row 0 as header)
     expect(
       isHeaderRow(
@@ -244,7 +253,7 @@ describe("print CSS and reader/template print hooks", () => {
         2,
         none,
         (c: number) => ["Item", "Qty"][c],
-        () => ""
+        (c: number, r: number) => (r && c == 1 ? "num" : "")
       )
     ).toBe(false);
   });

@@ -31,7 +31,8 @@ function seriesAt(run, i, dr, dc) {
 }
 
 const raw = (cell, r, c) => cell(r, c)?.t ?? "",
-  look = (cell, r, c) => cell(r, c)?.s ?? "";
+  /** A cell's looks, which go with its text: its style and its own number format. */
+  looks = (cell, r, c) => ({ style: cell(r, c)?.s ?? "", format: cell(r, c)?.f ?? "" });
 
 /** A drag of the fill handle: from the block `src` to the block `dst`, which holds `src` and goes on from it down, up, right or left. */
 export function fillBlock(cell, src, dst) {
@@ -49,7 +50,7 @@ export function fillBlock(cell, src, dst) {
           (k) => r - (src.r1 + k),
           () => 0
         );
-        cells.push([r, c, { value, style: look(cell, src.r1 + j, c) }]);
+        cells.push([r, c, { value, ...looks(cell, src.r1 + j, c) }]);
       };
       for (let r = src.r2 + 1; r <= dst.r2; r++) put(r, r - src.r2 - 1);
       for (let r = src.r1 - 1; r >= dst.r1; r--) put(r, r - src.r1);
@@ -67,7 +68,7 @@ export function fillBlock(cell, src, dst) {
           () => 0,
           (k) => c - (src.c1 + k)
         );
-        cells.push([r, c, { value, style: look(cell, r, src.c1 + j) }]);
+        cells.push([r, c, { value, ...looks(cell, r, src.c1 + j) }]);
       };
       for (let c = src.c2 + 1; c <= dst.c2; c++) put(c, c - src.c2 - 1);
       for (let c = src.c1 - 1; c >= dst.c1; c--) put(c, c - src.c1);
@@ -88,7 +89,7 @@ export function fillLine(cell, b, down) {
     for (let c = b.c1; c <= b.c2; c++) {
       const sr = down ? (one ? b.r1 - 1 : b.r1) : r,
         sc = down ? c : one ? b.c1 - 1 : b.c1;
-      if (sr != r || sc != c) cells.push([r, c, { value: shifted(raw(cell, sr, sc), r - sr, c - sc), style: look(cell, sr, sc) }]);
+      if (sr != r || sc != c) cells.push([r, c, { value: shifted(raw(cell, sr, sc), r - sr, c - sc), ...looks(cell, sr, sc) }]);
     }
   return cells;
 }

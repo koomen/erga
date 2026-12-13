@@ -8,10 +8,10 @@
 // Trap: places are in the pane's own px. A page may be drawn at a scale (a frame that its parent scales): `cellAt`
 // divides a pointer's place by that scale, measured from the scroll box.
 
-import { K, MAX_COLS, MAX_ROWS, colName, isBold } from "./core.js";
+import { K, MAX_COLS, MAX_ROWS, colName, isBold, isHeaderRow } from "./core.js";
 
 const DESK = { rh: 24, hh: 24, hw: 44, cw: 96, pad: 6, font: 13 };
-const PHONE = { rh: 36, hh: 30, hw: 40, cw: 88, pad: 7, font: 15 };
+const PHONE = { rh: 36, hh: 30, hw: 40, cw: 104, pad: 7, font: 15 };
 /** The colours of the references of the formula that is typed, by their order (sheet.css: --sg-ref-n). */
 export const REF_COLORS = 5;
 
@@ -182,8 +182,20 @@ export function installGrid(app) {
       calc = app.calc,
       si = app.si;
     const edit = app.edit && app.edit.si == si ? K(app.edit.r, app.edit.c) : -1;
-    const free = (r, c) => !s.cells.has(K(r, c)) && !calc.spilled(si, r, c);
+    // (A cell with a format alone is free for the text of the cell before it; one with a style of its own is not.)
+    const free = (r, c) => ((cell) => !cell?.t && !cell?.s && !cell?.h)(s.cells.get(K(r, c))) && !calc.spilled(si, r, c);
     const specs = new Map();
+    // A first row of texts over columns of numbers is the table's header.
+    const ext = calc.extent(si);
+    const head =
+      view.r0 == 0 &&
+      isHeaderRow(
+        ext.nr,
+        ext.nc,
+        s.cells,
+        (c) => calc.show(si, 0, c),
+        (c, r) => calc.kind(si, r, c)
+      );
     for (let r = view.r0; r <= view.r1; r++)
       for (let c = Math.max(0, view.c0 - 12); c <= view.c1; c++) {
         const k = K(r, c),
@@ -193,7 +205,8 @@ export function installGrid(app) {
         const style = cell?.s ?? "";
         if (!shown && !style) continue;
         const kind = calc.kind(si, r, c),
-          bold = isBold(cell);
+          th = cell?.h || (head && r == 0 && !!shown),
+          bold = isBold(cell) || (th && !/font-weight/i.test(style));
         let c2 = c,
           w = colW(c),
           text = shown;
@@ -203,9 +216,17 @@ export function installGrid(app) {
           while (w < need && c2 + 1 < NC && c2 - c < 40 && free(r, c2 + 1)) w += colW(++c2);
         }
         if (c2 < view.c0) continue;
-        // A number wider than its cell shows as ###: a part of it would read as another number.
-        if (kind == "num" && textWidth(shown, bold) + 2 * m.pad > w)
-          text = "#".repeat(Math.max(1, Math.floor((w - 2 * m.pad) / textWidth("#", bold))));
+        // A number wider than its cell loses digits until it fits (decimals first). One with a format of its own, or
+        // with no shorter text that fits, shows as ###: a part of it would read as another number.
+        if (kind == "num" && textWidth(shown, bold) + 2 * m.pad > w) {
+          text = "";
+          for (const less of calc.shorter(si, r, c))
+            if (textWidth(less, bold) + 2 * m.pad <= w) {
+              text = less;
+              break;
+            }
+          text ||= "#".repeat(Math.max(1, Math.floor((w - 2 * m.pad) / textWidth("#", bold))));
+        }
         specs.set(k, {
           r,
           c,
@@ -213,7 +234,7 @@ export function installGrid(app) {
           over: c2 > c,
           shown: text,
           style,
-          cls: "sg-c" + (kind ? " sg-" + kind : "") + (cell?.h ? " sg-th" : ""),
+          cls: "sg-c" + (kind ? " sg-" + kind : "") + (th ? " sg-th" : ""),
           why: kind == "err" ? calc.why(si, r, c) : text != shown ? shown : "",
         });
       }
@@ -295,6 +316,30 @@ export function installGrid(app) {
       place(e, rectOf(x), 1);
     });
     drawEditor(act);
+    drawTip(act);
+  }
+
+  /**
+   * A note under the active cell: why it shows an error; for a reader, who has no formula bar, all of a text or a
+   * number that its cell cuts short.
+   */
+  function drawTip(act) {
+    const { r, c } = app.sel,
+      si = app.si;
+    let text = app.edit || app.drag ? "" : app.calc.why(si, r, c);
+    if (!text && !app.edit && !app.canEdit(true)) {
+      const shown = app.calc.show(si, r, c),
+        e = cellEls.get(K(r, c));
+      if (shown && e && (e.textContent != shown || e.scrollWidth > e.clientWidth + 1)) text = shown;
+    }
+    const tip = el.tip;
+    tip.hidden = !text;
+    if (!text) return;
+    if (tip.textContent != text) tip.textContent = text;
+    tip.classList.toggle("sg-bad", !!app.calc.why(si, r, c));
+    // (At the cell's left edge, or as far left as keeps it in the window.)
+    tip.style.left = Math.max(0, Math.min(act.x, el.scroll.scrollLeft + el.scroll.clientWidth - m.hw - tip.offsetWidth - 4)) + "px";
+    tip.style.top = act.y + act.h + 3 + "px";
   }
 
   /** The cell's own editor: over its cell while a person types, as wide as the text; else out of sight, with the focus. */

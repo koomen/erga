@@ -23,6 +23,8 @@ import {
   isErr,
   isFormula,
   literal,
+  lookFrom,
+  shorter,
   num,
   oneSheet,
   parseArea,
@@ -392,11 +394,15 @@ export function calcOf(book, fns = {}, cache = { names: new Set(), answers: new 
   const PLAIN = { k: "plain" };
   const merge = (a, b) =>
     !a || a.k == "plain" ? (b ?? a) : !b || b.k == "plain" ? a : a.k == b.k ? { ...a, dec: Math.max(a.dec ?? 0, b.dec ?? 0) } : a;
+  /** The look that a cell names itself (its data-format), or else its column (the table's data-formats); null: none. */
+  const own = (si, r, c) => lookFrom(sheets[si].cells.get(K(r, c))?.f || sheets[si].formats?.get(c));
   /**
-   * The look of a cell: what was typed, or for a formula the look of what it reads. Null: it has no number to give a
-   * look (a text, or a formula of constants).
+   * The look of a cell: its own format, else what was typed, or for a formula the look of what it reads. Null: it has
+   * no number to give a look (a text, or a formula of constants).
    */
   function lookOf(si, r, c, depth = 0) {
+    const mine = own(si, r, c);
+    if (mine) return mine;
     const s = rawAt(si, r, c);
     if (!s) return null;
     if (!isFormula(s)) {
@@ -476,22 +482,38 @@ export function calcOf(book, fns = {}, cache = { names: new Set(), answers: new 
   }
   runAll();
 
+  /** The look that a cell's number shows with. */
+  function shownLook(si, r, c) {
+    if (rawAt(si, r, c) || own(si, r, c)) return lookOf(si, r, c);
+    // A spilled cell of a range (=Prices!A1:B9) has the look of the cell it shows.
+    const from = spill[si].get(K(r, c));
+    const ast = from && parse(rawAt(si, rowOf(from.from), colOf(from.from)).slice(1));
+    const sj = ast?.k == "range" ? sheetOf(ast.sheet, si) : -1;
+    return sj < 0 ? null : lookOf(sj, ast.r1 + from.i, ast.c1 + from.j);
+  }
+
   return {
     value,
-    /** A cell as it shows. */
+    /** A cell as it shows: a typed value as it was typed, but a number in a cell with a format of its own in that format. */
     show(si, r, c) {
       const s = rawAt(si, r, c),
         v = value(si, r, c);
       if (v == null) return "";
       if (isErr(v)) return v.err;
-      if (s && !isFormula(s)) return typeof v == "boolean" ? text(v) : s[0] == "'" ? s.slice(1) : s.trim();
-      if (s) return format(v, lookOf(si, r, c));
-      // A spilled cell of a range (=Prices!A1:B9) has the look of the cell it shows.
-      const from = spill[si].get(K(r, c));
-      const ast = from && parse(rawAt(si, rowOf(from.from), colOf(from.from)).slice(1));
-      const sj = ast?.k == "range" ? sheetOf(ast.sheet, si) : -1;
-      return format(v, sj < 0 ? null : lookOf(sj, ast.r1 + from.i, ast.c1 + from.j));
+      if (s && !isFormula(s) && !(typeof v == "number" && own(si, r, c)))
+        return typeof v == "boolean" ? text(v) : s[0] == "'" ? s.slice(1) : s.trim();
+      return format(v, shownLook(si, r, c));
     },
+    /**
+     * A cell's number in fewer characters, each text shorter than the one before, for a column too narrow for it. None
+     * for a cell with a format of its own: it shows all of that or ###.
+     */
+    shorter(si, r, c) {
+      const mine = own(si, r, c);
+      return mine && mine.k != "plain" ? [] : shorter(value(si, r, c), shownLook(si, r, c));
+    },
+    /** A cell's look: { k: "cur" | "pct" | "num" | "date" | "time" | "plain", dec, sep, sym }, or null. */
+    look: (si, r, c) => shownLook(si, r, c),
     /** What a cell's value is, for its place in the cell: "num", "bool", "err", "wait" or "" (a text, or empty). */
     kind(si, r, c) {
       const v = value(si, r, c);

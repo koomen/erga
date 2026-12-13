@@ -4,7 +4,8 @@
 //
 // A sheet is one <table class="sheet" data-name="…"> of the page: one <tr> for each row, and each <td> holds what was
 // typed, a value or a formula ("=SUM(B2:B9)"). Results are never saved. A cell's style attribute is its look
-// (font-weight: bold). data-widths on the table keeps the column widths that are not the default ("A:132 D:160").
+// (font-weight: bold), its data-format how its number shows ("$#,##0.00"). On the table, data-widths keeps the column
+// widths that are not the default ("A:132 D:160"), and data-formats the columns' formats ("B:$0.00; D:0%").
 //
 // A sheet keeps empty cells around its content (pad). An edit to a cell that is there changes that cell's text only,
 // and new rows and cells are empty ones. So two people who type at one time, each in a cell of their own, do not move
@@ -89,6 +90,32 @@ function setAttr(open, name, value) {
 }
 const STYLE = /\sstyle\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
 const withStyle = (attrs, style) => attrs.replace(STYLE, "") + (style ? ` style="${escAttr(style)}"` : "");
+const FORMAT = /\sdata-format\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
+const withFormat = (attrs, format) => attrs.replace(FORMAT, "") + (format ? ` data-format="${escAttr(format)}"` : "");
+/** The formats that a cell or a column may name. */
+const FORMATS = /^(general|[$€£¥]?(#,##0|0)(\.0{1,10})?|(#,##0|0)(\.0{1,10})?%|yyyy-mm-dd|m\/d\/yyyy|mmm d(, yyyy)?|h:mm)$/;
+const FORMAT_NOTE =
+  'A format: "0.00", "#,##0", "$#,##0.00" ($ € £ ¥), "0.0%", "yyyy-mm-dd", "m/d/yyyy", "mmm d", "mmm d, yyyy", "h:mm", or "general" (none, also where the column has one). null takes it off.';
+/** A format as an edit gives it: the pattern, or null (none). */
+function formatOf(v) {
+  if (v == null || v === "") return null;
+  const p = typeof v == "string" ? v.trim().toLowerCase() : "";
+  return FORMATS.test(p) ? p : refuse(`"${v}" is no format. ${FORMAT_NOTE}`);
+}
+function formatsOf(text) {
+  const out = new Map();
+  for (const part of (text ?? "").split(";")) {
+    const m = /^\s*([A-Za-z]{1,2})\s*:\s*(.+?)\s*$/.exec(part);
+    if (m && FORMATS.test(m[2].toLowerCase())) out.set(colIndex(m[1]), m[2].toLowerCase());
+  }
+  return out;
+}
+const formatsText = (f) =>
+  [...f]
+    .filter(([c]) => c >= 0 && c < MAX_COLS)
+    .sort((a, b) => a[0] - b[0])
+    .map(([c, p]) => `${colName(c)}:${p}`)
+    .join("; ");
 
 function widthsOf(text) {
   const out = new Map();
@@ -248,6 +275,7 @@ function readSheet(open, inner, raw) {
     shaped: shapedOf(raw),
     into: lastBody,
     widths: widthsOf(attrOf(open, "data-widths")),
+    formats: formatsOf(attrOf(open, "data-formats")),
   };
 }
 
@@ -255,6 +283,7 @@ function readSheet(open, inner, raw) {
 function tableHtml(s) {
   let open = setAttr(s.open, "data-name", s.name);
   open = setAttr(open, "data-widths", widthsText(s.widths) || null);
+  open = setAttr(open, "data-formats", formatsText(s.formats) || null);
   const lines = [...(s.shaped ? [`<!--shaped ${s.shaped}-->`] : []), ...(s.shapes ?? []).map(shapeText), ...s.rows.map(rowHtml)];
   return lines.length ? `${open}\n${lines.join("\n")}\n</table>` : `${open}</table>`;
 }
@@ -297,11 +326,17 @@ function rowOps(r) {
     run = [];
     last = c;
     if (cellHtml(c) == c.was) continue;
-    // (A look alone is the cell's style attribute: its text is not written again.)
-    const look = STYLE.exec(c.attrs);
+    // (A look alone is the cell's style or its format, an attribute each: its text is not written again.)
     const same = c.was != null && c.text == c.wasText && c.mark == c.wasMark && c.ver == c.wasVer;
-    if (same && c.attrs.replace(STYLE, "") == c.wasAttrs.replace(STYLE, ""))
-      ops.push({ op: "attr", el: at(c), name: "style", value: look ? unesc(look[1] ?? look[2] ?? look[3]) : null });
+    const bare = (attrs) => attrs.replace(STYLE, "").replace(FORMAT, "");
+    if (same && bare(c.attrs) == bare(c.wasAttrs))
+      for (const [name, re] of [
+        ["style", STYLE],
+        ["data-format", FORMAT],
+      ]) {
+        const [now, was] = [c.attrs, c.wasAttrs].map((attrs) => ((m) => (m ? unesc(m[1] ?? m[2] ?? m[3]) : null))(re.exec(attrs)));
+        if (now != was) ops.push({ op: "attr", el: at(c), name, value: now });
+      }
     else ops.push({ op: "replace", el: at(c), html: cellHtml(c) });
   }
   if (run.length) ops.push({ op: "insert", html: run.map(cellHtml).join(""), ...(last ? { after: at(last) } : { into: r.sel }) });
@@ -338,6 +373,9 @@ function opsFor(s) {
   const widths = widthsText(s.widths);
   if (widths != widthsText(widthsOf(attrOf(s.open, "data-widths"))))
     ops.push({ op: "attr", el: s.sel, name: "data-widths", value: widths || null });
+  const formats = formatsText(s.formats);
+  if (formats != formatsText(formatsOf(attrOf(s.open, "data-formats"))))
+    ops.push({ op: "attr", el: s.sel, name: "data-formats", value: formats || null });
   // (A new edit of rows or columns: its comment, before the first row that stays.)
   const shapes = (s.shapes ?? []).slice(s.shapesHad ?? 0),
     first = s.before.find((r) => alive.has(r));
@@ -461,14 +499,15 @@ function cellAt(s, r, c) {
   return row.cells[c];
 }
 
-/** One cell's new content: a value as typed, or { value, style }. null leaves the cell as it is. */
+/** One cell's new content: a value as typed, or { value, style, format }. null leaves the cell as it is. */
 function put(s, r, c, v) {
   if (v == null) return;
   if (r < 0 || c < 0 || r >= MAX_ROWS || c >= MAX_COLS) refuse(`A sheet has ${MAX_ROWS} rows and ${MAX_COLS} columns (A to ZZ).`);
   const whole = typeof v == "object";
-  if (whole && Array.isArray(v)) refuse("A cell's value is a text, a number, true or false, or { value, style }.");
+  if (whole && Array.isArray(v)) refuse("A cell's value is a text, a number, true or false, or { value, style, format }.");
   const value = whole ? v.value : v,
-    style = whole ? v.style : undefined;
+    style = whole ? v.style : undefined,
+    format = whole && v.format !== undefined ? formatOf(v.format) : undefined;
   if (value != null && typeof value == "object") refuse("A cell's value is a text, a number, true or false.");
   if (style != null && typeof style != "string") refuse("A cell's style is CSS as a text, or null.");
   const text =
@@ -481,9 +520,10 @@ function put(s, r, c, v) {
           : String(value)
               .replace(/\s*[\r\n]+\s*/g, " ")
               .trim();
-  if (!s.rows[r]?.cells[c] && !text && !style) return;
+  if (!s.rows[r]?.cells[c] && !text && !style && !format) return;
   const cell = cellAt(s, r, c);
   if (text !== undefined) write(cell, text);
+  if (format !== undefined) cell.attrs = withFormat(cell.attrs, format);
   if (style !== undefined) cell.attrs = withStyle(cell.attrs, (style ?? "").replace(/\s+/g, " ").trim().slice(0, 400));
 }
 
@@ -542,7 +582,7 @@ const EDITS = {
       row.cells.splice(at, 0, ...Array.from({ length: n }, emptyCell));
       row.touched = true;
     }
-    s.widths = new Map([...s.widths].map(([c, px]) => [c >= at ? c + n : c, px]));
+    for (const k of ["widths", "formats"]) s[k] = new Map([...s[k]].map(([c, v]) => [c >= at ? c + n : c, v]));
     reshape(book, s, "c", at, n);
   },
   delete_columns(book, input) {
@@ -554,7 +594,8 @@ const EDITS = {
       row.cells.splice(at, n);
       row.touched = true;
     }
-    s.widths = new Map([...s.widths].flatMap(([c, px]) => (c < at ? [[c, px]] : c >= at + n ? [[c - n, px]] : [])));
+    for (const k of ["widths", "formats"])
+      s[k] = new Map([...s[k]].flatMap(([c, v]) => (c < at ? [[c, v]] : c >= at + n ? [[c - n, v]] : [])));
     reshape(book, s, "c", at, -n);
   },
   set_column_width(book, input) {
@@ -577,6 +618,40 @@ const EDITS = {
     for (let c = at; c < Math.min(at + n, MAX_COLS); c++) px == null ? s.widths.delete(c) : s.widths.set(c, Math.round(px));
   },
 
+  set_format(book, input) {
+    const s = pick(book, input.sheet);
+    if (input.formats != null && (typeof input.formats != "object" || Array.isArray(input.formats)))
+      refuse('formats is an object: { "B:B": "$#,##0.00", "A1": null }.');
+    const list = input.formats != null ? Object.entries(input.formats) : [[input.range, input.format]];
+    let cells = 0;
+    for (const [where, v] of list) {
+      const format = formatOf(v);
+      const m = typeof where == "string" && new RegExp(`^(?:${AREA})$`).exec(where.trim());
+      if (!m) refuse(`"${where}" is no range, as "B2:D9", "B:C" (columns) or "2:4" (rows).`);
+      const [a, b = a] = where.trim().split(":").map(partOf);
+      const c1 = Math.min(a.c ?? 0, b.c ?? 0),
+        c2 = Math.max(a.c ?? -1, b.c ?? -1);
+      if (a.r == null) {
+        // Whole columns: the format is the column's, and each cell there loses its own.
+        for (let c = c1; c <= c2; c++) format ? s.formats.set(c, format) : s.formats.delete(c);
+        for (const row of s.rows)
+          for (let c = c1; c <= Math.min(c2, row.cells.length - 1); c++) row.cells[c].attrs = withFormat(row.cells[c].attrs, null);
+        continue;
+      }
+      const r1 = Math.min(a.r, b.r),
+        r2 = Math.max(a.r, b.r);
+      // (Whole rows: as far as the sheet's widest row.)
+      const last = a.c == null ? Math.max(0, ...s.rows.map((row) => row.cells.length)) - 1 : c2;
+      cells += (r2 - r1 + 1) * (last - c1 + 1);
+      if (cells > 20000) refuse('More than 20000 cells: give whole columns their format, as "B:C".');
+      for (let r = r1; r <= r2; r++)
+        for (let c = c1; c <= last; c++) {
+          if (!format && !s.rows[r]?.cells[c]) continue;
+          const cell = cellAt(s, r, c);
+          cell.attrs = withFormat(cell.attrs, format);
+        }
+    }
+  },
   add_sheet(book, input) {
     const last = pick(book, book.length);
     let name = input.name;
@@ -593,6 +668,7 @@ const EDITS = {
       rows: [],
       before: [],
       widths: new Map(),
+      formats: new Map(),
       sel: null,
       into: "",
       added: next ?? last,
@@ -649,7 +725,7 @@ function fill(s, values) {
 const ROWS = { type: "array", items: { type: "array", items: {} } };
 const SHEET_ARG = { type: "string", description: "The sheet's name (its table's data-name). Default: the first sheet." };
 const CELL_NOTE =
-  'Each cell is what a person types: a text, a number ("$4.50", "15%", "2026-11-28" keep that look), or a formula ("=SUM(B2:B9)"). "" empties the cell, null leaves it as it is. { "value": …, "style": "font-weight: bold" } also sets the cell\'s look (CSS; "" takes it off).';
+  'Each cell is what a person types: a text, a number ("$4.50", "15%", "2026-11-28" keep that look), or a formula ("=SUM(B2:B9)"). "" empties the cell, null leaves it as it is. { "value": …, "style": "font-weight: bold" } also sets the cell\'s look (CSS; "" takes it off; a colour is a token, var(--sg-fill-yellow) or var(--sg-ink-red): red, orange, yellow, green, blue, purple), and "format" its number format (see set_format).';
 
 export default {
   name: "spreadsheet",
@@ -736,6 +812,23 @@ export default {
           width: { type: ["number", "null"], description: "The width in px, 20 to 1000; null: the default width." },
           count: { type: "integer", minimum: 1, description: "How many columns (default 1)." },
           widths: { type: "object", description: 'Or a width for each column: { "A": 160, "C": null }.' },
+        },
+      },
+    },
+    {
+      name: "set_format",
+      description: "Sets how numbers show in cells or whole columns. The values stay as they are.",
+      input: {
+        type: "object",
+        properties: {
+          sheet: SHEET_ARG,
+          range: {
+            type: "string",
+            description:
+              'The cells: "B2:D9", "B2", rows "2:4", or whole columns "B:C" (then the format is the columns\' own, and each cell there loses its own).',
+          },
+          format: { type: ["string", "null"], description: FORMAT_NOTE },
+          formats: { type: "object", description: 'Or a format for each range: { "B:B": "$#,##0.00", "D2:D9": "0%", "A1": null }.' },
         },
       },
     },

@@ -6,14 +6,18 @@ import { expect, test } from "bun:test";
 import { applyChanges, changesOf } from "../../../contracts/page/ops";
 import { bookOf } from "../../../dev/oracles/sheet/sheet-helpers";
 
-type Cell = { t: string };
-type Calc = { show(si: number, r: number, c: number): string; why(si: number, r: number, c: number): string };
+type Cell = { t: string; f?: string };
+type Calc = {
+  show(si: number, r: number, c: number): string;
+  why(si: number, r: number, c: number): string;
+  shorter(si: number, r: number, c: number): Iterable<string>;
+};
 const core = await import("../../../templates/shared/sheet/core.js" as string);
 const { calcOf } = (await import("../../../templates/shared/sheet/formula.js" as string)) as {
   calcOf(book: unknown, fns?: Record<string, (...a: never[]) => unknown>, cache?: unknown, onAsync?: () => void): Calc;
 };
 const { fillLine } = (await import("../../../templates/shared/sheet/fill.js" as string)) as {
-  fillLine(cell: (r: number, c: number) => { t: string; s: string } | undefined, b: unknown, down: boolean): unknown[];
+  fillLine(cell: (r: number, c: number) => { t: string; s: string; f?: string } | undefined, b: unknown, down: boolean): unknown[];
 };
 type Plan = { edits?: [string, unknown][]; stop?: string };
 const undo = (await import("../../../templates/shared/sheet/undo.js" as string)) as {
@@ -94,6 +98,80 @@ test("a formula's result takes the look of the cells it reads", () => {
   ).toEqual(["2026-12-28", "0", "$0.68", "$5.50", "$6.50", "$6.50"]);
 });
 
+test("a cell's or a column's own format shows its number in exactly that look; a number too wide for its column loses digits", () => {
+  const s = sheet("S", {
+    A1: "1234.5",
+    A2: "0.256",
+    A3: "=A1*2",
+    B1: "7",
+    B2: "=B1/3",
+    B3: "0.5",
+    C1: "46000",
+    C2: "9:30",
+    C3: "=C2*2",
+    C4: "2:15 PM",
+    D1: "Dec 3, 2026",
+    D2: "=D1+30",
+    E1: "($5.00)",
+    E2: "=E1*2",
+    F1: "=1/3",
+    F2: "=123456789*1000",
+  });
+  const at = (a: string) => ({ r: +a.slice(1) - 1, c: core.colIndex(a[0]) });
+  for (const [a, f] of Object.entries({ A1: "$#,##0.00", A2: "0.0%", C1: "mmm d, yyyy", B3: "general" }))
+    s.cells.get(core.K(at(a).r, at(a).c))!.f = f;
+  const calc = calcOf({ sheets: [{ ...s, formats: new Map([[1, "0.00"]]) }] });
+  const show = (...cells: string[]) => cells.map((a) => calc.show(0, at(a).r, at(a).c));
+  // A cell's own format, and a formula that reads the cell has it too.
+  expect(show("A1", "A2", "A3")).toEqual(["$1,234.50", "25.6%", "$2,469.00"]);
+  // A column's format is for each number in it; "general" in a cell takes it off there.
+  expect(show("B1", "B2", "B3")).toEqual(["7.00", "2.33", "0.5"]);
+  // A date by its format; a time, a month with a day and an amount in brackets are values as they are typed.
+  expect(show("C1", "C2", "C3", "D1", "D2", "E1", "E2")).toEqual([
+    "Dec 9, 2025",
+    "9:30",
+    "19:00",
+    "Dec 3, 2026",
+    "Jan 2, 2027",
+    "($5.00)",
+    "-$10.00",
+  ]);
+  expect(core.literal("2:15 PM").v).toBeCloseTo(14.25 / 24, 9);
+  expect(core.literal("16:9").v).toBe("16:9");
+  expect(core.literal("(text)").v).toBe("(text)");
+  // Too wide: decimals go first, then the digits that count. A cell with a format of its own has no shorter text (it shows ###).
+  const shorter = (a: string) => [...calc.shorter(0, at(a).r, at(a).c)];
+  expect(shorter("A3")).toEqual(["$2,469.0", "$2,469", "$2e+3"]);
+  expect(shorter("E2")).toEqual(["-$10.0", "-$10"]);
+  expect(shorter("F1")).toEqual(["0.333333333", "0.33333333", "0.3333333", "0.333333", "0.33333", "0.3333", "0.333", "0.33", "0.3"]);
+  expect(shorter("F2")).toEqual(["1.23e+11", "1e+11"]);
+  expect(shorter("A1")).toEqual([]);
+  expect(shorter("B2")).toEqual([]);
+  // A pattern and its look, both ways; what is no pattern is no look.
+  expect(core.patternOf(core.lookFrom("$#,##0.00"), 1)).toBe("$#,##0.0");
+  expect(["0%", "#,##0", "yyyy-mm-dd", "h:mm", "general"].map((p) => core.patternOf(core.lookFrom(p)))).toEqual([
+    "0%",
+    "#,##0",
+    "yyyy-mm-dd",
+    "h:mm",
+    "general",
+  ]);
+  expect([core.lookFrom("$0%"), core.lookFrom("0.0.0"), core.lookFrom("")]).toEqual([null, null, null]);
+});
+
+test("a look set in a cell's style keeps the style's other parts; a header cell's bold goes off as normal", () => {
+  const style = "color: var(--sg-ink-red); font-weight: bold";
+  expect(core.styleOf(style, "color")).toBe("var(--sg-ink-red)");
+  expect(core.styleWith(style, "background", "var(--sg-fill-yellow)")).toBe(`${style}; background: var(--sg-fill-yellow)`);
+  expect(core.styleWith(style, "color", "")).toBe("font-weight: bold");
+  expect([
+    core.withBold("", true, false),
+    core.withBold(style, false, false),
+    core.withBold("", false, true),
+    core.withBold("", true, true),
+  ]).toEqual(["font-weight: bold", "color: var(--sg-ink-red)", "font-weight: normal", ""]);
+});
+
 test("the built-in functions, references and errors", () => {
   expect(
     shown(DATA, [
@@ -161,28 +239,28 @@ test("F4 turns the $ of the end of a range that the caret is in", () => {
   ]);
 });
 
-test("Ctrl+D fills the first row of the selected cells down, and never writes that row", () => {
-  const cells: Record<string, { t: string; s: string }> = {
+test("Ctrl+D fills the first row of the selected cells down with its looks, and never writes that row", () => {
+  const cells: Record<string, { t: string; s: string; f?: string }> = {
     "0,0": { t: "10", s: "" },
     "1,0": { t: "20", s: "" },
     "3,0": { t: "old", s: "" },
-    "11,5": { t: "=E12*2", s: "font-weight: bold" },
+    "11,5": { t: "=E12*2", s: "font-weight: bold", f: "0%" },
   };
   const cell = (r: number, c: number) => cells[`${r},${c}`];
   const block = (r1: number, c1: number, r2: number, c2: number) => ({ r1, c1, r2, c2 });
   // (It took the row above the selection: F12:F15 got F11, which was empty, and the formula in F12 was gone.)
   expect(fillLine(cell, block(11, 5, 13, 5), true)).toEqual([
-    [12, 5, { value: "=E13*2", style: "font-weight: bold" }],
-    [13, 5, { value: "=E14*2", style: "font-weight: bold" }],
+    [12, 5, { value: "=E13*2", style: "font-weight: bold", format: "0%" }],
+    [13, 5, { value: "=E14*2", style: "font-weight: bold", format: "0%" }],
   ]);
   expect(fillLine(cell, block(1, 0, 3, 0), true)).toEqual([
-    [2, 0, { value: "20", style: "" }],
-    [3, 0, { value: "20", style: "" }],
+    [2, 0, { value: "20", style: "", format: "" }],
+    [3, 0, { value: "20", style: "", format: "" }],
   ]);
   // One cell takes the one above it (to the right: the one to its left); the first row has none.
-  expect(fillLine(cell, block(1, 0, 1, 0), true)).toEqual([[1, 0, { value: "10", style: "" }]]);
+  expect(fillLine(cell, block(1, 0, 1, 0), true)).toEqual([[1, 0, { value: "10", style: "", format: "" }]]);
   expect(fillLine(cell, block(0, 0, 0, 0), true)).toEqual([]);
-  expect(fillLine(cell, block(0, 0, 0, 1), false)).toEqual([[0, 1, { value: "10", style: "" }]]);
+  expect(fillLine(cell, block(0, 0, 0, 1), false)).toEqual([[0, 1, { value: "10", style: "", format: "" }]]);
 });
 
 test("a comparison keeps numbers, texts and empty cells apart, as Excel does", () => {
@@ -615,4 +693,9 @@ test("the page API refuses what it cannot do, and says why", () => {
   expect(refused("add_sheet", { name: "Sheet1" })).toBe('There is a sheet "Sheet1" already.');
   expect(refused("rename_sheet", { sheet: "Sheet1", name: "a!b" })).toBe("A sheet's name is 1 to 31 letters, digits, spaces, and _ . -");
   expect(refused("fly", {})).toBe('The spreadsheet has no edit "fly".');
+  expect(refused("set_format", { range: "B2", format: "0.0.0" })).toStartWith('"0.0.0" is no format. A format: "0.00", "#,##0"');
+  expect(refused("set_format", { range: "B", format: "0%" })).toBe('"B" is no range, as "B2:D9", "B:C" (columns) or "2:4" (rows).');
+  expect(refused("set_format", { range: "A1:Z9999", format: "0%" })).toBe(
+    'More than 20000 cells: give whole columns their format, as "B:C".'
+  );
 });
