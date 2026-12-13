@@ -5,6 +5,7 @@
 // of a saved one changes nothing either: the document keeps itself only from scratch (document/life/expiry.ts), and
 // tells the row of a kept one what the row holds already.
 
+import * as Effect from "effect/Effect";
 import { runOperation, type Caller } from "../../../server/operations/operation.ts";
 import { person, ROOT, server } from "../../../tests/helpers/app.ts";
 import { disposeServer } from "./fixtures.ts";
@@ -70,7 +71,7 @@ export async function runDocumentsEdgeChecks(): Promise<void> {
 
     // 6. whoami: 20 tokens if not told, at most 100, never from before the first.
     for (let i = 0; i < 101; i++)
-      await s.platform.grants.make({ login: "ada", provider: "github", subject: "1" }, `T${i}`, { scope: "documents" });
+      await Effect.runPromise(s.platform.grants.make({ login: "ada", provider: "github", subject: "1" }, `T${i}`, { scope: "documents" }));
     for (const [args, shown, more] of [
       [{}, 20, 81],
       [{ limit: 5000 }, 100, 1],

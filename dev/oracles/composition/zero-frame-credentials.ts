@@ -191,10 +191,12 @@ defineOracle<ZeroCredConfig, ZeroCredConfig, ZeroCredExpected>({
           i: PLAN_NOW_MS,
           e: PLAN_NOW_S + 3600,
         };
-        const docGrant = await h.grants.make({ login: "ada", provider: ada.provider, subject: ada.sub }, "DocAgent", {
-          scope: "document",
-          docId,
-        });
+        const docGrant = await Effect.runPromise(
+          h.grants.make({ login: "ada", provider: ada.provider, subject: ada.sub }, "DocAgent", {
+            scope: "document",
+            docId,
+          })
+        );
         const adaDocAgentAuth: Proven = { kind: "agent", p: ada.provider, sub: ada.sub, g: docGrant.id };
 
         // 1. Gate checks (gate/core.ts)

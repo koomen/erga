@@ -3,6 +3,7 @@
 // Anthropic API for the model's tools. The lists: MCP's tools/list and GET /api/tools
 // (server/api.ts), the admin agent's, and the request to the model.
 
+import * as Effect from "effect/Effect";
 import { expect, spyOn, test } from "bun:test";
 import * as Schema from "effect/Schema";
 import { Directory } from "../../../server/directory/index.ts";
@@ -36,7 +37,7 @@ async function server() {
     deploy: { version: null, domains: [], app: null, deployer: null },
   } as unknown as Platform;
   const ada = { login: "ada", provider: "github", subject: "1001" };
-  const grant = await grants.make(ada, "Ada's", { scope: "admin" });
+  const grant = await Effect.runPromise(grants.make(ada, "Ada's", { scope: "admin" }));
   // As Ada's agent with that grant (the gate names it so).
   const agent = { kind: "agent" as const, p: ada.provider, sub: ada.subject, g: grant.id };
   const call = (path: string, init: RequestInit = {}) =>

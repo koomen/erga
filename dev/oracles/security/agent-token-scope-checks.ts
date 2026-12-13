@@ -90,10 +90,12 @@ async function checkOperationBoundaries(failures: string[]): Promise<void> {
   await Effect.runPromise(dir.share({ login: "ada", admin: true }, docA.id, "bob", "editor"));
   await Effect.runPromise(dir.share({ login: "ada", admin: true }, docA.id, "cara", "viewer"));
   const grants = new Grants(sql, dir);
-  const docGrant = await grants.make({ login: "ada", provider: "google", subject: "sub-ada" }, "DocBot", {
-    scope: "document",
-    docId: docA.id,
-  });
+  const docGrant = await Effect.runPromise(
+    grants.make({ login: "ada", provider: "google", subject: "sub-ada" }, "DocBot", {
+      scope: "document",
+      docId: docA.id,
+    })
+  );
 
   // 1. offered(): wide+onlyDoc, admin-before-off short-circuit, off callback, actsAsAdmin.
   let offChecks = 0;

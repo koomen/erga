@@ -37,7 +37,9 @@ test("no admin removes an account or ends its sessions: no endpoint; set_user's 
   expect((await post("/api/admin/remove", { login: "bob" })).status).toBe(404);
   expect((await post("/api/tools/set_user", { action: "bogus", login: "bob" })).status).toBe(400);
   // Remove names a waiting invite or a user: with neither, nothing. An admin stays on: admins always sign in.
-  const grant = await s.platform.grants.make({ login: "bob", provider: "github", subject: "7" }, "Bob CLI", { scope: "documents" });
+  const grant = await Effect.runPromise(
+    s.platform.grants.make({ login: "bob", provider: "github", subject: "7" }, "Bob CLI", { scope: "documents" })
+  );
   expect((await post("/api/tools/set_user", { action: "remove" })).status).toBe(400);
   expect((await post("/api/tools/set_user", { action: "remove", login: "ada" })).status).toBe(403);
   expect((await post("/api/tools/set_user", { action: "remove", login: "nobody" })).status).toBe(404);
@@ -200,7 +202,9 @@ test("the age of a person's last sign-in stops nothing of theirs: an agent's tok
     })
   );
   const grants = new Grants(sql, dir);
-  const grant = await grants.make({ login: "bob", provider: "sso", subject: "sub-bob" }, "Claude Code", { scope: "documents" });
+  const grant = await Effect.runPromise(
+    grants.make({ login: "bob", provider: "sso", subject: "sub-bob" }, "Claude Code", { scope: "documents" })
+  );
   const platform = {
     dev: () => false,
     signIn: { mode: "gate", at: "inside", sso: { idp: "oidc" } },
@@ -284,7 +288,7 @@ test("a sign-in says when it ends, and its document hears it: the gate's end; be
     })
   );
   const grants = new Grants(sql, dir);
-  const grant = await grants.make({ login: "bob", ...id }, "Claude Code", { scope: "documents" });
+  const grant = await Effect.runPromise(grants.make({ login: "bob", ...id }, "Claude Code", { scope: "documents" }));
   const platform = (at: "inside" | "alb") =>
     ({
       dev: () => false,

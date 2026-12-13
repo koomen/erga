@@ -63,19 +63,19 @@ async function server() {
 
 test("who may have each scope: admin for admins only, document for a document they may open", async () => {
   const { grants } = await server();
-  await expect(grants.make(bo, "Bo's", { scope: "admin" })).rejects.toThrow(/Only an admin/);
-  expect((await grants.make(ada, "Ada's", { scope: "admin" })).scope).toBe("admin");
-  await expect(grants.make(ada, "Ada's", { scope: "document", docId: "threethr" })).rejects.toBeInstanceOf(ScopeError);
-  await expect(grants.make(ada, "Ada's", { scope: "document" })).rejects.toThrow(/document you may open/);
-  const one = await grants.make(ada, "One", { scope: "document", docId: "/ada/oneoneon" });
+  await expect(Effect.runPromise(grants.make(bo, "Bo's", { scope: "admin" }))).rejects.toThrow(/Only an admin/);
+  expect((await Effect.runPromise(grants.make(ada, "Ada's", { scope: "admin" }))).scope).toBe("admin");
+  await expect(Effect.runPromise(grants.make(ada, "Ada's", { scope: "document", docId: "threethr" }))).rejects.toBeInstanceOf(ScopeError);
+  await expect(Effect.runPromise(grants.make(ada, "Ada's", { scope: "document" }))).rejects.toThrow(/document you may open/);
+  const one = await Effect.runPromise(grants.make(ada, "One", { scope: "document", docId: "/ada/oneoneon" }));
   expect([one.scope, one.docId]).toEqual(["document", "oneoneon"]);
-  await expect(grants.make(ada, "Ada's", { scope: "nope" as never })).rejects.toThrow(/isn't a scope/);
-  await expect(grants.make(ada, "Ada's", { scope: "documents", expires: Date.now() - 1 })).rejects.toThrow(/future/);
+  await expect(Effect.runPromise(grants.make(ada, "Ada's", { scope: "nope" as never }))).rejects.toThrow(/isn't a scope/);
+  await expect(Effect.runPromise(grants.make(ada, "Ada's", { scope: "documents", expires: Date.now() - 1 }))).rejects.toThrow(/future/);
 });
 
 test("a document grant: its one document, with the person's rights there, and nothing else", async () => {
   const { grants, call } = await server();
-  const { id } = await grants.make(ada, "One", { scope: "document", docId: "oneoneon" });
+  const { id } = await Effect.runPromise(grants.make(ada, "One", { scope: "document", docId: "oneoneon" }));
   const me = (await call(id, "whoami")).body.result;
   // Not its person's tokens, keys or pages: those reach beyond one document.
   expect([me.token.scope, me.tokens, me.apiKeys]).toEqual(["document", undefined, undefined]);
@@ -94,7 +94,7 @@ test("a document grant: its one document, with the person's rights there, and no
 
 test("a documents grant: every document, but not the admin tools, even an admin's", async () => {
   const { grants, call } = await server();
-  const { id } = await grants.make(ada, "Docs", { scope: "documents" });
+  const { id } = await Effect.runPromise(grants.make(ada, "Docs", { scope: "documents" }));
   const list = await call(id, "list_documents");
   expect(list.status).toBe(200);
   expect(list.body.result.documents.map((d: { id: string }) => d.id).sort()).toEqual(["oneoneon", "twotwotw"]);
@@ -106,7 +106,7 @@ test("a documents grant: every document, but not the admin tools, even an admin'
 
 test("an admin grant: admin power while its person is an admin, checked live", async () => {
   const { grants, call, dir, root } = await server();
-  const { id } = await grants.make(ada, "Admin", { scope: "admin" });
+  const { id } = await Effect.runPromise(grants.make(ada, "Admin", { scope: "admin" }));
   expect((await call(id, "people")).status).toBe(200);
   await Effect.runPromise(dir.users.setRole(root, "ada", "user"));
   const after = await call(id, "people");
@@ -118,7 +118,7 @@ test("an admin grant: admin power while its person is an admin, checked live", a
 
 test("a grant is one person's: its token names them, and nobody else's token opens it; ended or revoked, it is nobody", async () => {
   const { grants, call } = await server();
-  const soon = await grants.make(ada, "Soon", { scope: "documents", expires: Date.now() + 60_000 });
+  const soon = await Effect.runPromise(grants.make(ada, "Soon", { scope: "documents", expires: Date.now() + 60_000 }));
   expect((await call(soon.id, "whoami")).body.result.login).toBe("ada");
   // Bo's token with Ada's grant's id (the gate signs the person in each token): nobody.
   expect((await call(soon.id, "whoami", {}, bo)).status).toBe(401);
@@ -132,13 +132,13 @@ test("a grant is one person's: its token names them, and nobody else's token ope
     Date.now = now;
   }
   // Revoked: the next request is refused, with no wait (the row is read each time).
-  const docs = await grants.make(ada, "Docs", { scope: "documents" });
+  const docs = await Effect.runPromise(grants.make(ada, "Docs", { scope: "documents" }));
   expect((await call(docs.id, "whoami")).status).toBe(200);
   expect(await grants.revoke("ada", docs.id)).toBe(true);
   expect((await call(docs.id, "whoami")).status).toBe(401);
   expect(await grants.revoke("ada", docs.id)).toBe(false);
   // Only its own person revokes it.
-  const kept = await grants.make(ada, "Kept", { scope: "documents" });
+  const kept = await Effect.runPromise(grants.make(ada, "Kept", { scope: "documents" }));
   expect(await grants.revoke("bo", kept.id)).toBe(false);
   expect((await call(kept.id, "whoami")).status).toBe(200);
 });
@@ -147,7 +147,7 @@ test("a grant is one exchange's of its code: the first token's exchange is the g
   const { grants, dir, root } = await server();
   const who = (g: string, x?: string) => ({ p: ada.provider, sub: ada.subject, g, ...(x ? { x } : {}) });
   // (The gate marks each exchange of a code in its tokens, and keeps no state: a code can be traded two times.)
-  const app = await grants.make(ada, "App", { scope: "documents" });
+  const app = await Effect.runPromise(grants.make(ada, "App", { scope: "documents" }));
   expect((await grants.good(who(app.id, "exchange-1")))?.id).toBe(app.id);
   expect((await grants.good(who(app.id, "exchange-1")))?.id).toBe(app.id);
   // The code's second exchange: its token is refused, and the grant ends for both (the first's too).
@@ -161,12 +161,12 @@ test("a grant is one exchange's of its code: the first token's exchange is the g
     { id: app.id, label: "App", event: "revoked", of: "ada" },
   ]);
   // Two first requests at once, of two exchanges: one is the grant's, and the grant ends.
-  const raced = await grants.make(ada, "Raced", { scope: "documents" });
+  const raced = await Effect.runPromise(grants.make(ada, "Raced", { scope: "documents" }));
   const both = await Promise.all([grants.good(who(raced.id, "exchange-a")), grants.good(who(raced.id, "exchange-b"))]);
   expect(both.filter(Boolean).length).toBeLessThan(2);
   expect(await grants.good(who(raced.id, "exchange-a"))).toBeNull();
   // A token made on the page is of no exchange, and its grant takes no exchange's token.
-  const pasted = await grants.make(ada, "Pasted", { scope: "documents" });
+  const pasted = await Effect.runPromise(grants.make(ada, "Pasted", { scope: "documents" }));
   expect((await grants.good(who(pasted.id)))?.id).toBe(pasted.id);
   expect((await grants.good(who(pasted.id)))?.id).toBe(pasted.id);
 });
@@ -176,9 +176,9 @@ test("one API for every grant: GET /api/tools and MCP's tools/list give the same
   const json = async (g: string, path: string, init: RequestInit = {}) => (await send(ada, g, path, init)).json() as Promise<any>;
   const rpc = (g: string, method: string, params?: object) =>
     json(g, "/mcp", { method: "POST", body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
-  const one = (await grants.make(ada, "One", { scope: "document", docId: "oneoneon" })).id;
-  const docs = (await grants.make(ada, "Docs", { scope: "documents" })).id;
-  const admin = (await grants.make(ada, "Admin", { scope: "admin" })).id;
+  const one = (await Effect.runPromise(grants.make(ada, "One", { scope: "document", docId: "oneoneon" }))).id;
+  const docs = (await Effect.runPromise(grants.make(ada, "Docs", { scope: "documents" }))).id;
+  const admin = (await Effect.runPromise(grants.make(ada, "Admin", { scope: "admin" }))).id;
   /** What a grant's tools do: each tool's ops (its op argument's values). */
   const names = async (g: string) => {
     type Listed = { name: string; parameters: { properties: { op: { description: string } } } };
@@ -229,12 +229,14 @@ test("one API for every grant: GET /api/tools and MCP's tools/list give the same
 
 test("a grant's row with a scope that the code does not know is no grant", async () => {
   const { grants, sql } = await server();
-  const { id } = await grants.make(ada, "From other code", { scope: "documents" });
+  const { id } = await Effect.runPromise(grants.make(ada, "From other code", { scope: "documents" }));
   // A server must never read it as a wider scope.
   sql.db.exec("PRAGMA ignore_check_constraints = ON");
   await sql.run("UPDATE agent_grants SET scope = 'ops' WHERE id = ?1", id);
   expect(await grants.good({ p: ada.provider, sub: ada.subject, g: id })).toBeNull();
-  await expect(grants.make(ada, "Ops", { scope: "ops" as never })).rejects.toThrow(`"ops" isn't a scope: document, documents or admin.`);
+  await expect(Effect.runPromise(grants.make(ada, "Ops", { scope: "ops" as never }))).rejects.toThrow(
+    `"ops" isn't a scope: document, documents or admin.`
+  );
 });
 
 test("an agent never makes a grant of any kind", async () => {
@@ -242,8 +244,8 @@ test("an agent never makes a grant of any kind", async () => {
   // Each way an agent acts for its person: with a token, as their own agent, in the server's browser.
   for (const via of [VIA.token("Laptop"), VIA.agent, VIA.view]) {
     const acting = { ...ada, via };
-    await expect(grants.make(acting, "More", { scope: "documents" })).rejects.toThrow(NOT_FOR_AGENTS);
-    await expect(grants.make(acting, "One", { scope: "document", docId: "oneoneon" })).rejects.toThrow(NOT_FOR_AGENTS);
+    await expect(Effect.runPromise(grants.make(acting, "More", { scope: "documents" }))).rejects.toThrow(NOT_FOR_AGENTS);
+    await expect(Effect.runPromise(grants.make(acting, "One", { scope: "document", docId: "oneoneon" }))).rejects.toThrow(NOT_FOR_AGENTS);
   }
 });
 
@@ -280,17 +282,17 @@ test("a grant ends after GRANT_DAYS at most, or sooner as asked", async () => {
   const day = 86_400_000;
   for (const scope of ["admin", "documents"] as const) {
     const b1 = Date.now();
-    const g1 = await grants.make(ada, "A", { scope });
+    const g1 = await Effect.runPromise(grants.make(ada, "A", { scope }));
     const a1 = Date.now();
     expect(g1.expires).toBeGreaterThanOrEqual(b1 + GRANT_DAYS * day);
     expect(g1.expires).toBeLessThanOrEqual(a1 + GRANT_DAYS * day);
     const b2 = Date.now();
-    const g2 = await grants.make(ada, "A", { scope, expires: b2 + 365 * day });
+    const g2 = await Effect.runPromise(grants.make(ada, "A", { scope, expires: b2 + 365 * day }));
     const a2 = Date.now();
     expect(g2.expires).toBeGreaterThanOrEqual(b2 + GRANT_DAYS * day);
     expect(g2.expires).toBeLessThanOrEqual(a2 + GRANT_DAYS * day);
     const week = Date.now() + 7 * day;
-    expect((await grants.make(ada, "A", { scope, expires: week })).expires).toBe(week);
+    expect((await Effect.runPromise(grants.make(ada, "A", { scope, expires: week }))).expires).toBe(week);
   }
 });
 

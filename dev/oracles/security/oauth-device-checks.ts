@@ -2,6 +2,7 @@
 // server/identity/authorize.ts (single-doc scope lock, silent trusted redirect + clickjacking framing refusal,
 // privateHost, redirect fragment/protocol checks, whereBack, handoff claim races, countdown/UI) & route runner.
 
+import * as Effect from "effect/Effect";
 import { type Proven, withCaller } from "../../../gate/caller.ts";
 import { ASK, DEVICE_DONE } from "../../../gate/core.ts";
 import { type Route, runOn, toWeb } from "../../../server/http.ts";
@@ -108,11 +109,12 @@ export async function checkAuthorizeSecurityBoundaries(): Promise<void> {
           handoffs.set(k, outcome);
           return { claimed: true as const };
         },
-        make: async (_who: unknown, label: string, ask: { scope: string; docId?: string }) => {
-          const g = { id: `g-${grantsMade.length + 1}`, label, scope: ask.scope, docId: ask.docId };
-          grantsMade.push(g);
-          return g;
-        },
+        make: (_who: unknown, label: string, ask: { scope: string; docId?: string }) =>
+          Effect.sync(() => {
+            const g = { id: `g-${grantsMade.length + 1}`, label, scope: ask.scope, docId: ask.docId };
+            grantsMade.push(g);
+            return g;
+          }),
       },
     } as unknown as Platform;
 
@@ -141,9 +143,7 @@ export async function checkAuthorizeSecurityBoundaries(): Promise<void> {
   {
     const { platform, send } = makeHarness({});
     const fault = new Error("grant store unavailable");
-    platform.grants.make = platform.grants.setScope = async () => {
-      throw fault;
-    };
+    platform.grants.make = platform.grants.setScope = () => Effect.die(fault);
     const approval = await send(
       { code_challenge: CHALLENGE, redirect_uri: "http://localhost:8123/callback", state: "failed-write" },
       { method: "POST", body: "answer=approve&scope=documents" }

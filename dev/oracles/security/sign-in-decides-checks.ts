@@ -394,8 +394,8 @@ export async function checkUsersDirectoryAdmitCore(failures: string[]): Promise<
     // 3. Admit: memoization, unknown sub, exact sessionsEnded & independent user.ended, signedOut (200/400/POST/Access/non-ended), tooOld (page hours/2 vs API hours, /auth, gate), agents=off/privateHost, Access OAuth + labels, viewRequest, actingAdmin.
     const adaMaker: Maker = { login: "ada", provider: ada.provider, subject: ada.sub };
     const bobMaker: Maker = { login: "bob", provider: bob.provider, subject: bob.sub };
-    const gDoc = await h.grants.make(bobMaker, "DocTok", { scope: "document", docId: "docsi001" });
-    const gAdm = await h.grants.make(adaMaker, "AdmTok", { scope: "admin" });
+    const gDoc = await Effect.runPromise(h.grants.make(bobMaker, "DocTok", { scope: "document", docId: "docsi001" }));
+    const gAdm = await Effect.runPromise(h.grants.make(adaMaker, "AdmTok", { scope: "admin" }));
     const mcp = (c: Proven, extra?: Record<string, string>, host = APP_HOST) =>
       asCaller(`https://${host}/mcp`, c, extra ? { headers: extra } : undefined);
     const pReq = (p: string, sub: string, name: string, path = "/documents", method = "GET", dest?: string, issuedAt = now) =>
@@ -440,7 +440,7 @@ export async function checkUsersDirectoryAdmitCore(failures: string[]): Promise<
       h.platform,
       mcp({ kind: "agent", p: "access", sub: "acc-ada", g: "", c: "acc-c1" }, { "user-agent": "claude-code/1" })
     );
-    await h.grants.setScope(adaMaker, accSess!.agent!.id, "admin", now);
+    await Effect.runPromise(h.grants.setScope(adaMaker, accSess!.agent!.id, "admin", now));
     const accAdmSess = await sessionOf(h.platform, mcp({ kind: "agent", p: "access", sub: "acc-ada", g: "", c: "acc-c1" }));
     const nonAccWithC = await sessionOf(h.platform, mcp({ kind: "agent", p: "github", sub: ada.sub, g: "", c: "acc-c1" }));
 
@@ -552,8 +552,8 @@ export async function checkOneRuleBoundaries(failures: string[]): Promise<void> 
   await h.seedUser("eve", { role: "user", email: "eve@example.com" });
   await Effect.runPromise(h.dir.users.unlist(root, "eve"));
   const adaMaker: Maker = { login: "ada", provider: ada.provider, subject: ada.sub };
-  const gAdaDocs = await h.grants.make(adaMaker, "AdaDocs", { scope: "documents" });
-  const gAdaAdm = await h.grants.make(adaMaker, "AdaAdm", { scope: "admin" });
+  const gAdaDocs = await Effect.runPromise(h.grants.make(adaMaker, "AdaDocs", { scope: "documents" }));
+  const gAdaAdm = await Effect.runPromise(h.grants.make(adaMaker, "AdaAdm", { scope: "admin" }));
 
   const nowMs = PLAN_NOW_MS;
   const nowS = PLAN_NOW_S;

@@ -10,7 +10,7 @@ import { call, ctx, json, NO_STORE, type Route, text } from "../http.ts";
 import { page } from "../pages/index.ts";
 import { whoOf } from "../platform.ts";
 import { asking, callerOf } from "./caller.ts";
-import { type Maker, type Scope, ScopeError } from "./grants.ts";
+import type { Maker, Scope } from "./grants.ts";
 import { agentModeOf, isAccessMode } from "./mode.ts";
 
 /** A token's expiry as given: an ISO 8601 time, a date (the end of that day, UTC), milliseconds since the epoch, or nothing (the longest). */
@@ -67,11 +67,11 @@ const newToken: Route = Effect.gen(function* () {
   );
   const expires = expiryOf(f.expires);
   if (expires == "bad") return json({ ok: false, error: "That expiry isn't a date." }, 400);
-  const made = yield* Effect.tryPromise(() =>
-    platform.grants.make(who, f.label, { scope: (f.scope || "documents") as Scope, docId: f.doc || null, expires })
-  ).pipe(Effect.catch(({ cause }) => (cause instanceof ScopeError ? Effect.succeed(cause) : Effect.die(cause))));
-  if (made instanceof ScopeError) return json({ ok: false, error: made.message }, 400);
-  return asking(json({ ok: true, info: made }, 200, NO_STORE), `token ${made.id} ${Math.floor(made.expires / 1000)}`);
+  const made = platform.grants.make(who, f.label, { scope: (f.scope || "documents") as Scope, docId: f.doc || null, expires });
+  return yield* made.pipe(
+    Effect.map((g) => asking(json({ ok: true, info: g }, 200, NO_STORE), `token ${g.id} ${Math.floor(g.expires / 1000)}`)),
+    Effect.catchTag("ScopeError", (e) => Effect.succeed(json({ ok: false, error: e.message }, 400)))
+  );
 });
 
 const ScopeBody = Schema.Struct({
@@ -91,12 +91,11 @@ const setTokenScope: Route = Effect.gen(function* () {
   const parsed = yield* call(() => request.json().catch(() => null)).pipe(Effect.map((b) => Schema.decodeUnknownOption(ScopeBody)(b)));
   if (parsed._tag != "Some" || !parsed.value.id)
     return json({ ok: false, error: "Give a grant id and scope (documents or admin)." }, 400, NO_STORE);
-  const updated = yield* Effect.tryPromise(() => platform.grants.setScope(who, parsed.value.id, parsed.value.scope)).pipe(
-    Effect.catch(({ cause }) => (cause instanceof ScopeError ? Effect.succeed(cause) : Effect.die(cause)))
+  const updated = platform.grants.setScope(who, parsed.value.id, parsed.value.scope);
+  return yield* updated.pipe(
+    Effect.map((g) => (g ? json({ ok: true, info: g }, 200, NO_STORE) : json({ ok: false, error: "Grant not found." }, 404, NO_STORE))),
+    Effect.catchTag("ScopeError", (e) => Effect.succeed(json({ ok: false, error: e.message }, 403, NO_STORE)))
   );
-  if (updated instanceof ScopeError) return json({ ok: false, error: updated.message }, 403, NO_STORE);
-  if (!updated) return json({ ok: false, error: "Grant not found." }, 404, NO_STORE);
-  return json({ ok: true, info: updated }, 200, NO_STORE);
 });
 
 export const ROUTES: readonly RouteRow<Route>[] = [

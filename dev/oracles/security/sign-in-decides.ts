@@ -234,8 +234,8 @@ defineOracle<OneRuleScenario, OneRuleScenario, OneRuleObs>({
         await Effect.runPromise(h.dir.setSignIn(root, plan.rule));
 
         const maker: Maker = { login: "bob", provider: bob.provider, subject: bob.sub };
-        const gDoc = await h.grants.make(maker, "Bob Laptop", { scope: "documents" });
-        const gAdmin = plan.hasAdminGrant ? await h.grants.make(maker, "Bob Admin CLI", { scope: "admin" }) : null;
+        const gDoc = await Effect.runPromise(h.grants.make(maker, "Bob Laptop", { scope: "documents" }));
+        const gAdmin = plan.hasAdminGrant ? await Effect.runPromise(h.grants.make(maker, "Bob Admin CLI", { scope: "admin" })) : null;
 
         let bridgeClosed = false;
         const conn = personAgents.joinBridge(

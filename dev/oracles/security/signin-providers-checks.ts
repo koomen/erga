@@ -491,7 +491,9 @@ export async function checkSignInAndProvidersBoundaries(): Promise<void> {
         return origEnd(login, at);
       };
       const pWithGrants = makePlatform(dir, ownMap, { grants });
-      const agentGrant = await grants.make({ login: "ada", provider: "github", subject: "101" }, "cli", { scope: "documents" });
+      const agentGrant = await Effect.runPromise(
+        grants.make({ login: "ada", provider: "github", subject: "101" }, "cli", { scope: "documents" })
+      );
 
       const rCross = await runRoute(
         signOut,
