@@ -1,9 +1,11 @@
 // The Design Board template: UI mocks in frames (phone, tablet, laptop, a free size), in rows that the page lays out
 // itself. A person types in a mock as in any page; the + at a row's end adds a frame, and the frames after a resized
-// one make room, with the same gaps and none over another. A frame's name, its mock and the titles are parts: Enter in
-// a name goes on to the mock, a drag selects no words of two frames, and the frame's bar stands under it, clear of
-// its name. A mock that is longer than its frame is cut: the board says so, scrolls nothing, and fits the frame to
-// it. Loaded again on a phone, the words are there, the board opens on its first frame, and a drag moves the camera.
+// one make room, with the same gaps and none over another. A frame is an object too: a click on its ground selects it
+// (an outline, handles, its bar under it), and then the keys are the board's: a copy, a move, a Delete that a note
+// undoes. A frame's name, its mock and the titles are parts: Enter in a name goes on to the mock, and a drag selects
+// no words of two frames. A mock that is longer than its frame is cut: the board says so, scrolls nothing, and fits
+// the frame to it. A row's menu moves it. Loaded again on a phone, the words are there, the board opens on its first
+// frame, and a drag moves the camera.
 import { expect, goto, journey, servers, settle, test, type Page } from "../helpers/fixtures";
 import { clickInPage, pointerOnPage } from "../helpers/press";
 import { idOf, runTool } from "../helpers/tools";
@@ -45,6 +47,33 @@ journey("the Design Board template: mocks to type in, laid out by the page", () 
       `new Promise((done) => { const at = () => document.querySelector("#f1 .screen").getBoundingClientRect().left; const a = at(); requestAnimationFrame(() => requestAnimationFrame(() => done(at() == a))); })`
     );
 
+  const tools = () => page.frameLocator("#frame").locator("board-tools");
+  /** The frame that the bar is for; "" with no frame selected. */
+  const chosen = async () => ((await tools().locator(".bar").isHidden()) ? "" : await tools().locator(".bar").getAttribute("data-frame"));
+  /** A point of a frame's ground, in the window: of its mock, with no words under it. */
+  const groundOf = async (frame: string) => {
+    const at = await inPage<{ x: number; y: number }>(
+      page,
+      `(() => { const s = document.querySelector("#${frame} > .screen"), r = s.getBoundingClientRect();
+        for (let y = r.bottom - 8; y > r.top; y -= 8) for (let x = r.left + 8; x < r.right; x += 8) {
+          const t = document.elementFromPoint(x, y);
+          if (t && s.contains(t) && !t.closest("h1, h2, h3, p, li, figcaption")) return { x, y };
+        } })()`
+    );
+    const f = await frameAt(page);
+    return { x: f.x + at.x, y: f.y + at.y };
+  };
+  type Point = { x: number; y: number };
+  /** A press at a point of the window; with `to`, a drag there, and `held` looks before the release. */
+  const press = async (at: Point, to?: Point, held?: () => Promise<void>) => {
+    await pointerOnPage(page, at.x, at.y);
+    await page.mouse.down();
+    if (to) await page.mouse.move(to.x, to.y, { steps: 4 });
+    await held?.();
+    await page.mouse.up();
+  };
+  const clickGround = async (frame: string) => press(await groundOf(frame));
+
   test("/new?template=design-board makes a board of six mocks in two rows; the editor opens on the first row whole, with the frames side by side and the text editor in the page", async ({
     tab,
   }) => {
@@ -80,64 +109,147 @@ journey("the Design Board template: mocks to type in, laid out by the page", () 
     await expect.poll(source).toContain("<h1>Welcome back, Sam</h1>");
   });
 
-  test("an agent makes f2 a free size, and the drag of its corner resizes it in steps of 10 px; f3 after it moves along, with the same gaps", async () => {
-    const r = await runTool(s.root, "call_edit", {
-      document: id,
-      path: "index.html",
-      edit: "set_frame",
-      input: { frame: "f2", width: 400, height: 400 },
-    });
-    expect(r.ok).toBe(true);
-    await expect.poll(async () => (await rows())[0][1]).toBe("f2 free");
-    const g = page.frameLocator("#frame").locator('board-tools .grip[data-frame="f2"]');
-    // (Once the tools are drawn: the corner is where it was a frame before. Watched in the page, frame by frame.)
+  test("a click on f2's ground selects it: no caret, an outline, three handles and its bar; Dark makes its mock dark; the drag of its end makes a short phone, Escape leaves a drag, and the drag of its corner shows its size, keeps its shape with Shift, and resizes it in steps of 10 px: f3 after it moves along, with the same gaps; the size menu names a size, takes a height typed, and Escape in its field shuts it", async () => {
+    await clickGround("f2");
+    await expect.poll(chosen).toBe("f2");
+    expect(await tools().locator(".out").count()).toBe(1);
     expect(
-      await inPage<boolean>(
-        page,
-        `new Promise((done) => { let last = "", n = 0; const look = () => {
-          const r = document.querySelector("board-tools").shadowRoot.querySelector('.grip[data-frame="f2"]')?.getBoundingClientRect(),
-            at = r ? r.left + "," + r.top : "";
-          if (at && at == last && r.top > 0) return done(true);
-          last = at;
-          if (++n > 120) return done(false);
-          requestAnimationFrame(look);
-        }; look(); })`
-      )
-    ).toBe(true);
+      await tools()
+        .locator(".erga-handle")
+        .evaluateAll((hs) => hs.map((h) => (h as HTMLElement).dataset.handle))
+    ).toEqual(["e", "s", "se"]);
+    expect(await inPage<number>(page, "getSelection().rangeCount")).toBe(0);
+    await clickInPage(page, tools().locator('.bar [data-act="dark"]'));
+    await expect.poll(source).toMatch(/id="f2">\s*<figcaption>Sign in<\/figcaption>\s*<div class="screen dark">/);
+    await expect.poll(() => tools().locator('.bar [data-act="dark"]').getAttribute("aria-pressed")).toBe("true");
+    /** f2's figure tag in the source: its size. */
+    const f2 = async () =>
+      (await source())
+        .match(/<figure (class="[^"]*") id="f2"( style="[^"]*")?>/)
+        ?.slice(1)
+        .join("");
+    /**
+     * The middle of a handle of f2, once its mock has the size that the source says and the tools have drawn it so,
+     * and not again in the next two frames (they draw a frame after the page shows an edit, and again when the rows
+     * make room: a press before then is on a handle that goes).
+     */
+    const handle = async (name: string, w: number, h: number) => {
+      await expect
+        .poll(() =>
+          inPage<boolean>(
+            page,
+            `new Promise((done) => { const at = () => document.querySelector("board-tools").shadowRoot.querySelector('.erga-handle[data-handle="se"]'),
+              el = at(), g = el?.getBoundingClientRect(), m = document.querySelector("#f2 > .screen"), s = m.getBoundingClientRect();
+              if (!(g && m.offsetWidth == ${w} && m.offsetHeight == ${h} && Math.abs(g.left + g.width / 2 - s.right) < g.width && Math.abs(g.top + g.height / 2 - s.bottom) < g.height)) return done(false);
+              requestAnimationFrame(() => requestAnimationFrame(() => done(at() == el))); })`
+          )
+        )
+        .toBe(true);
+      const b = (await tools().locator(`.erga-handle[data-handle="${name}"]`).boundingBox())!;
+      return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+    };
+    const tip = () => tools().locator(".tip").textContent();
     const was = (await screens())[0];
     expect(laidOut([was])).toBe(true);
-    // (The drag is 100 by 50 px of the board, at the camera's zoom.)
-    const zoom = was[1].w / 400,
-      b = (await g.boundingBox())!;
-    await pointerOnPage(page, b.x + b.width / 2, b.y + b.height / 2);
-    await page.mouse.down();
-    await page.mouse.move(b.x + b.width / 2 + 100 * zoom, b.y + b.height / 2 + 50 * zoom, { steps: 5 });
-    await page.mouse.up();
-    await expect.poll(async () => (await source()).match(/id="f2" style="([^"]*)"/)?.[1]).toBe("--w: 500px; --h: 450px");
+    // (The drags are in px of the board, at the camera's zoom, and stay in the window: f2's end is near the window's.)
+    const zoom = was[1].w / 390;
+    const end = await handle("s", 390, 844);
+    await press(end, { x: end.x, y: end.y - 50 * zoom }, async () => {
+      await expect.poll(tip).toBe("390 × 790");
+    });
+    await expect.poll(f2).toBe('class="frame phone" style="--h: 790px"');
+    const corner = await handle("se", 390, 790);
+    await press(corner, { x: corner.x + 200 * zoom, y: corner.y - 100 * zoom }, async () => {
+      await expect.poll(tip).toBe("590 × 690");
+      await page.keyboard.press("Escape");
+      expect(await tools().locator(".tip").count()).toBe(0);
+    });
+    const to = { x: corner.x + 100 * zoom, y: corner.y + 50 * zoom };
+    await press(corner, to, async () => {
+      await expect.poll(tip).toBe("490 × 840");
+      await page.keyboard.down("Shift");
+      await page.mouse.move(to.x, to.y + 1);
+      // (390 by 790 is 490 by 993, in steps of 10.)
+      await expect.poll(tip).toBe("490 × 990");
+      await page.keyboard.up("Shift");
+      await page.mouse.move(to.x, to.y);
+      await expect.poll(tip).toBe("490 × 840");
+    });
+    // (The drag that Escape left changed nothing.)
+    await expect.poll(f2).toBe('class="frame" style="--h: 840px; --w: 490px"');
     await expect
       .poll(async () => {
         const now = (await screens())[0];
         return laidOut([now]) && Math.round(now[2].x - was[2].x) == Math.round(100 * zoom);
       })
       .toBe(true);
-    // The tools draw the new layout a frame later, each control again (a click before then would miss): the corner at
-    // f2's new corner says they have.
-    await expect
-      .poll(() =>
-        inPage<boolean>(
-          page,
-          `(() => { const g = document.querySelector("board-tools").shadowRoot.querySelector('.grip[data-frame="f2"]')?.getBoundingClientRect(),
-            s = document.querySelector("#f2 > .screen").getBoundingClientRect();
-            return !!g && Math.abs(g.left + g.width / 2 - s.right) < g.width && Math.abs(g.top + g.height / 2 - s.bottom) < g.height; })()`
-        )
-      )
-      .toBe(true);
+    // The size menu: Escape in a field shuts it; a size's name; a height typed keeps the phone a phone, a long one.
+    const size = tools().locator('.bar [data-act="size"]'),
+      high = tools().locator(".erga-menu .dims input").nth(1);
+    await handle("se", 490, 840);
+    await clickInPage(page, size);
+    await clickInPage(page, high);
+    await page.keyboard.press("Escape");
+    await expect.poll(() => tools().locator(".erga-menu").isHidden()).toBe(true);
+    await clickInPage(page, size);
+    await clickInPage(page, tools().locator('.erga-menu [data-size="phone"]'));
+    await expect.poll(f2).toBe('class="frame phone"');
+    await handle("se", 390, 844);
+    await clickInPage(page, size);
+    await clickInPage(page, high);
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.type("900");
+    await page.keyboard.press("Enter");
+    await expect.poll(f2).toBe('class="frame phone" style="--h: 900px"');
+    await handle("se", 390, 900);
+  });
+
+  test("the keys are the board's while a frame is selected: ⌘D copies it beside it, named a copy; a drag of its ground moves it to the mark between two frames, and an arrow moves it back; ⌘V puts a copy of the frame that ⌘C took after the selected one; Backspace deletes it, and the note's Undo brings it back; nothing is typed", async () => {
+    // (The whole board: the row is longer than the window by now.)
+    await inPage(page, "window.ergaZoom(0)");
+    await expect.poll(rest).toBe(true);
+    await clickGround("f1");
+    await expect.poll(chosen).toBe("f1");
+    await page.keyboard.press("ControlOrMeta+c");
+    await page.keyboard.press("ControlOrMeta+d");
+    await expect.poll(async () => (await rows())[0]).toEqual(["f1 phone", "f7 phone", "f2 phone", "f3 phone"]);
+    expect(await source()).toMatch(/id="f7">\s*<figcaption>Welcome copy<\/figcaption>/);
+    await expect.poll(chosen).toBe("f7");
+    await expect.poll(rest).toBe(true);
+    // The drag: from the copy's ground to the gap after f2.
+    const from = await groundOf("f7"),
+      f = await frameAt(page),
+      [, , f2, f3] = (await screens())[0],
+      gap = f.x + (f2.x + f2.w + f3.x) / 2;
+    await press(from, { x: gap, y: from.y }, async () => {
+      const mark = (await tools().locator(".mark").boundingBox())!;
+      expect(Math.abs(mark.x + mark.width / 2 - gap)).toBeLessThan(2);
+    });
+    await expect.poll(async () => (await rows())[0]).toEqual(["f1 phone", "f2 phone", "f7 phone", "f3 phone"]);
+    await page.keyboard.press("ArrowLeft");
+    await expect.poll(async () => (await rows())[0]).toEqual(["f1 phone", "f7 phone", "f2 phone", "f3 phone"]);
+    // (The copy is of f1, the frame that ⌘C took: one of f7 is "Welcome copy copy".)
+    await page.keyboard.press("ControlOrMeta+v");
+    const pasted = ["f1 phone", "f7 phone", "f8 phone", "f2 phone", "f3 phone"];
+    await expect.poll(async () => (await rows())[0]).toEqual(pasted);
+    expect(await source()).toMatch(/id="f8">\s*<figcaption>Welcome copy<\/figcaption>/);
+    await expect.poll(chosen).toBe("f8");
+    await page.keyboard.press("Backspace");
+    await expect.poll(async () => (await rows())[0]).toEqual(pasted.filter((f) => f != "f8 phone"));
+    await expect.poll(() => tools().locator(".toast span").first().textContent()).toBe("Deleted “Welcome copy”");
+    await expect.poll(chosen).toBe("");
+    await clickInPage(page, tools().locator('.toast [data-act="undo"]'));
+    await expect.poll(async () => (await rows())[0]).toEqual(pasted);
+    expect(await tools().locator(".toast").isHidden()).toBe(true);
+    // (No key went into a mock: the focus stayed off the text.)
+    expect(await source()).toContain("<h1>Plan trips together</h1>");
+    expect(await inPage<boolean>(page, "document.body.isContentEditable")).toBe(false);
   });
 
   test("the + at the first row's end adds a phone frame after the third, its name selected to type over, and the camera shows it", async () => {
-    await clickInPage(page, page.frameLocator("#frame").locator('board-tools [data-row="r1"]'));
+    await clickInPage(page, tools().locator('.add[data-row="r1"]'));
     await expect.poll(rows).toEqual([
-      ["f1 phone", "f2 free", "f3 phone", "f7 phone"],
+      ["f1 phone", "f7 phone", "f8 phone", "f2 phone", "f3 phone", "f9 phone"],
       ["f4 laptop", "f5 tablet", "f6 free"],
     ]);
     await expect.poll(() => inPage<string>(page, "String(getSelection())")).toBe("New screen");
@@ -147,37 +259,33 @@ journey("the Design Board template: mocks to type in, laid out by the page", () 
     await page.keyboard.type("!");
     await expect
       .poll(source)
-      .toMatch(/<figure class="frame phone" id="f7">\s*<figcaption>Profile<\/figcaption>\s*<div class="screen">[^]*?<h1>New screen!<\/h1>/);
-    await expect.poll(async () => laidOut(await screens()) && (await screens())[0].length == 4).toBe(true);
+      .toMatch(/<figure class="frame phone" id="f9">\s*<figcaption>Profile<\/figcaption>\s*<div class="screen">[^]*?<h1>New screen!<\/h1>/);
+    await expect.poll(async () => laidOut(await screens()) && (await screens())[0].length == 6).toBe(true);
     // The camera shows the new frame whole.
     const w = await inPage<number>(page, "innerWidth");
-    await expect.poll(async () => (await screens())[0].map((b) => b.x >= 0 && b.x + b.w <= w)[3]).toBe(true);
+    await expect.poll(async () => (await screens())[0].map((b) => b.x >= 0 && b.x + b.w <= w)[5]).toBe(true);
   });
 
   test("the bar of the frame with the caret stands under its mock, clear of its name; a drag from one frame's words into the next selects words of the first only", async () => {
-    const tools = page.frameLocator("#frame").locator("board-tools");
-    await expect.poll(() => tools.locator(".bar").getAttribute("data-frame")).toBe("f7");
+    await expect.poll(chosen).toBe("f9");
     // (The camera went to the new frame: a place measured on its way is not the frame's.)
     await expect.poll(rest).toBe(true);
     const [bar, name, mock] = await Promise.all(
       [
-        tools.locator(".bar"),
-        page.frameLocator("#frame").locator("#f7 > figcaption"),
-        page.frameLocator("#frame").locator("#f7 > .screen"),
+        tools().locator(".bar"),
+        page.frameLocator("#frame").locator("#f9 > figcaption"),
+        page.frameLocator("#frame").locator("#f9 > .screen"),
       ].map((l) => l.boundingBox())
     );
     expect(bar!.y).toBeGreaterThanOrEqual(mock!.y + mock!.height);
     expect(bar!.y).toBeGreaterThan(name!.y + name!.height);
     // (It took the words of every frame between, and a key then emptied them.)
-    const [a, b] = await Promise.all(["#f3 h1", "#f7 h1"].map((sel) => page.frameLocator("#frame").locator(sel).boundingBox()));
-    await pointerOnPage(page, a!.x + 4, a!.y + a!.height / 2);
-    await page.mouse.down();
-    await page.mouse.move(b!.x + b!.width / 2, b!.y + b!.height / 2, { steps: 4 });
-    await page.mouse.up();
+    const [a, b] = await Promise.all(["#f3 h1", "#f9 h1"].map((sel) => page.frameLocator("#frame").locator(sel).boundingBox()));
+    await press({ x: a!.x + 1, y: a!.y + a!.height / 2 }, { x: b!.x + b!.width / 2, y: b!.y + b!.height / 2 });
     await expect.poll(() => inPage<string>(page, "String(getSelection())")).toMatch(/^Lisbon with friends[^]*fado night\.$/);
   });
 
-  test("an agent makes f3 300 px high: its bar says how much of its mock is cut, and a word typed in the cut part scrolls nothing; from another frame, Fit height at f3's end makes it as high as its mock, and the caret stays; after Delete no bar shows for the frame that takes its place", async () => {
+  test("an agent makes f3 300 px high: its bar says how much of its mock is cut, and a word typed in the cut part scrolls nothing; from another frame, Fit height at f3's end makes it as high as its mock, and the caret stays; Delete is under More, by the frame's name, and leaves no frame selected and no caret", async () => {
     const r = await runTool(s.root, "call_edit", {
       document: id,
       path: "index.html",
@@ -185,16 +293,15 @@ journey("the Design Board template: mocks to type in, laid out by the page", () 
       input: { frame: "f3", height: 300 },
     });
     expect(r.ok).toBe(true);
-    const tools = page.frameLocator("#frame").locator("board-tools");
     // (The caret went under the frame's end, the page scrolled to it, and the tools stood away from their frames.)
     await clickTextEnd(page, "#f3 h1", 1);
-    await expect.poll(() => tools.locator(".bar span").textContent()).toMatch(/^\d+ px hidden$/);
+    await expect.poll(() => tools().locator(".bar .cutline span").textContent()).toMatch(/^\d+ px hidden$/);
     for (let i = 0; i < 4; i++) await page.keyboard.press("ArrowDown");
     await page.keyboard.type("x");
     await expect.poll(source).toMatch(/<li><b>S[au][tn]<\/b> · [^<]*x[^<]*<\/li>/);
     expect(await inPage<number>(page, "scrollY + document.documentElement.scrollTop + document.body.scrollTop")).toBe(0);
-    await clickTextEnd(page, "#f7 h1", 1);
-    const cut = tools.locator('[data-cut="f3"]');
+    await clickTextEnd(page, "#f9 h1", 1);
+    const cut = tools().locator('[data-cut="f3"]');
     await expect.poll(() => cut.textContent()).toMatch(/^\d+ px hiddenFit height$/);
     await clickInPage(page, cut.locator("button"));
     // (A phone still, with a height of its own.)
@@ -205,39 +312,60 @@ journey("the Design Board template: mocks to type in, laid out by the page", () 
     // (The caret went to the text after the changed tag, f3's name, with the name selected: the next key typed over it.)
     await page.keyboard.type("y");
     await expect.poll(source).toContain("<h1>New screen!y</h1>");
-    // Delete in f3's bar: the next frame comes under the pointer with the caret in it, and its bar waits for a press of
-    // its own. (Its Delete stood where the pointer was: a second press deleted a second frame.)
+    // Delete, under More: no button of the next frame comes under the pointer, and no caret goes into it. (A Delete
+    // stood on each frame's bar: a second press deleted a second frame.)
     await clickTextEnd(page, "#f3 h1", 1);
-    await expect.poll(() => tools.locator(".bar").getAttribute("data-frame")).toBe("f3");
-    await clickInPage(page, tools.locator(".bar .del"));
+    await expect.poll(chosen).toBe("f3");
+    await clickInPage(page, tools().locator('.bar [data-act="more"]'));
+    const del = tools().locator('.erga-menu [data-act="del"]');
+    expect(await del.textContent()).toBe("Delete “Your trip”");
+    await clickInPage(page, del);
     await expect.poll(source).not.toContain('id="f3"');
-    await expect.poll(() => inPage<boolean>(page, `!!getSelection().focusNode?.parentElement?.closest("figure.frame")`)).toBe(true);
-    expect(await tools.locator(".bar").isHidden()).toBe(true);
+    await expect.poll(chosen).toBe("");
+    expect(await inPage<number>(page, "getSelection().rangeCount")).toBe(0);
   });
 
-  test("a row whose frames are gone stays, and its + adds its first frame; with a finger for a pointer, a caret that Erga's strip of keys would cover moves the board, and one in the cut part of a mock moves nothing", async () => {
+  test("a row's menu moves it up, and down again; a row whose frames are gone stays, and its + adds its first frame; with a finger for a pointer the bar is a dock at the window's end with targets of 44 px, a caret that Erga's strip of keys would cover moves the board, and one in the cut part of a mock moves nothing", async () => {
     const edit = (name: string, input: object) => runTool(s.root, "call_edit", { document: id, path: "index.html", edit: name, input });
     for (const frame of ["f4", "f5", "f6"]) expect((await edit("delete_frame", { frame })).ok).toBe(true);
     await expect.poll(async () => (await rows())[1]).toEqual([]);
-    const tools = page.frameLocator("#frame").locator("board-tools");
     // (The whole board, to have the row in the window.)
     await inPage(page, "window.ergaZoom(0)");
     await expect.poll(rest).toBe(true);
-    await clickInPage(page, tools.locator('.add[data-row="r2"]'));
-    await expect.poll(async () => (await rows())[1]).toEqual(["f8 phone"]);
+    const order = async () => [...(await source()).matchAll(/<section class="row" id="(r\d+)"/g)].map((m) => m[1]);
+    for (const [act, want] of [
+      ["row-up", ["r2", "r1"]],
+      ["row-down", ["r1", "r2"]],
+    ] as const) {
+      await clickInPage(page, tools().locator('.rowmore[data-rowmenu="r2"]'));
+      await clickInPage(page, tools().locator(`.erga-menu [data-act="${act}"]`));
+      await expect.poll(order).toEqual([...want]);
+      await expect.poll(rest).toBe(true);
+    }
+    await clickInPage(page, tools().locator('.add[data-row="r2"]'));
+    await expect.poll(async () => (await rows())[1]).toEqual(["f10 phone"]);
     await expect.poll(rest).toBe(true);
     // (The page's frame is a process of its own: the finger is set there.)
     const cdp = await page.context().newCDPSession(page.frames().find((f) => f != page.mainFrame() && /[?&]erga-edit/.test(f.url()))!);
     await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
-    await clickTextEnd(page, "#f8 h1", 1);
+    await clickTextEnd(page, "#f10 h1", 1);
     const strip = () =>
       inPage<number>(
         page,
         `((d) => (d.hidden ? -1 : d.getBoundingClientRect().top))(document.querySelector("erga-controls").shadowRoot.getElementById("dock"))`
       );
-    const line = () => inPage<number>(page, `document.querySelector("#f8 h1").getBoundingClientRect().bottom`);
+    const line = () => inPage<number>(page, `document.querySelector("#f10 h1").getBoundingClientRect().bottom`);
     const camera = () => inPage<string>(page, `document.querySelector(".board").style.transform`);
     await expect.poll(strip).toBeGreaterThan(0);
+    // The bar is a dock: over the strip, in the window's middle, each button a finger wide.
+    const dock = await inPage<{ end: number; mid: number; least: number }>(
+      page,
+      `(() => { const t = document.querySelector("board-tools").shadowRoot, b = t.querySelector(".bar").getBoundingClientRect();
+        return { end: b.bottom, mid: Math.round(b.left + b.width / 2 - innerWidth / 2),
+          least: Math.min(...[...t.querySelectorAll(".bar button")].map((x) => Math.min(x.offsetWidth, x.offsetHeight))) }; })()`
+    );
+    expect([Math.abs(dock.mid) <= 1, dock.least]).toEqual([true, 44]);
+    expect(dock.end).toBeLessThan(await strip());
     // The wheel moves the board until the caret's line is under the strip; the next key brings it over.
     const under = async () => {
       const fb = (await page.locator("#frame").boundingBox())!;
@@ -253,10 +381,10 @@ journey("the Design Board template: mocks to type in, laid out by the page", () 
     // (The frame ends 6 px over the line's end: the line shows, and is cut.)
     const height = await inPage<number>(
       page,
-      `((s, l) => Math.round((l.getBoundingClientRect().bottom - s.getBoundingClientRect().top) / (s.getBoundingClientRect().height / s.offsetHeight)) - 6)(document.querySelector("#f8 .screen"), document.querySelector("#f8 h1"))`
+      `((s, l) => Math.round((l.getBoundingClientRect().bottom - s.getBoundingClientRect().top) / (s.getBoundingClientRect().height / s.offsetHeight)) - 6)(document.querySelector("#f10 .screen"), document.querySelector("#f10 h1"))`
     );
-    expect((await edit("set_frame", { frame: "f8", height })).ok).toBe(true);
-    await expect.poll(() => tools.locator(".bar span").textContent()).toMatch(/^\d+ px hidden$/);
+    expect((await edit("set_frame", { frame: "f10", height })).ok).toBe(true);
+    await expect.poll(() => tools().locator(".bar .cutline span").textContent()).toMatch(/^\d+ px hidden$/);
     await under();
     const was = await camera();
     await page.keyboard.type("b");
@@ -273,7 +401,7 @@ journey("the Design Board template: mocks to type in, laid out by the page", () 
     await goto(page, address);
     await settle(page);
     await expect.poll(() => inPage<string>(page, `document.querySelector("#f2 h1")?.textContent`)).toBe("Welcome back, Sam");
-    expect(await inPage<string>(page, `document.querySelector("#f7 figcaption").textContent`)).toBe("Profile");
+    expect(await inPage<string>(page, `document.querySelector("#f9 figcaption").textContent`)).toBe("Profile");
     const f1 = () =>
       inPage<{ x: number; w: number; y: number; h: number } | null>(
         page,
@@ -288,10 +416,7 @@ journey("the Design Board template: mocks to type in, laid out by the page", () 
     await expect.poll(rest).toBe(true);
     const was = (await f1())!;
     const f = await frameAt(page);
-    await pointerOnPage(page, f.x + 200, f.y + 500);
-    await page.mouse.down();
-    await page.mouse.move(f.x + 120, f.y + 440, { steps: 4 });
-    await page.mouse.up();
+    await press({ x: f.x + 200, y: f.y + 500 }, { x: f.x + 120, y: f.y + 440 });
     await expect.poll(async () => Math.round((await f1())!.x - was.x)).toBe(-80);
     // The ground (erga.css's dark tokens) is dark; the mocks keep their own light ground.
     const ground = await inPage<string>(page, "getComputedStyle(document.documentElement).backgroundColor");

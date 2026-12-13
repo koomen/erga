@@ -13,6 +13,7 @@ import {
   coordsAtPos,
   elOf,
   focus,
+  inText,
   noHistory,
   notify,
   readSelection,
@@ -237,7 +238,8 @@ async function pageEdit(ed: EditorCore, win: Window, edit: unknown, input: unkno
  * step, and the caret where the change is, so typing and undo go on from there; new text selected, to type over it.
  * `caret`: where it goes instead, in the text block at or after `at` (in the new text), and whether that block's text is selected.
  * `still`: the caret stays where it is (attributes alone changed: a frame's size. The next key would else type over
- * the text after the tag: the frame's name).
+ * the text after the tag: the frame's name). So does the focus, if a control of the page's has it and not the text:
+ * no caret comes back, and on a phone no keyboard.
  */
 export function make(
   ed: EditorCore,
@@ -255,8 +257,24 @@ export function make(
   const nextUnits = ed.text ? analyze(ed, set.apply(ed.state.doc).toString()).units : [];
   const u = nextUnits.find((x) => x.to > at && x.runs.some((r) => r.editable)) ?? nextUnits.at(-1);
   const selection = u && !still ? (select ? { anchor: M.textStart(u), head: M.textEnd(u) } : { anchor: M.textEnd(u) }) : undefined;
-  dispatch(ed, { changes: set, ...(selection ? { selection } : {}), userEvent });
+  const spec = { changes: set, ...(selection ? { selection } : {}), userEvent };
+  const kept = !!still && fromControl(ed, () => dispatch(ed, spec));
+  if (!kept) dispatch(ed, spec);
   // (The page's script draws its controls on the new elements: shared/instructions.ts, "page-api".)
   if (isStale(ed) || ed.unshown) requestReload(ed, "page-edit");
-  focus(ed);
+  if (!kept) focus(ed);
+}
+/**
+ * Runs a change that a control of the page's asked for, if that control has the focus and not the text: the focus
+ * stays there, as if the text was left (Escape) for the time of the change. Answers whether it ran.
+ */
+function fromControl(ed: EditorCore, run: () => void): boolean {
+  if (!ed.doc?.hasFocus() || inText(ed) || ed.leftText) return false;
+  ed.leftText = true;
+  try {
+    run();
+  } finally {
+    ed.leftText = false;
+  }
+  return true;
 }

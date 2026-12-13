@@ -33,9 +33,19 @@ const START = [
   ["r2", "f4 laptop Trips, desktop", "f5 tablet Your trip, tablet", "f6 --w: 480px; --h: 300px Invite card"],
 ];
 
-test("the starter has two rows of mocks in every size, and the board's six edits", () => {
+test("the starter has two rows of mocks in every size, and the board's nine edits", () => {
   expect(board(page)).toEqual(START);
-  expect(api.edits.map((e) => e.name)).toEqual(["add_frame", "set_frame", "move_frame", "delete_frame", "add_row", "delete_row"]);
+  expect(api.edits.map((e) => e.name)).toEqual([
+    "add_frame",
+    "set_frame",
+    "move_frame",
+    "duplicate_frame",
+    "delete_frame",
+    "add_row",
+    "move_row",
+    "duplicate_row",
+    "delete_row",
+  ]);
 });
 
 test("add_frame: at a row's end in the size of the frame before it, or after a frame, sized, named and with a mock given", () => {
@@ -101,10 +111,75 @@ test("set_frame: a size's class, a height of its own, or a free size in the styl
   expect(board(made(long, "add_frame", { row: "r1", after: "f1" }))[0][2]).toBe("f7 phone New screen");
   const kept = page.replace('class="frame phone" id="f1"', 'class="frame phone mine" id="f1"');
   expect(made(kept, "set_frame", { frame: "f1", size: "laptop" })).toContain('<figure class="frame laptop mine" id="f1">');
-  expect(made(page, "set_frame", { frame: "f1" })).toBe("REFUSED: Give what changes: size, or width and height.");
+  expect(made(page, "set_frame", { frame: "f1" })).toBe("REFUSED: Give what changes: size, width and height, or dark.");
   expect(made(page, "set_frame", { frame: "f1", width: 5 })).toBe("REFUSED: width and height are 80 to 4000 px.");
   expect(made(page, "set_frame", { frame: "f1", size: "tablet", width: 500 })).toMatch(/^REFUSED: A width is for a free frame/);
   expect(made(page, "set_frame", { frame: "f9", size: "phone" })).toMatch(/^REFUSED: There's no frame "f9": the frames are f1, f2/);
+});
+
+test("dark: set_frame makes a mock dark or light and keeps its other classes; add_frame makes a dark one; a frame with no mock is refused", () => {
+  const mine = page.replace('id="f1">\n      <figcaption>Welcome</figcaption>\n      <div class="screen">', (m) =>
+    m.replace('"screen"', '"screen wide"')
+  );
+  const dark = made(mine, "set_frame", { frame: "f1", dark: true });
+  expect(dark).toContain('<figcaption>Welcome</figcaption>\n      <div class="screen wide dark">');
+  // (With a size, in one edit; a light one again.)
+  const light = made(dark, "set_frame", { frame: "f1", dark: false, size: "tablet" });
+  expect(light).toContain('<figure class="frame tablet" id="f1">\n      <figcaption>Welcome</figcaption>\n      <div class="screen wide">');
+  expect(made(page, "add_frame", { row: "r1", dark: true })).toContain(
+    '<figcaption>New screen</figcaption>\n      <div class="screen dark">'
+  );
+  expect(made(page, "add_frame", { row: "r1", dark: true, html: "<p>One</p>" })).toContain('<div class="screen dark">\n        <p>One</p>');
+  expect(made(page, "set_frame", { frame: "f1", dark: "yes" })).toBe("REFUSED: dark is true or false.");
+  expect(made(page, "add_frame", { row: "r1", dark: 1 })).toBe("REFUSED: dark is true or false.");
+  const bare = page.replace(/(id="f1">\s*<figcaption>Welcome<\/figcaption>\s*)<div class="screen">/, '$1<div class="page">');
+  expect(made(bare, "set_frame", { frame: "f1", dark: true })).toBe("REFUSED: Frame f1 has no mock (a div.screen) to make dark or light.");
+});
+
+test("duplicate_frame and duplicate_row: the copy comes after, named as a copy, with ids of its own in what names them", () => {
+  const linked = page.replace(
+    '<p class="btn quiet">I have an account</p>',
+    '<p class="btn quiet" id="go" aria-describedby="go note-2">I have an account</p><a href="#go">Go</a><i id="note-2"></i>'
+  );
+  const one = made(linked, "duplicate_frame", { frame: "f1" });
+  expect(board(one)[0]).toEqual(["r1", "f1 phone Welcome", "f7 phone Welcome copy", "f2 phone Sign in", "f3 phone Your trip"]);
+  // (The mock is the frame's; "note-2" is taken, so its copy is the next number that is free.)
+  expect(one).toContain(
+    '<p class="btn quiet" id="go-2" aria-describedby="go-2 note-3">I have an account</p><a href="#go-2">Go</a><i id="note-3"></i>'
+  );
+  expect(one.split("Plan trips together").length).toBe(3);
+  expect(one).toContain('data-last="f7 r2"');
+  // After a frame of another row; a second copy of the same frame has ids of its own again.
+  const two = made(one, "duplicate_frame", { frame: "f1", after: "f6" });
+  expect(board(two)[1].at(-1)).toBe("f8 phone Welcome copy");
+  expect([...two.matchAll(/ id="(go[^"]*)"/g)].map((m) => m[1])).toEqual(["go", "go-2", "go-3"]);
+  // A row: its title says it is a copy, its frames keep their names and get the next numbers.
+  const row = made(two, "duplicate_row", { row: "r1" });
+  expect(board(row).map((r) => r.join(" | "))).toEqual([
+    "r1 | f1 phone Welcome | f7 phone Welcome copy | f2 phone Sign in | f3 phone Your trip",
+    "r3 | f9 phone Welcome | f10 phone Welcome copy | f11 phone Sign in | f12 phone Your trip",
+    "r2 | f4 laptop Trips, desktop | f5 tablet Your trip, tablet | f6 --w: 480px; --h: 300px Invite card | f8 phone Welcome copy",
+  ]);
+  expect(row).toMatch(/<section class="row" id="r3">\s*<h2 data-erga-apart>[^<]+ copy<\/h2>/);
+  expect(row).toContain('data-last="f12 r3"');
+  const ids = [...row.matchAll(/ id="([^"]*)"/g)].map((m) => m[1]);
+  expect(new Set(ids).size).toBe(ids.length);
+  // A frame with no name gets none.
+  const bare = page.replace("<figcaption>Welcome</figcaption>", "<figcaption><br></figcaption>");
+  expect(made(bare, "duplicate_frame", { frame: "f1" }).split("<figcaption><br></figcaption>").length).toBe(3);
+  expect(made(page, "duplicate_frame", { frame: "f9" })).toMatch(/^REFUSED: There's no frame "f9"/);
+  expect(made(page, "duplicate_frame", { frame: "f1", after: "f9" })).toMatch(/^REFUSED: There's no frame "f9"/);
+  expect(made(page, "duplicate_row", { row: "r9" })).toMatch(/^REFUSED: There's no row "r9"/);
+});
+
+test("move_row: a row moved to the board's start stays under the board's title; what it refuses", () => {
+  const up = made(page, "move_row", { row: "r2" });
+  expect(up.indexOf("</h1>")).toBeLessThan(up.indexOf('id="r2"'));
+  expect(made(page, "move_row", { row: "r1", after: "r1" })).toBe("REFUSED: A row can't come after itself.");
+  expect(made(page, "move_row", { row: "r1", after: "r9" })).toMatch(/^REFUSED: There's no row "r9"/);
+  expect(made(made(page, "delete_row", { row: "r2" }), "move_row", { row: "r1" })).toBe(
+    "REFUSED: The board has one row: there is no place to move it to."
+  );
 });
 
 test("move_frame, delete_frame, add_row and delete_row: by id; a row stays with no frame, a board keeps a row; a figure in a comment is no frame", () => {

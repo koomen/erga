@@ -631,7 +631,7 @@ defineOracle<ChangeHistory, ChangeHistory, null>({
   law: {
     id: "page-runtime.room.change.law",
     statement:
-      "dispatch strips duplicate HTML id attributes on local edits, tracks typedSpan and lastUndoRedo, undo/redo restores exact source, make ignores empty changes and applies non-empty ones, and takePageEdits rejects empty names, API errors, and stale edits, and tells the page whether there is a step to undo and one to redo, until the editor stops.",
+      "dispatch strips duplicate HTML id attributes on local edits, tracks typedSpan and lastUndoRedo, undo/redo restores exact source, make ignores empty changes and applies non-empty ones, a still edit leaves the focus with a control of the page that has it, and takePageEdits rejects empty names, API errors, and stale edits, and tells the page whether there is a step to undo and one to redo, until the editor stops.",
     authority: "page-runtime/room/change.ts",
   },
   arbitrary: Arbitrary.schema(ChangeHistorySchema),

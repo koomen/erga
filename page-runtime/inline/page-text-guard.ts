@@ -39,6 +39,13 @@ export default function pageTextGuard(): void {
     for (let a: Element | null = el; a; a = a.parentElement) if (getComputedStyle(a).touchAction == "none") return true;
     return false;
   }
+  /** A finger on text where a drag moves the page (a board), and the text does not hold the caret: the press is the page's. */
+  function fingerPans(e: Event) {
+    if ((e as PointerEvent).pointerType != "touch" && e.type != "touchstart") return false;
+    const sel = getSelection(),
+      text = elOf(e)!.closest(GUARD_TEXT)!;
+    return pans(e) && !(sel && sel.rangeCount && text.contains(sel.focusNode));
+  }
   function take(e: Event) {
     const fs = (own[e.type] || []).slice();
     for (let i = 0; i < fs.length; i++) {
@@ -60,7 +67,7 @@ export default function pageTextGuard(): void {
           pressed = false;
           return;
         }
-        pressed = onText(e);
+        pressed = onText(e) && !fingerPans(e);
         if (pressed) take(e);
         else if (type == "mousedown" && pans(e)) e.preventDefault();
       },

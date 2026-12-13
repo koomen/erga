@@ -11,17 +11,25 @@
 // The page's CSS lays the board out (rows under each other, frames side by side): this script places nothing. The
 // camera is Erga's stage (../stage.js): a drag or the wheel moves it, a pinch zooms, the view rests in the address,
 // and Erga's zoom keys zoom it. The words of the mocks are Erga's text editor's, as on any page (register({ text: true })).
-// The tools are this script's: a + at the end of each row adds a frame, a frame's bar (under it, or at the window's
-// end if the frame's end is out of view, while the pointer or the caret is in the frame) changes its size or deletes
-// it, a mock that is longer than its frame says how much is cut and fits the frame's height to it, a free frame's
-// corner resizes it, and + Row adds a row. Each is one of the board's own edits (the page's api.js), which agents call
-// too. The tools are in an element of their own beside the page's <body>, fixed
-// over the window and cut at its edges (they give the page nothing to scroll), never in the page's source. On a plain
-// server the board shows, with no tools.
+// The tools are this script's. A frame is an object: a click in it selects it (an outline, three handles and its bar),
+// and a click on its ground, not its words, takes the caret out of the text, so that the keys are the board's: the
+// arrows move the frame, ⌘D copies it, ⌘C and ⌘V copy it after the one selected, Backspace deletes it, Escape lets
+// it go. The bar (under the frame, or at the window's end if the frame's end is out of view; on a phone a dock at the
+// thumb) has its size (a menu with the three sizes and its width and height), dark or light, Duplicate, a move left
+// and right, and under More its Delete, which a note with Undo follows. A handle sizes the frame (Shift keeps its
+// shape, Escape leaves it), a drag of the selected frame's ground with a mouse moves it to the mark between two
+// frames, a mock that is longer than its frame says how much is cut and fits the frame's height to it, a + at the end
+// of each row adds a frame, a row's ⋯ moves, copies or deletes it, and + Row adds a row. Each is one of the board's
+// own edits (the page's api.js), which agents call too. The tools are in an element of their own beside the page's
+// <body>, fixed over the window and cut at its edges (they give the page nothing to scroll), never in the page's
+// source. On a plain server the board shows, with no tools.
 // In the editor, a frame's name, a mock, a row's title and the board's title are each a part (Erga's text editor joins
 // no text of two parts): a selection ends where its part does, and Enter in a name or a title goes on to the text
 // after it.
 
+import { button, icons, menuKey, openMenu, sep } from "../controls.js";
+import { editorHistory } from "../local.js";
+import { handlePoints, resize } from "../place.js";
 import { createStage } from "../stage.js";
 
 const html = document.documentElement;
@@ -33,7 +41,13 @@ erga?.register({ text: true });
 const editing = () => !!erga?.editing;
 /** The blocks of text: in the editor a mouse's press on one places the caret. */
 const TEXT = "h1, h2, h3, h4, h5, h6, p, li, figcaption";
-const SIZES = ["phone", "tablet", "laptop"];
+const DIMS = { phone: [390, 844], tablet: [820, 1180], laptop: [1440, 900] },
+  SIZES = Object.keys(DIMS),
+  NAMES = { phone: "Phone", tablet: "Tablet", laptop: "Laptop", free: "Free size" },
+  LEAST = 80,
+  MOST = 4000;
+/** The room of Erga's agent button on a phone: 44 px wide, 16 px from a corner of the window's end. The dock stays over it. */
+const FAB = 60;
 const sizeOf = (f) => SIZES.find((c) => f.classList.contains(c)) ?? "free";
 const rows = () => [...(board()?.querySelectorAll(":scope > section.row") ?? [])];
 const framesOf = (row) => [...row.querySelectorAll(":scope > figure.frame")];
@@ -41,14 +55,20 @@ const framesOf = (row) => [...row.querySelectorAll(":scope > figure.frame")];
 const screenOf = (f) => f.querySelector(":scope > .screen") ?? f;
 /** How many px of a mock its frame cuts off at its end. */
 const cut = (screen) => Math.max(0, Math.ceil(screen.scrollHeight - screen.clientHeight));
-/**
- * The frame whose bar shows (the pointer's or the caret's); a corner is being dragged; what the tools show now; after
- * Delete, no bar follows the caret until a press or a key.
- */
-let cur = null,
-  sizing = false,
+/** The selected frame's id; a handle or a frame is being dragged; what the tools show now; the frame that ⌘C took. */
+let chosen = null,
+  dragging = false,
   drawn = "",
-  quiet = false;
+  clip = null;
+/** The selected frame, if the board has it still. */
+const sel = () => {
+  const f = chosen ? document.getElementById(chosen) : null;
+  return f?.matches(".board > .row > figure.frame") ? f : null;
+};
+/** A phone, or a window as narrow as one: the bar is a dock at the thumb. */
+const phone = () => innerWidth < 560 || matchMedia("(pointer: coarse)").matches;
+/** The person types: the caret is in the page's text. Else the keys are the board's. */
+const typing = () => document.body.isContentEditable && !!document.getSelection()?.rangeCount;
 
 // ---------------------------------------------------------------- the camera
 
@@ -73,31 +93,59 @@ tools.setAttribute("aria-label", "The board's tools");
 const root = tools.attachShadow({ mode: "open" });
 root.innerHTML = `<link rel="stylesheet" href="${new URL("../erga.css", import.meta.url).href}"><style>
   :host { position: fixed; inset: 0; overflow: hidden; overflow: clip; pointer-events: none; font: 500 13px/1 var(--erga-ui);
-    color: var(--erga-ink); z-index: 1; }
+    color: var(--erga-ink); z-index: 1; outline: 0; }
   :host(:not(.on)) { display: none; }
   @media print { :host { display: none !important; } }
   .all { position: absolute; left: 0; top: 0; width: 1px; height: 1px; transform-origin: 0 0; }
   .t { position: absolute; pointer-events: auto; scale: var(--inv); }
   .pop { background: var(--erga-pop-bg); border: 1px solid var(--erga-pop-border); box-shadow: var(--erga-pop-shadow); }
-  .bar { position: absolute; left: 0; top: 0; display: flex; gap: 4px; padding: 4px; border-radius: 10px; pointer-events: auto; }
-  .bar[hidden] { display: none; }
-  button, select { font: inherit; color: inherit; height: 28px; border: 0; border-radius: 7px; background: none; padding: 0 8px; cursor: pointer; }
-  button:hover, select:hover { background: var(--erga-hover); }
-  .del { color: var(--erga-danger); }
+  .bar { position: absolute; left: 0; top: 0; padding: 3px; border-radius: 12px; pointer-events: auto; }
+  .bar[hidden], .toast[hidden] { display: none; }
+  .bar > div { display: flex; align-items: center; gap: 2px; }
+  .bar .cutline { justify-content: center; gap: 6px; padding: 0 0 3px 8px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .fit { color: var(--erga-link); }
+  :host(.phone) :is(.bar, .toast) .erga-btn { min-width: 44px; height: 44px; justify-content: center; }
+  :host(.phone) .bar .wide span { display: none; }
+  .t.pop { font: inherit; color: inherit; cursor: pointer; }
+  .t.pop:hover { background: color-mix(in srgb, var(--erga-chrome) 12%, var(--erga-pop-bg)); }
   .add { transform-origin: 0 0; width: 44px; height: 44px; padding: 0; border-radius: 22px; font-size: 24px; font-weight: 400; }
   .row { transform-origin: 0 0; height: 36px; white-space: nowrap; padding: 0 14px; border-radius: 18px; }
+  .rowmore { transform-origin: 0 50%; translate: 0 -50%; display: grid; place-items: center; width: 36px; height: 36px; padding: 0; border-radius: 18px; }
+  .rowmore svg { width: 19px; height: 19px; }
+  @media (pointer: coarse) { .rowmore { width: 44px; height: 44px; border-radius: 22px; } .erga-handle::after { inset: -16px; } }
   .cut { transform-origin: 50% 100%; translate: -50% calc(-100% - 10px); display: flex; align-items: center; gap: 2px; height: 28px;
-    padding: 0 3px 0 11px; border-radius: 14px; white-space: nowrap; font-variant-numeric: tabular-nums; }
-  .cut button { height: 22px; border-radius: 11px; }
-  .fit { color: var(--erga-link); }
-  .bar span { align-self: center; padding: 0 2px 0 8px; white-space: nowrap; font-variant-numeric: tabular-nums; }
-  .grip { transform-origin: 50% 50%; width: 18px; height: 18px; translate: -50% -50%; border-radius: 5px; background: var(--erga-caret);
-    border: 2px solid #fff; box-sizing: border-box; cursor: nwse-resize; touch-action: none; z-index: 1; }
-  .ghost { position: absolute; border: calc(2px * var(--inv)) dashed var(--erga-caret); border-radius: 12px; pointer-events: none; }
-</style><div class="all"></div><div class="bar pop" hidden></div>`;
-/** The tools that move with the camera, and the frame's bar, which stays in the window. */
+    padding: 0 3px 0 11px; border-radius: 14px; white-space: nowrap; font-variant-numeric: tabular-nums; cursor: default; }
+  .cut button { font: inherit; height: 22px; border: 0; border-radius: 11px; background: none; padding: 0 8px; cursor: pointer; }
+  .cut button:hover { background: var(--erga-hover); }
+  .out, .ghost { position: absolute; box-sizing: border-box; pointer-events: none; }
+  .out { border: calc(2px * var(--inv)) solid var(--erga-caret); }
+  .ghost { border: calc(2px * var(--inv)) dashed var(--erga-caret); border-radius: 12px; }
+  .mark { position: absolute; width: calc(4px * var(--inv)); margin-left: calc(-2px * var(--inv)); border-radius: 2px;
+    background: var(--erga-caret); pointer-events: none; }
+  .tip { transform-origin: 0 0; translate: calc(12px * var(--inv)) calc(12px * var(--inv)); padding: 5px 8px; border-radius: 7px;
+    white-space: nowrap; font-variant-numeric: tabular-nums; pointer-events: none; }
+  .erga-menu { pointer-events: auto; }
+  .dims { display: flex; align-items: center; gap: 6px; padding: 6px 9px 5px; margin-top: 4px;
+    border-top: 1px solid var(--erga-pop-border); color: var(--erga-soft); }
+  .dims input { width: 58px; height: 26px; box-sizing: border-box; border: 1px solid var(--erga-pop-border); border-radius: 6px;
+    background: var(--bg); color: var(--erga-ink); font: inherit; font-variant-numeric: tabular-nums; padding: 0 6px; }
+  .toast { position: absolute; left: 50%; bottom: calc(var(--end, 0px) + 10px); translate: -50% 0; display: flex; align-items: center;
+    gap: 4px; padding: 3px 3px 3px 12px; border-radius: 12px; white-space: nowrap; pointer-events: auto; }
+  :host(.phone) .bar { z-index: 1; }
+  .toast .erga-btn { color: var(--erga-link); }
+</style><div class="all"></div><div class="bar pop" hidden></div><div class="all grips"></div
+><div class="erga-menu erga-pop" role="menu" hidden></div><div class="toast pop" role="status" hidden><span></span></div>`;
+/**
+ * The tools that move with the camera; the frame's bar, which stays in the window; the selected frame's handles, which
+ * move with the camera too, over the bar (at the window's end the bar would cover them); the one menu; the note after a Delete.
+ */
 const layer = root.querySelector(".all"),
-  bar = root.querySelector(".bar");
+  bar = root.querySelector(".bar"),
+  grips = root.querySelector(".grips"),
+  menu = root.querySelector(".erga-menu"),
+  toast = root.querySelector(".toast");
+// (The tools take the focus while a frame is an object: the text has none, and the keys are the board's.)
+tools.tabIndex = -1;
 html.append(tools);
 /** A press or a scroll that is not the board's: the tools, a control, and in the editor a mouse's press on text. */
 function ignore(e) {
@@ -107,8 +155,8 @@ function ignore(e) {
   if (t.closest("a[href], button, input, select, textarea, summary, label, audio, video")) return true;
   return editing() && e.pointerType != "touch" && !!t.closest(TEXT)?.matches(":not([data-erga-noedit])");
 }
-const st = createStage([board(), layer], { ignore, least: 0.04, most: 4, whole: () => all() });
-st.onMove((c) => (tools.style.setProperty("--inv", String(1 / c.s)), placeBar()));
+const st = createStage([board(), layer, grips], { ignore, least: 0.04, most: 4, whole: () => all() });
+st.onMove((c) => (tools.style.setProperty("--inv", String(1 / c.s)), shut(), placeBar()));
 tools.style.setProperty("--inv", String(1 / st.cam.s));
 
 /** The camera that shows the whole board. */
@@ -148,21 +196,27 @@ window.ergaPan = (dx, dy) => {
 // ---------------------------------------------------------------- the tools
 
 /**
- * One of the board's edits, as the person's (what it refuses, Erga says). The camera then shows a frame that it
- * added, if it is out of view: this edit's own, never one that another person or an agent adds.
+ * One of the board's edits, as the person's (what it refuses, Erga says); answers whether it was made. The camera
+ * then shows a frame that it added (selected) or moved, if it is out of view: this edit's own, never one that another
+ * person or an agent adds.
  */
 let mine = null;
 async function edit(name, input) {
   const had = new Set([...document.querySelectorAll("figure.frame[id]")].map((f) => f.id));
+  say("");
   const r = await erga?.call(name, input);
-  if (r?.ok !== false && (name == "add_frame" || name == "add_row")) (mine = { had, until: performance.now() + 1500 }), soon();
+  const ok = r?.ok !== false;
+  if (ok && /^(add|duplicate)_/.test(name)) (mine = { had, until: performance.now() + 1500 }), soon();
+  // (A frame that moved out of view: the camera goes with it.)
+  else if (ok && name == "move_frame") requestAnimationFrame(() => sel() && show(sel()));
+  return ok;
 }
-/** The frame that the person's last edit added, once the page has it: the camera goes to it. */
+/** The frame that the person's last edit added, once the page has it: it is the selected one, and the camera goes to it. */
 function added() {
   if (!mine) return;
   const f = [...document.querySelectorAll("figure.frame[id]")].find((f) => !mine.had.has(f.id));
   if (f || performance.now() > mine.until) mine = null;
-  if (f) show(f);
+  if (f) select(f), show(f);
 }
 /** Moves the camera to show a frame whole, if it is not. */
 function show(f) {
@@ -177,30 +231,64 @@ function show(f) {
 
 const el = (tag, cls, attrs = {}) => Object.assign(document.createElement(tag), { className: cls }, attrs);
 const at = (node, x, y) => ((node.style.left = `${x}px`), (node.style.top = `${y}px`), node);
+const within = (n, least, most) => Math.max(least, Math.min(most, n));
+/** A frame's or a row's name, as its figcaption or its h2 has it. */
+const nameOf = (part) => part.querySelector(":scope > figcaption, :scope > h2")?.textContent.trim() || "Untitled";
+/** Selects a frame (its outline, its handles and its bar show), or none. */
+function select(f) {
+  if ((f?.id || null) == chosen) return;
+  chosen = f?.id || null;
+  shut();
+  soon();
+}
+/** The frame is an object now: the tools take the focus, so no caret shows and the keys are the board's. */
+function hold() {
+  tools.focus({ preventScroll: true });
+  document.getSelection()?.removeAllRanges();
+}
+/**
+ * The note after a Delete, with Undo; "": none. It goes with the next edit, or by itself. (Undo is the editor's, which
+ * puts a caret where the change was: the frame that is back stays an object, with no caret and on a phone no keyboard.)
+ */
+let noted = 0;
+function say(text) {
+  clearTimeout(noted);
+  toast.hidden = !text;
+  if (!text) return;
+  const undo = button({ label: "Undo", act: "undo", on: () => (say(""), editorHistory("historyUndo"), hold()) });
+  toast.replaceChildren(el("span", "", { textContent: text }), undo.el);
+  noted = setTimeout(() => say(""), 7000);
+}
+
 /** Draws the tools again, where the frames are now. */
 function paint() {
-  // (Not while a corner is dragged: its element would go.)
-  if (sizing) return;
+  // (Not while a handle or a frame is dragged: its element would go.)
+  if (dragging) return;
   const on = editing() && !!board();
   tools.classList.toggle("on", on);
-  if (cur && !cur.isConnected) cur = null;
+  tools.classList.toggle("phone", phone());
+  const cur = on ? sel() : null;
   // (Drawn again only when a frame or a row changed: a control under the pointer, or a menu that is open, stays.)
   const key = on
     ? rows()
         .map(
           (r) =>
-            `${r.id} ${Object.values(box(r))}:${framesOf(r).map((f) => `${f.id} ${sizeOf(f)} ${Object.values(box(screenOf(f)))} ${cut(screenOf(f))}`)}`
+            `${r.id} ${Object.values(box(r))} ${r.querySelector(":scope > h2")?.offsetWidth}:${framesOf(r).map((f) => `${f.id} ${sizeOf(f)} ${Object.values(box(screenOf(f)))} ${cut(screenOf(f))} ${screenOf(f).classList.contains("dark")}`)}`
         )
         .join("|") +
       board().offsetHeight +
-      (cur?.id ?? "")
+      (cur?.id ?? "") +
+      phone()
     : "";
   if (key == drawn) return void placeBar();
   drawn = key;
-  if (!on) return void (layer.replaceChildren(), (bar.hidden = true));
-  const out = [];
-  for (const row of rows()) {
-    const fs = framesOf(row);
+  shut();
+  const out = [],
+    top = [];
+  if (!on) (bar.hidden = true), say("");
+  for (const row of on ? rows() : []) {
+    const fs = framesOf(row),
+      title = row.querySelector(":scope > h2");
     for (const f of fs) {
       const screen = screenOf(f),
         b = box(screen),
@@ -212,7 +300,25 @@ function paint() {
         badge.append(...cutOf(f));
         out.push(badge);
       }
-      if (sizeOf(f) == "free") out.push(grip(f, b));
+      if (f != cur) continue;
+      // The selected frame: its outline, and the handles at its right, its end and their corner.
+      const o = at(el("div", "out"), b.x, b.y),
+        r = parseFloat(getComputedStyle(screen).borderRadius) || 0;
+      Object.assign(o.style, { width: `${b.w}px`, height: `${b.h}px`, borderRadius: `${r}px` });
+      out.push(o);
+      for (const h of handlePoints(b, ["e", "s", "se"])) top.push(grip(f, b, h));
+    }
+    if (title) {
+      const tb = box(title);
+      const more = at(
+        el("button", "t rowmore pop", { innerHTML: icons.more, title: "Move, copy or delete this row" }),
+        tb.x + tb.w + 16,
+        tb.y + tb.h / 2
+      );
+      more.setAttribute("aria-label", more.title);
+      more.dataset.rowmenu = row.id;
+      more.onclick = () => rowMenu(row, more);
+      out.push(more);
     }
     // (After the row's last frame; in a row with no frame, where its first one goes.)
     const lb = fs.length ? box(screenOf(fs.at(-1))) : null,
@@ -226,13 +332,15 @@ function paint() {
     add.onclick = () => void edit("add_frame", { row: row.id });
     out.push(add);
   }
-  const b = board();
-  const add = at(el("button", "t row pop", { textContent: "+ Row", title: "Add a row" }), 0, b.offsetHeight + 96);
-  add.dataset.act = "row";
-  add.onclick = () => void edit("add_row", {});
-  out.push(add);
+  if (on) {
+    const add = at(el("button", "t row pop", { textContent: "+ Row", title: "Add a row" }), 0, board().offsetHeight + 96);
+    add.dataset.act = "row";
+    add.onclick = () => void edit("add_row", {});
+    out.push(add);
+  }
   layer.replaceChildren(...out);
-  drawBar();
+  grips.replaceChildren(...top);
+  if (on) drawBar();
 }
 /** For a mock that is longer than its frame: how much is cut, and the button that makes the frame as high as the mock. */
 function cutOf(f) {
@@ -240,124 +348,311 @@ function cutOf(f) {
     over = cut(screen);
   if (!over) return [];
   const fit = el("button", "fit", { textContent: "Fit height", title: "Make this frame as high as its mock" });
-  fit.onclick = () => void edit("set_frame", { frame: f.id, height: Math.min(4000, screen.offsetHeight + over) });
+  fit.onclick = () => void edit("set_frame", { frame: f.id, height: Math.min(MOST, screen.offsetHeight + over) });
   return [el("span", "", { textContent: `${over} px hidden` }), fit];
 }
-/** The bar of the frame with the pointer or the caret: its size, what its frame cuts of its mock, and Delete. */
+const DARK =
+  '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7.25"/><path d="M12 4.75a7.25 7.25 0 0 0 0 14.5z" fill="currentColor" stroke="none"/></svg>';
+/** The selected frame's bar: what its frame cuts of its mock; its size, dark or light, Duplicate, left and right, More. */
 function drawBar() {
-  const f = cur;
+  const f = sel();
   bar.hidden = !f;
   bar.dataset.frame = f?.id ?? "";
-  if (!f) return;
-  const size = sizeOf(f),
-    pick = el("select", "", { title: "The frame's size" });
-  for (const [v, name] of [
-    ["phone", "Phone"],
-    ["tablet", "Tablet"],
-    ["laptop", "Laptop"],
-    ["free", "Free size"],
-  ])
-    pick.append(el("option", "", { value: v, textContent: name, selected: v == size }));
-  pick.onchange = () => {
-    const b = box(screenOf(f));
-    void edit("set_frame", pick.value == "free" ? { frame: f.id, width: b.w, height: b.h } : { frame: f.id, size: pick.value });
-  };
-  const del = el("button", "del", { textContent: "Delete", title: "Delete this frame" });
-  // (The caret goes to the next frame, which comes under the same finger: its bar waits for a press of its own.)
-  del.onclick = () => ((quiet = true), setCur(null), void edit("delete_frame", { frame: f.id }));
-  bar.replaceChildren(pick, ...cutOf(f), del);
+  if (!f) return void placeBar();
+  const b = (o) => button({ ...o, on: () => act(o.act) }).el;
+  const line = el("div", "cutline"),
+    keys = el("div", ""),
+    notice = cutOf(f);
+  if (notice.length) (notice[1].className = "erga-btn fit"), line.append(...notice);
+  keys.innerHTML = `${sep}${sep}`;
+  keys.prepend(b({ label: NAMES[sizeOf(f)], name: "The frame's size", act: "size", menu: true }));
+  keys.lastChild.before(
+    b({ icon: DARK, name: "Dark", act: "dark", pressed: screenOf(f).classList.contains("dark") }),
+    b({ icon: icons.dup, label: "Duplicate", name: "Duplicate  ⌘D", act: "dup", cls: "wide" }),
+    b({ icon: icons.back, name: "Move left  ←", act: "left" }),
+    b({ icon: icons.next, name: "Move right  →", act: "right" })
+  );
+  keys.append(b({ icon: icons.more, name: "More", act: "more", menu: true }));
+  bar.replaceChildren(...(notice.length ? [line] : []), keys);
   placeBar();
 }
 /**
  * The bar under its frame's mock, in the middle; at the window's end if the mock's end is out of view, and in the
- * window always. Out of sight with its frame.
+ * window always. Out of sight with its frame. On a phone: a dock at the window's end, over Erga's strip of keys and
+ * its agent's button. The note after a Delete stays over all of them.
  */
 function placeBar() {
-  if (!cur || !tools.classList.contains("on")) return;
-  const b = box(screenOf(cur)),
+  // (On a phone Erga's strip of keys, with the keyboard under it, covers the window's end: the tools stay over it.)
+  const strip = parseFloat(document.querySelector("erga-controls")?.style.getPropertyValue("--dock-h")) || 0,
     v = st.view(),
-    a = st.toScreen({ x: b.x, y: b.y }),
-    z = st.toScreen({ x: b.x + b.w, y: b.y + b.h });
-  bar.hidden = z.x < v.x || a.x > v.x + v.w || z.y < v.y || a.y > v.y + v.h;
-  if (bar.hidden) return;
-  const within = (n, least, most) => Math.max(least, Math.min(most, n));
-  // (On a phone Erga's strip of keys, with the keyboard under it, covers the window's end: the bar stays over it.)
-  const strip = parseFloat(document.querySelector("erga-controls")?.style.getPropertyValue("--dock-h")) || 0;
-  const x = within((a.x + z.x - bar.offsetWidth) / 2, v.x + 8, v.x + v.w - bar.offsetWidth - 8),
-    y = within(z.y + 8, v.y + 8, v.y + v.h - strip - bar.offsetHeight - 8);
-  bar.style.translate = `${Math.round(x)}px ${Math.round(y)}px`;
+    dock = phone(),
+    // (No button with the agent's panel open beside the page.)
+    floor = v.y + v.h - Math.max(strip, dock && v.w == innerWidth ? FAB : 0),
+    cur = tools.classList.contains("on") ? sel() : null;
+  let top = floor;
+  if (cur) {
+    const b = box(screenOf(cur)),
+      a = st.toScreen({ x: b.x, y: b.y }),
+      z = st.toScreen({ x: b.x + b.w, y: b.y + b.h });
+    bar.hidden = !dock && (z.x < v.x || a.x > v.x + v.w || z.y < v.y || a.y > v.y + v.h);
+    if (!bar.hidden) {
+      const end = floor - bar.offsetHeight - 8,
+        x = dock ? v.x + (v.w - bar.offsetWidth) / 2 : within((a.x + z.x - bar.offsetWidth) / 2, v.x + 8, v.x + v.w - bar.offsetWidth - 8),
+        y = dock ? end : within(z.y + 10, v.y + 8, end);
+      bar.style.translate = `${Math.round(x)}px ${Math.round(y)}px`;
+      // (A bar at the window's end: the note goes over it.)
+      if (y + bar.offsetHeight > floor - 64) top = y;
+    }
+  }
+  tools.style.setProperty("--end", `${Math.round(innerHeight - top)}px`);
 }
-/** A free frame's corner: a drag sizes it (a dashed outline meanwhile), and its end is one edit, in steps of 10 px. */
-function grip(f, b) {
-  const g = at(el("div", "t grip", { title: "Drag to resize" }), b.x + b.w, b.y + b.h);
+
+/** The one menu, open at a button; its items say what they do by data-act (and data-row, data-size). */
+function open(anchor, items) {
+  openMenu(menu, anchor, items, { left: 0, top: 0, width: innerWidth, height: innerHeight }, false);
+  menu.anchor = anchor;
+}
+function shut() {
+  if (menu.hidden) return;
+  menu.hidden = true;
+  menu.anchor?.setAttribute("aria-expanded", "false");
+}
+/** A row's menu: up, down, a copy, and its Delete, by name. */
+function rowMenu(row, anchor) {
+  if (!menu.hidden && menu.anchor == anchor) return shut();
+  const rs = rows(),
+    i = rs.indexOf(row),
+    data = { row: row.id };
+  open(anchor, [
+    ...(i > 0 ? [{ act: "row-up", label: "Move up", data }] : []),
+    ...(i < rs.length - 1 ? [{ act: "row-down", label: "Move down", data }] : []),
+    { act: "row-dup", label: "Duplicate", data },
+    ...(rs.length > 1 ? [{ act: "row-del", label: `Delete “${nameOf(row)}”`, danger: true, data }] : []),
+  ]);
+}
+/** The size menu: the three sizes, and the frame's own width and height in two fields. */
+function sizeMenu(f, anchor) {
+  const size = sizeOf(f),
+    b = box(screenOf(f));
+  open(
+    anchor,
+    SIZES.map((s) => ({ act: "sized", label: NAMES[s], on: s == size, key: DIMS[s].join(" × "), data: { size: s } }))
+  );
+  const fields = el("div", "dims"),
+    field = (name, v) =>
+      el("input", "", { type: "number", min: LEAST, max: MOST, step: 10, value: Math.round(v), title: name, ariaLabel: name });
+  const w = field("Width", b.w),
+    h = field("Height", b.h);
+  fields.append("W", w, "H", h);
+  // (A width of its own makes a free frame; a height alone keeps a phone a phone, a long one.)
+  w.onchange = h.onchange = () => {
+    const to = [w, h].map((n) => within(Math.round(Number(n.value)) || 0, LEAST, MOST));
+    // (The field goes with the menu: the frame is an object again.)
+    hold();
+    void edit(
+      "set_frame",
+      size != "free" && to[0] == DIMS[size][0] ? { frame: f.id, height: to[1] } : { frame: f.id, size: "free", width: to[0], height: to[1] }
+    );
+  };
+  const above = menu.getBoundingClientRect().top < anchor.getBoundingClientRect().top;
+  menu.append(fields);
+  if (above) menu.style.top = `${parseFloat(menu.style.top) - fields.offsetHeight}px`;
+}
+menu.addEventListener("click", (e) => {
+  const item = e.target.closest?.("[data-act]");
+  if (item) act(item.dataset.act, item.dataset);
+});
+
+/** What a button of the bar, an item of the menu or a key does to the selected frame, or to a row. */
+function act(a, data = {}) {
+  const f = sel(),
+    anchor = bar.querySelector(`[data-act="${a}"]`);
+  if (a == "size" || a == "more") {
+    if (!menu.hidden && menu.anchor == anchor) return shut();
+    if (!f) return;
+    return a == "size" ? sizeMenu(f, anchor) : open(anchor, [{ act: "del", label: `Delete “${nameOf(f)}”`, danger: true }]);
+  }
+  shut();
+  if (a.startsWith("row-")) {
+    const rs = rows(),
+      i = rs.findIndex((r) => r.id == data.row),
+      row = rs[i];
+    if (!row) return;
+    // (No caret comes into a row that moved or went.)
+    hold();
+    if (a == "row-dup") return void edit("duplicate_row", { row: row.id });
+    if (a == "row-del") return void edit("delete_row", { row: row.id }).then((ok) => ok && say(`Deleted “${nameOf(row)}”`));
+    const after = a == "row-up" ? rs[i - 2] : rs[i + 1];
+    return void edit("move_row", { row: row.id, ...(after ? { after: after.id } : {}) });
+  }
+  if (!f) return;
+  if (a == "sized") return void edit("set_frame", { frame: f.id, size: data.size });
+  if (a == "dark") return void edit("set_frame", { frame: f.id, dark: !screenOf(f).classList.contains("dark") });
+  // (A frame that is copied, moves or goes is an object: no caret is in it, to be left behind or to go to another frame.)
+  hold();
+  if (a == "dup") return void edit("duplicate_frame", { frame: f.id });
+  if (a == "del") {
+    const name = nameOf(f);
+    select(null);
+    return void edit("delete_frame", { frame: f.id }).then((ok) => ok && say(`Deleted “${name}”`));
+  }
+  const row = f.parentElement,
+    fs = framesOf(row),
+    rs = rows(),
+    i = fs.indexOf(f),
+    d = a == "left" ? -1 : 1,
+    // (At its row's end, it goes on to the row before or after.)
+    to = rs[rs.indexOf(row) + d];
+  if (i + d >= 0 && i + d < fs.length) {
+    const after = d < 0 ? fs[i - 2] : fs[i + 1];
+    void edit("move_frame", { frame: f.id, ...(after ? { after: after.id } : {}) });
+  } else if (to) {
+    const last = d < 0 ? framesOf(to).at(-1) : null;
+    void edit("move_frame", { frame: f.id, row: to.id, ...(last ? { after: last.id } : {}) });
+  }
+}
+
+/**
+ * A handle of the selected frame: a drag sizes it (a dashed outline and its width and height meanwhile), in steps of
+ * 10 px, and its end is one edit. Shift at a corner keeps the frame's shape; Escape leaves it as it is.
+ */
+function grip(f, b, h) {
+  const g = at(el("div", "t erga-handle", { title: "Drag to resize" }), h.x, h.y);
+  g.dataset.handle = h.handle;
   g.dataset.frame = f.id;
   g.onpointerdown = (e) => {
     e.preventDefault();
     g.setPointerCapture(e.pointerId);
-    sizing = true;
+    dragging = true;
     const ghost = at(el("div", "ghost"), b.x, b.y),
+      tip = el("div", "t tip pop"),
       from = st.toWorld({ x: e.clientX, y: e.clientY }),
-      size = (ev) => {
-        const p = st.toWorld({ x: ev.clientX, y: ev.clientY });
-        return {
-          w: Math.min(4000, Math.max(80, Math.round((b.w + p.x - from.x) / 10) * 10)),
-          h: Math.min(4000, Math.max(80, Math.round((b.h + p.y - from.y) / 10) * 10)),
-        };
-      };
-    const draw = (s) => ((ghost.style.width = `${s.w}px`), (ghost.style.height = `${s.h}px`));
-    draw(b);
-    layer.append(ghost);
-    g.onpointermove = (ev) => draw(size(ev));
-    g.onpointerup = g.onpointercancel = (ev) => {
-      g.onpointermove = g.onpointerup = g.onpointercancel = null;
-      sizing = false;
-      ghost.remove();
-      soon();
-      const s = size(ev);
-      if (ev.type == "pointerup" && (s.w != b.w || s.h != b.h)) void edit("set_frame", { frame: f.id, width: s.w, height: s.h });
+      step = (n) => within(Math.round(n / 10) * 10, LEAST, MOST);
+    const size = (ev) => {
+      const p = st.toWorld({ x: ev.clientX, y: ev.clientY }),
+        r = resize([], b, h.handle, p.x - from.x, p.y - from.y, { min: LEAST, ratio: ev.shiftKey ? b.w / b.h : 0 }).rect;
+      return { w: h.handle == "s" ? b.w : step(r.w), h: h.handle == "e" ? b.h : step(r.h) };
     };
+    const draw = (s) => {
+      Object.assign(ghost.style, { width: `${s.w}px`, height: `${s.h}px` });
+      at(tip, b.x + s.w, b.y + s.h).textContent = `${s.w} × ${s.h}`;
+    };
+    const end = (s) => {
+      g.onpointermove = g.onpointerup = g.onpointercancel = null;
+      removeEventListener("keydown", leave, true);
+      dragging = false;
+      ghost.remove();
+      tip.remove();
+      soon();
+      if (!s || (s.w == b.w && s.h == b.h)) return;
+      // (The end alone makes a long phone; a width of its own makes a free frame.)
+      void edit(
+        "set_frame",
+        h.handle == "s" && sizeOf(f) != "free" ? { frame: f.id, height: s.h } : { frame: f.id, size: "free", width: s.w, height: s.h }
+      );
+    };
+    const leave = (k) => k.key == "Escape" && (k.preventDefault(), k.stopImmediatePropagation(), end(null));
+    draw(b);
+    layer.append(ghost, tip);
+    addEventListener("keydown", leave, true);
+    g.onpointermove = (ev) => draw(size(ev));
+    g.onpointerup = (ev) => end(size(ev));
+    g.onpointercancel = () => end(null);
   };
   return g;
 }
 
+/** Where a frame that a hand moves would go, for a point of the board: the row, the frame it comes after, and the mark's place. */
+function slotAt(p, f) {
+  const far = (r) => ((b) => Math.max(b.y - p.y, p.y - b.y - b.h, 0))(box(r)),
+    row = rows().sort((a, b) => far(a) - far(b))[0];
+  if (!row) return null;
+  const fs = framesOf(row).filter((x) => x != f),
+    n = fs.filter((x) => ((b) => b.x + b.w / 2 < p.x)(box(screenOf(x)))).length,
+    a = fs[n - 1] && box(screenOf(fs[n - 1])),
+    z = fs[n] && box(screenOf(fs[n])),
+    rb = box(row);
+  return {
+    row,
+    after: fs[n - 1] ?? null,
+    x: a && z ? (a.x + a.w + z.x) / 2 : a ? a.x + a.w + 48 : z ? z.x - 48 : rb.x,
+    y: (a ?? z)?.y ?? rb.y + parseFloat(getComputedStyle(row).paddingTop),
+    h: Math.max(a?.h ?? 0, z?.h ?? 0) || 300,
+  };
+}
+// A drag of the selected frame's ground with a mouse moves it: a dashed outline goes with the pointer, a mark shows
+// where the frame would go, and the release is one edit. Escape leaves it. (Any other drag moves the camera; a finger's
+// too, and the bar's arrows move the frame.)
+st.press = (e) => {
+  const f = sel();
+  if (!editing() || e.pointerType != "mouse" || e.button != 0 || !f || frameOf(e.target) != f) return null;
+  const b = box(screenOf(f)),
+    from = st.toWorld({ x: e.clientX, y: e.clientY }),
+    prev = framesOf(f.parentElement)[framesOf(f.parentElement).indexOf(f) - 1] ?? null;
+  let ghost = null,
+    mark = null,
+    slot = null,
+    over = false;
+  const done = () => {
+    removeEventListener("keydown", leave, true);
+    dragging = false;
+    over = true;
+    ghost?.remove();
+    mark?.remove();
+    ghost = slot = null;
+    soon();
+  };
+  const leave = (k) => k.key == "Escape" && (k.preventDefault(), k.stopImmediatePropagation(), done());
+  return {
+    move(ev) {
+      if (over || (!ghost && Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) < 6)) return;
+      const p = st.toWorld({ x: ev.clientX, y: ev.clientY });
+      if (!ghost) {
+        dragging = true;
+        ghost = el("div", "ghost");
+        mark = el("div", "mark");
+        Object.assign(ghost.style, { width: `${b.w}px`, height: `${b.h}px` });
+        layer.append(ghost, mark);
+        addEventListener("keydown", leave, true);
+      }
+      at(ghost, b.x + p.x - from.x, b.y + p.y - from.y);
+      slot = slotAt(p, f);
+      if (slot) at(mark, slot.x, slot.y).style.height = `${slot.h}px`;
+    },
+    up() {
+      const to = slot;
+      done();
+      if (!to || (to.row == f.parentElement && to.after == prev)) return;
+      hold();
+      void edit("move_frame", { frame: f.id, row: to.row.id, ...(to.after ? { after: to.after.id } : {}) });
+    },
+    cancel: done,
+  };
+};
+
 /** A node's frame on the board. */
 const frameOf = (n) => (n instanceof Element ? n : n?.parentElement)?.closest?.(".board figure.frame") ?? null;
-/** The frame with the caret, in the editor. */
-const caretFrame = () => (editing() && !quiet ? frameOf(document.getSelection()?.focusNode) : null);
-/** The frame with the pointer or the caret: its bar shows. */
-let leaving = 0;
-function setCur(f) {
-  clearTimeout(leaving);
-  leaving = 0;
-  if (f == cur) return;
-  cur = f;
-  drawBar();
-}
-/** The pointer left the frames and the tools: soon, the bar is the caret's frame's, or gone. */
-const leave = () => {
-  if (!leaving && cur && cur != caretFrame()) leaving = setTimeout(() => ((leaving = 0), setCur(caretFrame())), 350);
-};
-st.hover = (e) => {
-  if (e.pointerType == "touch") return;
-  const f = frameOf(e.target);
-  if (f || e.target == tools) setCur(f ?? cur);
-  else leave();
-};
-html.addEventListener("pointerleave", leave);
-// A click on a frame shows its bar (a finger has no pointer that rests on one); a click on the ground takes it away.
-// (Never the press: the bar would come under the finger that is down and take its tap, on the next frame's Delete.)
+// A click in a frame selects it; on its ground, not its words, it makes the frame an object. A click on the board's
+// ground lets it go. (Never the press: the bar would come under the finger that is down and take its tap. The click
+// of a drag that moved the camera selects nothing. The stage holds the pointer, so the click names no element: the
+// one at its point is the one.)
+let down = null;
+addEventListener("pointerdown", (e) => (down = { x: e.clientX, y: e.clientY }), true);
 addEventListener(
   "click",
   (e) => {
-    if (e.target == tools) return;
-    quiet = false;
-    setCur(frameOf(e.target) ?? caretFrame());
+    if (!editing() || e.target == tools || (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4)) return;
+    const t = document.elementFromPoint(e.clientX, e.clientY),
+      f = frameOf(t);
+    shut();
+    select(f);
+    if (f && !t.closest(TEXT)?.matches(":not([data-erga-noedit])")) hold();
   },
   true
 );
 
 // A press on a button of the tools leaves the caret where it is. (Before Erga's text editor, which puts the caret in
-// the text nearest a press beside it: after Fit height the keys went into another block. The size menu needs its press.)
+// the text nearest a press beside it: after Fit height the keys went into another block. A field needs its press.)
 addEventListener("mousedown", (e) => e.target == tools && e.composedPath()[0].closest?.("button") && e.preventDefault(), true);
 
 /** The part that holds a node's text, as Erga's text editor has it: a figure, its caption, a marked title. */
@@ -366,7 +661,8 @@ document.addEventListener("selectionchange", () => {
   if (!editing()) return;
   const s = document.getSelection(),
     f = frameOf(s?.focusNode);
-  if (f && !quiet) setCur(f);
+  // (The frame with the caret is the selected one.)
+  if (f && typing()) select(f);
   // A selection ends where its part does: a drag from one frame's words into another's selects no text of two frames.
   const part = s && !s.isCollapsed && board()?.contains(s.anchorNode) ? partOf(s.anchorNode) : null;
   if (!part || partOf(s.focusNode) == part) return;
@@ -378,31 +674,53 @@ document.addEventListener("selectionchange", () => {
   while (walk.nextNode()) if (((end = walk.currentNode), back)) break;
   if (end) s.setBaseAndExtent(s.anchorNode, s.anchorOffset, end, back ? 0 : end.length);
 });
-// Enter in a frame's name, a row's title or the board's title ends it, and the caret goes on to the text after it: a
-// name is one line, and a frame has one. (Before Erga's text editor, which hears the key on the document.)
+// The keys. (Before Erga's text editor, which hears them on the document.)
 addEventListener(
   "keydown",
   (e) => {
-    quiet = false;
-    if (e.key != "Enter" || e.isComposing || !editing()) return;
-    const n = document.getSelection()?.focusNode,
-      name = (n instanceof Element ? n : n?.parentElement)?.closest?.(
-        ".board > h1, .board > .row > h2, .board > .row > .frame > figcaption"
-      );
-    if (!name) return;
-    e.preventDefault();
-    e.stopImmediatePropagation();
-    const next = name.matches("figcaption")
-      ? [...screenOf(name.parentElement).querySelectorAll(TEXT)].find((t) => !t.closest("[data-erga-noedit]"))
-      : (name.matches("h2") ? name.parentElement : board()).querySelector(
-          name.matches("h2") ? ":scope > .frame > figcaption" : ":scope > .row > h2"
+    // (Not while a handle or a frame is dragged: Escape is the drag's.)
+    if (!editing() || dragging || e.isComposing) return;
+    const take = (does) => (e.preventDefault(), e.stopImmediatePropagation(), does?.());
+    // An open menu: Escape shuts it, also from one of its fields, and the frame is an object again; its arrows.
+    const field = e.composedPath()[0].closest?.("input, textarea, select");
+    if (!menu.hidden && e.key == "Escape") return take(() => (shut(), field && ((field.onchange = null), hold())));
+    if (field) return;
+    if (!menu.hidden && menuKey(menu, e)) return take();
+    const f = sel(),
+      mod = e.metaKey || e.ctrlKey,
+      key = e.key.toLowerCase();
+    if (f && mod && !e.shiftKey && !e.altKey && key == "d") return take(() => act("dup"));
+    if (typing()) {
+      // Enter in a frame's name, a row's title or the board's title ends it, and the caret goes on to the text after
+      // it: a name is one line, and a frame has one.
+      const n = document.getSelection()?.focusNode,
+        name = (n instanceof Element ? n : n?.parentElement)?.closest?.(
+          ".board > h1, .board > .row > h2, .board > .row > .frame > figcaption"
         );
-    if (!next) return;
-    const r = document.createRange();
-    r.selectNodeContents(next);
-    r.collapse(false);
-    document.getSelection().removeAllRanges();
-    document.getSelection().addRange(r);
+      if (e.key != "Enter" || !name) return;
+      take();
+      const next = name.matches("figcaption")
+        ? [...screenOf(name.parentElement).querySelectorAll(TEXT)].find((t) => !t.closest("[data-erga-noedit]"))
+        : (name.matches("h2") ? name.parentElement : board()).querySelector(
+            name.matches("h2") ? ":scope > .frame > figcaption" : ":scope > .row > h2"
+          );
+      if (!next) return;
+      const r = document.createRange();
+      r.selectNodeContents(next);
+      r.collapse(false);
+      document.getSelection().removeAllRanges();
+      document.getSelection().addRange(r);
+      return;
+    }
+    // The frame is an object: the arrows move it, Backspace deletes it, ⌘C and ⌘V copy it after the selected one,
+    // Escape lets it go.
+    if (!f || e.altKey) return;
+    if (mod && key == "c") clip = f.id;
+    else if (mod && key == "v" && clip) take(() => (hold(), void edit("duplicate_frame", { frame: clip, after: f.id })));
+    else if (mod) return;
+    else if (e.key == "ArrowLeft" || e.key == "ArrowRight") take(() => act(e.key == "ArrowLeft" ? "left" : "right"));
+    else if (e.key == "Backspace" || e.key == "Delete") take(() => act("del"));
+    else if (e.key == "Escape") take(() => select(null));
   },
   true
 );
@@ -416,7 +734,7 @@ const soon = () => {
 let seen = board();
 new MutationObserver(() => {
   // (A new board element: the camera moves it.)
-  if (board() != seen) (seen = board()), st.setLayers([seen, layer]);
+  if (board() != seen) (seen = board()), st.setLayers([seen, layer, grips]);
   soon();
 }).observe(html, {
   subtree: true,

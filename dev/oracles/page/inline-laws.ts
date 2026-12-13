@@ -51,7 +51,7 @@ defineOracle({
   law: {
     id: "inline-problems-capture-replay-and-text-guard-isolation",
     statement:
-      "pageProblems captures script errors, unhandled rejections, and resource load failures (capped at 100), clears recovered resources on document capture load, posts each whole to parent at shell origin with directory base (to nobody when the page has no parent or no shell origin), and replays only on parent/shell erga-mode(edit) or erga-sync; pageTextGuard installs capture passive:false listeners for GUARD_DOWN/MOVE/UP, takes presses on GUARD_TEXT (not GUARD_NOT_TEXT) with stopImmediatePropagation and isolated listener errors until GUARD_END, and calls preventDefault on mousedown over grab/touch-action:none non-interactive elements.",
+      "pageProblems captures script errors, unhandled rejections, and resource load failures (capped at 100), clears recovered resources on document capture load, posts each whole to parent at shell origin with directory base (to nobody when the page has no parent or no shell origin), and replays only on parent/shell erga-mode(edit) or erga-sync; pageTextGuard installs capture passive:false listeners for GUARD_DOWN/MOVE/UP, takes presses on GUARD_TEXT (not GUARD_NOT_TEXT) with stopImmediatePropagation and isolated listener errors until GUARD_END, calls preventDefault on mousedown over grab/touch-action:none non-interactive elements, and leaves to the page a finger's press (pointerdown of a touch, touchstart) on text of such an element that does not hold the caret.",
     authority: "page-runtime/inline/page-problems.ts & page-runtime/inline/page-text-guard.ts",
   },
   arbitrary: Arbitrary.schema(ProblemsGuardSchema),
@@ -124,6 +124,14 @@ defineOracle({
           moveAfterMouseUpIgnored: true,
         },
         panMouseDownPrevented: h.panKind === "cursor-grab" || h.panKind === "ancestor-touch-none",
+        // A finger on text where a drag moves the page is the page's, unless that text holds the caret; a mouse's
+        // press there, and a finger's on any other text, stay the editor's.
+        fingerOnText: {
+          reachesPage: h.panKind === "cursor-grab" || h.panKind === "ancestor-touch-none",
+          touchStartReachesPage: h.panKind === "cursor-grab" || h.panKind === "ancestor-touch-none",
+          withCaretTaken: true,
+          mouseTaken: true,
+        },
         panPointerDownNotPrevented: false,
       },
     };
@@ -277,13 +285,14 @@ defineOracle({
             styles.set(node, { cursor: opts.cursor ?? "auto", touchAction: opts.touchAction ?? "auto" });
             return node;
           };
-          const dispatch = (type: string, target: unknown, button = 0) => {
+          const dispatch = (type: string, target: unknown, button = 0, pointerType?: string) => {
             let stopped = false;
             let prevented = false;
             const ev = {
               type,
               target,
               button,
+              pointerType,
               stopImmediatePropagation() {
                 stopped = true;
               },
@@ -344,6 +353,25 @@ defineOracle({
                   : mkNode({});
           const panMouseDownPrevented = dispatch("mousedown", panTarget).prevented;
           const panPointerDownNotPrevented = dispatch("pointerdown", panTarget).prevented;
+          // A finger on text of the same kind of place
+          let caretIn: unknown = null;
+          globals.set("getSelection", () => ({ rangeCount: caretIn ? 1 : 0, focusNode: caretIn }));
+          const panText =
+            h.panKind === "interactive-blocked"
+              ? mkNode({ matches: [GUARD_TEXT, GUARD_INTERACTIVE], cursor: "grab" })
+              : mkNode({
+                  matches: [GUARD_TEXT],
+                  cursor: h.panKind === "cursor-grab" ? "grab" : "auto",
+                  parentElement: h.panKind === "ancestor-touch-none" ? ancestorNone : null,
+                });
+          (panText as unknown as { contains: (n: unknown) => boolean }).contains = (n) => n === panText;
+          const fingerOnText = {
+            reachesPage: !dispatch("pointerdown", panText, 0, "touch").stopped,
+            touchStartReachesPage: !dispatch("touchstart", panText).stopped,
+            withCaretTaken: ((caretIn = panText), dispatch("pointerdown", panText, 0, "touch").stopped),
+            mouseTaken: ((caretIn = null), dispatch("pointerdown", panText, 0, "mouse").stopped),
+          };
+          dispatch("mouseup", panText);
           observe("reach", "guard-pan-prevent-default-rules");
 
           observe("out", {
@@ -374,6 +402,7 @@ defineOracle({
               },
               panMouseDownPrevented,
               panPointerDownNotPrevented,
+              fingerOnText,
             },
           });
         } finally {

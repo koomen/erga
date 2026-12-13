@@ -40,7 +40,7 @@ Default-export \`{ name, description, edits, apply(html, edit, input) }\`. Each 
 - \`{ op: "move", el: sel, after | before | into | prepend: sel }\`
 - \`{ op: "replace", el: sel, html }\`
 - \`{ op: "attr", el: sel, name, value }\` (\`null\` removes)
-- \`{ op: "caret", el: sel, select?: true }\` (optional, one per call)
+- \`{ op: "caret", el: sel, select?: true }\`, or \`{ op: "caret", stay: true }\`: the caret stays put (optional, one per call)
 
 Inserted HTML must close all tags and contain no \`<script>\`, \`on*\` handlers, or \`data-erga*\` attributes. Duplicate IDs are stripped on button calls; identify elements by position or class.
 

@@ -104,8 +104,11 @@ export function bind(ts: TextState): void {
   on("selectionchange", () => selectionchange(ts));
   // The page's window has the focus again (the shell closed a card): the text that had it takes it at once, before
   // the shell's word comes, or a key meanwhile would find a <body> the browser does not edit in.
+  // (Not for a press on the text, which brings the focus itself and puts its own caret: over a selection written here
+  // first, the one that was before a reload, Chromium left a finger's tap without its caret, and the keys went there.)
+  let pressing = false;
   const back = () => {
-    if (!h.leftText && h.inText()) h.focus();
+    if (!pressing && !h.leftText && h.inText()) h.focus();
   };
   win.addEventListener("focus", back);
   h.onCleanup(() => win.removeEventListener("focus", back));
@@ -147,6 +150,7 @@ export function bind(ts: TextState): void {
   // that same anchor (which the editor maps through concurrent edits) until release.
   let margin = false;
   on("mousedown", (e) => {
+    pressing = e.button == 0 && ours(ts, e);
     margin = !!mousedown(ts, e);
   });
   on("mousemove", (e) => {
@@ -169,7 +173,7 @@ export function bind(ts: TextState): void {
   on("keyup", (e) => setMod(followMod(e)), { capture: true });
   on("pointermove", (e) => setMod(followMod(e)), { capture: true, passive: true });
   const clearMod = () => {
-    margin = false;
+    margin = pressing = false;
     setMod(false);
   };
   win.addEventListener("blur", clearMod);
@@ -181,7 +185,7 @@ export function bind(ts: TextState): void {
   });
   // A caret the browser put outside the text goes into it before the next paint (see snapCaret).
   on("mouseup", () => {
-    margin = false;
+    margin = pressing = false;
     win.requestAnimationFrame(() => snapCaret(ts, true));
   });
   on("keydown", () => win.requestAnimationFrame(() => snapCaret(ts, false)));
