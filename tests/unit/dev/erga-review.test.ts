@@ -1,7 +1,7 @@
 // `bun erga review` (dev/workflow/review.ts): the prompt for a second reader before the push, in a clone of a bare
 // origin. It holds the three questions, the branch's commits and its whole diff from where it left origin/main (not
 // what main got since); a change that no commit has is left out and named; a branch with nothing new has nothing to
-// review.
+// review; a git command that fails stops it with git's words.
 
 import { expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
@@ -46,4 +46,13 @@ test("a change that no commit has is not in the prompt, and is named: a changed 
 test("a branch with no commit beyond origin/main has nothing to review", () => {
   const { clone } = gitWorld("erga-review-");
   expect(() => reviewOf(clone)).toThrow("there is nothing to review");
+});
+
+test("a git command that fails stops the review and says which, not an empty prompt", () => {
+  const { clone } = gitWorld("erga-review-");
+  sh(clone, "git", "switch", "--quiet", "-c", "task");
+  commit(clone, "b.ts", "one\n");
+  // (No origin/main: the merge base can't be found.)
+  sh(clone, "git", "update-ref", "-d", "refs/remotes/origin/main");
+  expect(() => reviewOf(clone)).toThrow(/^git merge-base HEAD origin\/main failed: /);
 });
