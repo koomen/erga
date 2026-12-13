@@ -155,12 +155,25 @@ export const PERSON_SESSIONS_CORE_CASES: readonly FixedHistory<CoreSessionsCase>
 export async function runCoreSessionsCase(kind: CoreSessionsCase): Promise<boolean> {
   if (kind === "role-prompt") {
     let admin = false;
-    const platform = makeCorePlatform({
+    let docHtml = '<!doctype html><script type="module" src="/erga/deck/slides.js"></script><section class="slide"></section>';
+    const basePlatform = makeCorePlatform({
       cfg: { own: {}, server: { anthropic: Redacted.make("sk-test") }, mode: "server", off: [], model: "sonnet", effort: "medium" },
       isAdmin: () => admin,
     });
+    const platform = {
+      ...basePlatform,
+      docs: {
+        ...basePlatform.docs,
+        snapshot: async () => ({ index: "index.html", files: { "index.html": new TextEncoder().encode(docHtml) } }),
+      },
+      directory: {
+        ...basePlatform.directory,
+        get: async (id: string) => ({ id, owner: "ada", slug: "deck", title: "Deck", starterTemplate: "slides" }),
+      },
+    } as unknown as Platform;
     const pa = new PersonAgents({ sql: objectSql(), platform });
     const panel = makePanelWaiter(pa, "https://erga.example/api/agent/events", "ada");
+    const docPanel = makePanelWaiter(pa, "https://erga.example/api/agent/events?doc=doc-r", "ada");
     type Tool = { name: string; input_schema: { properties: { op: { enum: string[] } } } };
     const requests: { system: { text: string }[]; tools: Tool[] }[] = [];
     const net = globalThis.fetch;
@@ -176,15 +189,49 @@ export async function runCoreSessionsCase(kind: CoreSessionsCase): Promise<boole
         await idle;
         check(requests.length === 1, "one model request per turn");
         const { system, tools } = requests.pop()!;
-        check(system.some((p) => p.text.includes("settings op test_connection")) === role, "instructions reflect the current role");
+        check(system.some((p) => p.text.includes("## Admin")) === role, "instructions reflect the current role");
         const settings = tools.find((t) => t.name === "settings");
         check(!!settings === role, "tools reflect the current role");
         if (settings) check(settings.input_schema.properties.op.enum.includes("deploy"), "promotion lists even a blocked deploy");
       }
+      // Mid-session guides.refresh() after an admin role promotion must update systemPrompt without reverting promoted tools!
+      admin = false;
+      await (async () => {
+        const i1 = docPanel.nextIdle();
+        await pa.agentPrompt("ada", "https://erga.example", "start", null, undefined, "doc-r");
+        await i1;
+        const r1 = requests.pop()!;
+        check(
+          r1.system.some((p) => p.text.includes("# Template: Slides")) && !r1.tools.some((t) => t.name === "settings"),
+          "initial doc thread"
+        );
+        admin = true;
+        const i2 = docPanel.nextIdle();
+        await pa.agentPrompt("ada", "https://erga.example", "promoted", null, undefined, "doc-r");
+        await i2;
+        const r2 = requests.pop()!;
+        check(
+          r2.tools.some((t) => t.name === "settings"),
+          "promoted doc thread gets admin tools"
+        );
+        docHtml = "<!doctype html><canvas></canvas><script>window.ergaEditor?.register()</script>";
+        const i3 = docPanel.nextIdle();
+        await pa.agentPrompt("ada", "https://erga.example", "rewritten", null, undefined, "doc-r");
+        await i3;
+        const r3 = requests.pop()!;
+        check(
+          !r3.system.some((p) => p.text.includes("# Template: Slides")) &&
+            !r3.system.some((p) => p.text.includes("# Erga text editor")) &&
+            r3.tools.some((t) => t.name === "settings"),
+          "mid-session index.html rewrite refreshes prompt without reverting promoted admin tools"
+        );
+      })();
     } finally {
       panel.leave();
+      docPanel.leave();
       try {
         await pa.clearConversation("ada", null);
+        await pa.clearConversation("ada", "doc-r");
       } finally {
         globalThis.fetch = net;
       }

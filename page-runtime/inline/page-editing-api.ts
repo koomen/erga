@@ -1,7 +1,7 @@
 // `ergaEditor`, for the page's own script (server/pages/reader.ts puts it in a document's page): whether the editor is
 // on it now (`editing`, and data-erga-editing on its <html>, which the editor sets and takes off: page-runtime/room/frame.ts), with
 // the event erga-editing on the window as it changes, `call(edit, input)` for one of the page's own edits (its API:
-// document/api/page-api.ts, agents/document/PROMPT.md, "A page's own edits"), which waits for the editor (window.__ergaCall:
+// document/api/page-api.ts, shared/instructions.ts, "page-api"), which waits for the editor (window.__ergaCall:
 // page-runtime/room/render.ts), `cleanClone(el)` for a copy of an element without the editor's own elements or attributes,
 // and `file(path)` for a text file of the document beside the page (main.typ): its live text, to edit key by key
 // (page-runtime/room/file-handle.ts: { text, replace(from, to, insert), subscribe(listener) }). It answers null while the

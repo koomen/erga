@@ -2,6 +2,7 @@
 // A turn runs on when its tab closes. Local bridges use their own threads.
 
 import { systemPrompt } from "./prompt.ts";
+import { createSessionGuides } from "./session-guides.ts";
 import { startAgent, type AgentSession } from "./agent.ts";
 import {
   activeBridge,
@@ -117,6 +118,7 @@ interface Thread {
   agent: AgentSession;
   origin: string;
   page: unknown;
+  resetGuides: () => void;
 }
 
 export class PersonAgents {
@@ -202,27 +204,27 @@ export class PersonAgents {
     const store = tableStore(this.chats, scope, (running) => {
       if (running) this.deps.watch?.();
     });
-    const tools = await toolsFor(as(), true);
-    // Another request may have opened this thread while its tools loaded.
+    let [curTools, guides] = await Promise.all([toolsFor(as(), true), createSessionGuides(this.platform, doc)]);
     const live = this.agents.get(scope);
     if (live) return live;
+    const mkTools = (t: typeof curTools) => agentTools(t, as, undefined, guides.afterTool);
+    const hasFb = (t: typeof curTools) => t.some((x) => opsOf(x).includes("send_feedback"));
     const agent = startAgent({
       cfg,
       owner: login,
       admin,
-      feedback: tools.some((t) => opsOf(t).includes("send_feedback")),
-      tools: agentTools(tools, as),
+      feedback: hasFb(curTools),
+      docGuide: guides.current(),
+      tools: mkTools(curTools),
       refresh: async (side) => {
-        const next = await role();
-        if (next === admin) return;
-        const current = await toolsFor(as(next), true);
-        admin = next;
-        side.tools = agentTools(current, as);
-        side.systemPrompt = systemPrompt(
-          login,
-          admin,
-          current.some((t) => opsOf(t).includes("send_feedback"))
-        );
+        const [next, changed] = await Promise.all([role(), guides.refresh()]);
+        if (next === admin && !changed) return;
+        if (next !== admin) {
+          admin = next;
+          curTools = await toolsFor(as(admin), true);
+          side.tools = mkTools(curTools);
+        }
+        side.systemPrompt = systemPrompt(login, admin, hasFb(curTools), guides.current());
       },
       store,
       stored: this.chats.load(scope),
@@ -248,7 +250,7 @@ export class PersonAgents {
     agent.subscribe((ev) => {
       if (!isLocalSelected(this.bridgesOf(login), doc)) this.event({ type: "agent", thread: EMBEDDED_THREAD, ev }, login, scope);
     });
-    s = Object.assign(state, { agent });
+    s = Object.assign(state, { agent, resetGuides: guides.reset });
     this.agents.set(scope, s);
     agent.resume().catch((e: unknown) => console.log(`couldn't resume ${login}'s agent: ${e}`));
     return s;
@@ -684,8 +686,10 @@ export class PersonAgents {
     if (disc) return this.localLogOf(login, doc, disc.id, disc.threadId);
     const scope = scopeOf(login, doc);
     const s = this.agents.get(scope);
-    if (s) await s.agent.reset();
-    else {
+    if (s) {
+      s.resetGuides();
+      await s.agent.reset();
+    } else {
       this.chats.clear(scope);
       this.event({ type: "agent", thread: EMBEDDED_THREAD, ev: { t: "reset" } }, login, scope);
     }

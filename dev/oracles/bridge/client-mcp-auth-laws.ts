@@ -261,7 +261,14 @@ defineOracle<string>({
               async (_input, init) => {
                 const body = JSON.parse(String(init?.body ?? "{}")) as { method?: string; params?: { name?: string } };
                 if (body.method === "initialize") {
-                  return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { instructions: "SERVER-INSTR" } }), { status: 200 });
+                  return new Response(
+                    JSON.stringify({
+                      jsonrpc: "2.0",
+                      id: 1,
+                      result: { instructions: "Acting as ada on https://erga.example.com.\n\nREMOTE-ONLY-OMITTED" },
+                    }),
+                    { status: 200 }
+                  );
                 }
                 if (body.method === "tools/list") {
                   return new Response(
@@ -356,18 +363,19 @@ defineOracle<string>({
           parseErrorCount: frames.filter((f) => (f.error as { code?: number } | undefined)?.code === -32700).length,
           invalidReqCount: frames.filter((f) => (f.error as { code?: number } | undefined)?.code === -32600).length,
           initHasBothInstructions: Boolean(
-            initRes?.instructions?.includes("Erga bridge") &&
+            initRes?.instructions?.includes("## Local bridge (erga-bridge)") &&
               initRes?.instructions?.includes("No document is mounted now.") &&
-              initRes?.instructions?.includes("SERVER-INSTR")
+              initRes?.instructions?.includes("Acting as ada on https://erga.example.com.") &&
+              !initRes?.instructions?.includes("REMOTE-ONLY-OMITTED")
           ),
           pingOk: Boolean(byId(2)?.result),
           eofPingOk: Boolean(eofPing),
           skillPrependsLocal: Boolean(
-            skillRes?.content?.length === 2 &&
-              skillRes.content[0]?.text?.includes("Erga bridge") &&
-              skillRes.content[1]?.text === "SKILL-BODY"
+            skillRes?.content?.length === 1 &&
+              skillRes.content[0]?.text?.includes("## Local bridge (erga-bridge)") &&
+              skillRes.content[0]?.text?.includes("# Erga documents")
           ),
-          switchedOriginNotified: Boolean(switchedRes?.content?.length === 2 && sawToolsListChanged),
+          switchedOriginNotified: Boolean(switchedRes?.content?.length === 1 && sawToolsListChanged),
           remoteErrSurfaced: Boolean(failRes?.isError && failRes.content?.[0]?.text === "remote boom"),
           unknownMethodCode: bogusErr?.code ?? null,
         });

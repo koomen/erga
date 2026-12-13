@@ -29,6 +29,8 @@ export const DocName = Schema.Struct({
   /** Set by someone: the title no longer follows the page's first heading, or the slug the title. */
   titleSet: Schema.Boolean,
   slugSet: Schema.Boolean,
+  /** The built-in starter template id this document was made from; null when unknown or custom. */
+  starterTemplate: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
 export type DocName = typeof DocName.Type;
 

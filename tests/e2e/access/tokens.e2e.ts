@@ -199,7 +199,7 @@ journey("a person approves an agent, and keeps their keys and tokens in Settings
 
       // /mcp with the token: the tools, then the Share prompt's "open <document address>".
       const instructions = (await mcp(root, token, "initialize", { protocolVersion: "2025-06-18" })).result.instructions;
-      expect(instructions).toContain('Name a document with "document"');
+      expect(instructions).toContain("target documents with `document`");
       expect(instructions).not.toContain("llms.txt");
       const names = (await mcp(root, token, "tools/list")).result.tools.map((t: { name: string }) => t.name);
       expect(names).toEqual(expect.arrayContaining(["documents", "read", "edit", "page"]));

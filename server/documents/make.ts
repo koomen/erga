@@ -31,11 +31,16 @@ export async function startingFiles(
   from: string | null,
   who?: Who,
   template?: Template
-): Promise<{ files: Record<string, FileData>; index: string } | null> {
-  if (!from) return templateFiles(platform, template ?? TEMPLATES[0]);
+): Promise<{ files: Record<string, FileData>; index: string; starterTemplate: string | null } | null> {
+  if (!from) {
+    const chosen = template ?? TEMPLATES[0];
+    const start = templateFiles(platform, chosen);
+    return start ? { ...start, starterTemplate: chosen.id } : null;
+  }
   const doc = ID.test(from) && who ? await platform.directory.get(from) : null;
   if (!doc || !who || !(await platform.directory.may(who, "open", doc))) return null;
-  return platform.docs.snapshot(doc);
+  const snap = await platform.docs.snapshot(doc);
+  return snap ? { ...snap, starterTemplate: doc.starterTemplate } : null;
 }
 
 /** A new document for the signed-in person, at /<login>/<id>: blank, from a template (?template=<id>, server/pages/templates.ts), or a copy of a document (?from=<id>). */
@@ -69,7 +74,14 @@ export const newDoc = Effect.gen(function* () {
   const unedited = (dev && Number(params.get("unedited"))) || undefined;
   const id = wanted && dev && ID.test(wanted) ? wanted : undefined;
   const made = yield* call(() =>
-    makeDoc(platform, session.login.toLowerCase(), files, { id, unedited, index, origin: url.origin, who: whoOf(session) })
+    makeDoc(platform, session.login.toLowerCase(), files, {
+      id,
+      unedited,
+      index,
+      starterTemplate: start.starterTemplate,
+      origin: url.origin,
+      who: whoOf(session),
+    })
   );
   if (made) return redirect(withEdit(link(addressOf(made), session)));
   return page("Couldn't make a document", 'Something went wrong picking an address. <a href="/new">Try again</a>.', 500);
@@ -92,6 +104,7 @@ export const scratchDoc = Effect.gen(function* () {
   const made = yield* call(() =>
     makeDoc(platform, session.login.toLowerCase(), start.files, {
       index: start.index,
+      starterTemplate: start.starterTemplate,
       scratch: true,
       unedited,
       origin: url.origin,
@@ -138,6 +151,7 @@ export async function makeDoc(
       // A scratch one's address is its random id until it's saved (save_document); the default homepage's, until it takes /_home.
       ...(opts.scratch || opts.atId ? { slug: id, slugSet: true } : opts.slug?.trim() ? { slug: opts.slug, slugSet: true } : {}),
       ...(opts.scratch ? { scratch: true } : {}),
+      ...(opts.starterTemplate !== undefined ? { starterTemplate: opts.starterTemplate } : {}),
       created,
       expires,
       ...(opts.uploaded ? { modified: created } : {}),
@@ -166,6 +180,8 @@ export interface MakeOptions {
   unedited?: number;
   /** Its page (index.html if not given). */
   index?: string;
+  /** The built-in starter template id this document was made from (or null for custom uploads). */
+  starterTemplate?: string | null;
   /** A title (set: it won't follow the page's heading) and slug (set: it won't follow the title). */
   title?: string;
   slug?: string;

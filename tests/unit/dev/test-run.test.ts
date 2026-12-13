@@ -168,7 +168,7 @@ test("canSkipBrowserTests allows only non-runtime files on a passed base", () =>
   for (const runtime of [
     "server/app.ts",
     "client/shell/main.ts",
-    "agents/document/PROMPT.md",
+    "templates/AGENTS.md",
     "templates/shared/typst/NOTICE.md",
     "tests/e2e/COVERAGE.md",
     "tests/e2e/smoke/a.e2e.ts",
@@ -241,7 +241,7 @@ test("testRun skips browser tests only when base passed and diff touches non-run
 
   // Touching a runtime markdown prompt forces browser tests to run even on a passed base.
   sh(clone, "git", "switch", "--quiet", "-c", "prompt-edit", "origin/main");
-  addFile("agents/document/PROMPT.md", "# prompt\n");
+  addFile("templates/AGENTS.md", "# prompt\n");
   sh(clone, "git", "push", "--quiet", "origin", "prompt-edit");
   const promptTree = mergeTree("origin/main", "origin/prompt-edit", clone).tree!;
   await testRun({ dir, clone, tree: promptTree, what: "prompt-edit", branch: "prompt-edit", log: () => {}, suite: spy });

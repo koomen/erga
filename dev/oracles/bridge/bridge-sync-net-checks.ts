@@ -17,6 +17,7 @@ import {
   encodeAwarenessUpdate,
 } from "../../../contracts/room/yjs.ts";
 import { files, roomInfo } from "../../../document/model/content.ts";
+import { BRIDGE_GENERATED_MARKER } from "../../../shared/instructions.ts";
 import {
   createVirtualWatcher,
   flushTurns,
@@ -877,5 +878,63 @@ export async function runSyncNetworkAndEpochChecks(): Promise<void> {
         assert(errMsg.includes("GET /d/doc-fail/api/start failed (500): server error"), "askStart 500 rejects with status & body");
       }
     );
+  });
+
+  // 4. Bridge-generated AGENTS.md never syncs, remote user AGENTS.md overwrites it cleanly without conflict, and local index.html edit fires onIndexChanged
+  await withTempDir("erga-sync-guides-", async (home) => {
+    const dir = join(home, "docs");
+    const base = join(home, "base");
+    const room = new VirtualYjsRoom("doc-g", "ep-1");
+    room.setText("index.html", "<!doctype html><h1>Start</h1>");
+    const indexChanges: string[] = [];
+    const vw = createVirtualWatcher();
+    await withControlledTimers(async (timers) => {
+      await withFetchStub(
+        (input, init) => room.handleFetch(input, init),
+        async () => {
+          await withVirtualWebSocket(
+            { onConnect: (ws) => room.onWsConnect(ws), onSend: (ws, data) => room.onWsSend(ws, data) },
+            async () => {
+              const sync = new YjsDiskSync({
+                origin: "https://erga.example.com",
+                docId: "doc-g",
+                dir,
+                base,
+                token: async () => "tok",
+                watch: vw.watch,
+                onIndexChanged: (html) => indexChanges.push(html),
+              });
+              try {
+                await settleTurns(sync.start(), "guides start");
+                await settleTurns(sync.flush(), "guides init flush");
+                writeFileSync(join(dir, "AGENTS.md"), `${BRIDGE_GENERATED_MARKER}\n# Generated\n`);
+                vw.emit("change", "AGENTS.md");
+                timers.fireNext();
+                await settleTurns(sync.flush(), "skip bridge-generated AGENTS.md");
+                assert(!("AGENTS.md" in room.snapshotTexts()), "bridge-generated AGENTS.md never syncs");
+                room.setText("AGENTS.md", "# Real remote AGENTS\n");
+                await settleTurns(sync.flush(), "remote AGENTS.md overwrite");
+                assert(
+                  readFileSync(join(dir, "AGENTS.md"), "utf8") === "# Real remote AGENTS\n" &&
+                    !("AGENTS (agent copy).md" in room.snapshotTexts()),
+                  "remote AGENTS.md overwrites bridge-generated AGENTS.md without conflict"
+                );
+                const before = indexChanges.length;
+                writeFileSync(join(dir, "index.html"), "<!doctype html><h1>Local</h1>");
+                vw.emit("change", "index.html");
+                timers.fireNext();
+                await settleTurns(sync.flush(), "local index.html edit");
+                assert(
+                  indexChanges.length > before && indexChanges.at(-1) === "<!doctype html><h1>Local</h1>",
+                  "local index.html fires onIndexChanged"
+                );
+              } finally {
+                await sync.stop();
+              }
+            }
+          );
+        }
+      );
+    });
   });
 }

@@ -148,8 +148,19 @@ ${styles.join("\n")}
 } as const;
 
 export const TEMPLATES = ${JSON.stringify(templates(), null, 2)};
-export const PAGE_GUIDE = ${JSON.stringify(readFileSync(join(ROOT, "templates/AGENTS.md"), "utf8").trim())};
+export const TEXT_EDITOR_GUIDE = ${JSON.stringify(readFileSync(join(ROOT, "templates/AGENTS.md"), "utf8").trim())};
+export const TEMPLATE_GUIDES: Readonly<Record<string, string>> = ${JSON.stringify(templateGuides(), null, 2)};
 `;
+}
+
+/** Each template's guide (`templates/<folder>/AGENTS.md`), keyed by its template id. */
+export function templateGuides(): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const t of templates()) {
+    const file = join(ROOT, "templates", t.files, "AGENTS.md");
+    if (existsSync(file)) out[t.id] = readFileSync(file, "utf8").trim();
+  }
+  return out;
 }
 
 /**

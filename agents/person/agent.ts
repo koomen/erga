@@ -27,6 +27,7 @@ import type { ChatMessage, ChatStore, StoredChat } from "../checkpoint";
 import { startLoop, type AgentTool, type LoopHooks } from "../run";
 import { systemPrompt } from "./prompt";
 import { ROLE_LABEL, type UserRole } from "../../server/directory/index.ts";
+import type { ResolvedPageKind } from "../../shared/page-editor.ts";
 
 export interface AgentSession {
   readonly model: string | null;
@@ -84,6 +85,7 @@ export function startAgent(opts: {
   owner: string;
   admin: boolean;
   feedback: boolean;
+  docGuide?: ResolvedPageKind | null;
   tools: AgentTool[];
   store?: ChatStore;
   stored?: StoredChat | null;
@@ -105,7 +107,7 @@ export function startAgent(opts: {
     tag: "page",
     hooks: { about, refresh: opts.refresh, modelChanged: () => opts.modelChanged?.(), used: opts.used, limit: opts.limit },
   });
-  loop.start(opts.cfg, systemPrompt(owner, opts.admin, opts.feedback), opts.tools);
+  loop.start(opts.cfg, systemPrompt(owner, opts.admin, opts.feedback, opts.docGuide ?? null), opts.tools);
   return {
     get model() {
       return loop.model;

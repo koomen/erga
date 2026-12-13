@@ -248,7 +248,7 @@ export function make(
   const u = nextUnits.find((x) => x.to > at && x.runs.some((r) => r.editable)) ?? nextUnits.at(-1);
   const selection = u ? (select ? { anchor: M.textStart(u), head: M.textEnd(u) } : { anchor: M.textEnd(u) }) : undefined;
   dispatch(ed, { changes: set, ...(selection ? { selection } : {}), userEvent });
-  // (The page's script draws its controls on the new elements: agents/document/PROMPT.md, "A page's own edits".)
+  // (The page's script draws its controls on the new elements: shared/instructions.ts, "page-api".)
   if (isStale(ed) || ed.unshown) requestReload(ed, "page-edit");
   focus(ed);
 }

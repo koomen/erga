@@ -3,7 +3,7 @@
 // first script (page-runtime/reader/reader.ts) writes it in this tab's storage as it changes, and the page that loads in its
 // place (its address says erga-keep) has it before its first paint. The page's place in its address (#3, a canvas's
 // camera) goes with the address itself. A view that only the page's script holds (in a variable) is lost: the page
-// keeps it in its address (agents/document/PROMPT.md), which Erga and every browser bring back.
+// keeps it in its address (templates/AGENTS.md), which Erga and every browser bring back.
 //
 // Trap: a parent-fetch load reloads the frame from /erga-loader (scroll 0) via location.reload(). With default
 // history.scrollRestoration = "auto", the browser restores the loader's (0, 0) at the page's load event: it wipes out
