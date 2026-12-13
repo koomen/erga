@@ -34,7 +34,7 @@ journey("Erga's bars over a document, for its owner, a reader and someone signed
     await expect.poll(async () => `${await where(page)} ${await editorUp(page)}`).toBe(`${doc.path}/blog?edit true`);
   });
 
-  test("The grip folds one document. Hover and tap show only quick actions.", async () => {
+  test("Click to fold one document on desktop. On phones drag to fold and tap for quick actions.", async () => {
     const shown = async (mode: "view" | "edit") => Object.keys((await bars(page, mode)).parts);
     await headerJourney(page, `${doc.address}/blog`, s);
     await expect.poll(async () => (await styled(page))?.h1).toBe("The blog");

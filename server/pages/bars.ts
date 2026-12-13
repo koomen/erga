@@ -145,7 +145,7 @@ const cloneButton = (href: string) =>
   `<a href="${esc(href)}" class="erga-view-button erga-clone-button" draggable="false" aria-label="Clone" data-tip="Clone: your own copy"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8.75" y="8.75" width="10.5" height="10.5" rx="2"/><path d="M15.25 8.75v-2a2 2 0 0 0-2-2h-6.5a2 2 0 0 0-2 2v6.5a2 2 0 0 0 2 2h2"/></svg></a>`;
 
 const grip = (action: "Collapse" | "Expand") =>
-  `<button type="button" class="erga-grip" aria-label="${action} header" title="Drag ${action == "Collapse" ? "right" : "left"} or press Enter to ${action.toLowerCase()}"${action == "Expand" ? " hidden" : ""}><svg width="10" height="18" viewBox="0 0 10 18" aria-hidden="true"><path d="M2.5 3h0m0 6h0m0 6h0M7.5 3h0m0 6h0m0 6h0" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg></button>`;
+  `<button type="button" class="erga-grip" aria-label="${action} header" title="Drag ${action == "Collapse" ? "right" : "left"} or press Enter to ${action.toLowerCase()}"><svg width="10" height="18" viewBox="0 0 10 18" aria-hidden="true"><path d="M2.5 3h0m0 6h0m0 6h0M7.5 3h0m0 6h0m0 6h0" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg></button>`;
 const ACCOUNT_ARROW = `<button type="button" class="erga-view-button erga-account-arrow" aria-label="Account menu" aria-haspopup="true" hidden>${CARET}</button>`;
 
 /** The viewer's Full screen button, as the editor's (client/editor.html, #btn-full): the page's frame fills the screen (client/viewer/full.ts), where it can. */

@@ -212,16 +212,23 @@ html.page-dark .erga-find-btn { color: #9a9aa4; }
 }
 @media print { .erga-find { display: none !important; } }
 
-/* The grip at the leading edge of each bar. Only one is in reach at a time. */
+/* On desktop the same button rides the quick actions bar in both directions. */
 .erga-bar .erga-grip {
   display: grid; place-items: center; align-self: center; flex: none; width: 24px; height: 34px;
   margin: 0 0 0 -5px; padding: 0; border: none; border-radius: 9px; background: transparent;
   color: var(--chrome); cursor: grab; touch-action: none; -webkit-touch-callout: none;
 }
-.erga-bar .erga-grip[hidden] { display: none; }
+@media (min-width: 760px) {
+  .erga-bar-l .erga-grip { display: none; }
+  .erga-bar-r .erga-grip { color: var(--soft); cursor: pointer; }
+  .erga-grip svg { width: 12px; height: 21px; }
+}
+@media (max-width: 759.98px) {
+  body:not([data-header=minimized],[data-header=revealed]) .erga-bar-r .erga-grip { display: none; }
+  body.shell-selecting:has(.erga-grip:active), .erga-bar .erga-grip:active { cursor: grabbing; }
+}
 .erga-grip svg { pointer-events: none; }
 .erga-bar .erga-grip:is(:hover,:focus-visible) { color: var(--chrome-hover); background: color-mix(in srgb, currentColor 7%, transparent); }
-body.shell-selecting:has(.erga-grip:active), .erga-bar .erga-grip:active { cursor: grabbing; }
 .erga-bar .erga-grip:focus-visible { outline: 2px solid var(--caret); outline-offset: -1px; }
 @media (pointer: coarse) { .erga-bar .erga-grip { width: 30px; height: 40px; } }
 
@@ -239,8 +246,7 @@ body[data-header] .erga-account-arrow {
 body[data-translucent] .erga-bar [data-tip]::after, body[data-translucent] .erga-bar [data-tip]::before { opacity: 0; }
 body[data-header] .erga-account-arrow::after { display: none; }
 body[data-header]:has(.me-slot [aria-expanded=true]) .erga-account-arrow { display: none; }
-/* The right bar keeps its own glass around the avatar and grip. Only the quick actions
-   come back on hover or tap. The document, its tools and the space above it stay folded. */
+/* A phone peek shows only quick actions. The document, its tools and the space above it stay folded. */
 html body[data-header] .erga-bar-r.folding {
   background: none; border-color: transparent; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none;
 }

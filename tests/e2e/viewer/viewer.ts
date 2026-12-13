@@ -314,7 +314,7 @@ export async function headerJourney(page: Page, url: string, server: Server) {
   const state = () =>
     page.evaluate(() => {
       const opacity = (sel: string) => getComputedStyle(document.querySelector(sel)!).opacity;
-      const grip = document.querySelector<HTMLElement>(".erga-bar:not([inert]) .erga-grip:not([hidden])")!;
+      const grip = [...document.querySelectorAll<HTMLElement>(".erga-bar:not([inert]) .erga-grip")].find((g) => g.offsetWidth)!;
       const r = grip.getBoundingClientRect(),
         bar = grip.closest(".erga-bar")!.getBoundingClientRect();
       const face = document.querySelector<HTMLElement>(".me-slot .avatar.me") ?? document.querySelector<HTMLElement>(".erga-account-btn")!;
@@ -332,8 +332,9 @@ export async function headerJourney(page: Page, url: string, server: Server) {
   const left = ".erga-bar-l .erga-grip",
     right = ".erga-bar-r .erga-grip";
   expect(await page.locator("#btn-minimize").count()).toBe(0);
-  await clickOn(page, left);
-  await pressOn(page, left, true, 23);
+  expect(await page.isVisible(left)).toBe(false);
+  expect(await page.getAttribute(right, "aria-label")).toBe("Collapse header");
+  await pressOn(page, right, true, 36);
   expect(await state()).toEqual(open);
   // Follow a real line inside the document. Every frame must move by just the space Erga removes.
   const padding = () => docFrame(page)!.evaluate(() => parseFloat(getComputedStyle(document.documentElement).paddingTop));
@@ -349,7 +350,7 @@ export async function headerJourney(page: Page, url: string, server: Server) {
     };
     sample();
   });
-  await pressOn(page, left, true, 24);
+  await clickOn(page, right);
   await expect.poll(state).toEqual(closed);
   await expect.poll(padding).toBe(0);
   const samples = await docFrame(page)!.evaluate(() => (window as any).__room as number[][]);
@@ -362,23 +363,25 @@ export async function headerJourney(page: Page, url: string, server: Server) {
     "line jumped"
   ).toEqual([]);
   await cdp.send("Animation.setPlaybackRate", { playbackRate: 6 });
-  await page.locator("#me .avatar.me").hover();
-  await expect.poll(state).toEqual(peek);
-  expect(await padding()).toBe(0);
-  await page.locator("#btn-full").hover();
-  await page.mouse.move(480, 29);
-  await expect.poll(state).toEqual(closed);
-  await pressOn(page, right, true, -23);
+  // Hovering the avatar keeps the bars folded. Its normal menu opens on the first click.
+  const avatar = page.locator("#me .avatar.me");
+  await avatar.hover();
   expect(await state()).toEqual(closed);
-  await pressOn(page, right, true, -24);
+  await avatar.click();
+  await page.locator("#account").waitFor();
+  expect(await state()).toEqual(closed);
+  await avatar.click();
+  await page.locator(right).hover();
+  expect(await state()).toEqual(closed);
+  await clickOn(page, right);
   await expect.poll(state).toEqual(open);
   await expect.poll(padding).toBe(full);
-  await page.locator(left).press("Enter");
+  await page.locator(right).press("Enter");
   await expect.poll(state).toEqual(closed);
   expect(await page.evaluate(() => document.activeElement?.getAttribute("aria-label"))).toBe("Expand header");
   await page.keyboard.press("Enter");
   await expect.poll(state).toEqual(open);
-  await pressOn(page, left, true, 32);
+  await clickOn(page, right);
   await expect.poll(state).toEqual(closed);
   await page.setViewportSize({ width: 390, height: 844 });
   await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
@@ -395,6 +398,7 @@ export async function headerJourney(page: Page, url: string, server: Server) {
   await page.goto((await server.fixture("long")).address);
   await docShows(page, "Long notes");
   await expect.poll(state).toEqual(open);
+  expect(await page.isVisible(right)).toBe(false);
   // A faded button must take the very first touch, without any mouse move or avatar tap.
   await docFrame(page)!.evaluate("scrollTo(0, 480)");
   await expect.poll(() => barOpacity(page)).toEqual(["0.55", "0.55"]);
@@ -403,6 +407,9 @@ export async function headerJourney(page: Page, url: string, server: Server) {
   await expect.poll(() => barOpacity(page)).toEqual(["1", "1"]);
   await page.evaluate(() => document.exitFullscreen());
   await expect.poll(state).toEqual(open);
+  await touch(left);
+  await touch(left, [23]);
+  expect(await state()).toEqual(open);
   // A mostly vertical swipe crosses the horizontal threshold without folding.
   await touch(left, [32, 80]);
   expect(await state(), "vertical swipe on the grip").toEqual(open);
@@ -424,6 +431,14 @@ export async function headerJourney(page: Page, url: string, server: Server) {
   await touch(right, [-35]);
   await expect.poll(padding).toBe(full);
   expect(await last()).toBeCloseTo(bottom, 0);
+  // A focused action still holds the scrolled bars solid across the desktop breakpoint.
+  await page.locator("#btn-full").focus();
+  await page.keyboard.press("Tab");
+  await page.setViewportSize({ width: 760, height: 844 });
+  await expect.poll(() => page.getAttribute(right, "title")).toBe("Collapse header");
+  expect(await page.evaluate(() => document.activeElement?.id)).toBe("btn-export");
+  await expect.poll(() => barOpacity(page)).toEqual(["1", "1"]);
+  await page.setViewportSize({ width: 390, height: 844 });
   // At the top of a long page, revealing the bars must push the first line back down without scrolling.
   await docFrame(page)!.evaluate("scrollTo(0, 0)");
   const first = () => docFrame(page)!.evaluate(() => [scrollY, document.querySelector("h1")!.getBoundingClientRect().top]);
@@ -451,6 +466,13 @@ export async function headerJourney(page: Page, url: string, server: Server) {
   await expect.poll(state).toEqual(peek);
   await touch("#frame");
   await expect.poll(state).toEqual(closed);
+  await touch(".erga-account-btn");
+  await expect.poll(state).toEqual(peek);
+  // A temporary phone peek must not follow the user onto desktop.
+  await page.setViewportSize({ width: 760, height: 844 });
+  await expect.poll(state).toEqual(closed);
+  expect(await page.getAttribute(right, "title")).toBe("Expand header");
+  await page.setViewportSize({ width: 390, height: 844 });
   await touch(".erga-account-btn");
   await expect.poll(state).toEqual(peek);
   // Pull left to expand, then pass the opposite threshold without lifting the finger.

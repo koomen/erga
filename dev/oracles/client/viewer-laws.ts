@@ -11,13 +11,13 @@ import { Arbitrary, Schema } from "effect";
 import { headerKey, start, step, view } from "../../../client/viewer/header-state";
 import { defineOracle, differs, pass } from "../index";
 
-const drags = { left: -24, right: 24, shortLeft: -23, shortRight: 23, click: 0 };
+const drags = { left: -24, right: 24, shortLeft: -23, shortRight: 23, phoneTap: 0 };
 const events = Schema.Literals([
   "left",
   "right",
   "shortLeft",
   "shortRight",
-  "click",
+  "phoneTap",
   "reload",
   "switch-document",
   "switch-person",
@@ -44,7 +44,7 @@ defineOracle({
     id: law,
     authority: "client/viewer/header-state.ts",
     statement:
-      "Drag the grip 24 pixels right to fold or left to expand. Enter toggles. Clicks and short drags do nothing. A peek shows quick actions while the document stays folded. Only a deliberate toggle changes the saved choice for this person and document. Scrolling and typing fade the bars until the top, proximity or focus restores them.",
+      "Desktop clicks and Enter toggle the bars. Pointer proximity never reopens them. On phones a 24 px drag toggles in its direction, short drags and grip taps do nothing, and a peek shows only quick actions. Only a deliberate toggle changes the saved choice for this person and document. Scrolling and typing fade the bars until the top, proximity or focus restores them.",
   },
   arbitrary: Arbitrary.schema(Schema.Array(events).check(Schema.isMaxLength(35))),
   histories: {
@@ -80,11 +80,16 @@ defineOracle({
         ],
       },
       {
-        name: "drag-the-grip",
+        name: "desktop-click",
+        enters: ["expanded", "minimized", "solid"],
+        history: ["toggle", "near", "focus", "blur", "far", "reload", "near", "toggle"],
+      },
+      {
+        name: "phone-drag",
         enters: ["expanded", "minimized", "revealed"],
         history: [
           "left",
-          "click",
+          "phoneTap",
           "shortRight",
           "right",
           "reload",
@@ -193,7 +198,7 @@ defineOracle({
           const was = view(s).folded;
           if (e == "reload" || e == "switch-person" || e == "switch-document") s = start(saved.has(key));
           else {
-            s = step(s, e == "left" || e == "right" || e == "shortLeft" || e == "shortRight" || e == "click" ? { drag: drags[e] } : e);
+            s = step(s, e == "left" || e == "right" || e == "shortLeft" || e == "shortRight" || e == "phoneTap" ? { drag: drags[e] } : e);
             if (view(s).folded != was) {
               if (view(s).mode == "expanded") saved.delete(key);
               else saved.add(key);

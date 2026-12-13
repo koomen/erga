@@ -101,8 +101,6 @@ journey("a reader opens a document with several pages", () => {
       await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
       for (let i = 0; i < 20 && !(await page.evaluate(() => !!document.activeElement?.closest(".erga-crumbs"))); i++)
         await page.keyboard.press("Tab");
-      expect(await page.evaluate(() => document.activeElement?.matches(".erga-grip"))).toBe(true);
-      await page.keyboard.press("Tab");
       expect(await page.evaluate((q) => document.activeElement?.matches(q), qs[0])).toBe(true);
       expect(await trail(at), "the focus in the bar").toBe(want);
       await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());

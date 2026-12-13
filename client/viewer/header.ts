@@ -8,8 +8,10 @@ const bars = ".erga-crumbs, .erga-view-buttons";
 export function mountHeader() {
   const body = document.body,
     bar = document.querySelector<HTMLElement>(".erga-view-buttons")!,
-    collapse = document.querySelector<HTMLButtonElement>(".erga-bar-l .erga-grip"),
-    expand = bar.querySelector<HTMLButtonElement>(".erga-grip")!,
+    phone = matchMedia("(max-width: 759.98px)"),
+    left = document.querySelector<HTMLButtonElement>(".erga-bar-l .erga-grip"),
+    right = bar.querySelector<HTMLButtonElement>(".erga-grip")!,
+    hint = right.title,
     arrow = bar.querySelector<HTMLButtonElement>(".erga-account-arrow")!,
     quick = bar.querySelector<HTMLElement>(".quick")!;
   const parts = document.querySelectorAll<HTMLElement>(".erga-crumbs, .erga-view-buttons > :is(.people,.save-state)");
@@ -33,15 +35,16 @@ export function mountHeader() {
       bar.classList.remove("folding");
       glass = undefined;
     };
-    if (!expand.hidden) {
+    if (right.offsetWidth) {
       // On the first fold the dots arrive after the buttons have cleared their place.
-      const fade = folding
-        ? [
-            { opacity: 0, offset: 0 },
-            { opacity: 0, offset: 0.8 },
-          ]
-        : [];
-      expand.animate([{ transform: `translateX(${to - from}px)`, offset: 0 }, ...fade, { transform: "none", opacity: 1 }], timing);
+      const fade =
+        phone.matches && folding
+          ? [
+              { opacity: 0, offset: 0 },
+              { opacity: 0, offset: 0.8 },
+            ]
+          : [];
+      right.animate([{ transform: `translateX(${to - from}px)`, offset: 0 }, ...fade, { transform: "none", opacity: 1 }], timing);
     }
   }
   function paint(initial = false) {
@@ -55,10 +58,11 @@ export function mountHeader() {
       body.dataset.header = v.mode;
       for (const part of parts) part.inert = v.folded;
       quick.inert = closed;
-      expand.hidden = !v.folded;
+      right.ariaLabel = v.folded ? "Expand header" : "Collapse header";
+      right.title = phone.matches ? hint : right.ariaLabel;
       if (from) slide(from, folding);
       for (const el of bar.querySelectorAll(avatar)) {
-        if (closed) el.setAttribute("aria-description", "Show quick actions");
+        if (closed && phone.matches) el.setAttribute("aria-description", "Show quick actions");
         else el.removeAttribute("aria-description");
       }
       tell();
@@ -89,24 +93,30 @@ export function mountHeader() {
       } catch {}
   }
   paint(true);
+  phone.onchange = () => {
+    if (view(state).mode == "revealed") send("outside");
+    paint(true);
+    focus();
+  };
   const face = () =>
     bar.querySelector<HTMLElement>(body.matches(".erga-editing.erga-editor-ready") ? "#me .avatar.me" : ".erga-account-btn")!;
-  // Capture on the body: the grip itself disappears at the threshold. Keep the release
+  // Phone grips disappear at the drag threshold. Capture on the body to keep the release
   // off the page underneath and allow only one toggle per press, even across the frame.
   let drag: PointerEvent | null = null;
-  for (const grip of [collapse, expand]) {
+  for (const grip of [left, right]) {
     grip?.addEventListener("pointerdown", (e) => {
-      if (!e.isPrimary || e.button != 0 || drag) return;
+      if (!e.isPrimary || e.button != 0) return;
       e.preventDefault();
+      if (!phone.matches || drag) return;
       // The cross-origin frame can swallow even captured moves. mountSelect clears this on release, cancel or blur.
       body.classList.add("shell-selecting");
       body.setPointerCapture(e.pointerId);
       drag = e;
     });
     grip?.addEventListener("click", (e) => {
-      if (e.detail) return;
+      if (phone.matches && e.detail) return;
       send("toggle");
-      (view(state).folded ? expand : collapse)?.focus({ preventScroll: true });
+      if (phone.matches) (view(state).folded ? right : left)?.focus({ preventScroll: true });
     });
   }
   const release = () => (drag = null);
@@ -130,14 +140,14 @@ export function mountHeader() {
   bar.addEventListener(
     "click",
     (e) => {
-      if (!(e.target as Element).closest(avatar)) return;
+      if (!phone.matches || !(e.target as Element).closest(avatar)) return;
       if (state.mode == "minimized" || (state.mode == "touch" && e.detail && touch)) {
         e.preventDefault();
         e.stopPropagation();
         if (!e.detail) {
           send("hover");
           send("far");
-          expand.focus({ preventScroll: true });
+          right.focus({ preventScroll: true });
         } else send("tap");
       }
     },
@@ -174,7 +184,7 @@ export function mountHeader() {
       // Leave the grip under a pointer aiming straight for it. The rest of the pill peeks.
       const target = e.target as Element;
       const over = bar.contains(target);
-      if (state.mode == "minimized" && over && !expand.contains(target)) send("hover");
+      if (phone.matches && state.mode == "minimized" && over && !right.contains(target)) send("hover");
       else pointer(e.clientY, over);
     },
     { passive: true }
