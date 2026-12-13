@@ -75,8 +75,9 @@ test("a username is valid for addresses, not reserved, and not a name in use any
   expect(await ids.usernameProblem("Frank")).toBeNull();
   for (const bad of ["", "-frank", "frank-", "fr--ank", "fr ank", "frank!", "a".repeat(40)])
     expect(await ids.usernameProblem(bad)).not.toBeNull();
-  for (const reserved of ["admin", "new", "docs", "auth", "settings", "erga"])
-    expect(await ids.usernameProblem(reserved)).toContain("reserved");
+  // Reserved (shared/reserved-names.ts), and a name that reads as one: said before what a username's characters are.
+  expect(await ids.usernameProblem("Admin")).toBe('"admin" is reserved: choose another.');
+  expect(await ids.usernameProblem("admin.")).toBe('"admin." reads as "admin", which is reserved: choose another.');
   // In use: a bootstrap admin, an account, a document's owner, a share, an old address.
   expect(await ids.usernameProblem("koomen")).toContain("taken");
   await dir.users.add({ login: "koomen", admin: true }, "gail");

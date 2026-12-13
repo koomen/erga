@@ -8,6 +8,8 @@
 //   db          one read of the server's settings (D1 answers)
 //   documents   the Erga domain's document, opened in its own object (a Durable Object answers), when there is one
 //   secrets     a server that stores API keys has the key that opens them (SECRETS_KEY)
+//   usernames   no account holds a reserved name (shared/reserved-names.ts): a release that reserves the name of an
+//               account from before does not go live. The report says how many; the server's log names them.
 //
 // {ok, version, upload, checks: {<name>: {ok, ms, error?}}}: 200 when every
 // check passes, 503 when one fails. It holds no data and needs no sign-in.
@@ -38,6 +40,15 @@ export async function health(p: Platform, upload: string | null = null): Promise
     secrets: await timed(async () => {
       if (await p.directory.credentials.locked())
         throw new Error("the server stores API keys, and it has no SECRETS_KEY to open them: the deploy did not give it the key");
+    }),
+    usernames: await timed(async () => {
+      const held = await p.directory.users.reserved();
+      if (!held.length) return;
+      // The report holds no data (anyone may ask for it): the names go to the server's log.
+      console.error(`erga: accounts that hold a reserved name (shared/reserved-names.ts): ${held.join(", ")}`);
+      throw new Error(
+        `${held.length} of the accounts hold a reserved name (shared/reserved-names.ts): the server's log names them. Erga has no rename of an account: give each another login in the database, in every table that names it.`
+      );
     }),
   };
   return { ok: Object.values(checks).every((c) => c.ok), version: p.deploy.version, upload, checks };

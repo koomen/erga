@@ -218,10 +218,10 @@ export async function signIn(run: Run, who: string, jar: Jar, next = "/"): Promi
 
 /** The files that answer routes: the list that the audit's test has (not the dev server's own). */
 const routeFiles = (): string[] => {
-  const test = readFileSync(resolve(import.meta.dir, "../../tests/rules/agent-actions.test.ts"), "utf8");
+  const test = readFileSync(resolve(import.meta.dir, "../../tests/rules/route-lists.ts"), "utf8");
   const list = /const ROUTE_FILES = \[([^\]]+)\]/.exec(test)?.[1] ?? "";
   const files = [...list.matchAll(/"([^"]+)"/g)].map((m) => m[1]).filter((f) => f != "worker/dev.ts");
-  if (files.length < 5) throw new Error("tests/rules/agent-actions.test.ts: the list of route files did not parse.");
+  if (files.length < 5) throw new Error("tests/rules/route-lists.ts: the list of route files did not parse.");
   return files;
 };
 

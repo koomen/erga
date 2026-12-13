@@ -503,8 +503,25 @@ journey("a new person signs in, uses the account corner, signs out and signs in"
     // Offered from the provider's name, made valid.
     expect(await page.inputValue("#username")).toBe(`nia-ray-${sub}`);
     const hint = () => page.textContent("#username-hint");
-    await page.fill("#username", "admin");
-    await until(async () => (await hint())?.includes("reserved"), 5000, "a reserved name is refused as it's typed");
+    // A reserved name (shared/reserved-names.ts) is refused as it's typed, and sent anyway, by the server: the page
+    // says why, and nothing is made. The agent's name, and Erga's own in any case.
+    const sent = async () => {
+      const back = page.waitForResponse((r) => {
+        const at = new URL(r.url());
+        return at.pathname == "/auth/username" && !at.searchParams.has("check") && r.request().method() == "GET";
+      });
+      await page.click("form.username button");
+      return (await back).status();
+    };
+    const shown = async () => [path(), await page.inputValue("#username"), await hint()];
+    await page.fill("#username", "agent");
+    await soon(hint).toBe('"agent" is reserved: choose another.');
+    expect(await sent()).toBe(400);
+    await soon(shown).toEqual(["/auth/username", "agent", '"agent" is reserved: choose another.']);
+    await page.fill("#username", "Admin");
+    await soon(hint).toBe('"admin" is reserved: choose another.');
+    expect(await sent()).toBe(400);
+    await soon(shown).toEqual(["/auth/username", "admin", '"admin" is reserved: choose another.']);
     await page.fill("#username", "tester");
     await until(async () => (await hint())?.includes("taken"), 5000, "a name in use is refused as it's typed");
     // Sent anyway: the page says why, and nothing is made.

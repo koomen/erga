@@ -3,6 +3,7 @@
 
 import type { Role } from "../../document/model/access.ts";
 import { randomString } from "../../shared/bytes.ts";
+import { ADDRESSES } from "../../shared/reserved-names.ts";
 
 /** What SQL a platform gives the directory (D1, bun:sqlite). Parameters are `?1`, `?2`... */
 export interface Sql {
@@ -149,40 +150,23 @@ export interface Permission {
 }
 
 /**
- * Words that can't be slugs: the app's own first path segments (server/documents/routes.ts,
- * server/app.ts) and the document host's, so an
- * address never reads as one of those, and a few kept for later.
+ * Words that can't be slugs: the first path segments of the app's own pages (server/documents/routes.ts, server/app.ts),
+ * so an address never reads as one of those, and the words kept for addresses (shared/reserved-names.ts, ADDRESSES).
+ * No account's username is one of them either: the same file has those, and more.
  */
-export const RESERVED = new Set([
+export const RESERVED = new Set<string>([
+  ...ADDRESSES,
+  "admin",
+  "api",
+  "auth",
+  "bridge",
   "d",
-  "docs",
   "documents",
   "new",
+  "s",
   "scratch",
-  "auth",
   "setup",
   "tokens",
-  "api",
-  "bridge",
-  "fonts",
-  "doc",
-  "t",
-  "s",
-  "delete",
-  "rename",
-  "page.js",
-  "frame.js",
-  "style.css",
-  "assets",
-  "static",
-  "settings",
-  "admin",
-  "login",
-  "logout",
-  "help",
-  "about",
-  "share",
-  "members",
 ]);
 
 /** A new document's row. Its slug starts from `slug` (else its title), with -2, -3... if that's taken; `slugSet` fixes it there. */

@@ -2,7 +2,7 @@
 // run (tick): the report goes into the one row of `health`, where the ops tool reads it with the same statement
 // through the platform's database API (deploy/hosts/cloudflare/deployer/cloudflare.ts), and the default homepage is made.
 
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { Directory } from "../../../server/directory";
 import { readHealth } from "../../../deploy/hosts/cloudflare/deployer/cloudflare";
 import { health, tick } from "../../../server/health";
@@ -97,6 +97,26 @@ test("a server that stores API keys and has no key to open them is unhealthy: a 
     error: "the server stores API keys, and it has no SECRETS_KEY to open them: the deploy did not give it the key",
   });
   expect(await check("the secrets key")).toMatchObject({ ok: true });
+});
+
+test("accounts that hold a reserved name from before make the server unhealthy: its release does not go live; the report counts them, the log names them", async () => {
+  const sql = memory();
+  const check = async () => (await health(platform(new Directory(sql, { admins: ["ada"] }), async () => true))).checks.usernames;
+  await sql.run("INSERT INTO users (login, name, role, created) VALUES ('frank', 'Frank', 'user', 1)");
+  expect(await check()).toMatchObject({ ok: true });
+  // Written before the names were reserved: no road makes such a row now.
+  await sql.run("INSERT INTO users (login, name, role, created) VALUES ('support', 'Support', 'user', 1), ('agent', 'Agent', 'user', 1)");
+  const logged = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    expect(await check()).toMatchObject({
+      ok: false,
+      error:
+        "2 of the accounts hold a reserved name (shared/reserved-names.ts): the server's log names them. Erga has no rename of an account: give each another login in the database, in every table that names it.",
+    });
+    expect(logged.mock.calls).toEqual([["erga: accounts that hold a reserved name (shared/reserved-names.ts): agent, support"]]);
+  } finally {
+    logged.mockRestore();
+  }
 });
 
 test("the scheduled run: the report goes into the one health row, which the ops tool's own statement reads; the first run makes the homepage", async () => {
