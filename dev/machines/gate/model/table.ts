@@ -402,11 +402,19 @@ const DOCUMENT = [
 const AGENT = share({ for: { idp: "oidc" }, on: { host: "shell" } }, [
   {
     id: "metadata",
-    on: { route: "metadata", method: ["GET", "HEAD", "OPTIONS"] },
+    on: { route: "metadata", method: ["GET", "HEAD"] },
     do: { status: 200 },
     intent:
       "Fixed, public JSON that tells an agent's app where to sign in (RFC 9728, RFC 8414). It holds no secret, and any site's app may read it (CORS).",
     req: ["R11"],
+    sure: "sure",
+  },
+  {
+    id: "metadata.preflight",
+    on: { route: "metadata", method: "OPTIONS" },
+    do: { status: 204 },
+    intent: "A web app asks if it may read the metadata from its own site (a CORS preflight). It may: the answer has no body.",
+    req: ["R15"],
     sure: "sure",
   },
   {

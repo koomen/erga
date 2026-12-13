@@ -498,7 +498,7 @@ async function once(
           "gate-answers",
           run.aws
             ? "AWS edge refusal of unauthenticated requests, /api/health refused outside and healthy via SSM, frame elsewhere empty"
-            : "The gate's answers: HEAD as GET, a method it takes not, the app's other address, a frame on another site",
+            : "The gate's answers: HEAD as GET, a method it takes not, the metadata's preflight, the app's other address, a frame on another site",
           async () => {
             const problems: string[] = [];
             const probePromise = (async (): Promise<string> => {
@@ -508,14 +508,19 @@ async function once(
                 return res.summary;
               }
               const sub = new URL(run.l.issuer.url).host.split(".").slice(-3, -2)[0];
-              const [head, get, del, other] = await Promise.all([
+              const [head, get, del, ask, other] = await Promise.all([
                 fetch(`${run.origin}/api/health`, { method: "HEAD" }),
                 fetch(`${run.origin}/api/health`),
                 fetch(`${run.origin}/.well-known/oauth-authorization-server`, { method: "DELETE" }),
+                fetch(`${run.origin}/.well-known/oauth-authorization-server`, { method: "OPTIONS" }),
                 fetch(`https://${workerName(run)}.${sub}.workers.dev/`).catch(() => null),
               ]);
               if (head.status != get.status) problems.push(`HEAD /api/health ${head.status}, GET ${get.status}`);
-              if (del.status != 405) problems.push(`DELETE of the metadata: ${del.status}`);
+              if (del.status != 405 || del.headers.get("allow") != "GET, HEAD, OPTIONS")
+                problems.push(`DELETE of the metadata: ${del.status}, Allow: ${del.headers.get("allow")}`);
+              const asked = `${ask.status}, Access-Control-Allow-Methods: ${ask.headers.get("access-control-allow-methods")}`;
+              if (asked != "204, Access-Control-Allow-Methods: GET, HEAD, OPTIONS" || (await ask.text()))
+                problems.push(`OPTIONS of the metadata: ${asked}`);
               const otherText = other ? await other.text() : "";
               const otherSaid = !other
                 ? "no answer"
@@ -523,7 +528,7 @@ async function once(
                   ? `${other.status} (Cloudflare's own page: the address is off)`
                   : `${other.status} ${otherText.slice(0, 40).trim()}`;
               if (other && other.status != 404) problems.push(`the app's workers.dev address answers ${otherSaid}`);
-              return `HEAD ${head.status} as GET, DELETE 405, the workers.dev address ${otherSaid}`;
+              return `HEAD ${head.status} as GET, DELETE 405 with Allow, OPTIONS 204, the workers.dev address ${otherSaid}`;
             })();
             // A document's address in a frame on another site stays empty (overlapped with the HTTP/AWS probes above).
             const framePromise = withPage(async (page) => {

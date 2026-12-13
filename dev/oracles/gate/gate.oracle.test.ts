@@ -10,6 +10,7 @@ import "./http-access-laws.ts";
 import "./oauth-laws.ts";
 import "./agents-core-laws.ts";
 import "./agent-auth-laws.ts";
+import "./metadata-methods-laws.ts";
 import "./alb-laws.ts";
 import "./private-split-laws.ts";
 import "./identity-laws.ts";

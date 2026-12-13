@@ -6,7 +6,8 @@
 //
 // Every decision about who may pass is in this folder, and most of them in this file. The two that need the network
 // are beside it: the check of Cloudflare Access's proof (access.ts) and the sign-in's code exchange (oidc.ts); and
-// MCP's authorization server, for the agents' apps, is in agents.ts (this file is at the size that one file may be). A mount
+// MCP's authorization server, for the agents' apps, is in agents.ts (this file is at the size that one file may be; its
+// metadata's methods are in metadata.ts, which private.ts shares). A mount
 // (gate/mounts/web.ts) decides nothing: it turns its platform's request into a `Req`, does what an answer asks, calls those
 // two, and reads /oauth/token's body into a header (`formOf`). No other folder holds a list of open paths or a check of a
 // sign-in (tests/rules/gate-one-place.test.ts).

@@ -21,6 +21,7 @@ import {
   TOKEN,
   withQuery,
 } from "./http.ts";
+import { metadataMethod } from "./metadata.ts";
 
 /** External agents mode: off (blocked), bridge (local OAuth, hosted callbacks off), or oauth (full MCP OAuth). */
 export type AgentMode = "off" | "bridge" | "oauth";
@@ -175,7 +176,8 @@ function metadata(q: Req, c: Config): Answer | null {
   const resource = q.path == RESOURCE || q.path == `${RESOURCE}/mcp`;
   if (!resource && q.path != SERVER) return null;
   // Read, never written.
-  if (!/^(GET|HEAD|OPTIONS)$/.test(q.method)) return respond(405, "GET only");
+  const m = metadataMethod(q.method);
+  if (m) return respond(m.status, m.body, m.headers);
   if (resource)
     return json(
       200,

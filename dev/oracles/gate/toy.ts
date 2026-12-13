@@ -208,7 +208,8 @@ export function toyAfter(q: Req, c: Config, ask: string | null | undefined, who:
 function toyAgents(q: Req, c: Config, now: number, o: string): Answer | null {
   const isRes = q.path === "/.well-known/oauth-protected-resource" || q.path === "/.well-known/oauth-protected-resource/mcp";
   if (isRes || q.path === "/.well-known/oauth-authorization-server") {
-    if (!/^(GET|HEAD|OPTIONS)$/.test(q.method)) return res(405, "GET only");
+    if (q.method === "OPTIONS") return res(204, "", { "access-control-allow-origin": "*" });
+    if (q.method !== "GET" && q.method !== "HEAD") return res(405, "GET only", { allow: "GET, HEAD, OPTIONS" });
     const body = isRes ? { resource: `${o}/mcp`, authorization_servers: [o] } : { issuer: o, token_endpoint: `${o}/oauth/token` };
     return json(200, body, { "cache-control": "public, max-age=3600" });
   }

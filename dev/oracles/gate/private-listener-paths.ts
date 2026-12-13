@@ -220,14 +220,11 @@ defineOracle<PrivateListener, PrivateListener, PrivateListenerObs>({
           upperHostJson.issuer === expectedMeta.issuer &&
           upperHostJson.authorization_endpoint === expectedMeta.authorizationEndpoint;
 
-        // 3. Discovery metadata (RFC 9728 + RFC 8414) + method enforcement
-        const [resMeta, resMcpMeta, srvMeta, headMeta, optMeta, postMeta] = await Promise.all([
+        // 3. Discovery metadata (RFC 9728 + RFC 8414). Its methods: metadata-methods-laws.ts.
+        const [resMeta, resMcpMeta, srvMeta] = await Promise.all([
           send(RESOURCE, {}, {}, noop, `http://${priv.toUpperCase()}`),
           send(`${RESOURCE}/mcp`),
           send(SERVER),
-          send(SERVER, { method: "HEAD" }),
-          send(SERVER, { method: "OPTIONS" }),
-          send(SERVER, { method: "POST" }),
         ]);
         const [resJson, resMcpJson, srvJson] = (await Promise.all([resMeta.json(), resMcpMeta.json(), srvMeta.json()])) as Record<
           string,
@@ -255,11 +252,7 @@ defineOracle<PrivateListener, PrivateListener, PrivateListenerObs>({
           JSON.stringify(srvJson.grant_types_supported) === JSON.stringify(["authorization_code", "refresh_token"]) &&
           JSON.stringify(srvJson.token_endpoint_auth_methods_supported) === JSON.stringify(["none"]) &&
           JSON.stringify(srvJson.code_challenge_methods_supported) === JSON.stringify(["S256"]) &&
-          srvJson.authorization_response_iss_parameter_supported === true &&
-          headMeta.status === 200 &&
-          optMeta.status === 200 &&
-          postMeta.status === 405 &&
-          (await postMeta.text()) === "GET only";
+          srvJson.authorization_response_iss_parameter_supported === true;
 
         // 4. DCR (`/oauth/register`): CORS, methods, body limits, redirect allowlist, naming
         const dcr = (body: string, opts: { method?: string; ct?: string; redirects?: readonly string[] } = {}) =>

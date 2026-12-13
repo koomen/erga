@@ -409,18 +409,10 @@ describe("MCP's authorization server", () => {
       expect(forwarded(await gate(req(url, { dest: "document", cookie }), sso, port)).kind).toBe("person");
   });
 
-  test("methods: the metadata is read only, the approval page takes GET and POST, and the health report passes for HEAD too", async () => {
+  // (The metadata's methods: dev/oracles/gate/metadata-methods-laws.ts.)
+  test("methods: the approval page takes GET and POST, and the health report passes for HEAD too", async () => {
     const status = async (url: string, method: string, o: Parameters<typeof req>[1] = {}) =>
       responded(await gate(req(url, { method, ...o }), sso, port)).status;
-    for (const path of [
-      "/.well-known/oauth-authorization-server",
-      "/.well-known/oauth-protected-resource",
-      "/.well-known/oauth-protected-resource/mcp",
-    ]) {
-      const at = `https://erga.example.com${path}`;
-      expect([path, await status(at, "GET"), await status(at, "HEAD"), await status(at, "OPTIONS")]).toEqual([path, 200, 200, 200]);
-      expect([path, await status(at, "POST"), await status(at, "DELETE"), await status(at, "PUT")]).toEqual([path, 405, 405, 405]);
-    }
     // The approval page: any other method does nothing, for a person and for nobody.
     const whole = await authorize(sso);
     const cookie = { "__Host-erga": await shellCookie(sso) };

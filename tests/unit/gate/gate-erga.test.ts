@@ -669,3 +669,42 @@ test("behind Cloudflare Access, another browser of a person who signed out goes 
   const b2 = browser(behind(fresh));
   expect([(await b2.go(`${ORIGIN}/documents`)).status, b2.trail]).toEqual([200, [`${SHELL}/documents`]]);
 });
+
+test("the agents' metadata over HTTP, where anyone may come in and where only members do: a read, a preflight's 204, a 405 that names the methods", async () => {
+  const members = await serverWith(ssoOf(JSON.stringify({ oidc: IDP }), "idp-secret"));
+  const open = app();
+  const cors = (r: Response) =>
+    ["allow-origin", "allow-methods", "allow-headers", "max-age"].map((h) => r.headers.get(`access-control-${h}`));
+  const preflight = { origin: "https://app.example.org", "access-control-request-method": "GET" };
+  for (const [gate, s, origin] of [
+    ["off", open, open.root],
+    ["on", members, ORIGIN],
+  ] as const) {
+    const ask = async (path: string, method: string) => {
+      const r = await s.fetch(`${origin}${path}`, { method, headers: preflight });
+      return { seen: [gate, path, method, r.status, r.headers.get("allow"), ...cors(r)], body: await r.text() };
+    };
+    for (const path of [
+      "/.well-known/oauth-authorization-server",
+      "/.well-known/oauth-protected-resource",
+      "/.well-known/oauth-protected-resource/mcp",
+    ]) {
+      const get = await ask(path, "GET");
+      expect(get.seen).toEqual([gate, path, "GET", 200, null, "*", null, null, null]);
+      expect(JSON.parse(get.body)[path.includes("server") ? "issuer" : "resource"]).toStartWith(origin);
+      expect((await ask(path, "HEAD")).seen).toEqual([gate, path, "HEAD", 200, null, "*", null, null, null]);
+      expect(await ask(path, "OPTIONS")).toEqual({
+        seen: [gate, path, "OPTIONS", 204, null, "*", "GET, HEAD, OPTIONS", "authorization, content-type, mcp-protocol-version", "86400"],
+        body: "",
+      });
+      for (const method of ["POST", "PUT", "PATCH", "DELETE"])
+        expect(await ask(path, method)).toEqual({
+          seen: [gate, path, method, 405, "GET, HEAD, OPTIONS", null, null, null, null],
+          body: "GET only",
+        });
+    }
+    // No other address gets the preflight's yes: not one beside the metadata, and not the app's own.
+    for (const path of ["/.well-known/oauth-authorization-server/mcp", "/.well-known/openid-configuration", "/mcp", "/documents"])
+      expect((await ask(path, "OPTIONS")).seen.slice(5)).toEqual([null, null, null, null]);
+  }
+});

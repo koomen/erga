@@ -1,16 +1,18 @@
 // Standalone AWS PrivateLink agent boundary (`:8082`) and browser `/oauth/authorize` code signing:
-// Imports only `./caller.ts` (35-line in-memory `WeakMap<Request, Proven>`) so reviewers auditing AWS ALB + PrivateLink
-// read `gate/caller.ts`, `gate/alb.ts`, this file, and `server/identity/{mount,mode}.ts`.
+// Imports only `./caller.ts` (35-line in-memory `WeakMap<Request, Proven>`) and `./metadata.ts` (the metadata's
+// methods, which imports nothing) so reviewers auditing AWS ALB + PrivateLink read `gate/caller.ts`,
+// `gate/metadata.ts`, `gate/alb.ts`, this file, and `server/identity/{mount,mode}.ts`.
 //
 // Serves strictly:
-//   - GET|HEAD|OPTIONS `/.well-known/oauth-protected-resource` (and `/mcp` suffix)
-//   - GET|HEAD|OPTIONS `/.well-known/oauth-authorization-server`
+//   - GET|HEAD `/.well-known/oauth-protected-resource` (and `/mcp` suffix); OPTIONS: a preflight's 204; else 405
+//   - GET|HEAD `/.well-known/oauth-authorization-server`; OPTIONS and other methods as above (`gate/metadata.ts`)
 //   - POST|OPTIONS     `/oauth/register` (RFC 7591 DCR, configured redirects only)
 //   - POST|OPTIONS     `/oauth/token` (PKCE S256 `authorization_code` and live-checked `refresh_token`)
 //   - *                `/mcp` (Bearer-authenticated agent requests only; scrubs all private/ALB headers, Authorization, and Cookie)
 // Every other path (including `/oauth/refresh`, `/oauth/authorize`, `/documents`, `/admin`, `/_edge/*`) returns 404.
 
 import { withCaller } from "./caller.ts";
+import { metadataMethod } from "./metadata.ts";
 
 /** Shared secret header injected by EC2's private nginx listener (`:8082`). Never accepted from outside. */
 export const PRIVATE = "x-erga-private";
@@ -246,7 +248,8 @@ export async function fromPrivate(
 
   // 1. OAuth 2.1 / MCP discovery metadata (RFC 9728 + RFC 8414).
   if (path == RESOURCE || path == `${RESOURCE}/mcp` || path == SERVER) {
-    if (!/^(GET|HEAD|OPTIONS)$/.test(method)) return plain(405, "GET only");
+    const m = metadataMethod(method);
+    if (m) return plain(m.status, m.body || null, m.headers);
     const cache = { "cache-control": "public, max-age=3600" };
     if (path != SERVER)
       return json(
