@@ -568,8 +568,8 @@ journey("a person's documents", () => {
     const kept = await listed();
     expect(kept).toMatchObject({ title: "Groceries" });
     expect(kept?.expires).toBeUndefined();
-    // The logo goes back to the list, which has it now, at its address.
-    await clickOn(page, "#nav-documents .erga-brand, .erga-crumbs .erga-brand");
+    // Documents, beside the avatar, goes back to the list, which has it now, at its address.
+    await clickOn(page, "#btn-documents");
     await page.waitForURL(/\/documents$/);
     expect(await page.getAttribute(`li[data-live="doc:${doc}"] a.doc`, "href")).toBe(`/${p.login}/groceries?edit`);
   });
@@ -700,7 +700,7 @@ journey("a person's documents", () => {
   });
 });
 
-journey("the admin: / opens the documents, ⌘K finds Erga's pages, the Home page button and the logo", () => {
+journey("the admin: / opens the documents, ⌘K finds Erga's pages, the Home page button and Documents", () => {
   let page: Page;
 
   test("signed in, / opens /documents, whose last quick action is Home page", async ({ tab }) => {
@@ -715,8 +715,10 @@ journey("the admin: / opens the documents, ⌘K finds Erga's pages, the Home pag
     );
     expect(order.at(-1)).toBe("Home page");
     expect(order).not.toContain("Documents");
-    // The logo on /documents itself goes to /documents too.
-    expect(await page.getAttribute(".erga-crumbs .erga-brand", "href")).toBe("/documents");
+    // No breadcrumbs on /documents itself: the buttons' bar is the only bar.
+    expect(await page.locator(".erga-bar").evaluateAll((bars) => bars.map((b) => b.className.split(" ")[0]))).toEqual([
+      "erga-view-buttons",
+    ]);
   });
 
   test("⌘K opens the quick search with Erga's pages and the admin ones; typing narrows it, ↓ and Enter open one, Escape closes it", async () => {
@@ -747,17 +749,20 @@ journey("the admin: / opens the documents, ⌘K finds Erga's pages, the Home pag
     await expect.poll(() => pane(page)).toBeNull();
   });
 
-  test("the Home page button opens the homepage project, and the logo there goes back to the documents", async () => {
-    await page.goBack();
-    await page.waitForURL((u) => u.pathname == "/documents");
+  test("an admin page has no breadcrumbs, and Documents beside the avatar goes to the documents; the Home page button opens the homepage project, and Documents there goes back", async () => {
+    // (The admin page that ⌘K opened.) Pete: "let's just show nothing there unless the user is looking at a document".
+    expect(await page.locator(".erga-bar").evaluateAll((bars) => bars.map((b) => b.className.split(" ")[0]))).toEqual([
+      "erga-view-buttons",
+    ]);
+    await Promise.all([page.waitForURL((u) => u.pathname == "/documents"), page.click(".erga-view-buttons .erga-documents-button")]);
     await Promise.all([page.waitForURL((u) => u.pathname == "/_home"), page.click(".erga-home-button")]);
     await expect
       .poll(() => page.evaluate(() => document.querySelector(".erga-crumbs .erga-here")?.textContent ?? ""))
       .toBe("Erga Homepage");
-    await Promise.all([page.waitForURL((u) => u.pathname == "/documents"), page.click(".erga-crumbs .erga-brand")]);
+    await Promise.all([page.waitForURL((u) => u.pathname == "/documents"), page.click(".erga-view-buttons .erga-documents-button")]);
   });
 
-  test("signed out, / stays the homepage, and the logo of the homepage project goes to /", async () => {
+  test("signed out, / stays the homepage, and the homepage project is there to view", async () => {
     // (The sign-out page goes on to / by itself: a goto in the middle of that is refused, "interrupted".)
     await page.goto(`${s.root}/auth/logout`);
     await page.waitForURL(`${s.root}/`);
@@ -766,6 +771,5 @@ journey("the admin: / opens the documents, ⌘K finds Erga's pages, the Home pag
     // Signed out, /_home is the homepage project too, to view.
     await page.goto(`${s.root}/_home`);
     expect(new URL(page.url()).pathname).toBe("/_home");
-    expect(await page.getAttribute(".erga-crumbs .erga-brand", "href")).toBe("/");
   });
 });

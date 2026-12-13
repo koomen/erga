@@ -5,7 +5,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { FAVICON, WORDMARK } from "../../../shared/logo/logo";
+import { FAVICON } from "../../../shared/logo/logo";
 
 const root = join(import.meta.dir, "../../..");
 const read = (path: string) => readFileSync(join(root, path), "utf8");
@@ -21,10 +21,9 @@ test("the SVG files need no font and no other file", () => {
   expect(read("shared/logo/erga.svg")).toContain('fill="currentColor"');
 });
 
-test("the pages hold the wordmark shared/logo/make.ts made last", () => {
+test("the landing page holds the wordmark shared/logo/make.ts made last", () => {
   const word = pathOf(read("shared/logo/erga.svg"));
   expect(word).toBeTruthy();
-  expect(pathOf(WORDMARK)).toBe(word);
   expect(pathOf(read("templates/landing/index.html").match(/<svg [^>]*class="wordmark"[\s\S]*?<\/svg>/)?.[0] ?? "")).toBe(word);
 });
 

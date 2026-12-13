@@ -715,12 +715,8 @@ defineOracle<DevicePlan, DevicePlan, DeviceObs>({
           throw new Error("deviceDone 302 missing /auth/sign-in redirect");
         }
         if (dResp.status === 200) {
-          if (
-            !dText.includes("<title>Approve an agent") ||
-            !dText.includes(".copy-cmd") ||
-            !dText.includes("<span>Approve an agent</span>")
-          ) {
-            throw new Error("deviceDone 200 missing title, tokens CSS, or breadcrumb");
+          if (!dText.includes("<title>Approve an agent") || !dText.includes(".copy-cmd") || !dText.includes("<h1>Approve an agent</h1>")) {
+            throw new Error("deviceDone 200 missing title, tokens CSS, or heading");
           }
           if (dText.includes('id="agent-input"')) {
             throw new Error("deviceDone 200 must omit embedded agent pane");

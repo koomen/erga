@@ -602,14 +602,13 @@ journey("a new person signs in, uses the account corner, signs out and signs in"
         return [r.right > 1100 - 30 && r.top < 30, b.querySelector("img")?.getAttribute("src")];
       })
     ).toEqual([true, `${PICTURE}=s64-c`]);
-    // A press on the picture or the logo is a click: the browser doesn't drag either away.
+    // A press on the picture is a click: the browser doesn't drag it away.
     expect(
       await page.evaluate(() => {
-        const img = document.querySelector<HTMLImageElement>("#me .avatar img")!,
-          brand = document.getElementById("nav-brand")!;
-        return { img: img.draggable, imgDrag: getComputedStyle(img).getPropertyValue("-webkit-user-drag"), brand: brand.draggable };
+        const img = document.querySelector<HTMLImageElement>("#me .avatar img")!;
+        return { img: img.draggable, imgDrag: getComputedStyle(img).getPropertyValue("-webkit-user-drag") };
       })
-    ).toEqual({ img: false, imgDrag: "none", brand: false });
+    ).toEqual({ img: false, imgDrag: "none" });
     await clickOn(page, "#me .avatar");
     const menu = () =>
       page.evaluate(() => ({

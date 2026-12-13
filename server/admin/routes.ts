@@ -17,8 +17,8 @@
 // Each server's page sets its own sign-in only. New values, a discard or a remove
 // shows the page again in place, with its message under the provider's card.
 //
-// Every page has the layout every admin page shares: the
-// breadcrumb, Connect an agent, and the sidebar to each page.
+// Every page has the layout every admin page shares:
+// Connect an agent, and the sidebar to each page.
 //
 // Every other change on these pages (a setting, a user, a rule, a key cleared, a
 // provider switched) is an operation (server/operations/admin.ts): the pages'

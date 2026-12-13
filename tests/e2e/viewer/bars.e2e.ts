@@ -57,14 +57,13 @@ journey("Erga's bars over a document, for its owner, a reader and someone signed
     await page.mouse.click((me.l + me.r) / 2, (me.t + me.b) / 2);
     expect(await page.evaluate(() => document.querySelector<HTMLElement>(".erga-account-menu")!.hidden)).toBe(true);
     expect(await shown("view")).toEqual(["left", "right", "full", "export", "edit", "agent", "documents", "me"]);
-    // ?edit opens the editor as the page loads, with quick actions open and logo hidden.
+    // ?edit opens the editor as the page loads, with quick actions open.
     await page.goto(`${doc.address}/blog?edit`);
     await expect.poll(async () => `${await where(page)} ${await editorUp(page)}`).toBe(`${doc.path}/blog?edit true`);
     await expect
       .poll(() => shown("edit"))
       .toEqual(["left", "right", "full", "export", "edit", "settings", "share", "agent", "documents", "me"]);
     const edit = (await bars(page, "edit")).parts;
-    expect(edit.brand).toBeUndefined();
     expect(edit.me, "me").toEqual(atRest.me);
     expect([edit.left.l, edit.left.t, edit.left.b]).toEqual([atRest.left.l, atRest.left.t, atRest.left.b]);
   });
@@ -88,9 +87,15 @@ journey("Erga's bars over a document, for its owner, a reader and someone signed
     expect(await view("reader"), "a reader").toBe(true);
     const reader = await bars(page, "view");
     expect(reader.glass).toEqual([GLASS, GLASS]);
-    expect(Object.keys(reader.parts)).toEqual(["left", "right", "brand", "full", "zoom", "export", "clone", "agent", "documents", "me"]);
-    for (const part of ["brand", "agent", "documents", "me"] as const) expect(reader.parts[part], part).toEqual(owner[part]);
-    // Signed out, by its share link (where the admin lets that): the breadcrumbs are Erga › the document; the sign-in
+    expect(Object.keys(reader.parts)).toEqual(["left", "right", "full", "zoom", "export", "clone", "agent", "documents", "me"]);
+    for (const part of ["agent", "documents", "me"] as const) expect(reader.parts[part], part).toEqual(owner[part]);
+    // Pete: "they either see the top-level document or the top-level and subpage". No logo and no Documents before it.
+    const crumbs = () =>
+      page.evaluate(() =>
+        [...document.querySelectorAll(".erga-crumbs > :not(.erga-grip, .erga-sep, [hidden])")].map((e) => e.textContent!.trim())
+      );
+    expect(await crumbs()).toEqual(["Field guide"]);
+    // Signed out, by its share link (where the admin lets that): the breadcrumbs are the document alone; the sign-in
     // circle where the avatar is.
     const cookie = `erga_signed_out_${new URL(s.root).port}`;
     expect((await runTool(s.root, "set_access", { action: "signed_out", on: true })).ok).toBe(true);
@@ -101,14 +106,9 @@ journey("Erga's bars over a document, for its owner, a reader and someone signed
       await expect.poll(async () => (await styled(page))?.h1).toBe("Field guide");
       const out = await bars(page, "view");
       expect(out.glass).toEqual([GLASS, GLASS]);
-      expect(Object.keys(out.parts)).toEqual(["left", "right", "brand", "full", "zoom", "export", "clone", "agent", "me"]);
+      expect(Object.keys(out.parts)).toEqual(["left", "right", "full", "zoom", "export", "clone", "agent", "me"]);
       expect(out.parts.me).toEqual(owner.me);
-      expect(out.parts.brand).toEqual(owner.brand);
-      expect(
-        await page.evaluate(() =>
-          [...document.querySelectorAll(".erga-crumbs > :not(.erga-grip, .erga-sep, [hidden])")].map((e) => e.textContent!.trim())
-        )
-      ).toEqual(["Erga", "Field guide"]);
+      expect(await crumbs()).toEqual(["Field guide"]);
     } finally {
       await page.context().clearCookies();
       // (The link's page asks ls first, as someone signed in: signed out that is a 401, and then the link opens it.)

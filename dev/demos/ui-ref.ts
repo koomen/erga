@@ -122,31 +122,18 @@ export function buildLiveReferenceDoc(comp: DemoScanComponent, port: number): { 
     `<!doctype html><html class="${htmlCls}" data-theme="${comp.dark ? "dark" : "light"}"><head><style>${fonts}\n${chromeCss}\nhtml, body { ${bandCss} background: ${bgCss}; margin: 0; padding: 0; }\n${inlineOverride}</style></head><body class="${bodyCls}">${body}</body></html>`;
 
   if (comp.kind == "breadcrumbs") {
-    const p = comp.props as {
-      crumbs: string[];
-      title: string | null;
-      tree: boolean;
-      treeOpen: boolean;
-      tight: boolean;
-      editor: boolean;
-    };
-    const sep = '<span class="erga-sep" aria-hidden="true">›</span>';
-    const steps = p.crumbs.map((label, i) => {
-      const cls = `erga-crumb${p.editor && i == 0 ? " nav-back" : ""}`;
-      return `${sep}<a class="${cls}" href="#"${p.editor && i == 0 ? ' id="nav-back"' : ""}>${p.editor && i == 0 ? `<span>${escHtml(label)}</span>` : escHtml(label)}</a>`;
-    });
-    if (p.title != null && p.title != "") {
-      const here = p.tree
-        ? `<button type="button" class="erga-here erga-tree-btn" aria-expanded="${p.treeOpen ? "true" : "false"}"><span>${escHtml(p.title)}</span>${icons.caret}</button>`
-        : `<span class="erga-here" aria-current="page"><span>${escHtml(p.title)}</span></span>`;
-      steps.push(`${sep}${here}`);
-    }
+    const p = comp.props as { title: string | null; tree: boolean; treeOpen: boolean; editor: boolean };
+    const here =
+      p.title == null || p.title == ""
+        ? ""
+        : p.tree
+          ? `<button type="button" class="erga-here erga-tree-btn" aria-expanded="${p.treeOpen ? "true" : "false"}"><span>${escHtml(p.title)}</span>${icons.caret}</button>`
+          : `<span class="erga-here" aria-current="page"><span>${escHtml(p.title)}</span></span>`;
     const edTitle = p.editor
       ? `<button type="button" class="nav-title" id="doc-title" aria-expanded="${p.treeOpen ? "true" : "false"}"${p.title ? "" : " hidden"}><span id="doc-title-text">${escHtml(p.title ?? "")}</span>${icons.navCaret}</button>`
       : "";
-    const navCls = `erga-crumbs erga-bar erga-bar-l${p.editor ? " chrome chrome-nav" : ""}${p.tight ? " tight" : ""}`;
-    const brandCls = `erga-brand${p.editor ? " nav-brand" : ""}`;
-    const body = `<nav class="${navCls}" aria-label="Breadcrumbs"><a class="${brandCls}" href="#" draggable="false"><span>${icons.wordmark}</span></a>${steps.join("")}${edTitle}</nav>`;
+    const navCls = `erga-crumbs erga-bar erga-bar-l${p.editor ? " chrome chrome-nav" : ""}`;
+    const body = `<nav class="${navCls}" aria-label="Breadcrumbs">${here}${edTitle}</nav>`;
     return { html: wrapPage(body), targetSel: "nav.erga-crumbs" };
   }
 

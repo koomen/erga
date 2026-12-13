@@ -62,7 +62,7 @@ export const VERBS: Record<string, [string, string]> = {
 
 /** The page note: what the person has open (the breadcrumbs, the document's address; in the editor, the selection), so "this" means something. */
 export function context(): string | null {
-  const trail = [...document.querySelectorAll(".erga-crumbs > :not(.erga-brand, .erga-sep)")]
+  const trail = [...document.querySelectorAll(".erga-crumbs > :not(.erga-sep)")]
     .map((e) => e.textContent?.trim())
     .filter(Boolean)
     .join(" › ");

@@ -30,7 +30,6 @@ export interface RefGeometry {
   readonly width: number;
   readonly height: number;
   readonly alignItems: string;
-  readonly svgRelY: number | null;
   readonly svgWidth: number | null;
   readonly avatarWidth: number | null;
   readonly avatarHeight: number | null;
@@ -92,21 +91,13 @@ export function evaluateComponentParity(comp: DemoScanComponent, refGeom: RefGeo
   }
 
   if (comp.kind == "breadcrumbs") {
-    const p = comp.props as {
-      brandVisible: boolean;
-      brandHasSpanWrapper: boolean;
-      hasDeprecatedAfterSep: boolean;
-      barHeight: number;
-      brandSvgRelY: number | null;
-      alignItems: string;
-    };
-    if (p.brandVisible && !p.brandHasSpanWrapper) {
+    const p = comp.props as { brandVisible: boolean; hasDeprecatedAfterSep: boolean; barHeight: number; alignItems: string };
+    if (p.brandVisible) {
       issues.push({
         layer: "L6",
         code: "UI_STRUCTURE_DRIFT",
         where,
-        message:
-          '.erga-brand must wrap the wordmark <svg> in an inline <span> (real Erga: <a class="erga-brand"><span>WORDMARK</span></a>) so vertical-align baseline applies',
+        message: "breadcrumb bar shows the Erga wordmark: real Erga's has only the document, and the page of it that shows",
       });
     }
     if (p.hasDeprecatedAfterSep) {
@@ -125,17 +116,6 @@ export function evaluateComponentParity(comp: DemoScanComponent, refGeom: RefGeo
           where,
           message: `breadcrumb bar height is ${p.barHeight.toFixed(2)}px, real Erga is ${refGeom.height.toFixed(2)}px`,
         });
-      }
-      if (p.brandSvgRelY != null && refGeom.svgRelY != null) {
-        const dy = p.brandSvgRelY - refGeom.svgRelY;
-        if (Math.abs(dy) > GEOM_TOL_PX) {
-          issues.push({
-            layer: "L6",
-            code: "UI_GEOMETRY_DRIFT",
-            where,
-            message: `Erga wordmark vertical offset is ${p.brandSvgRelY.toFixed(2)}px vs real Erga ${refGeom.svgRelY.toFixed(2)}px (delta ${dy >= 0 ? "+" : ""}${dy.toFixed(2)}px)`,
-          });
-        }
       }
       if (p.alignItems != refGeom.alignItems) {
         issues.push({
@@ -411,41 +391,26 @@ async function scanDemoComponents(page: Page, scheme: "light" | "dark"): Promise
           brandEl?.querySelector<SVGElement>("svg") ?? el.querySelector<SVGElement>('svg.wordmark, svg[aria-label="Erga"], a > svg');
         const svgRect = svgEl?.getBoundingClientRect();
         const brandVisible = Boolean(svgRect && svgRect.width > 0 && svgRect.height > 0);
-        const brandHasSpanWrapper = Boolean(
-          brandEl && svgEl && svgEl.parentElement?.tagName == "SPAN" && svgEl.parentElement.parentElement == brandEl
-        );
-        const crumbs = [...el.querySelectorAll<HTMLElement>("a.erga-crumb, a.nav-back, a.crumb")]
-          .filter((a) => getComputedStyle(a).display != "none")
-          .map((a) => (a.textContent ?? "").trim());
         const hereEl = [...el.querySelectorAll<HTMLElement>(".erga-here, .nav-title")].find(
           (n) => !n.hidden && getComputedStyle(n).display != "none"
         );
         const title = hereEl ? (hereEl.textContent ?? "").trim() : null;
-        const firstCrumbOrHere = [...el.querySelectorAll<HTMLElement>("a.erga-crumb, .erga-here, .nav-title")].find(
-          (n) => !n.hidden && getComputedStyle(n).display != "none"
-        );
-        const afterContent = firstCrumbOrHere ? getComputedStyle(firstCrumbOrHere, "::after").content : "none";
+        const afterContent = hereEl ? getComputedStyle(hereEl, "::after").content : "none";
         const brandAfter = brandEl ? getComputedStyle(brandEl, "::after").content : "none";
         const hasDeprecatedAfterSep =
           (afterContent && afterContent != "none" && afterContent.includes("›")) ||
           (brandAfter && brandAfter != "none" && brandAfter.includes("›"));
 
         props = {
-          crumbs,
           title,
           tree: Boolean(el.querySelector(".erga-tree-btn, .nav-caret")),
           treeOpen: hereEl?.getAttribute("aria-expanded") == "true",
-          tight: el.classList.contains("tight"),
           editor: el.classList.contains("chrome-nav"),
           brandVisible,
-          brandHasSpanWrapper,
           hasDeprecatedAfterSep,
           barHeight: r.height / scale,
           alignItems: cs.alignItems,
           lineHeight: parseFloat(cs.lineHeight) || 0,
-          brandSvgRelY: brandVisible && svgRect ? (svgRect.top - r.top) / scale : null,
-          brandSvgWidth: brandVisible && svgRect ? svgRect.width / scale : null,
-          brandSvgHeight: brandVisible && svgRect ? svgRect.height / scale : null,
           fontFamily: cs.fontFamily,
         };
       } else if (kind == "quick-bar") {
@@ -685,7 +650,7 @@ export async function auditDemoUiFidelity(
           if (!el) return null;
           const r = el.getBoundingClientRect();
           const cs = getComputedStyle(el);
-          const svg = el.querySelector<SVGElement>("a.erga-brand svg, .agent-fab svg");
+          const svg = el.querySelector<SVGElement>(".agent-fab svg");
           const svgR = svg?.getBoundingClientRect();
           const av = [...el.querySelectorAll<HTMLElement>(".erga-account-btn, .avatar.me")].find((n) => {
             const nr = n.getBoundingClientRect();
@@ -696,7 +661,6 @@ export async function auditDemoUiFidelity(
             width: r.width,
             height: r.height,
             alignItems: cs.alignItems,
-            svgRelY: svgR && svgR.width > 0 ? svgR.top - r.top : null,
             svgWidth: svgR && svgR.width > 0 ? svgR.width : null,
             avatarWidth: avR ? avR.width : null,
             avatarHeight: avR ? avR.height : null,
