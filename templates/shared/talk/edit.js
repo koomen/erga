@@ -333,10 +333,16 @@ export async function makeTools(talk) {
     bar.hidden = !barShown || !el;
     if (bar.hidden) return;
     const at = grip.where(el) ?? (item ? itemBox(el) : box(el)),
-      d = turn(0, -at.h / 2, at.r),
-      p = cam.screen(at.x + at.w / 2 + d.x, at.y + at.h / 2 + d.y),
+      edge = (side) => {
+        const d = turn(0, (side * at.h) / 2, at.r);
+        return cam.screen(at.x + at.w / 2 + d.x, at.y + at.h / 2 + d.y);
+      },
+      p = edge(-1),
       x = clamp(p.x - bar.offsetWidth / 2, 8, Math.max(8, innerWidth - bar.offsetWidth - 8)),
-      y = Math.max(p.y - bar.offsetHeight - 10, strip.getBoundingClientRect().bottom + 6);
+      least = strip.getBoundingClientRect().bottom + 6,
+      over = p.y - bar.offsetHeight - 10,
+      // (An image with no room over it, under the strip, has its bar under it: never on it.)
+      y = item && over < least ? edge(1).y + 10 : Math.max(over, least);
     bar.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
   }
   function closeMenu() {
