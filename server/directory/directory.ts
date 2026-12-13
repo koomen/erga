@@ -148,7 +148,9 @@ export class Directory {
     this.activity = new Activity(sql, this.users);
     this.config = new ServerConfig(sql, this.users, {
       locked: opts.locked,
-      defaults: opts.defaults,
+      // With single sign-on a new account is named by its address's prefix (server/identity/usernames.ts): the default
+      // says so, over the deploy's.
+      defaults: { ...opts.defaults, ...(this.sso ? { usernames: "email" } : {}) },
       changed: async (key) => {
         if (key == "sign_in") this.rules.forget();
         // (Every link went with the write: `also`.) Their permissions go, and their hosts hear.

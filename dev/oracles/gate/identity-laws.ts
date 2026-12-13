@@ -7,7 +7,7 @@ import type { Directory, Sql } from "../../../server/directory/index.ts";
 import { CODE_USED_TWICE, GRANT_DAYS, Grants, HANDOFF_TTL_MS, NOT_FOR_AGENTS, ScopeError } from "../../../server/identity/grants.ts";
 import { allowsPrivateAgent, frontSignInDays, isAccessMode, isAlbMode, providersOf, signInOf } from "../../../server/identity/mode.ts";
 import { assigned, RULE_ABOUT, RULE_ENDS, RULE_LABEL, ruleNow, usernameFacts, whyNot } from "../../../server/identity/usernames.ts";
-import { makeHttpsApp } from "../https-app.ts";
+import { asCaller, makeHttpsApp } from "../https-app.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import { BASE_NOW_MS } from "./harness.ts";
 
@@ -43,6 +43,8 @@ const ModeAndUsernamesSchema = Schema.Struct({
   verified: Schema.Boolean,
   inGroup: Schema.Boolean,
   domainMatch: Schema.Boolean,
+  /** An account holds the address's prefix already, at a first sign-in with single sign-on. */
+  prefixTaken: Schema.Boolean,
 });
 type ModeAndUsernamesPlan = Schema.Schema.Type<typeof ModeAndUsernamesSchema>;
 
@@ -66,6 +68,7 @@ defineOracle<
     expectedEff: string;
     expectedAssigned: string | null;
     expectedGroup: { kind: string; value: string } | null;
+    expectedFirst: { entry: [string, string]; to: string | null; login: string | null } | null;
   }
 >({
   id: "identity.mode-and-usernames",
@@ -73,7 +76,7 @@ defineOracle<
   law: {
     id: "identity.mode-usernames",
     statement:
-      "signInOf fails closed on conflicting, malformed, or retired-GATE_KEY-without-SSO deploy settings (never coming up open) and accurately classifies providersOf/isAccessMode; frontSignInDays gives the days that a sign-in lasts where a front holds the session (its hours as setup wrote them, else setup's own), and none where the admins say; usernameFacts gives the one group only while the sign-in rule that is set is group (never with single sign-on), and whyNot/ruleNow/assigned enforce sole-provider/SSO/one-Workspace-group preconditions without ever crashing on mixed ways.",
+      "signInOf fails closed on conflicting, malformed, or retired-GATE_KEY-without-SSO deploy settings (never coming up open) and accurately classifies providersOf/isAccessMode; frontSignInDays gives the days that a sign-in lasts where a front holds the session (its hours as setup wrote them, else setup's own), and none where the admins say; usernameFacts gives the one group only while the sign-in rule that is set is group (never with single sign-on), and whyNot/ruleNow/assigned enforce sole-provider/SSO/one-Workspace-group preconditions without ever crashing on mixed ways; with single sign-on the setting usernames is the address's prefix by default, whatever the deploy's default, and a first sign-in with a free prefix is named by it with no username step (no address, or a taken prefix: the step).",
     authority: "server/identity/mode.ts & server/identity/usernames.ts",
   },
   arbitrary: Arbitrary.schema(ModeAndUsernamesSchema),
@@ -91,6 +94,7 @@ defineOracle<
         verified: true,
         inGroup: false,
         domainMatch: false,
+        prefixTaken: false,
       })),
       con("alb-gate-and-sso-github-is-email", ["mode-ok", "username-assigned"], () => ({
         modeKind: "gateSsoAlb",
@@ -102,9 +106,10 @@ defineOracle<
         verified: true,
         inGroup: false,
         domainMatch: false,
+        prefixTaken: false,
       })),
       // With single sign-on a stored choose names nobody: the address's prefix does.
-      con("sso-choose-is-email", ["mode-access", "username-assigned"], () => ({
+      con("sso-choose-is-email", ["mode-access", "username-assigned", "sso-named"], () => ({
         modeKind: "gateSsoAccess",
         frontHours: null,
         usernameRule: "choose",
@@ -114,6 +119,20 @@ defineOracle<
         verified: true,
         inGroup: false,
         domainMatch: false,
+        prefixTaken: false,
+      })),
+      // A first sign-in with single sign-on whose prefix an account holds: the username step.
+      con("sso-first-sign-in-prefix-taken", ["mode-ok", "username-assigned", "sso-step"], () => ({
+        modeKind: "gateSsoOidc",
+        frontHours: null,
+        usernameRule: "choose",
+        waysKind: "ssoOnly",
+        signIn: "people",
+        groupKind: "none",
+        verified: true,
+        inGroup: false,
+        domainMatch: false,
+        prefixTaken: true,
       })),
       con("sso-access-and-email-rule", ["mode-access", "username-assigned"], () => ({
         modeKind: "gateSsoAccess",
@@ -125,6 +144,7 @@ defineOracle<
         verified: true,
         inGroup: false,
         domainMatch: false,
+        prefixTaken: false,
       })),
       con("google-workspace-email", ["mode-oidc", "username-assigned"], () => ({
         modeKind: "oauthWithOidcMax40",
@@ -136,6 +156,7 @@ defineOracle<
         verified: true,
         inGroup: true,
         domainMatch: true,
+        prefixTaken: false,
       })),
       con("google-workspace-outside-group-or-domain", ["mode-oidc", "username-null"], () => ({
         modeKind: "oauthWithOidc",
@@ -147,6 +168,7 @@ defineOracle<
         verified: true,
         inGroup: true,
         domainMatch: false,
+        prefixTaken: false,
       })),
       con("google-workspace-wrong-group", ["mode-ok", "username-null"], () => ({
         modeKind: "gateSsoOidc",
@@ -158,6 +180,7 @@ defineOracle<
         verified: true,
         inGroup: false,
         domainMatch: true,
+        prefixTaken: false,
       })),
       con("mixed-google-sso-no-crash", ["mode-throws", "username-null"], () => ({
         modeKind: "conflictOidc",
@@ -169,6 +192,7 @@ defineOracle<
         verified: true,
         inGroup: false,
         domainMatch: false,
+        prefixTaken: false,
       })),
       con("bad-oidc-label-41", ["mode-throws", "username-null"], () => ({
         modeKind: "badOidcLabel41",
@@ -180,6 +204,7 @@ defineOracle<
         verified: true,
         inGroup: true,
         domainMatch: true,
+        prefixTaken: false,
       })),
       con("bad-oidc-empty-label", ["mode-throws", "username-null"], () => ({
         modeKind: "badOidcEmptyLabel",
@@ -191,6 +216,7 @@ defineOracle<
         verified: false,
         inGroup: true,
         domainMatch: true,
+        prefixTaken: false,
       })),
       con("bad-oidc-json-and-front", ["mode-throws", "username-null"], () => ({
         modeKind: "badOidcJson",
@@ -202,6 +228,7 @@ defineOracle<
         verified: false,
         inGroup: true,
         domainMatch: true,
+        prefixTaken: false,
       })),
       con("retired-gate-key-fails-closed", ["mode-throws", "username-null"], () => ({
         modeKind: "retiredGateKeyNoSso",
@@ -213,6 +240,7 @@ defineOracle<
         verified: false,
         inGroup: false,
         domainMatch: false,
+        prefixTaken: false,
       })),
       con("retired-gate-key-whitespace-open", ["mode-ok", "username-assigned"], () => ({
         modeKind: "retiredGateKeyWhitespace",
@@ -224,6 +252,7 @@ defineOracle<
         verified: true,
         inGroup: false,
         domainMatch: false,
+        prefixTaken: false,
       })),
       con("access-hours-that-are-no-hours", ["mode-access", "username-assigned"], () => ({
         modeKind: "gateSsoAccess",
@@ -235,6 +264,7 @@ defineOracle<
         verified: true,
         inGroup: false,
         domainMatch: false,
+        prefixTaken: false,
       })),
       con("alb-hours-that-are-no-hours", ["mode-ok", "username-assigned"], () => ({
         modeKind: "gateSsoAlb",
@@ -246,6 +276,7 @@ defineOracle<
         verified: true,
         inGroup: false,
         domainMatch: false,
+        prefixTaken: false,
       })),
       con("retired-gate-key-with-alb-sso", ["mode-ok", "username-assigned"], () => ({
         modeKind: "retiredGateKeyWithAlbSso",
@@ -257,10 +288,11 @@ defineOracle<
         verified: true,
         inGroup: false,
         domainMatch: false,
+        prefixTaken: false,
       })),
     ],
   },
-  states: ["mode-ok", "mode-access", "mode-oidc", "mode-throws", "username-assigned", "username-null"],
+  states: ["mode-ok", "mode-access", "mode-oidc", "mode-throws", "username-assigned", "username-null", "sso-named", "sso-step"],
   targets: [
     {
       name: "real",
@@ -434,7 +466,8 @@ defineOracle<
         // The group the conditions read, as a server with that rule and that group gives it (usernameFacts): the one
         // group, only while the rule that is set is group; with single sign-on, never.
         const sso = plan.waysKind === "ssoOnly";
-        const server = makeHttpsApp({ signInMode: sso ? "gate" : "oauth" });
+        // The deploy's default for usernames (SERVER_DEFAULTS) is the plan's rule.
+        const server = makeHttpsApp({ signInMode: sso ? "gate" : "oauth", defaults: { usernames: plan.usernameRule } });
         const root = { login: "root", admin: true };
         if (plan.groupKind === "workspace")
           await Effect.runPromise(server.dir.rules.set(root, { kind: "workspace", value: "example.org" }));
@@ -489,6 +522,23 @@ defineOracle<
           assigned: name,
           labelsOk: !!RULE_LABEL.github && !!RULE_ABOUT.email && !!RULE_ENDS.github && !!RULE_ENDS.email,
         });
+        if (sso) {
+          // A first sign-in through the app, as the gate in front gives it: the gate gives an address only when its
+          // issuer verified it. Before it, what the setting says (its value and where that comes from).
+          if (plan.prefixTaken) await server.seedUser("ada-l");
+          const entry = await Effect.runPromise(server.dir.config.entry("usernames"));
+          const who = { kind: "person" as const, p: "sso", sub: "sub-new", email: plan.verified ? email : "", name: "Ada", i: BASE_NOW_MS };
+          const answer = await server.callApp(
+            asCaller(`https://${server.appHost}/auth/sso?next=%2Fdocuments`, { ...who, e: Math.floor(Date.now() / 1000) + 3600 })
+          );
+          const to = answer.headers.get("location");
+          observe("reach", to == "/documents" ? "sso-named" : "sso-step");
+          observe("first", {
+            entry: [entry.value, entry.source],
+            to,
+            login: (await server.dir.identities.find("sso", "sub-new"))?.login ?? null,
+          });
+        }
       },
     },
   ],
@@ -541,7 +591,22 @@ defineOracle<
       if (sso) expectedAssigned = "ada-l";
       else if (plan.waysKind === "googleOnly" && plan.inGroup && plan.domainMatch) expectedAssigned = "ada-l";
     }
-    return { modeThrows, expectedMode, expectedDays, expectedReasonNull: reasonNull, expectedEff, expectedAssigned, expectedGroup };
+    // With single sign-on the setting is the address's prefix by default, whatever the deploy's default; a first sign-in
+    // with a free prefix is named by it at once, and one with no address or a taken prefix goes to the username step.
+    const named = plan.verified && !plan.prefixTaken;
+    const expectedFirst = sso
+      ? { entry: ["email", "default"] as [string, string], to: named ? "/documents" : "/auth/username", login: named ? "ada-l" : null }
+      : null;
+    return {
+      modeThrows,
+      expectedMode,
+      expectedDays,
+      expectedReasonNull: reasonNull,
+      expectedEff,
+      expectedAssigned,
+      expectedGroup,
+      expectedFirst,
+    };
   },
   check: (_plan, trace, expected) => {
     const m = trace.find((o) => o.checkpoint === "mode")?.value as Record<string, any>;
@@ -560,6 +625,7 @@ defineOracle<
       differs("identity.mode-usernames", "usernames.eff", u?.eff, expected.expectedEff) ??
       differs("identity.mode-usernames", "usernames.assigned", u?.assigned, expected.expectedAssigned) ??
       differs("identity.mode-usernames", "usernames.labelsOk", u?.labelsOk, true) ??
+      differs("identity.mode-usernames", "first", trace.find((o) => o.checkpoint === "first")?.value ?? null, expected.expectedFirst) ??
       pass
     );
   },
