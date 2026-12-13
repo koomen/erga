@@ -6,8 +6,20 @@ import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
 import { describePageApi } from "../../../document/api/page-api";
 import { applyChanges, changesOf } from "../../../contracts/page/ops";
-// @ts-expect-error: the deck editor's module is plain JavaScript, as every Erga gives it out.
-import { freeSpot, isOver, moveBox, panTo, resizeBox, slidePlace, snapLines } from "../../../templates/shared/deck/hands.js";
+import {
+  fitSize,
+  flowTop,
+  freeSpot,
+  isLong,
+  isOver,
+  moveBox,
+  panTo,
+  resizeBox,
+  slidePlace,
+  snapLines,
+  under,
+  // @ts-expect-error: the deck editor's module is plain JavaScript, as every Erga gives it out.
+} from "../../../templates/shared/deck/hands.js";
 // @ts-expect-error: the template's module is plain JavaScript, as a document has it.
 import api from "../../../templates/slides/api.js";
 import { testSandbox } from "../../helpers/sandbox";
@@ -22,8 +34,17 @@ function edit(html: string, name: string, input: unknown): string {
 }
 /** Several edits, one after another. */
 const edits = (html: string, list: [string, unknown][]) => list.reduce((h, [name, input]) => edit(h, name, input), html);
-const slides = (html: string) => html.slice(html.indexOf("<body>")).match(/<section class="slide">[\s\S]*?<\/section>/g) ?? [];
+/** The deck's slides, and a slide's boxes' open tags, as written but for their ids (a test below is about those). */
+const slides = (html: string) =>
+  (html.slice(html.indexOf("<body>")).match(/<section class="slide"[^>]*>[\s\S]*?<\/section>/g) ?? []).map((s) =>
+    s.replace(/ id="(slide|box)-\w+"/g, "")
+  );
 const boxes = (slide = "") => slide.match(/<(div|img) class="box[^>]*>/g) ?? [];
+/** The ids of the deck's slides, and of each slide's boxes, in order. */
+const idsOf = (html: string) =>
+  (html.slice(html.indexOf("<body>")).match(/<section class="slide"[^>]*>[\s\S]*?<\/section>/g) ?? []).map((s) =>
+    [...s.matchAll(/<(?:section|div|img) class="(?:slide|box)[^>]* id="([^"]+)"/g)].map((m) => m[1])
+  );
 
 describe("the Slides template's edits", () => {
   test("the starter is one slide with a title and a subtitle to type", () => {
@@ -48,6 +69,7 @@ describe("the Slides template's edits", () => {
       "set_box",
       "duplicate_box",
       "delete_box",
+      "split_box",
       "add_image",
     ]);
   });
@@ -153,11 +175,100 @@ describe("the Slides template's edits", () => {
     expect(boxes(slides(html)[0])[2]).toBe(
       `<img class="box" src="images/a b.png" width="800" height="400" alt="A b" style="left: 20%; top: 60%; width: 34%">`
     );
+    // (Erga says which of several files dropped at once it is: each sits a little further down and right.)
+    expect(edit(starter, "add_image", { slide: 1, file: { src: "images/b.png" }, x: 20, y: 60, index: 2 })).toContain(
+      `style="left: 25%; top: 69%; width: 34%"`
+    );
     html = edit(html, "add_box", { slide: 1, text: "After" });
     html = edit(html, "set_box", { slide: 1, box: 3, w: 20 });
     expect(boxes(slides(html)[0])[2]).toContain(`style="left: 20%; top: 60%; width: 20%"`);
     html = edit(html, "delete_box", { slide: 1, box: 3 });
     expect(boxes(slides(html)[0]).map((b) => b.slice(0, 4))).toEqual(["<div", "<div", "<div"]);
+  });
+
+  test("a slide and a box that an edit makes have an id of their own, and every edit takes the id in place of the number", () => {
+    expect(idsOf(starter)).toEqual([["slide-1", "box-1", "box-2"]]);
+    let html = edits(starter, [
+      ["add_slide", { after: "slide-1", title: "Plan" }],
+      ["duplicate_slide", { slide: "slide-1" }],
+      ["add_box", { slide: "slide-1", text: "Note" }],
+      ["duplicate_box", { box: "box-2" }],
+      ["add_image", { slide: "slide-1", file: { src: "images/a.png" } }],
+    ]);
+    const ids = idsOf(html);
+    expect(ids.map((s) => s.length)).toEqual([6, 3, 3]);
+    expect(new Set(ids.flat()).size).toBe(12);
+    expect(ids.flat().every((id) => /^(slide|box)-[a-z0-9]+$/.test(id))).toBe(true);
+    // A new id is never one that the page has. (This page has the id that its own text gives a new slide first: the
+    // number in its comment was found by a search.)
+    const taken = `<!doctype html>\n<html>\n<body>\n<section class="slide" id="slide-a1b2">\n</section>\n</body>\n</html>\n<!--4444265-->`;
+    expect(idsOf(edit(taken, "add_slide", { after: 1, layout: "blank" }))).toEqual([["slide-a1b2"], ["slide-f30d"]]);
+    // The id is the same box after the slides move; its number is not.
+    const [copy, note] = [ids[1][0], ids[0][3]];
+    html = edits(html, [
+      ["move_slide", { slide: "slide-1", to: 3 }],
+      ["set_box", { box: note, w: 40 }],
+      ["delete_slide", { slide: copy }],
+      ["delete_box", { box: "box-1" }],
+    ]);
+    expect(idsOf(html)).toEqual([ids[2], ids[0].slice(0, 1).concat(ids[0].slice(2))]);
+    expect(boxes(slides(html)[1])[1]).toContain("width: 40%");
+    expect(edit(html, "set_box", { box: "box-9", w: 40 })).toBe(
+      `REFUSED: No box has the id "box-9": the page's HTML has each box's id, or give the slide's and the box's numbers.`
+    );
+    expect(edit(html, "delete_slide", { slide: "nine" })).toBe(
+      `REFUSED: No slide has the id "nine": the page's HTML has each slide's id, or give its number (1 to 2).`
+    );
+    // An id written twice names no one box.
+    expect(edit(html.replace(note, "box-2"), "delete_box", { box: "box-2" })).toMatch(
+      /^REFUSED: 2 boxes have the id "box-2": give the slide's and the box's numbers/
+    );
+  });
+
+  test("an edit refuses what it would pass over: a key it does not take, and a text style for a picture", () => {
+    expect(edit(starter, "set_box", { slide: 1, box: 1, h: 20 })).toBe(
+      "REFUSED: set_box takes slide, box, x, y, w, role, align, size: not h. A box's height fits its content."
+    );
+    const html = edit(starter, "add_image", { slide: 1, file: { src: "images/a.png" } });
+    expect(edit(html, "set_box", { slide: 1, box: 3, role: "title" })).toBe(
+      "REFUSED: Box 3 of slide 1 is a picture (<img>): it has no text to style. set_box moves it (x, y) and sets its width (w)."
+    );
+    expect(edit(html, "set_box", { slide: 1, box: 3, x: 10 })).toContain(`style="left: 10%;`);
+  });
+
+  test("a <style> in a slide counts as the page counts it, and is no box; a tag left open ends where a browser ends it", () => {
+    const html = starter.replace(/(<section class="slide"[^>]*>)/, "$1\n  <style>.slide { color: red }</style>");
+    // (Box 2 was the box after the one meant, and box 1 the style: Fable's review.)
+    expect(boxes(slides(edit(html, "set_box", { slide: 1, box: 2, w: 50 }))[0])[0]).toContain("width: 50%");
+    expect(edit(html, "delete_box", { slide: 1, box: 1 })).toBe("REFUSED: Element 1 of slide 1 is a <style>, not a box.");
+    expect(edit(html, "delete_box", { slide: 1, box: 3 })).not.toContain("Subtitle");
+    const open = starter.replace("<h1></h1>", "<p>One<p>Two");
+    const next = edit(open, "add_slide", { after: 1 });
+    expect(slides(next).length).toBe(2);
+    expect(boxes(slides(edit(next, "set_box", { slide: 2, box: 2, w: 50 }))[1])[1]).toContain("width: 50%");
+  });
+
+  test("a box's text gets a size of its own, and its style's size again; its end goes to a copy of its slide", () => {
+    let html = edit(starter, "set_box", { box: "box-2", size: 2.256 });
+    expect(boxes(slides(html)[0])[1]).toContain("text-align: center; font-size: 2.26cqw");
+    html = edit(html, "set_box", { box: "box-2", size: 0 });
+    expect(slides(html)).toEqual(slides(starter));
+    expect(edit(html, "set_box", { box: "box-2", size: "big" })).toBe("REFUSED: size is a number: hundredths of the slide's width.");
+    // The lines after the first two go to a copy of the slide, after it: a paragraph, and a numbered list that counts on.
+    const full = starter.replace("<p></p>", "<p>One</p>\n<ol><li>Two</li><li>Three</li><li>Four</li></ol><p>Five</p>");
+    html = edit(full, "split_box", { slide: 1, box: 2, keep: 3 });
+    expect(slides(html).map((s) => s.replace(/^[^]*Subtitle"[^>]*>|<\/div>\s*<\/section>$/g, "").replace(/\n\s*/g, "\n"))).toEqual([
+      "<p>One</p>\n<ol><li>Two</li><li>Three</li></ol>",
+      `<ol start="3"><li>Four</li></ol><p>Five</p>`,
+    ]);
+    expect(new Set(idsOf(html).flat()).size).toBe(6);
+    expect(slides(edit(full, "split_box", { box: "box-2", keep: 1 }))[1]).toContain(
+      `<ol><li>Two</li><li>Three</li><li>Four</li></ol><p>Five</p>`
+    );
+    expect(edit(full, "split_box", { slide: 1, box: 2, keep: 5 })).toBe("REFUSED: keep is how many of its 5 lines stay: 1 to 4.");
+    expect(edit(full, "split_box", { slide: 1, box: 1, keep: 1 })).toBe(
+      "REFUSED: Box 1 of slide 1 has one line: there is nothing to split."
+    );
   });
 
   test("comments and what is outside the slides don't count", () => {
@@ -240,6 +351,37 @@ describe("a box of a slide under a hand", () => {
       true,
       false,
     ]);
+  });
+
+  test("text too long for its place: it is over the bottom alone; Fit finds the largest size that fits, down to six tenths", () => {
+    expect([isLong({ x: 6, y: 30, w: 88, h: 80 }), isLong({ x: 6, y: 30, w: 98, h: 80 }), isLong({ x: 6, y: 30, w: 88, h: 60 })]).toEqual([
+      true,
+      false,
+      false,
+    ]);
+    // (A box whose height is 20 times its text's size: it fits in 50 at 2.5 and under.)
+    expect(fitSize(2.8, (s: number) => s * 20 <= 50)).toBe(2.49);
+    expect(fitSize(2.8, (s: number) => s * 20 <= 30)).toBeNull();
+    expect(fitSize(2.8, () => true)).toBe(2.79);
+  });
+
+  test("the boxes under a box that grows keep their distance from it, and come back as it shrinks, never above where they were", () => {
+    const title = { x: 6, y: 32, w: 88, h: 14 },
+      others = [
+        { x: 6, y: 52, w: 88, h: 8 },
+        { x: 6, y: 10, w: 88, h: 8 },
+        { x: 96, y: 70, w: 3, h: 8 },
+        { x: 40, y: 80, w: 30, h: 8 },
+      ];
+    const below = under(title, others);
+    expect(below).toEqual([
+      { i: 0, home: 52, gap: 6 },
+      { i: 3, home: 80, gap: 34 },
+    ]);
+    // A second line (the title ends at 60): both go down by it. One line again: back. Empty: no higher than they were.
+    expect(below.map((b: object) => flowTop(60, b))).toEqual([66, 94]);
+    expect(below.map((b: object) => flowTop(46, b))).toEqual([52, 80]);
+    expect(below.map((b: object) => flowTop(40, b))).toEqual([52, 80]);
   });
 
   test("a phone's zoomed slide follows the caret: as far as it needs while a person types, to the middle after a tap", () => {

@@ -631,7 +631,7 @@ defineOracle<ChangeHistory, ChangeHistory, null>({
   law: {
     id: "page-runtime.room.change.law",
     statement:
-      "dispatch strips duplicate HTML id attributes on local edits, tracks typedSpan and lastUndoRedo, undo/redo restores exact source, make ignores empty changes and applies non-empty ones, and takePageEdits rejects empty names, API errors, and stale edits.",
+      "dispatch strips duplicate HTML id attributes on local edits, tracks typedSpan and lastUndoRedo, undo/redo restores exact source, make ignores empty changes and applies non-empty ones, and takePageEdits rejects empty names, API errors, and stale edits, and tells the page whether there is a step to undo and one to redo, until the editor stops.",
     authority: "page-runtime/room/change.ts",
   },
   arbitrary: Arbitrary.schema(ChangeHistorySchema),
@@ -678,7 +678,16 @@ defineOracle<ChangeHistory, ChangeHistory, null>({
         const state = EditorState.create({ doc: initHtml, selection: { anchor: 33 }, extensions: [history()] });
         let resolveEdit!: (r: { changes: { from: number; to: number; insert: string }[] } | { error: string }) => void;
         let pageEditCalls = 0;
-        const win = {} as Window & { __ergaCall?: (edit: unknown, input: unknown) => Promise<{ ok: boolean; error?: string }> };
+        const win = {} as Window & {
+          __ergaCall?: (edit: unknown, input: unknown) => Promise<{ ok: boolean; error?: string }>;
+          __ergaHistory?: () => { undo: boolean; redo: boolean };
+        };
+        /** What the page's own Undo and Redo buttons learn (ergaEditor.history): "u" a step to take back, "r" one to make again. */
+        const steps: string[] = [];
+        const step = () => {
+          const h = win.__ergaHistory?.();
+          steps.push(h ? (h.undo ? "u" : "-") + (h.redo ? "r" : "-") : "none");
+        };
         const notices: string[] = [];
         const updates: { docChanged: boolean; selectionSet: boolean }[] = [];
         const ed = createCore(
@@ -699,19 +708,23 @@ defineOracle<ChangeHistory, ChangeHistory, null>({
           null
         );
         takePageEdits(ed);
+        step();
 
         const insertHtml = plan.insertDupId ? '<p id="a">world</p>' : "<p>world</p>";
         const at = initHtml.indexOf("</body>");
         dispatch(ed, { changes: { from: at, to: at, insert: insertHtml }, userEvent: "input.paste" }, "own");
         const afterInsert = ed.state.doc.toString();
+        step();
         const lastUndoAfterInsert = ed.lastUndoRedo;
         const idCount = (afterInsert.match(/\bid="a"/g) ?? []).length;
         if (plan.insertDupId && idCount === 1) obs("reach", "dup-stripped");
 
         const didUndo = undo(ed);
+        step();
         const lastUndoAfterUndo = ed.lastUndoRedo;
         const afterUndo = ed.state.doc.toString();
         const didRedo = redo(ed);
+        step();
         const lastUndoAfterRedo = ed.lastUndoRedo;
         const afterRedo = ed.state.doc.toString();
         if (didUndo && afterUndo === initHtml && didRedo && afterRedo === afterInsert) obs("reach", "undone");
@@ -727,6 +740,7 @@ defineOracle<ChangeHistory, ChangeHistory, null>({
           for (const f of ed.cleanup.splice(0)) f();
         };
         if (plan.stop == "before") stop();
+        step();
         // (As ergaEditor.call: with no editor, the call waits for the next one.)
         const callPromise = win.__ergaCall?.(plan.editName, {}) ?? Promise.resolve(null);
         if (plan.stop == "during") stop();
@@ -761,6 +775,7 @@ defineOracle<ChangeHistory, ChangeHistory, null>({
           updateCount: updates.length,
           pageEditCalls,
           boundaryError,
+          steps: steps.join(" "),
         });
       },
     },
@@ -781,7 +796,14 @@ defineOracle<ChangeHistory, ChangeHistory, null>({
       updateCount: number;
       pageEditCalls: number;
       boundaryError: string | null;
+      steps: string;
     };
+    const steps = `-- u- -r u- ${plan.stop == "before" ? "none" : "u-"}`;
+    if (out.steps !== steps)
+      return violation("page-runtime.room.change.law", "out", "the page's word on undo and redo (ergaEditor.history) is wrong", {
+        actual: out.steps,
+        expected: steps,
+      });
     if (out.boundaryError !== null) {
       return violation("page-runtime.room.change.law", "out", `change boundary check failed: ${out.boundaryError}`, {
         actual: out.boundaryError,

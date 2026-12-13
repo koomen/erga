@@ -2,7 +2,8 @@
 // on it now (`editing`, and data-erga-editing on its <html>, which the editor sets and takes off: page-runtime/room/frame.ts), with
 // the event erga-editing on the window as it changes, `call(edit, input)` for one of the page's own edits (its API:
 // document/api/page-api.ts, shared/instructions.ts, "page-api"), which waits for the editor (window.__ergaCall:
-// page-runtime/room/render.ts), `cleanClone(el)` for a copy of an element without the editor's own elements or attributes,
+// page-runtime/room/render.ts), `history` for whether the editor has a step to undo and one to redo ({ undo, redo }: a
+// page's own Undo button shows it; window.__ergaHistory), `cleanClone(el)` for a copy of an element without the editor's own elements or attributes,
 // and `file(path)` for a text file of the document beside the page (main.typ): its live text, to edit key by key
 // (page-runtime/room/file-handle.ts: { text, replace(from, to, insert), subscribe(listener) }). It answers null while the
 // editor is not on the page, or for a file that the document has not as text: ask again at the event erga-editing.
@@ -22,10 +23,12 @@ type CallWindow = Window & {
   ergaEditor?: {
     readonly editing: boolean;
     call(edit: string, input?: unknown): Promise<unknown>;
+    readonly history: { undo: boolean; redo: boolean };
     cleanClone<T extends Element>(el: T): T;
     file(path: string): Promise<unknown>;
     register(options?: { text?: boolean; scope?: string }): void;
   };
+  __ergaHistory?: () => { undo: boolean; redo: boolean };
   __ergaFile?: (path: string) => unknown;
   __ergaText?: () => boolean;
   __ergaScope?: () => string | null;
@@ -50,6 +53,9 @@ export default function pageEditingApi(): void {
         if (w.__ergaCall) void w.__ergaCall(edit, input ?? {}).then(done);
         else q.push([edit, input ?? {}, done]);
       }),
+    get history() {
+      return w.__ergaHistory?.() ?? { undo: false, redo: false };
+    },
     file: (path: string) => Promise.resolve(w.__ergaFile?.(path) ?? null),
     register: (options?: { text?: boolean; scope?: string }) => {
       own = true;

@@ -61,6 +61,37 @@ export function freeSpot(w, others) {
 /** Does a box reach outside its slide (by more than a hair)? */
 export const isOver = (b) => b.x < -0.3 || b.y < -0.5 || b.x + b.w > 100.3 || b.y + b.h > 100.5;
 
+/** Does it run off the slide's bottom alone: text that is too long for its place? (What Fit and Split mend.) */
+export const isLong = (b) => isOver(b) && !isOver({ ...b, h: Math.min(b.h, 100 - b.y) });
+
+/**
+ * The largest size, from `now` down to six tenths of it, at which `fits(size)` holds, to a hundredth. Null: the
+ * smallest does not fit either.
+ */
+export function fitSize(now, fits) {
+  let lo = now * 0.6,
+    hi = now;
+  if (!fits(lo)) return null;
+  for (let i = 0; i < 9; i++) {
+    const mid = (lo + hi) / 2;
+    if (fits(mid)) lo = mid;
+    else hi = mid;
+  }
+  return Math.floor(lo * 100) / 100;
+}
+
+/**
+ * The boxes under a box that a person types in, as it is when the typing starts (`typed` and `others`: places):
+ * each one that begins at its bottom edge or lower, in its columns, with its top then (`home`) and its distance from
+ * that edge (`gap`).
+ */
+export const under = (typed, others) =>
+  others.flatMap((o, i) =>
+    o.y >= typed.y + typed.h - 0.5 && o.x < typed.x + typed.w && o.x + o.w > typed.x ? [{ i, home: o.y, gap: o.y - typed.y - typed.h }] : []
+  );
+/** Where such a box goes as the typed box's bottom edge moves: it keeps its distance, and never goes above where it was. */
+export const flowTop = (bottom, { home, gap }) => r1(Math.max(home, bottom + gap));
+
 /** The room at the left of a desktop's window for the list of slides (px): nothing of the slide shows over it. */
 export const FILM = 152;
 

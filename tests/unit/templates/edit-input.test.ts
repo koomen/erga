@@ -14,8 +14,10 @@ test("an input that fits the edit's schema passes; one that doesn't says what is
   expect(inputProblem("move_slide", move, { slide: 3, by: -1 })).toBe(
     "move_slide's input is wrong: to is required. document_api lists its input's schema."
   );
-  expect(inputProblem("move_slide", move, { slide: "3", to: 1.5 })).toBe(
-    "move_slide's input is wrong: slide: Expected number; to: Expected an integer. document_api lists its input's schema."
+  // (A slide is its number or its id.)
+  expect(inputProblem("move_slide", move, { slide: "slide-1", to: 2 })).toBeNull();
+  expect(inputProblem("move_slide", move, { slide: true, to: 1.5 })).toBe(
+    "move_slide's input is wrong: slide: Expected number | string; to: Expected an integer. document_api lists its input's schema."
   );
   expect(inputProblem("set_box", schemaOf(slidesApi, "set_box"), { slide: 1, box: 1, role: "big" })).toMatch(
     /role: Expected "title" \| "heading" \| "body"/

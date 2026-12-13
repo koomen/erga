@@ -114,7 +114,8 @@ const sheet = new CSSStyleSheet();
 document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
 function paint() {
   sheet.replaceSync(
-    `@media screen { html body > section { display: none !important; }\nhtml body > section:nth-of-type(${at + 1}) { display: block !important; } }\n` +
+    // (A slide never scrolls inside itself: a caret past its edge would move its text up, and it stayed so on stage.)
+    `@media screen { html body > section { display: none !important; overflow: clip !important; }\nhtml body > section:nth-of-type(${at + 1}) { display: block !important; } }\n` +
       (presenting
         ? `@media screen { html, html body { background: #000 !important; }\nhtml body > section { box-shadow: none !important; }\nerga-steps { display: none !important; } }\n`
         : "") +
@@ -138,8 +139,34 @@ const step = (by) => show(at + by);
 const labelOf = (slide) =>
   (slide?.querySelector(".box.title, .box.heading") ?? slide?.querySelector(".box"))?.textContent?.replace(/\s+/g, " ").trim() ?? "";
 
-/** A slide drawn small, for the list of steps: a copy of it with the page's styles, as an SVG picture. */
-function picture(slide, { width, height }) {
+/** An image's file as a data: address (null: none that can be read, or one too large to draw small). */
+const inlined = new Map();
+function inline(src) {
+  if (!inlined.has(src))
+    inlined.set(
+      src,
+      fetch(src)
+        .then((r) => (r.ok ? r.blob() : null))
+        .then(
+          (blob) =>
+            blob &&
+            blob.size < 2_000_000 &&
+            new Promise((done) => {
+              const f = new FileReader();
+              f.onload = () => done(String(f.result));
+              f.onerror = () => done(null);
+              f.readAsDataURL(blob);
+            })
+        )
+        .catch(() => null)
+    );
+  return inlined.get(src);
+}
+/**
+ * A slide drawn small, for the list of steps: a copy of it with the page's styles, as an SVG picture. (A picture of
+ * that kind loads no file: each image of the slide is in it whole, as a data: address.)
+ */
+async function picture(slide, { width, height }) {
   if (!slide) return null;
   const w = Math.round(Math.min(width, (height * 16) / 9)),
     h = Math.round((w * 9) / 16);
@@ -154,7 +181,14 @@ function picture(slide, { width, height }) {
   style.textContent =
     css +
     `\nsection.slide { display: block !important; width: ${w}px !important; height: ${h}px !important; box-shadow: none !important; }`;
-  box.append(style, clean(slide));
+  const copy = clean(slide);
+  await Promise.all(
+    [...copy.querySelectorAll("img[src]")].map(async (img) => {
+      const src = img.src.startsWith("data:") ? null : await inline(img.src);
+      if (src) img.setAttribute("src", src);
+    })
+  );
+  box.append(style, copy);
   const svg =
     `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><foreignObject width="100%" height="100%">` +
     new XMLSerializer().serializeToString(box) +
@@ -336,6 +370,8 @@ function present(on, by = "page") {
   presenting = on ? by : null;
   pres.hidden = !on;
   if (on) {
+    // Nothing of the editor shows on stage: no selected words, no caret.
+    document.getSelection()?.removeAllRanges();
     // Full screen. In Erga the page may not ask the browser: it asks Erga's viewer, which shows the page over all of
     // its window (a person's press on Present lets the browser allow it).
     if (by == "page" && !inErga) document.documentElement.requestFullscreen?.()?.catch?.(() => {});
@@ -386,6 +422,12 @@ pres.addEventListener("click", (e) => {
   if (a == "exit") return present(false);
   if (a) return step(a == "back" ? -1 : 1);
   if (e.target.closest(".presbar") || Date.now() - swiped < 400) return;
+  // A link, a video or a sound under the click takes it: the link opens, the video plays or stops.
+  const under = document.elementsFromPoint(e.clientX, e.clientY).find((el) => cur?.contains(el)),
+    link = under?.closest("a[href]"),
+    media = under?.closest("video, audio");
+  if (link) return void open(link.href, link.target || "_blank", "noopener");
+  if (media) return void (media.paused ? media.play() : media.pause());
   // A click goes forward; on a narrow screen its left third goes back.
   step(innerWidth < 640 && e.clientX < innerWidth / 3 ? -1 : 1);
 });

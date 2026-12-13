@@ -2,17 +2,21 @@
 //
 // A list at the side on a desktop, a row under
 // the slide on a phone. Each is a copy of its slide with the page's own styles, in a shadow root of its own, so the
-// deck's look reaches the copy and nothing else. It draws them, marks the one that shows, and drags one to a new place;
-// the editor handles the presses and the keys.
+// deck's look reaches the copy and nothing else. It draws them, marks the one that shows and each one with a box over
+// its edge (text that will not show on stage), and drags one to a new place; the editor handles the presses and the keys.
+//
+// Trap: a copy is laid out 960 px wide and drawn smaller (--k), not laid out small: at a few px a line breaks at
+// another word than on the slide, and the mark for text over the edge would be wrong.
 
 import { icons } from "../controls.js";
+import { isOver } from "./hands.js";
 
 /** The list in `list` (an <ol> in the editor's shadow root `root`). `phone()` says whether the layout is a phone's. */
 export function makeFilm(deck, root, list, phone) {
   const pageSheet = new CSSStyleSheet(),
     thumbSheet = new CSSStyleSheet();
   thumbSheet.replaceSync(
-    ":host { display: block; } section { display: block !important; position: relative !important; left: 0 !important; top: 0 !important; width: 100% !important; margin: 0 !important; transform: none !important; overflow: hidden !important; box-shadow: none !important; }"
+    ":host { display: block; } section { display: block !important; position: relative !important; left: 0 !important; top: 0 !important; width: 960px !important; margin: 0 !important; transform: scale(var(--k, .11)) !important; transform-origin: 0 0 !important; overflow: clip !important; box-shadow: none !important; }"
   );
   /** The page's own styles, for the small slides (the document's fonts reach them by themselves). */
   function readCss() {
@@ -55,10 +59,32 @@ export function makeFilm(deck, root, list, phone) {
         label = (shown[i]?.querySelector(".box.title, .box.heading") ?? shown[i]?.querySelector(".box"))?.textContent
           .replace(/\s+/g, " ")
           .trim();
-      const pick = t.querySelector(".pick");
+      const pick = t.querySelector(".pick"),
+        mini = t.querySelector(".mini"),
+        copy = mini.shadowRoot.firstElementChild,
+        r = copy?.getBoundingClientRect();
+      mini.style.setProperty("--k", mini.clientWidth / 960);
+      const over =
+        !!r?.width &&
+        [...copy.children].some((b) => {
+          const q = b.getBoundingClientRect();
+          return (
+            b.classList.contains("box") &&
+            isOver({
+              x: ((q.left - r.left) / r.width) * 100,
+              y: ((q.top - r.top) / r.height) * 100,
+              w: (q.width / r.width) * 100,
+              h: (q.height / r.height) * 100,
+            })
+          );
+        });
       t.classList.toggle("cur", cur);
+      t.classList.toggle("over", over);
       pick.setAttribute("aria-current", String(cur));
-      pick.setAttribute("aria-label", `Slide ${i + 1} of ${n}${label ? ": " + label.slice(0, 80) : ""}`);
+      pick.setAttribute(
+        "aria-label",
+        `Slide ${i + 1} of ${n}${label ? ": " + label.slice(0, 80) : ""}${over ? ". A box runs off this slide." : ""}`
+      );
       // (The Tab key reaches the slide that shows, and its menu; the arrows go through the others.)
       pick.tabIndex = t.querySelector(".more").tabIndex = cur ? 0 : -1;
     });

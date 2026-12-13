@@ -5,7 +5,9 @@
 //
 // - In Erga (ergaStore): ergaEditor.call makes the edit in the document's source, as one step of Erga's undo, and
 //   Erga's text editor has the text. Erga gives a page no undo of its own to call: undo and redo go in as the
-//   browser's own history input, which Erga's editor takes wherever the focus is.
+//   browser's own history input, which Erga's editor takes wherever the focus is. Whether there is a step to take
+//   back is Erga's word (ergaEditor.history). An image pasted goes to Erga as a drop on the slide: Erga keeps the
+//   file with the document and asks the deck where it lands (slides.js, window.ergaDrop).
 // - On a plain server (pageStore): the module's operations are made on the page's elements, the browser edits the
 //   text (contenteditable), and undo is a list of the deck's HTML as it was. slides.js keeps the result in the browser.
 //
@@ -41,17 +43,8 @@ export async function makeStore(deck, hooks) {
   return deck.inErga ? ergaStore() : pageStore(deck, hooks);
 }
 
-/** In Erga, since the page loaded: whether a person changed the deck, and how many steps are taken back. */
-let changed = false,
-  takenBack = 0;
-
 function ergaStore() {
   const enqueue = makeQueue();
-  /** What happened to the deck: the bars show from it whether there is a step to take back, or to make again. */
-  const seen = (what) => {
-    if (what == "edit") (changed = true), (takenBack = 0);
-    else if (changed) takenBack = Math.max(0, takenBack + (what == "undo" ? 1 : -1));
-  };
   /** The browser's history input on the page's text: Erga's editor undoes or redoes its last step. */
   const history = (type) => {
     const sel = document.getSelection();
@@ -66,16 +59,13 @@ function ergaStore() {
       return enqueue(async () => {
         if (!window.ergaEditor?.editing) return { ok: false, error: "The editor is off." };
         const r = await window.ergaEditor.call(name, input);
-        if (r?.ok) seen("edit");
         return r && typeof r == "object" ? r : { ok: false, error: "The edit didn't answer." };
       });
     },
-    undo: () => (history("historyUndo"), seen("undo")),
-    redo: () => (history("historyRedo"), seen("redo")),
-    // (Erga tells a page nothing of its undo: these follow what happened on this page since it loaded.)
-    canUndo: () => changed,
-    canRedo: () => takenBack > 0,
-    seen,
+    undo: () => history("historyUndo"),
+    redo: () => history("historyRedo"),
+    canUndo: () => window.ergaEditor.history.undo,
+    canRedo: () => window.ergaEditor.history.redo,
     typing() {},
     /** Puts the caret in a box's text: a press on its text, as Erga's editor hears one, then the caret. */
     enterText(box, place) {
@@ -88,9 +78,34 @@ function ergaStore() {
       return true;
     },
     leaveText() {},
-    /** Each key typed in the page's text is a change (Erga's editor takes the input before the browser makes it). */
-    listen(on) {
-      on(document, "beforeinput", (e) => e.isTrusted && !e.inputType.startsWith("history") && seen("edit"), true);
+    /**
+     * An image pasted, in a box's text or with a box selected: a box of its own on the slide, as one dropped is (in
+     * the text, Erga's editor would put it in the line). `ed` has the editor's slide.
+     */
+    listen(on, ed) {
+      on(
+        window,
+        "paste",
+        (e) => {
+          const files = [...(e.clipboardData?.files ?? [])].filter((f) => f.type.startsWith("image/")),
+            r = ed.slide()?.getBoundingClientRect();
+          if (!files.length || !r) return;
+          e.preventDefault();
+          e.stopPropagation();
+          const data = new DataTransfer();
+          for (const f of files) data.items.add(f);
+          document.body.dispatchEvent(
+            new DragEvent("drop", {
+              bubbles: true,
+              cancelable: true,
+              clientX: r.left + r.width / 2,
+              clientY: r.top + r.height / 2,
+              dataTransfer: data,
+            })
+          );
+        },
+        true
+      );
     },
     stop() {},
   };
