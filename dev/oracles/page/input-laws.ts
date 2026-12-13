@@ -856,6 +856,9 @@ function headingLines(level: number) {
   browserInput({ inputType: "insertText", data: " ", cancelable: true });
   page.undo();
   page.redo();
+  // Undoing a letter within the heading keeps its tag. There is no new block spacing to hold.
+  browserInput({ inputType: "insertText", data: "T", cancelable: true });
+  page.undo();
   const other = firstTextNode(doc.querySelector("#other")!)!;
   doc.getSelection().collapse(other, 0);
   doc.dispatch({ type: "selectionchange", target: doc.body, cancelable: false });

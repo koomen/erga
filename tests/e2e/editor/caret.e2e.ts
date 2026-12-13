@@ -393,23 +393,23 @@ journey("the caret and a selection on a board that pans", () => {
     // right is out of sight until the page moves sideways.
     await ed.press("ControlOrMeta+Digit0");
     await expect.poll(() => zoom(ed)).toBe(1);
+    // The board shows its column at half size. A heading's margin takes the line below the
+    // column's edge. The column must scroll in its own pixels to keep the caret in place.
+    await ed.frame(`document.head.appendChild(document.createElement("style")).textContent =
+      ".side { top: 240px; height: 160px; transform: scale(.5); transform-origin: top right; } .side h1 { margin-top: 160px; }"`);
     await clickEnd(".side p.aside");
-    // This column has room to scroll. A heading keeps both its own spacing and the writer's line.
     await ed.press("Enter");
     await ed.press("#");
     const mark = await drawn(ed);
     await ed.press("Space");
+    expect(await ed.frame<number>(`document.querySelector(".side").scrollTop`)).toBeGreaterThan(0);
+    expect(await ed.frame<string>(`getComputedStyle(document.querySelector(".side h1")).translate`)).toBe("none");
     await ed.press("A");
     const before = await drawn(ed);
     expect(Math.abs(before.y + before.height / 2 - (mark.y + mark.height / 2))).toBeLessThanOrEqual(1);
-    expect(
-      await ed.frame<boolean>(
-        `document.querySelector(".side").scrollTop > 0 && getComputedStyle(document.querySelector(".side h1")).translate == "none"`
-      )
-    ).toBe(true);
-    const side = await onPage(ed, 960, 300);
+    const side = await onPage(ed, 1120, 280);
     await pointerOnPage(ed.page, side.x, side.y);
-    await ed.page.mouse.wheel(0, 10);
+    await ed.page.mouse.wheel(0, 20);
     await drawn(ed, (c) => c.y < before.y - 8);
     // Scrolled out of the column's sight, the caret goes with its text, as the browser's own does: it is not drawn
     // outside the column. (In a code block with a long line, it showed beside the block and made the page wider.)
@@ -738,7 +738,7 @@ journey("empty blocks keep their height, caret, click-near focus, and DOM/file c
   let ed: Editor;
 
   const emptyState = (sel: string, marker = "erga-caret") =>
-    ed.frame<{ exists: boolean; hasBr: boolean; h: number; inEl: boolean; caretInEl: boolean; caretH: number }>(`(() => {
+    ed.frame<{ exists: boolean; hasBr: boolean; h: number; inEl: boolean; caretInEl: boolean; caretH: number; centre: number }>(`(() => {
       const el = ${F}.querySelector(${JSON.stringify(sel)});
       const r = el?.getBoundingClientRect();
       const c = ${F}.querySelector(${JSON.stringify(marker)});
@@ -755,6 +755,7 @@ journey("empty blocks keep their height, caret, click-near focus, and DOM/file c
         inEl: !!el && !!fe && el.contains(fe),
         caretInEl,
         caretH: cr ? cr.height : 0,
+        centre: shown ? cr.top + cr.height / 2 : NaN,
       };
     })()`);
 
@@ -898,5 +899,43 @@ journey("empty blocks keep their height, caret, click-near focus, and DOM/file c
     await ed.click(divPt.x, divPt.y);
     await ed.type("Again");
     await expect.poll(() => ed.textOf("#divp-a")).toBe("Again");
+  });
+
+  test("a heading holds a visible line in place and undo and redo bring an offscreen line back into view", async () => {
+    await ed.clickEnd("#comment-b");
+    await ed.press("Enter");
+    await ed.type("##");
+    const mark = await drawn(ed);
+    const scroll = await ed.frame<number>("scrollY");
+    await ed.press("Space");
+    const heading = "#comment-b + h2";
+    // The old caret can still lie inside the taller heading before the next paint.
+    await expect
+      .poll(async () => {
+        const c = await emptyState(heading);
+        return c.caretInEl && c.caretH > mark.height;
+      })
+      .toBe(true);
+    // A long page has room to scroll. Moving just the heading would leave its neighbours behind.
+    expect(await ed.frame<number>("scrollY")).toBeGreaterThan(scroll);
+    expect(await ed.frame<string>(`getComputedStyle(document.querySelector("${heading}")).translate`)).toBe("none");
+    const { centre } = await emptyState(heading);
+    expect(Math.abs(centre - (mark.y + mark.height / 2))).toBeLessThanOrEqual(1);
+
+    await ed.frame("scrollTo(0, 0)");
+    expect(await ed.frame<boolean>(`document.querySelector("${heading}").getBoundingClientRect().top > innerHeight`)).toBe(true);
+    await ed.press("ControlOrMeta+z");
+    expect(await ed.caretIn("#comment-b + p")).toBe(true);
+    const restored = await drawn(ed);
+    expect(restored.y).toBeGreaterThan(0);
+    const height = await ed.frame<number>("innerHeight");
+    expect(restored.y + restored.height).toBeLessThan(height);
+
+    // Scroll the other way so the line is above the window when we redo.
+    await ed.frame("scrollBy(0, innerHeight)");
+    expect((await stop(ed)).y).toBeLessThan(0);
+    await ed.press("ControlOrMeta+Shift+z");
+    expect(await ed.caretIn(heading)).toBe(true);
+    expect(await ed.frame<number>(`document.querySelector("${heading}").getBoundingClientRect().top`)).toBeGreaterThan(0);
   });
 });
