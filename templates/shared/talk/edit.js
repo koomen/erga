@@ -5,7 +5,7 @@
 // the talk's edits (api.js) are made on the page in this browser.
 
 import { button, icons, sep } from "../controls.js";
-import { applyOps, downloadHtml, esc, loadApi } from "../local.js";
+import { applyOps, downloadHtml, editorHistory, esc, loadApi } from "../local.js";
 import { snapMove } from "../place.js";
 import { turn } from "../stage.js";
 import { hands } from "./hands.js";
@@ -127,8 +127,8 @@ export async function makeTools(talk) {
   });
 
   // A stop whose text still runs off it at its smallest size (talk.js: data-over) has a mark on its lower edge. A press
-  // splits the stop: the blocks that have no room go to a new stop after it (api.js, split_stop). With one block alone
-  // there is nothing to split: the mark only says so.
+  // splits the stop: the blocks that have no room go to a new stop after it (api.js, split_stop). The stop keeps its
+  // heading and a block under it: where no other block could go, there is nothing to split, and the mark only says so.
   const marks = layer.appendChild(document.createElement("div"));
   let marked = "";
   /** The first block of a stop that goes to a new stop: its number among the stop's children (from 1); 0 for none. */
@@ -138,7 +138,8 @@ export async function makeTools(talk) {
       off = all.findIndex(
         (c) => text(c) && getComputedStyle(c).position != "absolute" && c.offsetTop + c.offsetHeight > el.clientHeight * 0.96
       ),
-      from = Math.max(off, all.findIndex(text) + 1);
+      lead = all.findIndex(text),
+      from = Math.max(off, lead + (/^h[1-6]$/.test(all[lead]?.localName) ? 2 : 1));
     return off >= 0 && from < all.length && all.slice(from).some(text) ? from + 1 : 0;
   }
   function paintMarks() {
@@ -486,6 +487,16 @@ export async function makeTools(talk) {
       e.preventDefault();
       if (k == "y" || e.shiftKey) redo();
       else undo();
+    });
+  } else {
+    // ⌘Z and ⌘⇧Z (Ctrl elsewhere) with the keys outside the page's text (after Esc, or on a control of the strip):
+    // Erga's editor undoes or redoes its last step, as it does from the text.
+    addEventListener("keydown", (e) => {
+      const t = e.composedPath()[0];
+      if (!talk.editing() || e.defaultPrevented || e.altKey || !(e.metaKey || e.ctrlKey) || e.key.toLowerCase() != "z") return;
+      if (t instanceof Element && (t.isContentEditable || t.closest("input, textarea, select"))) return;
+      e.preventDefault();
+      editorHistory(e.shiftKey ? "historyRedo" : "historyUndo");
     });
   }
   /**

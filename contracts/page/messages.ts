@@ -144,7 +144,7 @@ export type ToPage =
   | { type: "erga-zoom-aim"; x: number; y: number; to: number; w: number }
   | { type: "erga-page-zoom"; by: number }
   | { type: "erga-full"; on: boolean }
-  | { type: "erga-key"; key: "ArrowLeft" | "ArrowRight" | "PageUp" | "PageDown" | "Home" | "End" | " " | "o" }
+  | { type: "erga-step-key"; key: "ArrowLeft" | "ArrowRight" | "PageUp" | "PageDown" | "Home" | "End" | " " | "o"; shift: boolean }
   | { type: "erga-warm" }
   | { type: "erga-prefetch" }
   | { type: "erga-files"; id: number; paths: string[]; files: string }

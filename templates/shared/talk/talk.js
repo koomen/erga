@@ -951,20 +951,6 @@ document.addEventListener("selectionchange", () => {
   if (i >= 0) select(i);
 });
 const mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
-// ⌘Z and ⌘⇧Z (Ctrl elsewhere) in Erga's editor, with the keys outside the page's text (after Esc, or on a control of
-// the strip): Erga's editor undoes or redoes its last step, as it does from the text. (Erga gives a page no undo to
-// call: the browser's history input on the page does it, as in deck/store.js.)
-addEventListener("keydown", (e) => {
-  const t = e.composedPath()[0];
-  if (!erga || !editing() || e.defaultPrevented || e.altKey || !(mac ? e.metaKey : e.ctrlKey) || e.key.toLowerCase() != "z") return;
-  if (t instanceof Element && (t.isContentEditable || t.closest("input, textarea, select"))) return;
-  e.preventDefault();
-  const sel = document.getSelection();
-  if (!sel?.focusNode || !document.body.contains(sel.focusNode)) sel?.collapse(document.body, 0);
-  document.body.dispatchEvent(
-    new InputEvent("beforeinput", { inputType: e.shiftKey ? "historyRedo" : "historyUndo", bubbles: true, cancelable: true })
-  );
-});
 // ⌘⇧Enter (Ctrl+Shift+Enter elsewhere), in the editor: a new stop after this one, with the caret in its empty title.
 addEventListener(
   "keydown",

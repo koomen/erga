@@ -1,5 +1,7 @@
 // The Canvas Slides template's own edits (templates/canvas-slides/api.js): each answer, made one change to the page's
-// source as Erga makes it (contracts/page/ops.ts). The talk's strip, its drags and agents all call these.
+// source as Erga makes it (contracts/page/ops.ts). The talk's strip, its drags and agents all call these. Here: the
+// source that an edit writes, the place a new stop takes, and what a refusal says. Which stops an edit changes is the
+// oracle's law (dev/oracles/page/talk-edits-laws.ts).
 import { readFileSync } from "node:fs";
 import { expect, test } from "bun:test";
 import { applyChanges, planPageOps } from "../../../contracts/page/ops";
@@ -55,91 +57,27 @@ test("add_stop: after a stop, with the next free id, empty for the editor's prom
   expect(made(page, "add_stop", { after: 1, width: 5 })).toBe("REFUSED: width is 40 to 20000 px.");
 });
 
-test("an edit names a stop by its id, wherever the stop is in the order; a section that is no stop, or a section in a stop, changes nothing of that", () => {
-  const moved = made(page, "move_stop", { stop: "s4", to: 1 });
-  expect(stops(moved)).toEqual([START[3], START[0], START[1], START[2]]);
-  expect(stops(made(moved, "delete_stop", { stop: "s1" }))).toEqual([START[3], START[1], START[2]]);
-  // (The strip deleted stop 1 for stop 2 here: it counted every <section> of the canvas.)
-  const other = page
-    .replace("<svg", '<section class="note"><p>A note</p></section>\n    <svg')
-    .replace("<p>End on what happens next.</p>", '<section class="stop"><p>Not one</p></section>\n      <p>End on what happens next.</p>');
-  expect(stops(made(other, "delete_stop", { stop: 2 }))).toEqual([START[0], START[3]]);
-  expect(stops(made(other, "place_stop", { stop: "s4", x: 7 }))[3]).toBe("Where it leads #s4 {left: 7px; top: 900px; width: 960px}");
+test("each refusal says what to do", () => {
   expect(made(page, "delete_stop", { stop: "s9" })).toBe(`REFUSED: There's no stop "s9": the talk's stops are s1, s2, s3, s4.`);
   expect(made(page, "delete_stop", { stop: 0 })).toBe("REFUSED: There's no stop 0: the talk has stops 1 to 4.");
   expect(made(page, "nope", {})).toBe('REFUSED: The talk has no edit "nope".');
-});
-
-test("a stop with no id, or with another stop's, is named by its number; an edit that places it gives it an id; a canvas with a tag left open is refused", () => {
-  const bare = page.replace(/ id="s\d"/g, "").replace(' data-in="s2"', "");
-  expect(stops(made(bare, "move_stop", { stop: 2, to: 1 })).map((s) => s.split(" #")[0])).toEqual([
-    "First point",
-    "Your big idea",
-    "A closer look",
-    "Where it leads",
-  ]);
-  // (The zoom-in is placed in stop 2: both get an id, and it names the stop it is in.)
-  expect(stops(made(bare, "place_stop", { stop: 3, x: 2190 })).slice(1, 3)).toEqual([
-    "First point #s1 {left: 1500px; top: -260px; width: 960px}",
-    "A closer look #s2 in s1 {left: 2190px; top: 101px; width: 230px}",
-  ]);
   const twice = page.replace('id="s4"', 'id="s2"');
   expect(made(twice, "delete_stop", { stop: "s2" })).toBe('REFUSED: Two stops have the id "s2". Name the stop by its number, 1 to 4.');
-  expect(stops(made(twice, "place_stop", { stop: 4, x: 950 }))[3]).toBe("Where it leads #s4 {left: 950px; top: 900px; width: 960px}");
   const open = page.replace("<h2>First point</h2>", "<h2>First point");
-  expect(made(open, "delete_stop", { stop: 1 })).toMatch(/^REFUSED: The page has no canvas that this can read/);
-  expect(made(page.replace('class="canvas"', 'class="board"'), "add_stop", { after: 0 })).toMatch(/^REFUSED: The page has no canvas/);
-});
-
-test("delete_stop takes the stop's zoom-ins with it; a talk keeps one stop; move_stop changes the order alone", () => {
-  expect(stops(made(page, "delete_stop", { stop: "s2" }))).toEqual([START[0], START[3]]);
-  expect(stops(made(page, "delete_stop", { stop: "s3" }))).toEqual([START[0], START[1], START[3]]);
+  expect(made(open, "delete_stop", { stop: 1 })).toBe(
+    'REFUSED: The page has no canvas that this can read: one <div class="canvas"> with the stops in it, each tag closed.'
+  );
   const one = page.replace(/    <section class="stop" id="s2"[\s\S]*<\/section>\n(?=  <\/div>)/, "");
-  expect(stops(one)).toEqual([START[0]]);
   expect(made(one, "delete_stop", { stop: 1 })).toBe("REFUSED: A talk keeps at least one stop.");
-  // (A stop and the zoom-in in it are the whole talk: the stop stays.)
-  const two = made(made(page, "delete_stop", { stop: "s1" }), "delete_stop", { stop: "s4" });
-  expect(made(two, "delete_stop", { stop: "s2" })).toBe("REFUSED: A talk keeps at least one stop.");
-  expect(stops(made(page, "move_stop", { stop: 1, to: 3 }))).toEqual([START[1], START[2], START[0], START[3]]);
   expect(made(page, "move_stop", { stop: "s2", to: 2 })).toBe("REFUSED: Stop 2 is at place 2 already.");
   expect(made(page, "move_stop", { stop: "s2", to: 5 })).toBe("REFUSED: to is the stop's number after the move, 1 to 4.");
-  const commented = page.replace("<svg", '<!-- <section class="stop" style="left: 1px"> -->\n    <svg');
-  expect(stops(made(commented, "move_stop", { stop: 1, to: 2 }))).toEqual([START[1], START[0], START[2], START[3]]);
+  expect(made(page, "place_stop", { stop: 2 })).toBe("REFUSED: Give what changes: x, y, width or rotate.");
+  expect(made(page, "place_stop", { stop: 2, x: "a" })).toBe("REFUSED: x, y and width are numbers of px; rotate is a number of degrees.");
 });
 
-test("place_stop: its left, top, width and turn; the zoom-ins that name it keep their place in it, and no other stop moves", () => {
-  expect(stops(made(page, "place_stop", { stop: "s2", x: 1600, y: -160 }))).toEqual([
-    START[0],
-    "First point #s2 {left: 1600px; top: -160px; width: 960px}",
-    "A closer look #s3 in s2 {left: 2282px; top: 201px; width: 230px}",
-    START[3],
-  ]);
-  expect(stops(made(page, "place_stop", { stop: "s2", width: 480 })).slice(1, 3)).toEqual([
-    "First point #s2 {left: 1500px; top: -260px; width: 480px}",
-    "A closer look #s3 in s2 {left: 1841px; top: -79px; width: 115px}",
-  ]);
-  expect(stops(made(page, "place_stop", { stop: "s2", rotate: 90 })).slice(1, 3)).toEqual([
-    "First point #s2 {left: 1500px; top: -260px; width: 960px; rotate: 90deg}",
-    "A closer look #s3 in s2 {left: 1709px; top: 262px; width: 230px; rotate: 90deg}",
-  ]);
-  // A small stop that only lies on stop 1 is not in it: stop 1 moves alone. Placed there itself, it is in it, and goes with it.
-  const lies = page.replace(
-    'id="s4" style="left: 900px; top: 900px; width: 960px"',
-    'id="s4" style="left: 100px; top: 100px; width: 300px"'
-  );
-  expect(stops(made(lies, "place_stop", { stop: "s1", x: 50 }))[3]).toBe("Where it leads #s4 {left: 100px; top: 100px; width: 300px}");
-  const placed = made(page, "place_stop", { stop: "s4", x: 100, y: 100, width: 300 });
-  expect(stops(placed)[3]).toBe("Where it leads #s4 in s1 {left: 100px; top: 100px; width: 300px}");
-  expect(stops(made(placed, "place_stop", { stop: "s1", x: 50 }))[3]).toBe(
-    "Where it leads #s4 in s1 {left: 150px; top: 100px; width: 300px}"
-  );
-  // Out of the stop it was in: it is in none.
-  expect(stops(made(page, "place_stop", { stop: "s3", x: 5000 }))[2]).toBe("A closer look #s3 {left: 5000px; top: 101px; width: 230px}");
-  // (A turn of 0 takes the rotate out: the style is the starter's again.)
+test("place_stop keeps the rest of the stop's style, and a turn of 0 takes the rotate out", () => {
   expect(stops(made(made(page, "place_stop", { stop: 4, rotate: 12.34 }), "place_stop", { stop: 4, rotate: 0 }))).toEqual(START);
-  expect(made(page, "place_stop", { stop: 2 })).toBe("REFUSED: Give what changes: x, y, width or rotate.");
-  expect(made(page, "place_stop", { stop: 2, x: "a" })).toMatch(/^REFUSED: x, y and width are numbers of px/);
-  // The other declarations of a style stay whole: a ";" in a data: address ends nothing.
+  // (A ";" in a data: address ends nothing.)
   const odd = page.replace(
     'style="left: 1500px; top: -260px; width: 960px"',
     "style='background: url(\"data:image/png;base64,AA;BB\") ; LEFT:1500px;top:-260px;width:960px;rotate:5deg;color:red'"

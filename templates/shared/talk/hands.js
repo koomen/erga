@@ -23,7 +23,6 @@
 //   hold(element)                         a corner of the box is held
 //   snap(element, box, dx, dy, event)     a move of the box by (dx, dy) on the canvas, pulled into line with the
 //                                         other boxes: { dx, dy, guides } (Erga's place.js, snapMove)
-//   least, most        the smallest and the largest width (default 40 and 20000: as the talk's edits, api.js)
 //   held               true: a press on a corner that did not move holds the corner (the class "held") and leaves the
 //                      focus where it is. The arrows then act on the held corner, from wherever the keys are. For a
 //                      page whose editor has the keys in its text (Erga's): its undo keys go on there.
@@ -31,10 +30,11 @@
 import { turn } from "../stage.js";
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+/** A box's least and most width, in the canvas's px: as the talk's edits have them (api.js). */
+const LEAST = 40,
+  MOST = 20000;
 
 export function hands(cam, layer, on) {
-  const least = on.least ?? 40,
-    most = on.most ?? 20000;
   let sel = null,
     drag = null;
   const corners = ["nw", "ne", "se", "sw"].map((c) => {
@@ -188,7 +188,7 @@ export function hands(cam, layer, on) {
     if (d.kind == "size") {
       const dx = w.x - d.ox,
         dy = w.y - d.oy;
-      width = clamp(Math.max((dx * d.u.x + dy * d.u.y) * d.sx, (dx * d.v.x + dy * d.v.y) * d.sy * ratio), least, most);
+      width = clamp(Math.max((dx * d.u.x + dy * d.u.y) * d.sx, (dx * d.v.x + dy * d.v.y) * d.sy * ratio), LEAST, MOST);
       const h = width / ratio;
       m = { x: d.ox + (d.sx * d.u.x * width) / 2 + (d.sy * d.v.x * h) / 2, y: d.oy + (d.sx * d.u.y * width) / 2 + (d.sy * d.v.y * h) / 2 };
     }
@@ -269,7 +269,7 @@ export function hands(cam, layer, on) {
     }
     const sx = /e/.test(c.dataset.handle) ? 1 : -1,
       sy = /s/.test(c.dataset.handle) ? 1 : -1,
-      w = clamp(b.w + (way[0] + way[1]) * step, least, most),
+      w = clamp(b.w + (way[0] + way[1]) * step, LEAST, MOST),
       // (The middle moves half of the change, towards the corner that the keys are on.)
       d = turn((sx * (w - b.w)) / 2, (sy * (w - b.w) * b.h) / b.w / 2, b.r);
     if (Math.round(w) != Math.round(b.w))
