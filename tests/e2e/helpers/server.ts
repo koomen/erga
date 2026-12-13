@@ -121,15 +121,6 @@ export async function deployHome(server: Pick<Server, "root" | "secret">): Promi
   if (!r.ok) throw new Error(`POST /__erga/tick: ${r.status}`);
 }
 
-const kill = (pids: number[]) => {
-  for (const p of pids)
-    try {
-      process.kill(p, "SIGKILL");
-    } catch {
-      /* gone */
-    }
-};
-
 /** Servers this worker started and hasn't disposed of: killed when it exits, however it exits. */
 const live = new Set<Server>();
 process.on("exit", () => {
@@ -250,7 +241,11 @@ export async function startServer(opts: ServerOptions = {}): Promise<Server> {
         }
         // Past dev/start.ts's own limit it's stuck: everything goes, as for SIGKILL.
         if (await within(20_000)) {
-          kill(descendants(p.pid));
+          // (What it left: not its own pid, which another process may have now.)
+          for (const d of descendants(p.pid))
+            try {
+              process.kill(d, "SIGKILL");
+            } catch {}
           return;
         }
         proc = p;

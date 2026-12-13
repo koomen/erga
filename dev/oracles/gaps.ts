@@ -849,6 +849,7 @@ async function runCoordinator(): Promise<void> {
           if (h.w.dead) {
             h.w = await spawnReady();
             h.fresh = true;
+            if (h.gone) return h.w.kill();
           }
           const w = h.w;
           const wasFresh = h.fresh;
