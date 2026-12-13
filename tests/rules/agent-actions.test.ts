@@ -17,7 +17,7 @@ import { OPERATIONS } from "../../server/operations/index.ts";
 import { ROOT, ROUTE_FILES, routeLists } from "./route-lists.ts";
 
 // worker/dev.ts reaches the Worker's platform, which only Vite loads (import.meta.glob): no test can import it.
-mock.module("../../worker/platform", () => ({ isDev: () => false, platform: () => null, signInOfEnv: () => null }));
+mock.module("../../worker/platform", () => ({ platform: () => null, signInOfEnv: () => null }));
 
 const ROUTES = await routeLists();
 const read = (file: string) => readFileSync(ROOT + file, "utf8");

@@ -9,13 +9,11 @@ let mocksInstalled = false;
 let docObjMockInstalled = false;
 
 export interface WorkerPlatformHooks {
-  isDev: (env: unknown, url: URL) => boolean;
   platform: (env: unknown, ctx?: unknown) => unknown;
   signInOfEnv: (env: unknown) => unknown;
 }
 
 const DEFAULT_HOOKS: WorkerPlatformHooks = {
-  isDev: () => false,
   platform: () => null,
   signInOfEnv: () => ({ mode: "oauth", apps: {}, issuer: null }),
 };
@@ -37,7 +35,6 @@ export function installWorkerRuntimeMocks(): void {
     },
   }));
   mock.module("../../../worker/platform.ts", () => ({
-    isDev: (env: unknown, url: URL) => workerPlatformHooks.isDev(env, url),
     platform: (env: unknown, ctx?: unknown) => workerPlatformHooks.platform(env, ctx),
     signInOfEnv: (env: unknown) => workerPlatformHooks.signInOfEnv(env),
   }));

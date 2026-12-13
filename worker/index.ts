@@ -10,7 +10,7 @@
 //   /api/health                the server's health check (deploy-routes.ts)
 //   /__erga/...                the dev server's (dev.ts). With SSO in local development (the tests' members-only
 //                              server) they are not behind the gate, which lets nobody by there: they prove themselves
-//                              with the dev server's secret.
+//                              with the dev server's secret (dev-only.ts, skipsGate).
 //
 // Trap: Cloudflare refuses an upload that marks a Durable Object class deleted (cloudflare.config.ts, `state:
 // "deleted"`) while the bundle still exports it. Never export a deleted class here.
@@ -20,7 +20,8 @@ import { overHttps } from "../shared/http.ts";
 import { gated } from "../server/identity/index.ts";
 import { ergaOf } from "./app";
 import type { Env } from "./env";
-import { isDev, platform } from "./platform";
+import { skipsGate } from "./dev-only";
+import { platform } from "./platform";
 import { tallied } from "./timing";
 
 export { DocumentObject } from "./objects/document";
@@ -37,8 +38,8 @@ export default {
     const https = overHttps(request.url);
     const asked = https ? new Request(https, request) : request;
     // The gate first (server/identity/mount.ts): the app hears only who calls.
-    const dev = p.signIn.mode == "gate" && isDev(env, new URL(asked.url)) && new URL(asked.url).pathname.startsWith("/__erga/");
-    const { value: answer, timing } = await tallied(() => (dev ? ergaOf(env, p)(asked) : gated(p, asked, ergaOf(env, p))));
+    const skip = skipsGate(env, p.signIn.mode, new URL(asked.url));
+    const { value: answer, timing } = await tallied(() => (skip ? ergaOf(env, p)(asked) : gated(p, asked, ergaOf(env, p))));
     if (answer.status == 101) return answer;
     return timed(answer, [`worker;dur=${Date.now() - started}`, ...timing]);
   },

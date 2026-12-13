@@ -15,7 +15,7 @@ import { call, ctx, fromWeb, plainJson, text, type Needs } from "../server/http.
 import { DEV, routeFor, type RouteRow } from "../contracts/http/routes.ts";
 import { directoryOf } from "./d1";
 import type { Env } from "./env";
-import { isDev } from "./platform";
+import { isDev } from "./dev-only";
 import { documentOf } from "./objects/document-stub";
 
 /** The dev server's routes: null for a path that isn't one of them; refused unless it's local development and the request carries the secret (?link=). */

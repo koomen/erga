@@ -34,6 +34,7 @@ import { assetsOf } from "./release-files";
 import { kvCache, type EdgeCache } from "./kv-cache";
 import { BLOB_HEADER, serveBlob } from "../document/store/blobs";
 import { isLocal } from "../shared/http";
+import { isDev, ssoStandIn } from "./dev-only";
 
 /** The templates' files, by template then path ("doc" → { "index.html": "..." }). Text files only; not template.json, AGENTS.md, or the shared parts. */
 const TEMPLATES: Record<string, Record<string, string>> = {};
@@ -105,15 +106,8 @@ export const signInOfEnv = (env: Env): SignIn => {
     oidcSecret: s.oidcSecret,
     apps: s.apps,
     origins: { github: standIn(s.origins.github), google: standIn(s.origins.google) },
-    // The tests' stand-in for the SSO issuer (tests/mocks/sso-mock.ts): the gate asks it in the issuer's place.
-    ...(standIn(env.ERGA_SSO_ORIGIN ?? "")
-      ? {
-          ssoAsk: ((input: RequestInfo | URL, init?: RequestInit) => {
-            const at = new URL(input instanceof Request ? input.url : input);
-            return fetch(`${env.ERGA_SSO_ORIGIN}${at.pathname}${at.search}`, init);
-          }) as typeof fetch,
-        }
-      : {}),
+    // The tests' stand-in for the SSO issuer, in local development only (dev-only.ts).
+    ssoAsk: ssoStandIn(env),
   });
 };
 
@@ -286,10 +280,3 @@ export const platform = (env: Env, ctx?: ExecutionContext): Platform => {
   };
   return p;
 };
-
-/**
- * Local development (DEV_LOGIN set, on localhost): sign-in without GitHub, for trying things and for the test suite.
- * Not isLocal: this decides who is signed in, so it stays narrow. A name under localhost is a document's pages origin
- * (its authors' code), which gets no dev login.
- */
-export const isDev = (env: Env, url: URL) => !!env.DEV_LOGIN && (url.hostname == "localhost" || url.hostname == "127.0.0.1");
