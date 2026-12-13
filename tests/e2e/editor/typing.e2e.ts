@@ -51,7 +51,7 @@ journey("typing on a page", () => {
     const n = (await ed.textOf("p.lede")).length;
     const socket = await socketBytes(ed.page);
     const drawn = `document.querySelector("p.lede").textContent.length == ${n + 1}`;
-    expect(await cost("a key in a paragraph", await ed.pageFrame(), () => ed.type("!"), drawn)).toEqual({ styled: 11, laidOut: 6 });
+    await cost("a key in a paragraph", await ed.pageFrame(), () => ed.type("!"), drawn, { styled: 11, laidOut: 6 });
     await expect.poll(() => ed.source()).toContain("<code>code</code>.!</p>");
     await ed.idle();
     expect(socket.sent(), "bytes sent to the room").toBeLessThanOrEqual(29);

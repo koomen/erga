@@ -232,7 +232,7 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     // s a step on a long paper ("zooming in and out of this doc is painfully slow": Pete, 2026-12-12).
     const dock = (z: string) =>
       `document.querySelector("[data-typeset]").shadowRoot.querySelector(".dock").style.getPropertyValue("--z") == "${z}"`;
-    expect(await cost("a zoom step on a paper", pageFrame(page)!, () => zoomKey("Equal"), dock("1.1"))).toEqual({ styled: 39, laidOut: 8 });
+    await cost("a zoom step on a paper", pageFrame(page)!, () => zoomKey("Equal"), dock("1.1"), { styled: 39, laidOut: 8 });
     for (let i = 0; i < 2; i++) await zoomKey("Equal");
     await magnified("150%", 1.5);
     // A click on the second block's picture, where the tab draws it now, puts the caret at that block's end: a key

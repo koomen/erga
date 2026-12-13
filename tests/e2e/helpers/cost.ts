@@ -5,6 +5,9 @@
 // a busy machine too; a time is not. Pete found the slow zoom by hand (a3f4078c): each step styled the whole paper
 // again, and a test that read the time would have said nothing on one run.
 //
+// A count that differs says what was styled and laid out, when: each pass of the step, and whether the page was quiet
+// when it began (ms from its start).
+//
 // Times are for `bun run perf <case>` (dev/perf.ts): with ERGA_COST_OUT set, each step's times go to that file, a JSON
 // line for each, and no test reads them.
 //
@@ -17,6 +20,7 @@
 import { appendFileSync } from "node:fs";
 import type { CDPSession, Frame, Page } from "playwright-core";
 import { PING } from "../../../contracts/room/socket";
+import { expect } from "./fixtures";
 
 export interface Cost {
   /** Elements that the page's process styled again. */
@@ -39,14 +43,15 @@ const QUIET_LOOKS = 3;
 const QUIET_MS = 3000;
 
 /**
- * What `step` costs the page in `frame`: from a quiet page until `drawn` (an expression in the frame) is true, and the
- * frame after it is drawn. `name` is the case for `bun run perf`.
+ * That `step` costs the page in `frame` `want`: from a quiet page until `drawn` (an expression in the frame) is true, and
+ * the frame after it is drawn. `name` is the case for `bun run perf`.
  */
-export async function cost(name: string, frame: Frame, step: () => Promise<unknown>, drawn: string): Promise<Cost> {
+export async function cost(name: string, frame: Frame, step: () => Promise<unknown>, drawn: string, want: Cost): Promise<void> {
   const tab = frame.page();
   const browser = tab.context().browser()!;
   const sessions: CDPSession[] = [];
   let events: TraceEvent[] = [];
+  let quiet = false;
   try {
     for (const at of [tab, frame]) {
       const s = await tab.context().newCDPSession(at);
@@ -67,6 +72,7 @@ export async function cost(name: string, frame: Frame, step: () => Promise<unkno
       const n = await work();
       same = n == was ? same + 1 : 0;
       was = n;
+      quiet = same >= QUIET_LOOKS;
     }
     await browser.startTracing(undefined, { categories: ["devtools.timeline", "toplevel"] });
     try {
@@ -95,13 +101,19 @@ export async function cost(name: string, frame: Frame, step: () => Promise<unkno
     styled: sum("UpdateLayoutTree", (e) => e.args?.elementCount ?? 0),
     laidOut: sum("Layout", (e) => e.args?.beginData?.dirtyObjects ?? 0),
   };
+  const passes = mine
+    .filter((e) => e.name == "UpdateLayoutTree" || e.name == "Layout")
+    .map(
+      (e) =>
+        `${e.name == "Layout" ? `laid out ${e.args?.beginData?.dirtyObjects ?? 0}` : `styled ${e.args?.elementCount ?? 0}`} at ${Math.round((e.ts - from.ts) / 1000)} ms`
+    );
   if (process.env.ERGA_COST_OUT) {
     // The page's main thread: its busy time (its top-level tasks), and the step's whole time, to the frame drawn.
     const main = events.find((e) => e.pid == from.pid && e.name == "thread_name" && e.args?.name == "CrRendererMain")?.tid ?? from.tid;
     const busy = mine.filter((e) => e.tid == main && e.name == "ThreadControllerImpl::RunTask").reduce((s, e) => s + (e.dur ?? 0), 0);
     appendFileSync(process.env.ERGA_COST_OUT, `${JSON.stringify({ name, busyMs: busy / 1000, ms: (to.ts - from.ts) / 1000, ...out })}\n`);
   }
-  return out;
+  expect(out, `${name}: ${passes.join(", ")}${quiet ? "" : `; the page was not quiet in ${QUIET_MS} ms before it`}`).toEqual(want);
 }
 
 /** The bytes that the tab sends on its sockets from now on, but the idle sockets' pings: `sent()` reads the sum. */
