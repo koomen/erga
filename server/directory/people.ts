@@ -8,6 +8,7 @@
 //            API), kept, and matched: a login that changes hands brings
 //            nothing.
 //   an email the first sign-in whose email the provider verified as that one
+//            (by its key: email-key.ts, so any spelling of a Gmail address)
 //            matches, and writes its subject id, which alone matches from
 //            then on.
 //
@@ -28,7 +29,8 @@ import { changeLogEntry } from "../../shared/attribution.ts";
 import type { Sql, Statement } from "./model.ts";
 import { providerName, SIGN_IN_PROVIDERS } from "../../shared/sign-in.ts";
 import type { Identities, SignInProvider, Vouched } from "./identities.ts";
-import { vouchedEmails } from "./identities.ts";
+import { vouchedKeys } from "./identities.ts";
+import { emailKey, emailKeySql } from "./email-key.ts";
 import { type Actor, NotAllowed, type NotFound, type User, type UserRole, type Users } from "./users.ts";
 
 /** A person added, waiting for their first sign-in. */
@@ -142,8 +144,12 @@ export class People {
   /** Whether someone waits as this address, by any provider (a share with them waits too: sharee.ts); `admin`: as an admin. */
   async waits(email: string, admin: boolean): Promise<boolean> {
     return (
-      (await this.sql.all(`SELECT 1 FROM people WHERE handle = ?1 AND login IS NULL${admin ? " AND role = 'admin'" : ""}`, email)).length >
-      0
+      (
+        await this.sql.all(
+          `SELECT 1 FROM people WHERE ${HANDLE_KEY} = ?1 AND login IS NULL${admin ? " AND role = 'admin'" : ""}`,
+          emailKey(email)
+        )
+      ).length > 0
     );
   }
 
@@ -155,10 +161,10 @@ export class People {
       v.subject
     );
     if (bound) return fromRow(bound);
-    const emails = vouchedEmails(v);
+    const emails = vouchedKeys(v);
     if (!emails.length) return null;
     const [row] = await this.sql.all<Row>(
-      `SELECT * FROM people WHERE provider = ?1 AND subject IS NULL AND login IS NULL AND handle IN (${emails.map((_, i) => `?${i + 2}`).join(", ")})`,
+      `SELECT * FROM people WHERE provider = ?1 AND subject IS NULL AND login IS NULL AND ${HANDLE_KEY} IN (${emails.map((_, i) => `?${i + 2}`).join(", ")}) ORDER BY id`,
       v.provider,
       ...emails
     );
@@ -179,10 +185,10 @@ export class People {
    * for an address that the provider verified now, with its account. Null: none.
    */
   async keeps(v: Vouched): Promise<{ id: number; login: string } | null> {
-    const emails = vouchedEmails(v);
+    const emails = vouchedKeys(v);
     if (!emails.length) return null;
     const [row] = await this.sql.all<{ id: number; login: string }>(
-      `SELECT id, login FROM people WHERE provider = ?1 AND login IS NOT NULL AND handle IN (${emails.map((_, i) => `?${i + 2}`).join(", ")}) ORDER BY id`,
+      `SELECT id, login FROM people WHERE provider = ?1 AND login IS NOT NULL AND ${HANDLE_KEY} IN (${emails.map((_, i) => `?${i + 2}`).join(", ")}) ORDER BY id`,
       v.provider,
       ...emails
     );
@@ -214,6 +220,15 @@ export class People {
   ): Effect.Effect<Person, NotAllowed> {
     return Effect.gen({ self: this }, function* () {
       yield* this.users.mustAdmin(by);
+      // Another spelling of the same address (email-key.ts) is the same person: their row, as first typed.
+      const [same] = yield* Effect.promise(() =>
+        this.sql.all<{ handle: string }>(
+          `SELECT handle FROM people WHERE provider = ?1 AND login IS NULL AND ${HANDLE_KEY} = ?2 ORDER BY id`,
+          p.provider,
+          emailKey(p.handle)
+        )
+      );
+      if (same) p = { ...p, handle: same.handle };
       const at = Date.now();
       yield* Effect.promise(() =>
         this.sql.batch([
@@ -298,15 +313,19 @@ export class People {
         };
       }
       const [had] = yield* Effect.promise(() =>
-        this.sql.all<{ login: string }>("SELECT login FROM emails WHERE provider = ?1 AND email = ?2", provider, handle)
+        this.sql.all<{ login: string }>(
+          `SELECT login FROM emails WHERE provider = ?1 AND ${emailKeySql("email")} = ?2`,
+          provider,
+          emailKey(handle)
+        )
       );
       if (had) return yield* this.roleOfUser(by, had.login, role);
       // An account that keeps its person by that address (people.ts, `keeps`): the role is the account's.
       const [keeps] = yield* Effect.promise(() =>
         this.sql.all<{ login: string }>(
-          "SELECT login FROM people WHERE provider = ?1 AND handle = ?2 AND login IS NOT NULL",
+          `SELECT login FROM people WHERE provider = ?1 AND ${HANDLE_KEY} = ?2 AND login IS NOT NULL`,
           provider,
-          handle
+          emailKey(handle)
         )
       );
       if (keeps && (yield* Effect.promise(() => this.users.get(keeps.login)))) return yield* this.roleOfUser(by, keeps.login, role);
@@ -327,6 +346,9 @@ export class People {
     });
   }
 }
+
+/** A person's handle as matched: an address by its key (email-key.ts); a login is lowercase already, its own key. */
+const HANDLE_KEY = emailKeySql("handle");
 
 /** The changelog's entry, as a user's change is logged (its `login`: the provider account). */
 const logged = (by: Actor, at: number, login: string, event: "added" | "role" | "removed", role?: string): Statement =>

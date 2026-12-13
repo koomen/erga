@@ -19,7 +19,8 @@ import { Feedback } from "./feedback.ts";
 import { Activity } from "./activity.ts";
 import { Lists } from "./lists.ts";
 import { Requests } from "./requests.ts";
-import { Identities, type SignInProvider, type Vouched, vouchedEmails } from "./identities.ts";
+import { Identities, type SignInProvider, type Vouched, vouchedKeys } from "./identities.ts";
+import { emailKey, emailKeySql } from "./email-key.ts";
 import { sharee, unshared } from "./sharee.ts";
 import { SSO } from "../../shared/sign-in.ts";
 import { PROVIDERS } from "../../shared/models.ts";
@@ -814,7 +815,18 @@ export class Directory {
       if (role != null && !GRANTS.includes(role))
         return yield* new NotAllowed({ message: `"${role}" isn't a role: editor, commenter or viewer.` });
       // A person: by username or email, only one who may sign in (sharee.ts). A share made before stays: sign-in checks them anyway.
-      const login = yield* sharee(this, typed, role != null, who, !!o.add);
+      const to = yield* sharee(this, typed, role != null, who, !!o.add);
+      // An address that waits is one person by any spelling (email-key.ts): its row on the document, as first typed.
+      const [same] = to.includes("@")
+        ? yield* Effect.promise(() =>
+            this.sql.all<{ login: string }>(
+              `SELECT login FROM permissions WHERE doc_id = ?1 AND ${emailKeySql("login")} = ?2`,
+              id,
+              emailKey(to)
+            )
+          )
+        : [];
+      const login = same?.login ?? to;
       if (login == doc.owner) return yield* new NotAllowed({ message: "The owner's own permission can't be changed." });
       // (Read fresh: another isolate may have changed it.)
       if (login == LINK && role != null && !(yield* Effect.promise(() => this.sharing({ fresh: true }))))
@@ -866,9 +878,9 @@ export class Directory {
    * has already stays. Their hosts and lists hear.
    */
   async claimShares(login: string, v: Vouched): Promise<void> {
-    const emails = vouchedEmails(v);
+    const emails = vouchedKeys(v);
     if (!emails.length) return;
-    const of = (from: number) => `login IN (${emails.map((_, i) => `?${i + from}`).join(", ")})`;
+    const of = (from: number) => `${emailKeySql("login")} IN (${emails.map((_, i) => `?${i + from}`).join(", ")})`;
     const ids = await this.sql.all<{ doc_id: string }>(`SELECT doc_id FROM permissions WHERE ${of(1)}`, ...emails);
     if (!ids.length) return;
     await this.sql.batch([

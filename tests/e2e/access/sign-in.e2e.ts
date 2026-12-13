@@ -148,7 +148,8 @@ journey("who may sign in, on a server of its own", () => {
     };
     const hint = () => page.textContent(`${PEOPLE} .hint`);
     const ann = (list: string) => `${list} ol.users > li[data-login="ann${id}"]`;
-    const annSignsIn = () => signIn(`provider=google&subject=a${id}&handle=ann.${id}@example.net&email=ann.${id}@example.net`);
+    // Listed by the dotted form of her Gmail address, she signs in with the undotted one: one mailbox (email-key.ts).
+    const annSignsIn = () => signIn(`provider=google&subject=a${id}&handle=ann${id}@gmail.com&email=ann${id}@gmail.com`);
     await page.goto(`${root}/admin/access?user=tester`);
     expect(await page.isChecked('input[name="sign-in"][value=people]')).toBe(true);
     // A Google account by its email: it waits among the listed people. Its row comes as every admin's does, by the
@@ -167,8 +168,8 @@ journey("who may sign in, on a server of its own", () => {
         return r;
       }) as typeof fetch;
     });
-    await add(PEOPLE, "google", `ann.${id}@example.net`);
-    const waiting = `${PEOPLE} ol.users > li.waiting:has(.handle:text-is("ann.${id}@example.net"))`;
+    await add(PEOPLE, "google", `ann.${id}@gmail.com`);
+    const waiting = `${PEOPLE} ol.users > li.waiting:has(.handle:text-is("ann.${id}@gmail.com"))`;
     await page.locator(waiting).waitFor();
     // A GitHub login GitHub doesn't know: refused, in place.
     await add(PEOPLE, "github", `no-such-${id}`);
@@ -190,8 +191,8 @@ journey("who may sign in, on a server of its own", () => {
     await page.goto(`${root}/admin/access?user=tester`);
     expect(await page.$(waiting)).toBeNull();
     await page.locator(ann(PEOPLE)).waitFor();
-    // Add admin, with her address: her row goes to the admins. Remove there: she is a listed person again.
-    await add(ADMINS, "google", `ann.${id}@example.net`);
+    // Add admin, with her address in yet another spelling (googlemail.com, dotted): her row goes to the admins. Remove there: she is a listed person again.
+    await add(ADMINS, "google", `an.n${id}@googlemail.com`);
     await page.locator(ann(ADMINS)).waitFor();
     await page.locator(ann(PEOPLE)).waitFor({ state: "detached" });
     await page.hover(ann(ADMINS));

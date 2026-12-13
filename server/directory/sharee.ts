@@ -2,7 +2,7 @@
 // login. People type an email as often as a username:
 //
 //   a username   its account, when it may sign in (the rule that is set: Directory.maySignIn).
-//   an email     the account whose sign-in verified that address (the emails table); else, when the address may join
+//   an email     the account whose sign-in verified that address, by its key (email-key.ts) (the emails table); else, when the address may join
 //                at its first sign-in (anyone signs in; the group is a Workspace with its domain; an admin listed it: people.ts),
 //                the address itself. Such a share waits under the address, and its account takes it at the first
 //                sign-in that verifies the address (Directory.claimShares).

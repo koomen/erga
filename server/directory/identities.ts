@@ -21,6 +21,7 @@ import type { Sql, Statement } from "./model.ts";
 import { reservedProblem } from "../../shared/reserved-names.ts";
 import { providerLabel } from "../../shared/sign-in.ts";
 import { NotAllowed, type UserRole, type Users } from "./users.ts";
+import { emailKey, emailKeySql } from "./email-key.ts";
 
 /** A provider's id: an OAuth provider's ("github", "google"), or "sso" (shared/sign-in.ts, SIGN_IN_PROVIDERS). */
 export type SignInProvider = string;
@@ -74,6 +75,9 @@ export function vouchedEmails(v: Pick<Vouched, "emails">): string[] {
     ),
   ];
 }
+
+/** The keys of the addresses the provider verified (email-key.ts): what a share or a person waits under is matched by. */
+export const vouchedKeys = (v: Pick<Vouched, "emails">): string[] => [...new Set(vouchedEmails(v).map(emailKey))];
 
 export const USERNAME = /^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/;
 /** A text as a username's characters: lowercase letters and digits, with one dash for each run of anything else. */
@@ -216,11 +220,14 @@ export class Identities {
     await this.sql.batch(this.emailStatements(login, v, Date.now()));
   }
 
-  /** The accounts whose sign-ins verified an address. */
+  /** The accounts whose sign-ins verified an address, by any spelling of it (email-key.ts). */
   async loginsOf(email: string): Promise<string[]> {
-    return (await this.sql.all<{ login: string }>("SELECT DISTINCT login FROM emails WHERE email = ?1 ORDER BY login", email)).map(
-      (r) => r.login
-    );
+    return (
+      await this.sql.all<{ login: string }>(
+        `SELECT DISTINCT login FROM emails WHERE ${emailKeySql("email")} = ?1 ORDER BY login`,
+        emailKey(email)
+      )
+    ).map((r) => r.login);
   }
 
   /** An account's verified addresses, from all its identities. */
