@@ -1,0 +1,200 @@
+// What the Sheet oracle's laws share: the spreadsheet's page API on Erga's own operations (as the editor and an
+// agent's call_edit apply them), the page read back as a grid reads it, and a small model of a book: sheets of cells,
+// each a text or a formula with one reference, which follows the rows, columns and sheets by a few plain rules.
+
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { applyChanges, changesOf } from "../../../contracts/page/ops.ts";
+
+export type Edit = readonly [string, Record<string, unknown>];
+type Api = { apply(html: string, edit: string, input: unknown): unknown };
+export const api = (await import("../../../templates/spreadsheet/api.js" as string)).default as Api;
+const core = (await import("../../../templates/shared/sheet/core.js" as string)) as {
+  K(r: number, c: number): number;
+  a1(r: number, c: number): string;
+  colIndex(name: string): number;
+  colName(c: number): string;
+};
+export const { a1, colName } = core;
+
+/** The spreadsheet template's own page: one sheet of 31 empty rows of 12 cells. */
+export const PAGE = readFileSync(join(import.meta.dir, "../../../templates/spreadsheet/index.html"), "utf8");
+
+/** The changes of one edit to a page, as Erga plans them; null if the page's API refuses it. */
+function changes(html: string, [edit, input]: Edit) {
+  const r = changesOf(html, edit, api.apply(html, edit, input));
+  return "refused" in r ? null : r.changes;
+}
+/** A page after edits, one after the other. An edit that the API refuses changes nothing. */
+export function edited(html: string, ...edits: Edit[]) {
+  for (const e of edits) {
+    const c = changes(html, e);
+    if (c) html = applyChanges(html, c);
+  }
+  return html;
+}
+/** A page after two people's edits of the same moment. Two insertions at one place stay both: `first` says whose comes first. */
+export function merged(html: string, a: Edit, b: Edit, first: "a" | "b") {
+  const [x, y] = first == "a" ? [changes(html, a), changes(html, b)] : [changes(html, b), changes(html, a)];
+  return applyChanges(html, [...(x ?? []), ...(y ?? [])]);
+}
+
+export type Cell = { t: string; s: string; h: boolean };
+export type Sheet = { name: string; cells: Map<number, Cell>; widths: Map<number, number>; ver: number };
+export type Book = { sheets: Sheet[] };
+const unesc = (s: string) =>
+  s
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&amp;/g, "&");
+
+/** The page's sheets as a grid reads them (templates/shared/sheet.js, readSheet): the book that sheet/undo.js works on. */
+export function bookOf(html: string): Book {
+  const sheets: Sheet[] = [];
+  for (const [, open, inner] of html.matchAll(/<table\b([^>]*\bclass="sheet"[^>]*)>([^]*?)<\/table>/g)) {
+    const cells = new Map<number, Cell>();
+    [...inner.matchAll(/<tr[^>]*>([^]*?)<\/tr>/g)].forEach((row, r) =>
+      [...row[1].matchAll(/<(td|th)\b([^>]*)>([^]*?)<\/\1>/g)].forEach((cell, c) => {
+        // (A cell's text is what follows its last mark.)
+        const t = unesc((cell[3].split(/<!--[\d.]+-->/).at(-1) ?? "").replace(/<[^>]*>/g, "")).trim();
+        const s = unesc(/\sstyle="([^"]*)"/.exec(cell[2])?.[1] ?? "");
+        if (t || s || cell[1] == "th") cells.set(core.K(r, c), { t, s, h: cell[1] == "th" });
+      })
+    );
+    const widths = new Map<number, number>();
+    for (const m of (/\sdata-widths="([^"]*)"/.exec(open)?.[1] ?? "").matchAll(/([A-Z]{1,2}):(\d+)/g))
+      widths.set(core.colIndex(m[1]), +m[2]);
+    const ver = (inner.match(/<!--shape /g)?.length ?? 0) + Math.max(0, ...[...inner.matchAll(/<!--shaped (\d+)-->/g)].map((m) => +m[1]));
+    sheets.push({ name: unesc(/\sdata-name="([^"]*)"/.exec(open)?.[1] ?? ""), cells, widths, ver });
+  }
+  return { sheets };
+}
+
+/** What a page shows of its sheets, for a comparison: each sheet's name, its cells with a text or a look, its widths. */
+export type Shown = [name: string, cells: Record<string, string>, widths: Record<string, number>][];
+export function shownOf(html: string): Shown {
+  return bookOf(html).sheets.map((s) => [
+    s.name,
+    Object.fromEntries(
+      [...s.cells]
+        .sort((x, y) => x[0] - y[0])
+        .map(([k, cell]) => [a1(Math.floor(k / 1024), k % 1024), cell.s ? `${cell.t} {${cell.s}}` : cell.t])
+    ),
+    Object.fromEntries([...s.widths].sort((x, y) => x[0] - y[0]).map(([c, px]) => [colName(c), px])),
+  ]);
+}
+
+// ------------------------------------------------------------------ the model
+
+/**
+ * A cell of the model: a text, or a formula with one reference: `pre` + the reference + `post` ("=SUM(" "B2:B4" ")").
+ * The reference: a cell, or a block of cells (r2, c2), in the formula's own sheet or in the one named; null when its
+ * cells went (#REF!).
+ */
+export type Ref = { sheet: string | null; r: number; c: number; r2: number; c2: number; block: boolean; abs: boolean };
+export type MCell = { text: string; style: string; f?: { pre: string; ref: Ref | null; post: string } };
+export type MSheet = { name: string; cells: Map<string, MCell>; widths: Map<number, number> };
+export type Model = MSheet[];
+
+const at = (r: number, c: number) => `${r},${c}`;
+const refText = (x: Ref) => {
+  const one = (r: number, c: number) => (x.abs ? `$${colName(c)}$${r + 1}` : a1(r, c));
+  return (x.sheet == null ? "" : `${x.sheet}!`) + one(x.r, x.c) + (x.block ? ":" + one(x.r2, x.c2) : "");
+};
+const textOf = (cell: MCell) => (cell.f ? cell.f.pre + (cell.f.ref ? refText(cell.f.ref) : "#REF!") + cell.f.post : cell.text);
+
+export const modelOf = (): Model => [{ name: "Sheet1", cells: new Map(), widths: new Map() }];
+export const copyOf = (m: Model): Model =>
+  m.map((s) => ({
+    name: s.name,
+    widths: new Map(s.widths),
+    cells: new Map([...s.cells].map(([k, c]) => [k, { ...c, f: c.f && { ...c.f, ref: c.f.ref && { ...c.f.ref } } }])),
+  }));
+export function shownModel(m: Model): Shown {
+  return m.map((s) => {
+    const cells = [...s.cells]
+      .map(([k, cell]) => ({ r: +k.split(",")[0], c: +k.split(",")[1], cell }))
+      .filter((x) => textOf(x.cell) || x.cell.style)
+      .sort((x, y) => x.r - y.r || x.c - y.c);
+    return [
+      s.name,
+      Object.fromEntries(cells.map((x) => [a1(x.r, x.c), x.cell.style ? `${textOf(x.cell)} {${x.cell.style}}` : textOf(x.cell)])),
+      Object.fromEntries([...s.widths].sort((x, y) => x[0] - y[0]).map(([c, px]) => [colName(c), px])),
+    ];
+  });
+}
+
+/** Writes a cell: a text ("" empties it; the look stays) or a formula. */
+export function setCell(s: MSheet, r: number, c: number, v: { text: string; f?: MCell["f"] }, style?: string) {
+  const old = s.cells.get(at(r, c));
+  if (!old && !v.text && !v.f && !style) return;
+  s.cells.set(at(r, c), { text: v.text, f: v.f && { ...v.f, ref: v.f.ref && { ...v.f.ref } }, style: style ?? old?.style ?? "" });
+}
+
+/**
+ * Lines of a sheet come or go: `n` rows (rows true) or columns before line `from` (n > 0), or -n of them from line
+ * `from` on (n < 0). The cells move, the widths with columns, and every reference to the sheet follows: one whose cells
+ * all went is lost, and a block keeps the cells that stay.
+ */
+export function reshape(m: Model, sheet: MSheet, rows: boolean, from: number, n: number) {
+  const end = from - n;
+  const line = (x: number) => (n > 0 ? (x >= from ? x + n : x) : x < from ? x : x >= end ? x + n : null);
+  const cells = new Map<string, MCell>();
+  for (const [k, cell] of sheet.cells) {
+    const [r, c] = k.split(",").map(Number);
+    const to = line(rows ? r : c);
+    if (to != null) cells.set(rows ? at(to, c) : at(r, to), cell);
+  }
+  sheet.cells = cells;
+  if (!rows) sheet.widths = new Map([...sheet.widths].flatMap(([c, px]) => ((to) => (to == null ? [] : [[to, px] as const]))(line(c))));
+  for (const s of m)
+    for (const cell of s.cells.values()) {
+      const x = cell.f?.ref;
+      if (!x || (x.sheet ?? s.name).toLowerCase() != sheet.name.toLowerCase()) continue;
+      const [lo, hi] = rows ? [x.r, x.block ? x.r2 : x.r] : [x.c, x.block ? x.c2 : x.c];
+      // (The first line that stays, and the last one.)
+      let lo2 = lo,
+        hi2 = hi;
+      if (n > 0) [lo2, hi2] = [line(lo)!, line(hi)!];
+      else {
+        while (lo2 <= hi && line(lo2) == null) lo2++;
+        while (hi2 >= lo && line(hi2) == null) hi2--;
+        if (lo2 > hi2) {
+          cell.f!.ref = null;
+          continue;
+        }
+        [lo2, hi2] = [line(lo2)!, line(hi2)!];
+      }
+      if (rows) [x.r, x.r2] = [lo2, x.block ? hi2 : x.r2];
+      else [x.c, x.c2] = [lo2, x.block ? hi2 : x.c2];
+    }
+}
+/** A sheet goes: every reference that names it is lost. */
+export function dropSheet(m: Model, sheet: MSheet) {
+  m.splice(m.indexOf(sheet), 1);
+  for (const s of m)
+    for (const cell of s.cells.values()) if (cell.f?.ref?.sheet?.toLowerCase() == sheet.name.toLowerCase()) cell.f.ref = null;
+}
+/** A sheet gets another name: every reference that names it follows. */
+export function renameSheet(m: Model, sheet: MSheet, name: string) {
+  for (const s of m)
+    for (const cell of s.cells.values()) if (cell.f?.ref?.sheet?.toLowerCase() == sheet.name.toLowerCase()) cell.f.ref.sheet = name;
+  sheet.name = name;
+}
+
+// ------------------------------------------------------------------ what histories write
+
+const TEXTS = ["a", "7", "$4.50", "two words", "<b> & co", "15%", ""] as const;
+/** A cell's value from a history's numbers: a text (pick under 7), or a formula with a reference to (r, c), a block from there, or the same in another sheet. */
+export function valueOf(m: Model, pick: number, r: number, c: number, other: number): { text: string; f?: MCell["f"] } {
+  if (pick < TEXTS.length) return { text: TEXTS[pick] };
+  const kind = pick - TEXTS.length; // 0: cell, 1: block, 2: $cell, 3: cell of another sheet, 4: block of another sheet
+  const block = kind == 1 || kind == 4,
+    sheet = kind >= 3 ? m[other % m.length].name : null;
+  const ref: Ref = { sheet, r, c, r2: r + (block ? 2 : 0), c2: c + (block ? 1 : 0), block, abs: kind == 2 };
+  return { text: "", f: block ? { pre: "=SUM(", ref, post: ")" } : { pre: "=", ref, post: "*2" } };
+}
+export const PICKS = TEXTS.length + 5;
+/** A value as the page's API takes it. */
+export const inputOf = (v: { text: string; f?: MCell["f"] }) => (v.f ? textOf({ text: "", style: "", f: v.f }) : v.text);

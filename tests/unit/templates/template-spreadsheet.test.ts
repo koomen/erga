@@ -4,12 +4,21 @@
 
 import { expect, test } from "bun:test";
 import { applyChanges, changesOf } from "../../../contracts/page/ops";
+import { bookOf } from "../../../dev/oracles/sheet/sheet-helpers";
 
 type Cell = { t: string };
 type Calc = { show(si: number, r: number, c: number): string; why(si: number, r: number, c: number): string };
 const core = await import("../../../templates/shared/sheet/core.js" as string);
 const { calcOf } = (await import("../../../templates/shared/sheet/formula.js" as string)) as {
   calcOf(book: unknown, fns?: Record<string, (...a: never[]) => unknown>, cache?: unknown, onAsync?: () => void): Calc;
+};
+const { fillLine } = (await import("../../../templates/shared/sheet/fill.js" as string)) as {
+  fillLine(cell: (r: number, c: number) => { t: string; s: string } | undefined, b: unknown, down: boolean): unknown[];
+};
+type Plan = { edits?: [string, unknown][]; stop?: string };
+const undo = (await import("../../../templates/shared/sheet/undo.js" as string)) as {
+  record(book: unknown, edit: string, input: unknown): unknown;
+  back(book: unknown, rec: unknown): Plan;
 };
 const api = (await import("../../../templates/spreadsheet/api.js" as string)).default as {
   edits: { name: string }[];
@@ -114,6 +123,66 @@ test("the built-in functions, references and errors", () => {
     "#REF!",
     "#VALUE!",
   ]);
+});
+
+test("a whole column's sum is the same on both sides of a block that spills into it", () => {
+  // (It was 0 to the left of the block and 9 to its right: the left one was worked out before the block had spilled.)
+  const book = {
+    sheets: [sheet("Sheet1", { B2: "2", B3: "3", B4: "4" }), sheet("Sheet2", { A1: "=SUM(B:B)", B1: "=Sheet1!B2:B4", C1: "=SUM(B:B)" })],
+  };
+  const calc = calcOf(book);
+  expect([calc.show(1, 0, 0), calc.show(1, 0, 2)]).toEqual(["9", "9"]);
+});
+
+test("a range in a sum is worked out cell by cell, and a sum with a condition does not hide an error", () => {
+  expect(shown(DATA, ["=SUM(B2:B4*C2:C4)", "=SUM(B2:B4*2)", "=SUM(-B2:B4)", "=SUM(B2:B4*C2:C3)"])).toEqual(["$25.50", "22", "-11", "#N/A"]);
+  const data = { ...DATA, D2: "1", D3: "=1/0", D4: "5" };
+  // An error in a row that the condition takes is the answer; in another row it is not. Ranges are of one size.
+  expect(
+    shown(data, [
+      '=SUMIF(A2:A4,"*e*",D2:D4)',
+      '=SUMIF(A2:A4,"Coffee",D2:D4)',
+      '=AVERAGEIF(A2:A4,"*e*",D2:D4)',
+      '=SUMIFS(D2:D4,A2:A4,"*e*")',
+      "=SUMIF(A2:A4,1/0,B2:B4)",
+      '=SUMIF(A2:A4,"*e*",B2:B3)',
+      '=SUMIFS(B2:B4,A2:A4,"*e*",C2:C3,">1")',
+    ])
+  ).toEqual(["#DIV/0!", "1", "#DIV/0!", "#DIV/0!", "#DIV/0!", "#VALUE!", "#VALUE!"]);
+});
+
+test("F4 turns the $ of the end of a range that the caret is in", () => {
+  const turn = (at: number, end = at, whole = false) => core.cycleAbs("=SUM(A1:B2)", at, end, whole).text;
+  expect([turn(6), turn(9), turn(5, 10), turn(10, 10, true)]).toEqual([
+    "=SUM($A$1:B2)",
+    "=SUM(A1:$B$2)",
+    "=SUM($A$1:$B$2)",
+    "=SUM($A$1:$B$2)",
+  ]);
+});
+
+test("Ctrl+D fills the first row of the selected cells down, and never writes that row", () => {
+  const cells: Record<string, { t: string; s: string }> = {
+    "0,0": { t: "10", s: "" },
+    "1,0": { t: "20", s: "" },
+    "3,0": { t: "old", s: "" },
+    "11,5": { t: "=E12*2", s: "font-weight: bold" },
+  };
+  const cell = (r: number, c: number) => cells[`${r},${c}`];
+  const block = (r1: number, c1: number, r2: number, c2: number) => ({ r1, c1, r2, c2 });
+  // (It took the row above the selection: F12:F15 got F11, which was empty, and the formula in F12 was gone.)
+  expect(fillLine(cell, block(11, 5, 13, 5), true)).toEqual([
+    [12, 5, { value: "=E13*2", style: "font-weight: bold" }],
+    [13, 5, { value: "=E14*2", style: "font-weight: bold" }],
+  ]);
+  expect(fillLine(cell, block(1, 0, 3, 0), true)).toEqual([
+    [2, 0, { value: "20", style: "" }],
+    [3, 0, { value: "20", style: "" }],
+  ]);
+  // One cell takes the one above it (to the right: the one to its left); the first row has none.
+  expect(fillLine(cell, block(1, 0, 1, 0), true)).toEqual([[1, 0, { value: "10", style: "" }]]);
+  expect(fillLine(cell, block(0, 0, 0, 0), true)).toEqual([]);
+  expect(fillLine(cell, block(0, 0, 0, 1), false)).toEqual([[0, 1, { value: "10", style: "" }]]);
 });
 
 test("a comparison keeps numbers, texts and empty cells apart, as Excel does", () => {
@@ -515,12 +584,34 @@ test("rows, columns and sheets: formulas follow", () => {
   expect(html).toContain('data-name="My data" data-erga-noedit="" data-widths="B:160 D:80">');
   // (The table keeps its edits of rows or columns as comments, until the marks go.)
   expect(html.match(/<!--shape [^>]*-->/g)).toEqual(["<!--shape 1 r 1 1-->", "<!--shape 2 r 0 -2-->", "<!--shape 3 c 0 1-->"]);
-  expect(edited(html, ["tidy", { marks: true }])).not.toMatch(/<!--/);
+  // (Then their count stays: a grid knows by it that another person changed rows or columns.)
+  expect(edited(html, ["tidy", { marks: true }]).match(/<!--[^>]*-->/g)).toEqual(["<!--shaped 3-->"]);
   expect(html).not.toContain("Other");
+  const names = (html: string) => [...html.matchAll(/data-name="([^"]*)"/g)].map((m) => m[1]);
+  expect(names(edited(html, ["add_sheet", { name: "Last" }], ["add_sheet", { name: "First", before: "My data" }]))).toEqual([
+    "First",
+    "My data",
+    "Last",
+  ]);
   // A cut from one sheet to another is one edit: an address may name its sheet.
   html = edited(html, ["add_sheet", { name: "B" }], ["set_cells", { sheet: "B", cells: { A1: "moved", "'My data'!B1": "" } }]);
   expect(tables(html)).toContain("\n<td>moved</td>");
   expect(tables(html)).toContain("\n<td></td> | <td></td> | <td>=B1*2</td>\n");
+});
+
+test("undo of new rows gives back a formula that they pushed off the sheet", () => {
+  const before = edited(PAGE, ["set_cells", { cells: { A1: "=A100000+B1", B2: "=SUM(A99999:A100000)" } }]);
+  const step: [string, unknown] = ["insert_rows", { sheet: "Sheet1", before: 1, count: 2 }];
+  const rec = undo.record(bookOf(before), ...step);
+  let html = edited(before, step);
+  expect(tables(html)).toContain("<td>=#REF!+B3</td>");
+  html = edited(html, ...undo.back(bookOf(html), rec).edits!);
+  expect(tables(html)).toBe(tables(before));
+  // A formula that another person changed since stays as it is.
+  html = edited(before, step, ["set_cells", { cells: { A3: "=B3" } }]);
+  expect(tables(edited(html, ...undo.back(bookOf(html), rec).edits!))).toContain(
+    "\n<td>=B1</td>\n<td></td> | <td>=SUM(A99999:A100000)</td>"
+  );
 });
 
 test("the page API refuses what it cannot do, and says why", () => {

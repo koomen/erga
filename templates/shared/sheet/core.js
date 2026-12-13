@@ -253,19 +253,31 @@ export function tidy(raw) {
   return s.trimEnd() + (quote ? '"' : "") + ")".repeat(Math.max(0, open));
 }
 
-/** The reference at a place in a formula's text with its $ turned one step: A1, $A$1, A$1, $A1. Null if none is there. */
-export function cycleAbs(src, at) {
+/**
+ * The reference at a place in a formula's text with its $ turned one step: A1, $A$1, A$1, $A1. In a range, only the
+ * end that the caret (or the selection, from `at` to `end`) is in; both ends if it holds both, or if `whole`. Answers the
+ * new text and where the turned part is in it; null if no reference is there.
+ */
+export function cycleAbs(src, at, end = at, whole = false) {
   const hit = refsIn(src).findLast((x) => x.from <= at && at <= x.to);
   if (!hit) return null;
   const step = (q) => {
     if (q.c == null) return { ...q, ar: !q.ar };
     if (q.r == null) return { ...q, ac: !q.ac };
-    const n = (q.ac && q.ar ? 1 : !q.ac && q.ar ? 2 : q.ac && !q.ar ? 3 : 0) + 0;
+    const n = q.ac && q.ar ? 1 : !q.ac && q.ar ? 2 : q.ac && !q.ar ? 3 : 0;
     return { ...q, ac: n == 0 || n == 2, ar: n == 0 || n == 1 };
   };
   const p = hit.p,
-    next = areaText({ sheet: p.sheet, a: step(p.a), b: p.b ? step(p.b) : null });
-  return { text: src.slice(0, hit.from) + next + src.slice(hit.to), from: hit.from, to: hit.from + next.length };
+    colon = hit.from + src.slice(hit.from, hit.to).lastIndexOf(":");
+  // (Which end: the first, if the caret is before the colon.)
+  const first = !p.b || whole || at <= colon,
+    second = !!p.b && (whole || end > colon);
+  const next = { sheet: p.sheet, a: first ? step(p.a) : p.a, b: second ? step(p.b) : p.b };
+  const text = areaText(next),
+    cut = text.lastIndexOf(":");
+  const from = hit.from + (first ? 0 : cut + 1),
+    to = hit.from + (second || !p.b ? text.length : cut);
+  return { text: src.slice(0, hit.from) + text + src.slice(hit.to), from, to };
 }
 
 /** Whether row 0 of a sheet should print as a repeating `<thead>` header row. */

@@ -119,12 +119,18 @@ function test(crit) {
     return op == "<" ? d < 0 : op == ">" ? d > 0 : op == "<=" ? d <= 0 : d >= 0;
   };
 }
-/** The cells of ranges of one shape, side by side: SUMIFS's rows. `pairs` is [range, condition, range, condition, …]. */
-function matches(pairs) {
+const sameSize = (a, b) => a.length == b.length && (a[0]?.length ?? 0) == (b[0]?.length ?? 0);
+/**
+ * The cells of ranges of one size, side by side: SUMIFS's rows. `pairs` is [range, condition, range, condition, …];
+ * `sums`: the range to add up, of the same size. A condition that is an error is the answer.
+ */
+function matches(pairs, sums) {
   const ranges = [],
     tests = [];
   for (let i = 0; i + 1 < pairs.length; i += 2) {
     if (!isRange(pairs[i])) return E("#VALUE!", "A condition needs a range.");
+    if (isErr(one(pairs[i + 1]))) return one(pairs[i + 1]);
+    if (!sameSize(pairs[i], isRange(sums) ? sums : pairs[0])) return E("#VALUE!", "The ranges are not the same size.");
     ranges.push(pairs[i].flat());
     tests.push(test(pairs[i + 1]));
   }
@@ -132,10 +138,12 @@ function matches(pairs) {
   for (let k = 0; k < (ranges[0]?.length ?? 0); k++) if (tests.every((t, i) => t(ranges[i][k]))) hit.push(k);
   return hit;
 }
-const sumAt = (range, hit) => {
-  const cells = isRange(range) ? range.flat() : [range];
-  const n = hit.map((k) => cells[k]).filter((v) => typeof v == "number");
-  return { total: sum(n), count: n.length };
+/** The sum and the count of the numbers at the places that met the conditions; an error there is the answer. */
+const sumAt = (range, hit, f) => {
+  if (isErr(hit)) return hit;
+  const cells = (isRange(range) ? range.flat() : [range]).filter((_, k) => hit.includes(k));
+  const n = cells.filter((v) => typeof v == "number");
+  return cells.find(isErr) ?? f(sum(n), n.length);
 };
 
 /** The place of a key in a list (from 0), or -1. how 0: equal; 1: else the last that is not larger; -1: else the first that is not smaller. */
@@ -205,24 +213,14 @@ export const FN = {
   ISTEXT: (v) => typeof one(v) == "string" && one(v) !== "",
   ISERROR: (v) => isErr(one(v)),
 
-  SUMIF(range, crit, sums = range) {
-    const hit = matches([range, crit]);
-    return isErr(hit) ? hit : sumAt(sums, hit).total;
-  },
+  SUMIF: (range, crit, sums = range) => sumAt(sums, matches([range, crit], sums), (total) => total),
   COUNTIF(range, crit) {
     const hit = matches([range, crit]);
     return isErr(hit) ? hit : hit.length;
   },
-  AVERAGEIF(range, crit, sums = range) {
-    const hit = matches([range, crit]);
-    if (isErr(hit)) return hit;
-    const { total, count } = sumAt(sums, hit);
-    return count ? total / count : E("#DIV/0!", "No cell meets the condition.");
-  },
-  SUMIFS(sums, ...pairs) {
-    const hit = matches(pairs);
-    return isErr(hit) ? hit : sumAt(sums, hit).total;
-  },
+  AVERAGEIF: (range, crit, sums = range) =>
+    sumAt(sums, matches([range, crit], sums), (total, count) => (count ? total / count : E("#DIV/0!", "No cell meets the condition."))),
+  SUMIFS: (sums, ...pairs) => sumAt(sums, matches(pairs, sums), (total) => total),
   COUNTIFS(...pairs) {
     const hit = matches(pairs);
     return isErr(hit) ? hit : hit.length;

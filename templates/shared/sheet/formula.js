@@ -6,7 +6,8 @@
 // the answer comes, then `onAsync` asks for a new calculation (the answers are kept in `cache`, by name and arguments).
 //
 // Trap: a spill is known only after its formula ran. A formula that ran before and read one of the spill's cells as
-// empty has an old answer: `runAll` then runs everything again, with the spills it knows (at most four times).
+// empty, or whole columns or rows that the spill makes longer, has an old answer: `runAll` then runs everything again,
+// with the spills it knows (at most four times).
 
 import {
   E,
@@ -167,6 +168,7 @@ export function calcOf(book, fns = {}, cache = { names: new Set(), answers: new 
   const spilled = sheets.map(() => new Map()); // a formula's key -> the keys it fills
   const reads = sheets.map(() => new Map()); // the empty cells that a formula read, and what each read gave
   const extent = sheets.map((s) => ({ nr: s.nr, nc: s.nc }));
+  const open = sheets.map(() => false); // whether a formula read whole columns or rows of the sheet: up to its extent then
   const busy = new Set();
   const used = new Set();
   let stale = false;
@@ -236,6 +238,8 @@ export function calcOf(book, fns = {}, cache = { names: new Set(), answers: new 
         if (reads[si].has(k) && reads[si].get(k) !== v && !(isErr(v) && isErr(reads[si].get(k)))) stale = true;
       }
     spilled[si].set(from, keys);
+    // (A formula that read whole columns or rows before the sheet grew has an old answer.)
+    if (open[si] && (r + rows > extent[si].nr || c + cols > extent[si].nc)) stale = true;
     extent[si].nr = Math.max(extent[si].nr, r + rows);
     extent[si].nc = Math.max(extent[si].nc, c + cols);
     return m[0][0] ?? null;
@@ -244,6 +248,7 @@ export function calcOf(book, fns = {}, cache = { names: new Set(), answers: new 
   function rangeOf(n, si) {
     const sj = sheetOf(n.sheet, si);
     if (sj < 0) return E("#REF!", `There is no sheet "${n.sheet}".`);
+    if (n.open) open[sj] = true;
     const r2 = n.open ? Math.min(n.r2, extent[sj].nr - 1) : n.r2,
       c2 = n.open ? Math.min(n.c2, extent[sj].nc - 1) : n.c2;
     if ((r2 - n.r1 + 1) * (c2 - n.c1 + 1) > 2e6) return E("#NUM!", "The range is too large.");
@@ -269,6 +274,41 @@ export function calcOf(book, fns = {}, cache = { names: new Set(), answers: new 
     return x < y ? -1 : x > y ? 1 : 0;
   };
 
+  /** One step of arithmetic, of a comparison or of "&" on two values. */
+  function binary(op, a, b) {
+    if (isErr(a)) return a;
+    if (isErr(b)) return b;
+    if (op == "&") return text(a) + text(b);
+    if (op == "=" || op == "<>" || op == "<" || op == ">" || op == "<=" || op == ">=") {
+      const d = compare(a, b);
+      return op == "=" ? d == 0 : op == "<>" ? d != 0 : op == "<" ? d < 0 : op == ">" ? d > 0 : op == "<=" ? d <= 0 : d >= 0;
+    }
+    const x = num(a),
+      y = num(b);
+    if (isErr(x)) return x;
+    if (isErr(y)) return y;
+    if (op == "/") return y == 0 ? E("#DIV/0!", "Division by zero.") : x / y;
+    return op == "+" ? x + y : op == "-" ? x - y : op == "*" ? x * y : x ** y;
+  }
+  /**
+   * An operator on ranges works cell by cell, as in Excel: B2:B9*C2:C9 is a range of products. One value, one row or
+   * one column goes with every cell of the other side; a cell that one side lacks is #N/A.
+   */
+  function each(a, b, f) {
+    if (!isRange(a) && !isRange(b)) return f(a, b);
+    const rows = Math.max(isRange(a) ? a.length : 1, isRange(b) ? b.length : 1),
+      width = (v) => (isRange(v) ? Math.max(0, ...v.map((row) => row.length)) : 1),
+      cols = Math.max(width(a), width(b));
+    const at = (v, i, j) => {
+      if (!isRange(v)) return v;
+      const row = v[v.length == 1 ? 0 : i];
+      return !row || (row.length != 1 && j >= row.length)
+        ? E("#N/A", "The ranges are not the same size.")
+        : (row[row.length == 1 ? 0 : j] ?? null);
+    };
+    return Array.from({ length: rows }, (_, i) => Array.from({ length: cols }, (_, j) => f(at(a, i, j), at(b, i, j))));
+  }
+
   function ev(n, si) {
     if (n.k == "lit") return n.v;
     if (n.k == "ref") {
@@ -277,27 +317,12 @@ export function calcOf(book, fns = {}, cache = { names: new Set(), answers: new 
     }
     if (n.k == "range") return rangeOf(n, si);
     if (n.k == "name") return E("#NAME?", `"${n.name}" is not a cell, and a function needs brackets: ${n.name}().`);
-    if (n.k == "neg" || n.k == "pct") {
-      const a = num(one(ev(n.a, si)));
-      return isErr(a) ? a : n.k == "neg" ? -a : a / 100;
-    }
-    if (n.k == "bin") {
-      const a = one(ev(n.a, si)),
-        b = one(ev(n.b, si));
-      if (isErr(a)) return a;
-      if (isErr(b)) return b;
-      if (n.op == "&") return text(a) + text(b);
-      if (n.op == "=" || n.op == "<>" || n.op == "<" || n.op == ">" || n.op == "<=" || n.op == ">=") {
-        const d = compare(a, b);
-        return n.op == "=" ? d == 0 : n.op == "<>" ? d != 0 : n.op == "<" ? d < 0 : n.op == ">" ? d > 0 : n.op == "<=" ? d <= 0 : d >= 0;
-      }
-      const x = num(a),
-        y = num(b);
-      if (isErr(x)) return x;
-      if (isErr(y)) return y;
-      if (n.op == "/") return y == 0 ? E("#DIV/0!", "Division by zero.") : x / y;
-      return n.op == "+" ? x + y : n.op == "-" ? x - y : n.op == "*" ? x * y : x ** y;
-    }
+    if (n.k == "neg" || n.k == "pct")
+      return each(ev(n.a, si), null, (v) => {
+        const a = num(v);
+        return isErr(a) ? a : n.k == "neg" ? -a : a / 100;
+      });
+    if (n.k == "bin") return each(ev(n.a, si), ev(n.b, si), (a, b) => binary(n.op, a, b));
     // A call. IF, IFS and IFERROR work out only the branch they take.
     const fn = fns[n.name];
     if (!fn && n.name == "IF") {
@@ -445,6 +470,7 @@ export function calcOf(book, fns = {}, cache = { names: new Set(), answers: new 
       if (!stale) break;
       for (const m of done) m.clear();
       for (const m of reads) m.clear();
+      open.fill(false);
     }
     for (const [k, entry] of cache.answers) if (entry.done && !used.has(k)) cache.answers.delete(k);
   }

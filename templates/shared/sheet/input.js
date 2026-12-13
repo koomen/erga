@@ -7,7 +7,8 @@
 // Trap: in Erga's editor the page's keys reach Erga's own listeners on the document after these. A key that the sheet
 // takes stops here; Erga's shortcuts (isAppKey) go on.
 
-import { K, MAX_COLS, MAX_ROWS, colName, format, isBold, isFormula, literal, movedRefs, shifted, text as asText } from "./core.js";
+import { K, MAX_COLS, MAX_ROWS, colName, isBold, isFormula, movedRefs, shifted } from "./core.js";
+import { fillBlock, fillLine } from "./fill.js";
 
 const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 const MOD = isMac ? "⌘" : "Ctrl+";
@@ -74,32 +75,6 @@ function withBold(style, on, head) {
   return rest.join("; ");
 }
 
-/**
- * What a fill writes at step i past a run of cells (i < 0: before it): a series goes on (1, 2 → 3; a date's next
- * day; "Item 1" → "Item 2"), else the run repeats, and a formula's references move (`dr`, `dc`: by how much).
- */
-function seriesAt(run, i, dr, dc) {
-  const n = run.length,
-    lits = run.map((t) => (t && !isFormula(t) ? literal(t) : null));
-  const nums = lits.every((l) => l && typeof l.v == "number");
-  if (nums && (n > 1 || lits[0].f?.k == "date")) {
-    const step = n > 1 ? lits[1].v - lits[0].v : 1;
-    if (lits.every((l, j) => Math.abs(l.v - (lits[0].v + step * j)) < 1e-9)) {
-      const v = lits[0].v + step * (i < 0 ? i : n + i),
-        f = lits[i < 0 ? 0 : n - 1].f;
-      return f ? format(v, f) : asText(+v.toPrecision(12));
-    }
-  }
-  const tails = run.map((t) => (t && !isFormula(t) ? /^(.*?)(\d+)$/.exec(t) : null));
-  if (!nums && tails.every(Boolean) && tails.every((m) => m[1] == tails[0][1])) {
-    const step = n > 1 ? +tails[1][2] - +tails[0][2] : 1;
-    if (tails.every((m, j) => +m[2] == +tails[0][2] + step * j))
-      return tails[0][1] + Math.max(0, +tails[0][2] + step * (i < 0 ? i : n + i));
-  }
-  const j = i < 0 ? (((n + i) % n) + n) % n : i % n;
-  return shifted(run[j], dr(j), dc(j));
-}
-
 export function installInput(app) {
   const { el } = app;
   const sheet = () => app.sheet();
@@ -117,6 +92,18 @@ export function installInput(app) {
     for (let r = b.r1; r <= b.r2; r++) for (let c = b.c1; c <= b.c2; c++) f(r, c);
   };
   const size = (b) => (b.r2 - b.r1 + 1) * (b.c2 - b.c1 + 1);
+  /** The selection as it is drawn: only whole rows or columns end where the sheet's content ends. */
+  function drawn() {
+    const b = app.box(),
+      ext = app.calc.extent(app.si);
+    return {
+      r1: b.r1,
+      c1: b.c1,
+      r2: b.r2 >= MAX_ROWS - 1 ? Math.max(ext.nr - 1, b.r1) : b.r2,
+      c2: b.c2 >= MAX_COLS - 1 ? Math.max(ext.nc - 1, b.c1) : b.c2,
+    };
+  }
+  const cellOf = (r, c) => sheet().cells.get(K(r, c));
 
   // ---------------------------------------------------------------- moving
 
@@ -170,7 +157,7 @@ export function installInput(app) {
     app.setCells(cells);
   }
   function bold() {
-    const b = size(app.box()) <= 2000 ? app.box() : dataBox(),
+    const b = size(drawn()) <= 2000 ? drawn() : dataBox(),
       s = sheet(),
       on = !isBold(s.cells.get(K(app.sel.r, app.sel.c)));
     const cells = [];
@@ -181,84 +168,20 @@ export function installInput(app) {
     app.setCells(cells);
   }
 
-  /** Fills from the block `src` to the block `dst`, which holds `src` and goes on from it down, up, right or left. */
   function fill(src, dst) {
-    const s = sheet(),
-      cells = [];
-    const raw = (r, c) => s.cells.get(K(r, c))?.t ?? "",
-      look = (r, c) => s.cells.get(K(r, c))?.s ?? "";
-    if (dst.r2 > src.r2 || dst.r1 < src.r1) {
-      const n = src.r2 - src.r1 + 1;
-      for (let c = src.c1; c <= src.c2; c++) {
-        const run = [];
-        for (let r = src.r1; r <= src.r2; r++) run.push(raw(r, c));
-        const put = (r, i) => {
-          const j = i < 0 ? (((n + i) % n) + n) % n : i % n;
-          cells.push([
-            r,
-            c,
-            {
-              value: seriesAt(
-                run,
-                i,
-                (k) => r - (src.r1 + k),
-                () => 0
-              ),
-              style: look(src.r1 + j, c),
-            },
-          ]);
-        };
-        for (let r = src.r2 + 1; r <= dst.r2; r++) put(r, r - src.r2 - 1);
-        for (let r = src.r1 - 1; r >= dst.r1; r--) put(r, r - src.r1);
-      }
-    } else {
-      const n = src.c2 - src.c1 + 1;
-      for (let r = src.r1; r <= src.r2; r++) {
-        const run = [];
-        for (let c = src.c1; c <= src.c2; c++) run.push(raw(r, c));
-        const put = (c, i) => {
-          const j = i < 0 ? (((n + i) % n) + n) % n : i % n;
-          cells.push([
-            r,
-            c,
-            {
-              value: seriesAt(
-                run,
-                i,
-                () => 0,
-                (k) => c - (src.c1 + k)
-              ),
-              style: look(r, src.c1 + j),
-            },
-          ]);
-        };
-        for (let c = src.c2 + 1; c <= dst.c2; c++) put(c, c - src.c2 - 1);
-        for (let c = src.c1 - 1; c >= dst.c1; c--) put(c, c - src.c1);
-      }
-    }
+    const cells = fillBlock(cellOf, src, dst);
     if (cells.length > 50000) return app.toast("That is too many cells to fill at one time.");
     app.setCells(cells);
     app.select(dst.r1, dst.c1, dst.r2, dst.c2, { reveal: false });
   }
-  /** Ctrl+D: the selection's first row goes down it (one row alone takes the row above). `down` false: the same, to the right. */
-  function fillLine(down) {
-    const b = dataBox(),
-      s = sheet(),
-      cells = [];
-    const one = down ? b.r1 == b.r2 : b.c1 == b.c2;
-    if (one && (down ? b.r1 : b.c1) == 0) return;
+  /** Ctrl+D, or to the right: over the selection as it is drawn, its empty cells too. */
+  function fillTo(down) {
+    const b = drawn();
     if (size(b) > 50000) return app.toast("That is too many cells to fill at one time.");
-    each(b, (r, c) => {
-      const sr = down ? (one ? b.r1 - 1 : b.r1) : r,
-        sc = down ? c : one ? b.c1 - 1 : b.c1;
-      if (sr == r && sc == c) return;
-      const cell = s.cells.get(K(sr, sc));
-      cells.push([r, c, { value: shifted(cell?.t ?? "", r - sr, c - sc), style: cell?.s ?? "" }]);
-    });
-    app.setCells(cells);
+    app.setCells(fillLine(cellOf, b, down));
   }
-  const fillDown = () => fillLine(true),
-    fillRight = () => fillLine(false);
+  const fillDown = () => fillTo(true),
+    fillRight = () => fillTo(false);
 
   // ---------------------------------------------------------------- the clipboard
 
@@ -272,29 +195,36 @@ export function installInput(app) {
       rows.push(row);
     }
     const tsv = rows.map((row) => row.map(tsvCell).join("\t")).join("\n");
-    const html = `<table>${rows.map((row) => `<tr>${row.map((v) => `<td>${htmlText(v)}</td>`).join("")}</tr>`).join("")}</table>`;
+    // (The table says which copy it is: a paste knows the sheet's own copy by it, not by its text.)
+    const id = Math.random().toString(36).slice(2, 10);
+    const html = `<table data-sheet-copy="${id}">${rows.map((row) => `<tr>${row.map((v) => `<td>${htmlText(v)}</td>`).join("")}</tr>`).join("")}</table>`;
     // What was typed in the cells, and their looks, as they are now: a paste writes these, whatever changes meanwhile.
     const cells = [];
     for (let r = b.r1; r <= b.r2; r++) {
       const row = [];
       for (let c = b.c1; c <= b.c2; c++) {
-        const cell = sheet().cells.get(K(r, c));
-        row.push({ t: cell?.t ?? "", s: cell?.s ?? "" });
+        const cell = cellOf(r, c);
+        // (A cell that shows a formula's spilled result has no text of its own: the copy takes what it shows.)
+        row.push({ t: cell?.t || (app.calc.spilled(app.si, r, c) ? rows[r - b.r1][c - b.c1] : ""), s: cell?.s ?? "" });
       }
       cells.push(row);
     }
     // (shown: the dashed frame is on the cells; it goes when rows, columns or sheets change under it.)
-    app.clip = { si: app.si, name: sheet().name, ...b, cut: cut && app.canEdit(), tsv, cells, shown: true };
+    app.clip = { si: app.si, name: sheet().name, ...b, cut: cut && app.canEdit(), tsv, id, cells, shown: true };
     app.draw();
     return { tsv, html };
   }
-  function pasteText(text) {
+  /**
+   * `html`: the clipboard's table, if the browser gave it. The sheet's own copy has its mark there; a text from
+   * another app has not, though it may read the same ("$9.00"). null (a paste from the menu): the text alone tells.
+   */
+  function pasteText(text, html = null) {
     if (!app.canEdit()) return;
     text = text.replace(/\r\n?/g, "\n");
     const clip = app.clip,
       b = app.box(),
       cells = [];
-    const own = !!clip && text.replace(/\n$/, "") == clip.tsv;
+    const own = !!clip && (html == null ? text.replace(/\n$/, "") == clip.tsv : html.includes(`data-sheet-copy="${clip.id}"`));
     // A cut whose cells are still where they were: the paste moves them, and every reference to them goes with them.
     const move = own && clip.cut && clip.shown && app.book.sheets[clip.si]?.name == clip.name;
     const to = sheet().name,
@@ -372,7 +302,7 @@ export function installInput(app) {
   onClipboard("paste", (e) => {
     if (!gridHas(e.target)) return;
     e.preventDefault();
-    pasteText(e.clipboardData.getData("text/plain"));
+    pasteText(e.clipboardData.getData("text/plain"), e.clipboardData.getData("text/html"));
   });
   /**
    * Copy from the menu. A script may not write the clipboard in every page (a page in a frame), but the browser's own
@@ -529,9 +459,10 @@ export function installInput(app) {
       return (openMenu(at.left + 12, at.bottom), true);
     }
     if (k == " " && (e.shiftKey || e.ctrlKey) && !e.metaKey && !e.altKey) {
+      // (All the rows, or the columns, of the selection, whichever way it was made: the active cell's end stays.)
       const b = app.box();
-      if (e.shiftKey) app.select(s.r, 0, b.r2, MAX_COLS - 1, { reveal: false });
-      else app.select(0, s.c, MAX_ROWS - 1, b.c2, { reveal: false });
+      if (e.shiftKey) app.select(s.r, 0, s.r == b.r1 ? b.r2 : b.r1, MAX_COLS - 1, { reveal: false });
+      else app.select(0, s.c, MAX_ROWS - 1, s.c == b.c1 ? b.c2 : b.c1, { reveal: false });
       return true;
     }
     if (mod && !e.altKey) {

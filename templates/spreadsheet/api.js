@@ -12,13 +12,15 @@
 //
 // A new text goes into its cell after a mark, a comment with a number: <td><!--2-->15</td>. Two people who write one
 // cell at the same moment leave both their texts there, each after its mark: <td><!--2-->7<!--2-->15</td>. The cell's
-// text is the one after the last mark, and the edit `tidy` takes the others away (the grid calls it, and takes the
+// text is the one after the last mark (readSheet), and the edit `tidy` takes the others away (the grid calls it, and takes the
 // marks away some seconds later: sheet/merge.js). Without the marks the cell would read 715.
 //
 // An edit of rows or columns is kept in its table until then, as a comment (<!--shape 3 r 0 1-->: the spreadsheet's
 // third such edit, rows, from the first row on, one came), and a mark says how many such edits its text knows
 // (<!--2.3-->). A formula that a person typed at the moment of another person's edit of rows names the cells as they
-// were before: its mark says so, and each edit moves its references first (settle).
+// were before: its mark says so, and each edit moves its references first (settle). When the marks go, one comment
+// stays: how many such edits the table had (<!--shaped 3-->). A grid's undo of rows or columns asks it whether another
+// person's edit of them came since (sheet/undo.js).
 //
 // Trap: nothing here writes a table's open tag again while another edit may change it. Two edits that each write a
 // tag again leave the tag there two times; an attribute alone (Erga's attr operation) is only there two times.
@@ -119,6 +121,8 @@ const MARK = /<!--(\d+)(?:\.(\d+))?-->/g;
 const SHAPE = /<!--shape (\d+) ([rc]) (\d+) (-?\d+)-->/g;
 const shapesOf = (raw) => [...raw.matchAll(SHAPE)].map((m) => ({ v: +m[1], k: m[2], at: +m[3], n: +m[4] }));
 const shapeText = (x) => `<!--shape ${x.v} ${x.k} ${x.at} ${x.n}-->`;
+/** How many edits of rows or columns a table had before those that its comments still say. */
+const shapedOf = (raw) => Math.max(0, ...[...raw.matchAll(/<!--shaped (\d+)-->/g)].map((m) => +m[1]));
 const rowHtml = (r) => `<tr${r.attrs}>${r.cells.map(cellHtml).join("")}</tr>`;
 const isEmpty = (c) => !c.text && !c.attrs.trim() && c.tag == "td";
 
@@ -157,9 +161,15 @@ function readSheet(open, inner, raw) {
     inside = 0,
     row = null,
     loose = false,
+    late = null,
     lastBody = "";
   const re = /<(\/?)(thead|tbody|tfoot|tr|td|th)\b([^>]*)>/gi;
-  for (let m = re.exec(inner); m; m = re.exec(inner)) {
+  for (let m = re.exec(inner); ; m = re.exec(inner)) {
+    if (late && (!m || m.index >= late.at)) {
+      late.row.cells.push(late.cell);
+      late = null;
+    }
+    if (!m) break;
     const tag = m[2].toLowerCase();
     if (tag == "thead" || tag == "tbody" || tag == "tfoot") {
       if (m[1]) where = "";
@@ -178,22 +188,39 @@ function readSheet(open, inner, raw) {
       const next = /<(?:td|th|tr|\/tr|tbody|thead|tfoot)\b/i.exec(inner.slice(at));
       const stop = next ? at + next.index : inner.length;
       // A cell with no end tag of its own, or outside a row: the table is then written again whole.
-      if (close < 0 || close > stop || !row) loose = true;
+      const open = close < 0 || close > stop,
+        to = open ? stop : close;
+      if (open || !row) loose = true;
+      // With a mark and no end tag: what an edit wrote, look and text, into a cell at the moment of another edit of
+      // columns or rows. If whole cells and then an end tag with no cell follow, the other edit put those cells in
+      // before this one, and they landed inside it: the cell's place is after them. Else the other edit deleted the
+      // cell with its row or column: it is no cell, and goes with them.
+      const marked = open && /<!--\d+(\.\d+)?-->/.test(raw.slice(at, to));
+      const within = marked && row && /^(?:<(td|th)\b[^>]*>(?:(?!<\/?(?:td|th|tr)\b)[^])*?<\/\1\s*>\s*)+<\/t[dh]\s*>/.exec(lower.slice(to));
+      if (marked && !within) {
+        re.lastIndex = to;
+        continue;
+      }
       if (!row) rows.push((row = { where, n: where ? ++inside : ++direct, attrs: "", cells: [] }));
-      const to = close < 0 || close > stop ? stop : close;
-      // The cell's text is what follows its last mark. With a text before that mark, the cell is torn: two edits wrote it.
+      // The cell's text is what follows its mark. With more marks than one, or a text before the mark, the cell is
+      // torn: two edits wrote it. Its text is then the last one; but a text that a person typed wins over one that an
+      // edit of rows or columns wrote there at the same moment (a moved formula): the typed one's mark knows fewer
+      // such edits.
       const all = raw.slice(at, to),
         marks = [...all.matchAll(MARK)],
-        last = marks.at(-1);
+        last = marks.reduce((best, x) => (!best || +(x[2] ?? 0) <= +(best[2] ?? 0) ? x : best), null),
+        after = last && marks[marks.indexOf(last) + 1];
       const plain = (s) => unesc(s.replace(/<[^>]*>/g, "")).trim();
-      row.cells.push({
+      const cell = {
         tag,
         attrs: m[3].replace(/\s*\/$/, ""),
-        text: plain(last ? all.slice(last.index + last[0].length) : all),
+        text: plain(last ? all.slice(last.index + last[0].length, after?.index) : all),
         mark: last ? +last[1] : 0,
         ver: last ? +(last[2] ?? 0) : 0,
-        torn: !!last && (marks.length > 1 || plain(all.slice(0, last.index)) != ""),
-      });
+        torn: !!last && (marks.length > 1 || plain(all.slice(0, marks[0].index)) != ""),
+      };
+      if (within) late = { cell, row, at: to + within[0].length };
+      else row.cells.push(cell);
       re.lastIndex = to;
     }
   }
@@ -218,6 +245,7 @@ function readSheet(open, inner, raw) {
     ),
     shapes: shapesOf(raw),
     shapesHad: shapesOf(raw).length,
+    shaped: shapedOf(raw),
     into: lastBody,
     widths: widthsOf(attrOf(open, "data-widths")),
   };
@@ -227,7 +255,7 @@ function readSheet(open, inner, raw) {
 function tableHtml(s) {
   let open = setAttr(s.open, "data-name", s.name);
   open = setAttr(open, "data-widths", widthsText(s.widths) || null);
-  const lines = [...(s.shapes ?? []).map(shapeText), ...s.rows.map(rowHtml)];
+  const lines = [...(s.shaped ? [`<!--shaped ${s.shaped}-->`] : []), ...(s.shapes ?? []).map(shapeText), ...s.rows.map(rowHtml)];
   return lines.length ? `${open}\n${lines.join("\n")}\n</table>` : `${open}</table>`;
 }
 
@@ -396,12 +424,13 @@ function reshape(book, sheet, k, at, n) {
  * A formula whose mark is older than a sheet's last edit of rows or columns was typed at the moment of that edit, by
  * another person: its references move now, as that edit moved the others.
  */
-function settle(book) {
+function settle(book, torn = false) {
   const all = book.flatMap((s) => (s.shapes ?? []).map((x) => ({ s, ...x })));
   version = Math.max(0, ...all.map((x) => x.v));
-  // (In their order; two of the same moment, in an order that every grid has. A torn cell waits for its cut: tidy.)
+  // (In their order; two of the same moment, in an order that every grid has. A torn cell waits for its cut: tidy,
+  // which settles it, `torn`.)
   all.sort((a, b) => a.v - b.v || (shapeText(a) < shapeText(b) ? -1 : 1));
-  for (const x of all) shiftRefs(book, x.s, x.k, x.at, x.n, (cell) => !cell.torn && cell.wasMark > 0 && cell.wasVer < x.v);
+  for (const x of all) shiftRefs(book, x.s, x.k, x.at, x.n, (cell) => !cell.torn == !torn && cell.wasMark > 0 && cell.wasVer < x.v);
 }
 
 // ------------------------------------------------------------------ the edits
@@ -555,8 +584,21 @@ const EDITS = {
     if (typeof name != "string" || !NAME.test(name)) refuse("A sheet's name is 1 to 31 letters, digits, spaces, and _ . -");
     if (book.some((x) => same(x.name, name))) refuse(`There is a sheet "${name}" already.`);
     const open = `<table class="sheet" data-name="${escAttr(name)}"${/\sdata-erga-noedit\b/i.test(last.open) ? ' data-erga-noedit=""' : ""}>`;
-    const s = { open, name, nameWas: name, rows: [], before: [], widths: new Map(), sel: null, into: "", added: last };
-    book.push(s);
+    // (Before another sheet, if `before` names one: a deleted sheet comes back to its place.)
+    const next = input.before == null ? null : pick(book, input.before);
+    const s = {
+      open,
+      name,
+      nameWas: name,
+      rows: [],
+      before: [],
+      widths: new Map(),
+      sel: null,
+      into: "",
+      added: next ?? last,
+      first: !!next,
+    };
+    book.splice(next ? book.indexOf(next) : book.length, 0, s);
     if (input.values != null) fill(s, input.values);
   },
   rename_sheet(book, input) {
@@ -576,12 +618,14 @@ const EDITS = {
     book.gone = [s];
   },
   tidy(book, input) {
+    settle(book, true);
     for (const s of book) {
       // (A text between the cells or the rows goes with the table, which is then written again whole.)
       if (s.stray) s.loose = true;
-      // (The comments of its edits of rows or columns go with the marks: no operation names a comment, so the table
-      // is written again whole, with the open tag that it has.)
+      // (The comments of its edits of rows or columns go with the marks, and their count stays: no operation names a
+      // comment, so the table is written again whole, with the open tag that it has.)
       if (input.marks && s.shapes.length) {
+        s.shaped += s.shapes.length;
         s.shapes = [];
         s.loose = true;
       }
@@ -592,36 +636,6 @@ const EDITS = {
           if (input.marks) cell.mark = 0;
         }
     }
-  },
-  restore(book, input) {
-    const want = input.sheets;
-    if (!Array.isArray(want) || !want.length) refuse("sheets is a list of sheets, each { name, values, widths }.");
-    const names = want.map((w) =>
-      typeof w?.name == "string" && NAME.test(w.name)
-        ? w.name
-        : refuse("Each sheet needs a name: 1 to 31 letters, digits, spaces, and _ . -")
-    );
-    if (new Set(names.map((n) => n.toLowerCase())).size != names.length) refuse("Two sheets have the same name.");
-    const first = pick(book, 1);
-    if (book.some((s) => !s.sel)) refuse("Two sheets have the same data-name, or one has none. Give each sheet table its own data-name.");
-    const next = want.map((w, i) => {
-      const old = book[i];
-      const noedit = /\sdata-erga-noedit\b/i.test(first.open) ? ' data-erga-noedit=""' : "";
-      const s = {
-        open: old ? old.open : `<table class="sheet"${noedit}>`,
-        name: w.name,
-        nameWas: w.name,
-        rows: [],
-        before: [],
-        widths: new Map(),
-        into: "",
-      };
-      fill(s, w.values ?? []);
-      for (const [col, px] of Object.entries(w.widths ?? {})) if (colOf(col) != null && px > 0) s.widths.set(colOf(col), Math.round(px));
-      s.old = old;
-      return s;
-    });
-    book.restored = next;
   },
 };
 
@@ -727,11 +741,12 @@ export default {
     },
     {
       name: "add_sheet",
-      description: "Adds a sheet after the last one.",
+      description: "Adds a sheet.",
       input: {
         type: "object",
         properties: {
           name: { type: "string", description: "Its name: letters, digits, spaces, _ . - (default: Sheet2, Sheet3, …)." },
+          before: { type: "string", description: "The sheet that it goes before (default: after the last one)." },
           values: { ...ROWS, description: "Its rows of cells, from A1. " + CELL_NOTE },
         },
       },
@@ -765,23 +780,6 @@ export default {
         },
       },
     },
-    {
-      name: "restore",
-      description: "Writes all sheets again from a list: for an import of whole sheets, and for the grid's own undo.",
-      input: {
-        type: "object",
-        properties: {
-          sheets: {
-            type: "array",
-            description:
-              'Every sheet, in order: { "name": "Sheet1", "values": [[…]], "widths": { "A": 132 } }. A sheet that is not in the list goes. ' +
-              CELL_NOTE,
-            items: { type: "object" },
-          },
-        },
-        required: ["sheets"],
-      },
-    },
   ],
 
   apply(html, edit, input) {
@@ -791,20 +789,9 @@ export default {
       settle(book);
       EDITS[edit](book, input ?? {});
       const ops = [];
-      if (book.restored) {
-        const old = book;
-        book.restored.forEach((s, i) => {
-          pad(s);
-          if (old[i]) ops.push({ op: "replace", el: old[i].sel, html: tableHtml(s) });
-        });
-        const extra = book.restored.slice(old.length);
-        if (extra.length) ops.push({ op: "insert", html: extra.map(tableHtml).join("\n"), after: old.at(-1).sel });
-        for (const s of old.slice(book.restored.length)) ops.push({ op: "remove", el: s.sel });
-        return ops;
-      }
       for (const s of book.gone ?? []) ops.push({ op: "remove", el: s.sel });
       for (const s of book) {
-        if (s.added) ops.push({ op: "insert", html: (pad(s), tableHtml(s)), after: s.added.sel });
+        if (s.added) ops.push({ op: "insert", html: (pad(s), tableHtml(s)), [s.first ? "before" : "after"]: s.added.sel });
         else ops.push(...opsFor(s));
       }
       // Nothing changed (rows inserted below the last row): one operation that writes what is there.

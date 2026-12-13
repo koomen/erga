@@ -41,6 +41,7 @@ import { installEdit } from "./sheet/edit.js";
 import { installInput } from "./sheet/input.js";
 import { installMerge } from "./sheet/merge.js";
 import { installParts, SKELETON, UNSAVED } from "./sheet/parts.js";
+import { again, back, cellInput, record } from "./sheet/undo.js";
 
 const REF = new RegExp(`^${REF_SRC}$`);
 
@@ -49,17 +50,20 @@ const REF = new RegExp(`^${REF_SRC}$`);
  * the spreadsheet had then (<!--2.3-->: the page's api.js).
  */
 const isMark = (node) => node.nodeType == 8 && /^\d+(\.\d+)?$/.test(node.data);
-/** The numbers of a table's edits of rows or columns, which it keeps as comments for a while (<!--shape 3 r 0 1-->). */
-const shapesOf = (table) =>
+/**
+ * The numbers of a table's edits of rows or columns, which it keeps as comments for a while (<!--shape 3 r 0 1-->); or
+ * with `kind` "shaped", the count of those before, which it keeps for good (<!--shaped 3-->).
+ */
+const shapesOf = (table, kind = "shape") =>
   [table, ...table.children].flatMap((part) =>
-    [...part.childNodes].flatMap((n) => (n.nodeType == 8 && /^shape (\d+) /.exec(n.data)?.[1]) || []).map(Number)
+    [...part.childNodes].flatMap((n) => (n.nodeType == 8 && new RegExp(`^${kind} (\\d+)( |$)`).exec(n.data)?.[1]) || []).map(Number)
   );
 
 /**
  * One sheet, read from its table: the cells with a text or a look, how far the texts go, the widths, whether a cell
  * has a mark, the cells that two edits wrote (torn), whether a text is between the cells (stray), and whether a
- * formula is older than the table's last edit of rows or columns (old), and how many such edits the table keeps
- * (shapes).
+ * formula is older than the table's last edit of rows or columns (old), how many such edits the table keeps
+ * (shapes), and how many it had in all (ver).
  */
 function readSheet(table, i, tables) {
   const cells = new Map(),
@@ -81,19 +85,23 @@ function readSheet(table, i, tables) {
       // A cell's text follows its mark, a comment (the page's api.js). With more texts than one, two edits wrote the
       // cell at the same moment: its text is the last one, and sheet/merge.js takes the others away.
       if (td.firstChild && (td.firstChild != td.lastChild || isMark(td.firstChild))) {
-        const texts = [""];
-        let knows = 0;
+        const texts = [""],
+          knows = [0];
         for (const n of td.childNodes)
           if (isMark(n)) {
             texts.push("");
-            knows = +(n.data.split(".")[1] ?? 0);
+            knows.push(+(n.data.split(".")[1] ?? 0));
           } else texts[texts.length - 1] += n.textContent;
         if (texts.length > 1) {
           marked = true;
-          t = plain(texts.at(-1));
+          // (The last text; but one that a person typed wins over one that an edit of rows or columns wrote at the
+          // same moment: its mark knows fewer such edits. As the page's api.js reads it.)
+          let at = 1;
+          for (let k = 2; k < texts.length; k++) if (knows[k] <= knows[at]) at = k;
+          t = plain(texts[at]);
           // (A formula from before the table's last edit of rows or columns, typed at that moment by another person:
           // its references are still to move.)
-          if (knows < shaped && t[0] == "=") old = true;
+          if (knows[at] < shaped && t[0] == "=") old = true;
           if (texts.length > 2 || plain(texts[0])) torn.push({ r, c, texts: texts.map(plain).filter((x, k) => k || x) });
         }
       }
@@ -121,8 +129,9 @@ function readSheet(table, i, tables) {
     texts(table.childNodes) ||
     [...table.children].some((part) => texts(part.childNodes) || [...part.children].some((tr) => texts(tr.childNodes)));
   for (let n = table.previousSibling; n && n.nodeType != 1 && !stray; n = n.previousSibling) stray = n.nodeType == 3 && !!n.data.trim();
-  const shapes = shapesOf(table).length;
-  return { name: table.getAttribute("data-name") || `Sheet${i + 1}`, cells, nr, nc, widths, marked, torn, stray, old, shapes, table };
+  const shapes = shapesOf(table).length,
+    ver = shapes + Math.max(0, ...shapesOf(table, "shaped"));
+  return { name: table.getAttribute("data-name") || `Sheet${i + 1}`, cells, nr, nc, widths, marked, torn, stray, old, shapes, ver, table };
 }
 
 /** Makes the operations of the page's API on the page's own elements: what Erga does to the source, done to the DOM. */
@@ -238,7 +247,7 @@ export function sheets(options = {}) {
     const was = app.sheet()?.name,
       editing = app.edit && app.book.sheets[app.edit.si]?.name;
     const list = tables().map(readSheet);
-    if (!list.length) list.push({ name: "Sheet1", cells: new Map(), nr: 0, nc: 0, widths: new Map(), torn: [], shapes: 0 });
+    if (!list.length) list.push({ name: "Sheet1", cells: new Map(), nr: 0, nc: 0, widths: new Map(), torn: [], shapes: 0, ver: 0 });
     app.book = { sheets: list };
     const find = (name) => list.findIndex((s) => s.name.toLowerCase() == name?.toLowerCase());
     // The sheet to show: the one an edit asked for (a new sheet, an undo's sheet), else the same one as before.
@@ -319,6 +328,7 @@ export function sheets(options = {}) {
       if (!r?.ok) failed("The change was not saved.");
       if (!pending) reload();
       if (!pending) landed();
+      while (!pending && waiting.length) waiting.shift()();
     });
   }
   /** On a plain server: the page's API runs here, and its operations change the tables in the page. */
@@ -367,35 +377,43 @@ export function sheets(options = {}) {
     }
     recalc();
   }
-  function run([edit, input]) {
+  /** `late`: the edit follows another of the same step, which is not on the page yet: its cells do not show ahead. */
+  function run([edit, input], late) {
     if (app.mode() == "erga") {
-      if (edit == "set_cells") ahead(input);
+      if (edit == "set_cells" && !late) ahead(input);
       send(edit, input);
     } else if (api) local(edit, input);
     else if (apiReady) apiReady.then(() => (api ? local(edit, input) : failed("This page has no edits: its api.js did not load.")));
     else failed('This page names no edits: it needs <meta name="erga-api" content="api.js">.');
   }
 
-  /** One change by the person: `forward` makes it and `inverse` takes it back, each an edit of the page's API with its input. */
-  app.act = (forward, inverse, o = {}) => {
-    if (!app.canEdit()) return false;
-    undos.push({ forward, inverse, sel: { ...app.sel }, sheet: app.sheet().name, goto: o.goto });
+  /** A new step for undo: the newest of the list, and no step is left to make again. */
+  function keep(u, o) {
+    undos.push({ ...u, sel: { ...app.sel }, sheet: app.sheet().name, goto: o.goto });
     if (undos.length > 200) undos.shift();
     redos.length = 0;
     if (o.goto) app.goto = { name: o.goto };
     // On a plain server nothing keeps the change: the sheet says so (at the foot; on a phone, one time in a notice).
     if (!app.changed && app.phone && app.mode() == "local") app.toast(UNSAVED);
     app.changed = true;
+  }
+  /** One change by the person: `forward` makes it and `inverse` takes it back, each an edit of the page's API with its input. */
+  app.act = (forward, inverse, o = {}) => {
+    if (!app.canEdit()) return false;
+    keep({ forward, inverse }, o);
     run(forward);
     return true;
   };
-  /** All the sheets as one text: what an undo of rows, columns or sheets must find, to write the sheets back. */
-  const state = () => JSON.stringify(app.snapshot());
-  /** The last edit is on the page: a step that writes all the sheets back keeps how they are now. */
+  /** The last edit is on the page. */
   function landed() {
     merge.landed();
-    const u = undos.at(-1);
-    if (u?.inverse[0] == "restore" && u.after == null) u.after = state();
+    if (!due) return;
+    // This person's edit of rows or columns is there. With another person's of the same moment the lines are not
+    // where this step has them: the steps of that sheet can not be taken back.
+    const s = sheetOf(due.name);
+    if (s && due.ver != null && s.ver != due.ver) drop(due.name);
+    s ? mine.set(due.name.toLowerCase(), s.ver) : mine.delete(due.name.toLowerCase());
+    due = null;
   }
   /**
    * The cells of a step that still hold what the step's other way wrote. A cell that another person (or an agent)
@@ -422,33 +440,71 @@ export function sheets(options = {}) {
     }
     return { edit: [edit, { ...input, cells }], stay, none: stay == Object.keys(input.cells).length };
   }
+  const stays = (n, one) =>
+    app.toast(n == 1 ? `1 ${one} has a newer change: it stays as it is.` : `${n} ${one}s have newer changes: they stay as they are.`);
+
+  // A step of rows, columns or sheets (sheet/undo.js) names its lines by their place. The place holds while only this
+  // person's steps change the sheet's rows and columns: each table counts its edits of them (ver), and `mine` has the
+  // count at this person's last one, by the sheet's name. Another count: another person's edit came between, and the
+  // steps of that sheet are dropped.
+  const mine = new Map(),
+    waiting = [];
+  /** This person's edit of rows, columns or sheets that is on its way: { name: its sheet, ver: that sheet's count after it }. */
+  let due = null;
+  const sheetOf = (name) => app.book.sheets.find((s) => s.name.toLowerCase() == name?.toLowerCase());
+  const drop = (name) => {
+    for (const u of [...undos, ...redos]) if (u.rec?.k != "s" && u.rec?.sheet.toLowerCase() == name.toLowerCase()) u.dead = true;
+  };
+  /** Before a step of a sheet's rows or columns: whether another person's edit of them came since this person's last. */
+  function drifted(rec) {
+    const s = sheetOf(rec.sheet),
+      was = mine.get(rec.sheet.toLowerCase());
+    if (rec.k != "s" && s && was != null && was != s.ver) drop(rec.sheet);
+  }
+  /** Makes a step's edits: the first is the one of rows, columns or sheets. */
+  function shape(rec, edits) {
+    const s = sheetOf(rec.sheet);
+    merge.shape(...edits[0]);
+    due = { name: rec.sheet, ver: rec.k == "s" || !s ? null : s.ver + 1 };
+    unclip();
+    edits.forEach((edit, i) => run(edit, i > 0));
+  }
+
   const step = (from, to, way) => {
     if (app.edit) return;
     if (!app.canEdit()) return;
-    const u = from.pop();
+    // (A step of rows or columns on its way: the next step waits for the page, which the grid reads then.)
+    if (due) return void waiting.push(() => step(from, to, way));
+    const u = from.at(-1);
     if (!u) return app.toast(way == "inverse" ? "Nothing to undo." : "Nothing to redo.");
     let edit = u[way];
-    // What another person changed since this step is not undone with it.
-    if (edit[0] == "restore" && u.after != null && u.after != state())
-      return app.toast("The sheets have newer changes: this step can not be undone.");
-    if (edit[0] == "set_cells") {
-      const mine = still(edit, u[way == "inverse" ? "forward" : "inverse"]);
-      if (mine.stay)
-        app.toast(
-          mine.stay == 1 ? "1 cell has a newer change: it stays as it is." : `${mine.stay} cells have newer changes: they stay as they are.`
-        );
-      if (mine.none) return;
-      edit = mine.edit;
+    if (u.rec) {
+      drifted(u.rec);
+      const plan = u.dead
+        ? { stop: "Rows or columns changed since: this step can not be taken back.", dead: true }
+        : (way == "inverse" ? back : again)(app.book, u.rec);
+      // (A step that can never be made goes; one that waits for cells in its way stays the next one.)
+      if (plan.dead) from.pop();
+      if (plan.stop) return app.toast(plan.stop);
+      if (plan.stay) stays(plan.stay, "formula");
+      edit = plan.edits;
+      if (plan.rec) u.rec = plan.rec;
+    } else if (edit[0] == "set_cells") {
+      // What another person changed since this step is not undone with it.
+      const own = still(edit, u[way == "inverse" ? "forward" : "inverse"]);
+      if (own.stay) stays(own.stay, "cell");
+      if (own.none) return void from.pop();
+      edit = own.edit;
     }
-    to.push(u);
+    to.push(from.pop());
     // (A redo of a new sheet or of a new name shows that sheet, as the edit did.)
     app.goto = way == "forward" && u.goto ? { name: u.goto } : { name: u.sheet, sel: { ...u.sel } };
-    run(edit);
+    u.rec ? shape(u.rec, edit) : run(edit);
   };
   app.undo = () => step(undos, redos, "inverse");
   app.redo = () => step(redos, undos, "forward");
 
-  /** All the sheets as the edit `restore` takes them: what an undo of rows, columns or sheets writes back. */
+  /** All the sheets as one value: each sheet's cells and widths (sheet/merge.js tells two states of the page apart by it). */
   app.snapshot = () => ({
     sheets: app.book.sheets.map((s) => {
       const values = [];
@@ -456,10 +512,7 @@ export function sheets(options = {}) {
         const r = Math.floor(k / 1024),
           c = k % 1024;
         while (values.length <= r) values.push([]);
-        // (A <th> is bold: what is written back is a <td>, so its style says it.)
-        const look =
-          cell.h && !/font-weight/i.test(cell.s) ? (cell.s ? cell.s.replace(/;\s*$/, "") + "; " : "") + "font-weight: bold" : cell.s;
-        values[r][c] = look ? { value: cell.t, style: look } : cell.t;
+        values[r][c] = cellInput(cell);
       }
       for (const row of values) for (let c = 0; c < row.length; c++) row[c] ??= "";
       return { name: s.name, values, widths: Object.fromEntries([...s.widths].map(([c, px]) => [colName(c), px])) };
@@ -494,20 +547,18 @@ export function sheets(options = {}) {
     return app.act(["set_cells", { sheet: main.name, cells }], ["set_cells", { sheet: main.name, cells: back }], o);
   };
   /**
-   * An edit of rows, columns or sheets. Undo takes new rows or columns away again; for the others it writes all the
-   * sheets back as they were (a deleted cell's content, and the formulas that named it).
+   * An edit of rows, columns or sheets: one step for undo, which takes the new lines away again, or puts back the
+   * lines that went, with their cells and the formulas that named them (sheet/undo.js). An edit of another kind is
+   * made as it is, and is no step.
    */
-  app.reshape = (edit, input, o) => {
-    const inverse =
-      edit == "insert_rows"
-        ? ["delete_rows", { sheet: input.sheet, row: input.before, count: input.count }]
-        : edit == "insert_columns"
-          ? ["delete_columns", { sheet: input.sheet, column: input.before, count: input.count }]
-          : ["restore", app.snapshot()];
-    if (!app.canEdit(true)) return app.canEdit();
-    merge.shape(edit, input);
-    if (!app.act([edit, input], inverse, o)) return false;
-    unclip();
+  app.reshape = (edit, input, o = {}) => {
+    if (!app.canEdit()) return false;
+    if (due) return (waiting.push(() => app.reshape(edit, input, o)), true);
+    const rec = record(app.book, edit, input);
+    if (!rec) return (run([edit, input]), true);
+    drifted(rec);
+    keep({ rec }, o);
+    shape(rec, [[edit, input]]);
     return true;
   };
 
@@ -729,7 +780,10 @@ export function sheets(options = {}) {
       }
       return out;
     },
-    /** Makes one of the page's edits (api.js), as a person's change: sheet.edit("set_cells", { at: "A1", values: [[1, 2]] }). */
+    /**
+     * Makes one of the page's edits (api.js), as a person's change: sheet.edit("set_cells", { at: "A1", values: [[1, 2]] }).
+     * An edit of rows, columns or sheets is a step for undo.
+     */
     edit: (edit, input = {}) => app.reshape(edit, input),
     /** Selects a cell or a range. */
     select(ref) {
