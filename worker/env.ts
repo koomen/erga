@@ -93,6 +93,8 @@ export interface Env {
   ERGA_LINK_SECRET?: string;
   /** Local development only (the tests): a stand-in for github.com that sign-in's live check asks. */
   ERGA_GITHUB_ORIGIN?: string;
+  /** Local development only (the tests): a stand-in for the SSO issuer, where the gate trades a code. */
+  ERGA_SSO_ORIGIN?: string;
   /** Local development only: a stand-in for Google's sign-in endpoints. */
   ERGA_GOOGLE_ORIGIN?: string;
   /**

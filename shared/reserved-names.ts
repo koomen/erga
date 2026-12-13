@@ -29,6 +29,7 @@ export const ROUTES = [
   "__erga",
   "__github",
   "__providers",
+  "__sso",
   "_edge",
   "_erga",
   "_home",

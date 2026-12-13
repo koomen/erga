@@ -22,7 +22,15 @@ import { freePort } from "../../../dev/browser";
 import { cleanEnv, ROOT } from "./env";
 
 /** Settings the Worker reads from .dev.vars; anything else in `env` goes to the server's environment. */
-const DEV_VARS = new Set(["DEV_LOGIN", "SESSION_SECRET", "ANTHROPIC_API_KEY", "ERGA_AGENT_MODEL", "GITHUB_CLIENT_SECRET"]);
+const DEV_VARS = new Set([
+  "DEV_LOGIN",
+  "SESSION_SECRET",
+  "ANTHROPIC_API_KEY",
+  "ERGA_AGENT_MODEL",
+  "GITHUB_CLIENT_SECRET",
+  "SSO",
+  "SSO_CLIENT_SECRET",
+]);
 /**
  * What a dev server's Worker reads from the server's environment as it starts (cloudflare.config.ts, `local`): each
  * binding, and the variable it comes from. The tests' built Worker (worker-build.ts) reads them from .dev.vars.
@@ -185,6 +193,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<Server> {
         ERGA_LINK_SECRET: linkSecret,
         ERGA_DEV_ORIGIN: root,
         ERGA_GITHUB_ORIGIN: plain.ERGA_GITHUB_ORIGIN ?? `${root}/__github`,
+        // A members-only server's issuer: the dev server's pretend one (tests/mocks/sso-mock.ts).
+        ERGA_SSO_ORIGIN: vars.SSO ? `${root}/__sso` : "",
         // (As dev/agent-key.ts: a placeholder counts as no key.)
         ANTHROPIC_API_KEY: isRealKey(vars.ANTHROPIC_API_KEY) ? vars.ANTHROPIC_API_KEY.trim() : "",
       });
@@ -328,11 +338,12 @@ export async function startServer(opts: ServerOptions = {}): Promise<Server> {
           console.error(`the dev server at ${server.root} stopped by itself (${signal ?? `exit ${code}`}):\n${output.slice(-3000)}`);
       });
       // Up once a page that reads the database answers (the server migrates it as it starts), and the folder it opens is open.
+      // With SSO the gate lets nobody by but to the health report, which reads the database too.
       while (Date.now() < until && exited == null) {
         const doc = opts.open ? new RegExp(`editing .*: http://localhost:${at}(/[a-z0-9-]+/[a-z0-9-]+)`).exec(output)?.[1] : "";
         const ok =
           doc != null &&
-          (await fetch(opts.open ? `${root}${doc}/api/doc` : `${root}/documents`, {
+          (await fetch(opts.open ? `${root}${doc}/api/doc` : `${root}${vars.SSO ? "/api/health" : "/documents"}`, {
             redirect: "manual",
             signal: AbortSignal.timeout(5000),
           }).then(
