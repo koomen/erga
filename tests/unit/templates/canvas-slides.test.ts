@@ -68,6 +68,7 @@ test("the starter is an example of five stops, each with its id, one a zoom-in o
     "split_stop",
     "duplicate_stop",
     "style_stop",
+    "tidy_stops",
     "start_blank",
     "add_image",
     "place_item",

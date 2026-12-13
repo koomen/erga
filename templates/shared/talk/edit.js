@@ -1,6 +1,6 @@
 // The talk's tools in the editor (talk.js loads this file when the editor first comes on): the strip under the top
-// bars, with a chip for each stop in the talk's order and the control that adds a stop; the selected stop's own bar
-// over its upper edge (its layout, its paper's tone, a copy of it, delete); and its corners (hands.js). An image of a
+// bars, with a chip for each stop in the talk's order and the controls that add a stop and lay the stops in rows; the
+// selected stop's own bar over its upper edge (its layout, its paper's tone, a copy of it, whether the talk skips it, delete); and its corners (hands.js). An image of a
 // stop, or of the canvas, is an item: a press selects it, the corners and the bar are then its own. The controls are Erga's (/erga/controls.js), on Erga's glass (/erga/erga.css).
 // On a plain server ("?edit") the strip also has this page's own undo and redo, a copy to keep, and the way out: there
 // the talk's edits (api.js) are made on the page in this browser.
@@ -37,6 +37,8 @@ const STYLE = `
 .chip span { max-width: 13ch; overflow: hidden; text-overflow: ellipsis; }
 .chip[aria-current="true"] { background: color-mix(in srgb, var(--erga-caret) 14%, transparent); color: var(--erga-link); }
 .chip[aria-current="true"] b { background: var(--erga-link); color: var(--erga-pop-bg); }
+.chip.out { opacity: .55; }
+.chip.out span { text-decoration: line-through; }
 .chip.lift { z-index: 2; opacity: .9; box-shadow: var(--erga-pop-shadow); cursor: grabbing; }
 .chip.gap-l { box-shadow: -3px 0 0 -1px var(--erga-caret); }
 .chip.gap-r { box-shadow: 3px 0 0 -1px var(--erga-caret); }
@@ -63,7 +65,7 @@ const STYLE = `
   /* (No gap: the controls are one row under the chips in a phone's width.) */
   .acts { flex-wrap: wrap; justify-content: center; max-width: 100%; gap: 0; }
   .acts > .erga-sep:first-child { display: none; }
-  .chip:not([aria-current="true"]) span, .add span { display: none; }
+  .chip:not([aria-current="true"]) span, .add span, .tidy span { display: none; }
 }
 /* (A finger needs more room than a pointer.) */
 @media (pointer: coarse) {
@@ -257,7 +259,7 @@ export async function makeTools(talk) {
     const chips = all
       .map((el, i) => {
         const name = title(el, i);
-        return `<button type="button" class="erga-btn chip" data-i="${i}"${i == at ? ' aria-current="true" aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight"' : ""} aria-label="Stop ${i + 1}: ${esc(name)}" title="${esc(name)}"><b>${i + 1}</b><span>${esc(name)}</span></button>`;
+        return `<button type="button" class="erga-btn chip${talk.skipped(el, all) ? " out" : ""}" data-i="${i}"${i == at ? ' aria-current="true" aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight"' : ""} aria-label="Stop ${i + 1}: ${esc(name)}" title="${esc(name)}"><b>${i + 1}</b><span>${esc(name)}</span></button>`;
       })
       .join("");
     const mini = (act, name, icon, off) => button({ icon, name, act, disabled: off }).html;
@@ -269,6 +271,7 @@ export async function makeTools(talk) {
           finger("later", "Move this stop later", icons.next, at == n - 1)
         : "") +
       button({ icon: icons.plus, label: "Stop", name: "Add a stop after this one", act: "add", cls: "add" }).html +
+      button({ icon: icons.rows, label: "Tidy", name: "Lay the stops in rows", act: "tidy", cls: "tidy", disabled: n < 2 }).html +
       (example() ? button({ label: "Start blank", name: "Take the example away: one empty stop", act: "blank" }).html : "") +
       (erga
         ? ""
@@ -312,7 +315,15 @@ export async function makeTools(talk) {
             button({ label: "Tone", name: "The tone of this stop's paper", act: "tone", menu: true }).html +
             sep +
             button({ icon: icons.dup, name: "Duplicate this stop", act: "dup" }).html +
-            button({ icon: icons.trash, name: "Delete this stop", act: "delete", disabled: !left().length }).html;
+            // (Not the last stop that the talk gives; and a zoom-in goes with the stop it is in.)
+            button({
+              icon: icons.skip,
+              name: "Skip this stop in the talk",
+              act: "skip",
+              pressed: talk.skipped(talk.cur),
+              disabled: skips(talk.cur) ? false : talk.skipped(talk.cur) || !stays(),
+            }).html +
+            button({ icon: icons.trash, name: "Delete this stop", act: "delete", disabled: !stays() }).html;
     if (html != barShown) {
       const a = root.activeElement,
         focus = bar.contains(a) ? `.bar [data-act="${a.dataset.act}"]` : null;
@@ -407,6 +418,9 @@ export async function makeTools(talk) {
     const gone = talk.cur ? [talk.cur, ...within(talk.cur)] : [];
     return stops().filter((s) => !gone.includes(s));
   };
+  /** Whether a stop has the class skip of its own; and whether the talk still gives a stop with the current one gone. */
+  const skips = (el) => el.classList.contains("skip"),
+    stays = () => left().some((s) => !talk.skipped(s));
   function act(name) {
     const n = talk.at + 1,
       all = stops(),
@@ -417,11 +431,13 @@ export async function makeTools(talk) {
     else if (name == "dup" && me)
       edit("copy", "duplicate_stop", { stop: me }, Math.max(...[talk.cur, ...within(talk.cur)].map((s) => all.indexOf(s))) + 1);
     else if (name == "blank") edit("add", "start_blank", {}, 0);
+    else if (name == "tidy") edit("tidy", "tidy_stops", {}, talk.at);
+    else if (name == "skip" && me) edit("look", "style_stop", { stop: me, skip: !skips(talk.cur) }, talk.at);
     else if (name == "item-delete" && item) {
       const it = itemName(item);
       pick(null);
       edit("item", "delete_item", it, talk.at);
-    } else if (name == "delete" && left().length) {
+    } else if (name == "delete" && stays()) {
       // (The talk is then at the stop before, of those that stay.)
       const stay = left(),
         before = all.slice(0, n - 1).findLast((s) => stay.includes(s));

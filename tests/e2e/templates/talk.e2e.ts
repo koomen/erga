@@ -3,7 +3,8 @@
 // stop and changes the order, the selected stop's bar gives it a layout and a tone, copies it and deletes it, a drag
 // moves a stop, or an image of it, an agent's edit turns one by its id, which the camera turns to meet, and a stop
 // with more text than it holds is split. Each change is in the page's source, and undo takes it
-// back. The same files run as a talk on a plain server, with no viewer.
+// back. The same files run as a talk on a plain server, with no viewer: there Tidy lays the stops in rows, a skipped
+// stop is no step of a reader's talk, and a pill brings the stop back after a drag on the ground.
 import { expect, journey, servers, test, type Page } from "../helpers/fixtures";
 import { pointerOnPage } from "../helpers/press";
 import { idOf, runTool } from "../helpers/tools";
@@ -159,6 +160,10 @@ journey("the Canvas Slides template: a talk of five stops", () => {
     await expect.poll(titles).toEqual([""]);
     await expect.poll(async () => (await talk())?.caret).toBe("s1 h1");
     expect(await blank()).toBe('none "Title"');
+    // (The talk's one stop is neither deleted nor skipped.)
+    expect(await inPage<string>(page, `[...${TOOLS}.querySelectorAll(".bar [data-act]:disabled")].map((b) => b.dataset.act).join()`)).toBe(
+      "skip,delete"
+    );
     await page.keyboard.press("ControlOrMeta+z");
     await expect.poll(titles).toEqual(EXAMPLE);
     await expect.poll(blank).toBe("offered none");
@@ -351,16 +356,16 @@ journey("the Canvas Slides template: a talk of five stops", () => {
     await expect.poll(controls).toBe("item-delete");
     const q = (await mid())!;
     await clickAway(page, q.x, q.y + size / 3);
-    await expect.poll(controls).toBe("layout,tone,dup,delete");
+    await expect.poll(controls).toBe("layout,tone,dup,skip,delete");
     await clickAway(page, q.x, q.y);
     await expect.poll(controls).toBe("item-delete");
     await page.keyboard.press("Escape");
-    await expect.poll(controls).toBe("layout,tone,dup,delete");
+    await expect.poll(controls).toBe("layout,tone,dup,skip,delete");
     await clickAway(page, q.x, q.y);
     await expect.poll(controls).toBe("item-delete");
     await page.keyboard.press("Delete");
     await expect.poll(image).toBeNull();
-    await expect.poll(controls).toBe("layout,tone,dup,delete");
+    await expect.poll(controls).toBe("layout,tone,dup,skip,delete");
     await page.keyboard.press("ControlOrMeta+z");
     await expect.poll(async () => near((await image()) ?? [], [50, -2, 30])).toBe(true);
     // The camera is still on the stop that the hand moved: back goes to the stop before it.
@@ -423,7 +428,7 @@ journey("the Canvas Slides template: a talk of five stops", () => {
   });
 });
 
-test("served as it is, with no viewer: the bar shows the stops; → goes to the next one, and the ground's dots keep to the canvas; a path's line with an arrowhead joins each stop to the next; O shows them all, and the bar's overview button leaves that; an address with a stop's id goes to the stop, and the stop that holds a zoom-in clears its words; in the page's own editor a drag on the canvas's image moves the image", async ({
+test("served as it is, with no viewer: the bar shows the stops; → goes to the next one, and the ground's dots keep to the canvas; a path's line with an arrowhead joins each stop to the next; O shows them all, and the bar's overview button leaves that; an address with a stop's id goes to the stop, and the stop that holds a zoom-in clears its words; in the page's own editor a drag on the canvas's image moves it, Tidy rows the stops, a skipped stop is no step", async ({
   tab,
 }) => {
   const page = tab.page,
@@ -496,4 +501,56 @@ test("served as it is, with no viewer: the bar shows the stops; → goes to the 
     wide = await page.evaluate(() => document.querySelector("#s1")!.getBoundingClientRect().width);
   await dragTo(page, from, { x: from.x + wide / 10, y: from.y }, false);
   await expect.poll(async () => Math.abs((await pic()).left - 116) <= 1).toBe(true);
+  // Tidy lays the stops in rows of two, where the talk is, and the zoom-in goes with its stop. Then the bar's eye
+  // skips stop 3: it and its zoom-in are pale, their chips too, and the path goes from stop 2 to stop 5. The eye again
+  // takes that back, and stop 2 is skipped in its place.
+  const press = (control: string) =>
+    page.evaluate((c) => document.querySelector("talk-tools")!.shadowRoot!.querySelector<HTMLElement>(c)!.click(), control);
+  const places = () =>
+    page.evaluate(() => [...document.querySelectorAll<HTMLElement>(".stop")].map((e) => `${e.style.left} ${e.style.top}`).join());
+  await page.keyboard.press("Escape");
+  await press('[data-act="tidy"]');
+  await expect.poll(places).toBe("0px -300px,1200px -300px,0px 480px,680px 770px,1200px 480px");
+  const out = () =>
+    page.evaluate(() => ({
+      stops: [...document.querySelectorAll(".stop.out")].map(
+        (e) => `${e.id} ${e.className.includes("skip")} ${getComputedStyle(e).opacity}`
+      ),
+      chips: [...document.querySelector("talk-tools")!.shadowRoot!.querySelectorAll(".chip.out b")].map((b) => b.textContent).join(),
+      lines: document.querySelectorAll(".path > path").length,
+    }));
+  const skip = async (id: string) => {
+    await page.evaluate((to) => void (location.hash = to), `#${id}`);
+    await expect.poll(() => page.evaluate(() => document.querySelector(".stop.current")?.id)).toBe(id);
+    await press('.bar [data-act="skip"]');
+  };
+  await skip("s3");
+  await expect.poll(out).toEqual({ stops: ["s3 true 0.4", "s4 false 0.4"], chips: "3,4", lines: 2 });
+  await press('.bar [data-act="skip"]');
+  await expect.poll(out).toEqual({ stops: [], chips: "", lines: 3 });
+  await skip("s2");
+  await expect.poll(out).toEqual({ stops: ["s2 true 0.4"], chips: "2", lines: 2 });
+  // With the editor left, the talk has four steps, and stop 2 does not show: the talk is at the next one, Page Up
+  // goes back over stop 2, and → twice comes to the third step. A drag on the ground takes the camera away; the pill
+  // names the step and brings it back.
+  await press('[data-act="done"]');
+  await expect.poll(talk).toEqual({ at: "2 / 4", current: 2, over: false, hash: "#s3" });
+  expect(
+    await page.evaluate(() => [...document.querySelectorAll(".stop")].filter((e) => !e.getClientRects().length).map((e) => e.id))
+  ).toEqual(["s2"]);
+  await page.keyboard.press("PageUp");
+  await expect.poll(talk).toEqual({ at: "1 / 4", current: 0, over: false, hash: "#s1" });
+  await rawKey(page, "ArrowRight");
+  await expect.poll(talk).toEqual({ at: "2 / 4", current: 2, over: false, hash: "#s3" });
+  await rawKey(page, "ArrowRight");
+  await expect.poll(talk).toEqual({ at: "3 / 4", current: 3, over: false, hash: "#s4" });
+  const pill = () =>
+    page.evaluate(() =>
+      ((b) => (b.hidden ? "" : b.shadowRoot!.querySelector("button")!.textContent))(document.querySelector<HTMLElement>("talk-back")!)
+    );
+  expect(await pill()).toBe("");
+  await dragTo(page, { x: 40, y: 300 }, { x: 160, y: 380 }, false);
+  await expect.poll(pill).toBe("Back to stop 3");
+  await page.evaluate(() => document.querySelector("talk-back")!.shadowRoot!.querySelector("button")!.click());
+  await expect.poll(async () => `${await pill()} ${(await talk()).hash}`).toBe(" #s4");
 });

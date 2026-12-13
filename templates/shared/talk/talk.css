@@ -13,7 +13,8 @@
    The scripts add these: the class "current" on the stop the talk is at, and "host" on the stop that holds it, when it
    is a zoom-in; each stop's number (data-n); on a stop with more text than it holds data-fit (1, then 2: its type a
    size smaller, below) and, if it still runs off, data-over; on the stage, the classes "overview" while all the stops
-   show and "editing" in the editor, and where the camera sees the ground's dots (--ground-x, -y, -step, -turn, -dots).
+   show and "editing" in the editor, on a stop that the talk passes over "out" (its own class "skip", or that of the
+   stop it is in), and where the camera sees the ground's dots (--ground-x, -y, -step, -turn, -dots).
    A child of the stage with data-depth="0.3" is a backdrop that moves slower than the stops. Sizes inside a stop are
    in cqw: 1cqw is a hundredth of the stop's width. */
 :root { --paper: #ffffff; --ground: #f0f2f5; --dot: #c5ccd8; }
@@ -101,6 +102,9 @@ html:is(.stage-pan, .dragging), html:is(.stage-pan, .dragging) * { cursor: grabb
 .stage:not(.editing, .overview) .stop:not(.current, .host) { opacity: .3; }
 .stage:not(.editing, .overview) .stop.host > * { opacity: 0; }
 .stage:not(.editing, .overview):has(.stop.host) .stop:not(.current, .host) { opacity: 0; }
+/* A stop that the talk passes over: no part of a reader's talk, and pale in the editor. */
+.stage:not(.editing) .stop.out { display: none; }
+.stage.editing .stop.out { opacity: .4; }
 
 /* The path (under the paper, an arrowhead where it comes to a stop), and each stop's number in the overview and in
    the editor. What is selected has Erga's blue. --inv is 1 / the camera's zoom. */
@@ -127,7 +131,7 @@ html:is(.stage-pan, .dragging), html:is(.stage-pan, .dragging) * { cursor: grabb
 @media print {
   html, body { height: auto; overflow: visible; background: var(--paper); print-color-adjust: exact; -webkit-print-color-adjust: exact; }
   .stage, .canvas { position: static; width: auto; height: auto; overflow: visible; transform: none !important; }
-  .path, .stage::before, .stage > [data-depth], .stop::before, erga-steps, talk-tools { display: none !important; }
+  .path, .stage::before, .stage > [data-depth], .stop::before, .stop.out, erga-steps, talk-tools, talk-back { display: none !important; }
   .stop { position: relative; left: 0 !important; top: 0 !important; width: 100vw !important; height: 100vh; border-radius: 0; rotate: none !important; opacity: 1 !important; outline: none !important; box-shadow: none !important; break-inside: avoid; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
   .stop > * { opacity: 1 !important; }
   .stop::after { box-shadow: none; }

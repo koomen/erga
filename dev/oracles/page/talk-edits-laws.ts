@@ -1,5 +1,5 @@
-// The Canvas Slides talk's own edits (templates/canvas-slides/api.js): add, delete, move, place, split, copy and
-// restyle a stop, an image (add, place, delete), and a start from one empty stop. An oracle, because a fault here loses a person's work: a delete that takes
+// The Canvas Slides talk's own edits (templates/canvas-slides/api.js): add, delete, move, place, split, copy,
+// restyle and skip a stop, the stops in rows, an image (add, place, delete), and a start from one empty stop. An oracle, because a fault here loses a person's work: a delete that takes
 // another stop, a split that drops a line, an edit that names one stop and changes another. The model is the talk as
 // a list of stops (id, the stop it is in, its box, its blocks); each edit of a random history runs on the real page
 // (the edit's answer, made one change by contracts/page/ops.ts) and on the model, from the same page.
@@ -20,6 +20,7 @@ const EDITS = [
   "split_stop",
   "duplicate_stop",
   "style_stop",
+  "tidy_stops",
   "start_blank",
   "add_image",
   "place_item",
@@ -41,6 +42,7 @@ const stepSchema = Schema.Struct({
   layout: Schema.NullOr(Schema.Literals(["text", "title", "stat", "quote", "nope"])),
   tone: Schema.NullOr(Schema.Literals(["paper", "soft", "ink", "open", "nope"])),
   item: Schema.Literals([0, 1, 2, 3]),
+  skip: Schema.NullOr(Schema.Boolean),
 });
 const historySchema = Schema.Struct({
   page: Schema.Literals(PAGES),
@@ -183,8 +185,8 @@ const input = (s: Step) => {
   if (s.edit == "place_stop") return some({ stop: s.stop, x: s.x, y: s.y, width: s.width, rotate: s.rotate });
   if (s.edit == "split_stop") return { stop: s.stop, from: s.to };
   if (s.edit == "duplicate_stop") return { stop: s.stop };
-  if (s.edit == "style_stop") return some({ stop: s.stop, layout: s.layout, tone: s.tone });
-  if (s.edit == "start_blank") return {};
+  if (s.edit == "style_stop") return some({ stop: s.stop, layout: s.layout, tone: s.tone, skip: s.skip });
+  if (s.edit == "start_blank" || s.edit == "tidy_stops") return {};
   if (s.edit == "place_item") return some({ stop: s.stop, item: s.item, x: s.x, y: s.y, width: s.width });
   if (s.edit == "delete_item") return { stop: s.stop, item: s.item };
   return { stop: s.stop, x: s.x ?? 10, y: s.y ?? 20, file: { src: "pic.png" } };
@@ -242,6 +244,8 @@ function expect(talk: Talk, s: Step): Want[] | null {
     for (const p of out) if (owns.has(p)) for (const q of all) if (q.in == before.get(p) && !out.includes(q)) out.push(q);
     return out.slice(1);
   };
+  /** The talk passes over a stop of class skip, and over the stops in one. */
+  const passed = (p: Want) => [p, ...all.filter((q) => within(q).includes(p))].some((q) => q.cls.split(" ").includes("skip"));
   const width = (w: number | null) => w == null || (w >= 40 && w <= 20000);
   const smallest = (b: Box, among: Want[]) => among.filter((o) => holds(o, b)).sort((a, c) => a.w - c.w)[0];
 
@@ -308,11 +312,35 @@ function expect(talk: Talk, s: Step): Want[] | null {
         free: false,
       },
     ];
+  // tidy_stops: the stops in no other stop stand in rows, as many across as down, in the talk's order: each in the
+  // middle of a place as wide as the widest, a quarter of that apart, from the upper left of where they stood. The
+  // stops in one go with it.
+  if (s.edit == "tidy_stops") {
+    const tops = all.filter((p) => !all.some((q) => within(q).includes(p))),
+      across = Math.ceil(Math.sqrt(tops.length)),
+      wide = Math.max(...tops.map((p) => p.w)),
+      // (In whole px: the places, and each stop in its place.)
+      [high, gap] = [Math.round(wide / RATIO), Math.round(wide / 4)],
+      [x0, y0] = [Math.min(...tops.map((p) => p.x)), Math.min(...tops.map((p) => p.y))];
+    let moved = false;
+    tops.forEach((p, n) => {
+      const by = {
+        x: Math.round(x0 + (n % across) * (wide + gap) + (wide - p.w) / 2) - p.x,
+        y: Math.round(y0 + Math.floor(n / across) * (high + gap) + (high - p.w / RATIO) / 2) - p.y,
+      };
+      if (!by.x && !by.y) return;
+      moved = true;
+      for (const q of [p, ...within(p)]) Object.assign(q, { x: q.x + by.x, y: q.y + by.y, same: null });
+    });
+    return moved ? all : null;
+  }
   const o = find(s.stop);
   if (!o) return null;
   if (s.edit == "delete_stop") {
-    const gone = [o, ...within(o)];
-    return gone.length == all.length ? null : all.filter((p) => !gone.includes(p));
+    const gone = [o, ...within(o)],
+      stay = all.filter((p) => !gone.includes(p));
+    // (A talk keeps a stop, and one that it does not pass over.)
+    return stay.some((p) => !passed(p)) ? stay : null;
   }
   if (s.edit == "move_stop") {
     if (s.to < 1 || s.to > all.length || all.indexOf(o) + 1 == s.to) return null;
@@ -370,7 +398,7 @@ function expect(talk: Talk, s: Step): Want[] | null {
   }
   // style_stop: the stop's layout is one class of its classes, and its tone an attribute; "open" is a class. Its words stay.
   if (s.edit == "style_stop") {
-    if (s.layout == null && s.tone == null) return null;
+    if (s.layout == null && s.tone == null && s.skip == null) return null;
     if ((s.layout != null && !LAYOUTS.includes(s.layout)) || (s.tone != null && !TONES.includes(s.tone))) return null;
     // What the stop should have: its own classes, the layout's name unless it is text, "open" for no paper and for
     // nothing else, and a tone that is soft, accent or ink. (The judge compares the classes in no order.)
@@ -381,11 +409,13 @@ function expect(talk: Talk, s: Step): Want[] | null {
     for (const l of [...LAYOUTS, "open"]) has.delete(l);
     if (layout != "text") has.add(layout);
     if (bare) has.add("open");
+    // "skip" is a class too: the talk passes over the stop. Not over its last one.
+    if (s.skip != null) has[s.skip ? "add" : "delete"]("skip");
     const cls = [...has].join(" "),
       sorted = (c: string) => c.split(" ").sort().join(" ");
     if (sorted(cls) == sorted(o.cls) && tone == o.tone) return null;
     Object.assign(o, { cls, tone, same: null });
-    return all;
+    return s.skip && all.every(passed) ? null : all;
   }
   // split_stop: the blocks from `to` on go to a new stop after this one, under a copy of its heading. An image stays.
   const text = o.blocks.map((b, k) => ({ b, k: k + 1 })).filter((b) => !b.b.startsWith("IMG"));
@@ -502,6 +532,7 @@ const st = (edit: Step["edit"], stop: Step["stop"], more: Partial<Step> = {}): S
   layout: null,
   tone: null,
   item: 0,
+  skip: null,
   ...more,
 });
 const fixed: { name: string; history: History }[] = [
@@ -830,6 +861,44 @@ const fixed: { name: string; history: History }[] = [
         st("delete_item", 2, { item: 1 }),
       ],
     },
+  },
+  {
+    name: "skip: a stop and the stops in it; the last stop that the talk gives is not skipped, nor deleted",
+    history: {
+      page: "ids",
+      steps: [
+        st("style_stop", "s2", { skip: true }),
+        st("style_stop", "s2", { skip: true }),
+        st("style_stop", 1, { skip: true, layout: "title" }),
+        st("style_stop", "s5", { skip: true }),
+        st("delete_stop", "s5"),
+        st("style_stop", "s4", { skip: false }),
+        st("style_stop", "s2", { skip: false, tone: "ink" }),
+        st("style_stop", "s5", { skip: true }),
+        st("delete_stop", "s2"),
+        st("delete_stop", "s1"),
+      ],
+    },
+  },
+  {
+    name: "tidy: five stops in rows of two, a zoom-in with its stop; again is refused; a wider stop makes the places wider",
+    history: {
+      page: "ids",
+      steps: [
+        st("tidy_stops", 0),
+        st("tidy_stops", 0),
+        st("place_stop", "s5", { width: 1500 }),
+        st("tidy_stops", 0),
+        st("move_stop", "s5", { to: 1 }),
+        st("tidy_stops", 0),
+        st("place_stop", "s1", { x: 40, y: 20, rotate: 10 }),
+        st("tidy_stops", 0),
+      ],
+    },
+  },
+  {
+    name: "tidy: with no ids, each stop is in no other",
+    history: { page: "bare", steps: [st("tidy_stops", 0), st("delete_stop", 1), st("tidy_stops", 0)] },
   },
 ];
 

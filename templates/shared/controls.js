@@ -63,6 +63,14 @@ export const icons = {
     '<path d="M9.25 4.75v3.5a1 1 0 0 1-1 1h-3.5M19.25 9.25h-3.5a1 1 0 0 1-1-1v-3.5"/>' +
       '<path d="M14.75 19.25v-3.5a1 1 0 0 1 1-1h3.5M4.75 14.75h3.5a1 1 0 0 1 1 1v3.5"/>'
   ),
+  // A step that a talk passes over (an eye, struck out), and things laid in rows.
+  skip: svg(
+    '<path d="M3.5 12s3-5.5 8.5-5.5 8.5 5.5 8.5 5.5-3 5.5-8.5 5.5S3.5 12 3.5 12z"/><circle cx="12" cy="12" r="2.4"/><path d="m5 4.5 14 15"/>'
+  ),
+  rows: svg(
+    '<rect x="4.5" y="5.5" width="6" height="5" rx="1.2"/><rect x="13.5" y="5.5" width="6" height="5" rx="1.2"/>' +
+      '<rect x="4.5" y="13.5" width="6" height="5" rx="1.2"/><rect x="13.5" y="13.5" width="6" height="5" rx="1.2"/>'
+  ),
   // A page with a source: edit it line by line, as source, or side by side.
   line: svg('<path d="M5 6.25h14M5 17.75h9"/><rect x="4.25" y="9.5" width="15.5" height="5" rx="1.75"/>'),
   source: svg('<path d="m8.25 8-4 4 4 4M15.75 8l4 4-4 4M13.5 6.25l-3 11.5"/>'),

@@ -1,5 +1,5 @@
-// The talk's own edits (<meta name="erga-api" content="api.js">): add, delete, place, split, copy and restyle a stop,
-// change the order of the stops, and put an image on the canvas or in a stop, place it and take it out. The editor's
+// The talk's own edits (<meta name="erga-api" content="api.js">): add, delete, place, split, copy, restyle and skip a
+// stop, change the order of the stops, lay them in rows, and put an image on the canvas or in a stop, place it and take it out. The editor's
 // controls on the page call them (talk.js), Erga
 // calls add_image when a person drops an image on the canvas (talk.js says where: window.ergaDrop), and agents do
 // (call_edit). A stop is a <section class="stop"> that is a child of the canvas, placed by the left, top and width of
@@ -10,6 +10,7 @@
 // splits it, then gives it one).
 // A stop that lies in a larger one, a zoom-in, says so: data-in="<the larger stop's id>". It goes with that stop when
 // the stop is placed or deleted. An edit changes the stop it names and the stops in it: no other.
+// A stop of class skip stays on the canvas, and the talk passes over it and over the zoom-ins in it.
 //
 // apply() is pure: it reads the page's HTML and answers operations on it. It imports no other file.
 
@@ -211,7 +212,7 @@ const ITEM_WIDTH = { "%": [1, 400], px: [8, MOST] };
 export default {
   name: "talk",
   description:
-    "The talk's stops: add, copy, delete, order, place, restyle, split, start blank; an image on the canvas or in a stop: add, place, delete.",
+    "The talk's stops: add, copy, delete, order, place, tidy, restyle, skip, split, start blank; an image on the canvas or in a stop: add, place, delete.",
   edits: [
     {
       name: "add_stop",
@@ -285,7 +286,8 @@ export default {
     },
     {
       name: "style_stop",
-      description: "Changes a stop's look: its layout, the tone of its paper. Its words stay. Give only what changes.",
+      description:
+        "Changes a stop's look: its layout, the tone of its paper, whether the talk skips it. Its words stay. Give only what changes.",
       input: {
         type: "object",
         properties: {
@@ -296,9 +298,19 @@ export default {
               "text: a heading and lines, from the left. title: centred. split: text left, its picture right. stat: the heading is a large number. quote: the heading is a quote. blank: from the top, no prompts.",
           },
           tone: { enum: TONES, description: "paper: the palette's paper. soft, accent, ink: a coloured paper. open: no paper." },
+          skip: {
+            type: "boolean",
+            description:
+              "true: the talk passes over the stop and the zoom-ins in it (they stay on the canvas, pale in the editor, out of the PDF). false: it is in the talk again.",
+          },
         },
         required: ["stop"],
       },
+    },
+    {
+      name: "tidy_stops",
+      description: "Lays the stops out in rows, in the talk's order, where the talk is now. A stop's zoom-ins move with it.",
+      input: { type: "object", properties: {} },
     },
     {
       name: "start_blank",
@@ -402,6 +414,15 @@ export default {
           for (const o of stops) if (o.in == out[n].id && !out.includes(o)) out.push(o);
       return out.slice(1);
     };
+    /** Whether the talk passes over a stop: it has the class skip (`cls`: each stop's classes), or a stop that it is in has. */
+    const skips = (s, cls = (o) => o.cls) => {
+      for (let o = s, n = 0; o && n < 50; n++) {
+        if (/(?:^|\s)skip(?:\s|$)/.test(cls(o))) return true;
+        o = o.in ? stops.find((p) => p.id == o.in) : null;
+      }
+      return false;
+    };
+    const NONE_LEFT = "A talk keeps at least one stop that it does not skip.";
     /** An image's `stop` that names the canvas itself. */
     const onCanvas = (stop) => stop === 0 || stop === "" || stop == null;
     /** The stop that a box lies in: the smallest one, of those in `among`. */
@@ -433,6 +454,7 @@ export default {
       const gone = [s, ...within(s)],
         stay = stops.filter((o) => !gone.includes(o));
       if (!stay.length) return { refused: "A talk keeps at least one stop." };
+      if (stay.every((o) => skips(o))) return { refused: NONE_LEFT };
       // The caret goes to the stop before (the first: the one after).
       const to = stops.slice(0, stops.indexOf(s)).findLast((o) => stay.includes(o)) ?? stay[0];
       return [...gone.map((o) => ({ op: "remove", el: sel(o) })), { op: "caret", el: sel(to) }];
@@ -485,15 +507,23 @@ export default {
     }
     if (edit == "style_stop") {
       const s = find(i.stop),
-        { layout, tone } = i;
+        { layout, tone, skip } = i;
       if (s.refused) return s;
-      if (layout == null && tone == null) return { refused: "Give what changes: layout or tone." };
+      if (layout == null && tone == null && skip == null) return { refused: "Give what changes: layout, tone or skip." };
+      if (skip != null && typeof skip != "boolean") return { refused: "skip is true or false." };
       if (layout != null && !LAYOUTS.includes(layout)) return { refused: `layout is one of: ${LAYOUTS.join(", ")}.` };
       if (tone != null && !TONES.includes(tone)) return { refused: `tone is one of: ${TONES.join(", ")}.` };
       const was = s.cls.split(/\s+/).filter((c) => c && c != "stop"),
         open = tone == null ? was.includes("open") : tone == "open",
         to = layout ?? was.find((c) => LAYOUTS.includes(c)) ?? "text",
-        now = ["stop", ...(to == "text" ? [] : [to]), ...was.filter((c) => !LAYOUTS.includes(c) && c != "open"), ...(open ? ["open"] : [])],
+        out = skip ?? was.includes("skip"),
+        now = [
+          "stop",
+          ...(to == "text" ? [] : [to]),
+          ...was.filter((c) => !LAYOUTS.includes(c) && c != "open" && c != "skip"),
+          ...(open ? ["open"] : []),
+          ...(out ? ["skip"] : []),
+        ],
         paper = tone == null ? s.tone : tone == "paper" || tone == "open" ? "" : tone,
         ops = [];
       // (The same classes in another order are no change.)
@@ -501,7 +531,34 @@ export default {
         ops.push({ op: "attr", el: sel(s), name: "class", value: now.join(" ") });
       if (paper != s.tone) ops.push({ op: "attr", el: sel(s), name: "data-tone", value: paper || null });
       if (!ops.length) return { refused: "The stop has that look already." };
+      if (skip && stops.every((o) => skips(o, (p) => (p == s ? "skip" : p.cls)))) return { refused: NONE_LEFT };
       return [...ops, { op: "caret", el: sel(s) }];
+    }
+    if (edit == "tidy_stops") {
+      // The stops that are in no other stop, in rows: as many across as down, each in the middle of a place as wide as
+      // the widest, from the upper left corner of where they are now.
+      const inOne = new Set(stops.flatMap(within)),
+        tops = stops.filter((s) => !inOne.has(s)),
+        across = Math.ceil(Math.sqrt(tops.length)),
+        w = Math.max(...tops.map((s) => s.w)),
+        h = round(w / RATIO),
+        gap = round(w / 4),
+        x0 = Math.min(...tops.map((s) => s.x)),
+        y0 = Math.min(...tops.map((s) => s.y)),
+        ops = [];
+      tops.forEach((s, n) => {
+        const x = round(x0 + (n % across) * (w + gap) + (w - s.w) / 2),
+          y = round(y0 + Math.floor(n / across) * (h + gap) + (h - s.h) / 2);
+        if (x == s.x && y == s.y) return;
+        for (const o of [s, ...within(s)])
+          ops.push({
+            op: "attr",
+            el: sel(o),
+            name: "style",
+            value: restyle(o.style, { left: `${round(o.x + x - s.x)}px`, top: `${round(o.y + y - s.y)}px` }),
+          });
+      });
+      return ops.length ? ops : { refused: "The stops are in rows already." };
     }
     if (edit == "place_item" || edit == "delete_item") {
       const s = onCanvas(i.stop) ? null : find(i.stop);

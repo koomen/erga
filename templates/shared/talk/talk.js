@@ -5,7 +5,8 @@
 // overview shows all the stops with their path and numbers (the bar's button, the key O, or a pinch far out). The
 // address says where the camera is, by the stop's id: "#s3" on that stop, "#s3@all" in the overview, "#s3@1280,640,0.5"
 // once a hand moved it (and "#s3@all@1280,640,0.5" once a hand moved it in the overview). A stop with no id of its own
-// is named by its number ("#3"): an address written so opens too.
+// is named by its number ("#3"): an address written so opens too. A stop of class "skip" stays on the canvas, and
+// the talk passes over it and over the zoom-ins in it: the editor alone shows them, pale.
 //
 // In the editor the text is the editor's, as on any page. The stops are the talk's: a drag on a stop's frame moves
 // it, a drag on a corner sizes it (hands.js), and the strip under the top bars adds and deletes stops and changes
@@ -21,6 +22,17 @@ const stageEl = document.querySelector(".stage"),
   canvas = stageEl.querySelector(".canvas");
 const stops = () => [...canvas.querySelectorAll(":scope > section.stop")];
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+/** Whether the talk passes over a stop: it has the class skip, or a stop that it is in has. */
+function skipped(el, all = stops()) {
+  for (let s = el, n = 0; s && n < 50; n++) {
+    if (s.classList.contains("skip")) return true;
+    const id = s.dataset.in;
+    s = id ? all.find((o) => o.id == id) : null;
+  }
+  return false;
+}
+/** Whether a stop is one of the talk's steps: each one in the editor, else those that the talk does not pass over. */
+const given = (el) => editing() || !skipped(el);
 /** The blocks of text in a stop: in the editor a press on one places the caret. */
 const TEXT = "h1, h2, h3, h4, h5, h6, p, li, blockquote, pre, td, th, figcaption";
 
@@ -48,6 +60,14 @@ let seen = "";
 /** The editor's tools on the page (edit.js), once the editor was on. */
 let tools = null;
 const coarse = matchMedia("(pointer: coarse)");
+// The pill over the steps' bar, once a hand has taken the camera off the stop: a press brings the stop back.
+const pill = document.createElement("talk-back");
+pill.attachShadow({
+  mode: "open",
+}).innerHTML = `<style>:host { position: fixed; left: 50%; z-index: 2147483000; translate: -50% 0; } button { all: unset; box-sizing: border-box; padding: 8px 14px; border-radius: 999px; background: var(--ink, #1f2328); color: var(--paper, #fff); font: 500 13px/1 system-ui, sans-serif; white-space: nowrap; cursor: pointer; box-shadow: 0 2px 10px rgb(0 0 0 / .25); } button:focus-visible { outline: 2px solid var(--erga-caret, #2f6fed); outline-offset: 2px; } @media (pointer: coarse) { button { padding: 12px 18px; font-size: 15px; } }</style><button type="button"></button>`;
+pill.hidden = true;
+pill.shadowRoot.lastChild.addEventListener("click", () => void show(at));
+document.documentElement.append(pill);
 
 // ---------------------------------------------------------------- the camera
 
@@ -102,6 +122,7 @@ function seat() {
     left: inset.left + 12,
   };
   const key = Object.values(to).join();
+  pill.style.bottom = `${to.bottom + 8}px`;
   if (key == seated) return;
   seated = key;
   const was = st.view(),
@@ -429,7 +450,7 @@ function onAll() {
     y0 = Infinity,
     x1 = -Infinity,
     y1 = -Infinity;
-  for (const el of stops()) {
+  for (const el of stops().filter(given)) {
     const b = box(el),
       m = middle(b);
     for (const [sx, sy] of [
@@ -455,7 +476,7 @@ function nearest() {
   stops().forEach((el, i) => {
     const m = middle(box(el)),
       d = Math.hypot(m.x - c.x, m.y - c.y);
-    if (d < least) [least, best] = [d, i];
+    if (d < least && given(el)) [least, best] = [d, i];
   });
   return best;
 }
@@ -464,15 +485,25 @@ function nearest() {
 function mark(i) {
   const all = stops();
   at = clamp(i | 0, 0, Math.max(0, all.length - 1));
+  // (A stop that the talk passes over is no step of it: the next one is, or the last one before.)
+  if (all[at] && !given(all[at])) {
+    const to = all.findIndex((s, k) => k > at && given(s)),
+      back = all.findLastIndex(given);
+    at = to >= 0 ? to : back >= 0 ? back : at;
+  }
   cur = all[at] ?? null;
   known = { sign: cur ? signOf(cur) : "", id: cur?.id ?? "", count: all.length };
   // (The stop that holds the current one, when that is a zoom-in: the page's style clears its words.)
   const host = cur?.dataset.in ? all.find((s) => s.id == cur.dataset.in) : null;
+  let n = 0;
   all.forEach((s, k) => {
+    const out = skipped(s, all),
+      // (Each stop's number, for the page's style: content: attr(data-n). A reader's count has the talk's steps alone.)
+      number = String(editing() ? k + 1 : out ? "" : ++n);
     s.classList.toggle("current", k == at);
     s.classList.toggle("host", s == host);
-    // (Each stop's number, for the page's style: content: attr(data-n).)
-    if (s.dataset.n != String(k + 1)) s.dataset.n = String(k + 1);
+    s.classList.toggle("out", out);
+    if (s.dataset.n != number) s.dataset.n = number;
   });
   dispatchEvent(new Event("ergastep"));
 }
@@ -546,8 +577,14 @@ const away = () => over || (free && !onIt);
  */
 function step(d) {
   const off = away(),
-    to = d < 0 ? (off ? at : at - 1) : Math.min(at + 1, stops().length - 1);
-  if (to >= 0 && (to != at || off)) void show(to);
+    all = stops();
+  let to = at;
+  if (d > 0 || !off) {
+    do to += d;
+    while (all[to] && !given(all[to]));
+  }
+  if (!all[to]) to = at;
+  if (to != at || off) void show(to);
 }
 /** Whether a stop's middle is in the window, where the camera is or where its flight takes it. */
 function inSight(el) {
@@ -570,6 +607,8 @@ function select(i) {
 let noting = 0;
 function note() {
   clearTimeout(noting);
+  pill.hidden = !cur || !free || onIt;
+  pill.shadowRoot.lastChild.textContent = `Back to stop ${cur?.dataset.n}`;
   let view = over ? "@all" : "";
   if (free) {
     // (The camera goes exactly where the address says: the page that loads again there is the same picture.)
@@ -645,7 +684,9 @@ function pathD(boxes) {
   return d;
 }
 /** Draws the path through the stops, each where it shows now (a stop in a hand: where the hand has it). */
-function drawPath(boxes = stops().map((el) => tools?.hands.where(el) ?? box(el))) {
+function drawPath() {
+  const all = stops(),
+    boxes = all.filter((el) => !skipped(el, all)).map((el) => tools?.hands.where(el) ?? box(el));
   const svg = canvas.querySelector(":scope > svg.path");
   if (!svg) return;
   // (A line of its own for each move, so that the page's style can end each in an arrowhead.)
@@ -706,7 +747,7 @@ function refresh() {
     now = boxes.map((b) => [b.x, b.y, b.w, b.h, b.r].join()).join("|"),
     changed = now != seen;
   seen = now;
-  drawPath(boxes);
+  drawPath();
   if (own) tools?.arm();
   if (performance.now() - mineAt > 3000) mine = next = null;
   const kind = changed ? mine : null,
@@ -776,8 +817,7 @@ addEventListener("keydown", (e) => {
 });
 
 /** A small picture of stop i, drawn from the page: its ground, and each block of text and image at its place and size. */
-function image(i, { width, height }, pictures = true) {
-  const el = stops()[i];
+function image(el, { width, height }, pictures = true) {
   if (!el) return null;
   const b = box(el),
     k = Math.min(width / b.w, height / b.h),
@@ -813,7 +853,7 @@ function image(i, { width, height }, pictures = true) {
     g.getImageData(0, 0, 1, 1);
   } catch {
     // (A browser that closes the picture for an image all the same: the picture has the words alone.)
-    return image(i, { width, height }, false);
+    return image(el, { width, height }, false);
   }
   g.textBaseline = "top";
   for (const t of el.querySelectorAll("h1, h2, h3, h4, p, li")) {
@@ -838,12 +878,14 @@ function image(i, { width, height }, pictures = true) {
   }
   return c;
 }
+/** The talk's steps: the stops that it gives, in their order. */
+const steps = () => stops().filter(given);
 window.ergaSteps = {
-  count: () => stops().length,
-  current: () => at,
-  go: (i) => void show(i),
-  label: (i) => title(stops()[i], i),
-  image,
+  count: () => steps().length,
+  current: () => Math.max(0, steps().indexOf(cur)),
+  go: (i) => void show(stops().indexOf(steps()[i])),
+  label: (i) => title(steps()[i], i),
+  image: (i, size) => image(steps()[i], size),
   overview(on) {
     if (on != null && !!on != over) overview(!!on);
     return over;
@@ -921,6 +963,7 @@ const talk = {
   erga,
   TEXT,
   stops,
+  skipped,
   box,
   title,
   name: nameOf,
@@ -973,6 +1016,10 @@ async function onMode() {
   }
   if (!on) tools?.hands.cancel();
   if (!erga) tools?.arm();
+  // (A reader's talk has no stop that it passes over: its steps and their numbers are others.)
+  mark(at);
+  note();
+  dispatchEvent(new Event("ergaedit"));
   paint();
   if (stops().length) settle((c) => void fly(c, 460));
 }
