@@ -146,12 +146,17 @@ const DEFAULT_ON: ProvidersOn = { github: true, google: false };
  */
 export async function providersOn(platform: Pick<Platform, "own">): Promise<ProvidersOn> {
   try {
-    const kept = (await platform.own.get(ON_KEY)) as Partial<ProvidersOn> | undefined;
-    return Object.fromEntries(IDS.map((id) => [id, kept?.[id] ?? DEFAULT_ON[id]])) as ProvidersOn;
+    return await readProviders(platform);
   } catch (e) {
     console.log(`couldn't read which sign-in providers are on, so GitHub alone: ${e instanceof Error ? e.message : e}`);
     return DEFAULT_ON;
   }
+}
+
+/** A lockout check cannot assume GitHub is enabled when storage fails. */
+async function readProviders(platform: Pick<Platform, "own">): Promise<ProvidersOn> {
+  const kept = (await platform.own.get(ON_KEY)) as Partial<ProvidersOn> | undefined;
+  return Object.fromEntries(IDS.map((id) => [id, kept?.[id] ?? DEFAULT_ON[id]])) as ProvidersOn;
 }
 
 /**
@@ -242,14 +247,45 @@ export async function appsSet(platform: SignInPlatform): Promise<ProvidersOn> {
   return Object.fromEntries(IDS.map((id, i) => [id, set[i]])) as ProvidersOn;
 }
 
+/** Another enabled provider is useful only if it signs this admin into the same account. */
+async function anotherWayIn(platform: SignInPlatform, login: string, provider: Provider, dev: boolean): Promise<boolean> {
+  const oauth = oauthOf(platform);
+  if (dev && platform.signIn.devLogin) return true;
+  const mine = (await platform.directory.identities.of(login)).map((i) => i.provider);
+  if (oauth.issuer && mine.includes(OIDC)) return true;
+  const on = await readProviders(platform);
+  for (const other of IDS) {
+    if (other === provider || !on[other]) continue;
+    if (mine.length ? !mine.includes(other) : SIGN_IN_PROVIDERS[other].handle !== "login") continue;
+    const active = await signInApp(platform, "active", other);
+    if (active && (await checkOf(platform, other)(active)).state === "working") return true;
+  }
+  return false;
+}
+
+export function pendingForSkip(s: AuthStatus, version: unknown) {
+  if (!s.pending || s.pending.updated !== version)
+    throw new AuthError({ message: "The pending values changed or are gone. Check the sign-in settings again." });
+  if (s.skipTestBlocked) throw new AuthError({ message: s.skipTestBlocked });
+  return s.pending;
+}
+
+export const skipWarning = (provider: Provider) =>
+  `People may be unable to sign in with ${PROVIDERS[provider].label} until the new app works.`;
+
 /** This server's own status. `origin`: where it's reached (the callback URL is under it). */
-async function localStatus(platform: SignInPlatform, origin: string, provider: Provider): Promise<AuthStatus> {
+async function localStatus(platform: SignInPlatform, origin: string, provider: Provider, login: string): Promise<AuthStatus> {
   const pagePlace = `on this server's Sign-in page (${origin}/admin/auth)`;
-  return statusOf(contextOf(platform, provider), {
+  const status = await statusOf(contextOf(platform, provider), {
     origin,
     dev: platform.dev(new URL(origin)),
     pagePlace,
   });
+  const skipTestBlocked =
+    status.pending && !(await anotherWayIn(platform, login, provider, status.dev))
+      ? `Choose Test sign-in. Your account has no other working way to sign in.`
+      : null;
+  return { ...status, skipTestBlocked };
 }
 
 /**
@@ -263,7 +299,10 @@ export function authOps(platform: SignInPlatform, origin: string): AuthOps {
     async status(by) {
       await mustAdmin(by);
       if (platform.signIn.mode == "gate") return { mode: "gate" };
-      const [apps, providers] = await Promise.all([Promise.all(IDS.map((id) => localStatus(platform, origin, id))), providersOn(platform)]);
+      const [apps, providers] = await Promise.all([
+        Promise.all(IDS.map((id) => localStatus(platform, origin, id, by.login))),
+        providersOn(platform),
+      ]);
       return { mode: "oauth", apps: Object.fromEntries(IDS.map((id, i) => [id, apps[i]])) as Record<Provider, AuthStatus>, providers };
     },
     async setProvider(by, provider, on) {
@@ -273,6 +312,15 @@ export function authOps(platform: SignInPlatform, origin: string): AuthOps {
     async save(by, input, provider) {
       await mustAdmin(by);
       return saveApp(contextOf(platform, provider), input, by);
+    },
+    async skipTest(by, provider, version) {
+      await mustAdmin(by);
+      const pending = pendingForSkip(await localStatus(platform, origin, provider, by.login), version);
+      const c = contextOf(platform, provider);
+      if (!(await c.apps.promote(provider, pending.clientId, version)))
+        throw new AuthError({ message: "The pending values changed. Check the sign-in settings again." });
+      await c.log(by, { provider, event: "skipped", clientId: pending.clientId });
+      return { message: `Saved the new ${PROVIDERS[provider].label} values without a test sign-in.` };
     },
     async discard(by, provider) {
       await mustAdmin(by);

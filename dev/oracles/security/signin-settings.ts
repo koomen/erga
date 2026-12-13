@@ -19,6 +19,7 @@
 //     lacks a value does not check as working, so the page's values are used either way; only the provider is asked
 //     once more, which this law does not count.
 
+import { agentTools, toolsFor } from "../../../agents/tools.ts";
 import { Arbitrary, Schema } from "effect";
 import { Directory } from "../../../server/directory/index.ts";
 import { AuthApps } from "../../../server/identity/apps.ts";
@@ -62,7 +63,7 @@ defineOracle({
   law: {
     id: "sign-in-settings-fallback-lockout-and-admin-auth",
     statement:
-      "settings enforces gate vs OAuth mode boundaries, admin-only access on every authOps method, automatic fallback to working deploy credentials when page values are misconfigured or storage fails, testedSignIn promotion/note rules, accountLookup provider restrictions, anti-lockout provider toggle rules (working check, at least one working alternative, caller identity protection, none of them for turning on), and setup app activation. A provider is asked once a minute for the same values, at its own origin; values saved while a test sign-in ran are not put in use; and each change has one line in the changelog, with who made it and through which agent.",
+      "settings enforces gate vs OAuth mode boundaries, admin-only access on every authOps method, automatic fallback to working deploy credentials when page values are misconfigured or storage fails, testedSignIn promotion/note rules, accountLookup provider restrictions, anti-lockout provider toggle rules (working check, at least one working alternative, caller identity protection, none of them for turning on), and setup app activation. Only an admin with an alternative usable on this host can skip the test. Failure to read enabled providers blocks the skip. Approval must still match the pending revision at promotion. A provider is asked once a minute for the same values, at its own origin; values saved while a test sign-in ran are not put in use; and each change has one line in the changelog, with who made it and through which agent.",
     authority: "server/identity/settings.ts",
   },
   arbitrary: Arbitrary.schema(SettingsCaseSchema),
@@ -188,6 +189,10 @@ defineOracle({
           "alice: sign-in github pending Ov23liPageOk0001",
           "alice: sign-in github discarded Ov23liPageOk0001",
           "alice: sign-in google cleared",
+          "alice: sign-in github pending Ov23liPageOk0001",
+          "bob (their agent, gr-bob-1): sign-in github skipped Ov23liPageOk0001",
+          "bob: sign-in google pending 12345678-googleok1234.apps.googleusercontent.com",
+          "alice: sign-in google skipped 12345678-googleok1234.apps.googleusercontent.com",
         ],
   }),
   targets: [
@@ -478,6 +483,122 @@ defineOracle({
           const opsSaveDiscardClearWork = saved.kept === "pending" && discarded.discarded === true && cleared.cleared === true;
           observe("reach", "settings-setup-app-and-apps-set");
 
+          // A linked, enabled alternative has to work for this admin at execution, even after review.
+          const skipMem = makeMemoryStorage();
+          // A dev login is a way in on localhost only. These requests use a non-dev host.
+          const skipP = mkPlatform(skipMem, { withIssuer: true, devLogin: "alice" });
+          const kept = new AuthApps(skipMem.storage, "enc-key-settings-1");
+          await kept.keep("google", "active", ggOk, adminBob);
+          const skipOps = authOps(skipP, "https://erga.example.com");
+          const both = { github: true, google: true };
+          await skipMem.storage.put("auth:providers", both);
+          const savedApp = await skipOps.save(adminAlice, ghPageOk, "github");
+          const status = await skipOps.status(adminBob);
+          if (
+            status.mode !== "oauth" ||
+            savedApp.kept !== "pending" ||
+            !status.apps.github.pending ||
+            (await signInApp(skipP, "active", "github"))?.clientId !== ghDeployOk.clientId
+          )
+            throw new Error("test sign-in is the default");
+          const version = status.apps.github.pending.updated;
+          const caller = { dir, who: adminBobAgent, name: "Bob", auth: skipOps };
+          const settings = agentTools(await toolsFor(caller, true), caller).find((t) => t.name === "settings")!;
+          const read = (await settings.execute("read", { op: "sign_in" })).content[0];
+          if (read?.type !== "text" || read.text.includes(ghPageOk.secret)) throw new Error("the agent must never see the secret");
+          const waiting = JSON.parse(read.text).github.waitingForTestSignIn;
+          if (waiting.pendingVersion !== version || waiting.skipTestBlocked !== null)
+            throw new Error("sign_in must name the pending version");
+          const args = { op: "set_sign_in", provider: "github", action: "skip_test", pendingVersion: waiting.pendingVersion };
+          const missing = await catchAuthErr(() => settings.asks!({ op: "set_sign_in", provider: "github", action: "skip_test" }));
+          if (!missing?.message.includes("pendingVersion")) throw new Error("a missing revision must tell the agent which field to supply");
+          const stale = await catchAuthErr(() => settings.asks!({ ...args, pendingVersion: version - 1 }));
+          if (!stale?.message.includes("pending values changed")) throw new Error("do not offer approval for a stale replacement");
+          const question = await settings.asks!(args);
+          if (
+            !question?.includes(ghPageOk.clientId) ||
+            !question.includes("without test sign-in") ||
+            !question.includes("People may be unable to sign in with GitHub")
+          )
+            throw new Error("approval must name the pending client and warn about lost sign-in");
+          if (!(await catchAuthErr(() => skipOps.skipTest(adminAlice, "github", version)))?.isAuth)
+            throw new Error("neither dev login on a non-dev host nor unlinked providers can rescue GitHub-only Alice");
+          const local = await authOps(skipP, "http://localhost:8787").status(adminAlice);
+          if (local.mode !== "oauth" || local.apps.github.skipTestBlocked !== null) throw new Error("dev login works on a dev host");
+          if (!(await catchNotAllowed(() => skipOps.skipTest(nonAdminCarol, "github", version)))?.isNotAllowed)
+            throw new Error("only an admin can skip a test");
+          await skipMem.storage.put("auth:providers", { ...both, google: false });
+          const blocked = (await settings.execute("blocked", { op: "sign_in" })).content[0];
+          const refused = await catchAuthErr(() => settings.execute("skip", { ...args, force: true }));
+          if (blocked?.type !== "text" || JSON.parse(blocked.text).github.waitingForTestSignIn.skipTestBlocked !== refused?.message)
+            throw new Error("sign_in must report the lockout reason shown on a refused skip");
+          if (!refused?.message.includes("Test sign-in") || !(await catchAuthErr(() => settings.asks!(args))))
+            throw new Error("disabled alternative blocks review and execution, even with force");
+          await skipMem.storage.put("auth:providers", both);
+          await kept.keep("google", "active", ggBad, adminBob);
+          if (!(await catchAuthErr(() => skipOps.skipTest(adminBob, "github", version)))?.isAuth)
+            throw new Error("a broken alternative cannot rescue Bob");
+          await kept.keep("google", "active", ggOk, adminBob);
+          if ((await signInApp(skipP, "pending", "github"))?.secret !== ghPageOk.secret)
+            throw new Error("refusal must preserve pending values");
+          await settings.execute("skip", args);
+          if ((await signInApp(skipP, "active", "github"))?.secret !== ghPageOk.secret || (await kept.read("github")).pending)
+            throw new Error("agent skip must promote only the pending GitHub app");
+          if (!(await catchAuthErr(() => settings.execute("again", args)))) throw new Error("an old approval must not be reusable");
+          // A secret-only Google rotation is also a replacement.
+          const rotated = { ...ggOk, secret: ghPageOk.secret };
+          const googleSave = await skipOps.save(adminBob, rotated, "google");
+          const google = (await kept.read("google")).pending;
+          if (googleSave.kept !== "pending" || !google) throw new Error("a changed secret must wait");
+          if (!(await catchAuthErr(() => skipOps.skipTest(adminBob, "google", google.updated)))?.isAuth)
+            throw new Error("Google is Bob's only sign-in");
+          if (!(await catchAuthErr(() => skipOps.skipTest(adminAlice, "google", google.updated - 1)))?.isAuth)
+            throw new Error("a stale page cannot promote changed credentials");
+          await dir.identities.link("bob", { provider: OIDC, subject: "oidc-bob", name: "Bob", handle: "bob@example.com", emails: [] });
+          const linked = await skipOps.status(adminBob);
+          if (linked.mode !== "oauth" || linked.apps.google.skipTestBlocked !== null) throw new Error("a linked issuer is another way in");
+          const noIssuer = authOps(mkPlatform(skipMem), "https://erga.example.com");
+          if (!(await catchAuthErr(() => noIssuer.skipTest(adminBob, "google", google.updated)))?.isAuth)
+            throw new Error("a linked identity cannot sign in after its issuer is removed");
+
+          // The provider check happens after the status snapshot, before promotion.
+          // Only that storage read is interrupted. Reading the app itself still works.
+          const duringCheck = (interrupt: () => Promise<void>) =>
+            authOps(
+              {
+                ...skipP,
+                own: {
+                  ...skipP.own,
+                  async get(key) {
+                    if (key === "auth:providers") await interrupt();
+                    return skipP.own.get(key);
+                  },
+                },
+              },
+              "https://erga.example.com"
+            );
+          const unavailable = duringCheck(async () => {
+            throw new Error("provider settings unavailable");
+          });
+          const failure = await catchAuthErr(() => unavailable.skipTest(adminAlice, "google", google.updated));
+          if (failure?.message !== "provider settings unavailable" || (await kept.read("google")).pending?.updated !== google.updated)
+            throw new Error("a failed provider read must not assume GitHub is on");
+
+          // Another admin rotates the secret under the same public client ID during the check.
+          const newer = { ...ggOk, secret: ghDeployOk.secret };
+          const changed = duringCheck(() => kept.keep("google", "pending", newer, adminBob));
+          const raced = await catchAuthErr(() => changed.skipTest(adminAlice, "google", google.updated));
+          const latest = (await kept.read("google")).pending;
+          if (
+            !raced?.isAuth ||
+            !latest ||
+            latest.updated === google.updated ||
+            (await kept.values("google", "active"))?.secret !== ggOk.secret ||
+            (await kept.values("google", "pending"))?.secret !== newer.secret
+          )
+            throw new Error("a skip must not promote a replacement that arrived during the access check");
+          await skipOps.skipTest(adminAlice, "google", latest.updated);
+          if ((await signInApp(skipP, "active", "google"))?.secret !== newer.secret) throw new Error("page skip promotes the new secret");
           // The changelog an admin reads on the admin page, oldest first.
           const changelog = (await dir.config.history(adminAlice, { limit: 100 })).versions.reverse().flatMap((v) =>
             v.changes

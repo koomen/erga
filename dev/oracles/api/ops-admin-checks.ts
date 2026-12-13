@@ -67,6 +67,7 @@ export function makeAuthStatus(
           ...(opts.withTest ? { test: { ok: true, at: 1_700_000_200_000, detail: "passed" } } : {}),
         }
       : null,
+    skipTestBlocked: null,
     pendingCheck: opts.withPending ? { state: "ok", summary: "pending ready", reasons: [] } : null,
     canStore: true,
     setup: ["step-1"],

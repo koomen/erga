@@ -22,7 +22,7 @@
 //
 // A provider's app is the deploy's (Platform.signIn.apps), or the one an admin set on /admin/auth (settings.ts). New
 // values set there while the app in use works wait for a test sign-in, and an admin's sign-in that works puts them in
-// use (apps.ts, the lockout rules). Everyone else keeps signing in with the values that work. An admin chooses which
+// use unless an admin with another way in chooses to skip the test (apps.ts). An admin chooses which
 // providers are on; one that's off signs in only admins (a test).
 
 import * as Effect from "effect/Effect";

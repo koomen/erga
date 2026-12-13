@@ -31,7 +31,8 @@
 //   2. If the app in use works, the new values wait ("pending"): sign-in keeps
 //      the values that work until an admin signs in with the new ones (Test
 //      sign-in, server/identity/sign-in.ts). Only that real sign-in proves the callback URL,
-//      which a provider checks during a sign-in only.
+//      which a provider checks during a sign-in only. An admin with another way into
+//      their account can explicitly skip that step (settings.ts).
 //   3. If the app in use doesn't work (or there is none), there is nothing to
 //      lose: the new values are used at once.
 //   4. Clear refuses to go back to deploy values that don't work while the
@@ -174,7 +175,8 @@ export class AuthApps {
     r[which] = {
       clientId: v.clientId,
       ...sealed,
-      updated: Date.now(),
+      // A second save within the same millisecond must invalidate the old approval.
+      updated: Math.max(Date.now(), (r.pending?.updated ?? 0) + 1),
       updatedBy: by.login.toLowerCase(),
       updatedVia: by.via ?? null,
     };
@@ -183,10 +185,10 @@ export class AuthApps {
     await this.write(p, r);
   }
 
-  /** The pending values become the ones in use (a test sign-in with them worked). False if there were none. */
-  async promote(p: Provider, clientId: string): Promise<boolean> {
+  /** A successful test names the app. A skip must also match the pending secret's revision. */
+  async promote(p: Provider, clientId: string, version?: number): Promise<boolean> {
     const r = await this.record(p);
-    if (!r.pending || r.pending.clientId != clientId) return false;
+    if (!r.pending || r.pending.clientId != clientId || (version !== undefined && r.pending.updated !== version)) return false;
     const { test: _, ...kept } = r.pending;
     await this.write(p, { active: kept });
     return true;
@@ -248,7 +250,7 @@ export async function saveApp(c: AppContext, input: { clientId?: unknown; secret
     await c.log(by, { provider: c.provider, event: "pending", clientId: v.clientId });
     return {
       kept: "pending",
-      message: `${name} accepts the new values. Sign-in keeps the values that work now until an admin signs in with the new ones: use Test sign-in.`,
+      message: `${name} accepts the new values. The current app stays in use. Choose Test sign-in to check the new app’s callback URL.`,
     };
   }
   await c.apps.keep(c.provider, "active", v, by);
@@ -308,6 +310,8 @@ export interface AuthStatus {
   /** Values set on the page: in use, and waiting for a test sign-in. */
   page: KeptView | null;
   pending: KeptView | null;
+  /** A reason this admin must test the pending values. */
+  skipTestBlocked: string | null;
   /** This server can keep values from the page (it has SECRETS_KEY). */
   canStore: boolean;
   check: AppCheck;
@@ -326,7 +330,10 @@ export function setupSteps(o: { origin: string; pagePlace: string; provider: Pro
 }
 
 /** One server's status: what it uses, what the page set, and a live check of each. */
-export async function statusOf(c: AppContext, o: { origin: string; dev: boolean; pagePlace: string }): Promise<AuthStatus> {
+export async function statusOf(
+  c: AppContext,
+  o: { origin: string; dev: boolean; pagePlace: string }
+): Promise<Omit<AuthStatus, "skipTestBlocked">> {
   const [now, kept, pendingValues] = await Promise.all([inUse(c), c.apps.read(c.provider), c.apps.values(c.provider, "pending")]);
   const [check, pendingCheck] = await Promise.all([c.check(now), pendingValues ? c.check(pendingValues) : null]);
   return {
@@ -375,6 +382,7 @@ export interface AuthOps {
   /** Turns sign-in with a provider on or off, with the rules that keep someone able to sign in. */
   setProvider(by: By, provider: Provider, on: boolean): Promise<ProvidersOn>;
   save(by: By, input: { clientId?: unknown; secret?: unknown }, provider: Provider): Promise<SaveResult>;
+  skipTest(by: By, provider: Provider, version: number): Promise<{ message: string }>;
   discard(by: By, provider: Provider): Promise<{ discarded: boolean }>;
   clear(by: By, force: boolean, provider: Provider): Promise<{ cleared: boolean; message: string }>;
 }

@@ -492,7 +492,7 @@ export interface SettingChange {
 /** A server's sign-in app changed (server/identity/apps.ts): its line in the changelog. */
 export interface SignInChange {
   provider: SignInProvider;
-  event: "set" | "pending" | "tested" | "discarded" | "cleared" | "on" | "off";
+  event: "set" | "pending" | "tested" | "skipped" | "discarded" | "cleared" | "on" | "off";
   /** The client ID it changed to (public), if any. */
   clientId?: string | null;
 }

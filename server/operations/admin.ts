@@ -25,6 +25,8 @@ import {
 import {
   type AuthOps,
   type AuthStatus,
+  pendingForSkip,
+  skipWarning,
   type Provider,
   providerOf,
   PROVIDERS,
@@ -277,10 +279,21 @@ export const ADMIN_OPERATIONS: Operation[] = [
   },
   {
     ...ADMIN_TOOL_SPECS.set_sign_in,
+    beforeAsk: async (args, caller) => {
+      if (args.action !== "skip_test") return args;
+      const { provider, version } = skipArgs(args);
+      const status = await authOf(caller).status(caller.who);
+      if (status.mode !== "oauth") throw new OperationError({ message: "This server uses single sign-on.", status: 400 });
+      const pending = pendingForSkip(status.apps[provider], version);
+      return { ...args, clientId: pending.clientId };
+    },
     asks: (args) => {
-      const provider = PROVIDERS[providerOf(args.provider) ?? OAUTH[0]].label;
+      const id = providerOf(args.provider) ?? OAUTH[0];
+      const provider = PROVIDERS[id].label;
       if (args.action == "clear")
         return `Clear the ${provider} sign-in app's values${args.force === true ? ", even if nobody can sign in then" : ""}`;
+      if (args.action === "skip_test")
+        return `Save the ${provider} app (client ID ${said(args.clientId)}) without test sign-in? ${skipWarning(id)}`;
       if (args.action == "discard") return `Discard the ${provider} sign-in app's new values`;
       return `Turn sign-in with ${provider} ${said(args.action)}${proceeds(args)}`;
     },
@@ -298,9 +311,10 @@ export const ADMIN_OPERATIONS: Operation[] = [
           async () => ({ providersOn: await auth.setProvider(caller.who, provider, on) })
         );
       }
+      if (args.action === "skip_test") return { provider, ...(await auth.skipTest(caller.who, provider, skipArgs(args).version)) };
       if (args.action == "discard") return { provider, ...(await auth.discard(caller.who, provider)) };
       if (args.action == "clear") return { provider, ...(await auth.clear(caller.who, args.force === true, provider)) };
-      throw new OperationError({ message: "action: on, off, clear or discard.", status: 400 });
+      throw new OperationError({ message: "action: on, off, clear, discard or skip_test.", status: 400 });
     },
   },
 
@@ -626,6 +640,16 @@ async function keepsUsernames<T>(
   return done;
 }
 
+function skipArgs(args: Record<string, unknown>) {
+  const provider = providerOf(args.provider);
+  if (!provider || typeof args.pendingVersion !== "number" || !Number.isSafeInteger(args.pendingVersion))
+    throw new OperationError({
+      message: "Read sign_in and supply the provider and pendingVersion from waitingForTestSignIn.",
+      status: 400,
+    });
+  return { provider, version: args.pendingVersion };
+}
+
 function authOf(caller: Caller): AuthOps {
   if (!caller.auth) throw new OperationError({ message: "This server's sign-in settings aren't reachable from here.", status: 404 });
   return caller.auth;
@@ -658,6 +682,8 @@ function signInOf(s: AuthStatus) {
       ? {
           clientId: s.pending.clientId,
           updated: iso(s.pending.updated),
+          pendingVersion: s.pending.updated,
+          skipTestBlocked: s.skipTestBlocked,
           updatedBy: s.pending.updatedBy,
           check: s.pendingCheck?.summary,
           lastTest: s.pending.test ?? null,

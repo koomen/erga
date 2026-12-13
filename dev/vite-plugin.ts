@@ -184,6 +184,7 @@ export function ergaDev(opts: DevOptions): Plugin {
     const devOrigin = process.env.ERGA_DEV_ORIGIN || "http://127.0.0.1";
     const github = mockGithub({
       app: { slug: "erga-editor", clientId: "Iv1.mockgithubapp0", clientSecret: "mock-github-client-secret" },
+      otherSecret: "mock-rotated-github-secret-1234",
       origin: devOrigin,
       callback: `${devOrigin}/_edge/callback`,
       user: process.env.ERGA_GITHUB_USER || "ada",

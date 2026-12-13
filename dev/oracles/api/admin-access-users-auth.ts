@@ -537,6 +537,7 @@ function makeAuthStatus(provider: "github" | "google", overrides: Partial<AuthSt
     pending: null,
     canStore: true,
     check: { state: "not_set_up", summary: "Not configured yet.", reasons: [], at: 1700000000000 },
+    skipTestBlocked: null,
     pendingCheck: null,
     setup: null,
     ...overrides,
@@ -594,7 +595,6 @@ export async function checkAuthPage(p: AuthPageProbe): Promise<CheckResult> {
     if (!htmlApplied.includes(`<label class="choice off"><input type="radio" name="value" value="github" disabled>`))
       return fail("usernamesRow did not disable github when github provider is off");
 
-    // Locked entry -> ALL radios disabled (including choose!) and Locked badge shown
     const htmlLocked = usernamesRow({ ...entryBase, value: "choose", locked: true, source: "locked" }, singleWsFacts);
     if (!htmlLocked.includes(`<input type="radio" name="value" value="choose" checked disabled>`))
       return fail("locked usernamesRow did not disable checked choose radio");
@@ -625,6 +625,7 @@ export async function checkAuthPage(p: AuthPageProbe): Promise<CheckResult> {
               updatedVia: null,
               test: { ok: false, at: Date.UTC(2026, 9, 6, 9, 20), error: "Callback <mismatch>" },
             },
+            skipTestBlocked: "Test sign-in is required.",
             pendingCheck: { state: "working", summary: "GitHub accepts pending app.", reasons: [], at: 1700000000000 },
             check: { state: "working", summary: "GitHub accepts these values.", reasons: ["Ignored when working"], at: 1700000000000 },
             setup: ["Open https://github.com/settings/applications/new and create an app."],
@@ -660,6 +661,8 @@ export async function checkAuthPage(p: AuthPageProbe): Promise<CheckResult> {
             `<code class="masked" aria-label="The secret ends in 9876">•••• 9876</code><span class="src">set here</span>`,
             `Remove goes back to the deploy's values: client ID <code>Ov23liDeploy999</code>, with no secret.`,
             `New values wait for a test sign-in.`,
+            `Test sign-in is required.`,
+            `data-version="${Date.UTC(2026, 9, 6, 9, 15)}" disabled>Save without test sign-in</button>`,
             `Client ID <code>Ov23liPending55</code>, set by ada, 2026-10-06 09:15 UTC. GitHub accepts pending app.`,
             `The last test sign-in failed, 2026-10-06 09:20 UTC: Callback &lt;mismatch&gt;`,
             `/auth/github?app=pending&amp;next=/admin/auth&amp;user=ada`,
@@ -668,7 +671,6 @@ export async function checkAuthPage(p: AuthPageProbe): Promise<CheckResult> {
             `<form class="configure" method="post" action="/admin/auth?user=ada" hidden>`,
             `<details class="setup"><summary>How to make a new GitHub OAuth app</summary>`,
             `<a href="https://github.com/settings/applications/new" target="_blank" rel="noopener">https://github.com/settings/applications/new</a>`,
-            // Google card (off, has clientId, no pending -> offTest shown; misconfigured -> reasons shown; deploy clientId null -> "no client ID")
             `data-provider="google" data-live="auth:google" data-sort="1"`,
             `<span class="app-state misconfigured">Misconfigured</span>`,
             `title="Sign-in with Google: off"`,
@@ -738,7 +740,6 @@ export async function checkAuthPage(p: AuthPageProbe): Promise<CheckResult> {
         mustContain(
           body,
           [
-            // Both providers on -> neither switch disabled, empty provider-hint
             `title="Sign-in with GitHub: on"`,
             `title="Sign-in with Google: on"`,
             `<p class="hint provider-hint" role="status"></p>`,
@@ -747,7 +748,6 @@ export async function checkAuthPage(p: AuthPageProbe): Promise<CheckResult> {
             `<code class="client-id">Ov23liFromDeploy</code><span class="src">from the deploy</span>`,
             `<p class="note">Local development does not use these values.</p>`,
             `<p class="note">This server has no SECRETS_KEY, so only the deploy sets these values.</p>`,
-            // Google not_set_up: form NOT hidden, setup <details open>, "How to make its Google OAuth client"
             `<span class="app-state not_set_up">Not set up</span>`,
             `<dt>Client ID</dt><dd><span class="src">Not set</span></dd>`,
             `<dt>Client secret</dt><dd><span class="src">Not set</span></dd>`,
@@ -781,7 +781,6 @@ export async function checkAuthPage(p: AuthPageProbe): Promise<CheckResult> {
       await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
       const session: Session = { login: "ada", name: "Ada", admin: true };
 
-      // 1. OAuth mode with OIDC issuer configured -> issuer card rendered
       const oidcPlatform = s.platform as { signIn: Platform["signIn"] };
       oidcPlatform.signIn = {
         mode: "oauth",
@@ -821,7 +820,6 @@ export async function checkAuthPage(p: AuthPageProbe): Promise<CheckResult> {
       );
       if (errOidc) return errOidc;
 
-      // 2. Gate mode -> Single sign-on mode card, NO provider cards, NO issuer card!
       oidcPlatform.signIn = GATE_SIGN_IN;
       const bodyGate = await toWeb(await authPage(s.platform, session, { mode: "gate" })).text();
       const errGate =

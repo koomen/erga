@@ -147,6 +147,17 @@ export default function adminAuth(): void {
         app.changed(true);
       });
     }
+    const skip = card.querySelector<HTMLButtonElement>("button.skip-test");
+    skip?.addEventListener("click", async () => {
+      skip.disabled = true;
+      try {
+        const result = await runTool("set_sign_in", { provider, action: "skip_test", pendingVersion: Number(skip.dataset.version) });
+        await changed(provider, "message" in result ? result.message : "");
+      } catch (err) {
+        say(hint, (err as Error).message, true);
+        skip.disabled = false;
+      }
+    });
     card.querySelector("button.discard")?.addEventListener("click", async () => {
       if (!confirm("Discard the new values? Sign-in keeps the values in use.")) return;
       try {

@@ -427,6 +427,19 @@ journey("who may sign in, on a server of its own", () => {
     await soon(async () => (await corner(tab)).label).toBe("You (Ada)");
     expect((await tab.request.get(`${root}/documents/archived`, { maxRedirects: 0 })).status()).toBe(200);
     await tab.close();
+    // A replacement still waits for Test sign-in. Local dev login gives this admin another way in.
+    await page.click(`${CARD} .replace`);
+    await page.fill(`${CARD} input[name=clientId]`, "Iv1.mockgithubapp0");
+    await page.fill(`${CARD} input[name=secret]`, "mock-rotated-github-secret-1234");
+    await page.keyboard.press("Tab");
+    const pending = page.locator(`${CARD} .pending`);
+    await soon(() => pending.locator(".test").count()).toBe(1);
+    expect(await page.textContent(`${CARD} .masked`)).toBe("•••• cret");
+    expect(await pending.innerText()).toContain("People may be unable to sign in with GitHub");
+    await pending.getByRole("button", { name: "Save without test sign-in" }).click();
+    await soon(() => page.textContent(`${CARD} .masked`)).toBe("•••• 1234");
+    expect(await pending.count()).toBe(0);
+    expect(await page.content()).not.toContain("mock-rotated-github-secret-1234");
     // Remove asks first: yes.
     await page.evaluate(() => {
       window.confirm = () => true;

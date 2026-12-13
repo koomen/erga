@@ -96,6 +96,8 @@ const SignInAppSchema = Schema.Struct({
       clientId: Schema.String,
       updated: Schema.NullOr(Schema.String),
       updatedBy: Schema.NullOr(Schema.String),
+      pendingVersion: Schema.Int,
+      skipTestBlocked: Schema.NullOr(Schema.String),
       check: Schema.optionalKey(Schema.String),
       lastTest: Schema.NullOr(Schema.Unknown),
     })
@@ -302,17 +304,20 @@ export const ADMIN_TOOL_SPECS = {
   },
   set_sign_in: {
     name: "set_sign_in",
-    ui: "Authentication (/admin/auth): each provider's switch, Clear, and Discard",
+    ui: "Authentication (/admin/auth): each provider's switch, Clear, Discard and Save without test sign-in",
     label: "Change how people sign in",
     activity: "changing how people sign in",
     admin: true,
-    description: "Turns a sign-in provider on or off, or clears its app values set on /admin/auth.",
+    description: "Changes a sign-in provider or its pending app on /admin/auth.",
     parameters: Schema.Struct({
       provider: PROVIDER,
-      action: Schema.Literals(["on", "off", "clear", "discard"]).annotate({
+      action: Schema.Literals(["on", "off", "clear", "discard", "skip_test"]).annotate({
         description:
-          "on, off (only while its app works, or the other one does). clear: back to the deploy's app values. discard: the new values that wait for a test sign-in",
+          "on, off (only while its app works, or the other one does). clear: back to the deploy's app values. discard: drop the pending values. skip_test: use pending values without a test sign-in only on explicit request and with another way in",
       }),
+      pendingVersion: Schema.optionalKey(
+        Schema.Int.annotate({ description: "skip_test only. Copy waitingForTestSignIn.pendingVersion from sign_in for this provider." })
+      ),
       force: Schema.optionalKey(
         Schema.Boolean.annotate({
           description:
@@ -324,6 +329,7 @@ export const ADMIN_TOOL_SPECS = {
     result: Schema.Union([
       Schema.Struct({ providersOn: Schema.Record(Schema.String, Schema.Boolean) }),
       Schema.Struct({ provider: PROVIDER, discarded: Schema.Boolean }),
+      Schema.Struct({ provider: PROVIDER, message: Schema.String }),
       Schema.Struct({ provider: PROVIDER, cleared: Schema.Boolean, message: Schema.String }),
     ]),
   },

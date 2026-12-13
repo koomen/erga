@@ -27,6 +27,8 @@ export interface MockGithubApp {
 }
 export interface MockGithubOptions {
   app: MockGithubApp;
+  /** A second valid secret while rotating this app's credentials. */
+  otherSecret?: string;
   /** This pretend GitHub's origin and base path (the dev server's, /__github). */
   origin: string;
   base?: string;
@@ -115,7 +117,7 @@ export function mockGithub(opts: MockGithubOptions) {
     if (path == "/login/oauth/access_token" && request.method == "POST") {
       const b = (await request.json().catch(() => ({}))) as { client_id?: string; client_secret?: string; code?: string };
       if (b.client_id != opts.app.clientId) return json({ error: "Not Found" }, 404);
-      if (b.client_secret != opts.app.clientSecret)
+      if (b.client_secret != opts.app.clientSecret && !(opts.otherSecret && b.client_secret === opts.otherSecret))
         return json({
           error: "incorrect_client_credentials",
           error_description: "The client_id and/or client_secret passed are incorrect.",

@@ -219,7 +219,7 @@ export async function runAdminSignInPeopleAccessChecks(): Promise<void> {
     assert(!badProv.ok && badProv.status === 400 && badProv.message.includes('"github" or "google"'), "set_sign_in invalid provider 400");
     const badAct = await safe(() => runOperation(setSignInOp, { provider: "github", action: "bogus" }, adaAuth));
     assert(
-      !badAct.ok && badAct.status === 400 && badAct.message === "action: on, off, clear or discard.",
+      !badAct.ok && badAct.status === 400 && badAct.message === "action: on, off, clear, discard or skip_test.",
       "set_sign_in invalid action 400"
     );
 

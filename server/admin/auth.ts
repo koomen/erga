@@ -14,6 +14,7 @@ import { byLine } from "../../shared/attribution.ts";
 import { adminPage } from "./layout.ts";
 import {
   authOps,
+  skipWarning,
   PROVIDERS,
   type AuthStatus,
   type CheckState,
@@ -77,7 +78,8 @@ function serverCard(s: AuthStatus, o: { editable: boolean; session: Session; on:
     ? `<div class="pending">
       <p><b>New values wait for a test sign-in.</b> Client ID <code>${esc(s.pending.clientId)}</code>, set by ${who_(s.pending.updatedBy, s.pending.updatedVia)}, ${esc(setAt(s.pending.updated))}. ${s.pendingCheck ? esc(s.pendingCheck.summary) : ""}</p>
       ${test}
-      <div class="row"><a class="pill test" href="${esc(link(testUrl, o.session))}">Test sign-in</a>${o.editable ? `<button type="button" class="pill discard">Discard</button>` : ""}</div>
+      <p id="skip-${provider}">${esc(s.skipTestBlocked ?? skipWarning(provider))}</p>
+      <div class="row"><a class="new test" href="${esc(link(testUrl, o.session))}">Test sign-in</a>${o.editable ? `<button type="button" class="pill skip-test" aria-describedby="skip-${provider}" data-version="${s.pending.updated}"${s.skipTestBlocked ? " disabled" : ""}>Save without test sign-in</button><button type="button" class="pill discard">Discard</button>` : ""}</div>
     </div>`
     : "";
   const reasons =

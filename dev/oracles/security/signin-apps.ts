@@ -118,7 +118,7 @@ defineOracle({
   law: {
     id: "oauth-apps-encryption-lockout-and-test-state-machine",
     statement:
-      "testEnded transitions pending OAuth test sign-ins purely (promoting only on admin sign-in with matching clientId, noting non-admin/new/refused/provider failures, ignoring stale ends); checkValues validates provider shapes and 16-200 char printable secrets; AuthApps seals secrets with AES-GCM bound to provider+clientId and never leaks them via read/statusOf; saveApp/discardApp/clearApp enforce anti-lockout pending/force rules; cachedCheck caches non-unknown checks within TTL with 50-entry FIFO eviction.",
+      "testEnded transitions pending OAuth test sign-ins purely (promoting only on admin sign-in with matching clientId, noting non-admin/new/refused/provider failures, ignoring stale ends); checkValues validates provider shapes and 16-200 char printable secrets; AuthApps seals secrets with AES-GCM bound to provider+clientId and never leaks them via read/statusOf; pending replacements invalidate earlier approvals even within one millisecond; saveApp/discardApp/clearApp enforce anti-lockout pending/force rules; cachedCheck caches non-unknown checks within TTL with 50-entry FIFO eviction.",
     authority: "server/identity/apps.ts & server/identity/app-test.ts",
   },
   arbitrary: Arbitrary.schema(AppsCaseSchema),
@@ -493,6 +493,16 @@ defineOracle({
         let calls = 0;
         let nextState: AppCheck["state"] = "working";
         try {
+          // Two different secrets, one client ID and one tick. Only the second revision may be approved.
+          await apps.keep(p, "pending", { clientId: cid1, secret: sec1 }, by);
+          const first = (await apps.read(p)).pending!;
+          await apps.keep(p, "pending", { clientId: cid1, secret: sec2 }, by);
+          const second = (await apps.read(p)).pending!;
+          if (first.updated !== fakeNow || second.updated !== first.updated + 1 || (await apps.promote(p, cid1, first.updated)))
+            throw new Error("a second save in one millisecond must invalidate the earlier approval");
+          if (!(await apps.promote(p, cid1, second.updated)) || (await apps.values(p, "active"))?.secret !== sec2)
+            throw new Error("the current revision must promote the second secret");
+
           const fn = cachedCheck(async () => {
             calls++;
             return { state: nextState, summary: nextState, reasons: [], at: fakeNow };

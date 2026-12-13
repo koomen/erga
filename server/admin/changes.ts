@@ -73,9 +73,11 @@ function eventItem(c: SettingChange): string {
           ? `client ID <code>${esc(a.clientId ?? "")}</code> waits for a test sign-in`
           : a.event == "tested"
             ? `client ID <code>${esc(a.clientId ?? "")}</code> in use after a test sign-in`
-            : a.event == "discarded"
-              ? `new values discarded`
-              : "cleared: the deploy's values again";
+            : a.event == "skipped"
+              ? `client ID <code>${esc(a.clientId ?? "")}</code> in use without a test sign-in`
+              : a.event == "discarded"
+                ? `new values discarded`
+                : "cleared: the deploy's values again";
     return `<li><span class="key">Sign-in</span> the ${name} app ${what}</li>`;
   }
   const t = c.token!;

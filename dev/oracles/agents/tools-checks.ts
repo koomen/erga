@@ -252,7 +252,8 @@ export async function checkAgentsToolsBoundaries(): Promise<void> {
       actionEnum.includes("on") &&
       actionEnum.includes("deploy") &&
       actionEnum.includes("rollback") &&
-      actionEnum.length === 7 &&
+      actionEnum.includes("skip_test") &&
+      actionEnum.length === 8 &&
       (settingsProps.status?.description ?? "").includes("feedback:") &&
       (settingsProps.status?.description ?? "").includes("\nset_feedback:"),
     "settings.action merges multiple string enums into one Schema.Literals enum and settings.status combines descriptions"

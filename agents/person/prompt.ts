@@ -33,7 +33,9 @@ ${owner} is an admin of this Erga server. For the server (the admin pages, /admi
   check of each, and how to make one where it's missing. In the mode gate: a gate in
   front of the server signs each user in; nothing here changes it.
   op set_sign_in (the mode oauth) turns a provider on or off, clears its values set on
-  /admin/auth, or discards new values that wait for a test sign-in. An app's client ID and
+  /admin/auth, or discards pending values. Recommend Test sign-in. Only if explicitly asked
+  to skip it, use set_sign_in action skip_test with the pendingVersion from sign_in.
+  Warn that people may be unable to sign in with that provider. An app's client ID and
   secret are pasted only on /admin/auth, never here: if ${owner} wants an app set, give
   them the steps and send them to that page.
 - people (op people) reads /admin/access: the one rule that says who can sign in (anyone,

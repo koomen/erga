@@ -23,7 +23,7 @@ export {
   signInOf,
   validRedirectUri,
 } from "./mode.ts";
-export { accountLookup, authOps, signInChoices } from "./settings.ts";
+export { accountLookup, authOps, pendingForSkip, signInChoices, skipWarning } from "./settings.ts";
 export { offered, RULE_ABOUT, RULE_ENDS, RULE_LABEL, ruleNow, usernameFacts, type UsernameFacts, whyNot } from "./usernames.ts";
 export { DOMAIN_ERGA, DOMAIN_SIGN_OUT, domainPass, domainSignIn, domainVisitor } from "./domain-pass.ts";
 export { authorize } from "./authorize.ts";

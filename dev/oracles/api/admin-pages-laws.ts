@@ -158,12 +158,12 @@ const ROUTES_GATE_SCENARIOS = [
 
 defineOracle({
   id: "api.admin.routes-and-gate",
-  owns: ["server/admin/routes.ts", "server/admin/layout.ts"],
+  owns: ["server/admin/routes.ts", "server/admin/layout.ts", "server/admin/changes.ts"],
   law: {
     id: "admin-routes-gate",
     statement:
-      "adminGate and adminRoutes restrict every /admin GET and secret-setting POST to real browser admins (never unauthenticated callers, non-admins, or admin-scoped agent tokens), enforce same-origin CSRF on POST, map typed refusals without leaking secrets or defects, and serve all admin pages (each marks itself alone in the sidebar, which links every page under the name of its heading) and /admin/deploy/view. Each page's row names a tool that the admin's agent runs and that refuses a document token and a user who is no admin; a row that sets a secret names none, and refuses the admin's agent. The gate is /admin's alone: a user who is no admin still opens their own pages.",
-    authority: "server/admin/routes.ts",
+      "adminGate and adminRoutes restrict every /admin GET and secret-setting POST to real browser admins (never unauthenticated callers, non-admins, or admin-scoped agent tokens), enforce same-origin CSRF on POST, map typed refusals without leaking secrets or defects, and serve all admin pages (each marks itself alone in the sidebar, which links every page under the name of its heading) and /admin/deploy/view. Each page's row names a tool that the admin's agent runs and that refuses a document token and a user who is no admin; a row that sets a secret names none, and refuses the admin's agent. The changelog identifies an app activated without a test sign-in. The gate is /admin's alone: a user who is no admin still opens their own pages.",
+    authority: "server/admin/routes.ts and server/admin/changes.ts",
   },
   arbitrary: Arbitrary.schema(RoutesGateProbeSchema),
   histories: {
