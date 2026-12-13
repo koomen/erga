@@ -34,6 +34,7 @@ const OpsScenarioSchema = Schema.Struct({
     "insert-into-text",
     "move",
     "move-caret",
+    "move-stay",
     "remove",
     "replace",
     "replace-list-insert",
@@ -62,7 +63,7 @@ defineOracle({
   law: {
     id: "page-ops-safety-and-soundness",
     statement:
-      "checkHtml accepts benign quoted attribute text and safe <template>/self-closing/<pre> HTML while rejecting script/erga-*/on*/data-erga-*/unclosed/stray-end payloads; setAttr preserves quoted attributes, slash-separated attributes, and self-closing unquoted tags; apiModuleOf/apiPathOf ignore comments and normalize relative paths; planPageOps/changesOf enforce single-element non-frame non-overlapping edits with minimal whole-element diffs and accurate caret mapping.",
+      "checkHtml accepts benign quoted attribute text and safe <template>/self-closing/<pre> HTML while rejecting script/erga-*/on*/data-erga-*/unclosed/stray-end payloads; setAttr preserves quoted attributes, slash-separated attributes, and self-closing unquoted tags; apiModuleOf/apiPathOf ignore comments and normalize relative paths; planPageOps/changesOf enforce single-element non-frame non-overlapping edits with minimal whole-element diffs and accurate caret mapping; an edit that says that the caret stays (op caret, stay: true) is still, names no place, and has no second caret.",
     authority: "contracts/page/ops.ts",
   },
   arbitrary: Arbitrary.schema(OpsScenarioSchema),
@@ -95,6 +96,19 @@ defineOracle({
           setAttrVal: 'say "hi"',
           apiFile: "real.js",
           opKind: "move-caret",
+        }),
+      },
+      {
+        name: "move-with-a-caret-that-stays",
+        enters: ["benign-accepted", "xss-rejected", "attr-quote-safe", "commented-meta-ignored", "plan-applied"],
+        build: (): OpsScenario => ({
+          benignAttr: "title",
+          benignPhrase: "based on true",
+          xssPayload: "<template><script>alert(1)</script></template>",
+          setAttrName: "role",
+          setAttrVal: 'say "hi"',
+          apiFile: "real.js",
+          opKind: "move-stay",
         }),
       },
       {
@@ -239,33 +253,38 @@ defineOracle({
                               { op: "move", el: "#b", before: "#a" },
                               { op: "caret", el: "#b", select: false },
                             ]
-                          : h.opKind === "remove"
-                            ? [{ op: "remove", el: "#a" }]
-                            : h.opKind === "replace"
-                              ? [{ op: "replace", el: "#x", html: `<p id="x" title="the class is red" data-role="role">Updated</p>` }]
-                              : h.opKind === "replace-list-insert"
-                                ? [
-                                    {
-                                      op: "replace",
-                                      el: "ul",
-                                      html: `<ul class="branch">\n  <li id="a"><h3>One</h3></li>\n  <li id="m"><h3>Mid</h3></li>\n  <li id="b"><h3>Two</h3></li>\n</ul>`,
-                                    },
-                                  ]
-                                : h.opKind === "replace-list-delete"
+                          : h.opKind === "move-stay"
+                            ? [
+                                { op: "move", el: "#b", before: "#a" },
+                                { op: "caret", stay: true },
+                              ]
+                            : h.opKind === "remove"
+                              ? [{ op: "remove", el: "#a" }]
+                              : h.opKind === "replace"
+                                ? [{ op: "replace", el: "#x", html: `<p id="x" title="the class is red" data-role="role">Updated</p>` }]
+                                : h.opKind === "replace-list-insert"
                                   ? [
                                       {
                                         op: "replace",
                                         el: "ul",
-                                        html: `<ul class="branch">\n  <li id="a"><h3>One</h3></li>\n</ul>`,
+                                        html: `<ul class="branch">\n  <li id="a"><h3>One</h3></li>\n  <li id="m"><h3>Mid</h3></li>\n  <li id="b"><h3>Two</h3></li>\n</ul>`,
                                       },
                                     ]
-                                  : h.opKind === "attr-set"
-                                    ? [{ op: "attr", el: "#x", name: "class", value: "box" }]
-                                    : h.opKind === "attr-del"
-                                      ? [{ op: "attr", el: "ul", name: "class", value: null }]
-                                      : h.opKind === "attr-del-absent"
-                                        ? [{ op: "attr", el: "#x", name: "data-missing", value: null }]
-                                        : [{ op: "caret", el: "#b", select: true }];
+                                  : h.opKind === "replace-list-delete"
+                                    ? [
+                                        {
+                                          op: "replace",
+                                          el: "ul",
+                                          html: `<ul class="branch">\n  <li id="a"><h3>One</h3></li>\n</ul>`,
+                                        },
+                                      ]
+                                    : h.opKind === "attr-set"
+                                      ? [{ op: "attr", el: "#x", name: "class", value: "box" }]
+                                      : h.opKind === "attr-del"
+                                        ? [{ op: "attr", el: "ul", name: "class", value: null }]
+                                        : h.opKind === "attr-del-absent"
+                                          ? [{ op: "attr", el: "#x", name: "data-missing", value: null }]
+                                          : [{ op: "caret", el: "#b", select: true }];
         const plan = planPageOps(OPS_DOC, ops);
         let cmMatches = false;
         let opEffectOk = false;
@@ -277,32 +296,34 @@ defineOracle({
             h.opKind === "remove"
               ? !applied.includes('id="a"')
               : h.opKind === "move"
-                ? applied.indexOf('id="b"') < applied.indexOf('id="a"')
-                : h.opKind === "move-caret"
-                  ? applied.indexOf('id="b"') < applied.indexOf('id="a"') &&
-                    plan.caret != null &&
-                    applied.slice(plan.caret.at, plan.caret.at + 11) === '<li id="b">' &&
-                    plan.caret.select === false
-                  : h.opKind === "replace"
-                    ? applied.includes("Updated") &&
-                      !applied.includes(">Note<") &&
-                      plan.changes.length === 1 &&
-                      plan.changes[0]!.insert === "Updated"
-                    : h.opKind === "replace-list-insert"
-                      ? applied.includes('id="m"') && plan.changes.every((c) => c.insert.indexOf("<") !== 0 || !c.insert.startsWith("</"))
-                      : h.opKind === "replace-list-delete"
-                        ? !applied.includes('id="b"') && applied.includes('id="a"')
-                        : h.opKind === "attr-set"
-                          ? applied.includes('class="box"')
-                          : h.opKind === "attr-del"
-                            ? applied.includes("<ul>")
-                            : h.opKind === "attr-del-absent"
-                              ? plan.changes.length === 0
-                              : h.opKind === "insert-prepend"
-                                ? applied.indexOf('id="c"') < applied.indexOf('id="a"')
-                                : h.opKind === "caret"
-                                  ? plan.caret?.select === true && applied.slice(plan.caret.at, plan.caret.at + 11) === '<li id="b">'
-                                  : applied.includes('id="c"');
+                ? applied.indexOf('id="b"') < applied.indexOf('id="a"') && plan.still === undefined
+                : h.opKind === "move-stay"
+                  ? applied.indexOf('id="b"') < applied.indexOf('id="a"') && plan.still === true && plan.caret === undefined
+                  : h.opKind === "move-caret"
+                    ? applied.indexOf('id="b"') < applied.indexOf('id="a"') &&
+                      plan.caret != null &&
+                      applied.slice(plan.caret.at, plan.caret.at + 11) === '<li id="b">' &&
+                      plan.caret.select === false
+                    : h.opKind === "replace"
+                      ? applied.includes("Updated") &&
+                        !applied.includes(">Note<") &&
+                        plan.changes.length === 1 &&
+                        plan.changes[0]!.insert === "Updated"
+                      : h.opKind === "replace-list-insert"
+                        ? applied.includes('id="m"') && plan.changes.every((c) => c.insert.indexOf("<") !== 0 || !c.insert.startsWith("</"))
+                        : h.opKind === "replace-list-delete"
+                          ? !applied.includes('id="b"') && applied.includes('id="a"')
+                          : h.opKind === "attr-set"
+                            ? applied.includes('class="box"')
+                            : h.opKind === "attr-del"
+                              ? applied.includes("<ul>")
+                              : h.opKind === "attr-del-absent"
+                                ? plan.changes.length === 0
+                                : h.opKind === "insert-prepend"
+                                  ? applied.indexOf('id="c"') < applied.indexOf('id="a"')
+                                  : h.opKind === "caret"
+                                    ? plan.caret?.select === true && applied.slice(plan.caret.at, plan.caret.at + 11) === '<li id="b">'
+                                    : applied.includes('id="c"');
           observe("reach", "plan-applied");
         }
 
@@ -328,6 +349,14 @@ defineOracle({
               { op: "caret", el: "#a" },
               { op: "caret", el: "#b" },
             ]) &&
+          "error" in
+            planPageOps(OPS_DOC, [
+              { op: "caret", stay: true },
+              { op: "caret", el: "#b" },
+            ]) &&
+          "error" in planPageOps(OPS_DOC, [{ op: "caret", stay: true, el: "#a" }]) &&
+          "error" in planPageOps(OPS_DOC, [{ op: "caret", stay: true, select: true }]) &&
+          "error" in planPageOps(OPS_DOC, [{ op: "caret", stay: false }]) &&
           "error" in
             planPageOps(OPS_DOC, [
               { op: "remove", el: "#a" },

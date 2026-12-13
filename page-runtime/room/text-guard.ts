@@ -5,7 +5,11 @@
 // handlers don't see a press that starts on editable text, nor its moves and
 // its release; the browser still selects, and the editor's own listeners
 // (listenAsEditor) still get them. A press anywhere else, a hover, a click and
-// the wheel reach the page as before.
+// the wheel reach the page as before. So does a finger on text where a drag
+// moves the page, unless that text holds the caret: a finger selects nothing
+// by a drag, so the board pans under it, and two fingers zoom from anywhere.
+// (Its tap still puts the caret: the mouse press that the browser makes of a
+// tap is the editor's, as any press on text.)
 //
 // The other way round: a press on a part of the page that says a drag moves
 // the page (a grab or move cursor, or touch-action: none, as a board that pans

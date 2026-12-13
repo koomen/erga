@@ -189,7 +189,8 @@ export async function checkChangeBoundaries(): Promise<string | null> {
 
   const nhDoc = makeMiniDoc([], [nonScrollBox]);
   const nhBody = nhDoc.body as RoomEl;
-  (nhBody as unknown as { focus: () => void }).focus = () => {};
+  let hostFocused = 0;
+  (nhBody as unknown as { focus: () => void }).focus = () => hostFocused++;
   pEl.ownerDocument = nhDoc;
   scrollBox.ownerDocument = nhDoc;
   nonScrollBox.ownerDocument = nhDoc;
@@ -197,7 +198,8 @@ export async function checkChangeBoundaries(): Promise<string | null> {
   let caretRect = { left: 250, top: 10, bottom: 30, right: 260, width: 10, height: 20 };
   let domSel: { anchorNode: MiniNode; anchorOffset: number; focusNode: MiniNode; focusOffset: number } | null = null;
   const scrollByCalls: [number, number][] = [];
-  let winFocused = 0;
+  let winFocused = 0,
+    docFocused = false;
   const reloadReasons: string[] = [];
 
   const nhWin = {
@@ -217,6 +219,7 @@ export async function checkChangeBoundaries(): Promise<string | null> {
   const fullNhDoc = {
     ...nhDoc,
     defaultView: nhWin,
+    hasFocus: () => docFocused,
     getSelection: () =>
       domSel
         ? {
@@ -329,6 +332,17 @@ export async function checkChangeBoundaries(): Promise<string | null> {
   make(edLive, [{ from: nhP, to: nhP, insert: "A" }]);
   if (reloadReasons.length !== 0 || winFocused !== 1)
     return fail(`make clean focus: reload=${JSON.stringify(reloadReasons)} focus=${winFocused}`);
+  // A still edit while a control of the page's has the focus (the document has it, the text does not) leaves it there;
+  // while the page has no focus at all, the window takes it as ever
+  docFocused = true;
+  hostFocused = 0;
+  make(edLive, [{ from: nhP, to: nhP, insert: "C" }], "input.page", undefined, true);
+  if (winFocused !== 1 || hostFocused !== 0 || edLive.leftText)
+    return fail(`make still, focus in a control of the page's: focus=${winFocused} host=${hostFocused} left=${edLive.leftText}`);
+  docFocused = false;
+  make(edLive, [{ from: nhP, to: nhP, insert: "D" }], "input.page", undefined, true);
+  if (Number(winFocused) !== 2 || hostFocused === 0)
+    return fail(`make still, the page without focus: focus=${winFocused} host=${hostFocused}`);
   edLive.staleSince = "stale";
   make(edLive, [{ from: nhP, to: nhP, insert: "B" }]);
   if (reloadReasons.at(-1) !== "page-edit") return fail(`make stale reload: ${JSON.stringify(reloadReasons)}`);

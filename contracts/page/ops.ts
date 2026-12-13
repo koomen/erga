@@ -34,14 +34,16 @@ export type PageOp<R = string> =
   | { op: "remove"; el: R }
   | { op: "replace"; el: R; html: string }
   | { op: "attr"; el: R; name: string; value: string | null }
-  | { op: "caret"; el: R; select?: boolean };
+  | { op: "caret"; el: R; select?: boolean }
+  | { op: "caret"; stay: true };
 
 export type Change = { from: number; to: number; insert: string };
 /** Where the person's caret goes after the change (in the text after it): in the first text block at or after `at`. */
 export type Caret = { at: number; select: boolean };
 /**
  * A page's edit, planned: its change to the source, and the caret's place if the edit names one. `still`: the edit
- * changes attributes alone, and names no place: the caret stays where it is (no text is new, to go to or type over).
+ * says that the caret stays (caret, stay), or it changes attributes alone and names no place: the caret stays where it
+ * is (no text is new, to go to or type over).
  */
 export type Planned = { changes: Change[]; caret?: Caret; still?: true };
 
@@ -305,7 +307,7 @@ function plan(src: string, root: M.ElementNode, ops: PageOp<M.ElementNode | null
     /** Each moved element's new place (the change that puts it there), and the caret the edit asks for. */
     const moved = new Map<M.ElementNode, Change>();
     // (Set in the loop's callback: an object, so the type stays what it is after the loop.)
-    const asked: { caret?: { el: M.ElementNode; select: boolean; n: string } } = {};
+    const asked: { caret?: { el: M.ElementNode; select: boolean; n: string }; stay?: true } = {};
     /** Ranges that go (removed, replaced, moved away): nothing else may happen inside them. */
     const gone: { from: number; to: number; el: M.ElementNode }[] = [];
     const where = (op: { before?: unknown; after?: unknown; into?: unknown; prepend?: unknown }, i: number): Where<M.ElementNode> => {
@@ -339,7 +341,12 @@ function plan(src: string, root: M.ElementNode, ops: PageOp<M.ElementNode | null
         changes.push(put);
         moved.set(el, put);
       } else if (op?.op == "caret") {
-        if (asked.caret) refuse(`${n}: an edit has one caret`);
+        if (asked.caret || asked.stay) refuse(`${n}: an edit has one caret`);
+        if ("stay" in op) {
+          if (op.stay !== true || "el" in op || "select" in op) refuse(`${n}: a caret that stays is { op: "caret", stay: true }`);
+          asked.stay = true;
+          return;
+        }
         if (op.select != null && typeof op.select != "boolean") refuse(`${n}: select is true or false`);
         asked.caret = { el: checkRef(src, op.el, `the element ${n} puts the caret in`), select: op.select === true, n };
       } else if (op?.op == "replace") {
@@ -371,7 +378,7 @@ function plan(src: string, root: M.ElementNode, ops: PageOp<M.ElementNode | null
     if (unclosed(next, M.parseHtml(next)) > unclosed(src, root)) refuse("the edits would leave an element unclosed");
     const out: Planned = { changes: changes.flatMap((c) => least(src, c)).filter((c) => c.from != c.to || c.insert) };
     if (asked.caret) out.caret = { at: caretAt(src, changes, moved, asked.caret), select: asked.caret.select };
-    else if (ops.every((op) => op?.op == "attr")) out.still = true;
+    else if (asked.stay || ops.every((op) => op?.op == "attr")) out.still = true;
     return out;
   } catch (e) {
     if (e instanceof Refused) return { error: e.message };

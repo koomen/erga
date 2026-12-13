@@ -228,8 +228,34 @@ function dragFromMargin() {
   return at(a + 5, a + 2) && page.state.doc.toString() === html;
 }
 
+/**
+ * The window takes the focus with a press on the text: the model's selection (the one from before a reload) is not
+ * written over the caret that the press puts. With no press, and after its release, it is.
+ */
+function pressPutsItsCaret() {
+  const html = '<body><p id="line">Alpha</p><p id="next">Beta</p></body>';
+  const { doc, win, page } = mountSimEditor(html);
+  const line = doc.querySelector("#line")!,
+    next = doc.querySelector("#next")!,
+    b = html.indexOf("Beta"),
+    sel = doc.getSelection();
+  const written = () => sel.anchorNode === next.firstChild && sel.focusNode === next.firstChild && sel.focusOffset === 4;
+  page.core.state = page.core.state.update({ selection: { anchor: b, head: b + 4 } }).state;
+  sel.removeAllRanges();
+  win.dispatchEvent({ type: "focus" });
+  if (!written()) return false;
+  sel.removeAllRanges();
+  doc.dispatch({ type: "mousedown", target: line, button: 0, detail: 1, clientX: 80, clientY: 30, cancelable: true });
+  win.dispatchEvent({ type: "focus" });
+  if (sel.rangeCount) return false;
+  doc.dispatch({ type: "mouseup", target: line, button: 0, cancelable: true });
+  win.dispatchEvent({ type: "focus" });
+  return written();
+}
+
 interface PageEmptyObs {
   readonly marginDrag: boolean;
+  readonly pressPutsItsCaret: boolean;
   readonly emptiedDomMatchesFile: boolean;
   readonly hasBrInDomAndFile: boolean;
   readonly hasEmptyClass: boolean;
@@ -252,7 +278,7 @@ defineOracle<PageEmptyHistory, PageEmptyHistory, { ok: true }>({
   law: {
     id: "PAGE.EMPTY_BLOCKS_RENDER_EQUALS_FILE_AND_CLICK_RECLAIMS_CARET",
     statement:
-      "Emptying any block keeps the empty block with <br> identically in live DOM and saved file, round-trips DOM<->source caret positions before <br>, survives focus loss and save+reload, reclaims focus and caret when clicking near the empty block (including after Escape/focusout/unfocused window and inside styled cards without hijacking controls or distant card clicks), and keeps live DOM == file across second-Backspace deletion and Undo. Dragging from either margin selects from the edge until release, a lost button or blur.",
+      "Emptying any block keeps the empty block with <br> identically in live DOM and saved file, round-trips DOM<->source caret positions before <br>, survives focus loss and save+reload, reclaims focus and caret when clicking near the empty block (including after Escape/focusout/unfocused window and inside styled cards without hijacking controls or distant card clicks), and keeps live DOM == file across second-Backspace deletion and Undo. Dragging from either margin selects from the edge until release, a lost button or blur. As the window takes the focus, the text takes it back with the model's selection, but never during a press on the text, which puts its own caret.",
     authority: "page-runtime/room/core.ts, page-runtime/room/render.ts, templates/shared/text/ui/input.ts",
   },
   arbitrary: Arbitrary.schema(PageEmptyHistorySchema),
@@ -463,6 +489,7 @@ defineOracle<PageEmptyHistory, PageEmptyHistory, { ok: true }>({
 
         observe("out", {
           marginDrag: dragFromMargin(),
+          pressPutsItsCaret: pressPutsItsCaret(),
           emptiedDomMatchesFile,
           hasBrInDomAndFile,
           hasEmptyClass,
@@ -498,6 +525,7 @@ defineOracle<PageEmptyHistory, PageEmptyHistory, { ok: true }>({
     if (!out) return violation("PAGE.EMPTY_BLOCKS_RENDER_EQUALS_FILE_AND_CLICK_RECLAIMS_CARET", "out", "missing observation");
     const want = {
       marginDrag: true,
+      pressPutsItsCaret: true,
       emptiedDomMatchesFile: true,
       hasBrInDomAndFile: true,
       hasEmptyClass: true,
@@ -514,6 +542,7 @@ defineOracle<PageEmptyHistory, PageEmptyHistory, { ok: true }>({
     };
     const actual = {
       marginDrag: out.marginDrag,
+      pressPutsItsCaret: out.pressPutsItsCaret,
       emptiedDomMatchesFile: out.emptiedDomMatchesFile,
       hasBrInDomAndFile: out.hasBrInDomAndFile,
       hasEmptyClass: out.hasEmptyClass,
