@@ -98,9 +98,6 @@ const exportParts = (docId: string, session: Session | null) =>
   `<span>Offline folder with pages and assets</span>` +
   `</a></div>`;
 
-/** Reloaded in the editor: the bars' parts as they were (client/inline/viewer-editing-body.ts), before their scripts run. */
-const RESTORE_BARS = `<script>window.ergaRestoreParts?.()</script>`;
-
 /** The controls and the breadcrumbs on the band (client/inline/viewer.css). */
 export const VIEW_STYLE = `<style>${inlineStyle("viewer")}</style>`;
 
@@ -214,7 +211,7 @@ ${o.meta}<script>${framesScript(o.pages)}${OWN_FILES}</script>${backdrop}${crumb
   // The bars' sheets come before the bars. After them, a slow page painted the bars without them first, and their own
   // transitions then moved the bars into place (the buttons' bar from 14px to 8px from the edge, your avatar by 2px).
   const after = `
-${editing ? "" : opening + editingBody}${VIEW_STYLE}${NEW_DOC_STYLE}${BARS_STYLE}${bars}${o.editable ? RESTORE_BARS : ""}${o.agent ? agentPanel(session) : ""}${o.scratch ? scratchSave(o.docId, o.scratch.hours) : ""}${ZOOM_PARTS}${exportParts(o.docId, session)}${o.live ? `<meta name="erga-ver" content="${esc(o.live)}">` : ""}${viewerScript}
+${editing ? "" : opening + editingBody}${VIEW_STYLE}${NEW_DOC_STYLE}${BARS_STYLE}${bars}${o.agent ? agentPanel(session) : ""}${o.scratch ? scratchSave(o.docId, o.scratch.hours) : ""}${ZOOM_PARTS}${exportParts(o.docId, session)}${o.live ? `<meta name="erga-ver" content="${esc(o.live)}">` : ""}${viewerScript}
 `;
   return { before, after };
 }

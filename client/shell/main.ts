@@ -61,8 +61,8 @@ interface EditorKept {
  * The editor's look, kept across a reload for the document's page to open with from its first frame (server/pages/viewer.ts,
  * editingHead): the window's size it was for, the classes on <html> and <body> that place things (of SHELL_HTML,
  * SHELL_BODY), <html>'s style (the layout's variables, layout.ts; the page's colour), and the controls this script fills
- * in as it starts (SHELL_PARTS, by id: the title, the pencil, the avatars), as they were, so none appears late and moves
- * the others. (Only those this script sets afresh as it starts, never adds to: not the agent's conversation.)
+ * in as it starts (client/inline/viewer-editing-body.ts, PARTS: the title, the pencil, the avatars), as they were and as
+ * the server made them, so none appears late and moves the others. (Only those this script sets afresh as it starts, never adds to: not the agent's conversation.)
  */
 interface ShellKept {
   width: number;
@@ -70,11 +70,10 @@ interface ShellKept {
   html: string[];
   body: string[];
   style: string;
-  parts: Record<string, string>;
+  parts: NonNullable<ErgaRestored["parts"]>;
 }
 const SHELL_HTML = ["page-dark", "page-light", "page-white"],
   SHELL_BODY = ["agent-open", "agent-right", "layout-narrow"];
-const SHELL_PARTS = ["nav-documents", "people", "btn-documents", "btn-edit", "me"];
 /** What the save mark's card says of edits that the server does not have (shared/browser/unsaved.ts). */
 const NOT_SAVED = {
   title: "Edits not saved yet",
@@ -585,7 +584,12 @@ const TITLE_NOT_SAVED = {
           html: SHELL_HTML.filter((c) => root.classList.contains(c)),
           body: SHELL_BODY.filter((c) => document.body.classList.contains(c)),
           style: root.style.cssText,
-          parts: Object.fromEntries(SHELL_PARTS.map((id) => [id, document.getElementById(id)?.outerHTML ?? ""]).filter(([, html]) => html)),
+          parts: Object.fromEntries(
+            Object.entries(window.ergaMade ?? {}).flatMap(([id, made]) => {
+              const html = document.getElementById(id)?.outerHTML;
+              return html ? [[id, { html, made }]] : [];
+            })
+          ),
         };
       },
       { everyReload: true }

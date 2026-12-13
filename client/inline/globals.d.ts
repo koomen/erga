@@ -30,7 +30,8 @@ interface ErgaFrames {
 /** What the editor kept for its reload, as the page opens with it (viewer-editing-head.ts; client/shell/main.ts keeps it). */
 interface ErgaRestored {
   body: string[];
-  parts?: Record<string, string>;
+  /** Each part as it was (`html`), and the shape the server had made it in (`made`). */
+  parts?: Record<string, { html: string; made: string }>;
   editor?: { mode?: string };
 }
 
@@ -52,8 +53,10 @@ declare var ergaShellStyle: () => void;
 /** The editor's controls, on the page (inert until its code runs). */
 declare var ergaControls: () => HTMLElement;
 declare var ergaRestored: ErgaRestored | undefined;
-/** Puts the bars' parts kept across a reload in the editor back (client/inline/viewer-editing-body.ts). */
+/** Notes the bars' parts as made, and puts those kept across a reload in the editor back (client/inline/viewer-editing-body.ts). */
 declare var ergaRestoreParts: (() => void) | undefined;
+/** The shape of each of the bars' parts as the server made it for this page, by id (client/inline/viewer-editing-body.ts). */
+declare var ergaMade: Record<string, string> | undefined;
 
 interface Window {
   ergaPage?: unknown;

@@ -40,6 +40,8 @@ const crumbsBar = (crumb: string, sub: string, editor: boolean, grip: string) =>
 
 /** The breadcrumbs fit their room from the first paint, on a document's page (client/inline/crumbs.ts): after the bars. */
 const CRUMBS_FIT = inlineScript("crumbs");
+/** Where the editor can open: its parts of the bars as made, and those kept across a reload back (client/inline/viewer-editing-body.ts), before any script changes them. */
+const RESTORE_PARTS = `<script>window.ergaRestoreParts?.()</script>`;
 
 /** The caret of the crumb that opens the document's pages. */
 const CARET = `<svg class="erga-caret" viewBox="0 0 24 24" aria-hidden="true"><path d="m8 10 4 4 4-4"/></svg>`;
@@ -128,7 +130,7 @@ export function barsHtml(o: {
   const actions = `${o.full ? id(FULL_BUTTON, "btn-full") : ""}${ZOOM_BUTTON}${o.full ? EXPORT_BUTTON : ""}${pencil}${editor ? EDIT_GROUP : ""}${id(AGENT_SHARE_BUTTON, "btn-agent-share")}${mine ? id(documentsButton(link("/documents", s)), "btn-documents") : ""}`;
   // A page of the document other than its own: its name, last, viewing and editing (client/viewer/nav.ts shows it).
   const nav = s?.agent || o.title == null ? "" : crumbsBar(crumb, subCrumb(tree), editor, o.full ? grip("Collapse") : "");
-  return `${nav}${card}${buttonsBar(actions, o.corner, editor, editor, o.full)}${nav ? CRUMBS_FIT : ""}`;
+  return `${nav}${card}${buttonsBar(actions, o.corner, editor, editor, o.full)}${editor ? RESTORE_PARTS : ""}${nav ? CRUMBS_FIT : ""}`;
 }
 
 /** Clone, at `href` (/new?from=<id>, which asks someone signed out to sign in first): your own copy of the document. */

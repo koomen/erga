@@ -17,7 +17,7 @@ type Kept = {
   used?: number;
   hand?: boolean;
   keep?: {
-    shell?: { width: number; height: number; body: string[]; parts: Record<string, string>; style: string; html: string[] };
+    shell?: { width: number; height: number; body: string[]; parts: NonNullable<ErgaRestored["parts"]>; style: string; html: string[] };
     editor?: ErgaRestored["editor"];
   };
 };

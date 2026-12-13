@@ -264,6 +264,73 @@ journey("Erga's bars over a document, for its owner, a reader and someone signed
     expect(await page.evaluate(() => document.getElementById("pages")!.hidden)).toBe(true);
   });
 
+  // Pete: in the editor, after a release, the bar said "erga › Documents ›" in the browser's own type before the
+  // document: the bar as the release before had made it, which the reload had put back (client/inline/viewer-editing-body.ts).
+  test("the breadcrumbs on a page with a hash route and CSS against everything are as on a plain page, viewing and editing; a reload in the editor puts the kept bar back only where this release made the same bar", async () => {
+    const HOSTILE = `<style>*{font:700 30px serif!important;letter-spacing:9px!important;color:purple!important}a,a:visited{color:purple!important}nav,span,button{display:block!important;background:red!important}</style>`;
+    const made = await runTool<{ address: string }>(s.root, "create_document", {
+      title: "Offsite",
+      files: {
+        "index.html": `<h1>Home</h1>`,
+        "plain/index.html": `<h1>Cases</h1>`,
+        "erp/index.html": `${HOSTILE}<h1 id="h">Cases</h1><script>addEventListener("hashchange", () => (h.title = location.hash))</script>`,
+      },
+    });
+    expect(made.error).toBeUndefined();
+    const at = s.root + made.result!.address;
+    /** Each crumb that shows: its words and type (its kind's name is the editor's own, editing). */
+    const crumbs = () =>
+      page.$$eval(".erga-crumbs > *", (a) =>
+        a
+          .filter((c) => c.checkVisibility())
+          .map((c) => {
+            const st = getComputedStyle(c.querySelector("span") ?? c);
+            return [c.textContent!.trim(), st.font, st.color, st.letterSpacing, getComputedStyle(c).backgroundColor].join(" | ");
+          })
+      );
+    const look = async (url: string) => {
+      await page.goto(url);
+      await expect.poll(async () => (await crumbs()).length).toBe(3);
+      // (Its colours settled: the document's crumb fades to its own on another page.)
+      await page.waitForFunction(() => !document.querySelector(".erga-crumbs")!.getAnimations({ subtree: true }).length);
+      return crumbs();
+    };
+    const plain = await look(`${at}/plain`);
+    expect(plain[0]).toContain("Offsite");
+    expect(await look(`${at}/erp#/cases/onboarding?c=I12200`)).toEqual(plain);
+    // (Into the editor with the pencil: the page as the viewer had it is the one kept.)
+    await clickOn(page, ".erga-edit-button");
+    await until(() => editorUp(page), 10_000, "the editor is up");
+    await expect.poll(crumbs).toEqual(plain);
+    /** The bars' first frame after a reload: whether the kept bar came back, or the server's own stayed. */
+    await page.addInitScript(() => {
+      const navs: Element[] = ((window as unknown as { navs: Element[] }).navs = []);
+      new MutationObserver((ms) => {
+        for (const m of ms) for (const n of m.addedNodes) if ((n as Element).id == "nav-documents") navs.push(n as Element);
+      }).observe(document, { childList: true, subtree: true });
+    });
+    const reload = async () => {
+      await page.reload();
+      await until(() => editorUp(page), 10_000, "the editor is up again");
+      return page.evaluate(() => (window as unknown as { navs: Element[] }).navs.length);
+    };
+    // The same release: the bar comes back as it was, from the first frame.
+    expect(await reload(), "the kept bar is put back").toBe(2);
+    // A tab that an older release made, with the bar it made then: the reload shows this release's bar.
+    await page.evaluate(() => {
+      const nav = document.getElementById("nav-documents")!;
+      nav.insertAdjacentHTML(
+        "afterbegin",
+        `<a class="erga-brand nav-brand" id="nav-brand" href="/documents"><span>erga</span></a><span class="erga-sep">›</span><a class="erga-crumb nav-back" id="nav-back" href="/documents"><span>Documents</span></a><span class="erga-sep">›</span>`
+      );
+      // (The shape the older release made it in.)
+      const made = (window as { ergaMade?: Record<string, string> }).ergaMade;
+      if (made) made["nav-documents"] = "NAV#nav-documents.erga-crumbs A#nav-brand.erga-brand";
+    });
+    expect(await reload(), "the older release's bar is not put back").toBe(1);
+    expect(await page.$$(".erga-brand, .nav-back")).toEqual([]);
+  });
+
   test("every app page has Connect an agent in its bar: on Documents its MCP prompt opens Documents, and its token is for the person's documents", async () => {
     // Outside a document the pane keeps its width on the left.
     await page.evaluate(() => localStorage.setItem("erga:layout:v1", JSON.stringify({ order: ["doc", "agent"], agentWidth: 440 })));
