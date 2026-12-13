@@ -303,17 +303,29 @@ async function runRelayScenario(scenario: RelayScenario): Promise<string[]> {
       const afterReset = sw.dispatchFetch({ url: `${PAGES}/ada/notes/d.css`, clientId: "c-ada" });
       await settleMicro(16);
       checkEq(bad, "bindPort-cleared-askedAt-cid", clients[0]!.posted.length, 3);
+      // (A page's own file waits 30 s for its page's port: the protocol's Law 2.)
+      await sw.advance(30_000);
+      await settled(afterReset.responded!, "ar503");
+      // Erga's own file with no port waits one round, 2.5 s, and comes from the network (not 30 s, as a page's file).
+      const own = sw.dispatchFetch({ url: `${PAGES}/_erga/reader-abc.js`, clientId: "c-ada" });
+      await settleMicro(16);
       await sw.advance(2500);
-      checkEq(bad, "afterReset-503", (await settled(afterReset.responded!, "ar503")).status, 503);
+      checkEq(
+        bad,
+        "erga-file-from-network-at-2500ms",
+        await settled((await settled(own.responded!, "own")).text(), "own-t"),
+        "net:/_erga/reader-abc.js"
+      );
 
       // Empty clientId uses askWindows(scope) with matchAll({ type: "window" }); no match -> fast 503.
       const noWin = sw.dispatchFetch({ url: `${PAGES}/charlie/doc/x.css`, clientId: "" });
       checkEq(bad, "no-matching-window-fast-503", (await settled(noWin.responded!, "no-win")).status, 503);
       checkEq(bad, "matchAll-window-opt", sw.matchAllOpts.at(-1), { type: "window" });
 
-      // Concurrent waiters: c-ada times out at t+2500 while c-bob (started at t+1000) stays in waiters and wakes at t+2600!
+      // Concurrent waiters, each with no client of its own (one round of 2.5 s): ada's times out at t+2500 while bob's
+      // (started at t+1000) stays in waiters and wakes at t+2600!
       await sw.advance(500);
-      const wAda = sw.dispatchFetch({ url: `${PAGES}/ada/notes/w1.css`, clientId: "c-ada" });
+      const wAda = sw.dispatchFetch({ url: `${PAGES}/ada/notes/w1.css`, clientId: "" });
       await settleMicro(16);
       await sw.advance(1000);
       const wBob = sw.dispatchFetch({ url: `${PAGES}/bob/other/w2.css`, clientId: "" });
@@ -696,6 +708,38 @@ async function runRelayScenario(scenario: RelayScenario): Promise<string[]> {
       [true, true, 502, "Fetch failed."]
     );
 
+    // A tab that is busy again as it hands over a port: the page's next port takes that one's place. The file goes
+    // again on each port that takes a dead one's place, and the last one answers it (not 502 at the second).
+    const fetchesOn = (p: FakePort) => p.sent.filter((m) => (m as { type?: string }).type == "erga-pf-fetch").length;
+    const pFirst = makeFakePort("p-first");
+    const pSecond = makeFakePort("p-second");
+    const pThird = makeFakePort("p-third", (msg) => {
+      const d = msg as { type?: string; id?: number };
+      if (d?.type == "erga-pf-fetch" && typeof d.id == "number")
+        pThird.deliver({ type: "erga-pf-res", id: d.id, status: 200, headers: [], body: ENC.encode("third").buffer });
+    });
+    await bind(sw, clients[0]!, [pFirst]);
+    const burst = sw.dispatchFetch({ url: `${PAGES}/ada/notes/report.md`, clientId: "c1" });
+    await settleMicro(16);
+    await bind(sw, clients[0]!, [pSecond]);
+    await settleMicro(16);
+    await bind(sw, clients[0]!, [pThird]);
+    const burstRes = await settled(burst.responded!, "burst-res");
+    checkEq(
+      bad,
+      "file-goes-again-on-each-replacing-port",
+      [
+        pFirst.closed,
+        pSecond.closed,
+        fetchesOn(pFirst),
+        fetchesOn(pSecond),
+        fetchesOn(pThird),
+        burstRes.status,
+        await settled(burstRes.text(), "b-txt"),
+      ],
+      [true, true, 1, 1, 1, 200, "third"]
+    );
+
     // A navigation's port with no ack in 2500ms (maybe another tab's, gone) is dropped: the frame gets the loader.
     const pNavSilent = makeFakePort("p-nav-silent");
     await bind(sw, clients[0]!, [pNavSilent]);
@@ -731,6 +775,32 @@ async function runRelayScenario(scenario: RelayScenario): Promise<string[]> {
       [true, true, 0, 200, "loader:v2"]
     );
 
+    // A navigation goes again one time only: not on a port that another page of the document brought meanwhile.
+    const c2: FakeClient = { id: "c2", url: `${PAGES}/ada/notes/other.html`, posted: [] };
+    clients.push(c2);
+    const pNavA = makeFakePort("p-nav-a");
+    pNavA.throwOnSend = true;
+    const pNavB = makeFakePort("p-nav-b");
+    const pOther = makeFakePort("p-other", (msg) => {
+      const d = msg as { type?: string; id?: number };
+      if (d?.type == "erga-pf-fetch" && typeof d.id == "number")
+        pOther.deliver({ type: "erga-pf-res", id: d.id, status: 200, headers: [], body: ENC.encode("other").buffer });
+    });
+    await bind(sw, clients[0]!, [pNavA]);
+    const navOnce = sw.dispatchFetch({ url: `${PAGES}/ada/notes/once.html`, mode: "navigate", destination: "iframe", clientId: "c1" });
+    await settleMicro(16);
+    await bind(sw, clients[0]!, [pNavB]);
+    await settleMicro(16);
+    await bind(sw, c2, [pOther]);
+    pNavB.deliver({ type: "erga-pf-bye" });
+    const navOnceRes = await settled(navOnce.responded!, "nav-once");
+    checkEq(
+      bad,
+      "nav-goes-again-one-time-only",
+      [fetchesOn(pNavB), fetchesOn(pOther), await settled(navOnceRes.text(), "no-txt")],
+      [1, 0, "loader:v2"]
+    );
+
     // 5. Malformed / unknown-id port messages safely ignored.
     const pSafe = makeFakePort("p-safe", (msg) => {
       const d = msg as { type?: string; id?: number };
@@ -758,7 +828,7 @@ defineOracle<{ scenario: RelayScenario }, { scenario: RelayScenario }, null>({
   law: {
     id: "client.parent-fetch-sw.port-relay-and-streaming.law",
     statement:
-      "parentFetchWorker isolates port drops across clients and fresh entries, enforces orphan bound-port cross-doc 403 and non-nav find() port binding, enforces 400 ms need-port throttling, exact need-port payloads, askedAt reset on bind, and concurrent waiter cleanup, guards message types, relays full erga-pf-fetch fields and single-shot/redirect/no-body/502 replies, streams chunked bodies with 60 s idle reset/timeout, refreshes stale LOADER_CACHE once until erga-pf-clear, drops a navigation's port with no ack in 2500 ms and retries once, keeps a page's busy port and asks the page for its own, retries once on send error, and fails without retry on 30 s deadline timeout.",
+      "parentFetchWorker isolates port drops across clients and fresh entries, enforces orphan bound-port cross-doc 403 and non-nav find() port binding, enforces 400 ms need-port throttling, exact need-port payloads, askedAt reset on bind, and concurrent waiter cleanup, guards message types, relays full erga-pf-fetch fields and single-shot/redirect/no-body/502 replies, streams chunked bodies with 60 s idle reset/timeout, refreshes stale LOADER_CACHE once until erga-pf-clear, drops a navigation's port with no ack in 2500 ms and retries once, keeps a page's busy port and asks the page for its own, retries once on send error and again on each port that takes a dead one's place, and fails without retry on 30 s deadline timeout.",
     authority: "client/inline/parent-fetch-sw.ts",
   },
   histories: {

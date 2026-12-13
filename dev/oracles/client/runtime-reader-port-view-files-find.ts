@@ -143,6 +143,15 @@ async function runPortViewFiles(c: PortViewFilesCase): Promise<PortViewFilesObs>
         clock += 10;
         emitSw("controllerchange");
         check("pfControllerChangeImmediate", told.length === 3);
+        // An ask has a number: the same while no port came (the worker asks again, the viewer answers one time), the
+        // next one for a new worker, and for the ask after a port came.
+        clock += 150;
+        handPortToWorker(fakePort);
+        await Promise.resolve();
+        (c.hasController ? ctrlMsgs : activeMsgs).pop();
+        emitSw("message", { data: { type: "erga-pf-need-port" } });
+        const asks = told.map((m) => (m as { ask?: number }).ask!);
+        check("pfAskNumbers", Number.isInteger(asks[0]) && asks.map((a) => a - asks[0]!).join() === "0,0,1,2");
         if (c.hasController) {
           check(
             "pfHandToCtrl",
@@ -729,7 +738,7 @@ defineOracle({
   law: {
     id: "page-runtime-reader-port-view-and-files-invariants",
     statement:
-      "watchParentFetchPort throttles erga-pf-need-port at 150 ms while resetting on controllerchange and handPortToWorker transfers port to controller or ready.active; viewOf/showView/readView/initView serialize scroll & plain JSON state (<100 KB, <=40 elements), refuse a kept view of any other shape, scroll the window and each element (also <html>) back until all are within 2px, set scrollRestoration=manual on every load, go to a link's part (#id, else name) once parsed unless the page moved, restore state with the browser's own replaceState when keeping, and drop storage when not keeping; mountPageFiles skips unused files, emits erga-files-changed for runtime-fetched files (the 500 newest), hot-swaps linked CSS without @import from the files address it is given, and reloads on overflow, @import, HTTP or network failure, CSS that no <link> names, or static media (known from an element, the resource buffer or the observer).",
+      "watchParentFetchPort throttles erga-pf-need-port at 150 ms while resetting on controllerchange, numbers each ask (the same number until a port came or a new worker took over), and handPortToWorker transfers port to controller or ready.active; viewOf/showView/readView/initView serialize scroll & plain JSON state (<100 KB, <=40 elements), refuse a kept view of any other shape, scroll the window and each element (also <html>) back until all are within 2px, set scrollRestoration=manual on every load, go to a link's part (#id, else name) once parsed unless the page moved, restore state with the browser's own replaceState when keeping, and drop storage when not keeping; mountPageFiles skips unused files, emits erga-files-changed for runtime-fetched files (the 500 newest), hot-swaps linked CSS without @import from the files address it is given, and reloads on overflow, @import, HTTP or network failure, CSS that no <link> names, or static media (known from an element, the resource buffer or the observer).",
     authority: "page-runtime/reader/parent-fetch.ts, page-runtime/reader/page-view.ts, page-runtime/reader/page-files.ts",
   },
   arbitrary: Arbitrary.schema(PortViewFilesSchema),

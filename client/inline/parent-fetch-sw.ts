@@ -59,6 +59,12 @@ interface ActiveStream {
 const LOADER_PATH = "/erga-loader";
 const MSG_PREFIX = "erga-pf-";
 const NEED_PORT_MSG = { type: `${MSG_PREFIX}need-port` };
+/** Between two asks for a port, and how long a port has for its ack. */
+const ROUND_MS = 2500;
+/** How long a page's file waits: for its page's port, and then for its answer. */
+const PAGE_FILE_MS = 30_000;
+/** The status text of a page's file that no port came for: the browser's console shows it with the 503. */
+const NO_PORT = "No port from the viewer";
 
 export default function parentFetchWorker(): void {
   const sw = self as unknown as SwScope;
@@ -78,8 +84,8 @@ export default function parentFetchWorker(): void {
       port.postMessage(msg);
     } catch {}
   };
-  const plain = (status: number, body = "Viewer unavailable.") =>
-    new Response(body, { status, headers: { "content-type": "text/plain", "cache-control": "no-store" } });
+  const plain = (status: number, body = "Viewer unavailable.", statusText = "") =>
+    new Response(body, { status, statusText, headers: { "content-type": "text/plain", "cache-control": "no-store" } });
   const isErgaAsset = (pathname: string) => /^\/_?erga\//.test(pathname);
   const scopeOf = (pathname: string): string => {
     if (isErgaAsset(pathname)) return "";
@@ -216,7 +222,21 @@ export default function parentFetchWorker(): void {
     return notified;
   }
 
-  async function requestPort(clientId: string, scope: string, isNavigate: boolean): Promise<MessagePort | "forbidden" | null> {
+  /**
+   * The port for a request. With none, the request's page is asked for one (at most once in 400 ms), and the request
+   * waits for it. A page's own file (`pageFile`: its client lives) waits as long as its answer may take, 30 s, and its
+   * page is asked again each 2.5 s (the page drops an ask that comes within 150 ms of its last one): the worker forgets
+   * every port when the browser stops it (30 s with no request, a release), and the page's tab hands over a new one
+   * only when it is free. A tab busy for 3 s had every file of the page refused after 2.5 s: the page's script, and
+   * each file that it fetched (Pete's plans-app.js, 2026-12-13). Anything else waits 2.5 s: a navigation gets the
+   * loader, which brings a port, and Erga's own file the network.
+   */
+  async function requestPort(
+    clientId: string,
+    scope: string,
+    isNavigate: boolean,
+    pageFile: boolean
+  ): Promise<MessagePort | "forbidden" | null> {
     let port = portOf(clientId, scope, isNavigate);
     if (port) return port;
     const bound = clientId ? ports.get(clientId) : undefined;
@@ -230,27 +250,34 @@ export default function parentFetchWorker(): void {
       if (hit && !isNavigate && clientId) ports.set(clientId, hit);
       return hit;
     };
-    if ((port = findPort())) return port;
     const key = clientId || effectiveScope;
-    const now = Date.now();
-    if (now - (askedAt.get(key) ?? 0) > 400) {
-      askedAt.set(key, now);
-      if (target) target.postMessage(NEED_PORT_MSG);
-      else if (!effectiveScope || !(await askWindows(effectiveScope))) return null;
+    const until = Date.now() + (target && pageFile ? PAGE_FILE_MS : ROUND_MS);
+    for (;;) {
+      if ((port = findPort())) return port;
+      const now = Date.now();
+      if (now >= until) return null;
+      if (now - (askedAt.get(key) ?? 0) > 400) {
+        askedAt.set(key, now);
+        if (target) target.postMessage(NEED_PORT_MSG);
+        else if (!effectiveScope || !(await askWindows(effectiveScope))) return null;
+        if ((port = findPort())) return port;
+      }
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(
+          () => {
+            waiters = waiters.filter((waiter) => waiter != wake);
+            resolve();
+          },
+          // (Until the next ask is due: another page's port wakes this wait too.)
+          Math.min(ROUND_MS - (Date.now() - (askedAt.get(key) ?? 0)), until - now)
+        );
+        const wake = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        waiters.push(wake);
+      });
     }
-    if ((port = findPort())) return port;
-    await new Promise<void>((resolve) => {
-      const timer = setTimeout(() => {
-        waiters = waiters.filter((waiter) => waiter != wake);
-        resolve();
-      }, 2500);
-      const wake = () => {
-        clearTimeout(timer);
-        resolve();
-      };
-      waiters.push(wake);
-    });
-    return findPort();
   }
 
   /**
@@ -267,12 +294,12 @@ export default function parentFetchWorker(): void {
         if (pending.get(id)?.acked) return;
         if (!page) return dropPort(port);
         void sw.clients.get(page).then((c) => c?.postMessage(NEED_PORT_MSG), ignore);
-      }, 2500);
+      }, ROUND_MS);
       const deadline = setTimeout(() => {
         if (!pending.delete(id)) return;
         clearTimeout(ackTimer);
         reject("timeout");
-      }, 30_000);
+      }, PAGE_FILE_MS);
       pending.set(id, { port, acked: false, resolve, reject, ackTimer, deadline });
       try {
         port.postMessage({
@@ -324,10 +351,11 @@ export default function parentFetchWorker(): void {
     const isNavigate = request.mode == "navigate";
     const isRuntime = isErgaAsset(url.pathname);
     const scope = scopeOf(url.pathname);
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const port = await requestPort(event.clientId, scope, isNavigate);
+    for (let attempt = 0; ; attempt++) {
+      const port = await requestPort(event.clientId, scope, isNavigate, !isNavigate && !isRuntime);
       if (port == "forbidden") return plain(403, "Forbidden");
-      if (!port) return isNavigate ? fetchLoader() : isRuntime ? fetch(request).catch(() => Response.error()) : plain(503);
+      if (!port)
+        return isNavigate ? fetchLoader() : isRuntime ? fetch(request).catch(() => Response.error()) : plain(503, undefined, NO_PORT);
       if (isNavigate) {
         if (scope && freshPorts.get(scope) == port) freshPorts.delete(scope);
         if (event.resultingClientId) ports.set(event.resultingClientId, port);
@@ -350,7 +378,10 @@ export default function parentFetchWorker(): void {
           headers,
         });
       } catch (reason) {
-        if (reason != "dead" || attempt) break;
+        // Its port went ("dead"): the request goes again, one time. A page's file then goes again on each port that
+        // took the dead one's place: a tab that is busy again as it hands over a port gives no ack on it, the page is
+        // asked for the next port, and that one takes its place (a tab busy in bursts of 2.7 s: 502 for 200 files).
+        if (reason != "dead" || (attempt && (isNavigate || !portOf(event.clientId, scope, false)))) break;
       }
     }
     return isNavigate ? fetchLoader() : plain(502, "Fetch failed.");

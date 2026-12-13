@@ -863,6 +863,13 @@ async function runLoaderProtocol(scenario: LoaderProtoScenario): Promise<string[
     await settleMicro(24);
     await env.clock.advance(250 * 25);
     checkEq(bad, "ping-cap-21-readies", readies(), 21);
+    // Every repeat says the same ask, by its number: the viewer answers an ask one time.
+    const asks = () =>
+      env.parentPosts
+        .map((p) => p.msg as { type?: string; ask?: unknown })
+        .filter((m) => m.type == "erga-pf-ready")
+        .map((m) => m.ask);
+    checkEq(bad, "pings-repeat-one-ask", [new Set(asks()).size, Number.isInteger(asks()[0])], [1, true]);
 
     // onCtrl with controller == null does NOT announce.
     swc.controller = null;
@@ -897,6 +904,7 @@ async function runLoaderProtocol(scenario: LoaderProtoScenario): Promise<string[
     (w3.posted[0]!.transfer![1] as FakeMsgPort).postMessage("ok");
     await settleMicro(16);
     checkEq(bad, "controller-swap-before-ack-reannounced-no-reload", [env.reloadCount, readies()], [0, 22]);
+    checkEq(bad, "a-new-worker-is-a-new-ask", (asks()[21] as number) - (asks()[0] as number), 1);
 
     // Send port to new controller w2, do NOT ack -> 1500ms fallback timeout calls loc.reload() and cleans listeners!
     env.fireMessage({ source: env.parentObj, origin: "https://app.example.com", data: { type: "erga-pf-port" }, ports: [{ id: "p2" }] });
@@ -922,7 +930,7 @@ defineOracle<{ scenario: LoaderProtoScenario }, { scenario: LoaderProtoScenario 
   law: {
     id: "client.parent-fetch-loader.protocol.law",
     statement:
-      "parentFetchLoader reports no-SW/blocked/failed-activate errors with h1/p and erga-pf-error, prefers installing/waiting SW over stale active (using reg.active, ready.active, redundant fallback, or 4000 ms controller-preferring timeout), reuses active registration offline, caps erga-pf-ready pings at 21, deduplicates port handoff, re-announces on controller swap, and reloads on ack or 1500 ms fallback while removing listeners.",
+      "parentFetchLoader reports no-SW/blocked/failed-activate errors with h1/p and erga-pf-error, prefers installing/waiting SW over stale active (using reg.active, ready.active, redundant fallback, or 4000 ms controller-preferring timeout), reuses active registration offline, caps erga-pf-ready pings at 21, each with its ask's number (a new one for a new worker), deduplicates port handoff, re-announces on controller swap, and reloads on ack or 1500 ms fallback while removing listeners.",
     authority: "client/inline/parent-fetch-loader.ts",
   },
   histories: {

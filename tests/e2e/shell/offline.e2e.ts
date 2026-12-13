@@ -4,7 +4,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "playwright-core";
-import { DISK_MS, F, openEditor, type Editor } from "../helpers/editor";
+import { cdpOf, DISK_MS, F, openEditor, type Editor } from "../helpers/editor";
 import { expect, goto, journey, servers, test, until, type Tab } from "../helpers/fixtures";
 import { markCard, markOf, marksSeen, marksShown, markThere, watchMark } from "../helpers/save-mark";
 import { idOf, runTool } from "../helpers/tools";
@@ -154,6 +154,38 @@ journey("offline, and back; then sign-out", () => {
     // (The refused worker's script, as the browser reports it: on purpose.)
     await until(() => tab.errors.some((e) => /\b403\b/.test(e)), 5000, "the browser reports the refused worker");
     tab.errors.splice(0, tab.errors.length, ...tab.errors.filter((e) => !/\b403\b/.test(e)));
+  });
+
+  // The browser stops a worker after 30 s with no request, and the worker forgets its ports: the page's next file asks
+  // the tab for a new one. A tab busy for longer than the worker's first wait, 2.5 s (the editor's tab of a large
+  // document), had the page's script and every file that it fetched refused with 503 (Pete's plans-app.js, 2026-12-13).
+  test("the browser stopped the pages' worker, and the tab is busy as the page asks for a file: the file waits for the tab, and loads", async () => {
+    const cdp = await cdpOf(ed.page);
+    const running = new Map<string, boolean>();
+    const seen = (e: { versions: { versionId: string; scriptURL: string; runningStatus: string }[] }) => {
+      for (const v of e.versions) if (v.scriptURL == `${origin}/erga-sw.js`) running.set(v.versionId, v.runningStatus != "stopped");
+    };
+    cdp.on("ServiceWorker.workerVersionUpdated", seen);
+    await cdp.send("ServiceWorker.enable");
+    try {
+      const live = () => [...running].filter(([, on]) => on).map(([id]) => id);
+      await until(() => live().length > 0, 5000, "the pages' worker runs");
+      // The tab is busy for 2.7 s from the moment the page's ask for a port comes (before the viewer hears it).
+      await ed.eval(
+        `(addEventListener("message", function busy(e) { if (e.data?.type != "erga-pf-ready") return; removeEventListener("message", busy, true); window.__busied = true; const t = performance.now(); while (performance.now() - t < 2700); }, true), true)`
+      );
+      for (const versionId of live()) await cdp.send("ServiceWorker.stopWorker", { versionId });
+      await until(() => live().length == 0, 5000, "the pages' worker stopped");
+      expect(
+        await ed.frame<string>(
+          `fetch("erga-sw.js", { cache: "no-store" }).then(async (r) => r.status + " " + (await r.text()).includes("owned"))`
+        )
+      ).toBe("200 true");
+      expect(await ed.eval<boolean>(`window.__busied`)).toBe(true);
+    } finally {
+      cdp.off("ServiceWorker.workerVersionUpdated", seen);
+      await cdp.send("ServiceWorker.disable");
+    }
   });
 
   test("offline: type on, see the red x, reload, type more; nothing reaches the server", async ({ tab }) => {

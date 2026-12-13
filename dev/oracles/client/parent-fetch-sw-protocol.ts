@@ -679,6 +679,8 @@ async function driveRealIsolation(plan: IsoHistory, observe: (cp: string, v: unk
         });
         await settleMicro(24);
         if (!done) await sw.advance(2500);
+        // (A page's own file waits 30 s for its page's port: Law 2.)
+        if (!done) await sw.advance(27_500);
         const res = await settled(pRes, `same-origin:${op.path}`);
         await settleMicro(24);
         if (res.status == 403 || res.status == 503) {
@@ -840,6 +842,219 @@ defineOracle<IsoHistory, IsoHistory, IsoStepOutcome[]>({
         trace.map((o) =>
           o.checkpoint == "outcomes"
             ? { ...o, value: (o.value as IsoStepOutcome[]).map((s) => (s.idx == 3 ? { ...s, status: 200, netOmitCreds: false } : s)) }
+            : o
+        ),
+    },
+  ],
+  determinism: true,
+});
+
+// ============================================================================
+// Law 2: A page's file waits for its page's port
+// ============================================================================
+// Why: the worker forgets every port when the browser stops it (after 30 s with no request, or at a release), and the
+// page's tab answers its ask for a new one only when it is free. A tab busy for 3 s (the editor's tab of a large
+// document, as its page loads again) had every file of the page refused with 503 after 2.5 s: the page's script and
+// each file it fetched (Pete's plans-app.js and its 190 reports, 2026-12-13).
+
+const WaitOpSchema = Schema.Union([
+  Schema.Struct({ t: Schema.Literal("fetch"), file: Schema.Literals(["plans-app.js", "plans.json", "projects/a/report.md"]) }),
+  Schema.Struct({ t: Schema.Literal("advance"), ms: Schema.Literals([1, 150, 400, 2500, 12_500, 30_000]) }),
+  /** The page hands the worker a port of its tab's, which answers each file at once. */
+  Schema.Struct({ t: Schema.Literal("port") }),
+  /** The tab closes the page's port. */
+  Schema.Struct({ t: Schema.Literal("bye") }),
+]);
+const WaitHistorySchema = Schema.Struct({ ops: Schema.Array(WaitOpSchema).check(Schema.isMinLength(1), Schema.isMaxLength(14)) });
+type WaitHistory = typeof WaitHistorySchema.Type;
+/** After each step: how often the page was asked for a port, and each file so far (its status, or that it waits). */
+type WaitStep = { asks: number; files: ("waits" | 200 | 503)[] };
+
+const WAIT_PAGE = `${PAGES}/ada/notes/index.html`;
+const ROUND_MS = 2500;
+const NO_PORT_MS = 30_000;
+
+function runToyWait(plan: WaitHistory): WaitStep[] {
+  let now = 0;
+  let asked = Number.NEGATIVE_INFINITY;
+  let asks = 0;
+  let port = false;
+  const files: { start: number; next: number; state: "waits" | 200 | 503 }[] = [];
+  const ask = () => {
+    if (now - asked > 400) {
+      asked = now;
+      asks++;
+    }
+  };
+  const out: WaitStep[] = [];
+  for (const op of plan.ops) {
+    if (op.t == "fetch") {
+      if (!port) ask();
+      files.push({ start: now, next: now + ROUND_MS - (now - asked), state: port ? 200 : "waits" });
+    } else if (op.t == "port") {
+      port = true;
+      asked = Number.NEGATIVE_INFINITY;
+      for (const f of files) if (f.state == "waits") f.state = 200;
+    } else if (op.t == "bye") {
+      port = false;
+    } else {
+      const target = now + op.ms;
+      for (;;) {
+        const due = files.filter((f) => f.state == "waits" && f.next <= target).sort((a, b) => a.next - b.next)[0];
+        if (!due) break;
+        now = due.next;
+        if (now >= due.start + NO_PORT_MS) due.state = 503;
+        else {
+          ask();
+          // (Its next round: when the page is to be asked again, whoever asked it last.)
+          due.next = now + Math.min(ROUND_MS - (now - asked), due.start + NO_PORT_MS - now);
+        }
+      }
+      now = target;
+    }
+    out.push({ asks, files: files.map((f) => f.state) });
+  }
+  return out;
+}
+
+async function driveRealWait(plan: WaitHistory, observe: (cp: string, v: unknown) => void): Promise<void> {
+  const page: FakeClient = { id: "c-page", url: WAIT_PAGE, posted: [] };
+  const sw = mountParentFetchSw({ clients: [page] });
+  const files: ("waits" | 200 | 503)[] = [];
+  let port: FakePort | null = null;
+  let wrong = "";
+  const out: WaitStep[] = [];
+  try {
+    for (const op of plan.ops) {
+      if (op.t == "fetch") {
+        const at = files.push("waits") - 1;
+        const path = `/ada/notes/${op.file}`;
+        const { responded } = sw.dispatchFetch({ url: `${PAGES}${path}`, clientId: page.id });
+        if (!responded) throw new Error("a page's file was not intercepted");
+        void Promise.resolve(responded).then(async (res) => {
+          const body = await res.text();
+          if (res.status == 200 ? body != `port:${path}` : res.status != 503 || res.statusText != "No port from the viewer")
+            wrong = `a page's file got ${res.status} ${res.statusText}: ${body}`;
+          files[at] = res.status as 200 | 503;
+        });
+      } else if (op.t == "advance") {
+        await sw.advance(op.ms);
+      } else if (op.t == "port") {
+        const made: FakePort = makeFakePort(`p-${out.length}`, (msg) => {
+          const d = msg as { type?: string; id?: number; path?: string };
+          if (d?.type == "erga-pf-fetch" && typeof d.id == "number")
+            made.deliver({ type: "erga-pf-res", id: d.id, status: 200, headers: [], body: ENC.encode(`port:${d.path}`).buffer });
+        });
+        port = made;
+        await sw.fire("message", {
+          data: { type: "erga-pf-port" },
+          source: { id: page.id, url: page.url, postMessage: (m: unknown) => page.posted.push(m) },
+          ports: [made],
+        });
+      } else if (port) {
+        port.deliver({ type: "erga-pf-bye" });
+        port = null;
+      }
+      await settleMicro(32);
+      if (wrong) throw new Error(wrong);
+      if (page.posted.some((m) => JSON.stringify(m) != `{"type":"erga-pf-need-port"}`)) throw new Error("the ask is not erga-pf-need-port");
+      out.push({ asks: page.posted.length, files: [...files] });
+    }
+    observe("steps", out);
+  } finally {
+    sw.restore();
+  }
+}
+
+const WAIT_LAW = "client.parent-fetch-sw.page-file-waits-for-port.law";
+defineOracle<WaitHistory, WaitHistory, WaitStep[]>({
+  id: "client.parent-fetch-sw.page-file-waits-for-port",
+  owns: ["client/inline/parent-fetch-sw.ts"],
+  law: {
+    id: WAIT_LAW,
+    statement:
+      "A page's own document file, asked while the worker holds no port for its page, is never refused while the page may still send one: the worker asks the page for a port at once and again every 2.5 s (at most once in 400 ms), answers the file from the port that comes within 30 s, and only after 30 s answers 503, whose status text says that no port came.",
+    authority: "client/inline/parent-fetch-sw.ts",
+  },
+  arbitrary: Arbitrary.schema(WaitHistorySchema),
+  histories: {
+    fixedSeeds: [611, 612],
+    runs: 40,
+    random: true,
+    fixed: [
+      {
+        // Pete's tab: the worker was stopped, and the tab answered the ask after 2.9 s.
+        name: "a-busy-tab-sends-the-port-after-2.9-s",
+        history: {
+          ops: [
+            { t: "fetch", file: "plans-app.js" },
+            { t: "fetch", file: "plans.json" },
+            { t: "advance", ms: 2500 },
+            { t: "fetch", file: "projects/a/report.md" },
+            { t: "advance", ms: 400 },
+            { t: "port" },
+            { t: "fetch", file: "plans.json" },
+          ],
+        },
+      },
+      {
+        name: "no-port-in-30-s-then-one-comes",
+        history: {
+          ops: [
+            { t: "fetch", file: "plans-app.js" },
+            { t: "advance", ms: 12_500 },
+            { t: "fetch", file: "plans.json" },
+            { t: "advance", ms: 12_500 },
+            { t: "advance", ms: 2500 },
+            { t: "advance", ms: 2500 },
+            { t: "port" },
+            { t: "fetch", file: "plans-app.js" },
+          ],
+        },
+      },
+      {
+        name: "the-tab-closes-the-port-and-the-page-is-asked-again",
+        history: {
+          ops: [
+            { t: "port" },
+            { t: "fetch", file: "plans-app.js" },
+            { t: "bye" },
+            { t: "fetch", file: "plans.json" },
+            { t: "advance", ms: 150 },
+            { t: "fetch", file: "projects/a/report.md" },
+            { t: "advance", ms: 400 },
+            { t: "fetch", file: "plans-app.js" },
+            { t: "advance", ms: 2500 },
+            { t: "port" },
+          ],
+        },
+      },
+    ],
+  },
+  model: runToyWait,
+  targets: [
+    { name: "real", kind: "real", drive: driveRealWait },
+    { name: "toy", kind: "toy", drive: async (plan, observe) => observe("steps", runToyWait(plan)) },
+  ],
+  differential: {
+    against: ["real", "toy"],
+    project: (trace) => trace.find((o) => o.checkpoint == "steps")?.value,
+  },
+  check: (_plan, trace, expected) => {
+    const actual = trace.find((o) => o.checkpoint == "steps")?.value as WaitStep[] | undefined;
+    if (!actual) return violation(WAIT_LAW, "steps", "missing steps");
+    return differs(WAIT_LAW, "steps", actual, expected, "a page's file and its page's port diverged") ?? pass;
+  },
+  calibrations: [
+    {
+      name: "catches-a-file-refused-before-its-port",
+      law: WAIT_LAW,
+      difference: /diverged/,
+      history: "a-busy-tab-sends-the-port-after-2.9-s",
+      corrupt: (trace) =>
+        trace.map((o) =>
+          o.checkpoint == "steps"
+            ? { ...o, value: (o.value as WaitStep[]).map((s, i) => (i >= 2 ? { ...s, files: s.files.map(() => 503) } : s)) }
             : o
         ),
     },

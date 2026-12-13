@@ -86,6 +86,8 @@ export default function viewerFrames(pages: string): void {
     } catch {}
   };
   const pfPorts = new Set<MessagePort>();
+  /** The last ask of each frame's window that got its port (the loader's, the page's: its number). */
+  const pfAsked = new WeakMap<MessageEventSource, number>();
   const portStreams = new Map<MessagePort, Map<number, ActiveStream>>();
   const pfFetched: { url: string; page: boolean }[] = [];
   const pfSeen = new Set<string>();
@@ -684,6 +686,14 @@ export default function viewerFrames(pages: string): void {
         return;
       }
       if (e.data.type != "erga-pf-ready") return;
+      // One port for an ask (its number), however often a busy tab finds it waiting. A loader repeats its ask each
+      // 250 ms until a port comes, and takes the first port: a port for each repeat closed the first one at the fifth
+      // (below), and the frame loaded the loader again, for as long as the tab was busy. A page's worker asks again
+      // each 2.5 s (client/inline/parent-fetch-sw.ts): each further port took the place of the one in use.
+      if (typeof e.data.ask == "number") {
+        if (pfAsked.get(e.source) === e.data.ask) return;
+        pfAsked.set(e.source, e.data.ask);
+      }
       const ch = new MessageChannel();
       if (pfPorts.size >= 4) {
         let evict: MessagePort | undefined;

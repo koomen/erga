@@ -8,9 +8,9 @@ declare const __ERGA_FIXED_ORIGIN__: boolean | undefined;
 export default function parentFetchLoader(appOrigin: string, localPort = ""): void {
   const fixedOrigin = typeof __ERGA_FIXED_ORIGIN__ != "undefined" && __ERGA_FIXED_ORIGIN__;
   const targetOrigin = appOrigin || "*";
-  const postToParent = (type: string) => {
+  const postToParent = (type: string, ask?: number) => {
     try {
-      parent.postMessage({ type }, targetOrigin);
+      parent.postMessage(ask == null ? { type } : { type, ask }, targetOrigin);
     } catch {}
   };
   const showError = (body: string) => {
@@ -108,13 +108,17 @@ export default function parentFetchLoader(appOrigin: string, localPort = ""): vo
     let portSentTo: ServiceWorker | null = null;
     let reloading = false;
     const PORT_MSG = "erga-pf-port";
+    // What this page asks for, by a number of its own: every repeat of an ask (the ping below) says the same number, and
+    // the viewer answers an ask one time (client/inline/viewer-frames.ts). A new worker is a new ask.
+    let ask = Math.floor(Math.random() * 1e12);
     const announce = () => {
-      if (!reloading) postToParent("erga-pf-ready");
+      if (!reloading) postToParent("erga-pf-ready", ask);
     };
     const onControllerChange = () => {
       if (serviceWorker.controller && serviceWorker.controller != portSentTo) {
         portSentTo = null;
         reloading = false;
+        ask++;
         announce();
       }
     };

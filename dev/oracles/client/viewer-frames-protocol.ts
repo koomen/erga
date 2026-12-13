@@ -61,7 +61,7 @@ defineOracle<{ scenario: ViewerFramesScenario }, { scenario: ViewerFramesScenari
   law: {
     id: "client.viewer-frames-protocol.law",
     statement:
-      "viewerFrames enforces parent-fetch method/path/origin security, header sanitization & CSP mapping, Range/HEAD/204/304 & multi-chunk/slice handling, prefetch matching/abort, >256KiB streaming with backpressure/cancel/error, idle-first 4-port eviction & pagehide teardown, frame-swap mount/show/abort/retry/deep-replace, focus-crossing loop guards, keeps the last page that came whole and ok for its path (served), and a copy of the document's files that only a live page answer's version unlocks, for one person, and that a refusal, a new version or a sign-out clears.",
+      "viewerFrames enforces parent-fetch method/path/origin security, header sanitization & CSP mapping, Range/HEAD/204/304 & multi-chunk/slice handling, prefetch matching/abort, >256KiB streaming with backpressure/cancel/error, idle-first 4-port eviction & pagehide teardown, one port for a loader's ask however often it is repeated, frame-swap mount/show/abort/retry/deep-replace, focus-crossing loop guards, keeps the last page that came whole and ok for its path (served), and a copy of the document's files that only a live page answer's version unlocks, for one person, and that a refusal, a new version or a sign-out clears.",
     authority: "client/inline/viewer-frames.ts",
   },
   histories: {
@@ -440,6 +440,20 @@ defineOracle<{ scenario: ViewerFramesScenario }, { scenario: ViewerFramesScenari
             for (let i = 0; i < 6; i++) await new Promise<void>((r) => setImmediate(r));
             const byeAndPagehideOk = !p3GotBye && Boolean(p6GotBye);
 
+            // A loader repeats its ask (its number) until a port comes, and takes the first port: one port for an ask,
+            // however many repeats a busy tab finds waiting (a port for each closed the first at the fifth). A new
+            // ask gets a new port.
+            const given = (data: Record<string, unknown>) => {
+              const before = dom.initialFrame.posted.length;
+              dom.emitWin("message", { origin: PAGES, source: dom.initialFrame.contentWindow, data });
+              const sent = dom.initialFrame.posted.slice(before).filter((p) => p.msg?.type == "erga-pf-port");
+              for (const p of sent) openPorts.push(p.transfer![0] as MessagePort);
+              return sent.length;
+            };
+            const loaderAsk = { type: "erga-pf-ready", ask: 7 };
+            const perAsk = [loaderAsk, loaderAsk, loaderAsk, loaderAsk, loaderAsk, { ...loaderAsk, ask: 8 }].map(given).join("");
+            const oneForAnAsk = perAsk == "100001";
+
             // notePf 200-item cap!
             const pCap = openPortFor(dom, dom.initialFrame);
             openPorts.push(pCap);
@@ -464,8 +478,15 @@ defineOracle<{ scenario: ViewerFramesScenario }, { scenario: ViewerFramesScenari
             const cap200Ok = api.pfFetched.length == 200;
 
             ok(
-              basicPfOk && streamBackpressureOk && cancelAndErrOk && idleEvictedFirst && oldestBusyEvicted && byeAndPagehideOk && cap200Ok,
-              `pf failed: basic=${basicPfOk}(${failedBasic.join(",")}) str=${streamBackpressureOk} ce=${cancelAndErrOk} idle=${idleEvictedFirst} busy=${oldestBusyEvicted} bye=${byeAndPagehideOk} cap=${cap200Ok}(${api.pfFetched.length})`
+              basicPfOk &&
+                streamBackpressureOk &&
+                cancelAndErrOk &&
+                idleEvictedFirst &&
+                oldestBusyEvicted &&
+                byeAndPagehideOk &&
+                oneForAnAsk &&
+                cap200Ok,
+              `pf failed: basic=${basicPfOk}(${failedBasic.join(",")}) str=${streamBackpressureOk} ce=${cancelAndErrOk} idle=${idleEvictedFirst} busy=${oldestBusyEvicted} bye=${byeAndPagehideOk} ask=${perAsk} cap=${cap200Ok}(${api.pfFetched.length})`
             );
           } finally {
             for (const p of openPorts) p.close();
