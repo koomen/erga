@@ -9,6 +9,7 @@ import { idOf, runTool } from "../helpers/tools";
 import { fromBase64 } from "../../../shared/bytes";
 import { pictureSize } from "../../../shared/picture";
 import { apisOf, edit, person, pixel, toolsOf, valueOf, type DocTools, type Person, type Tools } from "./panel";
+import { runDeckKeysChecks } from "./deck-journey";
 import { runAgentPageProblemsChecks } from "./problems-journey";
 import { eventsOf, joinRoom, type Joined } from "./room";
 import { CODE, deckPress, PLAYER, PNG, probe, SITE, tone, viewButton, type LiveFacts } from "./samples";
@@ -386,8 +387,8 @@ journey("a deck: its editor's buttons, the keys and the agent's add_slide", () =
     await expect.poll(shown).toEqual([false, true, false]);
     await expect
       .poll(() => ed.source())
-      .toContain(
-        `<p>For the team</p></div>\n  </section>\n  <section class="slide">\n    <div class="box heading" data-hint="Title" style="left: 6%; top: 10%; width: 88%"><h2>Why</h2></div>`
+      .toMatch(
+        /<p>For the team<\/p><\/div>\n  <\/section>\n  <section class="slide" id="slide-\w+">\n    <div class="box heading" id="box-\w+" data-hint="Title" style="left: 6%; top: 10%; width: 88%"><h2>Why<\/h2><\/div>/
       );
     await expect.poll(() => ed.disk(), { timeout: DISK_MS }).toContain("<h2>Why</h2>");
     expect(await ed.frame<number>(`${F}.defaultView.ergaSteps.current()`)).toBe(1);
@@ -395,6 +396,9 @@ journey("a deck: its editor's buttons, the keys and the agent's add_slide", () =
     await ed.press("ControlOrMeta+z");
     await expect.poll(() => ed.count("section.slide")).toBe(2);
   });
+
+  test("a key stays in its box; the box under a title that grows goes down with it; text over the slide's edge is marked, and Split moves its end to a new slide; a run of arrows is one undo; Undo is off when no step is left", () =>
+    runDeckKeysChecks(ed));
 
   test("an agent's add_slide (call_edit) adds a slide to the deck; document_api lists the deck's own edits and erga/text's", async () => {
     const t = (await mine()).on(await idOf(ed.address));
@@ -409,6 +413,7 @@ journey("a deck: its editor's buttons, the keys and the agent's add_slide", () =
       "set_box",
       "duplicate_box",
       "delete_box",
+      "split_box",
       "add_image",
     ]);
     expect(apis[1].edits.map((e) => e.name)).toContain("replace_text");
@@ -428,7 +433,7 @@ journey("a deck: its editor's buttons, the keys and the agent's add_slide", () =
       /^Made slides's set_box\./
     );
     expect((await t.ok("read", { path: "index.html" })).text).toMatch(
-      /<h2>Why<\/h2><\/div>\s*<div class="box body" data-hint="Text" style="left: 6%; top: 30%; width: 40%; text-align: center"><p>Fast<\/p><p>A &amp; B<\/p><\/div>/
+      /<h2>Why<\/h2><\/div>\s*<div class="box body" id="box-\w+" data-hint="Text" style="left: 6%; top: 30%; width: 40%; text-align: center"><p>Fast<\/p><p>A &amp; B<\/p><\/div>/
     );
     expect(await t.fails("call_edit", { path: "index.html", edit: "delete_slide", input: { slide: 9 } })).toMatch(
       /no slide 9: the deck has slides 1 to 4/

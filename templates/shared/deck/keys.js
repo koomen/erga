@@ -2,12 +2,37 @@
 //
 // With a box selected the arrows move it, Delete removes it, Enter and a letter go into its text. With a slide of the
 // list in the focus the arrows go through the slides, and with the modifier key they move it. Tab goes through the
-// slide: a box, its bar, the next box, then the deck's bar. In text the keys are the text's, and Escape leaves it.
+// slide: a box, its bar, the next box, then the deck's bar. In text the keys are the text's, but three: Escape leaves
+// it, Tab goes to the next box (in a list it moves the item, as the text has it), and Backspace at the start of a
+// box's first line, a heading, does nothing (in a document it would make the heading a paragraph, which looks the
+// same in a box and is no title any more). While one of Erga's own menus is open, every key is that menu's.
 
 import { menuKey } from "../controls.js";
 import { isText, ROLE, roleOf } from "./bars.js";
 
 const mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+
+/** One of Erga's own menus is open over the page: the "/" menu of the text, or the text bar's menu of types. */
+const ergaMenu = () =>
+  ["erga-slash", "erga-controls"].some((name) =>
+    document.querySelector(name)?.shadowRoot?.querySelector('[role="listbox"]:not([hidden]), [role="menu"]:not([hidden])')
+  );
+/** The element of a box's text that the caret is in, if it is one of these. */
+const caretIn = (box, tags) => {
+  const n = document.getSelection()?.focusNode,
+    el = (n?.nodeType == 1 ? n : n?.parentElement)?.closest(tags);
+  return el && box.contains(el) ? el : null;
+};
+/** The caret is at the start of a box whose first line is a heading. */
+function atHeadStart(box) {
+  const s = document.getSelection(),
+    first = box.firstElementChild;
+  if (!s?.isCollapsed || !first || !/^H[1-6]$/.test(first.tagName) || !first.contains(s.focusNode)) return false;
+  const r = document.createRange();
+  r.selectNodeContents(first);
+  r.setEnd(s.focusNode, s.focusOffset);
+  return !r.toString();
+}
 
 /**
  * A key pressed while the deck editor is on. `c` is what it works on: the editor's parts (root, ed, menu, boxbar,
@@ -28,19 +53,28 @@ export function onKey(e, c) {
   }
   if (!menu.hidden && (k == "Escape" || k == "Tab")) return (take(), closeMenu(true));
   if (!menu.hidden && menuKey(menu, e)) return take();
+  if (ergaMenu()) return;
   if (mod && !e.altKey && k.toLowerCase() == "z") {
     // (In Erga the text's own undo is the deck's undo: its editor takes the key there.)
-    if (store.erga && inText()) return void store.seen(e.shiftKey ? "redo" : "undo");
+    if (store.erga && inText()) return;
     return (take(), e.shiftKey ? act.redo() : act.undo());
   }
   if (mod && !e.altKey && !e.shiftKey && k.toLowerCase() == "y" && !mac && !(store.erga && inText())) return (take(), act.redo());
   if (mod && e.shiftKey && k == "Enter") return (take(), void act.addSlide());
   if (inText()) {
     // In text the keys are the text's. Escape leaves the text, and keeps the box.
+    const el = c.sel.el;
     if (k == "Escape") {
       if (!store.erga) take();
-      objectMode(c.sel.el);
-    }
+      objectMode(el);
+    } else if (k == "Tab" && !mod && !e.altKey && !caretIn(el, "li, pre, td, th")) {
+      // The next box, to type in (a picture: selected); past the last one, the box itself, and Tab goes on from it.
+      take();
+      const all = boxes(),
+        to = all[all.indexOf(el) + (e.shiftKey ? -1 : 1)];
+      if (to && isText(to)) textMode(to, "end");
+      else objectMode(to ?? el);
+    } else if (k == "Backspace" && !mod && !e.altKey && atHeadStart(el)) take();
     return;
   }
   const th = has?.classList.contains("pick") ? has.closest(".thumb") : null;

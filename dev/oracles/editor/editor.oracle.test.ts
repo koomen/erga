@@ -21,6 +21,7 @@ import "../text/api-rules-laws.ts";
 import "../text/empty-blocks-laws.ts";
 import "../text/parts-laws.ts";
 import "../text/picture-laws.ts";
+import "../text/scope-laws.ts";
 import "../client/editor-socket-laws.ts";
 import "../client/runtime-reader-laws.ts";
 import "../client/runtime-room-laws.ts";

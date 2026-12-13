@@ -182,6 +182,27 @@ journey("the Slides template: a new deck", () => {
     await atStep(page, 1, 2);
     await page.keyboard.insertText("Second");
     await expect.poll(() => textOf("section:nth-of-type(2) h2")).toBe("Second");
+    // A box is a text of its own. Backspace at the heading's start, twice, joins it to nothing (it went to the slide
+    // before, which does not show); Tab goes to the next box; ⌘A twice and Backspace empty that box alone; and after
+    // "/" and Escape, Backspace takes the "/" and not the box.
+    const boxes = () =>
+      inPage<string[][]>(
+        page,
+        `[...document.querySelectorAll("body > .slide")].map((s) => [...s.children].map((b) => [b.classList[1], ...[...b.children].map((e) => e.localName + " " + e.textContent)].join("|")))`
+      );
+    const start = [["title|h1 Launch", "body|p "], ["heading|h2 Second"]];
+    for (const key of ["Home", "Backspace", "Backspace", "Tab"]) await (key == "Home" ? rawKey(page, key) : page.keyboard.press(key));
+    await page.keyboard.insertText("One");
+    await page.keyboard.press("Enter");
+    await page.keyboard.insertText("Two");
+    await expect.poll(boxes).toEqual([start[0], [...start[1], "body|p One|p Two"]]);
+    for (const key of ["ControlOrMeta+a", "ControlOrMeta+a", "Backspace"]) await page.keyboard.press(key);
+    await page.keyboard.insertText("/");
+    for (const key of ["Escape", "Backspace", "Backspace"]) await page.keyboard.press(key);
+    await page.keyboard.insertText("Body");
+    await expect.poll(boxes).toEqual([start[0], [...start[1], "body|p Body"]]);
+    // Present with words selected: nothing of the selection shows on stage.
+    await page.keyboard.press("ControlOrMeta+a");
     // Present: the slide alone, with its own bar; the arrows step it, and Escape comes back to the editor.
     const presenting = () =>
       inPage<string | null>(
@@ -190,6 +211,7 @@ journey("the Slides template: a new deck", () => {
       );
     await pressDeck(page, '.deckbar [data-act="present"]');
     await expect.poll(presenting).toBe("2 / 2");
+    expect(await inPage<string>(page, "String(getSelection())")).toBe("");
     // (The page asks the viewer for its full screen: the frame is over Erga's bars and the agent.)
     await expect.poll(() => full(page)).toBe("page");
     expect(await fills(page)).toBe(true);
@@ -248,7 +270,17 @@ journey("the Slides template: a new deck", () => {
     expect(image.style).toMatch(/^left: [\d.]+%; top: [\d.]+%; width: [\d.]+%;?$/);
     expect(await textOf("section:nth-of-type(2) h2")).toBe("Second!");
     expect(await inPage<number>(page, "ergaSteps.count()")).toBe(2);
-    await expect.poll(async () => (await pictures(page))[0].loaded, { timeout: 10_000 }).toBe(true);
+    // An image pasted is a box of the slide too, not a part of a text's line.
+    await inPage(
+      page,
+      `(() => { const data = new DataTransfer(); data.items.add(new File([Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkaPhfDwAEgQHAp0dVPQAAAABJRU5ErkJggg=="), (c) => c.charCodeAt(0))], "pasted.png", { type: "image/png" })); dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, cancelable: true })); return true; })()`
+    );
+    await expect
+      .poll(async () => (await pictures(page)).map((i) => [i.src, i.in, i.loaded]), { timeout: 10_000 })
+      .toEqual([
+        ["images/chart.png", "slide", true],
+        ["images/pasted.png", "slide", true],
+      ]);
     expected(tab);
     // Slides PDF: exact 16:9 pages (960 × 540 pt = 13.333 × 7.5 in), one per slide with no trailing blank page.
     const pdf = await exportPdfCheck(s, await idOf(page.url().split("?")[0]));
