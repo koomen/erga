@@ -4,7 +4,7 @@
 
 import type { Frame, Page } from "playwright-core";
 import { agentClosed, expect, until, type Server } from "../helpers/fixtures";
-import { clickOn, pressOn } from "../helpers/press";
+import { clickInPage, clickOn, pressOn } from "../helpers/press";
 import { idOf, runTool } from "../helpers/tools";
 
 /** Opens `url` in the tab at this size, as someone who keeps the agent pane closed unless `agent`. */
@@ -458,3 +458,14 @@ export async function headerJourney(page: Page, url: string, server: Server) {
   await cdp.send("Animation.setPlaybackRate", { playbackRate: 1 });
   await cdp.detach();
 }
+
+/** A link of the page in the viewer's frame, by its name. */
+export const pageLink = (page: Page, name: string) => page.frameLocator("#frame").getByRole("link", { name, exact: true });
+/**
+ * A click on a link of the page, with the pointer on the page first. (Was a flaky failure: just after the page's frame
+ * showed again, a click went to the viewer, on its frame element, the link did nothing, and the step waited for a tab
+ * until the test's limit: tests/e2e/helpers/press.ts, clickInPage.)
+ */
+export const follow = (page: Page, name: string, how?: Parameters<typeof clickInPage>[2]) => clickInPage(page, pageLink(page, name), how);
+/** A row of Connect an agent, open: "bridge", "mcp" or "token". */
+export const way = (page: Page, id: string) => page.locator(`erga-connect dialog[open] [data-way="${id}"]`);
