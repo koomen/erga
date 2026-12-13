@@ -98,7 +98,7 @@ async function templatesRow(platform: Platform, session: Session): Promise<strin
     <dialog class="add-template" aria-labelledby="add-template-title">
       <h2 id="add-template-title">Add template</h2>
       <div class="choices">${choices.join("")}</div>
-      <p class="note">Only documents you may share are listed.</p>
+      <p class="which">Only documents you may share are listed.</p>
       <p class="ask" hidden></p>
       <p class="hint" role="alert"></p>
       <div class="buttons"><button type="button" class="cancel">Cancel</button><button type="button" class="primary" hidden>Add for everyone</button></div>

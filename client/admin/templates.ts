@@ -17,7 +17,7 @@ export default function adminTemplates(): void {
   let chosen = "";
   /** The dialog's list of what can be added, or (`title`) the question before that document is added. */
   function shows(title?: string) {
-    part("choices").hidden = part("note").hidden = title != null;
+    part("choices").hidden = part("which").hidden = title != null;
     part("ask").hidden = add.hidden = title == null;
     part("ask").textContent = `Everyone on this server will be able to copy “${title}”, now and after later edits.`;
     say(part("hint"), "");

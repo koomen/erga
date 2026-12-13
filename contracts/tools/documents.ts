@@ -113,7 +113,7 @@ export const DOCUMENT_TOOL_SPECS = {
       archived: bool("Only those you archived (archive_document); else none of them."),
       scratch: bool("Only the scratch ones that still exist (expires: when each goes); else none of them."),
       templates: bool(
-        "Only templates: the server's standard ones that are documents (standard: true), then your own (template_document). create_document's from copies one."
+        "Only templates: the server's standard ones that are documents (standard: true), then your own (template_document). create_document's from copies one, by its id."
       ),
       limit: Schema.optionalKey(Schema.Int),
     }),
@@ -136,7 +136,7 @@ export const DOCUMENT_TOOL_SPECS = {
       title: Schema.optionalKey(str("Default: the first heading.")),
       slug: Schema.optionalKey(str("Default: from the title.")),
       template: Schema.optionalKey(str("Without files: blank, or a template id.")),
-      from: Schema.optionalKey(str("Without files: a document to copy.")),
+      from: Schema.optionalKey(str("Without files: a document to copy (a standard template: its id).")),
       scratch: bool("Not on the list; deleted delete_docs_after_hours after it's made (a setting), unless saved (save_document)."),
     }),
     result: Schema.Struct({

@@ -85,7 +85,7 @@ function makeRoutePlatform(
       actsAsAdmin: async () => opts.admin === true,
     },
     config: {
-      get: async (k: string) => (k === "delete_docs_after_hours" ? 24 : k === "feedback"),
+      get: async (k: string) => (k === "delete_docs_after_hours" ? 24 : k === "templates_off" ? [] : k === "feedback"),
     },
     requests: { waiting: async () => [] },
     deploys: {

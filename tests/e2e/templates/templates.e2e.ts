@@ -180,7 +180,7 @@ journey("a new document from the picker", () => {
       );
       expect(offered[0]).toBe("Typst|A typeset paper with math, written in Typst.");
       expect(offered).toContain("Weekly update|yours");
-      expect(await page.locator("dialog.add-template .note").innerText()).toBe("Only documents you may share are listed.");
+      expect(await page.locator("dialog.add-template .which").innerText()).toBe("Only documents you may share are listed.");
       // A document: the question first, and Cancel adds nothing.
       await press(`.choices [data-doc="${mine.id}"]`);
       expect(await page.locator("dialog.add-template").innerText()).toBe(

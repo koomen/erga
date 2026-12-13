@@ -188,15 +188,9 @@ export class Lists {
     return rows.map(fromRow);
   }
 
-  /** Makes the document a standard template, by `by`, or takes it off. Whether they may is the caller's to check. */
-  async setStandard(id: string, on: boolean, by: string): Promise<void> {
-    if (on)
-      await this.sql.run(
-        "INSERT OR IGNORE INTO standard_templates (doc_id, added, by) VALUES (?1, ?2, ?3)",
-        id,
-        Date.now(),
-        by.toLowerCase()
-      );
+  /** Makes the document a standard template, or takes it off. Whether they may is the caller's to check. */
+  async setStandard(id: string, on: boolean): Promise<void> {
+    if (on) await this.sql.run("INSERT OR IGNORE INTO standard_templates (doc_id, added) VALUES (?1, ?2)", id, Date.now());
     else await this.sql.run("DELETE FROM standard_templates WHERE doc_id = ?1", id);
   }
 

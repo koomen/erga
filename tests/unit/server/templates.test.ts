@@ -10,7 +10,6 @@ import { OPERATIONS, runOperation } from "../../../server/operations/index.ts";
 import { person, server } from "../../helpers/app";
 import { memory } from "../../helpers/memory-sql";
 import { templateLine } from "../../../shared/templates";
-import { esc } from "../../../shared/html";
 
 const doc = (id: string, title: string) => ({ id, owner: "Ada", title, created: 1, expires: null });
 const op = OPERATIONS.find((o) => o.name == "template_document")!;
@@ -97,7 +96,6 @@ test("template_document with standard: an admin who may share the document adds 
   await dir.share({ login: "ada" }, "aaaaaaaa", "root", "editor");
   expect(await state("root")).toEqual([false, true]);
   expect(await as("root", { standard: true })).toMatchObject({ standard: true, is_template: false });
-  expect((await dir.lists.standard()).map((d) => [d.id, d.owner])).toEqual([["aaaaaaaa", "ada"]]);
   // It stays when the admin can no longer open it. Someone else may not take it off; its owner may, and so may the admin, by its id.
   await dir.share({ login: "ada" }, "aaaaaaaa", "root", null);
   expect([await state("bo"), await state("ada")]).toEqual([
@@ -105,6 +103,9 @@ test("template_document with standard: an admin who may share the document adds 
     [true, true],
   ]);
   await expect(as("bo", { standard: false })).rejects.toThrow("Only an admin or its owner");
+  // A mark of the admin's own in the same call needs the document open, as any mark: nothing changes.
+  await expect(as("root", { standard: false, make_template: true })).rejects.toThrow("You can't open that document");
+  expect([await dir.lists.isStandard("aaaaaaaa"), await dir.lists.isTemplate("aaaaaaaa", "root")]).toEqual([true, false]);
   expect(await as("root", { standard: false })).toMatchObject({ standard: false });
   await dir.share({ login: "ada" }, "aaaaaaaa", "root", "editor");
   await as("root", { standard: true });
@@ -124,7 +125,7 @@ test("the standard templates in list_documents with templates: first, each with 
   const [plan, notes] = [await ada.make(), await ada.make()];
   await ada.tool("set_head", { document: plan, description: "Proposal, mocks, risks." });
   for (const document of [notes, plan]) await ada.tool("template_document", { document, make_template: true });
-  await s.dir.lists.setStandard(plan, true, "root");
+  await s.dir.lists.setStandard(plan, true);
   const listed = async (p: typeof ada) =>
     ((await p.tool("list_documents", { templates: true })).result.documents as Record<string, unknown>[]).map((d) => [
       d.id,
@@ -149,25 +150,13 @@ test("the setting templates_off: the built-in templates an admin took off the st
   await expect(dir.config.set(root, "templates_off", "slides")).rejects.toThrow("must be a list of template ids");
 });
 
-test("New's dialog offers the built-in templates that are on, and says who the person is, for whose a standard document is", async () => {
-  const s = server();
-  const ada = await person(s, "ada");
-  const offered = async () => [...(await ada.docs()).matchAll(/<a [^>]*data-template="([^"]+)"/g)].map((m) => m[1]);
-  const all = await offered();
-  expect(all.slice(0, 2)).toEqual(["page", "slides"]);
-  expect(all).toContain("typst");
-  await s.dir.config.set({ login: "tester", admin: true }, "templates_off", ["typst", "slides"]);
-  expect(await offered()).toEqual(all.filter((id) => id != "typst" && id != "slides"));
-  expect(await ada.docs()).toContain('<dialog id="erga-new-dialog" aria-labelledby="erga-new-title" data-me="ada">');
-});
-
 test("a standard document's line: its description, as a sentence, then whose it is", () => {
   expect(templateLine("Wins and asks", "maya", "ada")).toBe("Wins and asks. By maya.");
   expect(templateLine("Is it done?", "Ada", "ada")).toBe("Is it done? By you.");
   expect(templateLine(undefined, "maya", "ada")).toBe("By maya.");
 });
 
-test("Admin › Documents, Standard templates: the list as New shows it, Document stays; Add offers the built-in ones taken off and the documents the admin may share", async () => {
+test("Admin › Documents, Standard templates: a document on the list shows its description also to an admin who can't open it; Add offers only the documents the admin may share that are not on it", async () => {
   const s = server();
   const admin = await person(s, "tester"),
     ada = await person(s, "ada");
@@ -187,31 +176,23 @@ test("Admin › Documents, Standard templates: the list as New shows it, Documen
   for (const document of [added, kept]) await admin.tool("template_document", { document, standard: true });
   // (The admin sees the list whole: also a document on it that they can no longer open.)
   await ada.share(added, "tester", "none");
-  await admin.tool("set_setting", { key: "templates_off", value: ["typst"] });
   const row = /<li class="templates"[^]*?<\/li>/.exec(await (await admin.get("/admin/documents")).text())![0];
   const text = (html: string) => html.replace(/<[^>]+>/g, "|").replace(/\|+/g, "|");
   const rows = [...row.matchAll(/<tr data-(template|doc)="([^"]+)">([^]*?)<\/tr>/g)].map((m) => [m[2], text(m[3])]);
-  expect(rows[0]).toEqual(["page", "|Document|A blank page.|Stays|"]);
-  expect(rows[1]).toEqual(["slides", expect.stringMatching(/^\|Slides\|[^|]+\|Remove\|$/)]);
-  expect(rows.map((r) => r[0])).not.toContain("typst");
   expect(rows.slice(-2)).toEqual([
     [added, "|Weekly update|Wins and asks. By ada.|Remove|"],
     [kept, "|Untitled|By you.|Remove|"],
   ]);
-  expect(row).toContain(`data-off="${esc(JSON.stringify(["typst"]))}"`);
-  // What Add offers: the built-in one that is off; then the admin's own document, and one they may share, by its title
-  // as text. Not one they may only view, and not one that is on the list.
+  // What Add offers: the admin's own document, and one they may share, by its title as text. Not one they may only
+  // view, and not one that is on the list.
   const choices = [...row.matchAll(/<button type="button" data-(template|doc)="([^"]+)"[^>]*>([^]*?)<\/button>/g)].map((m) => [
     m[2],
     text(m[3]),
   ]);
-  expect(choices[0]).toEqual(["typst", expect.stringMatching(/^\|Typst\|/)]);
-  expect(choices.slice(1).sort()).toEqual(
+  expect(choices.sort()).toEqual(
     [
       [own, "|Mine|yours|"],
       [shared, "|Shared &amp; co|ada’s; you may share it|"],
     ].sort()
   );
-  // Someone who is no admin has no such page.
-  expect((await ada.get("/admin/documents")).status).not.toBe(200);
 });

@@ -346,9 +346,10 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
     run: async (args, caller) => {
       const { dir, who } = caller;
       const admin = await dir.users.actsAsAdmin(who);
-      // An admin takes any standard template off by its id, also one they may not open. Else: anyone who may open it,
-      // as Clone: a template of their own gives its maker nothing they had not.
-      const theirs = args.standard === false && admin && ID.test(String(args.document)) ? await dir.get(String(args.document)) : null;
+      // An admin takes any standard template off by its id, also one they may not open (and marks nothing of their own
+      // in that call). Else: anyone who may open it, as Clone: a template of their own gives its maker nothing they had not.
+      const byId = args.standard === false && args.make_template == null && admin && ID.test(String(args.document));
+      const theirs = byId ? await dir.get(String(args.document)) : null;
       const doc = theirs && (await dir.lists.isStandard(theirs.id)) ? theirs : await findDocument(caller, args.document, "open");
       const standard = await dir.lists.isStandard(doc.id);
       // A standard template gives everyone on the server the document's content: only an admin who may share the
@@ -362,7 +363,7 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
         });
       if (args.standard === false && !takesOff)
         throw new OperationError({ message: "Only an admin or its owner can take a document off the standard templates.", status: 403 });
-      if (typeof args.standard == "boolean") await dir.lists.setStandard(doc.id, args.standard, who.login);
+      if (typeof args.standard == "boolean") await dir.lists.setStandard(doc.id, args.standard);
       if (typeof args.make_template == "boolean") await dir.lists.template(doc.id, who.login, args.make_template);
       const now = typeof args.standard == "boolean" ? args.standard : standard;
       return {
