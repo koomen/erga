@@ -135,6 +135,7 @@ journey("the Spreadsheet template: a grid with formulas", () => {
     expect(format.ok).toBe(true);
     await expect.poll(() => shown("C2")).toEqual(["108.8"]);
     expect(await (await fetch(`${s.root}/d/${id}/doc/index.html`)).text()).toContain(' data-formats="C:0.0"');
+    expect((await agent({ C6: "A text that the next cell cuts", D6: "x" })).ok).toBe(true);
   });
 
   test("a new load as a reader shows the same results from the file; the sheet is read only: a key changes nothing, and a notice says how to edit", async ({
@@ -155,6 +156,11 @@ journey("the Spreadsheet template: a grid with formulas", () => {
       .toBe("Read only. Turn on the pencil to edit.");
     expect(await shown("A2")).toEqual(["7"]);
     expect((await file())[1][0]).toBe("7");
+    // A press on a cell whose text is cut shows the whole text at the cell.
+    await clickInPage(page, frame.locator(".sg-c", { hasText: /^A text that/ }));
+    await expect
+      .poll(() => inPage<string>(page, `document.querySelector(".sg-tip:not([hidden])")?.textContent ?? ""`))
+      .toBe("A text that the next cell cuts");
     // Spreadsheet PDF: landscape sheet; beforeprint builds plain table with evaluated formula values.
     const pdf = await exportPdfCheck(s, id);
     expect([pdf.status, pdf.contentType, pdf.header, pdf.eof]).toEqual([200, "application/pdf", "%PDF-", true]);
@@ -166,14 +172,14 @@ journey("the Spreadsheet template: a grid with formulas", () => {
     );
     expect(printed.text).toContain("108.8");
     expect(printed.text).toContain("20");
-    expect(printed.rows).toBe(5);
+    expect(printed.rows).toBe(6);
   });
 });
 
 journey("the Spreadsheet template served as it is, on a plain server", () => {
   const SITE = "https://site.example/";
 
-  test("the grid shows and works out a formula from real keys; the change is in the page's table, and a line says it is not saved; at a phone's width the formula bar is under the grid", async ({
+  test("the grid shows and works out a formula from real keys; the change is in the page's table, and a line says it is not saved; a starter, the format row and its undo; at a phone's width the formula bar is under the grid", async ({
     tab,
   }) => {
     const page = tab.page;
@@ -187,6 +193,12 @@ journey("the Spreadsheet template served as it is, on a plain server", () => {
     await page.keyboard.type("4");
     await page.keyboard.press("Tab");
     await page.keyboard.type("=a1*2+with_tax(100)");
+    // The formula's text has its reference in the colour of its box in the grid.
+    expect(
+      await page.evaluate(() =>
+        [...document.querySelectorAll(".sg-ed + .sg-mirror:not([hidden]) span")].map((e) => e.className + " " + e.textContent)
+      )
+    ).toEqual(["sg-ref-0 a1"]);
     await page.keyboard.press("Enter");
     const cells = () =>
       page.evaluate(() => ({
@@ -306,6 +318,34 @@ journey("the Spreadsheet template served as it is, on a plain server", () => {
     await expect.poll(b2).toEqual(["font-weight: bold", "$#,##0"]);
     expect((await looks("B2", "B5")).shown).toEqual(["$1,200", "$1,750"]);
     expect(await page.evaluate(() => document.querySelector(".sg-status")!.textContent)).toBe("Sum $1,750.00   Average $583.33   Count 3");
+    // A fill from the row's menu is a token in the cell's style. Undo takes each look back, one step each.
+    const item = (label: string) => page.locator(".sg-menu [role=menuitem]", { hasText: label }).click();
+    await pressOn(page, ".sg-f-fill");
+    await item("Yellow");
+    await expect.poll(b2).toEqual(["font-weight: bold; background: var(--sg-fill-yellow)", "$#,##0"]);
+    for (let i = 0; i < 3; i++) await page.keyboard.press("ControlOrMeta+z");
+    await expect.poll(b2).toEqual([null, "$#,##0.0"]);
+    // A whole column's format is the column's own, on the table; undo takes it off, and gives the cell its own back.
+    const table2 = () => page.evaluate(() => (document.querySelectorAll("table.sheet")[1] as HTMLElement).dataset.formats ?? null);
+    await goTo("B2");
+    await page.keyboard.press("Control+Space");
+    await pressOn(page, ".sg-f-num");
+    await item("Percent");
+    await expect.poll(async () => [await table2(), ...(await b2())]).toEqual(["B:0%", null, undefined]);
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect.poll(async () => [await table2(), ...(await b2())]).toEqual([null, null, "$#,##0.0"]);
+    // A copied cell takes its format with it, and undo of the paste takes it away again.
+    const g2 = () => page.evaluate(() => (window as any).sheet.text("Sheet2!G2"));
+    await paste("B2", "G2");
+    await expect.poll(g2).toBe("$1,200.0");
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect.poll(g2).toBe("");
+    // Money and a plain number have no sum together: the foot counts them.
+    await enter("F2", "5");
+    await goTo("D2");
+    await page.keyboard.press("Shift+ArrowRight");
+    await page.keyboard.press("Shift+ArrowRight");
+    await expect.poll(() => page.evaluate(() => document.querySelector(".sg-status")!.textContent)).toBe("Count 2");
     // An error says why at its cell.
     await enter("F1", "=1/0");
     await goTo("F1");
@@ -320,6 +360,19 @@ journey("the Spreadsheet template served as it is, on a plain server", () => {
         return [top(".sg-bar") > top(".sg-scroll"), document.documentElement.scrollWidth <= innerWidth];
       })
     ).toEqual([true, true]);
+    // A selection of cells has a strip of its acts (Fill writes the first cell down), and Format opens the format row.
+    await goTo("C2");
+    await page.keyboard.press("Shift+ArrowDown");
+    await expect.poll(() => page.evaluate(() => document.querySelector<HTMLElement>(".sg-strip")!.hidden)).toBe(false);
+    await pressOn(page, ".sg-s-fill");
+    await expect.poll(() => typed("Sheet2!C3")).toEqual(["$1,200.00"]);
+    await pressOn(page, ".sg-f-open");
+    expect(
+      await page.evaluate(() => [
+        document.querySelector(".sg")!.classList.contains("sg-fmt-on"),
+        getComputedStyle(document.querySelector(".sg-fmt")!).display,
+      ])
+    ).toEqual([true, "flex"]);
     await page.setViewportSize(size);
   });
 });

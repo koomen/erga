@@ -9,7 +9,7 @@
 import { button, icons, sep } from "../controls.js";
 import { K, MAX_ROWS, a1, colName, isBold, lookFrom, patternOf, styleOf, styleWith, withBold } from "./core.js";
 
-export const COLORS = ["red", "orange", "yellow", "green", "blue", "purple"];
+const COLORS = ["red", "orange", "yellow", "green", "blue", "purple"];
 /** The number formats of the row's menu: what each is called, its pattern (null: none), and how 1234.5 reads in it. */
 const FORMATS = [
   { label: "Automatic", pattern: null },
@@ -133,7 +133,7 @@ export function installLooks(app) {
           if (f) back[a1(r, c)] = f;
         }
     }
-    if (JSON.stringify(forward) == JSON.stringify(back)) return;
+    if (JSON.stringify(forward) == JSON.stringify(back) || (!pattern && !Object.keys(back).length)) return;
     app.act(["set_format", { sheet: s.name, formats: forward }], ["set_format", { sheet: s.name, formats: back }]);
   };
   /** The format that the active cell's number shows in: its own, or its column's; "" if neither. */

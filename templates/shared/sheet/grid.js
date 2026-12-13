@@ -194,9 +194,8 @@ export function installGrid(app) {
         ext.nc,
         s.cells,
         (c) => calc.show(si, 0, c),
-        (c) => calc.kind(si, 0, c)
-      ) &&
-      hasNumbers(si, ext);
+        (c, r) => calc.kind(si, r, c)
+      );
     for (let r = view.r0; r <= view.r1; r++)
       for (let c = Math.max(0, view.c0 - 12); c <= view.c1; c++) {
         const k = K(r, c),
@@ -258,13 +257,6 @@ export function installGrid(app) {
         });
       }
     );
-  }
-
-  /** Whether a sheet has a number under its first row: a row of names over texts alone is no header. */
-  function hasNumbers(si, ext) {
-    for (let r = 1; r < Math.min(ext.nr, 40); r++)
-      for (let c = 0; c < Math.min(ext.nc, 40); c++) if (app.calc.kind(si, r, c) == "num") return true;
-    return false;
   }
 
   /** A block of cells as a box of the pane: { x, y, w, h }, cut to the sheet's size. */

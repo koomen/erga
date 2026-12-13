@@ -380,15 +380,21 @@ export function cycleAbs(src, at, end = at, whole = false) {
   return { text: src.slice(0, hit.from) + text + src.slice(hit.to), from, to };
 }
 
-/** Whether row 0 of a sheet should print as a repeating `<thead>` header row. */
+/**
+ * Whether row 0 of a sheet is its header, on the screen and as the `<thead>` of each printed page: a cell of it is a
+ * <th>, or it is a row of texts over numbers (in the first 40 rows and columns). A row of names over texts alone is
+ * none. show(c): what a cell of row 0 shows; kind(c, r): a cell's kind ("num" for a number).
+ */
 export function isHeaderRow(rows, nc, cells, show, kind) {
   if (rows <= 1) return false;
   let text = false,
     typed = false;
   for (let c = 0; c < nc; c++) {
     if (cells.get(c)?.h) return true;
-    if (kind(c)) typed = true;
+    if (kind(c, 0)) typed = true;
     else if (show(c)) text = true;
   }
-  return text && !typed;
+  if (!text || typed) return false;
+  for (let r = 1; r < Math.min(rows, 40); r++) for (let c = 0; c < Math.min(nc, 40); c++) if (kind(c, r) == "num") return true;
+  return false;
 }

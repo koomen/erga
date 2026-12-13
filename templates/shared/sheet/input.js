@@ -185,7 +185,7 @@ export function installInput(app) {
       for (let c = b.c1; c <= b.c2; c++) {
         const cell = cellOf(r, c);
         // (A cell that shows a formula's spilled result has no text of its own: the copy takes what it shows.)
-        row.push({ t: cell?.t || (app.calc.spilled(app.si, r, c) ? rows[r - b.r1][c - b.c1] : ""), s: cell?.s ?? "" });
+        row.push({ t: cell?.t || (app.calc.spilled(app.si, r, c) ? rows[r - b.r1][c - b.c1] : ""), s: cell?.s ?? "", f: cell?.f ?? "" });
       }
       cells.push(row);
     }
@@ -223,6 +223,7 @@ export function installInput(app) {
               ? cell.t
               : shifted(cell.t, b.r1 + i - (clip.r1 + (i % h)), b.c1 + j - (clip.c1 + (j % w))),
           style: cell.s,
+          format: cell.f,
         };
       };
     } else {
@@ -244,7 +245,7 @@ export function installInput(app) {
     if (move) {
       const inNew = (si, r, c) => si == app.si && r >= b.r1 && r < b.r1 + H && c >= b.c1 && c < b.c1 + W;
       const inOld = (si, r, c) => si == clip.si && r >= clip.r1 && r <= clip.r2 && c >= clip.c1 && c <= clip.c2;
-      each(clip, (r, c) => inNew(clip.si, r, c) || cells.push([r, c, { value: "", style: "" }, clip.si]));
+      each(clip, (r, c) => inNew(clip.si, r, c) || cells.push([r, c, { value: "", style: "", format: "" }, clip.si]));
       app.book.sheets.forEach((s, si) => {
         for (const [k, cell] of s.cells) {
           const r = Math.floor(k / 1024),

@@ -398,7 +398,7 @@ export function installParts(app) {
         ext.nc,
         s.cells,
         (c) => app.calc.show(si, 0, c),
-        (c) => app.calc.kind(si, 0, c)
+        (c, r) => app.calc.kind(si, r, c)
       );
       const thead = headRow ? table.createTHead() : null;
       const tbody = table.createTBody();

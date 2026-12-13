@@ -111,7 +111,7 @@ export function record(book, edit, input) {
   const widths = {};
   const formats = {};
   for (const [c, px] of s.widths) if (st.k == "s" || (st.k == "c" && inLines(st, 0, c))) widths[colName(c)] = px;
-  for (const [c, f] of s.formats ?? []) if (st.k == "s" || (st.k == "c" && inLines(st, 0, c))) formats[`${colName(c)}:${colName(c)}`] = f;
+  for (const [c, f] of s.formats) if (st.k == "s" || (st.k == "c" && inLines(st, 0, c))) formats[`${colName(c)}:${colName(c)}`] = f;
   const next = st.k == "s" ? (book.sheets[book.sheets.indexOf(s) + 1]?.name ?? null) : null;
   return { ...rec, cells: held(book, st), widths, formats, changed: changedBy(book, st), next };
 }
@@ -203,7 +203,7 @@ export function back(book, rec) {
         : ["add_sheet", { name: rec.sheet, ...(rec.next && find(book, rec.next) ? { before: rec.next } : {}) }],
   ];
   // (The columns' formats before the cells: a column's format takes each cell's own away.)
-  if (Object.keys(rec.formats ?? {}).length) edits.push(["set_format", { sheet: rec.sheet, formats: rec.formats }]);
+  if (Object.keys(rec.formats).length) edits.push(["set_format", { sheet: rec.sheet, formats: rec.formats }]);
   if (Object.keys(cells).length) edits.push(["set_cells", { sheet: rec.sheet, cells }]);
   if (Object.keys(rec.widths).length) edits.push(["set_column_width", { sheet: rec.sheet, widths: rec.widths }]);
   return { edits, stay };

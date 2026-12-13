@@ -108,7 +108,7 @@ export function installEdit(app) {
     for (const [input, m] of mirrors) {
       const on = !!e?.refs.length && (input == el.input || e.si == app.si);
       input.classList.toggle("sg-mirrored", on);
-      if (m.hidden == !on && !on) continue;
+      if (!on && m.hidden) continue;
       m.hidden = !on;
       if (!on) continue;
       let at = 0;

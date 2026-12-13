@@ -17,7 +17,7 @@ const { calcOf } = (await import("../../../templates/shared/sheet/formula.js" as
   calcOf(book: unknown, fns?: Record<string, (...a: never[]) => unknown>, cache?: unknown, onAsync?: () => void): Calc;
 };
 const { fillLine } = (await import("../../../templates/shared/sheet/fill.js" as string)) as {
-  fillLine(cell: (r: number, c: number) => { t: string; s: string } | undefined, b: unknown, down: boolean): unknown[];
+  fillLine(cell: (r: number, c: number) => { t: string; s: string; f?: string } | undefined, b: unknown, down: boolean): unknown[];
 };
 type Plan = { edits?: [string, unknown][]; stop?: string };
 const undo = (await import("../../../templates/shared/sheet/undo.js" as string)) as {
@@ -239,28 +239,28 @@ test("F4 turns the $ of the end of a range that the caret is in", () => {
   ]);
 });
 
-test("Ctrl+D fills the first row of the selected cells down, and never writes that row", () => {
-  const cells: Record<string, { t: string; s: string }> = {
+test("Ctrl+D fills the first row of the selected cells down with its looks, and never writes that row", () => {
+  const cells: Record<string, { t: string; s: string; f?: string }> = {
     "0,0": { t: "10", s: "" },
     "1,0": { t: "20", s: "" },
     "3,0": { t: "old", s: "" },
-    "11,5": { t: "=E12*2", s: "font-weight: bold" },
+    "11,5": { t: "=E12*2", s: "font-weight: bold", f: "0%" },
   };
   const cell = (r: number, c: number) => cells[`${r},${c}`];
   const block = (r1: number, c1: number, r2: number, c2: number) => ({ r1, c1, r2, c2 });
   // (It took the row above the selection: F12:F15 got F11, which was empty, and the formula in F12 was gone.)
   expect(fillLine(cell, block(11, 5, 13, 5), true)).toEqual([
-    [12, 5, { value: "=E13*2", style: "font-weight: bold" }],
-    [13, 5, { value: "=E14*2", style: "font-weight: bold" }],
+    [12, 5, { value: "=E13*2", style: "font-weight: bold", format: "0%" }],
+    [13, 5, { value: "=E14*2", style: "font-weight: bold", format: "0%" }],
   ]);
   expect(fillLine(cell, block(1, 0, 3, 0), true)).toEqual([
-    [2, 0, { value: "20", style: "" }],
-    [3, 0, { value: "20", style: "" }],
+    [2, 0, { value: "20", style: "", format: "" }],
+    [3, 0, { value: "20", style: "", format: "" }],
   ]);
   // One cell takes the one above it (to the right: the one to its left); the first row has none.
-  expect(fillLine(cell, block(1, 0, 1, 0), true)).toEqual([[1, 0, { value: "10", style: "" }]]);
+  expect(fillLine(cell, block(1, 0, 1, 0), true)).toEqual([[1, 0, { value: "10", style: "", format: "" }]]);
   expect(fillLine(cell, block(0, 0, 0, 0), true)).toEqual([]);
-  expect(fillLine(cell, block(0, 0, 0, 1), false)).toEqual([[0, 1, { value: "10", style: "" }]]);
+  expect(fillLine(cell, block(0, 0, 0, 1), false)).toEqual([[0, 1, { value: "10", style: "", format: "" }]]);
 });
 
 test("a comparison keeps numbers, texts and empty cells apart, as Excel does", () => {

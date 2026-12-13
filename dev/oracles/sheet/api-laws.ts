@@ -163,7 +163,7 @@ defineOracle<History, History, Shown>({
         history: { ops: [op("del"), op("set", { cells: [cell(2, 2, 2, 0, 0, 4)] }), op("set", { cells: [cell(2, 2, 6, 0, 0, 5)] })] },
       },
       {
-        // (A column's format goes with its column; a block's cells keep theirs through rows; a column's format takes a cell's own away.)
+        // (A column's format goes with its column; a block's cells keep theirs through rows; a column's format takes a cell's own away, and no format takes the column's off.)
         name: "formats-of-cells-and-columns",
         history: {
           ops: [
@@ -175,6 +175,8 @@ defineOracle<History, History, Shown>({
             op("format", { cells: [cell(0, 2, 0)], out: true, n: 1, px: 3 }),
             op("format", { cells: [cell(2, 3, 0)], at: 2, px: 5 }),
             op("cols", { at: 4, out: true }),
+            op("format", { cells: [cell(0, 0, 0)], out: true, n: 1, px: 0 }),
+            op("format", { cells: [cell(0, 2, 0)], out: true, n: 1, px: 5 }),
           ],
         },
       },
