@@ -2,7 +2,7 @@
 // says its place one time, and goes when the lock is free; the lock holder's own child has its turn already.
 
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { markErgaNoIndex, markNoIndex, scratchRoot } from "../../../deploy/root";
@@ -242,6 +242,29 @@ test("of two gaps runs that find the slot free at once, one gives it back; a hal
   const t = await short;
   expect(activeSlots(d, "gaps", isAlive).map((h) => h.command)).toEqual(["short"]);
   expect(readdirSync(folder)).toContain("000000000000002-gone.json.tmp");
+  t.free();
+});
+
+test("a slot file renamed away between the listing and its look is no crash: it counts as gone", async () => {
+  // 2026-12-13 20:07Z: two slot-takers at once; one's .tmp was renamed into place after the other listed the folder, and
+  // `bun erga live` stopped with "undefined is not an object (evaluating ...mtimeMs)".
+  const d = dir();
+  const folder = join(d, "jobs", "gaps.slots");
+  mkdirSync(folder, { recursive: true });
+  const other = 4_000_031;
+  const tmp = join(folder, "000000000000002-other.json.tmp");
+  writeFileSync(
+    join(folder, "000000000000001-first.json"),
+    JSON.stringify({ pid: other, pidStart: "x", command: "first", started: "2026-01-01T00:00:00Z" })
+  );
+  writeFileSync(tmp, "{}");
+  // (Its write ends while this one, waiting, looks at the entry before it.)
+  const isAlive = (pid: number) => {
+    if (existsSync(tmp) && readdirSync(folder).length == 3) renameSync(tmp, join(folder, "000000000000002-other.json"));
+    return pid == process.pid;
+  };
+  const t = await takeSlot({ dir: d, kind: "gaps", limit: 1, what: "mine", log: () => {}, pollMs: 5, parents: [], isAlive });
+  expect(activeSlots(d, "gaps", isAlive).map((h) => h.command)).toEqual(["mine"]);
   t.free();
 });
 

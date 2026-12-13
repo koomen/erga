@@ -261,8 +261,12 @@ export async function takeSlot(o: {
     let n = 0;
     for (const name of readdirSync(folder).sort()) {
       const p = join(folder, name);
-      // (A write that its process did not finish, by its rename.)
-      if (name.endsWith(".tmp") && Date.now() - statSync(p, { throwIfNoEntry: false })!.mtimeMs > 60_000) rmSync(p, { force: true });
+      if (name.endsWith(".tmp")) {
+        // (A write that its process did not finish, by its rename. Gone since the listing: its rename came.)
+        const s = statSync(p, { throwIfNoEntry: false });
+        if (s && Date.now() - s.mtimeMs > 60_000) rmSync(p, { force: true });
+        continue;
+      }
       if (name == mine || !name.endsWith(".json")) continue;
       try {
         const h = JSON.parse(readFileSync(p, "utf8")) as SlotHolder;
