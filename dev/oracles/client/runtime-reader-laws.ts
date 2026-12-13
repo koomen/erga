@@ -61,7 +61,7 @@ defineOracle<PatchScenario, PatchScenario, null>({
         const origParser = g.DOMParser;
         try {
           let liveDoc = makeMiniDoc([], [new MiniEl("p", { id: "p1", style: "color:red", "data-old": "1" }, [new MiniText("old")])], "Old");
-          let nextDoc = makeMiniDoc([], [new MiniEl("p", { id: "p1", class: "hi" }, [new MiniText("new")])], "New");
+          let nextDoc = makeMiniDoc([], [new MiniEl("p", { id: "p1", class: "hi", "data-erga-apart": "" }, [new MiniText("new")])], "New");
 
           if (plan.kind === "script-nomodule-diff") {
             liveDoc = makeMiniDoc([new MiniEl("script", { src: "/a.js" })], [new MiniEl("p", {}, [new MiniText("x")])]);
@@ -179,11 +179,13 @@ defineOracle<PatchScenario, PatchScenario, null>({
         !out.bodyHtml.includes('style="color:red"') ||
         out.bodyHtml.includes("data-old") ||
         !out.bodyHtml.includes('class="hi"') ||
+        // (The page's own word, as data-erga-noedit is: it comes with the source.)
+        !out.bodyHtml.includes("data-erga-apart") ||
         !out.bodyHtml.includes(">new<")
       ) {
         return violation("page-runtime.reader.viewer-patch.law", "out", "text-and-attr patch mismatch", {
           actual: out,
-          expected: "New, runtime style kept, data-old removed, class=hi, new",
+          expected: "New, runtime style kept, data-old removed, class=hi, data-erga-apart, new",
         });
       }
     }

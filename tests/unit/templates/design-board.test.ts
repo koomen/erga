@@ -42,7 +42,7 @@ test("add_frame: at a row's end in the size of the frame before it, or after a f
   const end = made(page, "add_frame", { row: "r1" });
   expect(board(end)[0]).toEqual([...START[0], "f7 phone New screen"]);
   expect(end).toContain(
-    `<figure class="frame phone" id="f7">\n      <figcaption>New screen</figcaption>\n      <div class="screen">\n        <p class="status">`
+    `<figure class="frame phone" id="f7">\n      <figcaption>New screen</figcaption>\n      <div class="screen">\n        <p class="status" data-erga-noedit>`
   );
   // (After a free frame: a free frame of its size.)
   expect(board(made(page, "add_frame", { row: "r2" }))[1].at(-1)).toBe("f7 --w: 480px; --h: 300px New screen");
@@ -60,38 +60,113 @@ test("add_frame: at a row's end in the size of the frame before it, or after a f
   expect(made(page, "add_frame", { row: "r9" })).toBe(`REFUSED: There's no row "r9": the rows are r1, r2.`);
   expect(made(page, "add_frame", { row: "r1", after: "f4" })).toBe(`REFUSED: Row r1 has no frame "f4".`);
   expect(made(page, "add_frame", { row: "r1", size: "phone", width: 300 })).toBe(
-    "REFUSED: width and height are for a free frame (size free)."
+    "REFUSED: A width is for a free frame (size free): a phone takes a height alone."
   );
   expect(made(page, "add_frame", { row: "r1", size: "watch" })).toBe("REFUSED: size is one of phone, tablet, laptop, free.");
 });
 
-test("set_frame: a size's class, or a free size in the style; the frame's other classes and its words stay", () => {
+test("add_frame refuses a mock that closes the frame's own tags, and one with an id that the page has, has two times, or that the board gives", () => {
+  // (Whole inside the frame, so Erga's own check of new HTML takes them: the first leaves the screen, the second the frame.)
+  for (const html of ["<p>One</p></div><div><p>Two</p>", '</div></figure><figure class="frame"><div>Two'])
+    expect(made(page, "add_frame", { row: "r1", html })).toMatch(/^REFUSED: The mock's HTML has a tag that does not close/);
+  expect(made(page, "add_frame", { row: "r1", html: '<p id="f3">One</p>' })).toBe(
+    `REFUSED: The mock's id "f3" is another element's: an id is one element's.`
+  );
+  expect(made(page, "add_frame", { row: "r1", html: '<p id="a">One</p><p id="a">Two</p>' })).toMatch(/^REFUSED: The mock's id "a"/);
+  // (The id that the new frame gets: the figure and an element in it had it.)
+  expect(made(page, "add_frame", { row: "r1", html: '<p id="f7">One</p>' })).toMatch(/^REFUSED: The mock's id "f7" is of the kind/);
+  // (A tag in an attribute's value, a void element and a comment are no open tags.)
+  expect(
+    board(made(page, "add_frame", { row: "r1", html: '<p title="a > b">One<br><img src="a.png"></p><!-- <div> -->' }))[0]
+  ).toHaveLength(5);
+});
+
+test("set_frame: a size's class, a height of its own, or a free size in the style; the frame's other classes and its words stay", () => {
   expect(board(made(page, "set_frame", { frame: "f1", size: "tablet" }))[0][1]).toBe("f1 tablet Welcome");
   expect(board(made(page, "set_frame", { frame: "f6", size: "laptop" }))[1][3]).toBe("f6 laptop Invite card");
   expect(board(made(page, "set_frame", { frame: "f2", width: 500, height: 320.4 }))[0][2]).toBe("f2 --w: 500px; --h: 320px Sign in");
   expect(board(made(page, "set_frame", { frame: "f6", width: 640 }))[1][3]).toBe("f6 --w: 640px; --h: 300px Invite card");
+  // A width alone keeps the height: a phone made wider stays as high as a phone.
+  expect(board(made(page, "set_frame", { frame: "f1", width: 500 }))[0][1]).toBe("f1 --w: 500px; --h: 844px Welcome");
+  // A height alone keeps the size: a long phone screen. The size named again gives its own height back.
+  const long = made(page, "set_frame", { frame: "f1", height: 1200 });
+  expect(long).toContain('<figure class="frame phone" id="f1" style="--h: 1200px">');
+  expect(made(long, "set_frame", { frame: "f1", width: 500 })).toContain('<figure class="frame" id="f1" style="--h: 1200px; --w: 500px">');
+  expect(made(long, "set_frame", { frame: "f1", size: "phone" })).toContain('<figure class="frame phone" id="f1">');
+  expect(made(long, "set_frame", { frame: "f1", height: 844 })).toContain('<figure class="frame phone" id="f1">');
+  expect(made(page, "set_frame", { frame: "f1", size: "tablet", height: 900 })).toContain(
+    '<figure class="frame tablet" id="f1" style="--h: 900px">'
+  );
+  // (The frame after a long phone is a phone of the usual height.)
+  expect(board(made(long, "add_frame", { row: "r1", after: "f1" }))[0][2]).toBe("f7 phone New screen");
   const kept = page.replace('class="frame phone" id="f1"', 'class="frame phone mine" id="f1"');
   expect(made(kept, "set_frame", { frame: "f1", size: "laptop" })).toContain('<figure class="frame laptop mine" id="f1">');
   expect(made(page, "set_frame", { frame: "f1" })).toBe("REFUSED: Give what changes: size, or width and height.");
   expect(made(page, "set_frame", { frame: "f1", width: 5 })).toBe("REFUSED: width and height are 80 to 4000 px.");
+  expect(made(page, "set_frame", { frame: "f1", size: "tablet", width: 500 })).toMatch(/^REFUSED: A width is for a free frame/);
   expect(made(page, "set_frame", { frame: "f9", size: "phone" })).toMatch(/^REFUSED: There's no frame "f9": the frames are f1, f2/);
 });
 
-test("move_frame, delete_frame, add_row and delete_row: by id; a row keeps a frame, a board a row; a figure in a comment is no frame", () => {
+test("move_frame, delete_frame, add_row and delete_row: by id; a row stays with no frame, a board keeps a row; a figure in a comment is no frame", () => {
   expect(board(made(page, "move_frame", { frame: "f1", after: "f3" }))[0]).toEqual(["r1", START[0][2], START[0][3], START[0][1]]);
   expect(board(made(page, "move_frame", { frame: "f3" }))[0]).toEqual(["r1", START[0][3], START[0][1], START[0][2]]);
+  expect(board(made(page, "move_frame", { frame: "f1" }))).toEqual(START);
   const moved = board(made(page, "move_frame", { frame: "f6", row: "r1", after: "f1" }));
   expect(moved.map((r) => r.length)).toEqual([5, 3]);
   expect(moved[0][2]).toBe(START[1][3]);
+  // A row with no title has a start too.
+  expect(board(made(page.replace("<h2 data-erga-apart>Onboarding</h2>", ""), "move_frame", { frame: "f3" }))[0]).toEqual([
+    "r1",
+    START[0][3],
+    START[0][1],
+    START[0][2],
+  ]);
   expect(board(made(page, "delete_frame", { frame: "f2" }))[0]).toEqual(["r1", START[0][1], START[0][3]]);
-  const one = made(made(page, "delete_frame", { frame: "f2" }), "delete_frame", { frame: "f3" });
-  expect(made(one, "delete_frame", { frame: "f1" })).toMatch(/^REFUSED: f1 is its row's only frame/);
+  // A row's last frame goes, and the row stays, with its title: a frame is added to it, or moved into it.
+  let none = page;
+  for (const frame of ["f1", "f2", "f3"]) none = made(none, "delete_frame", { frame });
+  expect(board(none)).toEqual([["r1"], START[1]]);
+  expect(none).toContain('<section class="row" id="r1">\n    <h2 data-erga-apart>Onboarding</h2>\n  </section>');
+  expect(board(made(none, "add_frame", { row: "r1" }))[0]).toEqual(["r1", "f7 phone New screen"]);
+  expect(board(made(none, "move_frame", { frame: "f6", row: "r1" }))).toEqual([["r1", START[1][3]], START[1].slice(0, 3)]);
   const row = made(page, "add_row", { after: "r1", title: "Settings" });
   expect(board(row).map((r) => r.slice(0, 2))).toEqual([START[0].slice(0, 2), ["r3", "f7 phone New screen"], START[1].slice(0, 2)]);
-  expect(row).toContain(`<section class="row" id="r3">\n    <h2>Settings</h2>`);
+  expect(row).toContain(`<section class="row" id="r3">\n    <h2 data-erga-apart>Settings</h2>`);
   expect(board(made(page, "delete_row", { row: "r1" }))).toEqual([START[1]]);
   expect(made(made(page, "delete_row", { row: "r1" }), "delete_row", { row: "r2" })).toBe("REFUSED: A board keeps at least one row.");
   const commented = page.replace("<main", '<!-- <section class="row" id="r8"><figure class="frame" id="f8"></figure></section> -->\n<main');
   expect(board(made(commented, "add_frame", { row: "r1" }))[1]).toEqual([...START[0], "f7 phone New screen"]);
   expect(made(page, "nope", {})).toBe('REFUSED: The board has no edit "nope".');
+});
+
+test("an id is given one time: a board with no data-last gets it, and an id that another element has is no new frame's", () => {
+  // (The oracle holds the rest: dev/oracles/page/board-laws.ts.)
+  const bare = page.replace(' data-last="f6 r2"', "");
+  expect(made(bare, "delete_frame", { frame: "f6" })).toContain('<main class="board" data-last="f6 r2">');
+  expect(board(made(page.replace("<h1>Trips</h1>", '<h1 id="f7">Trips</h1>'), "add_frame", { row: "r1" }))[0].at(-1)).toBe(
+    "f8 phone New screen"
+  );
+});
+
+test("only the board's own sections and figures are rows and frames; an id that two elements have names neither", () => {
+  // A row and a frame written inside a mock are that mock's.
+  const nested = page.replace(
+    '<p class="btn quiet">I have an account</p>',
+    '<section class="row" id="r9"><figure class="frame" id="f9"><figcaption>Inner</figcaption></figure></section>'
+  );
+  expect(made(nested, "add_frame", { row: "r9" })).toBe(`REFUSED: There's no row "r9": the rows are r1, r2.`);
+  expect(made(nested, "delete_frame", { frame: "f9" })).toMatch(
+    /^REFUSED: There's no frame "f9": the frames are f1, f2, f3, f4, f5, f6\.$/
+  );
+  expect(made(nested, "add_frame", { row: "r1" })).toContain('<figure class="frame phone" id="f10">');
+  const twice = page.replace('id="f5"', 'id="f4"');
+  for (const [edit, input] of [
+    ["set_frame", { frame: "f4", size: "phone" }],
+    ["delete_frame", { frame: "f4" }],
+    ["move_frame", { frame: "f4", row: "r1" }],
+    ["move_frame", { frame: "f1", row: "r2", after: "f4" }],
+    ["add_frame", { row: "r2", after: "f4" }],
+  ] as const)
+    expect(() => made(twice, edit, input)).toThrow(/"\[id="f4"\]", matches 2 elements of the source: name one/);
+  expect(board(made(twice, "add_frame", { row: "r2" }))[1].at(-1)).toBe("f7 --w: 480px; --h: 300px New screen");
 });

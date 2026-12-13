@@ -82,12 +82,12 @@ function unquote(src: string, p: M.ElementNode, quote: M.ElementNode): Change[] 
 /**
  * Backspace at the start of `u`'s text: a quote's first paragraph leaves the quote; a heading, and the first item of a
  * list at the top level, become a paragraph (Pete's decision, as Notion and Typora do). The next Backspace joins it.
- * Null for a join (rules.ts, joinBlocks).
+ * Null for a join (rules.ts, joinBlocks), and for a heading that stays as it is (M.fixed).
  */
 export function backspaceBlock(src: string, u: M.Unit, pos: number): ListEdit | null {
   const q = quoteOf(u);
   if (q && elements(q.quote)[0] == q.p) return edit(src, unquote(src, q.p, q.quote), pos, "delete.backward");
-  if (HEADING.test(u.tag) && !u.node.selfClosing) return edit(src, retag(src, u.node, "p"), pos, "delete.backward");
+  if (HEADING.test(u.tag) && !u.node.selfClosing && !M.fixed(src, u)) return edit(src, retag(src, u.node, "p"), pos, "delete.backward");
   const item = itemOf(u);
   if (!item || item.text != item.li || item.lists.length || item.list.parent?.tag == "li" || item.li.selfClosing) return null;
   const { li, list } = item;
@@ -131,10 +131,11 @@ const NO_CLIMB = /^(body|html|table|thead|tbody|tfoot|tr|td|th|caption|colgroup)
 /**
  * Deletes an empty block `goneUnit` across a boundary `joinBlocks` won't join (a table, image, widget, or locked block)
  * and puts the caret in `target` (its end when `toEnd`, else its start, or before its placeholder `<br>`). Returns null
- * for table cells, a cell's sole block, or a list item head still preceding a nested list.
+ * for a block that stays (M.fixed: a table's cell, a figure's caption), a cell's sole block, or a list item head still
+ * preceding a nested list.
  */
 export function removeBlankBlock(src: string, goneUnit: M.Unit, target: M.Unit, toEnd: boolean): ListEdit | null {
-  if (CELL_WRAP.test(goneUnit.tag) || goneUnit.to < goneUnit.node.to || goneUnit.runs.some((r) => !r.editable)) return null;
+  if (M.fixed(src, goneUnit) || goneUnit.to < goneUnit.node.to || goneUnit.runs.some((r) => !r.editable)) return null;
   const parent = goneUnit.node.parent;
   if (parent && CELL_WRAP.test(parent.tag) && elements(parent).length <= 1) return null;
   let gone: M.ElementNode = goneUnit.node;

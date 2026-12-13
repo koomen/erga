@@ -178,6 +178,15 @@ describe("the caret an edit names", () => {
     );
   });
 
+  test("stays where it is when attributes alone change and the edit names no place", () => {
+    const plan = (ops: unknown[]) => planPageOps(deck, ops as never) as { caret?: unknown; still?: true };
+    const attr = { op: "attr", el: slide(2), name: "data-layout", value: "title" };
+    expect(plan([attr])).toMatchObject({ still: true });
+    expect(plan([attr, { op: "attr", el: slide(1), name: "hidden", value: "" }]).still).toBe(true);
+    expect(plan([attr, { op: "caret", el: slide(2) }]).still).toBeUndefined();
+    expect(plan([attr, { op: "remove", el: slide(3) }]).still).toBeUndefined();
+  });
+
   test("an edit without one leaves the caret to the editor; a caret in an element the edit removes is refused", async () => {
     expect((await edit("add_slide", { after: 1, layout: "content" })).caret).toBeUndefined();
     const one = planPageOps(deck, [

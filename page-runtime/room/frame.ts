@@ -511,6 +511,7 @@ function edit(c: Collab, m: Editing, back: Carry | null, served: string | null) 
     base: HERE,
     held: [...(back?.held ?? []), ...early.splice(0)],
     check: m.check,
+    comment: !!m.comment,
     onReload: reload,
     view,
     onUpdate(u) {

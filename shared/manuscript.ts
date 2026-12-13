@@ -272,6 +272,28 @@ const NO_EDIT = new RegExp(`\\s(?:${NO_EDIT_ATTR}|data-copy-key)(?=[\\s=/>])`, "
 export function noEdit(src: string, el: ElementNode): boolean {
   return NO_EDIT.test(src.slice(el.from, el.openTo));
 }
+/** Marks an element as a part of its own: its text stays apart from the text around it (see part). */
+export const APART_ATTR = "data-erga-apart";
+const APART = new RegExp(`\\s${APART_ATTR}(?=[\\s=/>])`, "i");
+/** The data-erga attributes that are the page's own words, in its file. The others are the editor's, while it works. */
+const PAGE_WORDS = new Set([NO_EDIT_ATTR, APART_ATTR]);
+/** A data-erga attribute that is the editor's own, on a live page only: no page's file and no edit has it. */
+export const editorsAttr = (name: string): boolean => name.startsWith("data-erga") && !PAGE_WORDS.has(name);
+/**
+ * The part of the page that holds a unit's text: the nearest element around it, or its own, that is a <figure>, a
+ * <figcaption>, or marked data-erga-apart. Null: the page's flow. No key joins the text of two parts (gap).
+ */
+export function part(src: string, u: Unit): ElementNode | null {
+  for (let el: ElementNode | null = u.node; el; el = el.parent)
+    if (el.tag == "figure" || el.tag == "figcaption" || APART.test(src.slice(el.from, el.openTo))) return el;
+  return null;
+}
+/**
+ * A block that stays the one block it is: a table's cell or caption, and a block that is a part by itself (a figure's
+ * caption, a marked title). It joins no other block, Enter breaks its line and does not split it, and it stays when
+ * it is empty.
+ */
+export const fixed = (src: string, u: Unit): boolean => /^(td|th|caption)$/.test(u.tag) || part(src, u) == u.node;
 /** Their content is not in the DOM tree the page shows (template) or is dropped. */
 const NO_DOM_CONTENT = new Set(["template"]);
 
@@ -1044,10 +1066,10 @@ export type Gap = { kind: "join" } | { kind: "rule"; from: number; to: number } 
 /**
  * What lies in the source between unit `a` and a later unit `b`. "join": nothing the page shows (whitespace,
  * comments, the tags of the blocks around them, empty elements), so the two can become one. "rule": an <hr> and
- * nothing else that shows. "apart": text, a picture, a widget, a locked part, or a table's edge.
+ * nothing else that shows. "apart": text, a picture, a widget, a locked part, a table's edge, or the edge of a part (part).
  */
 export function gap(src: string, a: Unit, b: Unit): Gap {
-  if (a.to > b.from) return { kind: "apart" };
+  if (a.to > b.from || part(src, a) != part(src, b)) return { kind: "apart" };
   let root = a.node;
   while (root.parent) root = root.parent;
   const from = a.to,

@@ -57,6 +57,11 @@ export interface PageEditorConfig {
   base?: string;
   /** Run without mounting onto a browser window (for unit tests that drive editing directly on source or a fake DOM). */
   headless?: boolean;
+  /**
+   * For a person who may comment and not edit: the page says so (data-erga-editing="comment"), and its own script
+   * shows no control that edits (`ergaEditor.editing` is false).
+   */
+  comment?: boolean;
   onUpdate?: (u: PageUpdate) => void;
   /** Unhandled keydowns inside the page (for app-level shortcuts). */
   onKey?: (e: KeyboardEvent) => boolean;
@@ -78,7 +83,9 @@ export interface PageEditorConfig {
     html: string,
     edit: string,
     input: unknown
-  ) => Promise<{ changes: { from: number; to: number; insert: string }[]; caret?: { at: number; select: boolean } } | { error: string }>;
+  ) => Promise<
+    { changes: { from: number; to: number; insert: string }[]; caret?: { at: number; select: boolean }; still?: true } | { error: string }
+  >;
   /** Checks after each change that the page shows its HTML, and logs a difference as an error (page-runtime/room/check.ts). */
   check?: boolean;
   /** Keys and input that came while the page loaded again (the shell held them), to apply first, in order. */

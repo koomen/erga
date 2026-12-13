@@ -10,7 +10,7 @@
 // - every selector names one element of the source, closed by its own end tag (or a void element), and not the page's
 //   html, head or body;
 // - new HTML is well-formed (every tag closed, no stray end tag) and has no script, no on* attribute and none of the
-//   editor's own (data-erga-*);
+//   editor's own (data-erga-*; data-erga-noedit and data-erga-apart are the page's words);
 // - all operations refer to the source as it is before the call, and none falls inside what another removes or
 //   replaces;
 // - the result has no more unclosed elements than before.
@@ -39,8 +39,11 @@ export type PageOp<R = string> =
 export type Change = { from: number; to: number; insert: string };
 /** Where the person's caret goes after the change (in the text after it): in the first text block at or after `at`. */
 export type Caret = { at: number; select: boolean };
-/** A page's edit, planned: its change to the source, and the caret's place if the edit names one. */
-export type Planned = { changes: Change[]; caret?: Caret };
+/**
+ * A page's edit, planned: its change to the source, and the caret's place if the edit names one. `still`: the edit
+ * changes attributes alone, and names no place: the caret stays where it is (no text is new, to go to or type over).
+ */
+export type Planned = { changes: Change[]; caret?: Caret; still?: true };
 
 const VOID = new Set([
   "area",
@@ -144,8 +147,7 @@ export function checkHtml(html: string): string {
         if (c.tag.startsWith("erga-")) refuse(`new HTML can't hold <${c.tag}>: the editor's own elements stay out of documents`);
         for (const { name } of scanOpenAttrs(open)) {
           if (name.startsWith("on")) refuse(`new HTML can't have an ${name} attribute: handle clicks in the page's script`);
-          if (name.startsWith("data-erga") && name != "data-erga-noedit")
-            refuse(`new HTML can't have ${name}: the editor owns data-erga attributes`);
+          if (M.editorsAttr(name)) refuse(`new HTML can't have ${name}: the editor owns data-erga attributes`);
         }
         if (!closedIn(src, c)) refuse(`the new HTML's ${open} isn't closed: close every tag`);
         if (!VOID.has(c.tag) && !c.selfClosing) ends++;
@@ -349,8 +351,7 @@ function plan(src: string, root: M.ElementNode, ops: PageOp<M.ElementNode | null
         if (typeof op.name != "string" || !ATTR_NAME.test(op.name)) refuse(`${n}: “${op.name}” isn't an attribute name`);
         const name = op.name.toLowerCase();
         if (name.startsWith("on")) refuse(`${n}: can't set ${name}: handle events in the page's script`);
-        if (name.startsWith("data-erga") && name != "data-erga-noedit")
-          refuse(`${n}: can't set ${name}: the editor owns data-erga attributes`);
+        if (M.editorsAttr(name)) refuse(`${n}: can't set ${name}: the editor owns data-erga attributes`);
         if (op.value != null && typeof op.value != "string") refuse(`${n}: an attribute's value is a string, or null to remove it`);
         changes.push(setAttr(src, el, name, op.value));
       } else refuse(`edit ${i + 1}: unknown op “${(op as { op?: string })?.op}” (insert, remove, move, replace, attr or caret)`);
@@ -370,6 +371,7 @@ function plan(src: string, root: M.ElementNode, ops: PageOp<M.ElementNode | null
     if (unclosed(next, M.parseHtml(next)) > unclosed(src, root)) refuse("the edits would leave an element unclosed");
     const out: Planned = { changes: changes.flatMap((c) => least(src, c)).filter((c) => c.from != c.to || c.insert) };
     if (asked.caret) out.caret = { at: caretAt(src, changes, moved, asked.caret), select: asked.caret.select };
+    else if (ops.every((op) => op?.op == "attr")) out.still = true;
     return out;
   } catch (e) {
     if (e instanceof Refused) return { error: e.message };

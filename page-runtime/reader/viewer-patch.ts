@@ -3,6 +3,8 @@
 // iframe, preserving live script state, widgets (`data-erga-noedit`), and scroll position. Returns false whenever a
 // <script>, <base>, or unsafe structural change requires a clean iframe reload.
 
+import { editorsAttr } from "../../shared/manuscript";
+
 const KEEP_OPAQUE = new Set(["canvas", "video", "audio", "iframe", "embed", "object"]);
 const REPLACE_WHOLE = new Set(["svg", "math"]);
 
@@ -32,20 +34,20 @@ function sameBase(live: Document, next: Document): boolean {
 function syncAttrs(live: Element, next: Element, preserveRuntimeStyle: boolean): void {
   const keep = new Set<string>();
   for (const attr of [...next.attributes]) {
-    if (attr.name.startsWith("data-erga") && attr.name != "data-erga-noedit") continue;
+    if (editorsAttr(attr.name)) continue;
     keep.add(attr.name);
     if (live.getAttribute(attr.name) !== attr.value) live.setAttribute(attr.name, attr.value);
   }
   for (const attr of [...live.attributes]) {
-    if (attr.name.startsWith("data-erga") && attr.name != "data-erga-noedit") continue;
+    if (editorsAttr(attr.name)) continue;
     if (preserveRuntimeStyle && attr.name == "style" && !next.hasAttribute("style")) continue;
     if (!keep.has(attr.name)) live.removeAttribute(attr.name);
   }
 }
 
 function sameAttrs(a: Element, b: Element): boolean {
-  const aList = [...a.attributes].filter((x) => !x.name.startsWith("data-erga") || x.name == "data-erga-noedit");
-  const bList = [...b.attributes].filter((x) => !x.name.startsWith("data-erga") || x.name == "data-erga-noedit");
+  const aList = [...a.attributes].filter((x) => !editorsAttr(x.name));
+  const bList = [...b.attributes].filter((x) => !editorsAttr(x.name));
   if (aList.length != bList.length) return false;
   for (const x of bList) if (a.getAttribute(x.name) !== x.value) return false;
   return true;

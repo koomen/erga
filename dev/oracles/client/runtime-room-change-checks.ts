@@ -148,6 +148,19 @@ export async function checkChangeBoundaries(): Promise<string | null> {
   make(ed, [{ from: makeAt, to: makeAt + 3, insert: "" }], "input.page", { at: 999_999, select: false });
   if (!ed.state.selection.main.empty) return fail("make() explicit caret past end falls back to last unit");
 
+  // still (attributes alone changed): the caret stays where it is, mapped through the change
+  // (A paragraph with text: without `still` its text is selected, as new text is.)
+  const stillDoc = ed.state.doc.toString(),
+    stillP = /<p[^>]*>[^<]+<\/p>/.exec(stillDoc);
+  if (!stillP) return fail("make() still: the page has no paragraph with text");
+  const tagEnd = stillDoc.indexOf(">", stillP.index),
+    caretWas = stillP.index + stillP[0].length - "</p>".length;
+  dispatch(ed, { selection: { anchor: caretWas }, userEvent: "select" }, "own");
+  make(ed, [{ from: tagEnd, to: tagEnd, insert: ' class="k"' }], "input.page", undefined, true);
+  if (!ed.state.selection.main.empty || ed.state.selection.main.head !== caretWas + ' class="k"'.length)
+    return fail(`make() still keeps the caret: ${ed.state.selection.main.head} != ${caretWas + ' class="k"'.length}`);
+  undo(ed);
+
   // Custom-editor page (ed.text = null): make() applies without selecting text unit
   const edNoText = createCore(
     { state: EditorState.create({ doc: initHtml, selection: { anchor: 0 }, extensions: [history()] }), headless: true, win: null },

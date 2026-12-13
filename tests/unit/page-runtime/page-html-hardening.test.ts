@@ -97,11 +97,17 @@ describe("ergaEditor.cleanClone", () => {
       prevDoc = g.document;
     const fakeWin: Record<string, unknown> = {};
     g.window = fakeWin;
-    g.document = { documentElement: { hasAttribute: () => true } };
+    // (The editor's word on the page: "" for a person who edits, "comment" for one who may only comment, none: off.)
+    let word: string | null = "";
+    g.document = { documentElement: { getAttribute: () => word } };
     try {
       pageEditingApi();
       const editor = fakeWin.ergaEditor as { editing: boolean; cleanClone<T>(el: T): T };
       expect(editor.editing).toBe(true);
+      word = "comment";
+      expect(editor.editing).toBe(false);
+      word = null;
+      expect(editor.editing).toBe(false);
       const slide = makeEl("section", { class: "slide", hidden: "", "data-erga-editing": "", contenteditable: "true" }, [
         makeEl("h1", { "data-erga-text": "", contenteditable: "true", class: "title" }),
         makeEl("erga-caret", { "data-erga": "" }),

@@ -146,6 +146,13 @@ const CASES: [string, string, string, string, string][] = [
     "refused: Only paragraphs, headings, list items, quotes and code blocks change their type.",
   ],
   [
+    "a title that is a part of its own (data-erga-apart) keeps its type, as a figure's caption does",
+    "<h2 data-erga-apart>A</h2>",
+    "h2",
+    "p",
+    "refused: Only paragraphs, headings, list items, quotes and code blocks change their type.",
+  ],
+  [
     "an item nested in an item that stays",
     NESTED,
     "ul ul li",

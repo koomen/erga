@@ -127,9 +127,9 @@ const CASES: [string, string, string[], string][] = [
   ],
   [
     "Enter at the start of a block leaves a blank block before it, held open by a <br>",
-    "<figure>\n  <figcaption>|Where the leads go.</figcaption>\n</figure>",
+    "<dl>\n  <dd>|Where the leads go.</dd>\n</dl>",
     ["Enter"],
-    "<figure>\n  <figcaption><br></figcaption>\n  <figcaption>|Where the leads go.</figcaption>\n</figure>",
+    "<dl>\n  <dd><br></dd>\n  <dd>|Where the leads go.</dd>\n</dl>",
   ],
   ["Typing in a <pre> lands after its entity", "<pre>const x = 1 &lt; 2;|</pre>", [" // ok"], "<pre>const x = 1 &lt; 2; // ok|</pre>"],
   [
@@ -278,6 +278,32 @@ const CASES: [string, string, string[], string][] = [
     "<table><tr><td>A</td><td>B|</td></tr></table>",
     ["Shift+Tab", "1", "Shift+Tab", "2"],
     "<table><tr><td>A12|</td><td>B</td></tr></table>",
+  ],
+  // A part of the page keeps its text apart (M.part): a figure, its caption, an element marked data-erga-apart. A
+  // block that is a part by itself stays the one block it is (M.fixed), as a table's cell does.
+  [
+    "Enter in a figure's caption breaks the line: a figure keeps one caption",
+    "<figure>\n  <figcaption>Where| the leads go.</figcaption>\n</figure>",
+    ["Enter"],
+    "<figure>\n  <figcaption>Where<br>| the leads go.</figcaption>\n</figure>",
+  ],
+  [
+    "An empty paragraph after a figure goes at Backspace, and the caret is in the figure's last text",
+    "<figure>\n  <figcaption>One</figcaption>\n</figure>\n<p>|<br></p>",
+    ["Backspace", "!"],
+    "<figure>\n  <figcaption>One!|</figcaption>\n</figure>",
+  ],
+  [
+    "Two blocks of one figure join, as anywhere",
+    "<figure>\n  <figcaption>One</figcaption>\n  <p>first</p>\n  <p>|second</p>\n</figure>",
+    ["Backspace"],
+    "<figure>\n  <figcaption>One</figcaption>\n  <p>first|second</p>\n</figure>",
+  ],
+  [
+    "A selection from one figure into the next, deleted: the text between goes, and each caption stays",
+    "<figure>\n  <figcaption>One</figcaption>\n  <p>fi[rst</p>\n</figure>\n<figure>\n  <figcaption>Two</figcaption>\n  <p>sec]ond</p>\n</figure>",
+    ["Backspace"],
+    "<figure>\n  <figcaption>One</figcaption>\n  <p>fi|</p>\n</figure>\n<figure>\n  <figcaption><br></figcaption>\n  <p>ond</p>\n</figure>",
   ],
   // An id is unique in the page: the element an edit adds loses an id (or a link's name) that the page has already.
   [

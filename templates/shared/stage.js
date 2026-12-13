@@ -27,8 +27,9 @@
 //   zoomed(x, y, k), fit(rect, pad, max), home(), glide(cam, ms), open(bounds), setInset(inset), setLayers(list),
 //   pan(event), cancel(), onMove(f)
 //
-// In Erga, the stage is the page's zoom: it defines window.ergaZoom (Erga's zoom keys and menu zoom the camera) and
-// window.ergaInset (the page has the whole window, and Erga says what its bars cover). While a drag pans, <html> has
+// In Erga, the stage is the page's zoom: it defines window.ergaZoom (Erga's zoom keys and menu zoom the camera),
+// window.ergaInset (the page has the whole window, and Erga says what its bars cover) and window.ergaPan (Erga moves
+// the surface by so many px, where it would scroll another page). While a drag pans, <html> has
 // the class "stage-pan" (for a cursor).
 
 const still = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -212,6 +213,8 @@ export function createStage(layers, o = {}) {
   // says what its bars and its agent's panel cover of it.
   window.ergaZoom = (k) => glide(k > 0 ? zoomed(view().cx, view().cy, k) : (o.whole?.() ?? home()), 200);
   window.ergaInset = (to) => setInset(to);
+  // (Nothing scrolls here: where Erga would scroll a page to keep the caret over its keyboard strip, the surface moves.)
+  window.ergaPan = (dx, dy) => panBy(dx, dy);
 
   // --- The gestures ---------------------------------------------------------------------------------------------
   const pointers = new Map();

@@ -722,8 +722,8 @@ export function mountControls(
       lastHead = -1;
     }
     const kb = keyboard() * o.zoom();
-    // (The note and the pill sit over the dock and the keyboard.)
-    box.style.setProperty("--dock-h", `${(on ? dock.offsetHeight : 0) + kb}px`);
+    // (The note and the pill sit over the dock and the keyboard; so do a board's own tools, which read it here.)
+    host.style.setProperty("--dock-h", `${(on ? dock.offsetHeight : 0) + kb}px`);
     if (!on) return;
     dock.style.bottom = `${kb}px`;
     // (With no keyboard over it, the row keeps clear of the phone's own bar at the bottom.)
@@ -752,7 +752,11 @@ export function mountControls(
     lastKb = kb;
     const caret = page.coordsAtPos(head),
       top = dock.getBoundingClientRect().top * o.zoom();
-    if (caret && caret.bottom > top - 12) win.scrollBy(0, caret.bottom - top + 12);
+    if (!caret || caret.bottom <= top - 12) return;
+    // (A page that fills the window scrolls nothing: a board moves its surface, templates/shared/stage.js.)
+    const pan = (win as Window & { ergaPan?: (dx: number, dy: number) => void }).ergaPan;
+    if (pan) pan(0, top - 12 - caret.bottom);
+    else win.scrollBy(0, caret.bottom - top + 12);
   }
   const watched: [EventTarget, string][] = [
     [doc, "focusin"],

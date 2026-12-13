@@ -134,7 +134,7 @@ export function blockRange(units: M.Unit[], from: number, to: number, caret?: nu
  * only the rule goes. `at` is where the caret goes, before the changes.
  */
 export function joinBlocks(src: string, prev: M.Unit, next: M.Unit, pos: number): (Change[] & { at: number }) | null {
-  if (/^(td|th|caption)$/.test(prev.tag) || /^(td|th|caption)$/.test(next.tag)) return null;
+  if (M.fixed(src, prev) || M.fixed(src, next)) return null;
   // Don't delete a blank block that still owns non-editable controls (e.g. a row's `<button>` beside an empty `<span>`).
   if ((placeholderBr(src, next) && next.runs.some((r) => !r.editable)) || (placeholderBr(src, prev) && prev.runs.some((r) => !r.editable)))
     return null;
@@ -358,9 +358,7 @@ export function replace(page: Page, from: number, to: number, text: string, user
   const insert = text ? escapeHtmlText(text) : "";
   // Across blocks.
   const between = units.slice(a.id, b.id + 1);
-  const joinable =
-    !/^(td|th|caption)$/.test(a.tag) &&
-    between.every((u, i) => i == 0 || (!/^(td|th|caption)$/.test(u.tag) && M.adjacent(src, between[i - 1], u)));
+  const joinable = !M.fixed(src, a) && between.every((u, i) => i == 0 || (!M.fixed(src, u) && M.adjacent(src, between[i - 1], u)));
   if (!joinable) {
     // The text inside the two end blocks goes, and so do the paragraphs, headings and list items in between (climbing
     // to any container like a list left completely empty between `a` and `b`); other blocks (a table's cells, a
@@ -371,7 +369,7 @@ export function replace(page: Page, from: number, to: number, text: string, user
     let last = M.textEnd(a);
     for (const u of midUnits) {
       if (u.from < last || u.to > M.textStart(b)) continue;
-      if (!WHOLE_BLOCKS.test(u.tag)) {
+      if (!WHOLE_BLOCKS.test(u.tag) || M.fixed(src, u)) {
         keptUnits.push(u);
         last = u.contentTo;
       } else {
@@ -572,7 +570,8 @@ function deleteKey(page: Page, sel: Sel, forward: boolean): Step | null {
 /**
  * Backspace at the start of a block, or Delete at the end of the one before (the caret at `pos`): `next` goes, and its
  * content moves to the end of `prev`, which keeps its own tag (joinBlocks). Where the two can't join (a table's edge,
- * a picture or a widget between), the caret goes to the other block: the end of `prev`, or the start of `next`.
+ * a picture or a widget between), the caret goes to the other block: the end of `prev`, or the start of `next`. At
+ * the edge of a part (M.part), nothing: null.
  */
 function join(page: Page, prevId: number, nextId: number, pos: number, forward: boolean): Step | null {
   const prev = page.units[prevId],
@@ -586,6 +585,8 @@ function join(page: Page, prevId: number, nextId: number, pos: number, forward: 
       const removed = removeBlankBlock(page.src, gone, target, !forward);
       if (removed) return { ...removed, undo: "own" };
     }
+    // (A part's edge: the caret stays, so a key held down deletes nothing beyond it.)
+    if (M.part(page.src, prev) != M.part(page.src, next)) return null;
     const br = placeholderBr(page.src, target);
     return {
       changes: [],
@@ -627,7 +628,7 @@ function enterAt(page: Page, pos: number, shift: boolean): Step | null {
   const at = (insert: string, caret: number) => step([{ from: pos, insert }], { anchor: caret }, "input", src);
   const rule = shift && u.tag != "pre" ? null : enterBlock(src, u, pos, u.tag == "summary" && page.open(u));
   if (rule) return { ...rule, undo: "own" };
-  if (shift || !BLOCK_SPLIT.has(u.tag)) {
+  if (shift || !BLOCK_SPLIT.has(u.tag) || M.fixed(src, u)) {
     // At the end of a block's text, a second <br> holds the new, empty line open (see lineHolder).
     const last = !emptyIn(src, u, u.contentFrom, pos) && emptyIn(src, u, pos, u.contentTo) && !/<br\b/i.test(src.slice(pos, u.contentTo));
     return at(last ? "<br><br>" : "<br>", pos + 4);
@@ -746,7 +747,7 @@ function paste(page: Page, sel: Sel, blocks: C.Block[]): Step | null {
   let insert: string, from: number, to: number, caret: number;
   let leftRevert: Change | null = null,
     rightRevert: Change | null = null;
-  if ((!inList && !SPLITS.test(u.tag)) || (pieces.length == 1 && pieces[0].html != null)) {
+  if ((!inList && (!SPLITS.test(u.tag) || M.fixed(src, u))) || (pieces.length == 1 && pieces[0].html != null)) {
     // Into the block, inside the formatting at the caret; a link or inline code can't hold a link.
     let inner = pieces.length == 1 && pieces[0].html != null ? pieces[0].html : C.flatHtml(blocks).join("<br>");
     if (stack.some((t) => t.tag == "a" || t.tag == "code")) inner = inner.replace(/<\/?a\b[^>]*>/g, "");

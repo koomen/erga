@@ -125,7 +125,7 @@ function attach(ed: EditorCore, html: string, onBind?: () => void, onReady?: () 
   style.setAttribute("data-erga", "page");
   style.textContent = PAGE_STYLE;
   (doc.head ?? doc.documentElement).append(style);
-  doc.documentElement.setAttribute("data-erga-editing", "");
+  doc.documentElement.setAttribute("data-erga-editing", ed.config.comment ? "comment" : "");
   ed.win!.dispatchEvent(new Event("erga-editing"));
   ed.mirror = ed.tree ? Mirror.bind(doc, ed.tree, html) : null;
   for (const u of ed.units) {

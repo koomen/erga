@@ -1,5 +1,6 @@
 // `ergaEditor`, for the page's own script (server/pages/reader.ts puts it in a document's page): whether the editor is
-// on it now (`editing`, and data-erga-editing on its <html>, which the editor sets and takes off: page-runtime/room/frame.ts), with
+// on it now for a person who may edit (`editing`, and data-erga-editing on its <html>, which the editor sets and takes
+// off: page-runtime/room/frame.ts; for a person who may only comment its value is "comment", and `editing` is false), with
 // the event erga-editing on the window as it changes, `call(edit, input)` for one of the page's own edits (its API:
 // document/api/page-api.ts, shared/instructions.ts, "page-api"), which waits for the editor (window.__ergaCall:
 // page-runtime/room/render.ts), `cleanClone(el)` for a copy of an element without the editor's own elements or attributes,
@@ -37,7 +38,8 @@ export default function pageEditingApi(): void {
   w.__ergaText = () => !own || text;
   w.ergaEditor = Object.freeze({
     get editing() {
-      return document.documentElement.hasAttribute("data-erga-editing");
+      // ("comment": the editor is on the page for a person who may comment and not edit. No control of the page's edits.)
+      return document.documentElement.getAttribute("data-erga-editing") === "";
     },
     call: (edit: string, input?: unknown) =>
       new Promise<unknown>((done) => {

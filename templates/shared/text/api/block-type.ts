@@ -45,10 +45,10 @@ const differ = (from: number, was: string, now: string): Change[] => {
 };
 const byPlace = (changes: Change[]) => changes.sort((a, b) => a.from - b.from || (a.to ?? a.from) - a.from - ((b.to ?? b.from) - b.from));
 
-/** The type of a block of text; null for one that has none (a table's cell, a <div>, a paragraph in a list item). */
+/** The type of a block of text; null for one that has none (a table's cell, a <div>, a paragraph in a list item, a block that stays as it is: M.fixed). */
 export function blockType(src: string, u: M.Unit): BlockType | null {
   const up = u.node.parent;
-  if (!closed(src, u.node)) return null;
+  if (!closed(src, u.node) || M.fixed(src, u)) return null;
   if (u.tag == "pre") return "code";
   if (u.tag == "li") return isList(up) ? (todoBox(src, u) ? "todo" : (up.tag as "ul" | "ol")) : null;
   if (HEADING.test(u.tag)) return u.tag as BlockType;

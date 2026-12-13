@@ -135,14 +135,7 @@ const EXPECTED: Record<OwnMode, Record<string, unknown>> = {
     toShellOnly: true,
   },
   "commenter-uploads-and-remove": {
-    commenter: [
-      true,
-      1,
-      1,
-      false,
-      'the page names no API module of its own (<meta name="erga-api" content="api.js">) that the document has',
-      0,
-    ],
+    commenter: [true, 1, 1, false, "a person who may only comment makes no edit.", 0],
     filesApplied: [[["notes/style.css"]], false, [["images/pic.png", "cancel"]], 1, 2],
     removed: [true, true, true, true],
     caret: null,
@@ -358,7 +351,8 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
         "notes/style.css": "p{}",
       });
       const port = await boot(room, "ep-f2", { comment: true } as Mode);
-      const readOnly = fh()!.page!.readOnly;
+      // (Read-only, and the page says "comment" to its own script: ergaEditor.editing is false, and it shows no tool.)
+      const readOnly = fh()!.page!.readOnly && harness.doc.documentElement.getAttribute("data-erga-editing") === "comment";
       // (How often the page's picture asked for its file, at its address from this page.)
       let asks = 0;
       const pic = harness.doc.querySelector("img")!;
@@ -410,7 +404,7 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
       harness.flushRafs();
       await sync(port, room);
       const caret = presence()?.cursor ?? null;
-      // (This page names no API of its own: its script's edit is refused, and a commenter hears nothing of it.)
+      // (A commenter's page makes no edit of its own: its script's is refused, and a commenter hears nothing of it.)
       const none = await answered(call("add"));
       const commenter = [
         readOnly,

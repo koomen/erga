@@ -8,15 +8,21 @@
 <meta name="erga-api" content="api.js">
 <script type="module" src="/erga/board/board.js"></script>
 <style>
-  /* A board of UI mocks. The board (main.board) has its title in an h1 (the document's name), and holds rows (section.row, each with an id and a title in its h2), and
-     a row holds frames (figure.frame, each with an id): the frame's name in its figcaption, and the mock in its
-     div.screen. Nothing is placed by hand: the rows stack, and the frames of a row stand side by side, with the same
-     gaps everywhere. Add, take out or resize a frame, and the board makes room.
-       A frame's size is its class: phone (390 x 844), tablet (820 x 1180) or laptop (1440 x 900). A frame of its own
-       size has none of them, and its size in its style: style="--w: 480px; --h: 320px".
+  /* A board of UI mocks. The board (main.board) has its title in an h1 (the document's name), and holds rows
+     (section.row, each with an id and a title in its h2), and a row holds frames (figure.frame, each with an id): the
+     frame's name in its figcaption, and the mock in its div.screen. Nothing is placed by hand: the rows stack, and the
+     frames of a row stand side by side, with the same gaps everywhere. Add, take out or resize a frame, and the board
+     makes room. A row may have no frame.
+       A frame's size is its class: phone (390 x 844), tablet (820 x 1180) or laptop (1440 x 900); a long or short
+       one has its height in its style too: style="--h: 1200px". A frame of its own size has none of the classes, and
+       its size in its style: style="--w: 480px; --h: 320px". A mock longer than its frame is cut at the frame's end.
      The mock is plain HTML: its words are text to type in, as in any document. Its look is the mock kit below: a
      p.status, h1 to h3, p, p.btn (and p.btn.quiet), p.field, div.card, ul.list, span.chip, div.art (a picture's
-     place), div.split with an aside.side, p.muted. A mock with class="screen dark" is dark.
+     place), div.split with an aside.side, p.muted; class="last" puts a block, and those after it, at the mock's end.
+     A mock with class="screen dark" is dark.
+     Each part keeps its text apart: no key joins a frame's name, a mock or a title with the text of another (a
+     figure and its figcaption by themselves, the titles by data-erga-apart). data-last on the board is api.js's: the
+     last number it gave to a frame and to a row.
      The board's ground and names follow erga.css's tokens (--bg, --ink, --muted, --line, --accent): light and dark
      follow the reader's system, and data-theme="dark" on <html> holds dark. The mocks keep their own colours.
      /erga/board/board.js moves the camera (a drag or the wheel moves, a pinch zooms) and, in the editor, shows the
@@ -26,7 +32,7 @@
   html.stage-pan, html.stage-pan * { cursor: grabbing !important; }
   body { position: fixed; inset: 0; overflow: hidden; overflow: clip; background: none; margin: 0;
     -webkit-user-select: none; user-select: none; }
-  [data-erga-editing] body :is(h1, h2, h3, h4, p, li, figcaption) { -webkit-user-select: text; user-select: text; cursor: text; }
+  [data-erga-editing] body :is(h1, h2, h3, h4, p, li, figcaption):not([data-erga-noedit]) { -webkit-user-select: text; user-select: text; cursor: text; }
 
   /* The board: rows under each other, frames side by side, each with its name over it. */
   .board { position: absolute; left: 0; top: 0; width: max-content; transform-origin: 0 0; display: flex;
@@ -35,8 +41,16 @@
   .row { position: relative; display: flex; align-items: flex-start; gap: 96px; padding-top: 104px; }
   .row > h2 { position: absolute; left: 0; top: 0; margin: 0; white-space: nowrap; color: var(--ink);
     font: 600 40px/1.2 var(--display); letter-spacing: -.01em; }
-  .frame { flex: none; margin: 0; display: flex; flex-direction: column; gap: 16px; }
-  .frame > figcaption { min-height: 1.4em; color: var(--muted); font: 500 20px/1.4 var(--erga-ui); white-space: nowrap; }
+  .row:not(:has(> .frame)) { min-width: 390px; min-height: 420px; }
+  /* (A frame is as wide as its mock: a long name is cut, and widens no row.) */
+  .frame { flex: none; width: var(--w); margin: 0; display: flex; flex-direction: column; gap: 16px; }
+  .frame > figcaption { min-height: 1.4em; color: var(--muted); font: 500 20px/1.4 var(--erga-ui); white-space: nowrap;
+    overflow: hidden; text-overflow: ellipsis; }
+  /* An emptied title or name stays, and says what it is. */
+  :is(.board > h1, .row > h2, .frame > figcaption):is(:empty, :has(> br:only-child))::before { position: absolute; opacity: .55; pointer-events: none; }
+  .board > h1:is(:empty, :has(> br:only-child))::before { content: "Untitled board"; }
+  .row > h2:is(:empty, :has(> br:only-child))::before { content: "Untitled row"; }
+  .frame > figcaption:is(:empty, :has(> br:only-child))::before { content: "Untitled screen"; }
   .frame { --w: 800px; --h: 600px; }
   .frame.phone { --w: 390px; --h: 844px; --r: 48px; }
   .frame.tablet { --w: 820px; --h: 1180px; --r: 28px; }
@@ -74,7 +88,7 @@
   .screen .side p.on { background: var(--soft); font-weight: 600; }
   .screen .split > div { flex: 1; display: flex; flex-direction: column; gap: 20px; }
   .screen .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 20px; }
-  .screen .grow { flex: 1; }
+  .screen .last { margin-top: auto; }
   @page { size: landscape; margin: 0.4in; }
   @media print {
     html, body { position: static; height: auto; overflow: visible; background: #fff; }
@@ -85,22 +99,22 @@
     .frame { break-inside: avoid; break-after: page; gap: 8px; }
     .row:last-of-type .frame:last-of-type { break-after: auto; }
     .frame > figcaption { font-size: 13px; color: #52555e; }
-    .screen { max-width: 100%; box-shadow: 0 0 0 1px rgb(0 0 0 / .14); print-color-adjust: exact; -webkit-print-color-adjust: exact; }
-    .frame.laptop .screen { zoom: 0.66; }
-    .frame.tablet .screen { zoom: 0.54; }
-    .frame.phone .screen { zoom: 0.72; }
+    .frame { width: auto; }
+    /* (A mock fits its page: 9.9in by 6.6in at most, whatever its size. atan2 of two lengths, then tan: their ratio.) */
+    .screen { zoom: min(1, tan(atan2(9.9in, var(--w))), tan(atan2(6.6in, var(--h)))); box-shadow: 0 0 0 1px rgb(0 0 0 / .14);
+      print-color-adjust: exact; -webkit-print-color-adjust: exact; }
   }
 </style>
 </head>
 <body>
-<main class="board">
-  <h1>Tern: trips with friends</h1>
+<main class="board" data-last="f6 r2">
+  <h1 data-erga-apart>Tern: trips with friends</h1>
   <section class="row" id="r1">
-    <h2>Onboarding</h2>
+    <h2 data-erga-apart>Onboarding</h2>
     <figure class="frame phone" id="f1">
       <figcaption>Welcome</figcaption>
       <div class="screen">
-        <p class="status"><span>9:41</span><span>●●●</span></p>
+        <p class="status" data-erga-noedit><span>9:41</span><span>●●●</span></p>
         <div class="art"></div>
         <h1>Plan trips together</h1>
         <p class="muted">One place for the dates, the bookings and the ideas everyone sends in the group chat.</p>
@@ -111,20 +125,19 @@
     <figure class="frame phone" id="f2">
       <figcaption>Sign in</figcaption>
       <div class="screen">
-        <p class="status"><span>9:41</span><span>●●●</span></p>
+        <p class="status" data-erga-noedit><span>9:41</span><span>●●●</span></p>
         <h1>Welcome back</h1>
         <p class="muted">Sign in to see your trips.</p>
         <p class="field">Email</p>
         <p class="field">Password</p>
         <p class="btn">Sign in</p>
-        <p class="grow"></p>
-        <p class="muted" style="text-align: center">New here? Make an account</p>
+        <p class="muted last" style="text-align: center">New here? Make an account</p>
       </div>
     </figure>
     <figure class="frame phone" id="f3">
       <figcaption>Your trip</figcaption>
       <div class="screen">
-        <p class="status"><span>9:41</span><span>●●●</span></p>
+        <p class="status" data-erga-noedit><span>9:41</span><span>●●●</span></p>
         <p><span class="chip">June 12 – 19</span></p>
         <h1>Lisbon with friends</h1>
         <ul class="list">
@@ -138,7 +151,7 @@
     </figure>
   </section>
   <section class="row" id="r2">
-    <h2>Trips on a big screen</h2>
+    <h2 data-erga-apart>Trips on a big screen</h2>
     <figure class="frame laptop" id="f4">
       <figcaption>Trips, desktop</figcaption>
       <div class="screen">
@@ -171,7 +184,7 @@
     <figure class="frame tablet" id="f5">
       <figcaption>Your trip, tablet</figcaption>
       <div class="screen">
-        <p class="status"><span>9:41</span><span>●●●</span></p>
+        <p class="status" data-erga-noedit><span>9:41</span><span>●●●</span></p>
         <div class="art band"></div>
         <p><span class="chip">June 12 – 19</span> <span class="chip">5 people</span></p>
         <h1>Lisbon with friends</h1>

@@ -217,13 +217,15 @@ async function pageEdit(ed: EditorCore, win: Window, edit: unknown, input: unkno
     );
     return { ok: false, error };
   };
+  // (A person who may comment and not edit: no edit of the page's own either, and nothing to tell them.)
+  if (ed.config.comment) return { ok: false, error: "a person who may only comment makes no edit." };
   if (typeof edit != "string" || !edit) return refuse("ergaEditor.call takes the edit's name, then its input.");
   if (!ed.config.pageEdit) return refuse("this editor can't make the page's own edits.");
   const html = src(ed);
   const r = await ed.config.pageEdit(html, edit, input);
   if ("error" in r) return refuse(r.error);
   if (ed.stopped || win != ed.win || src(ed) != html) return refuse("the page changed while its edit was made. Try once more.");
-  make(ed, r.changes, "input.page", r.caret);
+  make(ed, r.changes, "input.page", r.caret, r.still);
   return { ok: true };
 }
 
@@ -231,12 +233,15 @@ async function pageEdit(ed: EditorCore, win: Window, edit: unknown, input: unkno
  * Changes to the source from controls on the page (its own edits: ergaEditor.call), made as the person's own: one undo
  * step, and the caret where the change is, so typing and undo go on from there; new text selected, to type over it.
  * `caret`: where it goes instead, in the text block at or after `at` (in the new text), and whether that block's text is selected.
+ * `still`: the caret stays where it is (attributes alone changed: a frame's size. The next key would else type over
+ * the text after the tag: the frame's name).
  */
 export function make(
   ed: EditorCore,
   changes: { from: number; to: number; insert: string }[],
   userEvent = "input.page",
-  caret?: { at: number; select: boolean }
+  caret?: { at: number; select: boolean },
+  still?: boolean
 ): void {
   if (!changes.length) return;
   const set = ed.state.changes(changes);
@@ -246,7 +251,7 @@ export function make(
   // (A page with an editor of its own has no text blocks, and so no caret of the text editor's to place.)
   const nextUnits = ed.text ? analyze(ed, set.apply(ed.state.doc).toString()).units : [];
   const u = nextUnits.find((x) => x.to > at && x.runs.some((r) => r.editable)) ?? nextUnits.at(-1);
-  const selection = u ? (select ? { anchor: M.textStart(u), head: M.textEnd(u) } : { anchor: M.textEnd(u) }) : undefined;
+  const selection = u && !still ? (select ? { anchor: M.textStart(u), head: M.textEnd(u) } : { anchor: M.textEnd(u) }) : undefined;
   dispatch(ed, { changes: set, ...(selection ? { selection } : {}), userEvent });
   // (The page's script draws its controls on the new elements: shared/instructions.ts, "page-api".)
   if (isStale(ed) || ed.unshown) requestReload(ed, "page-edit");
