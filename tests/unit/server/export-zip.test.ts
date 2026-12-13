@@ -40,6 +40,7 @@ describe("export-zip template discovery, edge rewriters, and offline stub", () =
     expect(deps).toContain("typeset.js");
     expect(deps).toContain("typeset.css");
     expect(deps).toContain("typst/engine.js");
+    expect(deps).toContain("typst/worker.js");
     expect(deps).toContain("typst/typst.js");
     expect(deps).toContain("typst/renderer.wasm");
     expect(deps).toContain("typst/compiler.wasm.gz.0");

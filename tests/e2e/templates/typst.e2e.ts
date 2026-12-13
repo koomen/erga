@@ -93,17 +93,38 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     const titles = () => Promise.all([name(), page.locator("#doc-title-text").textContent(), page.title()]);
     await click(".blk");
     await page.keyboard.press("ControlOrMeta+a");
-    await page.keyboard.insertText("= Draft");
+    // Time the first preview of the new title from the last input, inside the frame, independently of the save.
+    await paper(`(() => {
+      let last;
+      const typed = () => last = performance.now();
+      r.addEventListener("input", typed, true);
+      const observer = new MutationObserver(() => {
+        if (!r.querySelector(".master svg")?.textContent.includes("Draft")) return;
+        window.__previewDelay = performance.now() - last;
+        observer.disconnect();
+        r.removeEventListener("input", typed, true);
+      });
+      observer.observe(r.querySelector(".master"), { childList: true, subtree: true });
+    })()`);
+    await page.keyboard.type("= Draft");
     await expect.poll(file).toContain("= Draft");
     await expect.poll(titles).toEqual(["Draft", "Draft", "Draft"]);
+    await expect.poll(() => paper<boolean>(`window.__previewDelay != null`)).toBe(true);
+    expect(await paper<number>(`window.__previewDelay`)).toBeGreaterThanOrEqual(150);
+    const origin = new URL(pageFrame(page)!.url()).origin;
+    expect(page.workers().map((w) => w.url())).toContain(`${origin}/erga/typst/worker.js`);
     // A click on a block opens its source under it. A key there is an edit of the file itself, and a bracket or a
     // dollar sign comes with its other half.
     await click(".blk", 1);
     await expect.poll(() => paper<string>(`r.querySelector(".strip .ta")?.value ?? ""`)).toMatch(/^Write in Typst here/);
+    const titlePiece = await pageFrame(page)!.locator(".piece svg").first().elementHandle();
+    const titleText = await pageFrame(page)!.locator(".master .typst-text").first().elementHandle();
     await page.keyboard.type(" Now $x^2");
     await expect.poll(file).toContain("a new section. Now $x^2$\n");
     // The page is typeset again from the new text: the block's part of the picture is the page's newest.
     await expect.poll(() => paper<boolean>(`r.querySelector(".master svg").textContent.includes("Now")`)).toBe(true);
+    expect(await titlePiece.evaluate((el) => el.isConnected), "typing in the paragraph kept the title’s picture").toBe(true);
+    expect(await titleText.evaluate((el) => el.isConnected), "the original title text is still in the SVG").toBe(true);
     // An agent's edit of the file shows in the open paper, with no reload.
     expect((await runTool(s.root, "edit", { document: id, path: "main.typ", edits: [{ oldText: "Draft", newText: "Thesis" }] })).ok).toBe(
       true
@@ -143,9 +164,13 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     // (After a change between Line by line and Source the page is typeset again as before: one that took a while waited
     // for the panes to rest, which they did only after the doors of Side by side.)
     const short = await file();
-    const long = `${short}\n${Array.from({ length: 60 }, (_, i) => `== Part ${i}\n\n${"A line of words that the engine sets. ".repeat(5)}\n`).join("\n")}`;
+    // A name computed by Typst also goes through the frame for the file, even though prefetch cannot see it.
+    expect((await runTool(s.root, "write", { document: id, path: "part.typ", content: "Included section" })).ok).toBe(true);
+    const long = `${short}\n#include ("part" + ".typ")\n\n${Array.from({ length: 60 }, (_, i) => `== Part ${i}\n\n${"A line of words that the engine sets. ".repeat(5)}\n`).join("\n")}`;
     expect((await runTool(s.root, "write", { document: id, path: "main.typ", content: long })).ok).toBe(true);
-    await expect.poll(() => paper<boolean>(`r.querySelector(".master svg").textContent.includes("Part 59")`)).toBe(true);
+    await expect.poll(() => paper<boolean>(`r.querySelector(".master svg").textContent.includes("Included section")`)).toBe(true);
+    expect((await runTool(s.root, "write", { document: id, path: "part.typ", content: "Revised section" })).ok).toBe(true);
+    await expect.poll(() => paper<boolean>(`r.querySelector(".master svg").textContent.includes("Revised section")`)).toBe(true);
     expect(
       (await runTool(s.root, "edit", { document: id, path: "main.typ", edits: [{ oldText: "== Part 59", newText: "== Last part" }] })).ok
     ).toBe(true);

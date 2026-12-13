@@ -1,6 +1,6 @@
 # What this folder holds, and its licenses
 
-`engine.js` is Erga's own. The other files are the work of others, copied as they are (the compiler as gzip, in parts):
+`engine.js` and `worker.js` are Erga's own. The other files are the work of others, copied as they are (the compiler as gzip, in parts):
 
 | File | From | License |
 | --- | --- | --- |
@@ -11,11 +11,11 @@
 | `fonts/NewCMMath-Regular.otf` | New Computer Modern Math, from typst-assets 0.13.1 | GUST Font License |
 | `fonts/DejaVuSansMono.ttf` | DejaVu Sans Mono, from typst-assets 0.13.1 | DejaVu Fonts License (Bitstream Vera) |
 
-The compiler is 28 MB. It is here as one gzip stream (11 MB) in parts of 4 MB at most, which `engine.js` joins and
+The compiler is 28 MB. It is here as one gzip stream (11 MB) in parts of 4 MB at most, which `worker.js` joins and
 unpacks in the browser. Erga's view of a page for agents gives a page no file over 8 MB (`worker/render.ts`).
 
 To take a newer typst.ts: copy `typst.js` and `renderer.wasm` again under the same names, make the compiler's parts,
-and set `COMPILER` in `engine.js` to the number of parts and the size of the gzip:
+and set `COMPILER` in `worker.js` to the number of parts and the size of the gzip:
 
     gzip -9 -n -c typst_ts_web_compiler_bg.wasm > compiler.wasm.gz
     split -b 4000000 -d -a 1 compiler.wasm.gz compiler.wasm.gz. && rm compiler.wasm.gz

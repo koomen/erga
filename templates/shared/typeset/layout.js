@@ -20,6 +20,34 @@ function safeLinks(root) {
   }
 }
 
+// A long paper can have tens of thousands of SVG glyph references. Keep the unchanged lines and
+// definitions in place: replacing the whole SVG makes the browser lay out every glyph twice.
+function update(old, next) {
+  if (old.isEqualNode(next)) return;
+  if (!next.matches?.("svg, defs, .typst-page, .typst-group") || old.nodeName != next.nodeName) return old.replaceWith(next);
+  for (const a of [...old.attributes]) if (!next.hasAttribute(a.name)) old.removeAttribute(a.name);
+  for (const a of next.attributes) if (old.getAttribute(a.name) != a.value) old.setAttributeNS(a.namespaceURI, a.name, a.value);
+  // Typst sorts the glyphs by id. A new letter in the middle must not invalidate every use of the ones after it.
+  if (next.matches("defs.glyph")) {
+    const keep = new Map([...old.children].map((el) => [el.id, el]));
+    for (const glyph of [...next.children]) {
+      const prior = keep.get(glyph.id);
+      if (!prior) old.append(glyph);
+      else if (!prior.isEqualNode(glyph)) prior.replaceWith(glyph);
+      keep.delete(glyph.id);
+    }
+    for (const glyph of keep.values()) glyph.remove();
+    return;
+  }
+  const was = [...old.childNodes],
+    now = [...next.childNodes];
+  for (let i = 0; i < now.length; i++) {
+    if (was[i]) update(was[i], now[i]);
+    else old.append(now[i]);
+  }
+  for (const child of was.slice(now.length)) child.remove();
+}
+
 /**
  * The engine's picture (`res`: { svg, map, marked }) goes into `master` (by way of `measure`), and each block of the source `j`
  * ({ src, blocks, o }) gets its part of it. Answers the layout: the picture's size (W, H), where each block's part
@@ -27,16 +55,23 @@ function safeLinks(root) {
  * names the picture for a screen reader; `before` is the layout before this one. null when the picture has no page.
  */
 export function place(measure, master, res, j, name, before) {
-  // (The picture is measured in a box that is always laid out: the page's own pane is not, while only the source shows.)
-  measure.innerHTML = res.svg;
-  const doc = measure.querySelector("svg"),
-    sheets = doc ? [...doc.querySelectorAll("g.typst-page")] : [];
-  if (!doc || !sheets.length) return null;
-  safeLinks(measure);
+  // With only the source showing, the hidden pane has no layout. Measure the SVG beside it then.
+  const box = master.checkVisibility() ? master : measure;
+  const parsed = document.createElement("template");
+  parsed.innerHTML = res.svg;
+  let doc = parsed.content.querySelector("svg");
+  if (!doc?.querySelector("g.typst-page")) return null;
+  safeLinks(doc);
   doc.removeAttribute("width");
   doc.removeAttribute("height");
   doc.setAttribute("role", "document");
   doc.setAttribute("aria-label", name);
+  const parts = (sheet) => [...(sheet.querySelector(":scope > g.typst-group") || sheet).children];
+  doc.querySelectorAll("g.typst-page").forEach((sheet, s) => parts(sheet).forEach((el, k) => (el.id = `ts-k${s}-${k}`)));
+  if (box.firstElementChild) update(box.firstElementChild, doc);
+  else box.append(doc);
+  doc = box.firstElementChild;
+  const sheets = [...doc.querySelectorAll("g.typst-page")];
   const W = Number(doc.getAttribute("data-width")) || doc.viewBox.baseVal.width || j.o.w,
     H = Number(doc.getAttribute("data-height")) || doc.viewBox.baseVal.height || 0,
     n = j.blocks.length;
@@ -48,7 +83,7 @@ export function place(measure, master, res, j, name, before) {
   // hundreds of blocks.)
   const kids = [];
   sheets.forEach((sheet, s) =>
-    [...(sheet.querySelector(":scope > g.typst-group") || sheet).children].forEach((el, k) => {
+    parts(sheet).forEach((el) => {
       let box = null;
       try {
         box = el.getBBox();
@@ -60,7 +95,6 @@ export function place(measure, master, res, j, name, before) {
       // (A flat part, as a rule across the page, counts with a point above and below it.)
       const y = offsets[s] + (at ? Number(at[1]) : 0) + box.y - (box.height > 0 ? 0 : 1),
         h = box.height > 0 ? box.height : 2;
-      el.id = `ts-k${s}-${k}`;
       kids.push({ id: el.id, dy: offsets[s], top: plain ? y : -Infinity, bottom: plain ? y + h : Infinity });
     })
   );
@@ -84,7 +118,7 @@ export function place(measure, master, res, j, name, before) {
   // The first block with a place starts at the page's top (without marks: the whole page is the first block).
   const top = res.marked ? ys.findIndex((y) => y != null) : 0;
   for (let i = 0; i <= Math.max(0, top); i++) cuts[i] = 0;
-  master.replaceChildren(doc);
+  if (box == measure) master.replaceChildren(doc);
   const number = (before?.n || 0) + 1;
   /** The part of the picture from y0 to y1, in `el`: only the top parts that are there, by their names. */
   const draw = (el, y0, y1) => {
@@ -94,7 +128,8 @@ export function place(measure, master, res, j, name, before) {
     const uses = kids.map((c) =>
       c.bottom > y0 + 0.01 && c.top < y1 - 0.01 ? `<use href="#${c.id}"${c.dy ? ` transform="translate(0 ${c.dy})"` : ""}/>` : ""
     );
-    el.innerHTML = `<svg viewBox="0 ${y0} ${W} ${y1 - y0}" aria-hidden="true">${uses.join("")}</svg>`;
+    const html = `<svg viewBox="0 ${y0} ${W} ${y1 - y0}" aria-hidden="true">${uses.join("")}</svg>`;
+    if (el.picture != html) el.innerHTML = el.picture = html;
   };
   return { W, H, cuts, draw, n: number, w: j.o.w, ink: j.o.ink, src: j.src, texts: j.blocks.map((b) => j.src.slice(b.from, b.to)) };
 }

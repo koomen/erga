@@ -212,17 +212,11 @@ async function mount(host) {
   };
 
   async function pump() {
-    if (busy || status != "ready") return;
+    if (busy || pumpTimer || status != "ready") return;
     const j = { src: st.src, blocks: parse(), o: { w: width(), ink: ink() } },
       key = `${j.o.w}|${j.o.ink}|${j.src}`;
-    // (A long paper is not typeset at each frame of a pane's move: it comes once the panes rest. And not at each key
-    // of a fast hand: it comes when the keys pause.)
     if (key == done || (moving && lastMs > 24 && layout)) return;
-    if (lastMs > 120 && layout && performance.now() - lastKeyAt < 140) {
-      clearTimeout(pumpTimer);
-      pumpTimer = setTimeout(pump, 150);
-      return;
-    }
+    done = key;
     busy = true;
     const t0 = performance.now();
     try {
@@ -231,18 +225,22 @@ async function mount(host) {
         tokensOf = j.src;
       }
     } catch {}
+    let job = j;
     const res = await engine.typeset(j.src, j.blocks, j.o);
+    let picture = res;
     // The source doesn't compile: the page keeps the last version that worked, typeset for the window as it is now.
     if (res.error && layout && layout.src != j.src && (layout.w != j.o.w || layout.ink != j.o.ink)) {
-      const bl = engine.split(layout.src);
-      const again = await engine.typeset(layout.src, bl, j.o);
-      if (!again.error)
-        layout = (engine.place ?? place)(measure, master, again, { src: layout.src, blocks: bl, o: j.o }, titleOf(), layout) || layout;
+      job = { src: layout.src, blocks: engine.split(layout.src), o: j.o };
+      picture = await engine.typeset(job.src, job.blocks, job.o);
     }
-    if (!res.error) layout = (engine.place ?? place)(measure, master, res, j, titleOf(), layout) || layout;
-    lastMs = performance.now() - t0;
     busy = false;
-    done = key;
+    // A later edit or a changed figure superseded the worker's answer.
+    if (st.src != j.src || done != key || pumpTimer) {
+      done = "";
+      return pump();
+    }
+    if (!picture.error) layout = (engine.place ?? place)(measure, master, picture, job, titleOf(), layout) || layout;
+    lastMs = performance.now() - t0;
     setError(res.error || null);
     draw();
     if (!res.error) keepInView();
@@ -542,6 +540,11 @@ async function mount(host) {
       st.src = src;
       store.write(src, d);
       lastKeyAt = performance.now();
+      clearTimeout(pumpTimer);
+      pumpTimer = setTimeout(() => {
+        pumpTimer = 0;
+        void pump();
+      }, 150);
       quietly.typed();
       // In Erga, its own bars go quiet with this one: the page says what Erga's editor says of an edit in its text.
       // (Erga's view of a page for agents has no window around the page.)
@@ -1003,7 +1006,8 @@ async function mount(host) {
   };
   // Erga says when files of the document changed (an agent, another person). The paper's file: the page shows it, or
   // asks first when this browser has edits of its own. A file that the paper names (a figure): it is read again.
-  const docPath = url.pathname.replace(/^\/t\/[^/]+\/(?:@[^/]+\/)?/, "").replace(/^\/+/, ""),
+  const prefix = window.__ergaReader?.config.prefix || "/",
+    docPath = decodeURIComponent(url.pathname.slice(prefix.length)),
     docDir = docPath.replace(/[^/]*$/, "");
   window.addEventListener("erga-files-changed", async (e) => {
     const paths = (e.detail?.paths || []).map((p) => String(p).replace(/^\/+/, ""));
