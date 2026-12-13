@@ -181,11 +181,11 @@ test("usernames: email. The server refuses the rule until one Google Workspace i
   });
   // Someone outside the Workspace (a personal account) whom an admin added as a user: the group alone lets users in,
   // so they don't come in at all. Added as an admin, they do, and they choose.
-  await dir.addUser(ADMIN, { provider: "google", handle: "erin.smith@example.net" }, "user");
+  await dir.people.addUser(ADMIN, { provider: "google", handle: "erin.smith@example.net" }, "user");
   const outside = await signIn(of("g3", "erin.smith@example.net", ""));
   expect([outside.status, /You need permission to join/.test(await outside.text())]).toEqual([403, true]);
   expect(await dir.identities.find("google", "g3")).toBeNull();
-  await dir.addUser(ADMIN, { provider: "google", handle: "erin.smith@example.net" }, "admin");
+  await dir.people.addUser(ADMIN, { provider: "google", handle: "erin.smith@example.net" }, "admin");
   expect((await step(s, await signIn(of("g3", "erin.smith@example.net", "")))).offered).toBe("erin-smith2");
   // A change after which the one Workspace is not the one way in would stop the rule: the server asks first, with what
   // will happen, and nothing changed. So for another sign-in rule, by either operation or the setting's reset; for a

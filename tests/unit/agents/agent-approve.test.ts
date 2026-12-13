@@ -98,7 +98,7 @@ async function panel() {
 
 test("admin card names the waiting address for role and removal", async () => {
   const { dir, who, ask } = await panel();
-  const { person } = await dir.addUser(who, { provider: "google", handle: "ada@example.com" }, "user");
+  const { person } = await dir.people.addUser(who, { provider: "google", handle: "ada@example.com" }, "user");
   for (const action of ["role", "remove"])
     expect(await ask("people", { op: "set_user", action, person: person!.id, ...(action === "role" ? { role: "admin" } : {}) })).toContain(
       "ada@example.com"

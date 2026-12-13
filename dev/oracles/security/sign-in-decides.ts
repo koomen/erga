@@ -655,7 +655,7 @@ async function applyReAdd(
       await dir.users.setRole(root, login, "admin");
       break;
     case "add-user":
-      await dir.addUser(root, { provider: "sso", handle: email }, "user");
+      await dir.people.addUser(root, { provider: "sso", handle: email }, "user");
       break;
     case "group":
       // A group in the table. Single sign-on reads none, and set_access sets none there (Directory.ownsSignIn).

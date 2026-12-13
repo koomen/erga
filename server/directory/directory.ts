@@ -33,8 +33,8 @@
 import * as Effect from "effect/Effect";
 import { ServerConfig, type SignInRule } from "./settings.ts";
 import { AccessRules, SIGN_IN_KEY, type Facts } from "./access.ts";
-import { type AccountLookup, People, type Person, personHandle } from "./people.ts";
-import { type Actor, NotAllowed, NotFound, type User, type UserRole, Users } from "./users.ts";
+import { type AccountLookup, People, type Person } from "./people.ts";
+import { type Actor, NotAllowed, NotFound, type User, Users } from "./users.ts";
 
 import { Credentials, PersonKeys, type KeyCheck } from "./api-keys.ts";
 import { PageLlm } from "./page-llm.ts";
@@ -46,7 +46,7 @@ import { Lists } from "./lists.ts";
 import { Requests } from "./requests.ts";
 import { Identities, type SignInProvider, type Vouched, vouchedEmails } from "./identities.ts";
 import { sharee, unshared } from "./sharee.ts";
-import { providerName, SIGN_IN_PROVIDERS, SSO } from "../../shared/sign-in.ts";
+import { SSO } from "../../shared/sign-in.ts";
 import { PROVIDERS } from "../../shared/models.ts";
 import { SLUG_MAX, slugify } from "../../document/model/pages.ts";
 import { HOME_OWNER, HOME_SLUG, NameError, UNTITLED } from "../../document/model/names.ts";
@@ -112,9 +112,8 @@ export class Directory {
   readonly lists: Lists;
   /** Requests for access to a document, for its owner to answer (requests.ts). */
   readonly requests: Requests;
-  /** The providers an admin adds a person by on this server (the sign-in's: server/identity/), and how a login's account is found. */
+  /** The providers an admin adds a person by on this server (the sign-in's: server/identity/). */
   readonly providers: readonly SignInProvider[];
-  private readonly lookup: AccountLookup | null;
 
   /**
    * `admins`: the deploy's bootstrap admins. `locked`: settings the deploy fixes. `credentialSecret`: what the API keys
@@ -153,12 +152,11 @@ export class Directory {
     this.users = new Users(sql, opts.admins);
     this.identities = new Identities(sql, this.users);
     this.rules = new AccessRules(sql, this.users);
-    this.people = new People(sql, this.users);
     this.lists = new Lists(sql, this.users, (news) => this.publish(news), this);
     this.requests = new Requests(sql);
     this.providers = opts.providers ?? [];
+    this.people = new People(sql, this.users, this.identities, this.providers, opts.lookup);
     this.sso = this.providers.includes(SSO);
-    this.lookup = opts.lookup ?? null;
     // The one rule that is set (anyone, the group, the listed people) or SSO decides who may sign in (Users.allowed, Users.signedIn).
     this.users.gate = (user, opts) => this.maySignIn(user, opts);
     this.users.accessChanged = (login) => {
@@ -726,49 +724,6 @@ export class Directory {
   /** What the group reads of someone with no account yet, from what their provider vouched for. */
   factsOfVouched(v: Vouched): Facts {
     return { groups: v.groups ?? [] };
-  }
-
-  /**
-   * Adds a user by their provider account, with a role (the Access page's Add user): a login (the provider's id for it
-   * found now; refused when the provider has no such account) or an email. An account that signs in with it already
-   * gets the role (an admin is not made a user so: refused); anyone else waits for their first sign-in (people.ts). A bootstrap admin is an admin already:
-   * `note` says so, and nothing changes.
-   */
-  async addUser(
-    by: Actor,
-    input: { provider: unknown; handle: unknown },
-    role: UserRole
-  ): Promise<{ user?: User; person?: Person; note?: string }> {
-    await Effect.runPromise(this.users.mustAdmin(by));
-    const { provider, handle } = personHandle(input.provider, input.handle, this.providers);
-    if (SIGN_IN_PROVIDERS[provider].handle == "login") {
-      if (this.users.isBootstrapAdmin(handle)) return { user: (await this.users.get(handle))!, note: `${handle} is already an admin.` };
-      if (!this.lookup) throw new NotAllowed({ message: `This server can't ask ${providerName(provider)} for an account's id.` });
-      const found = await this.lookup(provider, handle);
-      if (!found) throw new NotAllowed({ message: `${providerName(provider)} has no account "${handle}": check the login.` });
-      const known = await this.identities.find(provider, found.subject);
-      if (known) return this.roleOfUser(by, known.login, role);
-      return { person: await this.people.add(by, { provider, handle: found.handle.toLowerCase(), subject: found.subject }, role) };
-    }
-    const [had] = await this.sql.all<{ login: string }>("SELECT login FROM emails WHERE provider = ?1 AND email = ?2", provider, handle);
-    if (had) return this.roleOfUser(by, had.login, role);
-    // An account that keeps its person by that address (people.ts, `keeps`): the role is the account's.
-    const [keeps] = await this.sql.all<{ login: string }>(
-      "SELECT login FROM people WHERE provider = ?1 AND handle = ?2 AND login IS NOT NULL",
-      provider,
-      handle
-    );
-    if (keeps && (await this.users.get(keeps.login))) return this.roleOfUser(by, keeps.login, role);
-    return { person: await this.people.add(by, { provider, handle, subject: null }, role) };
-  }
-
-  /** Gives a user that role. An admin stays one: asked as an admin, they are one already; as a user, it is refused. */
-  private async roleOfUser(by: Actor, login: string, role: UserRole): Promise<{ user: User; note?: string }> {
-    const user = await this.users.get(login);
-    if (user?.role == "admin" && role == "admin") return { user, note: `${login} is already an admin.` };
-    if (user?.role == "admin")
-      throw new NotAllowed({ message: `${login} is an admin, who can always sign in. To make them a user, remove them from Admins.` });
-    return { user: await this.users.setRole(by, login, role) };
   }
 
   /** Why a share with `typed` (a username or an email) would be refused (sharee.ts), or null: it wouldn't. */
