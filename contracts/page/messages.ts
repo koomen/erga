@@ -150,9 +150,9 @@ export type ToPage =
   | { type: "erga-files"; id: number; paths: string[]; files: string }
   | { type: "erga-patch"; id: number; page: string; files: string }
   | { type: "erga-comments"; shown: boolean }
-  | { type: "erga-comment-height"; card: string; height: number; focus: boolean }
+  | { type: "erga-comment-height"; card: string; height: number; focus: boolean; words: boolean }
   | { type: "erga-comment-sent"; card: string; thread?: string }
-  | { type: "erga-comment-cancel"; card: string }
+  | { type: "erga-comment-cancel"; card: string; words?: true }
   | { type: "erga-comment-turn"; card: string; thread: string }
   | { type: "erga-comment-answered"; card: string; thread: string }
   | { type: "erga-comment-failed"; card: string; error: string }

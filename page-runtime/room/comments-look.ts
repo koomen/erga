@@ -1,0 +1,99 @@
+// The look of the comments on the page (comments.ts draws them): the cards' styles, in the controls' look, their
+// measures, and their icons.
+
+import { BOX, LOOK } from "../../shared/browser/look";
+
+/** The rail's cards: their width, their gap to the text's column, and the room they need after it (8 px). */
+export const RAIL = { width: 272, gap: 24, after: 8 };
+/** A thread's card under its text, where the rail has no room: its width. */
+export const UNDER = 320;
+export const STYLE = `
+:host { all: initial; }
+${LOOK}
+[hidden] { display: none !important; }
+.card { position: fixed; z-index: 2147483645; background: var(--bg); border: 1px solid var(--panel-border); box-shadow: var(--shadow);
+  color: var(--fg); font: 13px/1.35 var(--font); box-sizing: border-box; }
+.th { width: ${RAIL.width}px; border-radius: 12px; padding: 12px; cursor: default; display: flex; flex-direction: column; }
+/* A long thread scrolls in its card (draw() sets the card's largest height); its box stays at the card's bottom, and a
+   fade over the last line says that more is below. */
+.msgs { flex: 0 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.more { position: relative; height: 0; flex: none; }
+.more::before { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 28px; pointer-events: none;
+  background: linear-gradient(to bottom, color-mix(in srgb, var(--bg) 0%, transparent), var(--bg)); }
+.more[hidden] { display: none; }
+.th.dim { box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05); cursor: pointer; }
+.who { display: flex; align-items: center; gap: 8px; margin: 0; }
+.a { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; color: #fff; font: 600 11px/1 var(--font); flex: none; }
+/* An agent's picture: Erga's mark, or a shared agent's letter, on black. */
+.a.ag { background: #1c1c1f; }
+.a.ag svg { width: 13px; height: 13px; stroke: none; }
+.nm { font-weight: 600; }
+.via { color: var(--soft); font-size: 12px; font-weight: 400; }
+.t { color: var(--soft); font-size: 12px; }
+.sp { flex: 1; }
+/* (As wide as an edit's box has room for its text, and its lines as high: the text stays where it is as the box opens.) */
+.msg { margin: 4px 6px 10px 30px; font-size: 13.5px; line-height: 18px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.mention { background: color-mix(in srgb, var(--caret) 14%, transparent); color: var(--link); border-radius: 5px; padding: 1px 4px; }
+.dim .msg:last-child { margin-bottom: 0; }
+.err { margin: 0 0 6px; color: #c2410c; font-size: 12.5px; }
+/* Words that are not sent, and a press that would lose them: the question, over their box. */
+.ask { margin: 0 0 6px; display: flex; align-items: center; gap: 6px; font-size: 12.5px; }
+.ask span { flex: 1; }
+.ask button { height: 24px; padding: 0 9px; border-radius: 6px; font: 600 12px/1 var(--font); color: var(--soft); }
+.ask [data-act=discard] { background: #c2410c; color: #fff; }
+.ask.edit { margin: 4px 0 6px 30px; }
+/* Room for the page to scroll to the lowest card's end: no more than a place on the page, as far down as that. */
+#room { position: absolute; left: 0; width: 1px; height: 1px; visibility: hidden; pointer-events: none; }
+.c.dark .err { color: #f59a6a; }
+/* The box's place, and the box as it looks: the window around the page draws what the person types over it
+   (comment-box.ts), and says how high it is. Its words are no text of the card's. */
+${BOX}
+.slot { margin: 2px 0 0; min-height: 36px; flex: none; display: grid; }
+.msgs:not(:has(.msg)) + .more + .slot { margin-top: 10px; }
+.text { display: flex; flex-direction: column; justify-content: flex-end; overflow: hidden; }
+.text::before { content: attr(data-ph); color: var(--chrome); flex: none; }
+.reply.was .text::before { content: attr(data-text); color: inherit; }
+:is(.act, .hint)::before { content: attr(data-l); }
+/* (The window's box is over it: its buttons are the ones that show.) */
+.reply.edit:not(.was) .acts { visibility: hidden; }
+/* A comment open for editing: its box around its text, which stays where it was; the card as high as with its box for a reply. */
+.slot.edit { margin: -1px 0 11px 22px; min-height: 0; }
+/* Under a new comment's or a reply's box: how its words reach the agent. (An edit's card keeps its room.) */
+.hint { flex: none; margin: 4px 2px 0 11px; color: var(--soft); font: 12px/16px var(--font); }
+.hint.gap { visibility: hidden; }
+/* A thread on a line with no text: a mark at the line's start, in its highlight's colours (render.ts). */
+.pin { position: fixed; z-index: 2147483644; box-sizing: border-box; border-radius: 2px; background: rgba(250, 204, 21, 0.3);
+  border-bottom: 2px solid #e0b100; }
+.pin.on { background: rgba(250, 204, 21, 0.55); }
+.err.edit { margin: 4px 0 6px 30px; }
+/* The person's agent, asked by them: "Agent is typing…" until its reply comes, or why there is none. */
+.msg.why, .msg.typing { color: var(--soft); }
+button { border: 0; background: transparent; padding: 0; font: inherit; color: inherit; cursor: pointer; display: grid; place-items: center; flex: none; }
+button:focus-visible { outline: 2px solid var(--caret); outline-offset: 1px; }
+svg { fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; }
+.rs { width: 26px; height: 26px; border-radius: 7px; color: var(--chrome); }
+.rs:hover { color: var(--chrome-hover); background: color-mix(in srgb, var(--chrome) 14%, transparent); }
+.rs svg { width: 17px; height: 17px; stroke-width: 1.8; }
+.pill { left: 50%; bottom: 20px; transform: translateX(-50%); display: flex; align-items: center; gap: 10px; border-radius: 10px;
+  padding: 7px 8px 7px 12px; white-space: nowrap; }
+/* The button at the selection, on a commenter's page. */
+.cbtn { display: flex; align-items: center; gap: 6px; border-radius: 9px; padding: 6px 11px 6px 9px; font-weight: 600; white-space: nowrap;
+  border: 1px solid var(--panel-border); background: var(--bg); }
+.cbtn svg { width: 16px; height: 16px; stroke-width: 1.8; }
+.pill .u { color: var(--caret); font-weight: 600; padding: 2px 4px; border-radius: 6px; }
+/* (Its bottom leaves room for the shell's agent circle, which floats over the page's bottom left.) */
+.under { width: ${UNDER}px; }
+.sheet { bottom: 0; border-radius: 16px 16px 0 0; padding: 8px 14px 72px; overflow-y: auto; overscroll-behavior: contain; }
+.grab { width: 36px; height: 4px; border-radius: 2px; background: var(--rule); margin: 0 auto 10px; }
+.th:not(.sheet) .grab { display: none; }
+::highlight(erga-find) { background-color: rgba(250, 204, 21, 0.38); color: inherit; }
+::highlight(erga-find-current) { background-color: #ff9632; color: #111113; }
+`;
+
+export const ICON = {
+  check: '<path d="m5.5 12.5 4 4 9-9.5"/>',
+  up: '<path d="M12 19V6M6.5 11.5 12 6l5.5 5.5"/>',
+  comment: '<path d="M5 6.5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-5.5L7.5 19v-3.5H7a2 2 0 0 1-2-2z"/>',
+  pen: '<path d="M4.75 19.25l1-4L15.6 5.4a1.4 1.4 0 0 1 2 0l1 1a1.4 1.4 0 0 1 0 2L8.75 18.25zM13.75 7.25l3 3"/>',
+};
+export const svg = (d: string) => `<svg viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;

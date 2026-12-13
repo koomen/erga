@@ -5,6 +5,9 @@
 // stand by the room that shows (all measures on the screen, after the zoom): with room beside the text's column, in a
 // rail there, each beside its text; with less, a click on a highlight opens its thread under its text; on a phone
 // (a narrow place), in a sheet at the bottom, and the page scrolls its text over the sheet.
+// In the rail, the card in use (the new comment's, or the open thread's) stands at its text, and the others make room
+// over and under it (comments-place.ts); the page scrolls its text into view as it opens, and has room to scroll to
+// the lowest card's end. Every card has its thread's ✓, and ✎ on each of the person's own comments.
 // A card is at most 60% of the place high (a sheet: half of it): a long thread scrolls in it, and its box for a reply
 // stays at its bottom. It shows its newest comment, until its person scrolls up in it: then it keeps their place, until
 // they send a comment in it, or it closes, or its card goes.
@@ -46,13 +49,16 @@ import {
   type Thread,
 } from "./comments-state";
 import { messageHTML } from "../../shared/browser/mentions";
-import { BOX, KEPT, LOOK } from "../../shared/browser/look";
+import { KEPT } from "../../shared/browser/look";
 import type { Shows } from "../../shared/browser/zoom";
 import { ms } from "../../shared/browser/timescale";
+import { TOP_ROOM } from "../../shared/browser/top-room";
 import type { PageUpdate } from "../../contracts/page/editor";
 import { TAG_HINT } from "../../shared/agent-tag";
 import { tagOut, typedTag } from "./agent-tag";
 import { dispatch } from "./change";
+import { ICON, RAIL, STYLE, svg, UNDER } from "./comments-look";
+import { EDGE, place } from "./comments-place";
 import { src, type EditorCore } from "./core";
 import { watchMoves } from "./moves";
 
@@ -96,10 +102,6 @@ export interface CommentsOptions {
 
 /** How long "Resolved · Undo" stays. */
 const UNDO_MS = 6000;
-/** The rail's cards: their width, their gap to the text's column, and the room they need after it (8 px). */
-const RAIL = { width: 272, gap: 24, after: 8 };
-/** A thread's card under its text, where the rail has no room: its width. */
-const UNDER = 320;
 /** Under this width of the page's place on the screen (px), a thread opens in the sheet. */
 const NARROW = 720;
 /** A card's largest height: this fraction of the window's. */
@@ -107,90 +109,8 @@ const TALL = 0.6;
 /** The mark of a thread on a line with no text: its width, px of the page. */
 const PIN = 7;
 
-const STYLE = `
-:host { all: initial; }
-${LOOK}
-[hidden] { display: none !important; }
-.card { position: fixed; z-index: 2147483645; background: var(--bg); border: 1px solid var(--panel-border); box-shadow: var(--shadow);
-  color: var(--fg); font: 13px/1.35 var(--font); box-sizing: border-box; }
-.th { width: ${RAIL.width}px; border-radius: 12px; padding: 12px; cursor: default; display: flex; flex-direction: column; }
-/* A long thread scrolls in its card (draw() sets the card's largest height); its box stays at the card's bottom, and a
-   fade over the last line says that more is below. */
-.msgs { flex: 0 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
-.more { position: relative; height: 0; flex: none; }
-.more::before { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 28px; pointer-events: none;
-  background: linear-gradient(to bottom, color-mix(in srgb, var(--bg) 0%, transparent), var(--bg)); }
-.more[hidden] { display: none; }
-.th.dim { box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05); cursor: pointer; }
-.who { display: flex; align-items: center; gap: 8px; margin: 0; }
-.a { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; color: #fff; font: 600 11px/1 var(--font); flex: none; }
-/* An agent's picture: Erga's mark, or a shared agent's letter, on black. */
-.a.ag { background: #1c1c1f; }
-.a.ag svg { width: 13px; height: 13px; stroke: none; }
-.nm { font-weight: 600; }
-.via { color: var(--soft); font-size: 12px; font-weight: 400; }
-.t { color: var(--soft); font-size: 12px; }
-.sp { flex: 1; }
-/* (As wide as an edit's box has room for its text, and its lines as high: the text stays where it is as the box opens.) */
-.msg { margin: 4px 6px 10px 30px; font-size: 13.5px; line-height: 18px; white-space: pre-wrap; overflow-wrap: anywhere; }
-.mention { background: color-mix(in srgb, var(--caret) 14%, transparent); color: var(--link); border-radius: 5px; padding: 1px 4px; }
-.dim .msg:last-child { margin-bottom: 0; }
-.err { margin: 0 0 6px; color: #c2410c; font-size: 12.5px; }
-.c.dark .err { color: #f59a6a; }
-/* The box's place, and the box as it looks: the window around the page draws what the person types over it
-   (comment-box.ts), and says how high it is. Its words are no text of the card's. */
-${BOX}
-.slot { margin: 2px 0 0; min-height: 36px; flex: none; display: grid; }
-.msgs:not(:has(.msg)) + .more + .slot { margin-top: 10px; }
-.text { display: flex; flex-direction: column; justify-content: flex-end; overflow: hidden; }
-.text::before { content: attr(data-ph); color: var(--chrome); flex: none; }
-.reply.was .text::before { content: attr(data-text); color: inherit; }
-:is(.act, .hint)::before { content: attr(data-l); }
-/* (The window's box is over it: its buttons are the ones that show.) */
-.reply.edit:not(.was) .acts { visibility: hidden; }
-/* A comment open for editing: its box around its text, which stays where it was; the card as high as with its box for a reply. */
-.slot.edit { margin: -1px 0 11px 22px; min-height: 0; }
-/* Under a new comment's or a reply's box: how its words reach the agent. (An edit's card keeps its room.) */
-.hint { flex: none; margin: 4px 2px 0 11px; color: var(--soft); font: 12px/16px var(--font); }
-.hint.gap { visibility: hidden; }
-/* A thread on a line with no text: a mark at the line's start, in its highlight's colours (render.ts). */
-.pin { position: fixed; z-index: 2147483644; box-sizing: border-box; border-radius: 2px; background: rgba(250, 204, 21, 0.3);
-  border-bottom: 2px solid #e0b100; }
-.pin.on { background: rgba(250, 204, 21, 0.55); }
-.err.edit { margin: 4px 0 6px 30px; }
-/* The person's agent, asked by them: "Agent is typing…" until its reply comes, or why there is none. */
-.msg.why, .msg.typing { color: var(--soft); }
-button { border: 0; background: transparent; padding: 0; font: inherit; color: inherit; cursor: pointer; display: grid; place-items: center; flex: none; }
-button:focus-visible { outline: 2px solid var(--caret); outline-offset: 1px; }
-svg { fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; }
-.rs { width: 26px; height: 26px; border-radius: 7px; color: var(--chrome); }
-.rs:hover { color: var(--chrome-hover); background: color-mix(in srgb, var(--chrome) 14%, transparent); }
-.rs svg { width: 17px; height: 17px; stroke-width: 1.8; }
-.pill { left: 50%; bottom: 20px; transform: translateX(-50%); display: flex; align-items: center; gap: 10px; border-radius: 10px;
-  padding: 7px 8px 7px 12px; white-space: nowrap; }
-/* The button at the selection, on a commenter's page. */
-.cbtn { display: flex; align-items: center; gap: 6px; border-radius: 9px; padding: 6px 11px 6px 9px; font-weight: 600; white-space: nowrap;
-  border: 1px solid var(--panel-border); background: var(--bg); }
-.cbtn svg { width: 16px; height: 16px; stroke-width: 1.8; }
-.pill .u { color: var(--caret); font-weight: 600; padding: 2px 4px; border-radius: 6px; }
-/* (Its bottom leaves room for the shell's agent circle, which floats over the page's bottom left.) */
-.under { width: ${UNDER}px; }
-.sheet { bottom: 0; border-radius: 16px 16px 0 0; padding: 8px 14px 72px; overflow-y: auto; overscroll-behavior: contain; }
-.grab { width: 36px; height: 4px; border-radius: 2px; background: var(--rule); margin: 0 auto 10px; }
-.th:not(.sheet) .grab { display: none; }
-::highlight(erga-find) { background-color: rgba(250, 204, 21, 0.38); color: inherit; }
-::highlight(erga-find-current) { background-color: #ff9632; color: #111113; }
-`;
-
-const ICON = {
-  check: '<path d="m5.5 12.5 4 4 9-9.5"/>',
-  up: '<path d="M12 19V6M6.5 11.5 12 6l5.5 5.5"/>',
-  comment: '<path d="M5 6.5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-5.5L7.5 19v-3.5H7a2 2 0 0 1-2-2z"/>',
-  pen: '<path d="M4.75 19.25l1-4L15.6 5.4a1.4 1.4 0 0 1 2 0l1 1a1.4 1.4 0 0 1 0 2L8.75 18.25zM13.75 7.25l3 3"/>',
-};
 /** The line under a new comment's or a reply's box; `gap`: its room alone, in a card with an edit open. */
 const hint = (gap = "") => `<p class="hint${gap}" data-l="${TAG_HINT}"></p>`;
-const svg = (d: string) => `<svg viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
 
 /**
  * When, as short as the card has room for: "now", "5 min", "2 h", "yesterday", "3 d", then the date. Not timeAgo
@@ -282,6 +202,9 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
   const box = root.getElementById("c")!,
     pill = root.getElementById("pill")!,
     cbtn = root.getElementById("cbtn")!;
+  // Room for the page to scroll to the lowest card's end: in the root only while a card shows there (as the marks' place).
+  const room = doc.createElement("div");
+  room.id = "room";
   // The marks' place: in the root only while a mark shows (a zoom step styles each of the root's elements again).
   const pins = doc.createElement("div");
   pins.id = "pins";
@@ -395,16 +318,21 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
     if (card == null) return;
     if (m.type == "erga-comment-height" && typeof m.height == "number" && m.height > 0 && m.height < 400) {
       // (Of the box asked for last: a word of one before it is late.)
-      if (card == said.asked) said = { asked: card, up: true, height: Math.round(m.height), focus: m.focus === true };
-      queue();
+      if (card != said.asked) return;
+      said = { asked: card, up: true, height: Math.round(m.height), focus: m.focus === true };
+      send({ type: "words", on: m.words === true });
     } else if (m.type == "erga-comment-sent" && typeof m.text == "string") {
       // The person's own comment shows at its thread's end.
       const el = cards.get(card)?.el;
       if (el) up.delete(el);
       // (An edit's box goes with it: the window's is still over its place, with the text.)
       press({ type: "sent", card, text: m.text });
-    } else if (m.type == "erga-comment-cancel") send({ type: "cancel" });
-    else if (m.type == "erga-comment-answered" && ["add", "reply", "edit"].includes(action)) {
+    } else if (m.type == "erga-comment-cancel") {
+      // (Esc in the box, with words in it that are not sent: its card asks first. The window's word of them is the
+      // newest: a box emptied in the frame before Esc has none.)
+      if (card == said.asked) send({ type: "words", on: m.words === true });
+      press({ type: "cancel" });
+    } else if (m.type == "erga-comment-answered" && ["add", "reply", "edit"].includes(action)) {
       const agent = m.agent as AgentNote | undefined;
       send({
         type: "answered",
@@ -589,9 +517,8 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
       const had = cards.get(t.id)?.el;
       if (had && !on && !had.classList.contains("dim")) up.delete(had);
       const editing = state.editing?.thread == t.id ? state.editing : null;
-      const el = card(t.id, JSON.stringify([t.comments, on, state.sending, state.errors, editing, state.asked[t.id]]), () =>
-        threadHTML(t, on)
-      );
+      const drawn = [t.comments, on, state.sending, state.errors, editing, state.asked[t.id], on && !!state.asking];
+      const el = card(t.id, JSON.stringify(drawn), () => threadHTML(t, on));
       el.classList.toggle("dim", !on);
       el.classList.toggle("sheet", narrow);
       el.classList.toggle("under", !rail && !narrow);
@@ -600,7 +527,7 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
     // The new comment's card stands where its thread's card will: sent, it is in its place already.
     if (draft?.rects.length && (!narrow || !state.active)) {
       want.add("");
-      const el = card("", JSON.stringify([state.sending[""], state.errors[""]]), draftHTML);
+      const el = card("", JSON.stringify([state.sending[""], state.errors[""], !!state.asking]), draftHTML);
       el.classList.toggle("sheet", narrow);
       el.classList.toggle("under", !rail && !narrow);
       shown.push({ el, id: "", rects: draft.rects });
@@ -630,6 +557,8 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
     under = !rail && !narrow && open != null && want.has(open);
     // Room to scroll under the page's end, as high as an open thread's sheet: its text can come over the sheet.
     const sheetOn = narrow && shown.length ? shown[0].el : null;
+    /** Where the lowest card ends (the rail's, or the one under its text), px from the top of the part that shows. */
+    let end = -Infinity;
     if (sheetOn) sheet(sheetOn, view, tall);
     host.style.display = sheetOn ? "block" : "";
     host.style.height = sheetOn ? sheetOn.offsetHeight + "px" : "";
@@ -645,14 +574,25 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
         const by = first.top < 0 ? first.top * z - 8 : Math.min(last.bottom * z - (tall - el.offsetHeight - 8), first.top * z - 8);
         if (by > 0 || first.top < 0) win.scrollBy(0, by / z);
       }
-    else if (rail) {
-      // Each card beside its text, below the one before it.
-      let below = -Infinity;
-      for (const r of shown.map((c) => ({ ...c, top: (c.rects[0]?.top ?? 0) * z })).sort((a, b) => a.top - b.top)) {
-        const top = Math.max(r.top, below);
-        Object.assign(r.el.style, { top: top + "px", left: railLeft + "px", width: "" });
-        below = top + r.el.offsetHeight + 10;
-      }
+    else if (rail && shown.length) {
+      // Each card beside its text; the one in use at its text, and the others over and under it (comments-place.ts).
+      // No card over the page's top: a thread with no text stands there. (With no card, nothing here reads the
+      // page's layout: a zoom step on a page with no comments costs no more for them.)
+      const floor = EDGE - win.scrollY * z;
+      const spots = shown.map(({ el, rects: [line] }) => ({
+        top: line ? line.top * z : floor,
+        bottom: line ? line.bottom * z : floor,
+        height: el.offsetHeight,
+      }));
+      const used = shown.findIndex((c) => c.id == open);
+      const stand = place(spots, used, tall, floor);
+      shown.forEach(({ el }, i) => Object.assign(el.style, { top: stand.tops[i] + "px", left: railLeft + "px", width: "" }));
+      end = stand.end;
+      // Its text into view, once each time it opens: a card that stood far from its text goes to it, and stays in sight.
+      const line = lifted == open ? null : shown[used]?.rects[0];
+      const by = !line ? 0 : line.top * z < TOP_ROOM ? (line.top * z - TOP_ROOM) / z : Math.max(0, line.bottom * z - (tall - EDGE)) / z;
+      if (by) win.scrollBy(0, by);
+      lifted = open;
     } else
       for (const { el, rects } of shown) {
         // Under the last line of its text, or over its first line when the place has no room below it.
@@ -663,8 +603,16 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
         const h = el.offsetHeight,
           under = (last?.bottom ?? 0) * z + 8,
           over = (first?.top ?? 0) * z - 8 - h;
-        el.style.top = (under + h > tall - 8 && over >= 8 ? over : under) + "px";
+        const top = under + h > tall - 8 && over >= 8 ? over : under;
+        el.style.top = top + "px";
+        end = Math.max(end, top + h);
       }
+    // Room to scroll to the lowest card's end, when the page ends before it. (As far down the page as the card ends.)
+    if (!Number.isFinite(end)) room.remove();
+    else {
+      room.style.top = end + EDGE + win.scrollY * z - 1 + "px";
+      if (!room.isConnected) box.append(room);
+    }
     settle();
     askBox();
     pill.hidden = !state.resolved;
@@ -722,6 +670,8 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
       const msgs = el.querySelector<HTMLElement>(".msgs"),
         to = up.get(el);
       if (msgs && msgs.scrollTop != to) msgs.scrollTop = to ?? msgs.scrollHeight;
+      // (The question over an edit's box, in a thread longer than its card: in sight.)
+      msgs?.querySelector(".ask")?.scrollIntoView({ block: "nearest" });
       fade(el);
     }
   }
@@ -751,7 +701,7 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
 
   /**
    * A comment's first line: who (the person, or an agent and whose it is: agentByline), when (as it shows), "· edited" (`edited`: when), ✎ to edit it
-   * (`edit`: the comment's id), and ✓ to resolve its thread.
+   * (`edit`: the comment's id), and ✓ to resolve its thread (on its first comment, on every card).
    */
   function whoHTML(
     login: string,
@@ -785,7 +735,11 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
   const slotHTML = (card: string, label: string, text?: string) => {
     const error = state.errors[card],
       edit = text == null ? "" : " edit";
-    return `${error ? `<p class="err${edit}" role="alert">${esc(error)}</p>` : ""}<div class="slot${edit}"><div class="reply${edit && `${edit} was`}" aria-hidden="true"><div class="draft"><div class="text" data-ph="${label}"${text == null ? "" : ` data-text="${esc(text)}"`}></div></div>${
+    // (Words in the box that are not sent, and a press that would lose them: the person's answer first.)
+    const ask = state.asking
+      ? `<p class="ask${edit}" role="alert"><span>Discard what you wrote?</span><button type="button" data-act="keep">Keep</button><button type="button" data-act="discard">Discard</button></p>`
+      : "";
+    return `${error ? `<p class="err${edit}" role="alert">${esc(error)}</p>` : ""}${ask}<div class="slot${edit}"><div class="reply${edit && `${edit} was`}" aria-hidden="true"><div class="draft"><div class="text" data-ph="${label}"${text == null ? "" : ` data-text="${esc(text)}"`}></div></div>${
       edit
         ? '<div class="acts"><span class="act" data-l="Cancel"></span><span class="act save" data-l="Save"></span></div>'
         : `<span class="go">${svg(ICON.up)}</span>`
@@ -798,11 +752,11 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
         `<p class="msg">${messageHTML(state.sending[card])}</p>`
       : "";
   /** One comment: as it is (an edit on its way: as edited), with ✎ on one's own (not an agent's); or its edit's box. */
-  function commentHTML(c: Comment, first: boolean, on: boolean) {
+  function commentHTML(c: Comment, first: boolean) {
     const key = editKey(c.id),
       edited = key in state.sending ? new Date().toISOString() : c.edited_at,
       who = (edit: boolean) =>
-        whoHTML(c.by, c.via, shortTime(c.at), on && first, {
+        whoHTML(c.by, c.via, shortTime(c.at), first, {
           ...(edited ? { edited } : {}),
           ...(edit && c.by == o.me && !c.via ? { edit: c.id } : {}),
         });
@@ -820,7 +774,7 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
     return whoHTML(o.me, VIA.agent, null, false) + `<p class="msg why">${esc(a.reason)}</p>`;
   };
   const threadHTML = (t: Thread, on: boolean) =>
-    `<div class="msgs">${t.comments.map((c, i) => commentHTML(c, i == 0, on)).join("") + sentHTML(t.id, false) + agentHTML(t)}</div><div class="more" hidden></div>` +
+    `<div class="msgs">${t.comments.map((c, i) => commentHTML(c, i == 0)).join("") + sentHTML(t.id, false) + agentHTML(t)}</div><div class="more" hidden></div>` +
     (!on ? "" : state.editing?.thread != t.id ? slotHTML(t.id, "Reply") : hint(" gap"));
   /** The new comment's card: who writes it, and its box; sent, as the thread that it will be. */
   const draftHTML = () =>
@@ -838,6 +792,11 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
     const id = threadOf(target);
     const act = (target.closest("button") as HTMLButtonElement | null)?.dataset.act;
     if (act == "resolve" && id != null) return press({ type: "resolve", id });
+    if (act == "keep" || act == "discard") {
+      // (The keys back to the box that is open then: the one kept, or the one that the press opens.)
+      boxFocus = true;
+      return press({ type: act });
+    }
     if (act == "edit" && id != null)
       return press({ type: "edit", thread: id, comment: (target.closest("button") as HTMLElement).dataset.comment! });
     if (id && id != state.active) press({ type: "activate", id });

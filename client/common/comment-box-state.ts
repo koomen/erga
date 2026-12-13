@@ -13,7 +13,9 @@
 //        page's word for that box, when the page has the thread first), with what the person typed in it since; --failed--> the page told the reason, and the text goes back into its box
 //   an edit sent: its text stays in its box until the page, which shows it as the comment, asks for another box
 //   an edit sent unchanged: it closes, as it was (the page told "cancel"); refused, its box opens again with its text
-//   cancel (Esc) --> closed, the page told, the focus back to the page
+//   cancel (Esc) --> closed, the page told, the focus back to the page; with words that are not sent in it (wordsIn),
+//        the page is told alone: its card asks the person first (Discard, or Keep), and the page closes the box then.
+//        The page hears that the box has such words, never which (comment-box.ts), so no press there loses them either.
 //   ended (the person's agent's turn) --> the page told; while a comment is on its way, after its answer
 
 import { TAG_HINT } from "../../shared/agent-tag";
@@ -50,7 +52,8 @@ export type BoxEvent =
   /** `text`: an edit's comment's text. */
   | { type: "asked"; ask: Ask | null; focus: boolean; text: string | null }
   | { type: "send"; text: string }
-  | { type: "cancel" }
+  /** `text`: what the box holds. */
+  | { type: "cancel"; text: string }
   /** `busy`: the person's agent is at work again, at the answer (a turn's end before it was another turn's). */
   | { type: "answered"; card: string; action: Action; thread: unknown; agent?: AgentNote; busy?: boolean }
   /** The person's agent ended a turn; `why`: what a thread that has no reply from it says. */
@@ -62,7 +65,8 @@ export type ToPage =
   | { type: "erga-comment-sent"; card: string; text: string }
   | { type: "erga-comment-answered"; card: string; action: Action; thread: unknown; agent?: AgentNote }
   | { type: "erga-comment-failed"; card: string; action: Action; message: string }
-  | { type: "erga-comment-cancel"; card: string }
+  /** `words`: the box stays open with them, and the page asks the person first. */
+  | { type: "erga-comment-cancel"; card: string; words?: true }
   | { type: "erga-comment-turn"; why: string };
 
 export type Effect =
@@ -78,6 +82,19 @@ export const initial: State = { ask: null, was: null, busy: [], held: null, ende
 
 /** The line at the bottom of a new comment's or a reply's box: how its words reach the agent. An edit asks none, and has no line. */
 export const hintOf = (ask: Ask): string | null => (ask.act != "edit" ? TAG_HINT : null);
+
+/**
+ * Whether the box holds words of the person's that are not sent: any in a new comment's or a reply's (more than the
+ * tag that it opened with), and in an edit's other words than its comment's (an edit on its way holds what it sent).
+ * An emptied box holds none.
+ */
+export function wordsIn(s: State, text: string): boolean {
+  const ask = s.ask,
+    words = text.trim();
+  if (!ask || !words) return false;
+  if (ask.act == "edit") return !s.busy.includes(ask.card) && words != s.was;
+  return !(ask.act == "add" && ask.tag && words == TAG_START.trim());
+}
 
 export function step(s: State, e: BoxEvent): { state: State; effects: Effect[] } {
   const done = (state: State, effects: Effect[] = []) => ({ state, effects });
@@ -114,6 +131,7 @@ export function step(s: State, e: BoxEvent): { state: State; effects: Effect[] }
     }
     case "cancel":
       if (!s.ask || (s.ask.act == "edit" && s.busy.includes(s.ask.card))) return done(s);
+      if (wordsIn(s, e.text)) return done(s, [{ do: "tell", message: { type: "erga-comment-cancel", card: s.ask.card, words: true } }]);
       return done({ ...s, ask: null, was: null }, [
         { do: "tell", message: { type: "erga-comment-cancel", card: s.ask.card } },
         { do: "page" },

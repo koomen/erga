@@ -523,6 +523,7 @@ export function makeCommentsHarness(opts: { innerWidth?: number; innerHeight?: n
     CSS: { highlights },
     Highlight: FakeHighlight,
     getComputedStyle: (el: CommentEl) => el.computed,
+    scrollY: 0,
     scrollBy() {},
     requestAnimationFrame(cb: FrameRequestCallback) {
       const id = rafSeq++;
@@ -834,6 +835,13 @@ export async function checkCommentsVisibilityBoundaries(): Promise<string | null
   env.flushRaf();
   if (!env.cards().some((c) => !c.dataset.thread)) return "compose on visible beta must show draft card";
   if ((env.boxes.at(-1) as { focus?: boolean } | null)?.focus !== true) return "compose must request focus on initial draft box";
+  // Esc on a box emptied in the frame before: closed, with no question.
+  ctrl.fromShell({ type: "erga-comment-height", card: "", height: 30, words: true });
+  ctrl.fromShell({ type: "erga-comment-cancel", card: "" });
+  env.flushRaf();
+  if (env.cards().some((c) => !c.dataset.thread)) return "Esc on an emptied box must close its card";
+  ctrl.compose();
+  env.flushRaf();
   betaNode.el.setAttribute("hidden", "");
   env.fireMutation([{ type: "attributes", target: betaNode.el }]);
   env.flushRaf();

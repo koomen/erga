@@ -45,7 +45,8 @@ test("refused: the page hears the reason, and the text goes back into the box; E
     { do: "tell", message: { type: "erga-comment-failed", card: "t1", action: "reply", message: "No." } },
     { do: "fill", text: "b" },
   ]);
-  const closed = run(failed.state, { type: "cancel" });
+  // (Emptied: with its words in it, Esc asks first. dev/oracles/page/shell-laws.ts)
+  const closed = run(failed.state, { type: "cancel", text: "" });
   expect(closed.state.ask).toBeNull();
   expect(closed.effects).toEqual([{ do: "tell", message: { type: "erga-comment-cancel", card: "t1" } }, { do: "page" }]);
 });
@@ -88,7 +89,7 @@ test("an edit's box opens with its comment's text, in one step: none is ever ope
   const sent = run(loaded.state, { type: "send", text: "July?" });
   expect(sent.effects.map((f) => f.do)).toEqual(["tell", "call"]);
   // (Esc while it's on its way: nothing.)
-  expect(run(sent.state, { type: "cancel" }).effects).toEqual([]);
+  expect(run(sent.state, { type: "cancel", text: "July?" }).effects).toEqual([]);
   // Its card shows the text without a box; refused, the box opens again with the text it sent, not the comment's.
   const refused = run(
     sent.state,

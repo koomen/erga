@@ -183,6 +183,8 @@ export const toyCommentsInitial = (shown = true): CommentState => ({
   sending: {},
   after: null,
   errors: {},
+  words: false,
+  asking: null,
   resolved: null,
   resolveSeq: 0,
   asked: {},
@@ -224,8 +226,61 @@ function toyPressed(s: CommentState, after: NonNullable<CommentState["after"]>, 
   return comment === undefined ? { state: s, effects: [] } : toyCommentsStep(s, { type: "edit", thread, comment });
 }
 
-export function toyCommentsStep(was: CommentState, e: CommentEvent): { state: CommentState; effects: CommentEffect[] } {
-  const out = (state: CommentState, effects: CommentEffect[] = []) => ({ state, effects });
+type ToyStep = { state: CommentState; effects: CommentEffect[] };
+type ToyMove = Exclude<CommentEvent, { type: "words" | "keep" | "discard" }>;
+const toyOut = (state: CommentState, effects: CommentEffect[] = []): ToyStep => ({ state, effects });
+
+/** Whether a press closes the open box, or gives its place to another card's: its words that are not sent would go. */
+function toyLoses(s: CommentState, e: ToyMove): e is NonNullable<CommentState["asking"]> {
+  const onItsWay = s.draft !== null && "" in s.sending;
+  switch (e.type) {
+    case "cancel":
+      return s.editing !== null || (s.draft !== null ? !onItsWay : s.active !== null);
+    case "compose": {
+      if (onItsWay) return false;
+      const same =
+        s.draft !== null &&
+        JSON.stringify(s.draft.anchor) === JSON.stringify(e.anchor) &&
+        (s.draft.tag === undefined) === (e.tag === undefined);
+      return s.editing !== null || !same;
+    }
+    case "edit": {
+      const exists = s.threads.find((t) => t.id === e.thread)?.comments.some((c) => c.id === e.comment);
+      if (e.comment === "" || !exists || onItsWay || toyEditKey(e.comment) in s.sending) return false;
+      return s.editing?.comment !== e.comment;
+    }
+    case "activate":
+      if (onItsWay) return false;
+      if (s.editing) return s.editing.thread !== e.id;
+      if (s.draft) return e.id !== null || s.draft.tag !== undefined;
+      return s.active !== e.id;
+    default:
+      return false;
+  }
+}
+
+export function toyCommentsStep(was: CommentState, e: CommentEvent): ToyStep {
+  let r: ToyStep;
+  if (e.type === "words")
+    r = toyOut(toyCommentsBoxOf(was) === null || was.words === e.on ? was : { ...was, words: e.on, asking: e.on ? was.asking : null });
+  else if (e.type === "keep") r = toyOut(was.asking ? { ...was, asking: null } : was);
+  else if (e.type === "discard") r = was.asking ? toyMove({ ...was, words: false, asking: null }, was.asking) : toyOut(was);
+  else if (was.words && toyLoses(was, e))
+    // The press waits for the person's answer. Esc again keeps the words; a click elsewhere leaves the box open.
+    r = toyOut(
+      e.type === "cancel" && was.asking ? { ...was, asking: null } : e.type === "activate" && e.id === null ? was : { ...was, asking: e }
+    );
+  else r = toyMove(was, e);
+  // Another box has no words yet; a new comment's box that is its thread's now is the same one.
+  const a = toyCommentsBoxOf(was),
+    b = toyCommentsBoxOf(r.state);
+  const its = a?.card === "" && b?.act === "reply" && !was.threads.some((t) => t.id === b.thread);
+  if (its || JSON.stringify(a) === JSON.stringify(b)) return r;
+  return r.state.words || r.state.asking ? toyOut({ ...r.state, words: false, asking: null }, r.effects) : r;
+}
+
+function toyMove(was: CommentState, e: ToyMove): ToyStep {
+  const out = toyOut;
   // The newest press wins over one that waits.
   const press = e.type === "compose" || e.type === "cancel" || e.type === "edit" || e.type === "activate" || e.type === "resolve";
   const s = press && was.after !== null ? { ...was, after: null } : was;
@@ -302,6 +357,9 @@ export function toyCommentsStep(was: CommentState, e: CommentEvent): { state: Co
           editing: e.card.startsWith("e:") ? null : s.editing,
           sending: { ...s.sending, [e.card]: text },
           errors: omitKey(s.errors, e.card),
+          // (The box is empty again.)
+          words: false,
+          asking: null,
         },
         e.card === "" ? [...untag, { do: "focus" }] : []
       );
@@ -395,7 +453,7 @@ export function toyCommentsStep(was: CommentState, e: CommentEvent): { state: Co
         // A refused edit's box opens again, when the person writes nowhere else.
         const comment = e.action === "edit" ? e.card.slice(2) : "";
         const thread = s.threads.find((t) => comment && t.comments.some((c) => c.id === comment))?.id;
-        const busy = s.draft !== null || s.editing !== null || (s.active !== null && s.active !== thread);
+        const busy = s.draft !== null || s.editing !== null || s.words || (s.active !== null && s.active !== thread);
         const reopen = thread !== undefined && !busy;
         return out(
           {

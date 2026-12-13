@@ -12,7 +12,7 @@
 import { decodeFromPage } from "../../contracts/page/messages";
 import { messageHTML } from "../../shared/browser/mentions";
 import { BOX, LOOK } from "../../shared/browser/look";
-import { hintOf, initial, step, TAG_START, type Ask, type BoxEvent, type Effect } from "./comment-box-state";
+import { hintOf, initial, step, TAG_START, wordsIn, type Ask, type BoxEvent, type Effect } from "./comment-box-state";
 import * as mentions from "./mention-state";
 import { runTool } from "./tools";
 
@@ -281,11 +281,13 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
     }
     // The page draws the box's frame: as high as this, and in the caret's colour while the box has the keys. (Until
     // it hears this, an edit's card shows the text itself: so the first word goes in the frame that paints the box.)
+    // And whether the box holds words that are not sent, never which: the page asks before a press there loses them.
     const focus = root.activeElement == area,
-      now = `${h} ${focus}`;
+      words = wordsIn(state, area.value),
+      now = `${h} ${focus} ${words}`;
     if (now != told && (frame || told)) {
       told = now;
-      tell({ type: "erga-comment-height", card: ask.card, height: h, focus });
+      tell({ type: "erga-comment-height", card: ask.card, height: h, focus, words });
     }
     if (!looping) {
       looping = true;
@@ -376,7 +378,7 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
       send({ type: "send", text: area.value });
     } else if (k.key == "Escape") {
       k.preventDefault();
-      send({ type: "cancel" });
+      send({ type: "cancel", text: area.value });
     }
   });
   area.addEventListener("input", (e) => {
@@ -395,7 +397,7 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
     if (list.kind == "open" && (area.selectionStart != list.end || area.selectionEnd != list.end)) closeList();
   });
   for (const b of box.querySelectorAll(".go, .save")) b.addEventListener("click", () => send({ type: "send", text: area.value }));
-  box.querySelector(".cancel")!.addEventListener("click", () => send({ type: "cancel" }));
+  box.querySelector(".cancel")!.addEventListener("click", () => send({ type: "cancel", text: area.value }));
   box.addEventListener("mousedown", (e) => {
     if (e.target != area) e.preventDefault();
   });

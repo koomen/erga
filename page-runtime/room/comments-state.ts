@@ -25,6 +25,10 @@
 //   --sent--> the typed tag goes out of the text (untag); --cancel, or a click elsewhere--> the text stays as typed
 //   resolve --> gone, with "Resolved · Undo" --undo--> (reopen) --answered--> back
 //                                            --expired--> the pill goes
+//   words in the open box, not sent (`words`: the window says that it has some, never which): a box that is emptied
+//   stays open, as any box does. A press that would close it, or give its place to another card's (Esc, a click on
+//   another thread, ✎ elsewhere, a new comment on other text), asks first (`asking`: the card shows Discard and Keep);
+//   --discard--> the press is done; --keep, or Esc again--> the box as it was. A click elsewhere leaves it open.
 
 import type { AgentNote } from "../../shared/attribution";
 import type { AnchorJSON } from "../../contracts/page/anchors";
@@ -71,6 +75,10 @@ export interface State {
   after: { card: string; act: "edit" | "resolve" } | { card: ""; act: "open"; id: string | null; edit: string | null } | null;
   /** Each card's text the server refused, with its reason: the text is back in its box. */
   errors: Record<string, string>;
+  /** The open box has words of the person's that are not sent (an edit's: other words than its comment's). */
+  words: boolean;
+  /** The press that would lose those words: it waits for the person's Discard or Keep. */
+  asking: Press | null;
   /** The thread just resolved, while Undo can reopen it; `n` counts resolves, for the timer's end. */
   resolved: { thread: Thread; n: number } | null;
   /** Monotonic resolve counter so stale timers from undone or failed resolves never match a newer resolve. */
@@ -90,6 +98,9 @@ export type Box =
 
 export type Action = "add" | "reply" | "edit" | "resolve" | "reopen";
 
+/** A press that closes the open box, or gives its place to another card's. */
+export type Press = Extract<CommentEvent, { type: "compose" | "cancel" | "edit" | "activate" }>;
+
 export type CommentEvent =
   | { type: "listed"; threads: Thread[] }
   | { type: "show"; on: boolean }
@@ -97,6 +108,11 @@ export type CommentEvent =
   | { type: "compose"; anchor: AnchorJSON; tag?: AnchorJSON }
   /** Esc: the new comment closes, or the thread in use. */
   | { type: "cancel" }
+  /** The window around the page: the open box has words that are not sent, or none. */
+  | { type: "words"; on: boolean }
+  /** The person's answer to `asking`. */
+  | { type: "discard" }
+  | { type: "keep" }
   /** The box sent this card's text (the window around the page sends it, with the person's session). */
   | { type: "sent"; card: string; text: string }
   /** ✎ on one's own comment; `comment` "": the one that `thread`'s card ("": the new comment's) sent, on its way. */
@@ -134,6 +150,8 @@ export const initial = (shown = true): State => ({
   sending: {},
   after: null,
   errors: {},
+  words: false,
+  asking: null,
   resolved: null,
   resolveSeq: 0,
   asked: {},
@@ -186,8 +204,33 @@ function pressed(s: State, after: NonNullable<State["after"]>, thread: string, c
 /** The person's presses: one takes the place of a press that waits for a comment on its way (`after`). */
 const PRESSES = ["compose", "cancel", "edit", "activate", "resolve"];
 
+const done = (state: State, effects: Effect[] = []) => ({ state, effects });
+const box = (s: State) => JSON.stringify(boxOf(s));
+
 export function step(was: State, e: CommentEvent): { state: State; effects: Effect[] } {
-  const done = (state: State, effects: Effect[] = []) => ({ state, effects });
+  const r = guarded(was, e),
+    now = boxOf(r.state);
+  // The words were the box's that was open: another box has none yet. (A new comment's box is its thread's, as it is.)
+  const its = boxOf(was)?.card === "" && now?.act == "reply" && !was.threads.some((t) => t.id == now.thread);
+  return its || box(r.state) == box(was) || !(r.state.words || r.state.asking)
+    ? r
+    : done({ ...r.state, words: false, asking: null }, r.effects);
+}
+
+/** A step, or the question before it: a press that would lose the words in the open box waits for the person's answer. */
+function guarded(was: State, e: CommentEvent): { state: State; effects: Effect[] } {
+  if (e.type == "words") return done(!boxOf(was) || was.words == e.on ? was : { ...was, words: e.on, asking: e.on ? was.asking : null });
+  if (e.type == "keep") return done(was.asking ? { ...was, asking: null } : was);
+  if (e.type == "discard") return was.asking ? move({ ...was, words: false, asking: null }, was.asking) : done(was);
+  const r = move(was, e);
+  if (!was.words || !(e.type == "compose" || e.type == "cancel" || e.type == "edit" || e.type == "activate") || box(r.state) == box(was))
+    return r;
+  // (Esc again keeps the words. A click elsewhere is no press on the box: it stays open.)
+  if (was.asking && e.type == "cancel") return done({ ...was, asking: null });
+  return done(e.type == "activate" && e.id == null ? was : { ...was, asking: e });
+}
+
+function move(was: State, e: Exclude<CommentEvent, { type: "words" | "keep" | "discard" }>): { state: State; effects: Effect[] } {
   const s = was.after && PRESSES.includes(e.type) ? { ...was, after: null } : was;
   switch (e.type) {
     case "listed": {
@@ -254,7 +297,7 @@ export function step(was: State, e: CommentEvent): { state: State; effects: Effe
       if (!e.card && !s.draft) return done(s);
       // (A new comment: the focus back to the page's text, as its text goes; and the tag that started it, out of the text.)
       const untag: Effect[] = s.draft?.tag ? [{ do: "untag", tag: s.draft.tag }] : [];
-      return done({ ...s, sending, errors }, e.card ? [] : [...untag, { do: "focus" }]);
+      return done({ ...s, sending, errors, words: false, asking: null }, e.card ? [] : [...untag, { do: "focus" }]);
     }
     case "edit": {
       if (!e.comment) return done(e.thread in s.sending ? { ...s, after: { card: e.thread, act: "edit" } } : s);
@@ -335,7 +378,7 @@ export function step(was: State, e: CommentEvent): { state: State; effects: Effe
       if ((e.action == "add" || e.action == "reply" || e.action == "edit") && e.card != null) {
         const comment = e.action == "edit" ? e.card.slice(2) : null;
         const thread = comment && s.threads.find((t) => t.comments.some((c) => c.id == comment))?.id;
-        const open = !!thread && !s.draft && !s.editing && (s.active == null || s.active == thread);
+        const open = !!thread && !s.draft && !s.editing && !s.words && (s.active == null || s.active == thread);
         return done(
           {
             ...s,

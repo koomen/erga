@@ -43,7 +43,7 @@ journey("comments in the editor", () => {
   let wide = { width: 0, height: 0 };
   const cy = unique("cy");
 
-  test("the new comment's box is Erga's, over its card: one line high, it grows as the text wraps; Esc closes it, and nothing is sent", async ({
+  test("the new comment's box is Erga's, over its card: one line high, it grows as the text wraps; Esc and Discard close it, and nothing is sent", async ({
     tab,
   }) => {
     // (Real time: "Resolved · Undo" stays for 6 s, and for 0.6 s at the tests' usual speed.)
@@ -90,7 +90,9 @@ journey("comments in the editor", () => {
     await until(async () => (await theBox(ed))!.lines.box >= one.lines.box + one.lines.line, 5_000, "the box grows by a line");
     await expect.poll(async () => (await slotOnScreen(ed)).height).toBe((await theBox(ed))!.rect.height);
 
+    // (With words in it, Esc asks first: layout.e2e.ts.)
     await ed.press("Escape");
+    await ed.clickIn("erga-comments", "[data-act=discard]");
     await expect.poll(() => cards(ed)).toEqual([]);
     expect(await theBox(ed)).toBeNull();
     expect(await threadsOf(s.root, id)).toEqual([]);
@@ -248,7 +250,6 @@ journey("comments in the editor", () => {
     await ed.clickIn("erga-comments", "[data-act=edit]");
     await expect.poll(editBox).toEqual("June, then.");
     await boxFocused(ed, "Edit your comment");
-    await ed.type(" Or August.");
     await expect.poll(boxUp).toBe(true);
     await ed.press("Escape");
     await expect.poll(() => cards(ed)).toEqual([edited]);
@@ -271,7 +272,9 @@ journey("comments in the editor", () => {
     await edits.answer(200, { ok: false, error: "The server is busy." });
     await expect.poll(() => ed.comments<string | null>(`C.querySelector(".err")?.textContent ?? null`)).toEqual("The server is busy.");
     expect(await editBox()).toBe("June, then.!");
+    // (Cancel, with other words than the comment's in the box, asks first.)
     await tab.page.locator("erga-comment-box .cancel").click();
+    await ed.clickIn("erga-comments", "[data-act=discard]");
     await expect.poll(editBox).toEqual(null);
     await edits.end();
 

@@ -644,7 +644,7 @@ const BOX_ASKS: readonly (Ask | null)[] = [
 const BoxEventSchema = Schema.Union([
   Schema.Struct({ type: Schema.Literal("asked"), askIdx: Schema.Literals([0, 1, 2, 3, 4]), focus: Schema.Boolean }),
   Schema.Struct({ type: Schema.Literal("send"), text: Schema.Literals(["", " ", "old", "new note"]) }),
-  Schema.Struct({ type: Schema.Literal("cancel") }),
+  Schema.Struct({ type: Schema.Literal("cancel"), text: Schema.Literals(["", " ", "old", "new note", "@agent "]) }),
   Schema.Struct({
     type: Schema.Literal("answered"),
     card: Schema.Literals(["", "t1", "e:c1"]),
@@ -681,7 +681,7 @@ defineOracle({
   law: {
     id: "comment-box-lifecycle",
     statement:
-      "comment-box-state opens an edit with its comment's text in the same step, cancels unchanged edits without network calls, prevents canceling in-flight edits, restores failed edit text via held, gives the page the focus as a new comment goes and makes its box the thread's at the answer or at the page's word for the thread's box before it, and defers agent turn-ended notices until in-flight sends complete. The box of a new comment that a tag typed in the page's text started opens with \"@agent \" and no other word; every other new comment's and reply's box opens empty.",
+      "comment-box-state opens an edit with its comment's text in the same step, cancels unchanged edits without network calls, prevents canceling in-flight edits, restores failed edit text via held, gives the page the focus as a new comment goes and makes its box the thread's at the answer or at the page's word for the thread's box before it, and defers agent turn-ended notices until in-flight sends complete. The box of a new comment that a tag typed in the page's text started opens with \"@agent \" and no other word; every other new comment's and reply's box opens empty. Esc on a box with words that are not sent (any in a new comment's or a reply's but the tag that it opened with; in an edit's, other words than its comment's; never an emptied box's) leaves the box open with them and tells the page so, which asks the person; on a box with none, an emptied one too, it closes the box.",
     authority: "client/common/comment-box-state.ts",
   },
   arbitrary: Arbitrary.schema(BoxHistorySchema),
@@ -695,6 +695,10 @@ defineOracle({
     "edit-held-restore",
     "ended-deferred",
     "typed-tag-opens-with-the-tag",
+    "esc-keeps-a-box-with-words",
+    "esc-closes-an-emptied-box",
+    "esc-closes-a-box-with-its-tag-alone",
+    "esc-closes-an-edit-as-it-was",
   ],
   histories: {
     fixedSeeds: [0, 1],
@@ -739,10 +743,45 @@ defineOracle({
           events: [
             { type: "asked", askIdx: 4, focus: true },
             { type: "asked", askIdx: 4, focus: true },
-            { type: "cancel" },
+            { type: "cancel", text: "@agent " },
             { type: "asked", askIdx: 1, focus: true },
             { type: "asked", askIdx: 4, focus: false },
             { type: "send", text: "new note" },
+          ],
+        }),
+      },
+      {
+        name: "esc-and-words-not-sent",
+        enters: [
+          "esc-keeps-a-box-with-words",
+          "esc-closes-an-emptied-box",
+          "esc-closes-a-box-with-its-tag-alone",
+          "esc-closes-an-edit-as-it-was",
+        ],
+        build: (): BoxHistory => ({
+          events: [
+            // A new comment's box: Esc with words leaves it open, and with none (emptied) closes it.
+            { type: "asked", askIdx: 1, focus: true },
+            { type: "cancel", text: "new note" },
+            { type: "cancel", text: " " },
+            // A tag's box: more than its tag is words; its tag alone is none.
+            { type: "asked", askIdx: 4, focus: true },
+            { type: "cancel", text: "new note" },
+            { type: "cancel", text: "@agent " },
+            // Emptied, a tag's box holds none either.
+            { type: "asked", askIdx: 4, focus: true },
+            { type: "cancel", text: "" },
+            // An edit's box: other words than its comment's are words; its comment's are none, and so is no word.
+            { type: "asked", askIdx: 3, focus: true },
+            { type: "cancel", text: "new note" },
+            { type: "cancel", text: "old" },
+            { type: "asked", askIdx: 3, focus: true },
+            { type: "cancel", text: "" },
+            // A reply on its way: what is typed in its box since is the next reply's words.
+            { type: "asked", askIdx: 2, focus: true },
+            { type: "send", text: "new note" },
+            { type: "cancel", text: "new note" },
+            { type: "cancel", text: "" },
           ],
         }),
       },
@@ -796,8 +835,14 @@ defineOracle({
       } else if (e.type === "cancel") {
         if (s.ask && !(s.ask.act === "edit" && s.busy.includes(s.ask.card))) {
           const card = s.ask.card;
-          s = { ...s, ask: null, was: null };
-          effects = [{ do: "tell", message: { type: "erga-comment-cancel", card } }, { do: "page" }];
+          // What the box opened with: other words than that are the person's, not sent.
+          const opened = s.ask.act === "edit" ? s.was : s.ask.act === "add" && s.ask.tag === true ? "@agent" : "";
+          if (e.text.trim() !== "" && e.text.trim() !== opened) {
+            effects = [{ do: "tell", message: { type: "erga-comment-cancel", card, words: true } }];
+          } else {
+            s = { ...s, ask: null, was: null };
+            effects = [{ do: "tell", message: { type: "erga-comment-cancel", card } }, { do: "page" }];
+          }
         }
       } else if (e.type === "answered") {
         const busy = s.busy.filter((c) => c !== e.card);
@@ -844,6 +889,16 @@ defineOracle({
           if (e.type === "ended" && prev.busy.length > 0) observe("reach", "ended-deferred");
           if (e.type === "asked" && s.ask?.act === "add" && s.ask.tag && r.effects.some((x) => x.do === "fill" && x.text === "@agent "))
             observe("reach", "typed-tag-opens-with-the-tag");
+          if (e.type === "cancel" && prev.ask && s === prev && r.effects.length === 1) observe("reach", "esc-keeps-a-box-with-words");
+          if (e.type === "cancel" && prev.ask && !s.ask)
+            observe(
+              "reach",
+              prev.ask.act === "edit"
+                ? "esc-closes-an-edit-as-it-was"
+                : prev.ask.act === "add" && prev.ask.tag
+                  ? "esc-closes-a-box-with-its-tag-alone"
+                  : "esc-closes-an-emptied-box"
+            );
           return r;
         });
         observe("trace", trace);
