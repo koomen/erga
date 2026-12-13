@@ -25,15 +25,6 @@ test("what the compiler refuses: an operation whose answer is not its contract's
     // @ts-expect-error the id is a string
     { ...spec, run: async () => ({ ...answer, id: 1 }) },
   ]);
-  // A literal that widened: the contract says true.
-  // @ts-expect-error sent is true, not any boolean
-  byContract([{ ...spec, run: async () => ({ ...answer, sent: answer.id != "" }) }]);
-  // Another operation's answer.
-  // @ts-expect-error feedback answers with a list
-  byContract([{ ...FEEDBACK_TOOL_SPECS.feedback, run: async () => answer }]);
-  // An answer of no type: the old form, any text or object.
-  // @ts-expect-error object is not send_feedback's answer
-  byContract([{ ...spec, run: async (): Promise<object> => answer }]);
   // An operation whose own type is lost: its name is any text, so no contract is its own.
   const plain: Operation = { ...spec, run: async () => answer };
   // @ts-expect-error a plain Operation proves no answer

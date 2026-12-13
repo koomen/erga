@@ -54,8 +54,10 @@ function named(n: DocName, caller: Caller) {
 }
 
 /** A tree operation, as an editor: the tree after it, or what's wrong. */
-async function treeOp(caller: Caller, ref: unknown, op: TreeOp) {
-  const doc = await findDocument(caller, ref, "edit");
+const treeOp = async (caller: Caller, ref: unknown, op: TreeOp) => treeIn(caller, await findDocument(caller, ref, "edit"), op);
+
+/** The same in a document that the caller may edit, found already. */
+async function treeIn(caller: Caller, doc: Ends["src"], op: TreeOp) {
   const r = await platformOf(caller).docs.treeOp(doc, op, actOf(caller));
   if (!r.ok) throw new OperationError({ message: r.error, status: r.status });
   return { document: described(doc, caller), entries: r.entries };
@@ -201,11 +203,11 @@ export const EDITOR_OPERATIONS = byContract([
   {
     ...EDITOR_TOOL_SPECS.mv,
     run: async (args, caller) => {
-      const ends = toOther(args) ? await endsOf(caller, args, true) : null;
-      // (Its own document named as the other one is a move inside it.)
-      return ends && ends.dst.id != ends.src.id
+      const ends = await endsOf(caller, args, true);
+      // (No other document, or its own named as the other one: a move inside it.)
+      return ends.dst.id != ends.src.id
         ? copyFiles(caller, args, true, ends)
-        : treeOp(caller, args.document, { op: "move", from: String(args.from ?? ""), to: String(args.to ?? "") });
+        : treeIn(caller, ends.src, { op: "move", from: String(args.from ?? ""), to: String(args.to ?? "") });
     },
   },
   {
