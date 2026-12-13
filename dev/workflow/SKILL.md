@@ -120,6 +120,11 @@ branch, and auto-deploy mode configured via `bun erga track`.
 ## The other commands
 
 - `bun erga` (no command): prints the CLI command help (no server, no browser).
+- `bun erga laws <file>...`: the laws that a file must keep, or each file
+  of a folder: those of the oracles that own it (AGENTS.md), each with its
+  one sentence and the file that holds it. Read them before you change the
+  file. The prompt of `bun erga review` has them for the changed files. It
+  only reads.
 - `bun erga test [<branch>|<commit>]`: the gate's run, the suite's one
   run for a change. `bun run test` on a branch's merge onto main, or on a
   commit (default: main's head), in a scratch folder. Its record is

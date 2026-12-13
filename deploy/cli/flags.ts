@@ -14,6 +14,7 @@ export const TAKES: Record<string, { flags?: string[]; options?: string[]; many?
   clean: { flags: ["--yes"] },
   push: {},
   review: {},
+  laws: { words: Infinity },
   status: { flags: ["--json"] },
   merge: { options: ["-m"], many: ["-m"], words: Infinity },
   try: { words: 1 },

@@ -1,10 +1,11 @@
 // `bun erga review` (dev/workflow/review.ts): the prompt for a second reader before the push, in a clone of a bare
 // origin. It holds the three questions, the branch's commits and its whole diff from where it left origin/main (not
-// what main got since); a change that no commit has is left out and named; a branch with nothing new has nothing to
-// review; a git command that fails stops it with git's words.
+// what main got since), and the laws that the changed files must keep (bun erga laws); a change that no commit has is
+// left out and named; a branch with nothing new has nothing to review; a git command that fails stops it with git's
+// words.
 
 import { expect, test } from "bun:test";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { reviewOf } from "../../../dev/workflow/review";
 import { commit, gitWorld, sh } from "../../helpers/git-world.ts";
@@ -29,7 +30,27 @@ test("the prompt has the three questions, the branch's commits and its diff from
   expect(prompt).toContain("+export const b = 1;");
   expect(prompt).toContain("+changed");
   expect(prompt).not.toContain("main's own");
+  expect(prompt).not.toContain("must keep");
   expect(uncommitted).toEqual([]);
+});
+
+test("the prompt has the laws that the changed files must keep, and there names no other file", () => {
+  const { clone } = gitWorld("erga-review-");
+  mkdirSync(join(clone, "dev/oracles/s"), { recursive: true });
+  commit(
+    clone,
+    "dev/oracles/s/s.oracle.test.ts",
+    'defineOracle({ id: "s.b", owns: ["b.ts", "kept.ts"], law: { id: "b-is-one", statement: "b is one.", authority: "b.ts" } });\n'
+  );
+  commit(clone, "kept.ts", "export const kept = 1;\n");
+  sh(clone, "git", "push", "--quiet", "origin", "main");
+  sh(clone, "git", "switch", "--quiet", "-c", "task");
+  commit(clone, "b.ts", "export const b = 1;\n");
+  commit(clone, "a.txt", "changed\n");
+  const { prompt } = reviewOf(clone);
+  expect(prompt).toContain(
+    "The laws that the changed files must keep (bun erga laws):\nb.ts must keep 1 law:\n- b-is-one (dev/oracles/s/s.oracle.test.ts): b is one.\n\nThe whole diff:"
+  );
 });
 
 test("a change that no commit has is not in the prompt, and is named: a changed file's and a new one's", () => {

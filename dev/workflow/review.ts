@@ -1,6 +1,7 @@
 // `bun erga review`: the prompt for a second reader before the push. A fresh agent that saw none of the work gets the
-// branch's whole diff from where it left origin/main, its commits' messages, and three questions; it answers and changes
-// nothing. The prompt goes to stdout, and nothing else does, so any agent's command line can read it:
+// branch's whole diff from where it left origin/main, its commits' messages, the laws that the changed files must keep
+// (bun erga laws), and three questions; it answers and changes nothing. The prompt goes to stdout, and nothing else
+// does, so any agent's command line can read it:
 //
 //   bun erga review | claude -p
 //   bun erga review | codex exec
@@ -9,6 +10,7 @@
 // commit, and so does the reader (a note on stderr says which files were left out).
 
 import { sh } from "../../deploy/root";
+import { lawsOf, lawsText, scanOracles } from "../oracles/map";
 
 /** The three questions, each answered with places and the smallest fix. */
 const QUESTIONS = [
@@ -18,7 +20,7 @@ const QUESTIONS = [
 ];
 
 /** The reviewer's prompt for a branch: its commits' messages (oldest first) and its diff. */
-function reviewPrompt(o: { branch: string; base: string; commits: string[]; diff: string }): string {
+function reviewPrompt(o: { branch: string; base: string; commits: string[]; laws: string; diff: string }): string {
   return [
     `You review a change to this repository that you have not seen being made: the branch ${o.branch}, from ${o.base.slice(0, 12)} on origin/main. Read AGENTS.md first: its rules are the bar. Read any file you need; change none.`,
     "",
@@ -28,6 +30,7 @@ function reviewPrompt(o: { branch: string; base: string; commits: string[]; diff
     `The commits (${o.commits.length}):`,
     ...o.commits.map((c) => `- ${c}`),
     "",
+    ...(o.laws ? ["The laws that the changed files must keep (bun erga laws):", o.laws, ""] : []),
     "The whole diff:",
     "```diff",
     o.diff,
@@ -48,9 +51,11 @@ export function reviewOf(root: string): { prompt: string; uncommitted: string[] 
   const commits = git("log", "--reverse", "--format=%h %s", `${base}..HEAD`).split("\n").filter(Boolean);
   if (!commits.length) throw new Error(`${branch} has no commit that origin/main has not: there is nothing to review.`);
   const diff = git("diff", "--no-color", "--no-ext-diff", base, "HEAD");
+  const changed = git("diff", "--name-only", base, "HEAD").split("\n").filter(Boolean);
+  const laws = lawsText(lawsOf(changed, scanOracles(root).oracles).filter((f) => f.laws.length));
   const uncommitted = [git("diff", "--name-only", "HEAD"), git("ls-files", "--others", "--exclude-standard")]
     .join("\n")
     .split("\n")
     .filter(Boolean);
-  return { prompt: reviewPrompt({ branch, base, commits, diff }), uncommitted };
+  return { prompt: reviewPrompt({ branch, base, commits, laws, diff }), uncommitted };
 }

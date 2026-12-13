@@ -16,6 +16,9 @@
 //   bun erga review                     before the push: prints the prompt for a second reader, a fresh agent with
 //                                       none of the work: the branch's diff from origin/main and three questions
 //                                       (bun erga review | claude -p, or | codex exec); it changes nothing
+//   bun erga laws <file>...             the laws that a file must keep, or each file of a folder: those of the oracles
+//                                       that own it, each with its one sentence and the file that holds it (review's
+//                                       prompt has them for the changed files); it only reads
 //   bun erga push                       before each push: formats the changed lines, builds the inline code's file, runs
 //                                       the quick check (bun run check), and pushes this branch only when it passes;
 //                                       it runs no browser test: the suite runs one time, at the gate (bun erga test)
@@ -107,8 +110,8 @@
 //                                       choose Admin power and approve; it keeps that sign-in in .erga/feedback/ for
 //                                       the next run
 
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
 import { flagsOf, refusalOf } from "./flags";
 import { mergeArgs, mergeProblem, statusText } from "./flow";
 import { gateRefusal } from "../../dev/workflow/gate";
@@ -171,6 +174,18 @@ async function review() {
     console.error(`FAIL  ${(e as Error).message}`);
     process.exit(1);
   }
+}
+
+// ------------------------------------------------------------------ laws
+
+async function laws(typed: string[]) {
+  if (!typed.length) fail("bun erga laws: name a file or a folder. Nothing ran.", "bun erga laws document/model/merge.ts");
+  // (As the oracles name a file: from the repository's top, with no ./ and no slash at its end.)
+  const paths = typed.map((p) => relative(ROOT, resolve(ROOT, p)));
+  const none = typed.filter((_, i) => paths[i].startsWith("..") || !existsSync(join(ROOT, paths[i])));
+  if (none.length) fail(`bun erga laws: ${none.join(", ")}: no file or folder of this repository. Nothing ran.`);
+  const { lawsOf, lawsText, scanOracles } = await import("../../dev/oracles/map");
+  say(lawsText(lawsOf(paths, scanOracles(ROOT).oracles)));
 }
 
 // ------------------------------------------------------------------ push
@@ -595,6 +610,8 @@ export async function main(argv: string[]) {
       return clean(flag("--yes"));
     case "review":
       return review();
+    case "laws":
+      return laws(plain);
     case "push":
       return push();
     case "status": {

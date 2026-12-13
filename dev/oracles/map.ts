@@ -40,6 +40,8 @@ export interface ParsedOracle {
   readonly sourceFile: string;
   readonly id: string;
   readonly lawId: string;
+  /** The law's one sentence, on one line. */
+  readonly statement: string;
   readonly authority: string;
   readonly owns: readonly string[];
   readonly dynamicOwns: boolean;
@@ -188,6 +190,7 @@ function parseOracleModule(sourceFile: string, source: string): ParsedModule {
         const id = stringValueOf(propertyOf(first, "id"), constStrings) ?? "";
         const law = propertyOf(first, "law");
         const lawId = stringValueOf(propertyOf(law, "id"), constStrings) ?? "";
+        const statement = (stringValueOf(propertyOf(law, "statement"), constStrings) ?? "").replace(/\s+/g, " ").trim();
         const authority = stringValueOf(propertyOf(law, "authority"), constStrings) ?? "";
         const ownsProp = propertyOf(first, "owns");
         const ownsParsed = ownsProp ? stringListOf(ownsProp) : { values: [], dynamic: false };
@@ -195,6 +198,7 @@ function parseOracleModule(sourceFile: string, source: string): ParsedModule {
           sourceFile,
           id,
           lawId,
+          statement,
           authority,
           owns: ownsParsed?.values ?? [],
           dynamicOwns: ownsParsed?.dynamic ?? false,
@@ -363,6 +367,41 @@ export function buildOracleMap(root = ROOT): OracleMap {
   });
 
   return { areas, files, oracles, oracleFiles };
+}
+
+/** A file and the laws it must keep: those of the oracles that own it. */
+export interface FileLaws {
+  readonly file: string;
+  readonly laws: readonly ParsedOracle[];
+}
+
+/**
+ * The laws of each path, written as the oracles name a file (from the repository's top, no slash at its end): a file,
+ * or a folder (each owned file under it; "": every one). A file that no oracle owns has none.
+ */
+export function lawsOf(paths: readonly string[], oracles: readonly ParsedOracle[]): FileLaws[] {
+  const owned = new Map<string, ParsedOracle[]>();
+  for (const o of oracles) for (const f of o.owns) owned.set(f, [...(owned.get(f) ?? []), o]);
+  const files = new Set<string>();
+  for (const p of paths) {
+    const under = [...owned.keys()].filter((f) => !p || f.startsWith(`${p}/`));
+    for (const f of under.length ? under : [p]) files.add(f);
+  }
+  return [...files].sort().map((file) => ({ file, laws: owned.get(file) ?? [] }));
+}
+
+/** What `bun erga laws` prints: each file, then each of its laws with the file that holds it and its sentence. */
+export function lawsText(rows: readonly FileLaws[]): string {
+  return rows
+    .map(({ file, laws }) =>
+      laws.length
+        ? [
+            `${file} must keep ${laws.length} ${laws.length == 1 ? "law" : "laws"}:`,
+            ...laws.map((l) => `- ${l.lawId} (${l.sourceFile}): ${l.statement}`),
+          ].join("\n")
+        : `${file}: no oracle owns it, so it has no law to keep.`
+    )
+    .join("\n\n");
 }
 
 interface GapsJsonFile {

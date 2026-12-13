@@ -34,8 +34,9 @@ with requests.
    that kind or holds the fix of a bug, with the reason at the top of its file. Change a system that an oracle covers
    together with its oracle: new behaviour adds or changes a law there. An oracle catches at least 80% of the faults
    planted in its files; a survivor is fixed, or listed with its reason under `Survivors:` at the top of the oracle's
-   file. `composition/` and `security/` hold laws across systems. `bun dev/oracles/map.ts` shows which oracles own
-   each file (`--scores` for strength); `bun dev/oracles/gaps.ts <files> --oracle <file>` plants the faults.
+   file. `composition/` and `security/` hold laws across systems. `bun erga laws <file>` shows the laws that a file
+   must keep: read them before you change it. `bun dev/oracles/map.ts --scores` shows each oracle's strength;
+   `bun dev/oracles/gaps.ts <files> --oracle <file>` plants the faults.
 
 Tests run with no model in the loop. A new check replaces a weaker one.
 
@@ -46,8 +47,8 @@ change: `bun erga review | claude -p` (or `| codex exec`, or any agent:
 the command prints the prompt and needs no model). It answers three
 questions. Is each new behaviour tested once? Is any part unneeded? Is
 anything wrong, or already written elsewhere? Fix what it finds, or say in
-your report why not; then push. Give it the diff and nothing else: a
-reader told what to expect finds it.
+your report why not; then push. Its prompt has the diff and the changed
+files' laws. Give it nothing else: a reader told what to expect finds it.
 
 ## Rules
 
