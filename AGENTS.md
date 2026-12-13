@@ -58,7 +58,9 @@ Tests run with no model in the loop. A new check replaces a weaker one.
    Change the prompts that name a tool (`agents/person/prompt.ts`) with it.
 3. **Server code uses Effect by default**: Schema for outside values, typed
    errors, Schedule, Config, `effect/http`, `effect/ai`. Write no helper,
-   and add no dependency, for what Effect covers.
+   and add no dependency, for what Effect covers. Effect 4's manual is
+   `node_modules/effect/AGENTS.md`, its examples `node_modules/effect/ai-docs/`:
+   search them before you use an Effect API (memory holds version 3).
 4. **Fix errors where they show.** A page never sends a person to another
    page to fix an error.
 5. **No compatibility shims.** A breaking change is fine when it makes the

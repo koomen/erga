@@ -4,7 +4,7 @@
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Page } from "playwright-core";
+import type { Frame, Page } from "playwright-core";
 import { SIGN } from "../helpers/drops";
 import { ROOT } from "../helpers/env";
 import { agentClosed, goto, settle, until, type Server, type Tab } from "../helpers/fixtures";
@@ -32,13 +32,18 @@ export async function openTab(tab: Tab, url: string, size?: { width: number; hei
 
 /** Evaluates an expression in the document's page; null while the page loads. */
 export async function inPage<T = any>(page: Page, expr: string): Promise<T> {
+  const f = pageFrame(page);
+  return (f ? await f.evaluate(expr).catch(() => null) : null) as T;
+}
+
+/** The document's page: the viewer's frame on the document's own origin, if it is there. */
+export function pageFrame(page: Page): Frame | undefined {
   const shell = page.url().startsWith("http") ? new URL(page.url()).origin : "";
-  const f = page.frames().find((f) => {
+  return page.frames().find((f) => {
     if (f.parentFrame() != page.mainFrame() || !f.url().startsWith("http")) return false;
     const u = new URL(f.url());
     return u.origin != shell && !u.pathname.startsWith("/_erga/") && u.pathname != "/erga-clear";
   });
-  return (f ? await f.evaluate(expr).catch(() => null) : null) as T;
 }
 
 /** The editor is in and ready, with its half in the page (a click before that loses the caret to its start). */

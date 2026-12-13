@@ -1,14 +1,32 @@
 // A release while a tab is open, and the editor's files that the page names (client/live/live.ts, `missed`): gone with
 // the release before, the tab loads again instead of an alert; offline, the tab stays as it is; with the server on the
 // tab's own release, nothing shows, and the tab loads again once the file comes.
+import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { ConsoleMessage, Page, Request } from "playwright-core";
+import { beforeTyping } from "../../../shared/assets";
 import { editor, TIMESCALE } from "../helpers/editor";
+import { ROOT } from "../helpers/env";
 import { expect, journey, servers, test, until } from "../helpers/fixtures";
 import { MISS_MS } from "../../../client/live/release-state";
 import { asTester, docFrame, editorUp, fixtureWith, h1Of, soon, where } from "./shell";
 
 const s = await servers.main();
+
+// The editor's scripts before it takes typing (shared/assets.ts), in KB: a change that makes them larger raises this
+// number, in its diff; one that makes them smaller lowers it.
+const BEFORE_TYPING_KB = 649;
+
+test(`the editor's scripts before it takes typing are at most ${BEFORE_TYPING_KB} KB`, () => {
+  const built = join(ROOT, ".build");
+  const bytes = beforeTyping(JSON.parse(readFileSync(join(built, "manifest.json"), "utf8"))).reduce(
+    (n, u) => n + statSync(join(built, u)).size,
+    0
+  );
+  expect(bytes, `${bytes} bytes; held at ${BEFORE_TYPING_KB} KB (tests/e2e/shell/release.e2e.ts)`).toBeLessThanOrEqual(
+    BEFORE_TYPING_KB * 1024
+  );
+});
 
 journey("a release while a tab is open: the editor's files that its page names", () => {
   let page: Page, dir: string, address: string;

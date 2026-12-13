@@ -56,6 +56,14 @@ export const SHARED_PREFIX = "/erga/";
  */
 export const LIBRARIES: Record<string, string> = { "room.js": "frame.js", "text.js": "text.js", "steps.js": "steps.js" };
 
+/**
+ * The editor's scripts before it takes typing, by address: the shell's (page.js), room sync (frame.js) and the text
+ * editor (text.js), with the chunks each needs before it runs. The build says their size; the typing journey holds it.
+ */
+export const beforeTyping = (m: Pick<AssetManifest, "files" | "deps">): string[] => [
+  ...new Set(["page.js", "frame.js", "text.js"].flatMap((name) => [m.files[name], ...m.deps[name]])),
+];
+
 /** Where the exact builds of the shared files that aren't text are: /_erga/shared/<sha-256>/<name>. */
 export const SHARED_BUILDS = `${ASSET_PREFIX}shared/`;
 

@@ -6,6 +6,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Request } from "playwright-core";
 import { agentClosed, expect, goto, journey, servers, test, until } from "../helpers/fixtures";
+import { cost, socketBytes } from "../helpers/cost";
 import { DISK_MS, editor, F, openEditor, type Editor } from "../helpers/editor";
 import { newToken } from "../helpers/new-token";
 import { idOf, runTool, textOf } from "../helpers/tools";
@@ -41,6 +42,20 @@ journey("typing on a page", () => {
     await expect.poll(() => ed.caretIn("h1")).toBe(true);
     expect(await ed.source()).toContain("<h1>Launch notes v2</h1>");
     await expect.poll(() => ed.disk()).toContain("<h1>Launch notes v2</h1>");
+  });
+
+  // Exact counts (tests/e2e/helpers/cost.ts); the bytes at most: an update names two peers by random ids.
+  test("a key in a paragraph styles 11 elements again and lays out 6, and sends the room 29 bytes at most", async () => {
+    await ed.clickEnd("p.lede");
+    await ed.idle();
+    const n = (await ed.textOf("p.lede")).length;
+    const socket = await socketBytes(ed.page);
+    const drawn = `document.querySelector("p.lede").textContent.length == ${n + 1}`;
+    expect(await cost("a key in a paragraph", await ed.pageFrame(), () => ed.type("!"), drawn)).toEqual({ styled: 11, laidOut: 6 });
+    await expect.poll(() => ed.source()).toContain("<code>code</code>.!</p>");
+    await ed.idle();
+    expect(socket.sent(), "bytes sent to the room").toBeLessThanOrEqual(29);
+    await ed.clickEnd("h1");
   });
 
   // Backspace in the empty block did nothing: the editor looked for text before the caret, and found none.

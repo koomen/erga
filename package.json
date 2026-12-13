@@ -16,6 +16,7 @@
     "prepare": "bun dev/workflow/prepare.ts || true",
     "release": "bun deploy/release.ts",
     "test:e2e": "bun tests/e2e/run.ts --e2e",
+    "perf": "bun dev/perf.ts",
     "test:browsers": "bunx @e2e-dev/web install chromium",
     "look": "bun tests/e2e/look.ts",
     "build:demo-ui": "bun dev/demos/build-demo-ui.ts",

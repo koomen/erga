@@ -7,8 +7,9 @@ import { act, openCard } from "../documents/tree-rows";
 import { ROOT } from "../helpers/env";
 import { expect, journey, servers, test, type Page } from "../helpers/fixtures";
 import { clickInPage, pointerOnPage } from "../helpers/press";
+import { cost } from "../helpers/cost";
 import { idOf, runTool } from "../helpers/tools";
-import { editorReady, ergaScripts, inPage, newDoc, openTab, servedAsItIs } from "./templates";
+import { editorReady, ergaScripts, inPage, newDoc, openTab, pageFrame, servedAsItIs } from "./templates";
 
 const s = await servers.main();
 
@@ -174,12 +175,10 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
      */
     const magnified = async (shown: string | null, k: number, was = before) => {
       await expect.poll(level).toBe(shown);
-      // The level is the bars' alone: on the paper's root it made each element of a long paper's picture be styled
-      // again at each step, 0.4 s each ("zooming in and out of this doc is painfully slow": Pete, 2026-12-12).
+      // The bars have the level, the keys' row too (a phone's, at the window's bottom, its own size at each level).
       await expect
-        .poll(() => paper<string[]>(`["ts", "dock", "keys"].map((c) => r.querySelector("." + c).style.getPropertyValue("--z"))`))
-        // (The keys' row too: a phone's, at the window's bottom, its own size at each level.)
-        .toEqual(["", k == 1 ? "" : String(k), k == 1 ? "" : String(k)]);
+        .poll(() => paper<string[]>(`["dock", "keys"].map((c) => r.querySelector("." + c).style.getPropertyValue("--z"))`))
+        .toEqual([k == 1 ? "" : String(k), k == 1 ? "" : String(k)]);
       await expect.poll(async () => (await drawn(".paper")).width).toBe(Math.round(was.paper.width * k));
       await expect.poll(() => drawn(".bar"), { message: `at ${shown}, the paper's bar` }).toEqual(was.bar);
       // (The page has heard the level, and with it what Erga's bars cover, which it takes at its next frame.)
@@ -191,8 +190,13 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
           .poll(async () => (await drawn(".paper")).middle, { message: `at ${shown}, the paper's middle` })
           .toBe(was.paper.middle);
     };
-    // ⌘+ three times, with the keys in the page: 150%.
-    for (let i = 0; i < 3; i++) await zoomKey("Equal");
+    // ⌘+ three times, with the keys in the page: 150%. A step styles only the bars again, and what the level moves: with
+    // the level on the paper's root each element of the paper was styled again at each step, 587 of them here, and 0.4
+    // s a step on a long paper ("zooming in and out of this doc is painfully slow": Pete, 2026-12-12).
+    const dock = (z: string) =>
+      `document.querySelector("[data-typeset]").shadowRoot.querySelector(".dock").style.getPropertyValue("--z") == "${z}"`;
+    expect(await cost("a zoom step on a paper", pageFrame(page)!, () => zoomKey("Equal"), dock("1.1"))).toEqual({ styled: 44, laidOut: 8 });
+    for (let i = 0; i < 2; i++) await zoomKey("Equal");
     await magnified("150%", 1.5);
     // A click on the second block's picture, where the tab draws it now, puts the caret at that block's end: a key
     // there is in the file.

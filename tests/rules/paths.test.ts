@@ -1,6 +1,7 @@
 // Every repo path a comment or a doc names exists: a file that moves takes its
 // mentions with it. A path is a word that starts with one of the repo's
-// folders and ends in a file's extension or a "/" (server/app.ts, client/shell/).
+// folders, or node_modules/effect/ (Effect's manual, which AGENTS.md names),
+// and ends in a file's extension or a "/" (server/app.ts, client/shell/).
 // Code is not checked (its strings are often data, not paths); only comments,
 // and the whole of each Markdown file. The migrations keep their words: a
 // deployed server has applied them.
@@ -25,6 +26,7 @@ const FOLDERS = [
   "templates",
   "tests",
   "worker",
+  "node_modules/effect",
 ];
 const PATH = new RegExp(`(?<![\\w./@:-])(?:${FOLDERS.join("|")})/[A-Za-z0-9_./-]*`, "g");
 

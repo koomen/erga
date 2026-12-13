@@ -201,6 +201,8 @@ export function editor(page: Page, doc: { address: string; dir: string; file: st
     ...doc,
     /** Evaluates an expression in the tab (the shell). */
     eval: <T = any>(expr: string) => page.evaluate(expr) as Promise<T>,
+    /** The page editor's frame itself (tests/e2e/helpers/cost.ts measures in it). */
+    pageFrame: async () => (await editorFrame())!,
     /** Evaluates an expression in the page editor's frame; again in a fresh frame if it was replaced meanwhile. */
     async frame<T = any>(expr: string): Promise<T> {
       for (let i = 0; ; i++) {

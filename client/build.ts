@@ -50,7 +50,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { brotliCompressSync, constants, gzipSync } from "node:zlib";
-import { ASSET_PREFIX, LIBRARIES, namedBy, SHARED_PREFIX, type AssetManifest } from "../shared/assets";
+import { ASSET_PREFIX, beforeTyping, LIBRARIES, namedBy, SHARED_PREFIX, type AssetManifest } from "../shared/assets";
 import { indexJson, LIBRARY_PATHS, sharedParts } from "./build-shared";
 
 const ROOT = resolve(import.meta.dir, "..");
@@ -416,9 +416,7 @@ async function build(): Promise<void> {
       rmSync(join(OUT, DIR, "shared", d.name), { recursive: true });
 
   const size = (url: string) => made.get(url)!.length;
-  const first = [
-    ...new Set([files["page.js"], ...deps["page.js"], files["frame.js"], ...deps["frame.js"], files["text.js"], ...deps["text.js"]]),
-  ];
+  const first = beforeTyping(manifest);
   console.log(
     `built ${made.size} files: page.js ${size(files["page.js"])} bytes (+${deps["page.js"].length} chunks), frame.js ${size(files["frame.js"])} bytes (+${deps["frame.js"].length} chunks), text.js ${size(files["text.js"])} bytes; the editor's scripts before it takes typing: ${first.reduce((n, u) => n + size(u), 0)} bytes`
   );
