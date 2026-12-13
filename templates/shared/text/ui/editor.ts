@@ -8,6 +8,7 @@
 
 import type { EditorHost, HeldInput, LinkEdit, LinkInfo, SlashKind, TextEditor } from "../../../../contracts/page/editor";
 import type { BlockType, InlineStyle } from "../../../../contracts/page/source";
+import * as M from "../../../../shared/manuscript";
 import { holdLine } from "./caret";
 import { canIndent, deleteChar, enter, indentItem, insertText, replaceRange, type TextState } from "./edit";
 import {
@@ -57,6 +58,25 @@ export function createTextEditor(host: EditorHost): TextEditor & { readonly ts: 
     },
     focus: () => host.focus(),
     leaveText: () => host.leaveText(),
+    // Escape in a cell (including a paragraph inside a cell). Move without adding a row
+    // or a paragraph. With nowhere to go, Escape still leaves the editor as usual.
+    leaveTable() {
+      if (!host.inText()) return false;
+      const here = M.unitAt(host.units, host.currentSelection().head);
+      if (!here) return false;
+      let table = here.node.parent;
+      while (table && table.tag !== "table") table = table.parent;
+      if (!table) return false;
+      for (let i = here.id + 1; i < host.units.length; i++) {
+        const u = host.units[i];
+        if (u.from < table.to || !host.verify(u)) continue;
+        const anchor = M.textStart(u);
+        if (!host.coordsAtPos(anchor)?.height) continue;
+        host.dispatch({ selection: { anchor }, userEvent: "select", scrollIntoView: true });
+        return true;
+      }
+      return false;
+    },
     syncDOMSelection: (force = false) => host.syncDOMSelection(force),
     coordsAtPos: (pos: number) => host.coordsAtPos(pos),
     textRanges: (from: number, to: number) => host.textRanges(from, to),

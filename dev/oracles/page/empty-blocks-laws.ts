@@ -467,12 +467,12 @@ defineOracle<PageEmptyHistory, PageEmptyHistory, { ok: true }>({
 
 defineOracle<Record<string, never>, Record<string, never>, { ok: true }>({
   id: "page.empty-blocks-caret-boundaries",
-  owns: ["page-runtime/room/core.ts", "templates/shared/text/ui/input.ts"],
+  owns: ["page-runtime/room/core.ts", "templates/shared/text/ui/input.ts", "templates/shared/text/ui/editor.ts"],
   law: {
     id: "PAGE.EMPTY_BLOCKS_CARET_AND_CLICK_BOUNDARIES",
     statement:
-      "domAtPos skips non-editable runs (never placing the caret inside a <button>); posNear snaps backward into empty (br.from) and non-empty (textEnd) blocks; syncDOMSelection restores contenteditable when activeElement is body without contenteditable; caretBeside respects readOnly, locked blocks, islands, non-empty flow blocks, exact 20px styled-container vertical proximity, and openSpace cursor rules.",
-    authority: "page-runtime/room/core.ts, templates/shared/text/ui/input.ts",
+      "domAtPos skips non-editable runs (never placing the caret inside a <button>); posNear snaps backward into empty (br.from) and non-empty (textEnd) blocks; syncDOMSelection restores contenteditable when activeElement is body without contenteditable; caretBeside respects readOnly, locked blocks, islands, non-empty flow blocks, exact 20px styled-container vertical proximity, and openSpace cursor rules. Escape from a cell takes the caret to the first editable text after the table if present, leaving the source alone.",
+    authority: "page-runtime/room/core.ts, templates/shared/text/ui/input.ts, templates/shared/text/ui/editor.ts",
   },
   arbitrary: Arbitrary.schema(Schema.Struct({})),
   histories: {
@@ -620,13 +620,36 @@ defineOracle<Record<string, never>, Record<string, never>, { ok: true }>({
           hit20.defaultPrevented &&
           sim.page.state.selection.main.head === placeholderBr(sim.page.state.doc.toString(), uCe)!.from;
 
-        observe("checks", { domAtPosButtonOk, posNearBackOk, syncRestoresCeOk, cardBoundaryOk });
+        const table = "<table><tr><th><p>First</p></th><td>Last</td></tr></table>";
+        const tableHtml = "<body>" + table + '<p id="locked">Locked</p><p hidden>Hidden</p><p><b>After</b></p><p>Later</p></body>';
+        const { page, doc } = mountSimEditor(tableHtml);
+        doc.querySelector("#locked")!.classList.add("erga-locked");
+        const coords = page.host.coordsAtPos;
+        page.host.coordsAtPos = (pos) => (pos === tableHtml.indexOf("Hidden") ? rect(0, 0, 0, 0) : coords(pos));
+        const editor = page.editor!;
+        doc.querySelector("#locked")!.focus();
+        const ignored = !editor.leaveTable();
+        editor.focus();
+        const exit = editor.leaveTable() && page.state.selection.main.head === tableHtml.indexOf("After");
+        const normal = !editor.leaveTable() && page.state.doc.toString() === tableHtml;
+        const end = mountSimEditor("<body>" + table + "</body>").page;
+        const atEnd = !end.editor!.leaveTable() && end.state.doc.toString() === "<body>" + table + "</body>";
+        const pair = mountSimEditor("<body>" + table + table + "</body>").page;
+        const nextTable = pair.editor!.leaveTable() && pair.state.selection.main.head === pair.state.doc.toString().lastIndexOf("First");
+        observe("checks", {
+          table: [ignored, exit, normal, atEnd, nextTable],
+          domAtPosButtonOk,
+          posNearBackOk,
+          syncRestoresCeOk,
+          cardBoundaryOk,
+        });
       },
     },
   ],
   check(_h, trace) {
     return (
       differs("PAGE.EMPTY_BLOCKS_CARET_AND_CLICK_BOUNDARIES", "checks", trace.find((o) => o.checkpoint === "checks")?.value, {
+        table: [true, true, true, true, true],
         domAtPosButtonOk: true,
         posNearBackOk: true,
         syncRestoresCeOk: true,

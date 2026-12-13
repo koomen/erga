@@ -648,7 +648,7 @@ function edit(c: Collab, m: Editing, back: Carry | null, served: string | null) 
         // (The link bar for the caret's link closes first: the caret stays in the link. Then an open comment.)
         if (controls?.menu) controls.closeMenu();
         else if (controls?.linking) controls.closeLink();
-        else if (!comments?.cancel()) editor?.leaveText();
+        else if (!comments?.cancel() && !editor?.leaveTable()) editor?.leaveText();
         return true;
       }
       // The viewer's own shortcuts: the page's first script passes them on (shared/browser/app-keys.ts).

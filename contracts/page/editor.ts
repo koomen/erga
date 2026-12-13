@@ -237,6 +237,7 @@ export interface ControlsPage {
 
 /** The text editor attached to a Page via EditorHost (templates/shared/text/ui/editor.ts). */
 export interface TextEditor extends TextHalf, ControlsPage {
+  leaveTable(): boolean;
   selectionNow(): { from: number; to: number };
   syncDOMSelection(force?: boolean): void;
   insertText(text: string, range: { from: number; to: number } | null, userEvent?: string): boolean;

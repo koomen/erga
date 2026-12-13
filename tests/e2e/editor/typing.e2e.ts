@@ -510,6 +510,25 @@ journey("joins of blocks of every kind", () => {
     await joins(ed, "Before a span", "Deep at the start", "Backspace");
   });
 
+  test("Tab adds a final row, Shift-Tab goes back, Escape skips the rest of the table without adding a row", async () => {
+    const original = await textNow(ed);
+    await ed.clickEnd("#table-a");
+    await ed.press("Tab");
+    expect(await ed.count("table tr")).toBe(2);
+    await ed.press("Shift+Tab");
+    expect(await ed.caretIn("#table-a")).toBe(true);
+    await burst(ed, "Escape", "X");
+    expect(await ed.textOf("#table-b")).toBe("XAfter the table");
+    expect(await ed.count("table tr")).toBe(2);
+    await ed.press("ControlOrMeta+z");
+    await ed.press("ControlOrMeta+z");
+    await expect.poll(() => textNow(ed)).toBe(original);
+    await ed.clickEnd("#table-a");
+    await ed.press("Escape");
+    expect(await ed.caretIn("#table-b")).toBe(true);
+    expect(await textNow(ed)).toBe(original);
+  });
+
   test("with a widget between: Backspace puts the caret at the end of the block before, and Delete at the start of the next", async () => {
     await moves(ed, "Before a widget", "After the widget");
   });
