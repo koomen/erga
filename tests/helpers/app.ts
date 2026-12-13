@@ -119,7 +119,7 @@ export function server(o: ServerOptions = {}) {
     credentialSecret: "local:secret",
     providers: o.providers ?? ["github", "google"],
     // GitHub's public users API, as the pretend GitHub answers it (tests/mocks/github-mock.ts): every login is an account.
-    lookup: async (_provider, login) => ({ subject: String(mockGithubId(login)), handle: login }),
+    lookup: (_provider, login) => Effect.succeed({ subject: String(mockGithubId(login)), handle: login }),
     changed: async (key) => {
       if (key == "public_sharing" || key == "sign_in") forgetDecisions();
     },

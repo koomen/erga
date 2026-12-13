@@ -240,7 +240,7 @@ export const authSettingsRows: LiveRows = async (platform, session, keys) => {
 
 /** The sections of /admin/auth that `keys` name ("auth:<provider>"), as they are now, for an open page (server/news/). */
 export const authRows: LiveRows = async (platform, session, keys, origin) => {
-  const now = sections(session, await authOps(platform, origin).status(whoOf(session)));
+  const now = sections(session, await Effect.runPromise(authOps(platform, origin).status(whoOf(session))));
   return Object.fromEntries(
     keys.map((k) => {
       const p = k.slice("auth:".length) as Provider;

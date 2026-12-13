@@ -270,7 +270,7 @@ export const ADMIN_OPERATIONS: Operation[] = [
   {
     ...ADMIN_TOOL_SPECS.sign_in,
     run: legacy(async (_args, caller) => {
-      const status = await authOf(caller).status(caller.who);
+      const status = await Effect.runPromise(authOf(caller).status(caller.who));
       if (status.mode == "gate")
         return {
           mode: "gate",
@@ -289,9 +289,9 @@ export const ADMIN_OPERATIONS: Operation[] = [
     beforeAsk: async (args, caller) => {
       if (args.action !== "skip_test") return args;
       const { provider, version } = skipArgs(args);
-      const status = await authOf(caller).status(caller.who);
+      const status = await Effect.runPromise(authOf(caller).status(caller.who));
       if (status.mode !== "oauth") throw new OperationError({ message: "This server uses single sign-on.", status: 400 });
-      const pending = pendingForSkip(status.apps[provider], version);
+      const pending = Effect.runSync(pendingForSkip(status.apps[provider], version));
       return { ...args, clientId: pending.clientId };
     },
     asks: (args) => {
@@ -315,12 +315,13 @@ export const ADMIN_OPERATIONS: Operation[] = [
           args.proceed,
           // (With a gate in front there is no provider to switch: setProvider refuses.)
           (f) => (f.ways.includes(SSO) ? f : { ...f, ways: OAUTH.filter((p) => (p == provider ? on : f.ways.includes(p))) }),
-          async () => ({ providersOn: await auth.setProvider(caller.who, provider, on) })
+          async () => ({ providersOn: await Effect.runPromise(auth.setProvider(caller.who, provider, on)) })
         );
       }
-      if (args.action === "skip_test") return { provider, ...(await auth.skipTest(caller.who, provider, skipArgs(args).version)) };
-      if (args.action == "discard") return { provider, ...(await auth.discard(caller.who, provider)) };
-      if (args.action == "clear") return { provider, ...(await auth.clear(caller.who, args.force === true, provider)) };
+      if (args.action === "skip_test")
+        return { provider, ...(await Effect.runPromise(auth.skipTest(caller.who, provider, skipArgs(args).version))) };
+      if (args.action == "discard") return { provider, ...(await Effect.runPromise(auth.discard(caller.who, provider))) };
+      if (args.action == "clear") return { provider, ...(await Effect.runPromise(auth.clear(caller.who, args.force === true, provider))) };
       throw new OperationError({ message: "action: on, off, clear, discard or skip_test.", status: 400 });
     }),
   },

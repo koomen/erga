@@ -4,6 +4,7 @@
 // prompt by hand: JSON there is a taught call, or a page's own data.
 
 import { expect, test } from "bun:test";
+import * as Effect from "effect/Effect";
 import { shown, systemPrompt, TAUGHT } from "../../../agents/person/prompt";
 import { allTools, jsonSchemaOf, runTool, toolsFor } from "../../../agents/tools";
 import { Directory } from "../../../server/directory/index.ts";
@@ -14,7 +15,7 @@ const admin = () => {
   const dir = new Directory(memory(), {
     admins: ["root"],
     providers: ["github"],
-    lookup: async (_provider, login) => ({ subject: String(login.length), handle: login }),
+    lookup: (_provider, login) => Effect.succeed({ subject: String(login.length), handle: login }),
   });
   return { dir, who: { login: "root", admin: true } };
 };

@@ -393,7 +393,12 @@ test("users added before their first sign-in: a GitHub account by its id, a Goog
   };
   // GitHub: the login resolved to GitHub's id now; a login GitHub doesn't know is refused.
   const { person: jo } = await Effect.runPromise(dir.people.addUser(ADMIN, { provider: "github", handle: "Jo" }, "user"));
-  expect(jo).toMatchObject({ provider: "github", handle: "jo", subject: (await lookup("github", "jo"))!.subject, role: "user" });
+  expect(jo).toMatchObject({
+    provider: "github",
+    handle: "jo",
+    subject: (await Effect.runPromise(lookup("github", "jo")))!.subject,
+    role: "user",
+  });
   await expect(Effect.runPromise(dir.people.addUser(ADMIN, { provider: "github", handle: "no-such-person" }, "user"))).rejects.toThrow(
     "GitHub has no account"
   );

@@ -36,7 +36,7 @@ import { call, ctx, Field, form, html, NO_STORE, redirect, type Route, text } fr
 import { appPage, inlineStyle, page, pageBars } from "../pages/index.ts";
 import type { DeployerSays, Platform } from "../platform";
 import { signed } from "../signed.ts";
-import { AuthError, type ProvidersOn } from "./apps.ts";
+import type { ProvidersOn } from "./apps.ts";
 import { callerOf } from "./caller.ts";
 import { cookies, withCookie } from "./cookies.ts";
 import { CALLBACK_PATH, PROVIDERS } from "./providers.ts";
@@ -100,11 +100,9 @@ export const setupRoute: Route = Effect.gen(function* () {
   /** Sets a provider's app, then the page again: with why not, in the provider's row. */
   const setApp = (provider: "github" | "google", input: { clientId: string; secret: string }) =>
     Effect.gen(function* () {
-      const refused = yield* call(() =>
-        setUpApp(platform, provider, input).then(
-          () => "",
-          (e) => (e instanceof AuthError ? e.message : Promise.reject(e))
-        )
+      const refused = yield* setUpApp(platform, provider, input).pipe(
+        Effect.as(""),
+        Effect.catchTag("AuthError", (e) => Effect.succeed(e.message))
       );
       return refused ? yield* show({ row: provider, message: refused, clientId: input.clientId }) : redirect("/setup", 303, NO_STORE);
     });

@@ -262,7 +262,7 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
       providers: ["github", "google"],
       credentialSecret: "s".repeat(32),
       keyCheck: () => Effect.void,
-      lookup: async (_p, h) => (h === "ghost" ? null : { subject: `gh-${h}`, handle: h.toUpperCase() }),
+      lookup: (_p, h) => Effect.succeed(h === "ghost" ? null : { subject: `gh-${h}`, handle: h.toUpperCase() }),
       changed: async (k) => {
         changedKeys.push(k);
       },

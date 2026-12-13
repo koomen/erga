@@ -315,7 +315,7 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
           const colDir = new Directory(memory(), {
             admins: ["admin"],
             providers: ["github", "google"],
-            lookup: async (_p, h) => (h === "ghost" ? null : { subject: `gh-${h}`, handle: h }),
+            lookup: (_p, h) => Effect.succeed(h === "ghost" ? null : { subject: `gh-${h}`, handle: h }),
           });
           const d1 = await colDir.add({ id: "doc11111", owner: "ada", title: "First", slug: "doc22222", created: 1, expires: null });
           const d2 = await colDir.add({ id: "doc22222", owner: "ada", title: "Second", created: 2, expires: null });
